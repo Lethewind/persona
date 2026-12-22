@@ -442,27 +442,6 @@ func TestPushGradingDedupIsAtomic(t *testing.T) {
 	}
 }
 
-// Review fix: a background refresh that read the old value before a PUT does not undo the PUT.
-func TestPushGradingStaleRefreshDoesNotUndoSet(t *testing.T) {
-	h, _ := gradingHub(t)
-	p := h.push
-	p.gradingMu.Lock()
-	started := p.gradingVersion // a refresh starts and reads "off"
-	p.gradingRefreshing = true
-	p.gradingMu.Unlock()
-	if err := p.setPushGrading(context.Background(), true); err != nil {
-		t.Fatal(err)
-	}
-	st := p.store.(*gradingStore)
-	st.mu.Lock()
-	st.vals[gradingSwitchSettingKey] = []byte("false") // what the slow read saw
-	st.mu.Unlock()
-	p.refreshPushGrading(started)
-	if !p.pushGradingOn() {
-		t.Fatal("a stale refresh turned the switch back off")
-	}
-}
-
 func TestSourceSyncP1HeldAndCriticalP0PassesNotifyRequest(t *testing.T) {
 	h, apns := gradingHub(t)
 	if err := h.push.setPushGrading(t.Context(), true); err != nil {

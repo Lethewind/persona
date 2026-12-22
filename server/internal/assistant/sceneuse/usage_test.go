@@ -1,6 +1,7 @@
 package sceneuse
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -333,22 +334,47 @@ func TestUsageReadsItsTables(t *testing.T) {
 	}
 }
 
+func TestKBWriteTagFailure(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want string
+	}{
+		{fmt.Errorf("private detail: %w", context.DeadlineExceeded), "category tagging timed out"},
+		{fmt.Errorf("private detail"), "category tagging model failed"},
+	} {
+		cats, err := EvaluateKBWrite(wire, InfoUse{}, nil, tc.err)
+		if cats != nil || err == nil || !strings.Contains(err.Error(), tc.want) ||
+			!strings.Contains(err.Error(), "Nothing was saved. You can retry later.") ||
+			strings.Contains(err.Error(), "private detail") || strings.Contains(err.Error(), "policy") {
+			t.Fatalf("tag failure: %v, %v", cats, err)
+		}
+	}
+	denied := InfoUse{Rules: []assistantwire.TrackUsageRule{rule("kb_write", "*", "deny")}}
+	for _, kinds := range [][]string{nil, {"api_token"}} {
+		_, before := EvaluateKBWrite(wire, denied, kinds, nil)
+		_, after := EvaluateKBWrite(wire, denied, kinds, context.DeadlineExceeded)
+		if before == nil || after == nil || before.Error() != after.Error() {
+			t.Fatalf("denial changed: %v -> %v", before, after)
+		}
+	}
+}
+
 func TestEvaluateKBWriteAndObservableDenyErrors(t *testing.T) {
 	// General write is allowed with no sensitive categories.
-	cats, err := EvaluateKBWrite(wire, general, nil)
+	cats, err := EvaluateKBWrite(wire, general, nil, nil)
 	if err != nil || len(cats) != 0 {
 		t.Fatalf("general write = (%v, %v), want (nil, nil)", cats, err)
 	}
 
 	// Known sensitive topic categories are allowed and returned sorted/deduped for metadata tagging.
 	knownSensitive := InfoUse{Categories: []string{"relationships", "finance", "finance"}, Known: true}
-	cats, err = EvaluateKBWrite(wire, knownSensitive, nil)
+	cats, err = EvaluateKBWrite(wire, knownSensitive, nil, nil)
 	if err != nil || !slices.Equal(cats, []string{"finance", "relationships"}) {
 		t.Fatalf("known sensitive write = (%v, %v), want ([finance relationships], nil)", cats, err)
 	}
 
 	// Plaintext credentials are hard-denied even for general text, disclosing matched credential kinds without echoing secrets.
-	cats, err = EvaluateKBWrite(wire, general, []string{"api_token", "private_key", "api_token"})
+	cats, err = EvaluateKBWrite(wire, general, []string{"api_token", "private_key", "api_token"}, nil)
 	if err == nil || len(cats) != 0 {
 		t.Fatalf("credential write = (%v, %v), want refusal", cats, err)
 	}
@@ -359,7 +385,7 @@ func TestEvaluateKBWriteAndObservableDenyErrors(t *testing.T) {
 	}
 
 	// Unknown track is denied with observable scene, rule, and categories.
-	if _, err := EvaluateKBWrite(wire, InfoUse{SourceTrack: "qa-unknown"}, nil); err == nil ||
+	if _, err := EvaluateKBWrite(wire, InfoUse{SourceTrack: "qa-unknown"}, nil, nil); err == nil ||
 		!strings.Contains(err.Error(), "scene: kb_write") ||
 		!strings.Contains(err.Error(), "rule: deny") ||
 		!strings.Contains(err.Error(), "categories: unknown") ||
@@ -374,7 +400,7 @@ func TestEvaluateKBWriteAndObservableDenyErrors(t *testing.T) {
 		SourceTrack: "health",
 		Rules:       []assistantwire.TrackUsageRule{rule("kb_write", "*", "deny")},
 	}
-	if _, err := EvaluateKBWrite(wire, healthDenied, nil); err == nil ||
+	if _, err := EvaluateKBWrite(wire, healthDenied, nil, nil); err == nil ||
 		!strings.Contains(err.Error(), "scene: kb_write") ||
 		!strings.Contains(err.Error(), "rule: deny") ||
 		!strings.Contains(err.Error(), "categories: health") {

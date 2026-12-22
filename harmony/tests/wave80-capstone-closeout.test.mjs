@@ -425,18 +425,24 @@ test('Wave 80 (W80-R1-F02): startPlan validates confirm_unverified boundary and 
   const noRevisionSnapshot = [unverifiedPerm({ revision: '' })];
   const planModeSnapshot = [unverifiedPerm({ requested: 'plan', revision: 'rev-plan' })];
 
-  // Valid confirmed row [0] -> emitted on permission-start
-  {
+  async function reviewed(permissions) {
     const { feed, repository } = await openFeedWithPlans(async (call) => {
-      if (call.path.endsWith('/permission-start')) {
-        return { plan: { ...makePlanRecord('plan-a'), state: 'started' } };
-      }
+      if (call.path.endsWith('/permission-preview?manager=work')) return { permissions };
+      if (call.path.endsWith('/permission-start?manager=work')) return { plan: { ...makePlanRecord('plan-a'), state: 'started' } };
       return {};
     });
+    assert.equal(await feed.previewPlanPermissions('plan-a'), true);
+    repository.calls.length = 0;
+    return { feed, repository };
+  }
+
+  // Valid confirmed row [0] -> emitted on permission-start
+  {
+    const { feed, repository } = await reviewed(validSnapshot);
     feed.setPlanOwnerConfirmed('plan-a', 0, 'rev-a');
     const ok = await feed.startPlan('plan-a', false, undefined, '', validSnapshot, false, [0]);
     assert.equal(ok, true);
-    const startCall = repository.calls.find((c) => c.path.endsWith('/permission-start'));
+    const startCall = repository.calls.find((c) => c.path.endsWith('/permission-start?manager=work'));
     assert.ok(startCall, 'expected permission-start POST');
     assert.equal(startCall.method, 'POST');
     assert.deepEqual(startCall.body.confirm_unverified, [0]);
@@ -444,42 +450,35 @@ test('Wave 80 (W80-R1-F02): startPlan validates confirm_unverified boundary and 
 
   // Duplicate valid index [0, 0] -> deduplicated to [0]
   {
-    const { feed, repository } = await openFeedWithPlans(async (call) => {
-      if (call.path.endsWith('/permission-start')) {
-        return { plan: { ...makePlanRecord('plan-a'), state: 'started' } };
-      }
-      return {};
-    });
+    const { feed, repository } = await reviewed(validSnapshot);
     feed.setPlanOwnerConfirmed('plan-a', 0, 'rev-a');
     assert.equal(await feed.startPlan('plan-a', false, undefined, '', validSnapshot, false, [0, 0]), true);
-    const startCall = repository.calls.find((c) => c.path.endsWith('/permission-start'));
+    const startCall = repository.calls.find((c) => c.path.endsWith('/permission-start?manager=work'));
     assert.deepEqual(startCall.body.confirm_unverified, [0]);
   }
 
   // Empty array [] and undefined -> confirm_unverified key omitted completely
   for (const arg of [[], undefined]) {
-    const { feed, repository } = await openFeedWithPlans(async (call) => {
-      if (call.path.endsWith('/permission-start')) {
-        return { plan: { ...makePlanRecord('plan-a'), state: 'started' } };
-      }
-      return {};
-    });
+    const { feed, repository } = await reviewed(validSnapshot);
     assert.equal(await feed.startPlan('plan-a', false, undefined, '', validSnapshot, false, arg), true);
-    const startCall = repository.calls.find((c) => c.path.endsWith('/permission-start'));
+    const startCall = repository.calls.find((c) => c.path.endsWith('/permission-start?manager=work'));
     assert.equal(Object.hasOwn(startCall.body, 'confirm_unverified'), false);
   }
 
-  // Legacy non-permission start (feature off or no snapshot) -> confirm_unverified omitted
+  // A legacy Hub may start only an explicit legacy request, never a dropped permission review.
   {
     const { feed, repository } = await openFeedWithPlans(async (call) => {
-      if (call.path.endsWith('/start')) {
+      if (call.path.endsWith('/start?manager=work')) {
         return { plan: { ...makePlanRecord('plan-a'), state: 'started' } };
       }
       return {};
     }, { features: [] });
     feed.setPlanOwnerConfirmed('plan-a', 0, 'rev-a');
-    assert.equal(await feed.startPlan('plan-a', false, undefined, '', validSnapshot, false, [0]), true);
-    const startCall = repository.calls.find((c) => c.path.endsWith('/start'));
+    assert.equal(await feed.startPlan('plan-a', false, undefined, '', validSnapshot, false, [0]), false);
+    assert.equal(feed.planActionError('plan-a'), 'request_updated');
+    assert.equal(repository.calls.length, 0);
+    assert.equal(await feed.startPlan('plan-a'), true);
+    const startCall = repository.calls.find((c) => c.path.endsWith('/start?manager=work'));
     assert.ok(startCall, 'expected legacy /start POST');
     assert.equal(Object.hasOwn(startCall.body, 'confirm_unverified'), false);
   }
@@ -503,7 +502,7 @@ test('Wave 80 (W80-R1-F02): startPlan validates confirm_unverified boundary and 
     ['string index', validSnapshot, 'rev-a', ['0']]
   ];
   for (const [label, snapshot, storedRev, indices] of invalidCases) {
-    const { feed, repository } = await openFeedWithPlans();
+    const { feed, repository } = await reviewed(snapshot);
     feed.setPlanOwnerConfirmed('plan-a', 0, storedRev);
     const ok = await feed.startPlan('plan-a', false, undefined, '', snapshot, false, indices);
     assert.equal(ok, false, `${label}: startPlan must fail closed`);
@@ -663,28 +662,23 @@ test('Wave 80b: pinned task-tray Start routes through permission-start, ready-on
     return { footer, start: () => render()['tray.plan.start'] };
   }
 
-  // 1) Multi-task plan: row 0 unverified owner_confirmable, row 1 ready (before and after confirming row 0)
-  for (const confirmFirst of [false, true]) {
+  async function previewTrayPlan(permissions, readyCount, override = false) {
     const { feed, repository } = await openFeedWithPlans(async (call) => {
-      if (call.path.endsWith('/permission-start')) {
-        return { plan: { ...twoTaskPlan, state: 'started' } };
-      }
-      if (call.path.endsWith('/permission-preview')) {
-        return {
-          permissions: [unverifiedPerm({ revision: 'rev-a' }), readyRow()],
-          ready_count: 1,
-          blocked_count: 1
-        };
+      if (call.path.endsWith('/permission-start?manager=work')) return { plan: { ...twoTaskPlan, state: 'started' } };
+      if (call.path.endsWith('/permission-preview?manager=work')) {
+        return { permissions, ready_count: readyCount, blocked_count: permissions.length - readyCount };
       }
       return {};
     }, { plans: [twoTaskPlan] });
-    feed.planPermissionPreviews = {
-      'plan-a': {
-        permissions: [unverifiedPerm({ revision: 'rev-a' }), readyRow()],
-        ready_count: 1,
-        blocked_count: 1
-      }
-    };
+    if (override) feed.planPermissionOverrides = { 'plan-a': { '1': 'auto' } };
+    assert.equal(await feed.previewPlanPermissions('plan-a', feed.planPermissionTaskEdits('plan-a')), true);
+    repository.calls.length = 0;
+    return { feed, repository };
+  }
+
+  // 1) Multi-task plan: row 0 unverified owner_confirmable, row 1 ready (before and after confirming row 0)
+  for (const confirmFirst of [false, true]) {
+    const { feed, repository } = await previewTrayPlan([unverifiedPerm({ revision: 'rev-a' }), readyRow()], 1, confirmFirst);
     const entry = {
       id: 'plan-a',
       kind: 'plan',
@@ -695,7 +689,6 @@ test('Wave 80b: pinned task-tray Start routes through permission-start, ready-on
     const { footer, start } = makeTray(feed, entry);
     if (confirmFirst) {
       feed.setPlanOwnerConfirmed('plan-a', 0, 'rev-a');
-      feed.planPermissionOverrides = { 'plan-a': { '1': 'auto' } };
       assert.equal(footer.trayPlanAllBlocked(entry), false);
       assert.equal(start().isEnabled, true);
       assert.equal(start().label, 'Start 2 tasks');
@@ -708,7 +701,7 @@ test('Wave 80b: pinned task-tray Start routes through permission-start, ready-on
     start().tap();
     assert.equal(tracker.count(), 1);
     await tracker.waitAll();
-    const startCall = repository.calls.find((c) => c.path.endsWith('/permission-start'));
+    const startCall = repository.calls.find((c) => c.path.endsWith('/permission-start?manager=work'));
     assert.ok(startCall, `confirmFirst=${confirmFirst}: expected POST /permission-start`);
     assert.equal(startCall.method, 'POST');
     assert.equal(startCall.body.permissions.length, 2);
@@ -724,19 +717,7 @@ test('Wave 80b: pinned task-tray Start routes through permission-start, ready-on
 
   // 2) All-blocked multi-task unverified plan (before, stale revision, and after confirming row 0)
   {
-    const { feed, repository } = await openFeedWithPlans(async (call) => {
-      if (call.path.endsWith('/permission-start')) {
-        return { plan: { ...twoTaskPlan, state: 'started' } };
-      }
-      return {};
-    }, { plans: [twoTaskPlan] });
-    feed.planPermissionPreviews = {
-      'plan-a': {
-        permissions: [unverifiedPerm({ revision: 'rev-a' }), unverifiedPerm({ revision: 'rev-b' })],
-        ready_count: 0,
-        blocked_count: 2
-      }
-    };
+    const { feed, repository } = await previewTrayPlan([unverifiedPerm({ revision: 'rev-a' }), unverifiedPerm({ revision: 'rev-b' })], 0);
     const entry = {
       id: 'plan-a',
       kind: 'plan',
@@ -767,7 +748,7 @@ test('Wave 80b: pinned task-tray Start routes through permission-start, ready-on
     start().tap();
     assert.equal(tracker.count(), 1);
     await tracker.waitAll();
-    const startCall = repository.calls.find((c) => c.path.endsWith('/permission-start'));
+    const startCall = repository.calls.find((c) => c.path.endsWith('/permission-start?manager=work'));
     assert.ok(startCall, 'expected POST /permission-start after confirming row 0');
     assert.equal(startCall.body.start_ready_only, true);
     assert.deepEqual(startCall.body.confirm_unverified, [0]);
@@ -775,19 +756,7 @@ test('Wave 80b: pinned task-tray Start routes through permission-start, ready-on
 
   // 2b) Partial-ready plan with stale confirmation omits confirm_unverified while ready task starts
   {
-    const { feed, repository } = await openFeedWithPlans(async (call) => {
-      if (call.path.endsWith('/permission-start')) {
-        return { plan: { ...twoTaskPlan, state: 'started' } };
-      }
-      return {};
-    }, { plans: [twoTaskPlan] });
-    feed.planPermissionPreviews = {
-      'plan-a': {
-        permissions: [unverifiedPerm({ revision: 'rev-b' }), readyRow()],
-        ready_count: 1,
-        blocked_count: 1
-      }
-    };
+    const { feed, repository } = await previewTrayPlan([unverifiedPerm({ revision: 'rev-b' }), readyRow()], 1);
     feed.setPlanOwnerConfirmed('plan-a', 0, 'rev-a');
     const entry = { id: 'plan-a', kind: 'plan', bucket: 'needs', data: twoTaskPlan, key: () => 'plan:plan-a' };
     const { footer, start } = makeTray(feed, entry);
@@ -798,7 +767,7 @@ test('Wave 80b: pinned task-tray Start routes through permission-start, ready-on
     start().tap();
     assert.equal(tracker.count(), 1);
     await tracker.waitAll();
-    const startCall = repository.calls.find((c) => c.path.endsWith('/permission-start'));
+    const startCall = repository.calls.find((c) => c.path.endsWith('/permission-start?manager=work'));
     assert.ok(startCall);
     assert.equal(startCall.body.start_ready_only, true);
     assert.equal(Object.hasOwn(startCall.body, 'confirm_unverified'), false);
@@ -834,7 +803,7 @@ test('Wave 80b: pinned task-tray Start routes through permission-start, ready-on
   // 4) Legacy hub (no permissions.task-plan-preview feature) uses legacy /start without permissions or confirm_unverified
   {
     const { feed, repository } = await openFeedWithPlans(async (call) => {
-      if (call.path.endsWith('/start')) {
+      if (call.path.endsWith('/start?manager=work')) {
         return { plan: { ...twoTaskPlan, state: 'started' } };
       }
       return {};
@@ -853,7 +822,7 @@ test('Wave 80b: pinned task-tray Start routes through permission-start, ready-on
     start().tap();
     assert.equal(tracker.count(), 1);
     await tracker.waitAll();
-    const startCall = repository.calls.find((c) => c.path.endsWith('/start'));
+    const startCall = repository.calls.find((c) => c.path.endsWith('/start?manager=work'));
     assert.ok(startCall, 'legacy hub must call POST /start');
     assert.equal(Object.hasOwn(startCall.body, 'permissions'), false);
     assert.equal(Object.hasOwn(startCall.body, 'confirm_unverified'), false);

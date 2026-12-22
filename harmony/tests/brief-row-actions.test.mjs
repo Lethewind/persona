@@ -5,7 +5,7 @@ import { registerHooks, stripTypeScriptTypes } from 'node:module';
 
 registerHooks({
   resolve(specifier, context, next) {
-    if (context.parentURL?.endsWith('.ets') && ['../core/ChatDiagnostics', '../core/OutboundSenders', '../core/SurfaceStream', '../core/DecisionEvidenceState', '../core/ViewExpr', '../core/FeedTailProtocol'].includes(specifier)) {
+    if (context.parentURL?.endsWith('.ets') && ['../core/ChatDiagnostics', '../core/OutboundSenders', '../core/SurfaceStream', '../core/DecisionEvidenceState', '../core/ViewExpr', '../core/FeedTailProtocol', '../core/ExecutionPermission'].includes(specifier)) {
       return {url:new URL(specifier+'.ts',context.parentURL).href,shortCircuit:true};
     }
     if (context.parentURL?.endsWith('.ets') && specifier.startsWith('.')) {

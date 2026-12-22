@@ -369,7 +369,7 @@ The node supplies live session, terminal and path policy to [local workspace ope
 One node shares its fetch queue and mirror coordination across preparation, inventory and cleanup. Reclaim checks the
 receipt, physical identity, live uses and shared store locks before deleting anything. The assistant uses the parent
 workspace package for contracts. The hub reads [preview frames](../../server/internal/preview/frame.go) while
-[the local browser host](../../server/internal/preview/local/) owns the browser process, streams and idle timer.
+[the local browser host](../../server/internal/node/preview/local/) owns the browser process, streams and idle timer.
 Disconnecting retires the host and leaves the profile in place.
 
 ### Sandboxes and capability profiles

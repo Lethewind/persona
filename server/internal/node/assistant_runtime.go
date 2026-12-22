@@ -701,6 +701,9 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 			turn["mode"] = m
 		}
 	}
+	if main && isAgy && id != "" {
+		h.writeSandboxed.Store(id, writeProfile.Sandboxed())
+	}
 	originStateChanged := !deferOriginPersist && (st.Origin != origin || st.OriginKnown != originKnown)
 	if startedNew || !known || !st.RuntimeAssistant || st.IsMain != main || st.Launcher != launcher || st.Cwd != cwd || hasInput && st.TaskExecution != strict || (remote && !wasRemote) || originStateChanged || (isGuest && (st.Guest == nil || st.GuestKind == "")) {
 		if st.StartedAt.IsZero() {

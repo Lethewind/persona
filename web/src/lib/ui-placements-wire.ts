@@ -207,6 +207,164 @@ export interface UIPlacementLayout {
   revision: UIPlacementRevision;
   baseline: UIPlacementBucket[];
   overrides: UIPlacementBucket[];
+  /** Optional timeline scene. Present only for an explicitly timeline-negotiated read; older clients omit it. */
+  timeline?: UIPlacementTimelineSection;
+}
+
+/**
+ * A configurable timeline class. protected and unknown are intentionally absent: hard-locked and unrecognized entries
+ * can never be placed by this resource.
+ */
+export type UIPlacementTimelineClassID = "supervision" | "conversation_relay" | "patrol_followup" | "scheduled_task" | "settled_dispatch" | "settled_approval" | "inbox_auto_forward" | "extension_info" | "task_done_notice" | "auto_rollover" | "today_briefing" | "active_task_card" | "answered_receipt" | "draft_suggestion" | "dynamic_view_report" | "compaction_recap" | "mode_change" | "device_handoff";
+export const UIPLACEMENT_TIMELINE_CLASS_IDS: readonly UIPlacementTimelineClassID[] = ["supervision", "conversation_relay", "patrol_followup", "scheduled_task", "settled_dispatch", "settled_approval", "inbox_auto_forward", "extension_info", "task_done_notice", "auto_rollover", "today_briefing", "active_task_card", "answered_receipt", "draft_suggestion", "dynamic_view_report", "compaction_recap", "mode_change", "device_handoff"];
+
+/** A UIPlacementTimelineClassID this app does not know, kept as it came. */
+export interface UnknownUIPlacementTimelineClassID {
+  unknown: string;
+}
+
+/** A raw UIPlacementTimelineClassID: one this app knows, or UnknownUIPlacementTimelineClassID with the raw value. */
+export function parseUIPlacementTimelineClassID(raw: string): UIPlacementTimelineClassID | UnknownUIPlacementTimelineClassID {
+  const known = UIPLACEMENT_TIMELINE_CLASS_IDS.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownUIPlacementTimelineClassID = { unknown: raw };
+  return unknown;
+}
+
+export type UIPlacementTimelinePosition = "inside" | "outside";
+export const UIPLACEMENT_TIMELINE_POSITIONS: readonly UIPlacementTimelinePosition[] = ["inside", "outside"];
+
+/** A UIPlacementTimelinePosition this app does not know, kept as it came. */
+export interface UnknownUIPlacementTimelinePosition {
+  unknown: string;
+}
+
+/** A raw UIPlacementTimelinePosition: one this app knows, or UnknownUIPlacementTimelinePosition with the raw value. */
+export function parseUIPlacementTimelinePosition(raw: string): UIPlacementTimelinePosition | UnknownUIPlacementTimelinePosition {
+  const known = UIPLACEMENT_TIMELINE_POSITIONS.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownUIPlacementTimelinePosition = { unknown: raw };
+  return unknown;
+}
+
+export type UIPlacementTimelineDisclosure = "collapsed" | "expanded";
+export const UIPLACEMENT_TIMELINE_DISCLOSURES: readonly UIPlacementTimelineDisclosure[] = ["collapsed", "expanded"];
+
+/** A UIPlacementTimelineDisclosure this app does not know, kept as it came. */
+export interface UnknownUIPlacementTimelineDisclosure {
+  unknown: string;
+}
+
+/** A raw UIPlacementTimelineDisclosure: one this app knows, or UnknownUIPlacementTimelineDisclosure with the raw value. */
+export function parseUIPlacementTimelineDisclosure(raw: string): UIPlacementTimelineDisclosure | UnknownUIPlacementTimelineDisclosure {
+  const known = UIPLACEMENT_TIMELINE_DISCLOSURES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownUIPlacementTimelineDisclosure = { unknown: raw };
+  return unknown;
+}
+
+export type UIPlacementTimelineGrouping = "adjacent" | "same_class" | "single";
+export const UIPLACEMENT_TIMELINE_GROUPINGS: readonly UIPlacementTimelineGrouping[] = ["adjacent", "same_class", "single"];
+
+/** A UIPlacementTimelineGrouping this app does not know, kept as it came. */
+export interface UnknownUIPlacementTimelineGrouping {
+  unknown: string;
+}
+
+/** A raw UIPlacementTimelineGrouping: one this app knows, or UnknownUIPlacementTimelineGrouping with the raw value. */
+export function parseUIPlacementTimelineGrouping(raw: string): UIPlacementTimelineGrouping | UnknownUIPlacementTimelineGrouping {
+  const known = UIPLACEMENT_TIMELINE_GROUPINGS.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownUIPlacementTimelineGrouping = { unknown: raw };
+  return unknown;
+}
+
+export type UIPlacementTimelineStyle = "compact" | "card";
+export const UIPLACEMENT_TIMELINE_STYLES: readonly UIPlacementTimelineStyle[] = ["compact", "card"];
+
+/** A UIPlacementTimelineStyle this app does not know, kept as it came. */
+export interface UnknownUIPlacementTimelineStyle {
+  unknown: string;
+}
+
+/** A raw UIPlacementTimelineStyle: one this app knows, or UnknownUIPlacementTimelineStyle with the raw value. */
+export function parseUIPlacementTimelineStyle(raw: string): UIPlacementTimelineStyle | UnknownUIPlacementTimelineStyle {
+  const known = UIPLACEMENT_TIMELINE_STYLES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownUIPlacementTimelineStyle = { unknown: raw };
+  return unknown;
+}
+
+export type UIPlacementTimelineLeaf = "position" | "initial_disclosure" | "grouping" | "style";
+export const UIPLACEMENT_TIMELINE_LEAFS: readonly UIPlacementTimelineLeaf[] = ["position", "initial_disclosure", "grouping", "style"];
+
+/** A UIPlacementTimelineLeaf this app does not know, kept as it came. */
+export interface UnknownUIPlacementTimelineLeaf {
+  unknown: string;
+}
+
+/** A raw UIPlacementTimelineLeaf: one this app knows, or UnknownUIPlacementTimelineLeaf with the raw value. */
+export function parseUIPlacementTimelineLeaf(raw: string): UIPlacementTimelineLeaf | UnknownUIPlacementTimelineLeaf {
+  const known = UIPLACEMENT_TIMELINE_LEAFS.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownUIPlacementTimelineLeaf = { unknown: raw };
+  return unknown;
+}
+
+export interface UIPlacementTimelineEntry {
+  class_id: UIPlacementTimelineClassID;
+  position?: UIPlacementTimelinePosition;
+}
+
+/**
+ * One timeline scope layer. Every omitted leaf inherits independently through global, form factor and client scope.
+ */
+export interface UIPlacementTimelineBucket {
+  scope: UIPlacementScope;
+  entries?: UIPlacementTimelineEntry[];
+  initial_disclosure?: UIPlacementTimelineDisclosure;
+  grouping?: UIPlacementTimelineGrouping;
+  style?: UIPlacementTimelineStyle;
+}
+
+/**
+ * The accepted timeline baseline and explicit overrides stored in the same owner row and revision as the conversation
+ * layout. adopted is false until the first baseline adoption.
+ */
+export interface UIPlacementTimelineSection {
+  adopted?: boolean;
+  baseline: UIPlacementTimelineBucket[];
+  overrides: UIPlacementTimelineBucket[];
+}
+
+export interface UIPlacementTimelineCatalogEntry {
+  class_id: UIPlacementTimelineClassID;
+  hosts: string[];
+  default_position: UIPlacementTimelinePosition;
+}
+
+/**
+ * Timeline classes, hosts and scene choices offered by this owner. The whole member contributes to the recommendation
+ * digest.
+ */
+export interface UIPlacementTimelineRecommendation {
+  catalog: UIPlacementTimelineCatalogEntry[];
+  baseline: UIPlacementTimelineBucket[];
+  disclosures: UIPlacementTimelineDisclosure[];
+  groupings: UIPlacementTimelineGrouping[];
+  styles: UIPlacementTimelineStyle[];
 }
 
 /**
@@ -263,6 +421,10 @@ export interface UIPlacementRecommendation {
    * assistant-private owner; older clients ignore the member.
    */
   presets?: UIPlacementPreset[];
+  /**
+   * Present only when the client explicitly negotiates ui_placements_timeline_v1. This member participates in digest.
+   */
+  timeline?: UIPlacementTimelineRecommendation;
 }
 
 export interface UIPlacementTarget {
@@ -312,8 +474,12 @@ export type UIPlacementOp =
   | UIPlacementSetIndent
   | UIPlacementClearOverride
   | UIPlacementAdoptRecommendation
+  | UIPlacementAdoptTimelineBaseline
+  | UIPlacementSetTimelinePosition
+  | UIPlacementSetTimelineScene
+  | UIPlacementClearTimelineOverride
   | UIPlacementUndoGroupedAdoption;
-export const UIPLACEMENT_OP_OPS = ["set_visibility", "move_before", "set_limit", "set_variant", "set_slot", "set_entry_variant", "set_indent", "clear_override", "adopt_recommendation", "undo_grouped_adoption"] as const;
+export const UIPLACEMENT_OP_OPS = ["set_visibility", "move_before", "set_limit", "set_variant", "set_slot", "set_entry_variant", "set_indent", "clear_override", "adopt_recommendation", "adopt_timeline_baseline", "set_timeline_position", "set_timeline_scene", "clear_timeline_override", "undo_grouped_adoption"] as const;
 
 /**
  * Set visibility on an accepted entry. A newly available binding can be added by confirming it in an adoption.
@@ -394,6 +560,50 @@ export interface UIPlacementAdoptRecommendation {
 export interface UIPlacementUndoGroupedAdoption {
   op: "undo_grouped_adoption";
   revision: UIPlacementRevision;
+}
+
+/**
+ * Set one registered class's position in a timeline scope. protected, unknown and unregistered class IDs reject the
+ * whole batch.
+ */
+export interface UIPlacementSetTimelinePosition {
+  op: "set_timeline_position";
+  scope: UIPlacementScope;
+  class_id: UIPlacementTimelineClassID;
+  position: UIPlacementTimelinePosition;
+}
+
+/**
+ * Set only the supplied scene leaves in one timeline scope. At least one of initial_disclosure, grouping or style is
+ * required.
+ */
+export interface UIPlacementSetTimelineScene {
+  op: "set_timeline_scene";
+  scope: UIPlacementScope;
+  initial_disclosure?: UIPlacementTimelineDisclosure;
+  grouping?: UIPlacementTimelineGrouping;
+  style?: UIPlacementTimelineStyle;
+}
+
+/**
+ * Clear one timeline override leaf. position requires class_id; the scene leaves forbid it.
+ */
+export interface UIPlacementClearTimelineOverride {
+  op: "clear_timeline_override";
+  scope: UIPlacementScope;
+  leaf: UIPlacementTimelineLeaf;
+  class_id?: UIPlacementTimelineClassID;
+}
+
+/**
+ * Adopt the previewed timeline baseline under the supplied revision and recommendation digest. The first adoption
+ * seeds the legacy fold decision once; later adoptions never read or write that profile value. The whole pre-image
+ * participates in the same protected undo as grouped recommendation adoption.
+ */
+export interface UIPlacementAdoptTimelineBaseline {
+  op: "adopt_timeline_baseline";
+  revision: UIPlacementRevision;
+  recommendation_digest: string;
 }
 
 export interface UIPlacementPatch {

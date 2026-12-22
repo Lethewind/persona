@@ -139,9 +139,10 @@ test('2. Row preview, ProjectAgent, AgentDirectoryRowContent, and Conversation r
   const convSrc = readEts('components/Conversation.ets');
   assert.ok(convSrc.split('\n').length < 7050, `Conversation.ets line count ${convSrc.split('\n').length} >= 7050`);
   assert.match(readEts('models/ConversationMessages.ets'), /isCodexWaitingSession\(row\.data\(\), row\.state\)/);
-  assert.match(convSrc, /codex_first_message_placeholder/);
-  assert.match(convSrc, /composerPlaceholder\(\):string\s*\{[^}]*this\.model\.selected\.kind\s*===\s*'conversation'\) return tr\('chat_ask_persona'\)[\s\S]*if \(this\.messages\.isCodexWaiting\(\)\)/);
-  assert.match(convSrc, /supportsImagePaste:\s*!this\.model\.agentInputNotice\(\)\s*&&\s*!this\.messages\.isCodexWaiting\(\)\s*&&\s*this\.composerAvailable\(\)/);
+  const dockSrc = readEts('models/ConversationDecisionDockModel.ets');
+  assert.match(dockSrc, /codex_first_message_placeholder/);
+  assert.match(dockSrc, /composerPlaceholder\(\):string\s*\{[^}]*this\.model\.selected\.kind\s*===\s*'conversation'\) return tr\('chat_ask_persona'\)[\s\S]*if \(this\.messages\.isCodexWaiting\(\)\)/);
+  assert.match(dockSrc, /supportsImagePaste:\s*!this\.model\.agentInputNotice\(\)\s*&&\s*!this\.messages\.isCodexWaiting\(\)\s*&&\s*this\.composerAvailable\(\)/);
   assert.match(convSrc, /isCodexWaiting:\s*\(\): boolean => this\.messages\.isCodexWaiting\(\)/);
   const transcriptSrc = readEts('components/ConversationTranscriptList.ets');
   const transcriptStart = transcriptSrc.indexOf('@Builder transcriptList()');
@@ -189,9 +190,9 @@ test('3. Inline Paste trailing capsule keeps placeholder at leading edge, clears
   assert.match(slotSrc, /\.hitTestBehavior\(HitTestMode\.Transparent\)/);
 
   const convSrc = readEts('components/Conversation.ets');
-  assert.match(convSrc, /ConversationComposerPasteSlot\(\{[\s\S]*placeholder:\s*this\.composerPlaceholder\(\)[\s\S]*reduceMotion:\s*this\.environment\.reduceMotion/);
-  assert.match(convSrc, /right:\s*Tokens\.inset\s*\+\s*\(this\.hasInlineDraftExpand\(\)\s*\?\s*this\.restingSize\.target\s*:\s*0\)/);
-  assert.match(convSrc, /composerPinned\('core\/composer\.expand'\) && this\.offersDraftEditor\(\)/);
+  assert.match(convSrc, /ConversationComposerPasteSlot\(\{[\s\S]*placeholder:\s*this\.dock\.composerPlaceholder\(\)[\s\S]*reduceMotion:\s*this\.environment\.reduceMotion/);
+  assert.match(convSrc, /right:\s*Tokens\.inset\s*\+\s*\(this\.dock\.hasInlineDraftExpand\(\)\s*\?\s*this\.dock\.restingSize\.target\s*:\s*0\)/);
+  assert.match(readEts('models/ConversationDecisionDockModel.ets'), /composerPinned\('core\/composer\.expand'\) && this\.offersDraftEditor\(\)/);
 });
 
 test('4. Composer compaction status pill resolves running, recent done, dismissible failed, ReduceMotion, and 44vp close hit target', () => {

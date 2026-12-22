@@ -10,7 +10,10 @@ import (
 )
 
 // decoder keeps the first failure so aggregate constructors only receive validated parts.
-type decoder struct{ err error }
+type decoder struct {
+	err          error
+	timelineSeed uiplacements.TimelineSeed
+}
 
 func read[T any](d *decoder, value outcome.Of[T, uiplacements.Fail]) T {
 	parsed, failure := outcome.Unpack(value)
@@ -168,7 +171,15 @@ func readRecommendation(w assistantwire.UIPlacementRecommendation) (rec uiplacem
 	if d.err != nil {
 		return rec, d.err
 	}
-	return uiplacements.NewRecommendation(digest, baseline, catalog), nil
+	recommendation := uiplacements.NewRecommendation(digest, baseline, catalog)
+	if w.Timeline != nil {
+		timeline, err := recommendationTimelineDomain(w.Timeline)
+		if err != nil {
+			return rec, err
+		}
+		recommendation = recommendation.WithTimeline(timeline)
+	}
+	return recommendation, nil
 }
 
 func choiceList[Wire, Value any](items []Wire, parse func(Wire) Value) []Value {
@@ -219,6 +230,43 @@ func (d *decoder) command(w assistantwire.UIPlacementOp) uiplacements.Command {
 			confirmed = append(confirmed, uiplacements.NewConfirmation(d.target(confirmation.Target), uiplacements.ParseLeaf(string(confirmation.Leaf))))
 		}
 		return uiplacements.NewAdoption(revision, digest, confirmed)
+	}
+	if w.Op == assistantwire.UIPlacementOpAdoptTimelineBaseline {
+		revision := read(d, uiplacements.ParseRevision(w.Revision.String()))
+		digest := read(d, uiplacements.ParseDigest(w.RecommendationDigest))
+		return uiplacements.NewAdoptTimelineBaseline(revision, digest, d.timelineSeed)
+	}
+	switch w.Op {
+	case assistantwire.UIPlacementOpSetTimelinePosition:
+		class := read(d, uiplacements.ParseTimelineClass(string(w.ClassID)))
+		position := read(d, uiplacements.ParseTimelinePosition(string(w.Position)))
+		return uiplacements.NewSetTimelinePosition(uiplacements.ParseScope(w.Scope.String()), class, position)
+	case assistantwire.UIPlacementOpSetTimelineScene:
+		disclosure := opt.None[uiplacements.Label]()
+		if w.InitialDisclosure != "" {
+			disclosure = opt.Some(read(d, uiplacements.ParseTimelineDisclosure(string(w.InitialDisclosure))))
+		}
+		grouping := opt.None[uiplacements.Label]()
+		if w.Grouping != "" {
+			grouping = opt.Some(read(d, uiplacements.ParseTimelineGrouping(string(w.Grouping))))
+		}
+		style := opt.None[uiplacements.Label]()
+		if w.Style != "" {
+			style = opt.Some(read(d, uiplacements.ParseTimelineStyle(string(w.Style))))
+		}
+		scene := uiplacements.NewTimelineScene(disclosure, grouping, style)
+		return uiplacements.NewSetTimelineScene(uiplacements.ParseScope(w.Scope.String()), scene)
+	case assistantwire.UIPlacementOpClearTimelineOverride:
+		class := opt.None[uiplacements.Label]()
+		if w.ClassID != "" {
+			class = opt.Some(read(d, uiplacements.ParseTimelineClass(string(w.ClassID))))
+		}
+		leaf := ""
+		if w.TimelineLeaf != nil {
+			leaf = string(*w.TimelineLeaf)
+		}
+		return uiplacements.NewClearTimelineOverride(
+			uiplacements.ParseScope(w.Scope.String()), uiplacements.ParseLabel(leaf), class)
 	}
 	if w.Target == nil {
 		d.err = errors.New("UI placements: missing operation target")

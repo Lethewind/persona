@@ -11,7 +11,7 @@ vi.mock("./image-scale", async () => {
   return { fitPicture: (b: Blob) => imagePayload(b) };
 });
 
-import { acknowledgeLaunch, deliverLaunch, discardLaunch, launchAgent, onOpenNewAgent, openNewAgent, presetPrompt, startKeys, type AgentLaunch } from "./new-agent";
+import { acknowledgeLaunch, deliverLaunch, dismissLaunch, launchAgent, onOpenNewAgent, openNewAgent, presetPrompt, startKeys, type AgentLaunch } from "./new-agent";
 import { getState, upsertSession } from "./store";
 import { navigate } from "./router";
 import { pickAttachment } from "./attachments";
@@ -553,11 +553,11 @@ describe("丢弃失败的启动", () => {
     const creating: AgentLaunch = { ...failed, id: "local-creating", phase: "creating", error: undefined };
     getState().launches[failed.id] = failed;
     getState().launches[creating.id] = creating;
-    discardLaunch(failed.id);
+    dismissLaunch(failed.id);
     expect(getState().launches[failed.id]).toBeUndefined();
-    discardLaunch(creating.id);
+    dismissLaunch(creating.id);
     expect(getState().launches[creating.id]).toBe(creating);
-    discardLaunch("local-missing");
+    dismissLaunch("local-missing");
     expect(Object.keys(getState().launches)).toEqual([creating.id]);
     expect(fetcher).not.toHaveBeenCalled();
   });

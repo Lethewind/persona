@@ -267,6 +267,13 @@ test('feed_full header: sent on feed reads and merged cleanly alongside closeout
   const capturedFeedCalls = [];
   const convRow = new ResourceRow('conv-1', 'Main', 'conversation');
   convRow.manager = 'work';
+  const feedRepository = {
+    owner: 'work',
+    call: async (path, method = 'GET', _body = {}, _op = '', _admit, _ack, _ok, _empty, _maxBytes, extraHeaders) => {
+      capturedFeedCalls.push({ path, method, extraHeaders });
+      return path.includes('/todos') ? { todos: [] } : { items: [], plans: {}, next_cursor: '' };
+    }
+  };
   const mockModel = {
     profile: { manager: 'work' },
     sessions: [],
@@ -275,13 +282,7 @@ test('feed_full header: sent on feed reads and merged cleanly alongside closeout
     connectionGeneration: () => 1,
     owns: (g, s) => g === 1 && s === 'hub:work',
     target: (row = convRow) => JSON.stringify(['hub:work', row.kind, row.machine, row.id]),
-    repo: () => ({
-      owner: 'work',
-      call: async (path, method = 'GET', _body = {}, _op = '', _admit, _ack, _ok, _empty, _maxBytes, extraHeaders) => {
-        capturedFeedCalls.push({ path, method, extraHeaders });
-        return path.includes('/todos') ? { todos: [] } : { items: [], plans: {}, next_cursor: '' };
-      }
-    }),
+    repo: () => feedRepository,
     observeEvents: () => () => {}
   };
   await feedModel.open(mockModel, convRow, true);

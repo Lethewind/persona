@@ -19,6 +19,9 @@ func NewRuntimeProfile(active, verified bool, generation int64, sandbox []string
 	return RuntimeProfile{active: active, generation: generation, sandbox: sandbox}
 }
 
+// Sandboxed reports whether the profile carries an active OS write sandbox prefix.
+func (p RuntimeProfile) Sandboxed() bool { return p.active && len(p.sandbox) > 0 }
+
 // ApplyRuntimeProfile merges the profile into one runtime RPC params map. The generation is sent
 // only to runtimes advertising the write-profiles capability; the sandbox is sent whenever
 // present because the active path already proved the older write-boundary capability.

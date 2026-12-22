@@ -247,7 +247,7 @@ func (p channelPorts) SaveForget(_ context.Context, id string, runs []*channel.R
 		}
 	}
 	c.st = state
-	c.bindings.invalidate(id)
+	c.bindings.Invalidate(id)
 	delete(c.lastEnded, id)
 	c.list, c.listAt = nil, time.Now()
 	return nil

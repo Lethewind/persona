@@ -666,9 +666,24 @@ export interface ConversationTopicSummary {
   version?: number;
 }
 
+export interface ContextMCPServer {
+  name: string;
+  eager_tools: number;
+  lazy_tools: number;
+  estimated_tokens: number;
+  configured_only?: boolean;
+}
+
+export interface ContextRuleSource {
+  label: string;
+  estimated_tokens: number;
+}
+
 /** Structured context window occupancy split with exact/estimated honesty marker (proto.ContextBreakdown, #12542).
  *  Omitted categories are unavailable; explicit 0 means genuinely zero. */
 export interface ContextBreakdown {
+  mcp_servers?: ContextMCPServer[];
+  rule_sources?: ContextRuleSource[];
   source: "exact" | "estimated";
   system_and_rules?: number;
   tools_and_mcp?: number;

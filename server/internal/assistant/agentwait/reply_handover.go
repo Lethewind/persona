@@ -2,6 +2,7 @@ package agentwait
 
 import (
 	"encoding/json"
+	"maps"
 	"time"
 )
 
@@ -76,10 +77,14 @@ func (b ReplyWakeHandoverBatch) WithPolicyBatches(other []ReplyWakeHandoverBatch
 // WithPolicyBatch adds one non-immediate policy and mirrors its active state for older readers when needed.
 func (b ReplyWakeHandoverBatch) WithPolicyBatch(other ReplyWakeHandoverBatch) ReplyWakeHandoverBatch {
 	if len(b.wire.Targets) == 0 && b.wire.WakeKey == "" && len(b.wire.PolicyBatches) == 0 {
-		b.wire.Targets, b.wire.LastAt, b.wire.Epoch, b.wire.WakeKey = other.wire.Targets, other.wire.LastAt, other.wire.Epoch, other.wire.WakeKey
+		b.wire.Targets = maps.Clone(other.wire.Targets)
+		b.wire.LastAt, b.wire.Epoch, b.wire.WakeKey = other.wire.LastAt, other.wire.Epoch, other.wire.WakeKey
 		b.wire.ReplyWake, b.wire.ReplyWakeInterval, b.wire.ReplyWakeDue = other.wire.ReplyWake, other.wire.ReplyWakeInterval, other.wire.ReplyWakeDue
 		b.wire.LegacyMirror = true
 	} else if b.wire.LegacyMirror {
+		if b.wire.Targets == nil && len(other.wire.Targets) > 0 {
+			b.wire.Targets = make(map[string]ReplyWakeHandoverTarget, len(other.wire.Targets))
+		}
 		for key, target := range other.wire.Targets {
 			if current, ok := b.wire.Targets[key]; !ok || target.SentAt().After(current.SentAt()) {
 				b.wire.Targets[key] = target

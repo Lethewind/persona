@@ -127,6 +127,9 @@ func (c *Component) LimitFallbackStillAllowed(ctx context.Context, current, targ
 			_, earlier := c.activeFallbackSplit(ctx, stored, managed, current.Launcher)
 			return !slices.Contains(earlier, target.Launcher), true
 		}
+		if target.Launcher == current.Launcher {
+			return fallback.AllowsSameLauncherTarget(managed, current.Launcher, current.Model, target.Model, rawConfigured), true
+		}
 		return slices.Contains(configured, target.Launcher), true
 	}
 	profiles := c.AgyProfiles(ctx, current.Machine)
@@ -153,28 +156,18 @@ func (c *Component) FallbackHasLauncher(ctx context.Context, name string, ls []p
 }
 
 func (c *Component) activeFallbackSplit(ctx context.Context, stored []StoredLauncher, managed []proto.ManagedLauncher, currentLauncher string) (suffix, earlier []string) {
+	if !slices.ContainsFunc(stored, func(l StoredLauncher) bool { return l.Kind == proto.KindFallback }) {
+		return nil, nil
+	}
+	var names []string
 	for _, pid := range []string{PurposeMain, "assistant"} {
-		b, err := c.ResolveModel(ctx, pid)
-		if err != nil {
-			continue
-		}
-		name, ok := strings.CutPrefix(b.Provider, "launcher.")
-		if !ok || !slices.ContainsFunc(stored, func(l StoredLauncher) bool { return l.Name == name && l.Kind == proto.KindFallback }) {
-			continue
-		}
-		s, e := fallback.ChainSplit(managed, name, currentLauncher)
-		for _, ln := range s {
-			if !slices.Contains(suffix, ln) {
-				suffix = append(suffix, ln)
-			}
-		}
-		for _, ln := range e {
-			if !slices.Contains(earlier, ln) {
-				earlier = append(earlier, ln)
+		if b, err := c.ResolveModel(ctx, pid); err == nil {
+			if name, ok := strings.CutPrefix(b.Provider, "launcher."); ok {
+				names = append(names, name)
 			}
 		}
 	}
-	return suffix, earlier
+	return fallback.ChainSplitAll(managed, names, currentLauncher)
 }
 
 // agyLowWaterUsed is the used share, in percent, at which an Antigravity account counts as running low: 10% or less

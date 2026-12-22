@@ -297,6 +297,332 @@ data class UIPlacementLayout(
     val revision: UIPlacementRevision = UIPlacementRevision(""),
     val baseline: List<UIPlacementBucket> = emptyList(),
     val overrides: List<UIPlacementBucket> = emptyList(),
+    /**
+     * Optional timeline scene. Present only for an explicitly timeline-negotiated read; older clients omit it.
+     */
+    val timeline: UIPlacementTimelineSection? = null,
+)
+
+/**
+ * A configurable timeline class. protected and unknown are intentionally absent: hard-locked and unrecognized entries
+ * can never be placed by this resource. A value this app does not know decodes to Unknown with the raw value, and
+ * encodes back as it came.
+ */
+@Serializable(with = UIPlacementTimelineClassIDSerializer::class)
+sealed interface UIPlacementTimelineClassID {
+    val raw: String
+
+    data object Supervision : UIPlacementTimelineClassID { override val raw: String = "supervision" }
+    data object ConversationRelay : UIPlacementTimelineClassID { override val raw: String = "conversation_relay" }
+    data object PatrolFollowup : UIPlacementTimelineClassID { override val raw: String = "patrol_followup" }
+    data object ScheduledTask : UIPlacementTimelineClassID { override val raw: String = "scheduled_task" }
+    data object SettledDispatch : UIPlacementTimelineClassID { override val raw: String = "settled_dispatch" }
+    data object SettledApproval : UIPlacementTimelineClassID { override val raw: String = "settled_approval" }
+    data object InboxAutoForward : UIPlacementTimelineClassID { override val raw: String = "inbox_auto_forward" }
+    data object ExtensionInfo : UIPlacementTimelineClassID { override val raw: String = "extension_info" }
+    data object TaskDoneNotice : UIPlacementTimelineClassID { override val raw: String = "task_done_notice" }
+    data object AutoRollover : UIPlacementTimelineClassID { override val raw: String = "auto_rollover" }
+    data object TodayBriefing : UIPlacementTimelineClassID { override val raw: String = "today_briefing" }
+    data object ActiveTaskCard : UIPlacementTimelineClassID { override val raw: String = "active_task_card" }
+    data object AnsweredReceipt : UIPlacementTimelineClassID { override val raw: String = "answered_receipt" }
+    data object DraftSuggestion : UIPlacementTimelineClassID { override val raw: String = "draft_suggestion" }
+    data object DynamicViewReport : UIPlacementTimelineClassID { override val raw: String = "dynamic_view_report" }
+    data object CompactionRecap : UIPlacementTimelineClassID { override val raw: String = "compaction_recap" }
+    data object ModeChange : UIPlacementTimelineClassID { override val raw: String = "mode_change" }
+    data object DeviceHandoff : UIPlacementTimelineClassID { override val raw: String = "device_handoff" }
+
+    /** A value this app does not know, kept as it came. */
+    data class Unknown(override val raw: String) : UIPlacementTimelineClassID
+
+    companion object {
+        val ALL: List<UIPlacementTimelineClassID> = listOf(UIPlacementTimelineClassID.Supervision, UIPlacementTimelineClassID.ConversationRelay, UIPlacementTimelineClassID.PatrolFollowup, UIPlacementTimelineClassID.ScheduledTask, UIPlacementTimelineClassID.SettledDispatch, UIPlacementTimelineClassID.SettledApproval, UIPlacementTimelineClassID.InboxAutoForward, UIPlacementTimelineClassID.ExtensionInfo, UIPlacementTimelineClassID.TaskDoneNotice, UIPlacementTimelineClassID.AutoRollover, UIPlacementTimelineClassID.TodayBriefing, UIPlacementTimelineClassID.ActiveTaskCard, UIPlacementTimelineClassID.AnsweredReceipt, UIPlacementTimelineClassID.DraftSuggestion, UIPlacementTimelineClassID.DynamicViewReport, UIPlacementTimelineClassID.CompactionRecap, UIPlacementTimelineClassID.ModeChange, UIPlacementTimelineClassID.DeviceHandoff)
+
+        fun of(raw: String): UIPlacementTimelineClassID = when (raw) {
+            "supervision" -> UIPlacementTimelineClassID.Supervision
+            "conversation_relay" -> UIPlacementTimelineClassID.ConversationRelay
+            "patrol_followup" -> UIPlacementTimelineClassID.PatrolFollowup
+            "scheduled_task" -> UIPlacementTimelineClassID.ScheduledTask
+            "settled_dispatch" -> UIPlacementTimelineClassID.SettledDispatch
+            "settled_approval" -> UIPlacementTimelineClassID.SettledApproval
+            "inbox_auto_forward" -> UIPlacementTimelineClassID.InboxAutoForward
+            "extension_info" -> UIPlacementTimelineClassID.ExtensionInfo
+            "task_done_notice" -> UIPlacementTimelineClassID.TaskDoneNotice
+            "auto_rollover" -> UIPlacementTimelineClassID.AutoRollover
+            "today_briefing" -> UIPlacementTimelineClassID.TodayBriefing
+            "active_task_card" -> UIPlacementTimelineClassID.ActiveTaskCard
+            "answered_receipt" -> UIPlacementTimelineClassID.AnsweredReceipt
+            "draft_suggestion" -> UIPlacementTimelineClassID.DraftSuggestion
+            "dynamic_view_report" -> UIPlacementTimelineClassID.DynamicViewReport
+            "compaction_recap" -> UIPlacementTimelineClassID.CompactionRecap
+            "mode_change" -> UIPlacementTimelineClassID.ModeChange
+            "device_handoff" -> UIPlacementTimelineClassID.DeviceHandoff
+            else -> UIPlacementTimelineClassID.Unknown(raw)
+        }
+    }
+}
+
+object UIPlacementTimelineClassIDSerializer : KSerializer<UIPlacementTimelineClassID> {
+    override val descriptor: SerialDescriptor = PrimitiveSerialDescriptor("persona.core.contracts.generated.UIPlacementTimelineClassID", PrimitiveKind.STRING)
+
+    override fun deserialize(decoder: Decoder): UIPlacementTimelineClassID {
+        val raw = decoder.decodeString()
+        val value = UIPlacementTimelineClassID.of(raw)
+        return value
+    }
+
+    override fun serialize(encoder: Encoder, value: UIPlacementTimelineClassID) {
+        encoder.encodeString(value.raw)
+    }
+}
+
+/**
+ * UIPlacementTimelinePosition: a closed set of values. A value this app does not know decodes to Unknown with the raw
+ * value, and encodes back as it came.
+ */
+@Serializable(with = UIPlacementTimelinePositionSerializer::class)
+sealed interface UIPlacementTimelinePosition {
+    val raw: String
+
+    data object Inside : UIPlacementTimelinePosition { override val raw: String = "inside" }
+    data object Outside : UIPlacementTimelinePosition { override val raw: String = "outside" }
+
+    /** A value this app does not know, kept as it came. */
+    data class Unknown(override val raw: String) : UIPlacementTimelinePosition
+
+    companion object {
+        val ALL: List<UIPlacementTimelinePosition> = listOf(UIPlacementTimelinePosition.Inside, UIPlacementTimelinePosition.Outside)
+
+        fun of(raw: String): UIPlacementTimelinePosition = when (raw) {
+            "inside" -> UIPlacementTimelinePosition.Inside
+            "outside" -> UIPlacementTimelinePosition.Outside
+            else -> UIPlacementTimelinePosition.Unknown(raw)
+        }
+    }
+}
+
+object UIPlacementTimelinePositionSerializer : KSerializer<UIPlacementTimelinePosition> {
+    override val descriptor: SerialDescriptor = PrimitiveSerialDescriptor("persona.core.contracts.generated.UIPlacementTimelinePosition", PrimitiveKind.STRING)
+
+    override fun deserialize(decoder: Decoder): UIPlacementTimelinePosition {
+        val raw = decoder.decodeString()
+        val value = UIPlacementTimelinePosition.of(raw)
+        return value
+    }
+
+    override fun serialize(encoder: Encoder, value: UIPlacementTimelinePosition) {
+        encoder.encodeString(value.raw)
+    }
+}
+
+/**
+ * UIPlacementTimelineDisclosure: a closed set of values. A value this app does not know decodes to Unknown with the
+ * raw value, and encodes back as it came.
+ */
+@Serializable(with = UIPlacementTimelineDisclosureSerializer::class)
+sealed interface UIPlacementTimelineDisclosure {
+    val raw: String
+
+    data object Collapsed : UIPlacementTimelineDisclosure { override val raw: String = "collapsed" }
+    data object Expanded : UIPlacementTimelineDisclosure { override val raw: String = "expanded" }
+
+    /** A value this app does not know, kept as it came. */
+    data class Unknown(override val raw: String) : UIPlacementTimelineDisclosure
+
+    companion object {
+        val ALL: List<UIPlacementTimelineDisclosure> = listOf(UIPlacementTimelineDisclosure.Collapsed, UIPlacementTimelineDisclosure.Expanded)
+
+        fun of(raw: String): UIPlacementTimelineDisclosure = when (raw) {
+            "collapsed" -> UIPlacementTimelineDisclosure.Collapsed
+            "expanded" -> UIPlacementTimelineDisclosure.Expanded
+            else -> UIPlacementTimelineDisclosure.Unknown(raw)
+        }
+    }
+}
+
+object UIPlacementTimelineDisclosureSerializer : KSerializer<UIPlacementTimelineDisclosure> {
+    override val descriptor: SerialDescriptor = PrimitiveSerialDescriptor("persona.core.contracts.generated.UIPlacementTimelineDisclosure", PrimitiveKind.STRING)
+
+    override fun deserialize(decoder: Decoder): UIPlacementTimelineDisclosure {
+        val raw = decoder.decodeString()
+        val value = UIPlacementTimelineDisclosure.of(raw)
+        return value
+    }
+
+    override fun serialize(encoder: Encoder, value: UIPlacementTimelineDisclosure) {
+        encoder.encodeString(value.raw)
+    }
+}
+
+/**
+ * UIPlacementTimelineGrouping: a closed set of values. A value this app does not know decodes to Unknown with the raw
+ * value, and encodes back as it came.
+ */
+@Serializable(with = UIPlacementTimelineGroupingSerializer::class)
+sealed interface UIPlacementTimelineGrouping {
+    val raw: String
+
+    data object Adjacent : UIPlacementTimelineGrouping { override val raw: String = "adjacent" }
+    data object SameClass : UIPlacementTimelineGrouping { override val raw: String = "same_class" }
+    data object Single : UIPlacementTimelineGrouping { override val raw: String = "single" }
+
+    /** A value this app does not know, kept as it came. */
+    data class Unknown(override val raw: String) : UIPlacementTimelineGrouping
+
+    companion object {
+        val ALL: List<UIPlacementTimelineGrouping> = listOf(UIPlacementTimelineGrouping.Adjacent, UIPlacementTimelineGrouping.SameClass, UIPlacementTimelineGrouping.Single)
+
+        fun of(raw: String): UIPlacementTimelineGrouping = when (raw) {
+            "adjacent" -> UIPlacementTimelineGrouping.Adjacent
+            "same_class" -> UIPlacementTimelineGrouping.SameClass
+            "single" -> UIPlacementTimelineGrouping.Single
+            else -> UIPlacementTimelineGrouping.Unknown(raw)
+        }
+    }
+}
+
+object UIPlacementTimelineGroupingSerializer : KSerializer<UIPlacementTimelineGrouping> {
+    override val descriptor: SerialDescriptor = PrimitiveSerialDescriptor("persona.core.contracts.generated.UIPlacementTimelineGrouping", PrimitiveKind.STRING)
+
+    override fun deserialize(decoder: Decoder): UIPlacementTimelineGrouping {
+        val raw = decoder.decodeString()
+        val value = UIPlacementTimelineGrouping.of(raw)
+        return value
+    }
+
+    override fun serialize(encoder: Encoder, value: UIPlacementTimelineGrouping) {
+        encoder.encodeString(value.raw)
+    }
+}
+
+/**
+ * UIPlacementTimelineStyle: a closed set of values. A value this app does not know decodes to Unknown with the raw
+ * value, and encodes back as it came.
+ */
+@Serializable(with = UIPlacementTimelineStyleSerializer::class)
+sealed interface UIPlacementTimelineStyle {
+    val raw: String
+
+    data object Compact : UIPlacementTimelineStyle { override val raw: String = "compact" }
+    data object Card : UIPlacementTimelineStyle { override val raw: String = "card" }
+
+    /** A value this app does not know, kept as it came. */
+    data class Unknown(override val raw: String) : UIPlacementTimelineStyle
+
+    companion object {
+        val ALL: List<UIPlacementTimelineStyle> = listOf(UIPlacementTimelineStyle.Compact, UIPlacementTimelineStyle.Card)
+
+        fun of(raw: String): UIPlacementTimelineStyle = when (raw) {
+            "compact" -> UIPlacementTimelineStyle.Compact
+            "card" -> UIPlacementTimelineStyle.Card
+            else -> UIPlacementTimelineStyle.Unknown(raw)
+        }
+    }
+}
+
+object UIPlacementTimelineStyleSerializer : KSerializer<UIPlacementTimelineStyle> {
+    override val descriptor: SerialDescriptor = PrimitiveSerialDescriptor("persona.core.contracts.generated.UIPlacementTimelineStyle", PrimitiveKind.STRING)
+
+    override fun deserialize(decoder: Decoder): UIPlacementTimelineStyle {
+        val raw = decoder.decodeString()
+        val value = UIPlacementTimelineStyle.of(raw)
+        return value
+    }
+
+    override fun serialize(encoder: Encoder, value: UIPlacementTimelineStyle) {
+        encoder.encodeString(value.raw)
+    }
+}
+
+/**
+ * UIPlacementTimelineLeaf: a closed set of values. A value this app does not know decodes to Unknown with the raw
+ * value, and encodes back as it came.
+ */
+@Serializable(with = UIPlacementTimelineLeafSerializer::class)
+sealed interface UIPlacementTimelineLeaf {
+    val raw: String
+
+    data object Position : UIPlacementTimelineLeaf { override val raw: String = "position" }
+    data object InitialDisclosure : UIPlacementTimelineLeaf { override val raw: String = "initial_disclosure" }
+    data object Grouping : UIPlacementTimelineLeaf { override val raw: String = "grouping" }
+    data object Style : UIPlacementTimelineLeaf { override val raw: String = "style" }
+
+    /** A value this app does not know, kept as it came. */
+    data class Unknown(override val raw: String) : UIPlacementTimelineLeaf
+
+    companion object {
+        val ALL: List<UIPlacementTimelineLeaf> = listOf(UIPlacementTimelineLeaf.Position, UIPlacementTimelineLeaf.InitialDisclosure, UIPlacementTimelineLeaf.Grouping, UIPlacementTimelineLeaf.Style)
+
+        fun of(raw: String): UIPlacementTimelineLeaf = when (raw) {
+            "position" -> UIPlacementTimelineLeaf.Position
+            "initial_disclosure" -> UIPlacementTimelineLeaf.InitialDisclosure
+            "grouping" -> UIPlacementTimelineLeaf.Grouping
+            "style" -> UIPlacementTimelineLeaf.Style
+            else -> UIPlacementTimelineLeaf.Unknown(raw)
+        }
+    }
+}
+
+object UIPlacementTimelineLeafSerializer : KSerializer<UIPlacementTimelineLeaf> {
+    override val descriptor: SerialDescriptor = PrimitiveSerialDescriptor("persona.core.contracts.generated.UIPlacementTimelineLeaf", PrimitiveKind.STRING)
+
+    override fun deserialize(decoder: Decoder): UIPlacementTimelineLeaf {
+        val raw = decoder.decodeString()
+        val value = UIPlacementTimelineLeaf.of(raw)
+        return value
+    }
+
+    override fun serialize(encoder: Encoder, value: UIPlacementTimelineLeaf) {
+        encoder.encodeString(value.raw)
+    }
+}
+
+@Serializable
+data class UIPlacementTimelineEntry(
+    @SerialName("class_id") val classId: UIPlacementTimelineClassID = UIPlacementTimelineClassID.Unknown(""),
+    val position: UIPlacementTimelinePosition? = null,
+)
+
+/**
+ * One timeline scope layer. Every omitted leaf inherits independently through global, form factor and client scope.
+ */
+@Serializable
+data class UIPlacementTimelineBucket(
+    val scope: UIPlacementScope = UIPlacementScope(""),
+    val entries: List<UIPlacementTimelineEntry>? = null,
+    @SerialName("initial_disclosure") val initialDisclosure: UIPlacementTimelineDisclosure? = null,
+    val grouping: UIPlacementTimelineGrouping? = null,
+    val style: UIPlacementTimelineStyle? = null,
+)
+
+/**
+ * The accepted timeline baseline and explicit overrides stored in the same owner row and revision as the conversation
+ * layout. adopted is false until the first baseline adoption.
+ */
+@Serializable
+data class UIPlacementTimelineSection(
+    val adopted: Boolean? = null,
+    val baseline: List<UIPlacementTimelineBucket> = emptyList(),
+    val overrides: List<UIPlacementTimelineBucket> = emptyList(),
+)
+
+@Serializable
+data class UIPlacementTimelineCatalogEntry(
+    @SerialName("class_id") val classId: UIPlacementTimelineClassID = UIPlacementTimelineClassID.Unknown(""),
+    val hosts: List<String> = emptyList(),
+    @SerialName("default_position") val defaultPosition: UIPlacementTimelinePosition = UIPlacementTimelinePosition.Unknown(""),
+)
+
+/**
+ * Timeline classes, hosts and scene choices offered by this owner. The whole member contributes to the recommendation
+ * digest.
+ */
+@Serializable
+data class UIPlacementTimelineRecommendation(
+    val catalog: List<UIPlacementTimelineCatalogEntry> = emptyList(),
+    val baseline: List<UIPlacementTimelineBucket> = emptyList(),
+    val disclosures: List<UIPlacementTimelineDisclosure> = emptyList(),
+    val groupings: List<UIPlacementTimelineGrouping> = emptyList(),
+    val styles: List<UIPlacementTimelineStyle> = emptyList(),
 )
 
 /**
@@ -359,6 +685,11 @@ data class UIPlacementRecommendation(
      * assistant-private owner; older clients ignore the member.
      */
     val presets: List<UIPlacementPreset>? = null,
+    /**
+     * Present only when the client explicitly negotiates ui_placements_timeline_v1. This member participates in
+     * digest.
+     */
+    val timeline: UIPlacementTimelineRecommendation? = null,
 )
 
 @Serializable
@@ -440,7 +771,7 @@ sealed interface UIPlacementOp {
     data class Unknown(override val op: String, val raw: JsonObject = JsonObject(emptyMap())) : UIPlacementOp
 
     companion object {
-        val OPS = listOf("set_visibility", "move_before", "set_limit", "set_variant", "set_slot", "set_entry_variant", "set_indent", "clear_override", "adopt_recommendation", "undo_grouped_adoption")
+        val OPS = listOf("set_visibility", "move_before", "set_limit", "set_variant", "set_slot", "set_entry_variant", "set_indent", "clear_override", "adopt_recommendation", "adopt_timeline_baseline", "set_timeline_position", "set_timeline_scene", "clear_timeline_override", "undo_grouped_adoption")
     }
 }
 
@@ -463,6 +794,10 @@ object UIPlacementOpSerializer : KSerializer<UIPlacementOp> {
                 "set_indent" -> input.json.decodeFromJsonElement(UIPlacementSetIndent.serializer(), obj)
                 "clear_override" -> input.json.decodeFromJsonElement(UIPlacementClearOverride.serializer(), obj)
                 "adopt_recommendation" -> input.json.decodeFromJsonElement(UIPlacementAdoptRecommendation.serializer(), obj)
+                "adopt_timeline_baseline" -> input.json.decodeFromJsonElement(UIPlacementAdoptTimelineBaseline.serializer(), obj)
+                "set_timeline_position" -> input.json.decodeFromJsonElement(UIPlacementSetTimelinePosition.serializer(), obj)
+                "set_timeline_scene" -> input.json.decodeFromJsonElement(UIPlacementSetTimelineScene.serializer(), obj)
+                "clear_timeline_override" -> input.json.decodeFromJsonElement(UIPlacementClearTimelineOverride.serializer(), obj)
                 "undo_grouped_adoption" -> input.json.decodeFromJsonElement(UIPlacementUndoGroupedAdoption.serializer(), obj)
                 else -> UIPlacementOp.Unknown(tag, obj)
             }
@@ -485,6 +820,10 @@ object UIPlacementOpSerializer : KSerializer<UIPlacementOp> {
             is UIPlacementSetIndent -> output.json.encodeToJsonElement(UIPlacementSetIndent.serializer(), value) as JsonObject
             is UIPlacementClearOverride -> output.json.encodeToJsonElement(UIPlacementClearOverride.serializer(), value) as JsonObject
             is UIPlacementAdoptRecommendation -> output.json.encodeToJsonElement(UIPlacementAdoptRecommendation.serializer(), value) as JsonObject
+            is UIPlacementAdoptTimelineBaseline -> output.json.encodeToJsonElement(UIPlacementAdoptTimelineBaseline.serializer(), value) as JsonObject
+            is UIPlacementSetTimelinePosition -> output.json.encodeToJsonElement(UIPlacementSetTimelinePosition.serializer(), value) as JsonObject
+            is UIPlacementSetTimelineScene -> output.json.encodeToJsonElement(UIPlacementSetTimelineScene.serializer(), value) as JsonObject
+            is UIPlacementClearTimelineOverride -> output.json.encodeToJsonElement(UIPlacementClearTimelineOverride.serializer(), value) as JsonObject
             is UIPlacementUndoGroupedAdoption -> output.json.encodeToJsonElement(UIPlacementUndoGroupedAdoption.serializer(), value) as JsonObject
             is UIPlacementOp.Unknown -> value.raw
         }
@@ -583,6 +922,54 @@ data class UIPlacementAdoptRecommendation(
 data class UIPlacementUndoGroupedAdoption(
     override val op: String = "undo_grouped_adoption",
     val revision: UIPlacementRevision = UIPlacementRevision(""),
+) : UIPlacementOp
+
+/**
+ * Set one registered class's position in a timeline scope. protected, unknown and unregistered class IDs reject the
+ * whole batch.
+ */
+@Serializable
+data class UIPlacementSetTimelinePosition(
+    override val op: String = "set_timeline_position",
+    val scope: UIPlacementScope = UIPlacementScope(""),
+    @SerialName("class_id") val classId: UIPlacementTimelineClassID = UIPlacementTimelineClassID.Unknown(""),
+    val position: UIPlacementTimelinePosition = UIPlacementTimelinePosition.Unknown(""),
+) : UIPlacementOp
+
+/**
+ * Set only the supplied scene leaves in one timeline scope. At least one of initial_disclosure, grouping or style is
+ * required.
+ */
+@Serializable
+data class UIPlacementSetTimelineScene(
+    override val op: String = "set_timeline_scene",
+    val scope: UIPlacementScope = UIPlacementScope(""),
+    @SerialName("initial_disclosure") val initialDisclosure: UIPlacementTimelineDisclosure? = null,
+    val grouping: UIPlacementTimelineGrouping? = null,
+    val style: UIPlacementTimelineStyle? = null,
+) : UIPlacementOp
+
+/**
+ * Clear one timeline override leaf. position requires class_id; the scene leaves forbid it.
+ */
+@Serializable
+data class UIPlacementClearTimelineOverride(
+    override val op: String = "clear_timeline_override",
+    val scope: UIPlacementScope = UIPlacementScope(""),
+    val leaf: UIPlacementTimelineLeaf = UIPlacementTimelineLeaf.Unknown(""),
+    @SerialName("class_id") val classId: UIPlacementTimelineClassID? = null,
+) : UIPlacementOp
+
+/**
+ * Adopt the previewed timeline baseline under the supplied revision and recommendation digest. The first adoption
+ * seeds the legacy fold decision once; later adoptions never read or write that profile value. The whole pre-image
+ * participates in the same protected undo as grouped recommendation adoption.
+ */
+@Serializable
+data class UIPlacementAdoptTimelineBaseline(
+    override val op: String = "adopt_timeline_baseline",
+    val revision: UIPlacementRevision = UIPlacementRevision(""),
+    @SerialName("recommendation_digest") val recommendationDigest: String = "",
 ) : UIPlacementOp
 
 @Serializable

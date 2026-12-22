@@ -5,7 +5,10 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
+
+	"github.com/nwverse/persona/server/internal/writeboundary/ossandbox"
 )
 
 type fixture struct {
@@ -76,10 +79,10 @@ func TestNativeWriteToolsAndCanonicalRoots(t *testing.T) {
 		{"Write", f.repo, map[string]string{"path": f.home + "/alias/notes.md"}, Allow},
 		{"Write", f.repo, map[string]string{"path": " " + f.assistant + "/notes.md"}, Deny},
 		{"Write", f.repo, map[string]string{}, Deny},
-		// Shell tools delegate write isolation to the OS sandbox rather than a static allowlist.
-		{"Bash", f.repo, map[string]string{"command": "python3 -c 'print(1)'"}, Pass},
-		{"run_command", f.repo, map[string]string{"command": "git status"}, Pass},
-		{"PowerShell", f.repo, map[string]string{"command": "Get-ChildItem"}, Pass},
+		// Without OS sandbox confinement, shell tools fail closed in enforce mode.
+		{"Bash", f.repo, map[string]string{"command": "python3 -c 'print(1)'"}, Deny},
+		{"run_command", f.repo, map[string]string{"command": "git status"}, Deny},
+		{"PowerShell", f.repo, map[string]string{"command": "Set-Content -Path outside.txt -Value x"}, Deny},
 		{"mcp__lark__larkx_send", f.repo, map[string]string{"path": f.repo + "/notes.md"}, Pass},
 		{"larkx_send", f.repo, map[string]string{"path": f.repo + "/notes.md"}, Pass},
 		{"Read", f.repo, map[string]string{"file_path": "a.cc"}, Pass},
@@ -105,15 +108,31 @@ func TestNativeWriteToolsAndCanonicalRoots(t *testing.T) {
 	}
 }
 
-func TestConfirmModeStillGuardsStructuredFileWrites(t *testing.T) {
+func TestShellConfinementFallbackAcrossModesAndPlatforms(t *testing.T) {
 	f := setup(t)
-	b := f.boundary(ModeConfirm)
-	raw, _ := json.Marshal(map[string]string{"file_path": filepath.Join(f.repo, "outside.txt")})
-	if got := b.CheckTool("Write", f.repo, raw); got.Action() != Confirm {
-		t.Fatalf("expected Confirm for outside file write in confirm mode, got %+v", got)
-	}
-	shellRaw, _ := json.Marshal(map[string]string{"command": "echo hi > outside.txt"})
-	if got := b.CheckTool("Bash", f.repo, shellRaw); got.Action() != Pass {
-		t.Fatalf("expected Pass for Bash (enforced by OS sandbox), got %+v", got)
+	shellRaw := []byte(`{"command":"echo hi > outside.txt"}`)
+	fileRaw, _ := json.Marshal(map[string]string{"file_path": filepath.Join(f.repo, "outside.txt")})
+	for _, tc := range []struct {
+		mode               string
+		osOK, confined     bool
+		wantShell, wantFil Action
+	}{
+		{ModeOff, false, false, Pass, Pass}, {ModeEnforce, true, false, Deny, Deny}, {ModeConfirm, true, false, Confirm, Confirm},
+		{ModeEnforce, true, true, Pass, Deny}, {ModeConfirm, true, true, Pass, Confirm},
+		{ModeEnforce, false, true, Deny, Deny}, {ModeConfirm, false, true, Confirm, Confirm},
+	} {
+		restore := ossandbox.SetSupportedForTest(func() bool { return tc.osOK })
+		b := f.boundary(tc.mode).WithOSConfinement(tc.confined)
+		if got := b.CheckTool("Write", f.repo, fileRaw); got.Action() != tc.wantFil {
+			restore()
+			t.Fatalf("%+v Write: %+v", tc, got)
+		}
+		for _, tool := range []string{"Bash", "run_command", "PowerShell"} {
+			if got := b.CheckTool(tool, f.repo, shellRaw); got.Action() != tc.wantShell || (tc.wantShell != Pass && (got.Kind() != "shell write boundary requires OS sandbox confinement" || !strings.Contains(got.Reason(), "task_plan"))) {
+				restore()
+				t.Fatalf("%+v %s: %+v", tc, tool, got)
+			}
+		}
+		restore()
 	}
 }

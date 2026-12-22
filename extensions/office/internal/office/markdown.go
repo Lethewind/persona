@@ -17,6 +17,7 @@ import (
 	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/extension"
 	east "github.com/yuin/goldmark/extension/ast"
+	gmparser "github.com/yuin/goldmark/parser"
 	gmhtml "github.com/yuin/goldmark/renderer/html"
 	"github.com/yuin/goldmark/text"
 	"github.com/yuin/goldmark/util"
@@ -70,10 +71,22 @@ type picture struct {
 	w, h int    // pixels
 }
 
+type doubleTilde struct{ gmparser.InlineParser }
+
+func (strike doubleTilde) Parse(parent ast.Node, block text.Reader, ctx gmparser.Context) ast.Node {
+	line, _ := block.PeekLine()
+	if !bytes.HasPrefix(line, []byte("~~")) {
+		return nil
+	}
+	return strike.InlineParser.Parse(parent, block, ctx)
+}
+
 // parse reads Markdown src; pictures are files relative to dir (one on the web is left as its words: nothing is
 // fetched).
 func parse(src []byte, dir string) ([]block, error) {
-	md := goldmark.New(goldmark.WithExtensions(extension.GFM))
+	md := goldmark.New(goldmark.WithExtensions(extension.Linkify, extension.Table, extension.TaskList),
+		goldmark.WithParserOptions(gmparser.WithInlineParsers(
+			util.Prioritized(doubleTilde{extension.NewStrikethroughParser()}, 500))))
 	doc := md.Parser().Parse(text.NewReader(src))
 	p := parser{src: src, dir: dir}
 	if err := p.blocks(doc, 0, false); err != nil {
@@ -270,6 +283,9 @@ func (p *parser) inlines(n ast.Node, style run) []run {
 		case *ast.AutoLink:
 			r := style
 			r.text, r.link = string(c.Label(p.src)), string(c.URL(p.src))
+			if c.AutoLinkType == ast.AutoLinkEmail && !strings.HasPrefix(strings.ToLower(r.link), "mailto:") {
+				r.link = "mailto:" + r.link
+			}
 			out = append(out, r)
 		case *ast.Image:
 			r := style

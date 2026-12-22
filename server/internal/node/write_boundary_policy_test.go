@@ -53,7 +53,6 @@ func TestWriteBoundaryWithoutAPolicy(t *testing.T) {
 	}
 	edit := hook("Edit", map[string]any{"file_path": outside, "old_string": "a", "new_string": "b"})
 	write := hook("Bash", map[string]any{"command": "touch " + outside})
-	read := hook("Bash", map[string]any{"command": "ls -la"})
 
 	for _, tc := range []struct {
 		name      string
@@ -62,9 +61,9 @@ func TestWriteBoundaryWithoutAPolicy(t *testing.T) {
 		deny      bool
 	}{
 		{name: "protected Edit", input: edit, protected: true, deny: true},
-		{name: "protected Bash read", input: read, protected: true},
+		{name: "protected Bash", input: write, protected: true, deny: true},
 		{name: "unprotected Edit", input: edit},
-		{name: "unprotected Bash write", input: write},
+		{name: "unprotected Bash", input: write},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := decision(t, tc.input, tc.protected); (got == "deny") != tc.deny {

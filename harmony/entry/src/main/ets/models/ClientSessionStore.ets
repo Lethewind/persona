@@ -243,7 +243,7 @@ export interface ClientSessionStoreHost {
   localMessages: () => ChatOutboxEntry[];
   feedbackChanged: () => void;
   syncOutboxState: () => void;
-  completeLocalDelivery: (entry: ChatOutboxEntry, scope: string, repository?: HubRepository | undefined) => Promise<void>;
+  completeLocalDelivery: (entry: ChatOutboxEntry, scope: string, repository?: HubRepository, generation?: number) => Promise<void>;
   heldMessages: (row?: ResourceRow) => HeldAgentMessage[];
   computerStatusCache: () => BoundedLruMap<string, CachedComputerStatus>;
   setChatTotal: (value: SidebarChatTotal | undefined) => void;
@@ -2650,6 +2650,7 @@ export class ClientSessionStore {
   settleWithdrawnQueuedForSessions(rows: readonly ResourceRow[]): void {
     const scope = this.model.scope();
     const generation = this.model.connectionGeneration();
+    const repository = this.repository;
     const echoedLower = this.host.echoedMessageIdsLower();
     const activeTarget = this.model.target();
     const toDrop: ChatOutboxEntry[] = [];
@@ -2688,7 +2689,7 @@ export class ClientSessionStore {
     this.localMessages = this.localMessages.filter((entry: ChatOutboxEntry): boolean => !dropKeys.has(JSON.stringify([entry.target, entry.id.trim().toLowerCase()])));
     this.host.syncOutboxState();
     this.host.publishMessages();
-    Promise.allSettled(toDrop.map((entry: ChatOutboxEntry): Promise<void> => this.host.completeLocalDelivery(entry, scope)))
+    Promise.allSettled(toDrop.map((entry: ChatOutboxEntry): Promise<void> => this.host.completeLocalDelivery(entry, scope, repository, generation)))
       .then(async (results: PromiseSettledResult<void>[]): Promise<void> => {
         const succeededPairs: OutboxTargetIdPair[] = [];
         const failedEntries: ChatOutboxEntry[] = [];

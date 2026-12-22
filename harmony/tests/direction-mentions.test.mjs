@@ -227,7 +227,7 @@ test('the four locale sets and both picker paths use the same reference UI',()=>
   }
   const chat=source('ets/components/Conversation.ets');
   assert.match(chat,/separateReferenceChoices\(this\.composerPlacements\) \? \['roles', 'directions', 'workspaces'\]/);
-  assert.match(chat,/owner\.prepareMessageText\(draft,attachmentNote\)/);
+  assert.match(source('ets/models/ConversationDecisionDockModel.ets'),/owner\.prepareMessageText\(draft,attachmentNote\)/);
   assert.match(chat,/MentionDraftChips\(/);assert.match(source('ets/components/ConversationMessageRow.ets'),/MentionHistorySources\(/);
   assert.match(source('ets/components/MentionMenuOverlay.ets'),/directions_title/);
 });

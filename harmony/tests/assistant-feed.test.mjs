@@ -5,7 +5,7 @@ import {readFileSync} from 'node:fs';
 
 registerHooks({
   resolve(specifier, context, next) {
-    if (context.parentURL?.endsWith('.ets') && ['../core/OutboundSenders', '../core/ChatDiagnostics', '../core/TransportPolicy', '../core/SurfaceStream', '../core/DecisionEvidenceState', '../core/ViewExpr', '../core/FeedTailProtocol'].includes(specifier)) {
+    if (context.parentURL?.endsWith('.ets') && ['../core/OutboundSenders', '../core/ChatDiagnostics', '../core/TransportPolicy', '../core/SurfaceStream', '../core/DecisionEvidenceState', '../core/ViewExpr', '../core/FeedTailProtocol', '../core/ExecutionPermission'].includes(specifier)) {
       return {url: new URL(specifier + '.ts', context.parentURL).href, shortCircuit: true};
     }
     if (context.parentURL?.endsWith('.ets') && specifier.startsWith('.')) {
@@ -145,7 +145,7 @@ test('the feed and plan start retain the conversation owner and captured reposit
   const repoA = fixture((call) => {
     if (call.path.includes('/feed')) return feedPage([feedItem('feed-plan', 'plan', {ref: 'plan-1'})], {'plan-1': plan()});
     if (call.path.startsWith('/api/v1/task-plans/plan-1?')) return {plan: plan()};
-    if (call.path.includes('/start')) return new Promise((resolve) => { completeStart = resolve; signalStart(); });
+    if (call.path.includes('/start?manager=work')) return new Promise((resolve) => { completeStart = resolve; signalStart(); });
     return {};
   });
   const repoB = fixture(async () => ({}));
@@ -156,7 +156,7 @@ test('the feed and plan start retain the conversation owner and captured reposit
   assert.match(repoA.repository.calls[0].path, /feed\?paginate=1&manager=work$/);
   const started = feed.startPlan('plan-1');
   await startReached;
-  const startCall = repoA.repository.calls.find((call) => call.path.endsWith('/task-plans/plan-1/start'));
+  const startCall = repoA.repository.calls.find((call) => call.path.endsWith('/task-plans/plan-1/start?manager=work'));
   assert.ok(startCall);
   assert.equal(startCall.repository.owner, 'work');
 
@@ -228,7 +228,7 @@ function mainPlanFixture(options={}) {
     if(call.method==='GET' && call.path==='/api/v1/task-plans/shared?manager='+manager)return read();
     if(call.method==='POST') {
       assert.equal(call.admit(),true);writes.push([call.path,call.body,call.repository.owner]);
-      const state=call.path.endsWith('/start')?'started':'dismissed';
+      const state=call.path.endsWith('/start?manager='+manager)?'started':'dismissed';
       response=feedPage([],{},options.legacy?{}:{pending_plan_ids:[]});
       return {plan:{...offered,state}};
     }
@@ -245,7 +245,7 @@ test('Main starts or dismisses the original pending plan exactly once on the cap
     assert.equal(await v.feed.refreshPlan('shared'),true);assert.equal(v.feed.planCanStart('shared'),true);assert.equal(v.writes.length,0);
     const version=JSON.stringify(v.feed.plans.shared);
     assert.equal(await (action==='start'?v.feed.startPlan('shared',false,undefined,version):v.feed.dismissPlan('shared',version)),true);
-    assert.deepEqual(v.writes,[['/api/v1/task-plans/shared/'+action,action==='start'?{remember:false}:{},'work']]);
+    assert.deepEqual(v.writes,[['/api/v1/task-plans/shared/'+action+'?manager=work',action==='start'?{remember:false}:{},'work']]);
     assert.equal(v.feed.planCanStart('shared'),false);
   }
 });
@@ -316,7 +316,7 @@ test('an unknown plan start is reconciled and blocked from a second start', asyn
   let startCalls = 0;
   const {feed} = await opened(async (call, state) => {
     if (call.path.includes('/feed')) return feedPage([feedItem('feed-plan', 'plan', {ref: openPlan.id})], {[openPlan.id]: openPlan});
-    if (call.path === '/api/v1/task-plans/plan-unknown/start') {
+    if (call.path === '/api/v1/task-plans/plan-unknown/start?manager=work') {
       startCalls++;
       state.blocked.add(call.path);
       const error = new Error('result_unknown');
@@ -361,7 +361,7 @@ test('editing a read-only task keeps plan permission and explicit Start sends no
       [readonlyPlan.id]: {...readonlyPlan, state}
     });
     if (call.path.startsWith('/api/v1/task-plans/plan-readonly?')) return {plan: {...readonlyPlan, state}};
-    if (call.path.endsWith('/task-plans/plan-readonly/start')) {
+    if (call.path.endsWith('/task-plans/plan-readonly/start?manager=work')) {
       startBody = call.body;
       state = 'started';
       return {plan: {...readonlyPlan, state}};
@@ -390,7 +390,7 @@ test('writable plan edits can submit only the server-required permission mode', 
       [writablePlan.id]: {...writablePlan, state}
     });
     if (call.path.startsWith('/api/v1/task-plans/plan-writable?')) return {plan: {...writablePlan, state}};
-    if (call.path.endsWith('/task-plans/plan-writable/start')) {
+    if (call.path.endsWith('/task-plans/plan-writable/start?manager=work')) {
       startBody = call.body;
       state = 'started';
       return {plan: {...writablePlan, state}};
@@ -949,7 +949,7 @@ test('starting a plan refused with plan_overlap preserves the localized message 
   const { feed } = await opened(async (call) => {
     if (call.path.includes('/feed?')) return feedPage([{ id: 'i1', kind: 'plan', ref: plan.id, body: { plan } }], { [plan.id]: plan });
     if (call.path.startsWith('/api/v1/todos')) return { todos: [existingTodo] };
-    if (call.path.startsWith('/api/v1/task-plans/' + plan.id + '/start') && call.method === 'POST') {
+    if (call.path.startsWith('/api/v1/task-plans/' + plan.id + '/start?manager=work') && call.method === 'POST') {
       throw Object.assign(new Error('plan_overlap'), {
         status: 409,
         code: 'plan_overlap',
@@ -1053,7 +1053,7 @@ test('setPlanPermissionOverride re-previews with task edits and startPlan submit
   const f = fixture(async (call) => {
     if (call.path.includes('/feed?')) return feedPage([{ id: 'i1', kind: 'plan', ref: planId, body: { plan: taskPlan } }], { [planId]: taskPlan });
     if (call.path.startsWith('/api/v1/todos')) return { todos: [] };
-    if (call.path.endsWith('/permission-preview')) {
+    if (call.path.endsWith('/permission-preview?manager=work')) {
       previewBodies.push(call.body);
       previewCount++;
       const requested = call.body?.tasks?.[0]?.permission || 'auto';
@@ -1072,7 +1072,7 @@ test('setPlanPermissionOverride re-previews with task edits and startPlan submit
         }]
       };
     }
-    if (call.path.endsWith('/permission-start')) {
+    if (call.path.endsWith('/permission-start?manager=work')) {
       startBodies.push(call.body);
       return { plan: { ...taskPlan, state: 'started', tasks: [{ ...taskPlan.tasks[0], todo_id: 't1' }] } };
     }

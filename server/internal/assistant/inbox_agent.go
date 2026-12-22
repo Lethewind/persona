@@ -853,15 +853,15 @@ func tryReuseInboxChatSession(
 			sess, found, reachable := s.inboxAgentSession(ctx, m, sid)
 			v, originKnown, originIsInbox := s.settings(ctx), false, false
 			s.origins.mu.Lock()
-			if s.originsLocked(ctx) {
-				if o := s.origins.m[sid]; o != nil {
-					originKnown, originIsInbox = true, o.Origin == OriginInbox
-				}
+			if s.originsLocked(ctx) && s.origins.m[sid] != nil {
+				originKnown, originIsInbox = true, s.origins.m[sid].Origin == OriginInbox
 			}
 			s.origins.mu.Unlock()
-			unsendable := inboxreconcile.SessionUnsendable(sess) || inboxSessionDeleted(ctx, s, m, sid) || slices.Contains(v.Leaders, sid)
-			return inboxautoagent.IsHealthyReusableTwinSession(sess, found, reachable, unsendable, OriginInbox, v.Main, v.BackgroundSupervisor, s.queuedFor(sid), originKnown, originIsInbox) &&
-				s.models().InboxSessionEngineCompatible(ctx, m, sess)
+			if unsendable := inboxreconcile.SessionUnsendable(sess) || inboxSessionDeleted(ctx, s, m, sid) || slices.Contains(v.Leaders, sid); !inboxautoagent.IsHealthyReusableTwinSession(sess, found, reachable, unsendable, OriginInbox, v.Main, v.BackgroundSupervisor, s.queuedFor(sid), originKnown, originIsInbox) {
+				return false
+			}
+			compat, err := s.models().InboxSessionEngineCompatible(ctx, m, sess)
+			return err == nil && compat
 		},
 		func() (bool, bool, bool) {
 			var err error

@@ -179,6 +179,7 @@ type Layout struct {
 	revision  Revision
 	baseline  Sheet
 	overrides Sheet
+	timeline  Timeline
 }
 
 // NewLayout restores a canonical snapshot. An initial layout has an empty override sheet.
@@ -267,6 +268,7 @@ type Recommendation struct {
 	digest   Digest
 	baseline Sheet
 	choices  Choices
+	timeline TimelineRecommendation
 }
 
 // NewRecommendation binds the current recommendations and choices to their digest.

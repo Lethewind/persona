@@ -1,6 +1,6 @@
 import { findLeadingContextBlocks } from "./compatibility";
 import { tagAttrs } from "./turns";
-import type { Item } from "./types";
+import type { ContextMCPServer, ContextRuleSource, Item } from "./types";
 import type { ContextBreakdownCategory, SessionContextBreakdown } from "./session-insights";
 
 export const INSPECTOR_BUCKETS = ["system_and_rules", "tools_and_mcp", "persona_context", "turns_and_outputs"] as const;
@@ -26,7 +26,13 @@ export interface InspectorBreakdown extends Omit<SessionContextBreakdown, "segme
   segments: InspectorCategory[];
   topConsumer: InspectorCategory | null;
 }
-export interface InspectorBucket { unavailable?: boolean; key: InspectorBucketKey; segments: ContextSegment[]; tokens: number }
+export interface InspectorBucket {
+  unavailable?: boolean;
+  key: InspectorBucketKey;
+  segments: ContextSegment[];
+  tokens: number;
+  inventory?: (ContextMCPServer | ContextRuleSource)[];
+}
 
 /** Stop traversing before serializing: slicing JSON.stringify afterwards still visits huge inputs. */
 export function payloadPreview(value: unknown): { text: string; truncated: boolean } {
@@ -188,14 +194,23 @@ export function buildContextInspector(items: readonly Item[], reported?: Session
     b.unavailable = count === undefined;
     b.tokens = count ?? 0;
     const visible = weights.get(b.key) ?? 0;
+    let remaining = b.tokens;
     if (b.key === "system_and_rules" || b.key === "tools_and_mcp") {
-      b.segments.unshift({ id: b.key + "-runtime", kind: "runtime", flag: "estimated", weight: Math.max(0, b.tokens - visible), tokens: 0, parts: [] });
+      const entries = b.key === "tools_and_mcp" ? reported?.mcpServers : reported?.ruleSources;
+      if (entries?.length) {
+        b.inventory = entries;
+        // Inventory is part of the category, never additional occupancy.
+        remaining = Math.max(0, b.tokens - entries.reduce((sum, entry) => sum + entry.estimated_tokens, 0));
+      }
+      if (!b.inventory || remaining > visible) {
+        b.segments.unshift({ id: b.key + "-runtime", kind: "runtime", flag: "estimated", weight: Math.max(0, remaining - visible), tokens: 0, parts: [] });
+      }
     }
     const totalWeight = b.segments.reduce((n, s) => n + s.weight, 0);
     let cumulative = 0, allocated = 0;
     for (const s of b.segments) {
       cumulative += s.weight;
-      const next = totalWeight ? Math.round(b.tokens * cumulative / totalWeight) : 0;
+      const next = totalWeight ? Math.round(remaining * cumulative / totalWeight) : 0;
       s.tokens = next - allocated;
       allocated = next;
     }

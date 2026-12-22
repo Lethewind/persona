@@ -1,5 +1,47 @@
 package proto
 
+import (
+	"slices"
+	"strings"
+	"unicode"
+)
+
+// ContextInventoryLimit bounds each optional inventory on a session row.
+const ContextInventoryLimit = 32
+
+// ContextMCPServer describes observed tools. ConfiguredOnly means the runtime
+// has no tool catalog for this entry and the numeric fields are unknown.
+type ContextMCPServer struct {
+	Name            string `json:"name"`
+	EagerTools      int    `json:"eager_tools"`
+	LazyTools       int    `json:"lazy_tools"`
+	EstimatedTokens int    `json:"estimated_tokens"`
+	ConfiguredOnly  bool   `json:"configured_only,omitempty"`
+}
+
+// ContextRuleSource names a visible instruction source without its directory or contents.
+type ContextRuleSource struct {
+	Label           string `json:"label"`
+	EstimatedTokens int    `json:"estimated_tokens"`
+}
+
+// Only short display identifiers belong here, never paths, URLs, arguments or prompts.
+func contextIdentifier(s string) bool {
+	if len(s) == 0 || len(s) > 80 || strings.Contains(s, "..") || strings.HasPrefix(s, ".") {
+		return false
+	}
+	lower := strings.ToLower(s)
+	if strings.HasPrefix(lower, "sk-") || strings.HasPrefix(lower, "ghp_") || strings.HasPrefix(lower, "github_pat_") {
+		return false
+	}
+	for _, r := range s {
+		if !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune("_.-", r) {
+			return false
+		}
+	}
+	return true
+}
+
 // ContextBreakdown source honesty markers.
 const (
 	// ContextBreakdownExact indicates category counts reported natively by the engine.
@@ -19,6 +61,9 @@ type ContextBreakdown struct {
 	ToolOutputs          *int   `json:"tool_outputs,omitempty"`
 	Free                 *int   `json:"free,omitempty"`
 	AutoCompactThreshold *int   `json:"auto_compact_threshold,omitempty"`
+
+	MCPServers  []ContextMCPServer  `json:"mcp_servers,omitempty"`
+	RuleSources []ContextRuleSource `json:"rule_sources,omitempty"`
 }
 
 // Int returns a heap pointer to v for optional integer wire fields.
@@ -56,6 +101,8 @@ func (b *ContextBreakdown) Clone() *ContextBreakdown {
 		return nil
 	}
 	return &ContextBreakdown{
+		MCPServers:           slices.Clone(b.MCPServers),
+		RuleSources:          slices.Clone(b.RuleSources),
 		Source:               b.Source,
 		SystemAndRules:       cloneIntPtr(b.SystemAndRules),
 		ToolsAndMCP:          cloneIntPtr(b.ToolsAndMCP),
@@ -72,6 +119,7 @@ func (b *ContextBreakdown) Equal(other *ContextBreakdown) bool {
 		return b == other
 	}
 	return b.Source == other.Source &&
+		slices.Equal(b.MCPServers, other.MCPServers) && slices.Equal(b.RuleSources, other.RuleSources) &&
 		equalIntPtr(b.SystemAndRules, other.SystemAndRules) &&
 		equalIntPtr(b.ToolsAndMCP, other.ToolsAndMCP) &&
 		equalIntPtr(b.Conversation, other.Conversation) &&
@@ -93,7 +141,7 @@ func (b *ContextBreakdown) HasCategory() bool {
 		b.AutoCompactThreshold != nil
 }
 
-// Valid reports whether b has a recognized honesty source, at least one category, and no negative counts.
+// Valid reports whether b has a recognized honesty source, at least one category, nonnegative counts and safe, bounded inventories.
 func (b *ContextBreakdown) Valid() bool {
 	if b == nil {
 		return false
@@ -109,10 +157,13 @@ func (b *ContextBreakdown) Valid() bool {
 			return false
 		}
 	}
+	if len(b.MCPServers)+len(b.RuleSources) > 0 {
+		return b.Equal(b.Sanitized())
+	}
 	return true
 }
 
-// Sanitized returns a deep copy of b with invalid negative categories stripped, or nil if the source is
+// Sanitized returns a deep copy of b with unsafe inventory entries and negative categories stripped, or nil if the source is
 // unrecognized or no valid category remains.
 func (b *ContextBreakdown) Sanitized() *ContextBreakdown {
 	if b == nil || (b.Source != ContextBreakdownExact && b.Source != ContextBreakdownEstimated) {
@@ -129,6 +180,17 @@ func (b *ContextBreakdown) Sanitized() *ContextBreakdown {
 	}
 	if !out.HasCategory() {
 		return nil
+	}
+	for _, server := range b.MCPServers[:min(len(b.MCPServers), ContextInventoryLimit)] {
+		if contextIdentifier(server.Name) && server.EagerTools >= 0 && server.LazyTools >= 0 && server.EstimatedTokens >= 0 {
+			out.MCPServers = append(out.MCPServers, server)
+		}
+	}
+	for _, source := range b.RuleSources[:min(len(b.RuleSources), ContextInventoryLimit)] {
+		// Validate the identifier separately so a scope cannot hide a credential prefix.
+		if len(source.Label) <= 80 && contextIdentifier(strings.TrimPrefix(source.Label, "global ")) && source.EstimatedTokens >= 0 {
+			out.RuleSources = append(out.RuleSources, source)
+		}
 	}
 	return out
 }

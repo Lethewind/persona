@@ -10,7 +10,6 @@ import (
 	"runtime"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/execpolicy"
 	"github.com/nwverse/persona/server/internal/hooks"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -63,17 +62,50 @@ func (n *Node) writeBoundaryTarget(ctx context.Context, session string) (cwd str
 	return "", false, false
 }
 
+func (n *Node) writeBoundaryOSConfined(ctx context.Context, session string) bool {
+	if c, _ := ctx.Value(codexApprovalOwner{}).(*codexConn); c != nil && c.p != nil {
+		return c.p.writeLaunchPolicy.OSSandbox
+	}
+	n.mu.Lock()
+	p := n.processes.Session(session)
+	n.mu.Unlock()
+	if p != nil {
+		return p.writeLaunchPolicy.OSSandbox
+	}
+	if h := n.runtimes.ownerOf(session); h != nil {
+		v, _ := h.writeSandboxed.Load(session)
+		return v == true
+	}
+	return false
+}
+
 func (n *Node) fileBoundaryDecision(ctx context.Context, session, cwd, tool string, raw json.RawMessage, explicitPaths []string) writeboundary.Decision {
 	convCwd, vouched, ok := n.writeBoundaryTarget(ctx, session)
 	if !ok {
 		return writeboundary.Decision{}
 	}
-	return n.checkWrite(ctx, n.policySnapshot(ctx), convCwd, vouched, func(b writeboundary.Boundary) writeboundary.Decision {
+	return n.policySnapshot(ctx).CheckWithOSConfinement(protectedHook(ctx), vouched, n.writeBoundaryOSConfined(ctx, session), n.home, func(b proto.AssistantWriteBoundary) []string {
+		return n.writeBoundaryRoots(b, convCwd)
+	}, unknownPolicyReason(ctx), func(b writeboundary.Boundary) writeboundary.Decision {
 		if explicitPaths != nil {
 			return b.CheckPaths(cwd, explicitPaths)
 		}
 		return b.CheckTool(tool, cwd, raw)
 	})
+}
+
+func (n *Node) hookWriteBoundary(ctx context.Context, in hookInput, ix proto.Interaction, raw json.RawMessage) (any, bool, error) {
+	d := n.fileBoundaryDecision(ctx, string(in.SessionID), in.Cwd, in.ToolName, raw, nil)
+	if res, handled, err := n.resolveWriteBoundary(ctx, ix, d); handled || err != nil {
+		if res.Allow != nil && *res.Allow && in.PermissionMode != proto.ModePlan {
+			return preToolDecision("allow", ""), true, nil
+		}
+		return preToolDecision("deny", res.Message), true, err
+	}
+	if d.Action() == writeboundary.Allow && in.PermissionMode != proto.ModePlan {
+		return preToolDecision("allow", ""), true, nil
+	}
+	return nil, false, nil
 }
 
 // resolveWriteBoundary returns false for a decision that should flow through
@@ -99,12 +131,6 @@ func (n *Node) resolveWriteBoundary(ctx context.Context, ix proto.Interaction, d
 		return refused, true, err
 	}
 	return proto.Resolution{Allow: proto.Bool(true)}, true, nil
-}
-
-func (n *Node) checkWrite(ctx context.Context, policy execpolicy.Snapshot, cwd string, vouched bool, check func(writeboundary.Boundary) writeboundary.Decision) writeboundary.Decision {
-	return policy.Check(protectedHook(ctx), vouched, n.home, func(b proto.AssistantWriteBoundary) []string {
-		return n.writeBoundaryRoots(b, cwd)
-	}, unknownPolicyReason(ctx), check)
 }
 
 type runtimeMainConversationKey struct{}
@@ -149,6 +175,9 @@ func (n *Node) applyRuntimeWriteProfile(ctx context.Context, h *runtimeConn, id,
 		return err
 	}
 	writeboundary.ApplyRuntimeProfile(params, p, h.supportsWriteProfiles())
+	if !p.Sandboxed() {
+		h.writeSandboxed.Delete(id)
+	}
 	return nil
 }
 
@@ -197,6 +226,9 @@ func (n *Node) refreshRuntimeWriteProfiles(cfg proto.AssistantWriteBoundary, gen
 		if sandboxErr != nil {
 			params["assistant_write_blocked"] = true
 			n.logf("main conversation %s: could not refresh Antigravity write sandbox: %v", short(id), sandboxErr)
+		}
+		if sandboxErr != nil || !policy.Sandboxed() {
+			h.writeSandboxed.Delete(id)
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		err := h.peer.Call(ctx, "session.modes", params, nil)

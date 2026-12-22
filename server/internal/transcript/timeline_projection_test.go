@@ -150,6 +150,37 @@ func TestTimelineEntriesCompleteMiddleRoundIdentityStableAcrossPages(t *testing.
 	}
 }
 
+func TestTimelineEntriesWakeSettledApprovalRoundHasStableOpening(t *testing.T) {
+	round := func(base int) []proto.Item {
+		wake := reviewItem("wake", base, "system", proto.KindNotice, "background review wake")
+		wake.Wake = true
+		return []proto.Item{
+			wake,
+			bgCall(base+1, "rev", "task_review", `{"verdict":"accepted"}`),
+			bgResult(base+2, "rev", `{"background":true,"message":"accepted"}`),
+		}
+	}
+	items := round(40)
+	entries := TimelineEntries(items, BackgroundFoldOptions{})
+	if len(entries) != 1 || entries[0].ClassID != timelinewire.TimelineEntryClassSettledApproval {
+		t.Fatalf("wake-only settled approval must publish round metadata: %+v", entries)
+	}
+	if entries[0].Anchor.Seq != 40 || entries[0].Anchor.ThroughSeq != 42 {
+		t.Fatalf("wake round anchor = %+v", entries[0].Anchor)
+	}
+	selected := map[timelinewire.TimelineEntryClass]bool{timelinewire.TimelineEntryClassSettledApproval: true}
+	if folded := FoldBackgroundSelected(items, BackgroundFoldOptions{}, selected); len(folded) != 1 || folded[0].Kind != proto.KindFold {
+		t.Fatalf("wake-only settled approval was not optionally folded: %+v", folded)
+	}
+
+	// A page that starts after the wake marker still lacks a valid opening and stays raw.
+	fragmentAndRound := append(append([]proto.Item{}, items[1:]...), round(50)...)
+	entries = TimelineEntries(fragmentAndRound, BackgroundFoldOptions{})
+	if len(entries) != 1 || entries[0].Anchor.Seq != 50 {
+		t.Fatalf("leading wake-less fragment must stay suppressed: %+v", entries)
+	}
+}
+
 func timelineRoundEntryAt(t *testing.T, entries []timelinewire.TimelineEntryMeta, seq int64) timelinewire.TimelineEntryMeta {
 	t.Helper()
 	for _, entry := range entries {

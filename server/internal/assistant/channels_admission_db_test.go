@@ -435,7 +435,7 @@ func channelManagerForGroups(t *testing.T, gate *grouptest.AdmissionGate, aliase
 		if err != nil || a == nil {
 			t.Fatalf("admit %q: %v", id, err)
 		}
-		d := &channelDelivery{store: a.store, sequence: a.seq, key: a.reservation.key}
+		d := &channelDelivery{store: a.store, sequence: a.seq, key: a.reservation.Key()}
 		return grouptest.PendingTurn{Sequence: a.seq, Settle: func() error { return s.deliverChannelAdmission(t.Context(), d) }, Dispatch: func() {
 			d.row = channelReceipt(t, gate, d.sequence)
 			run, err := s.executeChannelAdmission(t.Context(), s.storedThreadBindingForTest("examplechat", thread), d)

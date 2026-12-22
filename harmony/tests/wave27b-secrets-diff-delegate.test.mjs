@@ -528,7 +528,8 @@ test('ClientModel handles owner_reply, WS delegated events, reanswer, and preser
     return { status: 'resolved' };
   };
   const repo = new HubRepository(new EndpointConfig('https://hub.example', 'hub-1', 'tok', '', 'work'));
-  model.profile = new HubProfile('hub-1', 'Hub 1', 'https://hub.example', '', 'tok', '', 'work');
+  model.profile = new HubProfile('hub-1', 'Hub 1', 'https://hub.example');
+  model.profile.manager = 'work';
   model.repository = repo;
   model.connected = true;
   model.selected = new ResourceRow('s1', 'Agent', 'session');
@@ -847,7 +848,8 @@ test('live delegated cards and history keep the same previews and send only chan
     return { ok: true };
   };
   model.repository = new HubRepository(new EndpointConfig('https://hub.example', 'hub-1', '', '', 'work'));
-  model.profile = new HubProfile('hub-1', 'Example', 'https://hub.example', '', '', '', 'work');
+  model.profile = new HubProfile('hub-1', 'Example', 'https://hub.example');
+  model.profile.manager = 'work';
   model.connected = true;
   model.selected = new ResourceRow('s1', 'Agent', 'session');
   model.selected.machine = 'm1';
@@ -890,7 +892,8 @@ test('live delegated cards and history keep the same previews and send only chan
 
 test('a resolution with only an id retains the pending option preview and ignores duplicate deliveries', () => {
   const model = createClient();
-  model.profile = new HubProfile('hub-1', 'Example', 'https://hub.example', '', '', '', 'work');
+  model.profile = new HubProfile('hub-1', 'Example', 'https://hub.example');
+  model.profile.manager = 'work';
   model.selected = new ResourceRow('s1', 'Agent', 'session');
   model.selected.machine = 'm1';
   model.selected.session = 's1';
@@ -917,7 +920,8 @@ test('an already resolved delegation keeps the original illustration and the ass
     return { already: true, resolution: { answered_by: 'assistant', answers: { 'Layout?': 'List' } } };
   };
   model.repository = new HubRepository(new EndpointConfig('https://hub.example', 'hub-1', '', '', 'work'));
-  model.profile = new HubProfile('hub-1', 'Example', 'https://hub.example', '', '', '', 'work');
+  model.profile = new HubProfile('hub-1', 'Example', 'https://hub.example');
+  model.profile.manager = 'work';
   model.connected = true;
   model.selected = new ResourceRow('s1', 'Agent', 'session');
   model.selected.machine = 'm1';

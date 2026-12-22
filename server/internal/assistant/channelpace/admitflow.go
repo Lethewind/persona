@@ -15,41 +15,6 @@ const (
 	RecoverTimeout          = 15 * time.Second
 )
 
-// ReservationHandle is the port-safe view of a root thread-binding reservation.
-// It carries the queue key plus the same predecessor/completion channels the
-// root reservation chains on. Fields are unexported; the root adapter builds the
-// handle through NewReservationHandle and reads it back through accessors when
-// it reconstructs the root reservation.
-type ReservationHandle struct {
-	channel           string
-	topic             string
-	channelGeneration uint64
-	prev              chan struct{}
-	done              chan struct{}
-}
-
-// NewReservationHandle builds a reservation handle.
-func NewReservationHandle(channelName, topic string, channelGeneration uint64, prev, done chan struct{}) ReservationHandle {
-	return ReservationHandle{
-		channel: channelName, topic: topic, channelGeneration: channelGeneration, prev: prev, done: done,
-	}
-}
-
-// Channel is the channel id.
-func (h ReservationHandle) Channel() string { return h.channel }
-
-// Topic is the thread topic id ("" for the main thread).
-func (h ReservationHandle) Topic() string { return h.topic }
-
-// ChannelGeneration is the channel generation the queue key belongs to.
-func (h ReservationHandle) ChannelGeneration() uint64 { return h.channelGeneration }
-
-// Prev is the predecessor completion signal, or nil for the queue head.
-func (h ReservationHandle) Prev() chan struct{} { return h.prev }
-
-// Done is this reservation's completion signal.
-func (h ReservationHandle) Done() chan struct{} { return h.done }
-
 // PendingRow is one recovered admission queue row.
 type PendingRow struct {
 	seq               int64
@@ -119,12 +84,12 @@ func (r RereadRow) MessageID() string { return r.messageID }
 // admission the root wraps in its unexported channelAdmission.
 type Ticket struct {
 	seq         int64
-	reservation ReservationHandle
+	reservation Reservation
 	accepted    bool
 }
 
 // NewTicket builds an accepted admission ticket.
-func NewTicket(seq int64, reservation ReservationHandle) Ticket {
+func NewTicket(seq int64, reservation Reservation) Ticket {
 	return Ticket{seq: seq, reservation: reservation, accepted: true}
 }
 
@@ -135,7 +100,7 @@ func (t Ticket) Accepted() bool { return t.accepted }
 func (t Ticket) Seq() int64 { return t.seq }
 
 // Reservation is the queue reservation to deliver under.
-func (t Ticket) Reservation() ReservationHandle { return t.reservation }
+func (t Ticket) Reservation() Reservation { return t.reservation }
 
 // AdmitHost is the root surface Admit orchestrates against. Every method is
 // implemented by the root channels_admission adapter, which owns the lock, the
@@ -160,13 +125,13 @@ type AdmitHost interface {
 	// retaining the resulting prefs for the insert settings and commit.
 	ResolveBinding(ctx context.Context, id string, m channel.Message, v channel.View) (Binding, error)
 	// Insert marshals the root payload, builds the state/prefs settings, reserves
-	// the route and inserts the admission. It returns the sequence and reservation
-	// handle; the adapter retains the built state/prefs until Commit.
-	Insert(ctx context.Context, id string, m channel.Message, action string, nextSeen []string, b Binding) (seq int64, reservation ReservationHandle, err error)
+	// the route and inserts the admission. It returns the sequence and queue
+	// reservation; the adapter retains the built state/prefs until Commit.
+	Insert(ctx context.Context, id string, m channel.Message, action string, nextSeen []string, b Binding) (seq int64, reservation Reservation, err error)
 	// Reread reads the inserted row after a lost-response insert.
 	Reread(ctx context.Context, seq int64) (RereadRow, error)
 	// Abort rolls the reservation back and clears the load flags after a failed insert.
-	Abort(reservation ReservationHandle)
+	Abort(reservation Reservation)
 	// Commit publishes the retained state/prefs and records the active sequence.
 	Commit(seq int64)
 }

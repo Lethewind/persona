@@ -586,6 +586,39 @@ describe("progressive context inspector", () => {
     { id: "result", seq: 3, role: "user", kind: "tool_result", tool_use_id: "c", text: "<script>bad()</script>" + "x".repeat(20000) },
   ];
   const click = async (selector: string) => { await act(async () => document.querySelector<HTMLButtonElement>(selector)!.click()); };
+  it("shows MCP counts and rule estimates only inside their detail views", async () => {
+    const session: Session = { ...baseSession, context_breakdown: {
+      source: "estimated", system_and_rules: 400, tools_and_mcp: 100,
+      mcp_servers: [
+        { name: "docs", eager_tools: 0, lazy_tools: 24, estimated_tokens: 60 },
+        { name: "search", eager_tools: 2, lazy_tools: 1, estimated_tokens: 40 },
+      ],
+      rule_sources: [{ label: "AGENTS.md", estimated_tokens: 120 }, { label: "skills", estimated_tokens: 30 }],
+    } };
+    await mount(<SessionInsightsPopover anchor={{ current: host }} session={session} onClose={() => {}} />);
+    const inventory = () => document.querySelector("[data-inspector-inventory]")?.textContent;
+    expect(inventory()).toBeUndefined();
+    await click('[data-breakdown-row="tools_and_mcp"] button');
+    expect(inventory()).toContain("docs0 常驻 · 24 折叠约 60 个 token");
+    expect(inventory()).toContain("search2 常驻 · 1 折叠");
+    expect(inventory()).toContain(t("chat-sessioninsights.inspector_trim"));
+    expect(document.querySelector('[data-inspector-segment="runtime"]')).toBeNull();
+    await click('[data-context-inspector] [role="group"] button:first-child');
+    expect(inventory()).toContain("AGENTS.md");
+    expect(inventory()).toContain(t("chat-sessioninsights.inspector_skills"));
+    expect(inventory()).not.toContain("docs");
+    expect(document.querySelector('[data-inspector-segment="runtime"]')?.textContent).toContain("约 250 个 token");
+  });
+
+  it("keeps the runtime fallback for a legacy breakdown without inventory", async () => {
+    const session: Session = { ...baseSession, context_breakdown: { source: "exact", tools_and_mcp: 500 } };
+    await mount(<SessionInsightsPopover anchor={{ current: host }} session={session} onClose={() => {}} />);
+    await click('[data-breakdown-row="tools_and_mcp"] button');
+    expect(document.querySelector("[data-inspector-inventory]")).toBeNull();
+    await click('[data-inspector-segment="runtime"] button');
+    expect(document.querySelector("[data-inspector-payload]")?.textContent).toContain(t("chat-sessioninsights.inspector_runtime_missing"));
+  });
+
   it("does not show unreported categories as zero or label a partial total as dominant", async () => {
     const session: Session = { ...baseSession, context_tokens: 40_000, context_window: 100_000,
       context_breakdown: { source: "estimated", conversation: 3_000, tool_outputs: 37_000, free: 60_000 } };

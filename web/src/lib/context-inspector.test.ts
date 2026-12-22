@@ -6,6 +6,17 @@ const item = (id: string, text: string, fields: Partial<Item> = {}): Item => ({ 
 const reported = normalizeContextBreakdown({ source: "exact", system_and_rules: 100, tools_and_mcp: 200, conversation: 400, tool_outputs: 300, auto_compact_threshold: 800 }, 1000)!;
 
 describe("context inspector projection", () => {
+  it("keeps category totals authoritative when estimates overlap or totals are missing", () => {
+    const partial = normalizeContextBreakdown({ source: "estimated", system_and_rules: 20,
+      rule_sources: [{ label: "AGENTS.md", estimated_tokens: 25 }],
+      mcp_servers: [{ name: "notes", eager_tools: 0, lazy_tools: 0, estimated_tokens: 0, configured_only: true }],
+    });
+    const data = buildContextInspector([], partial);
+    expect(data.breakdown.occupiedTokens).toBe(20);
+    expect(data.buckets[0]).toMatchObject({ tokens: 20, segments: [], inventory: partial?.ruleSources });
+    expect(data.buckets[1]).toMatchObject({ unavailable: true, inventory: partial?.mcpServers });
+  });
+
   it("distinguishes missing telemetry from zero, including recorded labels without measurements", () => {
     const partial = normalizeContextBreakdown({ source: "estimated", conversation: 3000, tool_outputs: 37000, free: 60000 }, 100000)!;
     const data = buildContextInspector([item("s", "Recorded event", { role: "system" })], partial);

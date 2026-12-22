@@ -39,7 +39,7 @@ func TimelineEntries(items []proto.Item, opts BackgroundFoldOptions) []timelinew
 			out = append(out, timelineMarkerMetas(markers, facts)...)
 			continue
 		}
-		if backgroundOpeningInput(roundItems) == nil || opts.pageTailTruncated && r.tail {
+		if !hasValidRoundOpening(roundItems) || opts.pageTailTruncated && r.tail {
 			// A page can start in the middle of a round or cut its final round off at the tail. Neither fragment can
 			// prove the round's stable identity and full range; leave its raw items without round-level metadata.
 			continue
@@ -76,7 +76,7 @@ func FoldBackgroundSelected(items []proto.Item, opts BackgroundFoldOptions, sele
 			facts.Pending = true
 		}
 		_, reason := timelinewire.Decide(class, facts)
-		stableRange := backgroundOpeningInput(roundItems) != nil && !(opts.pageTailTruncated && r.tail)
+		stableRange := hasValidRoundOpening(roundItems) && !(opts.pageTailTruncated && r.tail)
 		eligible := stableRange && reason == "" && r.foldable && r.kind != "" && backgroundRoundAnchorsValid(roundItems) &&
 			len(timelineStandaloneMarkers(roundItems)) == 0
 		if !eligible || !selected[class] {
@@ -86,6 +86,12 @@ func FoldBackgroundSelected(items []proto.Item, opts BackgroundFoldOptions, sele
 		out = append(out, backgroundFoldItem(roundItems, []backgroundRound{r}))
 	}
 	return out
+}
+
+// hasValidRoundOpening reports whether the round starts at a provable boundary. A wake-only group has no text
+// opening, but the wake marker is its independent background provenance (including settled approval rounds).
+func hasValidRoundOpening(roundItems []proto.Item) bool {
+	return backgroundOpeningInput(roundItems) != nil || roundOpensWithWake(roundItems)
 }
 
 // timelineRoundClass maps the established fold category to the shared class vocabulary. When classification could

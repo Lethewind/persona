@@ -260,22 +260,15 @@ func (n *Node) handleHookWithResult(ctx context.Context, req sockRequest, owns f
 		}
 		return nil, nil
 
-	case in.HookEventName == "PreToolUse" && writeboundary.ToolKind(in.ToolName) == "file":
-		// A conversation started with the write boundary is checked as the main conversation even when the session
-		// state does not say so (writeBoundaryTarget). It waits for that state as Bash does: the state says where its
-		// own directories are; without it they are not writable.
+	case in.HookEventName == "PreToolUse" && (writeboundary.ToolKind(in.ToolName) == "file" || in.ToolName == "PowerShell"):
 		if req.WriteBoundary {
 			_ = n.awaitStateLoaded(ctx)
 		}
-		decision := n.fileBoundaryDecision(ctx, sid, in.Cwd, in.ToolName, toolInput, nil)
-		if res, handled, _ := n.resolveWriteBoundary(ctx, ix, decision); handled {
-			if res.Allow != nil && *res.Allow && in.PermissionMode != proto.ModePlan {
-				return preToolDecision("allow", ""), nil
-			}
-			return preToolDecision("deny", res.Message), nil
+		if out, handled, _ := n.hookWriteBoundary(ctx, in, ix, toolInput); handled {
+			return out, nil
 		}
-		if decision.Action() == writeboundary.Allow && in.PermissionMode != proto.ModePlan {
-			return preToolDecision("allow", ""), nil
+		if in.ToolName == "PowerShell" {
+			return map[string]any{"continue": true}, nil
 		}
 		return nil, nil
 
@@ -304,10 +297,14 @@ func (n *Node) handleHookWithResult(ctx context.Context, req sockRequest, owns f
 				if err != nil {
 					return nil, err
 				}
-				if out.decision != "" {
+				if out.decision == "deny" || (out.decision != "" && !req.WriteBoundary) {
 					return preToolDecision(out.decision, out.reason), nil
 				}
-				return nil, nil
+			}
+			if req.WriteBoundary {
+				if out, handled, err := n.hookWriteBoundary(ctx, in, ix, toolInput); handled || err != nil {
+					return out, err
+				}
 			}
 			return nil, nil
 		}

@@ -10,7 +10,7 @@ registerHooks({
   resolve(specifier, context, next) {
     if (specifier === 'libpersona_screen_video.so') return { url: 'task-compat-test:so', shortCircuit: true };
     if (specifier === '@kit.ArkData' || specifier === '@kit.AbilityKit') return { url: 'task-compat-test:kit', shortCircuit: true };
-    if (specifier.endsWith('/core/StorageOwnership') || ['../core/ChatDiagnostics', '../core/OutboundSenders', '../core/DriverDescriptor', '../core/SurfaceStream', '../core/DecisionEvidenceState', '../core/ViewExpr', '../core/FeedTailProtocol', '../core/HubCompat', '../core/MeshPairing'].includes(specifier)) {
+    if (specifier.endsWith('/core/StorageOwnership') || ['../core/ChatDiagnostics', '../core/OutboundSenders', '../core/DriverDescriptor', '../core/SurfaceStream', '../core/DecisionEvidenceState', '../core/ViewExpr', '../core/FeedTailProtocol', '../core/ExecutionPermission', '../core/HubCompat', '../core/MeshPairing'].includes(specifier)) {
       return { url: new URL(specifier + '.ts', context.parentURL).href, shortCircuit: true };
     }
     if (specifier.endsWith('/core/ScheduleTemplates') || specifier.endsWith('/core/ScheduleTags') || specifier.endsWith('/core/ScheduledRunOutcomes')) {

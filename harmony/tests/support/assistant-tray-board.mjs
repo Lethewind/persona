@@ -107,10 +107,12 @@ export function harness(presentation = null) {
     moreDotsGlyph() {},
     AssistantTaskBoard: props => Object.assign(taskBoard, props), AssistantTrayPanel: props => Object.assign(tray, props)
   });
+  const feed = component(read('models/AssistantTodoController'), ['decisionRoundKey', 'isDecisionArmed', 'armDecisionOption'], {});
+  feed.model = { decisionArmedKey: '' };
   Object.assign(host, {
     boardRows: [], trayRows: [], environment: {}, needsTimeNow: Date.parse('2026-12-01T10:00:00Z'),
-    feed: Object.assign(component(read('models/AssistantFeed'), ['decisionRoundKey', 'isDecisionArmed', 'armDecisionOption'], {}), {
-      decisionArmedKey: '', decisionBlocker() {}, decisionOutcome: () => '', decisionReplyState: () => '',
+    feed: Object.assign(feed, {
+      decisionBlocker() {}, decisionOutcome: () => '', decisionReplyState: () => '',
       isDecisionPutAside: () => false, decisionError: () => ''
     }),
     machineLabel: machine => machine, hasBlockedTerminalTarget: () => false,

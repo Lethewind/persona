@@ -3,7 +3,6 @@ import {
   canAcknowledgeMissingReceiptFields,
   canReleaseUnconfirmedWriteFields
 } from '../core/PendingWriteSummary';
-import { requestHome } from '../core/RequestSource';
 import {
   buildInterjectBackgroundPayload,
   confirmInterjectBackgroundResponse,
@@ -49,11 +48,10 @@ import type { PairingSshRoute } from './PairingSsh';
 import { storedPhoneInterfaceStyle } from '../core/PhoneInterfaceStyle';
 import { clientLocale, setClientLanguage } from '../core/ClientLocale';
 import { dictationLocale, dictationTexts } from '../core/DictationLanguage';
-import { HUB_DICTATION_PATH, isHubDictationAvailable } from '../core/HubDictationWire';
+import { dictationPreference } from '../platform/DictationPreference';
 import type { HubDictationSocket } from '../core/HubDictationSession';
 import type { UnreadQuietDisplayState } from '../core/UnreadQuietRules';
 import { ChatSendFeedback } from '../core/ChatSendFeedback';
-import { dictationPreference } from '../platform/DictationPreference';
 import { i18n } from '@kit.LocalizationKit';
 import { DemoRepository } from './DemoRepository';
 import { utf8Bytes } from '../core/TranscriptCache';
@@ -67,11 +65,8 @@ import type { HealthSnapshotBacking } from '../platform/NativeHealthSync';
 import { replyTranslationStore, ReplyTranslationOwner } from './ReplyTranslationStore';
 import type { ReplyTranslationMode, TranslationPrefsData } from '../core/ReplyTranslation';
 import { parseMessageContent } from '../core/MessageContent';
-import { DELEGATED_KEPT_MAX, buildOwnerApprovalReplyBody, decodeInteractionDecision, extractOwnerApprovalPhrase, firstBlockingDecision, interactionCanSubmit, interactionCanUseOwnerApprovalPhrase, interactionRawData, interactionResolution, isPersonaAskUserQuestion, parseDelegatedQuestions, parseResolutionInfo, reanswerErrorKey } from './InteractionDecision';
-import type { DelegatedAnswer, DelegatedQuestion } from '../core/DelegateDecisions';
-import { answeredViaToWire, parseAnsweredVia } from '../core/SupervisionFleet';
-import { ChatAttachments } from './ChatAttachments';
-import { AgentAttentionCard, agentAttentionCards } from './AgentAttention';
+import type { DelegatedAnswer } from '../core/DelegateDecisions';
+import { AgentAttentionCard } from './AgentAttention';
 import type { AssistantQuestionEvidenceRow } from './AgentAttention';
 import type { PreparedAttachmentSend } from './ChatAttachments';
 import { nativeLiveView } from '../platform/NativeLiveView';
@@ -102,8 +97,8 @@ import { parseAssistantActionSource } from '../core/CardReplyPlace';
 import type { CardReplyParsed } from '../core/CardReplyPlace';
 import { extractSideRequest } from '../core/SideRequest';
 import type { SideRequestExtraction } from '../core/SideRequest';
-import { OwnSendsBook, countUnmatchedPendingFollowUps, filterWithdrawnItems, restorableTextForOwnSend, withdrawnClientMsgIds, withdrawnClientMsgIdSet, withdrawnQueuedIdSet } from '../core/WithdrawnMessages';
-import type { PendingLocalFollowUpRef, WithdrawnPendingRef } from '../core/WithdrawnMessages';
+import { countUnmatchedPendingFollowUps, filterWithdrawnItems, withdrawnClientMsgIds, withdrawnClientMsgIdSet, withdrawnQueuedIdSet } from '../core/WithdrawnMessages';
+import type { PendingLocalFollowUpRef } from '../core/WithdrawnMessages';
 import { STREAM_OWNER_PRE_ECHO, STREAM_OWNER_UNSET, placeLivePreviewAndOutbox, resolveStreamOwnerSeq } from '../core/InterjectionPlacement';
 import { RosterMembershipRead } from './ConversationMembership';
 import { Wire, ResourceRow, ChatMessage, Decision, HubProfile, HeldAgentMessage, ImageLimits } from './Wire';
@@ -175,11 +170,7 @@ import type {
 } from '../platform/IndexedArchiveStore';
 import { decodeArchiveChatKey, encodeArchiveChatKey } from '../core/OfflineArchiveSearch';
 import type { ArchiveSearchHit, ArchiveSearchKind } from '../core/OfflineArchiveSearch';
-import {
-  OfflineOutboxQueue,
-  canAutoSendOfflineItem,
-  canManualSendOfflineItem
-} from '../core/OfflineOutboxQueue';
+import { OfflineOutboxQueue } from '../core/OfflineOutboxQueue';
 import type { OfflineOutboxItem } from '../core/OfflineOutboxQueue';
 import { LocalAiBridge } from '../platform/LocalAiBridge';
 import type { LocalAiDiagnostics } from '../platform/LocalAiBridge';
@@ -190,6 +181,9 @@ import { nativePushKit } from '../platform/NativePushKit';
 import type { PushKitDiagnosticsSnapshot } from '../core/PushKitDiagnostics';
 import { ClientConnectionController, type ClientConnectionHost } from './ClientConnectionController';
 import { ClientSessionStore, type ClientSessionStoreHost, type HeldActionReceipt } from './ClientSessionStore';
+import { ClientResourceController, type ClientResourceHost } from './ClientResourceController';
+import { ClientInteractionController, type ClientInteractionHost } from './ClientInteractionController';
+import { ClientMessagingController, type ClientMessagingHost } from './ClientMessagingController';
 
 export type {
   ClientTodosV2AttentionPrefs,
@@ -690,10 +684,6 @@ export class ClientModel {
   @Trace stoppingBackgroundKey: string = '';
   @Trace stopBackgroundErrorTarget: string = '';
   @Trace stopBackgroundErrorMessage: string = '';
-  private readonly ownSends: OwnSendsBook = new OwnSendsBook();
-  private ownSendsLoadedScope: string = '';
-  private ownSendsLoadTask: Promise<void> | undefined;
-  private withdrawnRestoreChain: Promise<void> | undefined;
   private liveStreamOwnerSeq: number = STREAM_OWNER_UNSET;
   private lastObservedEchoedUserSeq: number = -1;
   private pendingStreamTurnReset: boolean = false;
@@ -730,7 +720,6 @@ export class ClientModel {
   private sendAttempts: Map<string, ChatSendFeedback> = new Map();
   @Trace private sendFeedbackRevision: number = 0;
   private feedbackTimer: number = -1;
-  private feedbackDeadline: number = 0;
   private renderedMessages: ChatMessage[] = [];
   private liveTranscriptText: string = '';
   private echoedMessages: Set<string> = new Set();
@@ -770,119 +759,30 @@ export class ClientModel {
   @Trace offlineQueueItems: OfflineOutboxItem[] = [];
   @Trace offlineQueueOptIn: boolean = false;
   @Trace offlineQueueBusy: boolean = false;
-  private offlineDrainRunning: boolean = false;
   @Trace delegatedRevision: number = 0;
-  private delegatedAnswersList: DelegatedAnswer[] = [];
-  private reansweredAnswers: Map<string, Record<string, string>> = new Map();
 
-  delegatedForSelected(): DelegatedAnswer[] {
-    if (!this.isChat()) return [];
-    const machine = this.selected.machine;
-    const session = this.selected.session || this.selected.id;
-    const group = this.profile.id;
-    const _rev = this.delegatedRevision;
-    void _rev;
-    return this.delegatedAnswersList.filter((item: DelegatedAnswer): boolean =>
-      item.machineId === machine && item.sessionId === session && (!item.group || item.group === group)
-    );
-  }
+  delegatedForSelected(): DelegatedAnswer[] { return this.interactions.delegatedForSelected(); }
 
-  reansweredFor(uid: string): Record<string, string> | undefined {
-    const _rev = this.delegatedRevision;
-    void _rev;
-    return this.reansweredAnswers.get(uid);
-  }
+  reansweredFor(uid: string): Record<string, string> | undefined { return this.interactions.reansweredFor(uid); }
 
-  dropDelegated(uid: string): void {
-    const next = this.delegatedAnswersList.filter((item: DelegatedAnswer): boolean => item.id !== uid);
-    if (next.length !== this.delegatedAnswersList.length) {
-      this.delegatedAnswersList = next;
-      this.delegatedRevision++;
-    }
-  }
+  dropDelegated(uid: string): void { this.interactions.dropDelegated(uid); }
 
-  private clearDelegatedState(): void {
-    this.delegatedAnswersList = [];
-    this.reansweredAnswers.clear();
-    this.delegatedRevision++;
-  }
+  private clearDelegatedState(): void { this.interactions.clearDelegatedState(); }
 
   private keepDelegatedAnswer(decision: Decision, answeredBy: string, reason: string, answers: Record<string, string>): void {
-    if (decision.kind !== 'question' || answeredBy !== 'assistant') return;
-    const group = this.profile.id;
-    const uid = group ? group + '|' + decision.id : decision.id;
-    if (this.delegatedAnswersList.some((item: DelegatedAnswer): boolean => item.id === uid)) return;
-    const raw = interactionRawData(decision);
-    const questions: DelegatedQuestion[] = parseDelegatedQuestions(raw);
-    const manager = Wire.text(raw, 'manager') || this.profile.manager;
-    const entry: DelegatedAnswer = {
-      id: uid,
-      interactionId: decision.id,
-      group,
-      machineId: decision.machine,
-      sessionId: decision.session,
-      manager,
-      questions,
-      answers,
-      reason,
-      at: Date.now(),
-      reanswerable: questions.length > 0,
-      rawInteraction: raw
-    };
-    const next = this.delegatedAnswersList.concat([entry]);
-    if (next.length > DELEGATED_KEPT_MAX) {
-      next.splice(0, next.length - DELEGATED_KEPT_MAX);
-    }
-    this.delegatedAnswersList = next;
-    this.delegatedRevision++;
+    this.interactions.keepDelegatedAnswer(decision, answeredBy, reason, answers);
   }
 
   noteReanswered(uidOrId: string, answers: Record<string, string>): void {
-    const keys = Object.keys(answers);
-    if (!uidOrId || keys.length === 0) return;
-    const candidates: string[] = [uidOrId];
-    if (this.profile.id && !uidOrId.includes('|')) {
-      candidates.push(this.profile.id + '|' + uidOrId);
-    }
-    for (const targetUid of candidates) {
-      const existing = this.reansweredAnswers.get(targetUid) || {};
-      const merged: Record<string, string> = {};
-      for (const k of Object.keys(existing)) merged[k] = existing[k];
-      for (const k of keys) merged[k] = answers[k];
-      this.reansweredAnswers.set(targetUid, merged);
-    }
-    this.delegatedRevision++;
+    this.interactions.noteReanswered(uidOrId, answers);
   }
 
   canChangeDelegatedAnswer(answer: DelegatedAnswer): boolean {
-    if (!this.connected && !this.demo) return false;
-    const machine = answer.machineId;
-    const sid = answer.sessionId;
-    const row = this.cachedSessionByMachineSession(machine, sid) ||
-      this.sessionStore.conversationBySession(sid, machine);
-    if (!row) {
-      return this.isChat() && this.selected.machine === machine && (this.selected.session || this.selected.id) === sid && this.canCompose();
-    }
-    return this.capabilities(row).canSend;
+    return this.interactions.canChangeDelegatedAnswer(answer);
   }
 
   async reanswerDelegated(answer: DelegatedAnswer, changedAnswers: Record<string, string>): Promise<string> {
-    if (Object.keys(changedAnswers).length === 0) return tr('delegate_error_no_answer');
-    if ((!this.connected && !this.demo) || !this.repository) return tr('delegate_error_offline');
-    const generation = this.generation, scope = this.scope(), repo = this.repository;
-    try {
-      await repo.reanswer(answer.interactionId, changedAnswers, answer.manager, (): boolean => this.owns(generation, scope));
-      if (!this.owns(generation, scope)) return tr('delegate_error_offline');
-      this.noteReanswered(answer.id, changedAnswers);
-      return '';
-    } catch (error) {
-      if (error instanceof HttpFailure) {
-        const key = reanswerErrorKey(error.status, error.code, error.userMessage);
-        const translated = tr(key);
-        return translated !== key ? translated : (error.userMessage || tr('delegate_error_failed'));
-      }
-      return tr('delegate_error_failed');
-    }
+    return this.interactions.reanswerDelegated(answer, changedAnswers);
   }
   allChatsTotal(): string { return this.sessionStore.allChatsTotal(); }
   private beginChatTotalRead(): (snapshot: Record<string, Object>) => void {
@@ -921,46 +821,6 @@ export class ClientModel {
   @Trace terminalText: string = '';
   @Trace terminalControl: boolean = false;
   @Trace resourceRows: ResourceRow[] = [];
-  private activeResourceListKind: string = '';
-  private committedResourceListKind: string = '';
-  private committedResourceFiltered: boolean = false;
-  private committedKnowledgeKind: string = '';
-  private committedKnowledgeSearchQuery: string | undefined = undefined;
-  private committedResourceEpoch: number = 0;
-  private committedFilteredRefreshSeq: number = 0;
-  private committedFilteredRefreshInFlight: number = 0;
-  private committedFilteredRefreshCommittedSeq: number = 0;
-  private committedFilteredRefreshPendingSeq: number = 0;
-  private filteredSearchPendingSeq: number = 0;
-  private filteredSearchPendingKind: string = '';
-  private filteredSearchPendingQuery: string = '';
-  private committedFilteredRecoveryAfterSeq: number = -1;
-  private committedFilteredRecoveryAfterRefreshSeq: number = -1;
-  private committedFilteredRecoveryEpoch: number = -1;
-  private committedFilteredRecoveryFiltered: boolean = false;
-  private committedFilteredRecoveryGen: number = 0;
-  private committedFilteredRecoveryScope: string = '';
-  private committedFilteredRecoveryTarget: string = '';
-  private committedFilteredRecoveryKind: string = '';
-  private committedFilteredRecoveryQuery: string | undefined = undefined;
-  private resourceListSeq: number = 0;
-  private resourceListBusy: boolean = false;
-  private activeKnowledgeSearchQuery: string | undefined = undefined;
-  private knowledgeCacheSeq: number = 0;
-  private knowledgeMutationEpoch: number = 0;
-  private knowledgeCacheInFlight: number = 0;
-  private knowledgeCacheCommittedSeq: number = 0;
-  private knowledgeCacheCommittedKind: string = '';
-  private knowledgeCachePendingSeq: number = 0;
-  private knowledgeCachePendingKind: string = '';
-  private knowledgeCacheRecoveryAfterSeq: number = -1;
-  private knowledgeCacheRecoveryEpoch: number = -1;
-  private knowledgeRecoveryAttemptedKinds: Set<string> = new Set<string>();
-  private knowledgeCacheRecoveryGen: number = 0;
-  private knowledgeCacheRecoveryScope: string = '';
-  private knowledgeCacheRecoveryTarget: string = '';
-  private knowledgeCacheRecoveryKind: string = '';
-  private selectedRefreshSeq: number = 0;
   @Trace detail: string = '';
   @Trace hasMoreMessages: boolean = false;
   private deviceEvent: ((payload: string) => void) | undefined;
@@ -987,6 +847,7 @@ export class ClientModel {
   @Trace chatHistoryLoading: boolean = false;
   private transcript: TranscriptModel | undefined;
   private transcriptKey: string = '';
+  private transcriptOwner: (() => boolean) | undefined;
   private revisionItems: TranscriptItem[] = [];
   private publishedSource?: readonly TranscriptItem[];
   private messageProjectionScope: string = '';
@@ -1186,9 +1047,15 @@ export class ClientModel {
   private readonly offlineOutbox: OfflineOutboxQueue;
   private readonly connection: ClientConnectionController;
   private readonly sessionStore: ClientSessionStore;
+  private readonly resources: ClientResourceController;
+  private readonly interactions: ClientInteractionController;
+  private readonly messaging: ClientMessagingController;
   constructor(local: LocalStore = new LocalStore()) {
     this.local = local;
     this.offlineOutbox = new OfflineOutboxQueue(local);
+    this.resources = new ClientResourceController(this, this.resourcesHost());
+    this.interactions = new ClientInteractionController(this, this.interactionsHost());
+    this.messaging = new ClientMessagingController(this, this.messagingHost());
     this.sessionStore = new ClientSessionStore(this, this.sessionStoreHost());
     this.connection = new ClientConnectionController(this, this.connectionHost(), this.sessionStore);
   }
@@ -1332,7 +1199,7 @@ export class ClientModel {
   private chatVisible: boolean = false;
   private chatVisibilityRevision: number = 0;
   private decisionsVisible: boolean = false;
-  watchDecisions(visible: boolean): void { this.decisionsVisible = visible; if (visible && this.connected && this.isChat()) this.refreshDecisions().catch((error: Error): void => this.failure(error)); }
+  watchDecisions(visible: boolean): void { this.decisionsVisible = visible; if (visible && this.connected && this.isChat()) this.refreshDecisions().catch((): void => {}); }
   private clearPendingDecisions(): void {
     this.decisionRefreshSequence++;
     this.pendingDecisionTarget = '';
@@ -1349,59 +1216,11 @@ export class ClientModel {
     this.rawPendingInteractionsLoaded = isDemo;
     this.sessionStore.resetPlanAuthority();
     this.publishedPendingSignalsKey = '';
-    this.activeResourceListKind = '';
-    this.committedResourceListKind = '';
-    this.committedResourceFiltered = false;
-    this.committedKnowledgeKind = '';
-    this.committedKnowledgeSearchQuery = undefined;
-    this.committedResourceEpoch++;
-    this.committedFilteredRefreshSeq++;
-    this.committedFilteredRefreshCommittedSeq = 0;
-    this.committedFilteredRefreshPendingSeq = 0;
-    this.filteredSearchPendingSeq = 0;
-    this.filteredSearchPendingKind = '';
-    this.filteredSearchPendingQuery = '';
-    this.clearFilteredSearchRecovery();
-    this.activeKnowledgeSearchQuery = undefined;
-    this.resourceListSeq++;
-    this.knowledgeCacheSeq++;
-    this.knowledgeMutationEpoch++;
-    this.knowledgeRecoveryAttemptedKinds.clear();
-    this.knowledgeCacheCommittedSeq = 0;
-    this.knowledgeCacheCommittedKind = '';
-    this.knowledgeCachePendingSeq = 0;
-    this.knowledgeCachePendingKind = '';
-    this.clearKnowledgeCacheRecovery();
-    this.selectedRefreshSeq++;
-    if (this.resourceListBusy) {
-      this.resourceListBusy = false;
-      this.busy = false;
-    }
+    this.resources.reset();
     this.pendingSignalsRev++;
   }
-  private async readInteractionSnapshot(): Promise<Record<string, Object>[]> {
-    const generation = this.generation, scope = this.scope(), revision = ++this.attentionReadRevision;
-    try {
-      const values = await this.repo().decisions();
-      if (revision === this.attentionReadRevision && this.owns(generation, scope)) {
-        this.attentionCards = agentAttentionCards(values, this.profile.manager);
-        this.attentionOwner = JSON.stringify([generation, scope]);
-        this.rawPendingInteractions = values.slice();
-        this.rawPendingInteractionsLoaded = true;
-        this.pendingSignalsRev++;
-        this.refreshMainBackgroundProjection();
-        this.notifyStatusHooks();
-        return values;
-      }
-      return [];
-    } catch (error) {
-      if (revision === this.attentionReadRevision && this.owns(generation, scope)) {
-        this.rawPendingInteractionsLoaded = false;
-        this.pendingSignalsRev++;
-        this.refreshMainBackgroundProjection();
-      }
-      throw error as Error;
-    }
+  private readInteractionSnapshot(): Promise<Record<string, Object>[]> {
+    return this.interactions.readInteractionSnapshot();
   }
   briefWaitingSession(cardID: string): ResourceRow | undefined {
     return this.sessionStore.briefWaitingSession(cardID);
@@ -1422,53 +1241,9 @@ export class ClientModel {
   }
   private replacePendingDecisions(interactions: Record<string, Object>[], row: ResourceRow, target: string,
     generation: number, scope: string, sequence: number): void {
-    if (!this.owns(generation, scope) || this.target() !== target || sequence !== this.decisionRefreshSequence) return;
-    const next: Decision[] = [], seen = new Set<string>(), previous = this.pendingDecisions;
-    const session = row.session || row.id, sideFold = this.features.includes('sessions_side_fold');
-    for (const data of interactions) {
-      const nested = Wire.object(data, 'interaction');
-      const machine = Wire.text(data, 'machine_id', Wire.text(nested, 'machine_id'));
-      const sessionId = Wire.text(data, 'session_id', Wire.text(nested, 'session_id'));
-      const manager = Wire.text(data, 'manager', Wire.text(data, 'manager_id'));
-      // A folded child's, worker's or side's request is answered in the chat it folds under (web requestHome), and
-      // keeps its own machine and session as its write target.
-      const home = machine === row.machine && sessionId === session ? undefined : requestHome(data, sideFold);
-      if (home && (home.machine !== row.machine || home.session !== session) || manager && manager !== this.profile.manager) continue;
-      let request = this.decodeDecision(data);
-      request.machine = machine; request.session = sessionId;
-      if (!request.id || seen.has(request.id)) continue;
-      seen.add(request.id);
-      const old = previous.find((item: Decision): boolean => item.id === request.id);
-      if (old && old.revision === request.revision && old.raw === request.raw) {
-        if (old.status === 'resolved' && request.status === 'open' || old.status === 'pending' && request.status === 'open') {
-          request = old;
-        } else {
-          old.status = request.status;
-          request = old;
-        }
-      }
-      next.push(request);
-    }
-    this.pendingDecisionTarget = target;
-    this.pendingDecisions = next;
-    this.personaQuestions = next.filter((request: Decision): boolean => isPersonaAskUserQuestion(request, this.selected.kind));
-    this.decision = firstBlockingDecision(next, this.selected.kind);
-    this.decisionReadyTarget = target;
-    this.pendingSignalsRev++;
-    this.refreshMainBackgroundProjection();
-    if (this.transcript?.liveActive || this.transcript?.liveThinking) this.publishMessages();
+    this.interactions.replacePendingDecisions(interactions, row, target, generation, scope, sequence);
   }
-  async refreshDecisions(): Promise<void> {
-    const generation = this.generation, scope = this.scope(), target = this.target(), row = this.selected;
-    const sequence = ++this.decisionRefreshSequence;
-    try {
-      const interactions = await this.readInteractionSnapshot();
-      this.replacePendingDecisions(interactions, row, target, generation, scope, sequence);
-    } catch (error) {
-      if (this.owns(generation, scope) && this.target() === target && sequence === this.decisionRefreshSequence) this.failure(error as Error);
-      throw error as Error;
-    }
-  }
+  async refreshDecisions(): Promise<void> { return this.interactions.refreshDecisions(); }
 
   // A device preference shared by Persona's conversation docks across Hubs and rotations.
   @Trace questionCardHeightShare: number = -1;
@@ -2784,49 +2559,14 @@ export class ClientModel {
       if (this.owns(generation, scope) && rev === this.interjectBackgroundRevision) this.interjectBackgroundSaving = false;
     }
   }
-  private async refreshPhoneList(kind: string, repo: HubRepository, generation: number, scope: string, force: boolean): Promise<void> {
-    const state = kind === 'todo' ? this.todoRead : this.inboxRead;
-    const change = state.change, key = JSON.stringify([generation, scope, change]);
-    if (key === state.pendingKey && state.pending) return state.pending;
-    if (!force && key === state.snapshot) return;
-    state.pendingKey = key;
-    const read = kind === 'todo' ? repo.todos() : repo.inbox();
-    state.pending = read.then((rows: ResourceRow[]): void => {
-      if (!this.owns(generation, scope) || state.change !== change) return;
-      if (kind === 'todo') {
-        this.todos = rows;
-        this.syncSelectedFromResourceRows('todo', rows);
-        if (this.activeResourceListKind === 'todo') {
-          this.commitResourceRows(rows, 'todo', false);
-        } else {
-          this.reconcileCommittedResourceRows('todo', rows);
-        }
-        this.pendingSignalsRev++;
-        this.refreshMainBackgroundProjection();
-      } else {
-        this.inbox = rows;
-        this.syncSelectedFromResourceRows('inbox', rows);
-        if (this.activeResourceListKind === 'inbox') {
-          this.commitResourceRows(rows, 'inbox', false);
-        } else {
-          this.reconcileCommittedResourceRows('inbox', rows);
-        }
-      }
-      state.snapshot = key;
-    }).finally((): void => {
-      if (state.pendingKey === key) { state.pending = undefined; state.pendingKey = ''; }
-    });
-    return state.pending;
+  private refreshPhoneList(kind: string, repo: HubRepository, generation: number, scope: string, force: boolean): Promise<void> {
+    return this.resources.refreshPhoneList(kind, repo, generation, scope, force);
   }
   async refreshTodosSnapshot(force: boolean = true): Promise<ResourceRow[]> {
-    if (!this.connected || this.demo) return this.todos;
-    await this.refreshPhoneList('todo', this.repo(), this.generation, this.scope(), force);
-    return this.todos;
+    return this.resources.refreshTodosSnapshot(force);
   }
   async refreshInboxSnapshot(force: boolean = true): Promise<ResourceRow[]> {
-    if (!this.connected || this.demo) return this.inbox;
-    await this.refreshPhoneList('inbox', this.repo(), this.generation, this.scope(), force);
-    return this.inbox;
+    return this.resources.refreshInboxSnapshot(force);
   }
   phoneTodoBadge(): number { return this.sessionStore.phoneTodoBadge(); }
   openMain(): Promise<ResourceRow> { return this.sessionStore.openMain(); }
@@ -2898,96 +2638,24 @@ export class ClientModel {
   }
 
   questionReadsFor(row: ResourceRow = this.selected): QuestionReadsSnapshot {
-    const _rev = this.questionReadsRevision;
-    void _rev;
-    const mid = row.machine;
-    const sid = row.session || row.id;
-    return this.questionReadsBook.snapshot(mid, sid);
+    return this.interactions.questionReadsFor(row);
   }
 
-  async loadQuestionReads(row: ResourceRow = this.selected): Promise<void> {
-    const mid = row.machine;
-    const sid = row.session || row.id;
-    if (!mid || !sid || !this.connected || !this.repository) return;
-    const repo = this.repository, generation = this.generation, scope = this.scope();
-    const transport = (path: string, method: string, body?: Record<string, Object>): Promise<Record<string, Object>> =>
-      repo.call(path, method, body || {});
-    await this.questionReadsBook.load(mid, sid, transport, Date.now());
-    if (this.owns(generation, scope) && this.repository === repo) {
-      this.questionReadsRevision++;
-    }
-  }
+  async loadQuestionReads(row: ResourceRow = this.selected): Promise<void> { return this.interactions.loadQuestionReads(row); }
 
   async markQuestionAnswersRead(keys: readonly string[], row: ResourceRow = this.selected): Promise<void> {
-    const mid = row.machine;
-    const sid = row.session || row.id;
-    if (!mid || !sid || !keys.length) return;
-    const repo = this.repository, generation = this.generation, scope = this.scope();
-    const transport = repo && this.connected
-      ? (path: string, method: string, body?: Record<string, Object>): Promise<Record<string, Object>> =>
-          repo.call(path, method, body || {})
-      : undefined;
-    const changed = await this.questionReadsBook.markRead(mid, sid, keys, transport, Date.now());
-    if (changed && this.owns(generation, scope)) {
-      this.questionReadsRevision++;
-    }
+    return this.interactions.markQuestionAnswersRead(keys, row);
   }
   private flushNotification(): Promise<void> { return this.connection.flushNotification(); }
   private cancelDraftTimer(): void { if (this.draftTimer !== -1) clearTimeout(this.draftTimer); this.draftTimer = -1; }
-  sendFeedbackPhase(): string {
-    if (!this.sendFeedbackRevision) return '';
-    const current = this.sendAttempts.get(this.target());
-    const phase = current?.visible(Date.now()) || '';
-    // After its own echo, actual running work has its own status line.
-    if (phase === 'processing' && current && current.echoSequence >= 0 && this.renderedMessages.some((m: ChatMessage): boolean => m.role === 'work' && m.running)) return '';
-    return phase;
-  }
-  isSendingMessage(id: string): boolean { return this.sendFeedbackPhase() === 'sending' && this.sendAttempts.get(this.target())?.id === id; }
-  sendFeedbackWorkHeader(): boolean {
-    return this.sendFeedbackPhase() === 'processing' && (this.sendAttempts.get(this.target())?.echoSequence ?? -1) >= 0;
-  }
-  sendFeedbackStartedAt(): number {
-    if (!this.sendFeedbackRevision) return 0;
-    const current = this.sendAttempts.get(this.target());
-    return current ? (current.startedAt || current.acceptedAt || 0) : 0;
-  }
-  private feedbackChanged(): void {
-    this.sendFeedbackRevision++;
-    const current = this.sendAttempts.get(this.target()), now = Date.now();
-    const deadline = this.isForegroundChat() && current?.visible(now) === 'processing' ? current.acceptedAt + ChatSendFeedback.acceptedWindow : 0;
-    if (deadline === this.feedbackDeadline) return;
-    if (this.feedbackTimer !== -1) clearTimeout(this.feedbackTimer);
-    this.feedbackTimer = -1; this.feedbackDeadline = deadline;
-    if (deadline) this.feedbackTimer = setTimeout((): void => { this.feedbackTimer = -1; this.feedbackDeadline = 0; this.feedbackChanged(); }, Math.max(1, deadline-now));
-  }
-  private makeSendFeedback(row: ResourceRow, entry: ChatOutboxEntry): ChatSendFeedback {
-    const current = this.sessionRow(row), data = current.data();
-    return new ChatSendFeedback(entry.id, row.machine, row.session || row.id, entry.afterSequence, entry.at,
-      Wire.text(data,'status',current.state), Wire.text(data,'failure_reason'), Wire.text(data,'state_since'));
-  }
-  private updateSendFeedbackSessions(rows: ResourceRow[]): void {
-    if (!this.sendAttempts.size) return;
-    const now = Date.now();
-    for (const target of this.sendAttempts.keys()) {
-      const attempt = this.sendAttempts.get(target); if (!attempt) continue;
-      if (!attempt.visible(now) && now - Math.max(attempt.acceptedAt,attempt.startedAt) >= ChatSendFeedback.acceptedWindow) {
-        this.sendAttempts.delete(target); continue;
-      }
-      const row = rows.find((r: ResourceRow): boolean => r.machine === attempt.machine && (r.session || r.id) === attempt.session);
-      if (row) {
-        const data = row.data();
-        const wasProcessing = attempt.visible(now) === 'processing';
-        attempt.observeSession(Wire.text(data,'status',row.state), Wire.text(data,'failure_reason'), Wire.text(data,'state_since'));
-        if (wasProcessing && !attempt.visible(now)) this.endSendFeedback(this.scope(),target,attempt);
-      }
-    }
-    this.feedbackChanged();
-  }
-  private async endSendFeedback(scope: string, target: string, attempt: ChatSendFeedback): Promise<void> {
-    attempt.finish(); this.feedbackChanged();
-    try { await new ChatDraftStore(this.local).finishFeedback(scope,attempt.id); } catch (_) {
-      if (this.scope() === scope && this.target() === target) this.error = 'cache_unavailable';
-    }
+  sendFeedbackPhase(): string { return this.messaging.sendFeedbackPhase(); }
+  isSendingMessage(id: string): boolean { return this.messaging.isSendingMessage(id); }
+  sendFeedbackWorkHeader(): boolean { return this.messaging.sendFeedbackWorkHeader(); }
+  sendFeedbackStartedAt(): number { return this.messaging.sendFeedbackStartedAt(); }
+  private feedbackChanged(): void { this.messaging.feedbackChanged(); }
+  private updateSendFeedbackSessions(rows: ResourceRow[]): void { this.messaging.updateSendFeedbackSessions(rows); }
+  private endSendFeedback(scope: string, target: string, attempt: ChatSendFeedback): Promise<void> {
+    return this.messaging.endSendFeedback(scope, target, attempt);
   }
   private clearPendingSeen(key?: string): void { this.sessionStore.clearPendingSeen(key); }
   markSessionSeenOnOpen(row: ResourceRow): void { this.sessionStore.markSessionSeenOnOpen(row); }
@@ -3048,6 +2716,7 @@ export class ClientModel {
       await this.loadOfflineQueueForCurrentChat(generation, scope, this.target());
     } finally { if (this.owns(generation, scope) && selection === this.selectionGeneration) this.draftLoading = false; }
     if (!this.owns(generation, scope) || selection !== this.selectionGeneration) return;
+    this.messaging.flushDeferredWithdrawnRestore();
     if (admit && !admit()) return;
     if (continuationApplied) {
       await this.persistDraft().catch((): void => {});
@@ -3060,57 +2729,13 @@ export class ClientModel {
     else if (this.isChat()) await this.restoreCachedTranscript(row);
     // Dedicated resource workspaces own their reads and endpoint-specific loading/error state.
   }
-  updateDraft(text: string): void {
-    if (this.draftLoading || text === this.draft) return;
-    const maxBytes = 100000;
-    // A UTF-16 code unit contributes at most three UTF-8 bytes. Only count exactly near the limit.
-    if (text.length > maxBytes || (text.length * 3 > maxBytes && utf8Bytes(text) > maxBytes)) {
-      this.error = 'chat_attachment_text_too_large';
-      return;
-    }
-    this.draftRevision = util.generateRandomUUID();
-    this.draft = text;
-    if (this.draftTimer !== -1) clearTimeout(this.draftTimer);
-    const generation = this.generation, scope = this.scope(), target = this.target();
-    this.draftTimer = setTimeout((): void => { this.draftTimer = -1; this.persistDraft().catch((): void => { if (this.owns(generation, scope) && this.target() === target) this.error = 'cache_unavailable'; }); }, 200);
+  updateDraft(text: string): void { this.messaging.updateDraft(text); }
+  async persistDraft(): Promise<void> { return this.messaging.persistDraft(); }
+  async restoreLocalDelivery(): Promise<void> { return this.messaging.restoreLocalDelivery(); }
+  private restoreOutbox(generation: number, scope: string): Promise<void> {
+    return this.messaging.restoreOutbox(generation, scope);
   }
-  async persistDraft(): Promise<void> {
-    if (!this.profile.id || !this.selected.id || this.draftLoading) return;
-    if (!this.draftRevision && (this.draft || this.sourceContext)) this.draftRevision = util.generateRandomUUID();
-    const draft = new ChatDraft(); draft.text = this.draft; draft.context = this.sourceContext; draft.revision = this.draftRevision;
-    await new ChatDraftStore(this.local).save(this.target(), draft);
-  }
-  async restoreLocalDelivery(): Promise<void> { await this.restoreOutbox(this.generation, this.scope()); }
-  private async restoreOutbox(generation: number, scope: string): Promise<void> {
-    void this.restoreOwnSendsForScope(scope);
-    const epoch = this.local.revision('outbox:' + scope), target = this.target(), repository = this.repository, entries = await new ChatDraftStore(this.local).list(scope);
-    if (!this.owns(generation, scope) || target !== this.target() || !this.local.accepts('outbox:' + scope, epoch)) return;
-    this.localMessages = entries;
-    if (!this.sendAttempts.has(target)) {
-      const now = Date.now(), last = entries.filter((entry: ChatOutboxEntry): boolean => entry.target === target).pop();
-      if (last && last.state === 'done' && last.acceptedAt > 0 && now < last.acceptedAt + ChatSendFeedback.acceptedWindow) {
-        const attempt = this.makeSendFeedback(this.selected,last); attempt.accept(last.acceptedAt);
-        this.sendAttempts.set(target,attempt); this.feedbackChanged();
-      }
-    }
-    for (const entry of entries) if (this.local.accepts('outbox:' + scope, epoch) && entry.state === 'pending' && !entry.confirmedPending && !this.activeMessages.has(entry.id) && !this.unresolvedWrites.some((record: MutationRecord): boolean => record.id === entry.id)) { entry.state = 'unknown'; await new ChatDraftStore(this.local).settle(scope, entry.id, 'unknown'); }
-    for (const entry of entries) if (entry.target === target && entry.state === 'done') await this.completeLocalDelivery(entry, scope, repository);
-    if (!this.owns(generation, scope) || target !== this.target() || !this.local.accepts('outbox:' + scope, epoch)) return;
-    this.syncOutboxState(); this.reconcileMessageCopies();
-  }
-  private syncOutboxState(): void {
-    const target = this.target();
-    const echoedLower = this.echoedMessageIdsLower();
-    const withdrawn = this.activeWithdrawnQueuedIds();
-    const entries = this.localMessages.filter((entry: ChatOutboxEntry): boolean => {
-      if (entry.target !== target) return false;
-      const lower = entry.id.trim().toLowerCase();
-      return !echoedLower.has(lower) && !withdrawn.has(lower);
-    });
-    const blocking = entries.find((entry: ChatOutboxEntry): boolean => ['pending', 'unknown'].includes(entry.state));
-    this.operationState = blocking?.state || (entries.length ? entries[entries.length - 1].state : '');
-    this.localOutboxRevision++;
-  }
+  private syncOutboxState(): void { this.messaging.syncOutboxState(); }
   private sessionRow(row: ResourceRow = this.selected): ResourceRow {
     return this.sessionStore.sessionRow(row);
   }
@@ -3328,99 +2953,17 @@ export class ClientModel {
     this.messages = visible;
   }
   dictationLocaleForChat(): string {
-    const language = this.language === 'default' ? i18n.System.getSystemLanguage() : this.language;
+    let language = this.language;
+    if (language === 'default') {
+      try { language = i18n.System.getSystemLanguage(); } catch (_) { language = ''; }
+    }
     return dictationLocale(dictationPreference.choice, dictationTexts(this.draft, this.revisionItems), dictationPreference.last, language);
   }
   rememberDictationLocale(locale: string): void { dictationPreference.remember(locale); }
   prepareHubDictationSocketFactory(): () => HubDictationSocket | undefined {
-    if (this.demo || !this.connected || !this.repository) {
-      return (): HubDictationSocket | undefined => undefined;
-    }
-    if (!isHubDictationAvailable(this.dictationTranscriptionMode, this.dictationTranscriptionReady)) {
-      return (): HubDictationSocket | undefined => undefined;
-    }
-    const generation = this.generation;
-    const scope = this.scope();
-    const repo = this.repository;
-    const ownsAdmitted = (): boolean => !this.demo && this.connected && this.owns(generation, scope) && this.repository === repo;
-    return (): HubDictationSocket | undefined => {
-      if (!ownsAdmitted()) return undefined;
-      let stream: HubTransport;
-      try {
-        stream = repo.transport.stream(HUB_DICTATION_PATH);
-      } catch (_) {
-        return undefined;
-      }
-      let closedNotified = false;
-      let activeOnClosed: (() => void) | undefined = undefined;
-      const closeOnce = (): void => {
-        try { stream.close(); } catch (_) {}
-      };
-      const notifyClosedOnce = (): void => {
-        if (closedNotified) return;
-        closedNotified = true;
-        const cb = activeOnClosed;
-        activeOnClosed = undefined;
-        if (cb) cb();
-      };
-      const failStale = (): void => {
-        closeOnce();
-        notifyClosedOnce();
-      };
-      const wrapper: HubDictationSocket = {
-        connect: async (onText: (payload: string) => void, onClosed: () => void): Promise<void> => {
-          activeOnClosed = onClosed;
-          if (!ownsAdmitted()) {
-            failStale();
-            throw new Error('connection_closed');
-          }
-          await stream.connect(
-            (payload: string): void => {
-              if (!ownsAdmitted()) {
-                failStale();
-                return;
-              }
-              onText(payload);
-            },
-            (state: string): void => {
-              if (state === 'ready') return;
-              if (state === 'closed' || state === 'offline' || state === 'error' || !ownsAdmitted()) {
-                closeOnce();
-                notifyClosedOnce();
-              }
-            }
-          );
-          if (!ownsAdmitted()) {
-            failStale();
-            throw new Error('connection_closed');
-          }
-        },
-        sendText: (payload: string): boolean => {
-          if (!ownsAdmitted()) {
-            failStale();
-            return false;
-          }
-          return stream.send(payload);
-        },
-        sendBinary: (payload: ArrayBuffer): boolean => {
-          if (!ownsAdmitted()) {
-            failStale();
-            return false;
-          }
-          return stream.sendBinary(payload);
-        },
-        close: (): void => {
-          closedNotified = true;
-          activeOnClosed = undefined;
-          closeOnce();
-        }
-      };
-      return wrapper;
-    };
+    return this.messaging.prepareHubDictationSocketFactory();
   }
-  openHubDictationSocket(): HubDictationSocket | undefined {
-    return this.prepareHubDictationSocketFactory()();
-  }
+  openHubDictationSocket(): HubDictationSocket | undefined { return this.messaging.openHubDictationSocket(); }
   chatCollaborationRolesEnabled(): boolean {
     const row = this.sessionRow(this.selected);
     return this.collaborationRolesEnabledFor(row.manager || Wire.text(row.data(), 'manager') || Wire.text(row.data(), 'manager_id'));
@@ -3517,50 +3060,24 @@ export class ClientModel {
   }
   private reconcileMessageCopies(): void {
     const heldIds = new Set(this.heldMessages().map((item: HeldAgentMessage): string => item.id)), scope = this.scope(), generation = this.generation, target = this.target();
+    const repo = this.repository;
+    const current = (): boolean => this.owns(generation, scope) && this.target() === target && this.repository === repo;
     const matched = this.localMessages.filter((entry: ChatOutboxEntry): boolean => entry.target === target && (this.echoedMessages.has(entry.id) || heldIds.has(entry.id)));
     this.publishMessages();
     if (matched.length) {
-      Promise.all(matched.map((entry: ChatOutboxEntry): Promise<void> => this.completeLocalDelivery(entry, scope))).then(async (): Promise<void> => {
+      Promise.all(matched.map((entry: ChatOutboxEntry): Promise<void> => this.completeLocalDelivery(entry, scope, repo, generation))).then(async (): Promise<void> => {
+        if (!current()) return;
         await new ChatDraftStore(this.local).discardEchoed(scope, matched.map((entry: ChatOutboxEntry): string => entry.id));
-        if (this.owns(generation, scope) && this.target() === target) { this.localMessages = this.localMessages.filter((entry: ChatOutboxEntry): boolean => !matched.some((done: ChatOutboxEntry): boolean => done.id === entry.id)); this.syncOutboxState(); this.publishMessages(); }
-      }).catch((): void => { if (this.owns(generation, scope) && this.target() === target) this.error = 'cache_unavailable'; });
+        if (current()) { this.localMessages = this.localMessages.filter((entry: ChatOutboxEntry): boolean => !matched.some((done: ChatOutboxEntry): boolean => done.id === entry.id)); this.syncOutboxState(); this.publishMessages(); }
+      }).catch((): void => { if (current()) this.error = 'cache_unavailable'; });
     }
   }
-  canCheckLocalMessage(id: string): boolean {
-    const entry = this.localMessages.find((value: ChatOutboxEntry): boolean => value.id === id && value.target === this.target());
-    return this.connected && !!entry && entry.state === 'unknown' && !this.activeMessages.has(id) && !this.unresolvedWrites.some((record: MutationRecord): boolean => record.id === id);
-  }
-  canRestoreMessage(id: string): boolean {
-    const entry = this.localMessages.find((value: ChatOutboxEntry): boolean => value.id === id && value.target === this.target());
-    return !!entry && entry.state === 'failed' && (this.draft !== entry.draft || this.sourceContext !== entry.context);
-  }
-  async restoreMessageDraft(id: string): Promise<void> {
-    const entry = this.localMessages.find((value: ChatOutboxEntry): boolean => value.id === id && value.target === this.target());
-    if (!entry || entry.state !== 'failed') return;
-    const generation = this.generation, scope = this.scope(), target = this.target();
-    this.cancelDraftTimer(); this.draft = entry.draft; this.sourceContext = entry.context; this.draftRevision = util.generateRandomUUID();
-    try { await this.persistDraft(); } catch (_) { if (this.owns(generation, scope) && this.target() === target) this.error = 'cache_unavailable'; }
-  }
-  private async completeLocalDelivery(entry: ChatOutboxEntry, scope: string, repository: HubRepository | undefined = this.repository): Promise<void> {
-    const valid = (): boolean => !repository?.mutations?.scopeRetired && this.local.accepts('outbox:' + scope, entry.localEpoch);
-    if (!valid()) return;
-    if (entry.attachmentSnapshot) ChatAttachments.suppressStoredSnapshot(entry.attachmentSnapshot, entry.target);
-    entry.state = 'done';
-    if (this.target() === entry.target) {
-      this.operationState = 'done';
-      if (entry.revision && this.draftRevision === entry.revision) { this.cancelDraftTimer(); this.draft = ''; this.sourceContext = ''; this.draftRevision = ''; }
-      this.publishMessages();
-    }
-    const store = new ChatDraftStore(this.local);
-    const journal = repository?.mutations?.blocked().find((record: MutationRecord): boolean => record.id === entry.id);
-    if (journal) await repository?.mutations?.finish(journal, 'done');
-    await store.settle(scope, entry.id, 'done', entry.acceptedAt); await store.acknowledge(entry.target, entry.revision);
-    if (entry.attachmentSnapshot) {
-      if (!this.context) throw new Error('chat_attachment_storage_unavailable');
-      await ChatAttachments.commitStoredSnapshot(this.context, entry.attachmentSnapshot, entry.target, valid);
-      if (!valid()) return;
-      await store.attachmentsCommitted(scope, entry.id); entry.attachmentSnapshot = '';
-    }
+  canCheckLocalMessage(id: string): boolean { return this.messaging.canCheckLocalMessage(id); }
+  canRestoreMessage(id: string): boolean { return this.messaging.canRestoreMessage(id); }
+  async restoreMessageDraft(id: string): Promise<void> { return this.messaging.restoreMessageDraft(id); }
+  private completeLocalDelivery(entry: ChatOutboxEntry, scope: string, repository: HubRepository | undefined = this.repository,
+    generation: number = this.generation): Promise<void> {
+    return this.messaging.completeLocalDelivery(entry, scope, repository, generation);
   }
   private async restoreCachedTranscript(row: ResourceRow): Promise<void> {
     const generation = this.generation, scope = this.scope(), target = this.target(row), selection = this.selectionGeneration;
@@ -3629,8 +3146,9 @@ export class ClientModel {
     }
     const generation = this.generation, scope = this.scope(), target = this.target(row);
     if (!this.connected) { await this.cachedChat(row); return; }
-    const visibility = this.chatVisibilityRevision;
-    const current = (): boolean => this.owns(generation, scope) && this.target() === target && this.chatVisibilityRevision === visibility;
+    const visibility = this.chatVisibilityRevision, repository = this.repository;
+    const ownsChat = (): boolean => this.owns(generation, scope) && this.repository === repository && this.target() === target;
+    const current = (): boolean => ownsChat() && this.chatVisibilityRevision === visibility;
     void this.loadQuestionReads(row);
     // A restored archive route may open before the history list has been visited.
     if (Wire.bool(row.data(), 'archived') && this.features.includes('agent_session_archives') && !this.archives.has(row.machine)) {
@@ -3639,21 +3157,25 @@ export class ClientModel {
     }
     if (!current()) return;
     const sequence = ++this.decisionRefreshSequence;
-    const decisions = this.readInteractionSnapshot().then((interactions: Record<string,Object>[]): void => {
-      if (current()) this.replacePendingDecisions(interactions, row, target, generation, scope, sequence);
-    }).catch((error: Error): void => { if (current() && sequence === this.decisionRefreshSequence) this.failure(error); });
-    if (!this.transcript || this.transcriptKey !== target) {
+    const snapshot = this.readInteractionSnapshot(), revision = this.attentionReadRevision;
+    const decisions = snapshot.then((interactions: Record<string,Object>[]): void => {
+      if (current() && revision === this.attentionReadRevision) this.replacePendingDecisions(interactions, row, target, generation, scope, sequence);
+    }).catch((error: Error): void => { if (current() && revision === this.attentionReadRevision && sequence === this.decisionRefreshSequence) this.failure(error); });
+    // The original owner captures the repository and generation, not just the chat key.
+    if (!this.transcript || this.transcriptKey !== target || !this.transcriptOwner?.()) {
       this.closeTranscript(); this.transcriptKey = target;
       const initialBackgroundFold = this.backgroundFoldEnabled();
       // The new transcript is built with this hint, so it is the baseline for change detection.
       this.backgroundFoldApplied = initialBackgroundFold;
       chatTrace.noteStoreMade(target, 0, 0);
+      this.transcriptOwner = ownsChat;
+      const active = (): boolean => this.transcriptOwner === ownsChat && ownsChat();
       this.transcript = new TranscriptModel(row, this.repo(), this.local, target, (items: readonly TranscriptItem[], hasMore: boolean, historyReady: boolean): void => {
-        if (!this.owns(generation, scope) || this.target() !== target) return;
+        if (!active()) return;
         this.hasMoreMessages = hasMore; this.transcriptHistoryReady = historyReady; this.publishTranscript(items, this.turnWorking(), !hasMore, true);
         if (historyReady) void this.acknowledgeVisibleSession(row);
       }, (error: Error): void => {
-        if (!this.owns(generation, scope) || this.target() !== target) return;
+        if (!active()) return;
         const isAuthOrConnection = error instanceof HttpFailure && (
           error.status === 401 ||
           error.status === 403 ||
@@ -3663,7 +3185,7 @@ export class ClientModel {
         if (isAuthOrConnection || !this.itemsPageError) this.failure(error);
       },
       (text: string): void => {
-        if (!this.owns(generation, scope) || this.target() !== target) return;
+        if (!active()) return;
         const prevText = this.liveTranscriptText;
         this.liveTranscriptText = text;
         const turnReset = this.pendingStreamTurnReset;
@@ -3671,13 +3193,13 @@ export class ClientModel {
         this.liveStreamOwnerSeq = resolveStreamOwnerSeq(this.liveStreamOwnerSeq, this.latestEchoedUserSeq(), prevText, text, turnReset);
         this.publishMessages();
       }, (): void => {
-        if (!this.owns(generation, scope) || this.target() !== target) return;
+        if (!active()) return;
         this.renderedMessages = this.projectMessages(this.revisionItems, this.turnWorking());
         this.publishMessages();
       }, true, {
         backgroundFold: initialBackgroundFold,
         onLoadState: (state: TranscriptLoadState): void => {
-          if (this.owns(generation, scope) && this.target() === target) this.applyTranscriptLoadState(state);
+          if (active()) this.applyTranscriptLoadState(state);
         }
       });
       await this.transcript.open();
@@ -3924,6 +3446,7 @@ export class ClientModel {
     this.projectedMessages = undefined;
     this.transcriptHistoryReady = false;
     this.resetTranscriptLoadState();
+    this.transcriptOwner = undefined;
     const closing = this.transcript ? Promise.resolve(this.transcript.close()).catch((): void => {}) : Promise.resolve();
     this.liveTranscriptText = '';
     this.liveStreamOwnerSeq = STREAM_OWNER_UNSET;
@@ -4025,15 +3548,6 @@ export class ClientModel {
         if (step.kind === 'fold') await transcript.unfold(step.id);
       }
     } catch (error) { if (this.transcript === transcript) this.failure(error as Error); }
-  }
-  private decodeDecision(data: Record<string, Object>): Decision {
-    const decision = decodeInteractionDecision(data);
-    const nested = Wire.object(data, 'interaction');
-    if (!decision.revision) decision.revision = Wire.text(data, 'revision', Wire.text(nested, 'revision'));
-    decision.machine = Wire.text(data, 'machine_id', decision.machine);
-    decision.session = Wire.text(data, 'session_id', decision.session);
-    if (this.operationBlocked('/api/v1/interactions/' + segment(decision.id) + '/resolve')) decision.status = 'unknown';
-    return decision;
   }
   sentForwards(message:ChatMessage):Record<string,Object>[] {
     if(message.ownerTarget!==this.target() || message.role!=='user' || !message.source)return [];
@@ -4153,10 +3667,7 @@ export class ClientModel {
     try { await this.persistDraft();await new ChatDraftStore(this.local).discardForwardMedia(key,before,this.sourceContext); }
     catch (_) { if(this.target()===key && this.draftRevision===current){this.sourceContext=before;this.draftRevision=old;this.error='cache_unavailable';} }
   }
-  private notifyMessageStaged(onStaged?: () => void): void {
-    // A detached view must not interrupt delivery of an already staged message.
-    try { onStaged?.(); } catch (_) {}
-  }
+  private notifyMessageStaged(onStaged?: () => void): void { this.messaging.notifyMessageStaged(onStaged); }
   async send(admit?: () => boolean, choiceText?: string, onStaged?: () => void): Promise<boolean> {
     if (admit && !admit()) return false;
     const fromDraft = choiceText === undefined, text = choiceText ?? this.draft;
@@ -4165,16 +3676,20 @@ export class ClientModel {
     const prepared = fromDraft ? this.prepareMessageText(text) : text;
     if (utf8Bytes(prepared) > 100000) { this.error = 'chat_attachment_request_too_large'; return false; }
     if (this.demo && this.demoRepository) {
+      const generation = this.generation, scope = this.scope(), target = this.target(), repo = this.demoRepository;
+      const current = (): boolean => this.owns(generation, scope) && this.target() === target && this.demoRepository === repo;
       try {
         const cur = this.sessionRow(this.selected);
         const isAsst = this.selected.kind === 'conversation' || Wire.bool(cur.data(), 'assistant');
         const applySwitch = !isAsst && (!!Wire.text(Wire.object(cur.data(), 'pending_switch'), 'launcher') || !!Wire.text(Wire.object(this.selected.data(), 'pending_switch'), 'launcher'));
         this.demoRepository.sendLocal(this.selected, prepared, applySwitch);
         this.notifyMessageStaged(onStaged);
+        if (!current()) return true;
         if (fromDraft) { this.sourceContext = ''; this.updateDraft(''); }
         await this.refresh();
-        await this.loadChat(this.selected); return true;
-      } catch (error) { this.failure(error as Error); return false; }
+        if (current()) await this.loadChat(this.selected);
+        return true;
+      } catch (error) { if (current()) this.failure(error as Error); return false; }
     }
     return this.dispatchMessage(this.repo(), this.selected, prepared, [], this.generation, this.scope(), this.target(),
       fromDraft ? text : undefined, fromDraft ? this.sourceContext : '', '', admit, '', onStaged);
@@ -4184,129 +3699,14 @@ export class ClientModel {
       !this.owns(prepared.generation, prepared.scope) || this.target() !== prepared.modelTarget || this.repository !== prepared.repository ||
       this.target(prepared.row) !== prepared.modelTarget || (!prepared.text.trim() && !prepared.images.length)) return false;
     if (this.draft !== draft || this.sourceContext !== context) { this.error = 'chat_attachment_selection_changed'; return false; }
-    return this.dispatchMessage(prepared.repository, prepared.row, prepared.text, prepared.images, prepared.generation, prepared.scope, prepared.modelTarget, draft, context, JSON.stringify(prepared.snapshot), admit, '', onStaged);
+    let snapshot: string;
+    try { snapshot = JSON.stringify(prepared.snapshot); }
+    catch (_) { this.error = 'chat_attachment_selection_changed'; return false; }
+    return this.dispatchMessage(prepared.repository, prepared.row, prepared.text, prepared.images, prepared.generation,
+      prepared.scope, prepared.modelTarget, draft, context, snapshot, admit, '', onStaged);
   }
-  private lastDispatchUnknown: boolean = false;
-  private async dispatchMessage(repo: HubRepository, row: ResourceRow, text: string, images: Object[], generation: number, scope: string, target: string, draft: string | undefined, context: string, attachmentSnapshot: string = '', admit?: () => boolean, presetId: string = '', onStaged?: () => void): Promise<boolean> {
-    this.lastDispatchUnknown = false;
-    if ((row.session || row.id).includes('@') || Wire.bool(this.sessionRow(row).data(), 'is_subagent')) {
-      this.error = 'relation_transcript_notice';
-      return false;
-    }
-    const store = new ChatDraftStore(this.local), entry = new ChatOutboxEntry();
-    const hub = this.profile.id, pairing = this.pairingRevision();
-    const paired = (): boolean => (ClientModel.pairingEpochs.get(hub) || 0) === pairing && this.local.accepts('outbox:' + scope, entry.localEpoch);
-    entry.id = presetId || util.generateRandomUUID(); entry.target = target; entry.text = text; entry.context = context;
-    entry.draft = draft ?? text; entry.imageCount = images.length; entry.attachmentSnapshot = attachmentSnapshot;
-    entry.at = Date.now(); entry.localEpoch = this.local.revision('outbox:' + scope);
-    if (draft !== undefined) {
-      if (!this.draftRevision) this.draftRevision = util.generateRandomUUID();
-      entry.revision = this.draftRevision; this.cancelDraftTimer();
-    }
-    const draftCurrent = (): boolean => draft === undefined || this.draftRevision === entry.revision;
-    entry.afterSequence = this.revisionItems.length ? this.revisionItems[this.revisionItems.length-1].seq : 0;
-    const feedback = this.makeSendFeedback(row,entry);
-    this.sendAttempts.set(target,feedback); this.feedbackChanged();
-    this.activeMessages.add(entry.id); this.operationState = 'pending'; this.error = ''; let dispatched = false, staged = false;
-    try {
-      if (draft !== undefined) {
-        const captured = new ChatDraft(); captured.text = draft; captured.context = context; captured.revision = entry.revision;
-        await store.save(target, captured);
-      }
-      if (admit && !admit() || !this.owns(generation, scope) || this.target() !== target || this.repository !== repo) { feedback.finish(); this.feedbackChanged(); this.activeMessages.delete(entry.id); if (this.owns(generation, scope) && this.target() === target) { this.operationState = 'failed'; this.error = 'request_updated'; } return false; }
-      if (context.includes('"forward"') && draftForwardRows(context).length) {
-        const current=():boolean=>this.owns(generation,scope) && this.target()===target && this.repository===repo && this.draftRevision===entry.revision && (!admit || admit());
-        const extras=await store.forwardedImages(target,context,4-images.length,current);
-        images=images.concat(extras);entry.imageCount=images.length;
-        if (utf8Bytes(JSON.stringify(Wire.payload(['text','images'],[text,images])))>=4*1024*1024) throw new Error('chat_attachment_request_too_large');
-      }
-      await store.stage(scope, entry); staged = true;
-      if (admit && !admit() || !this.owns(generation, scope) || this.target() !== target || this.repository !== repo || !draftCurrent() || this.decisionBlocksMessage() || !this.canSend()) { feedback.finish(); this.feedbackChanged(); await store.settle(scope, entry.id, 'failed'); this.activeMessages.delete(entry.id); entry.state = 'failed'; if (this.owns(generation, scope) && this.target() === target) { this.operationState = 'failed'; this.error = 'request_updated'; this.publishMessages(); } return false; }
-      this.localMessages = this.localMessages.filter((old: ChatOutboxEntry) => old.id !== entry.id).concat([entry]); this.publishMessages();
-      // Notify the originating view once the local row exists, before waiting for transport.
-      this.notifyMessageStaged(onStaged);
-      const ownImageData = images.map((img: Object) => {
-        const rec = img as Record<string, Object>;
-        const data = typeof rec['data'] === 'string' ? rec['data'] as string : '';
-        const mime = typeof rec['mime'] === 'string' && (rec['mime'] as string).trim() ? (rec['mime'] as string).trim() : 'image/jpeg';
-        return data ? (mime + '\n' + data) : '';
-      }).filter((v: string): boolean => !!v);
-      const ownSendText = restorableTextForOwnSend(
-        text,
-        draft,
-        context,
-        attachmentSnapshot,
-        images.length,
-        ClientModel.withdrawnStandInNotes()
-      );
-      this.ownSends.noteSend(target, entry.id, ownSendText, images.length, ownImageData, context, entry.at);
-      void this.persistOwnSends(scope);
-      dispatched = true;
-      const currentRow = this.sessionRow(row);
-      const isAssistant = row.kind === 'conversation' || Wire.bool(currentRow.data(), 'assistant');
-      const applySwitch = !isAssistant && (!!Wire.text(Wire.object(currentRow.data(), 'pending_switch'), 'launcher') || !!Wire.text(Wire.object(row.data(), 'pending_switch'), 'launcher'));
-      const followUpPlan = this.followUpSendPlanFor(row, text);
-      const reply = await repo.send(row, text, entry.id, '', images, (): boolean => (!admit || admit()) && this.owns(generation, scope) && this.target() === target && this.repository === repo && draftCurrent() && !this.decisionBlocksMessage() && this.canSend(), this.imageLimits(row).requestBytes, '', '', '', applySwitch, followUpPlan.steer);
-      if (reply && Wire.text(reply,'delivered') === 'later') feedback.finish();
-      else if (paired()) {
-        const now = Date.now(); feedback.accept(now);
-        if (feedback.visible(now) === 'processing') entry.acceptedAt = now;
-      }
-      this.feedbackChanged();
-      if (reply && (row.kind === 'session' || row.kind === 'conversation') && Wire.text(reply, 'delivered') === 'later') {
-        const raw = Wire.object(reply, 'undelivered'), held = HeldAgentMessage.from(raw);
-        if (held?.id === entry.id && (this.allowsAssistantHeld(row) || !!held.computer.trim())) {
-          if (!paired()) { this.activeMessages.delete(entry.id); return true; }
-          this.heldOwner().heldChanged(scope);
-          if (entry.state !== 'done' && this.owns(generation, scope) && this.repository === repo) {
-            const source = this.heldSourceRow(row), data = source.data(), list = Wire.rows(data, 'undelivered');
-            if (!list.some((item: Record<string, Object>): boolean => Wire.text(item, 'id') === entry.id)) {
-              data['undelivered'] = list.concat([raw]); source.raw = JSON.stringify(data);
-            }
-            // The other device may already have canceled this operation while its initial reply was in flight.
-            this.queueRefresh();
-          }
-          this.activeMessages.delete(entry.id);
-          // The manager now owns this operation. A later cancellation must not resurrect a local "sent" bubble.
-          let cached = true;
-          try { await store.cacheHeldMessage(scope, target, row, entry.id, raw, paired); }
-          catch (_) { cached = false; if (this.owns(generation, scope)) this.error = 'cache_unavailable'; }
-          try {
-            await this.completeLocalDelivery(entry, scope, repo);
-            if (cached) await store.discardEchoed(scope, [entry.id]);
-            if (this.owns(generation, scope) && this.target() === target) {
-              this.localMessages = this.localMessages.filter((item: ChatOutboxEntry): boolean => item.id !== entry.id);
-              this.syncOutboxState(); this.publishMessages();
-            }
-          } catch (_) { if (this.owns(generation, scope) && this.target() === target) this.error = 'cache_unavailable'; }
-          return true;
-        }
-      }
-    } catch (error) {
-      feedback.finish(); this.feedbackChanged();
-      if (entry.state === 'done') {
-        this.activeMessages.delete(entry.id);
-        try { await this.completeLocalDelivery(entry, scope, repo); } catch (_) { if (this.owns(generation, scope) && this.target() === target) this.error = 'cache_unavailable'; }
-        return true;
-      }
-      const preDispatchPendingAction = error instanceof HttpFailure && error.code === 'pending_action';
-      const pending = !preDispatchPendingAction && error instanceof HttpFailure && error.resultPending;
-      const unknown = !preDispatchPendingAction && (error instanceof HttpFailure ? error.resultUnknown : dispatched);
-      this.lastDispatchUnknown = pending || unknown;
-      this.activeMessages.delete(entry.id); entry.state = pending ? 'pending' : unknown ? 'unknown' : 'failed'; entry.confirmedPending = pending;
-      if (staged) { try { await store.settle(scope, entry.id, entry.state); } catch (_) {} }
-      if (this.owns(generation, scope) && this.target() === target) {
-        this.operationState = entry.state; this.failure(error as Error); if (unknown) this.error = pending ? 'pending' : 'result_unknown'; this.publishMessages();
-      }
-      return false;
-    }
-    this.activeMessages.delete(entry.id);
-    // The acknowledgement belongs to the captured draft even if its destination is no longer on screen.
-    try { await this.completeLocalDelivery(entry, scope, repo); } catch (_) { if (this.owns(generation, scope) && this.target() === target) this.error = 'cache_unavailable'; }
-    if (this.owns(generation, scope) && this.target() === target) {
-      try { await this.loadChat(row); } catch (error) { if (this.owns(generation, scope) && this.target() === target) this.failure(error as Error); }
-    }
-    return true;
+  private dispatchMessage(repo: HubRepository, row: ResourceRow, text: string, images: Object[], generation: number, scope: string, target: string, draft: string | undefined, context: string, attachmentSnapshot: string = '', admit?: () => boolean, presetId: string = '', onStaged?: () => void): Promise<boolean> {
+    return this.messaging.dispatchMessage(repo, row, text, images, generation, scope, target, draft, context, attachmentSnapshot, admit, presetId, onStaged);
   }
   async useMessageContext(message: ChatMessage): Promise<void> {
     if (!message.text || message.ownerTarget !== this.target() ||
@@ -4351,7 +3751,6 @@ export class ClientModel {
       return false;
     }
   }
-  private todoCreatingKeys: Set<string> = new Set();
   healthSnapshotBacking(): HealthSnapshotBacking {
     return new LocalHealthSnapshotStorage(this.local);
   }
@@ -4373,66 +3772,11 @@ export class ClientModel {
     location: string = '',
     locationPrefix: string = ''
   ): Promise<boolean> {
-    const cleaned = (rawText || '').trim();
-    if (!cleaned || (!this.connected && !this.demo)) return false;
-    const generation = this.generation, scope = this.scope(), repo = this.repo();
-    const lines = cleaned.split(/\r?\n/).map((line: string): string => line.trim()).filter((line: string): boolean => line.length > 0);
-    const firstLine = (lines[0] || cleaned).slice(0, 120).trim();
-    if (!firstLine) return false;
-    const dedupKey = scope + '\0' + firstLine;
-    if (this.todoCreatingKeys.has(dedupKey)) return false;
-    this.todoCreatingKeys.add(dedupKey);
-    const noteParts: string[] = [];
-    if (sourceTitle.trim()) noteParts.push(sourceTitle.trim());
-    if (location.trim()) {
-      const label = locationPrefix.trim() ? (locationPrefix.trim() + ' ') : '';
-      noteParts.push(label + location.trim());
-    }
-    if (cleaned !== firstLine) noteParts.push(cleaned.slice(0, 4000));
-    const body = Wire.payload(['title'], [firstLine]);
-    if (noteParts.length > 0) body['notes'] = noteParts.join('\n\n');
-    if (dueAt.trim()) body['due_at'] = dueAt.trim();
-    else if (dueDate.trim()) body['due_date'] = dueDate.trim();
-    try {
-      await repo.call('/api/v1/todos', 'POST', body, '', (): boolean => this.owns(generation, scope));
-      if (this.owns(generation, scope)) {
-        this.todoRead.change++;
-        this.refreshPhoneList('todo', repo, generation, scope, false).catch((): void => {});
-      }
-      return true;
-    } catch (_) {
-      return false;
-    } finally {
-      this.todoCreatingKeys.delete(dedupKey);
-    }
+    return this.resources.createTodoFromText(rawText, sourceTitle, dueDate, dueAt, location, locationPrefix);
   }
 
   async applyWidgetTodoToggle(todoId: string, done: boolean, manager: string = ''): Promise<WidgetTodoToggleResult> {
-    const cleanId = (todoId || '').trim();
-    if (!cleanId) return 'drop';
-    if (!this.connected && !this.demo) return 'retry';
-    const generation = this.generation, scope = this.scope(), repo = this.repo();
-    // Wave 1 (#34278): Core /tasks writes must name the task's owning manager; the Widget WAL
-    // entry carries it. The repo also sends the active profile manager header.
-    const cleanManager = (manager || '').trim() || this.profile.manager || '';
-    const path = '/api/v1/tasks/' + segment(cleanId) + (cleanManager ? '?manager=' + segment(cleanManager) : '');
-    if (this.operationBlocked(path)) return 'retry';
-    try {
-      await repo.call(path, 'PATCH', Wire.payload(['done'], [done]), '', (): boolean => this.owns(generation, scope));
-      if (this.owns(generation, scope)) {
-        this.todoRead.change++;
-        this.refreshPhoneList('todo', repo, generation, scope, false).catch((): void => {});
-      }
-      return 'applied';
-    } catch (error) {
-      if (
-        error instanceof HttpFailure &&
-        (error.status === 400 || error.status === 403 || error.status === 404 || error.status === 410 || error.status === 422)
-      ) {
-        return 'drop';
-      }
-      return 'retry';
-    }
+    return this.resources.applyWidgetTodoToggle(todoId, done, manager);
   }
   @Trace interruptPendingKey: string = '';
   private interruptIdentity(): string { return JSON.stringify([this.generation, this.target()]); }
@@ -4533,950 +3877,22 @@ export class ClientModel {
     return true;
   }
   async sendOwnerApprovalPhrase(decision: Decision, admit?: () => boolean, ackHardBlocks: boolean = false): Promise<boolean> {
-    if (admit && !admit()) return false;
-    if (!this.connected || !interactionCanSubmit(decision)) return false;
-    const rawData = interactionRawData(decision);
-    const phrase = extractOwnerApprovalPhrase(rawData);
-    if (!interactionCanUseOwnerApprovalPhrase(decision, '', undefined, '', ackHardBlocks)) {
-      this.error = 'request_updated';
-      return false;
-    }
-    const machine = decision.machine || Wire.text(rawData, 'machine_id') || this.selected.machine;
-    const session = decision.session || Wire.text(rawData, 'session_id') ||
-      (this.selected.kind === 'session' ? (this.selected.session || this.selected.id) : '');
-    if (!phrase || !machine || !session) {
-      this.error = 'request_updated';
-      return false;
-    }
-    const canApproveTarget = (): boolean => {
-      if (!this.connected || this.viewerRole === 'answer_only') return false;
-      const targetSession = this.sessions.find((item: ResourceRow): boolean =>
-        item.machine === machine && (item.session || item.id) === session
-      );
-      if (targetSession) return this.capabilities(targetSession).canApprove;
-      const selectedTargetMatches = this.selected.kind === 'session' &&
-        this.selected.machine === machine &&
-        (this.selected.session || this.selected.id) === session;
-      return selectedTargetMatches ? this.canApprove() : true;
-    };
-    if (!canApproveTarget()) return false;
-    const generation = this.generation, scope = this.scope(), repo = this.repo();
-    const raw = decision.raw;
-    const dispatch = (): boolean => this.owns(generation, scope) && this.repository === repo &&
-      decision.status === 'pending' && decision.raw === raw && canApproveTarget() && (!admit || admit());
-    this.error = '';
-    const opId = util.generateRandomUUID().toLowerCase();
-    const replyBody = buildOwnerApprovalReplyBody(decision.id, Wire.text(rawData, 'created_at'), phrase, opId);
-    decision.status = 'pending';
-    try {
-      const reply = await repo.replyOwnerApproval(machine, session, replyBody, opId, dispatch);
-      if (!this.owns(generation, scope) || this.repository !== repo) return false;
-      if (reply['approval_reply'] !== true || Wire.text(reply, 'interaction_id') !== decision.id) {
-        throw new HttpFailure(502, 'owner_approval_unconfirmed');
-      }
-      decision.status = 'resolved';
-      this.pendingDecisions = this.pendingDecisions.filter((item: Decision): boolean => item.id !== decision.id);
-      if (this.decision?.id === decision.id) this.decision = undefined;
-      this.queueRefresh();
-      return true;
-    } catch (error) {
-      if (!this.owns(generation, scope) || this.repository !== repo) return false;
-      decision.status = error instanceof HttpFailure && error.resultPending ? 'pending' : error instanceof HttpFailure && error.resultUnknown ? 'unknown' : 'open';
-      this.failure(error as Error);
-      return false;
-    }
+    return this.interactions.sendOwnerApprovalPhrase(decision, admit, ackHardBlocks);
   }
 
   /** Asks about an assistant-owned approval without answering it (`POST /api/v1/interactions/{id}/clarify`,
    *  `can_clarify`). `clientMsgId` stays the same for a retry of the same words. Throws when it was not delivered. */
   async askAboutApproval(decision: Decision, text: string, clientMsgId: string): Promise<void> {
-    const length = Array.from(text.trim()).length; // core/ApprovalQuestion.ts approvalQuestionReady
-    if (!this.connected || length === 0 || length > 1000) throw new Error('request_updated');
-    const createdAt = Wire.text(interactionRawData(decision), 'created_at');
-    const headers: Record<string, string> | undefined = createdAt ? { 'X-Persona-Interaction-Created-At': createdAt } : undefined;
-    await this.repo().call('/api/v1/interactions/' + encodeURIComponent(decision.id) + '/clarify', 'POST',
-      Wire.payload(['text', 'client_msg_id'], [text, clientMsgId]), clientMsgId, undefined, false, undefined, false, undefined, headers);
+    return this.interactions.askAboutApproval(decision, text, clientMsgId);
   }
   async answer(option: string, values: Record<string, Object>, expected?: Decision, admit?: () => boolean, fromCard: boolean = false): Promise<void> {
-    if (admit && !admit()) return;
-    if (!this.canApprove()) return;
-    const row = this.selected, target = this.target();
-    let decision = expected ? this.pendingDecisions.find((item: Decision): boolean => item.id === expected.id && item.raw === expected.raw) : this.decision;
-    if (!decision && expected && !this.pendingDecisionTarget && this.pendingDecisions.length === 0 && this.decision === expected) decision = expected;
-    if (!decision || expected && (expected.id !== decision.id || expected.raw !== decision.raw || expected.machine !== decision.machine || expected.session !== decision.session)) { this.error = 'request_updated'; return; }
-    const session = row.session || row.id;
-    if (this.pendingDecisionTarget && (this.pendingDecisionTarget !== target || !this.pendingDecisions.some((item: Decision): boolean => item === decision) ||
-      decision.machine !== row.machine || decision.session !== session || row.manager && row.manager !== this.profile.manager)) {
-      this.error = 'request_updated'; return;
-    }
-    if (!interactionCanSubmit(decision)) return;
-    this.error = '';
-    const personaQuestion = isPersonaAskUserQuestion(decision, row.kind);
-    const request = new Decision();
-    request.id = decision.id; request.raw = decision.raw; request.kind = decision.kind; request.revision = decision.revision;
-    request.machine = decision.machine; request.session = decision.session; request.prompt = decision.prompt;
-    request.options = decision.options.slice(); request.fields = decision.fields.slice(); request.status = decision.status;
-    const generation = this.generation, scope = this.scope(), repo = this.repo();
-    const current = (): boolean => this.owns(generation, scope) && this.target() === target && this.repository === repo &&
-      (this.pendingDecisionTarget === target ? this.pendingDecisions.some((item: Decision): boolean => item === decision) :
-        !this.pendingDecisionTarget && this.pendingDecisions.length === 0 && this.decision === decision);
-    const ownedDecision = decision, previousState = this.operationState; let retiredBeforeSend = false;
-    const dispatch = (): boolean => { const allowed = current() && ownedDecision.status === 'pending' && ownedDecision.raw === request.raw && this.canApprove() && (!admit || admit()); if (!allowed) retiredBeforeSend = true; return allowed; };
-    if (option === 'owner_reply') {
-      const rawData = interactionRawData(decision);
-      const phrase = extractOwnerApprovalPhrase(rawData);
-      const requestedPhrase = Wire.text(values, 'phrase');
-      const targetMachine = decision.machine || Wire.text(rawData, 'machine_id') || row.machine;
-      const targetSession = decision.session || Wire.text(rawData, 'session_id') || session;
-      const selectedSender = typeof values['selected_sender'] === 'string' ? (values['selected_sender'] as string) : '';
-      const editedText = typeof values['edited_text'] === 'string' ? (values['edited_text'] as string) : undefined;
-      const denyReason = Wire.text(values, 'message') || Wire.text(values, 'feedback');
-      const ackHardBlocks = values['ack_hard_blocks'] === true;
-      if (!phrase || !interactionCanUseOwnerApprovalPhrase(decision, selectedSender, editedText, denyReason, ackHardBlocks) ||
-        (requestedPhrase && requestedPhrase !== phrase) || !targetMachine || !targetSession) {
-        this.error = 'request_updated';
-        return;
-      }
-      const opId = util.generateRandomUUID().toLowerCase();
-      const createdAt = Wire.text(rawData, 'created_at');
-      const replyBody = buildOwnerApprovalReplyBody(decision.id, createdAt, phrase, opId);
-      decision.status = 'pending';
-      this.operationState = 'pending';
-      try {
-        const reply = await repo.replyOwnerApproval(targetMachine, targetSession, replyBody, opId, dispatch);
-        if (!current()) return;
-        if (reply['approval_reply'] !== true || Wire.text(reply, 'interaction_id') !== decision.id) {
-          throw new HttpFailure(502, 'owner_approval_unconfirmed');
-        }
-      } catch (error) {
-        if (!current()) return;
-        if (retiredBeforeSend) {
-          if (decision.status === 'pending' && decision.raw === request.raw) {
-            decision.status = 'open';
-            if (this.operationState === 'pending') this.operationState = previousState;
-          }
-          return;
-        }
-        const gone = error instanceof HttpFailure && error.status === 410;
-        decision.status = error instanceof HttpFailure && error.resultPending ? 'pending' : error instanceof HttpFailure && error.resultUnknown ? 'unknown' : gone ? 'cancelled' : 'open';
-        this.operationState = ['pending', 'unknown'].includes(decision.status) ? decision.status : 'failed';
-        this.failure(error as Error);
-        if (error instanceof HttpFailure && (error.status === 409 || error.status === 410)) await this.loadChat(row);
-        return;
-      }
-      if (!current()) return;
-      decision.status = 'resolved';
-      this.operationState = 'done';
-      if (this.demo && this.demoRepository === repo) this.refreshDemo();
-      try { await this.loadChat(row); } catch (error) { if (this.owns(generation, scope) && this.target() === target) this.failure(error as Error); }
-      return;
-    }
-    let submittedResolution: Record<string, Object> | undefined = undefined;
-    try { submittedResolution = interactionResolution(request, option, values); } catch (_) {}
-    decision.status = 'pending';
-    if (!personaQuestion) this.operationState = 'pending';
-    let resolveResult: Record<string, Object> = {};
-    try {
-      resolveResult = await repo.resolve(request, option, values, util.generateRandomUUID(), dispatch, fromCard);
-    } catch (error) {
-      if (!current()) return;
-      if (retiredBeforeSend) {
-        if (decision.status === 'pending' && decision.raw === request.raw) {
-          decision.status = 'open';
-          if (!personaQuestion && this.operationState === 'pending') this.operationState = previousState;
-        }
-        return;
-      }
-      const gone = error instanceof HttpFailure && error.status === 410;
-      decision.status = error instanceof HttpFailure && error.resultPending ? 'pending' : error instanceof HttpFailure && error.resultUnknown ? 'unknown' : gone ? 'cancelled' : 'open';
-      if (!personaQuestion) this.operationState = ['pending', 'unknown'].includes(decision.status) ? decision.status : 'failed';
-      this.failure(error as Error);
-      if (error instanceof HttpFailure && (error.status === 409 || error.status === 410)) await this.loadChat(row);
-      return;
-    }
-    if (!current()) return;
-    if (resolveResult['already'] === true && decision.kind === 'question') {
-      const resInfo = parseResolutionInfo(resolveResult);
-      if (resInfo.answered_by === 'assistant') {
-        this.keepDelegatedAnswer(decision, resInfo.answered_by, resInfo.reason, resInfo.answers);
-      }
-    }
-    const serverResolution = Wire.object(resolveResult, 'resolution');
-    const authoritativeResolution = resolveResult['already'] === true && Object.keys(serverResolution).length > 0
-      ? serverResolution
-      : submittedResolution;
-    if (authoritativeResolution) {
-      decision.resolution = authoritativeResolution;
-      if (expected && expected !== decision) expected.resolution = authoritativeResolution;
-    }
-    const viaWire = answeredViaToWire(parseAnsweredVia(resolveResult['answered_via']));
-    if (viaWire) {
-      const parsedRaw = Wire.parse(decision.raw);
-      parsedRaw['answered_via'] = viaWire;
-      decision.raw = JSON.stringify(parsedRaw);
-      if (expected && expected !== decision) expected.raw = decision.raw;
-    }
-    decision.status = 'resolved';
-    if (expected && expected !== decision) expected.status = 'resolved';
-    if (!personaQuestion) this.operationState = 'done';
-    if (this.demo && this.demoRepository === repo) this.refreshDemo();
-    // A refresh failure cannot turn an acknowledged approval into another sendable decision.
-    try { await this.loadChat(row); } catch (error) { if (this.owns(generation, scope) && this.target() === target) this.failure(error as Error); }
+    return this.interactions.answer(option, values, expected, admit, fromCard);
   }
-  private commitResourceRows(
-    rows: ResourceRow[],
-    kind: string,
-    filtered: boolean,
-    knowledgeKind: string = '',
-    query: string | undefined = undefined
-  ): void {
-    this.resourceRows = rows;
-    this.committedResourceListKind = kind;
-    this.committedResourceFiltered = filtered;
-    this.committedKnowledgeKind = kind === 'knowledge' ? knowledgeKind : '';
-    this.committedKnowledgeSearchQuery = kind === 'knowledge' && filtered ? query : undefined;
-    this.committedResourceEpoch++;
-    this.committedFilteredRefreshSeq++;
-    this.clearFilteredSearchRecovery();
-  }
-  private reconcileCommittedResourceRows(kind: string, rows: readonly ResourceRow[], knowledgeKind: string = ''): void {
-    if (this.committedResourceListKind === kind && !this.committedResourceFiltered &&
-      (kind !== 'knowledge' || this.committedKnowledgeKind === knowledgeKind)) {
-      this.resourceRows = rows.slice();
-      if (kind === 'knowledge') {
-        const seq = ++this.committedFilteredRefreshSeq;
-        this.committedFilteredRefreshCommittedSeq = seq;
-        if (this.committedFilteredRecoveryEpoch === this.committedResourceEpoch &&
-          !this.committedFilteredRecoveryFiltered &&
-          this.committedFilteredRecoveryKind === knowledgeKind) {
-          this.clearFilteredSearchRecovery();
-        }
-      }
-      return;
-    }
-    if (kind === 'knowledge' && this.committedResourceListKind === 'knowledge') {
-      if (this.committedResourceFiltered) return;
-      if (this.committedKnowledgeKind && knowledgeKind && this.committedKnowledgeKind !== knowledgeKind) return;
-    }
-    if (!this.resourceRows.some((item: ResourceRow): boolean => item.kind === kind)) return;
-    const byKey = new Map<string, ResourceRow>();
-    for (const item of rows) byKey.set(item.key(), item);
-    let changed = false;
-    const next = this.resourceRows.map((item: ResourceRow): ResourceRow => {
-      if (item.kind !== kind) return item;
-      if (kind === 'knowledge' && knowledgeKind && item.path && item.path !== knowledgeKind) return item;
-      const updated = byKey.get(item.key());
-      if (updated && updated !== item &&
-        (kind !== 'knowledge' || !item.path || !updated.path || item.path === updated.path)) {
-        changed = true;
-        return updated;
-      }
-      return item;
-    });
-    if (changed) this.resourceRows = next;
-  }
-  async listResources(kind: string): Promise<void> {
-    this.error = ''; this.resourceListBusy = true; this.busy = true;
-    const generation = this.generation, scope = this.scope();
-    const listSeq = ++this.resourceListSeq;
-    this.activeResourceListKind = kind;
-    this.activeKnowledgeSearchQuery = undefined;
-    let uncommittedKnowledgeSeq = 0;
-    try {
-      if (kind === 'todo' || kind === 'inbox') {
-        if (this.demo) {
-          const rows = kind === 'todo' ? await this.repo().todos() : await this.repo().inbox();
-          if (!this.owns(generation, scope) || this.resourceListSeq !== listSeq) return;
-          this.commitResourceRows(rows, kind, false);
-          if (kind === 'todo') this.todos = rows;
-          else this.inbox = rows;
-        } else {
-          const readState = kind === 'todo' ? this.todoRead : this.inboxRead;
-          let attempts = 0;
-          while (this.owns(generation, scope) && this.resourceListSeq === listSeq && attempts < 3) {
-            attempts++;
-            const change = readState.change;
-            const rows = kind === 'todo' ? await this.refreshTodosSnapshot(true) : await this.refreshInboxSnapshot(true);
-            if (!this.owns(generation, scope) || this.resourceListSeq !== listSeq) return;
-            if (readState.change === change) {
-              this.commitResourceRows(rows, kind, false);
-              break;
-            }
-            if (readState.snapshot === JSON.stringify([generation, scope, readState.change])) {
-              this.commitResourceRows(kind === 'todo' ? this.todos : this.inbox, kind, false);
-              break;
-            }
-          }
-        }
-      } else {
-        const kKind = this.knowledgeKind;
-        const kSeq = ++this.knowledgeCacheSeq;
-        let rows: ResourceRow[];
-        this.knowledgeCacheInFlight++;
-        this.knowledgeCachePendingSeq = kSeq;
-        this.knowledgeCachePendingKind = kKind;
-        try {
-          rows = await this.repo().knowledge(kKind);
-        } catch (error) {
-          uncommittedKnowledgeSeq = kSeq;
-          throw (error instanceof Error ? error : new Error(String(error)));
-        } finally {
-          this.knowledgeCacheInFlight = Math.max(0, this.knowledgeCacheInFlight - 1);
-          if (this.knowledgeCachePendingSeq === kSeq) {
-            this.knowledgeCachePendingSeq = 0;
-            this.knowledgeCachePendingKind = '';
-          }
-        }
-        if (!this.commitUnfilteredKnowledgeSnapshot(rows, generation, scope, kKind, kSeq)) {
-          uncommittedKnowledgeSeq = kSeq;
-        }
-        if (!this.owns(generation, scope) || this.resourceListSeq !== listSeq) return;
-        if (this.knowledgeKind !== kKind) return;
-        this.commitResourceRows(rows, 'knowledge', false, kKind);
-      }
-    } catch (error) { if (this.owns(generation, scope) && this.resourceListSeq === listSeq) this.failure(error as Error); }
-    finally {
-      if (this.owns(generation, scope) && this.resourceListSeq === listSeq && this.resourceListBusy) {
-        this.resourceListBusy = false;
-        this.busy = false;
-      }
-      if (uncommittedKnowledgeSeq > 0) {
-        await this.recoverDelegatedKnowledgeCacheIfNeeded(uncommittedKnowledgeSeq);
-      }
-    }
-  }
-  private async refreshTodosAfterSupersededMutation(generation: number, scope: string, target: string): Promise<void> {
-    try {
-      await this.refreshTodosSnapshot(true);
-    } catch (error) {
-      if (this.owns(generation, scope) && this.target() === target) {
-        this.failure(error as Error);
-      }
-    }
-  }
-  private async refreshInboxAfterSupersededMutation(generation: number, scope: string, target: string): Promise<void> {
-    if (!this.connected || this.demo) return;
-    try {
-      await this.refreshInboxSnapshot(true);
-    } catch (error) {
-      if (this.owns(generation, scope) && this.target() === target) {
-        this.failure(error as Error);
-      }
-    }
-  }
-  private async reconcileActiveResourceAfterMutation(kind: string, generation: number, scope: string, target: string): Promise<void> {
-    if (kind === 'todo') this.todoRead.change++;
-    else if (kind === 'inbox') {
-      this.inboxRead.change++;
-      this.repository?.invalidateInFlightGets?.('/api/v1/inbox');
-    }
-    const activeKind = this.activeResourceListKind;
-    if (activeKind === '' || activeKind === kind) {
-      if (kind === 'knowledge' && this.activeKnowledgeSearchQuery !== undefined) {
-        await this.searchKnowledge(this.activeKnowledgeSearchQuery);
-      } else {
-        await this.listResources(kind);
-      }
-    } else if (kind === 'todo') {
-      await this.refreshTodosAfterSupersededMutation(generation, scope, target);
-    } else if (kind === 'inbox') {
-      await this.refreshInboxAfterSupersededMutation(generation, scope, target);
-    }
-  }
-  private syncSelectedFromResourceRows(kind: string, rows: readonly ResourceRow[], knowledgeKind: string = ''): void {
-    if (this.selected.kind !== kind) return;
-    if (kind === 'knowledge' && knowledgeKind && this.selected.path && this.selected.path !== knowledgeKind) return;
-    const matched = rows.find((item: ResourceRow): boolean =>
-      item.key() === this.selected.key() &&
-      (kind !== 'knowledge' || !this.selected.path || !item.path || item.path === this.selected.path)
-    );
-    if (matched) this.selected = matched;
-  }
-  private armKnowledgeCacheRecovery(
-    afterSeq: number,
-    mutationEpoch: number,
-    generation: number,
-    scope: string,
-    target: string,
-    kind: string
-  ): void {
-    if (this.knowledgeCacheRecoveryEpoch < 0 ||
-      this.knowledgeCacheRecoveryGen !== generation ||
-      this.knowledgeCacheRecoveryScope !== scope ||
-      mutationEpoch > this.knowledgeCacheRecoveryEpoch ||
-      (mutationEpoch === this.knowledgeCacheRecoveryEpoch && afterSeq >= this.knowledgeCacheRecoveryAfterSeq)) {
-      this.knowledgeCacheRecoveryAfterSeq = afterSeq;
-      this.knowledgeCacheRecoveryEpoch = mutationEpoch;
-      this.knowledgeCacheRecoveryGen = generation;
-      this.knowledgeCacheRecoveryScope = scope;
-      this.knowledgeCacheRecoveryTarget = target;
-      this.knowledgeCacheRecoveryKind = kind;
-    }
-  }
-  private clearKnowledgeCacheRecovery(): void {
-    this.knowledgeCacheRecoveryAfterSeq = -1;
-    this.knowledgeCacheRecoveryEpoch = -1;
-    this.knowledgeCacheRecoveryGen = 0;
-    this.knowledgeCacheRecoveryScope = '';
-    this.knowledgeCacheRecoveryTarget = '';
-    this.knowledgeCacheRecoveryKind = '';
-  }
-  private async recoverDelegatedKnowledgeCacheIfNeeded(failedSeq: number): Promise<void> {
-    const afterSeq = this.knowledgeCacheRecoveryAfterSeq;
-    const recoveryEpoch = this.knowledgeCacheRecoveryEpoch;
-    if (afterSeq < 0 || recoveryEpoch < 0 || failedSeq <= afterSeq) return;
-    const gen = this.knowledgeCacheRecoveryGen;
-    const scope = this.knowledgeCacheRecoveryScope;
-    const target = this.knowledgeCacheRecoveryTarget;
-    if (!this.owns(gen, scope) || this.knowledgeMutationEpoch !== recoveryEpoch) {
-      this.clearKnowledgeCacheRecovery();
-      return;
-    }
-    const initialKind = this.knowledgeKind;
-    if (this.knowledgeCacheCommittedSeq > afterSeq && this.knowledgeCacheCommittedKind === initialKind) {
-      this.clearKnowledgeCacheRecovery();
-      return;
-    }
-    if (this.knowledgeRecoveryAttemptedKinds.has(initialKind)) {
-      this.clearKnowledgeCacheRecovery();
-      return;
-    }
-    const initialPending = this.knowledgeCachePendingSeq > afterSeq &&
-      this.knowledgeCachePendingSeq === this.knowledgeCacheSeq &&
-      this.knowledgeCachePendingKind === initialKind;
-    if (initialPending) return;
-    this.clearKnowledgeCacheRecovery();
-    for (let hop = 0; hop < 2; hop++) {
-      if (!this.owns(gen, scope) || this.knowledgeMutationEpoch !== recoveryEpoch) return;
-      const kind = this.knowledgeKind;
-      if (this.knowledgeCacheCommittedSeq > afterSeq && this.knowledgeCacheCommittedKind === kind) return;
-      if (this.knowledgeRecoveryAttemptedKinds.has(kind)) return;
-      const hasNewerPending = this.knowledgeCachePendingSeq > afterSeq &&
-        this.knowledgeCachePendingSeq === this.knowledgeCacheSeq &&
-        this.knowledgeCachePendingKind === kind;
-      if (hasNewerPending) {
-        if (this.knowledgeCacheRecoveryAfterSeq < 0) {
-          this.armKnowledgeCacheRecovery(afterSeq, recoveryEpoch, gen, scope, target, kind);
-        }
-        return;
-      }
-      this.knowledgeRecoveryAttemptedKinds.add(kind);
-      await this.refreshUnfilteredKnowledgeCache(gen, scope, target, kind);
-      if (!this.owns(gen, scope) || this.knowledgeMutationEpoch !== recoveryEpoch) return;
-      if (this.knowledgeKind === kind) return;
-    }
-  }
-  private commitUnfilteredKnowledgeSnapshot(
-    rows: ResourceRow[],
-    generation: number,
-    scope: string,
-    kind: string,
-    kSeq: number
-  ): boolean {
-    if (!this.owns(generation, scope) || this.knowledgeKind !== kind || this.knowledgeCacheSeq !== kSeq) return false;
-    this.knowledgeCacheCommittedSeq = kSeq;
-    this.knowledgeCacheCommittedKind = kind;
-    if (this.knowledgeCacheRecoveryAfterSeq >= 0 && kSeq > this.knowledgeCacheRecoveryAfterSeq) {
-      this.clearKnowledgeCacheRecovery();
-    }
-    this.knowledge = rows;
-    this.indexKnowledgeArchive(rows, kind);
-    this.syncSelectedFromResourceRows('knowledge', rows, kind);
-    this.reconcileCommittedResourceRows('knowledge', rows, kind);
-    return true;
-  }
-  private async refreshUnfilteredKnowledgeCache(
-    generation: number,
-    scope: string,
-    target: string,
-    kind: string,
-    ownAfterSeq: number = -1
-  ): Promise<ResourceRow[]> {
-    const kSeq = ++this.knowledgeCacheSeq;
-    this.knowledgeCacheInFlight++;
-    this.knowledgeCachePendingSeq = kSeq;
-    this.knowledgeCachePendingKind = kind;
-    let committed = false;
-    try {
-      const rows = await this.repo().knowledge(kind);
-      committed = this.commitUnfilteredKnowledgeSnapshot(rows, generation, scope, kind, kSeq);
-      return committed ? rows : [];
-    } catch (error) {
-      if (this.owns(generation, scope) && this.target() === target) this.failure(error as Error);
-      return [];
-    } finally {
-      this.knowledgeCacheInFlight = Math.max(0, this.knowledgeCacheInFlight - 1);
-      if (this.knowledgeCachePendingSeq === kSeq) {
-        this.knowledgeCachePendingSeq = 0;
-        this.knowledgeCachePendingKind = '';
-      }
-      if (!committed && this.knowledgeCacheRecoveryAfterSeq >= 0 &&
-        this.knowledgeCacheRecoveryAfterSeq !== ownAfterSeq) {
-        await this.recoverDelegatedKnowledgeCacheIfNeeded(kSeq);
-      }
-    }
-  }
-  private async ensurePostMutationKnowledgeCache(
-    afterSeq: number,
-    mutationEpoch: number,
-    startedUnfiltered: boolean,
-    generation: number,
-    scope: string,
-    target: string,
-    initialKind: string
-  ): Promise<void> {
-    let kind = initialKind;
-    let startedDirect = startedUnfiltered;
-    for (let attempt = 0; attempt < 2; attempt++) {
-      if (!this.owns(generation, scope) || this.knowledgeMutationEpoch !== mutationEpoch) return;
-      const hasCommit = this.knowledgeCacheCommittedSeq > afterSeq && this.knowledgeCacheCommittedKind === kind;
-      if (hasCommit || this.knowledgeRecoveryAttemptedKinds.has(kind)) return;
-      const hasCurrentPending = this.knowledgeCachePendingSeq > afterSeq &&
-        this.knowledgeCachePendingSeq === this.knowledgeCacheSeq &&
-        this.knowledgeCachePendingKind === kind;
-      const directUnfilteredFailed = startedDirect &&
-        this.knowledgeCacheSeq === afterSeq + 1 && !hasCurrentPending;
-      if (directUnfilteredFailed) {
-        this.knowledgeRecoveryAttemptedKinds.add(kind);
-        return;
-      }
-      if (hasCurrentPending) {
-        this.armKnowledgeCacheRecovery(afterSeq, mutationEpoch, generation, scope, target, kind);
-        return;
-      }
-      this.armKnowledgeCacheRecovery(afterSeq, mutationEpoch, generation, scope, target, kind);
-      const refreshSeq = this.knowledgeCacheSeq + 1;
-      await this.refreshUnfilteredKnowledgeCache(generation, scope, target, kind, afterSeq);
-      if (!this.owns(generation, scope) || this.knowledgeMutationEpoch !== mutationEpoch) return;
-      if (this.knowledgeKind !== kind) {
-        const nextKind = this.knowledgeKind;
-        if (this.knowledgeCacheCommittedSeq > afterSeq && this.knowledgeCacheCommittedKind === nextKind) return;
-        if (this.knowledgeRecoveryAttemptedKinds.has(nextKind)) return;
-        if (this.knowledgeCacheRecoveryAfterSeq === afterSeq &&
-          this.knowledgeCacheRecoveryEpoch === mutationEpoch &&
-          this.knowledgeCacheRecoveryGen === generation &&
-          this.knowledgeCacheRecoveryScope === scope &&
-          this.knowledgeCacheRecoveryKind === kind) {
-          this.clearKnowledgeCacheRecovery();
-        }
-        kind = nextKind;
-        startedDirect = false;
-        continue;
-      }
-      if (this.knowledgeCacheCommittedSeq > afterSeq && this.knowledgeCacheCommittedKind === kind) return;
-      if (this.knowledgeCacheRecoveryAfterSeq !== afterSeq ||
-        this.knowledgeCacheRecoveryEpoch !== mutationEpoch ||
-        this.knowledgeCacheRecoveryGen !== generation ||
-        this.knowledgeCacheRecoveryScope !== scope ||
-        this.knowledgeCacheRecoveryKind !== kind) {
-        return;
-      }
-      if (this.knowledgeCacheSeq > refreshSeq) {
-        const stillHasCurrentPending = this.knowledgeCachePendingSeq > afterSeq &&
-          this.knowledgeCachePendingSeq === this.knowledgeCacheSeq &&
-          this.knowledgeCachePendingKind === kind;
-        if (!stillHasCurrentPending && !this.knowledgeRecoveryAttemptedKinds.has(kind)) {
-          this.knowledgeRecoveryAttemptedKinds.add(kind);
-          this.clearKnowledgeCacheRecovery();
-          await this.refreshUnfilteredKnowledgeCache(generation, scope, target, kind);
-        }
-        return;
-      }
-      this.knowledgeRecoveryAttemptedKinds.add(kind);
-      this.clearKnowledgeCacheRecovery();
-      return;
-    }
-  }
-  private hasCurrentPendingFilteredRead(
-    afterListSeq: number,
-    afterRefreshSeq: number,
-    isFiltered: boolean,
-    kind: string,
-    query: string | undefined
-  ): boolean {
-    const foregroundPending = isFiltered && query !== undefined &&
-      this.filteredSearchPendingSeq > afterListSeq &&
-      this.filteredSearchPendingSeq === this.resourceListSeq &&
-      this.filteredSearchPendingKind === kind &&
-      this.filteredSearchPendingQuery === query;
-    const backgroundPending = this.committedFilteredRefreshPendingSeq > afterRefreshSeq &&
-      this.committedFilteredRefreshPendingSeq === this.committedFilteredRefreshSeq;
-    return foregroundPending || backgroundPending;
-  }
-  private async revalidateCommittedKnowledgeSearch(
-    generation: number,
-    scope: string,
-    target: string,
-    ownAfterRefreshSeq: number = -1
-  ): Promise<void> {
-    if (this.committedResourceListKind !== 'knowledge') return;
-    const isFiltered = this.committedResourceFiltered;
-    const query = isFiltered ? this.committedKnowledgeSearchQuery : undefined;
-    if (isFiltered && query === undefined) return;
-    const kKind = this.committedKnowledgeKind || this.knowledgeKind;
-    if (!isFiltered && !kKind) return;
-    const epoch = this.committedResourceEpoch;
-    const seq = ++this.committedFilteredRefreshSeq;
-    this.committedFilteredRefreshInFlight++;
-    this.committedFilteredRefreshPendingSeq = seq;
-    let committed = false;
-    try {
-      const rows = isFiltered && query !== undefined
-        ? await this.repo().knowledge(kKind, query)
-        : await this.repo().knowledge(kKind);
-      if (!this.owns(generation, scope)) return;
-      if (this.committedResourceEpoch !== epoch || this.committedFilteredRefreshSeq !== seq) return;
-      if (this.committedResourceListKind !== 'knowledge' ||
-        this.committedResourceFiltered !== isFiltered ||
-        this.committedKnowledgeKind !== kKind ||
-        (isFiltered ? this.committedKnowledgeSearchQuery !== query : this.committedKnowledgeSearchQuery !== undefined)) {
-        return;
-      }
-      this.committedFilteredRefreshCommittedSeq = seq;
-      this.resourceRows = rows;
-      if (!isFiltered) this.syncSelectedFromResourceRows('knowledge', rows, kKind);
-      committed = true;
-      if (this.committedFilteredRecoveryEpoch === epoch &&
-        this.committedFilteredRecoveryAfterRefreshSeq >= 0 &&
-        seq > this.committedFilteredRecoveryAfterRefreshSeq) {
-        this.clearFilteredSearchRecovery();
-      }
-    } catch (error) {
-      if (this.owns(generation, scope) && this.target() === target &&
-        this.committedResourceEpoch === epoch && this.committedFilteredRefreshSeq === seq) {
-        this.failure(error as Error);
-      }
-    } finally {
-      this.committedFilteredRefreshInFlight = Math.max(0, this.committedFilteredRefreshInFlight - 1);
-      if (this.committedFilteredRefreshPendingSeq === seq) this.committedFilteredRefreshPendingSeq = 0;
-      if (!committed && this.committedFilteredRecoveryAfterRefreshSeq >= 0 &&
-        this.committedFilteredRecoveryAfterRefreshSeq !== ownAfterRefreshSeq) {
-        await this.recoverDelegatedFilteredRefreshIfNeeded(seq);
-      }
-    }
-  }
-  private armFilteredSearchRecovery(
-    afterSeq: number,
-    afterRefreshSeq: number,
-    epoch: number,
-    isFiltered: boolean,
-    generation: number,
-    scope: string,
-    target: string,
-    kind: string,
-    query: string | undefined
-  ): void {
-    if (this.committedFilteredRecoveryAfterRefreshSeq < 0 ||
-      this.committedFilteredRecoveryEpoch !== epoch ||
-      this.committedFilteredRecoveryGen !== generation ||
-      this.committedFilteredRecoveryScope !== scope ||
-      afterRefreshSeq >= this.committedFilteredRecoveryAfterRefreshSeq) {
-      this.committedFilteredRecoveryAfterSeq = afterSeq;
-      this.committedFilteredRecoveryAfterRefreshSeq = afterRefreshSeq;
-      this.committedFilteredRecoveryEpoch = epoch;
-      this.committedFilteredRecoveryFiltered = isFiltered;
-      this.committedFilteredRecoveryGen = generation;
-      this.committedFilteredRecoveryScope = scope;
-      this.committedFilteredRecoveryTarget = target;
-      this.committedFilteredRecoveryKind = kind;
-      this.committedFilteredRecoveryQuery = query;
-    }
-  }
-  private clearFilteredSearchRecovery(): void {
-    this.committedFilteredRecoveryAfterSeq = -1;
-    this.committedFilteredRecoveryAfterRefreshSeq = -1;
-    this.committedFilteredRecoveryEpoch = -1;
-    this.committedFilteredRecoveryFiltered = false;
-    this.committedFilteredRecoveryGen = 0;
-    this.committedFilteredRecoveryScope = '';
-    this.committedFilteredRecoveryTarget = '';
-    this.committedFilteredRecoveryKind = '';
-    this.committedFilteredRecoveryQuery = undefined;
-  }
-  private async tryRecoverDelegatedFilteredSearch(afterSeq: number, afterRefreshSeq: number): Promise<void> {
-    const epoch = this.committedFilteredRecoveryEpoch;
-    const isFiltered = this.committedFilteredRecoveryFiltered;
-    const gen = this.committedFilteredRecoveryGen;
-    const scope = this.committedFilteredRecoveryScope;
-    const target = this.committedFilteredRecoveryTarget;
-    const kind = this.committedFilteredRecoveryKind;
-    const query = this.committedFilteredRecoveryQuery;
-    if (!this.owns(gen, scope) ||
-      this.committedResourceEpoch !== epoch ||
-      this.committedResourceListKind !== 'knowledge' ||
-      this.committedResourceFiltered !== isFiltered ||
-      this.committedKnowledgeKind !== kind ||
-      (isFiltered ? this.committedKnowledgeSearchQuery !== query : this.committedKnowledgeSearchQuery !== undefined)) {
-      this.clearFilteredSearchRecovery();
-      return;
-    }
-    if (this.committedFilteredRefreshCommittedSeq > afterRefreshSeq) {
-      this.clearFilteredSearchRecovery();
-      return;
-    }
-    if (this.hasCurrentPendingFilteredRead(afterSeq, afterRefreshSeq, isFiltered, kind, query)) return;
-    this.clearFilteredSearchRecovery();
-    await this.revalidateCommittedKnowledgeSearch(gen, scope, target);
-  }
-  private async recoverDelegatedFilteredSearchIfNeeded(failedListSeq: number): Promise<void> {
-    const afterSeq = this.committedFilteredRecoveryAfterSeq;
-    const afterRefreshSeq = this.committedFilteredRecoveryAfterRefreshSeq;
-    if (afterSeq < 0 || afterRefreshSeq < 0 || failedListSeq <= afterSeq) return;
-    await this.tryRecoverDelegatedFilteredSearch(afterSeq, afterRefreshSeq);
-  }
-  private async recoverDelegatedFilteredRefreshIfNeeded(failedRefreshSeq: number): Promise<void> {
-    const afterSeq = this.committedFilteredRecoveryAfterSeq;
-    const afterRefreshSeq = this.committedFilteredRecoveryAfterRefreshSeq;
-    if (afterSeq < 0 || afterRefreshSeq < 0 || failedRefreshSeq <= afterRefreshSeq) return;
-    await this.tryRecoverDelegatedFilteredSearch(afterSeq, afterRefreshSeq);
-  }
-  private async ensurePostMutationFilteredKnowledgeSearch(
-    afterListSeq: number,
-    afterRefreshSeq: number,
-    startEpoch: number,
-    startedSameFiltered: boolean,
-    mutatedKnowledgeKind: string,
-    generation: number,
-    scope: string,
-    target: string
-  ): Promise<void> {
-    if (!this.owns(generation, scope) ||
-      this.committedResourceEpoch !== startEpoch ||
-      this.committedResourceListKind !== 'knowledge') {
-      return;
-    }
-    const isFiltered = this.committedResourceFiltered;
-    const query = isFiltered ? this.committedKnowledgeSearchQuery : undefined;
-    if (isFiltered && query === undefined) return;
-    const kind = this.committedKnowledgeKind || this.knowledgeKind;
-    if (!isFiltered) {
-      if (!kind || kind === this.knowledgeKind) return;
-      if (mutatedKnowledgeKind && mutatedKnowledgeKind !== kind) return;
-    }
-    if (this.committedFilteredRefreshCommittedSeq > afterRefreshSeq) return;
-    const hasCurrentPending = this.hasCurrentPendingFilteredRead(afterListSeq, afterRefreshSeq, isFiltered, kind, query);
-    const directFilteredFailed = isFiltered && startedSameFiltered &&
-      this.resourceListSeq === afterListSeq + 1 && !hasCurrentPending;
-    if (directFilteredFailed) return;
-    if (hasCurrentPending) {
-      this.armFilteredSearchRecovery(afterListSeq, afterRefreshSeq, startEpoch, isFiltered, generation, scope, target, kind, query);
-      return;
-    }
-    this.armFilteredSearchRecovery(afterListSeq, afterRefreshSeq, startEpoch, isFiltered, generation, scope, target, kind, query);
-    const revalSeq = this.committedFilteredRefreshSeq + 1;
-    await this.revalidateCommittedKnowledgeSearch(generation, scope, target, afterRefreshSeq);
-    if (!this.owns(generation, scope) || this.committedResourceEpoch !== startEpoch ||
-      this.committedFilteredRefreshCommittedSeq > afterRefreshSeq) {
-      return;
-    }
-    if (this.committedFilteredRecoveryAfterRefreshSeq !== afterRefreshSeq ||
-      this.committedFilteredRecoveryAfterSeq !== afterListSeq ||
-      this.committedFilteredRecoveryEpoch !== startEpoch ||
-      this.committedFilteredRecoveryFiltered !== isFiltered ||
-      this.committedFilteredRecoveryGen !== generation ||
-      this.committedFilteredRecoveryScope !== scope ||
-      this.committedFilteredRecoveryKind !== kind ||
-      this.committedFilteredRecoveryQuery !== query) {
-      return;
-    }
-    if (this.committedFilteredRefreshSeq > revalSeq) {
-      if (!this.hasCurrentPendingFilteredRead(afterListSeq, afterRefreshSeq, isFiltered, kind, query)) {
-        this.clearFilteredSearchRecovery();
-        await this.revalidateCommittedKnowledgeSearch(generation, scope, target);
-      }
-      return;
-    }
-    this.clearFilteredSearchRecovery();
-  }
-  private affectsCommittedKnowledgeView(mutatedKnowledgeKind: string): boolean {
-    if (this.committedResourceListKind !== 'knowledge') return false;
-    if (this.committedResourceFiltered) return true;
-    const committedKind = this.committedKnowledgeKind || this.knowledgeKind;
-    return !mutatedKnowledgeKind || !committedKind || committedKind === mutatedKnowledgeKind;
-  }
-  private async reconcileAfterSave(row: ResourceRow, generation: number, scope: string, target: string): Promise<void> {
-    const selectedSeq = ++this.selectedRefreshSeq;
-    const expectedPhoneChange = row.kind === 'todo' ? this.todoRead.change + 1 : (row.kind === 'inbox' ? this.inboxRead.change + 1 : 0);
-    const mutatedKnowledgeKind = row.kind === 'knowledge' ? (row.path || '').trim() : '';
-    const affectsCommittedKnowledge = row.kind === 'knowledge' && this.affectsCommittedKnowledgeView(mutatedKnowledgeKind);
-    let postAckKnowledgeSeq = 0;
-    let postAckMutationEpoch = 0;
-    let postAckFilteredRefreshSeq = 0;
-    if (row.kind === 'knowledge') {
-      this.knowledgeCacheSeq++;
-      postAckKnowledgeSeq = this.knowledgeCacheSeq;
-      postAckMutationEpoch = ++this.knowledgeMutationEpoch;
-      this.knowledgeRecoveryAttemptedKinds.clear();
-      this.clearKnowledgeCacheRecovery();
-      if (affectsCommittedKnowledge) {
-        this.committedFilteredRefreshSeq++;
-        postAckFilteredRefreshSeq = this.committedFilteredRefreshSeq;
-        this.clearFilteredSearchRecovery();
-      }
-    }
-    const postAckListSeq = this.resourceListSeq;
-    const postAckCommittedEpoch = this.committedResourceEpoch;
-    const postAckKnowledgeKind = this.knowledgeKind;
-    const startedUnfilteredKnowledge = row.kind === 'knowledge' &&
-      (this.activeResourceListKind === '' || this.activeResourceListKind === 'knowledge') &&
-      this.activeKnowledgeSearchQuery === undefined;
-    const startedSameFilteredKnowledge = row.kind === 'knowledge' &&
-      this.committedResourceListKind === 'knowledge' &&
-      this.committedResourceFiltered &&
-      this.committedKnowledgeSearchQuery !== undefined &&
-      (this.activeResourceListKind === '' || this.activeResourceListKind === 'knowledge') &&
-      this.knowledgeKind === this.committedKnowledgeKind &&
-      this.activeKnowledgeSearchQuery === this.committedKnowledgeSearchQuery;
-    await this.reconcileActiveResourceAfterMutation(row.kind, generation, scope, target);
-    if (!this.owns(generation, scope)) return;
-    if (row.kind === 'knowledge') {
-      await this.ensurePostMutationKnowledgeCache(
-        postAckKnowledgeSeq,
-        postAckMutationEpoch,
-        startedUnfilteredKnowledge && this.knowledgeKind === postAckKnowledgeKind,
-        generation,
-        scope,
-        target,
-        this.knowledgeKind
-      );
-      if (affectsCommittedKnowledge) {
-        await this.ensurePostMutationFilteredKnowledgeSearch(
-          postAckListSeq, postAckFilteredRefreshSeq, postAckCommittedEpoch, startedSameFilteredKnowledge, mutatedKnowledgeKind, generation, scope, target
-        );
-      }
-      return;
-    }
-    if (row.kind === 'todo' || row.kind === 'inbox') {
-      const readState = row.kind === 'todo' ? this.todoRead : this.inboxRead;
-      let attempts = 0;
-      while (this.owns(generation, scope) && attempts < 3) {
-        const currentKey = JSON.stringify([generation, scope, readState.change]);
-        const currentPending = readState.pending !== undefined && readState.pendingKey === currentKey;
-        if (readState.change <= expectedPhoneChange || currentPending || readState.snapshot === currentKey) break;
-        attempts++;
-        const beforeChange = readState.change;
-        if (row.kind === 'todo') {
-          await this.refreshTodosAfterSupersededMutation(generation, scope, target);
-        } else {
-          await this.refreshInboxAfterSupersededMutation(generation, scope, target);
-        }
-        if (readState.change === beforeChange) break;
-      }
-      if (!this.owns(generation, scope)) return;
-    }
-    let refreshed: ResourceRow | undefined;
-    if (row.kind === 'todo') {
-      refreshed = this.todos.find((item: ResourceRow): boolean => item.key() === row.key());
-    } else if (row.kind === 'inbox') {
-      refreshed = this.inbox.find((item: ResourceRow): boolean => item.key() === row.key());
-    } else if (this.activeResourceListKind === '' || this.activeResourceListKind === row.kind) {
-      refreshed = this.resourceRows.find((item: ResourceRow): boolean => item.key() === row.key());
-    }
-    if (refreshed && this.owns(generation, scope) && this.target() === target &&
-      this.selectedRefreshSeq === selectedSeq && this.selected.key() === row.key()) {
-      this.selected = refreshed;
-    }
-  }
+  async listResources(kind: string): Promise<void> { return this.resources.listResources(kind); }
   async saveResource(row: ResourceRow, title: string, content: string, done?: boolean): Promise<boolean> {
-    const generation = this.generation, scope = this.scope(), target = this.target();
-    if (row.manager !== this.profile.manager) return false;
-    try {
-      const repo = this.repo(); await repo.save(row, title, content, done);
-      if (!this.owns(generation, scope)) return false;
-      await this.reconcileAfterSave(row, generation, scope, target);
-      return this.owns(generation, scope) && this.target() === target;
-    } catch (error) { if (this.owns(generation, scope) && this.target() === target) this.failure(error as Error); return false; }
+    return this.resources.saveResource(row, title, content, done);
   }
-  async deleteResource(row: ResourceRow): Promise<boolean> {
-    const generation = this.generation, scope = this.scope(), target = this.target();
-    if (row.manager !== this.profile.manager) return false;
-    try {
-      const repo = this.repo(); await repo.remove(row);
-      if (!this.owns(generation, scope)) return false;
-      let needsKnowledgeCacheReplacement = false;
-      let needsFilteredSearchReplacement = false;
-      let postDeleteKnowledgeSeq = 0;
-      let postDeleteMutationEpoch = 0;
-      let postDeleteFilteredRefreshSeq = 0;
-      const postDeleteListSeq = this.resourceListSeq;
-      const postDeleteCommittedEpoch = this.committedResourceEpoch;
-      const postDeleteKnowledgeKind = this.knowledgeKind;
-      const startedUnfilteredKnowledge = row.kind === 'knowledge' &&
-        (this.activeResourceListKind === '' || this.activeResourceListKind === 'knowledge') &&
-        this.activeKnowledgeSearchQuery === undefined;
-      const startedSameFilteredKnowledge = row.kind === 'knowledge' &&
-        this.committedResourceListKind === 'knowledge' &&
-        this.committedResourceFiltered &&
-        this.committedKnowledgeSearchQuery !== undefined &&
-        (this.activeResourceListKind === '' || this.activeResourceListKind === 'knowledge') &&
-        this.knowledgeKind === this.committedKnowledgeKind &&
-        this.activeKnowledgeSearchQuery === this.committedKnowledgeSearchQuery;
-      const deletedKey = row.key();
-      const deletedKnowledgeKind = row.kind === 'knowledge' ? (row.path || '').trim() : '';
-      const affectsCommittedKnowledge = row.kind === 'knowledge' && this.affectsCommittedKnowledgeView(deletedKnowledgeKind);
-      if (row.kind === 'knowledge') {
-        needsKnowledgeCacheReplacement = this.knowledgeCacheInFlight > 0 || this.knowledgeCacheRecoveryAfterSeq >= 0;
-        needsFilteredSearchReplacement = affectsCommittedKnowledge &&
-          (this.committedFilteredRefreshInFlight > 0 || this.committedFilteredRecoveryAfterSeq >= 0);
-        this.knowledgeCacheSeq++;
-        postDeleteKnowledgeSeq = this.knowledgeCacheSeq;
-        if (needsKnowledgeCacheReplacement) {
-          postDeleteMutationEpoch = ++this.knowledgeMutationEpoch;
-          this.knowledgeRecoveryAttemptedKinds.clear();
-          this.clearKnowledgeCacheRecovery();
-        }
-        if (affectsCommittedKnowledge) {
-          this.committedFilteredRefreshSeq++;
-          postDeleteFilteredRefreshSeq = this.committedFilteredRefreshSeq;
-          if (needsFilteredSearchReplacement) this.clearFilteredSearchRecovery();
-        }
-        const cacheMatchesRowKind = !deletedKnowledgeKind || !this.knowledgeCacheCommittedKind ||
-          this.knowledgeCacheCommittedKind === deletedKnowledgeKind;
-        if (cacheMatchesRowKind) {
-          const matchedCachedRow = this.knowledge.find((item: ResourceRow): boolean =>
-            item.key() === deletedKey && (!deletedKnowledgeKind || !item.path || item.path === deletedKnowledgeKind));
-          if (matchedCachedRow) {
-            const cachedKind = this.knowledgeCacheCommittedKind || deletedKnowledgeKind ||
-              (matchedCachedRow.path || '').trim() || this.knowledgeKind;
-            this.knowledge = this.knowledge.filter((item: ResourceRow): boolean =>
-              item.key() !== deletedKey || (!!deletedKnowledgeKind && !!item.path && item.path !== deletedKnowledgeKind));
-            this.indexKnowledgeArchive(this.knowledge, cachedKind);
-          }
-        }
-      } else if (row.kind === 'inbox') {
-        this.inbox = this.inbox.filter((item: ResourceRow): boolean => item.key() !== row.key());
-      } else if (row.kind === 'todo') {
-        this.todos = this.todos.filter((item: ResourceRow): boolean => item.key() !== row.key());
-        this.pendingSignalsRev++;
-        this.refreshMainBackgroundProjection();
-      }
-      if (this.resourceRows.some((item: ResourceRow): boolean =>
-        item.kind === row.kind && item.key() === deletedKey &&
-        (!deletedKnowledgeKind || !item.path || item.path === deletedKnowledgeKind))) {
-        this.resourceRows = this.resourceRows.filter((item: ResourceRow): boolean =>
-          item.kind !== row.kind || item.key() !== deletedKey ||
-          (!!deletedKnowledgeKind && !!item.path && item.path !== deletedKnowledgeKind));
-      }
-      await this.reconcileActiveResourceAfterMutation(row.kind, generation, scope, target);
-      if (needsKnowledgeCacheReplacement && this.owns(generation, scope)) {
-        await this.ensurePostMutationKnowledgeCache(
-          postDeleteKnowledgeSeq,
-          postDeleteMutationEpoch,
-          startedUnfilteredKnowledge && this.knowledgeKind === postDeleteKnowledgeKind,
-          generation,
-          scope,
-          target,
-          this.knowledgeKind
-        );
-      }
-      if (needsFilteredSearchReplacement && this.owns(generation, scope)) {
-        await this.ensurePostMutationFilteredKnowledgeSearch(
-          postDeleteListSeq, postDeleteFilteredRefreshSeq, postDeleteCommittedEpoch, startedSameFilteredKnowledge, deletedKnowledgeKind, generation, scope, target
-        );
-      }
-      return this.owns(generation, scope) && this.target() === target;
-    } catch (error) { if (this.owns(generation, scope) && this.target() === target) this.failure(error as Error); return false; }
-  }
+  async deleteResource(row: ResourceRow): Promise<boolean> { return this.resources.deleteResource(row); }
   private draftContexts(context: string): Record<string, Object>[] {
     const saved = Wire.parse(context), contexts = Wire.rows(saved, 'contexts').slice();
     if (!contexts.length && Wire.text(saved, 'kind')) contexts.push(saved);
@@ -6126,16 +4542,17 @@ export class ClientModel {
   machineName(id: string): string { return this.inputMachine(id)?.title || id; }
   async reconcileWrites(): Promise<void> {
     const repo = this.repo(), generation = this.generation, scope = this.scope();
+    const current = (): boolean => this.owns(generation, scope) && this.repository === repo;
     if (!this.features.includes('client_ops')) {
       const journal = repo.mutations;
       if (journal) {
         for (const record of journal.blocked().slice()) {
           if (journal.record(record.id) === record && canReleaseUnconfirmedWriteFields(record.state, record.requiresReceipt, record.confirmedPending)) {
-            await journal.finish(record, 'unknown', (): boolean => this.owns(generation, scope) && journal.blocked().includes(record));
+            await journal.finish(record, 'unknown', (): boolean => current() && journal.blocked().includes(record));
           }
         }
       }
-      if (this.owns(generation, scope)) {
+      if (current()) {
         this.unresolvedWrites = repo.mutations?.blocked() || [];
         await this.restoreOutbox(generation, scope);
         await this.loadOfflineQueueForCurrentChat(generation, scope, this.target());
@@ -6145,45 +4562,50 @@ export class ClientModel {
     const records = (repo.mutations?.blocked() || []).slice();
     for (const entry of await new ChatDraftStore(this.local).list(scope)) if (['pending', 'unknown'].includes(entry.state) && !records.some((record: MutationRecord): boolean => record.id === entry.id) && !this.activeMessages.has(entry.id)) { const record = new MutationRecord(); record.id = entry.id; record.state = entry.state; records.push(record); }
     for (const record of records) {
+      if (!current()) return;
       try {
         const result = await repo.call('/api/v1/ops/' + segment(record.id));
-        if (!this.owns(generation, scope)) return;
+        if (!current()) return;
         const state = Wire.text(result, 'state');
         if (['done', 'failed', 'unknown', 'pending'].includes(state)) {
           const journal = repo.mutations;
           // A concurrent authoritative refresh may acknowledge this exact row while the write waits its turn.
           if (journal && journal.record(record.id) === record) {
-            await journal.finish(record, state, (): boolean => this.owns(generation, scope) && journal.blocked().includes(record));
+            await journal.finish(record, state, (): boolean => current() && journal.blocked().includes(record));
           }
+          if (!current()) return;
           const entry = (await new ChatDraftStore(this.local).list(scope)).find((item: ChatOutboxEntry): boolean => item.id === record.id);
-          if (entry) { if (state === 'done') await this.completeLocalDelivery(entry, scope); else await new ChatDraftStore(this.local).settle(scope, entry.id, state); }
+          if (entry && state === 'done') await this.completeLocalDelivery(entry, scope, repo, generation);
+          else if (entry && current()) await new ChatDraftStore(this.local).settle(scope, entry.id, state);
         }
       } catch (error) {
         if (error instanceof HttpFailure && error.status === 404) {
           const journal = repo.mutations;
           if (journal && journal.record(record.id) === record && canReleaseUnconfirmedWriteFields(record.state, record.requiresReceipt, record.confirmedPending)) {
-            await journal.finish(record, 'unknown', (): boolean => this.owns(generation, scope) && journal.blocked().includes(record));
+            await journal.finish(record, 'unknown', (): boolean => current() && journal.blocked().includes(record));
           }
         }
         /* A missing receipt never proves that a write did not execute. */
       }
     }
-    if (this.owns(generation, scope)) { this.unresolvedWrites = repo.mutations?.blocked() || [];
+    if (current()) { this.unresolvedWrites = repo.mutations?.blocked() || [];
       await this.restoreOutbox(generation, scope);
       await this.loadOfflineQueueForCurrentChat(generation, scope, this.target()); }
   }
   async acknowledgeWrite(id: string): Promise<void> {
     const repo = this.repo(), generation = this.generation, scope = this.scope();
+    const current = (): boolean => this.owns(generation, scope) && this.repository === repo;
     if (this.features.includes('client_ops')) {
       try {
-        const result = await repo.call('/api/v1/ops/' + segment(id)); if (!this.owns(generation, scope)) return;
+        const result = await repo.call('/api/v1/ops/' + segment(id)); if (!current()) return;
         const state = Wire.text(result, 'state'), record = repo.mutations?.blocked().find((item: MutationRecord): boolean => item.id === id);
         if (state !== 'unknown') {
           if (record && ['done', 'failed', 'pending'].includes(state)) await repo.mutations?.finish(record, state);
+          if (!current()) return;
           const entry = (await new ChatDraftStore(this.local).list(scope)).find((item: ChatOutboxEntry): boolean => item.id === id);
-          if (entry && state === 'done') await this.completeLocalDelivery(entry, scope, repo);
-          else if (entry && ['failed', 'pending'].includes(state)) await new ChatDraftStore(this.local).settle(scope, id, state);
-          if (this.owns(generation, scope)) { this.unresolvedWrites = repo.mutations?.blocked() || []; await this.restoreOutbox(generation, scope); } return;
+          if (entry && state === 'done') await this.completeLocalDelivery(entry, scope, repo, generation);
+          else if (entry && current() && ['failed', 'pending'].includes(state)) await new ChatDraftStore(this.local).settle(scope, id, state);
+          if (current()) { this.unresolvedWrites = repo.mutations?.blocked() || []; await this.restoreOutbox(generation, scope); } return;
         }
       } catch (error) {
         const localOnly = !(repo.mutations?.blocked().some((record: MutationRecord): boolean => record.id === id));
@@ -6192,21 +4614,21 @@ export class ClientModel {
           !!blockedRecord && canAcknowledgeMissingReceiptFields(blockedRecord.state, blockedRecord.confirmedPending);
         if (allowMissingReceipt && repo.mutations && blockedRecord) {
           if (canReleaseUnconfirmedWriteFields(blockedRecord.state, blockedRecord.requiresReceipt, blockedRecord.confirmedPending)) {
-            await repo.mutations.finish(blockedRecord, 'unknown', (): boolean => this.owns(generation, scope) && !!repo.mutations?.blocked().includes(blockedRecord));
+            await repo.mutations.finish(blockedRecord, 'unknown', (): boolean => current() && !!repo.mutations?.blocked().includes(blockedRecord));
           }
-          if (!this.owns(generation, scope)) return;
+          if (!current()) return;
         } else if (!(error instanceof HttpFailure && error.status === 404 && localOnly)) {
-          if (this.owns(generation, scope)) this.failure(error as Error);
+          if (current()) this.failure(error as Error);
           return;
-        } else if (!this.owns(generation, scope) || !this.canCheckLocalMessage(id)) {
+        } else if (!current() || !this.canCheckLocalMessage(id)) {
           return;
         }
       }
     }
     await repo.mutations?.acknowledge(id);
-    if (repo.mutations?.blocked().some((record: MutationRecord): boolean => record.id === id)) return;
+    if (!current() || repo.mutations?.blocked().some((record: MutationRecord): boolean => record.id === id)) return;
     await new ChatDraftStore(this.local).settle(scope, id, 'checked');
-    if (this.owns(generation, scope)) { this.unresolvedWrites = repo.mutations?.blocked() || []; await this.restoreOutbox(generation, scope); }
+    if (current()) { this.unresolvedWrites = repo.mutations?.blocked() || []; await this.restoreOutbox(generation, scope); }
   }
   private sshViewKey(hub: string): string { return 'view:' + scopeKey({ groupId: hub, managerId: '' }) + ':ssh-tunnel'; }
   private viewKey(key: string): string {
@@ -6288,108 +4710,11 @@ export class ClientModel {
     if (!this.owns(generation, scope)) throw new Error('request_updated'); row.group = this.profile.id; return row;
   }
   async saveKnowledge(row: ResourceRow, tags: string, importance: string): Promise<boolean> {
-    const generation = this.generation, scope = this.scope(), target = this.target();
-    if (row.manager !== this.profile.manager) return false;
-    try {
-      const repo = this.repo(); await repo.saveKnowledge(row, tags.split(',').map((value: string): string => value.trim()).filter((value: string): boolean => !!value), importance);
-      if (!this.owns(generation, scope)) return false;
-      await this.reconcileAfterSave(row, generation, scope, target);
-      return this.owns(generation, scope) && this.target() === target;
-    } catch (error) { if (this.owns(generation, scope) && this.target() === target) this.failure(error as Error); return false; }
+    return this.resources.saveKnowledge(row, tags, importance);
   }
-  async searchKnowledge(query: string): Promise<void> {
-    const generation = this.generation, scope = this.scope(), kind = this.knowledgeKind;
-    const listSeq = ++this.resourceListSeq;
-    const isUnfiltered = !query.trim();
-    const kSeq = isUnfiltered ? ++this.knowledgeCacheSeq : 0;
-    this.activeResourceListKind = 'knowledge';
-    this.activeKnowledgeSearchQuery = isUnfiltered ? undefined : query;
-    if (isUnfiltered) {
-      this.knowledgeCacheInFlight++;
-      this.knowledgeCachePendingSeq = kSeq;
-      this.knowledgeCachePendingKind = kind;
-    } else {
-      this.filteredSearchPendingSeq = listSeq;
-      this.filteredSearchPendingKind = kind;
-      this.filteredSearchPendingQuery = query;
-    }
-    let committed = false;
-    try {
-      const repo = this.repo(), rows = await repo.knowledge(kind, query);
-      if (isUnfiltered) {
-        committed = this.commitUnfilteredKnowledgeSnapshot(rows, generation, scope, kind, kSeq);
-      }
-      if (this.owns(generation, scope) && this.knowledgeKind === kind && this.resourceListSeq === listSeq) {
-        this.commitResourceRows(rows, 'knowledge', !isUnfiltered, kind, isUnfiltered ? undefined : query);
-        if (!isUnfiltered) committed = true;
-      }
-    } catch (error) {
-      if (this.owns(generation, scope) && this.knowledgeKind === kind && this.resourceListSeq === listSeq) this.failure(error as Error);
-    } finally {
-      if (isUnfiltered) {
-        this.knowledgeCacheInFlight = Math.max(0, this.knowledgeCacheInFlight - 1);
-        if (this.knowledgeCachePendingSeq === kSeq) {
-          this.knowledgeCachePendingSeq = 0;
-          this.knowledgeCachePendingKind = '';
-        }
-      } else if (this.filteredSearchPendingSeq === listSeq) {
-        this.filteredSearchPendingSeq = 0;
-        this.filteredSearchPendingKind = '';
-        this.filteredSearchPendingQuery = '';
-      }
-      if (this.owns(generation, scope) && this.resourceListSeq === listSeq && this.resourceListBusy) {
-        this.resourceListBusy = false;
-        this.busy = false;
-      }
-      if (!committed) {
-        if (isUnfiltered) {
-          await this.recoverDelegatedKnowledgeCacheIfNeeded(kSeq);
-        } else {
-          await this.recoverDelegatedFilteredSearchIfNeeded(listSeq);
-        }
-      }
-    }
-  }
-  private applyAcknowledgedInboxRow(row: ResourceRow, next: ResourceRow, target: string): void {
-    this.selectedRefreshSeq++;
-    const key = row.key();
-    if (this.target() === target && this.selected.key() === key) this.selected = next;
-    let matched = false;
-    const updatedInbox = this.inbox.map((item: ResourceRow): ResourceRow => {
-      if (item.key() === key) {
-        matched = true;
-        return next;
-      }
-      return item;
-    });
-    if (matched) {
-      this.inbox = updatedInbox;
-      this.reconcileCommittedResourceRows('inbox', this.inbox);
-    } else if (this.resourceRows.some((item: ResourceRow): boolean => item.kind === 'inbox' && item.key() === key)) {
-      this.resourceRows = this.resourceRows.map((item: ResourceRow): ResourceRow => item.kind === 'inbox' && item.key() === key ? next : item);
-    }
-  }
-  async replyTo(row: ResourceRow, text: string): Promise<boolean> {
-    const generation = this.generation, scope = this.scope(), target = this.target();
-    if (row.manager !== this.profile.manager) return false;
-    try {
-      const repo = this.repo(), next = await repo.reply(row, text, util.generateRandomUUID());
-      if (!this.owns(generation, scope)) return false;
-      this.applyAcknowledgedInboxRow(row, next, target);
-      await this.reconcileActiveResourceAfterMutation('inbox', generation, scope, target);
-      return this.owns(generation, scope);
-    } catch (error) { if (this.owns(generation, scope) && this.target() === target) this.failure(error as Error); return false; }
-  }
-  async processInbox(row: ResourceRow): Promise<void> {
-    const generation = this.generation, scope = this.scope(), target = this.target();
-    if (row.manager !== this.profile.manager) return;
-    try {
-      const repo = this.repo(), next = await repo.processInbox(row);
-      if (!this.owns(generation, scope)) return;
-      this.applyAcknowledgedInboxRow(row, next, target);
-      await this.reconcileActiveResourceAfterMutation('inbox', generation, scope, target);
-    } catch (error) { if (this.owns(generation, scope) && this.target() === target) this.failure(error as Error); }
-  }
+  async searchKnowledge(query: string): Promise<void> { return this.resources.searchKnowledge(query); }
+  async replyTo(row: ResourceRow, text: string): Promise<boolean> { return this.resources.replyTo(row, text); }
+  async processInbox(row: ResourceRow): Promise<void> { return this.resources.processInbox(row); }
   private refreshDemo(): void {
     const demo = this.demoRepository; if (!this.demo || !demo) return;
     const roster = demo.roster(); this.features = roster.features; this.mainId = roster.mainId;
@@ -6401,7 +4726,7 @@ export class ClientModel {
       ));
     }
     this.todos = roster.todos; this.knowledge = roster.knowledge; this.inbox = roster.inbox;
-    this.knowledgeCacheCommittedKind = this.knowledgeKind;
+    this.resources.knowledgeCacheCommittedKind = this.knowledgeKind;
     this.indexDirectoryArchive();
     this.indexKnowledgeArchive(this.knowledge, this.knowledgeKind);
     this.timelineHighlightsSupported = true;
@@ -6536,7 +4861,7 @@ export class ClientModel {
 
   private indexDemoArchive(): void {
     this.indexDirectoryArchive();
-    this.indexKnowledgeArchive(this.knowledge, this.knowledgeCacheCommittedKind || this.knowledgeKind);
+    this.indexKnowledgeArchive(this.knowledge, this.resources.knowledgeCacheCommittedKind || this.knowledgeKind);
   }
   private rowUpdatedTimestamp(row: ResourceRow): number {
     return this.sessionStore.rowUpdatedTimestamp(row);
@@ -6756,312 +5081,29 @@ export class ClientModel {
       .replace('{vault}', vaultLabel);
   }
 
-  private async loadOfflineQueueForCurrentChat(generation: number, scope: string, target: string): Promise<void> {
-    if (!this.profile.id || !this.selected.id || this.demo) {
-      if (this.owns(generation, scope) && this.target() === target) {
-        this.offlineQueueItems = [];
-        this.offlineQueueOptIn = false;
-      }
-      return;
-    }
-    try {
-      const state = await this.offlineOutbox.loadChat(scope, target);
-      if (!this.owns(generation, scope) || this.target() !== target) return;
-      this.offlineQueueItems = state.items;
-      this.offlineQueueOptIn = state.optIn;
-    } catch (_) {}
+  private loadOfflineQueueForCurrentChat(generation: number, scope: string, target: string): Promise<void> {
+    return this.messaging.loadOfflineQueueForCurrentChat(generation, scope, target);
   }
 
-  async setOfflineQueueOptIn(enabled: boolean): Promise<void> {
-    if (this.demo || !this.profile.id || !this.selected.id || !this.isChat()) return;
-    const generation = this.generation, scope = this.scope(), target = this.target();
-    try {
-      const state = await this.offlineOutbox.setOptIn(scope, target, enabled);
-      if (this.owns(generation, scope) && this.target() === target) {
-        this.offlineQueueOptIn = state.optIn;
-        this.offlineQueueItems = state.items;
-      }
-    } catch (_) {
-      if (this.owns(generation, scope) && this.target() === target) this.error = 'cache_unavailable';
-    }
-  }
+  async setOfflineQueueOptIn(enabled: boolean): Promise<void> { return this.messaging.setOfflineQueueOptIn(enabled); }
 
   async queueOfflineMessage(rawText: string, autoSendOnReconnect: boolean = false): Promise<boolean> {
-    const text = (rawText || '').trim();
-    if (!text || this.demo || !this.profile.id || !this.selected.id || !this.isChat() || !this.canCompose() || this.decisionBlocksMessage()) {
-      return false;
-    }
-    if (utf8Bytes(text) > 100000) {
-      this.error = 'chat_attachment_text_too_large';
-      return false;
-    }
-    const generation = this.generation, scope = this.scope(), target = this.target();
-    this.offlineQueueBusy = true;
-    try {
-      await this.offlineOutbox.stage(scope, target, util.generateRandomUUID(), text, autoSendOnReconnect);
-      const state = await this.offlineOutbox.loadChat(scope, target);
-      if (this.owns(generation, scope) && this.target() === target) {
-        this.offlineQueueItems = state.items;
-        this.offlineQueueOptIn = state.optIn;
-        if (this.draft === rawText || this.draft.trim() === text) {
-          this.cancelDraftTimer();
-          this.draft = '';
-          this.draftRevision = util.generateRandomUUID();
-          await this.persistDraft().catch((): void => {});
-        }
-      }
-      return true;
-    } catch (error) {
-      if (this.owns(generation, scope) && this.target() === target) {
-        const msg = error instanceof Error ? error.message : 'cache_unavailable';
-        this.error = msg;
-      }
-      return false;
-    } finally {
-      if (this.owns(generation, scope) && this.target() === target) {
-        this.offlineQueueBusy = false;
-      }
-    }
+    return this.messaging.queueOfflineMessage(rawText, autoSendOnReconnect);
   }
 
-  async editOfflineQueueItem(id: string): Promise<boolean> {
-    const item = this.offlineQueueItems.find((entry: OfflineOutboxItem): boolean => entry.id === id);
-    if (!item || item.status === 'sending' || item.receiptState === 'unknown' || item.dispatchedBefore) return false;
-    const mergedDraft = this.draft.trim() ? (item.text + '\n' + this.draft) : item.text;
-    if (utf8Bytes(mergedDraft) > 100000) {
-      this.error = 'chat_attachment_text_too_large';
-      return false;
-    }
-    const generation = this.generation, scope = this.scope(), target = this.target();
-    try {
-      const state = await this.offlineOutbox.remove(scope, target, id);
-      if (!this.owns(generation, scope) || this.target() !== target) return false;
-      this.offlineQueueItems = state.items;
-      if (state.items.some((entry: OfflineOutboxItem): boolean => entry.id === id)) return false;
-      this.cancelDraftTimer();
-      this.draft = mergedDraft;
-      this.draftRevision = util.generateRandomUUID();
-      await this.persistDraft().catch((): void => {});
-      return true;
-    } catch (_) {
-      if (this.owns(generation, scope) && this.target() === target) this.error = 'cache_unavailable';
-      return false;
-    }
-  }
+  async editOfflineQueueItem(id: string): Promise<boolean> { return this.messaging.editOfflineQueueItem(id); }
 
-  async removeOfflineQueueItem(id: string): Promise<void> {
-    const item = this.offlineQueueItems.find((entry: OfflineOutboxItem): boolean => entry.id === id);
-    if (!item || item.status === 'sending') return;
-    const generation = this.generation, scope = this.scope(), target = this.target();
-    try {
-      const state = await this.offlineOutbox.remove(scope, target, id);
-      if (this.owns(generation, scope) && this.target() === target) {
-        this.offlineQueueItems = state.items;
-      }
-    } catch (_) {
-      if (this.owns(generation, scope) && this.target() === target) this.error = 'cache_unavailable';
-    }
-  }
+  async removeOfflineQueueItem(id: string): Promise<void> { return this.messaging.removeOfflineQueueItem(id); }
 
   async toggleOfflineItemAutoSend(id: string, enabled: boolean): Promise<void> {
-    const generation = this.generation, scope = this.scope(), target = this.target();
-    try {
-      await this.offlineOutbox.setAutoSend(scope, target, id, enabled);
-      const state = await this.offlineOutbox.loadChat(scope, target);
-      if (this.owns(generation, scope) && this.target() === target) {
-        this.offlineQueueItems = state.items;
-      }
-    } catch (_) {}
+    return this.messaging.toggleOfflineItemAutoSend(id, enabled);
   }
 
-  private offlineMessagePath(row: ResourceRow): string {
-    return '/api/v1/sessions/' + segment(row.machine) + '/' + segment(row.session || row.id) + '/messages';
-  }
+  canSendOfflineQueuedNow(): boolean { return this.messaging.canSendOfflineQueuedNow(); }
 
-  canSendOfflineQueuedNow(): boolean {
-    if (!this.canSend() || this.demo || !this.selected.id) return false;
-    if (['pending', 'unknown'].includes(this.operationState)) return false;
-    const msgPath = this.offlineMessagePath(this.selected);
-    if (this.operationBlocked(msgPath)) return false;
-    if (this.repository?.mutations?.blocked().some((r: MutationRecord): boolean => r.path === msgPath && r.method === 'POST')) return false;
-    return true;
-  }
+  async sendOfflineQueueItemNow(id: string): Promise<boolean> { return this.messaging.sendOfflineQueueItemNow(id); }
 
-  async sendOfflineQueueItemNow(id: string): Promise<boolean> {
-    if (!this.connected || this.demo || !this.canSendOfflineQueuedNow()) return false;
-    const item = this.offlineQueueItems.find((entry: OfflineOutboxItem): boolean => entry.id === id);
-    if (!item || !canManualSendOfflineItem(item, this.connected)) return false;
-    const generation = this.generation, scope = this.scope(), target = this.target();
-    this.offlineQueueBusy = true;
-    try {
-      return await this.dispatchOfflineQueueItem(item, this.selected, generation, scope, target);
-    } finally {
-      if (this.owns(generation, scope) && this.target() === target) {
-        this.offlineQueueBusy = false;
-      }
-    }
-  }
-
-  private resolveOfflineTargetRow(targetKey: string): ResourceRow | undefined {
-    if (this.selected.id && this.target(this.selected) === targetKey) {
-      return this.selected;
-    }
-    try {
-      const parsed = JSON.parse(targetKey) as Object;
-      if (!Array.isArray(parsed) || parsed.length !== 4) return undefined;
-      const kind = typeof parsed[1] === 'string' ? parsed[1] : '';
-      const machine = typeof parsed[2] === 'string' ? parsed[2] : '';
-      const id = typeof parsed[3] === 'string' ? parsed[3] : '';
-      const pool = kind === 'session' ? this.sessions : this.conversations;
-      return pool.find((r: ResourceRow): boolean => r.kind === kind && r.machine === machine && r.id === id);
-    } catch (_) {
-      return undefined;
-    }
-  }
-
-  private async dispatchOfflineQueueItem(
-    item: OfflineOutboxItem,
-    row: ResourceRow,
-    generation: number,
-    scope: string,
-    target: string
-  ): Promise<boolean> {
-    if (!this.connected || this.demo || !this.repository || !this.owns(generation, scope)) return false;
-    if (!this.capabilities(row).canSend || Wire.bool(row.data(), 'archived') || Wire.bool(row.data(), 'deleted')) return false;
-    if (target === this.target() && (this.decisionBlocksMessage() || !this.canSend() || ['pending', 'unknown'].includes(this.operationState))) return false;
-
-    const repo = this.repository;
-    const msgPath = this.offlineMessagePath(row);
-    if (this.operationBlocked(msgPath)) return false;
-    if (repo.mutations?.blocked().some((r: MutationRecord): boolean => r.path === msgPath && r.method === 'POST')) return false;
-
-    const draftStore = new ChatDraftStore(this.local);
-    let draftEntries: ChatOutboxEntry[] = [];
-    try {
-      draftEntries = await draftStore.list(scope);
-    } catch (_) {
-      return false;
-    }
-    if (!this.owns(generation, scope) || !this.connected || this.repository !== repo) return false;
-    if (draftEntries.some((entry: ChatOutboxEntry): boolean => entry.target === target && ['pending', 'unknown'].includes(entry.state))) {
-      return false;
-    }
-
-    const hasFailedAttempt =
-      draftEntries.some((entry: ChatOutboxEntry): boolean => entry.id === item.id && entry.state === 'failed') ||
-      repo.mutations?.record(item.id)?.state === 'failed';
-    const dispatchId = hasFailedAttempt ? util.generateRandomUUID() : item.id;
-    if (hasFailedAttempt) {
-      await draftStore.discardEchoed(scope, [item.id]).catch((): void => {});
-      if (this.owns(generation, scope) && this.target() === target) {
-        this.localMessages = this.localMessages.filter((entry: ChatOutboxEntry): boolean => entry.id !== item.id);
-      }
-    }
-
-    const marked = await this.offlineOutbox.markSending(scope, target, item.id);
-    if (!marked) return false;
-    if (this.owns(generation, scope) && this.target() === target) {
-      const midState = await this.offlineOutbox.loadChat(scope, target);
-      if (this.owns(generation, scope) && this.target() === target) {
-        this.offlineQueueItems = midState.items;
-      }
-    }
-
-    let ok = false;
-    let unknownOutcome = false;
-    let errorCode = '';
-
-    if (target === this.target() && this.selected.id) {
-      ok = await this.dispatchMessage(
-        repo,
-        row,
-        item.text,
-        [],
-        generation,
-        scope,
-        target,
-        undefined,
-        '',
-        '',
-        (): boolean => this.owns(generation, scope) && this.connected && this.target() === target && this.canSend(),
-        dispatchId
-      );
-      if (!ok) {
-        errorCode = this.error || (this.lastDispatchUnknown ? 'result_unknown' : 'send_failed');
-        unknownOutcome = errorCode === 'pending_action' ? false : this.lastDispatchUnknown;
-      }
-    } else {
-      let dispatched = false;
-      try {
-        const currentRow = this.sessionRow(row);
-        const isAssistant = row.kind === 'conversation' || Wire.bool(currentRow.data(), 'assistant');
-        const applySwitch = !isAssistant && (!!Wire.text(Wire.object(currentRow.data(), 'pending_switch'), 'launcher') || !!Wire.text(Wire.object(row.data(), 'pending_switch'), 'launcher'));
-        dispatched = true;
-        await repo.send(
-          row,
-          item.text,
-          dispatchId,
-          '',
-          [],
-          (): boolean => this.owns(generation, scope) && this.connected && this.repository === repo && this.capabilities(row).canSend,
-          this.imageLimits(row).requestBytes,
-          '',
-          '',
-          '',
-          applySwitch
-        );
-        ok = true;
-      } catch (error) {
-        errorCode = error instanceof HttpFailure ? error.code : (error instanceof Error && error.message === 'pending_action' ? 'pending_action' : 'send_failed');
-        if (errorCode === 'pending_action') {
-          unknownOutcome = false;
-        } else {
-          unknownOutcome = error instanceof HttpFailure ? (error.resultUnknown || error.resultPending) : dispatched;
-        }
-      }
-    }
-
-    const nextState = await this.offlineOutbox.settleDispatchResult(
-      scope,
-      target,
-      item.id,
-      ok ? 'sent' : (unknownOutcome ? 'failed_unknown' : 'failed_pre_dispatch'),
-      errorCode
-    );
-    if (this.owns(generation, scope) && this.target() === target) {
-      this.offlineQueueItems = nextState.items;
-    }
-    return ok;
-  }
-
-  async drainAutoSendOfflineQueue(): Promise<void> {
-    if (!this.connected || this.demo || !this.profile.id || !this.repository || this.offlineDrainRunning) return;
-    const generation = this.generation, scope = this.scope();
-    this.offlineDrainRunning = true;
-    try {
-      const targets = await this.offlineOutbox.listScopeTargets(scope);
-      for (let t = 0; t < targets.length; t++) {
-        if (!this.owns(generation, scope) || !this.connected) return;
-        const target = targets[t];
-        const row = this.resolveOfflineTargetRow(target);
-        if (!row) continue;
-        const state = await this.offlineOutbox.loadChat(scope, target);
-        if (!this.owns(generation, scope) || !this.connected) return;
-        if (target === this.target()) {
-          this.offlineQueueItems = state.items;
-          this.offlineQueueOptIn = state.optIn;
-        }
-        for (let i = 0; i < state.items.length; i++) {
-          const item = state.items[i];
-          if (!canAutoSendOfflineItem(item)) continue;
-          if (!this.owns(generation, scope) || !this.connected) return;
-          await this.dispatchOfflineQueueItem(item, row, generation, scope, target);
-        }
-      }
-    } finally {
-      this.offlineDrainRunning = false;
-    }
-  }
+  async drainAutoSendOfflineQueue(): Promise<void> { return this.messaging.drainAutoSendOfflineQueue(); }
 
   private indexMessageExtras(message: ChatMessage, side: SideRequestExtraction, cardReply: CardReplyParsed | null): void {
     const keys: string[] = [];
@@ -7217,114 +5259,14 @@ export class ClientModel {
     }
   }
 
-  private async restoreOwnSendsForScope(scope: string): Promise<void> {
-    if (!scope || this.ownSendsLoadedScope === scope) return;
-    if (this.ownSendsLoadTask) {
-      await this.ownSendsLoadTask.catch((): void => {});
-      if (this.ownSendsLoadedScope === scope) return;
-    }
-    const task = (async (): Promise<void> => {
-      try {
-        const raw = await this.local.get('own-sends:' + scope);
-        if (raw && this.scope() === scope) {
-          this.ownSends.adoptJson(raw);
-        }
-        if (this.scope() === scope) this.ownSendsLoadedScope = scope;
-      } catch (_) {}
-    })();
-    this.ownSendsLoadTask = task;
-    try { await task; } finally { if (this.ownSendsLoadTask === task) this.ownSendsLoadTask = undefined; }
-  }
-
-  private async persistOwnSends(scope: string): Promise<void> {
-    if (!scope) return;
-    try { await this.local.put('own-sends:' + scope, this.ownSends.exportJson()); } catch (_) {}
-  }
-
-  private agentLabelForWithdrawn(): string {
-    const data = this.sessionRow().data();
-    return Wire.text(data, 'agent_label') || Wire.text(data, 'agent') || this.selected?.title || 'Claude';
-  }
-
-  private static readonly withdrawnStandInKeys: readonly string[] = [
-    'chat_context_only_note',
-    'chat_forward_single_note',
-    'chat_forward_several_note',
-    'chat_context_image_note',
-    'chat_context_files_note'
-  ];
-
-  private static withdrawnStandInNotes(): string[] {
-    return ClientModel.withdrawnStandInKeys.map((key: string): string => tr(key)).filter((v: string): boolean => !!v.trim());
-  }
-
-  private static mergeWithdrawnDraft(currentDraft: string, restoredText: string): string {
-    const cur = currentDraft.trim();
-    const back = restoredText.trim();
-    if (!cur) return back;
-    if (!back) return cur;
-    return back + '\n' + cur;
-  }
-
   private scheduleWithdrawnRestore(scope: string, target: string, rawItems: readonly TranscriptItem[], withdrawnIds: readonly string[]): void {
-    const prev = this.withdrawnRestoreChain;
-    const task = (async (): Promise<void> => {
-      if (prev) await prev.catch((): void => {});
-      await this.restoreOwnSendsForScope(scope);
-      if (this.retired || this.scope() !== scope) return;
-      this.processWithdrawnMessages(target, rawItems, withdrawnIds);
-    })();
-    this.withdrawnRestoreChain = task;
-    void task.finally((): void => {
-      if (this.withdrawnRestoreChain === task) this.withdrawnRestoreChain = undefined;
-    });
+    this.messaging.scheduleWithdrawnRestore(scope, target, rawItems, withdrawnIds);
   }
 
-  private processWithdrawnMessages(target: string, rawItems: readonly TranscriptItem[], withdrawnIds: readonly string[]): void {
-    if (target !== this.target()) return;
-    const scope = this.scope();
-    const pending: WithdrawnPendingRef[] = this.localMessages
-      .filter((entry: ChatOutboxEntry): boolean => entry.target === target && entry.state !== 'done')
-      .map((entry: ChatOutboxEntry): WithdrawnPendingRef => ({ id: entry.id, createdAt: entry.at }));
-    const plan = this.ownSends.peekNewestRestore(
-      target,
-      rawItems,
-      withdrawnIds,
-      pending,
-      (item: TranscriptItem): boolean => isAgentInput(item),
-      ClientModel.withdrawnStandInNotes()
-    );
-    if (target !== this.target()) return;
-    if (plan.handledIds.length > 0) {
-      this.ownSends.commitRestoreClaim(target, plan.handledIds);
-      void this.persistOwnSends(scope);
-    }
-    const restored = plan.candidate;
-    if (!restored) return;
-    if (restored.text.trim()) {
-      this.updateDraft(ClientModel.mergeWithdrawnDraft(this.draft, restored.text));
-    }
-    if (restored.context) {
-      this.sourceContext = this.sourceContext.trim()
-        ? this.appendContextEntries(this.sourceContext, restored.context)
-        : restored.context;
-    }
-    this.withdrawnRestoreImages = restored.images.slice();
-    void this.persistDraft().catch((): void => {});
-    const agent = this.agentLabelForWithdrawn();
-    this.withdrawnNoticeId = restored.id;
-    this.withdrawnNoticeText = tr('chat_withdrawn_restored').replace('{agent}', agent);
-  }
-
-  clearWithdrawnNotice(id: string): void {
-    if (this.withdrawnNoticeId === id) {
-      this.withdrawnNoticeId = '';
-      this.withdrawnNoticeText = '';
-      this.withdrawnRestoreImages = [];
-    }
-  }
+  clearWithdrawnNotice(id: string): void { this.messaging.clearWithdrawnNotice(id); }
 
   private advanceConnection(): number {
+    this.offlineQueueBusy = false;
     this.generation++;
     this.selectionGeneration++;
     return this.generation;
@@ -7376,6 +5318,79 @@ export class ClientModel {
   private invalidateInteractionReads(): void {
     this.attentionReadRevision++;
     this.decisionRefreshSequence++;
+  }
+
+  private resourcesHost(): ClientResourceHost {
+    return {
+      todoRead: (): PhoneListRead => this.todoRead,
+      inboxRead: (): PhoneListRead => this.inboxRead,
+      refreshMainBackgroundProjection: (): void => this.refreshMainBackgroundProjection(),
+      failure: (error: Error): void => this.failure(error),
+      repository: (): HubRepository | undefined => this.repository,
+      indexKnowledgeArchive: (rows: readonly ResourceRow[], kind: string): void => this.indexKnowledgeArchive(rows, kind)
+    };
+  }
+
+  private interactionsHost(): ClientInteractionHost {
+    return {
+      cachedSessionByMachineSession: (machine: string, sid: string): ResourceRow | undefined => this.cachedSessionByMachineSession(machine, sid),
+      conversationBySession: (sid: string, machine: string): ResourceRow | undefined => this.sessionStore.conversationBySession(sid, machine),
+      capabilities: (row?: ResourceRow): EffectiveSessionCapabilities => this.capabilities(row),
+      repository: (): HubRepository | undefined => this.repository,
+      attentionReadRevision: (): number => this.attentionReadRevision,
+      setAttentionReadRevision: (value: number): void => { this.attentionReadRevision = value; },
+      setAttentionCards: (value: AgentAttentionCard[]): void => { this.attentionCards = value; },
+      setAttentionOwner: (value: string): void => { this.attentionOwner = value; },
+      setRawPendingInteractions: (value: Record<string, Object>[]): void => { this.rawPendingInteractions = value; },
+      setRawPendingInteractionsLoaded: (value: boolean): void => { this.rawPendingInteractionsLoaded = value; },
+      refreshMainBackgroundProjection: (): void => this.refreshMainBackgroundProjection(),
+      notifyStatusHooks: (): void => this.notifyStatusHooks(),
+      decisionRefreshSequence: (): number => this.decisionRefreshSequence,
+      setDecisionRefreshSequence: (value: number): void => { this.decisionRefreshSequence = value; },
+      pendingDecisionTarget: (): string => this.pendingDecisionTarget,
+      setPendingDecisionTarget: (value: string): void => { this.pendingDecisionTarget = value; },
+      setDecisionReadyTarget: (value: string): void => { this.decisionReadyTarget = value; },
+      transcript: (): TranscriptModel | undefined => this.transcript,
+      publishMessages: (): void => this.publishMessages(),
+      failure: (error: Error): void => this.failure(error),
+      queueRefresh: (background?: boolean): void => this.queueRefresh(background),
+      demoRepository: (): DemoRepository | undefined => this.demoRepository,
+      refreshDemo: (): void => this.refreshDemo()
+    };
+  }
+
+  private messagingHost(): ClientMessagingHost {
+    return {
+      sendFeedbackRevision: (): number => this.sendFeedbackRevision,
+      setSendFeedbackRevision: (value: number): void => { this.sendFeedbackRevision = value; },
+      sendAttempts: (): Map<string, ChatSendFeedback> => this.sendAttempts,
+      renderedMessages: (): ChatMessage[] => this.renderedMessages,
+      feedbackTimer: (): number => this.feedbackTimer,
+      setFeedbackTimer: (value: number): void => { this.feedbackTimer = value; },
+      sessionRow: (row?: ResourceRow): ResourceRow => this.sessionRow(row),
+      local: (): LocalStore => this.local,
+      draftTimer: (): number => this.draftTimer,
+      setDraftTimer: (value: number): void => { this.draftTimer = value; },
+      repository: (): HubRepository | undefined => this.repository,
+      localMessages: (): ChatOutboxEntry[] => this.localMessages,
+      setLocalMessages: (value: ChatOutboxEntry[]): void => { this.localMessages = value; },
+      activeMessages: (): Set<string> => this.activeMessages,
+      reconcileMessageCopies: (): void => this.reconcileMessageCopies(),
+      echoedMessageIdsLower: (): Set<string> => this.echoedMessageIdsLower(),
+      activeWithdrawnQueuedIds: (): Set<string> => this.activeWithdrawnQueuedIds(),
+      revisionItems: (): TranscriptItem[] => this.revisionItems,
+      cancelDraftTimer: (): void => this.cancelDraftTimer(),
+      publishMessages: (): void => this.publishMessages(),
+      context: (): common.UIAbilityContext | undefined => this.context,
+      allowsAssistantHeld: (row: ResourceRow, sourceData?: Record<string, Object>): boolean => this.allowsAssistantHeld(row, sourceData),
+      heldChanged: (scope: string): void => this.heldOwner().heldChanged(scope),
+      heldSourceRow: (row?: ResourceRow): ResourceRow => this.heldSourceRow(row),
+      queueRefresh: (background?: boolean): void => this.queueRefresh(background),
+      failure: (error: Error): void => this.failure(error),
+      offlineOutbox: (): OfflineOutboxQueue => this.offlineOutbox,
+      capabilities: (row?: ResourceRow): EffectiveSessionCapabilities => this.capabilities(row),
+      appendContextEntries: (existingJson: string, additionJson: string): string => this.appendContextEntries(existingJson, additionJson)
+    };
   }
 
   private connectionHost(): ClientConnectionHost {
@@ -7547,7 +5562,7 @@ export class ClientModel {
       localMessages: (): ChatOutboxEntry[] => this.localMessages,
       feedbackChanged: (): void => this.feedbackChanged(),
       syncOutboxState: (): void => this.syncOutboxState(),
-      completeLocalDelivery: (entry: ChatOutboxEntry, scope: string, repository?: HubRepository | undefined): Promise<void> => this.completeLocalDelivery(entry, scope, repository),
+      completeLocalDelivery: (entry: ChatOutboxEntry, scope: string, repository?: HubRepository, generation?: number): Promise<void> => this.completeLocalDelivery(entry, scope, repository, generation),
       heldMessages: (row?: ResourceRow): HeldAgentMessage[] => this.heldMessages(row),
       computerStatusCache: (): BoundedLruMap<string, CachedComputerStatus> => this.computerStatusCache,
       setChatTotal: (value: SidebarChatTotal | undefined): void => { this.chatTotal = value; },

@@ -188,6 +188,193 @@ type UIPlacementLayout struct {
 	Revision  UIPlacementRevision `json:"revision"`
 	Baseline  []UIPlacementBucket `json:"baseline"`
 	Overrides []UIPlacementBucket `json:"overrides"`
+	// Optional timeline scene. Present only for an explicitly timeline-negotiated read; older clients omit it.
+	Timeline *UIPlacementTimelineSection `json:"timeline,omitempty"`
+}
+
+// UIPlacementTimelineClassID: A configurable timeline class. protected and unknown are intentionally absent:
+// hard-locked and unrecognized entries can never be placed by this resource.
+// A value this side does not know keeps its raw string and is not Valid.
+type UIPlacementTimelineClassID string
+
+const (
+	UIPlacementTimelineClassIDSupervision       UIPlacementTimelineClassID = "supervision"
+	UIPlacementTimelineClassIDConversationRelay UIPlacementTimelineClassID = "conversation_relay"
+	UIPlacementTimelineClassIDPatrolFollowup    UIPlacementTimelineClassID = "patrol_followup"
+	UIPlacementTimelineClassIDScheduledTask     UIPlacementTimelineClassID = "scheduled_task"
+	UIPlacementTimelineClassIDSettledDispatch   UIPlacementTimelineClassID = "settled_dispatch"
+	UIPlacementTimelineClassIDSettledApproval   UIPlacementTimelineClassID = "settled_approval"
+	UIPlacementTimelineClassIDInboxAutoForward  UIPlacementTimelineClassID = "inbox_auto_forward"
+	UIPlacementTimelineClassIDExtensionInfo     UIPlacementTimelineClassID = "extension_info"
+	UIPlacementTimelineClassIDTaskDoneNotice    UIPlacementTimelineClassID = "task_done_notice"
+	UIPlacementTimelineClassIDAutoRollover      UIPlacementTimelineClassID = "auto_rollover"
+	UIPlacementTimelineClassIDTodayBriefing     UIPlacementTimelineClassID = "today_briefing"
+	UIPlacementTimelineClassIDActiveTaskCard    UIPlacementTimelineClassID = "active_task_card"
+	UIPlacementTimelineClassIDAnsweredReceipt   UIPlacementTimelineClassID = "answered_receipt"
+	UIPlacementTimelineClassIDDraftSuggestion   UIPlacementTimelineClassID = "draft_suggestion"
+	UIPlacementTimelineClassIDDynamicViewReport UIPlacementTimelineClassID = "dynamic_view_report"
+	UIPlacementTimelineClassIDCompactionRecap   UIPlacementTimelineClassID = "compaction_recap"
+	UIPlacementTimelineClassIDModeChange        UIPlacementTimelineClassID = "mode_change"
+	UIPlacementTimelineClassIDDeviceHandoff     UIPlacementTimelineClassID = "device_handoff"
+)
+
+// UIPlacementTimelineClassIDs are the values of UIPlacementTimelineClassID, in order.
+var UIPlacementTimelineClassIDs = []UIPlacementTimelineClassID{UIPlacementTimelineClassIDSupervision, UIPlacementTimelineClassIDConversationRelay, UIPlacementTimelineClassIDPatrolFollowup, UIPlacementTimelineClassIDScheduledTask, UIPlacementTimelineClassIDSettledDispatch, UIPlacementTimelineClassIDSettledApproval, UIPlacementTimelineClassIDInboxAutoForward, UIPlacementTimelineClassIDExtensionInfo, UIPlacementTimelineClassIDTaskDoneNotice, UIPlacementTimelineClassIDAutoRollover, UIPlacementTimelineClassIDTodayBriefing, UIPlacementTimelineClassIDActiveTaskCard, UIPlacementTimelineClassIDAnsweredReceipt, UIPlacementTimelineClassIDDraftSuggestion, UIPlacementTimelineClassIDDynamicViewReport, UIPlacementTimelineClassIDCompactionRecap, UIPlacementTimelineClassIDModeChange, UIPlacementTimelineClassIDDeviceHandoff}
+
+// Valid reports whether v is one of UIPlacementTimelineClassIDs.
+func (v UIPlacementTimelineClassID) Valid() bool {
+	switch v {
+	case UIPlacementTimelineClassIDSupervision, UIPlacementTimelineClassIDConversationRelay, UIPlacementTimelineClassIDPatrolFollowup, UIPlacementTimelineClassIDScheduledTask, UIPlacementTimelineClassIDSettledDispatch, UIPlacementTimelineClassIDSettledApproval, UIPlacementTimelineClassIDInboxAutoForward, UIPlacementTimelineClassIDExtensionInfo, UIPlacementTimelineClassIDTaskDoneNotice, UIPlacementTimelineClassIDAutoRollover, UIPlacementTimelineClassIDTodayBriefing, UIPlacementTimelineClassIDActiveTaskCard, UIPlacementTimelineClassIDAnsweredReceipt, UIPlacementTimelineClassIDDraftSuggestion, UIPlacementTimelineClassIDDynamicViewReport, UIPlacementTimelineClassIDCompactionRecap, UIPlacementTimelineClassIDModeChange, UIPlacementTimelineClassIDDeviceHandoff:
+		return true
+	}
+	return false
+}
+
+// UIPlacementTimelinePosition is a closed set of values.
+// A value this side does not know keeps its raw string and is not Valid.
+type UIPlacementTimelinePosition string
+
+const (
+	UIPlacementTimelinePositionInside  UIPlacementTimelinePosition = "inside"
+	UIPlacementTimelinePositionOutside UIPlacementTimelinePosition = "outside"
+)
+
+// UIPlacementTimelinePositions are the values of UIPlacementTimelinePosition, in order.
+var UIPlacementTimelinePositions = []UIPlacementTimelinePosition{UIPlacementTimelinePositionInside, UIPlacementTimelinePositionOutside}
+
+// Valid reports whether v is one of UIPlacementTimelinePositions.
+func (v UIPlacementTimelinePosition) Valid() bool {
+	switch v {
+	case UIPlacementTimelinePositionInside, UIPlacementTimelinePositionOutside:
+		return true
+	}
+	return false
+}
+
+// UIPlacementTimelineDisclosure is a closed set of values.
+// A value this side does not know keeps its raw string and is not Valid.
+type UIPlacementTimelineDisclosure string
+
+const (
+	UIPlacementTimelineDisclosureCollapsed UIPlacementTimelineDisclosure = "collapsed"
+	UIPlacementTimelineDisclosureExpanded  UIPlacementTimelineDisclosure = "expanded"
+)
+
+// UIPlacementTimelineDisclosures are the values of UIPlacementTimelineDisclosure, in order.
+var UIPlacementTimelineDisclosures = []UIPlacementTimelineDisclosure{UIPlacementTimelineDisclosureCollapsed, UIPlacementTimelineDisclosureExpanded}
+
+// Valid reports whether v is one of UIPlacementTimelineDisclosures.
+func (v UIPlacementTimelineDisclosure) Valid() bool {
+	switch v {
+	case UIPlacementTimelineDisclosureCollapsed, UIPlacementTimelineDisclosureExpanded:
+		return true
+	}
+	return false
+}
+
+// UIPlacementTimelineGrouping is a closed set of values.
+// A value this side does not know keeps its raw string and is not Valid.
+type UIPlacementTimelineGrouping string
+
+const (
+	UIPlacementTimelineGroupingAdjacent  UIPlacementTimelineGrouping = "adjacent"
+	UIPlacementTimelineGroupingSameClass UIPlacementTimelineGrouping = "same_class"
+	UIPlacementTimelineGroupingSingle    UIPlacementTimelineGrouping = "single"
+)
+
+// UIPlacementTimelineGroupings are the values of UIPlacementTimelineGrouping, in order.
+var UIPlacementTimelineGroupings = []UIPlacementTimelineGrouping{UIPlacementTimelineGroupingAdjacent, UIPlacementTimelineGroupingSameClass, UIPlacementTimelineGroupingSingle}
+
+// Valid reports whether v is one of UIPlacementTimelineGroupings.
+func (v UIPlacementTimelineGrouping) Valid() bool {
+	switch v {
+	case UIPlacementTimelineGroupingAdjacent, UIPlacementTimelineGroupingSameClass, UIPlacementTimelineGroupingSingle:
+		return true
+	}
+	return false
+}
+
+// UIPlacementTimelineStyle is a closed set of values.
+// A value this side does not know keeps its raw string and is not Valid.
+type UIPlacementTimelineStyle string
+
+const (
+	UIPlacementTimelineStyleCompact UIPlacementTimelineStyle = "compact"
+	UIPlacementTimelineStyleCard    UIPlacementTimelineStyle = "card"
+)
+
+// UIPlacementTimelineStyles are the values of UIPlacementTimelineStyle, in order.
+var UIPlacementTimelineStyles = []UIPlacementTimelineStyle{UIPlacementTimelineStyleCompact, UIPlacementTimelineStyleCard}
+
+// Valid reports whether v is one of UIPlacementTimelineStyles.
+func (v UIPlacementTimelineStyle) Valid() bool {
+	switch v {
+	case UIPlacementTimelineStyleCompact, UIPlacementTimelineStyleCard:
+		return true
+	}
+	return false
+}
+
+// UIPlacementTimelineLeaf is a closed set of values.
+// A value this side does not know keeps its raw string and is not Valid.
+type UIPlacementTimelineLeaf string
+
+const (
+	UIPlacementTimelineLeafPosition          UIPlacementTimelineLeaf = "position"
+	UIPlacementTimelineLeafInitialDisclosure UIPlacementTimelineLeaf = "initial_disclosure"
+	UIPlacementTimelineLeafGrouping          UIPlacementTimelineLeaf = "grouping"
+	UIPlacementTimelineLeafStyle             UIPlacementTimelineLeaf = "style"
+)
+
+// UIPlacementTimelineLeafs are the values of UIPlacementTimelineLeaf, in order.
+var UIPlacementTimelineLeafs = []UIPlacementTimelineLeaf{UIPlacementTimelineLeafPosition, UIPlacementTimelineLeafInitialDisclosure, UIPlacementTimelineLeafGrouping, UIPlacementTimelineLeafStyle}
+
+// Valid reports whether v is one of UIPlacementTimelineLeafs.
+func (v UIPlacementTimelineLeaf) Valid() bool {
+	switch v {
+	case UIPlacementTimelineLeafPosition, UIPlacementTimelineLeafInitialDisclosure, UIPlacementTimelineLeafGrouping, UIPlacementTimelineLeafStyle:
+		return true
+	}
+	return false
+}
+
+type UIPlacementTimelineEntry struct {
+	ClassID  UIPlacementTimelineClassID  `json:"class_id"`
+	Position UIPlacementTimelinePosition `json:"position,omitempty"`
+}
+
+// UIPlacementTimelineBucket: one timeline scope layer. Every omitted leaf inherits independently through global, form
+// factor and client scope.
+type UIPlacementTimelineBucket struct {
+	Scope             UIPlacementScope              `json:"scope"`
+	Entries           []UIPlacementTimelineEntry    `json:"entries,omitempty"`
+	InitialDisclosure UIPlacementTimelineDisclosure `json:"initial_disclosure,omitempty"`
+	Grouping          UIPlacementTimelineGrouping   `json:"grouping,omitempty"`
+	Style             UIPlacementTimelineStyle      `json:"style,omitempty"`
+}
+
+// UIPlacementTimelineSection: the accepted timeline baseline and explicit overrides stored in the same owner row and
+// revision as the conversation layout. adopted is false until the first baseline adoption.
+type UIPlacementTimelineSection struct {
+	Adopted   bool                        `json:"adopted,omitempty"`
+	Baseline  []UIPlacementTimelineBucket `json:"baseline"`
+	Overrides []UIPlacementTimelineBucket `json:"overrides"`
+}
+
+type UIPlacementTimelineCatalogEntry struct {
+	ClassID         UIPlacementTimelineClassID  `json:"class_id"`
+	Hosts           []string                    `json:"hosts"`
+	DefaultPosition UIPlacementTimelinePosition `json:"default_position"`
+}
+
+// UIPlacementTimelineRecommendation: timeline classes, hosts and scene choices offered by this owner. The whole
+// member contributes to the recommendation digest.
+type UIPlacementTimelineRecommendation struct {
+	Catalog     []UIPlacementTimelineCatalogEntry `json:"catalog"`
+	Baseline    []UIPlacementTimelineBucket       `json:"baseline"`
+	Disclosures []UIPlacementTimelineDisclosure   `json:"disclosures"`
+	Groupings   []UIPlacementTimelineGrouping     `json:"groupings"`
+	Styles      []UIPlacementTimelineStyle        `json:"styles"`
 }
 
 // UIPlacementVariantChoices: additional native variants declared for a region. The registered default is also
@@ -236,6 +423,8 @@ type UIPlacementRecommendation struct {
 	// The built-in curated presets available for this owner. Absent (empty) for owners without a catalog, such as the
 	// assistant-private owner; older clients ignore the member.
 	Presets []UIPlacementPreset `json:"presets,omitempty"`
+	// Present only when the client explicitly negotiates ui_placements_timeline_v1. This member participates in digest.
+	Timeline *UIPlacementTimelineRecommendation `json:"timeline,omitempty"`
 }
 
 type UIPlacementTarget struct {
@@ -286,16 +475,23 @@ type UIPlacementOp struct {
 	Target     *UIPlacementTarget    `json:"target,omitempty"`
 	Visibility UIPlacementVisibility `json:"visibility,omitempty"`
 	// A current entry in the target's owner, region and scope.
-	BeforeID             UIPlacementID              `json:"before_id,omitempty"`
-	Limit                *int                       `json:"limit,omitempty"`
-	Variant              UIPlacementVariantID       `json:"variant,omitempty"`
-	Slot                 UIPlacementSlotID          `json:"slot,omitempty"`
-	EntryVariant         *UIPlacementEntryVariantID `json:"-"`
-	Indent               *UIPlacementIndent         `json:"indent,omitempty"`
-	Leaf                 UIPlacementLeaf            `json:"leaf,omitempty"`
-	Revision             UIPlacementRevision        `json:"revision,omitempty"`
-	RecommendationDigest string                     `json:"recommendation_digest,omitempty"`
-	Confirmed            []UIPlacementConfirmation  `json:"confirmed,omitempty"`
+	BeforeID             UIPlacementID                 `json:"before_id,omitempty"`
+	Limit                *int                          `json:"limit,omitempty"`
+	Variant              UIPlacementVariantID          `json:"variant,omitempty"`
+	Slot                 UIPlacementSlotID             `json:"slot,omitempty"`
+	EntryVariant         *UIPlacementEntryVariantID    `json:"-"`
+	Indent               *UIPlacementIndent            `json:"indent,omitempty"`
+	Leaf                 UIPlacementLeaf               `json:"leaf,omitempty"`
+	Revision             UIPlacementRevision           `json:"revision,omitempty"`
+	RecommendationDigest string                        `json:"recommendation_digest,omitempty"`
+	Confirmed            []UIPlacementConfirmation     `json:"confirmed,omitempty"`
+	Scope                UIPlacementScope              `json:"scope,omitempty"`
+	ClassID              UIPlacementTimelineClassID    `json:"class_id,omitempty"`
+	Position             UIPlacementTimelinePosition   `json:"position,omitempty"`
+	InitialDisclosure    UIPlacementTimelineDisclosure `json:"initial_disclosure,omitempty"`
+	Grouping             UIPlacementTimelineGrouping   `json:"grouping,omitempty"`
+	Style                UIPlacementTimelineStyle      `json:"style,omitempty"`
+	TimelineLeaf         *UIPlacementTimelineLeaf      `json:"-"`
 }
 
 // UIPlacementOpOp is which variant a UIPlacementOp is. A op this side does not know keeps its raw string and is not
@@ -304,25 +500,29 @@ type UIPlacementOpOp string
 
 // UIPlacementOp ops.
 const (
-	UIPlacementOpSetVisibility       UIPlacementOpOp = "set_visibility"
-	UIPlacementOpMoveBefore          UIPlacementOpOp = "move_before"
-	UIPlacementOpSetLimit            UIPlacementOpOp = "set_limit"
-	UIPlacementOpSetVariant          UIPlacementOpOp = "set_variant"
-	UIPlacementOpSetSlot             UIPlacementOpOp = "set_slot"
-	UIPlacementOpSetEntryVariant     UIPlacementOpOp = "set_entry_variant"
-	UIPlacementOpSetIndent           UIPlacementOpOp = "set_indent"
-	UIPlacementOpClearOverride       UIPlacementOpOp = "clear_override"
-	UIPlacementOpAdoptRecommendation UIPlacementOpOp = "adopt_recommendation"
-	UIPlacementOpUndoGroupedAdoption UIPlacementOpOp = "undo_grouped_adoption"
+	UIPlacementOpSetVisibility         UIPlacementOpOp = "set_visibility"
+	UIPlacementOpMoveBefore            UIPlacementOpOp = "move_before"
+	UIPlacementOpSetLimit              UIPlacementOpOp = "set_limit"
+	UIPlacementOpSetVariant            UIPlacementOpOp = "set_variant"
+	UIPlacementOpSetSlot               UIPlacementOpOp = "set_slot"
+	UIPlacementOpSetEntryVariant       UIPlacementOpOp = "set_entry_variant"
+	UIPlacementOpSetIndent             UIPlacementOpOp = "set_indent"
+	UIPlacementOpClearOverride         UIPlacementOpOp = "clear_override"
+	UIPlacementOpAdoptRecommendation   UIPlacementOpOp = "adopt_recommendation"
+	UIPlacementOpAdoptTimelineBaseline UIPlacementOpOp = "adopt_timeline_baseline"
+	UIPlacementOpSetTimelinePosition   UIPlacementOpOp = "set_timeline_position"
+	UIPlacementOpSetTimelineScene      UIPlacementOpOp = "set_timeline_scene"
+	UIPlacementOpClearTimelineOverride UIPlacementOpOp = "clear_timeline_override"
+	UIPlacementOpUndoGroupedAdoption   UIPlacementOpOp = "undo_grouped_adoption"
 )
 
 // UIPlacementOpOps are the ops of UIPlacementOp, in order.
-var UIPlacementOpOps = []UIPlacementOpOp{UIPlacementOpSetVisibility, UIPlacementOpMoveBefore, UIPlacementOpSetLimit, UIPlacementOpSetVariant, UIPlacementOpSetSlot, UIPlacementOpSetEntryVariant, UIPlacementOpSetIndent, UIPlacementOpClearOverride, UIPlacementOpAdoptRecommendation, UIPlacementOpUndoGroupedAdoption}
+var UIPlacementOpOps = []UIPlacementOpOp{UIPlacementOpSetVisibility, UIPlacementOpMoveBefore, UIPlacementOpSetLimit, UIPlacementOpSetVariant, UIPlacementOpSetSlot, UIPlacementOpSetEntryVariant, UIPlacementOpSetIndent, UIPlacementOpClearOverride, UIPlacementOpAdoptRecommendation, UIPlacementOpAdoptTimelineBaseline, UIPlacementOpSetTimelinePosition, UIPlacementOpSetTimelineScene, UIPlacementOpClearTimelineOverride, UIPlacementOpUndoGroupedAdoption}
 
 // Valid reports whether v is one of UIPlacementOpOps.
 func (v UIPlacementOpOp) Valid() bool {
 	switch v {
-	case UIPlacementOpSetVisibility, UIPlacementOpMoveBefore, UIPlacementOpSetLimit, UIPlacementOpSetVariant, UIPlacementOpSetSlot, UIPlacementOpSetEntryVariant, UIPlacementOpSetIndent, UIPlacementOpClearOverride, UIPlacementOpAdoptRecommendation, UIPlacementOpUndoGroupedAdoption:
+	case UIPlacementOpSetVisibility, UIPlacementOpMoveBefore, UIPlacementOpSetLimit, UIPlacementOpSetVariant, UIPlacementOpSetSlot, UIPlacementOpSetEntryVariant, UIPlacementOpSetIndent, UIPlacementOpClearOverride, UIPlacementOpAdoptRecommendation, UIPlacementOpAdoptTimelineBaseline, UIPlacementOpSetTimelinePosition, UIPlacementOpSetTimelineScene, UIPlacementOpClearTimelineOverride, UIPlacementOpUndoGroupedAdoption:
 		return true
 	}
 	return false
@@ -349,6 +549,15 @@ func (v *UIPlacementOp) UnmarshalJSON(data []byte) error {
 			delete(raw, "variant")
 		}
 	}
+	var dispTimelineLeaf *UIPlacementTimelineLeaf
+	if discVal == "clear_timeline_override" {
+		if b, ok := raw["leaf"]; ok {
+			if err := json.Unmarshal(b, &dispTimelineLeaf); err != nil {
+				return err
+			}
+			delete(raw, "leaf")
+		}
+	}
 	rebuilt, err := json.Marshal(raw)
 	if err != nil {
 		return err
@@ -359,13 +568,14 @@ func (v *UIPlacementOp) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	out.EntryVariant = dispEntryVariant
+	out.TimelineLeaf = dispTimelineLeaf
 	*v = UIPlacementOp(out)
 	return nil
 }
 
 func (v UIPlacementOp) MarshalJSON() ([]byte, error) {
 	type plain UIPlacementOp
-	if v.Op != "set_entry_variant" {
+	if v.Op != "set_entry_variant" && v.Op != "clear_timeline_override" {
 		return json.Marshal(plain(v))
 	}
 	data, err := json.Marshal(plain(v))
@@ -385,6 +595,13 @@ func (v UIPlacementOp) MarshalJSON() ([]byte, error) {
 			return nil, err
 		}
 		fields["variant"] = mb
+	}
+	if v.Op == "clear_timeline_override" && v.TimelineLeaf != nil {
+		mb, err := json.Marshal(v.TimelineLeaf)
+		if err != nil {
+			return nil, err
+		}
+		fields["leaf"] = mb
 	}
 	return json.Marshal(fields)
 }
@@ -461,23 +678,28 @@ type UIPlacementInvalidation struct {
 
 // uiPlacementsDefs makes a value of each definition, for tests that read examples by definition name.
 var uiPlacementsDefs = map[string]func() any{
-	"UIPlacementPreset":         func() any { return new(UIPlacementPreset) },
-	"UIPlacementOwnerRef":       func() any { return new(UIPlacementOwnerRef) },
-	"UIPlacementBinding":        func() any { return new(UIPlacementBinding) },
-	"UIPlacementEntry":          func() any { return new(UIPlacementEntry) },
-	"UIPlacementIndent":         func() any { return new(UIPlacementIndent) },
-	"UIPlacementBucket":         func() any { return new(UIPlacementBucket) },
-	"UIPlacementLayout":         func() any { return new(UIPlacementLayout) },
-	"UIPlacementVariantChoices": func() any { return new(UIPlacementVariantChoices) },
-	"UIPlacementEntryChoices":   func() any { return new(UIPlacementEntryChoices) },
-	"UIPlacementIndentChoices":  func() any { return new(UIPlacementIndentChoices) },
-	"UIPlacementRecommendation": func() any { return new(UIPlacementRecommendation) },
-	"UIPlacementTarget":         func() any { return new(UIPlacementTarget) },
-	"UIPlacementConfirmation":   func() any { return new(UIPlacementConfirmation) },
-	"UIPlacementOp":             func() any { return new(UIPlacementOp) },
-	"UIPlacementPatch":          func() any { return new(UIPlacementPatch) },
-	"UIPlacementProtectedUndo":  func() any { return new(UIPlacementProtectedUndo) },
-	"UIPlacementReceipt":        func() any { return new(UIPlacementReceipt) },
-	"UIPlacementRejection":      func() any { return new(UIPlacementRejection) },
-	"UIPlacementInvalidation":   func() any { return new(UIPlacementInvalidation) },
+	"UIPlacementPreset":                 func() any { return new(UIPlacementPreset) },
+	"UIPlacementOwnerRef":               func() any { return new(UIPlacementOwnerRef) },
+	"UIPlacementBinding":                func() any { return new(UIPlacementBinding) },
+	"UIPlacementEntry":                  func() any { return new(UIPlacementEntry) },
+	"UIPlacementIndent":                 func() any { return new(UIPlacementIndent) },
+	"UIPlacementBucket":                 func() any { return new(UIPlacementBucket) },
+	"UIPlacementLayout":                 func() any { return new(UIPlacementLayout) },
+	"UIPlacementTimelineEntry":          func() any { return new(UIPlacementTimelineEntry) },
+	"UIPlacementTimelineBucket":         func() any { return new(UIPlacementTimelineBucket) },
+	"UIPlacementTimelineSection":        func() any { return new(UIPlacementTimelineSection) },
+	"UIPlacementTimelineCatalogEntry":   func() any { return new(UIPlacementTimelineCatalogEntry) },
+	"UIPlacementTimelineRecommendation": func() any { return new(UIPlacementTimelineRecommendation) },
+	"UIPlacementVariantChoices":         func() any { return new(UIPlacementVariantChoices) },
+	"UIPlacementEntryChoices":           func() any { return new(UIPlacementEntryChoices) },
+	"UIPlacementIndentChoices":          func() any { return new(UIPlacementIndentChoices) },
+	"UIPlacementRecommendation":         func() any { return new(UIPlacementRecommendation) },
+	"UIPlacementTarget":                 func() any { return new(UIPlacementTarget) },
+	"UIPlacementConfirmation":           func() any { return new(UIPlacementConfirmation) },
+	"UIPlacementOp":                     func() any { return new(UIPlacementOp) },
+	"UIPlacementPatch":                  func() any { return new(UIPlacementPatch) },
+	"UIPlacementProtectedUndo":          func() any { return new(UIPlacementProtectedUndo) },
+	"UIPlacementReceipt":                func() any { return new(UIPlacementReceipt) },
+	"UIPlacementRejection":              func() any { return new(UIPlacementRejection) },
+	"UIPlacementInvalidation":           func() any { return new(UIPlacementInvalidation) },
 }

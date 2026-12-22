@@ -14,6 +14,9 @@ import (
 func (m Meta) clone() Meta {
 	m.Ultracode = cloneBoolPtr(m.Ultracode)
 	m.ultracodeCommand = cloneBoolPtr(m.ultracodeCommand)
+	if v := m.ContextStats.inventory; v != nil {
+		m.ContextStats.inventory = &contextInventory{deferred: maps.Clone(v.deferred), rules: slices.Clone(v.rules)}
+	}
 	m.ContextStats.Native = m.ContextStats.Native.Clone()
 	m.Queue = slices.Clone(m.Queue)
 	m.queued = slices.Clone(m.queued)

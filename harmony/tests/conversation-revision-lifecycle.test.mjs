@@ -122,14 +122,16 @@ test('draft-cache failure is reported separately while the rewind acknowledgemen
 });
 
 
-const nativeSource = readFileSync(new URL('../entry/src/main/ets/components/Conversation.ets', import.meta.url), 'utf8');
+const hostSource = readFileSync(new URL('../entry/src/main/ets/components/Conversation.ets', import.meta.url), 'utf8');
+const messagesSource = readFileSync(new URL('../entry/src/main/ets/models/ConversationMessages.ets', import.meta.url), 'utf8');
 function nativeMethod(name) {
- const marker = nativeSource.includes('  private async '+name+'(')?'  private async '+name+'(':'  private '+name+'(';
+ const nativeSource = name === 'rewindFinished' ? hostSource : messagesSource;
+ const marker = name === 'rewindFinished' ? '  private async rewindFinished(' : (nativeSource.includes('  async '+name+'(') ? '  async ' : '  ')+name+'(';
  const start=nativeSource.indexOf(marker);assert.ok(start>=0,name);const body=nativeSource.indexOf('{',start);let depth=1,quote='',escape=false,end=body+1;
  for(;end<nativeSource.length&&depth;end++){const ch=nativeSource[end];if(quote){if(escape)escape=false;else if(ch==='\\')escape=true;else if(ch===quote)quote='';}else if(ch==='"'||ch==="'"||ch==='`')quote=ch;else if(ch==='{')depth++;else if(ch==='}')depth--;}
  assert.equal(depth,0);return nativeSource.slice(start,end);
 }
-const NativeConversation = new Function('restoreAcknowledgedSessionDraft','return '+stripTypeScriptTypes('class NativeConversation {'+['revisionOwnerCurrent','rewindFinished','restoreRevisionDraft','finishRewindDraftConfirmation'].map(nativeMethod).join('\n')+'}'))(restoreAcknowledgedSessionDraft);
+const NativeConversation = new Function('restoreAcknowledgedSessionDraft','return '+stripTypeScriptTypes('class NativeConversation { get messages() { return this; }'+['revisionOwnerCurrent','rewindFinished','restoreRevisionDraft','finishRewindDraftConfirmation'].map(nativeMethod).join('\n')+'}'))(restoreAcknowledgedSessionDraft);
 for(const change of ['hydrated-target','rewound-transcript'])test('native rewind ACK restores durably after '+change+' arrives first',async()=>{
  const opened=context(),model=opened.model;let saves=0,loads=0;
  Object.assign(model,{connected:true,demo:false,draft:'',draftRevision:'draft-rev-1',selected:{},connectionGeneration:()=>opened.generation,scope:()=>opened.scope,target:()=>opened.target,owns:(g,s)=>g===opened.generation&&s===opened.scope,updateDraft(text){this.draft=text;this.draftRevision='restored';},async persistDraft(){saves++;},async loadChat(){loads++;}});

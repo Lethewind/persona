@@ -543,9 +543,9 @@ test('Pass 1 P0/P1/P2 regressions: ArkTS ForEach slice/key, V2 occurrence monito
   );
   assert.doesNotMatch(decisionModelSrc, /export type\s*\{[^}]*OutboundSenderState/);
 
-  // P2-4: ClientModel.ets forwards selectedSender, editedText, denyReason, ackHardBlocks into interactionCanUseOwnerApprovalPhrase.
+  // P2-4: ClientInteractionController.ets forwards selectedSender, editedText, denyReason, ackHardBlocks into interactionCanUseOwnerApprovalPhrase.
   const clientSrc = readFileSync(
-    new URL('../entry/src/main/ets/models/ClientModel.ets', import.meta.url),
+    new URL('../entry/src/main/ets/models/ClientInteractionController.ets', import.meta.url),
     'utf8'
   );
   assert.match(clientSrc, /interactionCanUseOwnerApprovalPhrase\(decision,\s*selectedSender,\s*editedText,\s*denyReason,\s*ackHardBlocks\)/);

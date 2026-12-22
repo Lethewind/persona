@@ -32,6 +32,8 @@ export interface ContextBreakdownCategory {
 }
 
 export interface SessionContextBreakdown {
+  mcpServers?: ContextBreakdown["mcp_servers"];
+  ruleSources?: ContextBreakdown["rule_sources"];
   partial?: boolean;
   source: "exact" | "estimated";
   segments: ContextBreakdownCategory[];
@@ -210,6 +212,8 @@ export function normalizeContextBreakdown(
 
   return {
     source: raw.source,
+    mcpServers: raw.mcp_servers,
+    ruleSources: raw.rule_sources,
     partial,
     segments,
     occupiedTokens,

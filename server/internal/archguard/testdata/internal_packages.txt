@@ -416,7 +416,6 @@ internal/devicewire legacy
 internal/dialogwire legacy
 internal/entityref legacy
 internal/errreport legacy
-internal/execpolicy legacy
 internal/execpoolhost legacy
 internal/exportfile legacy
 internal/extension legacy
@@ -499,6 +498,7 @@ internal/node/compactliveness legacy
 internal/node/computerport refactor-split Wave 8 P2 W8-2a (#33387) strongly typed BrowserBridge port and fill-taker seam separating the computer-use nodebrowser module from the node core; the browser implementation moved to internal/modules/computer-use/nodebrowser
 internal/node/echomatch legacy
 internal/node/engineport legacy
+internal/node/execpolicy refactor-split Wave 10 W10-2a (#33387) re-home device-plane execution policy leaf domain under internal/node
 internal/node/hubwatch legacy
 internal/node/imessageport legacy
 internal/node/iphoneport legacy

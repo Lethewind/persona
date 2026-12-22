@@ -340,6 +340,7 @@ const SUPPLEMENTAL_HARMONY_EVIDENCE = new Map([
   ['plan-owner-confirm-unverified', [
     'harmony/entry/src/main/ets/core/ExecutionPermission.ts',
     'harmony/entry/src/main/ets/models/AssistantFeed.ets',
+    'harmony/entry/src/main/ets/models/AssistantPlanController.ets',
     'harmony/entry/src/main/ets/components/AssistantCards.ets',
     'harmony/entry/src/main/ets/components/AssistantApprovalCard.ets',
     'harmony/entry/src/main/ets/components/AssistantPlanCard.ets',

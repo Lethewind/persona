@@ -31,21 +31,21 @@ func TestExitTagAndKBWriteTagCLISkipVsRealTimeout(t *testing.T) {
 	h.FakeBase.SetHello(hello1)
 	h.mc = models.New(&infoCoolModelsHost{base: h.FakeBase})
 
-	cats, known, tagged, cliSkipped := c.ExitTag(ctx, "Regular deployment status note", "s-general", "", time.Second, true)
-	if tagged || !cliSkipped || !known || len(cats) != 0 {
-		t.Fatalf("main-space CLI ExitTag = (cats=%v, known=%v, tagged=%v, cliSkipped=%v), want ([], true, false, true)", cats, known, tagged, cliSkipped)
+	cats, known, cliSkipped, tagErr := c.ExitTag(ctx, "Regular deployment status note", "s-general", "", time.Second, true)
+	if tagErr != nil || !cliSkipped || !known || len(cats) != 0 {
+		t.Fatalf("main-space CLI ExitTag = (cats=%v, known=%v, tagErr=%v, cliSkipped=%v), want ([], true, nil, true)", cats, known, tagErr, cliSkipped)
 	}
-	wbCats, wbKnown := c.KBWriteTag(ctx, "Regular deployment status note", "s-general", "", time.Second, true)
-	if !wbKnown || len(wbCats) != 0 {
+	wbCats, wbKnown, tagErr := c.KBWriteTag(ctx, "Regular deployment status note", "s-general", "", time.Second, true)
+	if tagErr != nil || !wbKnown || len(wbCats) != 0 {
 		t.Fatalf("main-space CLI general KBWriteTag = (cats=%v, known=%v), want ([], true)", wbCats, wbKnown)
 	}
-	wbCats, wbKnown = c.KBWriteTag(ctx, "Budget follow-up note", "s-finance", "", time.Second, true)
-	if !wbKnown || !slices.Equal(wbCats, []string{"finance"}) {
+	wbCats, wbKnown, tagErr = c.KBWriteTag(ctx, "Budget follow-up note", "s-finance", "", time.Second, true)
+	if tagErr != nil || !wbKnown || !slices.Equal(wbCats, []string{"finance"}) {
 		t.Fatalf("main-space CLI finance conversation KBWriteTag = (cats=%v, known=%v), want ([finance], true)", wbCats, wbKnown)
 	}
 	h.store.fail = errors.New("store read failure")
-	_, wbKnown = c.KBWriteTag(ctx, "Note while store down", "s-general", "", time.Second, true)
-	if wbKnown {
+	_, wbKnown, tagErr = c.KBWriteTag(ctx, "Note while store down", "s-general", "", time.Second, true)
+	if wbKnown || tagErr != nil {
 		t.Fatal("main-space CLI KBWriteTag with CategoryState read failure must fail closed (known=false)")
 	}
 	h.store.fail = nil
@@ -65,12 +65,12 @@ func TestExitTagAndKBWriteTagCLISkipVsRealTimeout(t *testing.T) {
 	h2.FakeBase.SetHello(hello2)
 	h2.mc = models.New(&infoCoolModelsHost{base: h2.FakeBase})
 
-	_, known2, tagged2, cliSkipped2 := c2.ExitTag(ctx, "Direct API failing text", "s-general", "", time.Second, true)
-	if tagged2 || cliSkipped2 || !known2 || calls.Load() == 0 {
-		t.Fatalf("direct API failing ExitTag = (known=%v, tagged=%v, cliSkipped=%v, calls=%d), want (true, false, false, >0)", known2, tagged2, cliSkipped2, calls.Load())
+	_, known2, cliSkipped2, tagErr := c2.ExitTag(ctx, "Direct API failing text", "s-general", "", time.Second, true)
+	if tagErr == nil || cliSkipped2 || !known2 || calls.Load() == 0 {
+		t.Fatalf("direct API failing ExitTag = (known=%v, tagErr=%v, cliSkipped=%v, calls=%d), want (true, error, false, >0)", known2, tagErr, cliSkipped2, calls.Load())
 	}
-	_, wbKnown2 := c2.KBWriteTag(ctx, "Direct API failing text", "s-general", "", time.Second, true)
-	if wbKnown2 {
+	_, wbKnown2, tagErr := c2.KBWriteTag(ctx, "Direct API failing text", "s-general", "", time.Second, true)
+	if wbKnown2 || tagErr == nil {
 		t.Fatal("real tagging failure must fail closed in KBWriteTag (known=false)")
 	}
 }

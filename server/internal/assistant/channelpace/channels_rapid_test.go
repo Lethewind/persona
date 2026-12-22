@@ -33,7 +33,12 @@ func TestRapidBindingFIFOAndGeneration(t *testing.T) {
 			r   channelpace.Reservation
 		}
 		tails := map[int]channelpace.Reservation{}
+		last := map[int]int{}
+		released := map[int]bool{}
 		var nodes []node
+		if q.PendingCount() != 0 || q.Tail(keys[0]) != nil {
+			rt.Fatal("zero queue must be empty")
+		}
 		n := rapid.IntRange(1, 12).Draw(rt, "reservations")
 		for i := 0; i < n; i++ {
 			ki := rapid.IntRange(0, len(keys)-1).Draw(rt, "key")
@@ -48,12 +53,19 @@ func TestRapidBindingFIFOAndGeneration(t *testing.T) {
 			}
 			tails[ki] = r
 			nodes = append(nodes, node{key: key, r: r})
+			last[ki] = len(nodes) - 1
+			if q.Tail(key) != r.Done() {
+				rt.Fatalf("key %d tail did not advance to reservation %d", ki, i)
+			}
 		}
 		// Every key with a reservation is reported queued.
 		for ki, key := range keys {
 			if _, ok := tails[ki]; ok && !q.Queued(key) {
 				rt.Fatalf("reserved key %d must be queued", ki)
 			}
+		}
+		if got := q.PendingCount(); got != len(tails) {
+			rt.Fatalf("pending keys = %d, want %d", got, len(tails))
 		}
 		// Release in random order; each release must close its own Done exactly
 		// once and never close a predecessor's signal.
@@ -65,10 +77,27 @@ func TestRapidBindingFIFOAndGeneration(t *testing.T) {
 		for _, idx := range order {
 			nd := nodes[idx]
 			q.Release(nd.r)
+			released[idx] = true
 			select {
 			case <-nd.r.Done():
 			default:
 				rt.Fatalf("release did not close the reservation's own Done")
+			}
+			wantPending := 0
+			for ki, key := range keys {
+				lastIdx, reserved := last[ki]
+				queued := reserved && !released[lastIdx]
+				if queued {
+					wantPending++
+					if !q.Queued(key) || q.Tail(key) != nodes[lastIdx].r.Done() {
+						rt.Fatalf("key %d lost its unreleased tail", ki)
+					}
+				} else if q.Queued(key) || q.Tail(key) != nil {
+					rt.Fatalf("key %d remained queued after its tail was released", ki)
+				}
+			}
+			if got := q.PendingCount(); got != wantPending {
+				rt.Fatalf("pending keys after release = %d, want %d", got, wantPending)
 			}
 		}
 		// After all releases every chain is drained.
@@ -103,8 +132,11 @@ func TestRapidBindingRollbackRestoresTail(t *testing.T) {
 		// Roll back the middle: the late reservation still points at mid.Done,
 		// but a fresh reservation must now chain behind head again.
 		q.Rollback(mid)
+		if q.Tail(key) != head.Done() || q.PendingCount() != 1 {
+			rt.Fatal("rollback did not restore the prior tail")
+		}
 		fresh := q.Reserve(key)
-		if fresh.Prev() != head.Done() {
+		if fresh.Prev() != head.Done() || q.Tail(key) != fresh.Done() {
 			rt.Fatal("rollback did not restore the prior tail")
 		}
 		// Releasing the head closes its signal; the fresh node waits on that

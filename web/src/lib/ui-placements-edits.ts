@@ -5,10 +5,12 @@ import {
   UIPLACEMENT_VISIBILITIES,
   uIPlacementPresetID,
   uIPlacementScope,
-  type UIPlacementAdoptRecommendation, type UIPlacementBucket, type UIPlacementConfirmation,
+  type UIPlacementAdoptRecommendation, type UIPlacementAdoptTimelineBaseline, type UIPlacementBucket,
+  type UIPlacementClearTimelineOverride, type UIPlacementConfirmation,
   type UIPlacementEntry, type UIPlacementEntryChoices, type UIPlacementID, type UIPlacementIndent,
   type UIPlacementLeaf, type UIPlacementOp, type UIPlacementPresetID, type UIPlacementRegionID,
-  type UIPlacementRevision, type UIPlacementScope, type UIPlacementTarget, type UIPlacementUndoGroupedAdoption,
+  type UIPlacementRevision, type UIPlacementScope, type UIPlacementSetTimelinePosition,
+  type UIPlacementSetTimelineScene, type UIPlacementTarget, type UIPlacementUndoGroupedAdoption,
 } from "./ui-placements-wire";
 
 type LocalTarget = Omit<UIPlacementTarget, "scope"> & { scope?: UIPlacementScope };
@@ -121,7 +123,10 @@ export function placementOrderEdits(
   return operations;
 }
 
-type LeafEdit = Exclude<UIPlacementOp, UIPlacementAdoptRecommendation | UIPlacementUndoGroupedAdoption>;
+type LeafEdit = Exclude<UIPlacementOp,
+  UIPlacementAdoptRecommendation | UIPlacementUndoGroupedAdoption |
+  UIPlacementAdoptTimelineBaseline | UIPlacementSetTimelinePosition |
+  UIPlacementSetTimelineScene | UIPlacementClearTimelineOverride>;
 const editedLeaf = {
   set_visibility: "visibility", move_before: "order", set_limit: "limit", set_variant: "variant",
   set_slot: "slot", set_entry_variant: "entry_variant", set_indent: "indent",
@@ -166,7 +171,9 @@ function observedLeaf(state: PublicPlacements, edit: LeafEdit, leaf: UIPlacement
 
 export function canReplayPlacementEdits(previous: PublicPlacements, latest: PublicPlacements, operations: readonly UIPlacementOp[]) {
   return operations.every((edit) => {
-    if (edit.op === "adopt_recommendation" || edit.op === "undo_grouped_adoption") return false;
+    if (edit.op === "adopt_recommendation" || edit.op === "undo_grouped_adoption" ||
+        edit.op === "adopt_timeline_baseline" || edit.op === "set_timeline_position" ||
+        edit.op === "set_timeline_scene" || edit.op === "clear_timeline_override") return false;
     const leaf = edit.op === "clear_override" ? edit.leaf : editedLeaf[edit.op];
     if (leaf === "slot" || leaf === "entry_variant") return false;
     const before = observedLeaf(previous, edit, leaf);

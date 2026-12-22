@@ -20,6 +20,8 @@ import (
 //
 // Precedence and invariants:
 //  1. Explicit per-session model_pick always takes precedence over inbox.agent defaults.
+//     If the pick cannot be read (logical-conversation lookup or model-picks store failure),
+//     delivery fails closed with that error rather than falling back to inbox.agent or detaching.
 //     An explicit pick that cannot run in place on the existing session returns an explicit
 //     refusal error rather than silently detaching and dropping the user's pick.
 //  2. Without an explicit model_pick, when neither inbox.agent nor agent.new has a configured
@@ -35,11 +37,15 @@ func (c *Component) PrepareInboxSessionSend(ctx context.Context, machine, sid st
 	if c == nil || c.host == nil || params == nil || sid == "" {
 		return false, nil
 	}
+	pick, hasPick, err := c.ReadModelPick(ctx, machine, sid)
+	if err != nil {
+		return false, err
+	}
 	sess, sessKnown := c.host.NodeSession(machine, sid)
 	if !sessKnown {
 		sess, sessKnown = c.host.Session(ctx, machine, sid)
 	}
-	if pick, hasPick := c.ModelPickOf(ctx, machine, sid); hasPick && strings.TrimSpace(pick.Launcher) != "" {
+	if hasPick && strings.TrimSpace(pick.Launcher) != "" {
 		if sessKnown && c.inboxSessionIncompatibleInPlace(ctx, machine, sess, pick.Launcher, pick.Runtime, pick.Channel) {
 			return false, c.inboxIncompatiblePickErr(ctx, machine, sid, pick)
 		}
@@ -79,29 +85,34 @@ func (c *Component) PrepareInboxSessionSend(ctx context.Context, machine, sid st
 
 // InboxSessionEngineCompatible reports whether a candidate closed twin session can be reused
 // for a new inbox item under the current inbox.agent binding. Closed sessions with an explicit
-// per-session model_pick or an incompatible engine/runtime/managed-profile boundary are skipped.
-func (c *Component) InboxSessionEngineCompatible(ctx context.Context, machine string, sess proto.Session) bool {
+// per-session model_pick or an incompatible engine/runtime/managed-profile boundary are skipped;
+// errors reading model picks fail closed so an unreadable pick book never authorizes reuse.
+func (c *Component) InboxSessionEngineCompatible(ctx context.Context, machine string, sess proto.Session) (bool, error) {
 	if c == nil || c.host == nil {
-		return true
+		return true, nil
 	}
 	if sess.SessionID != "" {
-		if _, hasPick := c.ModelPickOf(ctx, machine, sess.SessionID); hasPick {
-			return false
+		_, hasPick, err := c.ReadModelPick(ctx, machine, sess.SessionID)
+		if err != nil {
+			return false, err
+		}
+		if hasPick {
+			return false, nil
 		}
 	}
 	if !c.hasConfiguredInboxBinding(ctx) {
-		return true
+		return true, nil
 	}
 	resolveCtx := WithPoolMachine(ctx, machine)
 	b, err := c.DefaultOf(PurposeAgent).resolve(resolveCtx)
 	if err != nil {
-		return true
+		return true, nil
 	}
 	targetLauncher, ok := strings.CutPrefix(strings.TrimSpace(b.Provider), "launcher.")
 	if !ok || targetLauncher == "" || proto.IsExternalLauncher(targetLauncher) {
-		return true
+		return true, nil
 	}
-	return !c.inboxSessionIncompatibleInPlace(resolveCtx, machine, sess, targetLauncher, "", "")
+	return !c.inboxSessionIncompatibleInPlace(resolveCtx, machine, sess, targetLauncher, "", ""), nil
 }
 
 func (c *Component) inboxIncompatiblePickErr(ctx context.Context, machine, sid string, pick ModelPick) error {

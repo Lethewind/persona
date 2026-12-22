@@ -199,3 +199,62 @@ func TestAgyScheduleUsesHeadroomThenConcurrencyThenPriority(t *testing.T) {
 		t.Fatalf("dispatch order: %v", names)
 	}
 }
+
+func TestLimitFallbackStillAllowedSameLauncherOtherModel(t *testing.T) {
+	component, _ := launcherHealthHub(t)
+	ctx := t.Context()
+	current := ConversationExecution{Machine: "server", Launcher: "claude", Model: "model-a"}
+	row := proto.Session{Launcher: "claude", TurnErrorKind: proto.TurnErrorUsageLimit}
+	chain := StoredLauncher{ManagedLauncher: proto.ManagedLauncher{
+		Name: "mchain", Kind: proto.KindFallback,
+		Fallbacks: []proto.FallbackTarget{
+			{Provider: "launcher.claude", Model: "model-a"},
+			{Provider: "launcher.claude", Model: "model-b"},
+		},
+	}}
+	ctxWithChain := WithManagedSnapshot(ctx, []StoredLauncher{chain})
+	for _, tc := range []struct {
+		name  string
+		ctx   context.Context
+		saved []string
+		from  ConversationExecution
+		to    ConversationExecution
+		want  bool
+	}{
+		{"explicit same launcher other model", ctx, []string{"claude"}, current, ConversationExecution{Machine: "server", Launcher: "claude", Model: "model-b"}, true},
+		{"explicit same launcher same model", ctx, []string{"claude"}, current, current, false},
+		{"other launcher configured", ctx, []string{"codex"}, current, ConversationExecution{Machine: "server", Launcher: "claude", Model: "model-b"}, false},
+		{"chain forward same launcher", ctxWithChain, []string{"mchain"}, current, ConversationExecution{Machine: "server", Launcher: "claude", Model: "model-b"}, true},
+		{"chain backward same launcher", ctxWithChain, []string{"mchain"}, ConversationExecution{Machine: "server", Launcher: "claude", Model: "model-b"}, current, false},
+		{"chain unlisted model", ctxWithChain, []string{"mchain"}, current, ConversationExecution{Machine: "server", Launcher: "claude", Model: "model-c"}, false},
+	} {
+		setSettings(t, component, func(s *rootSettings) { s.LimitFallbacks = tc.saved })
+		allowed, known := component.LimitFallbackStillAllowed(tc.ctx, tc.from, tc.to, row)
+		if !known || allowed != tc.want {
+			t.Errorf("%s: got (%v, %v), want (%v, true)", tc.name, allowed, known, tc.want)
+		}
+	}
+}
+
+func TestStoredLaunchersNilAndUninitialized(t *testing.T) {
+	ctx := t.Context()
+	for _, tc := range []struct {
+		name string
+		c    *Component
+	}{
+		{"nil receiver", nil},
+		{"zero component", &Component{}},
+		{"nil host", New(nil)},
+	} {
+		if got := tc.c.StoredLaunchers(ctx); len(got) != 0 {
+			t.Errorf("%s: StoredLaunchers = %v, want empty", tc.name, got)
+		}
+		if got, known := tc.c.StoredLaunchersKnown(ctx); len(got) != 0 || !known {
+			t.Errorf("%s: StoredLaunchersKnown = (%v, %v), want (nil, true)", tc.name, got, known)
+		}
+	}
+	snap := []StoredLauncher{{ManagedLauncher: proto.ManagedLauncher{Name: "snap"}}}
+	if got, known := (*Component)(nil).StoredLaunchersKnown(WithManagedSnapshot(ctx, snap)); !known || len(got) != 1 || got[0].Name != "snap" {
+		t.Errorf("nil receiver with snapshot = (%v, %v), want snap", got, known)
+	}
+}

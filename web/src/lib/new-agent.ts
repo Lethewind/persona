@@ -159,8 +159,8 @@ export async function deliverLaunch(id: string, clearDraft?: string) {
   }
 }
 
-/** Discard a definitively failed launch: the person chose to let this attempt go, so nothing is sent, retried or acknowledged. */
-export function discardLaunch(id: string) {
+/** Dismiss a definitively failed launch: the person chose to let this attempt go, so nothing is sent, retried or acknowledged. */
+export function dismissLaunch(id: string) {
   const launch = getState().launches[id];
   if (!launch || launch.phase !== "failed") return;
   dropLaunch(id);

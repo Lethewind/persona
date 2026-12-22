@@ -89,8 +89,8 @@ describe("starting an agent", () => {
     act(() => root.render(<StartingAgent launch={item} />));
     await flush();
     expect(host.textContent).toContain(t("startingagent.discard_hint"));
-    const discard = [...host.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim() === t("startingagent.discard"))!;
-    act(() => discard.click());
+    const dismiss = [...host.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim() === t("startingagent.discard"))!;
+    act(() => dismiss.click());
     expect(getState().launches[item.id]).toBeUndefined();
     act(() => root.render(<StartingAgent launch={launch({ id: "u1", uncertain: true })} />));
     await flush();

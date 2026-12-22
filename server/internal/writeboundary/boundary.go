@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+
+	"github.com/nwverse/persona/server/internal/writeboundary/ossandbox"
 )
 
 const (
@@ -51,9 +53,10 @@ func (d Decision) WithReason(reason string) Decision {
 }
 
 type Boundary struct {
-	mode  string
-	home  string
-	roots []string
+	mode       string
+	home       string
+	roots      []string
+	osConfined bool
 }
 
 func New(mode, home string, writableRoots []string) Boundary {
@@ -61,6 +64,14 @@ func New(mode, home string, writableRoots []string) Boundary {
 		return Boundary{}
 	}
 	return Boundary{mode: mode, home: home, roots: CanonicalRoots(home, writableRoots)}
+}
+
+// WithOSConfinement marks whether the caller runs under a verified OS write sandbox.
+func (b Boundary) WithOSConfinement(confined bool) Boundary {
+	if b.active() {
+		b.osConfined = confined && ossandbox.Supported()
+	}
+	return b
 }
 
 func (b Boundary) active() bool { return b.mode != "" && b.mode != ModeOff }
@@ -94,13 +105,17 @@ func ToolKind(name string) string {
 	}
 }
 
-// CheckTool evaluates engine file-write input. Shell commands are enforced by the OS sandbox rather than
-// a handwritten static shell allowlist. Callers scope it to main assistant sessions and run it after L0.
+// CheckTool evaluates file-write and shell inputs; shell tools pass only under verified OS confinement.
 func (b Boundary) CheckTool(name, cwd string, raw json.RawMessage) Decision {
 	if !b.active() {
 		return Decision{}
 	}
-	if ToolKind(name) != "file" {
+	if kind := ToolKind(name); kind == "shell" {
+		if b.osConfined {
+			return Decision{}
+		}
+		return b.violation("shell write boundary requires OS sandbox confinement", name)
+	} else if kind != "file" {
 		return Decision{}
 	}
 	var input map[string]json.RawMessage

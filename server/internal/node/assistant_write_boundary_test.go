@@ -15,6 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/buswire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/writeboundary"
+	"github.com/nwverse/persona/server/internal/writeboundary/ossandbox"
 )
 
 func TestMainWriteBoundaryClaudeHooks(t *testing.T) {
@@ -33,13 +34,23 @@ func TestMainWriteBoundaryClaudeHooks(t *testing.T) {
 	if err := os.Symlink(repo, filepath.Join(cwd, "out")); err != nil {
 		t.Fatal(err)
 	}
-	// Shell commands delegate write isolation to the OS sandbox rather than a static shell allowlist.
-	for _, command := range []string{"git status", "git log -n 5", "git diff", "gh pr view", "git clone ./repo ./copy"} {
-		out := handle("Bash", repo, map[string]string{"command": command})
-		if strings.Contains(out, `"permissionDecision":"deny"`) {
-			t.Fatalf("%s: %s", command, out)
+	for _, tc := range []struct{ tool, cmd string }{{"Bash", "echo x > " + filepath.Join(repo, "a.cc")}, {"PowerShell", "Set-Content -Path a.txt -Value x"}} {
+		if out := handle(tc.tool, repo, map[string]string{"command": tc.cmd}); !strings.Contains(out, `"permissionDecision":"deny"`) || !strings.Contains(out, "task_plan") {
+			t.Fatalf("unconfined %s: %s", tc.tool, out)
 		}
 	}
+	defer ossandbox.SetSupportedForTest(func() bool { return true })()
+	n.editPolicy(func(c *proto.AssistantLark) { c.WriteBoundary.OSSandbox = true })
+	n.mu.Lock()
+	n.processes.Register(testThread, "", &assistantProc{id: testThread, agent: "claude", writeLaunchPolicy: proto.AssistantWriteBoundary{Mode: proto.AssistantWriteEnforce, OSSandbox: true}, exited: make(chan struct{})})
+	n.mu.Unlock()
+	if out := handle("Bash", repo, map[string]string{"command": "git clone ./repo ./copy"}); strings.Contains(out, `"permissionDecision":"deny"`) {
+		t.Fatalf("confined Bash: %s", out)
+	}
+	if out := handle("PowerShell", repo, map[string]string{"command": "Get-Location"}); out != `{"continue":true}` {
+		t.Fatalf("confined PowerShell: %s", out)
+	}
+	n.editPolicy(func(c *proto.AssistantLark) { c.WriteBoundary.OSSandbox = false })
 	for _, path := range []string{filepath.Join(repo, "a.cc"), "out/a.cc"} {
 		out := handle("edit_file", cwd, map[string]string{"file_path": path})
 		if !strings.Contains(out, `"permissionDecision":"deny"`) || !strings.Contains(out, "task_plan") {
@@ -58,15 +69,14 @@ func TestMainWriteBoundaryClaudeHooks(t *testing.T) {
 	if len(fh.interactions()) != 0 {
 		t.Fatalf("enforce unexpectedly asked the owner: %v", fh.interactions())
 	}
-	n.mu.Lock()
 	n.editPolicy(func(c *proto.AssistantLark) { c.WriteBoundary.Mode = proto.AssistantWriteOff })
-	n.mu.Unlock()
 	if out := handle("Edit", repo, map[string]string{"file_path": filepath.Join(repo, "a.cc")}); strings.Contains(out, "deny") {
 		t.Fatalf("rollback changed the legacy response %s", out)
 	}
-	n.mu.Lock()
+	if out := handle("PowerShell", repo, map[string]string{"command": "Set-Content -Path a.txt -Value x"}); out != `{"continue":true}` {
+		t.Fatalf("rollback changed legacy PowerShell response: %s", out)
+	}
 	n.editPolicy(func(c *proto.AssistantLark) { c.WriteBoundary.Mode = proto.AssistantWriteEnforce })
-	n.mu.Unlock()
 	st, _ := n.state.get(testThread)
 	st.IsMain = false
 	n.state.put(testThread, st)
@@ -92,9 +102,7 @@ func TestMainWriteBoundaryClaudeLaunchProfile(t *testing.T) {
 	if err := os.WriteFile(base, before, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	n.mu.Lock()
 	n.editPolicy(func(c *proto.AssistantLark) { c.WriteBoundary.Mode = proto.AssistantWriteConfirm })
-	n.mu.Unlock()
 	profile := n.assistantWriteLaunchPolicy(t.Context(), main)
 	if profile.IsZero() || !n.assistantWriteLaunchPolicy(t.Context(), modelExecution{}).IsZero() ||
 		!n.assistantWriteLaunchPolicy(t.Context(), modelExecution{IsMain: true, Origin: originInbox}).IsZero() {
@@ -124,15 +132,11 @@ func TestMainWriteBoundaryClaudeLaunchProfile(t *testing.T) {
 	if _, err := n.claudeWriteBoundarySettings(cwd, `{"disableAllHooks":true}`); err == nil {
 		t.Fatal("a profile that disables hooks cannot enforce the write boundary")
 	}
-	n.mu.Lock()
 	n.editPolicy(func(c *proto.AssistantLark) { c.WriteBoundary.Mode = proto.AssistantWriteEnforce })
-	n.mu.Unlock()
 	if !profile.Equal(n.assistantWriteLaunchPolicy(t.Context(), main)) {
 		t.Fatal("the confirm-to-enforce change unnecessarily recycles the Claude process")
 	}
-	n.mu.Lock()
 	n.editPolicy(func(c *proto.AssistantLark) { c.WriteBoundary.OSSandbox = true })
-	n.mu.Unlock()
 	if profile.Equal(n.assistantWriteLaunchPolicy(t.Context(), main)) {
 		t.Fatal("the OS sandbox change reused the previous Claude profile")
 	}
@@ -155,9 +159,7 @@ func TestMainWriteBoundaryCodexApprovalAndConfirm(t *testing.T) {
 		sent := f.sent("turn/steer")
 		return len(sent) > 0 && strings.Contains(string(sent[0].Params), "task_plan")
 	})
-	n.mu.Lock()
 	n.editPolicy(func(c *proto.AssistantLark) { c.WriteBoundary.Mode = proto.AssistantWriteConfirm })
-	n.mu.Unlock()
 	invalid := n.fileBoundaryDecision(context.Background(), testThread, repo, "Edit", nil, []string{"a.cc"})
 	if invalid.Action() != writeboundary.Confirm || !strings.Contains(invalid.Reason(), "task_plan") {
 		t.Fatalf("rollback delegation tool or confirmation is wrong: %s", invalid.Reason())
@@ -181,10 +183,8 @@ func TestMainWriteBoundaryAntigravityRuntime(t *testing.T) {
 	n.runtimes.setSessions(conn, []proto.Session{
 		{SessionID: thread, Agent: agyAgent, Cwd: cwd, Status: proto.StatusWorking, PermissionMode: proto.ModeBypass},
 	})
-	n.mu.Lock()
 	n.editPolicy(func(c *proto.AssistantLark) { c.WriteBoundary.Mode = proto.AssistantWriteEnforce })
 	n.setPolicy(n.policyConfig(), time.Now())
-	n.mu.Unlock()
 	ask := func(tool string, args map[string]any) proto.Resolution {
 		t.Helper()
 		params := map[string]any{"interaction": map[string]any{
@@ -201,22 +201,25 @@ func TestMainWriteBoundaryAntigravityRuntime(t *testing.T) {
 	}
 	refused := []proto.Resolution{
 		ask("Write", map[string]any{"file_path": filepath.Join(repo, "code.go")}),
+		ask("Bash", map[string]any{"command": "sh -c 'git commit -m x'"}),
+		ask("run_command", map[string]any{"command": "echo x > out.txt"}),
 	}
 	for _, res := range refused {
 		if res.Allow == nil || *res.Allow || res.Reason != assistantWriteBoundaryReason || !strings.Contains(res.Message, "task_plan") {
 			t.Fatalf("runtime did not refuse before bypass: %+v", res)
 		}
 	}
-	allowed := []proto.Resolution{
-		ask("Write", map[string]any{"file_path": "notes.md"}),
-		ask("Bash", map[string]any{"command": "git status"}),
-		ask("Bash", map[string]any{"command": "sh -c 'git commit -m x'"}),
+	if res := ask("Write", map[string]any{"file_path": "notes.md"}); res.Allow == nil || !*res.Allow {
+		t.Fatalf("runtime refused safe write: %+v", res)
 	}
-	for _, res := range allowed {
-		if res.Allow == nil || !*res.Allow {
-			t.Fatalf("runtime refused a safe operation: %+v", res)
-		}
+	defer ossandbox.SetSupportedForTest(func() bool { return true })()
+	n.editPolicy(func(c *proto.AssistantLark) { c.WriteBoundary.OSSandbox = true })
+	conn.writeSandboxed.Store(thread, true)
+	if res := ask("Bash", map[string]any{"command": "git status"}); res.Allow == nil || !*res.Allow {
+		t.Fatalf("confined runtime refused Bash: %+v", res)
 	}
+	conn.writeSandboxed.Delete(thread)
+	n.editPolicy(func(c *proto.AssistantLark) { c.WriteBoundary.OSSandbox = false })
 	hub.mu.Lock()
 	cardCount := len(hub.asked)
 	hub.resolve = func(ix proto.Interaction) proto.Resolution {
@@ -226,9 +229,7 @@ func TestMainWriteBoundaryAntigravityRuntime(t *testing.T) {
 	if cardCount != 0 {
 		t.Fatalf("enforce issued %d approval cards", cardCount)
 	}
-	n.mu.Lock()
 	n.editPolicy(func(c *proto.AssistantLark) { c.WriteBoundary.Mode = proto.AssistantWriteConfirm })
-	n.mu.Unlock()
 	if res := ask("Write", map[string]any{"file_path": filepath.Join(repo, "confirmed.go")}); res.Allow == nil || !*res.Allow || res.Always {
 		t.Fatalf("one-time file approval did not reach the runtime: %+v", res)
 	}

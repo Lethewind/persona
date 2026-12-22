@@ -56,11 +56,12 @@ function expectProjection(layout: UIPlacementLayout, recommendation: UIPlacement
 
 const legacy = fixture<WireCase>("wire");
 const presentation = fixture<{ input: { recommendation: UIPlacementRecommendation; patch: UIPlacementPatch } }>("entry-presentation");
+const timeline = fixture<{ input: { patch: UIPlacementPatch } }>("timeline");
 const upgrades = fixture<UpgradeCase>("upgrades");
 
 describe("optional UI placements", () => {
   it("covers every named operation across V1 and entry presentation", () => {
-    const tags = [...legacy, ...presentation].flatMap(({ input }) => input.patch.operations.map(({ op }) => op));
+    const tags = [...legacy, ...presentation, ...timeline].flatMap(({ input }) => input.patch.operations.map(({ op }) => op));
     expect(new Set(tags)).toEqual(new Set(UIPLACEMENT_OP_OPS));
   });
 
@@ -77,9 +78,12 @@ describe("optional UI placements", () => {
     }
   });
 
-  it("does not replay entry presentation writes or clears against V1 state", () => {
+  it("does not replay entry presentation or timeline writes against V1 state", () => {
     const snapshot = legacy[0].input;
     for (const edit of presentation[0].input.patch.operations) {
+      expect(canReplayPlacementEdits(snapshot, snapshot, [edit])).toBe(false);
+    }
+    for (const edit of timeline[0].input.patch.operations) {
       expect(canReplayPlacementEdits(snapshot, snapshot, [edit])).toBe(false);
     }
   });
@@ -94,7 +98,11 @@ describe("optional UI placements", () => {
         ? operation.confirmed.map(({ target }) => target.scope)
         : operation.op === "undo_grouped_adoption"
           ? []
-          : [operation.target.scope],
+          : "target" in operation && operation.target
+            ? [operation.target.scope]
+            : "scope" in operation && operation.scope
+              ? [operation.scope]
+              : [],
     );
     expect(new Set(expected.invalidation.scopes)).toEqual(new Set(editedScopes));
     expect(expected.rejection).toEqual({ code: "revision_conflict", reread: true });

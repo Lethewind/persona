@@ -571,7 +571,7 @@ test('Pillar 2 (#34591): AssistantFeedModel.fetchDecisionVisualImageResult class
     err.status = status;
     return err;
   };
-  feed.client = { owns: () => true, scope: () => '', target: () => '' };
+  feed.client = { owns: () => true, scope: () => '', target: () => '', repo: () => feed.repository };
   feed.repository = {
     transport: {
       requestBytes: async (path) => {

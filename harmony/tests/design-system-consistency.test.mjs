@@ -739,10 +739,11 @@ function isInsideTryCatch(masked, idx) {
 }
 
 test('every .requestFocus( call across harmony/entry/src/main/ets/ is guarded in try/catch or requestFocusSafely', () => {
-  const convSrc = readEts('components/Conversation.ets');
+  const dockPath = 'models/ConversationDecisionDockModel.ets';
+  const convSrc = readEts(dockPath);
   const convMasked = maskCommentsAndStrings(convSrc);
-  const safeStart = convMasked.indexOf('private requestFocusSafely(');
-  assert.ok(safeStart >= 0, 'Conversation.ets must define requestFocusSafely');
+  const safeStart = convMasked.indexOf('  requestFocusSafely(');
+  assert.ok(safeStart >= 0, 'ConversationDecisionDockModel must define requestFocusSafely');
   let safeBodyStart = convMasked.indexOf('{', safeStart);
   let depth = 1;
   let safeEnd = safeBodyStart + 1;
@@ -759,12 +760,12 @@ test('every .requestFocus( call across harmony/entry/src/main/ets/ is guarded in
     const masked = maskCommentsAndStrings(src);
     for (const m of masked.matchAll(/\.requestFocus\s*\(/g)) {
       const idx = m.index;
-      const inSafeHelper = file === 'components/Conversation.ets' && idx >= safeStart && idx < safeEnd;
+      const inSafeHelper = file === dockPath && idx >= safeStart && idx < safeEnd;
       if (!inSafeHelper && !isInsideTryCatch(masked, idx)) {
         const line = src.slice(0, idx).split('\n').length;
         unguarded.push(`${file}:${line}`);
       }
-      if (file === 'components/Conversation.ets' && !inSafeHelper) {
+      if ((file === 'components/Conversation.ets' || file === dockPath) && !inSafeHelper) {
         const line = src.slice(0, idx).split('\n').length;
         unguarded.push(`${file}:${line} (outside requestFocusSafely)`);
       }

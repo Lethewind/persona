@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"time"
 )
@@ -33,15 +34,22 @@ func LegacyReplyWakeID(id string) (string, bool) {
 	return id, false
 }
 
-// MigrateLegacyReplyWakeIDs rekeys retired suffix IDs and merges each collision without losing its wake key.
+// MigrateLegacyReplyWakeIDs rekeys retired suffix IDs in sorted order and merges each collision without losing its wake key.
 func MigrateLegacyReplyWakeIDs[T any](pending map[string]T, access func(T) (id, key, policy string), merge func(legacy, canonical T) T) map[string]string {
-	legacyKeys := map[string]string{}
+	var legacyIDs []string
 	for id, g := range pending {
 		canonical, legacy := LegacyReplyWakeID(id)
-		idOfG, keyOfG, policyOfG := access(g)
-		if !legacy || id == idOfG || canonical != idOfG || canonical+":"+policyOfG != id {
-			continue
+		idOfG, _, policyOfG := access(g)
+		if legacy && id != idOfG && canonical == idOfG && canonical+":"+policyOfG == id {
+			legacyIDs = append(legacyIDs, id)
 		}
+	}
+	slices.Sort(legacyIDs)
+	legacyKeys := map[string]string{}
+	for _, id := range legacyIDs {
+		g := pending[id]
+		canonical, _ := LegacyReplyWakeID(id)
+		_, keyOfG, _ := access(g)
 		legacyKeys[keyOfG] = keyOfG
 		if current, exists := pending[canonical]; exists {
 			pending[canonical] = merge(g, current)

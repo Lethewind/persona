@@ -3,38 +3,16 @@ package node
 import (
 	"cmp"
 	"context"
-	"encoding/json"
-	"errors"
-	"io"
-	"maps"
 	"os"
 	"path/filepath"
-	"slices"
 
 	"github.com/nwverse/persona/server/internal/assistantskills"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/pelletier/go-toml/v2"
+	"github.com/nwverse/persona/server/internal/node/agyswarm"
+	"github.com/nwverse/persona/server/internal/node/localext"
+	"github.com/nwverse/persona/server/internal/proto"
 )
-
-type localMCPConfig struct {
-	Servers  map[string]localMCPConfigEntry `json:"mcpServers" toml:"mcp_servers"`
-	Projects map[string]struct {
-		Servers  map[string]localMCPConfigEntry `json:"mcpServers"`
-		Disabled []string                       `json:"disabledMcpServers"`
-	} `json:"projects" toml:"-"`
-}
-
-type localMCPConfigEntry struct {
-	Command   string         `json:"command" toml:"command"`
-	URL       string         `json:"url" toml:"url"`
-	ServerURL string         `json:"serverUrl" toml:"-"`
-	HTTPURL   string         `json:"httpUrl" toml:"-"`
-	Env       map[string]any `json:"env" toml:"env"`
-	EnvVars   []any          `json:"-" toml:"env_vars"`
-	Enabled   *bool          `json:"enabled" toml:"enabled"`
-	Disabled  bool           `json:"disabled" toml:"-"`
-}
 
 func (n *Node) cliCapabilityEngine(launcher string) assistantwire.CLIEngine {
 	if m, ok := n.managedLauncher(launcher); ok {
@@ -85,99 +63,45 @@ func (n *Node) cliCapabilities(in assistantwire.CLICapabilitiesRequest) assistan
 		out.Status = assistantwire.CLICapabilitiesUnsupported
 		out.Tools = []assistantwire.CLIBuiltinTool{}
 	}
-	var disabled []string
-	for _, file := range files {
-		config, status := readCLIConfig(file)
-		if status == assistantwire.CLIConfigRead {
-			project := config.Projects[filepath.Clean(in.Cwd)]
-			disabled = append(disabled, project.Disabled...)
-			servers := config.Servers
-			if servers == nil {
-				servers = make(map[string]localMCPConfigEntry, len(project.Servers))
-			}
-			for name, entry := range project.Servers {
-				servers[name] = entry
-			}
-			for _, name := range slices.Sorted(maps.Keys(servers)) {
-				server, ok := localMCPEntry(name, file, servers[name], disabled)
-				if !ok {
-					status = assistantwire.CLIConfigInvalid
-					continue
-				}
-				out.Servers = append(out.Servers, server)
-			}
-		}
-		switch status {
-		case assistantwire.CLIConfigRead:
-			if out.Status == assistantwire.CLICapabilitiesNoConfig {
-				out.Status = assistantwire.CLICapabilitiesReady
-			}
-		case assistantwire.CLIConfigInvalid, assistantwire.CLIConfigUnreadable:
-			out.Status = assistantwire.CLICapabilitiesPartial
-		}
-		out.Files = append(out.Files, assistantwire.CLIConfigFile{Path: file, Status: status})
-	}
+	localext.ReadCLIServers(&out, files, in.Cwd)
 	return out
 }
 
-func readCLIConfig(file string) (*localMCPConfig, assistantwire.CLIConfigStatus) {
-	const maxConfigBytes = 8 << 20
-	info, err := os.Stat(file)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, assistantwire.CLIConfigMissing
+// Enrich live local rows only. A current config cannot reconstruct an offline
+// session. Runtime observations take precedence over local estimates.
+func (n *Node) addContextInventory(s *proto.Session, p *codexListPass) {
+	b := s.ContextBreakdown()
+	if b == nil || s.Status == proto.StatusOffline || !filepath.IsAbs(n.home) || s.SourceInstanceID == agyRemoteRuntimeID {
+		return
 	}
-	if err != nil || !info.Mode().IsRegular() || info.Size() > maxConfigBytes {
-		return nil, assistantwire.CLIConfigUnreadable
-	}
-	f, err := os.Open(file)
-	if err != nil {
-		return nil, assistantwire.CLIConfigUnreadable
-	}
-	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, maxConfigBytes+1))
-	if err != nil || len(data) > maxConfigBytes {
-		return nil, assistantwire.CLIConfigUnreadable
-	}
-	config := new(localMCPConfig)
-	if filepath.Ext(file) == ".toml" {
-		err = toml.Unmarshal(data, config)
-	} else {
-		err = json.Unmarshal(data, &config)
-	}
-	if err != nil || config == nil {
-		return nil, assistantwire.CLIConfigInvalid
-	}
-	return config, assistantwire.CLIConfigRead
-}
-
-func localMCPEntry(name, file string, entry localMCPConfigEntry, disabled []string) (assistantwire.LocalMCPServer, bool) {
-	server := assistantwire.LocalMCPServer{Name: name, SourcePath: file, EnvKeys: []string{},
-		Enabled: (entry.Enabled == nil || *entry.Enabled) && !entry.Disabled && !slices.Contains(disabled, name)}
-	endpoint := cmp.Or(entry.URL, entry.ServerURL, entry.HTTPURL)
-	switch {
-	case endpoint != "" && entry.Command == "":
-		server.Transport, server.URLHost = assistantwire.MCPHTTP, assistantwire.MCPURLHost(endpoint)
-	case endpoint == "" && entry.Command != "":
-		server.Transport, server.Command = assistantwire.MCPStdio, assistantwire.MCPCommandLabel(entry.Command)
+	var profile string
+	var tools []string
+	switch s.Agent {
+	case "codex":
+		profile = n.codexHomeOf(s.SessionID)
+	case "claude":
+		// Use the most recent process scan without triggering another one.
+		if dirs := n.cdirs; dirs != nil {
+			dirs.mu.Lock()
+			profile = dirs.bySession[s.SessionID].ConfigDir
+			dirs.mu.Unlock()
+		}
+		if profile == "" && !s.Assistant && (n.sessionScope != nil || os.Getenv("CLAUDE_CONFIG_DIR") != "") {
+			profile = n.defaultClaudeDir()
+		}
+		n.mu.Lock()
+		tools = n.ctxTools[s.SessionID]
+		n.mu.Unlock()
+	case agyAgent:
+		if len(b.MCPServers) == 0 {
+			conversation, _, _ := agyswarm.ExtractConversationID(s.SessionID, s.SourceInstanceID)
+			profile = n.agyRootKnownFor(conversation)
+		}
 	default:
-		return server, false
+		return
 	}
-	for key := range entry.Env {
-		if assistantwire.MCPEnvKey(key) {
-			server.EnvKeys = append(server.EnvKeys, key)
-		}
+	if p == nil {
+		p = newCodexListPass()
 	}
-	for _, item := range entry.EnvVars {
-		key, _ := item.(string)
-		if named, ok := item.(map[string]any); ok {
-			// Codex accepts either an env name or a table giving its name and execution source.
-			key, _ = named["name"].(string)
-		}
-		if assistantwire.MCPEnvKey(key) {
-			server.EnvKeys = append(server.EnvKeys, key)
-		}
-	}
-	slices.Sort(server.EnvKeys)
-	server.EnvKeys = slices.Compact(server.EnvKeys)
-	return server, name != ""
+	p.inventory.Add(s, n.home, profile, tools, p.stat)
 }

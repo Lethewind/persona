@@ -154,6 +154,7 @@ func (n *Node) handleCodexBoundaryHook(ctx context.Context, req sockRequest) nod
 	if _, main := n.writeBoundaryMain(id); !main && launched.IsZero() {
 		return reject(nodeclient.CodexBoundaryUnavailable)
 	}
+	ctx = context.WithValue(ctx, codexApprovalOwner{}, c)
 	if !launched.IsZero() {
 		ctx = withWriteBoundaryVouched(ctx)
 	}

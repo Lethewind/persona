@@ -564,7 +564,8 @@ test('UI components wire CardLinksView and DelegateNotes across escalated permis
   const transcriptSrc = readEts('components/ConversationTranscriptList.ets');
   assert.match(convSrc, /onLink:\s*\(address: string\): void => this\.onLink\(address\),\s*forwardScopedLink:\s*\(address: string, manager: string\): void => this\.forwardScopedLink\(address, manager\)/);
   assert.match(transcriptSrc, /DelegatedCard\(\{[\s\S]*?onLink:\s*\(address:\s*string\): void\s*=>\s*this\.onLink\(address\),\s*onScopedLink:\s*\(address:\s*string,\s*manager:\s*string\): void\s*=>\s*this\.forwardScopedLink\(address,\s*manager\)/);
-  assert.match(convSrc, /AgentPendingCards\([\s\S]*onScopedLink:\s*\(address:\s*string,\s*manager:\s*string\)\s*=>\s*this\.forwardScopedLink\(address,\s*manager\)/);
+  assert.match(readEts('components/ConversationDecisionDock.ets'), /AgentPendingCards\([\s\S]*onScopedLink: \(address: string, manager: string\): void => this\.onScopedLink\(address, manager\)/);
+  assert.match(convSrc, /ConversationDecisionDock\([\s\S]*onScopedLink:\s*\(address:\s*string,\s*manager:\s*string\): void\s*=>\s*this\.forwardScopedLink\(address,\s*manager\)/);
   assert.match(convSrc, /SideSessionPage\([\s\S]*onLink:\s*\(address:\s*string\)\s*=>\s*this\.onLink\(address\),\s*onScopedLink:\s*\(address:\s*string,\s*manager:\s*string\)\s*=>\s*this\.forwardScopedLink\(address,\s*manager\)/);
 
   const sideSessionsSrc = readEts('components/SideSessionsViews.ets');

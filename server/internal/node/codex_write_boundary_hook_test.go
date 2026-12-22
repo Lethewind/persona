@@ -12,6 +12,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/nodeclient"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/writeboundary/ossandbox"
 )
 
 func TestCodexWriteBoundaryNativeTrust(t *testing.T) {
@@ -139,24 +140,27 @@ func TestCodexWriteBoundaryPreToolSocket(t *testing.T) {
 	if got := call(testThread, "apply_patch", "apply_patch", edit(outside)); !got.Known() || got.Allowed() || !strings.Contains(got.Reason(), "task_plan") {
 		t.Errorf("apply_patch enforce reply: %+v", got)
 	}
-	if got := call(testThread, "Bash", "Bash", "git clone https://example.com/repo"); !got.Known() || !got.Allowed() {
-		t.Errorf("Bash shell command should delegate to OS sandbox, got: %+v", got)
+	if got := call(testThread, "Bash", "Bash-unconfined", "git clone https://example.com/repo"); !got.Known() || got.Allowed() || !strings.Contains(got.Reason(), "task_plan") {
+		t.Errorf("unconfined Bash enforce reply: %+v", got)
 	}
 	if got := fh.interactions(); len(got) != 0 {
 		t.Fatalf("enforce issued a card: %v", got)
 	}
-	if got := call(testThread, "Bash", "read", "git status"); !got.Known() || !got.Allowed() {
-		t.Fatalf("read-only command was blocked: %+v", got)
+	defer ossandbox.SetSupportedForTest(func() bool { return true })()
+	p.writeLaunchPolicy = proto.AssistantWriteBoundary{Mode: proto.AssistantWriteEnforce, OSSandbox: true}
+	n.editPolicy(func(c *proto.AssistantLark) { c.WriteBoundary.OSSandbox = true })
+	if got := call(testThread, "Bash", "Bash-confined", "git status"); !got.Known() || !got.Allowed() {
+		t.Fatalf("OS-confined Bash was blocked: %+v", got)
 	}
+	p.writeLaunchPolicy.OSSandbox = false
+	n.editPolicy(func(c *proto.AssistantLark) { c.WriteBoundary.OSSandbox = false })
 	if got := call(testThread, "apply_patch", "notes", edit("memory/notes.md")); !got.Known() || !got.Allowed() {
 		t.Fatalf("notes were blocked: %+v", got)
 	}
 	if got := call("another-thread", "Bash", "foreign", "git status"); !got.Known() || got.Allowed() {
 		t.Fatalf("another thread used the main write hook: %+v", got)
 	}
-	n.mu.Lock()
 	n.editPolicy(func(c *proto.AssistantLark) { c.WriteBoundary.Mode = proto.AssistantWriteConfirm })
-	n.mu.Unlock()
 	fh.mu.Lock()
 	fh.answer = func(proto.Interaction) proto.Resolution { return proto.Resolution{Allow: proto.Bool(true)} }
 	fh.mu.Unlock()
@@ -174,9 +178,7 @@ func TestCodexWriteBoundaryPreToolSocket(t *testing.T) {
 	if cards := fh.interactions(); len(cards) != 1 || len(cards[0].AlwaysKeys) != 0 {
 		t.Fatalf("wanted one one-time card for original file request: %+v", cards)
 	}
-	n.mu.Lock()
 	n.editPolicy(func(c *proto.AssistantLark) { c.WriteBoundary.Mode = proto.AssistantWriteOff })
-	n.mu.Unlock()
 	if got := call(testThread, "apply_patch", "after-rollback", edit(outside)); !got.Known() || !got.Allowed() {
 		t.Fatalf("old hook did not pass through after rollback: %+v", got)
 	}

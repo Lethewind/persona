@@ -935,12 +935,13 @@ test('Track 7a: NativeFormSync hydrates todayTokens from ClientModel /usage/days
 
 test('Track 7b: Conversation.ets Ctrl/Cmd+Enter sends unconditionally in inline & expanded draftPage regardless of returnSends', () => {
   const convSrc = readEts('components/Conversation.ets');
-  const start = convSrc.indexOf('  private returnActive(');
-  const observerEnd = convSrc.indexOf('  @Builder replyGlow(', start);
+  const dockSrc = readEts('models/ConversationDecisionDockModel.ets');
+  const start = dockSrc.indexOf('  private returnActive(');
+  const observerEnd = dockSrc.indexOf('  private syncMentionForDraft(', start);
   assert.ok(start >= 0 && observerEnd > start);
-  assert.match(convSrc, /onKeyPreIme\(\(event:\s*KeyEvent\)\s*=>\s*this\.observeReturnModifiers\(event\)\)/);
+  assert.match(convSrc, /onKeyPreIme\(\(event:\s*KeyEvent\): boolean\s*=>\s*this\.dock\.observeReturnModifiers\(event\)\)/);
 
-  const snippet = convSrc.slice(start, observerEnd);
+  const snippet = dockSrc.slice(start, observerEnd);
   const KeyCode = { KEYCODE_ENTER: 2054, KEYCODE_NUMPAD_ENTER: 2119 };
   const KeyType = { Down: 0, Up: 1 };
   const EnterKeyType = { Send: 4 };
@@ -971,6 +972,7 @@ test('Track 7b: Conversation.ets Ctrl/Cmd+Enter sends unconditionally in inline 
       inlineField: { addText() {} },
       model: { draftLoading: false, connected: true, operationBlocked: () => false },
       sendCurrent: () => true,
+      draftEditorCurrent: () => draftEditorOpen,
       composerAvailable: () => true,
       primaryStop: () => false,
       primaryEnabled: () => true,
