@@ -116,3 +116,22 @@ func TestDecideGroupRepliedActionDelegatesToSendSettlesItem(t *testing.T) {
 		t.Fatalf("newer inbound must clear draft without advancing state: %+v", dec)
 	}
 }
+
+func TestComputeMailTargetVersion(t *testing.T) {
+	if _, _, ok := ComputeMailTargetVersion(struct{}{}, nil); ok {
+		t.Fatal("empty uids must not produce a mail target")
+	}
+	payload := struct {
+		Account string   `json:"account"`
+		UIDs    []uint32 `json:"uids"`
+	}{Account: "acc1", UIDs: []uint32{10, 42}}
+	uid, v1, ok := ComputeMailTargetVersion(payload, payload.UIDs)
+	if !ok || uid != 42 || len(v1) != 64 {
+		t.Fatalf("ComputeMailTargetVersion() = (%d, %q, %v), want uid=42, 64-hex version", uid, v1, ok)
+	}
+	payload.UIDs = []uint32{10, 43}
+	uid2, v2, ok := ComputeMailTargetVersion(payload, payload.UIDs)
+	if !ok || uid2 != 43 || v2 == v1 {
+		t.Fatalf("changed UIDs produced (%d, %q, %v), want uid=43 and distinct version", uid2, v2, ok)
+	}
+}

@@ -366,13 +366,13 @@ func (b *inboxBook) escalate(since, now time.Time) []*inboxWrite {
 }
 
 func (b *inboxBook) escalateWithPolicy(since, now time.Time, policy replyPolicySpec, only ...inboxMove) []*inboxWrite {
-	return b.escalateWithPolicyAndDebounce(since, now, policy, nil, InboxAgentConfig{}, only...)
+	changed, _ := b.escalateWithPolicyAndDebounce(since, now, policy, nil, InboxAgentConfig{}, only...)
+	return changed
 }
 
-func (b *inboxBook) escalateWithPolicyAndDebounce(since, now time.Time, policy replyPolicySpec, rawPolicy *assistantwire.InboxReplyPolicyConfig, cfg InboxAgentConfig, only ...inboxMove) []*inboxWrite {
+func (b *inboxBook) escalateWithPolicyAndDebounce(since, now time.Time, policy replyPolicySpec, rawPolicy *assistantwire.InboxReplyPolicyConfig, cfg InboxAgentConfig, only ...inboxMove) (changed, taskWrites []*inboxWrite) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	var changed []*inboxWrite
 	for _, it := range b.items {
 		if len(only) > 0 && !slices.Contains(only, inboxMove{it.ID, it.Last}) {
 			continue
@@ -423,7 +423,13 @@ func (b *inboxBook) escalateWithPolicyAndDebounce(since, now time.Time, policy r
 		b.settle(w)
 		changed = append(changed, w)
 	}
-	return changed
+	taskWrites = changed
+	if legacyReplyPolicyConfig(rawPolicy) {
+		taskWrites = inboxreconcile.FilterReadyNotes(changed, func(w *inboxWrite) bool {
+			return replyPolicyQueuePending(w.it, rawPolicy) || replyPolicyQueueBlocked(w.it, rawPolicy)
+		})
+	}
+	return changed, taskWrites
 }
 
 // conversationsByEvent are the processing conversations by the event they were started for (their origin's ref),

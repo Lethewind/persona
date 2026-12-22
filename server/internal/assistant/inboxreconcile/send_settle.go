@@ -263,6 +263,16 @@ func ExtractSettleConversation(
 	return migratedConnectorID, migratedThread, migratedThread != ""
 }
 
+// ComputeMailTargetVersion hashes a mail target payload and returns its latest UID and version digest.
+func ComputeMailTargetVersion(mail any, uids []uint32) (uint32, string, bool) {
+	if len(uids) == 0 {
+		return 0, "", false
+	}
+	raw, _ := json.Marshal(mail)
+	sum := sha256.Sum256(raw)
+	return uids[len(uids)-1], hex.EncodeToString(sum[:]), true
+}
+
 // ComputeReplyTargetHash computes the deterministic SHA-256 fingerprint of a reply suggestion's
 // recipient and source position (used by suggestionReplyTarget).
 func ComputeReplyTargetHash(

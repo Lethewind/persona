@@ -772,7 +772,7 @@ func (s *Service) finishOnDemandDraft(ctx context.Context, id, text string, auth
 		composeAnnotated = authorization.composeApplied || missingDec || dialectRes
 	}
 	g := &InboxSuggestion{Version: nextSeq + 1, Kind: SuggestReply, Text: text, Note: composeNote, At: now,
-		SourceOf: suggestionReplyTarget(it), MailTarget: mailTarget(*it), OnDemand: publishedBy == "",
+		SourceOf: suggestionReplyTarget(it), MailTarget: mailTargetOf(it.Mail), OnDemand: publishedBy == "",
 		PublishedByExtension: publishedBy, PublishedByExtensionName: publishedByName,
 		ReplyPublicationPending: true, LintReport: wireLint, TelemetryLintReport: rawLint, ComposeAnnotated: composeAnnotated, ToneCard: authorization.card,
 		DraftSeq: authorization.draftSeq, DraftSeqKnown: authorization.draftSeqKnown}

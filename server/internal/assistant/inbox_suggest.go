@@ -720,7 +720,7 @@ func (s *Service) suggestFromWithLink(ctx context.Context, sessionID string, in 
 		}
 		snapshotReplyPolicy(g, it, replyPolicy)
 		if in.Kind == SuggestReply && !in.Handback {
-			g.MailTarget = mailTarget(*it)
+			g.MailTarget = mailTargetOf(it.Mail)
 			g.LintReport, g.TelemetryLintReport = outboundvoice.LintInboxReplyReports(outboundVoiceGateMode(s, ctx), g.Text, it.Context, "")
 			if composeMode == outboundcompose.ModeEnforce && inboxComposed.PendingActionID() != "" {
 				missingDec, dialectRes := inboxComposed.EffectiveAnnotations(inboxComposeApplied)

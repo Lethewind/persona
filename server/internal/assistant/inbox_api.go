@@ -2,8 +2,6 @@ package assistant
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -388,14 +386,15 @@ type inboxMailTarget struct {
 
 var errMailReplyTargetChanged = i18n.ErrEnglish("inbox-errors.mail_target_changed")
 
-func mailTarget(it InboxItem) *inboxMailTarget {
-	if it.Mail == nil || len(it.Mail.UIDs) == 0 {
+func mailTarget(it InboxItem) *inboxMailTarget { return mailTargetOf(it.Mail) }
+func mailTargetOf(mail *InboxMail) *inboxMailTarget {
+	if mail == nil {
 		return nil
 	}
-	// Bind the version to the account, mailbox, message and recipient, not read/triage state.
-	raw, _ := json.Marshal(it.Mail)
-	sum := sha256.Sum256(raw)
-	return &inboxMailTarget{UID: it.Mail.UIDs[len(it.Mail.UIDs)-1], Version: hex.EncodeToString(sum[:])}
+	if uid, version, ok := inboxreconcile.ComputeMailTargetVersion(mail, mail.UIDs); ok {
+		return &inboxMailTarget{UID: uid, Version: version}
+	}
+	return nil
 }
 
 // replyInboxChecked is the direct /reply route with the mail the app saw (expected_uid / expected_version), if it gave
@@ -435,7 +434,7 @@ func (s *Service) replyInboxCheckedDoModeRole(ctx context.Context, id, text, cli
 	it := b.items[id]
 	var target *inboxMailTarget
 	if it != nil {
-		target = mailTarget(*it)
+		target = mailTargetOf(it.Mail)
 	}
 	b.mu.Unlock()
 	if it == nil {

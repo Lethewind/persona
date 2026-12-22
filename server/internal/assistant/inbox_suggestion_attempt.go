@@ -312,7 +312,7 @@ func suggestionReplyTarget(it *InboxItem) string {
 	if it.Moment != nil {
 		replyTo = it.Moment.ReplyTo
 	}
-	return inboxreconcile.ComputeReplyTargetHash(it.Source, it.Account, it.Kind, it.Last, thread, replyTo, threadKind, canReply, mailTarget(*it), doc, docURL, docLink, docType)
+	return inboxreconcile.ComputeReplyTargetHash(it.Source, it.Account, it.Kind, it.Last, thread, replyTo, threadKind, canReply, mailTargetOf(it.Mail), doc, docURL, docLink, docType)
 }
 
 func replySuggestionTargetChanged(it *InboxItem, g *InboxSuggestion) bool {
@@ -421,7 +421,7 @@ func inboxAttemptPayloadSummary(a *InboxSuggestionAttempt, selectedSender proto.
 
 func inboxDispatchPayloadHash(it *InboxItem, selectedSender proto.SenderKey, text string, mentions []InboxMention, changes []DocChange) string {
 	var mailKey string
-	if mt := mailTarget(*it); mt != nil {
+	if mt := mailTargetOf(it.Mail); mt != nil {
 		mailKey = outboundvoice.FormatMailTargetKey(mt.UID, mt.Version)
 	}
 	var hashMentions []connectorwire.OutboundMention

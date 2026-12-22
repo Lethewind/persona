@@ -292,16 +292,9 @@ func (s *Service) handPass(ctx context.Context) {
 	clearInboxDebouncesForCfg(ctx, s, cfg, now)
 	checkInboxAutoAgents(ctx, s, now, false)
 	s.gateReplyPolicyQueue(ctx, policy, now.Add(-agentMaxAge(cfg)))
-	escalated := b.escalateWithPolicyAndDebounce(now.Add(-agentMaxAge(cfg)), now, policy, fullCfg.ReplyPolicy, cfg)
-	// The legacy queue gate runs in startInboxAgents below because escalateWithPolicy consumes compiled snapshots. Keep
-	// rows that gate will hold or release away from task judging and supervision first; their writes still persist and
-	// startInboxAgents still performs the same pending wait or release. Compiled rows were admitted by policy above.
-	taskWrites := escalated
-	if legacyReplyPolicyConfig(fullCfg.ReplyPolicy) {
-		taskWrites = inboxreconcile.FilterReadyNotes(escalated, func(w *inboxWrite) bool {
-			return replyPolicyQueuePending(w.it, fullCfg.ReplyPolicy) || replyPolicyQueueBlocked(w.it, fullCfg.ReplyPolicy)
-		})
-	}
+	// The legacy queue gate runs in startInboxAgents below; filter escalated rows under b.mu while escalating so held/blocked
+	// items stay out of task judging and supervision without racing concurrent inbox writes.
+	escalated, taskWrites := b.escalateWithPolicyAndDebounce(now.Add(-agentMaxAge(cfg)), now, policy, fullCfg.ReplyPolicy, cfg)
 	linked := map[*InboxItem]bool{}
 	if tasks := s.activeTasks(ctx); len(tasks) > 0 { // which of the user's tasks a new one is about
 		for _, w := range taskWrites {
