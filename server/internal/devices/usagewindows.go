@@ -781,7 +781,7 @@ func mergeUsageAccounts(in []proto.UsageAccount, now time.Time) []proto.UsageAcc
 			continue
 		}
 		acct := proto.UsageAccount{Provider: newest.Provider, Name: newest.Name, Plan: newest.Plan, AccountLabel: newest.AccountLabel, SampledAt: newest.SampledAt,
-			Problem: newest.Problem, CodexAccountKey: newest.CodexAccountKey, Balance: newest.Balance, ReadingSource: newest.ReadingSource}
+			Problem: newest.Problem, CodexAccountKey: newest.CodexAccountKey, Balance: newest.Balance, CreditsAvailable: newest.CreditsAvailable, ReadingSource: newest.ReadingSource}
 		// Gateway names take precedence. A bare email can become the label once the plan is known.
 		provider := canonicalUsageProvider(newest.Provider)
 		naming := -1
@@ -1260,6 +1260,7 @@ func mergeLocalIntoPassed(out, passed []proto.UsageAccount, now time.Time) []pro
 				staleAt = &t
 			}
 			p.SampledAt, p.StaleAt, p.Stale, p.Problem = best.SampledAt, staleAt, bestReading.stale, best.Problem
+			p.CreditsAvailable = best.CreditsAvailable
 		}
 	}
 

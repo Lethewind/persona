@@ -297,3 +297,23 @@ func TestBuildCapacityDisabledAccountsDoNotContributeRecovery(t *testing.T) {
 		t.Fatalf("disabled-only provider EarliestRecovery = %v, want nil", claude.EarliestRecovery)
 	}
 }
+
+func TestBuildCapacityTreatsExhaustedWindowWithCreditsAsAvailable(t *testing.T) {
+	now := time.Now().UTC()
+	weekReset := now.Add(48 * time.Hour)
+
+	withCredits := localAccount("codex", "Codex Pro", false, uw("7d", 10080, 100, weekReset))
+	withCredits.CreditsAvailable = true
+	got := buildCapacitySnapshot(proto.GatewayAccounts{}, []proto.UsageAccount{withCredits}, now)
+	p, ok := got.Provider("codex")
+	if !ok || p.Accounts != 1 || p.Available != 1 || p.Saturated() || p.EarliestRecovery != nil {
+		t.Fatalf("account with available credits should not be saturated: %+v", p)
+	}
+
+	withoutCredits := localAccount("codex", "Codex Pro", false, uw("7d", 10080, 100, weekReset))
+	gotBlocked := buildCapacitySnapshot(proto.GatewayAccounts{}, []proto.UsageAccount{withoutCredits}, now)
+	p2, ok := gotBlocked.Provider("codex")
+	if !ok || p2.Accounts != 1 || p2.Available != 0 || !p2.Saturated() || p2.EarliestRecovery == nil || !p2.EarliestRecovery.Equal(weekReset) {
+		t.Fatalf("account without credits must remain saturated until reset: %+v", p2)
+	}
+}

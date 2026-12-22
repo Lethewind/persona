@@ -7,6 +7,8 @@ package usagequota
 
 import (
 	"bytes"
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -239,5 +241,173 @@ func TestMergeUsageKeepsLauncherIdentityUntilStatusSucceeds(t *testing.T) {
 	if got := switched[sourceA]; got.Name != "bob@example.com" || got.Plan != "" || got.AccountKey != bobKey ||
 		!got.SampledAt.Equal(switchedAt) || len(got.Windows) != 1 || got.Windows[0].UsedPercent != 20 {
 		t.Fatalf("expected switched identity and windows, got %+v", got)
+	}
+}
+
+func TestParseCodexRateLimitsCreditsAvailability(t *testing.T) {
+	mkLine := func(extra string) []byte {
+		return []byte(`{"timestamp":"2026-11-04T09:00:00.000Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"limit_id":"codex","plan_type":"pro","primary":{"used_percent":100.0,"window_minutes":10080,"resets_at":1794300000}` + extra + `}}}`)
+	}
+	for _, tc := range []struct {
+		name  string
+		extra string
+		want  bool
+	}{
+		{
+			name:  "positive string balance and null spend_control_reached",
+			extra: `,"credits":{"has_credits":true,"unlimited":false,"balance":"1234.5678"},"spend_control_reached":null`,
+			want:  true,
+		},
+		{
+			name:  "positive string balance and false spend_control_reached",
+			extra: `,"credits":{"has_credits":true,"unlimited":false,"balance":"0.01"},"spend_control_reached":false`,
+			want:  true,
+		},
+		{
+			name:  "positive numeric balance",
+			extra: `,"credits":{"has_credits":true,"unlimited":false,"balance":42.5}`,
+			want:  true,
+		},
+		{
+			name:  "unlimited credits with zero balance",
+			extra: `,"credits":{"has_credits":true,"unlimited":true,"balance":"0"}`,
+			want:  true,
+		},
+		{
+			name:  "unlimited credits with null balance",
+			extra: `,"credits":{"has_credits":true,"unlimited":true,"balance":null}`,
+			want:  true,
+		},
+		{
+			name:  "credits omitted",
+			extra: ``,
+			want:  false,
+		},
+		{
+			name:  "credits null",
+			extra: `,"credits":null`,
+			want:  false,
+		},
+		{
+			name:  "has_credits false even when unlimited and balance positive",
+			extra: `,"credits":{"has_credits":false,"unlimited":true,"balance":"500.0"}`,
+			want:  false,
+		},
+		{
+			name:  "zero balance string",
+			extra: `,"credits":{"has_credits":true,"unlimited":false,"balance":"0.00"}`,
+			want:  false,
+		},
+		{
+			name:  "negative balance string",
+			extra: `,"credits":{"has_credits":true,"unlimited":false,"balance":"-1.5"}`,
+			want:  false,
+		},
+		{
+			name:  "empty balance string",
+			extra: `,"credits":{"has_credits":true,"unlimited":false,"balance":""}`,
+			want:  false,
+		},
+		{
+			name:  "malformed balance string",
+			extra: `,"credits":{"has_credits":true,"unlimited":false,"balance":"not-a-number"}`,
+			want:  false,
+		},
+		{
+			name:  "NaN balance string",
+			extra: `,"credits":{"has_credits":true,"unlimited":false,"balance":"NaN"}`,
+			want:  false,
+		},
+		{
+			name:  "Inf balance string",
+			extra: `,"credits":{"has_credits":true,"unlimited":false,"balance":"Inf"}`,
+			want:  false,
+		},
+		{
+			name:  "zero numeric balance",
+			extra: `,"credits":{"has_credits":true,"unlimited":false,"balance":0}`,
+			want:  false,
+		},
+		{
+			name:  "spend_control_reached blocks positive balance",
+			extra: `,"credits":{"has_credits":true,"unlimited":false,"balance":"1234.56"},"spend_control_reached":true`,
+			want:  false,
+		},
+		{
+			name:  "spend_control_reached blocks unlimited credits",
+			extra: `,"credits":{"has_credits":true,"unlimited":true,"balance":null},"spend_control_reached":true`,
+			want:  false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, ok := ParseCodexRateLimits(mkLine(tc.extra))
+			if !ok {
+				t.Fatalf("expected valid sample")
+			}
+			if len(s.Windows) != 1 || s.Windows[0].UsedPercent != 100 {
+				t.Fatalf("expected true 100%% window preserved, got %+v", s.Windows)
+			}
+			if s.CreditsAvailable != tc.want {
+				t.Fatalf("CreditsAvailable = %v, want %v", s.CreditsAvailable, tc.want)
+			}
+		})
+	}
+}
+
+func TestParseCodexAppRateLimitsCreditsAndSpendControl(t *testing.T) {
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	resets := now.Add(48 * time.Hour)
+	for _, tc := range []struct {
+		name string
+		body string
+		want bool
+	}{
+		{
+			name: "100 percent window with positive credits and spendControlReached false",
+			body: fmt.Sprintf(`{"accountId":"fixture-acct","ordinaryUsageAllowed":false,"rateLimitsByLimitId":{"codex":{"limitId":"codex","planType":"pro","primary":{"usedPercent":100,"windowDurationMins":10080,"resetsAt":%d},"credits":{"hasCredits":true,"unlimited":false,"balance":"1234.5678"},"spendControlReached":false,"rateLimitReachedType":"rate_limit_reached"}}}`, resets.Unix()),
+			want: true,
+		},
+		{
+			name: "spendControlReached true disables CreditsAvailable",
+			body: fmt.Sprintf(`{"accountId":"fixture-acct","rateLimitsByLimitId":{"codex":{"limitId":"codex","planType":"pro","primary":{"usedPercent":100,"windowDurationMins":10080,"resetsAt":%d},"credits":{"hasCredits":true,"unlimited":false,"balance":"1234.5678"},"spendControlReached":true}}}`, resets.Unix()),
+			want: false,
+		},
+		{
+			name: "unlimited credits allowed when spendControlReached omitted",
+			body: fmt.Sprintf(`{"accountId":"fixture-acct","rateLimits":{"limitId":"codex","planType":"pro","primary":{"usedPercent":100,"windowDurationMins":10080,"resetsAt":%d},"credits":{"hasCredits":true,"unlimited":true,"balance":null}}}`, resets.Unix()),
+			want: true,
+		},
+		{
+			name: "zero balance disables CreditsAvailable",
+			body: fmt.Sprintf(`{"accountId":"fixture-acct","rateLimits":{"limitId":"codex","planType":"pro","primary":{"usedPercent":100,"windowDurationMins":10080,"resetsAt":%d},"credits":{"hasCredits":true,"unlimited":false,"balance":"0.00"},"spendControlReached":false}}`, resets.Unix()),
+			want: false,
+		},
+		{
+			name: "hasCredits false disables CreditsAvailable",
+			body: fmt.Sprintf(`{"accountId":"fixture-acct","rateLimits":{"limitId":"codex","planType":"pro","primary":{"usedPercent":100,"windowDurationMins":10080,"resetsAt":%d},"credits":{"hasCredits":false,"unlimited":true,"balance":"99"}}}`, resets.Unix()),
+			want: false,
+		},
+		{
+			name: "credits omitted defaults to false",
+			body: fmt.Sprintf(`{"accountId":"fixture-acct","rateLimits":{"limitId":"codex","planType":"pro","primary":{"usedPercent":100,"windowDurationMins":10080,"resetsAt":%d}}}`, resets.Unix()),
+			want: false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := ParseCodexAppRateLimits(json.RawMessage(tc.body), "src-key", func(id string) string { return "label:" + id }, now)
+			if !ok {
+				t.Fatalf("expected valid parsed account")
+			}
+			if got.Provider != "codex" || got.Plan != "pro" || got.AccountKey != HashKey("fixture-acct") ||
+				got.SourceKey != "src-key" || got.AccountLabel != "label:fixture-acct" {
+				t.Fatalf("unexpected metadata: %+v", got)
+			}
+			if len(got.Windows) != 1 || got.Windows[0].UsedPercent != 100 {
+				t.Fatalf("expected preserved 100%% window, got %+v", got.Windows)
+			}
+			if got.CreditsAvailable != tc.want {
+				t.Fatalf("CreditsAvailable = %v, want %v", got.CreditsAvailable, tc.want)
+			}
+		})
 	}
 }

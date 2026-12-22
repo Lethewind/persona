@@ -145,7 +145,7 @@ func TestCodexUsageRefreshPrefersAccountBoundWindowsAndFallsBackBySource(t *test
 	const id = "fixture-account"
 	writeCodexUsageReply(t, n.codexHome(), fmt.Sprintf(`{"accountId":%q,
 		"rateLimits":{"limitId":"premium","primary":{"usedPercent":99,"windowDurationMins":300}},
-		"rateLimitsByLimitId":{"codex":{"planType":"pro","primary":{"usedPercent":42,"windowDurationMins":10080,"resetsAt":%d}}}}`, id, resets.Unix()))
+		"rateLimitsByLimitId":{"codex":{"planType":"pro","primary":{"usedPercent":42,"windowDurationMins":10080,"resetsAt":%d},"credits":{"hasCredits":true,"unlimited":false,"balance":"1234.56"},"spendControlReached":false}}}`, id, resets.Unix()))
 	writeCodexUsageReply(t, legacyHome, `{"rateLimits":{"planType":"plus","primary":{"usedPercent":0,"windowDurationMins":300}}}`)
 
 	n.refreshUsageWindows(t.Context())
@@ -160,7 +160,7 @@ func TestCodexUsageRefreshPrefersAccountBoundWindowsAndFallsBackBySource(t *test
 	for _, account := range snap.Accounts {
 		switch account.SourceKey {
 		case source:
-			if account.AccountKey != codexUsageKey(id) || account.Name != "Codex Pro" ||
+			if account.AccountKey != codexUsageKey(id) || account.Name != "Codex Pro" || !account.CreditsAvailable ||
 				len(account.Windows) != 1 || account.Windows[0].UsedPercent != 42 ||
 				account.Windows[0].ResetsAt == nil || account.Windows[0].ResetsAt.Unix() != resets.Unix() {
 				t.Errorf("app-server sample: %+v", account)
@@ -223,7 +223,7 @@ func TestCodexUsageRefreshPrefersAccountBoundWindowsAndFallsBackBySource(t *test
 	writeCodexUsageReply(t, n.codexHome(), fmt.Sprintf(`{"accountId":%q,
 		"rateLimits":{"limitId":"codex","planType":"team","primary":{"usedPercent":10,"windowDurationMins":300}}}`, id))
 	n.refreshUsageWindows(t.Context())
-	if account := current(); account.ReadingSource != "" || account.AccountKey != "" || account.Plan != "team" || account.Windows[0].UsedPercent != 10 {
+	if account := current(); account.ReadingSource != "" || account.AccountKey != "" || account.Plan != "team" || account.CreditsAvailable || account.Windows[0].UsedPercent != 10 {
 		t.Fatalf("workspace ID was used as a personal quota ID: %+v", account)
 	}
 }

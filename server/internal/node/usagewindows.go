@@ -483,15 +483,15 @@ func codexUsageAccountIn(home string, now time.Time, pass *codexListPass) (proto
 			break
 		}
 		s, ok := lastCodexSample(r.path)
-		if !ok || now.Sub(s.at) > usageWindowsMaxAge {
+		if !ok || now.Sub(s.At) > usageWindowsMaxAge {
 			continue
 		}
-		wins := liveWindows(s.windows, now)
+		wins := liveWindows(s.Windows, now)
 		if len(wins) == 0 {
 			continue
 		}
-		return proto.UsageAccount{Provider: "codex", Name: codexAccountName(s.plan), Plan: s.plan,
-			Windows: wins, SampledAt: s.at, ReadingSource: proto.UsageReadingRollout}, true
+		return proto.UsageAccount{Provider: "codex", Name: codexAccountName(s.Plan), Plan: s.Plan,
+			Windows: wins, CreditsAvailable: s.CreditsAvailable, SampledAt: s.At, ReadingSource: proto.UsageReadingRollout}, true
 	}
 	return proto.UsageAccount{}, false
 }
@@ -501,23 +501,16 @@ func liveWindows(in []proto.UsageWindow, now time.Time) []proto.UsageWindow {
 	return usagequota.LiveWindows(in, now)
 }
 
-// codexLimitSample is one token_count event's rate_limits.
-type codexLimitSample struct {
-	at      time.Time
-	plan    string
-	windows []proto.UsageWindow
-}
-
 // lastCodexSample is the newest token_count rate_limits in the tail of a rollout.
-func lastCodexSample(path string) (codexLimitSample, bool) {
+func lastCodexSample(path string) (usagequota.CodexLimitSample, bool) {
 	f, err := os.Open(path)
 	if err != nil {
-		return codexLimitSample{}, false
+		return usagequota.CodexLimitSample{}, false
 	}
 	defer f.Close()
 	st, err := f.Stat()
 	if err != nil || st.Size() == 0 {
-		return codexLimitSample{}, false
+		return usagequota.CodexLimitSample{}, false
 	}
 	off := int64(0)
 	if st.Size() > usageWindowsTail {
@@ -526,21 +519,17 @@ func lastCodexSample(path string) (codexLimitSample, bool) {
 	buf := make([]byte, st.Size()-off)
 	got, err := f.ReadAt(buf, off)
 	if err != nil && !errors.Is(err, io.EOF) {
-		return codexLimitSample{}, false
+		return usagequota.CodexLimitSample{}, false
 	}
 	buf = buf[:got]
 	if off > 0 { // the first line of the tail is cut
 		i := bytes.IndexByte(buf, '\n')
 		if i < 0 {
-			return codexLimitSample{}, false
+			return usagequota.CodexLimitSample{}, false
 		}
 		buf = buf[i+1:]
 	}
-	s, ok := usagequota.LastCodexSampleFromTail(buf)
-	if !ok {
-		return codexLimitSample{}, false
-	}
-	return codexLimitSample{at: s.At, plan: s.Plan, windows: s.Windows}, true
+	return usagequota.LastCodexSampleFromTail(buf)
 }
 
 func appendCodexWindow(windows []proto.UsageWindow, usedPercent *float64, minutes *int, resetsAt *int64) []proto.UsageWindow {

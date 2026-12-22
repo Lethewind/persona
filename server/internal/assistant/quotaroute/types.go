@@ -64,6 +64,8 @@ type AccountBucket struct {
 	windows       []Window
 	modelBuckets  []ModelBucket
 	routingScore  *float64
+	// creditsAvailable: a metered subscription account that still has spendable credits after its windows hit their line.
+	creditsAvailable bool
 	// guardrail is the account's own protection reading, when the source sent one.
 	guardrail    AccountGuardrail
 	hasGuardrail bool

@@ -2743,3 +2743,61 @@ func TestMergeUsageAccountsMergesClaudeSubSecondAndToleranceJitterWithoutCollidi
 		t.Fatalf("samples with conflicting 7d resets wrongly merged: %+v", got)
 	}
 }
+
+func TestMergeUsageAccountsPreservesLatestCodexCreditsAvailable(t *testing.T) {
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	week := now.Add(5 * 24 * time.Hour)
+
+	src := func(id, name string, at time.Time, credits bool) usageSource {
+		return usageSource{id: id, name: name, online: true, ask: func(context.Context) (proto.UsageSnapshot, error) {
+			return proto.UsageSnapshot{Enabled: true, CollectedAt: at, Accounts: []proto.UsageNodeAccount{{
+				UsageAccount: proto.UsageAccount{
+					Provider: "codex", Name: "Codex Pro", Plan: "pro",
+					CreditsAvailable: credits, SampledAt: at,
+					Windows: []proto.UsageWindow{uw("7d", 10080, 100, week)},
+				},
+				AccountKey: "same-codex-acct",
+				SourceKey:  "home-" + id,
+			}}}, nil
+		}}
+	}
+
+	// Newest snapshot has CreditsAvailable=true; older sibling has false -> merged row keeps true.
+	var hub usageWindowsHub
+	got := hub.poll(t.Context(), []usageSource{
+		src("m1", "Box 1", now, true),
+		src("m2", "Box 2", now.Add(-time.Minute), false),
+	}, now)
+	if len(got) != 1 || !got[0].CreditsAvailable || got[0].Windows[0].UsedPercent != 100 {
+		t.Fatalf("newest true sample lost CreditsAvailable: %+v", got)
+	}
+	if len(got[0].LocalReadings) != 2 {
+		t.Fatalf("expected 2 local readings, got %+v", got[0].LocalReadings)
+	}
+
+	// Newer snapshot clears CreditsAvailable (e.g., credits depleted or spend control reached) -> must not keep stale true.
+	var hub2 usageWindowsHub
+	got2 := hub2.poll(t.Context(), []usageSource{
+		src("m1", "Box 1", now.Add(-time.Minute), true),
+		src("m2", "Box 2", now, false),
+	}, now)
+	if len(got2) != 1 || got2[0].CreditsAvailable {
+		t.Fatalf("stale CreditsAvailable=true survived a newer false reading: %+v", got2)
+	}
+
+	// Folding a newer local reading into a pass-through extension row propagates CreditsAvailable.
+	extRow := proto.UsageAccount{
+		Provider: "codex", Name: "Codex Pro", Pass: true, Sources: []string{"ext"}, Origin: "ext#0",
+		SampledAt: now.Add(-2 * time.Minute),
+		Windows:   []proto.UsageWindow{uw("7d", 10080, 100, week)},
+	}
+	localRow := proto.UsageAccount{
+		Provider: "codex", Name: "Codex Pro", Local: true, Machines: []string{"Box 1"}, Origin: "m1/source/home-m1",
+		CodexAccountKey: "same-codex-acct", CreditsAvailable: true, SampledAt: now,
+		Windows: []proto.UsageWindow{uw("7d", 10080, 100, week)},
+	}
+	folded := mergeUsageAccounts([]proto.UsageAccount{extRow, localRow}, now)
+	if len(folded) != 1 || !folded[0].Pass || !folded[0].CreditsAvailable {
+		t.Fatalf("pass-through fold did not carry CreditsAvailable: %+v", folded)
+	}
+}

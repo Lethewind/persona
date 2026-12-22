@@ -2,13 +2,13 @@ package node
 
 import (
 	"context"
+	"encoding/json"
 	"os"
-	"sort"
-	"strings"
 	"time"
 
 	"golang.org/x/sync/errgroup"
 
+	"github.com/nwverse/persona/server/internal/node/agentexec/usagequota"
 	"github.com/nwverse/persona/server/internal/node/agentexec/usagequota/orchestrator"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -82,61 +82,17 @@ func readCodexAppUsageWithEnv(ctx context.Context, cli, home string, proxyEnv []
 		return proto.UsageNodeAccount{}
 	}
 	defer app.close()
-	type window struct {
-		UsedPercent        *float64 `json:"usedPercent"`
-		WindowDurationMins *int     `json:"windowDurationMins"`
-		ResetsAt           *int64   `json:"resetsAt"`
-	}
-	type limits struct {
-		LimitID   string  `json:"limitId"`
-		PlanType  string  `json:"planType"`
-		Primary   *window `json:"primary"`
-		Secondary *window `json:"secondary"`
-	}
-	var result struct {
-		AccountID           string             `json:"accountId"`
-		RateLimits          *limits            `json:"rateLimits"`
-		RateLimitsByLimitID map[string]*limits `json:"rateLimitsByLimitId"`
-	}
+	var raw json.RawMessage
 	params := map[string]bool{"excludeResetCreditDetails": true}
-	if err := app.call(ctx, "account/rateLimits/read", params, &result); err != nil {
+	if err := app.call(ctx, "account/rateLimits/read", params, &raw); err != nil {
 		return proto.UsageNodeAccount{}
 	}
-	bucket := result.RateLimitsByLimitID["codex"]
-	if bucket == nil && result.RateLimits != nil && (result.RateLimits.LimitID == "codex" || result.RateLimits.LimitID == "") {
-		bucket = result.RateLimits
-	}
-	if bucket == nil {
-		return proto.UsageNodeAccount{}
-	}
-	var windows []proto.UsageWindow
-	for _, w := range []*window{bucket.Primary, bucket.Secondary} {
-		if w != nil {
-			windows = appendCodexWindow(windows, w.UsedPercent, w.WindowDurationMins, w.ResetsAt)
-		}
-	}
-	if len(windows) == 0 {
-		return proto.UsageNodeAccount{}
-	}
-	// Keep recognized windows even when they have expired. The manager must see the newest snapshot for this
-	// account before dropping expired windows, or a stale observation from another machine could resurrect it.
-	sort.SliceStable(windows, func(i, j int) bool { return windows[i].WindowMinutes < windows[j].WindowMinutes })
-	plan := strings.ToLower(strings.TrimSpace(bucket.PlanType))
-	account := proto.UsageNodeAccount{
-		UsageAccount: proto.UsageAccount{
-			Provider: "codex", Name: codexAccountName(plan), Plan: plan,
-			AccountLabel: codexUsageAccountLabel(home, result.AccountID),
-			Windows:      windows, SampledAt: time.Now().UTC(),
-		},
-		SourceKey: codexUsageKey(realPath(home)),
-	}
-	switch plan {
-	case "free", "go", "plus", "pro", "prolite", "promax":
-		// Workspace members can share an account ID without sharing their individual limits.
-		if id := strings.TrimSpace(result.AccountID); id != "" {
-			account.AccountKey = codexUsageKey(id)
-		}
-	}
+	account, _ := usagequota.ParseCodexAppRateLimits(
+		raw,
+		codexUsageKey(realPath(home)),
+		func(accountID string) string { return codexUsageAccountLabel(home, accountID) },
+		time.Now(),
+	)
 	return account
 }
 

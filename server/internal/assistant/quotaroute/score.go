@@ -335,6 +335,12 @@ func ScoreBucket(b AccountBucket, q Query) BucketScore {
 		}
 	}
 	if protected {
+		if b.creditsAvailable && out.state != StateBlocked {
+			// Spendable credits back this subscription account past its window limit: keep it schedulable behind any
+			// ok candidate instead of hard-blocking the tier on a protection line.
+			out.state, out.reasons = StateHot, append(out.reasons, ReasonHot)
+			return out
+		}
 		out.protectOnly = out.state != StateBlocked
 		out.state, out.reasons = StateBlocked, append(out.reasons, ReasonProtectLine)
 		switch {

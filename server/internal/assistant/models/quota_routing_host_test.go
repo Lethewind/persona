@@ -1117,3 +1117,58 @@ func TestQuotaDerivedPoolReadsOutOfScaleUse(t *testing.T) {
 		t.Errorf("no number: %s unknown %v, want no reading", s.State(), s.Unknown())
 	}
 }
+
+func TestQuotaRoutingAllowsCodexWithCreditsAt100Percent(t *testing.T) {
+	now := time.Now().UTC()
+	weekReset := now.Add(48 * time.Hour)
+
+	run := func(used float64, creditsAvailable bool) TierPick {
+		s, f := pickerServiceL2(t, map[string]ModelTier{
+			"exec": {
+				QuotaClass: quotaroute.ClassExecution,
+				Candidates: []TierCandidate{{Launcher: "codex"}, {Launcher: "codex-b"}},
+			},
+		})
+		f.launcherList = append(f.launcherList,
+			proto.Launcher{Name: "codex", Agent: "codex", QuotaScope: "codex:home-a"},
+			proto.Launcher{Name: "codex-b", Agent: "codex", QuotaScope: "codex:home-b"},
+		)
+		d := newFleetDevsT5()
+		d.add("server", "server")
+		d.accounts = []proto.UsageAccount{
+			{
+				ID: "codex-a", Provider: "codex", Name: "Codex Pro", Plan: "pro", Local: true,
+				Origin: "server/source/home-a", CreditsAvailable: creditsAvailable, SampledAt: now,
+				Windows: []proto.UsageWindow{{Label: "7d", WindowMinutes: 10080, UsedPercent: used, ResetsAt: &weekReset}},
+			},
+			{
+				ID: "codex-b", Provider: "codex", Name: "Codex Pro", Plan: "pro", Local: true,
+				Origin: "server/source/home-b", CreditsAvailable: false, SampledAt: now,
+				Windows: []proto.UsageWindow{{Label: "7d", WindowMinutes: 10080, UsedPercent: used, ResetsAt: &weekReset}},
+			},
+		}
+		f.setDevsT5(d)
+		setQuotaRoutingMode(s, quotaroute.ModeOn)
+		pick, err := s.PickTierCandidate(t.Context(), "exec", TierFacts{Machine: "server", TaskDispatch: true})
+		if err != nil {
+			t.Fatalf("PickTierCandidate(used=%g, credits=%v): %v", used, creditsAvailable, err)
+		}
+		return pick
+	}
+
+	allowed := run(100, true)
+	if allowed.QuotaBlocked || allowed.Tier.Launcher != "codex" || allowed.routing == nil || allowed.routing.Index != 0 || allowed.routing.Candidates[0].State != quotaroute.StateHot {
+		t.Fatalf("credit-backed codex at 100%% should be routed as hot and not blocked: pick=%+v routing=%+v", allowed, allowed.routing)
+	}
+
+	blocked100 := run(100, false)
+	if !blocked100.QuotaBlocked || blocked100.QuotaNote == "" {
+		t.Fatalf("plain 100%% codex accounts should still be hard-blocked: pick=%+v", blocked100)
+	}
+
+	// Past the 90% protection line (below 100%), plain accounts still wait under quota routing while credit-backed accounts run.
+	blocked95 := run(95, false)
+	if !blocked95.QuotaBlocked || blocked95.routing == nil || blocked95.routing.Reason != quotaroute.RankWait {
+		t.Fatalf("plain 95%% codex accounts should wait under quota routing: pick=%+v routing=%+v", blocked95, blocked95.routing)
+	}
+}

@@ -173,3 +173,33 @@ func TestHeadroomPartnerIsolation(t *testing.T) {
 		}
 	}
 }
+
+func TestExhaustedWindowWithCreditsAvailableDoesNotSetExhaustedUntil(t *testing.T) {
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	weekReset := now.Add(48 * time.Hour)
+	withCredits := proto.UsageAccount{
+		ID: "codex-credits", Provider: "codex", CreditsAvailable: true, SampledAt: now,
+		Windows: []proto.UsageWindow{{Label: "7d", WindowMinutes: 10080, UsedPercent: 100, ResetsAt: &weekReset}},
+	}
+	withoutCredits := proto.UsageAccount{
+		ID: "codex-plain", Provider: "codex", CreditsAvailable: false, SampledAt: now,
+		Windows: []proto.UsageWindow{{Label: "7d", WindowMinutes: 10080, UsedPercent: 100, ResetsAt: &weekReset}},
+	}
+	for _, policy := range []string{CandidatePolicyPace, CandidatePolicyOrdered} {
+		h := headroomOfFor([]proto.UsageAccount{withCredits}, "codex", "", now, policy)
+		if !h.Known || h.H != 0 || !h.exhaustedUntil.IsZero() {
+			t.Fatalf("%s with credits: got %+v, want Known=true H=0 exhaustedUntil=zero", policy, h)
+		}
+		if !h.limit.ok || h.limit.used != 100 {
+			t.Fatalf("%s with credits: expected preserved 100%% window limit, got %+v", policy, h.limit)
+		}
+		hMixed := headroomOfFor([]proto.UsageAccount{withoutCredits, withCredits}, "codex", "", now, policy)
+		if !hMixed.exhaustedUntil.IsZero() {
+			t.Fatalf("%s mixed pool with one credit-backed account must not hard-exhaust: %+v", policy, hMixed)
+		}
+		hBlocked := headroomOfFor([]proto.UsageAccount{withoutCredits}, "codex", "", now, policy)
+		if !hBlocked.exhaustedUntil.Equal(weekReset) {
+			t.Fatalf("%s without credits: exhaustedUntil = %v, want %v", policy, hBlocked.exhaustedUntil, weekReset)
+		}
+	}
+}

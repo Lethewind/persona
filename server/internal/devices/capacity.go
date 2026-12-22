@@ -119,8 +119,11 @@ func earliestFutureGatewayReset(windows []proto.GatewayWindow, now time.Time) *t
 
 // exhaustedPlanReset is the soonest reset of a plan window (not a per-model one) that is fully used. A per-model
 // allowance running out does not exhaust the account, matching mostUsed in usagewindows.go. nil when the account
-// still has room or no reset time is known.
+// still has room, has spendable credits behind its windows, or no reset time is known.
 func exhaustedPlanReset(a proto.UsageAccount, now time.Time) *time.Time {
+	if a.CreditsAvailable {
+		return nil
+	}
 	var out *time.Time
 	for _, w := range a.Windows {
 		if w.Model != "" || w.UsedPercent < 100 || w.ResetsAt == nil || !w.ResetsAt.After(now) {

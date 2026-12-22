@@ -827,3 +827,58 @@ func TestQualityBookIsBounded(t *testing.T) {
 		t.Errorf("long after they ended the book still remembers %d holds, want only the new one", n)
 	}
 }
+
+func TestDerivedBucketWithCreditsAvailableStaysHotInsteadOfBlocked(t *testing.T) {
+	p := DefaultParams()
+	reset := now.Add(48 * time.Hour)
+	fullWin := NewSourceWindow(10080, 100, &reset, nil, "", false)
+	q := NewQuery(now, "", ClassExecution, p)
+
+	withCredits := Derive("codex", []SourceAccount{NewSourceAccount("pro", []SourceWindow{fullWin}).WithCreditsAvailable(true)})
+	scoreCredits := ScorePool(withCredits, q)
+	if scoreCredits.State() != StateHot || scoreCredits.RecoversAt() != nil {
+		t.Fatalf("credit-backed 100%% bucket = state %q recoversAt %v, want hot and nil", scoreCredits.State(), scoreCredits.RecoversAt())
+	}
+	if b := scoreCredits.Buckets(); len(b) != 1 {
+		t.Fatalf("expected 1 bucket, got %d", len(b))
+	} else if long, ok := b[0].Longest(); !ok || long.RemainingPct() != 0 {
+		t.Fatalf("expected truthful 0%% remaining on subscription window, got %+v (%v)", long, ok)
+	}
+
+	withoutCredits := Derive("codex", []SourceAccount{NewSourceAccount("pro", []SourceWindow{fullWin})})
+	scorePlain := ScorePool(withoutCredits, q)
+	if scorePlain.State() != StateBlocked {
+		t.Fatalf("plain 100%% bucket = state %q, want blocked", scorePlain.State())
+	}
+
+	// Execution tier chooses the credit-backed hot candidate instead of waiting.
+	solo := Rank([]Candidate{NewCandidate(0, true, 10, scoreCredits)}, ClassExecution, p)
+	if solo.Reason() != RankChosen || solo.Index() != 0 {
+		t.Fatalf("solo credit-backed execution rank = %+v, want chosen index 0", solo)
+	}
+	// Plain 100% execution tier still waits.
+	soloPlain := Rank([]Candidate{NewCandidate(0, true, 10, scorePlain)}, ClassExecution, p)
+	if soloPlain.Reason() != RankWait || soloPlain.Index() != -1 {
+		t.Fatalf("solo plain 100%% execution rank = %+v, want wait", soloPlain)
+	}
+	// When an ok subscription candidate exists, Rank prefers it over spending credits.
+	okPool := Derive("claude", []SourceAccount{NewSourceAccount("max", []SourceWindow{NewSourceWindow(10080, 20, &reset, nil, "", false)})})
+	scoreOK := ScorePool(okPool, q)
+	both := Rank([]Candidate{NewCandidate(0, true, 10, scoreCredits), NewCandidate(1, true, 10, scoreOK)}, ClassExecution, p)
+	if both.Reason() != RankChosen || both.Index() != 1 {
+		t.Fatalf("rank with ok sibling = %+v, want ok sibling index 1", both)
+	}
+	// Cooldown / unschedulable still blocks even with creditsAvailable.
+	cool := now.Add(time.Hour)
+	cooled := withCredits
+	cooled.accountBuckets[0].cooldownUntil = &cool
+	if s := ScorePool(cooled, q); s.State() != StateBlocked {
+		t.Fatalf("cooled credit-backed bucket = %q, want blocked", s.State())
+	}
+	unsched := withCredits
+	unsched.accountBuckets = []AccountBucket{withCredits.accountBuckets[0]}
+	unsched.accountBuckets[0].schedulable = false
+	if s := ScorePool(unsched, q); s.State() != StateBlocked {
+		t.Fatalf("unschedulable credit-backed bucket = %q, want blocked", s.State())
+	}
+}

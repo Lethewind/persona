@@ -282,3 +282,50 @@ func TestGatewayQuotaLegacyStore(t *testing.T) {
 		}
 	}
 }
+
+func TestTaskQuotaBlockAndSingleCandidateTierAllowCodexWithCredits(t *testing.T) {
+	ctx := t.Context()
+	now := time.Now().UTC()
+	weekReset := now.Add(48 * time.Hour)
+
+	setup := func(creditsAvailable bool) *Component {
+		s, f := pickerServiceL2(t, map[string]ModelTier{
+			"dev": {Candidates: []TierCandidate{{Launcher: "codex"}}},
+		})
+		f.launcherList = append(f.launcherList, proto.Launcher{Name: "codex", Agent: "codex", QuotaScope: "codex:home-a"})
+		d := newFleetDevsT5()
+		d.add("server", "server")
+		d.accounts = []proto.UsageAccount{{
+			ID:               "codex-local",
+			Provider:         "codex",
+			Name:             "Codex Pro",
+			Plan:             "pro",
+			Local:            true,
+			Origin:           "server/source/home-a",
+			CreditsAvailable: creditsAvailable,
+			SampledAt:        now,
+			Windows:          []proto.UsageWindow{{Label: "7d", WindowMinutes: 10080, UsedPercent: 100, ResetsAt: &weekReset}},
+		}}
+		f.setDevsT5(d)
+		return s
+	}
+
+	sWithCredits := setup(true)
+	if block := sWithCredits.TaskQuotaBlock(ctx, "server", "codex", ""); block != nil {
+		t.Fatalf("TaskQuotaBlock blocked Codex despite CreditsAvailable=true: %+v", block)
+	}
+	pick, err := sWithCredits.PickTierCandidate(ctx, "dev", TierFacts{Machine: "server", TaskDispatch: true})
+	if err != nil || pick.QuotaBlocked || pick.QuotaNote != "" {
+		t.Fatalf("PickTierCandidate blocked Codex despite CreditsAvailable=true: pick=%+v err=%v", pick, err)
+	}
+
+	sNoCredits := setup(false)
+	block := sNoCredits.TaskQuotaBlock(ctx, "server", "codex", "")
+	if block == nil || !block.QuotaBlocked || block.QuotaNote == "" {
+		t.Fatalf("TaskQuotaBlock must still block 100%% Codex without credits: %+v", block)
+	}
+	pickBlocked, err := sNoCredits.PickTierCandidate(ctx, "dev", TierFacts{Machine: "server", TaskDispatch: true})
+	if err != nil || !pickBlocked.QuotaBlocked || pickBlocked.QuotaNote == "" {
+		t.Fatalf("PickTierCandidate must still block 100%% Codex without credits: pick=%+v err=%v", pickBlocked, err)
+	}
+}

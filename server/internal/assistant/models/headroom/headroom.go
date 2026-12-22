@@ -361,7 +361,7 @@ func AccountHeadroomFor(a proto.UsageAccount, model string, now time.Time, polic
 		if pp <= 0 && at.After(recovers) {
 			recovers = at
 		}
-		if w.UsedPercent >= 100 && w.ResetsAt != nil && w.ResetsAt.After(exhaustedUntil) {
+		if !a.CreditsAvailable && w.UsedPercent >= 100 && w.ResetsAt != nil && w.ResetsAt.After(exhaustedUntil) {
 			exhaustedUntil = *w.ResetsAt
 		}
 		found = true

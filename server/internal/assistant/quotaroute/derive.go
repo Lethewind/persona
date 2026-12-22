@@ -16,9 +16,10 @@ type SourceWindow struct {
 
 // SourceAccount is one account with its plain usage windows.
 type SourceAccount struct {
-	id      string
-	plan    string
-	windows []SourceWindow
+	id               string
+	plan             string
+	windows          []SourceWindow
+	creditsAvailable bool
 }
 
 // NewSourceWindow is a usage window of minutes length with used percent of it gone, resetting at resetsAt (nil: not
@@ -40,6 +41,12 @@ func NewSourceAccount(plan string, windows []SourceWindow) SourceAccount {
 	return SourceAccount{plan: plan, windows: windows}
 }
 
+// WithCreditsAvailable marks whether the account explicitly reports spendable credits behind its rate-limit windows.
+func (a SourceAccount) WithCreditsAvailable(available bool) SourceAccount {
+	a.creditsAvailable = available
+	return a
+}
+
 // DerivedPoolID is the id of the pool Derive makes.
 const DerivedPoolID = "derived"
 
@@ -51,7 +58,7 @@ const DerivedPoolID = "derived"
 func Derive(provider string, accounts []SourceAccount) Pool {
 	pool := Pool{id: DerivedPoolID, provider: provider, poolKind: KindMetered, routePolicy: PolicyUnknown, healthy: true}
 	for i, a := range accounts {
-		b := AccountBucket{id: a.id, accountID: a.id, plan: a.plan, schedulable: true}
+		b := AccountBucket{id: a.id, accountID: a.id, plan: a.plan, schedulable: true, creditsAvailable: a.creditsAvailable}
 		if b.id == "" {
 			b.id = "account-" + itoa(i+1)
 		}

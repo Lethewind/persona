@@ -6,6 +6,9 @@ package usagequota
 import (
 	"bytes"
 	"encoding/json"
+	"math"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -14,9 +17,10 @@ import (
 
 // codexLimitSample is one token_count event's rate_limits.
 type codexLimitSample struct {
-	At      time.Time
-	Plan    string
-	Windows []proto.UsageWindow
+	At               time.Time
+	Plan             string
+	Windows          []proto.UsageWindow
+	CreditsAvailable bool
 }
 
 // CodexLimitSample is the exported alias of codexLimitSample for white-box tests outside the
@@ -69,6 +73,51 @@ func AppendCodexWindow(windows []proto.UsageWindow, usedPercent *float64, minute
 	return append(windows, win)
 }
 
+// CodexCreditsAvailable reports whether a Codex rate_limits snapshot explicitly reports spendable
+// credits behind its subscription windows: hasCredits must be true, spendControlReached must not
+// be true, and either unlimited is true or balance parses as a finite positive number.
+func CodexCreditsAvailable(hasCredits, unlimited bool, balance json.RawMessage, spendControlReached *bool) bool {
+	if spendControlReached != nil && *spendControlReached {
+		return false
+	}
+	if !hasCredits {
+		return false
+	}
+	if unlimited {
+		return true
+	}
+	v, ok := parsePositiveCodexBalance(balance)
+	return ok && v > 0
+}
+
+func parsePositiveCodexBalance(raw json.RawMessage) (float64, bool) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return 0, false
+	}
+	var text string
+	if trimmed[0] == '"' {
+		if json.Unmarshal(trimmed, &text) != nil {
+			return 0, false
+		}
+		text = strings.TrimSpace(text)
+	} else {
+		var num json.Number
+		if json.Unmarshal(trimmed, &num) != nil {
+			return 0, false
+		}
+		text = strings.TrimSpace(num.String())
+	}
+	if text == "" {
+		return 0, false
+	}
+	v, err := strconv.ParseFloat(text, 64)
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 {
+		return 0, false
+	}
+	return v, true
+}
+
 // ParseCodexRateLimits reads one rollout line; ok only for a token_count event of Codex's own limit
 // that carries at least one window with a length.
 func ParseCodexRateLimits(line []byte) (codexLimitSample, bool) {
@@ -84,6 +133,12 @@ func ParseCodexRateLimits(line []byte) (codexLimitSample, bool) {
 				PlanType  *string           `json:"plan_type"`
 				Primary   *codexLimitWindow `json:"primary"`
 				Secondary *codexLimitWindow `json:"secondary"`
+				Credits   *struct {
+					HasCredits bool            `json:"has_credits"`
+					Unlimited  bool            `json:"unlimited"`
+					Balance    json.RawMessage `json:"balance"`
+				} `json:"credits"`
+				SpendControlReached *bool `json:"spend_control_reached"`
 			} `json:"rate_limits"`
 		} `json:"payload"`
 	}
@@ -102,10 +157,88 @@ func ParseCodexRateLimits(line []byte) (codexLimitSample, bool) {
 	if rl.PlanType != nil {
 		s.Plan = strings.ToLower(strings.TrimSpace(*rl.PlanType))
 	}
+	if rl.Credits != nil {
+		s.CreditsAvailable = CodexCreditsAvailable(rl.Credits.HasCredits, rl.Credits.Unlimited, rl.Credits.Balance, rl.SpendControlReached)
+	}
 	for _, w := range []*codexLimitWindow{rl.Primary, rl.Secondary} {
 		if w != nil {
 			s.Windows = AppendCodexWindow(s.Windows, w.UsedPercent, w.WindowMinutes, w.ResetsAt)
 		}
 	}
 	return s, len(s.Windows) > 0
+}
+
+// ParseCodexAppRateLimits decodes the result of Codex app-server's account/rateLimits/read into a
+// UsageNodeAccount, preserving expired windows so the hub can retire stale cross-machine readings.
+func ParseCodexAppRateLimits(raw json.RawMessage, sourceKey string, labelFn func(accountID string) string, now time.Time) (proto.UsageNodeAccount, bool) {
+	type window struct {
+		UsedPercent        *float64 `json:"usedPercent"`
+		WindowDurationMins *int     `json:"windowDurationMins"`
+		ResetsAt           *int64   `json:"resetsAt"`
+	}
+	type credits struct {
+		HasCredits bool            `json:"hasCredits"`
+		Unlimited  bool            `json:"unlimited"`
+		Balance    json.RawMessage `json:"balance"`
+	}
+	type limits struct {
+		LimitID             string   `json:"limitId"`
+		PlanType            string   `json:"planType"`
+		Primary             *window  `json:"primary"`
+		Secondary           *window  `json:"secondary"`
+		Credits             *credits `json:"credits"`
+		SpendControlReached *bool    `json:"spendControlReached"`
+	}
+	var result struct {
+		AccountID           string             `json:"accountId"`
+		RateLimits          *limits            `json:"rateLimits"`
+		RateLimitsByLimitID map[string]*limits `json:"rateLimitsByLimitId"`
+	}
+	if len(raw) == 0 || json.Unmarshal(raw, &result) != nil {
+		return proto.UsageNodeAccount{}, false
+	}
+	bucket := result.RateLimitsByLimitID["codex"]
+	if bucket == nil && result.RateLimits != nil && (result.RateLimits.LimitID == "codex" || result.RateLimits.LimitID == "") {
+		bucket = result.RateLimits
+	}
+	if bucket == nil {
+		return proto.UsageNodeAccount{}, false
+	}
+	var windows []proto.UsageWindow
+	for _, w := range []*window{bucket.Primary, bucket.Secondary} {
+		if w != nil {
+			windows = AppendCodexWindow(windows, w.UsedPercent, w.WindowDurationMins, w.ResetsAt)
+		}
+	}
+	if len(windows) == 0 {
+		return proto.UsageNodeAccount{}, false
+	}
+	sort.SliceStable(windows, func(i, j int) bool { return windows[i].WindowMinutes < windows[j].WindowMinutes })
+	plan := strings.ToLower(strings.TrimSpace(bucket.PlanType))
+	creditsAvailable := bucket.Credits != nil && CodexCreditsAvailable(
+		bucket.Credits.HasCredits,
+		bucket.Credits.Unlimited,
+		bucket.Credits.Balance,
+		bucket.SpendControlReached,
+	)
+	var label string
+	if labelFn != nil {
+		label = labelFn(result.AccountID)
+	}
+	account := proto.UsageNodeAccount{
+		UsageAccount: proto.UsageAccount{
+			Provider: "codex", Name: CodexAccountName(plan), Plan: plan,
+			AccountLabel: label, Windows: windows,
+			CreditsAvailable: creditsAvailable, SampledAt: now.UTC(),
+		},
+		SourceKey: sourceKey,
+	}
+	switch plan {
+	case "free", "go", "plus", "pro", "prolite", "promax":
+		// Workspace members can share an account ID without sharing their individual limits.
+		if id := strings.TrimSpace(result.AccountID); id != "" {
+			account.AccountKey = HashKey(id)
+		}
+	}
+	return account, true
 }

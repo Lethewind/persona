@@ -191,7 +191,7 @@ func derivedQuotaPool(sel headroomSelection, now time.Time, p quotaroute.Params)
 		}
 		// An account none of whose windows can be read says nothing, as it adds nothing to the earlier headroom.
 		if len(windows) > 0 {
-			accounts = append(accounts, quotaroute.NewSourceAccount(a.Plan, windows))
+			accounts = append(accounts, quotaroute.NewSourceAccount(a.Plan, windows).WithCreditsAvailable(a.CreditsAvailable))
 		}
 	}
 	return quotaroute.Derive(sel.provider, accounts), matched > 0 && old == matched
