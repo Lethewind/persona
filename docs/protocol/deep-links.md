@@ -49,7 +49,7 @@ Query keys not listed for a row are dropped (not passed on, not acted on). Fragm
 | A computer subview | `/machines/<id>/<subview>` | `path` for files, `range` for monitoring, `mode=reclaim` for storage | native (`terminal`), web for others | in place | native (`terminal`), web for others |
 | Settings | `/settings` | `tab`, the tab's item key, `manager` | the matching page | in place | native |
 | An extension's page | `/extension/<extension>/<ui>` | `state` | native | in place | native |
-| A task report (card Markdown attachment) | `/report/<todo>/<report>` | `manager` | web card link | in place | web only (native destination tracked in #33238) |
+| A task report (card Markdown attachment) | `/report/<todo>/<report>` | `manager` | web card link | in place | native |
 | An extension's interactive terminal | `/extension/<extension>/terminal/<target>` | | web card | in place | web |
 
 On the web, a bare computer address opens Work. Existing links with a monitoring range

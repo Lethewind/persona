@@ -442,7 +442,8 @@ func (t *Tracker) Observe(obs TurnObservation) Result {
 		}
 	} else if !e.activeSignal.IsZero() && (hasDiff || hasMutating ||
 		(!protoErr && e.activeSignal == SignalProtocolError) ||
-		(!hasError && !toolLoop && e.activeSignal == SignalToolLoop)) {
+		(!hasError && !toolLoop && e.activeSignal == SignalToolLoop) ||
+		(!hasError && (!obs.actor.IsWorker() || obs.readOnly) && e.activeSignal == SignalZeroProgress)) {
 		e.activeSignal, e.activeReason, e.triggeredAt, e.noticeEmitted = SignalNone, "", time.Time{}, false
 	}
 

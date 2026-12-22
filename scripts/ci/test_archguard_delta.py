@@ -46,7 +46,7 @@ class DeltaTests(unittest.TestCase):
 
     def test_pass_runs_once_without_worktree(self):
         self.write("")
-        with mock.patch.object(subprocess, "run", wraps=subprocess.run) as run:
+        with mock.patch.object(delta, "run_command", wraps=delta.run_command) as run:
             with contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(0, delta.check(self.root, self.base))
             self.assertEqual(1, run.call_count)
@@ -55,7 +55,7 @@ class DeltaTests(unittest.TestCase):
     def test_identical_failure_warns_and_reruns_only_the_failed_subtest(self):
         self.write('t.Log("new context"); t.Error("Violated: existing")')
         self.file.write_text("\n" + self.file.read_text())  # Move the failing line.
-        with mock.patch.object(subprocess, "run", wraps=subprocess.run) as run:
+        with mock.patch.object(delta, "run_command", wraps=delta.run_command) as run:
             output = self.run_gate(0)
         commands = [call.args[0] for call in run.call_args_list if call.args[0][0] == "go"]
         self.assertEqual(2, len(commands))
@@ -280,13 +280,13 @@ class DeltaTests(unittest.TestCase):
         stdout = "\n".join(json.dumps(e) for e in events) + "\n"
 
         # Killed by signal (returncode < 0) must fail closed.
-        with mock.patch.object(delta.subprocess, "run") as run, contextlib.redirect_stderr(io.StringIO()):
+        with mock.patch.object(delta, "run_command") as run, contextlib.redirect_stderr(io.StringIO()):
             run.return_value = subprocess.CompletedProcess(["go", "test"], -signal.SIGTERM, stdout, "")
             with self.assertRaisesRegex(RuntimeError, r"terminated by signal"):
                 delta.failures(self.root, self.base, target=target)
 
         # Even if a wrapper turned signal termination into exit 1, unfinished package/test must fail closed.
-        with mock.patch.object(delta.subprocess, "run") as run, contextlib.redirect_stderr(io.StringIO()):
+        with mock.patch.object(delta, "run_command") as run, contextlib.redirect_stderr(io.StringIO()):
             run.return_value = subprocess.CompletedProcess(["go", "test"], 1, stdout, "")
             with self.assertRaisesRegex(RuntimeError, r"internal/p2.*TestP2"):
                 delta.failures(self.root, self.base, target=target)
@@ -330,7 +330,7 @@ class DeltaTests(unittest.TestCase):
                 return subprocess.CompletedProcess(cmd, 0, "TestA\n", "")
             return subprocess.CompletedProcess(cmd, 2, stdout, "")
 
-        with mock.patch.object(delta.subprocess, "run", side_effect=fake_fatal), contextlib.redirect_stderr(io.StringIO()):
+        with mock.patch.object(delta, "run_command", side_effect=fake_fatal), contextlib.redirect_stderr(io.StringIO()):
             with self.assertRaisesRegex(RuntimeError, r"outside any test"):
                 delta.failures(self.root, base_tm, target=target)
 

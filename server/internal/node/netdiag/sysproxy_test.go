@@ -53,7 +53,7 @@ func TestParseScutilProxyTopLevelAndPAC(t *testing.T) {
 	}
 }
 
-func TestFormatProxyURLValidation(t *testing.T) {
+func TestFormatProxyURLValidationBasic(t *testing.T) {
 	cases := []struct {
 		scheme, host, port, want string
 	}{
@@ -167,7 +167,7 @@ func TestParseShellProxyOutputFramed(t *testing.T) {
 	}
 }
 
-func TestValidateShellProxyURL(t *testing.T) {
+func TestValidateShellProxyURLBasic(t *testing.T) {
 	ok := []string{"http://proxy:8080", "socks5h://user:pass@host:1080", "host:3128", "https://host/"}
 	for _, in := range ok {
 		if ValidateShellProxyURL(in) == "" {
@@ -182,7 +182,7 @@ func TestValidateShellProxyURL(t *testing.T) {
 	}
 }
 
-func TestShellProxyTailBuffer(t *testing.T) {
+func TestShellProxyTailBufferSmallBuffer(t *testing.T) {
 	b := NewShellProxyTailBuffer(4)
 	if _, err := b.Write([]byte("abc")); err != nil {
 		t.Fatal(err)

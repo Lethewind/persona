@@ -552,3 +552,51 @@ func TestReviewRegressionsP1AndP2(t *testing.T) {
 		}
 	})
 }
+
+func TestZeroProgressClearsOnReadOnlyOrExemptRoleTransition(t *testing.T) {
+	now := time.Date(2026, 12, 20, 8, 0, 0, 0, time.UTC)
+
+	t.Run("plan_mode_clears_zero_progress_suppression_and_breaker", func(t *testing.T) {
+		tr := softfail.New(softfail.WithMode(softfail.ModeEnforce), softfail.WithClock(func() time.Time { return now }))
+		for i := range 4 {
+			tr.ObserveSession(proto.Session{
+				MachineID: "m1", SessionID: "s-mode", UpdatedAt: now.Add(time.Duration(i) * time.Second),
+			}, false, false, false, []proto.Item{foldEmptyItem("Read")}, false)
+		}
+		if !tr.IsSuppressed("m1", "s-mode") {
+			t.Fatal("expected enforce suppression after 4 zero-progress worker turns")
+		}
+
+		// Switching the session to plan (read-only) mode makes it exempt from SignalZeroProgress
+		// and must clear suppression and restore StateClosed even without diffs/edits.
+		r := tr.ObserveSession(proto.Session{
+			MachineID: "m1", SessionID: "s-mode", PermissionMode: proto.ModePlan, UpdatedAt: now.Add(10 * time.Second),
+		}, false, false, false, []proto.Item{foldEmptyItem("Read")}, false)
+		if r.Triggered() || r.SuppressAutoLoop() || tr.IsSuppressed("m1", "s-mode") {
+			t.Fatalf("plan mode transition must clear SignalZeroProgress suppression, got %+v (suppressed=%v)", r, tr.IsSuppressed("m1", "s-mode"))
+		}
+		if snaps := tr.BreakerSnapshots(now); len(snaps) != 1 || snaps[0].State() != breakerreg.StateClosed {
+			t.Fatalf("breaker after plan mode transition = %+v, want StateClosed", snaps)
+		}
+	})
+
+	t.Run("exempt_role_clears_zero_progress_suppression_and_breaker", func(t *testing.T) {
+		tr := softfail.New(softfail.WithMode(softfail.ModeEnforce), softfail.WithClock(func() time.Time { return now }))
+		for i := range 4 {
+			tr.Observe(softfail.NewTurnObservation("m1", "s-role", softfail.RoleWorker, false, []proto.Item{foldEmptyItem("Read")}, "", "", "").
+				WithTurnAt(now.Add(time.Duration(i) * time.Second)))
+		}
+		if !tr.IsSuppressed("m1", "s-role") {
+			t.Fatal("expected enforce suppression after 4 zero-progress worker turns")
+		}
+
+		r := tr.Observe(softfail.NewTurnObservation("m1", "s-role", softfail.RoleLeader, false, []proto.Item{foldEmptyItem("Read")}, "", "", "").
+			WithTurnAt(now.Add(10 * time.Second)))
+		if r.Triggered() || r.SuppressAutoLoop() || tr.IsSuppressed("m1", "s-role") {
+			t.Fatalf("exempt role transition must clear SignalZeroProgress suppression, got %+v (suppressed=%v)", r, tr.IsSuppressed("m1", "s-role"))
+		}
+		if snaps := tr.BreakerSnapshots(now); len(snaps) != 1 || snaps[0].State() != breakerreg.StateClosed {
+			t.Fatalf("breaker after exempt role transition = %+v, want StateClosed", snaps)
+		}
+	})
+}

@@ -23,10 +23,8 @@ func TestRequestEchoIsNotAnExtraAcceptanceCriterion(t *testing.T) {
 	view := formatOwnedTodo(copyTodoLocked(&original))
 	view.Supervision.State = reviewPending
 	view.Supervision.Criteria[0].State = "met"
-	if &view.Supervision.Reviews[0] != &original.Supervision.Reviews[0] {
-		t.Fatal("read copied immutable reviews")
-	}
-	got := withoutRequestEcho(view, brief)
+	view.Supervision.Reviews[0].Checks[0].Met = true // a read owns its copy of the review history
+	got := withoutRequestEcho(original, brief)
 	if len(got.Supervision.DoneWhen) != 1 || len(got.Supervision.Reviews[0].Checks) != 1 {
 		t.Fatalf("request rendered as criterion: %+v", got.Supervision)
 	}

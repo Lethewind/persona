@@ -752,7 +752,7 @@ func TestFeishuStatusListsTheChatsTheBotMaySendInto(t *testing.T) {
 	w.topicsOn(t, topicChat)
 	st := w.feishu(t, assistantwire.FeishuStatusGet, nil)
 	chats, _ := st["chats"].([]any)
-	if len(chats) != 2 || chats[0] != "oc_p2p" || chats[1] != topicChat {
+	if st["owner_chat_id"] != "oc_p2p" || len(chats) != 2 || chats[0] != "oc_p2p" || chats[1] != topicChat {
 		t.Fatalf("chats %v", st["chats"])
 	}
 	for _, c := range chats {

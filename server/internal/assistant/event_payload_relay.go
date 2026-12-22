@@ -4,9 +4,35 @@ import (
 	"context"
 	"slices"
 	"strings"
+	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/foldadapt"
 	"github.com/nwverse/persona/server/internal/prompts"
+	"github.com/nwverse/persona/server/internal/textfmt"
 )
+
+func (s *Service) relayCanExpandEvent(ctx context.Context, machine, to string) bool {
+	_, retain := s.store().(systemEventStore)
+	if !retain || !s.toolVisibilityDecision(ctx, machine, to, false).Allows(expandEventTool) {
+		return false
+	}
+	_, guest, err := s.guestOf(ctx, machine, to)
+	return err == nil && !guest
+}
+
+// A conversation_new start has no receiver ID yet. Any non-ordinary or session rule
+// keeps the opening inline, bounded by the normal relay budget.
+func (s *Service) conversationOpeningEvent(ctx context.Context, msg relayMsg) systemEvent {
+	event := s.relaySystemEvent(ctx, relayMsgID(relayNewKey, msg), msg)
+	policy, ready := s.toolVisibilityPolicies(ctx)
+	_, reserve := s.store().(systemEventLaunchStore)
+	_, read := s.store().(systemEventStore)
+	if !foldadapt.LaunchCanExpand(policy, ready, reserve, read, time.Now()) {
+		event.payload = textfmt.ClipBytes(event.payload, event.budget)
+		event.budget = len(event.payload)
+	}
+	return event
+}
 
 func (s *Service) budgetRelayEvent(ctx context.Context, machine, to, onceID string, msg relayMsg) (text string, spilled bool, err error) {
 	words := s.quoteWords(ctx, msg.Quote)
@@ -16,7 +42,15 @@ func (s *Service) budgetRelayEvent(ctx context.Context, machine, to, onceID stri
 	}
 	switch msg.Tool {
 	case "conversation_send", "conversation_new":
-		body, err := s.budgetSystemEvent(ctx, machine, to, s.relaySystemEvent(ctx, onceID, msg))
+		event := s.relaySystemEvent(ctx, onceID, msg)
+		if len(event.payload) <= event.budget {
+			return text, false, nil
+		}
+		if !s.relayCanExpandEvent(ctx, machine, to) {
+			msg.Text = textfmt.ClipBytes(msg.Text, event.budget)
+			return relayDeliveryText(msg, words), false, nil
+		}
+		body, err := s.budgetSystemEvent(ctx, machine, to, event)
 		if err != nil || body == msg.Text {
 			return text, false, err
 		}
@@ -62,6 +96,9 @@ func (s *Service) budgetSupervisionEvent(ctx context.Context, machine, to, onceI
 	if msg.ReportKind == upReportQuestion || msg.ReportKind == upReportBlocked || slices.ContainsFunc(signals, supervisionEventActionable) ||
 		!known && msg.ReportKind == "" {
 		return text, false, nil
+	}
+	if !s.relayCanExpandEvent(ctx, machine, to) {
+		return textfmt.ClipBytes(text, budget), false, nil
 	}
 	title, link, status := msg.Title, "", msg.ReportKind
 	if len(signals) == 1 {

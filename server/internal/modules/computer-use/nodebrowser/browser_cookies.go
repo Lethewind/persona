@@ -247,6 +247,9 @@ func cookiesCall(ctx context.Context, set []proto.BrowserCookie, clear []string,
 
 // browserCookies answers browser.cookies.list / .import / .clear.
 func browserCookies(ctx context.Context, method string, params json.RawMessage) (*proto.BrowserCookies, error) {
+	if browserOS == "linux" {
+		return cdpBrowserCookies(ctx, method, params)
+	}
 	var p struct {
 		Cookies []proto.BrowserCookie `json:"cookies"`
 		Sites   []string              `json:"sites"`
@@ -272,4 +275,54 @@ func browserCookies(ctx context.Context, method string, params json.RawMessage) 
 		return cookiesCall(ctx, nil, p.Sites, p.All)
 	}
 	return nil, fmt.Errorf("unknown method %s", method)
+}
+
+// cookieExportScript reads only cookies belonging to sites from ego's profile and closes its task space.
+func cookieExportScript(sites []string) string {
+	if sites == nil {
+		sites = []string{}
+	}
+	sitesJSON, _ := json.Marshal(sites)
+	var b strings.Builder
+	b.WriteString("const task = await taskSpace(" + jsString(cookieSpace) + ");\n")
+	b.WriteString("const page = task.page(\"p1\");\n")
+	b.WriteString("const __r = {};\n")
+	b.WriteString("try {\n")
+	b.WriteString("  const sites = " + string(sitesJSON) + " || [];\n")
+	b.WriteString("  const match = (d) => { d = String(d || \"\").replace(/^\\./, \"\").toLowerCase(); return sites.some((s) => d === s || d.endsWith(\".\" + s)); };\n")
+	b.WriteString("  const r = await page.cdp(\"Network.getAllCookies\", {});\n")
+	b.WriteString("  const list = ((r && r.cookies) || []).filter((c) => c && typeof c.domain === \"string\" && c.domain && match(c.domain));\n")
+	b.WriteString("  __r.cookies = list.map((c) => ({ name: c.name || \"\", value: typeof c.value === \"string\" ? c.value : \"\", domain: c.domain, path: c.path || \"/\", expires: typeof c.expires === \"number\" ? c.expires : 0, session: !!c.session, secure: !!c.secure, httpOnly: !!c.httpOnly, sameSite: typeof c.sameSite === \"string\" ? c.sameSite : \"\" }));\n")
+	b.WriteString("} catch (e) { __r.error = String(e && e.message || e); __r.code = e && e.code; }\n")
+	b.WriteString("try { await task.finish({ keep: [] }); } catch (e) {}\n")
+	b.WriteString("console.log(" + jsString(cookieMark) + " + JSON.stringify(__r));\n")
+	return b.String()
+}
+
+func egoBrowserCookiesExport(ctx context.Context, sites []string) (*proto.BrowserCookieExport, error) {
+	regSites := make([]string, 0, len(sites))
+	for _, s := range sites {
+		if reg := siteOf(s); reg != "" {
+			regSites = append(regSites, reg)
+		}
+	}
+	r, err := runEgo(ctx, cookieExportScript(regSites), cookieMark)
+	if err != nil {
+		return nil, err
+	}
+	if raw, ok := r["error"]; ok {
+		var msg, code string
+		_ = json.Unmarshal(raw, &msg)
+		_ = json.Unmarshal(r["code"], &code)
+		if code == "EGO_TASK_SPACE_USER_IN_CONTROL" || strings.Contains(msg, "USER_IN_CONTROL") {
+			return nil, errors.New("你正在 ego 里接管 Persona 的任务空间：先交还，再同步")
+		}
+		cookieLog("browser cookies export: ego script failed: %s", nodekit.OneLine(msg, 2))
+		return nil, errors.New(cookiesUnreadable)
+	}
+	var all []cdpFullCookie
+	_ = json.Unmarshal(r["cookies"], &all)
+	return &proto.BrowserCookieExport{
+		Cookies: filterExportCookies(all, sites, time.Now()),
+	}, nil
 }

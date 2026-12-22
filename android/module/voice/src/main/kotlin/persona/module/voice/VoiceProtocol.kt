@@ -2,11 +2,13 @@ package persona.module.voice
 
 import persona.core.contracts.JsonCodec
 import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 import kotlin.math.sqrt
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.longOrNull
@@ -37,7 +39,8 @@ internal sealed interface VoiceEvent {
     data class Avatar(val status: VoiceAvatarStatus) : VoiceEvent
 
     /** Explicit model reply boundary (`start` or `end`) on protocol 2 calls (docs/assistant/voice.md §3.3). */
-    data class Reply(val started: Boolean) : VoiceEvent
+    /** A reply begins or ends; [id] with the `playout` feature (#33179): the reply the app's [playoutFrame] names. */
+    data class Reply(val started: Boolean, val id: Int? = null) : VoiceEvent
 
     /** Something went wrong; after a [fatal] one the extension closes the socket. */
     data class Error(val message: String?, val fatal: Boolean) : VoiceEvent
@@ -63,10 +66,13 @@ internal sealed interface VoiceEvent {
                 )
                 "clear" -> Clear(gen("gen"))
                 "avatar" -> VoiceAvatarStatus.parse(frame)?.let(::Avatar)
-                "reply" -> when (string("state")) {
-                    "start" -> Reply(started = true)
-                    "end" -> Reply(started = false)
-                    else -> null
+                "reply" -> {
+                    val id = (frame["id"] as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull?.takeIf { it > 0 }
+                    when (string("state")) {
+                        "start" -> Reply(started = true, id = id)
+                        "end" -> Reply(started = false, id = id)
+                        else -> null
+                    }
                 }
                 "transcript" -> Transcript(
                     id = string("id") ?: return null,
@@ -112,9 +118,11 @@ internal fun List<Line>.with(t: VoiceEvent.Transcript): List<Line> {
 }
 
 /**
- * The first frame on the socket; model and voice only when chosen (else the extension's own).
- * When [protocol] >= 2 and [target] is non-null, sends protocol 2 with `target` and optional `avatar` codec offer;
- * otherwise sends the protocol 1 frame unchanged.
+ * The first frame on the socket, and again after every reconnect; model and voice only when chosen (else the
+ * extension's own). When [protocol] >= 2 and [target] is non-null, sends protocol 2 with `target`, optional `avatar`
+ * codec offer and, on a reconnect, the call's captions so far as `history` (at most [HistoryLines]); otherwise the
+ * protocol 1 frame. [echoCancellation] is said only once known (the microphone opens at `ready`, so from the first
+ * reconnect on): absent is "not said" to the extension, never "off".
  */
 internal fun startFrame(
     voice: String?,
@@ -122,6 +130,8 @@ internal fun startFrame(
     protocol: Int = 1,
     target: VoiceTarget? = null,
     avatar: VoiceAvatarOffer? = null,
+    echoCancellation: Boolean? = null,
+    history: List<Line> = emptyList(),
 ): String = buildJsonObject {
     put("type", "start")
     if (protocol >= 2 && target != null) {
@@ -131,9 +141,33 @@ internal fun startFrame(
             put("session_id", target.sessionId)
         })
         if (avatar != null) put("avatar", avatar.toJson())
+        val said = history.filter { it.text.isNotBlank() }.takeLast(HistoryLines)
+        if (said.isNotEmpty()) {
+            put("history", buildJsonArray {
+                said.forEach { line ->
+                    add(buildJsonObject {
+                        put("role", if (line.user) "user" else "assistant")
+                        put("text", line.text)
+                    })
+                }
+            })
+        }
     }
     if (!model.isNullOrEmpty()) put("model", model)
     if (!voice.isNullOrEmpty()) put("voice", voice)
+    if (echoCancellation != null) put("echo_cancellation", echoCancellation)
+}.toString()
+
+/** How many of the call's captions a reconnect hands back (`history`), as the web and Apple clients do. */
+internal const val HistoryLines = 40
+
+/**
+ * Tells the extension (protocol 2) whether the microphone records with echo cancellation, once the audio has started
+ * (docs/assistant/voice.md "audio_capabilities", #33179): with it on the extension cuts in sooner.
+ */
+internal fun audioCapabilitiesFrame(echoCancellation: Boolean): String = buildJsonObject {
+    put("type", "audio_capabilities")
+    put("echo_cancellation", echoCancellation)
 }.toString()
 
 /** Tells the extension whether this device is currently displaying the avatar's video (docs/assistant/voice.md §5.13). */
@@ -144,6 +178,56 @@ internal fun avatarViewFrame(on: Boolean): String = buildJsonObject {
 
 /** Stops the answer being said, the same as talking over it. */
 internal const val InterruptFrame = """{"type":"interrupt"}"""
+
+/** `reply` frames carry an id and the app reports what it played of each reply (#33179, docs/assistant/voice.md 3.2). */
+internal const val PlayoutFeature = "playout"
+
+/** What the speaker played of reply [replyId], in milliseconds (`playout`). */
+internal fun playoutFrame(replyId: Int, playedMs: Long): String = buildJsonObject {
+    put("type", "playout")
+    put("reply_id", replyId)
+    put("played_ms", playedMs)
+}.toString()
+
+/**
+ * What the speaker has actually played of the reply arriving now (`playout`, #33179): the audio received since its
+ * `reply{start, id}` less what is still queued or in the player ([VoiceAudio.pending]). What is left of the reply before
+ * it plays first, so it counts as none of this one's. A report goes only when the position moved (or when forced: before
+ * an interrupt or a clear), never for a reply without an id, nor after [reset].
+ */
+internal class VoicePlayoutReport {
+    private var replyId: Int? = null
+    private var receivedSeconds = 0.0
+    private var lastMs: Long? = null
+
+    val active: Boolean get() = replyId != null
+
+    /** A `reply{start}` with [id] (null: an extension without `playout`, or a call with the avatar: nothing reported). */
+    fun begin(id: Int?) {
+        reset()
+        replyId = id
+    }
+
+    /** [seconds] of the reply's voice went to the player. */
+    fun add(seconds: Double) {
+        if (replyId != null && seconds > 0) receivedSeconds += seconds
+    }
+
+    /** The frame to send now with [pendingSeconds] still to be heard; null without a reply or when nothing moved. */
+    fun report(pendingSeconds: Double, force: Boolean = false): String? {
+        val id = replyId ?: return null
+        val played = ((receivedSeconds - pendingSeconds.coerceAtLeast(0.0)) * 1000).roundToLong().coerceAtLeast(0L)
+        if (!force && played == lastMs) return null
+        lastMs = played
+        return playoutFrame(id, played)
+    }
+
+    fun reset() {
+        replyId = null
+        receivedSeconds = 0.0
+        lastMs = null
+    }
+}
 
 /**
  * The tools the extension has open, in the order they started. Several can run at once (a quick lookup while something

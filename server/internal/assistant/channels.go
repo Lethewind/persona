@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/channelpace"
 	"github.com/nwverse/persona/server/internal/assistant/channelroute"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/channel"
@@ -61,7 +62,7 @@ type channelsBook struct {
 	// Take it before mu, which transport callbacks and channel bookkeeping can acquire independently.
 	routingMu sync.Mutex
 	mu        sync.Mutex
-	bindings  threadBindingIndex
+	bindings  channelpace.BindingQueue
 	// Load pending receipts before admitting new traffic so alias joins and pruning
 	// see the same queues after a restart.
 	admissionsLoaded bool

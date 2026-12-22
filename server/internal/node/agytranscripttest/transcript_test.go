@@ -1,34 +1,21 @@
 package agytranscripttest_test
 
 import (
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/node"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 func TestAgyDirectReadMapsPlannerErrorsAndPersistedPromptNotices(t *testing.T) {
-	dir, err := os.MkdirTemp("/tmp", "agy-tt-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	t.Setenv("HOME", dir)
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, "xdg"))
-	t.Setenv("PERSONA_HOME", dir)
-	t.Setenv("HERDR_SOCKET_PATH", filepath.Join(dir, "herdr.sock"))
-	agyDir := filepath.Join(dir, "agy")
-	t.Setenv("ANTIGRAVITY_CLI_CONFIG_DIR", agyDir)
+	home := newAgyFixtureHome(t, "agy")
+	agyDir := home.agyDir
 
 	const rawID = "44444444-5555-4666-8777-888888888888"
 	const sid = "agy-" + rawID
@@ -69,56 +56,8 @@ func TestAgyDirectReadMapsPlannerErrorsAndPersistedPromptNotices(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	host, err := node.New("test")
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(t.Context())
-	device, manager := net.Pipe()
-	peer := rpc.New("fixture-manager", manager)
-	peer.OnRequest = func(_ context.Context, method string, _ json.RawMessage) (any, error) {
-		if method == "state.load" {
-			return map[string]any{"sessions": map[string]any{}}, nil
-		}
-		return struct{}{}, nil
-	}
-	nodeDone := make(chan error, 1)
-	go func() { nodeDone <- host.Serve(ctx, device, device, nil) }()
-	go func() { _ = peer.Serve(ctx, manager) }()
-	t.Cleanup(func() {
-		cancel()
-		_ = manager.Close()
-		_ = device.Close()
-		select {
-		case <-nodeDone:
-		case <-time.After(5 * time.Second):
-			t.Error("fixture Node did not stop")
-		}
-	})
-	call := func(method string, params, out any) error {
-		callCtx, stop := context.WithTimeout(ctx, 10*time.Second)
-		defer stop()
-		return peer.Call(callCtx, method, params, out)
-	}
-	deadline := time.Now().Add(5 * time.Second)
-	ticker := time.NewTicker(10 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		var info struct{}
-		err := call("node.info", struct{}{}, &info)
-		if err == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			select {
-			case doneErr := <-nodeDone:
-				t.Fatalf("node RPC did not become ready: %v (serve exited: %v)", err, doneErr)
-			default:
-			}
-			t.Fatalf("node RPC did not become ready: %v", err)
-		}
-		<-ticker.C
-	}
+	rpc := startNodeRPC(t, nodeRPCOptions{})
+	call := rpc.call
 
 	var page struct {
 		Items []proto.Item `json:"items"`

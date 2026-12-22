@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/prompts"
+	"github.com/nwverse/persona/server/internal/sessionexec/assistant"
 )
 
 // The words a block tells a section's rows with (prompts/assistant/turn_context.md), as a reader of the block meets them.
@@ -77,7 +78,7 @@ func readBlock(t *testing.T, view map[string]string, block string) map[string]st
 			view[name] = readInline(t, old, rows, inline, block)
 			continue
 		}
-		id := rowIDs[name]
+		id := assistant.RowID(name)
 		if !had || id == nil {
 			t.Fatalf("%q is told by its rows and the conversation has no such rows:\n%s", name, block)
 		}
@@ -194,9 +195,8 @@ func readInline(t *testing.T, old string, rows []string, id func(string) string,
 	return head + "：" + strings.Join(out, "；")
 }
 
-// sameAsSnapshot compares every section except the deliberately compact open to-do index: after a full block its
-// unchanged items are available through todo_list, not held by the conversation. Focused index tests assert its
-// changed ids and total directly.
+// sameAsSnapshot compares every section except the deliberately compact open to-do index: a full block leaves its
+// unchanged items to todo_list. Focused index tests assert the changed ids and total directly.
 func sameAsSnapshot(t *testing.T, view map[string]string, snapshot, block string) {
 	t.Helper()
 	left := maps.Clone(view)
@@ -211,7 +211,7 @@ func sameAsSnapshot(t *testing.T, view map[string]string, snapshot, block string
 		got, have := sectionRows(text)
 		slices.Sort(rows)
 		slices.Sort(have)
-		if rowIDs[s.key] == nil || want != got || !slices.Equal(rows, have) {
+		if assistant.RowID(s.key) == nil || want != got || !slices.Equal(rows, have) {
 			t.Fatalf("got %q, want %q after block:\n%s", text, s.text, block)
 		}
 	}

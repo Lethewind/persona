@@ -19,7 +19,13 @@ import {
   type ReviewInviteSummary,
 } from "./review-client";
 import { matchReviewSnapshotForFile } from "./review-file-match";
-import { refreshReviewsUnread, resetReviewsUnreadForTest, sumUnreadReviewComments } from "./review-unread";
+import {
+  refreshReviewsUnread,
+  resetReviewsUnreadForTest,
+  sumUnreadReviewComments,
+  useReviewSnapshots,
+  useReviewsUnread,
+} from "./review-unread";
 import ReviewShareDialog from "./ReviewShareDialog";
 
 function jsonResp(data: unknown, status = 200) {
@@ -742,5 +748,104 @@ describe("review snapshot assets & owner dialog", () => {
 
     await refreshReviewsUnread();
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("drops stale in-flight unread refreshes on sign-out and credential switch without leaking snapshots", async () => {
+    const sample = (id: string, unread: number) => ({
+      id,
+      token_preview: "ab…yz",
+      title: id,
+      has_passcode: false,
+      locked: false,
+      status: "active" as const,
+      expires_at: null,
+      revoked_at: null,
+      created_at: "2026-12-05T00:00:00Z",
+      updated_at: "2026-12-05T00:00:00Z",
+      comment_count: unread,
+      unread_comment_count: unread,
+      asset_count: 0,
+    });
+
+    const deferred = () => {
+      let resolve!: (res: Response) => void;
+      const promise = new Promise<Response>((r) => { resolve = r; });
+      return { promise, resolve };
+    };
+
+    const req1 = deferred();
+    const req2 = deferred();
+    const req3 = deferred();
+    const authHeaders: string[] = [];
+    const fetchMock = vi.fn<typeof fetch>((_url, init) => {
+      authHeaders.push(new Headers(init?.headers).get("Authorization") ?? "");
+      if (authHeaders.length === 1) return req1.promise;
+      if (authHeaders.length === 2) return req2.promise;
+      return req3.promise;
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    function Probe() {
+      const count = useReviewsUnread();
+      const list = useReviewSnapshots();
+      return createElement("div", { "data-probe": "" }, `${count}|${list.map((r) => r.id).join(",")}`);
+    }
+
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    try {
+      // Initial mount triggers fetch #1 for owner-token-1.
+      await act(async () => {
+        root.render(createElement(Probe));
+      });
+      expect(authHeaders).toEqual(["Bearer owner-token-1"]);
+
+      // Sign out while fetch #1 is still in flight; stale response must not repopulate cache.
+      await act(async () => {
+        setToken("");
+      });
+      await act(async () => {
+        req1.resolve(jsonResp({ reviews: [sample("rev-old", 3)] }));
+        await Promise.resolve();
+      });
+      expect(host.textContent).toBe("0|");
+
+      // Sign in as owner-token-1 and start fetch #2, then switch to owner-token-2 while #2 is in flight.
+      await act(async () => {
+        setToken("owner-token-1");
+        void refreshReviewsUnread();
+      });
+      expect(authHeaders).toEqual(["Bearer owner-token-1", "Bearer owner-token-1"]);
+
+      await act(async () => {
+        setToken("owner-token-2");
+        void refreshReviewsUnread();
+      });
+      // New credential must issue its own request instead of joining owner-token-1's in-flight promise.
+      expect(authHeaders).toEqual(["Bearer owner-token-1", "Bearer owner-token-1", "Bearer owner-token-2"]);
+
+      await act(async () => {
+        req3.resolve(jsonResp({ reviews: [sample("rev-new", 1)] }));
+        await Promise.resolve();
+      });
+      expect(host.textContent).toBe("1|rev-new");
+
+      // Stale fetch #2 from owner-token-1 resolves later and must be ignored.
+      await act(async () => {
+        req2.resolve(jsonResp({ reviews: [sample("rev-stale", 9)] }));
+        await Promise.resolve();
+      });
+      expect(host.textContent).toBe("1|rev-new");
+
+      // Signing out immediately clears cached snapshots and unread count.
+      await act(async () => {
+        setToken("");
+      });
+      expect(host.textContent).toBe("0|");
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+    }
   });
 });

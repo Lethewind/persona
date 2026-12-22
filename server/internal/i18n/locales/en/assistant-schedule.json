@@ -124,7 +124,7 @@
   "unknown_space": "That space is not available for tasks. Choose another space or none.",
   "bad_topic_policy": "Choose whether each run starts a new conversation or continues the same one.",
   "space_owner_only": "Only you can move a task into or out of a space, from the app.",
-  "bad_delivery": "Delivery must name channel \"feishu\" with a valid chat_id and thread_id.",
+  "bad_delivery": "Use channel \"feishu\" and a valid group chat_id. If you specify a thread_id, it must be valid.",
   "bad_push": "Unknown “Push when done” value {push} (\"\" every run / \"asked\" only when it alerts)",
   "push_null": "“Push when done” can’t be null (\"\" every run / \"asked\" only when it alerts)",
   "push_not_string": "“Push when done” must be a string: {error}",

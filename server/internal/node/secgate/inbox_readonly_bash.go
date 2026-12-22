@@ -2,8 +2,8 @@
 // (W8-2b-1, Refs #33387). The four fail-closed layers moved here from the node root's
 // inbox_readonly_bash.go; the node root keeps a thin *Node adapter that supplies the
 // strongly typed InboxBashHost port and the pre-judged InboxGateVerdict. secgate never
-// imports internal/node or internal/larkgate, so the Lark verdict is precomputed by the
-// root and handed in as values.
+// imports the internal/node root package or larkgate, so the Lark verdict is precomputed
+// by the root and handed in as values.
 package secgate
 
 import (

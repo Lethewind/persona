@@ -1,3 +1,5 @@
+//go:build !hub_shard || hub_push
+
 package hub
 
 import (
@@ -101,17 +103,12 @@ func TestPushGradingP1MergesOnlyCompatibleSources(t *testing.T) {
 // the newly held card still has its session; no goroutine or timing guess is needed to exercise that interleaving.
 func TestPushGradingCardSourcePresentWhenModeChangesDuringSend(t *testing.T) {
 	h, _ := gradingHub(t)
-	h.push.gradingMu.Lock()
-	enabled := false
-	h.push.gradingCached = &enabled
-	h.push.gradingCachedAt = h.push.now()
-	h.push.gradingMu.Unlock()
+	sw, _ := h.push.gradingRuntimes()
+	sw.Override(false, false)
 
 	ix := proto.Interaction{ID: "ix_toggle", MachineID: "m1", SessionID: "s1", Kind: proto.IxPermission, Summary: "git push"}
 	build := func(l i18n.Lang) map[string]any {
-		h.push.gradingMu.Lock()
-		enabled = true
-		h.push.gradingMu.Unlock()
+		sw.Override(true, false)
 		return interactionPayloadIn(l, ix, "box")
 	}
 	attempts := gradingAttempts(h)

@@ -1,5 +1,3 @@
-{{- $en := or (eq .Language "English") (eq .Language "en") -}}
-{{- $ja := or (eq .Language "日本語") (eq .Language "ja") -}}
-{{if or (eq .Language "English") (eq .Language "en")}}Unresolved follow-ups (estimate {{.Total}}). Check the original promises and records before acting. No new permission.{{else if or (eq .Language "日本語") (eq .Language "ja")}}未確認の約束（推定{{.Total}}件）。元の約束と記録を照合してください。新たな許可はありません。{{else}}未核销承诺（估计 {{.Total}} 项）。请核对原承诺及记录，不新增授权。{{end}}{{range $i,$id := .IDs}}
-- {{$id}}{{with index $.Labels $i}} {{if eq . "daily check"}}{{if $en}}daily check{{else if $ja}}毎日確認{{else}}每日核查{{end}}{{else if eq . "weekly check"}}{{if $en}}weekly check{{else if $ja}}毎週確認{{else}}每周核查{{end}}{{else if eq . "recurring check"}}{{if $en}}recurring check{{else if $ja}}定期確認{{else}}定期核查{{end}}{{else}}{{if $en}}follow-up{{else if $ja}}フォロー{{else}}跟进{{end}}{{end}}{{end}}{{end}}{{if gt .Total (len .IDs)}}
-{{if $en}}Only the first {{len .IDs}} references are shown.{{else if $ja}}先頭の{{len .IDs}}件のみ表示。{{else}}仅列前 {{len .IDs}} 条指纹。{{end}}{{end}}
+Unresolved follow-ups (estimate {{.Total}}). Check the original promises and records before acting. No new permission. Use {{outputLanguage .Language}} for user-facing text.{{range $i,$id := .IDs}}
+- {{$id}}{{with index $.Labels $i}} {{if eq . "daily check"}}daily check{{else if eq . "weekly check"}}weekly check{{else if eq . "recurring check"}}recurring check{{else}}follow-up{{end}}{{end}}{{end}}{{if gt .Total (len .IDs)}}
+Only the first {{len .IDs}} references are shown.{{end}}

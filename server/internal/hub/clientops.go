@@ -62,7 +62,7 @@ func (h *Hub) withClientOp(kind string, next http.HandlerFunc) http.HandlerFunc 
 			return
 		}
 		query := r.URL.Query()
-		managerBound := clientop.IsGroup(kind) || kind == "assistant_start"
+		managerBound := clientop.IsGroup(kind) || kind == "assistant_start" || kind == meetingJustMeOp || kind == meetingFollowupOp
 		if managerBound {
 			// Query credentials do not reach the manager (relayQuery); do not persist them in its receipt target.
 			query.Del("token")

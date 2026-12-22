@@ -348,6 +348,31 @@ class CompareTests(HelperTestCase):
         self.assertIn("UNKNOWN  scripts/tools test_thing.T.test_a: not compared: scripts/tools/test_thing.py does not "
                       "load at bbbbbbbbbb", self.out.getvalue())
 
+    def test_a_missing_test_class_at_the_base_is_unknown_not_new(self):
+        (self.root / "scripts/tools").mkdir(parents=True)
+        (self.root / "scripts/tools/test_thing.py").write_text("import unittest\n")
+        head_out = (
+            "FAIL: test_one (test_thing.NewTests.test_one)\n"
+            "FAIL: test_b (test_thing.T.test_b)\n"
+        )
+        step = self.step("FAIL", "scripts/tools", head_out, "python3", "-B", "-m", "unittest", "-q", "test_thing")
+
+        def answer(argv, cwd):
+            if "base" not in cwd.parts:
+                return 1, "FAIL: test_b (test_thing.T.test_b)\n"
+            return 1, "ERROR: NewTests (unittest.loader._FailedTest.NewTests)\n"
+
+        runner = FakeRunner(answer, files=("scripts/tools/test_thing.py",))
+        counts = self.comparison([step], runner).compare()
+        text = self.out.getvalue()
+        self.assertIn("UNKNOWN  scripts/tools test_thing.NewTests.test_one: not compared: bbbbbbbbbb (merge base with "
+                      "origin/main) has no test test_thing.NewTests.test_one", text)
+        self.assertIn("NEW      scripts/tools test_thing.T.test_b: passes at bbbbbbbbbb (merge base with origin/main) "
+                      "and fails again", text)
+        self.assertEqual((0, 1, 1), (counts["ALREADY"], counts["NEW"], counts["UNKNOWN"]))
+        self.assertEqual([["python3", "-B", "-m", "unittest", "-q", "test_thing.NewTests.test_one", "test_thing.T.test_b"],
+                          ["python3", "-B", "-m", "unittest", "-q", "test_thing.T.test_b"]], runner.commands())
+
     def test_a_partitioned_go_command_reruns_with_the_go_timeout_in_a_go_slot(self):
         (self.root / "server").mkdir(exist_ok=True)
         command = compare.Command("server", [*RUNNER, "go", "test", "-count=1", "./internal/assistant/..."],

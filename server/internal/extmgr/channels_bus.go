@@ -169,6 +169,7 @@ func (h *Manager) feishuCall(ctx context.Context, method string, params json.Raw
 		if set.Owner != nil {
 			st.Owner, st.PairedAt = set.Owner.OpenID, set.Owner.At
 			st.Chats = botSendChats(set)
+			st.OwnerChatID = assistantwire.FeishuChatID(set.Owner.ChatID)
 			st.HomeChat = set.homeChat()
 			for _, chat := range set.TopicChats {
 				if mode := chat.TodoMode.Effective(); mode != assistantwire.TopicAnswerOnly {

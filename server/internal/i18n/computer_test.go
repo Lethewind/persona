@@ -115,3 +115,58 @@ func TestLCUArchiveErrorsAreLocalized(t *testing.T) {
 		}
 	}
 }
+
+func TestBrowserLinuxCDPLocalization(t *testing.T) {
+	cases := []struct {
+		text, key string
+		args      Args
+	}{
+		{
+			"Linux Chromium CDP is not configured or has not reported ready yet. Set PERSONA_BROWSER_CDP_PORT or PERSONA_BROWSER_CDP_URL to a loopback Chromium endpoint and recheck.",
+			"rpc_linux_cdp_unconfigured",
+			nil,
+		},
+		{
+			"Local Chromium CDP at http://127.0.0.1:9222 is unreachable (connection refused). Start Chromium with --remote-debugging-port=9222 --remote-debugging-address=127.0.0.1 and recheck.",
+			"rpc_linux_cdp_unreachable",
+			Args{"url": "http://127.0.0.1:9222", "detail": "connection refused", "port": "9222"},
+		},
+		{
+			`Invalid Linux Chromium CDP configuration: loopback CDP URL only allows 127.0.0.1, localhost, or [::1] (got "192.0.2.9")`,
+			"rpc_linux_cdp_config",
+			Args{"detail": `loopback CDP URL only allows 127.0.0.1, localhost, or [::1] (got "192.0.2.9")`},
+		},
+		{
+			"Linux nodes use a local loopback Chromium CDP browser configured via PERSONA_BROWSER_CDP_PORT or PERSONA_BROWSER_CDP_URL, not ego lite installation",
+			"rpc_linux_cdp_lifecycle",
+			nil,
+		},
+	}
+	for _, tc := range cases {
+		raw := &proto.Browser{Backend: "cdp", Note: tc.text}
+		for _, lang := range []Lang{En, ZhHans, Ja} {
+			want := T(lang, "hub-browser."+tc.key, tc.args)
+			if got := ComputerText(lang, tc.text); got != want {
+				t.Errorf("%s %s ComputerText = %q, want %q", lang, tc.key, got, want)
+			}
+			status := BrowserStatus(lang, raw)
+			if status.Note != want {
+				t.Errorf("%s %s BrowserStatus.Note = %q, want %q", lang, tc.key, status.Note, want)
+			}
+		}
+		if got := BrowserStatus("", raw); got.Note != tc.text {
+			t.Errorf("%s empty lang changed canonical note: got %q, want %q", tc.key, got.Note, tc.text)
+		}
+		if raw.Note != tc.text {
+			t.Fatalf("%s mutated shared browser state", tc.key)
+		}
+	}
+	for _, lang := range []Lang{En, ZhHans, Ja} {
+		if got, want := Localize(ErrEnglish("hub-browser.err_linux_cdp_jobs"), lang), T(lang, "hub-browser.err_linux_cdp_jobs"); got != want {
+			t.Errorf("%s err_linux_cdp_jobs = %q, want %q", lang, got, want)
+		}
+	}
+	if got, want := Localize(ErrEnglish("hub-browser.err_linux_cdp_jobs"), ""), T(En, "hub-browser.err_linux_cdp_jobs"); got != want {
+		t.Errorf("legacy English err_linux_cdp_jobs = %q, want %q", got, want)
+	}
+}

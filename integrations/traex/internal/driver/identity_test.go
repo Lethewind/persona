@@ -74,3 +74,48 @@ func TestIdentityNativeSessionsUnowned(t *testing.T) {
 		t.Fatal("fresh identity must report native sessions unowned")
 	}
 }
+
+func TestIdentityRebindReplacesPriorAlias(t *testing.T) {
+	home := t.TempDir()
+	id := loadIdentity(home)
+	const threadID = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
+
+	id.Bind("node-old", threadID, true, ownedStarted)
+	id.Bind("node-new", threadID, true, ownedAdopted)
+
+	for i := 0; i < 64; i++ {
+		if got := id.ResolveNodeID(threadID); got != "node-new" {
+			t.Fatalf("iter %d: ResolveNodeID(%q) = %q, want %q", i, threadID, got, "node-new")
+		}
+	}
+
+	reloaded := loadIdentity(home)
+	for i := 0; i < 64; i++ {
+		if got := reloaded.ResolveNodeID(threadID); got != "node-new" {
+			t.Fatalf("reloaded iter %d: ResolveNodeID(%q) = %q, want %q", i, threadID, got, "node-new")
+		}
+	}
+	if got := reloaded.ResolveThread("node-new"); got != threadID {
+		t.Fatalf("reloaded ResolveThread(node-new) = %q, want %q", got, threadID)
+	}
+}
+
+func TestIdentityResolveNodeIDDeterministicOnLegacyDuplicateAliases(t *testing.T) {
+	home := t.TempDir()
+	const threadID = "ffffffff-ffff-4fff-8fff-ffffffffffff"
+	path := filepath.Join(home, identityFileName)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	legacy := `{"version":1,"aliases":{"node-b":"` + threadID + `","node-a":"` + threadID + `"}}`
+	if err := os.WriteFile(path, []byte(legacy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	reloaded := loadIdentity(home)
+	for i := 0; i < 64; i++ {
+		if got := reloaded.ResolveNodeID(threadID); got != "node-a" {
+			t.Fatalf("iter %d: ResolveNodeID(%q) = %q, want deterministic %q", i, threadID, got, "node-a")
+		}
+	}
+}

@@ -295,7 +295,6 @@ final class DemoModeTests: XCTestCase {
         let mail = text("下周的分享能不能提前到周二")
         for _ in 0..<3 where !(mail.exists && mail.isHittable) { app.swipeUp() }
         mail.tap()
-        expandSource()
         see(text("周四我临时要出差"), "the mail")
         shot("mail")
         back()

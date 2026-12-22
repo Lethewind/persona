@@ -149,6 +149,9 @@ type cardSourceCaptureHost struct {
 	sources []string
 }
 
+// PhysicalDeviceLayer is absent from this lightweight test host.
+func (cardSourceCaptureHost) PhysicalDeviceLayer() DeviceLayer { return nil }
+
 func (h *cardSourceCaptureHost) Push(ctx context.Context, n assistantwire.Notification) {
 	h.sources = append(h.sources, platform.CardSource(ctx))
 	h.Host.Push(ctx, n)

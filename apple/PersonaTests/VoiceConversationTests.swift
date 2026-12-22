@@ -271,6 +271,68 @@ struct VoiceConversationTests {
         #expect(call.phase == .live(.listening))
     }
 
+    // MARK: Playout reports (#33179)
+
+    private func playoutFrames(_ socket: FakeVoiceSocket) -> [[String: Any]] {
+        socket.frames.filter { ["playout", "interrupt"].contains($0["type"] as? String ?? "") }
+    }
+
+    /// With `playout`, what the speaker played of the reply goes to the extension while it plays, under the reply's id.
+    @Test func whatTheSpeakerPlayedIsReportedWhileTheReplyPlays() async {
+        let rig = VoiceRig()
+        let (call, socket) = await started(rig)
+        socket.ready(rig.key, playout: true)
+        socket.deliver(#"{"type":"reply","state":"start","id":3}"#)
+        socket.deliver(data: .pcm(24000)) // a second at 24 kHz
+        rig.audio.pending = 0.8
+        await rig.advance(0.5, sleepers: 3)
+        let sent = playoutFrames(socket)
+        #expect(sent.count == 1)
+        #expect(sent.first?["reply_id"] as? Int == 3)
+        #expect(sent.first?["played_ms"] as? Int == 200)
+        #expect(call.phase != .connecting)
+    }
+
+    /// Just before an interrupt the extension hears what was played of the reply it cuts off; nothing after it.
+    @Test func anInterruptSaysWhatWasHeardFirst() async {
+        let rig = VoiceRig()
+        let (call, socket) = await started(rig)
+        socket.ready(rig.key, playout: true)
+        socket.deliver(#"{"type":"reply","state":"start","id":4}"#)
+        socket.deliver(data: .pcm(24000))
+        rig.audio.pending = 0.75
+        call.interruptSpeech()
+        let sent = playoutFrames(socket)
+        #expect(sent.map { $0["type"] as? String } == ["playout", "interrupt"])
+        #expect(sent.first?["reply_id"] as? Int == 4)
+        #expect(sent.first?["played_ms"] as? Int == 250)
+        socket.deliver(#"{"type":"clear"}"#)
+        #expect(playoutFrames(socket).count == 2, "the cut reply is reported no more")
+    }
+
+    /// An extension without `playout`, a reply without an id, or an audio that measures nothing: no reports.
+    @Test func noPlayoutReportsWithoutTheFeature() async {
+        let rig = VoiceRig()
+        let (call, socket) = await live(rig)
+        socket.deliver(#"{"type":"reply","state":"start","id":5}"#)
+        socket.deliver(data: .pcm(24000))
+        rig.audio.pending = 0.5
+        call.interruptSpeech()
+        #expect(playoutFrames(socket).map { $0["type"] as? String } == ["interrupt"])
+    }
+
+    /// A reply without an id (an extension that lists `playout` but did not mark this one) is not reported either.
+    @Test func noPlayoutReportsForAReplyWithoutAnID() async {
+        let rig = VoiceRig()
+        let (call, socket) = await started(rig)
+        socket.ready(rig.key, playout: true)
+        socket.deliver(#"{"type":"reply","state":"start"}"#)
+        socket.deliver(data: .pcm(24000))
+        rig.audio.pending = 0.5
+        call.interruptSpeech()
+        #expect(playoutFrames(socket).map { $0["type"] as? String } == ["interrupt"])
+    }
+
     /// An extension from before `reply` (#14932) sends no edges: the audio is never told one, and plays as before.
     @Test func anExtensionWithoutReplyEdgesLeavesTheAudioToTheSilences() async {
         let rig = VoiceRig()
@@ -347,6 +409,22 @@ struct VoiceConversationTests {
         call.change(voice: "marin")
         #expect(rig.audio.startedLeads == [0, 0, 4], "back to the slow voice: its lead")
         #expect(rig.leads.level(group: rig.key.group, extensionID: "voice", voice: "cedar", now: rig.clock.now) == 0)
+        call.end(.user)
+    }
+
+    @Test func unmutingDoesNotResumeHearingAnOldPartialCaption() async {
+        let rig = VoiceRig()
+        let (call, socket) = await live(rig)
+        socket.deliver(#"{"type":"transcript","id":"u1","role":"user","text":"hello","final":false}"#)
+        #expect(call.phase == .live(.hearing))
+        call.muted = true
+        #expect(call.phase == .live(.listening))
+        socket.deliver(#"{"type":"transcript","id":"u1","role":"user","text":"hello again","final":false}"#)
+        call.muted = false
+        #expect(call.phase == .live(.listening))
+        #expect(call.captions.last?.text == "hello again")
+        socket.deliver(#"{"type":"transcript","id":"u2","role":"user","text":"next","final":false}"#)
+        #expect(call.phase == .live(.hearing))
         call.end(.user)
     }
 

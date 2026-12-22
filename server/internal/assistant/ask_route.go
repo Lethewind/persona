@@ -232,13 +232,51 @@ func terminalQuestion(ix proto.Interaction) bool {
 }
 
 // The owner's own cards by what they say (ownercard), and a node's shell card whose command only reads (shellread).
-func userApproval(ix proto.Interaction) string                     { return ownercard.Approval(ix) }
-func permissionClass(ix proto.Interaction) proto.DecisionClass     { return ownercard.PermissionClass(ix) }
-func readOnlyCommand(ix proto.Interaction) bool                    { return shellread.PermissionCard(ix) }
-func userScreen(ix proto.Interaction) string                       { return ownercard.Screen(ix) }
-func screenDecisionClass(ix proto.Interaction) proto.DecisionClass { return ownercard.ScreenClass(ix) }
-func supervisedScreen(ix proto.Interaction) bool                   { return ownercard.SupervisedScreen(ix) }
-func safeScreenDialog(ix proto.Interaction) bool                   { return ownercard.SafeScreenDialog(ix) }
+func userApproval(ix proto.Interaction) string                 { return ownercard.Approval(ix) }
+func permissionClass(ix proto.Interaction) proto.DecisionClass { return ownercard.PermissionClass(ix) }
+func readOnlyCommand(ix proto.Interaction) bool                { return shellread.PermissionCard(ix) }
+func userScreen(ix proto.Interaction) string                   { return ownercard.Screen(ix) }
+func supervisedScreen(ix proto.Interaction) bool               { return ownercard.SupervisedScreen(ix) }
+func safeScreenDialog(ix proto.Interaction) bool               { return ownercard.SafeScreenDialog(ix) }
+
+// screenTrustedStartup reports hub-verified startup trust for ix: the session already runs with
+// bypassPermissions enabled or inside a directory covered by tasks.trust.
+func (s *Service) screenTrustedStartup(ctx context.Context, ix proto.Interaction, live *proto.Session) bool {
+	if ix.Kind != proto.IxScreen || ix.MachineID == "" || ix.SessionID == "" {
+		return false
+	}
+	machine := s.canonical(ix.MachineID)
+	var sess proto.Session
+	hasSess := false
+	if live != nil {
+		sess, hasSess = *live, true
+	} else if c, ok := s.nodeSession(machine, ix.SessionID); ok {
+		sess, hasSess = c, true
+	} else if c, ok := s.session(ctx, machine, ix.SessionID); ok {
+		sess, hasSess = c, true
+	}
+	if hasSess && sess.PermissionMode == proto.ModeBypass {
+		return true
+	}
+	cwd := strings.TrimSpace(ix.Cwd)
+	if cwd == "" && hasSess {
+		cwd = strings.TrimSpace(sess.Cwd)
+	}
+	if cwd == "" {
+		return false
+	}
+	covered := s.trustCover(ctx)
+	return covered(trustFolderKey(PlanTask{Machine: machine, Cwd: cwd})) ||
+		covered(trustFolderKey(PlanTask{Machine: machine, Cwd: cwd, Readonly: true}))
+}
+
+func (s *Service) userScreenFor(ctx context.Context, ix proto.Interaction) string {
+	return ownercard.ScreenForTrusted(ix, s.screenTrustedStartup(ctx, ix, nil))
+}
+
+func (s *Service) screenDecisionClassFor(ctx context.Context, sess proto.Session, ix proto.Interaction) proto.DecisionClass {
+	return ownercard.ScreenClassForTrusted(ix, s.screenTrustedStartup(ctx, ix, &sess))
+}
 
 // dedicatedTaskWorkspaceCard resolves the Persona to-do owning the dedicated
 func (s *Service) dedicatedTaskWorkspaceCard(ctx context.Context, ix proto.Interaction) (Todo, bool) {

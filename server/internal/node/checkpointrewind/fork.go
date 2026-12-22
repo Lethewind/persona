@@ -39,7 +39,7 @@ func ForkToWorktree(ctx context.Context, p Port, session string, turn int64, cwd
 		cwd = p.SessionCwd(session)
 	}
 	if cwd == "" {
-		return res, errors.New("the session has no known folder")
+		return res, noFolder("the session has no known folder")
 	}
 	ctx, cancel := context.WithTimeout(ctx, forkTimeout)
 	defer cancel()
@@ -58,7 +58,7 @@ func ForkToWorktree(ctx context.Context, p Port, session string, turn int64, cwd
 	defer unlock()
 	refs, err := refsOf(ctx, p.Git, sourceRoot, session)
 	if err != nil {
-		return res, err
+		return res, unreadable(err)
 	}
 	var target *ref
 	for i := range refs {

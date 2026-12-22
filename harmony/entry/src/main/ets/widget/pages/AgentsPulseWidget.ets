@@ -1,3 +1,4 @@
+import { widgetRouteParams } from '../../core/CardRoutes';
 import { Tokens } from '../../design/Tokens';
 
 const cardStorage: LocalStorage = LocalStorage.getShared();
@@ -36,25 +37,21 @@ struct AgentsPulseWidget {
     postCardAction(this, {
       action: 'router',
       abilityName: 'EntryAbility',
-      params: {
-        personaWidgetDest: 'agents'
-      }
+      params: widgetRouteParams('AgentsPulseWidget', 'agents', this.topAgentProfile, this.topAgentManager)
+    });
+  }
+
+  private openSession(machine: string, session: string): void {
+    postCardAction(this, {
+      action: 'router',
+      abilityName: 'EntryAbility',
+      params: widgetRouteParams('AgentsPulseWidget', 'session', this.topAgentProfile, this.topAgentManager, '', machine, session)
     });
   }
 
   private openTopAgent(): void {
     if (this.swarmActiveCount === 1 && this.swarmMachine && this.swarmSession) {
-      const params: Record<string, Object> = {};
-      params['personaWidgetDest'] = 'session';
-      params['machine'] = this.swarmMachine;
-      params['session'] = this.swarmSession;
-      if (this.topAgentProfile) params['profile'] = this.topAgentProfile;
-      if (this.topAgentManager) params['manager'] = this.topAgentManager;
-      postCardAction(this, {
-        action: 'router',
-        abilityName: 'EntryAbility',
-        params: params
-      });
+      this.openSession(this.swarmMachine, this.swarmSession);
       return;
     }
     if (this.swarmActiveCount > 0) {
@@ -62,17 +59,7 @@ struct AgentsPulseWidget {
       return;
     }
     if (this.topAgentMachine && this.topAgentSession) {
-      const params: Record<string, Object> = {};
-      params['personaWidgetDest'] = 'session';
-      params['machine'] = this.topAgentMachine;
-      params['session'] = this.topAgentSession;
-      if (this.topAgentProfile) params['profile'] = this.topAgentProfile;
-      if (this.topAgentManager) params['manager'] = this.topAgentManager;
-      postCardAction(this, {
-        action: 'router',
-        abilityName: 'EntryAbility',
-        params: params
-      });
+      this.openSession(this.topAgentMachine, this.topAgentSession);
       return;
     }
     this.openAgents();

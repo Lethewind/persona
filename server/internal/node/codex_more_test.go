@@ -1,3 +1,5 @@
+//go:build !node_shard || node_codex
+
 package node
 
 import (
@@ -32,7 +34,9 @@ func TestCodexRemoteSharedNotifications(t *testing.T) {
 		{"thread/queue/changed", "", nil},
 		{"item/plan/delta", `,"itemId":"plan1","delta":"Plan"`, func(th remoteThread) bool { return th.partial == "Plan" }},
 		{"item/plan/delta", `,"itemId":"plan1","delta":" text"`, func(th remoteThread) bool { return th.partial == "Plan text" }},
-		{"turn/plan/updated", `,"plan":[{"step":"Verify","status":"inProgress"}]`, nil},
+		{"turn/plan/updated", `,"turnId":"t1","plan":[{"step":"Run tests","status":"inProgress"}]`, func(th remoteThread) bool {
+			return th.checklist.plan != nil && th.checklist.plan.Current == "Run tests"
+		}},
 		{"thread/closed", "", func(th remoteThread) bool {
 			return th.status == proto.StatusDone && th.turn == "" && th.partial == "" && th.buffer == nil
 		}},
@@ -162,6 +166,24 @@ func TestCodexStdioOpenRolloutIsVisibleButNeverWritable(t *testing.T) {
 	t.Fatal("open stdio rollout omitted")
 }
 
+func holdSyntheticRollout(t *testing.T, home string, lines []string) string {
+	t.Helper()
+	dir := filepath.Join(home, "sessions", "2026", "11", "02")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "rollout-synthetic-"+remoteRaw+".jsonl")
+	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { f.Close() })
+	return path
+}
+
 // 2026-11-02: a task at work in the Codex desktop App showed on the phone under "Idle Spaces". The App's own app-server
 // talks stdio, so node only sees which rollouts it holds open and called each unknown; the rollout says whether a
 // turn runs, even when one turn has written more than the tail node reads.
@@ -186,20 +208,8 @@ func TestCodexStdioOpenRolloutStatusFollowsItsTurn(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			n := remoteTestNode(t)
 			home := t.TempDir()
-			dir := filepath.Join(home, "sessions", "2026", "11", "02")
-			if err := os.MkdirAll(dir, 0700); err != nil {
-				t.Fatal(err)
-			}
 			lines := append([]string{`{"timestamp":"2026-01-01T00:00:00Z","type":"session_meta","payload":{"id":"` + remoteRaw + `","cwd":"/work"}}`}, c.events...)
-			path := filepath.Join(dir, "rollout-synthetic-"+remoteRaw+".jsonl")
-			if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0600); err != nil {
-				t.Fatal(err)
-			}
-			f, err := os.Open(path) // held open like the App's app-server holds it
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer f.Close()
+			path := holdSyntheticRollout(t, home, lines)
 			n.codices.scan = func() []codexProcess { return []codexProcess{{pid: os.Getpid(), home: home, endpoint: "stdio://"}} }
 			n.discoverCodex()
 			id := n.registerCodex(home, remoteRaw, path)
@@ -236,10 +246,6 @@ func TestCodexHeldOpenRolloutGoesOfflineWhenUntouched(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			n := remoteTestNode(t)
 			home := t.TempDir()
-			dir := filepath.Join(home, "sessions", "2026", "06", "13")
-			if err := os.MkdirAll(dir, 0700); err != nil {
-				t.Fatal(err)
-			}
 			at := time.Now().Add(-c.age).UTC()
 			stamp := func(d time.Duration) string { return at.Add(d).Format(time.RFC3339) }
 			lines := []string{
@@ -247,18 +253,10 @@ func TestCodexHeldOpenRolloutGoesOfflineWhenUntouched(t *testing.T) {
 				`{"timestamp":"` + stamp(-time.Second) + `","type":"event_msg","payload":{"type":"task_started"}}`,
 				`{"timestamp":"` + stamp(0) + `","type":"event_msg","payload":{"type":"task_complete"}}`,
 			}
-			path := filepath.Join(dir, "rollout-synthetic-"+remoteRaw+".jsonl")
-			if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0600); err != nil {
-				t.Fatal(err)
-			}
+			path := holdSyntheticRollout(t, home, lines)
 			if err := os.Chtimes(path, at, at); err != nil {
 				t.Fatal(err)
 			}
-			f, err := os.Open(path) // held open by the process
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer f.Close()
 			n.codices.scan = func() []codexProcess { return []codexProcess{{pid: os.Getpid(), home: home, endpoint: c.endpoint}} }
 			n.discoverCodex()
 			id := n.registerCodex(home, remoteRaw, path)
@@ -277,44 +275,46 @@ func TestCodexHeldOpenRolloutGoesOfflineWhenUntouched(t *testing.T) {
 
 // #2425: the process that held a rollout open went away: the next scan puts the session back to offline.
 func TestCodexRolloutNoLongerHeldGoesOffline(t *testing.T) {
-	n := remoteTestNode(t)
-	home := t.TempDir()
-	dir := filepath.Join(home, "sessions", "2026", "11", "05")
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(dir, "rollout-synthetic-"+remoteRaw+".jsonl")
-	if err := os.WriteFile(path, []byte(`{"timestamp":"2026-01-01T00:00:00Z","type":"session_meta","payload":{"id":"`+remoteRaw+`","cwd":"/work"}}`+"\n"+event("task_started")+"\n"+event("task_complete")+"\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f.Close()
-	held := true
-	n.codices.scan = func() []codexProcess {
-		if !held {
-			return nil
+	for _, want := range []string{proto.StatusDone, proto.StatusUnknown} {
+		n := remoteTestNode(t)
+		home := t.TempDir()
+		at := time.Now().UTC().Add(-time.Hour)
+		lines := []string{`{"timestamp":"2026-01-01T00:00:00Z","type":"session_meta","payload":{"id":"` + remoteRaw + `","cwd":"/work"}}`, `{"timestamp":"` + at.Format(time.RFC3339) + `","type":"event_msg","payload":{"type":"task_started"}}`}
+		if want == proto.StatusDone {
+			lines = append(lines, event("task_complete"))
 		}
-		return []codexProcess{{pid: os.Getpid(), home: home, endpoint: "stdio://"}}
-	}
-	status := func() string {
-		n.discoverCodex()
-		id := n.registerCodex(home, remoteRaw, path)
-		for _, s := range n.codexSessions(map[string]bool{}) {
-			if s.SessionID == id {
-				return s.Status
+		path := holdSyntheticRollout(t, home, lines)
+		if err := os.Chtimes(path, at, at); err != nil {
+			t.Fatal(err)
+		}
+		held, complete := true, true
+		n.codices.checked = func() ([]codexProcess, bool) {
+			if !held {
+				return nil, complete
 			}
+			return []codexProcess{{pid: os.Getpid(), home: home, endpoint: "stdio://"}}, complete
 		}
-		return "omitted"
-	}
-	if got := status(); got != proto.StatusDone {
-		t.Fatalf("held: %q", got)
-	}
-	held = false
-	if got := status(); got != proto.StatusOffline {
-		t.Fatalf("let go: %q", got)
+		status := func() string {
+			n.discoverCodex()
+			id := n.registerCodex(home, remoteRaw, path)
+			for _, s := range n.codexSessions(map[string]bool{}) {
+				if s.SessionID == id {
+					return s.Status
+				}
+			}
+			return "omitted"
+		}
+		if got := status(); got != want {
+			t.Fatalf("held: %q", got)
+		}
+		held, complete = false, false
+		if got := status(); got != want || !n.sessionListIncomplete(nil, true) || !n.codexLiveCannotQuit(n.registerCodex(home, remoteRaw, path)) {
+			t.Fatalf("partial discovery lost hold: %q", got)
+		}
+		complete = true
+		if got := status(); got != proto.StatusOffline || n.sessionListIncomplete(nil, true) {
+			t.Fatalf("let go: %q", got)
+		}
 	}
 }
 

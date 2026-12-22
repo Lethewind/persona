@@ -1,3 +1,5 @@
+//go:build !hub_shard || hub_push
+
 package hub
 
 import "testing"

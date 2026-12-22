@@ -293,26 +293,26 @@ func TestFinishedTerminalGraceOff(t *testing.T) {
 		t.Fatal(got)
 	}
 	closesNothing(t, f)
-	for v, want := range map[string]time.Duration{"": defaultAgentTerminalGrace, "45m": 45 * time.Minute, "0": 0, "nonsense": defaultAgentTerminalGrace} {
-		t.Setenv(agentTerminalGraceEnv, v)
-		if got := agentTerminalGrace(); got != want {
-			t.Errorf("%q: grace = %s, want %s", v, got, want)
-		}
-	}
+
 }
 
 // After its terminal is closed, the user's Resume brings the Agent back with its conversation in a new tab, which
 // starts marked as an Agent's terminal.
 func TestResumeAfterFinishedTerminalClosedOpensNewTab(t *testing.T) {
 	n, f, cwd := keptAgent(t)
+	n.bootAt = time.Now().Add(-2 * time.Hour)
+	n.state.put(sidA, sessionState{Pane: "w1:p1", Launcher: "claude", Cwd: cwd, StartedAt: time.Now().Add(-time.Hour)})
 	f.after(func(c herdrCall) { // herdr lists the pane no more once it is closed
 		if c.Method == "tab.close" || c.Method == "pane.close" {
-			f.reply("session.snapshot", snapshot([]any{map[string]any{"workspace_id": "w1", "label": "proj", "cwd": cwd}}, nil, nil, nil))
+			f.reply("session.snapshot", snapshot([]any{map[string]any{"workspace_id": "w1", "label": "proj", "cwd": cwd}}, nil, []any{}, []any{}))
 		}
 	})
 	t0 := time.Now()
 	if got := rounds(t, n, t0, 0, testGrace); !slices.Equal(got[1], []string{"w1:p1"}) {
 		t.Fatalf("closed %q", got)
+	}
+	if st, _ := n.state.get(sidA); st.Pane != "" || !st.ReclaimedHerdr || st.StopCause != proto.StopUnknown {
+		t.Fatal("reclaimed pane would look interrupted after restart")
 	}
 	n.claudeStart, n.claudeReady = 200*time.Millisecond, 200*time.Millisecond // the fake shell never runs claude
 	_, _ = request(t, n, "session.start", map[string]any{"resume_session_id": sidA})

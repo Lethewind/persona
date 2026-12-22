@@ -43,7 +43,7 @@ func (c *connector) request(ctx context.Context, method, path string, h http.Hea
 		if write && !c.canWrite(a) {
 			return 0, nil, errors.New("GitHub write permission unavailable")
 		}
-		code, headers, err := c.roundTrip(ctx, method, path, h, body, out, a.Token())
+		code, headers, err := c.roundTripFor(ctx, method, path, h, body, out, a.Generation(), a.Token())
 		if code != http.StatusUnauthorized {
 			if c.current().Generation() != a.Generation() {
 				return code, headers, gh.ErrAccountChanged
@@ -63,8 +63,13 @@ func (c *connector) canWrite(a gh.Account) bool {
 	return a.Known() && a.Generation() == c.acct.Generation() && gh.CanWrite(c.auth.Scopes, c.auth.ScopesKnown)
 }
 
-// roundTrip sends one request with tok and reads its answer (request).
+// roundTrip sends one request with tok under the current credential generation and reads its answer.
 func (c *connector) roundTrip(ctx context.Context, method, path string, hdr http.Header, body []byte, out any, tok string) (int, http.Header, error) {
+	return c.roundTripFor(ctx, method, path, hdr, body, out, c.current().Generation(), tok)
+}
+
+// roundTripFor sends one request with tok bound to credential generation gen and reads its answer.
+func (c *connector) roundTripFor(ctx context.Context, method, path string, hdr http.Header, body []byte, out any, gen uint64, tok string) (int, http.Header, error) {
 	resp, err := c.send(ctx, method, path, hdr, body, tok)
 	if err != nil {
 		return 0, nil, errors.New("GitHub request failed")
@@ -74,7 +79,7 @@ func (c *connector) roundTrip(ctx context.Context, method, path string, hdr http
 	if code == http.StatusUnauthorized {
 		return code, resp.Header, gh.ErrUnauthorized
 	}
-	c.noteRate(resp.Header)
+	c.noteRateFor(gen, resp.Header)
 	limit := int64(8 << 20)
 	if _, text := out.(*[]byte); text {
 		limit = 32 << 20 // a job's log, of which the end is kept
@@ -99,7 +104,7 @@ func (c *connector) roundTrip(ctx context.Context, method, path string, hdr http
 		err := fmt.Errorf("GitHub %s: %d %s", method, code, detail)
 		if code == http.StatusTooManyRequests || code == http.StatusForbidden {
 			// A secondary limit or the core quota holds for the whole token: whichever read runs into it pauses them all.
-			c.notePause(resp.Header, err)
+			c.notePauseFor(gen, resp.Header, err)
 		}
 		return code, resp.Header, err
 	}
@@ -137,10 +142,21 @@ func (c *connector) send(ctx context.Context, method, path string, hdr http.Head
 	return c.client.Do(req)
 }
 
+// clearRateStateLocked drops token-scoped quota and backoff state when credentials or accounts change. c.mu is held.
+func (c *connector) clearRateStateLocked() {
+	c.rateLow, c.searchLow = false, false
+	c.rateReset, c.searchReset, c.pausedUntil, c.backoffUntil = time.Time{}, time.Time{}, time.Time{}, time.Time{}
+	c.pauseStep = 0
+}
+
 // noteRate records how many requests GitHub still allows, per quota (X-RateLimit-Resource): the hour's core requests
 // (an answer without the header counts as core) or the search API's minute. Other quotas (graphql, code_search, ...)
 // are not tracked.
 func (c *connector) noteRate(h http.Header) {
+	c.noteRateFor(c.current().Generation(), h)
+}
+
+func (c *connector) noteRateFor(gen uint64, h http.Header) {
 	left, err1 := strconv.Atoi(h.Get("X-RateLimit-Remaining"))
 	limit, err2 := strconv.Atoi(h.Get("X-RateLimit-Limit"))
 	if err1 != nil || err2 != nil || limit <= 0 {
@@ -150,6 +166,9 @@ func (c *connector) noteRate(h http.Header) {
 	low, until := left*10 < limit, time.Unix(reset, 0)
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.acct.Generation() != gen {
+		return
+	}
 	switch h.Get("X-RateLimit-Resource") {
 	case "", "core":
 		c.rateLow, c.rateReset = low, until
@@ -175,6 +194,10 @@ var (
 // pause: noteRate keeps it apart. It only extends a pause, never shortens one; err is the request's error, h its
 // answer's headers.
 func (c *connector) notePause(h http.Header, err error) {
+	c.notePauseFor(c.current().Generation(), h, err)
+}
+
+func (c *connector) notePauseFor(gen uint64, h http.Header, err error) {
 	if !gh.RateLimited(h, err) {
 		return
 	}
@@ -193,6 +216,9 @@ func (c *connector) notePause(h http.Header, err error) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.acct.Generation() != gen {
+		return
+	}
 	if until.IsZero() {
 		if now.Before(c.pausedUntil) {
 			return // already paused: another read ran into the same limit

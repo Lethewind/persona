@@ -35,10 +35,15 @@ const attentionIdle = time.Hour
 // Clock is the mode as last read, and what wakes Loop: the state the root keeps in its Service (service.go's attention
 // field) and hands to New, so every Component made on it reads one cache. Its zero value is ready.
 type Clock struct {
+	// write makes a write one step (#37745): the store's write and the cache's refresh (gen, cached) happen under
+	// it, so the cache ends on what the store ends on, and Loop's end of a mode reads the store again under it. It
+	// is held across the store's I/O and taken before mu, never inside it: mu stays a leaf, and a reader, which
+	// takes mu alone, never waits for a writer.
+	write    sync.Mutex
 	mu       sync.Mutex
 	cached   *assistantwire.Attention
 	cachedAt time.Time
-	// gen counts putAttention's writes: a read that began before one does not cache what it read (it may be older
+	// gen counts the writes (storeAttention): a read that began before one does not cache what it read (it may be older
 	// than the write).
 	gen  uint64
 	wake chan struct{}
@@ -80,26 +85,36 @@ func (s *Component) attentionStored(ctx context.Context) assistantwire.Attention
 		c.mu.Unlock()
 		return a
 	}
+	c.mu.Unlock()
+	a, _ := s.attentionRead(ctx)
+	return a
+}
+
+// attentionRead is the mode read from the store, past the cache, and cached: normal before the user ever set one
+// (or for a mode this build does not know), and normal with the error when there is no store or it cannot be read.
+func (s *Component) attentionRead(ctx context.Context) (assistantwire.Attention, error) {
+	c := s.clock
+	c.mu.Lock()
 	gen := c.gen
 	c.mu.Unlock()
 	a := assistantwire.Attention{Mode: assistantwire.AttentionNormal}
 	st := s.host.Store()
 	if st == nil {
-		return a
+		return a, errAttentionStore
 	}
 	var stored assistantwire.Attention
 	found, err := st.Setting(ctx, attentionSettingsKey, &stored)
 	if err != nil {
-		return a
+		return a, err
 	}
 	if found && assistantwire.KnownAttentionMode(stored.Mode) {
 		a = stored
 	}
 	c.remember(gen, a)
-	return a
+	return a, nil
 }
 
-// remember caches a, read from the store when the write count was gen, unless putAttention wrote since: then what
+// remember caches a, read from the store when the write count was gen, unless a write was made since: then what
 // was read may be older than the cache, which the write already refreshed.
 func (c *Clock) remember(gen uint64, a assistantwire.Attention) {
 	c.mu.Lock()
@@ -202,11 +217,28 @@ func newAttention(set assistantwire.AttentionSet, by string, now time.Time, know
 }
 
 // putAttention stores a, refreshes the cache, wakes Loop to end it on time, and reports the new profile to the hub.
+// Writers take their turns (Clock.write), so of two at once the later one's mode is both stored and cached.
 func (s *Component) putAttention(ctx context.Context, a assistantwire.Attention) error {
 	if s.host.Store() == nil {
 		return errAttentionStore
 	}
-	if err := s.host.Store().PutSetting(ctx, attentionSettingsKey, a); err != nil {
+	s.clock.write.Lock()
+	err := s.storeAttention(ctx, a)
+	s.clock.write.Unlock()
+	if err != nil {
+		return err
+	}
+	s.attentionChanged()
+	return nil
+}
+
+// storeAttention stores a and refreshes the cache. The caller holds Clock.write.
+func (s *Component) storeAttention(ctx context.Context, a assistantwire.Attention) error {
+	st := s.host.Store()
+	if st == nil {
+		return errAttentionStore
+	}
+	if err := st.PutSetting(ctx, attentionSettingsKey, a); err != nil {
 		return err
 	}
 	c := s.clock
@@ -214,12 +246,17 @@ func (s *Component) putAttention(ctx context.Context, a assistantwire.Attention)
 	c.gen++
 	c.cached, c.cachedAt = &a, time.Now()
 	c.mu.Unlock()
+	return nil
+}
+
+// attentionChanged wakes Loop to end the mode just stored on time and reports the new profile to the hub. It is
+// called once Clock.write is released: the report reads the mode back and takes the root's own locks.
+func (s *Component) attentionChanged() {
 	select {
 	case s.attentionWake() <- struct{}{}:
 	default:
 	}
 	s.host.PublishSoon() // the hub's push filter reads the mode in the profile
-	return nil
 }
 
 var errAttentionStore = i18n.Err("assistant-attention.store")
@@ -252,15 +289,39 @@ func (c *Component) attentionDue(ctx context.Context) time.Time {
 	if stored.Mode == assistantwire.AttentionNormal || stored.Mode == "" {
 		return time.Time{}
 	}
-	now := c.attentionTime()
-	if stored.Effective(now).Active() {
+	if stored.Effective(c.attentionTime()).Active() {
 		return stored.Until
 	}
-	if err := c.putAttention(ctx, assistantwire.Attention{Mode: assistantwire.AttentionNormal, SetBy: assistantwire.AttentionBySystem,
-		SetAt: now.UTC()}); err != nil {
+	next, ended, err := c.endAttention(ctx)
+	if err != nil {
 		c.host.Logf("assistant: attention: back to normal: %v", err)
 	}
-	return time.Time{}
+	if ended {
+		c.attentionChanged()
+	}
+	return next
+}
+
+// endAttention stores normal (set by the system) when the stored mode's time is still over once this is the only
+// writer, and says whether it did. The mode attentionDue found over may have been replaced since it was read (the
+// user's PUT at the moment the old one ends): then nothing is written, and next is when the mode in force now ends
+// (zero: none in force). It reads the store itself, not the cache: under Clock.write that is exactly what the write
+// would replace, where the cache may be up to attentionCacheTTL behind a write made outside this Clock, and a
+// failed read is an error here, not a normal mode.
+func (s *Component) endAttention(ctx context.Context) (next time.Time, ended bool, err error) {
+	s.clock.write.Lock()
+	defer s.clock.write.Unlock()
+	stored, err := s.attentionRead(ctx)
+	if err != nil || stored.Mode == assistantwire.AttentionNormal {
+		return time.Time{}, false, err
+	}
+	now := s.attentionTime()
+	if stored.Effective(now).Active() {
+		return stored.Until, false, nil
+	}
+	err = s.storeAttention(ctx, assistantwire.Attention{Mode: assistantwire.AttentionNormal, SetBy: assistantwire.AttentionBySystem,
+		SetAt: now.UTC()})
+	return time.Time{}, err == nil, err
 }
 
 // ---- the apps' routes ----

@@ -9,7 +9,7 @@ import (
 // MCPToolSettings holds the effective saved preferences that affect MCP discovery.
 type MCPToolSettings struct {
 	toolFolding, loadAllTools, workGuide, dashboards          bool
-	ownerReplyApproval, waitUntil                             bool
+	ownerReplyApproval, waitUntil, externalDeploymentWaits    bool
 	machine, main, mainMachine, background, backgroundMachine string
 	leaders                                                   map[string]struct{}
 	toolStartup, toolDiscovery, skillSummary, skillItem       int
@@ -23,7 +23,7 @@ func (s MCPToolSettings) WithBudgets(toolStartup, toolDiscovery, skillSummary, s
 
 // NewMCPToolSettings applies the catalog defaults and captures the roles that can affect discovery.
 func NewMCPToolSettings(toolFolding, loadAllTools, workGuide, dashboards, ownerReplyApproval *bool,
-	waitUntil bool, machine, main, mainMachine, background, backgroundMachine string, leaders []string) MCPToolSettings {
+	waitUntil, externalDeploy bool, machine, main, mainMachine, background, backgroundMachine string, leaders []string) MCPToolSettings {
 	if main == "" {
 		mainMachine = ""
 	}
@@ -41,7 +41,8 @@ func NewMCPToolSettings(toolFolding, loadAllTools, workGuide, dashboards, ownerR
 		// resolution as Service.ToolFoldingOn so the default-on -> explicit-false rollback rotates the discovery cursor.
 		toolFolding: toolfold.ToolFoldingEnabled(toolFolding), loadAllTools: BoolOn(loadAllTools), workGuide: workGuide == nil || *workGuide,
 		dashboards: BoolOn(dashboards), ownerReplyApproval: BoolOn(ownerReplyApproval),
-		waitUntil: waitUntil, machine: machine, main: main, mainMachine: mainMachine,
+		waitUntil: waitUntil, externalDeploymentWaits: waitUntil && externalDeploy,
+		machine: machine, main: main, mainMachine: mainMachine,
 		background: background, backgroundMachine: backgroundMachine, leaders: leaderSet,
 	}
 }
@@ -50,7 +51,7 @@ func NewMCPToolSettings(toolFolding, loadAllTools, workGuide, dashboards, ownerR
 func (s MCPToolSettings) Changed(next MCPToolSettings) bool {
 	return s.toolFolding != next.toolFolding || s.loadAllTools != next.loadAllTools || s.workGuide != next.workGuide ||
 		s.dashboards != next.dashboards || s.ownerReplyApproval != next.ownerReplyApproval ||
-		s.waitUntil != next.waitUntil || s.machine != next.machine ||
+		s.waitUntil != next.waitUntil || s.externalDeploymentWaits != next.externalDeploymentWaits || s.machine != next.machine ||
 		s.main != next.main || s.mainMachine != next.mainMachine || s.background != next.background ||
 		s.backgroundMachine != next.backgroundMachine || !maps.Equal(s.leaders, next.leaders) ||
 		s.toolStartup != next.toolStartup || s.toolDiscovery != next.toolDiscovery ||

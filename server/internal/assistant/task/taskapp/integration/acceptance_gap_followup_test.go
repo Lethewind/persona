@@ -261,7 +261,7 @@ func TestAcceptanceGapFollowUpConvergence(t *testing.T) {
 				}
 			})
 
-			t.Run(policy+"/unrelated_closeout_still_refused", func(t *testing.T) {
+			t.Run(policy+"/unrelated_closeout_is_advisory", func(t *testing.T) {
 				fx := newDispositionFixture(t)
 				fx.setPolicy(policy)
 				const c1 = "代码合入主干"
@@ -285,8 +285,12 @@ func TestAcceptanceGapFollowUpConvergence(t *testing.T) {
 						{"criterion": c2, "met": false, "evidence": "Production canary validation is pending live release"},
 					},
 				})
-				if !res.IsError || !strings.Contains(toolResultText(res), "outstanding acceptance gap") {
-					t.Fatalf("unrelated closeout gap must still be refused, got result=%+v", res)
+				if res.IsError {
+					t.Fatalf("unrelated closeout wording must be advisory once the unmet check is disposed, got error: %s", toolResultText(res))
+				}
+				row, err := fx.store.GetTodo(t.Context(), "todo_parent")
+				if err != nil || row == nil || row.DoneAt == nil {
+					t.Fatalf("parent task was not closed: row=%+v err=%v", row, err)
 				}
 			})
 		}
@@ -343,11 +347,11 @@ func TestAcceptanceGapFollowUpConvergence(t *testing.T) {
 					"note":    "No follow-up: Production validation. Reason: owner retired this verification check.",
 					"checks": []map[string]any{
 						{"criterion": c1, "met": true, "evidence": "PR merged."},
-						{"criterion": c2, "met": true, "evidence": longEvidence},
+						{"criterion": c2, "met": false, "evidence": longEvidence},
 					},
 				})
 				if res.IsError {
-					t.Fatalf("expected No follow-up naming criterion to settle >300-rune evidence gap, got error: %s", toolResultText(res))
+					t.Fatalf("expected No follow-up naming criterion to settle unmet check with >300-rune evidence, got error: %s", toolResultText(res))
 				}
 				reviews := fx.savedReviews("todo_parent")
 				if len(reviews) == 0 || reviews[0].Checks[1].Evidence != longEvidence {
@@ -368,7 +372,7 @@ func TestAcceptanceGapFollowUpConvergence(t *testing.T) {
 					"note":    "No follow-up: PR merged to main. Reason: retired.",
 					"checks": []map[string]any{
 						{"criterion": c1, "met": true, "evidence": "PR merged."},
-						{"criterion": c2, "met": true, "evidence": longEvidence},
+						{"criterion": c2, "met": false, "evidence": longEvidence},
 					},
 				})
 				if !res.IsError || !strings.Contains(toolResultText(res), "outstanding acceptance gap") {
@@ -389,7 +393,7 @@ func TestAcceptanceGapFollowUpConvergence(t *testing.T) {
 					"note":    "No follow-up: Production validation.",
 					"checks": []map[string]any{
 						{"criterion": c1, "met": true, "evidence": "PR merged."},
-						{"criterion": c2, "met": true, "evidence": longEvidence},
+						{"criterion": c2, "met": false, "evidence": longEvidence},
 					},
 				})
 				if !res.IsError || !strings.Contains(toolResultText(res), "outstanding acceptance gap") {
@@ -443,7 +447,8 @@ func TestAcceptanceGapFollowUpConvergence(t *testing.T) {
 				fx := newDispositionFixture(t)
 				fx.setPolicy(policy)
 				const c1 = "Ship code fix"
-				fx.seedParentWithReport("todo_parent", "sess_parent", "Ship code fix and validate production", []string{c1}, closeoutReport("Missing", "Production validation on real release cluster"))
+				const c2 = "Production validation on real release cluster"
+				fx.seedParentWithReport("todo_parent", "sess_parent", "Ship code fix and validate production", []string{c1, c2}, closeoutReport("Missing", "Production validation on real release cluster"))
 				fx.seedTodo(db.TodoRow{
 					ID:     "todo_follow",
 					Title:  "Post-merge release follow-up",
@@ -461,6 +466,7 @@ func TestAcceptanceGapFollowUpConvergence(t *testing.T) {
 					"follow_up_todo_id": "todo_follow",
 					"checks": []map[string]any{
 						{"criterion": c1, "met": true, "evidence": "Unit tests passed."},
+						{"criterion": c2, "met": false, "evidence": "Not run on the release cluster."},
 					},
 				})
 				if !res.IsError || !strings.Contains(toolResultText(res), "outstanding acceptance gap") {
@@ -472,7 +478,8 @@ func TestAcceptanceGapFollowUpConvergence(t *testing.T) {
 				fx := newDispositionFixture(t)
 				fx.setPolicy(policy)
 				const c1 = "Ship code fix"
-				fx.seedParentWithReport("todo_parent", "sess_parent", "Ship code fix and validate production", []string{c1}, closeoutReport("Missing", "Database migration rollback drill"))
+				const c2 = "Database migration rollback drill"
+				fx.seedParentWithReport("todo_parent", "sess_parent", "Ship code fix and validate production", []string{c1, c2}, closeoutReport("Missing", "Database migration rollback drill"))
 				fx.seedTodo(db.TodoRow{
 					ID:     "todo_follow",
 					Title:  "Post-merge release follow-up",
@@ -489,6 +496,7 @@ func TestAcceptanceGapFollowUpConvergence(t *testing.T) {
 					"follow_up_todo_id": "todo_follow",
 					"checks": []map[string]any{
 						{"criterion": c1, "met": true, "evidence": "Unit tests passed."},
+						{"criterion": c2, "met": false, "evidence": "Not run."},
 					},
 				})
 				if !res.IsError || !strings.Contains(toolResultText(res), "outstanding acceptance gap") {

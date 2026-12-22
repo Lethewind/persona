@@ -22,6 +22,7 @@ type exportedAccount struct {
 // result contains plaintext secrets and must never be stored or logged.
 func EncodeTransfer(a MailAccount) ([]byte, error) {
 	a.Error = ""
+	a.WebURL = ""
 	return json.Marshal(exportedAccount{MailAccount: a, Password: a.Password, OAuth: a.OAuth})
 }
 
@@ -33,7 +34,7 @@ func DecodeTransfer(data []byte) (*MailAccount, error) {
 		return nil, errors.New("mail: the account to import is not valid JSON") // not err: it could quote the secrets
 	}
 	a := e.MailAccount
-	a.Password, a.OAuth, a.Error = e.Password, e.OAuth, ""
+	a.Password, a.OAuth, a.Error, a.WebURL = e.Password, e.OAuth, "", ""
 	a.ID, a.Email = MailAccountID(strings.TrimSpace(a.ID.String())), strings.TrimSpace(a.Email)
 	if a.ID == "" || a.Email == "" {
 		return nil, errors.New("mail: the account to import needs an id and an email")

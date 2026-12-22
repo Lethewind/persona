@@ -265,7 +265,7 @@ test('PhoneBackgroundActivity & AssistantCards wire prerequisite waiting state c
 
   assert.match(bgSrc, /dispatch\.prerequisites\./);
 
-  const cardsSrc = readFileSync(new URL('components/AssistantCards.ets', etsRoot), 'utf8');
+  const cardsSrc = readFileSync(new URL('components/AssistantPlanCard.ets', etsRoot), 'utf8');
   assert.match(cardsSrc, /resolveHandoffPrerequisites/);
   assert.match(cardsSrc, /planTaskPrerequisiteText/);
   assert.match(cardsSrc, /assistant\.plan\.task\.prerequisites\./);

@@ -86,19 +86,27 @@ func pastRetention(start, now time.Time, days int) bool {
 }
 
 func (s *Store) Recording(id string) (*Recording, bool) {
-	var r Recording
-	raw, err := s.recordingRead(id, "meta.json")
-	if err != nil || raw == nil || json.Unmarshal(raw, &r) != nil {
+	if s.recordingReadWait != nil {
+		s.recordingReadWait()
+	}
+	s.recFilesMu.RLock()
+	raw, err := s.recordingReadLocked(id, "meta.json")
+	if err != nil || raw == nil {
+		s.recFilesMu.RUnlock()
 		return nil, false
 	}
+	var r Recording
+	if json.Unmarshal(raw, &r) != nil {
+		s.recFilesMu.RUnlock()
+		return nil, false
+	}
+	m, merr := s.readMeetingViewLocked(id)
+	s.recFilesMu.RUnlock()
 	if r.Kind == RecordingDay && r.Chars > 0 && r.TextRev == 0 {
 		r.TextRev = 1 // a day recording's text stored without its count: what no recap or note read yet
 	}
 	r.Persisted = true
-	s.recFilesMu.RLock()
-	m, err := s.readMeeting(id)
-	s.recFilesMu.RUnlock()
-	if err != nil {
+	if merr != nil {
 		// Unreadable: as a room meeting whose role is off (it feeds nothing, takes no question), and private.
 		m = &Meeting{Room: &MeetingRoom{State: RoomNone}}
 	}

@@ -77,8 +77,15 @@ const OL_COMMAND_RE = /^ol\s+(GET|POST|PATCH|PUT|DELETE)\s+(\/\S*)/;
 function matchOlCommand(method: string, rawPath: string): string {
   const path = rawPath.replace(/\/+$/, '');
   if (method === 'POST' && path === '/calendar/events') return 'permission_calendar_event_add';
-  if (method === 'PATCH' && /^\/todos\/[^/]+$/.test(path)) return 'permission_todo_update';
-  if (method === 'POST' && path === '/todos') return 'permission_todo_create';
+  // Legacy wide to-do routes and the canonical Core Task / personal-module twins share the same
+  // owner permission title (#34278/#34745).
+  if (method === 'PATCH' && /^\/(?:todos|tasks)\/[^/]+$/.test(path)) return 'permission_todo_update';
+  if (method === 'DELETE' && /^\/(?:todos|tasks)\/[^/]+$/.test(path)) return 'permission_todo_update';
+  if (method === 'POST' && (path === '/todos' || path === '/tasks' || path === '/modules/personal-todos/items')) {
+    return 'permission_todo_create';
+  }
+  if (method === 'PATCH' && /^\/modules\/personal-todos\/items\/[^/]+$/.test(path)) return 'permission_todo_update';
+  if (method === 'DELETE' && /^\/modules\/personal-todos\/items\/[^/]+$/.test(path)) return 'permission_todo_update';
   if (method === 'POST' && /^\/conversations\/[^/]+\/messages$/.test(path)) return 'permission_message_send';
   return '';
 }

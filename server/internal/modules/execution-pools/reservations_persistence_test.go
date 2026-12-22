@@ -453,3 +453,56 @@ func TestPoolReservationsPersistFailureRollsBackMemoryClaim(t *testing.T) {
 	}
 	svc.releaseExecutionPoolSlot(rr.ReservationID)
 }
+
+func TestPoolReservationsSweepDeletesExpiredLocalRowAndKeepsRestoredReadOnly(t *testing.T) {
+	ps := newFakePersistentSettings()
+	ps.rows["restored-1"] = fakeReservationRow{
+		poolKey: "cap2", groupName: "pool:cap2", holder: "mgr-old", writerEpoch: 1, expiresAt: time.Now().Add(time.Hour),
+	}
+	h := newPersistentFakeHost(t, ps)
+	svc := New(h)
+	svc.reservationTTL = time.Hour
+	ctx := t.Context()
+	seedCappedPool(t, svc, "cap2", 2)
+
+	_, localID, err := svc.reserveExecutionPool(ctx, proto.ExecutionPoolResolveRequest{Pool: "cap2"}, i18n.En)
+	if err != nil || localID == "" {
+		t.Fatalf("local reserve: id=%q err=%v", localID, err)
+	}
+	if got := h.GroupClaims("pool:cap2"); got != 2 {
+		t.Fatalf("GroupClaims before sweep = %d, want 2", got)
+	}
+
+	// Simulate both rows passing expiresAt in the store before their AfterFunc timers fire.
+	past := time.Now().Add(-time.Minute)
+	ps.mu.Lock()
+	for k, row := range ps.rows {
+		row.expiresAt = past
+		ps.rows[k] = row
+	}
+	ps.mu.Unlock()
+
+	svc.sweepExpiredReservations(time.Now().Add(2 * time.Hour))
+
+	if got := h.GroupClaims("pool:cap2"); got != 0 {
+		t.Fatalf("GroupClaims after sweep = %d, want 0", got)
+	}
+	ps.mu.Lock()
+	dels := ps.deleteCalls
+	delExp := ps.deleteExpiredCalls
+	_, localStillPresent := ps.rows[string(localID)]
+	_, restoredStillPresent := ps.rows["restored-1"]
+	ps.mu.Unlock()
+	if dels != 0 {
+		t.Fatalf("sweep ran unconditional DeleteExecutionPoolReservation %d times, want 0", dels)
+	}
+	if delExp != 1 {
+		t.Fatalf("sweep ran DeleteExpiredExecutionPoolReservation %d times, want 1 (only for expired local row)", delExp)
+	}
+	if localStillPresent {
+		t.Fatalf("expired local reservation %q leaked in store after sweep", localID)
+	}
+	if !restoredStillPresent {
+		t.Fatal("restored reservation was deleted by sweep (must stay read-only)")
+	}
+}

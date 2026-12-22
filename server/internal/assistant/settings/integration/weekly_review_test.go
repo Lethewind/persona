@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant"
+	"github.com/nwverse/persona/server/internal/assistant/fleetview"
 	"github.com/nwverse/persona/server/internal/assistant/reviews"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -158,9 +159,15 @@ func TestWeeklyReviewSettingThroughAssistant(test *testing.T) {
 	if !get().IsError || request("GET", "/api/v1/weekly-reviews", "").Code != http.StatusOK {
 		test.Fatal("disabled review must expose only history")
 	}
-	writeModules(db.ModuleSwitch{Disabled: []string{reviews.WeeklyID}}, func() {
+	if staleCardID := approveModulesCard(test, service, hub, db.ModuleSwitch{Disabled: []string{reviews.WeeklyID}}, func() {
 		checkSwitch("PUT", `{"module":"weekly-review","state":"enabled"}`, true)
-	})
+	}); staleCardID != "" {
+		status, kept, err := store.InteractionOutcome(ctx, staleCardID)
+		code, reason, _ := fleetview.EndedReasonMeta(status, kept)
+		if err != nil || status != "cancelled" || code != "approval_stale" || reason != "stale" {
+			test.Fatalf("stale module card outcome: status=%q code=%q reason=%q kept=%+v err=%v", status, code, reason, kept, err)
+		}
+	}
 	if got := readModules("assistant.modules"); !slices.Equal(got.Disabled, projected.Disabled) {
 		test.Fatalf("tool did not reflect HTTP change: %+v", got)
 	}
@@ -215,21 +222,38 @@ func TestWeeklyReviewSettingThroughAssistant(test *testing.T) {
 
 func approveModules(test *testing.T, service *assistant.Service, hub *batchTestHub, value db.ModuleSwitch, beforeApproval func()) proto.ToolResult {
 	test.Helper()
+	result, _ := approveModulesWithID(test, service, hub, value, beforeApproval)
+	return result
+}
+
+func approveModulesCard(test *testing.T, service *assistant.Service, hub *batchTestHub, value db.ModuleSwitch, beforeApproval func()) string {
+	test.Helper()
+	_, cardID := approveModulesWithID(test, service, hub, value, beforeApproval)
+	return cardID
+}
+
+func approveModulesWithID(test *testing.T, service *assistant.Service, hub *batchTestHub, value db.ModuleSwitch, beforeApproval func()) (proto.ToolResult, string) {
+	test.Helper()
 	ctx := test.Context()
 	done := make(chan proto.ToolResult, 1)
 	go func() {
 		done <- callSettingsTool(ctx, service, "conversation", map[string]any{"action": "set", "key": "assistant.modules", "value": value})
 	}()
+	var cardID string
 	select {
 	case result := <-done:
 		test.Fatalf("expected approval, got %+v", result)
 	case card := <-hub.cards:
+		cardID = card.ID
 		if beforeApproval != nil {
+			// The concurrent change makes this Allow stale: it must end with the 410 approval_stale receipt and apply nothing.
 			beforeApproval()
+			answerCardExpectEnded(test, ctx, service, card.ID, true)
+		} else {
+			answerCard(test, ctx, service, card.ID, true)
 		}
-		answerCard(test, ctx, service, card.ID, true)
 	case <-time.After(10 * time.Second):
 		test.Fatal("no module approval card")
 	}
-	return <-done
+	return <-done, cardID
 }

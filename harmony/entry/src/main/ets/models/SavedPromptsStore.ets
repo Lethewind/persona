@@ -328,8 +328,11 @@ export class SavedPromptsStore {
         Haptics.error();
         return false;
       }
-      const next = id
-        ? this.prompts.map((p: SavedPrompt) => (p.id === id ? saved : p))
+      this.readSeq++;
+      const targetId = id || saved.id;
+      const hasTarget = this.prompts.some((p: SavedPrompt) => p.id === targetId);
+      const next = hasTarget
+        ? this.prompts.map((p: SavedPrompt) => (p.id === targetId ? saved : p))
         : this.prompts.concat([saved]);
       this.prompts = next;
       this.state = 'ready';
@@ -390,6 +393,7 @@ export class SavedPromptsStore {
       next = this.prompts.concat([created]);
     }
     if (!this.matchesScope(model, epoch)) return false;
+    this.readSeq++;
     this.mode = 'local';
     this.prompts = next;
     this.state = 'ready';
@@ -433,6 +437,7 @@ export class SavedPromptsStore {
         () => model.owns(generation, scope)
       );
       if (!this.matchesScope(model, epoch)) return false;
+      this.readSeq++;
       const remote = parseSavedPromptsResponse(response);
       this.prompts = remote.length > 0 || reordered.length === 0 ? remote : reordered;
       this.error = '';
@@ -467,6 +472,7 @@ export class SavedPromptsStore {
     reordered: SavedPrompt[]
   ): Promise<boolean> {
     if (!this.matchesScope(model, epoch)) return false;
+    this.readSeq++;
     this.mode = 'local';
     this.prompts = reordered;
     this.error = '';

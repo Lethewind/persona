@@ -15,6 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 type okResponse struct {
@@ -65,7 +66,13 @@ func (s *Service) handleMemoryPut(w http.ResponseWriter, r *http.Request) {
 	}
 	name := r.PathValue("name")
 	space := r.URL.Query().Get("space")
-	artID := assistantwire.BuildProvenanceArtifactID(assistantwire.ArtifactKindMemoryFile, space, name)
+	machine, cwd, err := s.host.ResolveMemoryTarget(r.Context(), "", space)
+	if err != nil {
+		apierr.Call(w, err)
+		return
+	}
+	scope := assistantwire.MachineArtifactScope(wireids.MachineID(machine), cwd, space)
+	artID := assistantwire.BuildProvenanceArtifactID(assistantwire.ArtifactKindMemoryFile, scope, name)
 	if err := validateTextParam(string(artID), 256, true); err != nil {
 		apierr.Write(w, http.StatusBadRequest, err)
 		return
@@ -73,14 +80,18 @@ func (s *Service) handleMemoryPut(w http.ResponseWriter, r *http.Request) {
 	unlock := s.lockArtifact(artID)
 	defer unlock()
 
-	if err := s.host.MemoryOp(r.Context(), map[string]any{"op": "write", "name": name, "content": in.Content, "space": space}, nil); err != nil {
+	op := map[string]any{"op": "write", "name": name, "content": in.Content, "space": space}
+	if machine != "" {
+		op["machine_id"] = machine
+	}
+	if err := s.host.MemoryOp(r.Context(), op, nil); err != nil {
 		apierr.Call(w, err)
 		return
 	}
 	if st := s.store(); st != nil {
-		req := NewWriteRequest(assistantwire.ArtifactKindMemoryFile, space, name, assistantwire.ProvenanceSourceOwnerManual, in.Content).
-			WithAuthor("owner")
-		if _, err := RecordVersion(r.Context(), st, req); err != nil {
+		req := NewWriteRequest(assistantwire.ArtifactKindMemoryFile, scope, name, assistantwire.ProvenanceSourceOwnerManual, in.Content).
+			WithAuthor("owner").WithMachine(wireids.MachineID(machine))
+		if _, err := RecordVersionLocked(r.Context(), st, req); err != nil {
 			s.host.Logf("provenance: record memory write %s: %v", req.ArtifactID(), err)
 		}
 	}
@@ -100,7 +111,13 @@ func (s *Service) handleMemoryPatch(w http.ResponseWriter, r *http.Request) {
 	}
 	name := r.PathValue("name")
 	space := r.URL.Query().Get("space")
-	artID := assistantwire.BuildProvenanceArtifactID(assistantwire.ArtifactKindMemoryFile, space, name)
+	machine, cwd, err := s.host.ResolveMemoryTarget(r.Context(), "", space)
+	if err != nil {
+		apierr.Call(w, err)
+		return
+	}
+	scope := assistantwire.MachineArtifactScope(wireids.MachineID(machine), cwd, space)
+	artID := assistantwire.BuildProvenanceArtifactID(assistantwire.ArtifactKindMemoryFile, scope, name)
 	if err := validateTextParam(string(artID), 256, true); err != nil {
 		apierr.WriteCode(w, http.StatusBadRequest, assistantwire.MemoryEditInvalid, i18n.Err("assistant-memory.invalid"))
 		return
@@ -109,9 +126,11 @@ func (s *Service) handleMemoryPatch(w http.ResponseWriter, r *http.Request) {
 	defer unlock()
 
 	var out json.RawMessage
-	err := s.host.MemoryOp(r.Context(), map[string]any{
-		"op": "edit", "name": name, "edit": edit, "space": space,
-	}, &out)
+	op := map[string]any{"op": "edit", "name": name, "edit": edit, "space": space}
+	if machine != "" {
+		op["machine_id"] = machine
+	}
+	err = s.host.MemoryOp(r.Context(), op, &out)
 	if err != nil {
 		var refusal *rpc.Error
 		if errors.As(err, &refusal) {
@@ -131,11 +150,11 @@ func (s *Service) handleMemoryPatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if st := s.store(); st != nil {
-		fullContent, ok := s.readFullMemoryContent(r.Context(), space, name, out)
+		fullContent, ok := s.readFullMemoryContent(r.Context(), machine, space, name, out)
 		if ok {
-			req := NewWriteRequest(assistantwire.ArtifactKindMemoryFile, space, name, assistantwire.ProvenanceSourceOwnerManual, fullContent).
-				WithAuthor("owner").WithNote("memory card patch")
-			if _, rerr := RecordVersion(r.Context(), st, req); rerr != nil {
+			req := NewWriteRequest(assistantwire.ArtifactKindMemoryFile, scope, name, assistantwire.ProvenanceSourceOwnerManual, fullContent).
+				WithAuthor("owner").WithMachine(wireids.MachineID(machine)).WithNote("memory card patch")
+			if _, rerr := RecordVersionLocked(r.Context(), st, req); rerr != nil {
 				s.host.Logf("provenance: record memory patch %s: %v", req.ArtifactID(), rerr)
 			}
 		}
@@ -143,14 +162,18 @@ func (s *Service) handleMemoryPatch(w http.ResponseWriter, r *http.Request) {
 	apierr.WriteJSON(w, out)
 }
 
-func (s *Service) readFullMemoryContent(ctx context.Context, space, name string, editOut json.RawMessage) (string, bool) {
+func (s *Service) readFullMemoryContent(ctx context.Context, machine, space, name string, editOut json.RawMessage) (string, bool) {
 	var listed struct {
 		Files []struct {
 			Name    string `json:"name"`
 			Content string `json:"content"`
 		} `json:"files"`
 	}
-	if err := s.host.MemoryOp(ctx, map[string]any{"op": "list", "names": []string{name}, "space": space}, &listed); err == nil {
+	listOp := map[string]any{"op": "list", "names": []string{name}, "space": space}
+	if machine != "" {
+		listOp["machine_id"] = machine
+	}
+	if err := s.host.MemoryOp(ctx, listOp, &listed); err == nil {
 		for _, f := range listed.Files {
 			if f.Name == name {
 				return f.Content, true
@@ -173,7 +196,13 @@ func (s *Service) handleMemoryDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	name := r.PathValue("name")
 	space := r.URL.Query().Get("space")
-	artID := assistantwire.BuildProvenanceArtifactID(assistantwire.ArtifactKindMemoryFile, space, name)
+	machine, cwd, err := s.host.ResolveMemoryTarget(r.Context(), "", space)
+	if err != nil {
+		apierr.Call(w, err)
+		return
+	}
+	scope := assistantwire.MachineArtifactScope(wireids.MachineID(machine), cwd, space)
+	artID := assistantwire.BuildProvenanceArtifactID(assistantwire.ArtifactKindMemoryFile, scope, name)
 	if err := validateTextParam(string(artID), 256, true); err != nil {
 		apierr.Write(w, http.StatusBadRequest, err)
 		return
@@ -181,14 +210,18 @@ func (s *Service) handleMemoryDelete(w http.ResponseWriter, r *http.Request) {
 	unlock := s.lockArtifact(artID)
 	defer unlock()
 
-	if err := s.host.MemoryOp(r.Context(), map[string]any{"op": "delete", "name": name, "space": space}, nil); err != nil {
+	op := map[string]any{"op": "delete", "name": name, "space": space}
+	if machine != "" {
+		op["machine_id"] = machine
+	}
+	if err := s.host.MemoryOp(r.Context(), op, nil); err != nil {
 		apierr.Call(w, err)
 		return
 	}
 	if st := s.store(); st != nil {
-		req := NewWriteRequest(assistantwire.ArtifactKindMemoryFile, space, name, assistantwire.ProvenanceSourceOwnerManual, "").
-			WithAuthor("owner").WithNote("deleted")
-		if _, err := RecordVersion(r.Context(), st, req); err != nil {
+		req := NewWriteRequest(assistantwire.ArtifactKindMemoryFile, scope, name, assistantwire.ProvenanceSourceOwnerManual, "").
+			WithAuthor("owner").WithMachine(wireids.MachineID(machine)).WithDeleteTombstone("")
+		if _, err := RecordVersionLocked(r.Context(), st, req); err != nil {
 			s.host.Logf("provenance: record memory delete %s: %v", req.ArtifactID(), err)
 		}
 	}

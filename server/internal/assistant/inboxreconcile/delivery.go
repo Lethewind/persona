@@ -13,11 +13,13 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/turnrecovery"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/modelretry"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/textfmt"
+	"github.com/nwverse/persona/server/internal/turnerr"
 )
 
 const (
@@ -66,6 +68,54 @@ func SweepReasonKey(action SweepAction) string {
 	default:
 		return ""
 	}
+}
+
+// UpstreamFailureReasonKey returns the localized inbox agent error key for a classified
+// upstream failure class ("no_account", "overloaded", "rate_limit"), or "".
+func UpstreamFailureReasonKey(upstreamClass string) string {
+	switch upstreamClass {
+	case turnerr.UpstreamNoAccount:
+		return "assistant-inbox_agent.upstream_no_account"
+	case turnerr.UpstreamOverloaded:
+		return "assistant-inbox_agent.upstream_overloaded"
+	case turnerr.UpstreamRateLimit:
+		return "assistant-inbox_agent.upstream_rate_limit"
+	default:
+		return ""
+	}
+}
+
+// SweepFailureReasonKey returns the localized failure key for a Looking sweep outcome,
+// preferring specific upstream root-cause keys over generic turn_interrupted / turn_failed.
+func SweepFailureReasonKey(action SweepAction, sess proto.Session) string {
+	if action.kind == sweepRetryTurn || action.kind == sweepTurnFailed {
+		if key := UpstreamFailureReasonKey(turnerr.ClassifySessionUpstreamError(sess)); key != "" {
+			return key
+		}
+	}
+	return SweepReasonKey(action)
+}
+
+// SessionUpstreamFailureReasonKey returns the localized inbox agent error key when sess's
+// latest turn error is a classified upstream failure (503 no_account, 529 overloaded, 429 rate limit).
+func SessionUpstreamFailureReasonKey(sess proto.Session) string {
+	return UpstreamFailureReasonKey(turnerr.ClassifySessionUpstreamError(sess))
+}
+
+// SessionSendErrorGone resolves whether a DeviceSessionSend failure proves the target session
+// is permanently gone, checking direct wire/deletion evidence before probing the session.
+func SessionSendErrorGone(err error, deleted func() bool, probe func() (proto.Session, bool, bool)) bool {
+	if err == nil {
+		return false
+	}
+	if SessionSendGone(err) || (deleted != nil && deleted()) {
+		return true
+	}
+	if !ShouldProbeSessionAfterSendError(err) || probe == nil {
+		return false
+	}
+	sess, found, reachable := probe()
+	return reachable && (!found || SessionUnsendable(sess))
 }
 
 func (a SweepAction) String() string {
@@ -134,9 +184,26 @@ func isTransportOrOfflineError(err error) bool {
 		errors.Is(err, assistantwire.ErrStaleSnapshot)
 }
 
+func isLocalModelPickKey(key string) bool {
+	return key == "assistant-model_pick.err_unreadable" || key == "assistant-start.launcher_other_kind"
+}
+
+func isLocalModelPickError(err error) bool {
+	var msg *i18n.Message
+	if errors.As(err, &msg) && isLocalModelPickKey(msg.Key) {
+		return true
+	}
+	var carrier interface{ Message() error }
+	if errors.As(err, &carrier) && errors.As(carrier.Message(), &msg) && isLocalModelPickKey(msg.Key) {
+		return true
+	}
+	return false
+}
+
 func isExplicitNonGoneCode(code string) bool {
 	switch code {
 	case proto.CodeLauncherIncompatible,
+		assistantwire.CodeLauncherOtherKind,
 		"runtime_away",
 		assistantwire.CodeMachineOffline,
 		assistantwire.CodeNodeClosed,
@@ -170,7 +237,7 @@ func SessionSendGone(err error) bool {
 	if errors.Is(err, db.ErrConversationDeleted) {
 		return true
 	}
-	if isTransportOrOfflineError(err) {
+	if isTransportOrOfflineError(err) || isLocalModelPickError(err) {
 		return false
 	}
 	if code, raw, msg, ok := extractWireError(err); ok {
@@ -215,7 +282,7 @@ func SessionInfoConfirmedMissing(err error) bool {
 	if errors.Is(err, db.ErrConversationDeleted) {
 		return true
 	}
-	if isTransportOrOfflineError(err) {
+	if isTransportOrOfflineError(err) || isLocalModelPickError(err) {
 		return false
 	}
 	code, raw, _, ok := extractWireError(err)
@@ -244,7 +311,7 @@ func SessionInfoConfirmedMissing(err error) bool {
 // Explicit transient/offline/busy/away/incompatible refusals and already-classified gone errors
 // return false so a local cache miss never overrides an explicit non-gone send rejection.
 func ShouldProbeSessionAfterSendError(err error) bool {
-	if err == nil || SessionSendGone(err) || isTransportOrOfflineError(err) {
+	if err == nil || SessionSendGone(err) || isTransportOrOfflineError(err) || isLocalModelPickError(err) {
 		return false
 	}
 	if code, raw, _, ok := extractWireError(err); ok {
@@ -646,6 +713,11 @@ func StartFailureDecision(err error, attempts, maxAttempts int, backoffs []time.
 	}
 	if IsLauncherIncompatibleError(err, launcherIncompat) {
 		return nil, "assistant-inbox_agent.launcher_incompatible"
+	}
+	if !definite && err != nil {
+		if key := UpstreamFailureReasonKey(turnerr.ClassifyUpstreamError("", "", err.Error())); key != "" {
+			return nil, key
+		}
 	}
 	if !definite && canRetry {
 		return nil, "assistant-inbox_agent.start_gave_up"

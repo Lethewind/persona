@@ -339,7 +339,7 @@ func TestOwnerRegistrationChangesAssistantCatalog(t *testing.T) {
 	listed := func() bool {
 		return toolListed(s.sessionMCPTools(ctx, "mac", "personal", true, false), "extension_discover")
 	}
-	finish := s.beginAssistantStart("mac")
+	finish := s.beginAssistantStartSpace("mac", "", "")
 	before := probe()
 	if listed() {
 		t.Fatal("unregistered conversation received owner discovery")

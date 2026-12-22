@@ -18,6 +18,7 @@ import (
 	"github.com/nwverse/persona/server/internal/apns"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
+	pushapp "github.com/nwverse/persona/server/internal/hub/push/app"
 	"github.com/nwverse/persona/server/internal/hub/pushburst"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
@@ -118,20 +119,15 @@ type Pusher struct {
 	// and mu, never by a push.
 	prefsEdit sync.Mutex
 
-	// gradingMu guards the low-distraction mode state (push_grading.go): the cached switch, per-manager push times for
-	// repeat suppression, the held-push list and the delivered-push counts. gradingSwitchMu serializes owner switch
-	// writes across the database and in-memory cache so concurrent toggles never invert cached state.
-	gradingSwitchMu   sync.Mutex
-	gradingMu         sync.Mutex
-	gradingCached     *bool
-	gradingExplicit   bool
-	gradingCachedAt   time.Time
-	gradingRefreshing bool
-	gradingVersion    uint64 // bumped by setPushGrading, so a refresh that read before it does not undo it
-	gradingLastAlert  map[string]map[string]time.Time
-	intercepts        []heldPushRecord
-	sent              []pushSent
-	heldDirty         bool // the held-push list changed since the last save
+	// gradingMu guards the low-distraction mode state that remains in the root:
+	// per-manager push times for repeat suppression, the held-push list and the
+	// delivered-push counts. The owner switch cache, refresh generation and
+	// serialized switch writes belong to gradingSwitch (hub/push/app).
+	gradingMu        sync.Mutex
+	gradingLastAlert map[string]map[string]time.Time
+	intercepts       []heldPushRecord
+	sent             []pushSent
+	heldDirty        bool // the held-push list changed since the last save
 	// sentPending are the delivered pushes not yet appended to the store's record (pushSentStore); sentOutcomePending
 	// are aggregated transport delivery outcomes queued to update existing hub_push_sent rows; sentPrunedAt is when
 	// its last sweep ran.
@@ -146,8 +142,11 @@ type Pusher struct {
 	sentMirrorMu   sync.Mutex
 	gradingWriting bool // the one saver goroutine is running
 
-	// Cached versioned push grading configuration snapshot (hub.push_grading and
-	// hub.push_grading_layer), resolved independently per manager.
+	// gradingSwitch owns the user's hub.ln_mode state group: cached value, TTL
+	// refresh, stale-read generation and serialized writes. gradingEffective is
+	// the versioned base/layer snapshot cache that a successful switch write
+	// invalidates through the same app Cache pointer.
+	gradingSwitch    *pushapp.Switch
 	gradingEffective *pushGradingEffectiveCache
 
 	maintenanceWake     chan struct{}
@@ -202,8 +201,7 @@ func newPusher(dir string, store Store, logf func(string, ...any)) *Pusher {
 		retryWaits: slices.Clone(defaultRetryWaits), p0RetryBudget: defaultP0RetryBudget, sleep: time.Sleep, now: time.Now, storeTimeout: deviceStoreTimeout,
 		// Web Push in memory here; the hub gives it the store when it starts (hub.go): a test's store may have no settings.
 		web: newWebPusher(nil, logf)}
-	p.gradingEffective = newPushGradingEffectiveCache(gradingConfigTTL)
-	p.gradingEffective.now = func() time.Time { return p.now() }
+	p.gradingRuntimes() // wire the switch owner and effective-config cache before startup reads
 	if store != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), deviceStoreTimeout)
 		if _, err := store.ReconcilePushDevices(ctx, p.now().UTC(), pushDeviceMaxIdle); err != nil {

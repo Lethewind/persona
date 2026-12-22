@@ -16,7 +16,6 @@ import (
 	"github.com/nwverse/persona/server/internal/agentexec/cursor"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 // TestCursorACPHelperProcess runs a deterministic fake `cursor-agent acp` JSON-RPC 2.0 server
@@ -1425,29 +1424,9 @@ func TestCursorACPRealLiveReadonlyPlanMode(t *testing.T) {
 	}
 }
 
-// Test seam wrappers for the extracted Cursor package. The node-side aliases are
-// value copies of the cursor package globals, so tests override the live globals
-// through the cursor setters; these thin wrappers keep the node harness call sites
-// unchanged.
-
-func newCursorSessionForTest(id, uuid, status string, stopping bool, proc *cursor.ECursorACPProc) *cursor.ECursorACPSession {
-	return cursor.NewSessionForTest(id, uuid, status, stopping, proc)
-}
-
+// setCursorACPIdleTimeoutForTest routes to the cursor setter: node-side aliases
+// are value copies of the cursor package globals, so assigning them cannot
+// change the value read by the extracted implementation.
 func setCursorACPIdleTimeoutForTest(d time.Duration) func() {
 	return cursor.SetACPIdleTimeoutForTest(d)
-}
-
-func newCursorProcForTest(closed bool, closeErr error, done chan struct{}) *cursor.ECursorACPProc {
-	return cursor.NewProcForTest2(closed, closeErr, done)
-}
-
-func newCursorQueuedPromptForTest(text string) cursor.ECursorACPQueuedPrompt {
-	return cursor.NewQueuedPromptForTest(text)
-}
-
-func cursorSessionSetLoaded(s *cursor.ECursorACPSession, v bool) { s.SetLoadedForTest(v) }
-
-func newCursorBridgeForTest(home string, peer *rpc.Peer) *cursor.ECursorACPBridge {
-	return cursor.NewBridgeForTest2(home, peer)
 }

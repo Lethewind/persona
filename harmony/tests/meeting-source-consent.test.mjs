@@ -5,7 +5,7 @@ import {registerHooks,stripTypeScriptTypes} from 'node:module';
 
 registerHooks({
   resolve(spec,ctx,next) {
-    if(ctx.parentURL?.endsWith('.ets') && (spec === '../core/SupervisionFleet' || spec === '../core/MeetingGuard')) return {url:new URL(spec+'.ts',ctx.parentURL).href,shortCircuit:true};
+    if(ctx.parentURL?.endsWith('.ets') && (spec === '../core/SupervisionFleet' || spec === '../core/MeetingGuard' || spec === '../core/VoiceAudioResilience')) return {url:new URL(spec+'.ts',ctx.parentURL).href,shortCircuit:true};
     if(ctx.parentURL?.endsWith('.ets') && spec.startsWith('.')) return {url:new URL(spec+'.ets',ctx.parentURL).href,shortCircuit:true};
     return next(spec,ctx);
   },

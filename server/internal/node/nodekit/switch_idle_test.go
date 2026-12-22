@@ -4,6 +4,10 @@ import (
 	"context"
 	"testing"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/dialogwire"
+	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 func TestSwitchAdmissionOnlyHoldsAfterFreshUncontestedProof(t *testing.T) {
@@ -84,5 +88,36 @@ func TestNativeActivityRecheckedBehindAdmission(t *testing.T) {
 	done()
 	if a.confirm(t.Context(), proof, quiet) {
 		t.Fatal("reused a failed proof")
+	}
+}
+
+func TestTerminalBlocksSwitchBeforeSessionBinding(t *testing.T) {
+	a := host.Agent{PaneID: "p", Agent: "claude"}
+	for _, status := range []string{"", proto.StatusUnknown, proto.StatusBlocked, proto.StatusWorking, proto.StatusInterrupted, "future"} {
+		a.AgentStatus = status
+		if !TerminalBlocksSwitch(a) {
+			t.Errorf("unbound %q agent admitted", status)
+		}
+	}
+	for _, status := range []string{proto.StatusIdle, proto.StatusDone, proto.StatusOffline} {
+		a.AgentStatus = status
+		if TerminalBlocksSwitch(a) {
+			t.Errorf("quiet %q pane blocked", status)
+		}
+	}
+	a.AgentStatus = proto.StatusIdle
+	for _, change := range []func(*host.Agent){
+		func(b *host.Agent) { b.TurnStatus = proto.StatusWorking },
+		func(b *host.Agent) { b.Attention = "approval" },
+		func(b *host.Agent) { b.RestoreFailed = true },
+		func(b *host.Agent) { b.PaneID = "" },
+		func(b *host.Agent) { b.Agent = "" },
+		func(b *host.Agent) { b.OSC7501 = &dialogwire.OSC7501Status{State: dialogwire.OSC7501Blocked} },
+	} {
+		b := a
+		change(&b)
+		if !TerminalBlocksSwitch(b) {
+			t.Errorf("missing or contradictory observation: %+v", b)
+		}
 	}
 }

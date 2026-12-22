@@ -462,7 +462,7 @@ func (u *updater) installCandidate(parent context.Context, auto bool, candidate 
 		}
 		// Don't replace files or close writer admission on display-only
 		// evidence. This first pass never reserves the nodes.
-		if !u.forceRequested() && !u.h.verifyIdleRoster(false) {
+		if !u.forceRequested() && u.h.verifyIdleRoster(false) != nil {
 			retryBusy = true
 			continue
 		}
@@ -622,7 +622,7 @@ func (u *updater) installCandidate(parent context.Context, auto bool, candidate 
 		time.Sleep(500 * time.Millisecond) // the apps get the restarting event before the socket goes
 		// No Edge: a node may have started work or gone away while the
 		// watchdog was starting. Restoring removes its pending marker.
-		if !u.forceRequested() && !u.h.verifyIdleRoster(true) {
+		if !u.forceRequested() && u.h.verifyIdleRoster(true) != nil {
 			restore()
 			fail(errUpdateBusy)
 			return
@@ -768,29 +768,24 @@ func (u *updater) nodeSigningConfigPath() string {
 }
 
 // verifyIdleRoster checks the live fleet. Only the final check reserves admission.
-func (h *Hub) verifyIdleRoster(reserve bool) bool {
-	roster := func() []*Machine {
+func (h *Hub) verifyIdleRoster(reserve bool) error {
+	roster := func() ([]*Machine, error) {
 		ms := h.machinesNow()
 		for _, entry := range h.knownEntries() {
 			if h.machineByID(entry.ID) == nil {
-				return nil
+				return nil, updateprogram.IdleRefusal(entry.ID, "missing_from_device_roster")
 			}
 		}
-		if len(ms) == 0 {
-			if !h.devicesUp() {
-				return nil
-			}
-			return []*Machine{} // an explicit, reported empty fleet
+		if len(ms) == 0 && !h.devicesUp() {
+			return nil, updateprogram.IdleRefusal("", "device_roster_unavailable")
 		}
-		return ms
+		return ms, nil
 	}
-	return updateprogram.VerifyIdleRoster(roster, func(m *Machine) updateprogram.IdleSource {
+	return updateprogram.CheckIdleRoster(roster, func(m *Machine) updateprogram.IdleSource {
 		cards := updateprogram.UnwaitedCards(h.pendingInteractions())
 		m.mu.Lock()
 		defer m.mu.Unlock()
-		if !m.online || !m.listedOnce || time.Now().Before(m.warmUntil) {
-			return updateprogram.IdleSource{}
-		}
-		return updateprogram.NewIdleSource(m.peer, m.connectedAt, m.info, m.owner, m.cfg.ID, m.sessions, cards)
-	}, func() bool { return len(h.updateBusy()) != 0 }, reserve)
+		return updateprogram.NewIdleSource(m.peer, m.connectedAt, m.info, m.owner, m.cfg.ID, m.sessions, cards,
+			m.online, m.listedOnce && !time.Now().Before(m.warmUntil))
+	}, func() error { return updateprogram.BusyRefusal(h.updateBusy()) }, reserve)
 }

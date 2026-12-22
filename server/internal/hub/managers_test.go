@@ -978,3 +978,134 @@ func TestManagersRosterConversationFeatures(t *testing.T) {
 		check(enabled)
 	}
 }
+
+type drJoinManagerStore struct {
+	*memManagerStore
+	codes    map[string]db.ManagerInstallCode
+	redeemed int
+	expired  int
+}
+
+func newDRJoinManagerStore() *drJoinManagerStore {
+	return &drJoinManagerStore{
+		memManagerStore: newMemManagerStore(),
+		codes:           map[string]db.ManagerInstallCode{},
+	}
+}
+
+func (s *drJoinManagerStore) AddManagerInstallCode(_ context.Context, hash string, c db.ManagerInstallCode) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.codes[hash] = c
+	return nil
+}
+
+func (s *drJoinManagerStore) ManagerInstallCodeByHash(_ context.Context, hash string) (*db.ManagerInstallCode, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c, ok := s.codes[hash]
+	if !ok {
+		return nil, nil
+	}
+	return &c, nil
+}
+
+func (s *drJoinManagerStore) RedeemManagerInstallCode(_ context.Context, hash, tokenHash string) (*db.ManagerInstallCode, string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c, ok := s.codes[hash]
+	if !ok {
+		return nil, "", nil
+	}
+	delete(s.codes, hash)
+	s.redeemed++
+	s.byID[c.ManagerID] = db.BusIdentity{ID: c.ManagerID, Name: c.Name}
+	s.byHash[tokenHash] = c.ManagerID
+	return &c, c.Name, nil
+}
+
+func (s *drJoinManagerStore) ExpireManagerInstallCode(_ context.Context, hash string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.codes[hash]; !ok {
+		return false, nil
+	}
+	delete(s.codes, hash)
+	s.expired++
+	return true, nil
+}
+
+func TestManagerJoinBlockedDuringDRQuarantine(t *testing.T) {
+	h := newTestHub(t)
+	store := newDRJoinManagerStore()
+	h.bus.idents = store
+	code := installCodePrefix + strings.Repeat("a", 32)
+	if err := store.AddManagerInstallCode(context.Background(), hashToken(code), db.ManagerInstallCode{
+		ManagerID: "m-123456",
+		Name:      "Worker",
+		ExpiresAt: time.Now().Add(time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	mux := h.routes()
+
+	for _, tc := range []struct {
+		name     string
+		cause    string
+		wantCode string
+	}{
+		{name: "promote", cause: db.DRQuarantineCausePromote, wantCode: "dr_quarantined"},
+		{name: "self_fenced", cause: db.DRQuarantineCauseSelfFenced, wantCode: "dr_self_fenced"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h.admin.dr.SetMemoryState(db.DRQuarantine{Active: true, Cause: tc.cause}, "")
+			t.Cleanup(func() {
+				h.admin.dr.SetMemoryState(db.DRQuarantine{Active: false}, "")
+			})
+
+			req := httptest.NewRequest(http.MethodPost, bus.JoinPath, strings.NewReader(`{"code":"`+code+`"}`))
+			req.RemoteAddr = "127.0.0.1:1234"
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			mux.ServeHTTP(w, req)
+			var body map[string]any
+			if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+				t.Fatalf("decode join response (%d): %v %s", w.Code, err, w.Body.String())
+			}
+			if w.Code != http.StatusServiceUnavailable || body["code"] != tc.wantCode {
+				t.Fatalf("join status=%d code=%v want 503/%q body=%v", w.Code, body["code"], tc.wantCode, body)
+			}
+			if store.redeemed != 0 || len(store.byID) != 0 {
+				t.Fatalf("install code redeemed during DR quarantine: redeemed=%d byID=%d", store.redeemed, len(store.byID))
+			}
+
+			// Plaintext public join and /i/<code> still refuse with 403 tls_required without mutating the store.
+			for _, plain := range []struct {
+				method string
+				path   string
+				body   string
+			}{
+				{method: http.MethodPost, path: bus.JoinPath, body: `{"code":"` + code + `"}`},
+				{method: http.MethodGet, path: "/i/" + code, body: ""},
+			} {
+				preq := httptest.NewRequest(plain.method, plain.path, strings.NewReader(plain.body))
+				preq.RemoteAddr = "198.51.100.7:1234"
+				if plain.body != "" {
+					preq.Header.Set("Content-Type", "application/json")
+				}
+				pw := httptest.NewRecorder()
+				mux.ServeHTTP(pw, preq)
+				var pbody map[string]any
+				if err := json.Unmarshal(pw.Body.Bytes(), &pbody); err != nil {
+					t.Fatalf("%s %s decode (%d): %v %s", plain.method, plain.path, pw.Code, err, pw.Body.String())
+				}
+				if pw.Code != http.StatusForbidden || pbody["code"] != "tls_required" {
+					t.Fatalf("%s %s status=%d code=%v want 403/tls_required body=%v", plain.method, plain.path, pw.Code, pbody["code"], pbody)
+				}
+			}
+			if store.expired != 0 {
+				t.Fatalf("plaintext refusal voided install code during DR quarantine: expired=%d", store.expired)
+			}
+		})
+	}
+}

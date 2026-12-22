@@ -1,5 +1,13 @@
 import SwiftUI
 
+extension View {
+    /// Center the drawer's trailing marks in the same column as the separately tappable direction toggle.
+    func sidebarTrailingSlot(_ enabled: Bool = true) -> some View {
+        padding(.trailing, enabled ? Theme.Space.s : 0)
+            .scaledFrame(minWidth: enabled ? Theme.Size.tapTarget : nil)
+    }
+}
+
 // The sidebar's Directions group (the leader directions), opened up (#4352, docs/apple/sidebar.md "Pinned directions"):
 // each lead's row (#4331's, with its "N working · N need you") gets a chevron that folds open its to-dos, each with
 // its state; a to-do folds open to its Agents, an Agent to its sub-Agents. All of it is the hub's direction tree
@@ -160,9 +168,9 @@ struct AssistantSidebarDirection<Head: View>: View {
             // The head opens the direction's conversation: its fold is the in-place ⌄ / ⌃ (3.10.1).
             DisclosureChevron(open: open, style: .besideNavigation)
                 .font(Theme.Font.labelStrong).foregroundStyle(.tertiary)
-                .padding(.trailing, Theme.Space.s)
+                .sidebarTrailingSlot()
                 .padding(.vertical, Theme.Sidebar.rowPadding)
-                .scaledFrame(minWidth: Theme.Size.tapTarget, minHeight: Theme.Sidebar.row)
+                .scaledFrame(minHeight: Theme.Sidebar.row)
                 .contentShape(.rect)
         }
         .buttonStyle(.plain)

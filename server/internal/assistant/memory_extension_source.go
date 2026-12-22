@@ -105,35 +105,12 @@ func memoryExtensionMerge(reads []extmgr.MemorySourceRead) (memoryExtensionBatch
 
 // memoryExtensionMergeReported also returns source-prefixed semantic drops for the summary log; wire JSON drops were logged by extmgr.
 func memoryExtensionMergeReported(reads []extmgr.MemorySourceRead) (memoryExtensionBatch, bool, map[string]int) {
-	out := memoryExtensionBatch{Tagged: true}
-	var semantic map[string]int
-	failed := false
-	seen := map[string]bool{}
+	sources := make([]memoryapp.SourceRead, 0, len(reads))
 	for _, r := range reads {
-		if r.Err != nil {
-			failed = true
-			continue
-		}
-		entries, tagged, budget, drops := memoryapp.BatchOf(r.Pages)
-		out.Drops = memoryapp.MergeDrops(out.Drops, memoryapp.PrefixDrops(r.Extension, r.Drops))
-		sourceDrops := memoryapp.PrefixDrops(r.Extension, drops)
-		semantic = memoryapp.MergeDrops(semantic, sourceDrops)
-		out.Drops = memoryapp.MergeDrops(out.Drops, sourceDrops)
-		out.StandingBytes = max(out.StandingBytes, budget)
-		added := false
-		for _, e := range entries {
-			if seen[e.ID()] {
-				continue
-			}
-			seen[e.ID()] = true
-			out.Entries = append(out.Entries, e.AtSource(r.Extension, tagged, r.SceneMatched))
-			added = true
-		}
-		if added && r.Name != "" {
-			out.Names = append(out.Names, r.Name)
-		}
+		sources = append(sources, memoryapp.ReadSource(r.Extension, r.Name, r.Pages, r.Drops, r.SceneMatched, r.Err != nil))
 	}
-	return out, failed, semantic
+	merged := memoryapp.MergeSources(sources)
+	return memoryExtensionBatch{Entries: merged.Entries(), Tagged: merged.Tagged(), Names: merged.Names(), StandingBytes: merged.Budget(), Drops: merged.Drops()}, merged.Failed(), merged.SemanticDrops()
 }
 
 // standingOnly is b with its standing entries only: only those are meant for a standing channel; the others come in by relevance in a recall, a hand-off or the Inbox.
@@ -144,7 +121,7 @@ func (b memoryExtensionBatch) standingOnly() memoryExtensionBatch {
 
 // assembleExtension assembles only b's extension entries under f; the ledger is assembled separately.
 func (s *Service) assembleExtension(ctx context.Context, f assembleFor, b memoryExtensionBatch) assembled {
-	if f.Role == assembleStanding {
+	if f.Role == memoryapp.RoleStanding {
 		b = b.standingOnly()
 	}
 	all, info := s.memorySources(ctx, nil, b, f)
@@ -247,7 +224,7 @@ func (s *Service) standingMemorySectionWith(ctx context.Context, machine, sessio
 	if len(b.Entries) == 0 {
 		return ""
 	}
-	f := s.assembleForConversation(ctx, session, assembleStanding)
+	f := s.assembleForConversation(ctx, session, memoryapp.RoleStanding)
 	f.renderStanding = true
 	a := s.assembleExtension(ctx, f, b)
 	section, entries := memoryapp.Standing(a.Entries, f.MemoryLang, b.standingBudget(s.memoryExtensionStandingBytes(ctx)))
@@ -275,14 +252,14 @@ func (s *Service) withStandingMemoryWith(ctx context.Context, machine, session, 
 
 // agentStartMemory is the memory block for an Agent started outside a plan: general query-selected entries on the owner's computer, never sensitive ones.
 func (s *Service) agentStartMemory(ctx context.Context, machine, query string) string {
-	if machine == "" || machine != s.settings(ctx).MachineID {
+	if machine == "" || machine != s.settings(ctx).MachineID || s.visitorTodo(ctx, "") != "" {
 		return ""
 	}
 	b := s.extensionMemoryBatch(ctx)
 	if len(b.Entries) == 0 {
 		return ""
 	}
-	f := assembleFor{Role: assembleHandOff, Query: query}
+	f := assembleFor{Role: memoryapp.RoleHandOff, Query: query}
 	s.checkMemoryApplicability(ctx, &f, "", "worker", "")
 	f.handoffRules = memoryapp.HandoffRulesOn(s.memoryApplicabilityOn(ctx), s.memoryHandoffStandingOn(ctx))
 	a := s.assembleExtension(ctx, f, b)
@@ -299,7 +276,7 @@ func (s *Service) inboxMemoryContext(ctx context.Context, query string) []prompt
 	if len(b.Entries) == 0 {
 		return nil
 	}
-	f := assembleFor{Role: assembleInbox, Query: query}
+	f := assembleFor{Role: memoryapp.RoleInbox, Query: query}
 	s.checkMemoryApplicability(ctx, &f, "", "background", "")
 	a := s.assembleExtension(ctx, f, b)
 	entries := memoryapp.MostImportantWithin(a.Entries, memoryInboxMax)
@@ -388,7 +365,7 @@ func (s *Service) recallExtensionMemory(ctx context.Context, session, tag, proje
 
 // recallExtensionMemoryFor recalls extension memory entries for session (scene 2), applying visibility checks, unchanged memoryRecallMax byte budget, and thin delegation to memrecall (legacy linear scoring by default, or tiered SNR/quota selection when PERSONA_MEMRECALL_SNR is enabled).
 func (s *Service) recallExtensionMemoryFor(ctx context.Context, session string, q memrecall.Query, projectSlug, projectName string) []recalledMemory {
-	f := s.assembleForConversation(ctx, session, assembleRecall)
+	f := s.assembleForConversation(ctx, session, memoryapp.RoleRecall)
 	if !f.Scene.NarrowRecall(q, projectSlug) {
 		return nil
 	}

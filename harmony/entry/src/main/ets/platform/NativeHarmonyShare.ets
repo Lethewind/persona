@@ -1,4 +1,4 @@
-import { uniformTypeDescriptor } from '@kit.ArkData';
+import { validHandoffFiles } from './ShareFileAccess';
 import { harmonyShare, systemShare } from '@kit.ShareKit';
 import { UIContext, window } from '@kit.ArkUI';
 import {
@@ -32,21 +32,29 @@ interface HostAppInfo {
 
 interface HostContextWithAppInfo {
   applicationInfo?: HostAppInfo;
+  cacheDir?: string;
+  filesDir?: string;
 }
 
 class WindowShareListeners {
   readonly windowId: number;
   readonly onKnock: (target: harmonyShare.SharableTarget) => void;
   readonly onGesture: (target: harmonyShare.SharableTarget) => void;
+  readonly knockBound: boolean;
+  readonly gestureBound: boolean;
 
   constructor(
     windowId: number,
     onKnock: (target: harmonyShare.SharableTarget) => void,
-    onGesture: (target: harmonyShare.SharableTarget) => void
+    onGesture: (target: harmonyShare.SharableTarget) => void,
+    knockBound: boolean,
+    gestureBound: boolean
   ) {
     this.windowId = windowId;
     this.onKnock = onKnock;
     this.onGesture = onGesture;
+    this.knockBound = knockBound;
+    this.gestureBound = gestureBound;
   }
 }
 
@@ -57,6 +65,7 @@ class NativeHarmonyShareController {
   private globalGeneration: number = 0;
   private windowGenerations: Map<number, number> = new Map();
   private appBundleName: string = '';
+  private roots: string[] = [];
 
   private isSupported(): boolean {
     try {
@@ -74,12 +83,19 @@ class NativeHarmonyShareController {
     this.appBundleName = (name || '').trim();
   }
 
+  validateFiles(uris: string[], bundle: string): boolean {
+    if (!uris.length) return true;
+    const roots = bundle === this.appBundleName ? this.roots : [];
+    return validHandoffFiles(uris, bundle, roots, true);
+  }
+
   resolveWindowId(uiContext: UIContext | undefined): number {
     if (!uiContext) return -1;
     try {
       const host = uiContext.getHostContext() as HostContextWithAppInfo | undefined;
       if (host?.applicationInfo?.name) {
         this.appBundleName = host.applicationInfo.name.trim();
+        this.roots = [host.cacheDir || '', host.filesDir || ''];
       }
     } catch (_) {}
     try {
@@ -94,10 +110,18 @@ class NativeHarmonyShareController {
   }
 
   register(id: string, windowId: number, provider: HarmonyShareProvider): void {
-    if (!id || windowId <= 0 || !this.isSupported()) return;
+    if (!id || !Number.isSafeInteger(windowId) || windowId <= 0 || !this.isSupported()) return;
+    const previous = this.providers.find((item: RegisteredProvider) => item.id === id);
     this.windowGenerations.set(windowId, (this.windowGenerations.get(windowId) || 0) + 1);
     this.providers = this.providers.filter((item: RegisteredProvider) => item.id !== id);
     this.providers.push({ id: id, windowId: windowId, provider: provider });
+    if (previous && previous.windowId !== windowId) {
+      this.windowGenerations.set(previous.windowId, (this.windowGenerations.get(previous.windowId) || 0) + 1);
+      const oldStillUsed = this.providers.some((item: RegisteredProvider) => item.windowId === previous.windowId);
+      if (!oldStillUsed) {
+        this.removeWindowListener(previous.windowId);
+      }
+    }
     if (!this.suspended) {
       this.ensureWindowListener(windowId);
     }
@@ -135,6 +159,8 @@ class NativeHarmonyShareController {
   unregisterAll(): void {
     this.globalGeneration++;
     this.windowGenerations.clear();
+    this.appBundleName = '';
+    this.roots = [];
     this.suspended = false;
     this.providers = [];
     const ids = Array.from(this.listeners.keys());
@@ -163,26 +189,43 @@ class NativeHarmonyShareController {
   private ensureWindowListener(windowId: number): void {
     if (this.listeners.has(windowId)) return;
     const handler = (target: harmonyShare.SharableTarget): void => {
+      // A callback already queued by the OS can arrive after off(), even after resume.
+      if (this.suspended || !this.isSupported() || this.listeners.get(windowId)?.onKnock !== handler) {
+        void this.clarifyOrReject(target, '');
+        return;
+      }
       void this.handleShareTarget(windowId, target);
     };
-    const entry = new WindowShareListeners(windowId, handler, handler);
+    let knockBound = false;
+    let gestureBound = false;
     try {
-      harmonyShare.on('knockShare', { windowId: windowId, sendOnly: false }, entry.onKnock);
-      harmonyShare.on('gesturesShare', { windowId: windowId, sendOnly: false }, entry.onGesture);
-      this.listeners.set(windowId, entry);
+      harmonyShare.on('knockShare', { windowId: windowId, sendOnly: false }, handler);
+      knockBound = true;
     } catch (_) {}
+    try {
+      harmonyShare.on('gesturesShare', { windowId: windowId, sendOnly: false }, handler);
+      gestureBound = true;
+    } catch (_) {}
+    if (knockBound || gestureBound) {
+      const entry = new WindowShareListeners(windowId, handler, handler, knockBound, gestureBound);
+      this.listeners.set(windowId, entry);
+    }
   }
 
   private removeWindowListener(windowId: number): void {
     const entry = this.listeners.get(windowId);
     if (!entry) return;
     this.listeners.delete(windowId);
-    try {
-      harmonyShare.off('knockShare', { windowId: windowId }, entry.onKnock);
-    } catch (_) {}
-    try {
-      harmonyShare.off('gesturesShare', { windowId: windowId }, entry.onGesture);
-    } catch (_) {}
+    if (entry.knockBound) {
+      try {
+        harmonyShare.off('knockShare', { windowId: windowId }, entry.onKnock);
+      } catch (_) {}
+    }
+    if (entry.gestureBound) {
+      try {
+        harmonyShare.off('gesturesShare', { windowId: windowId }, entry.onGesture);
+      } catch (_) {}
+    }
   }
 
   private async handleShareTarget(windowId: number, target: harmonyShare.SharableTarget): Promise<void> {
@@ -198,7 +241,7 @@ class NativeHarmonyShareController {
       if (
         globalGen !== this.globalGeneration ||
         (this.windowGenerations.get(windowId) || 0) !== winGen ||
-        this.suspended ||
+        this.suspended || !this.isSupported() ||
         this.topProviderForWindow(windowId) !== active
       ) {
         await this.clarifyOrReject(target, '');
@@ -227,13 +270,21 @@ class NativeHarmonyShareController {
   }
 }
 
+function canBuildSharedData(): boolean {
+  try {
+    return canIUse('SystemCapability.Collaboration.SystemShare');
+  } catch (_) {
+    return false;
+  }
+}
+
 export function buildTextSharedData(title: string, text: string): systemShare.SharedData | undefined {
-  if (containsSensitiveShareData(title || '')) return undefined;
+  if (!canBuildSharedData() || containsSensitiveShareData(title || '')) return undefined;
   const safeText = sanitizeShareText(text);
   if (!safeText) return undefined;
   try {
     return new systemShare.SharedData({
-      utd: uniformTypeDescriptor.UniformDataType.PLAIN_TEXT,
+      utd: 'general.plain-text',
       content: safeText,
       title: sanitizeShareTitle(title)
     });
@@ -250,11 +301,12 @@ export function buildFileSharedData(
   allowedBundleName: string = ''
 ): systemShare.SharedData | undefined {
   const safeUtd = sanitizeShareUtd(utd);
-  const safeUri = (fileUriString || '').trim();
+  const safeUri = fileUriString;
   const effectiveBundle = allowedBundleName || nativeHarmonyShare.getAppBundleName();
   if (!safeUtd || !isSafeHarmonyShareFileUri(safeUri, effectiveBundle)) return undefined;
-  if (containsSensitiveShareData(title || '')) return undefined;
+  if (!canBuildSharedData() || containsSensitiveShareData(title || '')) return undefined;
   if (description && containsSensitiveShareData(description)) return undefined;
+  if (!nativeHarmonyShare.validateFiles([safeUri], effectiveBundle)) return undefined;
   try {
     return new systemShare.SharedData({
       utd: safeUtd,
@@ -271,70 +323,44 @@ export function buildMultiRecordSharedData(
   bundle: ShareBundlePayload,
   allowedBundleName: string = ''
 ): systemShare.SharedData | undefined {
-  if (!bundle || bundle.blockedReason !== '' || !bundle.records || bundle.records.length === 0) {
+  if (!canBuildSharedData() || !bundle || bundle.blockedReason !== '' || bundle.droppedCount !== 0 ||
+    !Array.isArray(bundle.records) || !bundle.records.length || bundle.records.length > MAX_HARMONY_SHARE_RECORDS) {
     return undefined;
   }
-  const effectiveBundle = allowedBundleName || nativeHarmonyShare.getAppBundleName();
-  const safeRecords: systemShare.SharedRecord[] = [];
-  const seenFileKeys = new Set<string>();
-  for (let i = 0; i < bundle.records.length && safeRecords.length < MAX_HARMONY_SHARE_RECORDS; i++) {
-    const rec = bundle.records[i];
-    if (!rec) continue;
-    const recTitle = rec.title || bundle.title;
-    if (containsSensitiveShareData(recTitle)) continue;
-    if (rec.kind === 'text') {
-      const safeText = sanitizeShareText(rec.text);
-      if (!safeText) continue;
-      safeRecords.push({
-        utd: uniformTypeDescriptor.UniformDataType.PLAIN_TEXT,
-        content: safeText,
-        title: sanitizeShareTitle(recTitle)
-      });
-    } else if (rec.kind === 'url') {
-      const safeUrl = sanitizeShareUrl(rec.uri);
-      const safeUtd = sanitizeShareUtd(rec.utd, 'general.hyperlink');
-      if (!safeUrl || !safeUtd) continue;
-      safeRecords.push({
-        utd: safeUtd,
-        content: safeUrl,
-        title: sanitizeShareTitle(recTitle)
-      });
-    } else if (rec.kind === 'file') {
-      const safeUtd = sanitizeShareUtd(rec.utd);
-      const safeUri = (rec.uri || '').trim();
-      if (!safeUtd || !isSafeHarmonyShareFileUri(safeUri, effectiveBundle)) continue;
-      if (rec.description && containsSensitiveShareData(rec.description)) continue;
-      const fileKey = canonicalHarmonyShareUriKey(safeUri);
-      if (!fileKey || seenFileKeys.has(fileKey)) continue;
-      seenFileKeys.add(fileKey);
-      safeRecords.push({
-        utd: safeUtd,
-        uri: safeUri,
-        title: sanitizeShareTitle(recTitle),
-        description: rec.description ? sanitizeShareText(rec.description) : undefined
-      });
-    }
-  }
-  if (safeRecords.length === 0) return undefined;
-  let shared: systemShare.SharedData;
   try {
-    shared = new systemShare.SharedData(safeRecords[0]);
+    const effectiveBundle = allowedBundleName || nativeHarmonyShare.getAppBundleName();
+    const safeRecords: systemShare.SharedRecord[] = [];
+    const seen = new Set<string>();
+    const files: string[] = [];
+    for (const rec of bundle.records) {
+      const title = rec.title || bundle.title;
+      if (containsSensitiveShareData(title)) return undefined;
+      if (rec.kind === 'text') {
+        const text = sanitizeShareText(rec.text);
+        if (!text || sanitizeShareUtd(rec.utd) !== 'general.plain-text') return undefined;
+        safeRecords.push({ utd: 'general.plain-text', content: text, title: sanitizeShareTitle(title) });
+      } else if (rec.kind === 'url') {
+        const url = sanitizeShareUrl(rec.uri);
+        if (!url || rec.utd !== 'general.hyperlink') return undefined;
+        safeRecords.push({ utd: 'general.hyperlink', content: url, title: sanitizeShareTitle(title) });
+      } else if (rec.kind === 'file') {
+        const utd = sanitizeShareUtd(rec.utd);
+        if (!utd || !isSafeHarmonyShareFileUri(rec.uri, effectiveBundle) || containsSensitiveShareData(rec.description)) return undefined;
+        const key = canonicalHarmonyShareUriKey(rec.uri);
+        if (!key || seen.has(key)) return undefined;
+        seen.add(key);
+        files.push(rec.uri);
+        safeRecords.push({ utd: utd, uri: rec.uri, title: sanitizeShareTitle(title),
+          description: rec.description ? sanitizeShareText(rec.description) : undefined });
+      } else return undefined;
+    }
+    if (!nativeHarmonyShare.validateFiles(files, effectiveBundle)) return undefined;
+    const shared = new systemShare.SharedData(safeRecords[0]);
+    for (let i = 1; i < safeRecords.length; i++) shared.addRecord(safeRecords[i]);
+    return shared;
   } catch (_) {
     return undefined;
   }
-  if (safeRecords.length > 1) {
-    if (typeof shared.addRecord !== 'function') {
-      return undefined;
-    }
-    for (let i = 1; i < safeRecords.length; i++) {
-      try {
-        shared.addRecord(safeRecords[i]);
-      } catch (_) {
-        return undefined;
-      }
-    }
-  }
-  return shared;
 }
 
 export const nativeHarmonyShare: NativeHarmonyShareController = new NativeHarmonyShareController();

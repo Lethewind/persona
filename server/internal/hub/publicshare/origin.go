@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"strconv"
 	"strings"
 )
 
@@ -16,32 +17,42 @@ func CanonicalOrigin(raw string) string {
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.Path != "" || u.RawPath != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.ContainsAny(u.Host, "\\ \t\r\n") {
 		return ""
 	}
-	if u.Hostname() == "" || strings.HasSuffix(u.Host, ":") {
+	hostname := strings.ToLower(u.Hostname())
+	if hostname == "" || strings.HasSuffix(u.Host, ":") {
 		return ""
 	}
-	if u.Port() != "" {
-		port := atoi(u.Port())
-		if port < 1 || port > 65535 {
+	port := 0
+	if rawPort := u.Port(); rawPort != "" {
+		var ok bool
+		port, ok = parsePort(rawPort)
+		if !ok {
 			return ""
 		}
 	}
-	host := strings.ToLower(u.Host)
-	if (u.Scheme == "http" && u.Port() == "80") || (u.Scheme == "https" && u.Port() == "443") {
-		host = strings.ToLower(u.Hostname())
-		if strings.Contains(host, ":") {
-			host = "[" + host + "]"
-		}
+	host := hostname
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	if port != 0 && !((u.Scheme == "http" && port == 80) || (u.Scheme == "https" && port == 443)) {
+		host += ":" + strconv.Itoa(port)
 	}
 	return u.Scheme + "://" + host
 }
 
 // MatchesOriginHost reports whether the request's Host header canonicalizes to origin.
 func MatchesOriginHost(r *http.Request, origin string) bool {
-	u, err := url.Parse(origin)
-	if err != nil || u == nil {
+	if r == nil {
 		return false
 	}
-	return CanonicalOrigin(u.Scheme+"://"+r.Host) == origin
+	canon := CanonicalOrigin(origin)
+	if canon == "" {
+		return false
+	}
+	scheme, _, ok := strings.Cut(canon, "://")
+	if !ok {
+		return false
+	}
+	return CanonicalOrigin(scheme+"://"+r.Host) == canon
 }
 
 // PublicIP classifies a literal IP address as reachable on the public internet:
@@ -146,16 +157,19 @@ func RankOrigin(origin string, local bool) int {
 	return rank
 }
 
-// atoi parses an all-digit decimal port the same way the hub root's shared atoi
-// does: a non-digit yields 0 and overflow wraps, so the port range check below
-// rejects exactly the same inputs.
-func atoi(s string) int {
-	n := 0
-	for _, c := range s {
-		if c < '0' || c > '9' {
-			return 0
-		}
-		n = n*10 + int(c-'0')
+// parsePort parses an all-digit decimal TCP port in 1..65535 without integer wraparound.
+func parsePort(s string) (int, bool) {
+	if s == "" {
+		return 0, false
 	}
-	return n
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return 0, false
+		}
+	}
+	port, err := strconv.Atoi(s)
+	if err != nil || port < 1 || port > 65535 {
+		return 0, false
+	}
+	return port, true
 }

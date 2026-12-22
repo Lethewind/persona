@@ -1,5 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { basename, dirname, join } from 'node:path'
 import {
   AGENT_NOTICE, AUTO_ACCEPT_ROOTS, CANCELED_NOTE, ERROR_LEAD, ERROR_TEXT, FROM_SESSION, SCHEDULE_NOTICE, agentRoot, agentRow, agyConversationOf,
   archivedUnderOwnId, asksForTool, autoAcceptOf, codexThreadOf, backgroundOf, defaultProvider, effortFor, exitNote, interactionOf, isAgyRoot,
@@ -694,7 +695,9 @@ test("Paseo's workspaces as the node's rows: kind, branch, the space its agents 
   assert.equal(workspaceRow({ ...main, archivingAt: '2026-11-12T00:00:00Z' }), undefined, 'being archived')
   assert.equal(workspaceRow({ ...main, id: '../x' }), undefined)
   // Paseo's utils/worktree.js: sha256 of the main checkout, its first 8 bytes in base 36, 8 characters.
-  assert.match(paseoCheckouts('/home/u/.paseo/worktrees', '/w/app'), /^\/home\/u\/\.paseo\/worktrees\/[0-9a-z]{8}$/)
+  const checkouts = paseoCheckouts('/home/u/.paseo/worktrees', '/w/app')
+  assert.equal(dirname(checkouts), join('/home/u/.paseo/worktrees'))
+  assert.match(basename(checkouts), /^[0-9a-z]{8}$/)
   assert.equal(paseoCheckouts('/b', '/w/app'), paseoCheckouts('/b', '/w/app'))
   assert.notEqual(paseoCheckouts('/b', '/w/app'), paseoCheckouts('/b', '/w/app2'))
   const row = agentRow(agentSnapshot({ id: 'a1', provider: 'grok', workspaceId: 'wks_00000000000000c2', title: 'x' }), { roots: {} })

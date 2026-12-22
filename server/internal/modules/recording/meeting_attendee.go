@@ -110,6 +110,7 @@ func (s *Recordings) attendeeCheckFor(ctx context.Context, ref recordingwire.Ses
 // attendeeCheckRead is attendeeCheckFor with the session's row as a look read it already (a lean room's, #8253), nil:
 // read now.
 func (s *Recordings) attendeeCheckRead(ctx context.Context, ref recordingwire.SessionRef, now time.Time, recording string, rd *roomRead) (attendeeTarget, string) {
+	rawMachine := ref.MachineID
 	ref.MachineID = s.canonical(ref.MachineID) // an id another one absorbed: that one
 	t := attendeeTarget{ref: ref}
 	var f attendeeFacts
@@ -134,18 +135,31 @@ func (s *Recordings) attendeeCheckRead(ctx context.Context, ref recordingwire.Se
 	t.persona = sess.Assistant
 	if found && sess.Assistant {
 		_, guest, err := s.guestOf(ctx, machine, ref.SessionID)
+		if !guest && err == nil && rawMachine != "" && rawMachine != machine {
+			_, guest, err = s.guestOf(ctx, rawMachine, ref.SessionID)
+		}
 		f.guest, f.unknown = guest, err != nil
-		if rec, room, rerr := s.roomOf(ctx, machine, ref.SessionID); guest && rerr == nil && room && recording != "" && rec == recording {
-			f.guest = false // the meeting's own room: it has no tool that acts
-			// Its conversation being compacted (#8253): batches and photos wait for that as for a turn.
-			f.running = roomCompacting(sess)
+		ownRoom := false
+		rec, room, rerr := s.roomOf(ctx, machine, ref.SessionID)
+		switch {
+		case rerr != nil:
+			f.unknown = true
+		case room:
+			if recording != "" && rec == recording {
+				f.guest = false // the meeting's own room: it has no tool that acts
+				ownRoom = true
+				// Its conversation being compacted (#8253): batches and photos wait for that as for a turn.
+				f.running = roomCompacting(sess)
+			} else {
+				f.guest = true // another meeting's room, or no recording context: never allowed as an attendee
+			}
 		}
 		if origins, ok := s.conversationOrigins(); !ok {
 			f.unknown = true
 		} else if o, ok := origins[ref.SessionID]; ok {
 			sess.Origin, sess.OpenedBy = o.origin, o.ext // the book is where the lists' fields come from
 		}
-		if sess.Origin == OriginMeeting && !f.guest && recording == "" {
+		if sess.Origin == OriginMeeting && !f.guest && !ownRoom {
 			f.guest = true // a room, whatever the book says: never the attendee of another meeting
 		}
 	}

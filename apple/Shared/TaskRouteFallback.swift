@@ -3,26 +3,53 @@ import Foundation
 /// The task and module routes one Hub connection (or one Manager entry of its roster) advertises (#34278).
 nonisolated struct TaskRouteFeatures: Equatable, Sendable {
     var writeRoutes = false
+    /// The Task Kernel read routes and contracts (`tasks_contracts_v1`) are available.
+    var tasksContracts = false
     var personalTodos = false
     var taskWorkspace = false
+    /// The hub reported the module system itself (`"modules"`), so a missing `module.*` flag means the module is
+    /// explicitly switched off rather than an older hub that has never heard of modules.
+    var modulesSupported = false
 
     init() {}
 
     init(_ listed: Set<String>) {
         writeRoutes = listed.contains(TaskRouteCapabilities.writeRoutesFeature)
+        tasksContracts = listed.contains(TaskRouteCapabilities.coreReadFeature)
         personalTodos = listed.contains(TaskRouteCapabilities.personalTodosFeature)
         taskWorkspace = listed.contains(TaskRouteCapabilities.taskWorkspaceFeature)
+        modulesSupported = listed.contains(TaskRouteCapabilities.modulesMarker)
     }
+
+    /// The hub explicitly reported its module system but not Personal To-dos: the module is off, not an older hub.
+    var personalTodosDisabled: Bool { modulesSupported && !personalTodos }
+
+    /// Which personal-todos route a write or read should use. An explicit off state must not fall back to `/todos`.
+    var personalTodosRoute: PersonalTodosRoute {
+        if personalTodos { return .module }
+        if personalTodosDisabled { return .disabled }
+        return .legacy
+    }
+}
+
+nonisolated enum PersonalTodosRoute: Equatable, Sendable {
+    case module
+    case legacy
+    case disabled
 }
 
 /// Capabilities a Hub advertises in its authenticated hello that decide the `/api/v1/tasks…` and module routes an
 /// Apple client uses (#34278).
 nonisolated enum TaskRouteCapabilities {
     static let writeRoutesFeature = "tasks_write_routes_v1"
+    static let coreReadFeature = "tasks_contracts_v1"
+    static let modulesMarker = "modules"
     static let personalTodosFeature = "module.personal-todos"
     static let taskWorkspaceFeature = "module.task-workspace"
 
-    private static let rememberedKeys: Set<String> = [writeRoutesFeature, personalTodosFeature, taskWorkspaceFeature]
+    private static let rememberedKeys: Set<String> = [
+        writeRoutesFeature, coreReadFeature, modulesMarker, personalTodosFeature, taskWorkspaceFeature,
+    ]
 
     /// Keeps what `group`'s hub last listed for these features, for clients that read no hello (Intents and
     /// notification actions). A hello without features says nothing and keeps the remembered answer.
@@ -64,19 +91,27 @@ nonisolated enum TaskRouteCapabilities {
 /// that the route or Task Kernel contract is missing; it has no side effect.
 nonisolated enum TaskRouteFallback {
     static let contractsUnavailable = "tasks_contracts_unavailable"
+    /// The Hub reported the module system (`"modules"`) without `module.personal-todos`: the module is off. Its routes
+    /// are absent on purpose, so a write must surface the refusal instead of posting to the legacy `/todos` route.
+    static let personalTodosDisabledCode = "personal_todos_module_off"
 
-    /// Business 404s from a task or ask action: the handler ran, so the legacy route must not be tried.
-    private static let businessNotFound: Set<String> = [
-        "task_not_found", "todo_not_found", "ask_not_found", "machine_not_found",
-    ]
+    nonisolated struct PersonalTodosModuleOffError: LocalizedError, Equatable, Sendable {
+        var code: String { personalTodosDisabledCode }
+        var errorDescription: String? { String(localized: "Personal To-dos is turned off on this server.") }
+    }
 
+    nonisolated static func isPersonalTodosModuleOff(_ error: Error) -> Bool {
+        if error is PersonalTodosModuleOffError { return true }
+        guard let api = error as? APIError else { return false }
+        return api.code == personalTodosDisabledCode
+    }
+
+    /// Only a provable pre-handler missing-route answer or the Task Kernel's pre-handler contracts gate permits a
+    /// read fallback. A handler 404/405/501 or any other status is a real answer and must not be replayed.
     nonisolated static func isUnavailable(_ error: Error) -> Bool {
         guard let api = error as? APIError else { return false }
-        if api.status == 501 { return true }
         if api.status == 409 { return api.code == contractsUnavailable }
-        if api.status == 405 { return true }
-        guard api.status == 404 else { return false }
-        return !businessNotFound.contains(api.code ?? "")
+        return isPreHandlerRouteMissing(api)
     }
 
     /// A side-effecting request: pick the path before sending and never retry it under the other path.
@@ -159,6 +194,20 @@ nonisolated enum TaskRouteFallback {
         if isPreHandlerRouteMissing(error) { return true }
         guard let api = error as? APIError else { return false }
         return api.status == 409 && api.code == contractsUnavailable
+    }
+
+    /// A personal-todos write: the module route when advertised (one pre-handler N-1 fallback only), the legacy route
+    /// only when the hub never advertised modules, and a surfaced refusal when the module is explicitly off.
+    nonisolated static func personalWrite<Value>(api: APIClient, module: () async throws -> Value,
+                                                 legacy: () async throws -> Value) async throws -> Value {
+        switch api.taskRouteFeatures.personalTodosRoute {
+        case .module:
+            return try await twinWrite(canonical: true, module, legacy: legacy)
+        case .disabled:
+            throw PersonalTodosModuleOffError()
+        case .legacy:
+            return try await legacy()
+        }
     }
 
     /// A read-only request: use the canonical route when advertised, with a fallback when it is missing.

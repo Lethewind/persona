@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -67,6 +68,35 @@ func TestKBUpdateRefreshIsTheOwnersConversations(t *testing.T) {
 				if p, _ := h.e.Store.Project(slug); !p.Dirty || p.RefreshAsked {
 					t.Fatalf("the unmerge, %s: dirty=%v refresh_asked=%v, want true and false", slug, p.Dirty, p.RefreshAsked)
 				}
+			}
+		})
+	}
+}
+
+// Acknowledging reviewed evidence advances coverage without requesting a rewrite.
+func TestKBUpdateTimelineAckWithoutOwner(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		outward bool
+		ctx     context.Context
+	}{
+		{"Outward", true, context.Background()},
+		{"Visitor", false, requestrole.WithNotOwner(context.Background(), true)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHost(t)
+			h.tool(t, t.Context(), "kb_update", `{"kind":"projects","id":"garden","summary":"Seeds"}`)
+			h.tool(t, t.Context(), "kb_update", `{"kind":"projects","id":"garden","log":"Planted"}`)
+			d, err := h.e.Get(kb.KindProject, "garden", 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			h.outward = tc.outward
+			args := fmt.Sprintf(`{"kind":"projects","id":"garden","ack_timeline_through":%d,"ack_timeline_hash":%q}`, d.Freshness.TimelineEnd, d.Freshness.TimelineHash)
+			h.tool(t, tc.ctx, "kb_update", args)
+			p, _ := h.e.Store.Project("garden")
+			if cutoff := p.FieldCoverage["summary"].Cutoff; cutoff == nil || cutoff.TimelineThrough != d.Freshness.TimelineEnd {
+				t.Fatalf("summary coverage after acknowledgment: %+v", cutoff)
 			}
 		})
 	}

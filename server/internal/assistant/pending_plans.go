@@ -240,6 +240,9 @@ func (s *Service) retireOpenPlans(ctx context.Context, rotation string) {
 		s.logf("idle plan retirement unavailable")
 		return
 	}
+	if len(rows) > 0 {
+		s.snapshotStale()
+	}
 	for _, row := range rows {
 		s.logf("event=%s reason=%s plan=%s", taskPlanWithdrawnEvent, db.PlanRetirementReason(rotation), row.ID)
 		s.planPushOver(row.ID)

@@ -229,8 +229,9 @@ struct PersonalTodosView: View {
         .themedPage()
         .contentMargins(.top, Theme.Space.xs, for: .scrollContent)
         .refreshable { await store.send(.refresh) }
-        // The buckets move at the module's next boundary: read the list again then.
-        .todoDueBoundaryRead(sections == nil ? nil : store.due?.nextBoundary) { await store.send(.refresh) }
+        // The buckets move at the module's next boundary: read the list again then, independently of whether any
+        // due section currently has rows (such as an all-Someday Active list waiting for a snoozed item to wake up).
+        .todoDueBoundaryRead(TasksKernelFormat.personalDueBoundary(store.due)) { await store.send(.refresh) }
         .accessibilityIdentifier("tasksKernel.personal.list")
     }
 

@@ -209,6 +209,9 @@
     <string name="machines_browser_switch_failed_on">打开失败：%1$s</string>
     <string name="machines_browser_switch_failed_off">关掉失败：%1$s</string>
     <string name="machines_usage_title">订阅额度</string>
+    <string name="machines_usage_scale_used">已用</string>
+    <string name="machines_usage_scale_remaining">剩余</string>
+    <string name="machines_usage_scale_label">显示方式</string>
     <string name="machines_usage_stale_age">已过期 · %1$s</string>
     <string name="machines_usage_pace_over">消耗偏快</string>
     <string name="machines_usage_pace_under">用得偏慢</string>

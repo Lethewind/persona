@@ -298,6 +298,9 @@ func (n *Service) WorktreeCreateAutomatic(ctx context.Context, h host.Host, work
 	if err != nil {
 		return res, errors.New(GitFailure(err))
 	}
+	if created.Path != "" {
+		n.PortableWorktreeLinks(created.Path)
+	}
 	n.WorktreeLocalFiles(ctx, repo.root, created.Path)
 	n.host.WorktreeOpened(ctx, h, created)
 

@@ -22,6 +22,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/autonomy"
 	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
 	"github.com/nwverse/persona/server/internal/assistant/dbpools/pooltest"
+	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/repositorystore"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/db/dbtest"
@@ -3234,6 +3235,109 @@ func TestGuidedIdentityOnlyCardLabelShowsPhysicalPathPostgres(t *testing.T) {
 	if !strings.Contains(card.Summary, "box:/real/A") || strings.Contains(card.Summary, "box:/code/app (/real/A)") {
 		t.Fatalf("identity_only approval card summary should show box:/real/A without alias: %q", card.Summary)
 	}
+}
+
+func TestGuidedStaleClaimDoesNotMarkLauncherFailingPostgres(t *testing.T) {
+	readHealth := func(t *testing.T, database *db.DB, machine, launcher string) (models.LauncherHealth, bool) {
+		t.Helper()
+		var hs models.HealthStore
+		if _, err := database.Setting(t.Context(), models.LaunchersHealthKey, &hs); err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range hs.Records {
+			if r.Machine == machine && r.Launcher == launcher {
+				return r, true
+			}
+		}
+		return models.LauncherHealth{}, false
+	}
+
+	t.Run("refused_stale_claim_keeps_launcher_healthy", func(t *testing.T) {
+		st, database := openGuidedPgStore(t)
+		hub := newGuidedPgHub()
+		hub.gitStatus = func(machine, cwd string) (proto.RepositoryIdentity, error) {
+			return proto.RepositoryIdentity{Version: 1, PathResolved: true, IsRepo: true, Cwd: cwd, Root: cwd, CommonDir: cwd + "/.git"}, nil
+		}
+		s := newGuidedPgService(t, st, hub)
+
+		var attempts atomic.Int32
+		hub.onSessionStart = func(machine string, params json.RawMessage) (json.RawMessage, error, bool) {
+			if attempts.Add(1) == 1 {
+				plans, err := database.TaskPlans(t.Context(), "chat-1")
+				if err == nil && len(plans) == 1 {
+					var tasks []map[string]any
+					if json.Unmarshal(plans[0].Tasks, &tasks) == nil && len(tasks) == 1 {
+						tasks[0]["todo_id"] = "todo_mutated_concurrently"
+						delete(tasks[0], "launch_claim_id")
+						rawTasks, _ := json.Marshal(tasks)
+						_, _ = database.UpdateTaskPlan(t.Context(), plans[0].ID, "started", "started", rawTasks, time.Now().UTC())
+					}
+				}
+				return nil, &rpc.Error{Code: proto.CodeStartGoalUnsupported, Message: "goal unsupported"}, true
+			}
+			return nil, nil, false
+		}
+		var refused, settled atomic.Bool
+		st.mu.Lock()
+		st.afterClaim = func(changed bool, err error) {
+			if attempts.Load() > 0 && !changed && err != nil {
+				refused.Store(true)
+			}
+		}
+		st.onPlanRead = func(string) {
+			if refused.Load() {
+				settled.Store(true)
+			}
+		}
+		st.mu.Unlock()
+
+		res, text := callTaskPlan(t, s, "chat-1", map[string]any{
+			"title": "Stale claim health test", "prompt": "Fix", "machine": "box", "cwd": "/code/app",
+			"launcher": "codex", "done_when": []string{"checks pass"},
+		})
+		if res.IsError {
+			t.Fatalf("task_plan error: %s", text)
+		}
+		if !pollGuidedUntil(5*time.Second, func() bool {
+			return settled.Load()
+		}) {
+			t.Fatal("timed out waiting for stale claim settlement")
+		}
+		s.Close()
+		if !refused.Load() {
+			t.Fatal("stale claim was not refused")
+		}
+		if rec, ok := readHealth(t, database, "box", "codex"); ok && rec.State == models.HealthFailing {
+			t.Fatalf("refused stale claim marked launcher failing: %+v", rec)
+		}
+	})
+
+	t.Run("genuine_launcher_failure_marks_launcher_failing", func(t *testing.T) {
+		st, database := openGuidedPgStore(t)
+		hub := newGuidedPgHub()
+		hub.gitStatus = func(machine, cwd string) (proto.RepositoryIdentity, error) {
+			return proto.RepositoryIdentity{Version: 1, PathResolved: true, IsRepo: true, Cwd: cwd, Root: cwd, CommonDir: cwd + "/.git"}, nil
+		}
+		hub.onSessionStart = func(machine string, params json.RawMessage) (json.RawMessage, error, bool) {
+			return nil, &rpc.Error{Code: proto.CodeLauncherMissing, Message: "command not found: codex"}, true
+		}
+		s := newGuidedPgService(t, st, hub)
+
+		res, text := callTaskPlan(t, s, "chat-1", map[string]any{
+			"title": "Real launcher failure health test", "prompt": "Fix", "machine": "box", "cwd": "/code/app",
+			"launcher": "codex", "done_when": []string{"checks pass"},
+		})
+		if res.IsError {
+			t.Fatalf("task_plan error: %s", text)
+		}
+		if !pollGuidedUntil(5*time.Second, func() bool {
+			rec, ok := readHealth(t, database, "box", "codex")
+			return ok && rec.State == models.HealthFailing
+		}) {
+			rec, ok := readHealth(t, database, "box", "codex")
+			t.Fatalf("genuine launcher failure did not mark launcher failing: ok=%v rec=%+v", ok, rec)
+		}
+	})
 }
 
 var _ = prompts.MessageSourceText

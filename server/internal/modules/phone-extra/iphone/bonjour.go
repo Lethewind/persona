@@ -53,26 +53,68 @@ type Browser func(ctx context.Context, wait time.Duration, done func([]Service) 
 
 // Browse is the Browser over multicast DNS on every multicast interface.
 func Browse(ctx context.Context, wait time.Duration, done func([]Service) bool) ([]Service, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	q, err := newQuerier()
 	if err != nil {
 		return nil, err
 	}
 	defer q.close()
 	q.read()
+	return q.browse(ctx, wait, done, q.send)
+}
 
-	// First the instances (responders usually add SRV, TXT and addresses unasked); then what is still missing.
-	q.send([]dnsmessage.Question{question(ServiceType, dnsmessage.TypePTR)})
+type questionKey struct {
+	name string
+	typ  dnsmessage.Type
+}
+
+func (q *querier) browse(ctx context.Context, wait time.Duration, done func([]Service) bool, send func([]dnsmessage.Question)) ([]Service, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	// First the instances (responders usually add SRV, TXT and addresses unasked); then up to two follow-up rounds
+	// for newly unlocked missing records (SRV/TXT first, then A/AAAA once SRV names the host). Total wait stays
+	// within 1.75 * wait (under find's 2 * browseWait budget).
+	send([]dnsmessage.Question{question(ServiceType, dnsmessage.TypePTR)})
 	if q.collect(ctx, wait, done) {
 		return q.c.services(), nil
 	}
-	if more := q.c.missing(); len(more) > 0 {
-		q.send(more)
-		q.collect(ctx, wait/2, done)
+	asked := map[questionKey]bool{}
+	for _, followWait := range []time.Duration{wait / 2, wait / 4} {
+		if ctx.Err() != nil {
+			break
+		}
+		if done != nil && done(q.c.services()) {
+			return q.c.services(), nil
+		}
+		more := unaskedQuestions(q.c.missing(), asked)
+		if len(more) == 0 {
+			break
+		}
+		send(more)
+		if q.collect(ctx, followWait, done) {
+			return q.c.services(), nil
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	return q.c.services(), nil
+}
+
+func unaskedQuestions(qs []dnsmessage.Question, asked map[questionKey]bool) []dnsmessage.Question {
+	var out []dnsmessage.Question
+	for _, q := range qs {
+		k := questionKey{name: strings.ToLower(q.Name.String()), typ: q.Type}
+		if asked[k] {
+			continue
+		}
+		asked[k] = true
+		out = append(out, q)
+	}
+	return out
 }
 
 // question asks name's type with the unicast-response bit, as a one-shot querier does.
@@ -182,6 +224,12 @@ func (q *querier) readFrom(read func([]byte) (int, net.Addr, error)) {
 
 // collect waits wait (or for ctx), returning early with true once done says the services found are enough.
 func (q *querier) collect(ctx context.Context, wait time.Duration, done func([]Service) bool) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	if done != nil && done(q.c.services()) {
+		return true
+	}
 	timer := time.NewTimer(wait)
 	defer timer.Stop()
 	for {
@@ -191,7 +239,7 @@ func (q *querier) collect(ctx context.Context, wait time.Duration, done func([]S
 				return true
 			}
 		case <-timer.C:
-			return false
+			return done != nil && done(q.c.services())
 		case <-ctx.Done():
 			return false
 		}

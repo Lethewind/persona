@@ -1,5 +1,6 @@
 {
   "draft_outdated": "回复草稿已过期",
+  "reply_publisher": "扩展：{name}",
   "reply_target_changed": "会话有新消息，原回复建议已过期，请先查看或重新起草。",
   "review_new_messages": "查看新消息",
   "redraft": "重新起草",

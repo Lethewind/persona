@@ -340,6 +340,7 @@ type fleetTestHub struct {
 	retired       []string
 	started       []string
 	items         map[string][]proto.Item // session.items answers: a patrol turn makes its caller unattended
+	whole         map[string]bool         // machines whose lists their nodes sent whole on this connection (Shown)
 }
 
 func newFleetTestHub(fleetAutonomy bool, devices ...assistant.Device) *fleetTestHub {
@@ -473,7 +474,9 @@ func (d *fleetTestDevices) Summary(id string) (devices.Summary, bool) {
 
 func (d *fleetTestDevices) Shown(id string) (devices.Shown, bool) {
 	_, ok := d.Summary(id)
-	return devices.Shown{}, ok
+	d.hub.mu.Lock()
+	defer d.hub.mu.Unlock()
+	return devices.Shown{Listed: d.hub.whole[id]}, ok
 }
 
 func (d *fleetTestDevices) MachineResources(string) (*proto.Machine, *proto.MetricSample, *bool) {

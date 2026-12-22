@@ -2,6 +2,7 @@ package taskapp
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -98,30 +99,50 @@ func OwnerDeliveryWaiverDecision(rows []db.TodoDecisionRow, id string, taskCreat
 // The phrases are protocol/decision data (matched, not shown), so CJK literals
 // carry an i18n-ignore annotation.
 func DeliveryWaiverPurposeOK(choice string) bool {
+	choice = strings.ReplaceAll(strings.ToLower(choice), "’", "'")
 	compact := compactWaiverChoice(choice)
-	if compact == "" {
+	if compact == "" || waiverChoiceHasPhrase(compact, deliveryWaiverNegativePhrases) {
 		return false
 	}
-	tokens := waiverChoiceTokens(choice)
-	// Deferral/refusal wins: an affirmative word inside a conditional "later"
-	// plan is not the current close confirmation.
-	if waiverChoiceHasAny(compact, tokens, deliveryWaiverNegativePhrases, deliveryWaiverNegativeWords) {
-		return false
+	// Keep apostrophes inside words so a contracted refusal survives tokenization.
+	for _, word := range strings.FieldsFunc(choice, func(r rune) bool {
+		return r != '\'' && (r < 'a' || r > 'z') && (r < '0' || r > '9')
+	}) {
+		word = strings.Trim(word, "'")
+		if strings.HasSuffix(word, "n't") || slices.Contains(deliveryWaiverNegativeWords, word) {
+			return false
+		}
 	}
-	return waiverChoiceHasAny(compact, tokens, deliveryWaiverAffirmativePhrases, deliveryWaiverAffirmativeWords)
-}
-
-// waiverChoiceHasAny matches CJK/mixed phrases as compact substrings and pure
-// ASCII words as whole tokens, avoiding substring false positives such as
-// "live" inside "alive" or "yes" inside "yesterday".
-func waiverChoiceHasAny(compact string, tokens map[string]struct{}, phrases, words []string) bool {
-	for _, p := range phrases {
-		if strings.Contains(compact, compactWaiverChoice(p)) {
+	if _, ok := deliveryAttestationLabels[normalizeAttestationLabel(choice)]; ok {
+		return true
+	}
+	// Longer labels can include several clauses or end in a close instruction.
+	for _, clause := range strings.FieldsFunc(choice, func(r rune) bool { return r == ',' || r == '，' }) {
+		label := normalizeAttestationLabel(clause)
+		if _, ok := deliveryAttestationLabels[label]; ok {
+			return true
+		}
+		if slices.Contains(deliveryWaiverActions, label) || strings.HasSuffix(label, " and close") {
+			return true
+		}
+		if target, ok := strings.CutPrefix(label, "deployed to "); ok && strings.ContainsFunc(target, func(r rune) bool {
+			return unicode.IsLetter(r) || unicode.IsDigit(r)
+		}) {
+			return true
+		}
+		if slices.ContainsFunc(deliveryWaiverClosingPhrases, func(phrase string) bool {
+			return strings.HasSuffix(label, phrase)
+		}) {
 			return true
 		}
 	}
-	for _, w := range words {
-		if _, ok := tokens[w]; ok {
+	return false
+}
+
+// waiverChoiceHasPhrase matches CJK/mixed phrases as compact substrings.
+func waiverChoiceHasPhrase(compact string, phrases []string) bool {
+	for _, p := range phrases {
+		if strings.Contains(compact, compactWaiverChoice(p)) {
 			return true
 		}
 	}
@@ -143,27 +164,6 @@ func compactWaiverChoice(s string) string {
 	return b.String()
 }
 
-// waiverChoiceTokens returns the lowercased ASCII alphanumeric words of a choice.
-func waiverChoiceTokens(s string) map[string]struct{} {
-	out := map[string]struct{}{}
-	var b strings.Builder
-	flush := func() {
-		if b.Len() > 0 {
-			out[b.String()] = struct{}{}
-			b.Reset()
-		}
-	}
-	for _, r := range strings.ToLower(s) {
-		if r < 128 && ((r >= 'a' && r <= 'z') || (r >= '0' && r <= '9')) {
-			b.WriteRune(r)
-			continue
-		}
-		flush()
-	}
-	flush()
-	return out
-}
-
 // deliveryWaiverNegativePhrases are CJK/mixed phrases that withhold or defer the
 // close/delivery confirmation; matched after compacting.
 var deliveryWaiverNegativePhrases = []string{ // i18n-ignore: literal owner decision data matched by original text
@@ -171,28 +171,27 @@ var deliveryWaiverNegativePhrases = []string{ // i18n-ignore: literal owner deci
 	"不通过", "未通过", "不同意", "不可以", "不能", "不准", "不可", "拒绝", "暂缓", "推迟", "延后", "延期", "等等再", // i18n-ignore
 	"再看", "再观察", "再复盘", "复盘", "保持现状", "保持resolved", "保持resolv", // i18n-ignore
 	"保持", "别关", "不要关", "不关闭", "先不关", "等回归", "等完整", "等完整回归", "未完成", // i18n-ignore
+	"不结项", "不予结项", "不要结项", "别结项", "不关单", "不验收", "未验收", "不接受", // i18n-ignore
+	"不交付", "不上线", "未上线", "不部署", "未部署", "不改成参考链接", "不改参考链接", // i18n-ignore
+	"再结项", "再关单", "是否", "クローズしない", "クローズしません", "クローズ不可", // i18n-ignore
 }
 
 // deliveryWaiverNegativeWords are whole ASCII tokens that refuse or defer.
 var deliveryWaiverNegativeWords = []string{
 	"no", "not", "never", "cannot", "cant", "wont", "dont", "wait", "waiting", "waits", "later", "hold", "defer", "deferred",
-	"reject", "rejected", "cancel", "cancelled", "canceled", "keep",
+	"reject", "rejected", "cancel", "cancelled", "canceled", "keep", "pending", "until",
 }
 
-// deliveryWaiverAffirmativePhrases are CJK/mixed phrases that close the task or
-// confirm the delivery/deployment. Literal decision data, not product copy.
-var deliveryWaiverAffirmativePhrases = []string{ // i18n-ignore: literal owner decision data matched by original text
-	"结项", "关单", "关闭任务", "任务关闭", "可以关", "直接关", "确认关", "同意关", // i18n-ignore
-	"通过", "验收", "同意", "确认", "可以", "没问题", // i18n-ignore
-	"已上线", "上线完成", "确认上线", "可以上线", "部署完成", "已部署", "确认部署", "已经上线", // i18n-ignore
-	"参考链接后关", "改成参考链接", "改参考链接", "参考链接", // i18n-ignore
+// deliveryWaiverActions are exact clauses that confirm a delivery action.
+var deliveryWaiverActions = []string{
+	"close task", "accept delivery", "confirm delivery", "confirm deployment", "confirmed live", "go live", "change delivery form",
+	"关单", "关闭任务", "任务关闭", "同意关单", "确认关单", "可以关单", // i18n-ignore: literal decision data
+	"确认交付", "接受交付", "可以上线", "已部署", "确认部署", "已经上线", // i18n-ignore: literal decision data
 }
 
-// deliveryWaiverAffirmativeWords are whole ASCII tokens affirming close/live.
-var deliveryWaiverAffirmativeWords = []string{
-	"lgtm", "pass", "passed", "approved", "approve", "accept", "accepted",
-	"close", "closed", "confirm", "confirmed", "yes", "done",
-	"live", "deployed", "deploy", "ship", "shipped",
+// deliveryWaiverClosingPhrases can follow the object being delivered or changed.
+var deliveryWaiverClosingPhrases = []string{ // i18n-ignore: literal owner decision data matched by original text
+	"并结项", "后结项", "并关单", "后关单", "参考链接后关", "改成参考链接", "改参考链接",
 }
 
 // DeliveryDecisionLister is the narrow store read the waiver needs; the root

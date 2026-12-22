@@ -1,3 +1,5 @@
+//go:build !node_shard || node_codex
+
 package node
 
 import (
@@ -8,300 +10,99 @@ import (
 	"log"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
-	"github.com/coder/websocket"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
-const remoteRaw = "11111111-2222-3333-4444-555555555555"
-const remoteOther = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
-
-type remoteFixture struct {
-	mu            sync.Mutex
-	home          string
-	threads       []string
-	got           []codexMessage
-	socket        *websocket.Conn
-	replies       []codexMessage
-	drop          string
-	reject        string
-	rejectCode    int    // the error code a rejected call gets; 0: -32600
-	rejectMessage string // the error text a rejected call gets; empty: "rejected"
-	hangup        string // a call to it closes the connection instead of an answer
-	// slowRead: threads whose thread/read is never answered, as an app-server too slow for it.
-	slowRead      map[string]bool
-	resumeRequest bool
-	ephemeral     string
-	// active: thread/read and thread/resume say a turn runs in the threads (status "active"), as while one does.
-	active bool
-	// models answers model/list; threadModel / threadEffort are the threads' configured model and effort (codex_effort.go).
-	models                    any
-	threadModel, threadEffort string
-	// archive plays thread/archive and thread/unarchive on the home's files (archive_test.go), before any reject.
-	archive func(method, thread string)
-	// backgroundReply overrides the versioned inventory fixture's terminal response.
-	backgroundReply map[string]any
-	backgroundPages map[string]map[string]any
-	response        func(string, map[string]any) (any, bool)
-	// open: the connections being served now; accepted: every connection served so far. A connection stops counting
-	// as open only once all it carried is in got.
-	open, accepted int
-}
-
-func (f *remoteFixture) serve(w http.ResponseWriter, r *http.Request) {
-	c, err := websocket.Accept(w, r, nil)
-	if err != nil {
-		return
-	}
-	defer c.CloseNow()
-	f.mu.Lock()
-	f.socket = c
-	f.open++
-	f.accepted++
-	f.mu.Unlock()
-	defer func() {
-		f.mu.Lock()
-		f.open--
-		f.mu.Unlock()
-	}()
-	for {
-		_, b, err := c.Read(r.Context())
-		if err != nil {
-			return
-		}
-		var m codexMessage
-		if json.Unmarshal(b, &m) != nil {
-			continue
-		}
-		f.mu.Lock()
-		f.got = append(f.got, m)
-		ids := append([]string(nil), f.threads...)
-		drop, reject, code, rejectMessage, ephemeral, hangup := f.drop, f.reject, f.rejectCode, f.rejectMessage, f.ephemeral, f.hangup
-		models, model, effort, archive := f.models, f.threadModel, f.threadEffort, f.archive
-		background := f.backgroundReply
-		backgroundPages := f.backgroundPages
-		status := map[string]any{"type": "idle"}
-		if f.active {
-			status = map[string]any{"type": "active", "activeFlags": []string{}}
-		}
-		response := f.response
-		f.mu.Unlock()
-		if code == 0 {
-			code = -32600
-		}
-		if m.Method == "" {
-			f.mu.Lock()
-			f.replies = append(f.replies, m)
-			f.mu.Unlock()
-			continue
-		}
-		if len(m.ID) == 0 {
-			continue
-		}
-		if m.Method == drop {
-			continue
-		}
-		if m.Method == hangup {
-			return
-		}
-		if archive != nil && (m.Method == "thread/archive" || m.Method == "thread/unarchive") {
-			var p struct {
-				ThreadID string `json:"threadId"`
-			}
-			_ = json.Unmarshal(m.Params, &p)
-			archive(m.Method, p.ThreadID)
-		}
-		if m.Method == reject {
-			if rejectMessage == "" {
-				rejectMessage = "rejected"
-			}
-			f.push(map[string]any{"id": m.ID, "error": map[string]any{"code": code, "message": rejectMessage}})
-			continue
-		}
-		var p map[string]any
-		_ = json.Unmarshal(m.Params, &p)
-		var result any = map[string]any{}
-		thread, _ := p["threadId"].(string)
-		d := map[string]any{"id": thread, "name": "合成会话", "cwd": f.home, "status": status}
-		if model != "" {
-			d["model"] = model
-		}
-		if effort != "" {
-			d["reasoningEffort"] = effort
-		}
-		if response != nil {
-			if value, handled := response(m.Method, p); handled {
-				if rpcErr, ok := value.(*codexError); ok {
-					f.push(map[string]any{"id": m.ID, "error": rpcErr})
-				} else {
-					f.push(map[string]any{"id": m.ID, "result": value})
-				}
-				continue
-			}
-		}
-		switch m.Method {
-		case "thread/queue/add":
-			f.push(map[string]any{"id": m.ID, "error": &codexError{Code: -32601, Message: "method not found"}})
-			continue
-		case "initialize":
-			result = map[string]any{"codexHome": f.home}
-		case "thread/loaded/list":
-			if p["cursor"] == nil && len(ids) > 1 {
-				result = map[string]any{"data": ids[:1], "nextCursor": "page2"}
-			} else {
-				if len(ids) > 1 {
-					ids = ids[1:]
-				}
-				result = map[string]any{"data": ids}
-			}
-		case "thread/read":
-			f.mu.Lock()
-			slow := f.slowRead[thread]
-			f.mu.Unlock()
-			if slow {
-				continue
-			}
-			if thread == ephemeral {
-				// What Codex 0.166's TUI leaves loaded after naming a thread.
-				d = map[string]any{"id": thread, "ephemeral": true, "path": nil, "threadSource": "thread_title", "cwd": f.home, "status": map[string]any{"type": "active", "activeFlags": []string{}}}
-			}
-			result = map[string]any{"thread": d}
-		case "thread/backgroundTerminals/list":
-			result = map[string]any{"data": []any{}}
-			if background != nil {
-				result = background
-			}
-			if backgroundPages != nil {
-				cursor, _ := p["cursor"].(string)
-				result = backgroundPages[cursor]
-			}
-		case "thread/resume":
-			result = map[string]any{"thread": d}
-		case "turn/start":
-			result = map[string]any{"turn": map[string]any{"id": "turn-1"}}
-			fallthrough // its effort is the thread's from then on, as a settings update's
-		case "thread/settings/update":
-			f.mu.Lock()
-			if mod, ok := p["model"].(string); ok {
-				f.threadModel = mod
-			}
-			if e, ok := p["effort"].(string); ok {
-				f.threadEffort = e
-			}
-			f.mu.Unlock()
-		case "model/list":
-			if models != nil {
-				result = models
-			}
-		}
-		f.push(map[string]any{"id": m.ID, "result": result})
-		f.mu.Lock()
-		request := f.resumeRequest
-		f.mu.Unlock()
-		if m.Method == "thread/resume" && request {
-			f.push(map[string]any{"id": 71, "method": "item/commandExecution/requestApproval", "params": map[string]any{"threadId": thread, "itemId": "cmd-1", "command": "printf synthetic"}})
-		}
-	}
-}
-
-func (f *remoteFixture) push(v any) {
-	f.mu.Lock()
-	socket := f.socket
-	f.mu.Unlock()
-	if socket == nil {
-		return
-	}
-	b, _ := json.Marshal(v)
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	_ = socket.Write(ctx, websocket.MessageText, b)
-}
-func (f *remoteFixture) count(method string) int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	n := 0
-	for _, m := range f.got {
-		if m.Method == method {
-			n++
-		}
-	}
-	return n
-}
-func (f *remoteFixture) replyCount() int { f.mu.Lock(); defer f.mu.Unlock(); return len(f.replies) }
-
-func remoteTestNode(t *testing.T) *Node {
-	n, home := testNode(t)
-	n.codices = newCodexRegistry()
-	n.codices.scan = func() []codexProcess { return nil }
-	n.codices.checked = func() ([]codexProcess, bool) { return n.codices.scan(), true }
-	fixtureCodexIndex(n.codices)
-	n.logger = log.New(io.Discard, "", 0)
-	n.metas = map[string]quickMeta{}
-	n.bgScans = map[string]*bgScan{}
-	n.dir = filepath.Join(home, ".persona")
-	n.configureCodex(proto.CodexConfig{})
-	return n
-}
-
-// fixtureCodexIndex gives a fixture node's Codex home index room to finish a cold scan of a healthy test home, which can
-// invoke several sqlite3 subprocesses (desktop projects and sidebar threads). Under multi-shard CPU contention that
-// scan can outlast the production 100ms/300ms budgets, and a list that stops waiting leaves the home's threads out of
-// its rows (#15981, #15990). Stall-isolation tests use boundedTestNode to keep the production budgets.
-func fixtureCodexIndex(r *codexRegistry) {
-	r.index.scanWait = 5 * time.Second
-	r.index.listWait = 5 * time.Second
-}
-
-// boundedTestNode returns a remoteTestNode with the production Codex home index wait budgets
-// (codexHomeScanWait and codexHomeListWait), for tests that deliberately block a home's scan.
-func boundedTestNode(t *testing.T) *Node {
-	t.Helper()
+func TestCodexRemoteChecklistInSessionList(t *testing.T) {
 	n := remoteTestNode(t)
-	n.codices.index.scanWait = 0
-	n.codices.index.listWait = 0
-	return n
-}
-
-func connectRemoteFixture(t *testing.T, n *Node, home, id string, threads ...string) (*remoteFixture, *codexRemote) {
-	t.Helper()
-	f := &remoteFixture{home: home, threads: threads}
-	server := httptest.NewServer(http.HandlerFunc(f.serve))
-	t.Cleanup(server.Close)
-	c := connectFixtureEndpoint(t, n, home, id, "ws"+strings.TrimPrefix(server.URL, "http"))
-	return f, c
-}
-
-func connectFixtureEndpoint(t *testing.T, n *Node, home, id, endpoint string) *codexRemote {
-	t.Helper()
-	ctx, cancel := context.WithCancel(context.Background())
-	spec := proto.CodexServer{ID: id, Home: canonicalCodexHome(home, n.home), Endpoint: endpoint}
-	n.ensureCodexRemote(ctx, spec)
-	waitFor(t, "remote connected", func() bool {
-		n.codices.mu.Lock()
-		c := n.codices.remotes[id]
-		n.codices.mu.Unlock()
-		if c == nil {
-			return false
+	home := t.TempDir()
+	_, remote := connectRemoteFixture(t, n, home, "sample", remoteRaw)
+	id := n.registerCodex(home, remoteRaw, "")
+	send := func(method, params string) {
+		t.Helper()
+		remote.message(codexMessage{Method: method, Params: json.RawMessage(fmt.Sprintf(params, remoteRaw))})
+	}
+	row := func() proto.Session {
+		t.Helper()
+		for _, session := range n.sessionList(t.Context(), false) {
+			if session.SessionID == id {
+				return session
+			}
 		}
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		return c.ready
-	})
-	n.codices.mu.Lock()
-	c := n.codices.remotes[id]
-	n.codices.mu.Unlock()
-	t.Cleanup(func() { cancel(); c.close(); c.refreshWG.Wait() })
-	return c
+		t.Fatalf("Codex thread %s missing from session snapshot", id)
+		return proto.Session{}
+	}
+	send("turn/started", `{"threadId":%q,"turn":{"id":"turn-1","status":"inProgress"}}`)
+	send("turn/plan/updated", `{"threadId":%q,"turnId":"turn-1","plan":[
+		{"step":"Inspect parser","status":"inProgress"},{"step":"Add mapping","status":"pending"},{"step":"Run tests","status":"pending"}]}`)
+	initial := row()
+	if plan := initial.Plan; plan == nil || plan.Done != 0 || plan.Total != 3 || plan.Current != "Inspect parser" {
+		t.Fatalf("initial live checklist = %+v", plan)
+	}
+	at := initial.Plan.At
+	send("turn/plan/updated", `{"threadId":%q,"turnId":"turn-1","plan":[
+		{"step":"Inspect parser","status":"inProgress"},{"step":"Add mapping","status":"pending"},{"step":"Run tests","status":"pending"}]}`)
+	if plan := row().Plan; plan == nil || !plan.At.Equal(at) {
+		t.Fatalf("duplicate checklist changed progress time: %+v", plan)
+	}
+	send("turn/plan/updated", `{"threadId":%q,"turnId":"turn-1","plan":[
+		{"step":"Inspect parser","status":"completed"},{"step":"Add mapping","status":"inProgress"},{"step":"Run tests","status":"pending"}]}`)
+	advanced := row()
+	if plan := advanced.Plan; plan == nil || plan.Done != 1 || plan.Total != 3 || plan.Current != "Add mapping" ||
+		listKey([]proto.Session{initial}) == listKey([]proto.Session{advanced}) {
+		t.Fatalf("advanced live checklist = %+v", plan)
+	}
+	send("turn/plan/updated", `{"threadId":%q,"turnId":"older-turn","plan":[]}`)
+	send("turn/plan/updated", `{"threadId":%q,"turnId":"turn-1","plan":null}`)
+	send("item/completed", `{"threadId":%q,"turnId":"turn-1","item":{"id":"proposal","type":"plan","text":"Proposed changes"}}`)
+	if plan := row().Plan; plan == nil || plan.Current != "Add mapping" {
+		t.Fatalf("unrelated events changed checklist: %+v", plan)
+	}
+	send("turn/plan/updated", `{"threadId":%q,"turnId":"turn-1","plan":[
+		{"step":"Inspect parser","status":"completed"},{"step":"Add mapping","status":"completed"},{"step":"Run tests","status":"completed"}]}`)
+	if plan := row().Plan; plan == nil || plan.Done != 3 || plan.Total != 3 || plan.Current != "" {
+		t.Fatalf("completed checklist = %+v", plan)
+	}
+	send("turn/plan/updated", `{"threadId":%q,"turnId":"turn-1","plan":[]}`)
+	if plan := row().Plan; plan != nil {
+		t.Fatalf("explicit clear left a checklist: %+v", plan)
+	}
+	send("turn/completed", `{"threadId":%q,"turn":{"id":"turn-1","status":"completed"}}`)
+	send("turn/plan/updated", `{"threadId":%q,"turnId":"turn-1","plan":[{"step":"Run tests","status":"inProgress"}]}`)
+	if plan := row().Plan; plan != nil {
+		t.Fatalf("late notification from a closed turn restored the checklist: %+v", plan)
+	}
+}
+
+func TestCodexChecklistRolloutReconciliation(t *testing.T) {
+	var live codexChecklist
+	if !live.update(json.RawMessage(`{"plan":[{"step":"Inspect parser","status":"inProgress"}]}`)) {
+		t.Fatal("valid live checklist rejected")
+	}
+	newer := live.at.Add(time.Second)
+	row := proto.Session{}
+	live.apply(&row, newer)
+	if row.Plan != nil {
+		t.Fatal("older live notification resurrected a rollout clear")
+	}
+	if !live.update(json.RawMessage(`{"plan":[]}`)) {
+		t.Fatal("valid live clear rejected")
+	}
+	older := live.at.Add(-time.Second)
+	row.Plan = &proto.PlanInfo{Total: 1, Current: "Inspect parser", At: older}
+	live.apply(&row, older)
+	if row.Plan != nil {
+		t.Fatal("older rollout resurrected a live clear")
+	}
 }
 
 func TestCodexRemoteIdentityAndOnlyReadDiscovery(t *testing.T) {
@@ -797,10 +598,6 @@ func TestCodexDiscoverySpacesAliasesAndRememberedHomes(t *testing.T) {
 	}
 }
 
-// makePrivateDir makes a directory this user's alone where mode bits can't say it (EnsurePrivateDir on Windows, set by
-// runtimepipe_windows_test.go).
-var makePrivateDir func(dir string) error
-
 func TestCodexRemotePrivateUnixWebSocket(t *testing.T) {
 	n := remoteTestNode(t)
 	home := t.TempDir()
@@ -917,21 +714,6 @@ func TestCodexRemoteFailedReadKeepsThread(t *testing.T) {
 	if kept {
 		t.Fatal("an unloaded thread was kept")
 	}
-}
-
-func (f *remoteFixture) readCount(thread string) int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	n := 0
-	for _, m := range f.got {
-		var p struct {
-			ThreadID string `json:"threadId"`
-		}
-		if m.Method == "thread/read" && json.Unmarshal(m.Params, &p) == nil && p.ThreadID == thread {
-			n++
-		}
-	}
-	return n
 }
 
 // Threads whose thread/read never answers time out on their own: the other threads are still read and listed, the

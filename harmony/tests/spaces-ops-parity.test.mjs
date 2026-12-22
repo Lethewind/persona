@@ -61,6 +61,7 @@ const directions = await import('../entry/src/main/ets/core/Directions.ts');
 const push = await import('../entry/src/main/ets/core/PushIntercepts.ts');
 const storage = await import('../entry/src/main/ets/core/StorageUsageMap.ts');
 const { buildQuickCommandGroups } = await import('../entry/src/main/ets/core/QuickCommandPalette.ts');
+const { hasCompetingShellModalOverlay } = await import('../entry/src/main/ets/core/ShellRouteState.ts');
 const { DemoRepository } = await import('../entry/src/main/ets/models/DemoRepository.ets');
 
 const readEts = (rel) => readFileSync(new URL('../entry/src/main/ets/' + rel, import.meta.url), 'utf8');
@@ -274,8 +275,15 @@ test('Wave 10 wiring: QuickCommandPalette, SettingsDirectory, MachineDirectory, 
   assert.match(settingsDir, /owner_approval/);
 
   const indexSrc = readEts('pages/Index.ets');
-  for (const symbol of ['SpacesSheet', 'DirectionsSheet', 'PushInterceptsSheet', 'OwnerApprovalSheet', 'StorageUsageSheet']) {
-    assert.match(indexSrc, new RegExp(symbol), `Index.ets missing ${symbol}`);
+  const sheets = readEts('components/ShellTransientSheets.ets');
+  assert.match(indexSrc, /ShellTransientSheets\(\{\s*sheets: this\.sheets,\s*model: this\.model/);
+  for (const [flag, component] of [
+    ['spaces', 'SpacesSheet'], ['directions', 'DirectionsSheet'], ['pushIntercepts', 'PushInterceptsSheet'],
+    ['ownerApproval', 'OwnerApprovalSheet'], ['storageUsage', 'StorageUsageSheet']
+  ]) {
+    assert.ok(sheets.includes(`.bindSheet($$this.sheets.${flag}SheetShown, this.${flag}SheetContent()`), component);
+    const builder = sheets.split(`@Builder ${flag}SheetContent() {`)[1]?.split('\n  }')[0];
+    assert.ok(builder?.includes(`${component}({`), `missing ${component} in its sheet builder`);
   }
 });
 
@@ -285,6 +293,7 @@ test('Wave 10 review fixes: modal guard, multi-hub storage routing, dirty phrase
     indexSrc.indexOf('private hasCompetingModalOverlay()'),
     indexSrc.indexOf('private openQuickPalette()')
   );
+  assert.match(modalGuard, /return hasCompetingShellModalOverlay\(this\.shellOverlayFlags\(\)\)/);
   for (const flag of [
     'spacesSheetShown',
     'directionsSheetShown',
@@ -292,9 +301,11 @@ test('Wave 10 review fixes: modal guard, multi-hub storage routing, dirty phrase
     'ownerApprovalSheetShown',
     'storageUsageSheetShown'
   ]) {
-    assert.match(modalGuard, new RegExp(`this\\.${flag}`), `hasCompetingModalOverlay missing ${flag}`);
+    assert.ok(modalGuard.includes(`${flag}: this.sheets.${flag}`), `hasCompetingModalOverlay missing ${flag}`);
+    assert.equal(hasCompetingShellModalOverlay({ [flag]: true }), true, `${flag} must block competing modals`);
   }
-  assert.match(indexSrc, /initialMachine:\s*this\.storageUsageRow/);
+  assert.match(indexSrc, /this\.sheets\.storageUsageRow = row;\s*this\.sheets\.storageUsageSheetShown = true/);
+  assert.match(readEts('components/ShellTransientSheets.ets'), /StorageUsageSheet\(\{\s*model: this\.model,\s*initialMachine: this\.sheets\.storageUsageRow/);
 
   // Multi-hub machine identity & owner resolution
   const hubAMac = { id: 'mac-1', group: 'hub-a', manager: 'mgr-a', title: 'Hub A Mac' };

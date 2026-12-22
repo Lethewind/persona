@@ -70,3 +70,7 @@ func (computerUseBrowserBridge) CookiesImport(ctx context.Context, params json.R
 func (computerUseBrowserBridge) CookiesClear(ctx context.Context, params json.RawMessage) (*proto.BrowserCookies, error) {
 	return nodebrowser.Cookies(ctx, "browser.cookies.clear", params)
 }
+
+func (computerUseBrowserBridge) CookiesExport(ctx context.Context, params json.RawMessage) (*proto.BrowserCookieExport, error) {
+	return nodebrowser.CookiesExport(ctx, params)
+}

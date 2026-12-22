@@ -616,14 +616,17 @@ test('HarmonyOS UI wiring and trilingual resources cover Track A in-place edit a
   assert.match(conversationSrc, /chat\.inline_edit\.cancel/);
   assert.match(conversationSrc, /chat\.branch\.banner/);
   assert.match(conversationSrc, /chat\.branch\.return/);
-  assert.match(conversationSrc, /chat\.branch\.tail_disclosure/);
+  const listSrc = readFileSync(new URL('../entry/src/main/ets/components/ConversationTranscriptList.ets', import.meta.url), 'utf8');
+  assert.match(listSrc, /chat\.branch\.tail_disclosure/);
   assert.match(conversationSrc, /edit_retry_send/);
-  assert.match(conversationSrc, /retryEditSend/);
+  const messagesSrc = readFileSync(new URL('../entry/src/main/ets/models/ConversationMessages.ets', import.meta.url), 'utf8');
+  assert.match(conversationSrc, /this\.messages\.retryInPlaceEditSend\(/);
+  assert.match(messagesSrc, /retryEditSend/);
   // Conversation-only rewind has no side-effect preview capability or modal.
   const rewindEditSrc = readFileSync(new URL('../entry/src/main/ets/core/RewindEdit.ts', import.meta.url), 'utf8');
   const sessionRevisionSrc = readFileSync(new URL('../entry/src/main/ets/models/SessionRevision.ets', import.meta.url), 'utf8');
   const domainSrc = readFileSync(new URL('../entry/src/main/ets/core/Domain.ts', import.meta.url), 'utf8');
-  for (const src of [conversationSrc, rewindEditSrc, sessionRevisionSrc, domainSrc]) {
+  for (const src of [conversationSrc, messagesSrc, listSrc, rewindEditSrc, sessionRevisionSrc, domainSrc]) {
     assert.doesNotMatch(src, /rewind_impact|rewindImpact|assistant_impact_preview/);
   }
 

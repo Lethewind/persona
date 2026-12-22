@@ -296,7 +296,7 @@ func TestLeadersApprovalComparesTheWholeList(t *testing.T) {
 		}
 		allow := true
 		answer, _ := json.Marshal(proto.Resolution{Allow: &allow})
-		if _, err := s.Action(ctx, Action{Op: "answer", InteractionID: q.ID, Answer: answer}); err != nil {
+		if _, err := s.Action(ctx, Action{Op: "answer", InteractionID: q.ID, Answer: answer}); !answerEnded(err, map[bool]string{true: "approval_stale"}[owner != nil]) {
 			t.Fatal(err)
 		}
 		select {

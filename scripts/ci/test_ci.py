@@ -453,6 +453,17 @@ class ManualWorkflowTests(unittest.TestCase):
                 'scripts/ci/upgrade_formal.sh',
                 '.github/workflows/upgrade-formal.yml',
             ]}},
+            'extensions-ci.yml': {'pull_request': {'paths': [
+                'extensions/**',
+                'pluginkit/**',
+                'tools/**',
+                'catalog/**',
+                'scripts/extensions/**',
+                'schema/extension/author.schema.json',
+                'sdk/go/**',
+                'sdk/ts/**',
+                '.github/workflows/extensions-ci.yml',
+            ]}},
         }
         for workflow in workflows:
             with self.subTest(workflow=workflow.name):

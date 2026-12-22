@@ -679,6 +679,10 @@ test('a real kind mismatch between live and export still rotates and names both 
     const candidate = await f.node.peer.call('session.items', { session_id: SESSION })
     return candidate.history !== live.history && candidate.committed_to_seq === undefined ? candidate : null
   })
+  const durable = readFileSync(join(f.directory, 'config', 'brain', RAW, '.persona-history-epoch'), 'utf8').trim()
+  assert.match(durable, /^[a-f0-9]{8}$/)
+  assert.ok(page.history.endsWith(`:projected:${durable}`))
+  assert.ok(!live.history.endsWith(`:projected:${durable}`))
   assert.equal(page.items.filter((item) => item.kind === 'tool_use').length, 1)
   const lines = f.rotations().slice(f.seedRotations)
   assert.equal(lines.length, 1)

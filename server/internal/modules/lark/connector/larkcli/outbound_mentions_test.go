@@ -678,3 +678,188 @@ func TestLarkCLIRealMentionResolutionPrepareSendAndReply(t *testing.T) {
 		}
 	})
 }
+
+func TestOutboundMentionsBotInviteCrossIdentityBoundary(t *testing.T) {
+	requirePOSIXThreadTest(t)
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "mentions-invite.log")
+	sentPath := filepath.Join(dir, "mentions-invite-sent.txt")
+	joinedFlag := filepath.Join(dir, "bot_joined")
+	bin := filepath.Join(dir, "fake-lark-mentions-invite.sh")
+	script := `#!/bin/sh
+set -eu
+printf '%s\n' "$*" >> "` + logPath + `"
+if [ "${1:-}" = "--profile" ]; then
+  shift 2
+fi
+if [ "${1:-}" = "auth" ] && [ "${2:-}" = "status" ]; then
+  printf '%s\n' '{"appId":"cli_test_app_1","brand":"feishu","identities":{"user":{"status":"ready","openId":"ou_synthetic_owner","userName":"Owner","tokenStatus":"valid","scopes":["im:chat:read","im:chat.members:write_only","im:message:send_as_user"]}}}'
+  exit 0
+fi
+if [ "${1:-}" = "im" ] && [ "${2:-}" = "chats" ] && [ "${3:-}" = "get" ]; then
+  ident=""
+  prev=""
+  for arg in "$@"; do
+    if [ "$prev" = "--as" ]; then ident="$arg"; fi
+    prev="$arg"
+  done
+  if [ "$ident" = "bot" ]; then
+    if [ -f "` + joinedFlag + `" ]; then
+      printf '%s\n' '{"ok":true,"data":{"chat_id":"oc_synthetic_invite_group","name":"Invite Group","chat_mode":"group","chat_type":"private","bot_count":"1","user_count":"3","chat_status":"normal"}}'
+      exit 0
+    fi
+    printf '%s\n' '{"code":230002,"msg":"Bot not in the chat"}' >&2
+    exit 1
+  fi
+  printf '%s\n' '{"ok":true,"data":{"name":"Invite Group","chat_mode":"group","chat_type":"private","chat_status":"normal","external":false,"membership_approval":"no_approval_required","add_member_permission":"all_members"}}'
+  exit 0
+fi
+if [ "${1:-}" = "im" ] && [ "${2:-}" = "chat.members" ] && [ "${3:-}" = "create" ]; then
+  : > "` + joinedFlag + `"
+  printf '%s\n' '{"ok":true,"data":{"invalid_id_list":[],"not_existed_id_list":[],"pending_approval_id_list":[]}}'
+  exit 0
+fi
+if [ "${1:-}" = "im" ] && [ "${2:-}" = "+chat-members-list" ]; then
+  ident=""
+  prev=""
+  for arg in "$@"; do
+    if [ "$prev" = "--as" ]; then ident="$arg"; fi
+    prev="$arg"
+  done
+  if [ "$ident" = "bot" ] && [ ! -f "` + joinedFlag + `" ]; then
+    printf '%s\n' '{"code":230002,"msg":"Bot not in the chat"}' >&2
+    exit 1
+  fi
+  printf '%s\n' '{"ok":true,"data":{"chat_id":"oc_synthetic_invite_group","users":[{"member_id":"ou_synthetic_alice","name":"Alice Chen"}],"bots":[{"member_id":"ou_synthetic_helper","name":"Helper Bot"}],"user_total":1,"bot_total":1,"has_more":false}}'
+  exit 0
+fi
+if [ "${1:-}" = "im" ] && [ "${2:-}" = "+messages-send" ]; then
+  ident=""
+  content=""
+  prev=""
+  for arg in "$@"; do
+    if [ "$prev" = "--as" ]; then ident="$arg"; fi
+    if [ "$prev" = "--content" ]; then content="$arg"; fi
+    prev="$arg"
+  done
+  printf '%s|%s\n' "$ident" "$content" > "` + sentPath + `"
+  printf '%s\n' '{"ok":true,"data":{"message_id":"om_synthetic_inv_sent"}}'
+  exit 0
+fi
+exit 9
+`
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	readLog := func() string {
+		b, _ := os.ReadFile(logPath)
+		return string(b)
+	}
+	c := NewWithRunner(adapter.New(adapter.Config{Bin: bin, Profile: "example", Timeout: 5 * time.Second}))
+	enCtx := i18n.With(context.Background(), i18n.En)
+
+	// 1. PrepareOutbound with native ou_/all mentions: zero +chat-members-list calls, zero false mention hints on bot_invite.
+	prepNative, err := c.PrepareOutbound(enCtx, connectorwire.OutboundPrepare{
+		Channel: "larkcli",
+		Target:  "oc_synthetic_invite_group",
+		Text:    "Hi @Alice Chen and @all",
+		Mentions: []connectorwire.OutboundMention{
+			{Ref: "ou_synthetic_alice", Name: "Alice Chen"},
+			{Ref: "all", Name: "all"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(readLog(), "+chat-members-list") {
+		t.Fatalf("native mentions must not call +chat-members-list:\n%s", readLog())
+	}
+	for _, opt := range prepNative.Options {
+		if opt.OptionKey == "bot_invite" && strings.Contains(opt.Hint, "plain text") {
+			t.Fatalf("native mentions should not emit plain-text hint on bot_invite: %+v", opt)
+		}
+	}
+
+	// 2. PrepareOutbound with unbound non-ou_ mention: bot_invite skips +chat-members-list
+	//    (zero 230002 --as bot, zero --as bot_invite, zero cross-identity roster borrowing from user).
+	before := readLog()
+	prepUnbound, err := c.PrepareOutbound(enCtx, connectorwire.OutboundPrepare{
+		Channel: "larkcli",
+		Target:  "oc_synthetic_invite_group",
+		Text:    "Hi @Alice Chen",
+		Mentions: []connectorwire.OutboundMention{
+			{Ref: "7000000000000000001", Name: "Alice Chen"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	delta := strings.TrimPrefix(readLog(), before)
+	if strings.Contains(delta, "+chat-members-list") && (strings.Contains(delta, "--as bot") || strings.Contains(delta, "--as bot_invite")) {
+		t.Fatalf("pre-invite PrepareOutbound must not call +chat-members-list as bot or bot_invite:\n%s", delta)
+	}
+	var invOpt, userOpt *connectorwire.OutboundOption
+	for i := range prepUnbound.Options {
+		switch prepUnbound.Options[i].OptionKey {
+		case "bot_invite":
+			invOpt = &prepUnbound.Options[i]
+		case "user":
+			userOpt = &prepUnbound.Options[i]
+		}
+	}
+	if invOpt == nil || !strings.Contains(invOpt.Hint, "@Alice Chen") {
+		t.Fatalf("pre-invite bot_invite must not borrow user roster; got %+v", invOpt)
+	}
+	if userOpt == nil || strings.Contains(userOpt.Hint, "@Alice Chen") {
+		t.Fatalf("user option should resolve its own roster cleanly; got %+v", userOpt)
+	}
+
+	// 3. Direct resolveOutboundTextMentions("bot_invite") is a safe no-op with zero CLI calls.
+	before = readLog()
+	if got := c.resolveOutboundTextMentions(enCtx, "bot_invite", "oc_synthetic_invite_group", "Hi @Alice Chen", []connectorwire.OutboundMention{{Ref: "7000000000000000001", Name: "Alice Chen"}}); got != "Hi @Alice Chen" {
+		t.Fatalf("resolveOutboundTextMentions(bot_invite) = %q, want unchanged", got)
+	}
+	if delta := strings.TrimPrefix(readLog(), before); delta != "" {
+		t.Fatalf("resolveOutboundTextMentions(bot_invite) leaked CLI calls:\n%s", delta)
+	}
+
+	// 4. SendOutbound("bot_invite") invites first, invalidates chat/member cache, then resolves mentions strictly --as bot.
+	before = readLog()
+	res, err := c.SendOutbound(enCtx, connectorwire.OutboundSend{
+		Channel:   "larkcli",
+		OptionKey: "bot_invite",
+		Target:    "oc_synthetic_invite_group",
+		Text:      "Hi @Alice Chen and @Helper Bot",
+		Mentions: []connectorwire.OutboundMention{
+			{Ref: "7000000000000000001", Name: "Alice Chen"},
+		},
+		RequestKey: "req_inv_mentions_1",
+	})
+	if err != nil || res.Outcome != connectorwire.OutboundOutcomeSent {
+		t.Fatalf("SendOutbound(bot_invite) with mentions = (%+v, %v)", res, err)
+	}
+	delta = strings.TrimPrefix(readLog(), before)
+	invIdx := strings.Index(delta, "im chat.members create")
+	listBotIdx := strings.Index(delta, "im +chat-members-list")
+	if invIdx < 0 || listBotIdx < 0 || invIdx >= listBotIdx || !strings.Contains(delta[listBotIdx:], "--as bot") {
+		t.Fatalf("expected post-invite +chat-members-list --as bot:\n%s", delta)
+	}
+	rawSent, err := os.ReadFile(sentPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	identPart, contentJSON, ok := strings.Cut(strings.TrimSpace(string(rawSent)), "|")
+	if !ok || identPart != "bot" {
+		t.Fatalf("sent payload = %q, want bot|<json>", string(rawSent))
+	}
+	var payload struct {
+		Text string `json:"text"`
+	}
+	if err := json.Unmarshal([]byte(contentJSON), &payload); err != nil {
+		t.Fatalf("unmarshal sent content %q: %v", contentJSON, err)
+	}
+	wantText := `Hi <at user_id="ou_synthetic_alice">Alice Chen</at> and <at user_id="ou_synthetic_helper">Helper Bot</at>`
+	if payload.Text != wantText {
+		t.Fatalf("sent text = %q, want %q", payload.Text, wantText)
+	}
+}

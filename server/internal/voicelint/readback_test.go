@@ -163,3 +163,55 @@ func TestVerifyReadbackURLsHeadingsCodeListsNegation(t *testing.T) {
 		}
 	}
 }
+
+func TestVerifyReadbackXMLSkipsCodeTagBlocksInPlainTextChecks(t *testing.T) {
+	// LIST_ITEM_DROP must not be masked by list lines inside Feishu <code lang="..."> or block-level <code>.
+	localList := "- alpha\n- beta\n- gamma\n- delta\n- epsilon\n\n```yaml\n- name: one\n- name: two\n- name: three\n- name: four\n```\n"
+	for _, tc := range []struct {
+		name   string
+		remote string
+	}{
+		{
+			name:   "lang-attributed code block",
+			remote: "<ul><li>alpha</li><li>beta</li></ul><code lang=\"yaml\">- name: one\n- name: two\n- name: three\n- name: four</code>",
+		},
+		{
+			name:   "block-level code tag",
+			remote: "<ul><li>alpha</li><li>beta</li></ul><div><code>- name: one\n- name: two\n- name: three\n- name: four</code></div>",
+		},
+	} {
+		t.Run("list_drop/"+tc.name, func(t *testing.T) {
+			res := mustVerifyReadback(t, localList, tc.remote, ReadbackFormatXML)
+			if !slices.Contains(res.WarningCodes(), WarningCodeListItemDrop) {
+				t.Fatalf("expected LIST_ITEM_DROP for %s, got %+v", tc.name, res.Warnings())
+			}
+		})
+	}
+
+	// MISSING_HEADING must not be masked by a matching line inside <code lang="...">.
+	t.Run("missing_heading", func(t *testing.T) {
+		localHeading := "## Deploy Checklist\n\n```sh\nDeploy Checklist\n```\n"
+		remoteMissingHeading := "<p>Body text</p><code lang=\"sh\">Deploy Checklist</code>"
+		if res := mustVerifyReadback(t, localHeading, remoteMissingHeading, ReadbackFormatXML); !slices.Contains(res.WarningCodes(), WarningCodeMissingHeading) {
+			t.Fatalf("expected MISSING_HEADING when heading only appears inside <code lang>, got %+v", res.Warnings())
+		}
+	})
+
+	// MISSING_NEGATION_ANCHOR must not be masked by a negated comment inside <code lang="...">.
+	t.Run("missing_negation", func(t *testing.T) {
+		localNeg := "Do not overwrite production tables.\n\n```sql\n-- Do not overwrite production tables.\n```\n"
+		remoteDroppedNeg := "<p>Overwrite production tables.</p><code lang=\"sql\">-- Do not overwrite production tables.</code>"
+		if res := mustVerifyReadback(t, localNeg, remoteDroppedNeg, ReadbackFormatXML); !slices.Contains(res.WarningCodes(), WarningCodeMissingNegationAnchor) {
+			t.Fatalf("expected MISSING_NEGATION_ANCHOR when negation only appears inside <code lang>, got %+v", res.Warnings())
+		}
+	})
+
+	// Inline <code> inside headings and paragraphs must still remain visible to prose verification.
+	t.Run("inline_code_preserved", func(t *testing.T) {
+		localInline := "## Use `LegacyAPI`\n\nDo not call `LegacyAPI` directly.\n"
+		remoteInline := "<h2>Use <code>LegacyAPI</code></h2><p>Do not call <code>LegacyAPI</code> directly.</p>"
+		if res := mustVerifyReadback(t, localInline, remoteInline, ReadbackFormatXML); !res.OK() {
+			t.Fatalf("inline <code> inside heading/paragraph must stay preserved: %+v", res.Warnings())
+		}
+	})
+}

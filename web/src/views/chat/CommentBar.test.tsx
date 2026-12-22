@@ -321,6 +321,39 @@ describe("inline comment floating bar and compact composer chip (#11585)", () =>
     }
   });
 
+  it("reads no layout on a key while a one-line note still fits, and measures once it may not (#36790)", () => {
+    // jsdom lays nothing out: one 24px line a "\n", a 300px wide box; a canvas gives each character 7px
+    let heightReads = 0;
+    Object.defineProperty(HTMLTextAreaElement.prototype, "scrollHeight", { configurable: true, get(this: HTMLTextAreaElement) { heightReads++; return this.value.split("\n").length * 24; } });
+    Object.defineProperty(HTMLTextAreaElement.prototype, "clientHeight", { configurable: true, get(this: HTMLTextAreaElement) { return parseFloat(this.style.height) || 24; } });
+    Object.defineProperty(HTMLTextAreaElement.prototype, "clientWidth", { configurable: true, get: () => 300 });
+    const computed = window.getComputedStyle;
+    vi.spyOn(window, "getComputedStyle").mockImplementation((el, pseudo) => {
+      if (!(el instanceof HTMLTextAreaElement)) return computed(el, pseudo);
+      return { lineHeight: "24px", fontSize: "14px", paddingTop: "0px", paddingBottom: "0px", paddingLeft: "0px", paddingRight: "0px", letterSpacing: "normal", fontStyle: "normal", fontWeight: "400", fontFamily: "sans-serif" } as CSSStyleDeclaration;
+    });
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(() => ({ font: "", measureText: (s: string) => ({ width: s.length * 7 }) }) as unknown as CanvasRenderingContext2D);
+    try {
+      act(() => root.render(<CommentBar anchor={{ x: 400, top: 390, bottom: 410 }} onSave={() => {}} onCancel={() => {}} />));
+      const input = document.querySelector<HTMLTextAreaElement>("[data-comment-bar] textarea")!;
+      act(() => setInputValue(input, "a"));
+      const reads = heightReads;
+      for (const value of ["ab", "abc", "abcd", "abc"]) act(() => setInputValue(input, value));
+      expect(heightReads).toBe(reads);
+      // 300px less a few for the caret holds 42 characters: the 43rd may wrap, so the box is measured
+      act(() => setInputValue(input, "x".repeat(43)));
+      expect(heightReads).toBeGreaterThan(reads);
+      const after = heightReads;
+      act(() => setInputValue(input, "x".repeat(43) + "\ny"));
+      expect(heightReads).toBeGreaterThan(after);
+      expect(input.style.height).toBe(`${2 * 24}px`);
+    } finally {
+      delete (HTMLTextAreaElement.prototype as { scrollHeight?: number }).scrollHeight;
+      delete (HTMLTextAreaElement.prototype as { clientHeight?: number }).clientHeight;
+      delete (HTMLTextAreaElement.prototype as { clientWidth?: number }).clientWidth;
+    }
+  });
+
   it("clamps floating bar position inside the viewport and flips above when near the bottom", () => {
     expect(placeCommentBar({ x: 300, top: 100, bottom: 120 }, 320, 44, 1280, 800)).toEqual({ left: 140, top: 128 });
     // near right edge: clamped to vw - w - 8

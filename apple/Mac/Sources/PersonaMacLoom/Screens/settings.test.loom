@@ -166,3 +166,38 @@ test "the direction badge disables controls and explains the prerequisite when o
     expect(element("placement-unavailable-core/navigation.conversation-row-direction-badge").exists)
     expect(element("direction-badge-preview").exists)
 }
+
+test "recommendation updates open the grouped preview, ignore, and undo" {
+    set(recommendation: ["available": true, "summary": "2 changes", "reviewing": false,
+                         "regions": [["id": "core/conversation.header", "title": "Conversation Header",
+                                      "changes": [["id": "core/conversation.header:core/conversation.terminal:visibility",
+                                                   "title": "Terminal Shortcut", "diff": "More → Shown",
+                                                   "custom": false, "customLabel": "Customized", "selected": true]]]],
+                         "selected": 1, "reassurance": "Only checked changes", "customSettings": "Your custom settings",
+                         "applyTitle": "Apply Updates", "title": "Recommended Layout Updates", "status": "",
+                         "busy": false, "undoAvailable": true, "undoTitle": "Undo Last Layout Update",
+                         "undoHint": "Your last grouped layout update can be undone safely.", "undoButton": "Undo",
+                         "undoBusy": false])
+    tap("recommendation-review")
+    expectCall("app.openRecommendationReview", count: 1)
+    tap("recommendation-ignore")
+    expectCall("app.ignoreRecommendation", count: 1)
+    tap("protected-undo")
+    expectCall("app.undoProtectedChange", count: 1)
+    set(recommendation: ["available": true, "summary": "2 changes", "reviewing": true,
+                         "regions": [["id": "core/conversation.header", "title": "Conversation Header",
+                                      "changes": [["id": "core/conversation.header:core/conversation.terminal:visibility",
+                                                   "title": "Terminal Shortcut", "diff": "More → Shown",
+                                                   "custom": false, "customLabel": "Customized", "selected": true]]]],
+                         "selected": 1, "reassurance": "Only checked changes", "customSettings": "Your custom settings",
+                         "applyTitle": "Apply Updates", "title": "Recommended Layout Updates", "status": "",
+                         "busy": false, "undoAvailable": false, "undoTitle": "", "undoHint": "", "undoButton": "Undo",
+                         "undoBusy": false])
+    expect(element("recommendation-dialog").exists)
+    tap("recommendation-change-core/conversation.header:core/conversation.terminal:visibility")
+    advance(20)
+    expectCall("app.cancelRecommendationChange", args: ["core/conversation.header:core/conversation.terminal:visibility"], count: 1)
+    tap("apply-recommendation")
+    advance(20)
+    expectCall("app.applyRecommendationSelection", count: 1)
+}

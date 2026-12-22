@@ -60,6 +60,7 @@ type Service struct {
 	host   Host
 	once   sync.Once
 	book   larkxDMBook
+	starts visitorStarts // the visitors' starts (visitor_starts.go)
 	review func(context.Context, string, string) (reviewDecision, error)
 	newID  func() string
 }

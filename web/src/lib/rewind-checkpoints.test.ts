@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { ApiError } from "./api";
 import {
-  checkpointForPrompt, checkpointInSession, checkpointsVersion, clearCheckpointSession, requestCheckpoints, setCheckpointItems,
+  checkpointForPrompt, checkpointInSession, checkpointsUnreadable, checkpointsVersion, clearCheckpointSession, requestCheckpoints, setCheckpointItems,
   subscribeCheckpoints, watchCheckpointSession,
 } from "./rewind-checkpoints";
 import type { Item } from "./types";
@@ -100,6 +101,27 @@ describe("checkpoints read on request (#36533)", () => {
     await settle();
     expect(checkpointInSession(key, "c#0")).toBeNull();
     stop();
+  });
+
+  it("remembers when Git could not read the checkpoints, and forgets it once a read succeeds", async () => {
+    let fail: unknown = new ApiError(409, "could not read the checkpoints", { code: "checkpoints_unreadable" });
+    const load = vi.fn(async () => { if (fail) throw fail; return points; });
+    watchCheckpointSession(key, first, load);
+    requestCheckpoints(key);
+    await settle();
+    expect(checkpointsUnreadable(key)).toBe(true);
+    fail = undefined;
+    setCheckpointItems(key, later);
+    requestCheckpoints(key);
+    await settle();
+    expect(checkpointsUnreadable(key)).toBe(false);
+  });
+
+  it("does not call another failure unreadable", async () => {
+    watchCheckpointSession(key, first, async () => { throw new ApiError(502, "bad gateway", {}); });
+    requestCheckpoints(key);
+    await settle();
+    expect(checkpointsUnreadable(key)).toBe(false);
   });
 
   it("reads nothing for a chat that was never registered (the Labs switch off)", () => {

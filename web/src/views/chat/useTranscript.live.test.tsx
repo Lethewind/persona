@@ -215,6 +215,15 @@ describe("the assistant's live text", () => {
     expect(tr.items.at(-1)?.id).toBe("a9#0");
   });
 
+  it("clears live preview when matching intermediate narration lands alongside follow-up tools", async () => {
+    const narration = "抱歉让你反复追问，我先查一下。";
+    await delta(narration);
+    expect(tr.streaming).toBe(narration);
+
+    items([{ ...said(6, narration), narration: true }, ...call(7)], 5);
+    expect(tr.streaming).toBe("");
+  });
+
   it("hands off to the final answer even when the covered cursor is already past its sequence", async () => {
     items([said(6, "I'll check the files."), ...call(7)], 5);
     act(() => listener!.items!({

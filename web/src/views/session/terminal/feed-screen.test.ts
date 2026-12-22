@@ -123,7 +123,7 @@ vi.mock("../../../ui/atoms", async (load) => ({
 }));
 
 import { TerminalFeed } from "./feed";
-import { api } from "../../../lib/api";
+import { api, ApiError } from "../../../lib/api";
 import { t } from "../../../i18n";
 
 const TICK_MS = 250;
@@ -189,6 +189,33 @@ describe("a terminal read by screen (#19343)", () => {
 
   describe("in a desktop browser", () => {
     beforeEach(() => pointer(false));
+
+    it.each(["screen", "screen/before", "keys"])("stops polling and input after an unsupported %s", async (endpoint) => {
+      feed = await opened();
+      unsupported(); // Stream refusal alone still permits screen reads.
+      if (endpoint !== "screen") await vi.advanceTimersByTimeAsync(TICK_MS);
+      vi.mocked(api).mockRejectedValueOnce(new ApiError(409, "Messages only", { code: "unsupported" }));
+      if (endpoint === "screen/before") await feed.loadOlder();
+      if (endpoint === "keys") feed.pressKey("enter");
+      await vi.advanceTimersByTimeAsync(TICK_MS);
+      expect(vi.mocked(api).mock.calls.some(([path]) => path.split("?")[0].endsWith("/" + endpoint))).toBe(true);
+      expect(feed.snapshot()).toMatchObject({ unavailable: true, typing: false, screenKeys: false });
+      const reads = screenReads().length;
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(screenReads()).toHaveLength(reads);
+      expect(subscribes()).toHaveLength(1);
+    });
+
+    it("retries a transient screen failure and recovers", async () => {
+      feed = await opened();
+      unsupported();
+      vi.mocked(api).mockRejectedValueOnce(new ApiError(502, "Disconnected", { code: "internal" }));
+      await vi.advanceTimersByTimeAsync(TICK_MS);
+      expect(feed.snapshot().failure).toBeTruthy();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(screenReads().length).toBeGreaterThan(1);
+      expect(feed.snapshot()).toMatchObject({ failure: null, typing: true });
+    });
 
     it("keeps the computer's size and types through /keys", async () => {
       feed = await opened();

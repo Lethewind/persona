@@ -1,3 +1,5 @@
+//go:build !node_shard || node_codex
+
 package node
 
 import (
@@ -15,25 +17,6 @@ import (
 
 // The thinking effort of a Codex thread the phone drives through its app-server (codex_effort.go), against the
 // synthetic app-server of codex_remote_test.go.
-
-func paneRow(t *testing.T, n *Node, id string) proto.Session {
-	t.Helper()
-	for _, s := range n.sessionList(context.Background(), false) {
-		if s.SessionID == id {
-			return s
-		}
-	}
-	t.Fatalf("no row for %s", id)
-	return proto.Session{}
-}
-
-// effortPane is daemonPane on a node that keeps the phone's choices (as New's does).
-func effortPane(t *testing.T) (*Node, *remoteFixture, *codexRemote) {
-	t.Helper()
-	n, f, c, _ := daemonPane(t)
-	n.modes = map[string]sessionModes{}
-	return n, f, c
-}
 
 func joinPane(t *testing.T, n *Node) {
 	t.Helper()

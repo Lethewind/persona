@@ -91,6 +91,22 @@ public final class UIPlacementReader {
         case failed
     }
 
+    /// The outcome of `applyRecommendationUpdate(selecting:)`.
+    public enum RecommendationUpdateOutcome: Equatable, Sendable {
+        /// The single atomic adoption batch committed and the receipt was installed.
+        case applied
+        /// The current layout already matches the recommendation; no PATCH was sent.
+        case noChange
+        /// No ready snapshot, the plan is unavailable, or the selection cannot form a valid batch.
+        case unavailable
+        /// The layout cannot be written on this pairing.
+        case readOnly
+        /// A 409 or revision/recommendation conflict refreshed the snapshot; nothing was replayed.
+        case conflict
+        /// The write failed without a conflict.
+        case failed
+    }
+
     /// The outcome of `undoProtectedChange()`.
     public enum ProtectedUndoOutcome: Equatable, Sendable {
         /// The single-slot protected undo restored the pre-image and was consumed.
@@ -128,6 +144,9 @@ public final class UIPlacementReader {
     public private(set) var presets: [UIPlacementPreset] = []
     /// The server-protected single-step undo bound to the current layout revision; nil when absent or stale.
     public private(set) var protectedUndo: UIPlacementProtectedUndo?
+    /// The whole-layout recommendation diff for every registered region in this client's scope. Derived from the
+    /// current snapshot by the pure planner; unavailable before a snapshot or on older Hubs without a digest.
+    public private(set) var recommendationUpdatePlan: UIPlacementRecommendationPlan
     private var projections: [UIPlacementRegionID: UIPlacementProjection] = [:]
     @ObservationIgnored public var onProjectionChanged: (() -> Void)?
     @ObservationIgnored public var onEditorChanged: (() -> Void)?
@@ -150,7 +169,7 @@ public final class UIPlacementReader {
     }
     private var entries: [UIPlacementRegionID: [UIPlacementID: UIPlacementProjection.EditEntry]] = [:]
     @ObservationIgnored private var owner: UIPlacementOwnerRef?
-    @ObservationIgnored private var document: Document?
+    private var document: Document?
     @ObservationIgnored private var read: Read?
     @ObservationIgnored private var write: Write?
     @ObservationIgnored private var canRead = false
@@ -172,6 +191,8 @@ public final class UIPlacementReader {
         self.scope = scope
         defaultRegion = region.id
         regions = [region] + additionalRegions
+        recommendationUpdatePlan = UIPlacementRecommendationPlan(
+            available: false, scope: UIPlacementScope(scope.rawValue), revision: UIPlacementRevision(""))
     }
 
     public func projection(in region: UIPlacementRegionID) -> UIPlacementProjection? {
@@ -345,6 +366,33 @@ public final class UIPlacementReader {
         }
     }
 
+    /// Plan the whole-layout recommendation update for this client's registered regions from the current snapshot.
+    public func planRecommendationUpdate() -> UIPlacementRecommendationPlan { recommendationUpdatePlan }
+
+    /// Apply the selected recommendation changes as one atomic PATCH (one `adopt_recommendation` followed by the
+    /// `clear_override` operations for explicitly selected overrides, never with `preset_id`). A matching layout or
+    /// an empty selection is a no-op only when the plan has no changes; a 409 or revision/recommendation conflict is
+    /// rejected fail-closed, refreshes the snapshot once and is never replayed.
+    @discardableResult
+    public func applyRecommendationUpdate(selecting keys: Set<String>) async -> RecommendationUpdateOutcome {
+        if status == .readOnly { return .readOnly }
+        guard document != nil else { return .unavailable }
+        guard status == .ready else { return .unavailable }
+        guard write != nil else { return .readOnly }
+        let plan = recommendationUpdatePlan
+        guard plan.available else { return .unavailable }
+        guard let operations = plan.operations(selecting: keys), !operations.isEmpty else {
+            return plan.changes.isEmpty ? .noChange : .unavailable
+        }
+        switch await apply(operations) {
+        case .saved: return .applied
+        case .conflict: return .conflict
+        case .readOnly: return .readOnly
+        case .unavailable: return .unavailable
+        case .failed: return .failed
+        }
+    }
+
     /// Execute the single protected undo advertised for the current revision. The PATCH carries only
     /// `undo_grouped_adoption` and never a `preset_id`; a conflict refreshes the snapshot and is never replayed.
     @discardableResult
@@ -501,12 +549,24 @@ public final class UIPlacementReader {
         document = answer?.document
         entries = answer?.entries ?? [:]
         let presets = answer?.document.recommendation.presets ?? []
-        if self.presets != presets { self.presets = presets }
-        if protectedUndo != answer?.document.protectedUndo { protectedUndo = answer?.document.protectedUndo }
+        let presetsChanged = self.presets != presets
+        if presetsChanged { self.presets = presets }
+        let undoChanged = protectedUndo != answer?.document.protectedUndo
+        if undoChanged { protectedUndo = answer?.document.protectedUndo }
+        let nextPlan = answer.map {
+            UIPlacementProjection.planRecommendationUpdate(
+                layout: $0.document.layout, recommendation: $0.document.recommendation,
+                scope: scope, regions: regions, entryPresentation: entryPresentation)
+        } ?? UIPlacementRecommendationPlan(
+            available: false, scope: UIPlacementScope(scope.rawValue), revision: UIPlacementRevision(""))
+        let planChanged = recommendationUpdatePlan != nextPlan
+        if planChanged { recommendationUpdatePlan = nextPlan }
         let value = answer?.projections ?? [:]
-        guard value != projections else { return }
-        projections = value
-        onProjectionChanged?()
+        if value != projections {
+            projections = value
+            onProjectionChanged?()
+        }
+        if presetsChanged || undoChanged || planChanged { onEditorChanged?() }
     }
 
     private struct Document: Decodable, Sendable {

@@ -86,11 +86,6 @@ func PluginAskKeys(d *screen.Dialog, id string) []string {
 		return nil
 	}
 	no, yes := opts[0], opts[1]
-	// The parser takes the choice above "Chat about this" for AskUserQuestion's free-text field showing typed text
-	// (screen.typedOption): this question has no such field, so that text is the choice's own label.
-	if chat && yes.Kind == screen.KindTypeSomething {
-		yes.Label, yes.Kind, yes.Text = yes.Text, "", ""
-	}
 	if no.Label != "Not now" || yes.Label != "Turn it on" {
 		return nil
 	}

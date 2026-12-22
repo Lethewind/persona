@@ -86,7 +86,27 @@ type UsageWrite struct {
 	Dirs []proto.UsageDir
 	// Directions is indexed like Buckets. An absent partition leaves the entire bucket not split.
 	Directions [][]devicewire.UsageAllocation
+	// SessionShards is indexed like Buckets. Each map is the node's local-session
+	// decomposition of that bucket (proto.UsageReportBucket.Sessions), persisted
+	// for task attribution. It is a split of the parent totals, never extra
+	// counts. Nil means the notification carried no session partition.
+	SessionShards []map[string]proto.UsageCounts
 }
+
+const putUsageSessionShardSQL = `INSERT INTO usage_session_shards (machine_id, ts, model, launcher, agent, dir,
+		session_id, input, cache_write, cache_read, output, requests)
+	VALUES ($1, to_timestamp($2), $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+	ON CONFLICT (machine_id, ts, model, launcher, agent, dir, session_id) DO UPDATE SET
+		input = EXCLUDED.input, cache_write = EXCLUDED.cache_write, cache_read = EXCLUDED.cache_read,
+		output = EXCLUDED.output, requests = EXCLUDED.requests`
+
+const addUsageSessionShardSQL = `INSERT INTO usage_session_shards AS s (machine_id, ts, model, launcher, agent, dir,
+		session_id, input, cache_write, cache_read, output, requests)
+	VALUES ($1, to_timestamp($2), $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+	ON CONFLICT (machine_id, ts, model, launcher, agent, dir, session_id) DO UPDATE SET
+		input = s.input + EXCLUDED.input, cache_write = s.cache_write + EXCLUDED.cache_write,
+		cache_read = s.cache_read + EXCLUDED.cache_read, output = s.output + EXCLUDED.output,
+		requests = s.requests + EXCLUDED.requests`
 
 func queueUsage(b *pgx.Batch, w UsageWrite, prior usageSnapshot) {
 	for _, x := range w.Dirs {
@@ -113,6 +133,20 @@ func queueUsage(b *pgx.Batch, w UsageWrite, prior usageSnapshot) {
 		}
 		b.Queue(sql, w.Machine, x.Minute, x.Model, x.Launcher, x.Agent, x.Input, x.CacheWrite, x.CacheRead, x.Output,
 			x.Requests, x.Dir, parts)
+		// Persist the node's session decomposition as the same transaction's
+		// sibling rows. It is a split of this parent bucket, never extra totals.
+		var shards map[string]proto.UsageCounts
+		if i < len(w.SessionShards) {
+			shards = w.SessionShards[i]
+		}
+		for session, c := range shards {
+			shardSQL := putUsageSessionShardSQL
+			if w.Add {
+				shardSQL = addUsageSessionShardSQL
+			}
+			b.Queue(shardSQL, w.Machine, x.Minute, x.Model, x.Launcher, x.Agent, x.Dir, session,
+				c.Input, c.CacheWrite, c.CacheRead, c.Output, c.Requests)
+		}
 	}
 }
 
@@ -201,6 +235,10 @@ func (d *DB) PruneUsage(ctx context.Context, before time.Time) (int64, error) {
 	tag, err := d.pool.Exec(ctx, `DELETE FROM machine_usage WHERE ts < to_timestamp($1)`, before.Unix())
 	if err != nil {
 		return 0, err
+	}
+	// Session shards are minute-only decomposition and follow the same retention.
+	if _, err := d.DeleteUsageSessionShardsBefore(ctx, before); err != nil {
+		return tag.RowsAffected(), err
 	}
 	return tag.RowsAffected(), nil
 }

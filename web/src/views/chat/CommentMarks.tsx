@@ -360,21 +360,26 @@ export function CommentMarks({ scroller, jump, visitMessage, onAddImages }: {
         read(true);
       } else soon();
     };
+    // A scroll or a resize makes no selection: with no bar, pin or menu open it has nothing to move, and reading the
+    // selection lays the page out (Selection.isCollapsed), once more after every switch of chat scrolled to its end (#37406).
+    const soonIfOpen = () => {
+      if (draftRef.current || editingPinRef.current || menuOpen.current) soon();
+    };
     const el = scroller.current;
     document.addEventListener("selectionchange", soon);
     document.addEventListener("pointerdown", down, true);
     document.addEventListener("pointerup", up, true);
     document.addEventListener("pointercancel", up, true);
-    el?.addEventListener("scroll", soon, { passive: true });
-    window.addEventListener("resize", soon);
+    el?.addEventListener("scroll", soonIfOpen, { passive: true });
+    window.addEventListener("resize", soonIfOpen);
     return () => {
       cancelAnimationFrame(frame);
       document.removeEventListener("selectionchange", soon);
       document.removeEventListener("pointerdown", down, true);
       document.removeEventListener("pointerup", up, true);
       document.removeEventListener("pointercancel", up, true);
-      el?.removeEventListener("scroll", soon);
-      window.removeEventListener("resize", soon);
+      el?.removeEventListener("scroll", soonIfOpen);
+      window.removeEventListener("resize", soonIfOpen);
     };
   }, [can, read, scroller]);
 
@@ -523,6 +528,9 @@ export function CommentMarks({ scroller, jump, visitMessage, onAddImages }: {
   const draftAnchor = draft?.anchor;
   // An attachment can create a numbered quote while its draft is still open.
   const draftMarkId = selectionQuote?.comment?.anchor ? (selectionQuote.id ?? null) : null;
+  // The same marks keep the same array: a note being written changes the quote list on every key (drafts.ts setNote),
+  // not where any mark is, and a new array would measure every mark again, laying the page out on each key (#36790).
+  const lastMarks = useRef<{ id: string | null; n: number; target: TextAnchor | Range }[]>([]);
   const marks = useMemo(() => {
     let n = 0;
     const out: { id: string | null; n: number; target: TextAnchor | Range }[] = [];
@@ -532,6 +540,9 @@ export function CommentMarks({ scroller, jump, visitMessage, onAddImages }: {
       if (q.comment.anchor && q.id) out.push({ id: q.id, n, target: q.comment.anchor });
     }
     if (draftRange && !draftMarkId) out.push({ id: null, n: 0, target: draftAnchor ?? draftRange });
+    const prev = lastMarks.current;
+    if (prev.length === out.length && prev.every((m, i) => m.id === out[i].id && m.n === out[i].n && m.target === out[i].target)) return prev;
+    lastMarks.current = out;
     return out;
   }, [list, draftRange, draftAnchor, draftMarkId]);
   const selectionNumber = useMemo(() => {

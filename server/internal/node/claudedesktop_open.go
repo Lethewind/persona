@@ -96,14 +96,23 @@ func (d *desktopOpenDeps) OpenLink(ctx context.Context, link string) error {
 func (d *desktopOpenDeps) TransferSettings(oldID, newID string) {
 	d.n.transferDesktopSettings(oldID, newID)
 }
+
+// The app's own spare claude for its session is that session's claude, not one open elsewhere (#37657).
 func (d *desktopOpenDeps) OutsideExists(id string) bool {
-	_, ok := d.n.outsideClaude(id)
+	_, ok := d.flow().OutsideClaude(id, outsidePaneGrace, paneClaudeForget)
 	return ok
 }
 func (d *desktopOpenDeps) SendOutside(ctx context.Context, id, text string, images []proto.Image) (bool, error) {
-	return d.n.sendOutside(ctx, id, text, images)
+	return bgw9bOutcomeError(d.flow().SendOutsidePriority(
+		ctx, id, text, images, "", peerConfirmWait, outsidePaneGrace, paneClaudeForget,
+	))
 }
-func (d *desktopOpenDeps) OpenElsewhereRefusal(id string) error { return d.n.openElsewhereRefusal(id) }
+func (d *desktopOpenDeps) OpenElsewhereRefusal(id string) error {
+	return d.n.openElsewhereRefusal(id, d.flow().DesktopAppSparePID(id))
+}
+func (d *desktopOpenDeps) flow() *claude.BgFlow {
+	return claude.NewBgFlow(bgw9bPort{n: d.n}).ForDesktopSession()
+}
 func (d *desktopOpenDeps) PeerCommandRefusal() error {
 	return refusal(peerCommand, peerCommandMsg, nil)
 }
@@ -117,10 +126,11 @@ func (d *desktopOpenDeps) PeerUnsupportedRefusal() error {
 	return refusal(peerUnsupported, peerNoInboxMsg, nil)
 }
 func (d *desktopOpenDeps) ProbeOutside(cur string) desktop.DesktopOpenProbe {
-	c, live := d.n.outsideClaude(cur)
+	p, live := d.flow().OutsideClaude(cur, outsidePaneGrace, paneClaudeForget)
 	if !live {
 		return desktop.NewDesktopOpenProbe(false, false, false, false, false)
 	}
+	c := bgw9bFromProc(p)
 	peer, hasPeer := peerOf(c)
 	reachable, inbox := false, false
 	if hasPeer {

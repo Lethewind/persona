@@ -52,13 +52,13 @@ func (c *conversation) runTool(gen int, e event) {
 			c.ttsDropText = true
 			if c.ttsCurGen != 0 || c.ttsReplyHadTurn {
 				c.ttsCutLocked(now, true)
-				c.pace.playEnd = now
+				c.pace.drop(now)
 				c.barge = barge{}
 			}
 		} else {
 			c.dropAudio = true
 			if c.replyVoiced {
-				c.pace.playEnd = now
+				c.pace.drop(now)
 				c.barge = barge{}
 				c.clearApp()
 				c.closeReply(true)

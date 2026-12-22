@@ -31,7 +31,3 @@ func parsePushGradingConfig(raw []byte) (pushGradingConfig, error) {
 func resolvePushGrading(base, layer *pushGradingConfig, layerSource string) pushGradingEffective {
 	return pushburst.Resolve(base, layer, layerSource)
 }
-
-func validateGradingStrings(values []string, allowed ...string) error {
-	return pushburst.ValidateGradingStrings(values, allowed...)
-}

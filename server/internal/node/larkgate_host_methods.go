@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	larkgate "github.com/nwverse/persona/server/internal/node/larkgate"
 	"github.com/nwverse/persona/server/internal/node/larkgateport"
 	"github.com/nwverse/persona/server/internal/nodeclient"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -42,7 +43,7 @@ func (n *Node) larkCLIRiskIn(parent context.Context, cfg proto.AssistantLark, st
 		r = larkgateport.RiskOf(out, words)
 		if strict {
 			// A managed risk cache entry has no evidence about local side effects.
-			return larkgateport.ReadonlyRisk(out, r, err, larkCLIKnownReads[strings.Join(words, "/")])
+			return larkgateport.ReadonlyRisk(out, r, err, larkgate.LarkCLIKnownReads[strings.Join(words, "/")])
 		}
 		if r == "" || (r == larkCLIMissing && err != nil) {
 			return "" // not cached: lark-cli may be updating, or missing for now; only a clean run says "no such command"
@@ -136,11 +137,11 @@ func (n *Node) larkCardContexts(ctx context.Context, cfg proto.AssistantLark, ca
 		if c.CLI {
 			continue
 		}
-		parsed, ok := parseCleanLarkMessage(c)
+		parsed, ok := larkgate.ParseCleanLarkMessage(c)
 		if !ok {
 			continue
 		}
-		if _, _, _, ok := larkEffectiveTarget(c, parsed); !ok {
+		if _, _, _, ok := larkgate.LarkEffectiveTarget(c, parsed); !ok {
 			continue
 		}
 		callCtx, cancel := context.WithTimeout(ctx, larkCardContextTimeout)

@@ -1,3 +1,5 @@
+//go:build !hub_shard || hub_update
+
 package hub
 
 import (

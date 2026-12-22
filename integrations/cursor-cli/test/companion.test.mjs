@@ -135,3 +135,131 @@ test('sessions.history degrades to complete:false when the catalog scan is denie
   assert.equal(result.complete, false)
   assert.deepEqual(result.rows, [])
 })
+
+test('poll keeps delivering watched appends and core readiness updates when store.refresh fails', { timeout: 10000 }, async t => {
+  if (typeof process.getuid === 'function' && process.getuid() === 0) {
+    t.skip('directory permission denial is not enforceable when running as root')
+    return
+  }
+  const root = await mkdtemp(join(tmpdir(), 'persona-cursor-pollfail-'))
+  const chats = join(root, 'chats')
+  const chat = join(chats, 'workspace', id)
+  const transcripts = join(root, 'projects', 'workspace', 'agent-transcripts')
+  await mkdir(chat, { recursive: true })
+  await mkdir(transcripts, { recursive: true })
+  await writeFile(join(chat, 'store.db'), '')
+  await writeFile(join(chat, 'meta.json'), JSON.stringify({ cwd: root, hasConversation: true }))
+  const transcript = join(transcripts, id + '.jsonl')
+  await writeFile(transcript, line('user', 'initial prompt'))
+  t.after(async () => {
+    await chmod(chats, 0o755).catch(() => {})
+    await rm(root, { recursive: true, force: true })
+  })
+
+  let coreReady = false
+  const terminal = {
+    async available() {
+      return coreReady ? new Map([['cursor-cli-' + id, 'native']]) : new Map()
+    },
+  }
+  const node = await startFakeNode(t)
+  const runtime = createCursorRuntime({ root, socketPath: node.path, pollMs: 25, terminal, log: () => {} })
+  t.after(() => runtime.stop())
+  await runtime.start()
+  await node.ready
+
+  const row = () => node.last('runtime.sessions')?.sessions?.[0]
+  await until('initial read-only row', () => row()?.read_only_reason === 'cursor_core_not_ready')
+  const sessionId = row().session_id
+  const initial = await node.peer.call('session.items', { session_id: sessionId })
+  await node.peer.call('session.watch', { session_id: sessionId, since_seq: initial.to_seq, history: initial.history })
+
+  // Break inventory scanning while keeping the transcript file readable and flipping Herdr Core readiness.
+  await chmod(chats, 0o000)
+  coreReady = true
+  await appendFile(transcript, line('assistant', 'reply during degraded inventory'))
+
+  await until('core readiness update published despite refresh error', () => row()?.status === 'idle' && !row().read_only_reason, 3000)
+  const batch = await until('watched append delivered despite refresh error', () => node.last('session.items'), 3000)
+  assert.equal(batch.session_id, sessionId)
+  assert.equal(batch.from_seq, 1)
+  assert.equal(batch.to_seq, 2)
+  assert.deepEqual(batch.items.map(item => item.text), ['reply during degraded inventory'])
+})
+
+test('poll emits a replacement sync when watch initial read fails and a later poll recovers', { timeout: 10000 }, async t => {
+  if (typeof process.getuid === 'function' && process.getuid() === 0) {
+    t.skip('file permission denial is not enforceable when running as root')
+    return
+  }
+  const root = await mkdtemp(join(tmpdir(), 'persona-cursor-watchrecover-'))
+  const chat = join(root, 'chats', 'workspace', id)
+  const transcripts = join(root, 'projects', 'workspace', 'agent-transcripts')
+  await mkdir(chat, { recursive: true })
+  await mkdir(transcripts, { recursive: true })
+  await writeFile(join(chat, 'store.db'), '')
+  await writeFile(join(chat, 'meta.json'), JSON.stringify({ cwd: root, hasConversation: true }))
+  const transcript = join(transcripts, id + '.jsonl')
+  await writeFile(transcript, line('user', 'first turn'))
+  t.after(async () => {
+    await chmod(transcript, 0o644).catch(() => {})
+    await rm(root, { recursive: true, force: true })
+  })
+
+  const node = await startFakeNode(t)
+  const runtime = createCursorRuntime({ root, socketPath: node.path, pollMs: 25 })
+  t.after(() => runtime.stop())
+  await runtime.start()
+  await node.ready
+
+  const [row] = await until('session inventory', () => node.last('runtime.sessions')?.sessions)
+  const initial = await node.peer.call('session.items', { session_id: row.session_id })
+
+  // Make the transcript transiently unreadable before session.watch so watch.initial resolves to null.
+  await chmod(transcript, 0o000)
+  await node.peer.call('session.watch', { session_id: row.session_id, since_seq: initial.to_seq, history: initial.history })
+
+  // Restore read permissions and append a new message: the recovering poll must notify the watcher.
+  await chmod(transcript, 0o644)
+  await appendFile(transcript, line('assistant', 'recovered reply'))
+
+  const batch = await until('recovery replacement notification', () => node.last('session.items'), 3000)
+  assert.equal(batch.session_id, row.session_id)
+  assert.equal(batch.to_seq, 2)
+  assert.equal(batch.from_seq, undefined)
+  assert.equal(batch.history, initial.history)
+})
+
+test('poll keeps a watched session subscribed across transient transcript replacement', { timeout: 10000 }, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'persona-cursor-watchreplace-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const chat = join(root, 'chats', 'workspace', id)
+  const transcripts = join(root, 'projects', 'workspace', 'agent-transcripts')
+  await mkdir(chat, { recursive: true })
+  await mkdir(transcripts, { recursive: true })
+  await writeFile(join(chat, 'store.db'), '')
+  await writeFile(join(chat, 'meta.json'), JSON.stringify({ cwd: root, hasConversation: true }))
+  const transcript = join(transcripts, id + '.jsonl')
+  await writeFile(transcript, line('user', 'before replace'))
+
+  const node = await startFakeNode(t)
+  const runtime = createCursorRuntime({ root, socketPath: node.path, pollMs: 25 })
+  t.after(() => runtime.stop())
+  await runtime.start()
+  await node.ready
+
+  const [row] = await until('session inventory', () => node.last('runtime.sessions')?.sessions)
+  const initial = await node.peer.call('session.items', { session_id: row.session_id })
+  await node.peer.call('session.watch', { session_id: row.session_id, since_seq: initial.to_seq, history: initial.history })
+
+  // Remove the transcript briefly to simulate an unlink-before-recreate rewrite or path move.
+  await rm(transcript)
+  await until('transient disappearance observed by poll', () => node.last('runtime.sessions')?.sessions?.length === 0, 2000)
+
+  // Recreate the transcript with a new turn: the existing watch must resume delivering updates.
+  await writeFile(transcript, line('user', 'before replace') + line('assistant', 'after replace'))
+
+  const batch = await until('post-replacement watch update', () => node.last('session.items'), 1500)
+  assert.equal(batch.session_id, row.session_id)
+  assert.equal(batch.to_seq, 2)
+})

@@ -59,6 +59,8 @@ export function addItem(state, item) {
   return value
 }
 
+const plainObject = (v) => Boolean(v && typeof v === 'object' && !Array.isArray(v))
+
 export function updateItems(state, update, { replay = false, ts } = {}) {
   if (!update) return
   const type = update.sessionUpdate
@@ -95,15 +97,31 @@ export function updateItems(state, update, { replay = false, ts } = {}) {
   if (type === 'tool_call') {
     state.segment = null
     const name = update._meta?.['x.ai/tool']?.name || update.title || 'Tool'
-    const input = update.rawInput || {}
+    const input = plainObject(update.rawInput) ? update.rawInput : {}
     state.tools.set(update.toolCallId, update)
     addItem(state, stamped({ role: 'assistant', kind: 'tool_use', tool_use_id: update.toolCallId, tool_name: toolName(name), tool_input: input }))
   } else if (type === 'tool_call_update') {
     state.segment = null
     const prev = state.tools.get(update.toolCallId) || {}
+    const prevMeta = plainObject(prev._meta) ? prev._meta : undefined
+    const nextMeta = plainObject(update._meta) ? update._meta : undefined
+    const prevToolMeta = plainObject(prevMeta?.['x.ai/tool']) ? prevMeta['x.ai/tool'] : undefined
+    const nextToolMeta = plainObject(nextMeta?.['x.ai/tool']) ? nextMeta['x.ai/tool'] : undefined
+    const mergedToolMeta = prevToolMeta && nextToolMeta
+      ? { ...prevToolMeta, ...nextToolMeta }
+      : (nextToolMeta ?? prevToolMeta)
+    const mergedMeta = prevMeta && nextMeta
+      ? { ...prevMeta, ...nextMeta, ...(mergedToolMeta !== undefined ? { 'x.ai/tool': mergedToolMeta } : {}) }
+      : (nextMeta ?? prevMeta)
+    const hasNextInput = plainObject(update.rawInput) && Object.keys(update.rawInput).length > 0
+    const prevInput = plainObject(prev.rawInput) && Object.keys(prev.rawInput).length > 0 ? prev.rawInput : undefined
     const tool = {
       ...prev,
       ...update,
+      ...(mergedMeta !== undefined ? { _meta: mergedMeta } : {}),
+      title: update.title || prev.title,
+      kind: update.kind ?? prev.kind,
+      rawInput: hasNextInput ? update.rawInput : (prevInput ?? update.rawInput),
       content: Array.isArray(update.content) && update.content.length ? update.content : (prev.content ?? update.content),
       rawOutput: update.rawOutput !== undefined ? update.rawOutput : prev.rawOutput,
     }
@@ -111,10 +129,14 @@ export function updateItems(state, update, { replay = false, ts } = {}) {
     const useItem = state.items.findLast((i) => i.kind === 'tool_use' && i.tool_use_id === update.toolCallId)
     if (useItem) {
       const resolvedName = tool._meta?.['x.ai/tool']?.name || tool.title
-      if (resolvedName && useItem.tool_name === 'Tool') useItem.tool_name = toolName(resolvedName)
-      if (update.rawInput && typeof update.rawInput === 'object' && !Array.isArray(update.rawInput) &&
+      if (resolvedName && useItem.tool_name === 'Tool') {
+        useItem.tool_name = toolName(resolvedName)
+        state.rev++
+      }
+      if (plainObject(update.rawInput) &&
           Object.keys(update.rawInput).length && (!useItem.tool_input || !Object.keys(useItem.tool_input).length)) {
         useItem.tool_input = update.rawInput
+        state.rev++
       }
     }
     if (['completed', 'failed'].includes(update.status) && !state.results.has(update.toolCallId)) {
@@ -144,6 +166,7 @@ export function parseTranscript(data, fallbackMs) {
   for (const line of data.split('\n')) {
     let record
     try { record = JSON.parse(line) } catch { continue }
+    if (!plainObject(record)) continue
     if (record.method === 'session/update') {
       const ts = stableIso(eventTsMs(record, record.params?.update)) ?? fallback
       updateItems(state, record.params?.update, { replay: true, ...(ts ? { ts } : {}) })
@@ -154,9 +177,14 @@ export function parseTranscript(data, fallbackMs) {
 
 export function modelOptions(models, selected) {
   const order = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max']
-  return (models || []).map((m) => {
-    const levels = (m._meta?.reasoningEfforts || []).map((e) => e.id || e.value).filter((e) => order.includes(e))
-    return { id: m.modelId, name: m.name || m.modelId, default: m.modelId === selected,
-      efforts: order.filter((e) => levels.includes(e)), default_effort: m._meta?.reasoningEffort }
-  })
+  return (Array.isArray(models) ? models : [])
+    .filter((m) => plainObject(m) && typeof m.modelId === 'string' && m.modelId)
+    .map((m) => {
+      const rawEfforts = Array.isArray(m._meta?.reasoningEfforts) ? m._meta.reasoningEfforts : []
+      const levels = rawEfforts
+        .map((e) => (typeof e === 'string' ? e : e?.id || e?.value))
+        .filter((e) => order.includes(e))
+      return { id: m.modelId, name: m.name || m.modelId, default: m.modelId === selected,
+        efforts: order.filter((e) => levels.includes(e)), default_effort: m._meta?.reasoningEffort }
+    })
 }

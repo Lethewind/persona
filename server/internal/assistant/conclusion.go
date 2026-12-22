@@ -491,7 +491,8 @@ type conclusionInput struct {
 	Check string
 	// Verified: the supervisor checked the evidence (supervisorVerified): a done or cannot conclusion tells the owner and
 	// is not left for them to acknowledge (#3240).
-	Verified bool
+	Verified    bool
+	KeepOffChat bool // the notification for this result was held, dropped or not confirmed
 }
 
 // ownerResultNotice uses the ordinary conversation feed, which keeps notices outside supervision folds.
@@ -562,7 +563,7 @@ func (s *Service) askConclusion(ctx context.Context, t Todo, in conclusionInput)
 		}
 	}
 	a := acceptAsk{Conclusion: true, Outcome: in.Outcome, Headline: headline, Reason: cleanedReason,
-		EvidenceDetail: evidenceDetail, Recommend: clipWordSafe(oneLine(in.Recommend), 120),
+		EvidenceDetail: evidenceDetail, Recommend: clipWordSafe(oneLine(in.Recommend), 120), NoCard: in.KeepOffChat,
 		Link: s.conclusionLink(ctx, t, in), AskedAt: askedAt, Earlier: earlier}
 	if len(in.Links) > 0 {
 		a.Links = normalizedCardLinks(in.Link, in.Links)

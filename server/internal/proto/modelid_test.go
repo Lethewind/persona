@@ -205,3 +205,31 @@ func TestCatalogVariantGroups(t *testing.T) {
 		t.Fatalf("window duplicated: %+v", got)
 	}
 }
+
+func TestClampEffort(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		effort    string
+		supported []string
+		want      string
+	}{
+		{"empty supported returns request", "medium", nil, "medium"},
+		{"exact match returned", "high", []string{"high", "medium"}, "high"},
+		{"strongest below request in unsorted slice", "xhigh", []string{"max", "medium", "high"}, "high"},
+		{"weakest when all offered are higher and unsorted", "low", []string{"high", "medium"}, "medium"},
+		{"weakest skips unrecognized first entry", "low", []string{"custom", "max", "medium", "high"}, "medium"},
+		{"all unrecognized falls back to first entry", "low", []string{"custom-a", "custom-b"}, "custom-a"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ClampEffort(tc.effort, tc.supported); got != tc.want {
+				t.Fatalf("ClampEffort(%q, %v) = %q, want %q", tc.effort, tc.supported, got, tc.want)
+			}
+		})
+	}
+
+	catalog := []AgentModel{{ID: "unsorted", Efforts: []string{"high", "medium"}}}
+	got := ResolveCatalogModelEffort(catalog, "unsorted", "low", CatalogResolveOptions{ClampUnsupported: true})
+	if !got.Matched || got.WireEffort != "medium" || got.EffectiveEffort != "medium" {
+		t.Fatalf("ResolveCatalogModelEffort unsorted clamp = %+v, want medium", got)
+	}
+}

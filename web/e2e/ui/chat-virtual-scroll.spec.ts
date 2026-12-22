@@ -48,7 +48,7 @@ interface Controller {
   pushWs: (payload: Record<string, unknown>) => void;
 }
 
-type OpenVirtualChat = (opts?: { path?: string; theme?: "light" | "dark"; items?: TranscriptItem[] }) => Promise<Controller>;
+type OpenVirtualChat = (opts?: { path?: string; theme?: "light" | "dark"; items?: TranscriptItem[]; storage?: Record<string, string>; flow?: boolean }) => Promise<Controller>;
 
 const test = base.extend<{ openVirtualChat: OpenVirtualChat }>({
   openVirtualChat: async ({ page }, use) => {
@@ -60,13 +60,14 @@ const test = base.extend<{ openVirtualChat: OpenVirtualChat }>({
     });
 
     const openVirtualChat: OpenVirtualChat = async (opts = {}) => {
-      const { path = `/persona/${MAIN_ID}`, theme = "light", items = conversation(60) } = opts;
+      const { path = `/persona/${MAIN_ID}`, theme = "light", items = conversation(60), storage = {}, flow = false } = opts;
       await page.emulateMedia({ colorScheme: theme, reducedMotion: "no-preference" });
-      await page.addInitScript(({ themeArg }) => {
+      await page.addInitScript(({ themeArg, storageArg }) => {
         localStorage.setItem("persona.token", "mock");
         localStorage.setItem("persona.language", "en");
         localStorage.setItem("persona.theme", themeArg);
-      }, { themeArg: theme });
+        for (const [key, value] of Object.entries(storageArg)) localStorage.setItem(key, value);
+      }, { themeArg: theme, storageArg: storage });
 
       let wsConn: WebSocketRoute | undefined;
       await page.route(/^https?:\/\/(?!127\.0\.0\.1|localhost|\[::1\])/, (route) => route.abort());
@@ -114,8 +115,11 @@ const test = base.extend<{ openVirtualChat: OpenVirtualChat }>({
       });
 
       await page.goto(path);
-      // The bidirectional virtualizer chunk is imported on demand once the transcript crosses its row threshold.
-      await page.locator("[data-chat-scroll] [data-virtual-transcript]").first().waitFor({ state: "attached" });
+      if (flow) {
+        await expect(page.locator("[data-chat-scroll]").getByText("Question 1: verify the virtual transcript window.", { exact: true })).toBeAttached();
+      } else {
+        await page.locator("[data-chat-scroll] [data-virtual-transcript]").first().waitFor({ state: "attached" });
+      }
       await page.evaluate(() => document.fonts.ready);
       await expect.poll(() => Boolean(wsConn)).toBe(true);
       return { page, pushWs: (payload) => wsConn?.send(JSON.stringify(payload)) };
@@ -125,6 +129,336 @@ const test = base.extend<{ openVirtualChat: OpenVirtualChat }>({
     expect(pageErrors, "Unexpected pageerror during chat virtual scroll test").toEqual([]);
     expect(consoleErrors, "Unexpected console.error during chat virtual scroll test").toEqual([]);
   },
+});
+
+type WorkGroupKind = "done" | "live";
+
+/** The outermost work summary of a kind: its pinned/stuck state, its header's geometry and paint, and the page fill. */
+function readWorkHead(page: Page, kind: WorkGroupKind) {
+  return page.evaluate((groupKind) => {
+    const sc = document.querySelector<HTMLElement>("[data-chat-scroll]")!;
+    const group = document.querySelector<HTMLElement>(`[data-work-group="${groupKind}"]`)!;
+    const head = group.querySelector<HTMLElement>(":scope > button, :scope > [data-work-head]")!;
+    const probe = document.createElement("div");
+    probe.style.background = "var(--page)";
+    document.body.append(probe);
+    const pageColor = getComputedStyle(probe).backgroundColor;
+    probe.remove();
+    const style = getComputedStyle(head);
+    return {
+      pin: group.hasAttribute("data-pin"),
+      stuck: group.hasAttribute("data-stuck"),
+      top: head.getBoundingClientRect().top - sc.getBoundingClientRect().top,
+      groupHeight: group.getBoundingClientRect().height,
+      headHeight: head.getBoundingClientRect().height,
+      background: style.backgroundColor,
+      image: style.backgroundImage,
+      pageColor,
+    };
+  }, kind);
+}
+
+/** Folds a stuck summary's header and reads the frame two paints later, inside the closing fold's run. */
+function foldStuckWorkHead(page: Page, kind: WorkGroupKind) {
+  return page.evaluate((groupKind) => new Promise<{
+    pin: boolean; stuck: boolean; top: number; groupHeight: number; headHeight: number; background: string; image: string; pageColor: string;
+  }>((resolve) => {
+    const sc = document.querySelector<HTMLElement>("[data-chat-scroll]")!;
+    const group = document.querySelector<HTMLElement>(`[data-work-group="${groupKind}"]`)!;
+    const head = group.querySelector<HTMLElement>(":scope > button, :scope > [data-work-head]")!;
+    const trigger = head.matches("button") ? head : head.querySelector<HTMLElement>("button.turn-capsule")!;
+    const probe = document.createElement("div");
+    probe.style.background = "var(--page)";
+    document.body.append(probe);
+    const pageColor = getComputedStyle(probe).backgroundColor;
+    probe.remove();
+    trigger.click();
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      const style = getComputedStyle(head);
+      resolve({
+        pin: group.hasAttribute("data-pin"),
+        stuck: group.hasAttribute("data-stuck"),
+        top: head.getBoundingClientRect().top - sc.getBoundingClientRect().top,
+        groupHeight: group.getBoundingClientRect().height,
+        headHeight: head.getBoundingClientRect().height,
+        background: style.backgroundColor,
+        image: style.backgroundImage,
+        pageColor,
+      });
+    }));
+  }), kind);
+}
+
+// Short histories exercise work header paint without depending on virtual row positioning.
+test.describe("chat work summary sticky fill", () => {
+  test("desktop: folding a stuck completed summary keeps its opaque header while the steps fold away", async ({ openVirtualChat }) => {
+    const items = conversation(7);
+    const startSeq = 15;
+    const tools: TranscriptItem[] = Array.from({ length: 40 }, (_, i) => ({
+      id: `work-tool-${i}#0`, seq: startSeq + 1 + i, role: "assistant", kind: "tool_use",
+      tool_use_id: `work-call-${i}`, tool_name: "Bash", tool_input: { command: `echo ${i}` }, ts: AT,
+    }));
+    const results: TranscriptItem[] = tools.map((tool, i) => ({
+      id: `work-result-${i}#0`, seq: startSeq + 1 + tools.length + i, role: "user", kind: "tool_result",
+      tool_use_id: tool.tool_use_id, text: "ok", ts: AT,
+    }));
+    items.push(
+      { id: "u8#0", seq: startSeq, role: "user", kind: "text", text: "Question 8: run the checks.", ts: AT },
+      ...tools,
+      ...results,
+      { id: "a8#0", seq: startSeq + 1 + tools.length * 2, role: "assistant", kind: "text", text: "Answer 8: done.", ts: AT },
+    );
+    const { page } = await openVirtualChat({ items, flow: true });
+    const group = page.locator('[data-work-group="done"]').first();
+    const head = group.locator(":scope > button").first();
+    await expect(group).toBeVisible();
+    await expect(page.locator("[data-chat-scroll] [data-virtual-transcript]")).toHaveCount(0);
+    await head.click();
+    await expect(head).toHaveAttribute("aria-expanded", "true");
+    await expect.poll(() => group.evaluate((el) => el.getBoundingClientRect().height)).toBeGreaterThan(600);
+    // Wait for the expanded group to make room to scroll into its steps.
+    await expect.poll(() => page.evaluate(() => {
+      const sc = document.querySelector<HTMLElement>("[data-chat-scroll]")!;
+      const current = document.querySelector<HTMLElement>('[data-work-group="done"]')!;
+      const top = sc.scrollTop + current.getBoundingClientRect().top - sc.getBoundingClientRect().top;
+      return sc.scrollHeight - sc.clientHeight >= top + 240;
+    })).toBe(true);
+    const top = await group.evaluate((el) => {
+      const sc = el.closest<HTMLElement>("[data-chat-scroll]")!;
+      return sc.scrollTop + el.getBoundingClientRect().top - sc.getBoundingClientRect().top;
+    });
+    // A header click holds the disclosure anchor until the reader scrolls; release it before seeking inside the summary.
+    await page.evaluate(() => {
+      document.querySelector<HTMLElement>("[data-chat-scroll]")!.dispatchEvent(new WheelEvent("wheel", { deltaY: 120, bubbles: true }));
+    });
+    await scrollChatTo(page, top + 240);
+    await expect.poll(async () => (await readWorkHead(page, "done")).stuck).toBe(true);
+    const stuck = await readWorkHead(page, "done");
+    expect(stuck.pin).toBe(true);
+    expect(Math.abs(stuck.top)).toBeLessThanOrEqual(2);
+    expect(stuck.groupHeight).toBeGreaterThan(stuck.headHeight + 100);
+    expect(stuck.background).toBe(stuck.pageColor);
+    expect(stuck.image).not.toBe("none");
+
+    // Hold the closing fold open long enough to sample a real mid-fold frame.
+    await page.addStyleTag({ content: ".fold-close { transition-duration: 600ms !important; }" });
+    const folding = await foldStuckWorkHead(page, "done");
+    // Still stuck at the top of the chat with its steps folding away: the header stays opaque over them.
+    expect(folding.pin).toBe(true);
+    expect(folding.stuck).toBe(true);
+    expect(Math.abs(folding.top)).toBeLessThanOrEqual(2);
+    expect(folding.groupHeight).toBeGreaterThan(folding.headHeight + 40);
+    expect(folding.background).toBe(folding.pageColor);
+    expect(folding.image).not.toBe("none");
+
+    await expect.poll(async () => {
+      const headState = await readWorkHead(page, "done");
+      return headState.pin || headState.stuck;
+    }, { timeout: 2_000 }).toBe(false);
+    await expect.poll(async () => {
+      const headState = await readWorkHead(page, "done");
+      return headState.background === headState.pageColor || headState.image !== "none";
+    }).toBe(false);
+  });
+
+  for (const withPlan of [false, true] as const) {
+    test(`desktop: folding a stuck live summary keeps its plain capsule${withPlan ? " and plan head" : ""} opaque until unpinned`, async ({ openVirtualChat }) => {
+      const { page, pushWs } = await openVirtualChat({ items: conversation(8), flow: true });
+
+      const startSeq = 17;
+      const planItems = withPlan ? [
+        {
+          id: "live-plan-use#0", seq: startSeq + 1, role: "assistant", kind: "tool_use", tool_use_id: "live-plan",
+          tool_name: "TodoWrite", tool_input: { todos: [{ content: "Draft the fix", status: "completed" }, { content: "Verify the fold", status: "in_progress" }] }, ts: AT,
+        },
+        {
+          id: "live-plan-result#0", seq: startSeq + 2, role: "user", kind: "tool_result", tool_use_id: "live-plan", text: "ok", ts: AT,
+        },
+      ] : [];
+      const toolSeq = startSeq + 1 + planItems.length;
+      const tools = Array.from({ length: 4 }, (_, i) => ({
+        id: `plain-tool-${i}#0`, seq: toolSeq + i, role: "assistant", kind: "tool_use",
+        tool_use_id: `plain-call-${i}`, tool_name: i % 2 ? "Read" : "Bash",
+        tool_input: i % 2 ? { file_path: "plain.txt" } : { command: `echo ${i}` }, ts: AT,
+      }));
+      const results = tools.map((tool, i) => ({
+        id: `plain-result-${i}#0`, seq: toolSeq + tools.length + i, role: "user", kind: "tool_result",
+        tool_use_id: tool.tool_use_id, text: "ok", ts: AT,
+      }));
+      pushWs({
+        type: "session",
+        session: { ...MAIN_SESSION, state: "working", status: "working", state_since: AT, updated_at: AT },
+      });
+      pushWs({
+        type: "items", machine_id: MACHINE.id, session_id: MAIN_ID, history: "h1",
+        from_seq: 16, to_seq: results.at(-1)!.seq,
+        items: [
+          { id: "u9#0", seq: startSeq, role: "user", kind: "text", text: "Live follow-up question", ts: AT },
+          ...planItems, ...tools, ...results,
+        ],
+      });
+
+      const group = page.locator('[data-work-group="live"]').first();
+      const capsule = group.locator("button.turn-capsule").first();
+      await expect(page.locator("[data-chat-scroll] [data-virtual-transcript]")).toHaveCount(0);
+      if (withPlan) await expect(group.locator("[data-work-head]")).toHaveCount(1);
+      await expect(capsule).toHaveAttribute("data-surface", "plain");
+      await expect(capsule).toHaveAttribute("aria-expanded", "false");
+      await capsule.click();
+      await expect(capsule).toHaveAttribute("aria-expanded", "true");
+      await page.mouse.move(4, 4);
+
+      // At its natural position, the plain capsule and plan head keep their clear surface.
+      const natural = await readWorkHead(page, "live");
+      expect(natural.pin).toBe(true);
+      expect(natural.stuck).toBe(false);
+      expect(natural.background).not.toBe(natural.pageColor);
+      expect(natural.image).toBe("none");
+
+      const replyText = Array.from(
+        { length: 40 },
+        (_, i) => `Streamed paragraph ${i + 1}: ${"continued narration for the sticky header check. ".repeat(4)}`,
+      ).join("\n\n");
+      pushWs({ type: "delta", machine_id: MACHINE.id, session_id: MAIN_ID, text: replyText });
+      await expect(group).toContainText("Streamed paragraph 40:");
+      await expect(page.locator("[data-chat-scroll] [data-virtual-transcript]")).toHaveCount(0);
+
+      const scroller = page.locator("[data-chat-scroll]");
+      const jumpPill = page.locator("[data-jump-pill]");
+      await expect.poll(async () => await scroller.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop) <= 2 || await jumpPill.isVisible()).toBe(true);
+      if (await jumpPill.isVisible()) await jumpPill.click();
+      await expect.poll(() => scroller.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThanOrEqual(2);
+      await page.waitForTimeout(250);
+      await expect.poll(async () => (await readWorkHead(page, "live")).stuck).toBe(true);
+      const stuck = await readWorkHead(page, "live");
+      expect(Math.abs(stuck.top)).toBeLessThanOrEqual(2);
+      expect(stuck.background).toBe(stuck.pageColor);
+      expect(stuck.image).not.toBe("none");
+
+      await page.addStyleTag({ content: ".fold-close { transition-duration: 600ms !important; }" });
+      const folding = await foldStuckWorkHead(page, "live");
+      expect(folding.pin).toBe(true);
+      expect(folding.stuck).toBe(true);
+      expect(Math.abs(folding.top)).toBeLessThanOrEqual(2);
+      expect(folding.groupHeight).toBeGreaterThan(folding.headHeight + 40);
+      expect(folding.background).toBe(folding.pageColor);
+      expect(folding.image).not.toBe("none");
+
+      await expect.poll(async () => {
+        const headState = await readWorkHead(page, "live");
+        return headState.pin || headState.stuck;
+      }, { timeout: 2_000 }).toBe(false);
+      await expect.poll(async () => {
+        const headState = await readWorkHead(page, "live");
+        return headState.background === headState.pageColor || headState.image !== "none";
+      }).toBe(false);
+    });
+  }
+
+  test("desktop: an expanded live work summary keeps its sticky capsule at the top and its own tint until stuck", async ({ openVirtualChat }) => {
+    const { page, pushWs } = await openVirtualChat({
+      items: conversation(8),
+      flow: true,
+      storage: { "persona.turn-loading-surface": "glow" },
+    });
+
+    const startSeq = 17;
+    const tools = Array.from({ length: 4 }, (_, i) => ({
+      id: `live-tool-${i}#0`, seq: startSeq + 1 + i, role: "assistant", kind: "tool_use",
+      tool_use_id: `live-call-${i}`, tool_name: i % 2 ? "Read" : "Bash",
+      tool_input: i % 2 ? { file_path: "live.txt" } : { command: `echo ${i}` }, ts: AT,
+    }));
+    const results = tools.map((tool, i) => ({
+      id: `live-result-${i}#0`, seq: startSeq + 1 + tools.length + i, role: "user", kind: "tool_result",
+      tool_use_id: tool.tool_use_id, text: "ok", ts: AT,
+    }));
+    pushWs({
+      type: "session",
+      session: { ...MAIN_SESSION, state: "working", status: "working", state_since: AT, updated_at: AT },
+    });
+    pushWs({
+      type: "items", machine_id: MACHINE.id, session_id: MAIN_ID, history: "h1",
+      from_seq: 16, to_seq: results.at(-1)!.seq,
+      items: [
+        { id: "u9#0", seq: startSeq, role: "user", kind: "text", text: "Live follow-up question", ts: AT },
+        ...tools,
+        ...results,
+      ],
+    });
+
+    const group = page.locator('[data-work-group="live"]').first();
+    const head = group.locator(":scope > button").first();
+    await expect(head).toHaveClass(/turn-capsule/);
+    await expect(head).toHaveAttribute("data-surface", "glow");
+    await head.click();
+    await expect(head).toHaveAttribute("aria-expanded", "true");
+    await page.mouse.move(4, 4);
+
+    const replyText = Array.from(
+      { length: 40 },
+      (_, i) => `Streamed paragraph ${i + 1}: ${"continued narration for the sticky header check. ".repeat(4)}`,
+    ).join("\n\n");
+    pushWs({ type: "delta", machine_id: MACHINE.id, session_id: MAIN_ID, text: replyText });
+    await expect(group).toContainText("Streamed paragraph 40:");
+    await expect(group.locator("[data-answer]")).toHaveCount(1);
+    await expect(page.locator("[data-chat-scroll] [data-virtual-transcript]")).toHaveCount(0);
+
+    const capsulePaint = () => page.evaluate(() => {
+      const capsule = document.querySelector<HTMLElement>('[data-work-group="live"] > button.turn-capsule');
+      if (!capsule) return null;
+      const probe = document.createElement("div");
+      probe.className = "turn-capsule";
+      probe.dataset.surface = "glow";
+      probe.dataset.tone = "warm";
+      probe.style.transition = "none";
+      document.body.append(probe);
+      const glow = getComputedStyle(probe).backgroundColor;
+      probe.style.background = "var(--page)";
+      const pageColor = getComputedStyle(probe).backgroundColor;
+      probe.remove();
+      const style = getComputedStyle(capsule);
+      return { background: style.backgroundColor, image: style.backgroundImage, pageColor, glow };
+    });
+    const headerTop = () => page.evaluate(() => {
+      const scroller = document.querySelector<HTMLElement>("[data-chat-scroll]")!;
+      const header = document.querySelector<HTMLElement>('[data-work-group="live"] > button')!;
+      return header.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+    });
+    const groupContentTop = () => page.evaluate(() => {
+      const scroller = document.querySelector<HTMLElement>("[data-chat-scroll]")!;
+      const current = document.querySelector<HTMLElement>('[data-work-group="live"]')!;
+      return scroller.scrollTop + current.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+    });
+
+    const scroller = page.locator("[data-chat-scroll]");
+    const jumpPill = page.locator("[data-jump-pill]");
+    await expect.poll(async () => await scroller.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop) <= 2 || await jumpPill.isVisible()).toBe(true);
+    if (await jumpPill.isVisible()) await jumpPill.click();
+    await expect.poll(() => scroller.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThanOrEqual(2);
+    await page.waitForTimeout(250);
+    await expect.poll(() => group.evaluate((el) => el.hasAttribute("data-stuck"))).toBe(true);
+    // The expanded summary's header sticks when its start has scrolled above the view.
+    expect(Math.abs(await headerTop())).toBeLessThanOrEqual(2);
+
+    const top = await groupContentTop();
+    await scrollChatTo(page, top - 120);
+    await expect.poll(() => group.evaluate((el) => ({ pin: el.hasAttribute("data-pin"), stuck: el.hasAttribute("data-stuck") }))).toEqual({ pin: true, stuck: false });
+    await page.waitForTimeout(250);
+    const unstuck = await capsulePaint();
+    expect(unstuck).not.toBeNull();
+    expect(unstuck!.background).toBe(unstuck!.glow);
+    expect(unstuck!.background).not.toBe(unstuck!.pageColor);
+    expect(unstuck!.image).toBe("none");
+
+    await scrollChatTo(page, top + 600);
+    await expect.poll(() => group.evaluate((el) => el.hasAttribute("data-stuck"))).toBe(true);
+    await page.waitForTimeout(250);
+    expect(Math.abs(await headerTop())).toBeLessThanOrEqual(2);
+    const stuck = await capsulePaint();
+    expect(stuck).not.toBeNull();
+    expect(stuck!.background).toBe(stuck!.pageColor);
+    expect(stuck!.image).not.toBe("none");
+  });
 });
 
 interface WindowMetrics {

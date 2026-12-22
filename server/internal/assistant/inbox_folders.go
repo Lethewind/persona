@@ -277,11 +277,6 @@ func (s *Service) fileBatch(ctx context.Context, batch []*InboxItem) error {
 	return nil
 }
 
-// folderLines are the folders in use as the model is shown them, most used first. Under b.mu.
-func (b *inboxBook) folderLines() []prompts.InboxFolderUse {
-	return folderLinesOf(b.folders(true))
-}
-
 func (b *inboxBook) folderLinesWithVisibility(visibility *assistantwire.InboxVisibilityConfig) []prompts.InboxFolderUse {
 	return folderLinesOf(b.foldersWithVisibility(true, visibility))
 }

@@ -181,6 +181,8 @@
   "orchestrator_executor_short": "执行",
   "orchestrator_role_effort": "思考深度",
   "orchestrator_hint": "规划模型负责拆解任务和做决定，执行模型负责编写代码和调用工具。支持时可为两者分别选择思考深度。",
+  "orchestrator_configured": "模型配置与默认值",
+  "orchestrator_chat_hint": "这里的选择只适用于 Persona。若对话不支持单独切换规划或执行模型，请使用运行该对话的电脑上的 Antigravity 默认值。",
   "orchestrator_err_recursive": "请选择无需再次拆分规划和执行的模型。",
   "orchestrator_err_model_id": "模型 ID 格式无效。",
   "search_effort_words": "思考强度 推理深度",

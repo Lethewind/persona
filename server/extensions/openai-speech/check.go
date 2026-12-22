@@ -264,8 +264,10 @@ func (pl *Plugin) checkSettings(ctx context.Context, f settingsForm, key string,
 
 	// When tts_url is blank and derived from stt_url, an STT-only local server (such as
 	// whisper.cpp) commonly answers 404 on /audio/speech. Record that status on the page
-	// without blocking saving a working STT server.
-	ignoreDerivedTTS404 := !ttsExplicit && r.asrTried && r.asrErr == nil && r.ttsTried && r.ttsErr != nil && kindOf(r.ttsErr) == failNotFound
+	// without blocking saving a working STT server, including subsequent saves where
+	// unchanged ASR was already verified OK and skipped.
+	asrOK := (r.asrTried && r.asrErr == nil) || (!needASR && sttEndpoint != "")
+	ignoreDerivedTTS404 := !ttsExplicit && asrOK && r.ttsTried && r.ttsErr != nil && kindOf(r.ttsErr) == failNotFound
 
 	why := ""
 	if ignoreDerivedTTS404 {

@@ -218,6 +218,33 @@ func TestSpeakersValidation(t *testing.T) {
 	}
 }
 
+func TestSpeakersRejectsOverflowingSpeakerID(t *testing.T) {
+	ctx := context.Background()
+	st, svc := newMemService(t)
+	seedMeeting(t, ctx, svc, testDomain)
+	calls := st.commitCalls
+
+	// 2^64 + 1 wraps to 1 under unchecked 64-bit (and 32-bit) integer arithmetic.
+	const overflowID = docwriter.SpeakerID("s18446744073709551617")
+
+	if _, err := svc.Speakers(ctx, docwriter.SpeakersRequest{
+		ID:    testDomain,
+		Names: []docwriter.SpeakerRename{{ID: overflowID, Name: "Alice"}},
+	}); !errors.Is(err, docwriter.ErrInvalidRequest) {
+		t.Fatalf("Names with overflowing id: want ErrInvalidRequest, got %v", err)
+	}
+
+	if _, err := svc.Speakers(ctx, docwriter.SpeakersRequest{
+		ID:       testDomain,
+		Segments: []docwriter.SegmentSpeakerEdit{{Index: 0, Speaker: overflowID}},
+	}); !errors.Is(err, docwriter.ErrInvalidRequest) {
+		t.Fatalf("Segments with overflowing id: want ErrInvalidRequest, got %v", err)
+	}
+	if st.commitCalls != calls {
+		t.Fatalf("overflowing speaker id must not commit: calls %d -> %d", calls, st.commitCalls)
+	}
+}
+
 func commitMetaRawSegments(t *testing.T, st *memKBStore, id string, baseRev int64, raw []byte) {
 	t.Helper()
 	if _, err := st.Commit(context.Background(), kbdoc.Commit{

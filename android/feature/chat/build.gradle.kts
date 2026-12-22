@@ -8,6 +8,10 @@ plugins {
 
 android {
     namespace = "persona.feature.chat"
+    buildFeatures { buildConfig = true }
+    defaultConfig {
+        buildConfigField("boolean", "FOCUS_LAB", (providers.gradleProperty("personaFocusLab").orNull == "true").toString())
+    }
     // A message's source line is drawn on the JVM (Robolectric's native graphics) for its screenshots.
     testOptions {
         unitTests {

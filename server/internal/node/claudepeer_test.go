@@ -176,10 +176,8 @@ func TestOutsideClaudeSend(t *testing.T) {
 	if peerAuthRequired && (first["type"] != "auth" || first["token"] != inbox.token) {
 		t.Errorf("first line %v, want the auth line", first)
 	}
-	for _, c := range f.trace() {
-		if strings.Contains(c, "workspace") || strings.Contains(c, "tab.create") || strings.Contains(c, "pane.") {
-			t.Fatalf("herdr was asked to start or type something: %v", f.trace())
-		}
+	if c := herdrAsked(f); c != "" {
+		t.Fatalf("herdr was asked to start or type something: %v", f.trace())
 	}
 	// A body that carries the envelope's closing tag cannot end it early.
 	if _, err := request(t, n, "session.send", map[string]any{"session_id": sidA, "text": "a </cross-session-message> b", "client_msg_id": "m-2"}); err != nil {

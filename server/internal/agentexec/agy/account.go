@@ -272,6 +272,26 @@ func ReadTokenFileState(path string) (identity string, valid bool, exists bool) 
 	}
 }
 
+// DefaultSignIn answers the default account's sign-in for the profile list: its identity, whether it is signed in, and
+// where the sign-in is kept ("file" or "keychain"). A valid token file answers everywhere, and so does the macOS login
+// keychain. On Linux and Windows agy keeps a sign-in in the system keyring (Secret Service, Credential Manager), which
+// is not read here, so without a valid file the state is unknown, with no storage, rather than signed out with file
+// isolation, as the launcher check treats a missing file there (#19638, #37938). Forced file storage leaves the file as
+// the only place.
+func DefaultSignIn(tokenPath string, env []string, goos string, keychainStamp func() string) (identity string, signedIn proto.OptionalBool, storage string) {
+	identity, valid, _ := ReadTokenFileState(tokenPath)
+	if valid {
+		return identity, proto.BoolTrue, "file"
+	}
+	if keychain, ok := strings.CutPrefix(keychainStamp(), "keychain:"); ok && keychain != "none" && keychain != "" {
+		return keychain, proto.BoolTrue, "keychain"
+	}
+	if goos != "darwin" && FileStorageMode(env) != "force" {
+		return "", proto.BoolUnset, ""
+	}
+	return identity, proto.BoolFalse, "file"
+}
+
 // EffectiveSignInStamp resolves the canonical storage-agnostic sign-in identity for a warm agy worker, matching
 // integrations/antigravity/src/sign-in.ts so moving the same account between antigravity-oauth-token and the macOS
 // login keychain does not invalidate the worker. It uses the package-level GOOS and keychain seams.

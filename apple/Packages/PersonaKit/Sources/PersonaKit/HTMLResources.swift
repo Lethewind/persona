@@ -3,8 +3,9 @@ import Foundation
 /// The files an .html page refers to beside it (docs/apple/ios.md「File viewer」): read from the machine through the hub and
 /// put into the page as data: URLs before it is shown, so pictures, style sheets (with their url() and @import),
 /// fonts and scripts load in the isolated preview while the network stays off. URLs, anchors and absolute paths are
-/// left as they are. At most `maxFiles` files, each up to `maxFileBytes`, `maxTotalBytes` in all; what is past that,
-/// missing or unreadable stays a reference that does not load.
+/// left as they are, and so is a module script (`type="module"`): its own relative `import`s would resolve against a
+/// data: URL, so it loads from the page's address instead (`HTMLPageSite`, #38241). At most `maxFiles` files, each up to
+/// `maxFileBytes`, `maxTotalBytes` in all; what is past that, missing or unreadable stays a reference that does not load.
 public nonisolated enum HTMLResources {
     public static let maxFiles = 64
     public static let maxFileBytes = 8 << 20
@@ -28,6 +29,11 @@ public nonisolated enum HTMLResources {
         return true
     }
 
+    /// A `<script type="module">` tag.
+    static func isModule(_ tag: String) -> Bool {
+        tag.lowercased().hasPrefix("<script") && attribute("type", in: tag)?.trimmingCharacters(in: .whitespaces).lowercased() == "module"
+    }
+
     /// Where a relative reference points from the folder `dir` ("a/../b.png?v=1" → "dir/b.png").
     public static func resolve(_ dir: String, _ ref: String) -> String {
         var clean = ref.trimmingCharacters(in: .whitespaces)
@@ -46,17 +52,32 @@ public nonisolated enum HTMLResources {
         case "jpg", "jpeg": "image/jpeg"
         case "gif": "image/gif"
         case "webp": "image/webp"
+        case "avif": "image/avif"
+        case "bmp": "image/bmp"
         case "svg": "image/svg+xml"
         case "ico": "image/x-icon"
+        case "html", "htm": "text/html"
         case "css": "text/css"
         case "js", "mjs": "text/javascript"
+        case "txt": "text/plain"
+        case "csv": "text/csv"
+        case "tsv": "text/tab-separated-values"
+        case "md": "text/markdown"
+        case "xml": "application/xml"
         case "woff2": "font/woff2"
         case "woff": "font/woff"
         case "ttf": "font/ttf"
         case "otf": "font/otf"
         case "mp3": "audio/mpeg"
-        case "mp4": "video/mp4"
-        case "json": "application/json"
+        case "wav": "audio/wav"
+        case "ogg", "oga": "audio/ogg"
+        case "m4a": "audio/mp4"
+        case "aac": "audio/aac"
+        case "mp4", "m4v": "video/mp4"
+        case "webm": "video/webm"
+        case "mov": "video/quicktime"
+        case "json", "map": "application/json"
+        case "wasm": "application/wasm"
         default: "application/octet-stream"
         }
     }
@@ -74,7 +95,7 @@ public nonisolated enum HTMLResources {
             out = out.replacingOccurrences(of: tag, with: "<style>\n" + sheet.replacingOccurrences(of: "</style", with: "<\\/style") + "\n</style>")
         }
         for (tag, src) in matches(#"<(?:img|script|source|audio|video|input)\b[^>]*>"#, in: out).compactMap({ t in attribute("src", in: t).map { (t, $0) } })
-        where isRelative(src) {
+        where isRelative(src) && !isModule(tag) {
             guard let url = await reader.dataURL(resolve(dir, src)) else { continue }
             out = out.replacingOccurrences(of: tag, with: replaceAttribute("src", in: tag, with: url))
         }

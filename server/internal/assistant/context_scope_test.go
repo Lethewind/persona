@@ -161,13 +161,13 @@ func TestSnapshotScopeKeepsTheWholeListForTheMainConversationsStandIns(t *testin
 	sc.Tasks = append(sc.Tasks, schedule.Task{ID: "digest", RunSessionID: "routine"})
 	sc.Mu.Unlock()
 	for id, want := range map[string]string{"main": "", "bg": "", "routine": "", "": "", "side": "side", "lead": "lead"} {
-		if got := s.snapshotScope(ctx, id); got != want {
+		if got := s.snapshotScope(ctx, "mac", id); got != want {
 			t.Errorf("scope of %q = %q, want %q", id, got, want)
 		}
 	}
 	f := newFakeHub()
 	f.settings = &Settings{Leaders: []string{"lead"}}
-	if got := newStorelessService(t, f).snapshotScope(ctx, "side"); got != "" {
+	if got := newStorelessService(t, f).snapshotScope(ctx, "mac", "side"); got != "" {
 		t.Errorf("with no main conversation the scope of side is %q, want every task", got)
 	}
 }

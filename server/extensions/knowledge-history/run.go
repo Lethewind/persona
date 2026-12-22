@@ -49,6 +49,18 @@ func (d *historyDriver) step(ctx context.Context, work *historyWork, anchors *hi
 		// The scheduler removes it until source.go queues it again with its cursor intact.
 		return true, nil
 	}
+	if d.cfg != nil {
+		if src, ok := d.cfg(ctx).Source(d.source); ok {
+			d.deferChats = normalizeChatList(src.DeferChats)
+		}
+	}
+	if d.isDeferredByConfig(w.chat.ID) {
+		applyConfigDefer(&st)
+		if err := d.saveState(ctx, e, w, &st); err != nil {
+			return false, err
+		}
+		return true, nil
+	}
 	switch {
 	case w.need.Whole:
 		return d.stepBackwards(ctx, e, w, &st)
@@ -409,8 +421,16 @@ func (d *historyDriver) answered(ctx context.Context, e Assets, w historyWork, s
 
 	if page.Deferred {
 		code := historyDeferredCode(page.DeferredReason)
-		if page.Retry && code != "visibility_excluded" {
+		if isRetryableDeferredPage(page) {
 			if scheduleRetry(st, page.Remaining, d.now()) {
+				if c.chatSlow {
+					// An isolated slow empty deferred answer did not raise global pacing; enforce a per-chat
+					// cooldown floor so this chat backs off even on a decreasing estimate.
+					floorAt := d.now().Add(historyChatSlowCooldown).UTC()
+					if st.RetryAt.Before(floorAt) {
+						st.RetryAt = floorAt
+					}
+				}
 				st.State, st.LastError = history.HistoryRunning, ""
 				st.Deferred++
 				if err := d.saveState(ctx, e, w, st); err != nil {
@@ -427,12 +447,22 @@ func (d *historyDriver) answered(ctx context.Context, e Assets, w historyWork, s
 	if page.Unreadable {
 		return d.outcome(ctx, e, w, st, c, historyUnreadable, "unreadable", unreadable)
 	}
-	clearRetry(st)
+	if len(page.Messages) > 0 {
+		clearRetry(st)
+	} else {
+		clearRetryKeepZeroYield(st)
+	}
 	return false, false, nil
 }
 
 // historyDeferredCode is the stable reason kept in the chat state and shown in status. An empty or overlong source
 // value falls back to a generic code; it is never used as free-form log text.
+// isRetryableDeferredPage reports whether a deferred history page takes the per-chat scheduleRetry
+// cooldown path in answered() rather than hard-deferring the conversation immediately.
+func isRetryableDeferredPage(p history.HistoryPage) bool {
+	return p.Deferred && p.Retry && historyDeferredCode(p.DeferredReason) != "visibility_excluded"
+}
+
 func historyDeferredCode(reason string) string {
 	reason = strings.TrimSpace(reason)
 	if reason == "" {
@@ -604,6 +634,7 @@ func (d *historyDriver) stepBackwards(ctx context.Context, e Assets, w historyWo
 	st.Written += added
 	st.LastError = ""
 	if reached {
+		clearRetry(st)
 		st.State, st.Cursor = history.HistoryDone, ""
 	} else {
 		st.State, st.Cursor = history.HistoryRunning, page.Older

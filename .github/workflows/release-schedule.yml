@@ -14,6 +14,11 @@ on:
         type: choice
         options: [release, beta]
         default: beta
+      bridge:
+        description: 'Upgrade instructions (auto uses the selected source policy)'
+        type: choice
+        options: [auto, none, self, required]
+        default: auto
 
 permissions:
   actions: read
@@ -72,6 +77,7 @@ jobs:
           GH_TOKEN: ${{ secrets.RELEASE_PR_TOKEN }}
           RELEASE_PR_TOKEN: ${{ secrets.RELEASE_PR_TOKEN }}
           ACTIONS_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REQUESTED_BRIDGE: ${{ inputs.bridge || 'auto' }}
           REPOSITORY: ${{ github.repository }}
           CHANNEL: ${{ needs.channel.outputs.name }}
         run: |
@@ -118,19 +124,17 @@ jobs:
           git switch --detach "$green_commit"
           commit="$(git rev-parse HEAD)"
           git log --format=%s "$stable..$commit" --no-merges > release-subjects.txt
-          version_command=(python3 scripts/operations/release_pr.py --repository "$REPOSITORY" --channel "$CHANNEL" schedule-version --stable-tag "$stable" --commit "$commit" --previous-commit "$previous" --subjects release-subjects.txt --reserved)
+          planner=(python3 "$RUNNER_TEMP/release-ops/release_pr.py" --repository "$REPOSITORY" --channel "$CHANNEL")
+          reserved=(--reserved)
           while IFS= read -r reserved_version || [[ -n "$reserved_version" ]]; do
-            version_command+=("$reserved_version")
+            reserved+=("$reserved_version")
           done < release-reserved.txt
-          version="$("${version_command[@]}")"
-          if [[ "$CHANNEL" = beta ]] && gh api "repos/$REPOSITORY/releases/tags/v$version" >/dev/null 2>&1; then
-            version_command=(python3 scripts/operations/release_pr.py --repository "$REPOSITORY" --channel beta next-version --stable-tag "$stable" --reserved)
-            while IFS= read -r reserved_version || [[ -n "$reserved_version" ]]; do
-              version_command+=("$reserved_version")
-            done < release-reserved.txt
-            version="$("${version_command[@]}")"
-          fi
+          selection="$("${planner[@]}" schedule-version --bridge "$REQUESTED_BRIDGE" --stable-tag "$stable" --commit "$commit" --previous-commit "$previous" --subjects release-subjects.txt "${reserved[@]}")"
+          read -r version bridge <<< "$selection"
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-beta\.[0-9]+)?$ ]] || exit 0
+          if [[ "$CHANNEL" = beta ]] && gh api "repos/$REPOSITORY/releases/tags/v$version" >/dev/null 2>&1; then
+            version="$("${planner[@]}" next-version --stable-tag "v${version%-beta.*}" "${reserved[@]}" "$version")"
+          fi
           branch="release/$version"
           title="release: v$version"
           gh api "repos/$REPOSITORY/pulls?state=open&base=main&per_page=100" --paginate > release-open-prs-current.json
@@ -165,6 +169,7 @@ jobs:
           fi
           {
             printf 'version=%s\n' "$version"
+            printf 'bridge=%s\n' "$bridge"
             printf 'branch=%s\n' "$branch"
             printf 'title=%s\n' "$title"
             printf 'commit=%s\n' "$commit"
@@ -180,6 +185,7 @@ jobs:
           TITLE: ${{ steps.select.outputs.title }}
           VERSION: ${{ steps.select.outputs.version }}
           COMMIT: ${{ steps.select.outputs.commit }}
+          BRIDGE: ${{ steps.select.outputs.bridge }}
           CI_RUN_ID: ${{ steps.select.outputs.ci_run_id }}
           CHANNEL: ${{ needs.channel.outputs.name }}
         run: |
@@ -192,7 +198,7 @@ jobs:
           python3 - <<'PY'
           import json,os
           from pathlib import Path
-          data={'version':os.environ['VERSION'],'commit':os.environ['COMMIT'],'ci_run_id':int(os.environ['CI_RUN_ID']),'channel':os.environ['CHANNEL']}
+          data={'version':os.environ['VERSION'],'commit':os.environ['COMMIT'],'ci_run_id':int(os.environ['CI_RUN_ID']),'channel':os.environ['CHANNEL'],'bridge':os.environ['BRIDGE']}
           Path('.github/release-prs/'+os.environ['VERSION']+'.json').write_text(json.dumps(data,indent=2)+'\n')
           PY
           git add ".github/release-prs/$VERSION.json"

@@ -208,7 +208,7 @@ func TestExplicitAssistantStartAuthority(t *testing.T) {
 	if s.assistantCaller(ctx, "other", "") {
 		t.Fatal("unconfigured machine authorized")
 	}
-	finish := s.beginAssistantStart("other")
+	finish := s.beginAssistantStartSpace("other", "", "")
 	if !s.assistantCaller(ctx, "other", "") {
 		t.Fatal("explicit start cannot bootstrap")
 	}

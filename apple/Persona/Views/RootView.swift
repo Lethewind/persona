@@ -259,6 +259,13 @@ struct RootView: View {
         // sheets too: drawn here, the tabs' Saved to Photos was under the image viewer and the share card (#1492). Where
         // there is no such window they are drawn here: a pairing link that failed on the welcome page said nothing (#4273).
         .overlay(alignment: .top) { if overlayToasts { ToastOverlay().padding(.top, toastClearance) } }
+        #if os(iOS)
+        // Save to Files downloads the app was killed in the middle of go on as it starts, and offer Save to Files here
+        // when each is whole, whatever page is in front (#37542).
+        .task { await SavedDownloads.shared.resume(model) }
+        .fileMover(isPresented: Binding(get: { SavedDownloads.shared.saving != nil }, set: { if !$0 { SavedDownloads.shared.saved() } }),
+                   file: SavedDownloads.shared.saving) { _ in SavedDownloads.shared.saved() }
+        #endif
         // Persistent Demo Mode strip (#25136, Guideline 2.1(a)): labels the bundled sample data on every screen and
         // offers one-tap exit back to the pairing page. Demo Mode is only reachable from the unpaired WelcomeView.
         .modifier(DemoStripAbove(shown: model.isDemo))

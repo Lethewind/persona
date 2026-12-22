@@ -209,4 +209,36 @@ describe("AvatarOpusDecoder FIFO matching", () => {
     deliver(80_000);
     expect(heard.map((s) => `${s.gen}:${s.ptsUs / 1000}`)).toEqual(["1:0", "1:40", "1:60", "1:80"]);
   });
+
+  it("closes the underlying AudioDecoder when configure() throws instead of leaking it", () => {
+    const created: { closed: boolean; state: string }[] = [];
+    const opus = new AvatarOpusDecoder(
+      () => {},
+      () => {
+        const entry = { closed: false, state: "unconfigured" };
+        created.push(entry);
+        return {
+          get state() {
+            return entry.state;
+          },
+          configure() {
+            throw new DOMException("unsupported codec", "NotSupportedError");
+          },
+          decode() {},
+          reset() {},
+          close() {
+            entry.closed = true;
+            entry.state = "closed";
+          },
+        };
+      },
+      () => {},
+    );
+
+    opus.decode({ stamp: { gen: 1, ptsUs: 0 }, data: new Uint8Array([0xfc, 1, 2]) });
+    opus.decode({ stamp: { gen: 1, ptsUs: 20_000 }, data: new Uint8Array([0xfc, 1, 2]) });
+
+    expect(created).toHaveLength(2);
+    expect(created.every((d) => d.closed)).toBe(true);
+  });
 });

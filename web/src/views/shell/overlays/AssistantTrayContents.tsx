@@ -292,31 +292,64 @@ function RunningAgentRow({ session, activity }: { session: Session; activity?: B
 }
 
 /** An open task with no active Agent waiting for a slot or unmet `after` prerequisites (Details Queued section). */
-function QueuedTaskRow({ entry }: { entry: QueuedRunningTask }) {
+function QueuedTaskRow({ entry, rolesOn }: { entry: QueuedRunningTask; rolesOn: boolean }) {
   const { item, waitingAfter } = entry;
   const detail = waitingAfter ?? sanitizeOneLine(item.todo.notes_preview ?? item.todo.notes);
+  const showPipeline = rolesOn && Boolean(item.todo.role_pipeline);
+  if (!showPipeline) {
+    return (
+      <button
+        type="button"
+        data-task-slot={item.card.id}
+        data-counts-open={item.countsOpen ? "true" : "false"}
+        onClick={() => openTask(item.todo.id)}
+        className="flex w-full min-w-0 items-center gap-3 rounded-control px-2.5 py-2.5 text-left hover:bg-hover"
+      >
+        <span data-task-mark="queued" className="flex w-4 shrink-0 justify-center">
+          <StatusMark state="idle" size="sm" />
+        </span>
+        <div className="min-w-0 flex-1">
+          <div className="truncate text-sm font-semibold" title={item.todo.title}>{item.todo.title}</div>
+          {detail && <p data-task-queued-detail className="truncate text-xs text-ink-2" title={detail}>{detail}</p>}
+        </div>
+        <span data-task-status="queued" className="max-w-[40%] shrink-0 truncate text-right text-xs text-ink-2">
+          {stateName("queued")}
+        </span>
+        <span className="flex w-4 shrink-0 justify-center">
+          <Icon name="chevronRight" className="text-ink-3" />
+        </span>
+      </button>
+    );
+  }
   return (
-    <button
-      type="button"
+    <div
       data-task-slot={item.card.id}
       data-counts-open={item.countsOpen ? "true" : "false"}
-      onClick={() => openTask(item.todo.id)}
-      className="flex w-full min-w-0 items-center gap-3 rounded-control px-2.5 py-2.5 text-left hover:bg-hover"
+      className="flex w-full min-w-0 flex-col rounded-control px-2.5 py-2 hover:bg-hover"
     >
-      <span data-task-mark="queued" className="flex w-4 shrink-0 justify-center">
-        <StatusMark state="idle" size="sm" />
-      </span>
-      <div className="min-w-0 flex-1">
-        <div className="truncate text-sm font-semibold" title={item.todo.title}>{item.todo.title}</div>
-        {detail && <p data-task-queued-detail className="truncate text-xs text-ink-2" title={detail}>{detail}</p>}
+      <button
+        type="button"
+        onClick={() => openTask(item.todo.id)}
+        className="flex w-full min-w-0 items-center gap-3 text-left"
+      >
+        <span data-task-mark="queued" className="flex w-4 shrink-0 justify-center">
+          <StatusMark state="idle" size="sm" />
+        </span>
+        <div className="min-w-0 flex-1">
+          <div className="truncate text-sm font-semibold" title={item.todo.title}>{item.todo.title}</div>
+          {detail && <p data-task-queued-detail className="truncate text-xs text-ink-2" title={detail}>{detail}</p>}
+        </div>
+        <span data-task-status="queued" className="max-w-[40%] shrink-0 truncate text-right text-xs text-ink-2">
+          {stateName("queued")}
+        </span>
+        <span className="flex w-4 shrink-0 justify-center">
+          <Icon name="chevronRight" className="text-ink-3" />
+        </span>
+      </button>
+      <div className="pl-7">
+        <Suspense fallback={null}><RolePipelineMiniRail todo={item.todo} /></Suspense>
       </div>
-      <span data-task-status="queued" className="max-w-[40%] shrink-0 truncate text-right text-xs text-ink-2">
-        {stateName("queued")}
-      </span>
-      <span className="flex w-4 shrink-0 justify-center">
-        <Icon name="chevronRight" className="text-ink-3" />
-      </span>
-    </button>
+    </div>
   );
 }
 
@@ -622,7 +655,19 @@ export function AssistantTrayContents({ tray, id, label, count, openTodos, close
     return row ? conversationTitle(row) : t("assistant-tasks.needs_group_another");
   };
   const rolesOn = useStore((s) => s.assistant?.collaboration_roles === true);
-  const pipelines = rolesOn ? todos.filter((t) => !t.done_at && t.role_pipeline) : [];
+  const pipelines = rolesOn ? todos.filter((todo) => {
+    if (todo.done_at || !todo.role_pipeline) return false;
+    const state = todo.role_pipeline.state;
+    if (state === "completed" || state === "cancelled") return false;
+    if (manager && !sameManager(todo.manager, manager)) return false;
+    if (directWaiting) return true;
+    return (
+      todo.effective_direction_id === conversation ||
+      todo.direction_id === conversation ||
+      todo.supervision?.supervisor === conversation ||
+      todo.origin === conversation
+    );
+  }) : [];
   const pipelineReworks = pipelines.filter((t) => t.role_pipeline?.state === "rework" || t.role_pipeline?.state === "needs_user").length;
   const needsRow = (item: NeedsYouItem, group?: string) => {
     const key = openKey(item);
@@ -678,7 +723,7 @@ export function AssistantTrayContents({ tray, id, label, count, openTodos, close
             defaultOpen={runningDetails.working.length === 0}
             renderRow={(entry) => progress?.steps.get(entry.item.todo.id)?.steps.length
               ? runningRow(entry.item, entry)
-              : <QueuedTaskRow key={entry.item.key} entry={entry} />}
+              : <QueuedTaskRow key={entry.item.key} entry={entry} rolesOn={rolesOn} />}
           />
           {!count && !runningDetails.working.length && !runningDetails.queued.length && <p className="px-2.5 py-2.5 text-sm text-ink-2">{t("assistant-tasks.tray_empty_progress")}</p>}
           {runningDetails.shelved.length > 0 && (

@@ -375,8 +375,17 @@ function readBoolField(record: Record<string, Object>, key: string, fallback: bo
 }
 
 export function normalizeArchiveEntryPath(rawPath: string): string {
+  if (!rawPath || rawPath.indexOf('\u0000') >= 0) return '';
   const unixPath = rawPath.replace(/\\/g, '/');
-  return unixPath.replace(/^\/+/, '').replace(/\/+$/, '');
+  const rawParts = unixPath.split('/');
+  const kept: string[] = [];
+  for (let i = 0; i < rawParts.length; i++) {
+    const seg = rawParts[i];
+    if (!seg || seg === '.') continue;
+    if (seg === '..') return '';
+    kept.push(seg);
+  }
+  return kept.join('/');
 }
 
 export function parseArchiveEntry(raw: Object | undefined | null): ArchiveEntry | undefined {
@@ -460,9 +469,18 @@ export function compareArchiveNames(a: string, b: string): number {
       while (ja < a.length && isAsciiDigit(a.charCodeAt(ja))) ja++;
       let jb = ib;
       while (jb < b.length && isAsciiDigit(b.charCodeAt(jb))) jb++;
-      const na = parseInt(a.slice(ia, ja), 10);
-      const nb = parseInt(b.slice(ib, jb), 10);
-      if (na !== nb) return na < nb ? -1 : 1;
+      let sa = ia;
+      while (sa < ja && a.charCodeAt(sa) === 48) sa++;
+      let sb = ib;
+      while (sb < jb && b.charCodeAt(sb) === 48) sb++;
+      const sigLenA = ja - sa;
+      const sigLenB = jb - sb;
+      if (sigLenA !== sigLenB) return sigLenA < sigLenB ? -1 : 1;
+      for (let k = 0; k < sigLenA; k++) {
+        const da = a.charCodeAt(sa + k);
+        const db = b.charCodeAt(sb + k);
+        if (da !== db) return da < db ? -1 : 1;
+      }
       const la = ja - ia;
       const lb = jb - ib;
       if (la !== lb) return la < lb ? -1 : 1;
@@ -511,6 +529,8 @@ export function buildArchiveTree(entries: ArchiveEntry[]): ArchiveTreeNode[] {
     let parent = byPath.get(parentPath);
     if (!parent) {
       parent = ensureFolderNode(parentPath);
+    } else if (!parent.dir) {
+      parent.dir = true;
     }
     parent.children.push(node);
   };
@@ -750,35 +770,45 @@ export function decodeUtf8Bytes(bytes: Uint8Array): string {
     const b0 = bytes[i++];
     if (b0 < 0x80) {
       out += String.fromCharCode(b0);
-    } else if ((b0 & 0xe0) === 0xc0 && i < bytes.length) {
-      const b1 = bytes[i++];
-      if ((b1 & 0xc0) !== 0x80) {
+    } else if (b0 >= 0xc2 && b0 <= 0xdf) {
+      if (i < bytes.length && (bytes[i] & 0xc0) === 0x80) {
+        const b1 = bytes[i++];
+        out += String.fromCharCode(((b0 & 0x1f) << 6) | (b1 & 0x3f));
+      } else {
         out += '\uFFFD';
-        continue;
       }
-      const cp = ((b0 & 0x1f) << 6) | (b1 & 0x3f);
-      out += cp >= 0x80 ? String.fromCharCode(cp) : '\uFFFD';
-    } else if ((b0 & 0xf0) === 0xe0 && i + 1 < bytes.length) {
-      const b1 = bytes[i++];
-      const b2 = bytes[i++];
-      if ((b1 & 0xc0) !== 0x80 || (b2 & 0xc0) !== 0x80) {
+    } else if (b0 >= 0xe0 && b0 <= 0xef) {
+      const minB1 = b0 === 0xe0 ? 0xa0 : 0x80;
+      const maxB1 = b0 === 0xed ? 0x9f : 0xbf;
+      if (i < bytes.length && bytes[i] >= minB1 && bytes[i] <= maxB1) {
+        const b1 = bytes[i++];
+        if (i < bytes.length && (bytes[i] & 0xc0) === 0x80) {
+          const b2 = bytes[i++];
+          out += String.fromCharCode(((b0 & 0x0f) << 12) | ((b1 & 0x3f) << 6) | (b2 & 0x3f));
+        } else {
+          out += '\uFFFD';
+        }
+      } else {
         out += '\uFFFD';
-        continue;
       }
-      const cp = ((b0 & 0x0f) << 12) | ((b1 & 0x3f) << 6) | (b2 & 0x3f);
-      out += (cp >= 0x800 && (cp < 0xd800 || cp > 0xdfff)) ? String.fromCharCode(cp) : '\uFFFD';
-    } else if ((b0 & 0xf8) === 0xf0 && i + 2 < bytes.length) {
-      const b1 = bytes[i++];
-      const b2 = bytes[i++];
-      const b3 = bytes[i++];
-      if ((b1 & 0xc0) !== 0x80 || (b2 & 0xc0) !== 0x80 || (b3 & 0xc0) !== 0x80) {
-        out += '\uFFFD';
-        continue;
-      }
-      const cp = ((b0 & 0x07) << 18) | ((b1 & 0x3f) << 12) | ((b2 & 0x3f) << 6) | (b3 & 0x3f);
-      if (cp >= 0x10000 && cp <= 0x10ffff) {
-        const adj = cp - 0x10000;
-        out += String.fromCharCode(0xd800 + (adj >> 10), 0xdc00 + (adj & 0x3ff));
+    } else if (b0 >= 0xf0 && b0 <= 0xf4) {
+      const minB1 = b0 === 0xf0 ? 0x90 : 0x80;
+      const maxB1 = b0 === 0xf4 ? 0x8f : 0xbf;
+      if (i < bytes.length && bytes[i] >= minB1 && bytes[i] <= maxB1) {
+        const b1 = bytes[i++];
+        if (i < bytes.length && (bytes[i] & 0xc0) === 0x80) {
+          const b2 = bytes[i++];
+          if (i < bytes.length && (bytes[i] & 0xc0) === 0x80) {
+            const b3 = bytes[i++];
+            const cp = ((b0 & 0x07) << 18) | ((b1 & 0x3f) << 12) | ((b2 & 0x3f) << 6) | (b3 & 0x3f);
+            const adj = cp - 0x10000;
+            out += String.fromCharCode(0xd800 + (adj >> 10), 0xdc00 + (adj & 0x3ff));
+          } else {
+            out += '\uFFFD';
+          }
+        } else {
+          out += '\uFFFD';
+        }
       } else {
         out += '\uFFFD';
       }
@@ -799,6 +829,9 @@ export function encodeUtf8Bytes(text: string): Uint8Array {
         cp = 0x10000 + ((cp - 0xd800) << 10) + (next - 0xdc00);
         i++;
       }
+    }
+    if (cp >= 0xd800 && cp <= 0xdfff) {
+      cp = 0xfffd;
     }
     if (cp < 0x80) bytes.push(cp);
     else if (cp < 0x800) { bytes.push(0xc0 | (cp >> 6), 0x80 | (cp & 0x3f)); }

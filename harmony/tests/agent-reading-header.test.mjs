@@ -48,8 +48,8 @@ test('changing sessions retires the finger motion and timer, and larger full hea
   s.detach('chat-a');assert.equal(s.owns('chat-b'),true);
 });
 test('only the active developer session publishes manual transcript motion to the measured header',()=>{
-  const conv=readFileSync(new URL('../entry/src/main/ets/components/Conversation.ets',import.meta.url),'utf8');
-  const method=conv.match(/^  private trackScrollMotion\([\s\S]+?^  \}/m)[0];
+  const conv=readFileSync(new URL('../entry/src/main/ets/models/ConversationTranscriptReading.ets',import.meta.url),'utf8');
+  const method=conv.match(/^  private (?:trackScrollMotion|cancelReadingRestore)\([\s\S]+?^  \}/gm).join('\n');
   const sources={DRAG:0,FLING:1,EDGE_EFFECT:2,OTHER_USER_INPUT:3,SCROLL_BAR:4,SCROLL_BAR_FLING:5,SCROLLER:6,SCROLLER_ANIMATION:7};
   const View=new Function('ScrollSource','return '+stripTypeScriptTypes('class View {'+method+'}'))(sources);
   const {state}=fixture(),v=Object.assign(new View(),{readingHeader:state,headerOwner:'chat-a',active:true,admission:()=>true,readingMotion:0});

@@ -47,6 +47,7 @@ var credentialExt = lazyre.New(DataCredentialPattern)
 // in a key or credential suffix. The node's path guard and `hub doctor` classify a name with this, the same lists the
 // agent sandbox writes into its profile.
 func DataSecretName(name string) bool {
+	name = strings.ToLower(name)
 	for _, secret := range DataSecrets {
 		if strings.HasPrefix(name, secret) {
 			return true

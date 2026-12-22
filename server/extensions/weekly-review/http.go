@@ -184,7 +184,7 @@ func (svc *service) previewSettingsRoute(out http.ResponseWriter, req *http.Requ
 	}
 	after := defaultSettings()
 	if !bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
-		after, err = parseSettings(raw, after)
+		after, err = parseSettings(raw, before)
 		if err != nil {
 			failure(out, req, 400, "bad_request")
 			return

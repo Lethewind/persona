@@ -876,6 +876,69 @@ func TestOverflowPruneBarrierThenNewUserOverflowCutsOnlyNewTurn(t *testing.T) {
 	assertOverflowBackup(t, path, original)
 }
 
+func TestOverflowPruneSummaryOnlyStartPreservesFile(t *testing.T) {
+	barrier := []string{
+		pruningLine("system", `"uuid":"s-boundary-head"`, `"subtype":"compact_boundary"`, `"compactMetadata":{"trigger":"manual","preTokens":42}`),
+		pruningLine("user", `"uuid":"u-summary-head"`, `"isCompactSummary":true`,
+			`"message":{"role":"user","content":`+quote("Compacted summary at head of transcript.")+`}`),
+	}
+	wantPrefix := strings.Join(barrier, "\n") + "\n"
+
+	t.Run("post-barrier orphan overflow with no prior turn keeps summary file", func(t *testing.T) {
+		orphanText := "This model's maximum context length is 4096 tokens. However, you requested 8208 tokens (8192 in the messages, 16 in the completion)."
+		lines := append(append([]string{}, barrier...), overflowSyntheticLine("e-orphan-head", orphanText))
+		path := writePruneFile(t, lines)
+		original := readPruneFile(t, path)
+
+		if !HasTrailingClaudeContextOverflowFile(path) {
+			t.Fatal("the post-barrier orphan overflow was not detected")
+		}
+		pruned, hasClean, err := PruneClaudeContextOverflowFile(path)
+		if err != nil || !pruned || !hasClean {
+			t.Fatalf("post-barrier orphan without prior prompt: pruned=%v hasClean=%v err=%v", pruned, hasClean, err)
+		}
+		if got := readPruneFile(t, path); got != wantPrefix {
+			t.Fatalf("summary was not preserved:\n--- got ---\n%s\n--- want ---\n%s", got, wantPrefix)
+		}
+		assertOverflowBackup(t, path, original)
+		if HasTrailingClaudeContextOverflowFile(path) {
+			t.Fatal("the pruned summary-only transcript still flags a trailing overflow")
+		}
+	})
+
+	t.Run("post-barrier first user turn overflow with no prior turn keeps summary file", func(t *testing.T) {
+		lines := append(append([]string{}, barrier...), overflowTurnLines("after-head", "first question after handoff", overflowFixtureText, true)...)
+		path := writePruneFile(t, lines)
+		original := readPruneFile(t, path)
+
+		if !HasTrailingClaudeContextOverflowFile(path) {
+			t.Fatal("the post-barrier user turn overflow was not detected")
+		}
+		pruned, hasClean, err := PruneClaudeContextOverflowFile(path)
+		if err != nil || !pruned || !hasClean {
+			t.Fatalf("post-barrier first user turn overflow: pruned=%v hasClean=%v err=%v", pruned, hasClean, err)
+		}
+		if got := readPruneFile(t, path); got != wantPrefix {
+			t.Fatalf("summary was not preserved:\n--- got ---\n%s\n--- want ---\n%s", got, wantPrefix)
+		}
+		assertOverflowBackup(t, path, original)
+	})
+
+	t.Run("clean summary-only transcript reports hasCleanTurns true and untouched", func(t *testing.T) {
+		path := writePruneFile(t, barrier)
+		pruned, hasClean, err := PruneClaudeContextOverflowFile(path)
+		if err != nil || pruned || !hasClean {
+			t.Fatalf("clean summary-only transcript: pruned=%v hasClean=%v err=%v", pruned, hasClean, err)
+		}
+		if got := readPruneFile(t, path); got != wantPrefix {
+			t.Fatalf("clean summary-only transcript changed:\n%s", got)
+		}
+		if _, err := os.Stat(path + OverflowBackupSuffix); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("clean summary-only transcript was backed up: %v", err)
+		}
+	})
+}
+
 func TestOverflowBackupAtomicReplacesOldBackupWith0600(t *testing.T) {
 	lines := append(append([]string{}, cleanTurn("one")...), overflowTurnLines("x", "req", overflowFixtureText, false)...)
 	path := writePruneFile(t, lines)

@@ -572,27 +572,34 @@ export function resolveAgentStartBlocker(input: AgentStartReadinessInput): Agent
  */
 export class AgentReconnectRetryCoordinator {
   private armedFingerprint: string = '';
+  private retryRevision: number = 0;
   private wasOnline: boolean = false;
   private lastGeneration: number = -1;
+
+  // shouldAutoRetry consumes the arm before async preparation starts. A later
+  // cancellation (even while unarmed) must still invalidate that preparation.
+  get token(): number { return this.retryRevision; }
 
   get armed(): boolean {
     return this.armedFingerprint.length > 0;
   }
 
   arm(fingerprint: string, currentlyOnline: boolean, generation: number): void {
+    this.retryRevision++;
     this.armedFingerprint = fingerprint;
     this.wasOnline = currentlyOnline;
     this.lastGeneration = generation;
   }
 
   disarm(): void {
+    this.retryRevision++;
     this.armedFingerprint = '';
     this.wasOnline = false;
     this.lastGeneration = -1;
   }
 
   onFingerprintChanged(currentFingerprint: string): void {
-    if (this.armedFingerprint && currentFingerprint !== this.armedFingerprint) {
+    if (currentFingerprint !== this.armedFingerprint) {
       this.disarm();
     }
   }

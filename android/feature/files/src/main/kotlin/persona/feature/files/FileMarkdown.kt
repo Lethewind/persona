@@ -42,7 +42,7 @@ import org.intellij.markdown.MarkdownTokenTypes
  * machine ([loadImage]); web links go to the app's link sheet. [header] rows come first (the size line).
  */
 @Composable
-internal fun FileMarkdown(
+fun FileMarkdown(
     text: String,
     base: String,
     contentPadding: PaddingValues,

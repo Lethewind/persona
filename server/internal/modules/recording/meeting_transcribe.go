@@ -91,7 +91,7 @@ type hubRun struct {
 	// The timeline: meeting.json's union and what the socket said since; role is the meeting's own (before the
 	// timeline's first change). canSpeak tracks whether an active capture feed negotiated bidirectional speaking
 	// support (protocol 2), and speakWhy why it cannot speak when its source says (#28501); both reset when the feed
-	// detaches.
+	// detaches or another one replaces it (#37739).
 	timeline    recordingwire.Timeline
 	role        string
 	canSpeak    bool
@@ -357,8 +357,8 @@ func (r *hubRun) roleNowLocked() string {
 
 // ---- the phone's socket ----
 
-// attach makes p the recording's socket; the one before it is replaced (the fatal error replaced, closed). A run
-// ended meanwhile takes none: the code it ended with.
+// attach makes p the recording's socket; the one before it is replaced (the fatal error replaced, closed) and its speak
+// state and caption go, which its own detach then cannot clear (#37739). A run ended meanwhile takes none: its code.
 func (r *hubRun) attach(p audioPeer) (refused string) {
 	r.mu.Lock()
 	if r.stopped {
@@ -366,11 +366,13 @@ func (r *hubRun) attach(p audioPeer) (refused string) {
 		return cmp.Or(r.stopCode, codeTranscriptionFinal)
 	}
 	old := r.phone
+	wasSpeak := old != nil && old != p && r.dropFeedLocked()
 	r.phone, r.phoneReady = p, false
 	r.mu.Unlock()
 	if old != nil && old != p {
 		old.fail(codeReplaced)
 	}
+	r.roomChanged(wasSpeak)
 	return ""
 }
 
@@ -404,22 +406,28 @@ func (r *hubRun) detach(p audioPeer, ended bool) {
 		r.mu.Unlock()
 		return
 	}
-	wasReady := r.phoneReady
-	wasSpeak := r.canSpeak || r.speakWhy != ""
-	r.phone, r.phoneReady, r.canSpeak, r.speakWhy = nil, false, false, ""
-	r.clearInterimLocked()
+	wasReady, wasSpeak := r.phoneReady, r.dropFeedLocked()
+	r.phone, r.phoneReady = nil, false
 	if ended {
 		r.ended = true
 	} else if wasReady || r.downSince.IsZero() {
 		r.downSince = time.Now() // a socket that never started leaves the time it is down from as it was
 	}
 	r.mu.Unlock()
-	if wasSpeak {
-		r.s.event(context.WithoutCancel(r.s.runCtx()), map[string]any{
-			"type":         "meeting_live",
-			"recording_id": r.id,
-			"changed":      []string{recordingwire.PartRoom},
-		})
+	r.roomChanged(wasSpeak)
+}
+
+// dropFeedLocked forgets the going feed's speak state and caption; whether it had a speak state (then roomChanged).
+func (r *hubRun) dropFeedLocked() (wasSpeak bool) {
+	wasSpeak, r.canSpeak, r.speakWhy = r.canSpeak || r.speakWhy != "", false, ""
+	r.clearInterimLocked()
+	return wasSpeak
+}
+
+// roomChanged, when changed, tells the apps the live view's room part changed (a feed's speak state); without the lock.
+func (r *hubRun) roomChanged(changed bool) {
+	if changed {
+		r.s.event(context.WithoutCancel(r.s.runCtx()), map[string]any{"type": "meeting_live", "recording_id": r.id, "changed": []string{recordingwire.PartRoom}})
 	}
 }
 

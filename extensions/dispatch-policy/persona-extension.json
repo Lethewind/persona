@@ -1,0 +1,57 @@
+{
+  "manifest_version": 1,
+  "id": "dispatch-policy",
+  "name": "模型调度策略",
+  "version": "0.1.1",
+  "icon": "assets/icon.png",
+  "description": "无状态的模型调度策略判断：按 Hub 给出的可信任务类型、阶段、信号、允许路线和失败计数，返回选路、重试、交接或沿用原派发的只读提案，并给出稳定原因码。插件不执行、不写配置、不持有凭据；关停、超时或任何无法确认的输入都安全回退到 Hub 原有调度。首版仅用于影子观察。",
+  "publisher": "nwverse",
+  "homepage": "https://github.com/nwverse/persona-extensions/tree/main/extensions/dispatch-policy",
+  "tags": ["调度", "模型", "策略", "agents"],
+  "engines": {"extension_protocol": 1},
+  "activation_events": ["on_startup"],
+  "runtime": {
+    "command": {
+      "linux-amd64": "bin/dispatch-policy-linux-amd64",
+      "linux-arm64": "bin/dispatch-policy-linux-arm64",
+      "darwin-arm64": "bin/dispatch-policy-darwin-arm64",
+      "darwin-amd64": "bin/dispatch-policy-darwin-amd64"
+    }
+  },
+  "contributes": {
+    "mcp_tools": [
+      {
+        "id": "dispatchpolicy_decide",
+        "description": "Read-only stateless dispatch policy decision. Takes one structured snapshot (schema_version, opaque correlation versions, phase, trusted task_type, signal, allowed_routes, current_route, locked and execution quality/stall fields) and returns one JSON object as plain text: action keep/route/wait/ask/retry/handoff, an optional whitelisted route alias and a stable reason code. Never executes, writes configuration or changes a running task; uncertain input returns keep so the hub uses its original dispatch.",
+        "access": "read",
+        "agents": false,
+        "input_schema": {
+          "type": "object",
+          "additionalProperties": true,
+          "properties": {
+            "schema_version": {"type": "integer", "const": 1},
+            "todo_id": {"type": "string"},
+            "revision": {"type": "string"},
+            "attempt_id": {"type": "string"},
+            "requirements_version": {"type": "string"},
+            "policy_version": {"type": "string"},
+            "action_key": {"type": "string"},
+            "phase": {"type": "string", "enum": ["initial", "review", "execution"]},
+            "task_type": {"type": "string", "enum": ["architecture", "complex_plan", "plan", "research", "development", "frontend", "review", "visual", "diagnose", "unknown"]},
+            "signal": {"type": "string", "enum": ["none", "progress", "external", "decision", "stalled", "quality"]},
+            "allowed_routes": {
+              "type": "array",
+              "items": {"type": "string", "enum": ["seed", "sol_max", "neon_high", "neon_xhigh", "astra", "opus_5_5"]}
+            },
+            "current_route": {"type": "string"},
+            "locked": {"type": "boolean"},
+            "quality_failures": {"type": "integer", "minimum": 0},
+            "stall_confirmed": {"type": "boolean"},
+            "trigger_id": {"type": "string"},
+            "failure_id": {"type": "string"}
+          }
+        }
+      }
+    ]
+  }
+}

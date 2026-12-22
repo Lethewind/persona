@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/models"
-	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/devices"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -103,7 +102,7 @@ func (s *Service) toolModelProfile(ctx context.Context, machine, self, name stri
 // Only the planning tools add warnings to the shared profile view.
 type modelProfileToolView struct {
 	models.ModelProfileView
-	QuotaWarnings map[string][]assistantwire.ProfileQuotaWarning `json:"quota_warnings,omitempty"`
+	QuotaWarnings models.ProfileQuotaWarnings `json:"quota_warnings,omitempty"`
 }
 
 func (s *Service) modelProfileToolViews(ctx context.Context, machine string, profiles []models.ModelProfileView) []modelProfileToolView {
@@ -120,28 +119,13 @@ func (s *Service) modelProfileToolViews(ctx context.Context, machine string, pro
 	}
 	now := time.Now().UTC()
 	// Keep the original JSON field order when there are no warnings.
-	var views []modelProfileToolView
+	warnings := m.ProfileWarnings(ctx, machine, accounts, now, profiles)
+	if warnings == nil {
+		return nil
+	}
+	views := make([]modelProfileToolView, len(profiles))
 	for i, p := range profiles {
-		for name, tier := range p.Tiers {
-			policy := tier.Policy()
-			for _, candidate := range tier.List() {
-				h := m.CandidateHeadroomAtFor(ctx, accounts, machine, candidate.Launcher, candidate.Model, now, policy)
-				warning, ok := models.BuildProfileQuotaWarning(candidate.Launcher, candidate.Model, policy, h, now)
-				if !ok {
-					continue
-				}
-				if views == nil {
-					views = make([]modelProfileToolView, len(profiles))
-					for j, profile := range profiles {
-						views[j].ModelProfileView = profile
-					}
-				}
-				if views[i].QuotaWarnings == nil {
-					views[i].QuotaWarnings = make(map[string][]assistantwire.ProfileQuotaWarning)
-				}
-				views[i].QuotaWarnings[name] = append(views[i].QuotaWarnings[name], warning)
-			}
-		}
+		views[i] = modelProfileToolView{ModelProfileView: p, QuotaWarnings: warnings[i]}
 	}
 	return views
 }

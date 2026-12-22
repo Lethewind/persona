@@ -227,9 +227,12 @@ func digestWithWebBundles(m *Manifest, pages []webBundleCapability) string {
 		// LarkTokenKinds: supplying the access tokens of the user's Feishu / Lark apps (contributes.lark_token_providers)
 		// is agreed to like a permission (nil for any other extension, so every other digest stays byte-identical).
 		LarkTokenKinds []string `json:"lark_token_kinds,omitempty"`
+		// DeploymentVerifierScopes: verifying deployments for these (environment, host/repository) pairs is agreed to
+		// like a permission (nil for any other extension, so every other digest stays byte-identical).
+		DeploymentVerifierScopes []string `json:"deployment_verifier_scopes,omitempty"`
 	}{m.Runtime != nil, m.Permissions.normalized(), m.Topics(), m.Surfaces(), m.NodeProgram().consent(), m.ToolsConsent(), sendsAsUserIDs(m), outboundSenderIDs(m),
 		hostIntegrationConsent(m), sortedSchemes(m), sortedRepositoryHosts(m), sortedWebShellIDs(m), agentSkillIDs(m), mcpToolConsent(m), scheduleIDs(m), pages, uploadConsent(m),
-		m.LarkTokenKinds()})
+		m.LarkTokenKinds(), m.DeploymentVerifierScopes()})
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
 }
@@ -420,6 +423,20 @@ func newRepositoryHosts(old, m *Manifest) []string {
 	return out
 }
 
+// newDeploymentVerifierScopes are the deployment verifier scope keys m claims that old did not (old nil: all of them).
+func newDeploymentVerifierScopes(old, m *Manifest) []string {
+	var had, out []string
+	if old != nil {
+		had = old.DeploymentVerifierScopes()
+	}
+	for _, s := range m.DeploymentVerifierScopes() {
+		if !slices.Contains(had, s) && !slices.Contains(out, s) {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
 // sendsAsUserIDs are the ids of m's connectors that send as the user, sorted: what the digest holds of them.
 func sendsAsUserIDs(m *Manifest) []string {
 	var out []string
@@ -569,6 +586,17 @@ func larkTokenProviderLine(l i18n.Lang, title string, kinds []string) Permission
 func repositoryProviderLine(l i18n.Lang, title string, hosts []string) PermissionLine {
 	return PermissionLine{Key: "repository_provider", Title: permissionText(l, title),
 		Detail: permissionText(l, "repository_provider_detail", i18n.Args{"hosts": strings.Join(hosts, permissionText(l, "list_separator"))})}
+}
+
+// deploymentVerifierLine is the line for an extension that verifies deployments for these (environment, target)
+// scopes: Persona sends repository, commit and optional PR URL to it for read-only deployment checks.
+func deploymentVerifierLine(l i18n.Lang, title string, scopes []string) PermissionLine {
+	shown := make([]string, len(scopes))
+	for i, s := range scopes {
+		shown[i] = formatDeploymentScope(s)
+	}
+	return PermissionLine{Key: "deployment_verifier", Title: permissionText(l, title),
+		Detail: permissionText(l, "deployment_verifier_detail", i18n.Args{"scopes": strings.Join(shown, permissionText(l, "list_separator"))})}
 }
 
 // browserSitesLine is the disclosure beside browser.run: the exact origins an extension declared, or the warning
@@ -765,6 +793,9 @@ func explainWith(l i18n.Lang, m *Manifest, config json.RawMessage, ts Translatio
 	}
 	if hosts := newRepositoryHosts(nil, m); len(hosts) > 0 {
 		out = append(out, repositoryProviderLine(l, "repository_provider_title", hosts))
+	}
+	if scopes := newDeploymentVerifierScopes(nil, m); len(scopes) > 0 {
+		out = append(out, deploymentVerifierLine(l, "deployment_verifier_title", scopes))
 	}
 	if to := m.ContributesTo(); len(to) > 0 {
 		out = append(out, PermissionLine{Key: "contributes_to", Title: permissionText(l, "contributes_title"),
@@ -1001,6 +1032,9 @@ func addedWith(l i18n.Lang, old, m *Manifest, config json.RawMessage, ts Transla
 	}
 	if hosts := newRepositoryHosts(old, m); len(hosts) > 0 {
 		out = append(out, repositoryProviderLine(l, "repository_provider_more_title", hosts))
+	}
+	if scopes := newDeploymentVerifierScopes(old, m); len(scopes) > 0 {
+		out = append(out, deploymentVerifierLine(l, "deployment_verifier_more_title", scopes))
 	}
 	var to []string
 	for _, owner := range m.ContributesTo() {

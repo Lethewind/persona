@@ -2,6 +2,25 @@
 
 Record something to do, hand it to one or several Agents, and see in To-dos which Agents are working on it, what each is doing and how far the overall task has progressed; Agents can also be grouped by to-do on the Agents page.
 
+## Independent task conversations (#36741)
+
+People can explicitly start a new task with its own conversation, without choosing a runtime or configuring a group.
+The existing conversation-start API accepts `task: true`; `conversation_new` accepts the same option. Check
+`task_conversations` in the assistant profile before sending the option to an older manager. Ordinary conversation
+creation remains unchanged. A successful task start includes `task_id` beside `session`.
+
+The manager starts an empty conversation, creates the managed task and saves its session link before delivering the
+first instruction. The existing task links retain that identity after a manager restart or a worker release. The task
+ID and first-message delivery key are deterministic for that conversation, so an uncertain start can be reconciled
+without creating another task. Follow up through that conversation; a missing task execution does not fall back to
+the main conversation.
+
+Automatic task context contains only that task's request and state. It reuses the existing shared-memory assembler
+with the task and project coordinates, including applicability, provenance and byte budgets. General published rules
+can serve several tasks; unrelated task histories and global work snapshots are not automatically copied. Ordinary
+memory settings and other conversation types keep their existing behavior. The main conversation's existing task
+and workbench projections provide the overview; a delivery topic is optional.
+
 ## Proposing a priority change
 
 An outside caller with decision access can send this body to `POST /api/v1/decisions` or use it as the decision in `decision.raise`.
@@ -478,6 +497,8 @@ write envelopes.
 ## API overview
 
 `/api/v1/todos…` are assistant APIs, forwarded unchanged by hub (`503 assistant_offline` when assistant is disconnected); the last two rows are hub's own APIs, asking assistant for the `todo_id` part.
+
+`GET /api/v1/todos?closed_window=30d` opts into a hot history window: every active to-do, closed rows at or after the hourly 30-day cutoff, and every closed ancestor or task leader needed to preserve `part_of`, effective directions and private-owner inheritance. Counts and the board still describe the complete visible list. The continuation cursor names the row just before the first omitted cold row (the top of the list when the first row is omitted), so every omitted row follows it; `closed_window=all` and an omitted parameter both return the complete legacy list. No history is deleted. The option cannot combine with `closed_limit`, `limit` or `cursor`; an invalid value or combination is 400 `invalid_closed_window`.
 
 | Method | Path | Description |
 | --- | --- | --- |
@@ -978,7 +999,7 @@ and any stronger commitment in the task's committed brief.
 
 - **State criteria at dispatch.** For tasks requiring live delivery, the dispatch prompt asks for real measurements and reminds the Agent to obtain any required approvals. `report_to_supervisor` can record `delivery_pr` and `wait_state`. An explicit GitHub delivery URL is resolved on the Node with its authenticated author identity independently of the session cwd. Automatic report-text and artifact discovery still requires checkout/native-action ownership proof. Active-task, saved-reference and conflicting-delivery checks apply to both paths.
 - **Delivery evidence.** `live` requires an upstream merge for every delivery PR and checks that the running build contains it wherever deployment can be verified. For another repository, a host without deployment checks, or a build without a commit ID, a confirmed merge satisfies the inherited minimum but never an explicit `completion_mode: "verified"`. A failed check, a missing merge or a known missing deployment still blocks acceptance. An issue-only task without an explicit PR commitment needs issue closure, not a deployment.
-- **PR commitments.** An explicit `completion_mode` other than `inherit` requires a real delivery PR. `draft` permits open drafts; `ready` requires every PR to be merged or explicitly open and non-draft. Missing draft information is not proof. `landed` and `verified` cannot succeed without a corresponding delivery.
+- **PR commitments.** An explicit `completion_mode` other than `inherit` requires a real delivery PR. `draft` permits open drafts; `ready` requires every PR to be merged or explicitly open and non-draft. Missing draft information is not proof. `landed` and `verified` cannot succeed without a corresponding delivery. The requirement binds only a task that shows code (#36757): a repository bound to it, a PR its Agents named, a change a reply recorded, a code delivery its title, goal or `done_when` asks for, or a change in a worker Agent's directory as the node's `git.review` reads it. A task with none of these, such as an operations task or a read-only audit, closes on its checked `done_when`. A fact that cannot be read (an unreachable node, a gone session) counts as code, and a claim that the task has no code counts for nothing.
 - **Owner Pass.** The review records the effective gate, task commitment, repository revision and stage links. The hub checks these inputs again when saving the review and when the owner passes it. A stricter gate or changed delivery requires a new review and a fresh Pass. Old cards missing proof are checked against the same delivery rules outside the closing transaction.
 - **Task commitments.** Normally omit `completion_mode`. `task_plan` and `agent_supervise` inherit the minimum for new work. `draft` and `ready` are available only with `off`; `landed` requires at least `merged` and cannot replace `live`; `verified` requires `live`. Reuse and continuation keep the existing contract. In `task_scope`, omission keeps the current mode. An explicit change, including `inherit`, cannot undo a stricter commitment. Neither `user_requested`, `why` nor `audience` authorizes a downgrade.
 - **Existing tasks.** The next review applies the current floor even to old `draft`, `ready` and `landed` briefs. Missing, inherited and unrecognized modes never lower it. No brief is rewritten. A model must obtain owner confirmation to change either setting key, including in a batch or when restoring a previous value. Reading the setting needs no confirmation. `user_check` and permission to merge remain separate decisions.

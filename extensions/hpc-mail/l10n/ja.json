@@ -1,0 +1,57 @@
+{
+  "name": "HPC Mail",
+  "description": "暗号化保存された hpcm_ API キー（mail.read、および include_shared がオフの既定設定では所有者確認のため mailbox.read が必須。include_shared 有効時は mail.read のみ）を使う読み取り専用 HPC Mail 連携です。/v1/messages/wait のロングポーリングとカーソル補完で受信トレイへ増分同期し、アカウント・アドレス分離、検索・本文閲覧・オンデマンド添付ダウンロードを提供しつつ、認証コードと個人情報を保護します。",
+  "tags": ["メール", "HPC Mail", "受信トレイ", "読み取り専用"],
+  "configuration": {
+    "triage_rules": {
+      "title": "振り分けルール",
+      "description": "HPC Mail の項目を「要対応 / 参考 / ノイズ」にどう振り分けるかを自分の言葉で指定します。空欄の場合は受信トレイの全体ルールを使います。改行には \\n を入力してください。"
+    },
+    "base_url": {
+      "title": "HPC Mail サイト URL",
+      "description": "HPC Mail インスタンスの HTTPS オリジン（例: https://hpc.email）。資格情報、クエリ、フラグメントは含めないでください。初回設定ではまず本 URL のみを保存し、ドメインと拡張の稼働を確認してから API キーを保存してください。サイト変更前には旧 API キーを先に削除してください。"
+    },
+    "allowed_addresses": {
+      "title": "分離許可する受信アドレス",
+      "description": "設定すると指定した完全メールアドレスのみ同期・照会します（最大 20 件）。include_shared がオフの場合は所有者確認のため mailbox.read 権限が引き続き必要です。"
+    },
+    "allowed_domains": {
+      "title": "分離許可するドメイン",
+      "description": "設定すると指定ドメイン配下のアドレスのみ同期・照会します（最大 20 件）。受信アドレスと併用時は積集合になります。"
+    },
+    "include_shared": {
+      "title": "共有された読み取り専用メールボックスを含める",
+      "description": "アカウント・アドレス分離のため既定ではオフです。オンにすると共有された読み取り専用メールボックスの受信メールも読み取ります。"
+    },
+    "initial_sync_strategy": {
+      "title": "初回接続時の同期戦略",
+      "description": "初回接続時に履歴メールの大量流入を防ぎながら同期カーソルを初期化する方法です。",
+      "choices": {
+        "latest_only": "最新カーソルのみ記録（履歴を遡らない・推奨）",
+        "recent_window": "直近 24 時間から上限付きで補完"
+      }
+    },
+    "initial_backfill_limit": {
+      "title": "初回補完件数の上限",
+      "description": "直近 24 時間補完を選んだ場合に初回接続で取り込む受信メールの最大件数（1–50）。"
+    },
+    "wait_timeout_seconds": {
+      "title": "ロングポーリング待機秒数",
+      "description": "/v1/messages/wait の 1 回あたりの待機秒数（5–50 秒、既定 25）。"
+    },
+    "max_attachment_bytes": {
+      "title": "添付ファイル取得上限（バイト）",
+      "description": "オンデマンド添付ダウンロードで許可する最大バイト数（既定 10 MiB、最大 25 MiB）。"
+    },
+    "redact_sensitive_fields": {
+      "title": "認証コードと認証リンクを既定でマスク",
+      "description": "オンの場合、一覧・検索・受信トレイの要約では認証コードや認証リンクのクエリをマスクし、個別本文読み取りでの明示指定時のみ表示します。"
+    }
+  },
+  "secrets": {
+    "api_key": {
+      "title": "HPC Mail API キー",
+      "description": "初回に base_url を先に保存・変更前に削除できるよう必須指定はありません。mail.read（および include_shared がオフの場合は mailbox.read）が必要です。base_url を単独保存し稼働を確認してから保存してください（検証は保存済み base_url のみを参照し未保存の下書きは無視され、初回セットアップ時はスキップされる場合があります）。サイト変更前に旧キーを解除してください。"
+    }
+  }
+}

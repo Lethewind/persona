@@ -21,19 +21,19 @@ import sys
 from playwright.sync_api import expect
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from web_e2e_common import TODO_SIZES as SIZES, call, ok, run_todo_suite, until  # noqa: E402
+from web_e2e_common import TODO_SIZES as SIZES, call, ok, run_todo_suite, todo_item_path, todo_rows, until  # noqa: E402
 
 NAS = "todo_nas"  # the mock's own to-do, put in the photo-sync project for the check
 NAS_TITLE = "给 NAS 配自动备份"
 
 
 def todo(hub, token, tid):
-    return next(t for t in call(hub, token, "GET", "/api/v1/todos")["todos"] if t["id"] == tid)
+    return next(t for t in todo_rows(hub, token) if t["id"] == tid)
 
 
 def run(browser, base, hub, token, size, theme, shots):
     tag = f"{size}/{theme}"
-    call(hub, token, "PATCH", f"/api/v1/todos/{NAS}", {"project": "photo-sync"})  # the fixture
+    call(hub, token, "PATCH", todo_item_path(hub, token, NAS), {"project": "photo-sync"})  # the fixture
     ctx = browser.new_context(viewport=SIZES[size], device_scale_factor=2, has_touch=size == "narrow", locale="zh-CN",
                               color_scheme=theme)
     page = ctx.new_page()

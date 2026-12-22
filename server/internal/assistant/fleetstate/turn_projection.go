@@ -9,17 +9,49 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
+// TurnEnded includes an unknown row only when the runtime reported a failure.
+// An unknown row without a failure can still be a transient polling gap.
+func TurnEnded(sess *proto.Session) bool {
+	return sess.Status == proto.StatusDone || sess.Status == proto.StatusIdle ||
+		sess.Status == proto.StatusUnknown && strings.TrimSpace(sess.TurnError) != ""
+}
+
 // TurnError is the model API error that cut s's latest turn off, while it has
 // stopped (unread or idle): not finished (#1516), and its kind when the agent's
-// record gives one. The node's word comes first: the agent's own record said the
-// turn failed (Codex, #2185). Otherwise its last words when they are the error, as
-// Claude Code writes it; only an answer that starts with the error counts: a reply
+// record gives one. For StateUnknown, an explicit non-empty runtime TurnError is
+// preserved so crashes reported on unknown sessions are never silently erased.
+// The node's word comes first: the agent's own record said the turn failed
+// (Codex, #2185). Otherwise its last words when they are the error, as Claude
+// Code writes it; only an answer that starts with the error counts: a reply
 // that talks about one ("fixed the crash on API Error: …") is a reply.
 func TurnError(sess proto.Session) (text, kind string) {
-	if sess.State != proto.StateUnread && sess.State != proto.StateIdle {
+	switch sess.State {
+	case proto.StateUnread, proto.StateIdle:
+		return models.LatestTurnError(sess)
+	case proto.StateUnknown:
+		if strings.TrimSpace(sess.TurnError) == "" {
+			return "", ""
+		}
+		return models.LatestTurnError(sess)
+	default:
 		return "", ""
 	}
-	return models.LatestTurnError(sess)
+}
+
+// ClassifyTurnError refines TurnErrorKind after turn error codes and upstream marks are set.
+func ClassifyTurnError(row *proto.Session, isUserError func(string) bool, isTransient func(string) bool) {
+	if row.TurnError == "" {
+		return
+	}
+	if proto.UnrecoverableTurnErrorCode(row.TurnError) != "" {
+		row.TurnErrorKind = proto.TurnErrorUnrecoverable
+	}
+	if row.TurnErrorCode == proto.TurnErrorModelFallbackUnavailable {
+		row.TurnErrorKind = proto.TurnErrorUser
+	}
+	if row.TurnErrorKind == "" && isUserError(row.TurnErrorCode) && !isTransient(row.TurnError) {
+		row.TurnErrorKind = proto.TurnErrorUser
+	}
 }
 
 // PendingUnseenResult reports whether a done turn nobody has seen is a result the

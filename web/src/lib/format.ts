@@ -495,3 +495,11 @@ export function uuid(): string {
 export function isUUID(s: string): boolean {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s);
 }
+
+/**
+ * Drops template spaces between adjacent Chinese characters. Spaces around Latin product names remain;
+ * other scripts are left alone.
+ */
+export function tightCJK(text: string): string {
+  return text.replace(/(?<=\p{Script=Han}) (?=\p{Script=Han})/gu, "");
+}

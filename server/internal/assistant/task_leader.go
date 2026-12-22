@@ -530,9 +530,14 @@ func (s *Service) deliverToLeaderAgent(ctx context.Context, lead TodoAgent, list
 	if session.Status == proto.StatusOffline {
 		delivery = leaderResumeDelivery
 	}
+	if !s.tasks.turns.judging.Enter("") {
+		s.restoreDigest(kept, now, prev)
+		return false
+	}
+	defer s.tasks.turns.judging.Add("", -1)
 	entries, kept, rollback, err := s.reserveSupervisionDelivery(ctx, entries, kept, now, delivery)
 	if err != nil {
-		s.logf("supervise: deduplication unavailable; retrying: %v", err)
+		s.tasks.turns.judging.LogErr(err, s.logf, "supervise: deduplication unavailable; retrying: %v")
 		s.restoreDigest(kept, now, prev)
 		return false
 	}
@@ -1078,11 +1083,12 @@ func (s *Service) leaderReview(ctx context.Context, lead TodoAgent, args json.Ra
 		displayMax = reworkCap
 	}
 	text := prompts.RenderSuperviseRework(prompts.SuperviseRework{Round: v.Round, Max: displayMax, Checks: taskapp.ReworkChecks(checks), Note: note})
-	if action, done := s.reworkEscalate(ctx, t, v, reworkescalation.LadderKind(a.ReworkKind, a.QualityDefect), text); done {
+	action, handled, retryCtx := s.reworkEscalate(ctx, t, v, reworkescalation.LadderKind(a.ReworkKind, a.QualityDefect), text)
+	if handled {
 		stalled := v.stalledReworkRounds()
 		return reworkescalation.LeaderReply(v.Round, reworkCap, maxTotalReworkRounds, reworkescalation.SentNote(action), a.ReworkKind, stalled, modelLed), nil
 	}
-	sent, err := s.sendToTask(ctx, t, text)
+	sent, err := s.sendToTask(retryCtx, t, text)
 	if err != nil {
 		return "", fmt.Errorf("recorded rework round %d, but sending it to the worker failed: %v", v.Round, err)
 	}

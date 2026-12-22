@@ -224,3 +224,67 @@ test('stop() during startup rejects pending allocate and forSession calls with M
   await assert.rejects(racing, /MCP proxy closed/)
 })
 
+test('createMcpProxy returns JSON-RPC 2.0 error responses for malformed JSON and failing tools/call handlers', async (t) => {
+  const logs = []
+  const proxy = createMcpProxy({
+    tools: async () => { throw new Error('hub offline: internal-detail-list') },
+    call: async () => { throw new Error('rpc timeout: internal-detail-call') },
+    log: (msg) => logs.push(msg),
+  })
+  t.after(() => proxy.stop())
+
+  const route = await proxy.allocate({ assistant: true, sessionId: 'ses_err_1' })
+
+  // 1. Malformed JSON must return JSON-RPC -32700 Parse error with id: null.
+  const malformed = await fetch(route.url, {
+    method: 'POST',
+    headers: { ...route.headersObject, 'Content-Type': 'application/json' },
+    body: '{"jsonrpc":',
+  })
+  assert.equal(malformed.status, 200)
+  assert.deepEqual(await malformed.json(), {
+    jsonrpc: '2.0',
+    id: null,
+    error: { code: -32700, message: 'Parse error' },
+  })
+
+  // 2. Failing tools/list must return JSON-RPC -32603 correlated to id without leaking internal error text.
+  const listErr = await postJson(route.url, route.headersObject, { jsonrpc: '2.0', id: 7, method: 'tools/list', params: {} })
+  assert.equal(listErr.status, 200)
+  assert.deepEqual(listErr.json, {
+    jsonrpc: '2.0',
+    id: 7,
+    error: { code: -32603, message: 'Persona tool request failed' },
+  })
+
+  // 3. Failing tools/call with string or falsy numeric id (0) must preserve id in JSON-RPC -32603.
+  const callStr = await postJson(route.url, route.headersObject, {
+    jsonrpc: '2.0',
+    id: 'call-9',
+    method: 'tools/call',
+    params: { name: 'todo_list', arguments: {} },
+  })
+  assert.equal(callStr.status, 200)
+  assert.deepEqual(callStr.json, {
+    jsonrpc: '2.0',
+    id: 'call-9',
+    error: { code: -32603, message: 'Persona tool request failed' },
+  })
+
+  const callZero = await postJson(route.url, route.headersObject, {
+    jsonrpc: '2.0',
+    id: 0,
+    method: 'tools/call',
+    params: { name: 'todo_list', arguments: {} },
+  })
+  assert.equal(callZero.status, 200)
+  assert.deepEqual(callZero.json, {
+    jsonrpc: '2.0',
+    id: 0,
+    error: { code: -32603, message: 'Persona tool request failed' },
+  })
+
+  assert.ok(logs.some((l) => l.includes('internal-detail-list')))
+  assert.ok(logs.some((l) => l.includes('internal-detail-call')))
+})
+

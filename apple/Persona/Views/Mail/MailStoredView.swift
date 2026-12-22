@@ -76,37 +76,50 @@ nonisolated enum MailStoredText: Hashable, Sendable {
 struct MailStoredView: View {
     var item: InboxItem
     var summary: MailSummary
+    var embedded: Bool = false
     @State private var model = MailStoredModel()
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: Theme.Space.l) {
-                Text(summary.subject?.isEmpty == false ? summary.subject! : String(localized: "(No subject)"))
-                    .font(Theme.Font.title)
-                HStack(alignment: .top, spacing: Theme.Space.m) {
-                    Monogram(name: summary.from?.display ?? "", fill: Theme.accent.opacity(0.15), ink: Theme.accent)
-                    VStack(alignment: .leading, spacing: Theme.Space.xxs) {
-                        Text(summary.from?.display ?? "").font(Theme.Font.secondaryStrong)
-                        Text(summary.from?.email ?? "").font(Theme.Font.label).foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    Text(summary.date.map { $0.formatted(date: .abbreviated, time: .shortened) } ?? "").font(Theme.Font.label).foregroundStyle(.secondary)
-                }
-                Divider()
-                switch model.state {
-                case .loading:
-                    ProgressView().frame(maxWidth: .infinity).padding(Theme.Space.xl)
-                case .shown(.text(let text), let clipping):
-                    Text(text).font(Theme.Font.body).lineHeight(.body).textSelection(.enabled).readingContent()
-                        .accessibilityIdentifier("mail.stored.text")
-                    notice(Self.line(clipping))
-                case .shown(.none, _):
-                    notice(String(localized: "Mail is turned off on the hub machine, so the full message and its attachments can't be loaded. No text was saved for this mail."))
+        Group {
+            if embedded {
+                storedBody
+            } else {
+                ScrollView {
+                    storedBody
+                        .padding(Theme.Space.xl)
                 }
             }
-            .padding(Theme.Space.xl)
         }
         .task(id: item.key) { await model.load(item) }
+    }
+
+    private var storedBody: some View {
+        VStack(alignment: .leading, spacing: Theme.Space.l) {
+            if !embedded {
+                Text(summary.subject?.isEmpty == false ? summary.subject! : String(localized: "(No subject)"))
+                    .font(Theme.Font.title)
+            }
+            HStack(alignment: .top, spacing: Theme.Space.m) {
+                Monogram(name: summary.from?.display ?? "", fill: Theme.accent.opacity(0.15), ink: Theme.accent)
+                VStack(alignment: .leading, spacing: Theme.Space.xxs) {
+                    Text(summary.from?.display ?? "").font(Theme.Font.secondaryStrong)
+                    Text(summary.from?.email ?? "").font(Theme.Font.label).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Text(summary.date.map { $0.formatted(date: .abbreviated, time: .shortened) } ?? "").font(Theme.Font.label).foregroundStyle(.secondary)
+            }
+            Divider()
+            switch model.state {
+            case .loading:
+                ProgressView().frame(maxWidth: .infinity).padding(Theme.Space.xl)
+            case .shown(.text(let text), let clipping):
+                Text(text).font(Theme.Font.body).lineHeight(.body).textSelection(.enabled).readingContent()
+                    .accessibilityIdentifier("mail.stored.text")
+                notice(Self.line(clipping))
+            case .shown(.none, _):
+                notice(String(localized: "Mail is turned off on the hub machine, so the full message and its attachments can't be loaded. No text was saved for this mail."))
+            }
+        }
     }
 
     private func notice(_ line: String) -> some View {
@@ -130,11 +143,12 @@ struct MailReaderView: View {
     var item: InboxItem
     var summary: MailSummary
     var accounts: [MailAccount]
+    var embedded: Bool = false
 
     var body: some View {
         switch MailModule.access {
-        case .live: MailDetailView(summary: summary, accounts: accounts)
-        case .storedOnly: MailStoredView(item: item, summary: summary)
+        case .live: MailDetailView(summary: summary, accounts: accounts, threadUIDs: item.mail?.uids ?? [], manager: item.manager, embedded: embedded)
+        case .storedOnly: MailStoredView(item: item, summary: summary, embedded: embedded)
         }
     }
 }

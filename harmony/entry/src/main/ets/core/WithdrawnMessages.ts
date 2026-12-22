@@ -24,6 +24,7 @@ export interface WithdrawnPendingRef {
 }
 
 const MAX_OWN_SENDS: number = 30;
+const MAX_BOOK_LENGTH: number = 262144;
 const MAX_OWN_SEND_IMAGES: number = 4;
 const MAX_HANDLED_WITHDRAWN: number = 200;
 
@@ -506,14 +507,21 @@ export class OwnSendsBook {
   }
 
   exportJson(): string {
-    return JSON.stringify({
-      entries: this.sends,
-      handled: this.handledOrder
-    });
+    // Keep the newest suffix that can be read back, never evicting handled IDs for text.
+    const doc: PersistedOwnSends = { entries: [], handled: this.handledOrder };
+    let remaining = MAX_BOOK_LENGTH - JSON.stringify(doc).length;
+    let start = this.sends.length;
+    while (start > 0) {
+      remaining -= JSON.stringify(this.sends[start - 1]).length + (start < this.sends.length ? 1 : 0);
+      if (remaining < 0) break;
+      start--;
+    }
+    doc.entries = this.sends.slice(start);
+    return JSON.stringify(doc);
   }
 
   adoptJson(raw: string): void {
-    if (!raw || raw.length > 262144) return;
+    if (!raw || raw.length > MAX_BOOK_LENGTH) return;
     try {
       const parsed = JSON.parse(raw) as PersistedOwnSends;
       if (!parsed || typeof parsed !== 'object') return;

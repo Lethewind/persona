@@ -32,19 +32,21 @@ func PickLauncher(own string, known bool) string {
 	return "agy"
 }
 
-// NormalizeAgyAuthError converts an Antigravity companion authentication refusal (including older
-// companions that emit code:"auth_required" or uncoded "Authentication required" after wire.js drops
-// numeric ACP -32000) into a sanitized proto.CodeAgyNotLoggedIn refusal with delivered:"none",
-// retryable:false, and safe launcher metadata. Raw upstream RPC data is always discarded so provider
-// payloads or paths never cross the boundary, and uncertain deliveries (delivered:"unknown"/"yes")
-// are never downgraded.
-func NormalizeAgyAuthError(isAgy bool, err error, launcher string) error {
+// NormalizeAgyPreExecError preserves refusals that happen before an Antigravity prompt.
+// For sign-in failures (including uncoded ACP -32000), expose only safe launcher
+// metadata. Never downgrade evidence of possible delivery.
+func NormalizeAgyPreExecError(isAgy bool, err error, launcher string) error {
 	if !isAgy || err == nil {
 		return err
 	}
 	var re *rpc.Error
 	if !errors.As(err, &re) {
 		return err
+	}
+	// Older companions refused these settings before session/prompt without
+	// attaching a receipt. Leave all explicit delivery evidence untouched.
+	if err == re && len(re.Data) == 0 && (re.Code == proto.CodeOrchestratorOverrideUnsupported || re.Code == "invalid_orchestrator_model") {
+		return &rpc.Error{Code: re.Code, Message: re.Message, Data: json.RawMessage(`{"delivered":"none","retryable":false}`)}
 	}
 	if len(re.Data) > 0 {
 		var meta struct {

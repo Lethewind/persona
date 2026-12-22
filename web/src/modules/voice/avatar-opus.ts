@@ -179,7 +179,15 @@ export class AvatarOpusDecoder implements AvatarOpusDecoding {
         this.configured = true;
       } catch {
         this.recordFailure();
+        const failed = this.decoder;
         this.decoder = null;
+        if (failed && failed.state !== "closed") {
+          try {
+            failed.close();
+          } catch {
+            // already closed
+          }
+        }
         return false;
       }
     }

@@ -43,6 +43,9 @@ import { HubRepository } from '../../../main/ets/models/HubRepository';
 import { EndpointConfig } from '../../../main/ets/platform/HubTransport';
 import { LocalStore } from '../../../main/ets/platform/LocalStore';
 import { NativeMemoryOptimizer } from '../../../main/ets/platform/NativeMemoryOptimizer';
+import { HarmonyPerfMonitor } from '../../../main/ets/platform/HarmonyPerfMonitor';
+import type { PerfMonitorBackend } from '../../../main/ets/platform/HarmonyPerfMonitor';
+import type { MemorySample } from '../../../main/ets/core/PerfTelemetry';
 import {
   CHAT_TRACE_CAPACITY,
   CHAT_TRACE_MAX_CHATS,
@@ -587,6 +590,91 @@ export default function performanceAndLeaksTests(): void {
       expect(recorder.count('lru-0')).assertEqual(1);
       recorder.setEnabled('lru-0', false);
       expect(recorder.text('lru-0', '{count} entries')).assertEqual('');
+    });
+
+    it('wave102_samples_the_main_vm_and_process_across_ability_lifecycle', 0, async (): Promise<void> => {
+      const monitor = new HarmonyPerfMonitor();
+      try {
+        monitor.markAbilityCreate();
+        monitor.markWindowStageCreate();
+        monitor.onForeground();
+        monitor.markFirstPaint();
+        monitor.markInteractive();
+        expect(monitor.snapshot().startup.cold?.kind).assertEqual('cold');
+        expect(monitor.snapshot().startup.warmCount).assertEqual(0);
+        monitor.onBackground();
+        monitor.onForeground();
+        const sample = await monitor.sampleMemoryNow();
+        expect(sample !== undefined).assertTrue();
+        if (sample) {
+          expect(sample.vmHeapUsedKb > 0).assertTrue();
+          expect(sample.vmHeapTotalKb >= sample.vmHeapUsedKb).assertTrue();
+          expect(sample.nativeHeapKb > 0).assertTrue();
+          expect(sample.rssKb > 0).assertTrue();
+          expect((sample.pssKb ?? 0) > 0).assertTrue();
+          expect(monitor.snapshot().memory.peakVmHeapUsedKb >= sample.vmHeapUsedKb).assertTrue();
+        }
+      } finally {
+        monitor.dispose();
+      }
+      expect(monitor.activeHandleCount).assertEqual(0);
+    });
+
+    it('wave102_releases_frame_watcher_timer_and_trim_subscriptions_on_every_cycle', 0, (): void => {
+      let frameHandles = 0;
+      let watchers = 0;
+      let used = 500;
+      const optimizer = new NativeMemoryOptimizer({ canUseCapability: (): boolean => false });
+      const backend: PerfMonitorBackend = {
+        nowMs: (): number => Date.now(),
+        readMemory: (atMs: number): MemorySample => {
+          return { atMs, rssKb: 0, vmHeapUsedKb: used, vmHeapTotalKb: 1000, nativeHeapKb: 0 };
+        },
+        startFrames: (frame: (timestampNs: number, targetTimestampNs?: number) => void): () => void => {
+          frameHandles++;
+          frame(1e9);
+          return (): void => { frameHandles--; };
+        },
+        watchEvents: (_listener: (freezes: number, janks: number, overlimits: number) => void): () => void => {
+          watchers++;
+          return (): void => { watchers--; };
+        }
+      };
+      const monitor = new HarmonyPerfMonitor(backend, optimizer);
+      try {
+        for (let i = 0; i < 20; i++) {
+          monitor.markAbilityCreate();
+          monitor.markAbilityCreate();
+          monitor.markWindowStageCreate();
+          monitor.markFirstPaint();
+          monitor.markInteractive();
+          monitor.onForeground();
+          monitor.onForeground();
+          expect(frameHandles).assertEqual(1);
+          expect(watchers).assertEqual(1);
+          expect(optimizer.reportListenerCount).assertEqual(1);
+          expect(monitor.activeHandleCount).assertEqual(4);
+          monitor.onBackground();
+          expect(frameHandles).assertEqual(0);
+          expect(monitor.activeHandleCount).assertEqual(2);
+          monitor.onForeground();
+          expect(monitor.snapshot().startup.warmCount).assertEqual(0);
+          used = 500;
+          monitor.onMemoryLevel(1);
+          used = 400;
+          optimizer.handleMemoryLevel(1);
+          expect(monitor.snapshot().memory.lastTrim?.reclaimedVmKb).assertEqual(100);
+          monitor.dispose();
+          monitor.dispose();
+          expect(frameHandles).assertEqual(0);
+          expect(watchers).assertEqual(0);
+          expect(optimizer.reportListenerCount).assertEqual(0);
+          expect(monitor.activeHandleCount).assertEqual(0);
+        }
+      } finally {
+        monitor.dispose();
+        optimizer.dispose();
+      }
     });
 
     it('wave78_runtime_memory_budget_and_caches', 0, () => {

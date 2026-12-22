@@ -1,0 +1,11 @@
+{
+  "manifest_version": 1,
+  "id": "example-meetings",
+  "name": "Meetings Example",
+  "version": "1.0.0",
+  "engines": {"extension_protocol": 1},
+  "runtime": {"command": "bin/example-meetings", "rpc": "stdio"},
+  "contributes": {"ui": [
+    {"id": "ongoing", "title": "Ongoing meetings", "placement": "meetings_section"}
+  ]}
+}

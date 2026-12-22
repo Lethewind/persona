@@ -82,6 +82,11 @@ func (s *identityStore) Bind(nodeSID, threadID string, owned bool, source ownedS
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if nodeSID != "" && threadID != "" && nodeSID != threadID {
+		for alias, thread := range s.state.Aliases {
+			if thread == threadID && alias != nodeSID {
+				delete(s.state.Aliases, alias)
+			}
+		}
 		s.state.Aliases[nodeSID] = threadID
 	}
 	if owned && threadID != "" {
@@ -139,10 +144,14 @@ func (s *identityStore) ResolveNodeID(threadID string) string {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	best := ""
 	for alias, thread := range s.state.Aliases {
-		if thread == threadID {
-			return alias
+		if thread == threadID && (best == "" || alias < best) {
+			best = alias
 		}
+	}
+	if best != "" {
+		return best
 	}
 	return threadID
 }

@@ -13,6 +13,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
+	pushapp "github.com/nwverse/persona/server/internal/hub/push/app"
 	"github.com/nwverse/persona/server/internal/hub/pushburst"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
@@ -221,13 +222,6 @@ func (p pushPolicy) decisionGateHeldReason() string {
 	return ""
 }
 
-func (p pushPolicy) levelOr(level string) pushPolicy {
-	if p.level == "" {
-		p.level = level
-	}
-	return p
-}
-
 // levelFor derives the urgency of a manager notification that named no level itself, from its kind.
 func levelFor(kind, given string) string {
 	if given != "" {
@@ -246,48 +240,46 @@ func levelFor(kind, given string) string {
 	}
 }
 
+// gradingRuntimes returns the switch owner and effective-config cache, creating
+// them together for a zero-value Pusher used by assembly tests. gradingMu
+// protects this lazy wiring and the remaining root grading bookkeeping; switch
+// state and cache state have their own locks in hub/push/app.
+func (p *Pusher) gradingRuntimes() (*pushapp.Switch, *pushGradingEffectiveCache) {
+	p.gradingMu.Lock()
+	defer p.gradingMu.Unlock()
+	if p.gradingEffective == nil {
+		p.gradingEffective = newPushGradingEffectiveCache(gradingConfigTTL, func() time.Time { return p.now() })
+	}
+	if p.gradingSwitch == nil {
+		p.gradingSwitch = pushapp.NewSwitch(
+			gradingConfigTTL,
+			func() time.Time { return p.now() },
+			p.gradingEffective.cache,
+			func() bool { return p.store != nil },
+			p.readPushGrading,
+			p.writePushGrading,
+		)
+	}
+	return p.gradingSwitch, p.gradingEffective
+}
+
 // pushGradingState reports whether the owner's push grading switch is on and whether hub.ln_mode was explicitly
-// persisted (true or false) rather than defaulting to on. It never waits on the database: the switch is read once at
-// startup (loadPushGradingState), written through setPushGrading, and refreshed in the background when the cached answer
-// is older than gradingConfigTTL (another hub process may have changed it). A database that does not answer keeps the
-// last known answer, or defaults to on before the first successful read.
+// persisted (true or false) rather than defaulting to on. The switch owner serves the last known value without
+// waiting on the database, loads it once at startup (loadPushGradingState), and refreshes it in the background when
+// the cached answer is older than gradingConfigTTL (another hub process may have changed it). A database that does
+// not answer keeps the last known answer, or defaults to on before the first successful read.
 func (p *Pusher) pushGradingState() (enabled, explicit bool) {
 	if p == nil {
 		return false, false
 	}
-	p.gradingMu.Lock()
-	defer p.gradingMu.Unlock()
-	if p.store != nil && !p.gradingRefreshing && (p.gradingCached == nil || p.now().Sub(p.gradingCachedAt) >= gradingConfigTTL) {
-		p.gradingRefreshing = true
-		go p.refreshPushGrading(p.gradingVersion)
-	}
-	if p.gradingCached == nil {
-		return true, false
-	}
-	return *p.gradingCached, p.gradingExplicit
+	sw, _ := p.gradingRuntimes()
+	return sw.State()
 }
 
 // pushGradingOn says whether the switch is on.
 func (p *Pusher) pushGradingOn() bool {
 	enabled, _ := p.pushGradingState()
 	return enabled
-}
-
-// refreshPushGrading reads the switch from hub_settings into the cache (pushGradingState starts it, one at a time).
-// version is gradingVersion when it started: a setPushGrading meanwhile wins over what this read saw.
-func (p *Pusher) refreshPushGrading(version uint64) {
-	enabled, explicit, ok := p.readPushGrading()
-	p.gradingMu.Lock()
-	defer p.gradingMu.Unlock()
-	p.gradingRefreshing = false
-	if version != p.gradingVersion {
-		return
-	}
-	if ok {
-		p.gradingCached, p.gradingExplicit, p.gradingCachedAt = &enabled, explicit, p.now()
-	} else if p.gradingCached != nil {
-		p.gradingCachedAt = p.now() // keep the last answer; try again after another TTL
-	}
 }
 
 // readPushGrading reads the switch; ok false when the database did not answer.
@@ -308,10 +300,23 @@ func (p *Pusher) readPushGrading() (enabled, explicit, ok bool) {
 	return enabled, true, true
 }
 
+// writePushGrading persists one owner switch value. When the store supports the
+// versioned grading settings it updates both hub.push_grading.enabled (when
+// present) and hub.ln_mode in one advisory-locked transaction; otherwise it
+// writes hub.ln_mode directly. The app Switch serializes calls and owns the
+// in-memory update/generation; the root only adapts the Store.
+func (p *Pusher) writePushGrading(ctx context.Context, enabled bool) error {
+	wctx, cancel := context.WithTimeout(ctx, p.storeTimeout)
+	defer cancel()
+	if storeAPI, ok := p.store.(pushGradingStoreAPI); ok {
+		return storeAPI.SetPushGradingSwitch(wctx, pushGradingBaseSettingKey, gradingSwitchSettingKey, enabled)
+	}
+	return p.store.PutSetting(wctx, gradingSwitchSettingKey, enabled)
+}
+
 // setPushGrading writes the owner's switch (hub_settings) and refreshes the cache immediately.
-// Writes respect write quiesce, serialize in-process toggles via gradingSwitchMu, and update
-// both hub.push_grading.enabled (when present) and hub.ln_mode inside one advisory-locked DB
-// transaction so both settings never diverge.
+// Write quiesce stays at this root entry: the gate is taken before the app Switch serializes
+// the durable write and updates its cache.
 func (p *Pusher) setPushGrading(ctx context.Context, enabled bool) error {
 	if p == nil || p.store == nil {
 		return errors.New("push settings are not available")
@@ -322,41 +327,16 @@ func (p *Pusher) setPushGrading(ctx context.Context, enabled bool) error {
 		}
 		defer p.quiesce.end()
 	}
-	p.gradingSwitchMu.Lock()
-	defer p.gradingSwitchMu.Unlock()
-
-	wctx, cancel := context.WithTimeout(ctx, p.storeTimeout)
-	defer cancel()
-	if storeAPI, ok := p.store.(pushGradingStoreAPI); ok {
-		if err := storeAPI.SetPushGradingSwitch(wctx, pushGradingBaseSettingKey, gradingSwitchSettingKey, enabled); err != nil {
-			return err
-		}
-	} else {
-		if err := p.store.PutSetting(wctx, gradingSwitchSettingKey, enabled); err != nil {
-			return err
-		}
-	}
-	p.gradingMu.Lock()
-	p.gradingCached, p.gradingExplicit, p.gradingCachedAt = &enabled, true, p.now()
-	p.gradingVersion++
-	p.gradingMu.Unlock()
-	p.invalidatePushGradingCache()
-	return nil
+	sw, _ := p.gradingRuntimes()
+	return sw.Set(ctx, enabled)
 }
 
 func (p *Pusher) effectiveCache() *pushGradingEffectiveCache {
 	if p == nil {
 		return nil
 	}
-	p.gradingMu.Lock()
-	c := p.gradingEffective
-	if c == nil {
-		c = newPushGradingEffectiveCache(gradingConfigTTL)
-		c.now = func() time.Time { return p.now() }
-		p.gradingEffective = c
-	}
-	p.gradingMu.Unlock()
-	return c
+	_, cache := p.gradingRuntimes()
+	return cache
 }
 
 func (p *Pusher) invalidatePushGradingCache() {
@@ -882,11 +862,8 @@ func (p *Pusher) loadPushGradingState() {
 	if p == nil || p.store == nil {
 		return
 	}
-	if enabled, explicit, ok := p.readPushGrading(); ok {
-		p.gradingMu.Lock()
-		p.gradingCached, p.gradingExplicit, p.gradingCachedAt = &enabled, explicit, p.now()
-		p.gradingMu.Unlock()
-	}
+	sw, _ := p.gradingRuntimes()
+	sw.Load()
 	load := func(key string, dst any) bool {
 		ctx, cancel := context.WithTimeout(context.Background(), p.storeTimeout)
 		defer cancel()

@@ -267,6 +267,12 @@ the fix and 448 KB after; the Assistant page went from 906 to 573 KB and a conve
   own brought the sidebar to 252, the shell to 498 and the session to 496 KB. The
   deepest path moves as one is cut (here to the composer's notes, then to `ChatLines.flatLines`): probe after each round.
 
+## The async `URLSession.download(for:delegate:)` never reports progress (2026-12-21, #37542)
+
+- **What happened**: every download of a file to the iPhone read its progress from the task delegate it gave the async `download(for:delegate:)` (`urlSession(_:downloadTask:didWriteData:…)`). The bar of a 300 MB video stood at its start until the whole file was there. A standalone 40 MB download with a Content-Length got 0 calls on the iOS 27.0 simulator and on macOS; the same delegate on a session's own `downloadTask(with:)` got 179.
+- **Rule**: the delegate passed to the async `download(for:delegate:)` is documented for life-cycle and authentication callbacks, and the download callbacks never reach it (measured; the other async methods were not). For progress, make the task yourself (`session.dataTask(with:)`, `task.delegate = …`, `resume()`: a task delegate set that way gets every `didReceive data`, and challenges still reach the session's delegate), or watch `countOfBytesReceived` of the task `urlSession(_:didCreateTask:)` hands you.
+- **Testing it**: a URLProtocol stub that calls `didFailWithError` right after `didLoad` loses those bytes before the delegate sees them; let it pause first, as a network would.
+
 ## A closure as a lock's whole state grows on every read (2026-11-22, #12624)
 
 A TestFlight iPhone with Developing Persona on crashed in the stack guard of a URLSession delegate-queue thread: ICU and
@@ -426,6 +432,17 @@ steady typing.
   test that first waited for Needs You saw one row without the fix: the query had made the cards, and their fold capped
   it. `testNeedsYouAtTheLargestTextSize` lets the page settle without asking for anything, and counts the rows at its
   first look.
+
+## A grid's cards are only as tall as what they hold (#38461)
+
+- `LazyVGrid` sizes a row to its tallest cell but leaves every cell at its own height, at the row's top (`GridItem`'s
+  alignment). More's cards ended up 5 pt apart in a row at the default size and 6 pt at xxxLarge.
+- SF Symbols at one font are not one height: Meetings' people were 5 pt taller than Overview's grid at `Font.title`. A
+  count's capsule (`CountBadge`) hangs below a title's line in a first-baseline `HStack`: with the symbols in one
+  frame, the cards with a count were still 1 pt taller.
+- Equal rows: a layout that offers each cell its row's height (`ExtensionColumnsLayout`, `EqualColumns`), and a cell
+  that fills it (`.frame(maxHeight: .infinity)`, a `Spacer` between head and foot). Equal cards across rows: a symbol in
+  a fixed `scaledFrame`, a capsule that hangs over its line (negative vertical padding as big as its own).
 
 ## A split's posture belongs to SwiftUI (#4206)
 
@@ -2319,6 +2336,8 @@ Formulas / diagrams (`MarkdownRenderer`, `docs/apple/ios.md` ("Math and diagrams
 
 - **Content-rule `url-filter` does not support |**: `^(about|data):` fails whole-list compilation, silently through `try?`, falling back to Cannot isolate networking. Use one `ignore-previous-rules` per protocol.
 - **`loadHTMLString(_, baseURL: nil)` uses `applewebdata://…`, not about:**: about-only rules / navigation checks block the page itself. Supply `about:blank` `baseURL` and allow both protocols.
+- **A page loaded at about:blank cannot run a script that builds it (2026-12-22, #38241)**: with scripts on, `fetch("data.json")`, `img.src = "shots/a.png"` and a module's relative `import` resolve against `about:blank` and never reach the computer, and `localStorage` throws (an opaque origin), so a page that builds its tables from a JSON file beside it stays empty while the top line says scripts and network are on. Inlining what the markup names (`HTMLResources`) cannot cover what a script asks for at run time. The file preview now loads the page from its own `WKURLSchemeHandler` address (`persona-page://file/<path>`), which gives it an origin and answers relative reads from the page's folder; a `data:` module script would break its own relative imports, so module scripts are not inlined. Answer a `WKURLSchemeTask` only while it is still open: after `stop` it must not be answered.
+- **Switches kept on a page's model reset with it**: Refresh and reopening build a new `FileViewerModel`, so the scripts / network choice went back to off; a choice the user makes for a file belongs in a store keyed by the file (`HTMLPreviewChoices`), read when the file loads.
 
 ## Token / key fields trigger Save Password? despite oneTimeCode (2026-11-04, #1512)
 
@@ -3019,6 +3038,19 @@ HTTP failures live in `Shared/APIClient.swift`, not PersonaKit's model-response 
   identity whenever it empties. A group title drew as light with a plain `Button` in place of its `Menu` (0.231 both ways), so a title's
   contrast is no proxy for the edge there. The probe: a run-lock ticket attaches `xcrun lldb -p` to the app while the UI test waits on
   a file and dumps `[[[UIApplication sharedApplication] keyWindow] recursiveDescription]`.
+- Rows left do not save it either (2026-12-21, #36577). From an iPhone on a build with that rebuild: two group titles' Mark All Seen,
+  rows still listed, and the film covered the page from under the search field to a hairline above the toast; the two group
+  titles left (each with its `Menu`) were drawn sharp over it, FYI's own title (a plain button) under it. Read the edge's model,
+  not only its frame: the edge view's `_ivarDescription` names its `elementModel` (`PocketElementModel`), and
+  `expr -l objc -O -- (id)<model>` prints `elementCount`, `elementsByStyle` and `cachedRegion`, its `_ivarDescription` each
+  element's view and screen rect. With a group title stuck the iOS 27.0 simulator registered three floating elements: the
+  title's content and two from inside its `Menu`'s UIKit button (`HostingUIButton`: the words and the chevron). After each batch
+  it dropped them (the window's inset left, the edge back to 156 pt at alpha 0) while the cleared titles stayed in the
+  collection view as hidden header cells still holding those views; the iPhone kept the film, so the device keeps something
+  the simulator drops (inferred: the simulator never draws it). So a list title holds no `Menu` (its choices are the page's dialog: the stuck title then
+  registers its content and its button, both in the header cell), and every batch from the list rebuilds it, as History and
+  back did on the iPhone. Rebuilt, the probe reads a new edge view and model each time. Addresses get reused after a rebuild
+  (the new collection view can take the old one's), so compare the edge view and its model, not the collection view alone.
 
 ## Rolling recording
 

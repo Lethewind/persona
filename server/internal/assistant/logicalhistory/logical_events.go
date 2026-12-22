@@ -82,7 +82,7 @@ func (s *Component) NodeEvent(machine, event string, raw json.RawMessage) bool {
 		sessions := s.w.DeviceLayer().Sessions
 		if d, ok := s.w.DeviceLayer().(*LogicalDevices); ok {
 			sessions = func(root string) ([]proto.Session, bool) {
-				list, known, _ := d.projectSessions(nil, root, rows, index)
+				list, known, _, _ := d.projectSessions(nil, root, rows, index, nil)
 				return list, known
 			}
 		}

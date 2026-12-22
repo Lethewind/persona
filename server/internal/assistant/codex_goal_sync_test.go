@@ -26,7 +26,7 @@ type goalSyncDevices struct {
 }
 
 func (d *goalSyncDevices) Summary(id string) (devices.Summary, bool) {
-	return devices.Summary{ID: id, GoalSync: true}, id == "box"
+	return devices.Summary{ID: id, GoalSync: true, Online: true, Reachable: true}, id == "box"
 }
 
 func (d *goalSyncDevices) Session(machine, session string) (proto.Session, bool) {

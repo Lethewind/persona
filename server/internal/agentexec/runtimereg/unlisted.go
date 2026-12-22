@@ -106,3 +106,26 @@ func AllTranscripts(unlisted map[string]Unlisted, now time.Time) map[string]bool
 	}
 	return out
 }
+
+// ParseCodexThreads reads the codex_thread of each session in a runtime.sessions push: session → thread.
+func ParseCodexThreads(params json.RawMessage, valid func(string, string) bool) map[string]string {
+	var p struct {
+		Sessions []struct {
+			SessionID   string `json:"session_id"`
+			CodexThread string `json:"codex_thread"`
+		} `json:"sessions"`
+	}
+	if json.Unmarshal(params, &p) != nil {
+		return nil
+	}
+	var out map[string]string
+	for _, s := range p.Sessions {
+		if valid(s.SessionID, s.CodexThread) {
+			if out == nil {
+				out = map[string]string{}
+			}
+			out[s.SessionID] = s.CodexThread
+		}
+	}
+	return out
+}

@@ -27,16 +27,38 @@ def command_argv(value):
     return command
 
 
+def _build_tools_version_key(name):
+    def tokens(text):
+        return tuple((1, int(part)) if part.isdigit() else (0, part) for part in re.findall(r"\d+|\D+", text))
+
+    core, sep, prerelease = name.partition("-")
+    parts = core.split(".")
+    if parts and all(part.isdigit() for part in parts):
+        return (1, tuple(int(part) for part in parts), 0 if sep else 1, tokens(prerelease))
+    return (0, (), 0, tokens(name))
+
+
+def find_sdk_tool(sdk, name):
+    candidates = sorted(
+        Path(sdk).glob(f"build-tools/*/{name}"),
+        key=lambda candidate: _build_tools_version_key(candidate.parent.name),
+        reverse=True,
+    )
+    for candidate in candidates:
+        if os.access(candidate, os.X_OK):
+            return str(candidate)
+    return None
+
+
 def tool(name):
     found = shutil.which(name)
     if found:
         return found
     sdk = os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT")
     if sdk:
-        candidates = sorted(Path(sdk).glob(f"build-tools/*/{name}"), reverse=True)
-        for candidate in candidates:
-            if os.access(candidate, os.X_OK):
-                return str(candidate)
+        found = find_sdk_tool(sdk, name)
+        if found:
+            return found
     raise ValueError(f"required Android SDK tool is missing: {name}")
 
 

@@ -217,7 +217,7 @@ def issue_title(head, failed):
     return "Main verification fails at %s: %s" % (head[:12], bounded(names, 80))
 
 
-def issue_body(head, failed, checks, attempted=False):
+def issue_body(head, failed, checks, attempted=False, marker_digest=None):
     lines = ["## Main verification", "",
              "The independent main verifier reproduced a failure on exact commit `%s`." % head, ""]
     for check in failed:
@@ -227,12 +227,13 @@ def issue_body(head, failed, checks, attempted=False):
     if attempted:
         lines.extend(["## Automatic repair", "",
                       "The bounded repair worker did not produce a verified repair PR. See the local verifier state for its last error.", ""])
+    digest = marker_digest if marker_digest is not None else failure_digest("report", failed)
     lines.extend(["The PR review/merge loop does not own this repair. A repair PR must pass its independent semantic review and normal merge gates.", "",
-                  "<!-- %s:%s -->" % (MARKER, failure_digest("report", failed))])
+                  "<!-- %s:%s -->" % (MARKER, digest)])
     return "\n".join(lines)
 
 
-def scrub_report(worktree, head, checks, attempted=False):
+def scrub_report(worktree, head, checks, attempted=False, marker_digest=None):
     """Never put local paths, environment dumps or arbitrary logs on GitHub."""
     failed = []
     for check in failures(checks):
@@ -253,7 +254,7 @@ def scrub_report(worktree, head, checks, attempted=False):
         failed.append({"name": check["name"],
                        "command": [arg.replace(str(worktree), "<checkout>") for arg in check["command"]],
                        "summary": bounded(summary, 5000)})
-    return issue_title(head, failed), issue_body(head, failed, checks, attempted)
+    return issue_title(head, failed), issue_body(head, failed, checks, attempted, marker_digest=marker_digest)
 
 
 def github_post(repo, args, worktree, text):
@@ -283,7 +284,7 @@ def normalized_failed_checks(checks):
         scrubbed = scrub_report("<checkout>", "0" * 40, [
             {"name": check["name"], "command": check["command"], "summary": check.get("summary", "")}
         ])[1]
-        summary = scrubbed.split("```text\n", 1)[1].split("```", 1)[0]
+        summary = scrubbed.split("```text\n", 1)[1].split("```", 1)[0].rstrip("\n")
         # A moving file/line does not create a new issue for the same check defect.
         summary = re.sub(r"(?m)^[A-Za-z0-9_./-]+\.[A-Za-z0-9]+:[0-9]+(?::[0-9]+)?:\s*", "", summary)
         failed.append({"name": check["name"], "command": check["command"], "summary": summary})
@@ -546,8 +547,8 @@ class MainWatch:
                      if "Fixes #%d" % number in pr.get("body", "") or "Closes #%d" % number in pr.get("body", "")), None)
 
     def prepare_issue(self, head, checks):
-        normalized, digest = normalized_failed_checks(checks)
-        title, body = scrub_report(self.config["checkout"], head, normalized)
+        _, digest = normalized_failed_checks(checks)
+        title, body = scrub_report(self.config["checkout"], head, checks, marker_digest=digest)
         number, state = self.find_issue(digest, title)
         if state in ("claimed", "closed"):
             return number, state

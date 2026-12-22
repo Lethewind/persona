@@ -1,6 +1,7 @@
 package convworkapply
 
 import (
+	"sync"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/convwork"
@@ -19,15 +20,95 @@ type TodoYield func(id, origin string, doneAt *time.Time, startError string, wai
 // TodoSource calls yield once for each todo while the caller holds its lock.
 type TodoSource func(TodoYield)
 
-// todoFact is the part of a manager todo the summary reads.
-type todoFact struct {
-	doneAt      *time.Time
-	startError  string
-	waitState   *assistantwire.TaskWaitState
-	doneBy      string
-	cancelledAt *time.Time
-	phase       assistantwire.TaskPhase
-	supervision string
+// Cache memoizes todo-origin totals keyed by todo mutation generation and recent-window validity.
+// A zero generation bypasses caching so direct in-memory fixtures remain immediately visible.
+type Cache struct {
+	mu         sync.RWMutex
+	valid      bool
+	gen        uint64
+	computedAt time.Time // wall clock only, so a system clock rollback cannot hide behind a monotonic reading
+	validUntil time.Time // earliest doneAt+recentWindow among counted done todos; zero when none
+	byOrigin   map[string]convwork.Totals
+}
+
+func (c *Cache) validLocked(now time.Time, gen uint64) bool {
+	return c.valid && gen != 0 && c.gen == gen && !now.Before(c.computedAt) && (c.validUntil.IsZero() || !now.After(c.validUntil))
+}
+
+func (c *Cache) lookup(now time.Time, gen uint64) (map[string]convwork.Totals, bool) {
+	if c == nil || gen == 0 {
+		return nil, false
+	}
+	c.mu.RLock()
+	if c.validLocked(now, gen) {
+		out := c.byOrigin
+		c.mu.RUnlock()
+		return out, true
+	}
+	c.mu.RUnlock()
+	return nil, false
+}
+
+func (c *Cache) compute(now time.Time, gen uint64, todos TodoSource) map[string]convwork.Totals {
+	if c == nil || gen == 0 {
+		byOrigin, _ := streamOriginTotals(now, todos)
+		return byOrigin
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.validLocked(now, gen) {
+		return c.byOrigin
+	}
+	byOrigin, validUntil := streamOriginTotals(now, todos)
+	c.valid = true
+	c.gen = gen
+	c.computedAt = now.Round(0)
+	c.validUntil = validUntil
+	c.byOrigin = byOrigin
+	return byOrigin
+}
+
+func (c *Cache) totals(now time.Time, gen uint64, todos TodoSource) map[string]convwork.Totals {
+	if byOrigin, ok := c.lookup(now, gen); ok {
+		return byOrigin
+	}
+	return c.compute(now, gen, todos)
+}
+
+func (c *Cache) totalsCached(now time.Time, gen uint64, withSource func(func(uint64, TodoSource))) map[string]convwork.Totals {
+	if byOrigin, ok := c.lookup(now, gen); ok {
+		return byOrigin
+	}
+	var byOrigin map[string]convwork.Totals
+	if withSource != nil {
+		withSource(func(curGen uint64, todos TodoSource) {
+			byOrigin = c.compute(now, curGen, todos)
+		})
+	}
+	return byOrigin
+}
+
+// DecorateAt fills sessions using cached origin totals for gen when still within the recent window,
+// or streams todos once to populate the cache.
+func (c *Cache) DecorateAt(sessions []proto.Session, now time.Time, gen uint64, todos TodoSource, dedup map[string]proto.SessionChildren) {
+	decorateWithTotals(sessions, now, c.totals(now, gen, todos), dedup)
+}
+
+// DecorateCached fills sessions using cached origin totals when gen is valid at now, invoking withSource
+// only on a cache miss so steady-state callers avoid taking the todo lock and scanning historical todos.
+func (c *Cache) DecorateCached(sessions []proto.Session, now time.Time, gen uint64,
+	withSource func(func(uint64, TodoSource)), dedup map[string]proto.SessionChildren) {
+	decorateWithTotals(sessions, now, c.totalsCached(now, gen, withSource), dedup)
+}
+
+// TodoWorkAt summarizes each origin conversation's todos using the cache when gen is valid at now.
+func (c *Cache) TodoWorkAt(now time.Time, gen uint64, todos TodoSource) map[string]proto.WorkState {
+	return workMap(c.totals(now, gen, todos))
+}
+
+// TodoWorkCached summarizes each origin conversation's todos, invoking withSource only on a cache miss.
+func (c *Cache) TodoWorkCached(now time.Time, gen uint64, withSource func(func(uint64, TodoSource))) map[string]proto.WorkState {
+	return workMap(c.totalsCached(now, gen, withSource))
 }
 
 // Decorate fills the rows at the manager's current time.
@@ -38,7 +119,14 @@ func Decorate(sessions []proto.Session, todos TodoSource, dedup map[string]proto
 // DecorateAt is Decorate with an explicit clock for tests and deterministic callers. dedup holds child counts that
 // are already represented by an origin todo for the same parent, so a dispatched agent is not counted twice.
 func DecorateAt(sessions []proto.Session, now time.Time, todos TodoSource, dedup map[string]proto.SessionChildren) {
-	byOrigin := originTotals(now, todos)
+	byOrigin, _ := streamOriginTotals(now, todos)
+	decorateWithTotals(sessions, now, byOrigin, dedup)
+}
+
+// decorateWithTotals applies precomputed origin totals to sessions.
+func decorateWithTotals(sessions []proto.Session, now time.Time, byOrigin map[string]convwork.Totals, dedup map[string]proto.SessionChildren) {
+	var wire convworkadapt.Work
+	var zeroTotals convwork.Totals
 	for i := range sessions {
 		s := &sessions[i]
 		totals := byOrigin[s.SessionID]
@@ -64,8 +152,10 @@ func DecorateAt(sessions []proto.Session, now time.Time, todos TodoSource, dedup
 		children.Working = max(0, children.Working-dedup[s.SessionID].Working)
 		children.NeedsYou = max(0, children.NeedsYou-dedup[s.SessionID].NeedsYou)
 		totals = addChildren(totals, children)
-		wire := &convworkadapt.Work{}
-		totals.Accept(wire)
+		if s.Work == nil && totals == zeroTotals {
+			continue
+		}
+		totals.Accept(&wire)
 		counts := wire.Counts()
 		if s.Work == nil && counts.Running == 0 && counts.NeedsYou == 0 && counts.Failed == 0 && counts.DoneRecent == 0 {
 			continue
@@ -79,36 +169,52 @@ func DecorateAt(sessions []proto.Session, now time.Time, todos TodoSource, dedup
 	}
 }
 
-// TodoWork summarizes each origin conversation's todos for snapshot change detection. Origins with no counted units
-// are omitted; the caller compares maps to decide which conversation hosts to refresh.
-func TodoWork(now time.Time, todos TodoSource) map[string]proto.WorkState {
-	out := map[string]proto.WorkState{}
-	for origin, totals := range originTotals(now, todos) {
-		wire := &convworkadapt.Work{}
-		totals.Accept(wire)
+func workMap(byOrigin map[string]convwork.Totals) map[string]proto.WorkState {
+	out := make(map[string]proto.WorkState, len(byOrigin))
+	var wire convworkadapt.Work
+	for origin, totals := range byOrigin {
+		totals.Accept(&wire)
 		out[origin] = wire.Counts()
 	}
 	return out
 }
 
-// Aggregate while visiting the source once. Only totals escape the callback,
-// so no per-task snapshot or reference to the manager's mutable state is needed.
-func originTotals(now time.Time, todos TodoSource) map[string]convwork.Totals {
+// TodoWork summarizes each origin conversation's todos for snapshot change detection. Origins with no counted units
+// are omitted; the caller compares maps to decide which conversation hosts to refresh.
+func TodoWork(now time.Time, todos TodoSource) map[string]proto.WorkState {
+	byOrigin, _ := streamOriginTotals(now, todos)
+	return workMap(byOrigin)
+}
+
+// streamOriginTotals classifies todos in a single pass without allocating an intermediate fact slice.
+// It returns the per-origin totals and the earliest time at which any counted done todo leaves recentWindow.
+func streamOriginTotals(now time.Time, todos TodoSource) (map[string]convwork.Totals, time.Time) {
 	if todos == nil {
-		return nil
+		return nil, time.Time{}
 	}
-	byOrigin := map[string]convwork.Totals{}
-	todos(func(_ string, origin string, doneAt *time.Time, startError string, waitState *assistantwire.TaskWaitState,
+	var byOrigin map[string]convwork.Totals
+	var validUntil time.Time
+	todos(func(id, origin string, doneAt *time.Time, startError string, waitState *assistantwire.TaskWaitState,
 		doneBy string, cancelledAt *time.Time, phase assistantwire.TaskPhase, supervision string) {
 		if origin == "" {
 			return
 		}
-		t := todoFact{doneAt: doneAt, startError: startError, waitState: waitState, doneBy: doneBy, cancelledAt: cancelledAt, phase: phase, supervision: supervision}
-		if b, ok := todoBucket(t, now); ok {
-			byOrigin[origin] = byOrigin[origin].Add(b)
+		b, ok := todoBucket(doneAt, startError, waitState, doneBy, cancelledAt, phase, supervision, now)
+		if !ok {
+			return
+		}
+		if byOrigin == nil {
+			byOrigin = map[string]convwork.Totals{}
+		}
+		byOrigin[origin] = byOrigin[origin].Add(b)
+		if doneAt != nil && !doneAt.IsZero() {
+			exp := doneAt.Add(recentWindow)
+			if validUntil.IsZero() || exp.Before(validUntil) {
+				validUntil = exp
+			}
 		}
 	})
-	return byOrigin
+	return byOrigin, validUntil
 }
 
 // noBucket reports a unit the summary leaves out.
@@ -119,31 +225,32 @@ func noBucket() (convwork.Bucket, bool) {
 
 // todoBucket classifies one todo, or returns false for work that contributes no count (cancelled, parked externally
 // or older than the recent window).
-func todoBucket(t todoFact, now time.Time) (convwork.Bucket, bool) {
-	if t.cancelledAt != nil || t.doneBy == "cancelled" || t.supervision == "cancelled" {
+func todoBucket(doneAt *time.Time, startError string, waitState *assistantwire.TaskWaitState,
+	doneBy string, cancelledAt *time.Time, phase assistantwire.TaskPhase, supervision string, now time.Time) (convwork.Bucket, bool) {
+	if cancelledAt != nil || doneBy == "cancelled" || supervision == "cancelled" {
 		return noBucket()
 	}
-	if t.doneAt != nil {
-		if !recent(*t.doneAt, now) {
+	if doneAt != nil {
+		if !recent(*doneAt, now) {
 			return noBucket()
 		}
-		if t.startError != "" {
+		if startError != "" {
 			return convwork.BucketFailed(), true
 		}
 		return convwork.BucketDoneRecent(), true
 	}
-	if t.startError != "" {
+	if startError != "" {
 		return convwork.BucketFailed(), true
 	}
-	switch t.supervision {
+	switch supervision {
 	case "needs_user", "user_check":
 		return convwork.BucketNeedsYou(), true
 	case "parked":
 		return noBucket()
 	}
 	// A retained wait state still describes the task only while its phase is waiting.
-	if t.phase == assistantwire.TaskPhaseWaiting && t.waitState != nil {
-		if t.waitState.WaitingOn == assistantwire.WaitUser {
+	if phase == assistantwire.TaskPhaseWaiting && waitState != nil {
+		if waitState.WaitingOn == assistantwire.WaitUser {
 			return convwork.BucketNeedsYou(), true
 		}
 		return noBucket() // external, dependency or date wait

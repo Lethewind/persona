@@ -485,7 +485,12 @@ export function PurposeEditor({
               onChange={setCandidateEdits}
             />
           )}
-          <Group title={t("settings-modelconfiguration.effective")} footer={effectiveFooter}>
+          <Group
+            title={resolved?.orchestrator && p.launch === "headless"
+              ? t("settings-modelconfiguration.orchestrator_configured")
+              : t("settings-modelconfiguration.effective")}
+            footer={effectiveFooter}
+          >
             <Row label={t("settings-modelconfiguration.provider")} mono>
               <span className="max-w-[220px] truncate">{resolvedProviderDisplay(resolved, data?.providers) || (providerName(p.effective?.provider, data?.providers) ?? t("settings-modelconfiguration.not_configured"))}</span>
             </Row>
@@ -697,6 +702,7 @@ export function PurposeEditor({
               models={launcherList.list?.models ?? []}
               value={draft.orchestrator}
               defaults={orchDefaults}
+              headless={p.launch === "headless"}
               disabled={busy}
               onChange={(orchestrator) => setDraft((d) => ({ ...d, orchestrator }))}
             />

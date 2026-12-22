@@ -135,6 +135,32 @@ let activeBar: ActiveBar | null = null;
 type Translation = { kind: "loading" } | { kind: "ready"; text: string } | { kind: "failed" };
 
 // Pointer actions in the popover leave the browser's selection on the source words. Keyboard focus still works.
+/** What one line of a box has room for, when it holds one line: its font and the width its words may take. */
+interface LineRoom { el: HTMLTextAreaElement; font: string; room: number }
+
+/** Read only when the page is already laid out (right after the box's height was read). A box of more than one line,
+ *  or with letter spacing a canvas does not measure, has none. */
+function lineRoom(el: HTMLTextAreaElement): LineRoom | null {
+  const css = getComputedStyle(el);
+  const px = (v: string) => parseFloat(v) || 0;
+  const line = px(css.lineHeight) || px(css.fontSize) * 1.5;
+  const inner = el.clientHeight - px(css.paddingTop) - px(css.paddingBottom);
+  if (!line || inner > line * 1.5 || el.scrollHeight > el.clientHeight) return null;
+  if (css.letterSpacing !== "normal" && px(css.letterSpacing) !== 0) return null;
+  // a few pixels short of the width, for the caret and rounding between the canvas and the box
+  const room = el.clientWidth - px(css.paddingLeft) - px(css.paddingRight) - 6;
+  return room > 0 ? { el, font: `${css.fontStyle} ${css.fontWeight} ${css.fontSize} ${css.fontFamily}`, room } : null;
+}
+
+let measurer: CanvasRenderingContext2D | null | undefined;
+/** Whether `text` takes less than `room` on one line in `font`, measured on a canvas, which lays nothing out. */
+function fitsOneLine(text: string, font: string, room: number): boolean {
+  if (measurer === undefined) measurer = typeof document === "undefined" ? null : document.createElement("canvas").getContext("2d");
+  if (!measurer) return false;
+  measurer.font = font;
+  return measurer.measureText(text).width <= room;
+}
+
 function keepSelection(event: SyntheticEvent) {
   event.preventDefault();
 }
@@ -387,7 +413,10 @@ export function CommentBar({
     anchor ? placeCommentBar(anchor, floatingWidth, 44, viewportWidth, viewportHeight, bounds) : { left: EDGE, top: EDGE },
   );
 
+  const lastInitial = useRef(initialValue);
   useEffect(() => {
+    if (lastInitial.current === initialValue) return;
+    lastInitial.current = initialValue;
     setBody(initialValue);
   }, [initialValue]);
 
@@ -433,21 +462,35 @@ export function CommentBar({
   // still fit, or the box is at its cap, it keeps its height unmeasured, since collapsing it to measure lays the whole
   // page out on every key (docs/lessons/web.md "Composer: one layout per key"). Its height places the bar below.
   const sizedFor = useRef<{ body: string; el: HTMLTextAreaElement | null }>({ body: "", el: null });
+  // While the box holds one line, what one line has room for: its font and width, read just after the box was measured
+  // (the page is laid out then, so reading them costs nothing). A note that is still one line and narrower than that is
+  // not measured at all: reading the box's height on a key lays out the whole page whenever the key changed anything
+  // else on it, as a card's note does, writing itself to the composer's card on every key (#36790).
+  const lineFit = useRef<LineRoom | null>(null);
   const [boxHeight, setBoxHeight] = useState(0);
   useLayoutEffect(() => {
     const el = field.current;
     if (!el) return;
     const was = sizedFor.current;
     sizedFor.current = { body, el };
+    const line = lineFit.current;
+    if (line?.el === el && was.el === el && body !== "" && !body.includes("\n") && fitsOneLine(body, line.font, line.room)) return;
     const breaks = (text: string) => text.split("\n").length;
-    if (was.el === el && body.length > was.body.length && breaks(body) >= breaks(was.body) && (el.scrollHeight <= el.clientHeight || el.offsetHeight >= 96)) return;
+    if (was.el === el && body.length > was.body.length && breaks(body) >= breaks(was.body) && (el.scrollHeight <= el.clientHeight || el.offsetHeight >= 96)) {
+      lineFit.current = lineRoom(el);
+      return;
+    }
     // A new empty box at its own height that already shows everything (its placeholder too) is left as it is: no height
     // to write and no new box height, so the bar is placed once, on a page already laid out. Writing the height it
     // already had, and the placement measuring the bar again for it, laid the page out twice more as the bar opened
     // on every selection (#36422).
-    if (was.el !== el && body === "" && !el.style.height && el.scrollHeight <= el.clientHeight) return;
+    if (was.el !== el && body === "" && !el.style.height && el.scrollHeight <= el.clientHeight) {
+      lineFit.current = lineRoom(el);
+      return;
+    }
     el.style.height = "auto";
     const height = el.scrollHeight > 0 ? Math.min(el.scrollHeight, 96) : 0;
+    lineFit.current = lineRoom(el); // before the height is written, while the page is still laid out
     if (height) el.style.height = `${height}px`;
     setBoxHeight(height);
   }, [body, field]);

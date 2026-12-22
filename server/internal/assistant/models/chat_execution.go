@@ -227,6 +227,47 @@ func (d ExecDecl) chatAliases(machine string, choices []proto.CombinationVerdict
 			}
 		}
 	}
+	return addAgyAliases(out, choices)
+}
+
+// addAgyAliases exposes the stable /agy launcher shortcut for Antigravity.
+// The model-family alias (/gemini) can point at any Gemini model; /agy must
+// resolve to one canonical model so resolveAlias never sees same-name aliases
+// with conflicting (runtime, model). The native channel's model is preferred,
+// falling back to the first usable choice; every channel serving that same
+// model is retained so /agy @<channel> pinning keeps working.
+func addAgyAliases(out []assistantwire.ChatModelAlias, choices []proto.CombinationVerdict) []assistantwire.ChatModelAlias {
+	var usable []proto.ExecutionSpec
+	for _, v := range choices {
+		s := v.Spec
+		if v.Level == proto.CombinationBlocked || s.Runtime != "agy" || s.Model == "" {
+			continue
+		}
+		usable = append(usable, s)
+	}
+	if len(usable) == 0 {
+		return out
+	}
+	canonical := ""
+	for _, s := range usable {
+		if s.Channel == proto.NativeChannel("agy") {
+			canonical = s.Model
+			break
+		}
+	}
+	if canonical == "" {
+		canonical = usable[0].Model
+	}
+	for _, s := range usable {
+		if s.Model != canonical {
+			continue
+		}
+		s.Effort = ""
+		a := assistantwire.ChatModelAlias{Name: "agy", Spec: s}
+		if !slices.Contains(out, a) {
+			out = append(out, a)
+		}
+	}
 	return out
 }
 
@@ -259,7 +300,9 @@ func (d ExecDecl) chatResolve(machine string, base, patch proto.ExecutionSpec) E
 		s.Effort = SanitizeSwitchEffort(s.Runtime, s.Effort)
 	}
 	v := d.Resolve(s, machine)
-	if patch.Model == "" || patch.Channel != "" || patch.Runtime != "" {
+	// A shortcut names its runtime but leaves the connection open. Let a model offered by another
+	// connection of that same runtime use the fallback below instead of staying refused on the current one.
+	if patch.Model == "" || patch.Channel != "" || (patch.Runtime != "" && patch.Runtime != base.Runtime) {
 		return v
 	}
 	m, _, listed := FindModel(d.channelOn(base.Channel, machine), patch.Model)

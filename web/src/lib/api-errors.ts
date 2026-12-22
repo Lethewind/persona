@@ -216,7 +216,9 @@ function fixCode(s: string): string | undefined {
 }
 
 const STATUS_RE = /^\s*(\d{3})\b/;
-const REQUEST_RE = /\b(?:req(?:uest)?(?:[ _-]?id)?)[:=\s"]+([A-Za-z0-9_-]{8,})/i;
+// A bare "Request" followed by ordinary prose is not an ID label. Keep explicit labels and the
+// legacy "Req <id>" / "Request <numeric or digit-bearing id>" forms.
+const REQUEST_RE = /\b(?:req(?:[ _-]?id)?[:=\s"]+|request[ _-]?id[:=\s"]+|request["\s]*[:=][\s"]*|request\s+(?=[A-Za-z0-9_-]*\d))([A-Za-z0-9_-]{8,})/i;
 const SESSION_RE = /\bsession(?:[ _-]?id)?[:=\s"]+([A-Za-z0-9_:-]{6,})/i;
 
 /** Permanent conversation failures take precedence over generic upstream statuses and retry hints. */

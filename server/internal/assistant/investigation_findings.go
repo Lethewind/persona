@@ -79,15 +79,17 @@ func (r *investigationFindings) clone() *investigationFindings {
 	copy.Rejections = r.Rejections.Clone()
 	return &copy
 }
-func cleanInvestigationFindings(in []investigationFinding) ([]investigationFinding, error) {
+
+func cleanInvestigationFindings(in []json.RawMessage) ([]investigationFinding, error) {
 	if len(in) > maxInvestigationFindings {
 		return nil, fmt.Errorf("report at most %d investigation findings", maxInvestigationFindings)
 	}
 	out := make([]investigationFinding, 0, len(in))
 	seen := make(map[string]bool, len(in))
-	for _, f := range in {
+	for _, raw := range in {
+		var f investigationFinding
 		var err error
-		if f.ID, f.Summary, f.Next, f.Source, err = taskapp.CleanInvestigationFinding(f.ID, f.Summary, f.Next, f.Source, seen); err != nil {
+		if f.ID, f.Summary, f.Next, f.Source, err = taskapp.DecodeReportedFinding(raw, seen); err != nil {
 			return nil, err
 		}
 		out = append(out, f)
@@ -399,14 +401,14 @@ func followUpFact(parent, target Todo) closeoutgate.FollowUp {
 	}
 	return closeoutgate.NewFollowUp(target.ID, parent.ID, target.PartOf, target.Title, target.Notes, target.DoneBy, target.StartError, doneWhen, criteria, target.After, target.DoneAt, target.Cancelled(), target.isConcern(), target.Supervision != nil && target.Supervision.Supervisor != "").WithBindRoot(parent.PartOf)
 }
-func (s *Service) investigationActionCovered(ctx context.Context, parent Todo, f recordedFinding) bool {
+func (s *Service) investigationActionCovered(ctx context.Context, parent Todo, f recordedFinding, closing bool) bool {
 	ids := f.Disposition.followUpIDs()
 	if len(ids) == 0 {
 		return false
 	}
 	for _, id := range ids {
 		target, ok := s.todoNow(id)
-		if !ok || (!followUpFact(parent, target).OpenCovered(parent.DoneAt != nil, f.Next) &&
+		if !ok || (!followUpFact(parent, target).OpenCovered(closing || parent.DoneAt != nil, f.Next) &&
 			!s.ownerAbandonedFollowUp(ctx, target, f)) {
 			return false
 		}
@@ -561,7 +563,7 @@ func (s *Service) investigationTransitionErrorWithProbe(ctx context.Context, t T
 		switch {
 		case d.Done != "" && (s.findingDoneCovered(t, v, f.Next) || d.DoneScoped):
 			continue
-		case len(d.followUpIDs()) > 0 && s.investigationActionCovered(ctx, t, f):
+		case len(d.followUpIDs()) > 0 && s.investigationActionCovered(ctx, t, f, park == nil):
 			continue
 		case d.NeedsUser != "" && s.investigationDecisionMatches(ctx, t, f, true):
 			continue

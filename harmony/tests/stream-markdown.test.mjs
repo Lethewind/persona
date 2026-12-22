@@ -20,6 +20,7 @@ const {
   markdownBlockContentKey,
   markdownTableCellKey,
   markdownTableRowKey,
+  repairStreamingMarkdown,
   splitStreamChunks
 } = await import('../entry/src/main/ets/core/StreamMarkdown.ts');
 const { markdownVisibleText, parseMarkdown } = await import('../entry/src/main/ets/core/Markdown.ts');
@@ -132,4 +133,32 @@ test('nested Markdown content keys update on streaming deltas while message repl
   assert.match(source, /markdownBlockContentKey/);
   assert.match(source, /markdownTableRowKey/);
   assert.match(source, /markdownTableCellKey/);
+});
+
+test('repairStreamingMarkdown ignores ** inside inline code/escapes and IncrementalMarkdownCache updates tail keys on chunk-count change', () => {
+  // Inline code spans, unclosed code spans, and escaped asterisks must not trigger bogus bold closing.
+  assert.equal(repairStreamingMarkdown('Use `a ** b` for power').repaired, 'Use `a ** b` for power');
+  assert.equal(repairStreamingMarkdown('Use ``a ** b`` for power').repaired, 'Use ``a ** b`` for power');
+  assert.equal(repairStreamingMarkdown('Typing `**unclosed').repaired, 'Typing `**unclosed');
+  assert.equal(repairStreamingMarkdown('Literal \\**not bold').repaired, 'Literal \\**not bold');
+  // Real dangling bold outside code spans still closes cleanly.
+  assert.equal(repairStreamingMarkdown('Run `a ** b` and **important').repaired, 'Run `a ** b` and **important**');
+  assert.equal(repairStreamingMarkdown('这是 **重要').repaired, '这是 **重要**');
+
+  // When earlier chunks split or collapse while the tail text stays unchanged, tail keys must follow nextDone.length without extra tail parsing.
+  const cache = new IncrementalMarkdownCache();
+  const r1 = cache.update('Para 1\n\nSame tail');
+  assert.equal(r1.length, 2);
+  assert.equal(r1[1].key, 't1.0.paragraph');
+  const parsesAfter1 = cache.parseCount;
+
+  const r2 = cache.update('Para 1a\n\nPara 1b\n\nSame tail');
+  assert.equal(r2.length, 3);
+  assert.equal(r2[2].key, 't2.0.paragraph');
+  assert.equal(cache.parseCount, parsesAfter1 + 2, 'only the two changed done chunks should parse; unchanged tail re-keys without re-parsing');
+
+  const r3 = cache.update('Same tail');
+  assert.equal(r3.length, 1);
+  assert.equal(r3[0].key, 't0.0.paragraph');
+  assert.equal(cache.parseCount, parsesAfter1 + 2);
 });

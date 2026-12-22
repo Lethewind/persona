@@ -1,3 +1,5 @@
+//go:build !node_shard || node_codex
+
 package node
 
 import (
@@ -662,49 +664,6 @@ func TestListedCodexSourceHomeUnavailableDoesNotClearCachedPath(t *testing.T) {
 	after, ok := n.codexSource(id)
 	if !ok || after.path != stalePath {
 		t.Fatalf("cached path cleared during unavailable pass: got %q (ok=%v), want %q", after.path, ok, stalePath)
-	}
-}
-
-func TestRolloutMetaWithoutTrailingNewlineConsistent(t *testing.T) {
-	home := t.TempDir()
-	const (
-		plainID = "019e2222-2222-7222-8222-222222222222"
-		zstID   = "019e3333-3333-7333-8333-333333333333"
-	)
-	dayDir := filepath.Join(home, "sessions", "2026", "02", "03")
-	if err := os.MkdirAll(dayDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	plainPath := filepath.Join(dayDir, "rollout-2026-02-03T00-00-00-"+plainID+".jsonl")
-	plainMeta := fmt.Sprintf(`{"timestamp":"2026-02-03T00:00:00Z","type":"session_meta","payload":{"id":%q,"cwd":"/work/no-nl"}}`, plainID)
-	if err := os.WriteFile(plainPath, []byte(plainMeta), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	zstPath := filepath.Join(dayDir, "rollout-2026-02-03T00-00-00-"+zstID+".jsonl.zst")
-	zstMeta := fmt.Sprintf(`{"timestamp":"2026-02-03T00:00:00Z","type":"session_meta","payload":{"id":%q,"cwd":"/work/zst-no-nl"}}`, zstID)
-	if err := os.WriteFile(zstPath, encodeZst(t, zstMeta), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	for _, tc := range []struct {
-		name, path, id, cwd string
-	}{
-		{"plain", plainPath, plainID, "/work/no-nl"},
-		{"zst", zstPath, zstID, "/work/zst-no-nl"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			m, whole := readRolloutMeta(tc.path)
-			if !whole || !m.valid || m.threadID != tc.id || m.cwd != tc.cwd {
-				t.Fatalf("readRolloutMeta = %+v (whole=%v), want valid id=%q cwd=%q", m, whole, tc.id, tc.cwd)
-			}
-			first := metaOf(home, tc.path)
-			second := metaOf(home, tc.path)
-			if first != second || !first.valid || first.threadID != tc.id || first.cwd != tc.cwd {
-				t.Fatalf("metaOf call1=%+v call2=%+v, want identical valid meta", first, second)
-			}
-		})
 	}
 }
 

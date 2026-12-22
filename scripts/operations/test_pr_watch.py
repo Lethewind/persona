@@ -2803,6 +2803,42 @@ class WatcherTests(unittest.TestCase):
                 "example/one", pr(), ".", failure, command=["scripts/ci/server.sh"])
         self.assertFalse(comparison["reproduced"])
 
+    def test_main_comparison_rejects_python_and_mjs_test_changes_as_base_failures(self):
+        for test_path in (
+            "scripts/ci/test_sample.py",
+            "web/src/demo.test.mjs",
+            "server/internal/demo/testdata/sample.json",
+        ):
+            with self.subTest(test_path=test_path), tempfile.TemporaryDirectory() as directory:
+                repo = Path(directory) / "repo"
+                repo.mkdir()
+                git_env = dict(os.environ, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
+                               GIT_AUTHOR_NAME="Test", GIT_AUTHOR_EMAIL="test@example.com",
+                               GIT_COMMITTER_NAME="Test", GIT_COMMITTER_EMAIL="test@example.com")
+                def git(*args):
+                    return subprocess.run(["git", *args], cwd=repo, env=git_env, check=True,
+                                          capture_output=True, text=True).stdout.strip()
+                git("init", "-q", "-b", "main")
+                target = repo / test_path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text("base\n", encoding="utf-8")
+                git("add", test_path)
+                git("commit", "-qm", "base")
+                base_sha = git("rev-parse", "HEAD")
+                git("checkout", "-qb", "fix/test-change")
+                target.write_text("changed\n", encoding="utf-8")
+                git("commit", "-qam", "edit test input")
+                head_sha = git("rev-parse", "HEAD")
+                pr_data = dict(pr(head=head_sha), baseRefOid=base_sha)
+                failures = [{"command": ["python3", "-m", "unittest"], "output": "FAIL: TestSample\nAssertionError: boom\n"}]
+                with patch.object(pr_watch_repair, "run",
+                                  return_value=subprocess.CompletedProcess([], 1, "", "FAIL: TestSample\nAssertionError: boom\n")) as mocked_run:
+                    comparison = pr_watch_repair.main_failure_comparison(
+                        "example/one", pr_data, str(repo), "", failures=failures)
+                self.assertFalse(comparison["reproduced"])
+                self.assertIn("changes test inputs", comparison["reason"])
+                mocked_run.assert_not_called()
+
     def test_gh_json_passes_a_continuation_payload_to_stdin(self):
         payload = '{"title":"fix: continuation","head":"owner:branch"}'
         with patch.object(pr_watch_common, "checked", return_value='{"number":9}') as checked:
@@ -3450,6 +3486,72 @@ class WatcherTests(unittest.TestCase):
             with self.assertRaises(pr_watch_common.WatchError):
                 pr_watch_repair.repair_merge_conflict("example/one", pr(), self.root, SHA_BASE, {})
         self.assertFalse(any("commit" in argv for argv in calls if argv and argv[0] == "git"))
+
+    def test_conflict_repair_rejects_lone_conflict_markers_and_allows_inline_marker_literals(self):
+        def make_conflict_repo(root):
+            repo = root / "repo"
+            repo.mkdir()
+            git_env = dict(os.environ, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
+                           GIT_AUTHOR_NAME="Test", GIT_AUTHOR_EMAIL="test@example.com",
+                           GIT_COMMITTER_NAME="Test", GIT_COMMITTER_EMAIL="test@example.com")
+            def git(*args, cwd=repo, check=True):
+                return subprocess.run(["git", *args], cwd=cwd, env=git_env, check=check,
+                                      capture_output=True, text=True)
+            git("init", "-q", "-b", "main")
+            git("config", "user.name", "Test")
+            git("config", "user.email", "test@example.com")
+            (repo / "file.txt").write_text("base\n", encoding="utf-8")
+            git("add", "file.txt")
+            git("commit", "-qm", "base")
+            git("checkout", "-qb", "fix/example")
+            (repo / "file.txt").write_text("pr line\n", encoding="utf-8")
+            git("commit", "-qam", "pr")
+            head_sha = git("rev-parse", "HEAD").stdout.strip()
+            git("checkout", "-q", "main")
+            (repo / "file.txt").write_text("main line\n", encoding="utf-8")
+            git("commit", "-qam", "main")
+            main_sha = git("rev-parse", "HEAD").stdout.strip()
+            git("checkout", "-q", "fix/example")
+            merge = git("merge", "--no-ff", "--no-edit", main_sha, check=False)
+            self.assertNotEqual(merge.returncode, 0)
+            pr_data = dict(pr(head=head_sha), baseRefOid=main_sha)
+            return repo, pr_data, main_sha, git_env
+
+        def fake_run_with(content, git_env):
+            def runner(argv, cwd=None, timeout=120, input_text=None, environ=None):
+                if argv[0] == "git":
+                    return subprocess.run(argv, cwd=cwd, env=git_env, capture_output=True, text=True)
+                edit_root = Path(next(line.split(": ", 1)[1] for line in (input_text or "").splitlines()
+                                      if line.startswith("Editable copies: ")))
+                (edit_root / "file.txt").write_text(content, encoding="utf-8")
+                return subprocess.CompletedProcess(argv, 0, '{"is_error":false,"permission_denials":[],"result":"ok"}', "")
+            return runner
+
+        for label, content in (
+            ("lone_theirs", "pr line\n>>>>>>> main\n"),
+            ("lone_separator", "pr line\n=======\nmain line\n"),
+            ("lone_diff3_ancestor", "pr line\n||||||| merged common ancestors\nbase\n"),
+        ):
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as directory:
+                repo, pr_data, main_sha, git_env = make_conflict_repo(Path(directory))
+                with patch.object(pr_watch_repair, "repair_worker_argv", return_value=["repair-worker"]), \
+                        patch.object(pr_watch_repair, "run", side_effect=fake_run_with(content, git_env)), \
+                        patch.object(pr_watch_repair, "pr_snapshot", return_value=pr_data) as snap, \
+                        patch.object(pr_watch_repair, "privacy_scanner_environment", return_value={}):
+                    with self.assertRaisesRegex(pr_watch_common.WatchError, "unresolved conflict markers"):
+                        pr_watch_repair.repair_merge_conflict("example/one", pr_data, str(repo), main_sha, {})
+                snap.assert_not_called()
+
+        with self.subTest(label="inline_literal_not_a_marker"), tempfile.TemporaryDirectory() as directory:
+            repo, pr_data, main_sha, git_env = make_conflict_repo(Path(directory))
+            resolved_code = 'MARKER = "<<<<<<<"\n'
+            with patch.object(pr_watch_repair, "repair_worker_argv", return_value=["repair-worker"]), \
+                    patch.object(pr_watch_repair, "run", side_effect=fake_run_with(resolved_code, git_env)), \
+                    patch.object(pr_watch_repair, "pr_snapshot", return_value=pr_data), \
+                    patch.object(pr_watch_repair, "privacy_scanner_environment", return_value={}):
+                committed = pr_watch_repair.repair_merge_conflict("example/one", pr_data, str(repo), main_sha, {})
+            self.assertEqual(len(committed), 40)
+            self.assertEqual((repo / "file.txt").read_text(encoding="utf-8"), resolved_code)
 
     def test_failure_summary_retains_actual_errors(self):
         result = subprocess.CompletedProcess([], 1, "PASS earlier lane\n" + "\n".join("ordinary" for _ in range(200)) +

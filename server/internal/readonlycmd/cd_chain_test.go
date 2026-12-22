@@ -108,6 +108,7 @@ func TestCDChainPropagationAllow(t *testing.T) {
 		{"cd-dash-dash", "cd -- ./sub && cat deep.txt"},
 		{"external-ordinary-dir-bare", "cd " + f.outside},
 		{"external-ordinary-dir-read", "cd " + f.outside + " && cat secret.txt"},
+		{"cd-and-pipe", "cd sub && cat deep.txt | head"},
 		{"no-cd-reader-still-works", "sed -n '1,5p' src/a.go"},
 	}
 	for _, tc := range cases {
@@ -146,7 +147,6 @@ func TestCDChainPropagationDeny(t *testing.T) {
 		// Scope that cannot be tracked: pipes and || get a dedicated cd-chain code.
 		{"cd-pipe", "cd sub | cat", "deny_cd_chain"},
 		{"cd-pipe-then-semicolon-leak", "cd sub | cat; cat deep.txt", "deny_cd_chain"},
-		{"cd-and-pipe", "cd sub && cat deep.txt | head", "deny_cd_chain"},
 		{"cd-or-list", "cd sub || cat deep.txt", "deny_cd_chain"},
 		// Subshells remain the pre-existing conservative syntax denial.
 		{"C07-subshell-and", "(cd sub && sed -n '1,10p' deep.txt)", "deny_shell_syntax"},

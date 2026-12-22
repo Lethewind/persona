@@ -1,3 +1,5 @@
+//go:build !node_shard || node_codex
+
 package node
 
 import (
@@ -39,26 +41,6 @@ func remoteOf(n *Node, id string) *codexRemote {
 	n.codices.mu.Lock()
 	defer n.codices.mu.Unlock()
 	return n.codices.remotes[id]
-}
-
-// threadCalls is how many thread/* requests the fake app-server got.
-func (f *remoteFixture) threadCalls() int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	calls := 0
-	for _, m := range f.got {
-		if strings.HasPrefix(m.Method, "thread/") {
-			calls++
-		}
-	}
-	return calls
-}
-
-// conns is how many connections the fake app-server is serving now, and how many it accepted in all.
-func (f *remoteFixture) conns() (open, accepted int) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.open, f.accepted
 }
 
 // runtimeConns is how many runtime connections the node has.

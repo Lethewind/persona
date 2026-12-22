@@ -586,9 +586,11 @@ test('Wave42C Area 5: AssistantStripSwipe, ShellRouteState, PhoneNavigation & In
   assert.ok(indexLines < 7450, `Index.ets must remain < 7450 lines, got ${indexLines}`);
   assert.match(indexSrc, /computePhoneBottomBarRoomVp/);
   assert.match(indexSrc, /\.padding\(\{\s*bottom:\s*this\.phoneBottomBarRoom\(\)\s*\}\)/);
-  assert.match(indexSrc, /navigationMode:\s*this\.look\.phoneNavigation/);
+  const phone = readEts('models/ShellPhoneNavigation.ets');
+  assert.match(phone, /navigationMode:\s*this\.host\.look\.phoneNavigation/);
   assert.match(indexSrc, /PhoneMoreOverlay/);
-  assert.match(indexSrc, /shouldYieldPhonePanToChild/);
+  assert.match(indexSrc, /this\.phone\.judgePhonePan\(event, current, peers\)/);
+  assert.match(phone, /shouldYieldPhonePanToChild\(/);
 });
 
 // ============================================================================

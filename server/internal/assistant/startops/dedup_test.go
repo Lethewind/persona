@@ -624,3 +624,112 @@ func TestStartRecoveredBeforeBinding(t *testing.T) {
 		t.Fatalf("receipt %+v, err %v, runs %d", row, err, runs.Load())
 	}
 }
+
+func TestDoAlreadyDoneContextSkipsClaimStartAndWaiterBump(t *testing.T) {
+	st := NewMemStore(nil, 64)
+	d := New()
+	const cancelOp proto.StartOpID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+	const expireOp proto.StartOpID = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+	const flightOp proto.StartOpID = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+	digest, err := Digest(samplePayload("skip-done-ctx"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Already-canceled context on a fresh opID must not register a flight, claim opID, or run.
+	canceledCtx, cancel := context.WithCancel(t.Context())
+	cancel()
+	var runs atomic.Int32
+	_, err = d.Do(canceledCtx, st, i18n.En, cancelOp, "ext:lark", digest, time.Second, func(context.Context) Outcome {
+		runs.Add(1)
+		return Done(http.StatusOK, []byte(`{"session":{"session_id":"phantom"}}`))
+	}, nil)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled Do err = %v, want context.Canceled", err)
+	}
+	d.mu.Lock()
+	leaked := d.inflight[cancelOp]
+	d.mu.Unlock()
+	if leaked != nil {
+		select {
+		case <-leaked.done:
+		case <-time.After(2 * time.Second):
+		}
+		t.Fatalf("canceled Do registered detached flight (runs=%d)", runs.Load())
+	}
+	if runs.Load() != 0 {
+		t.Fatalf("canceled Do executed %d times, want 0", runs.Load())
+	}
+	if row, lookupErr := st.AssistantStartOp(t.Context(), cancelOp); lookupErr != nil || row != nil {
+		t.Fatalf("canceled Do left receipt %+v (err=%v), want nil", row, lookupErr)
+	}
+
+	// 2. Already-expired context on a fresh opID must return DeadlineExceeded without starting.
+	expiredCtx, expireCancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	defer expireCancel()
+	_, err = d.Do(expiredCtx, st, i18n.En, expireOp, "ext:lark", digest, time.Second, func(context.Context) Outcome {
+		runs.Add(1)
+		return Done(http.StatusOK, []byte(`{"session":{"session_id":"phantom-expired"}}`))
+	}, nil)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expired Do err = %v, want context.DeadlineExceeded", err)
+	}
+	d.mu.Lock()
+	leakedExpired := d.inflight[expireOp]
+	d.mu.Unlock()
+	if leakedExpired != nil {
+		select {
+		case <-leakedExpired.done:
+		case <-time.After(2 * time.Second):
+		}
+		t.Fatalf("expired Do registered detached flight (runs=%d)", runs.Load())
+	}
+	if runs.Load() != 0 {
+		t.Fatalf("expired Do executed %d times, want 0", runs.Load())
+	}
+	if row, lookupErr := st.AssistantStartOp(t.Context(), expireOp); lookupErr != nil || row != nil {
+		t.Fatalf("expired Do left receipt %+v (err=%v), want nil", row, lookupErr)
+	}
+
+	// 3. A live retry on cancelOp still succeeds cleanly once.
+	liveOut, err := d.Do(t.Context(), st, i18n.En, cancelOp, "ext:lark", digest, time.Second, func(context.Context) Outcome {
+		runs.Add(1)
+		return Done(http.StatusOK, []byte(`{"session":{"session_id":"live-ok"}}`))
+	}, nil)
+	if err != nil || liveOut.status != http.StatusOK || string(liveOut.body) != `{"session":{"session_id":"live-ok"}}` || runs.Load() != 1 {
+		t.Fatalf("live retry = (%+v, %v), runs=%d", liveOut, err, runs.Load())
+	}
+
+	// 4. On an active in-flight opID, an already-canceled caller must not increment existing.waiters.
+	started := make(chan struct{})
+	release := make(chan struct{})
+	leaderDone := make(chan struct{})
+	go func() {
+		defer close(leaderDone)
+		_, _ = d.Do(t.Context(), st, i18n.En, flightOp, "ext:lark", digest, 5*time.Second, func(context.Context) Outcome {
+			close(started)
+			<-release
+			return Done(http.StatusOK, []byte(`{"session":{"session_id":"leader"}}`))
+		}, nil)
+	}()
+	<-started
+
+	d.mu.Lock()
+	active := d.inflight[flightOp]
+	d.mu.Unlock()
+	if active == nil {
+		t.Fatal("expected active flight")
+	}
+	_, err = d.Do(canceledCtx, st, i18n.En, flightOp, "ext:lark", digest, 5*time.Second, func(context.Context) Outcome {
+		t.Error("canceled caller must not run")
+		return Outcome{}
+	}, nil)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled waiter err = %v, want context.Canceled", err)
+	}
+	if gotWaiters := active.waiters.Load(); gotWaiters != 0 {
+		t.Fatalf("canceled caller incremented existing flight waiters to %d, want 0", gotWaiters)
+	}
+	close(release)
+	<-leaderDone
+}

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/relaypriority"
+	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/db"
@@ -971,10 +972,4 @@ func chatReplyMsg(c *chatReply, loc *time.Location, lang string, now time.Time) 
 }
 
 // lastRunes is the end of s, at most n characters, starting with … where it was cut.
-func lastRunes(s string, n int) string {
-	r := []rune(s)
-	if len(r) <= n {
-		return s
-	}
-	return "…" + string(r[len(r)-n+1:])
-}
+func lastRunes(s string, n int) string { return schedule.LastRunes(s, n) }

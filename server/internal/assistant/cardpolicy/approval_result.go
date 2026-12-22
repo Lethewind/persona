@@ -110,7 +110,7 @@ func RestartInvalidationNotified(ix proto.Interaction) bool {
 // needed for a terminal or invalidation notice. It never reads ToolInput,
 // EditableText, Screen, full Plan text, or secret prompt/field content.
 func SafeInteractionSummary(ix proto.Interaction) string {
-	if ix.Secret || hasSecretField(ix) {
+	if ix.Secret || HasSecretField(ix) {
 		return textfmt.Clip(textfmt.OneLine(cmp.Or(ix.ToolTitle, ix.ToolName, "secret confirmation")), InvalidationsLabelRunes)
 	}
 	if ix.Kind == proto.IxQuestion && len(ix.Questions) > 0 {
@@ -132,8 +132,8 @@ func SafeInteractionSummary(ix proto.Interaction) string {
 	return textfmt.Clip(textfmt.OneLine(cmp.Or(ix.ToolTitle, ix.ToolName)), InvalidationsLabelRunes)
 }
 
-// hasSecretField reports whether the interaction carries a secret field value.
-func hasSecretField(ix proto.Interaction) bool {
+// HasSecretField reports whether the interaction carries a secret field value.
+func HasSecretField(ix proto.Interaction) bool {
 	for _, f := range ix.Fields {
 		if f.Secret {
 			return true

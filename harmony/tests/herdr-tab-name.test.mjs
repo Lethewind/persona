@@ -81,26 +81,28 @@ test('Hub-scoped agents-display cache key is wiped cleanly on Forget Hub', () =>
 
 test('ClientModel, UI components, and trilingual resources wire use_herdr_tab_name cleanly', () => {
   const clientModel = readFileSync(new URL('../entry/src/main/ets/models/ClientModel.ets', import.meta.url), 'utf8');
+  const connection = readFileSync(new URL('../entry/src/main/ets/models/ClientConnectionController.ets', import.meta.url), 'utf8');
+  const store = readFileSync(new URL('../entry/src/main/ets/models/ClientSessionStore.ets', import.meta.url), 'utf8');
   const settings = readFileSync(new URL('../entry/src/main/ets/components/SettingsPage.ets', import.meta.url), 'utf8');
   const phoneAppearance = readFileSync(new URL('../entry/src/main/ets/components/PhoneAppearanceSettings.ets', import.meta.url), 'utf8');
   const projectCatalog = readFileSync(new URL('../entry/src/main/ets/models/ProjectCatalog.ets', import.meta.url), 'utf8');
   const projectsPage = readFileSync(new URL('../entry/src/main/ets/components/ProjectsPage.ets', import.meta.url), 'utf8');
   const rowContent = readFileSync(new URL('../entry/src/main/ets/components/AgentDirectoryRowContent.ets', import.meta.url), 'utf8');
   const listPage = readFileSync(new URL('../entry/src/main/ets/components/AgentListPage.ets', import.meta.url), 'utf8');
-  const index = readFileSync(new URL('../entry/src/main/ets/pages/Index.ets', import.meta.url), 'utf8');
+  const index = readFileSync(new URL('../entry/src/main/ets/models/ShellRoutes.ets', import.meta.url), 'utf8');
   const inspector = readFileSync(new URL('../entry/src/main/ets/components/FoldInspectorPanel.ets', import.meta.url), 'utf8');
 
-  assert.match(clientModel, /\/api\/v1\/agents\/display-settings/);
+  assert.match(store, /\/api\/v1\/agents\/display-settings/);
   assert.match(clientModel, /setUseHerdrTabName/);
-  assert.match(clientModel, /use_herdr_tab_name/);
-  assert.match(clientModel, /syncViewsAgentsDisplay\(/);
+  assert.match(store, /use_herdr_tab_name/);
+  assert.match(store, /syncViewsAgentsDisplay\(/);
   assert.match(
-    clientModel,
-    /agentsDisplayKey\((?:profile\.id|ownerId)\)[\s\S]{0,180}if\s*\(!this\.owns\(generation,\s*scope\)[\s\S]{0,80}\)\s*return;[\s\S]{0,400}this\.useHerdrTabName\s*=/
+    connection,
+    /agentsDisplayKey\((?:profile\.id|ownerId)\)[\s\S]{0,180}if\s*\(!this\.model\.owns\(generation,\s*scope\)[\s\S]{0,80}\)\s*return;[\s\S]{0,400}this\.model\.useHerdrTabName\s*=/
   );
   assert.match(
-    clientModel,
-    /refreshAgentsDisplay[\s\S]*else\s*\{\s*this\.agentsDisplaySupported\s*=\s*false;\s*this\.useHerdrTabName\s*=\s*false;/
+    store,
+    /refreshAgentsDisplay[\s\S]*else\s*\{\s*this\.model\.agentsDisplaySupported\s*=\s*false;\s*this\.model\.useHerdrTabName\s*=\s*false;/
   );
 
   assert.match(settings, /id\('appearance\.use-herdr-tab-name'\)/);

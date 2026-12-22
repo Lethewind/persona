@@ -130,15 +130,23 @@ func RunGoalSync(ctx context.Context, id string, params assistantwire.GoalSyncPa
 		return SyncReply(NewGoalSyncSnapshot(state.LastFailure(), state.LastCode(), state.PauseOwned()))
 	}
 
-	action, status, err := p.sync(ctx, id, params.Waiting, p.resumable(ledger, state.PauseOwned(), params.Live))
+	action, status, syncErr := p.sync(ctx, id, params.Waiting, p.resumable(ledger, state.PauseOwned(), params.Live))
+	err := syncErr
 	if err == nil && params.WakeCheck && !params.Waiting {
 		err = p.wakeCheck(ctx, id)
 	}
-	next, changed := p.nextLedger(ledger, action, status)
+	var next string
+	var changed bool
+	if syncErr == nil {
+		next, changed = p.nextLedger(ledger, action, status)
+	}
 	now := time.Now()
 	p.updateState(id, func(s *SyncState) {
 		s.attempted, s.attemptWait = generation, params.Waiting
 		s.reconciledAt = now
+		if syncErr == nil && changed {
+			s.pauseOwned = next == p.guardCode
+		}
 		if err != nil {
 			s.lastFailure = err.Error()
 			s.lastCode = p.errorCode(err)
@@ -147,11 +155,8 @@ func RunGoalSync(ctx context.Context, id string, params assistantwire.GoalSyncPa
 		s.lastFailure = ""
 		s.lastCode = ""
 		s.failureSent = false
-		if changed {
-			s.pauseOwned = next == p.guardCode
-		}
 	})
-	if err == nil && changed {
+	if syncErr == nil && changed {
 		released := next == p.releasedCode
 		recordGeneration, digest := "", ""
 		if next == p.guardCode {

@@ -310,3 +310,54 @@ func TestWorkTimestampReusedUnmarshalNullAbsentAndDuplicateKeys(t *testing.T) {
 		}
 	})
 }
+
+func TestWorkUnmarshalErrorLeavesReceiverUnchanged(t *testing.T) {
+	at := time.Date(2026, 12, 2, 3, 4, 5, 0, time.UTC)
+
+	for _, tc := range []struct {
+		name      string
+		unmarshal func([]byte, any) error
+	}{
+		{"json v1", json.Unmarshal},
+		{"json v2", func(b []byte, v any) error { return jsonv2.Unmarshal(b, v) }},
+	} {
+		t.Run(tc.name+"/WorkState", func(t *testing.T) {
+			origLink := &WorkLink{URL: "https://old.invalid", ExpiresAt: at}
+			work := WorkState{
+				Phase:     WorkBlocked,
+				Line:      "waiting",
+				WakeAt:    at,
+				Link:      origLink,
+				Artifacts: []WorkArtifact{{Kind: WorkArtifactPR, Ref: "1"}},
+			}
+			want := WorkState{
+				Phase:     WorkBlocked,
+				Line:      "waiting",
+				WakeAt:    at,
+				Link:      &WorkLink{URL: "https://old.invalid", ExpiresAt: at},
+				Artifacts: []WorkArtifact{{Kind: WorkArtifactPR, Ref: "1"}},
+			}
+			raw := []byte(`{"phase":"done","line":"changed","link":{"url":"https://new.invalid"},"artifacts":[{"kind":"commit","ref":"2"}],"wake_at":"not-a-time"}`)
+			if err := tc.unmarshal(raw, &work); err == nil {
+				t.Fatal("expected error for invalid wake_at, got nil")
+			}
+			if !reflect.DeepEqual(work, want) {
+				t.Fatalf("failed unmarshal mutated WorkState:\ngot  %+v (link=%+v)\nwant %+v (link=%+v)", work, work.Link, want, want.Link)
+			}
+			if origLink.URL != "https://old.invalid" || !origLink.ExpiresAt.Equal(at) {
+				t.Fatalf("failed unmarshal mutated original Link pointer: %+v", origLink)
+			}
+		})
+		t.Run(tc.name+"/WorkLink", func(t *testing.T) {
+			link := WorkLink{URL: "https://old.invalid", ExpiresAt: at}
+			want := link
+			raw := []byte(`{"url":"https://new.invalid","expires_at":"not-a-time"}`)
+			if err := tc.unmarshal(raw, &link); err == nil {
+				t.Fatal("expected error for invalid expires_at, got nil")
+			}
+			if !reflect.DeepEqual(link, want) {
+				t.Fatalf("failed unmarshal mutated WorkLink: got %+v, want %+v", link, want)
+			}
+		})
+	}
+}

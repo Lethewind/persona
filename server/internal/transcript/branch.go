@@ -254,14 +254,23 @@ func (t *branchTree) earlierPromptUnder(parent, excludeUUID string) string {
 }
 
 // manualRootOf is the manual root an abandoned line lies under, "" when it lies under another.
+// The walk stops round a cycle (a corrupt file) with Brent's cycle check, matching goesOnFrom.
 func (t *branchTree) manualRootOf(uuid string) string {
-	for u := uuid; t.hidden[u]; u = t.up[u] {
+	if !t.hidden[uuid] {
+		return ""
+	}
+	if t.manual[uuid] {
+		return uuid
+	}
+	tortoise, power, lam := uuid, 1, 1
+	for u, ok := t.up[uuid]; ok && t.hidden[u] && u != tortoise; u, ok = t.up[u] {
 		if t.manual[u] {
 			return u
 		}
-		if _, ok := t.up[u]; !ok {
-			break
+		if lam == power {
+			tortoise, power, lam = u, power*2, 0
 		}
+		lam++
 	}
 	return ""
 }

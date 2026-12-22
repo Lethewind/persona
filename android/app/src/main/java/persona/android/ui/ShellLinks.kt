@@ -29,6 +29,7 @@ import persona.core.navigation.SpaceRoute
 import persona.core.navigation.HomeTerminalRoute
 import persona.core.navigation.TerminalPanesRoute
 import persona.core.navigation.TerminalRoute
+import persona.core.navigation.TaskReportRoute
 import persona.core.navigation.TodoDetailRoute
 import persona.core.navigation.TodosRoute
 import persona.feature.chat.*
@@ -244,7 +245,7 @@ internal fun resolveHubPage(page: HubPage, namespace: String?, sessions: List<Se
                 }
             }
             val tab = when (key) {
-                AgentsRoute, TodosRoute, is TodoDetailRoute, is CompareRunsRoute, is SpaceRoute, TerminalPanesRoute, is HomeTerminalRoute, is TerminalRoute -> AppTab.Agents
+                AgentsRoute, TodosRoute, is TodoDetailRoute, is TaskReportRoute, is CompareRunsRoute, is SpaceRoute, TerminalPanesRoute, is HomeTerminalRoute, is TerminalRoute -> AppTab.Agents
                 else -> AppTab.Persona
             }
             route(tab, key)

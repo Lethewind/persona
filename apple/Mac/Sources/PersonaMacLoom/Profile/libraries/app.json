@@ -17,6 +17,13 @@
     {"name": "app.editSavedPromptPlacement", "parameters": ["id", "choice", "generation"], "optional": 0, "kind": "async", "access": "app", "summary": "Change a saved prompt shortcut for the active assistant on this type of device."},
     {"name": "app.openTerminalMenu", "parameters": ["path"], "optional": 0, "kind": "action", "access": "app", "summary": "Show the conversation's Terminal shortcut in the system menu."},
     {"name": "app.dictationPermissions", "parameters": [], "optional": 0, "kind": "async", "access": "app", "summary": "Dictation's permissions on this Mac: microphone and speech (granted, denied or undetermined) and accessibility (Bool)."},
-    {"name": "app.requestDictationPermission", "parameters": ["kind"], "optional": 0, "kind": "async", "access": "app", "summary": "Ask for microphone, speech or accessibility: the system prompt the first time, else the System Settings pane; replies with the permissions."}
+    {"name": "app.requestDictationPermission", "parameters": ["kind"], "optional": 0, "kind": "async", "access": "app", "summary": "Ask for microphone, speech or accessibility: the system prompt the first time, else the System Settings pane; replies with the permissions."},
+    {"name": "app.openRecommendationReview", "parameters": [], "optional": 0, "kind": "action", "access": "app", "summary": "Open the grouped preview of recommended layout updates."},
+    {"name": "app.closeRecommendationReview", "parameters": [], "optional": 0, "kind": "action", "access": "app", "summary": "Close the recommended layout updates preview without applying it."},
+    {"name": "app.approveRecommendationChange", "parameters": ["id"], "optional": 0, "kind": "action", "access": "app", "summary": "Select one recommended layout change in the preview."},
+    {"name": "app.cancelRecommendationChange", "parameters": ["id"], "optional": 0, "kind": "action", "access": "app", "summary": "Deselect one recommended layout change in the preview."},
+    {"name": "app.ignoreRecommendation", "parameters": [], "optional": 0, "kind": "action", "access": "app", "summary": "Ignore the current recommendation version on this Mac until the hub's recommendation changes."},
+    {"name": "app.applyRecommendationSelection", "parameters": [], "optional": 0, "kind": "async", "access": "app", "summary": "Apply the selected recommended layout changes as one atomic update; replies whether the preview closed."},
+    {"name": "app.undoProtectedChange", "parameters": [], "optional": 0, "kind": "async", "access": "app", "summary": "Undo the last protected grouped layout update or preset application in one step."}
   ]
 }

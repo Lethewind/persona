@@ -240,6 +240,7 @@ export function Row({ row, stack, second, describes, asButton, dense, showPrice,
               </span>
             )}
             {speedMark}
+            {row.waiting && <span role="img" data-row-waiting aria-label={t("ui-modelpanel.waiting")} title={t("ui-modelpanel.waiting")} className="flex shrink-0 text-ink-3"><Icon name="clock" size={13} stroke={2} /></span>}
             {row.current && <Icon name="check" size={14} stroke={2.5} className="shrink-0 text-ink" />}
           </span>
         ) : (
@@ -248,6 +249,7 @@ export function Row({ row, stack, second, describes, asButton, dense, showPrice,
               {effort && <span className="truncate">{effortTitle(effort)}</span>}
               {speedMark}
             </span>
+            {row.waiting && <span role="img" data-row-waiting aria-label={t("ui-modelpanel.waiting")} title={t("ui-modelpanel.waiting")} className="ml-1 flex shrink-0 text-ink-3"><Icon name="clock" size={13} stroke={2} /></span>}
           </span>
         )}
       </div>

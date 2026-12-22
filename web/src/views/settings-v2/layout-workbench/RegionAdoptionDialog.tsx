@@ -3,16 +3,20 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { t } from "../../../i18n";
-import type { RegionAdoptionChange, RegionAdoptionPlan } from "../../../lib/ui-placements-edits";
+import {
+  buildGroupedAdoptOperations,
+  MAX_UI_PLACEMENT_CONFIRMED_LEAVES,
+  MAX_UI_PLACEMENT_OPERATIONS,
+  type RegionAdoptionChange,
+  type RegionAdoptionPlan,
+} from "../../../lib/ui-placements-edits";
 import { Icon } from "../../../ui/icons";
 import { useModalBackground } from "../../../ui/modal-background";
 import { useEscapeClose, useModalFocus } from "../../../ui/overlay";
 import type { WorkbenchItemDef } from "../interface-layout-catalog";
 import type { ResolvedWorkbenchRegion } from "../interface-layout-model";
-import { entryVariantLabelFor } from "./EntryPresentationControls";
-import { indentAnchorLabel } from "./RegionIndentControls";
+import { adoptionChangeLabel, formatAdoptionValue } from "./adoption-format";
 import { scopeLabelFor } from "./useWorkbenchNavigation";
-import { formatLimitTextFor, visibilityLabelFor } from "./workbenchFormatters";
 
 export interface RegionAdoptionDialogProps {
   plan: RegionAdoptionPlan;
@@ -21,75 +25,6 @@ export interface RegionAdoptionDialogProps {
   busy: boolean;
   onConfirm: (plan: RegionAdoptionPlan, selectedKeys: ReadonlySet<string>) => void;
   onCancel: () => void;
-}
-
-function formatAdoptionValue(
-  change: RegionAdoptionChange,
-  value: string | undefined,
-  resolved: ResolvedWorkbenchRegion,
-): string {
-  if (value === undefined) {
-    if (change.leaf === "binding") return t("settings-ui-layout.adopt_value_unadopted");
-    if (change.leaf === "limit") return t("settings-ui-layout.limit_unlimited");
-    return t("settings-ui-layout.copy_diff_value_default");
-  }
-  if (change.leaf === "binding" || change.leaf === "visibility") {
-    if (value === "pinned" || value === "more" || value === "hidden") {
-      return visibilityLabelFor(resolved.region, value);
-    }
-  }
-  if (change.leaf === "slot") {
-    if (value === "in-composer") return t("settings-ui-layout.dest_in_composer");
-    if (value === "bottom-bar") return t("settings-ui-layout.dest_bottom_bar");
-  }
-  if (change.leaf === "entry_variant") {
-    return change.entryId ? entryVariantLabelFor(change.entryId, value) : value;
-  }
-  if (change.leaf === "limit") {
-    const parsed = Number(value);
-    if (!Number.isNaN(parsed)) return formatLimitTextFor(resolved.region, parsed);
-  }
-  if (change.leaf === "variant") {
-    const found = resolved.region.variants.find((v) => v.id === value);
-    if (found) return t(found.titleKey);
-  }
-  if (change.leaf === "indent") {
-    const [heading, row, anchor] = value.split(":");
-    if (heading !== undefined && row !== undefined && (anchor === "disclosure" || anchor === "dot")) {
-      return t("settings-ui-layout.indent_summary", {
-        heading,
-        row,
-        anchor: indentAnchorLabel(anchor),
-      });
-    }
-  }
-  if (change.leaf === "order") {
-    return t("settings-ui-layout.adopt_order_pos", { pos: value });
-  }
-  return value;
-}
-
-function changeLabel(
-  change: RegionAdoptionChange,
-  catalogById: ReadonlyMap<string, WorkbenchItemDef>,
-): { title: string; subtitle?: string; icon?: WorkbenchItemDef["icon"] } {
-  if (change.entryId) {
-    const def = catalogById.get(change.entryId);
-    const title = def ? t(def.titleKey) : change.entryId;
-    const subtitle =
-      change.leaf === "slot"
-        ? t("settings-ui-layout.adopt_field_slot")
-        : change.leaf === "entry_variant"
-          ? t("settings-ui-layout.adopt_field_variant")
-          : change.leaf === "order"
-            ? t("settings-ui-layout.adopt_field_order")
-            : undefined;
-    return { title, subtitle, icon: def?.icon };
-  }
-  if (change.leaf === "limit") return { title: t("settings-ui-layout.adopt_field_limit") };
-  if (change.leaf === "variant") return { title: t("settings-ui-layout.adopt_field_variant") };
-  if (change.leaf === "indent") return { title: t("settings-ui-layout.adopt_field_indent") };
-  return { title: change.leaf };
 }
 
 function defaultSelectionFor(plan: RegionAdoptionPlan): Set<string> {
@@ -121,6 +56,7 @@ export function RegionAdoptionDialog({
     () => new Map<string, WorkbenchItemDef>(resolved.region.items.map((item) => [item.id as string, item])),
     [resolved.region.items],
   );
+  const batch = useMemo(() => buildGroupedAdoptOperations(plan, selected), [plan, selected]);
 
   if (typeof document === "undefined") return null;
 
@@ -129,7 +65,7 @@ export function RegionAdoptionDialog({
   const selectedCount = plan.changes.filter((change) => selected.has(change.key)).length;
   const areaTitle = t(resolved.region.titleKey);
   const scopeLabel = scopeLabelFor(plan.scope);
-  const canApply = canWrite && !busy && selectedCount > 0;
+  const canApply = canWrite && !busy && selectedCount > 0 && !batch.exceedsLimit;
 
   const confirm = (key: string) => {
     setSelected((prev) => {
@@ -146,9 +82,9 @@ export function RegionAdoptionDialog({
 
   const renderRow = (change: RegionAdoptionChange) => {
     const checked = selected.has(change.key);
-    const meta = changeLabel(change, catalogById);
-    const beforeText = formatAdoptionValue(change, change.currentValue, resolved);
-    const afterText = formatAdoptionValue(change, change.recommendedValue, resolved);
+    const meta = adoptionChangeLabel(change, catalogById);
+    const beforeText = formatAdoptionValue(change, change.currentValue, resolved.region);
+    const afterText = formatAdoptionValue(change, change.recommendedValue, resolved.region);
     return (
       <label
         key={change.key}
@@ -223,6 +159,23 @@ export function RegionAdoptionDialog({
         </div>
 
         <div className="uil-copy-dialog-body">
+          {batch.exceedsLimit && (
+            <div className="uil-copy-notice uil-copy-notice-warn" role="alert" data-testid="uil-adopt-limit-warn">
+              <Icon name="warning" size={13} className="shrink-0" />
+              <span>
+                {batch.limitReason === "max_confirmed_leaves"
+                  ? t("settings-ui-layout.adopt_batch_limit_leaves", {
+                      count: batch.confirmedCount,
+                      limit: MAX_UI_PLACEMENT_CONFIRMED_LEAVES,
+                    })
+                  : t("settings-ui-layout.adopt_batch_limit_ops", {
+                      count: batch.operations.length,
+                      limit: MAX_UI_PLACEMENT_OPERATIONS,
+                    })}
+              </span>
+            </div>
+          )}
+
           <div className="uil-adopt-groups">
             {safeChanges.length > 0 && (
               <div className="uil-adopt-group" data-adopt-group="safe">

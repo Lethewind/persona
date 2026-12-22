@@ -37,6 +37,14 @@
     <string name="app_password_login_certificate">ハブの証明書を確認できません</string>
     <string name="app_password_login_invalid_address">有効な HTTPS ハブアドレスを入力してください（例：https://hub.example.com）</string>
     <string name="app_retry">再試行</string>
+    <string name="task_report_title">タスクレポート</string>
+    <string name="task_report_loading">レポートを読み込んでいます…</string>
+    <string name="task_report_not_found">このレポートが見つかりません。</string>
+    <string name="task_report_forbidden">このレポートを表示する権限がありません。</string>
+    <string name="task_report_too_large">このレポートは大きすぎるため、ここでは開けません。</string>
+    <string name="task_report_failed">レポートを読み込めませんでした。接続を確認してもう一度お試しください。</string>
+    <string name="task_report_empty_title">レポートは空です</string>
+    <string name="task_report_empty_description">このレポートには表示する内容がありません。</string>
     <string name="app_local_network_title">ローカルネットワークへのアクセスを許可</string>
     <string name="app_local_network_denied">ローカルネットワークの許可がオフです。アプリの権限で許可してから戻り、ペアリングを続けてください。</string>
     <string name="app_local_network_ask">このハブのアドレスはローカルネットワーク上にあります。ペアリングするにはPersonaにアクセスを許可してください。</string>

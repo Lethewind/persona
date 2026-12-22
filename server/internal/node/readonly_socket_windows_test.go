@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/nodeclient"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 	"golang.org/x/sys/windows"
@@ -86,11 +87,10 @@ func TestReadonlyCodexSocketOnlyChangesSocketObject(t *testing.T) {
 func TestReadonlyToolSocketRejectsOtherProtocolsAndUnknownAgents(t *testing.T) {
 	n := codexTestNode(t)
 	for _, request := range []string{
-		`{"kind":"ping"}`, `{"kind":"launcher.env"}`, `{"kind":"net.dial"}`,
-		`{"kind":"mcp.call","name":"todo_decisions"}`,
-		`{"kind":"cli.call","name":"agent_start"}`,
-		`{"kind":"cli.call","name":"todo_decisions","codex_thread_id":"unknown"}`,
-		`GET / HTTP/1.1`,
+		`{"kind":"ping"}`, `{"kind":"launcher.env"}`, `{"kind":"net.dial"}`, `{"kind":"mcp.call","name":"todo_decisions"}`,
+		`{"kind":"cli.call","name":"agent_start"}`, `{"kind":"cli.call","name":"todo_decisions","codex_thread_id":"unknown"}`,
+		`{"kind":"report.submit","name":"task_spawn"}`, `{"kind":"report.submit","name":"report_to_supervisor","session_id":"forged"}`,
+		`{"kind":"report.submit","name":"report_to_supervisor","assistant":true}`, `GET / HTTP/1.1`,
 	} {
 		t.Run(request, func(t *testing.T) {
 			server, client := net.Pipe()
@@ -109,24 +109,29 @@ func TestReadonlyToolSocketRejectsOtherProtocolsAndUnknownAgents(t *testing.T) {
 }
 
 func TestReadonlyToolSocketKeepsAgentScope(t *testing.T) {
+	t.Setenv("PERSONA_HOME", t.TempDir())
+	if _, err := ensureLaunchKey(nodeclient.LaunchKeyPath()); err != nil {
+		t.Fatal(err)
+	}
 	n := codexTestNode(t)
 	hub := withFakeHub(t, n)
-	thread := "10000000-0000-0000-0000-000000000001"
-	public := "c0de-10000000000000000000000000000001"
+	thread, public := "10000000-0000-0000-0000-000000000001", "c0de-10000000000000000000000000000001"
 	n.codices = newCodexRegistry()
 	n.codices.threads[public] = codexSource{thread: thread, home: t.TempDir()}
-	n.codices.byPanePID = map[string]int{"w:p1": os.Getpid()}
-	n.codices.byPanePIDStart = map[string]string{"w:p1": procStartMarkOf(os.Getpid())}
+	n.codices.byPanePID, n.codices.byPanePIDStart = map[string]int{"w:p1": os.Getpid()}, map[string]string{"w:p1": procStartMarkOf(os.Getpid())}
 	n.panes = map[string]string{"w:p1": public}
 	ln, err := net.Listen("unix", filepath.Join(readonlySocketTestDir(t), "test.sock"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer ln.Close()
+	reqs := []sockRequest{{Kind: nodeclient.ReportSubmit, Name: "report_to_supervisor", Args: json.RawMessage(`{"kind":"done","text":"Read-only submit"}`), CodexThreadID: thread, OpID: "44444444-4444-4444-8444-444444444444"}}
 	for _, name := range []string{"report_to_supervisor", "task_spawn", "todo_decisions", "todo_decision_add"} {
+		reqs = append(reqs, sockRequest{Kind: "cli.call", Name: name, Args: json.RawMessage(`{}`), CodexThreadID: thread, SessionID: "forged", Assistant: true})
+	}
+	for _, req := range reqs {
 		go func() {
-			c, e := ln.Accept()
-			if e == nil {
+			if c, e := ln.Accept(); e == nil {
 				n.serveReadonlyTool(context.Background(), c)
 			}
 		}()
@@ -135,19 +140,17 @@ func TestReadonlyToolSocketKeepsAgentScope(t *testing.T) {
 			t.Fatal(err)
 		}
 		_ = client.SetDeadline(time.Now().Add(5 * time.Second))
-		req := sockRequest{Kind: "cli.call", Name: name, Args: json.RawMessage(`{}`), CodexThreadID: thread, SessionID: "forged", Assistant: true}
+		var result proto.ToolResult
 		if err := json.NewEncoder(client).Encode(req); err != nil {
 			t.Fatal(err)
-		}
-		var result proto.ToolResult
-		if err := json.NewDecoder(bufio.NewReader(client)).Decode(&result); err != nil || result.IsError {
-			t.Fatalf("%s failed: %+v (%v)", name, result, err)
+		} else if err := json.NewDecoder(bufio.NewReader(client)).Decode(&result); err != nil || result.IsError {
+			t.Fatalf("%s/%s failed: %+v (%v)", req.Kind, req.Name, result, err)
 		}
 		client.Close()
 	}
 	hub.mu.Lock()
 	defer hub.mu.Unlock()
-	if len(hub.mcp) != 4 {
+	if len(hub.mcp) != len(reqs) {
 		t.Fatalf("hub received %d calls", len(hub.mcp))
 	}
 	for _, call := range hub.mcp {
@@ -160,16 +163,11 @@ func TestReadonlyToolSocketKeepsAgentScope(t *testing.T) {
 func TestReadonlyToolProcessBindingRejectsSpoofedAndReusedIdentity(t *testing.T) {
 	n := codexTestNode(t)
 	n.codices = newCodexRegistry()
-	threadA := "10000000-0000-0000-0000-000000000001"
-	threadB := "20000000-0000-0000-0000-000000000002"
-	publicA := "c0de-10000000000000000000000000000001"
-	publicB := "c0de-20000000000000000000000000000002"
-	n.codices.threads[publicA] = codexSource{thread: threadA}
-	n.codices.threads[publicB] = codexSource{thread: threadB}
-	n.codices.byPanePID = map[string]int{"w:p1": os.Getpid()}
-	n.codices.byPanePIDStart = map[string]string{"w:p1": procStartMarkOf(os.Getpid())}
-	n.panes = map[string]string{"w:p1": publicA}
-	n.panes["w:p2"] = publicB
+	threadA, threadB := "10000000-0000-0000-0000-000000000001", "20000000-0000-0000-0000-000000000002"
+	publicA, publicB := "c0de-10000000000000000000000000000001", "c0de-20000000000000000000000000000002"
+	n.codices.threads[publicA], n.codices.threads[publicB] = codexSource{thread: threadA}, codexSource{thread: threadB}
+	n.codices.byPanePID, n.codices.byPanePIDStart = map[string]int{"w:p1": os.Getpid()}, map[string]string{"w:p1": procStartMarkOf(os.Getpid())}
+	n.panes = map[string]string{"w:p1": publicA, "w:p2": publicB}
 	if got := n.readonlyAgentCaller(os.Getpid(), sockRequest{CodexThreadID: threadA}); got != publicA {
 		t.Fatalf("own session denied: %q", got)
 	}

@@ -121,6 +121,7 @@ func TestEarlyEventCompletenessSurvivesInitialListRevisionFence(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d := newTestDevices(t)
+			forwarded := recordSessionEventStatuses(d)
 			var nodePeer atomic.Pointer[rpc.Peer]
 			allowInitialList := make(chan struct{})
 			firstListSeen := make(chan struct{}, 1)
@@ -166,7 +167,7 @@ func TestEarlyEventCompletenessSurvivesInitialListRevisionFence(t *testing.T) {
 				t.Fatal("initial sessions.list did not start")
 			}
 
-			payload := map[string]any{"sessions": []proto.Session{{SessionID: "early-event"}}}
+			payload := map[string]any{"sessions": []proto.Session{{SessionID: "early-event", Status: proto.StatusDone}}}
 			if tc.earlyIncomplete {
 				payload["incomplete"] = true
 			}
@@ -198,6 +199,14 @@ func TestEarlyEventCompletenessSurvivesInitialListRevisionFence(t *testing.T) {
 			}
 			if complete != tc.wantComplete {
 				t.Fatalf("snapshot complete=%v after revision-fenced initial list, want %v", complete, tc.wantComplete)
+			}
+			if tc.wantComplete {
+				eventually(t, 3*time.Second, "publish the accepted early event once it becomes complete", func() bool {
+					got := forwarded()
+					return len(got) == 2 && got[0] == proto.StatusDone && got[1] == proto.StatusDone
+				})
+			} else if got := forwarded(); len(got) != 1 {
+				t.Fatalf("incomplete report repeated: %v", got)
 			}
 			if d.CurrentConnectionListComplete("box") != tc.wantComplete {
 				t.Fatalf("CurrentConnectionListComplete=%v, want %v", d.CurrentConnectionListComplete("box"), tc.wantComplete)

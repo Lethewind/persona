@@ -3,6 +3,7 @@ package docwriter
 import (
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 )
@@ -28,11 +29,8 @@ func canonicalSpeakerID(raw string) (SpeakerID, bool) {
 			return "", false
 		}
 	}
-	n := 0
-	for _, r := range digits {
-		n = n*10 + int(r-'0')
-	}
-	if n <= 0 {
+	n, err := strconv.Atoi(digits)
+	if err != nil || n <= 0 {
 		return "", false
 	}
 	return SpeakerID(raw), true

@@ -36,3 +36,11 @@ type Component struct {
 
 // New is the dictation socket on h.
 func New(h Host) *Component { return &Component{host: h} }
+
+// ActiveSessions returns the number of live dictation WebSocket sessions.
+func (c *Component) ActiveSessions() int {
+	if c == nil {
+		return 0
+	}
+	return int(c.dictationSessions.Load())
+}

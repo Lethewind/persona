@@ -11,6 +11,10 @@ const (
 	SourceClaudeTerminal = "claude_cli"
 )
 
+// ReadOnlyClaudeUnbound keeps the original English text so the manager can
+// also localize sessions reported by older nodes.
+const ReadOnlyClaudeUnbound = "This session is read-only until Persona can confirm its terminal pane."
+
 // What the node says about such a session, in Chinese as it says everything else; the hub rewrites these in the
 // app's language (assistant/fleet_text.go claudeLiveText), so the node and the hub share the wording here.
 const (

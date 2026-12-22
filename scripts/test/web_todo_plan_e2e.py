@@ -21,20 +21,21 @@ import sys
 from playwright.sync_api import expect
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from web_e2e_common import TODO_SIZES as SIZES, call, ok, run_todo_suite, until  # noqa: E402
+from web_e2e_common import TODO_SIZES as SIZES, call, ok, run_todo_suite, todo_item_path, todo_rows, until  # noqa: E402
 
 NAS = "todo_nas"  # the mock's own to-do with a due day, a reminder and high priority
 
 
 def todo(hub, token, tid):
-    return next(t for t in call(hub, token, "GET", "/api/v1/todos")["todos"] if t["id"] == tid)
+    return next(t for t in todo_rows(hub, token) if t["id"] == tid)
 
 
 def run(browser, base, hub, token, size, theme, shots):
     tag = f"{size}/{theme}"
     day = (datetime.date.today() + datetime.timedelta(days=2)).isoformat()
     remind = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=18)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    call(hub, token, "PATCH", f"/api/v1/todos/{NAS}", {"due_date": day, "remind_at": remind, "priority": "high"})  # the fixture
+    # Fixture write follows the active domain (Core /tasks when MOCK_CORE_TASKS=1, else legacy /todos).
+    call(hub, token, "PATCH", todo_item_path(hub, token, NAS), {"due_date": day, "remind_at": remind, "priority": "high"})
     ctx = browser.new_context(viewport=SIZES[size], device_scale_factor=2, has_touch=size == "narrow", locale="zh-CN",
                               color_scheme=theme)
     page = ctx.new_page()

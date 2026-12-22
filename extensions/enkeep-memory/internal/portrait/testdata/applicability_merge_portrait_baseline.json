@@ -1,0 +1,193 @@
+{
+  "sections": [
+    {
+      "dimension": "guardrails",
+      "group": "guardrails",
+      "summary": "Keep pruning reminders out of harvest reviews.",
+      "claims": [
+        {
+          "id": "pt-b1c3af22fc",
+          "dimension": "guardrails",
+          "text": "Keep pruning reminders out of harvest reviews.",
+          "status": "confirmed",
+          "source_kind": "ledger_synced",
+          "confidence": "high",
+          "guardrail_exempt": true,
+          "evidence_ids": [
+            "pt-guard-1",
+            "lg-synth-1"
+          ],
+          "subjects": [
+            "防误读边界"
+          ],
+          "quotes": [
+            {
+              "text": "Keep the compost schedule out of seed swap meetings.",
+              "ref": "chats/pt-1",
+              "day": "2026-12-01",
+              "source": "S1"
+            }
+          ],
+          "updated_at": "2026-12-04",
+          "ledger_ref": "lg-synth-1"
+        }
+      ]
+    },
+    {
+      "dimension": "identity_stage",
+      "group": "general"
+    },
+    {
+      "dimension": "values_beliefs",
+      "group": "general"
+    },
+    {
+      "dimension": "thinking_decision",
+      "group": "general",
+      "summary": "Weighs the evidence of a test row before planting the whole bed.",
+      "claims": [
+        {
+          "id": "pt-71290aa266",
+          "dimension": "thinking_decision",
+          "text": "Weighs the evidence of a test row before planting the whole bed.",
+          "status": "confirmed",
+          "source_kind": "self_statement",
+          "confidence": "high",
+          "evidence_ids": [
+            "pt-gen-1"
+          ],
+          "subjects": [
+            "思维与决策风格"
+          ],
+          "quotes": [
+            {
+              "text": "Always verify the test row before planting the whole bed.",
+              "ref": "chats/pt-2",
+              "day": "2026-12-02",
+              "source": "S1"
+            }
+          ],
+          "updated_at": "2026-12-02"
+        }
+      ]
+    },
+    {
+      "dimension": "communication_cognition",
+      "group": "general"
+    },
+    {
+      "dimension": "non_work_interests",
+      "group": "general"
+    },
+    {
+      "dimension": "emotion_stress",
+      "group": "sensitive"
+    },
+    {
+      "dimension": "relationships_family",
+      "group": "sensitive"
+    },
+    {
+      "dimension": "health_lifestyle",
+      "group": "sensitive",
+      "summary": "Maintains a consistent evening sleep schedule.",
+      "claims": [
+        {
+          "id": "pt-f0059ccf3a",
+          "dimension": "health_lifestyle",
+          "text": "Maintains a consistent evening sleep schedule.",
+          "status": "confirmed",
+          "source_kind": "multi_scene",
+          "confidence": "high",
+          "categories": [
+            "health"
+          ],
+          "origin_space": "synth-health",
+          "evidence_ids": [
+            "pt-sens-1"
+          ],
+          "subjects": [
+            "健康与作息"
+          ],
+          "quotes": [
+            {
+              "text": "I keep a fixed evening sleep schedule.",
+              "ref": "chats/pt-3",
+              "day": "2026-12-03",
+              "source": "S1"
+            }
+          ],
+          "updated_at": "2026-12-03"
+        }
+      ]
+    },
+    {
+      "dimension": "finance_legal",
+      "group": "sensitive"
+    }
+  ],
+  "export_view": {
+    "generated_at": "2026-12-06T12:00:00Z",
+    "data_through": "2026-12-06",
+    "bio_overview": "Weighs the evidence of a test row before planting the whole bed.",
+    "claims": [
+      {
+        "id": "pt-b1c3af22fc",
+        "dimension": "guardrails",
+        "text": "Keep pruning reminders out of harvest reviews.",
+        "status": "confirmed",
+        "source_kind": "ledger_synced",
+        "confidence": "high",
+        "guardrail_exempt": true,
+        "evidence_ids": [
+          "pt-guard-1",
+          "lg-synth-1"
+        ],
+        "subjects": [
+          "我的画像",
+          "防误读边界",
+          "guardrails"
+        ],
+        "updated_at": "2026-12-04"
+      },
+      {
+        "id": "pt-71290aa266",
+        "dimension": "thinking_decision",
+        "text": "Weighs the evidence of a test row before planting the whole bed.",
+        "status": "confirmed",
+        "source_kind": "self_statement",
+        "confidence": "high",
+        "evidence_ids": [
+          "pt-gen-1"
+        ],
+        "subjects": [
+          "我的画像",
+          "思维与决策风格",
+          "thinking_decision"
+        ],
+        "updated_at": "2026-12-02"
+      },
+      {
+        "id": "pt-f0059ccf3a",
+        "dimension": "health_lifestyle",
+        "text": "Maintains a consistent evening sleep schedule.",
+        "status": "confirmed",
+        "source_kind": "multi_scene",
+        "confidence": "high",
+        "categories": [
+          "health"
+        ],
+        "origin_space": "synth-health",
+        "evidence_ids": [
+          "pt-sens-1"
+        ],
+        "subjects": [
+          "我的画像",
+          "健康与作息",
+          "health_lifestyle"
+        ],
+        "updated_at": "2026-12-03"
+      }
+    ]
+  }
+}

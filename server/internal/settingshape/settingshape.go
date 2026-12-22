@@ -50,11 +50,15 @@ func (p *Preserving[T]) UnmarshalJSON(data []byte) error {
 	if !isObject(data) {
 		return nil
 	}
+	st, ok := structType(reflect.TypeFor[T]())
+	if !ok {
+		return nil
+	}
 	var members map[string]json.RawMessage
 	if err := json.Unmarshal(data, &members); err != nil {
 		return err
 	}
-	declared := declaredNames(reflect.TypeFor[T]())
+	declared := declaredNames(st)
 	for k, raw := range members {
 		if !slices.ContainsFunc(declared, func(d string) bool { return strings.EqualFold(d, k) }) {
 			if p.unknown == nil {
@@ -132,8 +136,31 @@ func addMember(data []byte, name string, raw json.RawMessage) ([]byte, error) {
 	return json.Marshal(members)
 }
 
+// structType unwraps pointer indirections and reports whether the underlying type is a struct.
+func structType(t reflect.Type) (reflect.Type, bool) {
+	for t != nil && t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	if t == nil || t.Kind() != reflect.Struct {
+		return nil, false
+	}
+	return t, true
+}
+
 // declaredNames lists the JSON member names of struct type t, promoting the fields of embedded structs as encoding/json does.
 func declaredNames(t reflect.Type) []string {
+	st, ok := structType(t)
+	if !ok {
+		return nil
+	}
+	return declaredNamesSeen(st, map[reflect.Type]bool{})
+}
+
+func declaredNamesSeen(t reflect.Type, seen map[reflect.Type]bool) []string {
+	if seen[t] {
+		return nil
+	}
+	seen[t] = true
 	var names []string
 	for i := range t.NumField() {
 		f := t.Field(i)
@@ -143,12 +170,8 @@ func declaredNames(t reflect.Type) []string {
 		}
 		tag := strings.Split(raw, ",")[0]
 		if f.Anonymous && tag == "" {
-			inner := f.Type
-			if inner.Kind() == reflect.Pointer {
-				inner = inner.Elem()
-			}
-			if inner.Kind() == reflect.Struct {
-				names = append(names, declaredNames(inner)...)
+			if inner, ok := structType(f.Type); ok {
+				names = append(names, declaredNamesSeen(inner, seen)...)
 				continue
 			}
 		}

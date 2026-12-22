@@ -39,6 +39,7 @@ internal fun RequestCard(
     readOnly: Boolean = false, space: String? = null,
     /** False when the session's source does not let the phone approve (a Codex thread not joined live). */
     approvable: Boolean = true,
+    onInterrupt: ((Interaction) -> Unit)? = null,
 ) {
     val expired = request.expired(now)
     val supervisorHeld = request.isSupervisorHeld
@@ -110,7 +111,12 @@ internal fun RequestCard(
                 if (request.hasVoiceLintHardBlocks && !request.isSecretRun && !request.isSecretHandoff && approvable && !effectiveReadOnly) Text(stringResource(R.string.agents_request_voice_lint_elsewhere),
                     style = PersonaTheme.type.caption, color = PersonaTheme.palette.danger.text)
                 if (request.answerDeliveryState == null) delivery?.let { RequestDeliveryStatus(it) }
-                AnswerDeliveryLine(request)
+                val canInterrupt = online && !effectiveReadOnly && approvable && !expired && request.canInterruptQueuedAnswer
+                AnswerDeliveryLine(
+                    request,
+                    onInterrupt = if (canInterrupt && onInterrupt != null) ({ onInterrupt(request) }) else null,
+                    interrupting = RequestDeliveries.locks(delivery),
+                )
             }
         },
         actions = if (effectiveReadOnly) null else ({
@@ -203,6 +209,7 @@ internal fun RequestDetail(
     /** False for a session without a terminal: no "handle in terminal" note in the request. */
     terminalHelp: Boolean = true,
     refusal: String? = null,
+    onInterrupt: ((Interaction) -> Unit)? = null,
 ) {
     var linkVisible by remember(request) { mutableStateOf(false) }
     val feedback = LocalAppFeedback.current
@@ -224,6 +231,7 @@ internal fun RequestDetail(
                         persona.feature.chat.RequestEditor(request, machine, busy = RequestDeliveries.locks(delivery), uncertain = delivery == RequestDelivery.Unknown,
                             online = online, readOnly = readOnly, onTerminal = onTerminal, linkVisible = linkVisible,
                             blockedReason = blockedReason, terminalHelp = terminalHelp, refusal = refusal,
+                            onInterrupt = if (!readOnly && !request.isSupervisorHeld && blockedReason == null && onInterrupt != null) ({ onInterrupt(request) }) else null,
                             onAnswer = { action, draft, read -> if (!readOnly && !request.isSupervisorHeld) onAnswer(request, action, draft, read) })
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp.dense)) {

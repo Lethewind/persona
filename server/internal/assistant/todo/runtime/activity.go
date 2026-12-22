@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentviewwire"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -159,4 +160,40 @@ func AgentsListState(c proto.Session) string {
 		return proto.StateUnknown
 	}
 	return c.State
+}
+
+// AgentsListRowHeld reports whether a row whose raw state is needs_you is only held by a supervising assistant
+// (all pending cards are delegating, or AgentView already resolved to working without an owner wait).
+func AgentsListRowHeld(c proto.Session, totalCards int, hasUserCard bool) bool {
+	if AgentsListState(c) != proto.StateNeedsYou || SilentRow(c) || UpstreamRow(c) || hasUserCard {
+		return false
+	}
+	if totalCards > 0 {
+		return true
+	}
+	v := c.View()
+	return v != nil && !v.Counted && v.Phase == agentviewwire.AgentPhaseWorking
+}
+
+// AgentsListLabel formats c's row state label for agents_list and agent_read.
+func AgentsListLabel(c proto.Session, heldBySupervisor bool, stateNames map[string]string) string {
+	switch {
+	case UpstreamRow(c):
+		return "上游不可用" // i18n-ignore: agents_list output for the model
+	case heldBySupervisor:
+		return "工作中（督办审核中）" // i18n-ignore: agents_list output for the model
+	case !SilentRow(c):
+		return stateNames[AgentsListState(c)]
+	case c.TurnErrorKind == proto.TurnErrorStopped:
+		return "被停下了，没做完" // i18n-ignore: agents_list output for the model
+	}
+	return "中断了，没做完" // i18n-ignore: agents_list output for the model
+}
+
+// AgentsListCardLine formats a pending card line under a session row, distinguishing supervisor-held cards from user waits.
+func AgentsListCardLine(delegating bool, text string) string {
+	if delegating {
+		return "    由督办审核中（非等你）：" + text + "\n" // i18n-ignore: agents_list output for the model
+	}
+	return "    等你：" + text + "\n" // i18n-ignore: agents_list output for the model
 }

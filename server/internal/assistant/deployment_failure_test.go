@@ -138,7 +138,7 @@ func TestDeploymentFailureCASMergeKeepsFingerprintWithWake(t *testing.T) {
 	base := relayState{}
 	target := relayState{DeploymentFailures: map[string]time.Time{"failure": at}, Queue: map[string][]relayMsg{"supervisor": {{OnceID: "deployment-failure", At: at}}}}
 	fresh := relayState{DeploymentFailures: map[string]time.Time{"other": at}, Queue: map[string][]relayMsg{"other": {{OnceID: "other", At: at}}}}
-	merged := mergeRelayStateDelta(base, target, fresh)
+	merged := mergeRelayStateDelta(base, target, fresh, nil)
 	if len(merged.DeploymentFailures) != 2 || len(merged.Queue["supervisor"]) != 1 || len(merged.Queue["other"]) != 1 {
 		t.Fatalf("lost concurrent admission: %+v", merged)
 	}

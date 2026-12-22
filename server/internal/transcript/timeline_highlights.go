@@ -634,7 +634,7 @@ func evaluateTurnHighlights(turn []highlightEvent, origin string, pendingSet, st
 			hasDecision = true
 		}
 		switch use.supervisionTool {
-		case "notify_user", "ask_user":
+		case "notify_user", "ask_user", "urgent_call":
 			promoted = true
 		case "supervision_finish":
 			switch res.supervisionFinishVis {
@@ -645,7 +645,7 @@ func evaluateTurnHighlights(turn []highlightEvent, origin string, pendingSet, st
 			}
 		case "task_review":
 			internalAccepted := use.taskReviewVerdict == "accepted" && !use.taskReviewUserCheck && res.taskReviewBackground
-			if !internalAccepted && use.taskReviewVerdict == "needs_user" {
+			if !internalAccepted && (use.taskReviewVerdict == "accepted" || use.taskReviewVerdict == "needs_user") {
 				promoted = true
 			}
 		}

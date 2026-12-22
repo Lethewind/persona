@@ -205,6 +205,7 @@ RUNTIME_PATH_SPECS = (
     RuntimePathSpec("agent-sandbox.on", "excluded", False, False, "node_sandbox_switch", "Local Agent sandbox opt-in belongs to the computer."),
     RuntimePathSpec("agent-sandbox-status.json", "excluded", False, False, "node_sandbox_status", "Node-local Agent sandbox status for running sessions."),
     RuntimePathSpec("agent-dirs-blocked.json", "excluded", False, False, "node_blocked_dirs", "Local policy for which Agent directories the Node exposes."),
+    RuntimePathSpec("fold-grants.json", "excluded", False, False, "node_fold_grants", "Node-local per-session grant cache for non-sensitive folded MCP tool calls."),
     RuntimePathSpec("herdr-sessions-blocked.json", "excluded", False, False, "node_blocked_sessions", "Local policy for which terminal sessions the Node exposes."),
     RuntimePathSpec("net-expose.json", "excluded", False, False, "node_net_expose", "Local policy for which loopback ports the user's other computers may reach through a tunnel."),
     RuntimePathSpec("claude-code-plugin/", "excluded", False, False, "claude_code_plugin", "Persona Link's local Claude Code marketplace and installation."),

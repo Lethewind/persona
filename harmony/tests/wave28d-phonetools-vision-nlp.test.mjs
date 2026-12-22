@@ -790,8 +790,14 @@ test('4-locale parity & zero collisions for phonetools_vision_nlp.json and ArkUI
   const overlayHostEts = readEts('components/ShellOverlayHost.ets');
   assert.match(indexEts, /ShellOverlayHost\(/);
   assert.match(overlayHostEts, /ClipboardOfferBanner/);
-  assert.match(indexEts, /DocumentScanner/);
-  assert.match(indexEts, /Column\(\)\.width\(0\)\.height\(0\)\.bindSheet\(\$\$this\.docScanSheetOpen/);
+  const sheets = readEts('components/ShellTransientSheets.ets');
+  assert.match(indexEts, /this\.sheets\.registerDocumentScanner\(\)/);
+  assert.match(indexEts, /this\.sheets\.unregisterDocumentScanner\(\)/);
+  assert.match(sheets, /documentScanBridge\.registerInteractiveScanner\(this\.docScanHandler,/);
+  assert.match(sheets, /documentScanBridge\.clearInteractiveScanner\(this\.docScanHandler\)/);
+  assert.match(indexEts, /ForEach\(\[this\.sheets\.docScanGeneration\], \(generation: number\) => \{\s*Column\(\)\.width\(0\)\.height\(0\)\.bindSheet\(this\.sheets\.docScanSheetOpen, this\.docScannerSheet\(generation\)/);
+  assert.match(indexEts, /IndexDocScannerModal\(\{\s*docScanType: this\.sheets\.docScanType,\s*docScanMaxPages: this\.sheets\.docScanMaxPages,\s*scanGeneration: generation,\s*onFinish:[^\n]*this\.sheets\.finishDocScan\(uris, expectedGen\)/);
+  assert.match(readEts('pages/IndexSheetHosts.ets'), /DocumentScanner\(\{\s*scannerConfig: buildIndexDocScannerConfig\(this\.docScanType, this\.docScanMaxPages\)/);
   const hasChainedBindSheet = (src) => {
     let idx = 0;
     while ((idx = src.indexOf('.bindSheet(', idx)) !== -1) {
@@ -810,6 +816,7 @@ test('4-locale parity & zero collisions for phonetools_vision_nlp.json and ArkUI
     return false;
   };
   assert.equal(hasChainedBindSheet(indexEts), false, 'no chained .bindSheet() calls in Index.ets');
+  assert.equal(hasChainedBindSheet(sheets), false, 'no chained .bindSheet() calls in ShellTransientSheets.ets');
 
   const mapsCard = readEts('components/MapsRouteCard.ets');
   assert.ok(!/\.bindSheet\([\s\S]{0,400}\)\s*\.bindSheet\(/.test(mapsCard));

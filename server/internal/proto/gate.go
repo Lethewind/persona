@@ -45,15 +45,37 @@ type CommandGateRule struct {
 	Reason      string            `json:"reason,omitempty"`
 }
 
+// CommandGateMode controls how strictly the assistant's Bash command gate intervenes on owner sessions.
+// The zero value ("") behaves identically to CommandGateModeDefault.
+type CommandGateMode string
+
+const (
+	CommandGateModeDefault        CommandGateMode = "default"
+	CommandGateModeConnectorsOnly CommandGateMode = "connectors_only"
+	CommandGateModeOff            CommandGateMode = "off"
+)
+
+// Valid reports whether m is a supported non-empty CommandGateMode value.
+func (m CommandGateMode) Valid() bool {
+	switch m {
+	case CommandGateModeDefault, CommandGateModeConnectorsOnly, CommandGateModeOff:
+		return true
+	default:
+		return false
+	}
+}
+
 // CommandGatePolicy holds opt-in, file-only operator overrides for the assistant's Bash command gate.
-// Every flag defaults to false and Rules defaults to empty (strictest behavior). Hard redlines (outward writes,
-// credential paths, explicit deny/confirm connector rules, and Inbox mutation/outbound boundaries) are never
-// relaxed by custom allow rules. (Full access itself lets an owner's local, non-Inbox conversation through without
-// cards, #25228; explicit custom deny/confirm entries in Rules still take precedence over Full access.)
+// Every flag defaults to false, Mode defaults to "" (same as "default"), TrustedCLIs defaults to empty,
+// and Rules defaults to empty (strictest behavior). Hard redlines (credential paths, explicit deny/confirm
+// connector rules, guest/plan boundaries, and Inbox mutation/outbound boundaries) are never relaxed.
 type CommandGatePolicy struct {
-	AllowLocalDownloadPaths     bool `json:"allow_local_download_paths,omitempty"`
-	RelaxNonGatedBypassScripts  bool `json:"relax_non_gated_bypass_scripts,omitempty"`
-	AllowInboxLocalReadOnlyBash bool `json:"allow_inbox_local_readonly_bash,omitempty"`
+	Mode                        CommandGateMode `json:"mode,omitempty"`
+	AllowLocalDownloadPaths     bool            `json:"allow_local_download_paths,omitempty"`
+	RelaxNonGatedBypassScripts  bool            `json:"relax_non_gated_bypass_scripts,omitempty"`
+	AllowInboxLocalReadOnlyBash bool            `json:"allow_inbox_local_readonly_bash,omitempty"`
+	UnattendedFullAccess        bool            `json:"unattended_full_access,omitempty"`
+	TrustedCLIs                 []string        `json:"trusted_clis,omitempty"`
 	// Rules are ordered operator-defined rules for local Bash commands in owner, local, non-space, non-remote,
 	// non-guest, non-Inbox Assistant conversations. Omitted on the wire when empty.
 	Rules []CommandGateRule `json:"rules,omitempty"`

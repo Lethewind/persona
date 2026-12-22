@@ -1,0 +1,180 @@
+[
+  {
+    "id": "i-5ce0fce3d2",
+    "facet": "interaction",
+    "grain": "action",
+    "text": "Before merging a change, the assistant must show the rollback plan first.",
+    "situation": "A change is ready to merge",
+    "choice": "Show the rollback plan and wait for approval before merging",
+    "domain": "work",
+    "tagged": true,
+    "scopes": [
+      {
+        "kind": "global"
+      }
+    ],
+    "impact": {
+      "moment": "every_turn",
+      "action": "Show the rollback plan before merging"
+    },
+    "evidence": [
+      {
+        "source": "S1",
+        "ref": "chats/persona-synth-replay20",
+        "day": "2026-12-06",
+        "n": 1,
+        "speaker": "我",
+        "who": "self",
+        "role": "user",
+        "quote": "show me the rollback plan first",
+        "session_class": "direct_human",
+        "authority": "direct_self_statement",
+        "workspace": "synth-ws",
+        "space": "synth-space"
+      }
+    ],
+    "first": "2026-12-06",
+    "last": "2026-12-06",
+    "count": 1,
+    "chances": 1,
+    "sessions": 1,
+    "active_days": [
+      "2026-12-06"
+    ],
+    "kinds": [
+      "S1"
+    ],
+    "status": "candidate",
+    "origin": "behavior",
+    "origin_version": "daily/20@rules/5",
+    "updated": "2026-12-06T10:00:00Z",
+    "clock": "guardrail",
+    "ledger_ref": "lr-6f71d8fb81",
+    "observed_scene_types": [
+      "assistant_chat"
+    ],
+    "observed_user_weeks": [
+      "2026-W49"
+    ]
+  },
+  {
+    "id": "w-ec7a949690",
+    "facet": "world",
+    "grain": "action",
+    "type": "status",
+    "text": "ProjectAlpha is in staging freeze until Friday.",
+    "subject": "project:px",
+    "single_source": true,
+    "domain": "work",
+    "tagged": true,
+    "origin_space": "synth-space",
+    "scopes": [
+      {
+        "kind": "global"
+      }
+    ],
+    "impact": {
+      "moment": "report",
+      "action": "Mention the ProjectAlpha staging freeze when reporting release status"
+    },
+    "evidence": [
+      {
+        "source": "S1",
+        "ref": "chats/persona-synth-replay20",
+        "day": "2026-12-06",
+        "n": 2,
+        "speaker": "我",
+        "who": "self",
+        "role": "user",
+        "quote": "ProjectAlpha is in staging freeze until Friday.",
+        "session_class": "direct_human",
+        "authority": "direct_self_statement",
+        "workspace": "synth-ws",
+        "space": "synth-space"
+      }
+    ],
+    "first": "2026-12-06",
+    "last": "2026-12-06",
+    "count": 1,
+    "chances": 1,
+    "sessions": 1,
+    "active_days": [
+      "2026-12-06"
+    ],
+    "kinds": [
+      "S1"
+    ],
+    "status": "candidate",
+    "origin": "behavior",
+    "origin_version": "daily/20@rules/5",
+    "updated": "2026-12-06T10:00:00Z",
+    "clock": "ephemeral",
+    "observed_scene_types": [
+      "assistant_chat"
+    ],
+    "observed_user_weeks": [
+      "2026-W49"
+    ]
+  },
+  {
+    "id": "w-faa61ee096",
+    "facet": "world",
+    "grain": "class",
+    "type": "depends_on",
+    "text": "ProjectAlpha depends on ServiceBeta",
+    "subject": "project:px",
+    "predicate": "depends_on",
+    "target": "project:py",
+    "single_source": true,
+    "domain": "work",
+    "scopes": [
+      {
+        "kind": "global"
+      }
+    ],
+    "impact": {
+      "moment": "kb_lookup",
+      "action": "depends on",
+      "object": "ProjectAlpha"
+    },
+    "evidence": [
+      {
+        "source": "S1",
+        "ref": "chats/persona-synth-replay20",
+        "day": "2026-12-06",
+        "n": 3,
+        "speaker": "我",
+        "who": "self",
+        "role": "user",
+        "quote": "ProjectAlpha depends on ServiceBeta for nightly builds.",
+        "session_class": "direct_human",
+        "authority": "direct_self_statement",
+        "workspace": "synth-ws",
+        "space": "synth-space"
+      }
+    ],
+    "first": "2026-12-06",
+    "last": "2026-12-06",
+    "count": 1,
+    "chances": 1,
+    "sessions": 1,
+    "active_days": [
+      "2026-12-06"
+    ],
+    "kinds": [
+      "S1"
+    ],
+    "status": "candidate",
+    "valid_from": "2026-12-06",
+    "origin": "behavior",
+    "origin_version": "daily/20@rules/5",
+    "updated": "2026-12-06T10:00:00Z",
+    "clock": "declaration",
+    "observed_scene_types": [
+      "assistant_chat"
+    ],
+    "observed_user_weeks": [
+      "2026-W49"
+    ]
+  }
+]

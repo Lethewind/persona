@@ -47,6 +47,7 @@ const (
 // the launcher, model and effort the app picked for this start) and, when asked, its tab's name. A resumed session
 // keeps what it runs on (the node knows). A model configuration that cannot run is the app's to hear (bad_request).
 func (s *Service) AgentStartParams(ctx context.Context, p AgentStartParams) (map[string]any, error) {
+	larkxComponent(s).OwnerStarting(p) // an app's start, under way until the hub reports its end (larkxdm/visitor_starts.go)
 	if p.Params == nil || p.Plan != nil {
 		p.Params = map[string]any{}
 	}

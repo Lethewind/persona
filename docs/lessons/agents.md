@@ -803,6 +803,11 @@ may legitimately repeat an earlier answer, so retirement follows the landed stre
   in-person decision (P0). A blocked status that asks nothing must therefore be recognized and get no card. Claude Code's usage-limit wait
   (`Usage limit reached · … Continuing automatically at <time>` / `Continuing shortly`, below the input box) rang phones at every
   5-hour reset until `screen.LimitAutoContinue` recognized it (#29724).
+- A Codex terminal can be waiting for input before its app-server has a turn (#36594). A history scan gap can
+  hide that terminal. Ending its card also closes the channel message and releases the notification guard, so
+  recreating the same dialog with a new creation time rings again. Keep the occurrence through short gaps.
+  Handing a card back sends no keys and cannot confirm an interrupt. Set the startup update override only for
+  explicit remote terminals because a config flag on plain local Codex changes shared daemon selection.
 - A Codex thread can have a live pane and an app-server write lease (#21618). After checking the lease epoch, send
   terminal keys and close to the session's verified pane. If a screen answer returns `codex_read_only`, record the
   failed delivery and suppress the same dialog as a hand-back to the computer.
@@ -1122,9 +1127,13 @@ Measured with `claude plugin … --json` in throwaway `CLAUDE_CONFIG_DIR`s while
   `claude plugin list --json` plus `claude plugin marketplace list --json` showing that plugin on at the bundled
   version from the node's own folder, whose files are compared with the bundle. The screen is read again right before
   the key goes, so a dialog that changed in between is not answered.
-- The free-text field trap: the question picker's parser reads the choice above "Chat about this" as
-  AskUserQuestion's free-text field with typed text in it (`screen.typedOption`), so "Turn it on" arrives as
-  `Kind: type_something, Text: "Turn it on"` rather than as its label. Matching on the label alone never fired.
+- The free-text field trap: the question picker's parser used to read the choice above "Chat about this" as
+  AskUserQuestion's free-text field with typed text in it by its place alone, so "Turn it on" arrived as
+  `Kind: type_something, Text: "Turn it on"` and the card offered it as a row to type into (#38023). Claude Code asks
+  its own questions with the same picker and no field, so `screen.freeText` now takes that place for the field only
+  when it is labelled "Type something" or the dialog shows it has one (check boxes, the tab bar, the "ctrl+g to edit
+  in Vim" hint). Not captured yet: a one-question, single-choice field with typed text and the cursor elsewhere. If
+  Claude Code shows no hint there, that text reads as a choice, since nothing else on the screen tells it from one.
 
 ## A plugin update reaches only sessions that start again; the inbox can lose a message silently (2026-11-22)
 

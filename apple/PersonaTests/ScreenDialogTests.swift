@@ -82,6 +82,45 @@ struct ScreenDialogTests {
         #expect(d.options.allSatisfy { $0.detail == nil })
     }
 
+    /// Claude Code's own question about a plugin uses AskUserQuestion's picker with no free-text field: its last
+    /// choice stays a choice. A choice of the agent's only named like the field or the chat row stays one too (#38023).
+    @Test func readsTheFreeTextFieldOnlyWhereClaudeCodeDrawsIt() throws {
+        let plugin = """
+        ───────────────────────────────────────────────────────────────
+         ☐ Plugins
+
+        │ Turn on the plugin persona@persona?
+        │ It was installed while this session was open. Turning it on
+        │ also updates helper@example-plugins. This reloads your
+        │ plugins, as /reload-plugins does.
+
+        ❯ 1. Not now
+          2. Turn it on
+        ───────────────────────────────────────────────────────────────
+          3. Chat about this
+
+        Enter to select · ↑/↓ to navigate · Esc to cancel
+        """
+        let p = try #require(ScreenParser.dialog(plugin))
+        #expect(p.header == "Plugins")
+        #expect(p.options.map(\.label) == ["Not now", "Turn it on", "Chat about this"])
+        #expect(p.options.map(\.kind) == [.plain, .plain, .chat])
+        let lookalike = """
+        ────────────────────────────────────────────────
+         ☐ 环境
+
+        示例：先发哪个环境？
+
+        ❯ 1. Type something
+          2. Chat about this first
+          3. Type something.
+        ────────────────────────────────────────────────
+          4. Chat about this
+        """
+        let l = try #require(ScreenParser.dialog(lookalike))
+        #expect(l.options.map(\.kind) == [.plain, .plain, .typeSomething, .chat])
+    }
+
     @Test func noDialogWithoutNumberedOptions() {
         #expect(ScreenParser.dialog("> hello\n  some output") == nil)
     }

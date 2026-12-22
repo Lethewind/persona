@@ -239,6 +239,48 @@ func TestWrappedSupervisionTimelineHighlights(t *testing.T) {
 	}
 }
 
+func TestSupervisionPromotionMatchesSupervisionUserAction(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		tool    string
+		input   string
+		result  string
+		visible bool
+	}{
+		{"urgent call", "mcp__persona__urgent_call", `{}`, "Urgent alert sent.", true},
+		{"accepted review plain text", "mcp__persona__task_review", `{"verdict":"accepted"}`, "Accepted.", true},
+		{"accepted review user_check", "mcp__persona__task_review", `{"verdict":"accepted","user_check":true}`, `{"background":true,"message":"Accepted."}`, true},
+		{"internal accepted review", "mcp__persona__task_review", `{"verdict":"accepted"}`, `{"background":true,"message":"Accepted."}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			items := []proto.Item{
+				{ID: "wake", Seq: 1, Role: "user", Kind: proto.KindText, Text: "Check the work.", Source: &proto.MessageSource{Kind: proto.SourceSupervision}},
+				{Seq: 2, Role: "assistant", Kind: proto.KindToolUse, ToolUseID: "call", ToolName: tc.tool, ToolInput: json.RawMessage(tc.input)},
+				{Seq: 3, Role: "user", Kind: proto.KindToolResult, ToolUseID: "call", Text: tc.result},
+				{Seq: 4, Role: "assistant", Kind: proto.KindToolUse, ToolUseID: "finish", ToolName: "supervision_finish"},
+				{Seq: 5, Role: "user", Kind: proto.KindToolResult, ToolUseID: "finish", Text: `{"visibility":"silent"}`},
+			}
+			got := UserInputPositionsWithHighlights(items, true, nil, []string{"wake"})
+			compact := NewCompactHighlightIndex(nil, []string{"wake"})
+			compact.Add(items[:2])
+			compact.Add(items[2:])
+			if indexed := compact.Index("history").Inputs; !slices.EqualFunc(indexed, got, proto.UserInputPosition.Equal) {
+				t.Fatalf("streaming highlights = %+v, want %+v", indexed, got)
+			}
+			if !tc.visible {
+				if len(got) != 0 {
+					t.Fatalf("internal round must stay hidden: %+v", got)
+				}
+				return
+			}
+			want := []string{proto.MarkStarred}
+			if len(got) != 1 || !reflect.DeepEqual(got[0].Marks, want) {
+				t.Fatalf("highlights = %+v, want one promoted turn with %v", got, want)
+			}
+		})
+	}
+}
+
 func TestTranscriptTimelineHighlightsOwnerOnlyDecisions(t *testing.T) {
 	cases := []struct {
 		name     string

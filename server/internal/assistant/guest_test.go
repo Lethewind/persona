@@ -226,8 +226,8 @@ func TestGuestConversationTools(t *testing.T) {
 	if res := call("unknown", "lark_chats", true); !res.IsError {
 		t.Error("an unknown guest called a tool")
 	}
-	if !slices.Equal(ext.called, []string{"lark_agent_reply"}) {
-		t.Fatalf("the extensions ran %v", ext.called)
+	if !slices.Equal(ext.Called, []string{"lark_agent_reply"}) {
+		t.Fatalf("the extensions ran %v", ext.Called)
 	}
 	if res := call("o1", "lark_chats", false); res.IsError {
 		t.Fatalf("an ordinary conversation's call: %+v", res)

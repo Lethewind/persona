@@ -280,6 +280,29 @@ func (d *DB) PutSetting(ctx context.Context, key string, v any) error {
 	return err
 }
 
+// PutDispatchWriterSetting writes a manager setting only when the context carries the
+// dispatch writer fence, checking the run in the same transaction as the write. It is
+// a manager-side write path; the generic hub-reachable PutSetting stays free of the
+// dispatch table graph so the hub store guard keeps its table ownership boundary.
+func (d *DB) PutDispatchWriterSetting(ctx context.Context, key string, v any) error {
+	w, ok := ctx.Value(dispatchWriter{}).(dispatchWriter)
+	if !ok || key != TodoStagesKey {
+		return d.PutSetting(ctx, key, v)
+	}
+	raw, err := marshalSettingJSONB(key, v)
+	if err != nil {
+		return err
+	}
+	return d.Transaction(ctx, func(tx pgx.Tx) error {
+		if err := checkDispatchWriter(ctx, tx, w.todo, w.machine, w.session); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `INSERT INTO `+d.settingsTable()+` (key, value, updated_at) VALUES ($1, $2, now())
+			ON CONFLICT (key) DO UPDATE SET value = $2, updated_at = now()`, key, raw)
+		return err
+	})
+}
+
 // UpdateSetting edits the current value under a row lock, including on the
 // first write. edit receives nil for a missing key and returns nil to leave
 // the value alone. It must do no I/O. Only a successful commit returns a value.

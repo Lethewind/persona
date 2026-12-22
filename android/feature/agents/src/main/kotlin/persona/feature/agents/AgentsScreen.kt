@@ -627,6 +627,7 @@ internal fun AgentsScreen(
                                     onOpen = { requestDetail = entry.request },
                                     onAnswer = model::answer,
                                     approvable = entry.owner?.canAnswerInteraction(entry.request) ?: true,
+                                    onInterrupt = model::interruptQueuedAnswer,
                                 )
                             }
                         }
@@ -652,7 +653,8 @@ internal fun AgentsScreen(
                         } else items(row.cards, key = { "request:${it.id}" }) { request ->
                             RequestCard(request, names[request.machineId], metadata, now, reachable(request),
                                 delivery[request.id], { requestDetail = request }, model::answer,
-                                space = owner?.spaceName?.takeIf { it.isNotBlank() }, approvable = owner?.canAnswerInteraction(request) ?: true)
+                                space = owner?.spaceName?.takeIf { it.isNotBlank() }, approvable = owner?.canAnswerInteraction(request) ?: true,
+                                onInterrupt = model::interruptQueuedAnswer)
                         }
                     }
                 }

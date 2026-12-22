@@ -442,10 +442,13 @@
     try {
       const img = await loadImage(dataUrl);
       const dpr = globalThis.devicePixelRatio || 1;
-      const sx = Math.max(0, Math.round(rect.x * dpr));
-      const sy = Math.max(0, Math.round(rect.y * dpr));
-      const sw = Math.min(img.width - sx, Math.max(1, Math.round(rect.width * dpr)));
-      const sh = Math.min(img.height - sy, Math.max(1, Math.round(rect.height * dpr)));
+      const sx = Math.max(0, Math.min(img.width, Math.round(rect.x * dpr)));
+      const sy = Math.max(0, Math.min(img.height, Math.round(rect.y * dpr)));
+      const ex = Math.max(0, Math.min(img.width, Math.round((rect.x + rect.width) * dpr)));
+      const ey = Math.max(0, Math.min(img.height, Math.round((rect.y + rect.height) * dpr)));
+      const sw = ex - sx;
+      const sh = ey - sy;
+      if (sw <= 0 || sh <= 0) return null;
       const canvas = document.createElement("canvas");
       canvas.width = sw;
       canvas.height = sh;

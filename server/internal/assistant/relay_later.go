@@ -16,6 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 	kitoutcome "github.com/nwverse/persona/server/internal/domainkit/outcome"
 	"github.com/nwverse/persona/server/internal/prompts"
+	"github.com/nwverse/persona/server/internal/textfmt"
 )
 
 // relayLaterSend is the quiet context reserved before the first node write under a delivery ID (an assistant.send
@@ -55,7 +56,7 @@ func (s *Service) relayLaterWriteCtx() (context.Context, context.CancelFunc) {
 }
 
 func encodeRelayLaterRow(to string, msg relayMsg, legacyKey string) (db.RelayLaterRow, error) {
-	return keptwatch.EncodeLaterRow(msg.laterID, to, msg.Tool, msg.OnceID, msg.DeferredWake,
+	return keptwatch.EncodeLaterRow(msg.LaterID, to, msg.Tool, msg.OnceID, msg.DeferredWake,
 		msg.QueuedAt, msg.LookBy, msg.LookByTold, legacyKey, msg)
 }
 
@@ -64,12 +65,12 @@ func decodeRelayLaterRow(r db.RelayLaterRow) (relayMsg, error) {
 	if err := json.Unmarshal(r.Payload, &m); err != nil {
 		return relayMsg{}, err
 	}
-	m.laterID, m.DeferredWake, m.LookBy, m.LookByTold = r.ID, r.DeferredWake, r.LookBy, r.LookByTold
+	m.LaterID, m.DeferredWake, m.LookBy, m.LookByTold = r.ID, r.DeferredWake, r.LookBy, r.LookByTold
 	return m, nil
 }
 
 func relayMsgQueuedAt(m relayMsg) time.Time       { return m.QueuedAt }
-func relayMsgLaterID(m relayMsg) int64            { return m.laterID }
+func relayMsgLaterID(m relayMsg) int64            { return m.LaterID }
 func relayMsgOnceID(m relayMsg) string            { return m.OnceID }
 func relayMsgTool(m relayMsg) string              { return m.Tool }
 func relayLaterSendAt(c relayLaterSend) time.Time { return c.At }
@@ -219,8 +220,8 @@ func (s *Service) keepRelayLaterWithStatus(to string, msg relayMsg, now time.Tim
 		b.st.Later = map[string][]relayMsg{}
 	}
 	q := b.st.Later[to]
-	if msg.Tool == prFollowupTool && msg.OnceID != "" && slices.ContainsFunc(q, func(old relayMsg) bool {
-		return old.Tool == msg.Tool && old.OnceID == msg.OnceID
+	if msg.Tool != externalQuietTool && (msg.Tool != cardRelayRefusal || !keptwatch.IsSupervisionUnconfirmedOnceID(msg.OnceID)) && msg.OnceID != "" && slices.ContainsFunc(q, func(old relayMsg) bool {
+		return old.Tool == msg.Tool && old.OnceID == msg.OnceID && (msg.Tool == prFollowupTool || old.Text == msg.Text && old.Signals == msg.Signals)
 	}) {
 		s.deleteRelayLaterBestEffortLocked(ls, expiredIDs, nil, noted)
 		return len(q), now.Add(relayLaterKeep), true, nil
@@ -274,7 +275,7 @@ func (s *Service) keepRelayLaterWithStatus(to string, msg relayMsg, now time.Tim
 			b.loaded = false
 			return 0, time.Time{}, false, errRelayLaterUnavailable
 		}
-		next[len(next)-1].laterID = id
+		next[len(next)-1].LaterID = id
 		b.st.Later[to] = next
 		if noted {
 			s.saveRelayBestEffortLocked()
@@ -701,7 +702,7 @@ func (s *Service) budgetQuietRelays(ctx context.Context, machine, session, once 
 	instruction, _, _ := strings.Cut(rest, "\n")
 	event := systemEvent{budget: eventFYIBytes, key: once, title: "Quiet conversation relays", source: "conversations",
 		status: "fyi", payload: text}
-	frame := len(head) + len(instruction) + len(closing) + 2 + len(eventSummaryJSON(strings.Repeat("0", eventIDLen), event, ""))
+	frame := len(head) + len(instruction) + len(closing) + 2 + len(textfmt.SystemEventJSON(strings.Repeat("0", eventIDLen), textfmt.NewSystemEvent(event.key, event.title, event.source, event.status, event.link, event.payload, event.excerpt, event.excerptBytes), ""))
 	event.excerptBytes = max(eventFYIBytes-frame, eventExcerptBytes)
 	event.excerpt = relayfold.Index(relayLaterItems(carry.Items, s.location(ctx)), answerLanguage(s.hello(ctx).Locale), event.excerptBytes)
 	body, err := s.budgetSystemEvent(ctx, machine, session, event)
@@ -780,7 +781,7 @@ func (s *Service) sweepKeptRelays(ctx context.Context, now time.Time) {
 			if m := &q[i]; keptwatch.ShouldNotifyUnread(m.Tool, m.From, m.NoWake, m.LookBy, m.LookByTold, now) {
 				m.LookByTold = true
 				due = append(due, keptwatch.NewNote(keptwatch.Unread, to, m.From, m.FromTitle, m.At, m.LookBy, "", m.Text))
-				if ls != nil && m.laterID > 0 {
+				if ls != nil && m.LaterID > 0 {
 					if row, err := encodeRelayLaterRow(to, *m, ""); err == nil {
 						updatedRows = append(updatedRows, row)
 					}

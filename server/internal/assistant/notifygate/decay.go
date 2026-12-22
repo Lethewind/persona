@@ -83,6 +83,7 @@ func (s decayEventStore) DeleteBefore(ctx context.Context, cutoff time.Time) (in
 	}
 	var removed int64
 	_, err := updater.UpdateSetting(ctx, decayEventsSetting, func(raw json.RawMessage) (json.RawMessage, error) {
+		removed = 0
 		events, err := decodeDecayEvents(raw)
 		if err != nil {
 			return nil, err
@@ -100,7 +101,10 @@ func (s decayEventStore) DeleteBefore(ctx context.Context, cutoff time.Time) (in
 		}
 		return json.Marshal(kept)
 	})
-	return removed, err
+	if err != nil {
+		return 0, err
+	}
+	return removed, nil
 }
 
 func decodeDecayEvents(raw json.RawMessage) ([]assistantwire.AttentionDecayEvent, error) {

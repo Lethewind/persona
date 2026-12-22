@@ -86,7 +86,7 @@ export class LocalVoiceBargeIn {
     this.secondMs = 0;
   }
 
-  private isVoice(rms: number, ms: number): boolean {
+  isVoice(rms: number, ms: number): boolean {
     const level = Number.isFinite(rms) && rms > 0 ? rms : 0;
     if (this.lows.length === 0 || this.secondMs >= 1000) {
       this.lows.push(level);

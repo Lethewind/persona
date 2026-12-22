@@ -88,25 +88,17 @@ globalThis.__w35aSdk = sdkMock;
 
 const {
   buildPushKitDiagnosticsSnapshot,
-  computePushKitTokenFingerprint,
   maskPushKitToken,
   normalizePushKitStatus
 } = await import('../entry/src/main/ets/core/PushKitDiagnostics.ts');
 
 const { NativePushKit } = await import('../entry/src/main/ets/platform/NativePushKit.ets');
 
-test('1. PushKitDiagnostics pure core masks tokens and builds non-reversible FNV-1a fingerprints', () => {
+test('1. PushKitDiagnostics masks tokens without distinguishing equal-length values', () => {
   assert.equal(maskPushKitToken(''), '');
-  assert.equal(maskPushKitToken('ab'), '**');
-  assert.equal(maskPushKitToken('abcd1234'), 'ab...34');
-  assert.equal(maskPushKitToken('A1B2C3MNO9W9X0'), 'A1B2C3...W9X0');
-
-  const fpA = computePushKitTokenFingerprint('A1B2C3MNO9W9X0');
-  const fpB = computePushKitTokenFingerprint('A1B2C3MNO9W9X1');
-  assert.match(fpA, /^[0-9a-f]{8}$/);
-  assert.match(fpB, /^[0-9a-f]{8}$/);
-  assert.notEqual(fpA, fpB);
-  assert.equal(computePushKitTokenFingerprint(''), '');
+  assert.equal(maskPushKitToken('ab'), '[redacted]');
+  assert.equal(maskPushKitToken('abcd1234'), '[redacted]');
+  assert.equal(maskPushKitToken('A1B2C3MNO9W9X0'), '[redacted]');
 
   const idleSnap = buildPushKitDiagnosticsSnapshot({ status: 'idle', registered: false, token: '' });
   assert.equal(idleSnap.status, 'idle');
@@ -125,9 +117,11 @@ test('1. PushKitDiagnostics pure core masks tokens and builds non-reversible FNV
   assert.equal(readySnap.status, 'token_ready');
   assert.equal(readySnap.hasToken, true);
   assert.equal(readySnap.registered, false);
-  assert.equal(readySnap.maskedToken, 'A1B2C3...W9X0');
+  assert.equal(readySnap.maskedToken, '[redacted]');
   assert.equal(readySnap.tokenLength, 14);
-  assert.equal(readySnap.tokenFingerprint, fpA);
+  assert.deepEqual(readySnap, buildPushKitDiagnosticsSnapshot({
+    registered: false, token: 'A1B2C3MNO9W9X1', lastCheckedAtMs: 12345, messageCount: 3
+  }));
   assert.equal(readySnap.lastCheckedAtMs, 12345);
   assert.equal(readySnap.messageCount, 3);
 
@@ -149,7 +143,7 @@ test('1. PushKitDiagnostics pure core masks tokens and builds non-reversible FNV
   assert.equal(mismatchedSnap.registered, false);
 });
 
-test('2. NativePushKit.inspectToken() reads locally on-demand, preserves registered state on transient offline failure, and syncs rotation', async () => {
+test('2. NativePushKit.inspectToken() reads locally on-demand, preserves registered state on transient offline failure, and reports rotation without rebinding', async () => {
   sdkMock.token = 'A1B2C3D4E5F6G7H8I9J0W9X0';
   sdkMock.shouldThrow = false;
   sdkMock.getTokenCalls = 0;
@@ -194,7 +188,7 @@ test('2. NativePushKit.inspectToken() reads locally on-demand, preserves registe
   assert.equal(registrationEvents.length, 1);
   assert.equal(push.registered, true);
 
-  // Rotated token on device during inspectToken() notifies onRegistrationChange(false, next) without calling registerToken
+  // Diagnostics report the observed token without touching the active registration.
   sdkMock.token = 'Z9Y8X7W6V5U4T3S2R1Q0K9L0';
   const callsBeforeInspect = hubRegisterCalls;
   const inspected = await push.inspectToken();
@@ -202,17 +196,18 @@ test('2. NativePushKit.inspectToken() reads locally on-demand, preserves registe
   assert.equal(hubRegisterCalls, callsBeforeInspect, 'inspectToken must NEVER send token to Hub');
   assert.equal(sdkMock.hilogCalls.length, 0, 'inspectToken must NEVER log raw tokens to hilog');
   assert.equal(inspected.hasToken, true);
-  assert.equal(inspected.maskedToken, 'Z9Y8X7...K9L0');
+  assert.equal(inspected.maskedToken, '[redacted]');
   assert.equal(inspected.status, 'token_ready');
   assert.equal(inspected.registered, false);
-  assert.deepEqual(registrationEvents.at(-1), { registered: false, token: 'Z9Y8X7W6V5U4T3S2R1Q0K9L0' });
+  assert.equal(registrationEvents.length, 1);
+  assert.equal(push.isRegisteredForHub(''), true);
+  assert.equal(push.token, 'A1B2C3D4E5F6G7H8I9J0W9X0');
   assert.equal(push.getTokenForCopy(), 'Z9Y8X7W6V5U4T3S2R1Q0K9L0');
 
   // Re-register with Hub, then verify same token preserves registered state
-  await push.registerWithHub(async () => {
-    hubRegisterCalls++;
-    return true;
-  });
+  assert.equal(await push.refreshToken(), true);
+  assert.equal(hubRegisterCalls, callsBeforeInspect + 1);
+  assert.deepEqual(registrationEvents.at(-1), { registered: true, token: sdkMock.token });
   const reInspected = await push.inspectToken();
   assert.equal(reInspected.status, 'registered');
   assert.equal(reInspected.registered, true);
@@ -224,7 +219,7 @@ test('2. NativePushKit.inspectToken() reads locally on-demand, preserves registe
   assert.equal(offlineThrowSnap.status, 'registered');
   assert.equal(offlineThrowSnap.registered, true);
   assert.equal(offlineThrowSnap.hasToken, true);
-  assert.equal(offlineThrowSnap.maskedToken, 'Z9Y8X7...K9L0');
+  assert.equal(offlineThrowSnap.maskedToken, '[redacted]');
   assert.equal(push.getTokenForCopy(), 'Z9Y8X7W6V5U4T3S2R1Q0K9L0');
   assert.equal(registrationEvents.length, eventsBeforeOffline);
 
@@ -267,7 +262,12 @@ test('3. SettingsPage & ClientModel PushKit Diagnostics obey privacy, a11y >=44v
   assert.ok(pushUiStart > 0 && pushUiEnd > pushUiStart);
   const pushUiBlock = settingsSrc.slice(pushUiStart, pushUiEnd);
   assert.match(pushUiBlock, /maskedToken/);
-  assert.match(pushUiBlock, /tokenFingerprint/);
+  assert.doesNotMatch(pushUiBlock, /fingerprint/i);
+  for (const locale of ['base', 'en_US', 'zh_CN', 'ja_JP']) {
+    const path = resolve(mainRoot, 'resources', locale, 'element/pushkit_diagnostics.json');
+    const preview = JSON.parse(readFileSync(path, 'utf8')).string.find(s => s.name === 'pushkit_diag_token_preview');
+    assert.deepEqual(preview.value.match(/\{\w+\}/g), ['{masked}', '{length}', '{messages}']);
+  }
   assert.doesNotMatch(pushUiBlock, /getPushKitTokenForCopy/);
 
   // Zero hilog calls in NativePushKit.ets or PushKitDiagnostics.ts

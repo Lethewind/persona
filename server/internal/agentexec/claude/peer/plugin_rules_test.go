@@ -94,3 +94,194 @@ func TestCCPluginCompactionRegistryRacesCleanly(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestPluginRegistryPolledClosesSupersededDoneOnPIDChange(t *testing.T) {
+	var r PluginRegistry
+	now := time.Unix(1_700_000_000, 0)
+	_, done1, _, _, _ := r.Polled("s1", 100, "1", "2", PluginCaps{Settings: true}, false, false, PluginEffort{}, now)
+	if done1 == nil {
+		t.Fatal("first poll did not return a done channel")
+	}
+	_, done2, _, _, _ := r.Polled("s1", 200, "1", "2", PluginCaps{Settings: true}, false, false, PluginEffort{}, now.Add(time.Second))
+	if done2 == nil {
+		t.Fatal("replacement poll did not return a done channel")
+	}
+	select {
+	case <-done1:
+	default:
+		t.Fatal("superseded poll done channel was not closed when a new PID replaced the session")
+	}
+	select {
+	case <-done2:
+		t.Fatal("active replacement poll done channel was unexpectedly closed")
+	default:
+	}
+}
+
+func TestPluginRegistryStatusClosesEvictedDone(t *testing.T) {
+	var r PluginRegistry
+	now := time.Unix(1_700_000_000, 0)
+	_, done1, _, _, _ := r.Polled("s1", 100, "1", "2", PluginCaps{}, false, false, PluginEffort{}, now)
+	if done1 == nil {
+		t.Fatal("poll did not return a done channel")
+	}
+	got := r.Status(map[string]int{})
+	if len(got) != 0 {
+		t.Fatalf("expected evicted session to be omitted from status, got %+v", got)
+	}
+	select {
+	case <-done1:
+	default:
+		t.Fatal("evicted session done channel was not closed by Status")
+	}
+}
+
+func TestPluginRegistryQueueSettingsDropsExpiredEntryBeforeMerge(t *testing.T) {
+	t.Run("queued partial update ignores expired model", func(t *testing.T) {
+		var r PluginRegistry
+		r.Queued = map[string]pluginQueuedSettings{
+			"s1": {
+				Settings: PluginSettings{ID: "stale", Model: "claude-opus-stale"},
+				At:       time.Now().Add(-PluginQueuedTTL - time.Second),
+			},
+		}
+		r.QueueSettings("s1", "", "high")
+		got, ok := r.QueuedSettingsForTest("s1")
+		if !ok {
+			t.Fatal("expected updated settings to be queued")
+		}
+		if got.Model != "" || got.Effort != "high" {
+			t.Fatalf("expired model resurrected: got %+v, want Model=\"\" Effort=\"high\"", got)
+		}
+	})
+
+	t.Run("live poll delivery ignores expired queued model", func(t *testing.T) {
+		var r PluginRegistry
+		now := time.Now()
+		poll, _, _, _, _ := r.Polled("s1", 100, "1", "2", PluginCaps{Settings: true}, false, false, PluginEffort{}, now)
+		r.Queued = map[string]pluginQueuedSettings{
+			"s1": {
+				Settings: PluginSettings{ID: "stale", Model: "claude-opus-stale"},
+				At:       now.Add(-PluginQueuedTTL - time.Second),
+			},
+		}
+		r.QueueSettings("s1", "", "low")
+		select {
+		case d := <-poll:
+			if d.Settings == nil || d.Settings.Model != "" || d.Settings.Effort != "low" {
+				t.Fatalf("unexpected live delivery: %+v", d.Settings)
+			}
+		default:
+			t.Fatal("expected immediate delivery to waiting settings-capable poll")
+		}
+	})
+
+	t.Run("fresh partial update preserves prior field", func(t *testing.T) {
+		var r PluginRegistry
+		r.Queued = map[string]pluginQueuedSettings{
+			"s1": {
+				Settings: PluginSettings{ID: "fresh", Model: "claude-opus-fresh"},
+				At:       time.Now(),
+			},
+		}
+		r.QueueSettings("s1", "", "high")
+		got, ok := r.QueuedSettingsForTest("s1")
+		if !ok || got.Model != "claude-opus-fresh" || got.Effort != "high" {
+			t.Fatalf("fresh queued setting lost during merge: got (%+v, %v)", got, ok)
+		}
+	})
+}
+
+func TestPluginRegistryMoveQueuedSettingsHonorsTTLMergesAndWakesPollingTarget(t *testing.T) {
+	t.Run("drops expired source without clobbering fresh target", func(t *testing.T) {
+		var r PluginRegistry
+		now := time.Now()
+		r.Queued = map[string]pluginQueuedSettings{
+			"old": {
+				Settings: PluginSettings{ID: "stale", Model: "claude-opus-stale"},
+				At:       now.Add(-PluginQueuedTTL - time.Second),
+			},
+			"new": {
+				Settings: PluginSettings{ID: "keep", Effort: "high"},
+				At:       now,
+			},
+		}
+		r.MoveQueuedSettings("old", "new")
+		if r.HasQueuedForTest("old") {
+			t.Fatal("expired source entry was not removed")
+		}
+		got, ok := r.QueuedSettingsForTest("new")
+		if !ok || got.Model != "" || got.Effort != "high" {
+			t.Fatalf("expired source corrupted fresh target: got (%+v, %v)", got, ok)
+		}
+	})
+
+	t.Run("merges fresh source and fresh target keeping newer field on conflict", func(t *testing.T) {
+		var r PluginRegistry
+		now := time.Now()
+		r.Queued = map[string]pluginQueuedSettings{
+			"old": {
+				Settings: PluginSettings{ID: "old-id", Model: "claude-opus-old", Effort: "medium"},
+				At:       now.Add(-10 * time.Second),
+			},
+			"new": {
+				Settings: PluginSettings{ID: "new-id", Model: "claude-opus-newer"},
+				At:       now,
+			},
+		}
+		r.MoveQueuedSettings("old", "new")
+		if r.HasQueuedForTest("old") {
+			t.Fatal("source entry remained queued")
+		}
+		got, ok := r.QueuedSettingsForTest("new")
+		if !ok || got.Model != "claude-opus-newer" || got.Effort != "medium" {
+			t.Fatalf("merged settings = (%+v, %v), want Model=\"claude-opus-newer\" Effort=\"medium\"", got, ok)
+		}
+	})
+
+	t.Run("wakes already polling settings-capable target immediately", func(t *testing.T) {
+		var r PluginRegistry
+		now := time.Now()
+		poll, _, _, _, _ := r.Polled("new", 200, "1", "2", PluginCaps{Settings: true}, false, false, PluginEffort{}, now)
+		r.Queued = map[string]pluginQueuedSettings{
+			"old": {
+				Settings: PluginSettings{ID: "move-id", Model: "claude-opus-migrated", Effort: "high"},
+				At:       now,
+			},
+		}
+		r.MoveQueuedSettings("old", "new")
+		if r.HasQueuedForTest("old") || r.HasQueuedForTest("new") {
+			t.Fatal("migrated settings should be cleared from queue after immediate delivery")
+		}
+		select {
+		case d := <-poll:
+			if d.Settings == nil || d.Settings.Model != "claude-opus-migrated" || d.Settings.Effort != "high" {
+				t.Fatalf("unexpected migrated delivery: %+v", d.Settings)
+			}
+		default:
+			t.Fatal("MoveQueuedSettings did not wake already-polling target session")
+		}
+	})
+
+	t.Run("keeps queued when polling target lacks settings capability", func(t *testing.T) {
+		var r PluginRegistry
+		now := time.Now()
+		poll, _, _, _, _ := r.Polled("new", 200, "1", "2", PluginCaps{Settings: false}, false, false, PluginEffort{}, now)
+		r.Queued = map[string]pluginQueuedSettings{
+			"old": {
+				Settings: PluginSettings{ID: "move-id", Model: "claude-opus-migrated"},
+				At:       now,
+			},
+		}
+		r.MoveQueuedSettings("old", "new")
+		select {
+		case d := <-poll:
+			t.Fatalf("delivered settings to non-settings-capable poll: %+v", d)
+		default:
+		}
+		got, ok := r.QueuedSettingsForTest("new")
+		if !ok || got.Model != "claude-opus-migrated" {
+			t.Fatalf("expected settings to remain queued on target, got (%+v, %v)", got, ok)
+		}
+	})
+}

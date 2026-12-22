@@ -66,13 +66,14 @@ func (e *Engine) projectPromptChatsContext(ctx context.Context, p *Project) []pr
 }
 
 type projectFieldRecord struct {
-	Writer       string                `json:"writer"`
-	Source       string                `json:"source"`
-	ValueHash    string                `json:"value_hash"`
-	SummaryHash  string                `json:"summary_hash,omitempty"`
-	Cutoff       *kbwire.ProjectCutoff `json:"cutoff,omitempty"`
-	TimelineHash string                `json:"timeline_hash,omitempty"`
-	BeforeRezone *projectTimelineRange `json:"timeline_before_rezone,omitempty"`
+	EffectiveInputHash string                `json:"effective_input_hash,omitempty"`
+	Writer             string                `json:"writer"`
+	Source             string                `json:"source"`
+	ValueHash          string                `json:"value_hash"`
+	SummaryHash        string                `json:"summary_hash,omitempty"`
+	Cutoff             *kbwire.ProjectCutoff `json:"cutoff,omitempty"`
+	TimelineHash       string                `json:"timeline_hash,omitempty"`
+	BeforeRezone       *projectTimelineRange `json:"timeline_before_rezone,omitempty"`
 }
 
 type projectTimelineRange struct {
@@ -205,6 +206,8 @@ func timelineHash(f io.ReaderAt, from, end, size int64) (string, bool) {
 
 // projectInput contains the exact model snapshot alongside the positions it can cover.
 type projectInput struct {
+	systemPrompt string
+	reuseSummary bool
 	prompts.KBProjectInput
 	cutoff       kbwire.ProjectCutoff
 	timelineHash string

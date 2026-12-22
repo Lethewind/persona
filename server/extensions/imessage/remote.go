@@ -123,6 +123,7 @@ func (c *Remote) Check(ctx context.Context) {
 	name := c.name()
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	wasOK := c.status.State == wire.ConnectorStateOk
 	c.status.Guide, c.via = nil, ""
 	if err != nil {
 		c.status.State, c.status.Error = wire.ConnectorStateError, c.Explain(err)
@@ -135,6 +136,9 @@ func (c *Remote) Check(ctx context.Context) {
 				c.status.LastSync = time.Now().UTC()
 			}
 			c.status.Guide, c.via = l.Guide, l.Via
+			if l.State == wire.ConnectorStateOk && !wasOK {
+				c.wakeWatch()
+			}
 			return
 		}
 	}

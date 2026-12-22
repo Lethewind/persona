@@ -115,8 +115,21 @@ if [ "$(id -u)" = 0 ]; then
   sed -i "s/^persona:x:[0-9]*:/persona:x:$PGID:/" /etc/group
   [ -n "$not_hub" ] || seed_config
   # Anything not the hub's (PUID changed, files copied in with sudo) is handed over: a root-owned 0600 hub.json
-  # would keep the hub from starting. Skip ephemeral seed_config staging files that a peer container may unlink.
-  find "$DATA" ! -name 'hub.json.new.*' \( ! -user "$PUID" -o ! -group "$PGID" \) -exec chown -h "$PUID:$PGID" {} +
+  # would keep the hub from starting. Sibling containers sharing the data volume can unlink ephemeral files
+  # (staging configs, temp password/WAL files) between find and chown, so ignore paths that already vanished
+  # while still failing on real chown errors for files or symlinks that remain.
+  find "$DATA" ! -name 'hub.json.new.*' \( ! -user "$PUID" -o ! -group "$PGID" \) -exec /bin/sh -c '
+    owner="$1"
+    shift
+    chown -h "$owner" "$@" 2>/dev/null && exit 0
+    for p in "$@"; do
+      if ! chown -h "$owner" "$p" 2>/dev/null; then
+        if [ -e "$p" ] || [ -L "$p" ]; then
+          chown -h "$owner" "$p" || { [ ! -e "$p" ] && [ ! -L "$p" ]; } || exit 1
+        fi
+      fi
+    done
+  ' _ "$PUID:$PGID" {} +
   chown "$PUID:$PGID" "$HOME"
   chmod 700 "$DATA"
 else

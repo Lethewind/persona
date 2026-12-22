@@ -21,7 +21,7 @@ export struct PhoneMoreOverlay {
   @Param todoCount: number = 0;
   @Param hubName: string = '';
   @Param interactive: boolean = true;
-  @Param model: ClientModel = client;
+  @Param model: ClientModel = client.windowModel();
   @Param reviewStore: ReviewCenterStore = reviewCenterStore;
   @Event onSelectSpace: (kind: string) => void = (_kind: string): void => {};
   @Event onOpenReviewCenter?: () => void;

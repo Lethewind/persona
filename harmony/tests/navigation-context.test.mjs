@@ -15,9 +15,13 @@ const {NavigationContext}=await import('../entry/src/main/ets/models/NavigationC
 const {Tokens}=await import('../entry/src/main/ets/design/Tokens.ets');
 const {ResourceRow,Wire}=await import('../entry/src/main/ets/models/Wire.ets');
 // Load the real shell's navigation methods, excluding only ArkUI builders and platform lifecycle surfaces.
-const source=readFileSync(new URL('../entry/src/main/ets/pages/Index.ets',import.meta.url),'utf8');
+const routes=readFileSync(new URL('../entry/src/main/ets/models/ShellRoutes.ets', import.meta.url), 'utf8');
+const page=readFileSync(new URL('../entry/src/main/ets/pages/Index.ets',import.meta.url),'utf8');
+const sectionTable = stripTypeScriptTypes(routes.match(/^const sectionSpaces:.*;$/m)[0]);
 function method(name){
- const start=source.indexOf('  private ',source.indexOf(`  private ${name}(`)>=0?source.indexOf(`  private ${name}(`):source.indexOf(`  private async ${name}(`));
+ const pattern = new RegExp(`^  (?:private )?(?:async )?${name}\\(`, 'm');
+ const source = pattern.test(routes) ? routes : page;
+ const start = source.search(pattern);
  assert.ok(start>=0,name);const body=source.indexOf('{',start);let depth=1,quote='',escape=false,i=body+1;
  for(;i<source.length&&depth;i++){const c=source[i];if(quote){if(escape)escape=false;else if(c==='\\')escape=true;else if(c===quote)quote='';}else if(c==='"'||c==="'"||c==='`')quote=c;else if(c==='{')depth++;else if(c==='}')depth--;}
  assert.equal(depth,0,name);return source.slice(start,i);
@@ -28,7 +32,7 @@ function row(id='source',manager='owner-b',kind='conversation'){const r=new Reso
 function deferred(){let resolve;const promise=new Promise(r=>resolve=r);return {promise,resolve};}
 
 test('the compact Health drawer entry returns to the exact route that opened it', () => {
-  const Shell = new Function('tr','return '+stripTypeScriptTypes('class Shell {'+
+  const Shell = new Function('tr',sectionTable+'return '+stripTypeScriptTypes('class Shell {'+
     ['openSpace','openResources','phoneBack','destinationTitleText'].map(method).join('\n')+'}'))(key=>key);
   for (const [section, name, param] of [[0,'conversation','original-chat'],[1,'session','original-agent'],[6,'resources','knowledge']]) {
     const routes=[{name,param}];
@@ -54,7 +58,7 @@ test('the compact Health drawer entry returns to the exact route that opened it'
 function fixture(){const shell=new NativeNavigation(),pushed=[];let gen=1;
  const primary={profile:{id:'hub'},selected:row('primary','owner-a'),connected:true,error:'',connectionGeneration:()=>gen,scope:()=> 'hub/owner-a',owns:(g,s)=>g===gen&&s==='hub/owner-a',reportError(e){this.error=e.message;},hideConversation(){},showConversation(){},async listResources(){}};
  const detail={selected:row('previous'),connected:true,scope:()=> 'hub/owner-b',connectionGeneration:()=>gen,async select(r){this.selected=r;},hideConversation(){},showConversation(){},watchDecisions(){}};
- primary.viewFor=async()=>detail;shell.relatedAnchors=new Map();shell.mainReadWaiters=[];shell.model=primary;shell.detailModel=primary;shell.activeChild='';shell.routeRevision=0;shell.creatingConversations=new Map();shell.chatReady=false;shell.detailRoute='';shell.stack={size:()=>pushed.length,clear:()=>pushed.splice(0),pushPath:r=>pushed.push(r),getAllPathName:()=>pushed.map(r=>r.name),getParamByIndex:i=>pushed[i]?.param};shell.savePath=()=>{};
+ shell.host={dismissChatActions:()=>shell.dismissChatActions()};primary.viewFor=async()=>detail;shell.relatedAnchors=new Map();shell.mainReadWaiters=[];shell.model=primary;shell.detailModel=primary;shell.activeChild='';shell.routeRevision=0;shell.creatingConversations=new Set();shell.chatReady=false;shell.detailRoute='';shell.stack={size:()=>pushed.length,clear:()=>pushed.splice(0),pushPath:r=>pushed.push(r),getAllPathName:()=>pushed.map(r=>r.name),getParamByIndex:i=>pushed[i]?.param};shell.savePath=()=>{};
  return {shell,primary,detail,pushed,bump:()=>gen++};
 }
 function machineChatFixture() {
@@ -115,7 +119,7 @@ function machineSettingsFixture() {
   const methods=['openFromPhoneSettings','suspendPhoneSettings','enterPhoneSettingsMachine','leavePhoneSettingsMachine',
     'backPhoneSetting','returnToPhoneSettings','openLinkedResource','routeTarget','openSpace'];
   const Shell=new Function('phoneSettingsLink','pushPhoneSetting','NavigationContext','Wire',
-    'return '+stripTypeScriptTypes('class Shell {'+methods.map(method).join('\n')+'}'))(phoneSettingsLink,pushPhoneSetting,NavigationContext,Wire);
+    sectionTable+'return '+stripTypeScriptTypes('class Shell {'+methods.map(method).join('\n')+'}'))(phoneSettingsLink,pushPhoneSetting,NavigationContext,Wire);
   const {primary,pushed}=fixture();
   primary.profile={id:'hub',manager:'owner-a'};
   const shell=Object.assign(new Shell(),{model:primary,phoneSettingsShown:true,spacesShown:true,phoneSettingsTrail:[],
@@ -262,7 +266,7 @@ test('pairing completion cannot dismiss a later non-connect sheet in the same se
 test('native extension pushes have distinct route identities and an eight-page limit',()=>{
  const NativeExtensions = new Function('ResourceRow','Wire','util','tr','return '+stripTypeScriptTypes('class NativeExtensions {'+method('openExtension')+'}'))(ResourceRow,{payload:(keys,values)=>Object.fromEntries(keys.map((key,i)=>[key,values[i]]))},{generateRandomUUID:(()=>{let id=0;return()=>String(++id);})()},value=>value);
  const shell=new NativeExtensions(),pushed=[],owner={profile:{id:'hub',manager:'owner'}};let warnings=0;
- shell.stack={getAllPathName:()=>pushed.map(row=>row.name),pushPath:row=>pushed.push(row)};shell.savePath=()=>{};shell.getUIContext=()=>({getPromptAction:()=>({showToast:()=>warnings++})});
+ shell.stack={getAllPathName:()=>pushed.map(row=>row.name),pushPath:row=>pushed.push(row)};shell.savePath=()=>{};shell.host={showToast:()=>warnings++};
  for(let i=0;i<10;i++)shell.openExtension(owner,'extension','same-page','Title');
  assert.equal(pushed.length,8);assert.equal(warnings,2);assert.equal(new Set(pushed.map(row=>row.param)).size,8);
  for(const route of pushed){const row=NavigationContext.rowFrom(route.param);assert.equal(row.group,'hub');assert.equal(row.manager,'owner');assert.equal(row.data().ui,'same-page');}
@@ -344,7 +348,7 @@ test('opening assistant detail restores decision authorization for its captured 
 
 test('a new owner receives a fresh stack before async hydration and merges only its own new intent',async()=>{
  class Stack { routes=[];size(){return this.routes.length;}pushPath(route){this.routes.push(route);}getAllPathName(){return this.routes.map(r=>r.name);}getParamByIndex(i){return this.routes[i]?.param;} }
- const NativeScope=new Function('Wire','NavPathStack','NavigationContext','return '+stripTypeScriptTypes('class NativeScope {'+['routeRow','syncPhonePath','restoreScope','savePath','changeSection'].map(method).join('\n')+'}'))(Wire,Stack,NavigationContext);
+ const NativeScope=new Function('Wire','NavPathStack','NavigationContext',sectionTable+'return '+stripTypeScriptTypes('class NativeScope {'+['routeRow','syncPhonePath','restoreScope','savePath','changeSection'].map(method).join('\n')+'}'))(Wire,Stack,NavigationContext);
  const s=new NativeScope(),gate=deferred(),saved=[];
  s.projectCatalog={createdSelection:{key:'old-owner-worktree'}};s.meetingServices={pendingOpen:false};s.model={section:0,scope:()=> 'B',loadView:()=>gate.promise,saveView:async(k,v)=>saved.push(JSON.parse(v)),releaseTerminal(){},sessions:[]};
  s.stack=new Stack();s.stack.pushPath({name:'conversation',param:'private-A'});s.paths=new Map();s.activeScope='A';s.restoring=0;s.navigationIntent=0;s.rowVisibility=new Map();s.routeRevision=0;s.detailModel={hideConversation(){}};s.wide=()=>false;s.ensureMainDestination=()=>{};
@@ -398,7 +402,7 @@ test('conversation navigation preserves Back when a main notification pushes ove
 test('normal secondary-conversation sidebar selection retains its split root title semantics',()=>{
  const {shell,primary,pushed}=fixture(),secondary=row('secondary','owner-a');
  primary.mainId='main';primary.mainMachineId='machine';primary.selected=secondary;primary.target=r=>(r||primary.selected).id;
- shell.rowVisibility=new Map([[primary.scope()+primary.target(secondary),1]]);shell.visibilityEpoch=0;shell.peer=()=>0;shell.wide=()=>true;shell.rail=()=>false;
+ shell.routes={rowVisibility:new Map([[primary.scope()+primary.target(secondary),1]])};shell.visibilityEpoch=0;shell.peer=()=>0;shell.wide=()=>true;shell.rail=()=>false;
  pushed.push({name:'conversation',param:JSON.stringify(row('main','owner-a'))});shell.openRow(secondary);
  assert.equal(secondary.data().navigation_root,undefined);assert.equal(shell.hideChatTitle('conversation',pushed[1].param),true);
  assert.equal(JSON.parse(JSON.parse(pushed[1].param).raw).navigation_root,true);
@@ -444,7 +448,9 @@ test('reading an Agent retains its queue across native background visibility, an
 });
 
 test('peer icons retain native selection and independent accessible names without a text fallback',()=>{
- const title=source.slice(source.indexOf('  @Builder peerTitle('),source.indexOf('  private selectPeer('));
+ assert.match(page,/@Builder peerTitle\([^]*?ShellPeerTitle\(\{ peer: this\.peer\(\),[^]*?selectPeer: \(index: number\): void => this\.selectPeer\(index\)/);
+ const navigation=readFileSync(new URL('../entry/src/main/ets/components/ShellNavigationHost.ets', import.meta.url), 'utf8');
+ const title=navigation.slice(navigation.indexOf('export struct ShellPeerTitle'),navigation.indexOf('export struct ShellPhonePlaces'));
  assert.match(title,/CapsuleSegmentButtonV2/);
  for(const peer of ['persona','agents'])assert.ok(title.includes('symbol: Symbols.'+peer+", accessibilityText: tr('"+peer+"')"));
  assert.match(title,/\$selectedIndex: \(index: number\) => this\.selectPeer\(index\)/);
@@ -545,9 +551,9 @@ test('the system phone drawer paints its surface and selection without overridin
   assert.equal(palette.find(v=>v.name==='persona_phone_drawer_surface').value,ground);
   assert.equal(palette.find(v=>v.name==='persona_phone_drawer_selection').value,fill);
  }
- assert.match(source,/\.selectable\(this\.wide\(\)\)\.selected\(this\.wide\(\) && this\.drawerPlaceSelected\(kind\)\)/);
- assert.match(source,/\.accessibilitySelected\(this\.drawerPlaceSelected\(kind\)\)/);
- assert.match(source,/this\.wide\(\) \? Colors\.surface : Colors\.phoneDrawerSurface/);
+ assert.match(page,/\.selectable\(this\.wide\(\)\)\.selected\(this\.wide\(\) && this\.drawerPlaceSelected\(kind\)\)/);
+ assert.match(page,/\.accessibilitySelected\(this\.drawerPlaceSelected\(kind\)\)/);
+ assert.match(page,/this\.wide\(\) \? Colors\.surface : Colors\.phoneDrawerSurface/);
 });
 
 test('the compact system-area backgrounds follow the visible page and drawer', () => {
@@ -583,9 +589,9 @@ test('the compact system-area backgrounds follow the visible page and drawer', (
   assert.equal(shell.compactInsetSurface(),'clear');
   shell.model.profile.id='phone';shell.fullHeightPhone=()=>false;
   assert.equal(shell.compactInsetSurface(),'clear');
-  assert.match(source,/padding\(\{top:this\.compactNavigationInset\(\)\}\)\.clip\(true\)\s*\.backgroundColor\(this\.compactInsetSurface\(\)\)/);
-  assert.match(source,/\.background\(this\.compactInsetSurface\(\),\s*\{ ignoresLayoutSafeAreaEdges: this\.compactInsetEdges\(\) \}\)/);
-  assert.doesNotMatch(source,/\.overlay\(this\.knowledge|@Builder knowledgeNavigationInset/);
+  assert.match(page,/padding\(\{top:this\.phone\.compactNavigationInset\(\)\}\)\.clip\(true\)\s*\.backgroundColor\(this\.compactInsetSurface\(\)\)/);
+  assert.match(page,/\.background\(this\.compactInsetSurface\(\),\s*\{ ignoresLayoutSafeAreaEdges: this\.compactInsetEdges\(\) \}\)/);
+  assert.doesNotMatch(page,/\.overlay\(this\.knowledge|@Builder knowledgeNavigationInset/);
 });
 
 

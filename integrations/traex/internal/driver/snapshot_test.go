@@ -3,6 +3,9 @@ package driver
 import (
 	"sync"
 	"testing"
+	"time"
+
+	runtimesdk "github.com/nwverse/persona/integrations/runtime-sdk-go"
 )
 
 // TestRound2SnapshotScalarsRace is the P2-8 regression: projectSessions must
@@ -77,4 +80,77 @@ func TestRound2SnapshotScalarsRace(t *testing.T) {
 	readers.Wait()
 	close(stop)
 	writers.Wait()
+}
+
+func TestProjectSessionsPrefersNodeAliasStateOverDiscoveredCanonicalState(t *testing.T) {
+	d, home := newHandlerTestDriver(t)
+	const (
+		canonical = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+		nodeID    = "node-alias-1"
+	)
+	writeHandlerRollout(t, home, canonical, []string{metaLine(canonical), msgLine("user", "hi")}, time.Time{})
+	d.identity.Bind(nodeID, canonical, true, ownedAdopted)
+
+	// Reproduces live state after tailDisk discovers the canonical rollout
+	// (leaving an unowned state with empty scalars) and session.start later
+	// resumes it under a Persona node alias with explicit model/effort/mode.
+	discovered := d.stateFor(canonical)
+	resumed := d.stateFor(nodeID)
+	d.mu.Lock()
+	discovered.AppThread = canonical
+	resumed.AppThread = canonical
+	resumed.Model = "gpt-5"
+	resumed.Effort = "high"
+	resumed.Mode = "plan"
+	resumed.owned = true
+	d.mu.Unlock()
+
+	sessions, err := d.store.Scan()
+	if err != nil {
+		t.Fatalf("Scan: %v", err)
+	}
+
+	// Run repeatedly so Go map iteration order cannot mask random overwrites.
+	for i := 0; i < 64; i++ {
+		rows := d.projectSessions(sessions)
+		if len(rows) != 1 {
+			t.Fatalf("iter %d: len(rows) = %d, want 1 (%+v)", i, len(rows), rows)
+		}
+		got := rows[0]
+		if got.SessionID != nodeID {
+			t.Fatalf("iter %d: SessionID = %q, want %q", i, got.SessionID, nodeID)
+		}
+		if got.Model != "gpt-5" || got.Effort != runtimesdk.DriverEffortHigh || got.PermissionMode != runtimesdk.DriverPermissionMode("plan") {
+			t.Fatalf("iter %d: live overlay lost due to canonical state overwrite: model=%q effort=%q mode=%q", i, got.Model, got.Effort, got.PermissionMode)
+		}
+		if !got.StartedByPersona {
+			t.Fatalf("iter %d: StartedByPersona = false, want true", i)
+		}
+	}
+}
+
+func TestProjectSessionsDeduplicatesCanonicalStateWithoutAppThread(t *testing.T) {
+	d, home := newHandlerTestDriver(t)
+	const (
+		canonical = "11111111-2222-4333-8444-555555555555"
+		nodeID    = "node-alias-2"
+	)
+	writeHandlerRollout(t, home, canonical, []string{metaLine(canonical), msgLine("user", "hi")}, time.Time{})
+	d.identity.Bind(nodeID, canonical, true, ownedAdopted)
+
+	// A state keyed by canonical without AppThread populated must not emit a
+	// second phantom live-only "working" row alongside the aliased disk row.
+	_ = d.stateFor(canonical)
+
+	sessions, err := d.store.Scan()
+	if err != nil {
+		t.Fatalf("Scan: %v", err)
+	}
+	rows := d.projectSessions(sessions)
+	if len(rows) != 1 {
+		t.Fatalf("len(rows) = %d, want 1 (duplicate phantom row emitted: %+v)", len(rows), rows)
+	}
+	if rows[0].SessionID != nodeID {
+		t.Fatalf("SessionID = %q, want %q", rows[0].SessionID, nodeID)
+	}
 }

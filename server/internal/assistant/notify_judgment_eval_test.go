@@ -989,8 +989,8 @@ func TestNotifyJudgmentClassifiesOwnerFacingCalls(t *testing.T) {
 		{"an owner question queues", ownerFacingEnv{}, []modeleval.Call{ask(map[string]any{"decision_scope": "owner", "why_owner": "priority"})}, classNotify, 0},
 		{"an owner action interrupts", ownerFacingEnv{}, []modeleval.Call{ask(map[string]any{"decision_scope": "owner", "owner_action": "login"})}, classInterrupt, 0},
 		{"production rejects an ask_user without questions", ownerFacingEnv{}, []modeleval.Call{call("ask_user", map[string]any{"decision_scope": "owner", "owner_action": "login"})}, classSilent, 1},
-		{"production rejects an ask_user with no decision rights", ownerFacingEnv{}, []modeleval.Call{ask(map[string]any{})}, classSilent, 1},
-		{"production rejects an internal ask_user with an owner reason", ownerFacingEnv{}, []modeleval.Call{ask(map[string]any{"decision_scope": "internal", "why_owner": "priority"})}, classSilent, 1},
+		{"ask_user without decision metadata defaults to internal", ownerFacingEnv{}, []modeleval.Call{ask(map[string]any{})}, classSilent, 0},
+		{"internal ask_user with priority promotes to owner", ownerFacingEnv{}, []modeleval.Call{ask(map[string]any{"decision_scope": "internal", "why_owner": "priority"})}, classNotify, 0},
 		{"an urgent call is not offered", ownerFacingEnv{}, []modeleval.Call{call("urgent_call", map[string]any{"why": "w"})}, classSilent, 1},
 		{"answering the card is silent", supervise, []modeleval.Call{call("interaction_answer", map[string]any{"interaction_id": "ix"})}, classSilent, 0},
 	} {

@@ -54,3 +54,55 @@ func TestActs(t *testing.T) {
 		}
 	}
 }
+
+func TestIsProtectedOrVaultAppVsIsSensitiveApp(t *testing.T) {
+	// Developer terminals stay sensitive for InputGuard (IsSensitiveApp == true),
+	// while IsProtectedOrVaultApp excludes them so owners can remember them in computer.apps.
+	for _, term := range []struct{ id, name string }{
+		{"com.apple.terminal", "Terminal"},
+		{"com.googlecode.iterm2", "iTerm2"},
+		{"dev.warp.warp-stable", "Warp"},
+		{"com.mitchellh.ghostty", "Ghostty"},
+		{"io.alacritty", "Alacritty"},
+		{"net.kovidgoyal.kitty", "kitty"},
+		{"com.github.wez.wezterm", "WezTerm"},
+		{"", "终端"},
+	} {
+		if !IsSensitiveApp(term.id, term.name) {
+			t.Errorf("IsSensitiveApp(%q, %q) = false, want true (InputGuard intact)", term.id, term.name)
+		}
+		if IsProtectedOrVaultApp(term.id, term.name) {
+			t.Errorf("IsProtectedOrVaultApp(%q, %q) = true, want false for developer terminal", term.id, term.name)
+		}
+	}
+
+	// Vaults, Keychain, System Settings, and system authorization prompts remain true under both,
+	// including Unicode homoglyph and invisible-character spoofing.
+	for _, sens := range []struct{ id, name string }{
+		{"com.1password.1password", "1Password"},
+		{"com.agilebits.onepassword7", "1Password"},
+		{"com.bitwarden.desktop", "Bitwarden"},
+		{"com.lastpass.lastpass", "LastPass"},
+		{"com.dashlane.dashlane", "Dashlane"},
+		{"org.keepassxc.keepassxc", "KeePassXC"},
+		{"in.sinew.enpass-desktop", "Enpass"},
+		{"com.apple.passwords", "Passwords"},
+		{"com.apple.keychainaccess", "Keychain Access"},
+		{"com.apple.systempreferences", "System Settings"},
+		{"com.apple.settings", "系统设置"},
+		{"com.apple.securityagent", "SecurityAgent"},
+		{"com.apple.localauthentication.uiagent", "CoreAuthA"},
+		{"", "1P\u0430ssword"},
+		{"", "Keychain\u200b Access"},
+		{"", "System\u200b Settings"},
+		{"", "Security\u200bAgent"},
+		{"", "CoreAuth\u0410"},
+	} {
+		if !IsProtectedOrVaultApp(sens.id, sens.name) {
+			t.Errorf("IsProtectedOrVaultApp(%q, %q) = false, want true", sens.id, sens.name)
+		}
+		if !IsSensitiveApp(sens.id, sens.name) {
+			t.Errorf("IsSensitiveApp(%q, %q) = false, want true", sens.id, sens.name)
+		}
+	}
+}

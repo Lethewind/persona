@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -26,10 +27,11 @@ import (
 // fakeManager is a manager on the bus that answers every http.request with who it is and a list of one item of its
 // own under each list key, and every devices.call with who it is.
 type fakeManager struct {
-	id    string
-	bus   *rawBus
-	got   chan string // "METHOD path" of each http.request
-	hello assistantwire.Hello
+	id      string
+	bus     *rawBus
+	got     chan string // "METHOD path" of each http.request
+	accepts atomic.Int32
+	hello   assistantwire.Hello
 }
 
 func connectFakeManager(t *testing.T, h *Hub, srv *httptest.Server, id string, capabilities ...string) *fakeManager {
@@ -46,6 +48,7 @@ func connectFakeManager(t *testing.T, h *Hub, srv *httptest.Server, id string, c
 	f.bus = dialRawBusWith(t, srv, token, func(ctx context.Context, method string, params json.RawMessage) (any, error) {
 		switch method {
 		case extwire.MethodAccept:
+			f.accepts.Add(1)
 			out, _, err := x.Request(ctx, method, params)
 			return out, err
 		case assistantwire.MethodHTTP:

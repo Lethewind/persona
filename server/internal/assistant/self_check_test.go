@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp/roundbind"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -45,7 +46,7 @@ func (s *selfCheckConfirmOnlyStore) ConfirmationCounts(context.Context, time.Tim
 type selfCheckTodoReloadStore struct {
 	*selfCheckTestStore
 	todoStore
-	supervisionStore
+	roundbind.SupervisionStore
 	todoRows []db.TodoRow
 	supRows  []db.TodoSupervisionRow
 	listErr  error

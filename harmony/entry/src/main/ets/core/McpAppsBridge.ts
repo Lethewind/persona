@@ -31,8 +31,13 @@ export const MORPH_MAX_THROTTLE_MS: number = 100;
 export const MORPH_DEFAULT_THROTTLE_MS: number = 75;
 
 const MAX_RPC_PAYLOAD_LENGTH: number = 32768;
+const MAX_SANITIZE_DEPTH: number = 16;
+const FORBIDDEN_PROTO_KEYS: Set<string> = new Set<string>(['__proto__', 'constructor', 'prototype']);
 const STRIPPED_CREDENTIAL_KEYS: Set<string> = new Set<string>([
-  'cookie', 'cookies', 'authorization', 'hub_token', 'hubtoken', 'x-persona-token', 'token', 'password', 'secret'
+  'cookie', 'cookies', 'setcookie', 'authorization', 'proxyauthorization',
+  'hubtoken', 'xpersonatoken', 'token', 'password', 'passwd', 'pwd', 'passcode', 'secret',
+  'apikey', 'xapikey', 'accesstoken', 'refreshtoken', 'idtoken',
+  'authtoken', 'xauthtoken', 'sessiontoken', 'clientsecret', 'privatekey', 'secretkey'
 ]);
 
 export interface McpAppsHostContext {
@@ -99,19 +104,35 @@ function makeRpcError(id: string | number | undefined, code: number, message: st
   return { jsonrpc: '2.0', id: id, error: { code: code, message: message } };
 }
 
-function sanitizeToolArgs(raw: Record<string, Object>): Record<string, Object> {
+function sanitizeToolValue(val: Object, depth: number): Object {
+  if (Array.isArray(val)) {
+    if (depth >= MAX_SANITIZE_DEPTH) return [] as Object;
+    const items = val as Object[];
+    const cleanItems: Object[] = [];
+    for (let i = 0; i < items.length; i++) {
+      cleanItems.push(sanitizeToolValue(items[i], depth + 1));
+    }
+    return cleanItems as Object;
+  }
+  const nested = asRecord(val);
+  if (nested) {
+    if (depth >= MAX_SANITIZE_DEPTH) return {} as Object;
+    return sanitizeToolArgs(nested, depth + 1) as Object;
+  }
+  return val;
+}
+
+function sanitizeToolArgs(raw: Record<string, Object>, depth: number = 0): Record<string, Object> {
   const out: Record<string, Object> = {};
+  if (depth >= MAX_SANITIZE_DEPTH) return out;
   const keys = Object.keys(raw);
   for (let i = 0; i < keys.length; i++) {
     const key = keys[i];
-    if (STRIPPED_CREDENTIAL_KEYS.has(key.toLowerCase())) continue;
+    const lower = key.toLowerCase();
+    const compact = lower.replace(/[-_]/g, '');
+    if (FORBIDDEN_PROTO_KEYS.has(lower) || STRIPPED_CREDENTIAL_KEYS.has(compact)) continue;
     const val = raw[key];
-    const nested = asRecord(val);
-    if (nested) {
-      out[key] = sanitizeToolArgs(nested);
-    } else {
-      out[key] = val;
-    }
+    out[key] = sanitizeToolValue(val, depth);
   }
   return out;
 }
@@ -143,13 +164,21 @@ function mapRequestedDisplayMode(
   requested: string,
   available: HTMLCardDisplayMode[]
 ): HTMLCardDisplayMode {
-  if (requested === 'inline') return 'inline';
-  if (requested === 'fullscreen') return 'fullscreen';
+  const fallback: HTMLCardDisplayMode = available.includes('inline')
+    ? 'inline'
+    : (available.length > 0 ? available[0] : 'inline');
+  if (requested === 'inline') {
+    return available.includes('inline') ? 'inline' : fallback;
+  }
+  if (requested === 'fullscreen') {
+    return available.includes('fullscreen') ? 'fullscreen' : fallback;
+  }
   if (requested === 'side_panel' || requested === 'pip') {
     if (available.includes('side_panel')) return 'side_panel';
-    return 'fullscreen';
+    if (available.includes('fullscreen')) return 'fullscreen';
+    return fallback;
   }
-  return 'inline';
+  return fallback;
 }
 
 export function buildHostContextPayload(ctx: McpAppsHostContext): Record<string, Object> {
@@ -291,8 +320,13 @@ export class McpAppsHostBridge {
       if (this.writesLocked) {
         return { kind: 'none', response: makeRpcError(id, -32001, 'streaming_write_locked') };
       }
-      const targetUrl = text(params, 'url');
-      if (!targetUrl || targetUrl.length > HTML_CARD_MAX_URL || !urlAllowed(targetUrl)) {
+      const targetUrl = text(params, 'url').trim();
+      if (
+        !targetUrl ||
+        targetUrl.length > HTML_CARD_MAX_URL ||
+        /[\u0000-\u001F\u007F\s]/.test(targetUrl) ||
+        !urlAllowed(targetUrl)
+      ) {
         return { kind: 'none', response: makeRpcError(id, -32602, 'url_not_allowed') };
       }
       return {
@@ -326,6 +360,7 @@ export class McpAppsHostBridge {
   /** Builds `ui/notifications/tool-input` and unlocks write actions once full tool input arrives. */
   buildToolInputNotification(args: Record<string, Object>): JsonRpcNotification {
     this.writesLocked = false;
+    this.lastPartialPushMs = 0;
     return {
       jsonrpc: '2.0',
       method: 'ui/notifications/tool-input',
@@ -379,8 +414,8 @@ export function clampMorphThrottleMs(ms: number | undefined): number {
  */
 export function stripScriptsForStreaming(html: string): string {
   if (!html) return '';
-  let cleaned = html.replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, '');
-  cleaned = cleaned.replace(/<script\b[^>]*>[\s\S]*$/gi, '');
+  let cleaned = html.replace(/<script(?:\s|\/|>)[\s\S]*?<\/script(?:\s[^>]*)?>/gi, '');
+  cleaned = cleaned.replace(/<script(?:\s|\/|>|$)[\s\S]*$/gi, '');
   return cleaned;
 }
 

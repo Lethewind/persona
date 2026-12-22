@@ -13,7 +13,7 @@ import (
 )
 
 // A legacy reader can return escaped NUL keys that JSONB cannot represent.
-// Only the initial read is supplied here. Migration writes go to PostgreSQL.
+// Only the initial read is supplied here. Migration writes go through PutSetting.
 type legacyReader struct {
 	Store
 	raw []byte
@@ -39,6 +39,23 @@ func TestTerminalSuppressionPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(st.Close)
+	testTerminalSuppressionRoundTrip(t, st)
+}
+
+func TestTerminalSuppressionSettingsJSONB(t *testing.T) {
+	// The overlay runs PutSetting's JSONB validation without a PostgreSQL server.
+	// Seed the first read so it never falls through to the connection pool.
+	st := new(db.DB)
+	st.EnableProbationOverlay(SettingsKey)
+	if err := st.PutSetting(t.Context(), SettingsKey, doc{}); err != nil {
+		t.Fatal(err)
+	}
+	testTerminalSuppressionRoundTrip(t, st)
+}
+
+func testTerminalSuppressionRoundTrip(t *testing.T, st *db.DB) {
+	t.Helper()
+	ctx := t.Context()
 
 	key := Key("worker.\x00β", "tab./\x00\"")
 	if !new(Book).Remember(ctx, st, t.Errorf, key, assistantwire.GoalSyncErrorNoGoal, "missing", "generation", "first") {

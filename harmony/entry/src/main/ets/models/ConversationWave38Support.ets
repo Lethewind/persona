@@ -139,18 +139,20 @@ export async function executeInlinePasteAction(
   offer: InlinePasteOffer,
   stillMountedTarget: () => boolean
 ): Promise<void> {
+  const current = offer.kind === 'image' ? attachments.capturePasteOwner(owner, stillMountedTarget) : stillMountedTarget;
+  if (!current()) return;
   Haptics.tap();
   const payload = await clipboardOffer.readInlinePasteOnTap();
-  if (!stillMountedTarget()) return;
+  if (!current()) return;
   if (offer.kind === 'image') {
     if (payload.pixelMap) {
-      const attached = await attachments.attachPastedPixelMap(payload.pixelMap);
-      if (attached) toastCenter.success(tr('composer_paste_pasted_image'));
+      const attached = await attachments.attachPastedPixelMap(payload.pixelMap, current);
+      if (attached && current()) toastCenter.success(tr('composer_paste_pasted_image'));
       return;
     }
     if (payload.uri) {
-      const added = await attachments.addDroppedUris([payload.uri]);
-      if (added > 0) toastCenter.success(tr('composer_paste_pasted_image'));
+      const added = await attachments.addDroppedUris([payload.uri], current);
+      if (added > 0 && current()) toastCenter.success(tr('composer_paste_pasted_image'));
       return;
     }
   }

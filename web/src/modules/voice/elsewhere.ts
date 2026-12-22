@@ -5,7 +5,7 @@
 // socket's hello (a message may have been missed while it was down) and when the tab comes back into view. An older hub
 // has no list (404): nothing shows and it is not asked again.
 import { useSyncExternalStore } from "react";
-import { api, ApiError } from "../../lib/api";
+import { api, ApiError, credentialOwner, onCredentialChange } from "../../lib/api";
 import type { LiveCall, LiveCalls } from "../../lib/live-calls-wire";
 import { onHubEvent } from "../../lib/store";
 import { t } from "../../i18n";
@@ -25,11 +25,13 @@ function set(calls: readonly LiveCall[]) {
 /** Reads the list again; the newest answer wins. */
 export async function readCallsElsewhere(): Promise<void> {
   if (missing) return;
+  const owner = credentialOwner();
   const mine = ++asked;
   try {
     const r = await api<LiveCalls>("/assistant/live-calls", { dedupe: false });
-    if (mine === asked) set(r.calls ?? []);
+    if (mine === asked && owner === credentialOwner()) set(r.calls ?? []);
   } catch (e) {
+    if (mine !== asked || owner !== credentialOwner()) return;
     if (e instanceof ApiError && e.status === 404) {
       missing = true; // a hub from before #21320
       set([]);
@@ -49,6 +51,15 @@ function start() {
   stops = [
     onHubEvent("live_calls", () => void readCallsElsewhere()),
     onHubEvent("hello", () => void readCallsElsewhere()),
+    ...(typeof onCredentialChange === "function"
+      ? [
+          onCredentialChange(() => {
+            asked++;
+            missing = false;
+            set([]);
+          }),
+        ]
+      : []),
     () => document.removeEventListener("visibilitychange", onVisible),
   ];
 }
@@ -74,10 +85,13 @@ export function callsElsewhere(): readonly LiveCall[] {
 
 /** Asks the device `call` is on to hang up. It shows as ending at once; the list then drops it as the hub says. */
 export function endCallElsewhere(call: LiveCall): Promise<void> {
+  const owner = credentialOwner();
   set(elsewhere.map((c) => (c.id === call.id ? { ...c, ending: true } : c)));
   return api<unknown>(`/assistant/live-calls/${encodeURIComponent(call.id)}/end`, { method: "POST" }).then(
     () => undefined,
-    () => void readCallsElsewhere(), // it ended already (404) or could not be asked: show what is true
+    () => {
+      if (owner === credentialOwner()) void readCallsElsewhere();
+    }, // it ended already (404) or could not be asked: show what is true
   );
 }
 

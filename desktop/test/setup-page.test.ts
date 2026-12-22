@@ -90,3 +90,47 @@ test("connection recovery keeps diagnostics behind the closed disclosure in all 
     assert.equal(errorBody.textContent, words.err_unknown_body);
   }
 });
+
+test("setup input detection preserves subpaths, gates HTTP-to-TLS upgrade on valid pin/port, and recognizes trailing-slash links", async () => {
+  const { runInNewContext } = await import("node:vm");
+  const js = await source("setup.js");
+  const helpers = js.slice(js.indexOf("function stripQuotes("), js.indexOf("function updateInputDetection("));
+  const scope = { URL, URLSearchParams };
+  const detect = runInNewContext(`${helpers}\ndetectInputKind;`, scope) as (raw: string) => {
+    kind: string;
+    linkURL?: string;
+    suggestedHub?: string;
+    hasPin?: boolean;
+  };
+  const validFP = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+
+  // Direct-TLS link with subpath preserves /persona/ on the upgraded HTTPS hub address.
+  const subpathTLS = detect(
+    `persona-link pair 'persona://link?url=http%3A%2F%2F192.0.2.10%3A18660%2Fpersona&tls=18662&fp=${validFP}&token=jp_1'`,
+  );
+  assert.equal(subpathTLS.kind, "link");
+  assert.equal(subpathTLS.suggestedHub, "https://192.0.2.10:18662/persona/");
+
+  // Without a valid SPKI pin or with an out-of-range tls port, HTTP stays HTTP instead of upgrading to broken HTTPS.
+  const noPin = detect("persona://link?url=http%3A%2F%2F192.0.2.10%3A18660%2Fpersona&tls=18662&token=jp_1");
+  assert.equal(noPin.kind, "link");
+  assert.equal(noPin.suggestedHub, "http://192.0.2.10:18660/persona/");
+
+  const badPort = detect(`persona://link?url=http%3A%2F%2F192.0.2.10%3A18660%2Fpersona&tls=70000&fp=${validFP}&token=jp_1`);
+  assert.equal(badPort.kind, "link");
+  assert.equal(badPort.suggestedHub, "http://192.0.2.10:18660/persona/");
+
+  // Non-HTTP(S) or credentialed url parameters must not be suggested as a Hub address.
+  assert.equal(detect("persona://link?url=javascript%3Aalert(1)&token=jp_1").suggestedHub, "");
+  assert.equal(detect("persona://link?url=https%3A%2F%2Fuser%3Apass%40hub.example&token=jp_1").suggestedHub, "");
+
+  // Trailing-slash persona://link/? and persona://pair/? match link-contract.cts and connect-input.ts; fragments on link are rejected.
+  const trailingLink = detect("persona://link/?url=https%3A%2F%2Fhub.example%2Fpersona&token=jp_1");
+  assert.equal(trailingLink.kind, "link");
+  assert.equal(trailingLink.suggestedHub, "https://hub.example/persona/");
+  assert.equal(detect("persona://link?url=https%3A%2F%2Fhub.example&token=jp_1#frag").kind, "hub");
+
+  const trailingPair = detect(`persona://pair/?url=https%3A%2F%2Fhub.example%2Fpersona&token=jp_1&fp=${validFP}`);
+  assert.equal(trailingPair.kind, "pair");
+  assert.equal(trailingPair.hasPin, true);
+});

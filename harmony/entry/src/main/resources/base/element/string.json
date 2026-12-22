@@ -9046,7 +9046,11 @@
     },
     {
       "name": "xiaoyi_unlock_required",
-      "value": "Unlock your phone before approving requests."
+      "value": "Unlock your phone to continue."
+    },
+    {
+      "name": "xiaoyi_ambiguous",
+      "value": "More than one match. Choose the one you want in Persona."
     },
     {
       "name": "xiaoyi_offline",

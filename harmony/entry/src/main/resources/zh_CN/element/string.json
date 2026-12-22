@@ -9046,7 +9046,11 @@
     },
     {
       "name": "xiaoyi_unlock_required",
-      "value": "请先解锁手机，再批准待确认请求。"
+      "value": "请解锁手机后继续。"
+    },
+    {
+      "name": "xiaoyi_ambiguous",
+      "value": "找到多个匹配项，请在 Persona 中选择。"
     },
     {
       "name": "xiaoyi_offline",

@@ -138,7 +138,7 @@ func (d recoveryDelivery) ResumeRecovery(ctx context.Context, rec db.TodoRecover
 // send delivers prompt to rec's session for the task in conversation origin: a stopped Agent is resumed with it
 // (the Host's ResumeStopped), a live one is sent it, and the task's feed shows it as routed.
 func (d recoveryDelivery) send(ctx context.Context, origin string, rec db.TodoRecoveryState, session proto.Session, prompt string) error {
-	params := sendParams(rec.SessionID, prompt, false)
+	params := AgentSendParams(rec.SessionID, prompt, false)
 	params["client_msg_id"] = rec.OperationID
 	if stopped, err := d.s.host.ResumeStopped(ctx, origin, rec.MachineID, session, params, prompt); stopped {
 		return err

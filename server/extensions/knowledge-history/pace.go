@@ -50,13 +50,17 @@ const (
 	historyBaselineCalls = 20          // the baseline is the median of a day's first 20 successful calls of a method
 	historySlowWindow    = 20          // three slow calls among the last 20: a rest and further backoff
 	historySlowRest      = 3           // (that three)
-	historyNormalRun     = 25          // consecutive normal calls per remote recovery step
-	historyIdleRecovery  = 2 * time.Hour
-	historyRecoverFactor = 0.8              // remote recovery step
-	historyVerySlowRest  = 30 * time.Minute // remote default: a very slow call rests this long
-	historyVerySlowWatch = 30 * time.Minute // remote default: a second very slow call this soon after the rest stops
-	historySlowStart     = 2 * time.Hour    // kb_history_resume with slow: the slowest pace this long, from its first call
-	historyImageMethod   = "archive_media"
+	// historyDeferredGlobalChats is how many distinct chats must return slow empty deferred history pages within
+	// historySlowWindow calls before treating deferred tail latency as a source-wide slowdown rather than an
+	// isolated per-chat tail. Matches historySlowRest.
+	historyDeferredGlobalChats = 3
+	historyNormalRun           = 25 // consecutive normal calls per remote recovery step
+	historyIdleRecovery        = 2 * time.Hour
+	historyRecoverFactor       = 0.8              // remote recovery step
+	historyVerySlowRest        = 30 * time.Minute // remote default: a very slow call rests this long
+	historyVerySlowWatch       = 30 * time.Minute // remote default: a second very slow call this soon after the rest stops
+	historySlowStart           = 2 * time.Hour    // kb_history_resume with slow: the slowest pace this long, from its first call
+	historyImageMethod         = "archive_media"
 
 	historyLocalSlowFloor     = 5 * time.Second  // local default: slow above max(3 × baseline, this)
 	historyLocalVerySlow      = 15 * time.Second // local default: very slow above this
@@ -261,11 +265,12 @@ type historyPacer struct {
 	quiet        [][2]time.Time
 
 	// How long calls take: a day's first calls of each method make its baseline.
-	day      string
-	samples  map[string][]time.Duration
-	baseline map[string]time.Duration
-	recent   []bool // whether each of the last calls was slow
-	normal   int    // normal calls in a row
+	day            string
+	samples        map[string][]time.Duration
+	baseline       map[string]time.Duration
+	recent         []bool   // whether each of the last calls was slow (excluding isolated single-chat empty deferred tails)
+	recentDeferred []string // chat hash for each slow empty deferred history call in the last historySlowWindow calls
+	normal         int      // normal calls in a row
 	// watchUntil: a very slow call before then stops the import (the second within the watch).
 	watchUntil time.Time
 }
@@ -399,14 +404,26 @@ func (pc *historyPacer) switchPages() int { return max(1, pc.drawInt(pc.pace.Swi
 
 // historyVerdict is what a call's duration means.
 type historyVerdict struct {
-	slow, verySlow bool
-	rest           time.Duration // rest this long before the next call
-	stop           historyReason // stop the import, for this reason (no code: go on)
-	note           historyReason // what changed, for the log and the status (no code: nothing)
+	slow, verySlow       bool
+	isolatedDeferredSlow bool          // slow empty deferred page isolated to < historyDeferredGlobalChats chats
+	rest                 time.Duration // rest this long before the next call
+	stop                 historyReason // stop the import, for this reason (no code: go on)
+	note                 historyReason // what changed, for the log and the status (no code: nothing)
 }
 
 // observeCall takes a call of method that took d (counted towards the batch) and says what follows.
 func (pc *historyPacer) observeCall(method, result string, items int, singlePoint bool, d time.Duration, now time.Time) historyVerdict {
+	return pc.observeCallForChat("", method, result, items, singlePoint, d, now)
+}
+
+// observeCallForChat records a call's duration for a specific chat hash. Callers pass a non-empty
+// chat only when an empty deferred history response (err == nil) will actually enter the per-chat
+// deferred/retry cooldown path; slow (non-very_slow) responses from fewer than
+// historyDeferredGlobalChats distinct chats within the sliding window back off per chat instead of
+// locking the global pacer multiplier. Advancing cursor-unknown pages, around-proof pages,
+// cross-chat slowness, normal slow calls, errors, source pace hints and every very_slow call keep
+// full global protection.
+func (pc *historyPacer) observeCallForChat(chat, method, result string, items int, singlePoint bool, d time.Duration, now time.Time) historyVerdict {
 	pc.lastCall = now
 	pc.batchLeft--
 	pc.callsSinceLongRest++
@@ -441,7 +458,16 @@ func (pc *historyPacer) observeCall(method, result string, items int, singlePoin
 	var v historyVerdict
 	v.slow = d > slowAt
 	v.verySlow = d > verySlowAt
-	pc.recent = append(pc.recent, v.slow)
+	deferredChat := ""
+	if chat != "" && method == "history" && result == "deferred" && items == 0 && v.slow && !v.verySlow {
+		deferredChat = chat
+	}
+	pc.recentDeferred = append(pc.recentDeferred, deferredChat)
+	if len(pc.recentDeferred) > historySlowWindow {
+		pc.recentDeferred = pc.recentDeferred[len(pc.recentDeferred)-historySlowWindow:]
+	}
+	isolatedDeferred := deferredChat != "" && distinctNonEmpty(pc.recentDeferred) < historyDeferredGlobalChats
+	pc.recent = append(pc.recent, v.slow && !isolatedDeferred)
 	if len(pc.recent) > historySlowWindow {
 		pc.recent = pc.recent[len(pc.recent)-historySlowWindow:]
 	}
@@ -464,6 +490,9 @@ func (pc *historyPacer) observeCall(method, result string, items int, singlePoin
 		pc.mult = min(pc.mult, pc.maxMult())
 		unit, val := historyRestArg(v.rest)
 		v.note = NewReason("very_slow", "method", method, "ms", ms(d), "limit", ms(verySlowAt), unit, val)
+	case isolatedDeferred:
+		v.isolatedDeferredSlow = true
+		v.note = NewReason("slow_deferred_chat", "method", method, "ms", ms(d), "limit", ms(slowAt))
 	case v.slow:
 		pc.normal = 0
 		if countTrue(pc.recent) >= historySlowRest {
@@ -474,6 +503,7 @@ func (pc *historyPacer) observeCall(method, result string, items int, singlePoin
 				pc.mult = pc.maxMult()
 			}
 			pc.recent = nil
+			pc.recentDeferred = nil
 			unit, val := historyRestArg(v.rest)
 			v.note = NewReason("slow_repeated", "count", strconv.Itoa(historySlowRest), "of", strconv.Itoa(historySlowWindow), "method", method,
 				"ms", ms(d), unit, val)
@@ -515,27 +545,31 @@ func (pc *historyPacer) restInsteadOfStop(method string, d time.Duration, now ti
 // historyPaceState is what a pacer keeps across a restart (status.json): a rest or pause under way, how slowly it
 // reads and why, what it watches for, its batch and long rest, today's quiet periods and baseline.
 type historyPaceState struct {
-	NotBefore    time.Time          `json:"not_before,omitzero"`
-	Waiting      string             `json:"waiting,omitempty"` // resting, paused, quiet: what NotBefore ends
-	PausedSince  time.Time          `json:"paused_since,omitzero"`
-	LastCall     time.Time          `json:"last_call,omitzero"`
-	Mult         float64            `json:"mult"`
-	Recent       []bool             `json:"recent,omitempty"`
-	Normal       int                `json:"normal,omitempty"`
-	WatchUntil   time.Time          `json:"watch_until,omitzero"`
-	BatchLeft    int                `json:"batch_left"`
-	NextLongRest time.Time          `json:"next_long_rest,omitzero"`
-	QuietDay     string             `json:"quiet_day,omitempty"`
-	Quiet        [][2]time.Time     `json:"quiet,omitempty"`
-	Day          string             `json:"day,omitempty"`
-	Samples      map[string][]int64 `json:"samples,omitempty"`  // ms, a day's first calls by method
-	Baseline     map[string]int64   `json:"baseline,omitempty"` // ms, by method
+	NotBefore      time.Time          `json:"not_before,omitzero"`
+	Waiting        string             `json:"waiting,omitempty"` // resting, paused, quiet: what NotBefore ends
+	PausedSince    time.Time          `json:"paused_since,omitzero"`
+	LastCall       time.Time          `json:"last_call,omitzero"`
+	Mult           float64            `json:"mult"`
+	Recent         []bool             `json:"recent,omitempty"`
+	RecentDeferred []string           `json:"recent_deferred,omitempty"`
+	Normal         int                `json:"normal,omitempty"`
+	WatchUntil     time.Time          `json:"watch_until,omitzero"`
+	BatchLeft      int                `json:"batch_left"`
+	NextLongRest   time.Time          `json:"next_long_rest,omitzero"`
+	QuietDay       string             `json:"quiet_day,omitempty"`
+	Quiet          [][2]time.Time     `json:"quiet,omitempty"`
+	Day            string             `json:"day,omitempty"`
+	Samples        map[string][]int64 `json:"samples,omitempty"`  // ms, a day's first calls by method
+	Baseline       map[string]int64   `json:"baseline,omitempty"` // ms, by method
 }
 
 func (pc *historyPacer) snapshot() historyPaceState {
 	ps := historyPaceState{NotBefore: pc.notBefore, Waiting: pc.waiting, LastCall: pc.lastCall, Mult: pc.mult, Recent: slices.Clone(pc.recent), Normal: pc.normal,
 		WatchUntil: pc.watchUntil, BatchLeft: pc.batchLeft, NextLongRest: pc.nextLongRest, QuietDay: pc.quietDay, Quiet: slices.Clone(pc.quiet),
 		Day: pc.day, Samples: map[string][]int64{}, Baseline: map[string]int64{}}
+	if hasNonEmpty(pc.recentDeferred) {
+		ps.RecentDeferred = slices.Clone(pc.recentDeferred)
+	}
 	for m, s := range pc.samples {
 		for _, d := range s {
 			ps.Samples[m] = append(ps.Samples[m], d.Milliseconds())
@@ -560,6 +594,10 @@ func (pc *historyPacer) restore(ps historyPaceState, now time.Time) {
 		}
 	}
 	pc.recent, pc.normal = slices.Clone(ps.Recent), ps.Normal
+	pc.recentDeferred = slices.Clone(ps.RecentDeferred)
+	if len(pc.recentDeferred) > historySlowWindow {
+		pc.recentDeferred = pc.recentDeferred[len(pc.recentDeferred)-historySlowWindow:]
+	}
 	if pc.pace.VerySlowWatch > 0 {
 		pc.watchUntil = ps.WatchUntil
 	} else {
@@ -597,4 +635,26 @@ func countTrue(b []bool) int {
 		}
 	}
 	return n
+}
+
+func distinctNonEmpty(s []string) int {
+	if len(s) == 0 {
+		return 0
+	}
+	seen := make(map[string]struct{}, len(s))
+	for _, x := range s {
+		if x != "" {
+			seen[x] = struct{}{}
+		}
+	}
+	return len(seen)
+}
+
+func hasNonEmpty(s []string) bool {
+	for _, x := range s {
+		if x != "" {
+			return true
+		}
+	}
+	return false
 }

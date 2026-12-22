@@ -115,4 +115,54 @@ final class ScreenTests: XCTestCase {
         personaRuntime.set("draft", .string("hello"))
         XCTAssertEqual(personaRuntime.value(of: "draft"), .string("hello"))
     }
+
+    @MainActor
+    func testPersonaPipelineDockCompilesAndRendersDemoShots() throws {
+        let profile = try loadBundledProfile()
+        let libs = profile.libraries()
+        let doc = try Document(data: profile.compile("persona", libraries: libs).encoded())
+        let runtime = LoomRuntime(document: doc, libraries: libs, trust: .app)
+        runtime.set("chats", .list([
+            .record(["machine_id": .string("hub"), "session_id": .string("main-1"), "title": .string("Persona"), "assistant": .bool(true), "is_main": .bool(true)]),
+        ]))
+        runtime.set("selected", .record(["machine_id": .string("hub"), "session_id": .string("main-1"), "title": .string("Persona"), "is_main": .bool(true)]))
+        runtime.set("items", .list([
+            .record(["id": .string("m1"), "role": .string("user"), "kind": .string("text"), "text": .string("修复弱网登录闪退并走完验证流水线")]),
+            .record(["id": .string("m2"), "role": .string("assistant"), "kind": .string("text"), "text": .string("已启动三阶段角色流水线，进展会在下方胶囊实时同步。")]),
+        ]))
+        runtime.set("collaborationRoles", .bool(false))
+        XCTAssertEqual(runtime.value(of: "collaborationRoles"), .bool(false))
+
+        let p1: Value = .record([
+            "id": .string("p1"),
+            "title": .string("修复弱网登录闪退"),
+            "origin": .string("main-1"),
+            "role_pipeline": .record([
+                "state": .string("running"),
+                "current": .int(2),
+                "total": .int(3),
+                "rework_rounds": .int(0),
+                "max_rework_rounds": .int(3),
+                "stages": .list([
+                    .record(["id": .string("s1"), "kind": .string("investigate"), "role": .string("scout"), "done": .bool(true)]),
+                    .record(["id": .string("s2"), "kind": .string("implement"), "role": .string("coder"), "done": .bool(true)]),
+                    .record([
+                        "id": .string("s3"),
+                        "kind": .string("verify"),
+                        "role": .string("verifier"),
+                        "current": .bool(true),
+                        "verify_seats": .list([
+                            .record(["role": .string("sec"), "state": .string("passed")]),
+                            .record(["role": .string("perf"), "state": .string("running")]),
+                        ]),
+                    ]),
+                ]),
+            ]),
+        ])
+        runtime.set("collaborationRoles", .bool(true))
+        runtime.set("todos", .list([p1]))
+        runtime.set("pipelineOpen", .bool(true))
+        runtime.set("selectedPipelineId", .string("p1"))
+        XCTAssertEqual(runtime.value(of: "pipelineOpen"), .bool(true))
+    }
 }

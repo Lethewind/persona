@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"reflect"
 	"strings"
 	"testing"
 
@@ -46,67 +45,6 @@ func assertProfileWireAbsent(t *testing.T, w *httptest.ResponseRecorder, keys ..
 		if _, ok := top[key]; ok {
 			t.Fatalf("retired profile key %q still emitted: %s", key, w.Body.String())
 		}
-	}
-}
-
-func TestDefaultPermissionSettingsScopeAndReload(t *testing.T) {
-	ctx := context.Background()
-	st := &memStore{}
-	f := newFakeHub().withMachine()
-	s := newServiceOn(t, f, st)
-	setSettings(t, s, func(v *Settings) {
-		v.Main, v.Launcher = "existing-main", "claude"
-		v.Former = []FormerMain{{MachineID: "server", SessionID: "old-main"}}
-	})
-	w, view := permissionSettingsRequest(t, s, "GET", "/api/v1/assistant", "assistant", "full", "")
-	if w.Code != 200 || view.Manager != "assistant" || view.DefaultPermissionMode != "" || view.PermissionDefaults.Version != 1 ||
-		view.PermissionDefaults.Manager != view.Manager || !reflect.DeepEqual(view.PermissionDefaults.Modes, proto.PermissionModes) {
-		t.Fatalf("legacy defaults: %d %+v", w.Code, view)
-	}
-	before, _ := s.savedSettings(ctx)
-	w, _ = permissionSettingsRequest(t, s, "PUT", "/api/v1/assistant?manager=m-other", "assistant", "full", `{"default_permission_mode":"bypassPermissions","main":"-"}`)
-	if got, _ := s.savedSettings(ctx); w.Code != 400 || !reflect.DeepEqual(got, before) {
-		t.Fatalf("conflicting targets changed settings: %d %+v", w.Code, got)
-	}
-	for _, tc := range []struct {
-		target, role, body string
-		code               int
-	}{
-		{"", "full", `{"default_permission_mode":"bypassPermissions","main":"-"}`, 400},
-		{"m-other", "full", `{"default_permission_mode":"bypassPermissions","main":"-"}`, 403},
-		{"assistant", "answer", `{"default_permission_mode":"bypassPermissions"}`, 403},
-		{"assistant", "extension", `{"default_permission_mode":"bypassPermissions"}`, 403},
-		{"assistant", "full", `{"default_permission_mode":"","main":"-"}`, 400},
-		{"assistant", "full", `{"default_permission_mode":null,"main":"-"}`, 400},
-		{"assistant", "full", `{"default_permission_mode":false,"main":"-"}`, 400},
-		{"assistant", "full", `{"default_permission_mode":"unsafe","launcher":"codex-l","main":"-"}`, 400},
-	} {
-		puts := st.Puts()
-		w, _ := permissionSettingsRequest(t, s, "PUT", "/api/v1/assistant", tc.target, tc.role, tc.body)
-		got, _ := s.savedSettings(ctx)
-		if w.Code != tc.code || !reflect.DeepEqual(got, before) || st.Puts() != puts || len(f.sends) != 0 {
-			t.Fatalf("non-atomic refusal: %+v -> %d %s; %+v", tc, w.Code, w.Body, got)
-		}
-	}
-	for _, mode := range proto.PermissionModes {
-		w, view := permissionSettingsRequest(t, s, "PUT", "/api/v1/assistant?manager=assistant", "", "full", `{"default_permission_mode":"`+mode+`"}`)
-		if w.Code != 200 || view.DefaultPermissionMode != mode || view.Main != before.Main || view.Launcher != before.Launcher || !reflect.DeepEqual(view.Former, before.Former) {
-			t.Fatalf("save %s: %d %+v", mode, w.Code, view)
-		}
-	}
-	// Reconstruct the service with only its serialized store; no preferences cache survives.
-	reloaded := newServiceOn(t, f, st)
-	w, view = permissionSettingsRequest(t, reloaded, "GET", "/api/v1/assistant", "assistant", "full", "")
-	if w.Code != 200 || view.DefaultPermissionMode != proto.ModeBypass || view.Main != before.Main {
-		t.Fatalf("reload: %d %+v", w.Code, view)
-	}
-	w, view = permissionSettingsRequest(t, reloaded, "PUT", "/api/v1/assistant", "", "full", `{"main_tasks_quiet":false}`)
-	if w.Code != 200 || view.DefaultPermissionMode != proto.ModeBypass {
-		t.Fatalf("sparse legacy save reset permission: %d %+v", w.Code, view)
-	}
-	w, view = permissionSettingsRequest(t, reloaded, "PUT", "/api/v1/assistant", "assistant", "full", `{"default_permission_mode":"default"}`)
-	if w.Code != 200 || view.DefaultPermissionMode != "default" {
-		t.Fatalf("explicit default: %d %+v", w.Code, view)
 	}
 }
 
@@ -367,29 +305,6 @@ func TestDefaultPermissionGuestDoesNotInherit(t *testing.T) {
 	if w.Code != 200 || f.sends[len(f.sends)-1]["permission_mode"] != "" || f.sends[len(f.sends)-1]["default_permission_mode"] != nil ||
 		f.sends[len(f.sends)-1]["permission_mode_explicit"] != nil {
 		t.Fatalf("guest inherited permissions: %d %s %v", w.Code, w.Body, f.sends)
-	}
-}
-
-func TestDefaultPermissionManagersKeepIndependentStores(t *testing.T) {
-	stores := []*memStore{{}, {}}
-	ids := []string{"assistant", "m-example"}
-	modes := []string{proto.ModeBypass, "plan"}
-	f := newFakeHub().withMachine()
-	for pass := 0; pass < 2; pass++ {
-		for i, id := range ids {
-			st := stores[i]
-			s := withSettings(t, f, New(Options{ID: id, Hub: f, Store: func() Store { return st }, Logf: testLogf(t)}))
-			if pass == 0 {
-				w, _ := permissionSettingsRequest(t, s, "PUT", "/api/v1/assistant", id, "full", `{"default_permission_mode":"`+modes[i]+`"}`)
-				if w.Code != 200 {
-					t.Fatalf("save %s: %d %s", id, w.Code, w.Body)
-				}
-			}
-			w, view := permissionSettingsRequest(t, s, "GET", "/api/v1/assistant", id, "full", "")
-			if w.Code != 200 || view.Manager != id || view.DefaultPermissionMode != modes[i] || view.PermissionDefaults.Manager != id || view.PermissionDefaults.Version != 1 {
-				t.Fatalf("pass %d %s: %d %+v", pass, id, w.Code, view)
-			}
-		}
 	}
 }
 

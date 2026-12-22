@@ -1,0 +1,2565 @@
+{
+  "stored": {
+    "complete": true,
+    "source_bytes": 23,
+    "machine_id": "item.Stored.MachineID",
+    "session_id": "item.Stored.SessionID",
+    "history": "item.Stored.History",
+    "item_id": "item.Stored.ItemID"
+  },
+  "id": "item.ID",
+  "seq": 8,
+  "ts": "2026-11-28T16:13:07Z",
+  "role": "item.Role",
+  "kind": "item.Kind",
+  "text": "item.Text",
+  "tool_use_id": "item.ToolUseID",
+  "tool_name": "item.ToolName",
+  "tool_input": "item.ToolInput",
+  "is_error": true,
+  "image": {
+    "mime": "item.Image.Mime",
+    "data": "item.Image.Data",
+    "lazy": true,
+    "size": 15,
+    "width": 16,
+    "height": 17,
+    "version": "item.Image.Version",
+    "source_machine": "item.Image.SourceMachine",
+    "preview": 18
+  },
+  "queued": true,
+  "question_replies": [
+    {
+      "question": "item.QuestionReplies[0].Question",
+      "answer": "item.QuestionReplies[0].Answer"
+    }
+  ],
+  "question_replies_cut": true,
+  "outcome": {
+    "status": "item.Outcome.Status",
+    "exit_code": 21,
+    "duration_ms": 23,
+    "tail": "item.Outcome.Tail",
+    "persisted": {
+      "path": "item.Outcome.Persisted.Path",
+      "size": 27
+    },
+    "patch": "item.Outcome.Patch",
+    "patch_cut": true,
+    "files": [
+      {
+        "path": "item.Outcome.Files[0].Path",
+        "adds": 26,
+        "dels": 26,
+        "created": true
+      }
+    ],
+    "git": {
+      "commit": {
+        "sha": "item.Outcome.Git.Commit.SHA",
+        "branch": "item.Outcome.Git.Commit.Branch",
+        "kind": "item.Outcome.Git.Commit.Kind"
+      },
+      "push": {
+        "branch": "item.Outcome.Git.Push.Branch"
+      },
+      "pr": {
+        "number": 26,
+        "url": "item.Outcome.Git.PR.URL",
+        "action": "item.Outcome.Git.PR.Action"
+      },
+      "branch": {
+        "ref": "item.Outcome.Git.Branch.Ref",
+        "action": "item.Outcome.Git.Branch.Action"
+      }
+    },
+    "read": {
+      "start": 23,
+      "lines": 23,
+      "total": 23,
+      "unchanged": true
+    },
+    "answers": {
+      "item.Outcome.Answers.key": "item.Outcome.Answers.value"
+    }
+  },
+  "plan_snapshot": {
+    "items": [
+      {
+        "id": "item.PlanSnapshot.Items[0].ID",
+        "subject": "item.PlanSnapshot.Items[0].Subject",
+        "status": "item.PlanSnapshot.Items[0].Status",
+        "active_form": "item.PlanSnapshot.Items[0].ActiveForm"
+      }
+    ],
+    "done": 22,
+    "total": 23,
+    "current": "item.PlanSnapshot.Current"
+  },
+  "client_msg_id": "item.ClientMsgID",
+  "withdrawn": true,
+  "full_size": 13,
+  "source_fingerprint": "item.SourceFingerprint",
+  "wake": true,
+  "native_loop_id": "item.NativeLoopID",
+  "narration": true,
+  "from": "item.From",
+  "injected": {
+    "level": "item.Injected.Level",
+    "kind": "item.Injected.Kind",
+    "state": "item.Injected.State",
+    "title": "item.Injected.Title",
+    "machine": "item.Injected.Machine",
+    "todo_id": "item.Injected.TodoID",
+    "line": "item.Injected.Line",
+    "detail": "item.Injected.Detail"
+  },
+  "source": {
+    "kind": "item.Source.Kind",
+    "conversation_id": "item.Source.ConversationID",
+    "title": "item.Source.Title",
+    "push": "item.Source.Push",
+    "schedule_run_id": "item.Source.ScheduleRunID",
+    "task_result_turn_id": "item.Source.TaskResultTurnID",
+    "owner_subscribed": true,
+    "owner_quoted": true
+  },
+  "fold": {
+    "items": 15,
+    "tools": 15,
+    "thoughts": 18,
+    "errors": 16,
+    "tool_names": [
+      "item.Fold.ToolNames[0]"
+    ],
+    "until": "2026-11-28T16:13:15Z",
+    "through_seq": 20,
+    "through_id": "item.Fold.ThroughID",
+    "tasks": [
+      {
+        "replace": "item.Fold.Tasks[0].Replace",
+        "fallback_status": "item.Fold.Tasks[0].FallbackStatus",
+        "entries": [
+          {
+            "id": "item.Fold.Tasks[0].Entries[0].ID",
+            "subject": "item.Fold.Tasks[0].Entries[0].Subject",
+            "description": "item.Fold.Tasks[0].Entries[0].Description",
+            "status": "item.Fold.Tasks[0].Entries[0].Status"
+          }
+        ],
+        "source_item_id": "item.Fold.Tasks[0].SourceItemID",
+        "source_tool_use_id": "item.Fold.Tasks[0].SourceToolUseID",
+        "source_seq": 28
+      }
+    ],
+    "plan_snapshot": {
+      "items": [
+        {
+          "id": "item.Fold.PlanSnapshot.Items[0].ID",
+          "subject": "item.Fold.PlanSnapshot.Items[0].Subject",
+          "status": "item.Fold.PlanSnapshot.Items[0].Status",
+          "active_form": "item.Fold.PlanSnapshot.Items[0].ActiveForm"
+        }
+      ],
+      "done": 27,
+      "total": 28,
+      "current": "item.Fold.PlanSnapshot.Current"
+    },
+    "images": [
+      {
+        "item_id": "item.Fold.Images[0].ItemID",
+        "tool_use_id": "item.Fold.Images[0].ToolUseID",
+        "tool": "item.Fold.Images[0].Tool",
+        "source": "item.Fold.Images[0].Source",
+        "path": "item.Fold.Images[0].Path",
+        "machine": "item.Fold.Images[0].Machine",
+        "mime": "item.Fold.Images[0].Mime",
+        "size": 24,
+        "width": 25,
+        "height": 26,
+        "version": "item.Fold.Images[0].Version",
+        "source_machine": "item.Fold.Images[0].SourceMachine"
+      }
+    ],
+    "botmux": [
+      {
+        "kind": "item.Fold.Botmux[0].Kind",
+        "text": "item.Fold.Botmux[0].Text",
+        "sender": "item.Fold.Botmux[0].Sender",
+        "sender_type": "item.Fold.Botmux[0].SenderType",
+        "quoted": true,
+        "topic_context": true,
+        "thread": true,
+        "attachments": 31,
+        "attachment_meta": [
+          {
+            "kind": "item.Fold.Botmux[0].AttachmentMeta[0].Kind",
+            "name": "item.Fold.Botmux[0].AttachmentMeta[0].Name",
+            "mime_type": "item.Fold.Botmux[0].AttachmentMeta[0].MimeType"
+          }
+        ],
+        "mentions": [
+          "item.Fold.Botmux[0].Mentions[0]"
+        ],
+        "source": "item.Fold.Botmux[0].Source",
+        "final": true,
+        "voice": true,
+        "truncated": true
+      }
+    ],
+    "latest_thinking": {
+      "stored": {
+        "complete": true,
+        "source_bytes": 43,
+        "machine_id": "item.Fold.LatestThinking.Stored.MachineID",
+        "session_id": "item.Fold.LatestThinking.Stored.SessionID",
+        "history": "item.Fold.LatestThinking.Stored.History",
+        "item_id": "item.Fold.LatestThinking.Stored.ItemID"
+      },
+      "id": "item.Fold.LatestThinking.ID",
+      "seq": 28,
+      "ts": "2026-11-28T16:13:27Z",
+      "role": "item.Fold.LatestThinking.Role",
+      "kind": "item.Fold.LatestThinking.Kind",
+      "text": "item.Fold.LatestThinking.Text",
+      "tool_use_id": "item.Fold.LatestThinking.ToolUseID",
+      "tool_name": "item.Fold.LatestThinking.ToolName",
+      "tool_input": "item.Fold.LatestThinking.ToolInput",
+      "is_error": true,
+      "image": {
+        "mime": "item.Fold.LatestThinking.Image.Mime",
+        "data": "item.Fold.LatestThinking.Image.Data",
+        "lazy": true,
+        "size": 35,
+        "width": 36,
+        "height": 37,
+        "version": "item.Fold.LatestThinking.Image.Version",
+        "source_machine": "item.Fold.LatestThinking.Image.SourceMachine",
+        "preview": 38
+      },
+      "queued": true,
+      "question_replies": [
+        {
+          "question": "item.Fold.LatestThinking.QuestionReplies[0].Question",
+          "answer": "item.Fold.LatestThinking.QuestionReplies[0].Answer"
+        }
+      ],
+      "question_replies_cut": true,
+      "outcome": {
+        "status": "item.Fold.LatestThinking.Outcome.Status",
+        "exit_code": 41,
+        "duration_ms": 43,
+        "tail": "item.Fold.LatestThinking.Outcome.Tail",
+        "persisted": {
+          "path": "item.Fold.LatestThinking.Outcome.Persisted.Path",
+          "size": 47
+        },
+        "patch": "item.Fold.LatestThinking.Outcome.Patch",
+        "patch_cut": true,
+        "files": [
+          {
+            "path": "item.Fold.LatestThinking.Outcome.Files[0].Path",
+            "adds": 46,
+            "dels": 46,
+            "created": true
+          }
+        ],
+        "git": {
+          "commit": {
+            "sha": ""
+          },
+          "push": {},
+          "pr": {},
+          "branch": {}
+        },
+        "read": {
+          "start": 43,
+          "lines": 43,
+          "total": 43,
+          "unchanged": true
+        },
+        "answers": {
+          "item.Fold.LatestThinking.Outcome.Answers.key": "item.Fold.LatestThinking.Outcome.Answers.value"
+        }
+      },
+      "plan_snapshot": {
+        "items": [
+          {
+            "id": "item.Fold.LatestThinking.PlanSnapshot.Items[0].ID",
+            "subject": "item.Fold.LatestThinking.PlanSnapshot.Items[0].Subject",
+            "status": "item.Fold.LatestThinking.PlanSnapshot.Items[0].Status",
+            "active_form": "item.Fold.LatestThinking.PlanSnapshot.Items[0].ActiveForm"
+          }
+        ],
+        "done": 42,
+        "total": 43,
+        "current": "item.Fold.LatestThinking.PlanSnapshot.Current"
+      },
+      "client_msg_id": "item.Fold.LatestThinking.ClientMsgID",
+      "withdrawn": true,
+      "full_size": 33,
+      "source_fingerprint": "item.Fold.LatestThinking.SourceFingerprint",
+      "wake": true,
+      "native_loop_id": "item.Fold.LatestThinking.NativeLoopID",
+      "narration": true,
+      "from": "item.Fold.LatestThinking.From",
+      "injected": {
+        "level": "item.Fold.LatestThinking.Injected.Level",
+        "kind": "item.Fold.LatestThinking.Injected.Kind",
+        "state": "item.Fold.LatestThinking.Injected.State",
+        "title": "item.Fold.LatestThinking.Injected.Title",
+        "machine": "item.Fold.LatestThinking.Injected.Machine",
+        "todo_id": "item.Fold.LatestThinking.Injected.TodoID",
+        "line": "item.Fold.LatestThinking.Injected.Line",
+        "detail": "item.Fold.LatestThinking.Injected.Detail"
+      },
+      "source": {
+        "kind": "item.Fold.LatestThinking.Source.Kind",
+        "conversation_id": "item.Fold.LatestThinking.Source.ConversationID",
+        "title": "item.Fold.LatestThinking.Source.Title",
+        "push": "item.Fold.LatestThinking.Source.Push",
+        "schedule_run_id": "item.Fold.LatestThinking.Source.ScheduleRunID",
+        "task_result_turn_id": "item.Fold.LatestThinking.Source.TaskResultTurnID",
+        "owner_subscribed": true,
+        "owner_quoted": true
+      },
+      "fold": {
+        "items": 35,
+        "tools": 35,
+        "thoughts": 38,
+        "errors": 36,
+        "tool_names": [
+          "item.Fold.LatestThinking.Fold.ToolNames[0]"
+        ],
+        "until": "2026-11-28T16:13:35Z",
+        "through_seq": 40,
+        "through_id": "item.Fold.LatestThinking.Fold.ThroughID",
+        "tasks": [
+          {
+            "replace": "item.Fold.LatestThinking.Fold.Tasks[0].Replace",
+            "fallback_status": "item.Fold.LatestThinking.Fold.Tasks[0].FallbackStatus",
+            "entries": [
+              {
+                "id": ""
+              }
+            ],
+            "source_item_id": "item.Fold.LatestThinking.Fold.Tasks[0].SourceItemID",
+            "source_tool_use_id": "item.Fold.LatestThinking.Fold.Tasks[0].SourceToolUseID",
+            "source_seq": 48
+          }
+        ],
+        "plan_snapshot": {
+          "items": [
+            {
+              "id": "",
+              "subject": "",
+              "status": ""
+            }
+          ],
+          "done": 47,
+          "total": 48,
+          "current": "item.Fold.LatestThinking.Fold.PlanSnapshot.Current"
+        },
+        "images": [
+          {
+            "item_id": "item.Fold.LatestThinking.Fold.Images[0].ItemID",
+            "tool_use_id": "item.Fold.LatestThinking.Fold.Images[0].ToolUseID",
+            "tool": "item.Fold.LatestThinking.Fold.Images[0].Tool",
+            "source": "item.Fold.LatestThinking.Fold.Images[0].Source",
+            "path": "item.Fold.LatestThinking.Fold.Images[0].Path",
+            "machine": "item.Fold.LatestThinking.Fold.Images[0].Machine",
+            "mime": "item.Fold.LatestThinking.Fold.Images[0].Mime",
+            "size": 44,
+            "width": 45,
+            "height": 46,
+            "version": "item.Fold.LatestThinking.Fold.Images[0].Version",
+            "source_machine": "item.Fold.LatestThinking.Fold.Images[0].SourceMachine"
+          }
+        ],
+        "botmux": [
+          {
+            "kind": "item.Fold.LatestThinking.Fold.Botmux[0].Kind",
+            "text": "item.Fold.LatestThinking.Fold.Botmux[0].Text",
+            "sender": "item.Fold.LatestThinking.Fold.Botmux[0].Sender",
+            "sender_type": "item.Fold.LatestThinking.Fold.Botmux[0].SenderType",
+            "quoted": true,
+            "topic_context": true,
+            "thread": true,
+            "attachments": 51,
+            "attachment_meta": [
+              {
+                "kind": ""
+              }
+            ],
+            "mentions": [
+              ""
+            ],
+            "source": "item.Fold.LatestThinking.Fold.Botmux[0].Source",
+            "final": true,
+            "voice": true,
+            "truncated": true
+          }
+        ],
+        "latest_thinking": {
+          "stored": {
+            "complete": false,
+            "source_bytes": 0,
+            "machine_id": "",
+            "session_id": "",
+            "history": "",
+            "item_id": ""
+          },
+          "id": "item.Fold.LatestThinking.Fold.LatestThinking.ID",
+          "seq": 48,
+          "ts": "2026-11-28T16:13:47Z",
+          "role": "item.Fold.LatestThinking.Fold.LatestThinking.Role",
+          "kind": "item.Fold.LatestThinking.Fold.LatestThinking.Kind",
+          "text": "item.Fold.LatestThinking.Fold.LatestThinking.Text",
+          "tool_use_id": "item.Fold.LatestThinking.Fold.LatestThinking.ToolUseID",
+          "tool_name": "item.Fold.LatestThinking.Fold.LatestThinking.ToolName",
+          "tool_input": "item.Fold.LatestThinking.Fold.LatestThinking.ToolInput",
+          "is_error": true,
+          "image": {
+            "mime": "",
+            "data": ""
+          },
+          "queued": true,
+          "question_replies": [
+            {
+              "question": ""
+            }
+          ],
+          "question_replies_cut": true,
+          "outcome": {},
+          "plan_snapshot": {
+            "items": null,
+            "done": 0,
+            "total": 0
+          },
+          "client_msg_id": "item.Fold.LatestThinking.Fold.LatestThinking.ClientMsgID",
+          "withdrawn": true,
+          "full_size": 53,
+          "source_fingerprint": "item.Fold.LatestThinking.Fold.LatestThinking.SourceFingerprint",
+          "wake": true,
+          "native_loop_id": "item.Fold.LatestThinking.Fold.LatestThinking.NativeLoopID",
+          "narration": true,
+          "from": "item.Fold.LatestThinking.Fold.LatestThinking.From",
+          "injected": {
+            "kind": "",
+            "line": ""
+          },
+          "source": {
+            "kind": ""
+          },
+          "fold": {
+            "items": 0,
+            "tools": 0,
+            "thoughts": 0,
+            "errors": 0,
+            "tool_names": null,
+            "until": "0001-01-01T00:00:00Z",
+            "through_seq": 0,
+            "through_id": "",
+            "changes": null
+          },
+          "supervision_user": true,
+          "before_compact": true,
+          "retired_segment": true,
+          "branch_group": {
+            "group_id": "",
+            "anchor_item_id": "",
+            "current_index": 0,
+            "total": 0,
+            "versions": null
+          },
+          "branch_ref": {
+            "branch_id": "",
+            "group_id": "",
+            "version_index": 0,
+            "total": 0
+          },
+          "task": {
+            "kind": "",
+            "title": ""
+          },
+          "turn_duration": {
+            "duration_ms": 0,
+            "source": ""
+          },
+          "compact": {},
+          "model_refusal": {
+            "subtype": ""
+          },
+          "codex_heartbeat_quiet": true,
+          "model": "item.Fold.LatestThinking.Fold.LatestThinking.Model",
+          "model_switch": "item.Fold.LatestThinking.Fold.LatestThinking.ModelSwitch",
+          "text_lang": "item.Fold.LatestThinking.Fold.LatestThinking.TextLang",
+          "usage": [
+            {}
+          ],
+          "botmux": {
+            "kind": "",
+            "text": ""
+          },
+          "visualization": {
+            "path": ""
+          },
+          "ttft_ms": 0,
+          "tool_views": [
+            {
+              "sections": null
+            }
+          ]
+        },
+        "supervision_user": true,
+        "changes": [
+          {
+            "path": "item.Fold.LatestThinking.Fold.Changes[0].Path",
+            "add": 44,
+            "del": 44,
+            "exact": true
+          }
+        ],
+        "usage": [
+          {
+            "id": "item.Fold.LatestThinking.Fold.Usage[0].ID",
+            "model": "item.Fold.LatestThinking.Fold.Usage[0].Model",
+            "in": 44,
+            "out": 45,
+            "cache_read": 48,
+            "cache_write": 49,
+            "cache_write_1h": 51,
+            "fast": true
+          }
+        ],
+        "sources": [
+          {
+            "url": "item.Fold.LatestThinking.Fold.Sources[0].URL",
+            "title": "item.Fold.LatestThinking.Fold.Sources[0].Title"
+          }
+        ],
+        "tool_views": [
+          {
+            "item_id": "item.Fold.LatestThinking.Fold.ToolViews[0].ItemID",
+            "tool_use_id": "item.Fold.LatestThinking.Fold.ToolViews[0].ToolUseID",
+            "tool": "item.Fold.LatestThinking.Fold.ToolViews[0].Tool",
+            "view": {
+              "sections": null
+            }
+          }
+        ]
+      },
+      "supervision_user": true,
+      "before_compact": true,
+      "retired_segment": true,
+      "branch_group": {
+        "group_id": "item.Fold.LatestThinking.BranchGroup.GroupID",
+        "anchor_item_id": "item.Fold.LatestThinking.BranchGroup.AnchorItemID",
+        "current_index": 49,
+        "total": 42,
+        "versions": [
+          {
+            "branch_id": "item.Fold.LatestThinking.BranchGroup.Versions[0].BranchID",
+            "version_index": 61,
+            "current": true,
+            "item_id": "item.Fold.LatestThinking.BranchGroup.Versions[0].ItemID",
+            "kind": "item.Fold.LatestThinking.BranchGroup.Versions[0].Kind",
+            "preview": "item.Fold.LatestThinking.BranchGroup.Versions[0].Preview",
+            "item_count": 58,
+            "created_at": "2026-11-28T16:13:58Z",
+            "source": "item.Fold.LatestThinking.BranchGroup.Versions[0].Source"
+          }
+        ]
+      },
+      "branch_ref": {
+        "branch_id": "item.Fold.LatestThinking.BranchRef.BranchID",
+        "group_id": "item.Fold.LatestThinking.BranchRef.GroupID",
+        "version_index": 47,
+        "total": 40
+      },
+      "task": {
+        "kind": "item.Fold.LatestThinking.Task.Kind",
+        "status": "item.Fold.LatestThinking.Task.Status",
+        "title": "item.Fold.LatestThinking.Task.Title",
+        "task_id": "item.Fold.LatestThinking.Task.TaskID",
+        "tool_use_id": "item.Fold.LatestThinking.Task.ToolUseID",
+        "exit_code": 38,
+        "output_file": "item.Fold.LatestThinking.Task.OutputFile",
+        "detail": "item.Fold.LatestThinking.Task.Detail"
+      },
+      "turn_duration": {
+        "duration_ms": 48,
+        "source": "item.Fold.LatestThinking.TurnDuration.Source",
+        "turn_id": "item.Fold.LatestThinking.TurnDuration.TurnID",
+        "parent_uuid": "item.Fold.LatestThinking.TurnDuration.ParentUUID",
+        "user_item_id": "item.Fold.LatestThinking.TurnDuration.UserItemID"
+      },
+      "compact": {
+        "trigger": "item.Fold.LatestThinking.Compact.Trigger",
+        "pre_tokens": 42
+      },
+      "model_refusal": {
+        "subtype": "item.Fold.LatestThinking.ModelRefusal.Subtype",
+        "original_model": "item.Fold.LatestThinking.ModelRefusal.OriginalModel",
+        "fallback_model": "item.Fold.LatestThinking.ModelRefusal.FallbackModel",
+        "category": "item.Fold.LatestThinking.ModelRefusal.Category",
+        "scope": "item.Fold.LatestThinking.ModelRefusal.Scope",
+        "explanation": "item.Fold.LatestThinking.ModelRefusal.Explanation",
+        "text": "item.Fold.LatestThinking.ModelRefusal.Text",
+        "recovery_reset": "2026-11-28T16:13:51Z",
+        "recovery_exhausted": true,
+        "recovery_returning": true,
+        "recovery_tried": "item.Fold.LatestThinking.ModelRefusal.RecoveryTried",
+        "fallback_answered": true
+      },
+      "codex_heartbeat_quiet": true,
+      "model": "item.Fold.LatestThinking.Model",
+      "model_switch": "item.Fold.LatestThinking.ModelSwitch",
+      "text_lang": "item.Fold.LatestThinking.TextLang",
+      "usage": [
+        {
+          "id": "item.Fold.LatestThinking.Usage[0].ID",
+          "model": "item.Fold.LatestThinking.Usage[0].Model",
+          "in": 39,
+          "out": 40,
+          "cache_read": 43,
+          "cache_write": 44,
+          "cache_write_1h": 46,
+          "fast": true
+        }
+      ],
+      "botmux": {
+        "kind": "item.Fold.LatestThinking.Botmux.Kind",
+        "text": "item.Fold.LatestThinking.Botmux.Text",
+        "sender": "item.Fold.LatestThinking.Botmux.Sender",
+        "sender_type": "item.Fold.LatestThinking.Botmux.SenderType",
+        "quoted": true,
+        "topic_context": true,
+        "thread": true,
+        "attachments": 43,
+        "attachment_meta": [
+          {
+            "kind": "item.Fold.LatestThinking.Botmux.AttachmentMeta[0].Kind",
+            "name": "item.Fold.LatestThinking.Botmux.AttachmentMeta[0].Name",
+            "mime_type": "item.Fold.LatestThinking.Botmux.AttachmentMeta[0].MimeType"
+          }
+        ],
+        "mentions": [
+          "item.Fold.LatestThinking.Botmux.Mentions[0]"
+        ],
+        "source": "item.Fold.LatestThinking.Botmux.Source",
+        "final": true,
+        "voice": true,
+        "truncated": true
+      },
+      "visualization": {
+        "path": "item.Fold.LatestThinking.Visualization.Path",
+        "mode": "item.Fold.LatestThinking.Visualization.Mode",
+        "title": "item.Fold.LatestThinking.Visualization.Title"
+      },
+      "ttft_ms": 31,
+      "tool_views": [
+        {
+          "title": "item.Fold.LatestThinking.ToolViews[0].Title",
+          "sections": [
+            {
+              "visible": null,
+              "key": "item.Fold.LatestThinking.ToolViews[0].Sections[0].Key",
+              "title": "item.Fold.LatestThinking.ToolViews[0].Sections[0].Title",
+              "footer": "item.Fold.LatestThinking.ToolViews[0].Sections[0].Footer",
+              "items": [
+                {
+                  "type": ""
+                }
+              ],
+              "more": {
+                "action": {
+                  "id": ""
+                }
+              },
+              "pane": "item.Fold.LatestThinking.ToolViews[0].Sections[0].Pane",
+              "span": "item.Fold.LatestThinking.ToolViews[0].Sections[0].Span",
+              "icon": "item.Fold.LatestThinking.ToolViews[0].Sections[0].Icon",
+              "icon_color": "item.Fold.LatestThinking.ToolViews[0].Sections[0].IconColor",
+              "link": {
+                "title": "",
+                "action": {
+                  "id": ""
+                }
+              },
+              "columns": 57
+            }
+          ],
+          "state": "item.Fold.LatestThinking.ToolViews[0].State",
+          "refresh_after": 50,
+          "search": {
+            "placeholder": "item.Fold.LatestThinking.ToolViews[0].Search.Placeholder",
+            "value": "item.Fold.LatestThinking.ToolViews[0].Search.Value",
+            "action": {
+              "id": ""
+            }
+          },
+          "filter": {
+            "name": "item.Fold.LatestThinking.ToolViews[0].Filter.Name",
+            "title": "item.Fold.LatestThinking.ToolViews[0].Filter.Title",
+            "choices": [
+              {
+                "value": ""
+              }
+            ],
+            "value": "item.Fold.LatestThinking.ToolViews[0].Filter.Value",
+            "action": {
+              "id": ""
+            }
+          },
+          "tabs": {
+            "name": "item.Fold.LatestThinking.ToolViews[0].Tabs.Name",
+            "value": "item.Fold.LatestThinking.ToolViews[0].Tabs.Value",
+            "items": [
+              {
+                "value": ""
+              }
+            ],
+            "action": {
+              "id": ""
+            }
+          },
+          "layout": "item.Fold.LatestThinking.ToolViews[0].Layout",
+          "review": {
+            "count": 50,
+            "name": "item.Fold.LatestThinking.ToolViews[0].Review.Name",
+            "placeholder": "item.Fold.LatestThinking.ToolViews[0].Review.Placeholder",
+            "buttons": [
+              {
+                "title": "",
+                "action": {
+                  "id": ""
+                }
+              }
+            ],
+            "discard": {
+              "id": ""
+            }
+          },
+          "fallback": "item.Fold.LatestThinking.ToolViews[0].Fallback",
+          "pages": {
+            "item.Fold.LatestThinking.ToolViews[0].Pages.key": {
+              "title": "item.Fold.LatestThinking.ToolViews[0].Pages.value.Title",
+              "sections": [
+                {
+                  "items": null
+                }
+              ],
+              "state": "item.Fold.LatestThinking.ToolViews[0].Pages.value.State",
+              "refresh_after": 62,
+              "search": {
+                "action": {
+                  "id": ""
+                }
+              },
+              "filter": {
+                "name": "",
+                "choices": null,
+                "value": "",
+                "action": {
+                  "id": ""
+                }
+              },
+              "tabs": {
+                "name": "",
+                "value": "",
+                "items": null,
+                "action": {
+                  "id": ""
+                }
+              },
+              "layout": "item.Fold.LatestThinking.ToolViews[0].Pages.value.Layout",
+              "review": {
+                "count": 0,
+                "name": "",
+                "buttons": null
+              },
+              "fallback": "item.Fold.LatestThinking.ToolViews[0].Pages.value.Fallback",
+              "pages": {
+                "": {
+                  "sections": null
+                }
+              },
+              "model": {},
+              "display_mode": "item.Fold.LatestThinking.ToolViews[0].Pages.value.DisplayMode",
+              "counts": [
+                {
+                  "label": "",
+                  "count": 0
+                }
+              ],
+              "entry_count": 60,
+              "needs_look": true
+            }
+          },
+          "model": {},
+          "display_mode": "item.Fold.LatestThinking.ToolViews[0].DisplayMode",
+          "counts": [
+            {
+              "label": "item.Fold.LatestThinking.ToolViews[0].Counts[0].Label",
+              "count": 53,
+              "color": "item.Fold.LatestThinking.ToolViews[0].Counts[0].Color"
+            }
+          ],
+          "entry_count": 48,
+          "needs_look": true
+        }
+      ]
+    },
+    "supervision_user": true,
+    "changes": [
+      {
+        "path": "item.Fold.Changes[0].Path",
+        "add": 24,
+        "del": 24,
+        "exact": true
+      }
+    ],
+    "usage": [
+      {
+        "id": "item.Fold.Usage[0].ID",
+        "model": "item.Fold.Usage[0].Model",
+        "in": 24,
+        "out": 25,
+        "cache_read": 28,
+        "cache_write": 29,
+        "cache_write_1h": 31,
+        "fast": true
+      }
+    ],
+    "sources": [
+      {
+        "url": "item.Fold.Sources[0].URL",
+        "title": "item.Fold.Sources[0].Title"
+      }
+    ],
+    "tool_views": [
+      {
+        "item_id": "item.Fold.ToolViews[0].ItemID",
+        "tool_use_id": "item.Fold.ToolViews[0].ToolUseID",
+        "tool": "item.Fold.ToolViews[0].Tool",
+        "view": {
+          "title": "item.Fold.ToolViews[0].View.Title",
+          "sections": [
+            {
+              "visible": "item.Fold.ToolViews[0].View.Sections[0].Visible",
+              "key": "item.Fold.ToolViews[0].View.Sections[0].Key",
+              "title": "item.Fold.ToolViews[0].View.Sections[0].Title",
+              "footer": "item.Fold.ToolViews[0].View.Sections[0].Footer",
+              "items": [
+                {
+                  "type": ""
+                }
+              ],
+              "more": {
+                "action": {
+                  "id": ""
+                }
+              },
+              "pane": "item.Fold.ToolViews[0].View.Sections[0].Pane",
+              "span": "item.Fold.ToolViews[0].View.Sections[0].Span",
+              "icon": "item.Fold.ToolViews[0].View.Sections[0].Icon",
+              "icon_color": "item.Fold.ToolViews[0].View.Sections[0].IconColor",
+              "link": {
+                "title": "",
+                "action": {
+                  "id": ""
+                }
+              },
+              "columns": 47
+            }
+          ],
+          "state": "item.Fold.ToolViews[0].View.State",
+          "refresh_after": 40,
+          "search": {
+            "placeholder": "item.Fold.ToolViews[0].View.Search.Placeholder",
+            "value": "item.Fold.ToolViews[0].View.Search.Value",
+            "action": {
+              "id": "item.Fold.ToolViews[0].View.Search.Action.ID",
+              "confirm": "item.Fold.ToolViews[0].View.Search.Action.Confirm",
+              "submit": true,
+              "reply": "item.Fold.ToolViews[0].View.Search.Action.Reply",
+              "open": "item.Fold.ToolViews[0].View.Search.Action.Open",
+              "pop": true,
+              "push": {},
+              "set": {},
+              "values": {
+                "": ""
+              }
+            }
+          },
+          "filter": {
+            "name": "item.Fold.ToolViews[0].View.Filter.Name",
+            "title": "item.Fold.ToolViews[0].View.Filter.Title",
+            "choices": [
+              {
+                "value": ""
+              }
+            ],
+            "value": "item.Fold.ToolViews[0].View.Filter.Value",
+            "action": {
+              "id": "item.Fold.ToolViews[0].View.Filter.Action.ID",
+              "confirm": "item.Fold.ToolViews[0].View.Filter.Action.Confirm",
+              "submit": true,
+              "reply": "item.Fold.ToolViews[0].View.Filter.Action.Reply",
+              "open": "item.Fold.ToolViews[0].View.Filter.Action.Open",
+              "pop": true,
+              "push": {},
+              "set": {},
+              "values": {
+                "": ""
+              }
+            }
+          },
+          "tabs": {
+            "name": "item.Fold.ToolViews[0].View.Tabs.Name",
+            "value": "item.Fold.ToolViews[0].View.Tabs.Value",
+            "items": [
+              {
+                "value": ""
+              }
+            ],
+            "action": {
+              "id": "item.Fold.ToolViews[0].View.Tabs.Action.ID",
+              "confirm": "item.Fold.ToolViews[0].View.Tabs.Action.Confirm",
+              "submit": true,
+              "reply": "item.Fold.ToolViews[0].View.Tabs.Action.Reply",
+              "open": "item.Fold.ToolViews[0].View.Tabs.Action.Open",
+              "pop": true,
+              "push": {},
+              "set": {},
+              "values": {
+                "": ""
+              }
+            }
+          },
+          "layout": "item.Fold.ToolViews[0].View.Layout",
+          "review": {
+            "count": 40,
+            "name": "item.Fold.ToolViews[0].View.Review.Name",
+            "placeholder": "item.Fold.ToolViews[0].View.Review.Placeholder",
+            "buttons": [
+              {
+                "title": "",
+                "action": {
+                  "id": ""
+                }
+              }
+            ],
+            "discard": {
+              "id": ""
+            }
+          },
+          "fallback": "item.Fold.ToolViews[0].View.Fallback",
+          "pages": {
+            "item.Fold.ToolViews[0].View.Pages.key": {
+              "title": "item.Fold.ToolViews[0].View.Pages.value.Title",
+              "sections": [
+                {
+                  "items": null
+                }
+              ],
+              "state": "item.Fold.ToolViews[0].View.Pages.value.State",
+              "refresh_after": 52,
+              "search": {
+                "action": {
+                  "id": ""
+                }
+              },
+              "filter": {
+                "name": "",
+                "choices": null,
+                "value": "",
+                "action": {
+                  "id": ""
+                }
+              },
+              "tabs": {
+                "name": "",
+                "value": "",
+                "items": null,
+                "action": {
+                  "id": ""
+                }
+              },
+              "layout": "item.Fold.ToolViews[0].View.Pages.value.Layout",
+              "review": {
+                "count": 0,
+                "name": "",
+                "buttons": null
+              },
+              "fallback": "item.Fold.ToolViews[0].View.Pages.value.Fallback",
+              "pages": {
+                "item.Fold.ToolViews[0].View.Pages.value.Pages.key": {
+                  "sections": null
+                }
+              },
+              "model": {},
+              "display_mode": "item.Fold.ToolViews[0].View.Pages.value.DisplayMode",
+              "counts": [
+                {
+                  "label": "",
+                  "count": 0
+                }
+              ],
+              "entry_count": 50,
+              "needs_look": true
+            }
+          },
+          "model": {},
+          "display_mode": "item.Fold.ToolViews[0].View.DisplayMode",
+          "counts": [
+            {
+              "label": "item.Fold.ToolViews[0].View.Counts[0].Label",
+              "count": 43,
+              "color": "item.Fold.ToolViews[0].View.Counts[0].Color"
+            }
+          ],
+          "entry_count": 38,
+          "needs_look": true
+        }
+      }
+    ]
+  },
+  "supervision_user": true,
+  "before_compact": true,
+  "retired_segment": true,
+  "branch_group": {
+    "group_id": "item.BranchGroup.GroupID",
+    "anchor_item_id": "item.BranchGroup.AnchorItemID",
+    "current_index": 29,
+    "total": 22,
+    "versions": [
+      {
+        "branch_id": "item.BranchGroup.Versions[0].BranchID",
+        "version_index": 41,
+        "current": true,
+        "item_id": "item.BranchGroup.Versions[0].ItemID",
+        "kind": "item.BranchGroup.Versions[0].Kind",
+        "preview": "item.BranchGroup.Versions[0].Preview",
+        "item_count": 38,
+        "created_at": "2026-11-28T16:13:38Z",
+        "source": "item.BranchGroup.Versions[0].Source"
+      }
+    ]
+  },
+  "branch_ref": {
+    "branch_id": "item.BranchRef.BranchID",
+    "group_id": "item.BranchRef.GroupID",
+    "version_index": 27,
+    "total": 20
+  },
+  "task": {
+    "kind": "item.Task.Kind",
+    "status": "item.Task.Status",
+    "title": "item.Task.Title",
+    "task_id": "item.Task.TaskID",
+    "tool_use_id": "item.Task.ToolUseID",
+    "exit_code": 18,
+    "output_file": "item.Task.OutputFile",
+    "detail": "item.Task.Detail"
+  },
+  "turn_duration": {
+    "duration_ms": 28,
+    "source": "item.TurnDuration.Source",
+    "turn_id": "item.TurnDuration.TurnID",
+    "parent_uuid": "item.TurnDuration.ParentUUID",
+    "user_item_id": "item.TurnDuration.UserItemID"
+  },
+  "compact": {
+    "trigger": "item.Compact.Trigger",
+    "pre_tokens": 22
+  },
+  "model_refusal": {
+    "subtype": "item.ModelRefusal.Subtype",
+    "original_model": "item.ModelRefusal.OriginalModel",
+    "fallback_model": "item.ModelRefusal.FallbackModel",
+    "category": "item.ModelRefusal.Category",
+    "scope": "item.ModelRefusal.Scope",
+    "explanation": "item.ModelRefusal.Explanation",
+    "text": "item.ModelRefusal.Text",
+    "recovery_reset": "2026-11-28T16:13:31Z",
+    "recovery_exhausted": true,
+    "recovery_returning": true,
+    "recovery_tried": "item.ModelRefusal.RecoveryTried",
+    "fallback_answered": true
+  },
+  "codex_heartbeat_quiet": true,
+  "model": "item.Model",
+  "model_switch": "item.ModelSwitch",
+  "text_lang": "item.TextLang",
+  "usage": [
+    {
+      "id": "item.Usage[0].ID",
+      "model": "item.Usage[0].Model",
+      "in": 19,
+      "out": 20,
+      "cache_read": 23,
+      "cache_write": 24,
+      "cache_write_1h": 26,
+      "fast": true
+    }
+  ],
+  "botmux": {
+    "kind": "item.Botmux.Kind",
+    "text": "item.Botmux.Text",
+    "sender": "item.Botmux.Sender",
+    "sender_type": "item.Botmux.SenderType",
+    "quoted": true,
+    "topic_context": true,
+    "thread": true,
+    "attachments": 23,
+    "attachment_meta": [
+      {
+        "kind": "item.Botmux.AttachmentMeta[0].Kind",
+        "name": "item.Botmux.AttachmentMeta[0].Name",
+        "mime_type": "item.Botmux.AttachmentMeta[0].MimeType"
+      }
+    ],
+    "mentions": [
+      "item.Botmux.Mentions[0]"
+    ],
+    "source": "item.Botmux.Source",
+    "final": true,
+    "voice": true,
+    "truncated": true
+  },
+  "visualization": {
+    "path": "item.Visualization.Path",
+    "mode": "item.Visualization.Mode",
+    "title": "item.Visualization.Title"
+  },
+  "ttft_ms": 11,
+  "tool_views": [
+    {
+      "title": "item.ToolViews[0].Title",
+      "sections": [
+        {
+          "visible": "item.ToolViews[0].Sections[0].Visible",
+          "key": "item.ToolViews[0].Sections[0].Key",
+          "title": "item.ToolViews[0].Sections[0].Title",
+          "footer": "item.ToolViews[0].Sections[0].Footer",
+          "items": [
+            {
+              "type": "item.ToolViews[0].Sections[0].Items[0].Type",
+              "visible": "item.ToolViews[0].Sections[0].Items[0].Visible",
+              "key": "item.ToolViews[0].Sections[0].Items[0].Key",
+              "text": "item.ToolViews[0].Sections[0].Items[0].Text",
+              "style": "item.ToolViews[0].Sections[0].Items[0].Style",
+              "label": "item.ToolViews[0].Sections[0].Items[0].Label",
+              "value": "item.ToolViews[0].Sections[0].Items[0].Value",
+              "detail": "item.ToolViews[0].Sections[0].Items[0].Detail",
+              "tone": "item.ToolViews[0].Sections[0].Items[0].Tone",
+              "icon": "item.ToolViews[0].Sections[0].Items[0].Icon",
+              "icon_color": "item.ToolViews[0].Sections[0].Items[0].IconColor",
+              "spark": {
+                "values": [
+                  0
+                ],
+                "color": "item.ToolViews[0].Sections[0].Items[0].Spark.Color",
+                "tone": "item.ToolViews[0].Sections[0].Items[0].Spark.Tone",
+                "fill": true
+              },
+              "ratio": 44.5,
+              "title": "item.ToolViews[0].Sections[0].Items[0].Title",
+              "subtitle": "item.ToolViews[0].Sections[0].Items[0].Subtitle",
+              "badge": {
+                "text": "item.ToolViews[0].Sections[0].Items[0].Badge.Text",
+                "tone": "item.ToolViews[0].Sections[0].Items[0].Badge.Tone",
+                "color": "item.ToolViews[0].Sections[0].Items[0].Badge.Color"
+              },
+              "action": {
+                "id": "item.ToolViews[0].Sections[0].Items[0].Action.ID",
+                "confirm": "item.ToolViews[0].Sections[0].Items[0].Action.Confirm",
+                "submit": true,
+                "reply": "item.ToolViews[0].Sections[0].Items[0].Action.Reply",
+                "open": "item.ToolViews[0].Sections[0].Items[0].Action.Open",
+                "pop": true,
+                "push": {},
+                "set": {},
+                "values": {
+                  "": ""
+                }
+              },
+              "avatar": {
+                "url": "item.ToolViews[0].Sections[0].Items[0].Avatar.URL",
+                "text": "item.ToolViews[0].Sections[0].Items[0].Avatar.Text",
+                "ref": "item.ToolViews[0].Sections[0].Items[0].Avatar.Ref",
+                "path": "item.ToolViews[0].Sections[0].Items[0].Avatar.Path"
+              },
+              "thumbnail": {
+                "url": "item.ToolViews[0].Sections[0].Items[0].Thumbnail.URL",
+                "aspect": "item.ToolViews[0].Sections[0].Items[0].Thumbnail.Aspect",
+                "ref": "item.ToolViews[0].Sections[0].Items[0].Thumbnail.Ref",
+                "path": "item.ToolViews[0].Sections[0].Items[0].Thumbnail.Path"
+              },
+              "control": {
+                "kind": "item.ToolViews[0].Sections[0].Items[0].Control.Kind",
+                "name": "item.ToolViews[0].Sections[0].Items[0].Control.Name",
+                "on": true,
+                "value": 0,
+                "min": 0,
+                "max": 0,
+                "step": 0,
+                "unit": "item.ToolViews[0].Sections[0].Items[0].Control.Unit",
+                "display": "item.ToolViews[0].Sections[0].Items[0].Control.Display",
+                "disabled": true,
+                "action": {
+                  "id": ""
+                }
+              },
+              "actions": [
+                {
+                  "title": "item.ToolViews[0].Sections[0].Items[0].Actions[0].Title",
+                  "icon": "item.ToolViews[0].Sections[0].Items[0].Actions[0].Icon",
+                  "role": "item.ToolViews[0].Sections[0].Items[0].Actions[0].Role",
+                  "swipe": true,
+                  "action": {
+                    "id": ""
+                  }
+                }
+              ],
+              "role": "item.ToolViews[0].Sections[0].Items[0].Role",
+              "url": "item.ToolViews[0].Sections[0].Items[0].URL",
+              "name": "item.ToolViews[0].Sections[0].Items[0].Name",
+              "kind": "item.ToolViews[0].Sections[0].Items[0].Kind",
+              "choices": [
+                {
+                  "value": "item.ToolViews[0].Sections[0].Items[0].Choices[0].Value",
+                  "title": "item.ToolViews[0].Sections[0].Items[0].Choices[0].Title"
+                }
+              ],
+              "placeholder": "item.ToolViews[0].Sections[0].Items[0].Placeholder",
+              "earliest": "item.ToolViews[0].Sections[0].Items[0].Earliest",
+              "latest": "item.ToolViews[0].Sections[0].Items[0].Latest",
+              "series": [
+                {
+                  "name": "item.ToolViews[0].Sections[0].Items[0].Series[0].Name",
+                  "tone": "item.ToolViews[0].Sections[0].Items[0].Series[0].Tone",
+                  "points": [
+                    {
+                      "label": "",
+                      "value": 0
+                    }
+                  ],
+                  "color": "item.ToolViews[0].Sections[0].Items[0].Series[0].Color"
+                }
+              ],
+              "unit": "item.ToolViews[0].Sections[0].Items[0].Unit",
+              "stacked": true,
+              "center": "item.ToolViews[0].Sections[0].Items[0].Center",
+              "rising": "item.ToolViews[0].Sections[0].Items[0].Rising",
+              "stats": [
+                {
+                  "label": "item.ToolViews[0].Sections[0].Items[0].Stats[0].Label",
+                  "value": "item.ToolViews[0].Sections[0].Items[0].Stats[0].Value",
+                  "detail": "item.ToolViews[0].Sections[0].Items[0].Stats[0].Detail",
+                  "tone": "item.ToolViews[0].Sections[0].Items[0].Stats[0].Tone",
+                  "spark": {
+                    "values": null
+                  }
+                }
+              ],
+              "columns": [
+                {
+                  "title": "item.ToolViews[0].Sections[0].Items[0].Columns[0].Title",
+                  "align": "item.ToolViews[0].Sections[0].Items[0].Columns[0].Align"
+                }
+              ],
+              "rows": [
+                [
+                  "item.ToolViews[0].Sections[0].Items[0].Rows[0][0]"
+                ]
+              ],
+              "caption": "item.ToolViews[0].Sections[0].Items[0].Caption",
+              "sortable": true,
+              "cell_styles": [
+                {
+                  "row": 56,
+                  "col": 56,
+                  "tone": "item.ToolViews[0].Sections[0].Items[0].CellStyles[0].Tone",
+                  "badge": {
+                    "text": ""
+                  }
+                }
+              ],
+              "button": {
+                "title": "item.ToolViews[0].Sections[0].Items[0].Button.Title",
+                "action": {
+                  "id": ""
+                }
+              },
+              "html": "item.ToolViews[0].Sections[0].Items[0].Html",
+              "height": 45,
+              "badges": [
+                {
+                  "text": "item.ToolViews[0].Sections[0].Items[0].Badges[0].Text",
+                  "tone": "item.ToolViews[0].Sections[0].Items[0].Badges[0].Tone",
+                  "color": "item.ToolViews[0].Sections[0].Items[0].Badges[0].Color"
+                }
+              ],
+              "facts": [
+                {
+                  "label": "item.ToolViews[0].Sections[0].Items[0].Facts[0].Label",
+                  "value": "item.ToolViews[0].Sections[0].Items[0].Facts[0].Value",
+                  "icon": "item.ToolViews[0].Sections[0].Items[0].Facts[0].Icon"
+                }
+              ],
+              "crumbs": [
+                {
+                  "title": "item.ToolViews[0].Sections[0].Items[0].Crumbs[0].Title",
+                  "action": {
+                    "id": ""
+                  }
+                }
+              ],
+              "entries": [
+                {
+                  "path": "item.ToolViews[0].Sections[0].Items[0].Entries[0].Path",
+                  "kind": "item.ToolViews[0].Sections[0].Items[0].Entries[0].Kind",
+                  "status": "item.ToolViews[0].Sections[0].Items[0].Entries[0].Status",
+                  "additions": 59,
+                  "deletions": 59,
+                  "comments": 58,
+                  "badge": {
+                    "text": ""
+                  },
+                  "viewed": true,
+                  "generated": true
+                }
+              ],
+              "selected": "item.ToolViews[0].Sections[0].Items[0].Selected",
+              "expand": {
+                "id": "item.ToolViews[0].Sections[0].Items[0].Expand.ID",
+                "confirm": "item.ToolViews[0].Sections[0].Items[0].Expand.Confirm",
+                "submit": true,
+                "reply": "item.ToolViews[0].Sections[0].Items[0].Expand.Reply",
+                "open": "item.ToolViews[0].Sections[0].Items[0].Expand.Open",
+                "pop": true,
+                "push": {},
+                "set": {},
+                "values": {
+                  "": ""
+                }
+              },
+              "path": "item.ToolViews[0].Sections[0].Items[0].Path",
+              "language": "item.ToolViews[0].Sections[0].Items[0].Language",
+              "start_line": 48,
+              "highlight": {
+                "start": 54,
+                "end": 52
+              },
+              "truncated": true,
+              "load": {
+                "id": "item.ToolViews[0].Sections[0].Items[0].Load.ID",
+                "confirm": "item.ToolViews[0].Sections[0].Items[0].Load.Confirm",
+                "submit": true,
+                "reply": "item.ToolViews[0].Sections[0].Items[0].Load.Reply",
+                "open": "item.ToolViews[0].Sections[0].Items[0].Load.Open",
+                "pop": true,
+                "push": {},
+                "set": {},
+                "values": {
+                  "": ""
+                }
+              },
+              "line_url": "item.ToolViews[0].Sections[0].Items[0].LineURL",
+              "navigate": {
+                "id": "item.ToolViews[0].Sections[0].Items[0].Navigate.ID",
+                "confirm": "item.ToolViews[0].Sections[0].Items[0].Navigate.Confirm",
+                "submit": true,
+                "reply": "item.ToolViews[0].Sections[0].Items[0].Navigate.Reply",
+                "open": "item.ToolViews[0].Sections[0].Items[0].Navigate.Open",
+                "pop": true,
+                "push": {},
+                "set": {},
+                "values": {
+                  "": ""
+                }
+              },
+              "old_path": "item.ToolViews[0].Sections[0].Items[0].OldPath",
+              "status": "item.ToolViews[0].Sections[0].Items[0].Status",
+              "additions": 48,
+              "deletions": 48,
+              "binary": true,
+              "collapsed": true,
+              "hunks": [
+                {
+                  "header": "item.ToolViews[0].Sections[0].Items[0].Hunks[0].Header",
+                  "old_start": 56,
+                  "new_start": 56,
+                  "lines": [
+                    ""
+                  ]
+                }
+              ],
+              "threads": [
+                {
+                  "id": "item.ToolViews[0].Sections[0].Items[0].Threads[0].ID",
+                  "side": "item.ToolViews[0].Sections[0].Items[0].Threads[0].Side",
+                  "line": 54,
+                  "start_line": 59,
+                  "resolved": true,
+                  "outdated": true,
+                  "comments": [
+                    {
+                      "author": ""
+                    }
+                  ],
+                  "reply": {
+                    "id": ""
+                  },
+                  "pending": true,
+                  "resolve": {
+                    "id": ""
+                  }
+                }
+              ],
+              "comment": {
+                "id": "item.ToolViews[0].Sections[0].Items[0].Comment.ID",
+                "confirm": "item.ToolViews[0].Sections[0].Items[0].Comment.Confirm",
+                "submit": true,
+                "reply": "item.ToolViews[0].Sections[0].Items[0].Comment.Reply",
+                "open": "item.ToolViews[0].Sections[0].Items[0].Comment.Open",
+                "pop": true,
+                "push": {},
+                "set": {},
+                "values": {
+                  "": ""
+                }
+              },
+              "context": {
+                "id": "item.ToolViews[0].Sections[0].Items[0].Context.ID",
+                "confirm": "item.ToolViews[0].Sections[0].Items[0].Context.Confirm",
+                "submit": true,
+                "reply": "item.ToolViews[0].Sections[0].Items[0].Context.Reply",
+                "open": "item.ToolViews[0].Sections[0].Items[0].Context.Open",
+                "pop": true,
+                "push": {},
+                "set": {},
+                "values": {
+                  "": ""
+                }
+              },
+              "viewed": true,
+              "mark_viewed": {
+                "id": "item.ToolViews[0].Sections[0].Items[0].MarkViewed.ID",
+                "confirm": "item.ToolViews[0].Sections[0].Items[0].MarkViewed.Confirm",
+                "submit": true,
+                "reply": "item.ToolViews[0].Sections[0].Items[0].MarkViewed.Reply",
+                "open": "item.ToolViews[0].Sections[0].Items[0].MarkViewed.Open",
+                "pop": true,
+                "push": {},
+                "set": {},
+                "values": {
+                  "": ""
+                }
+              },
+              "revision": "item.ToolViews[0].Sections[0].Items[0].Revision",
+              "generated": true,
+              "similarity": 49,
+              "draft": {
+                "id": "item.ToolViews[0].Sections[0].Items[0].Draft.ID",
+                "confirm": "item.ToolViews[0].Sections[0].Items[0].Draft.Confirm",
+                "submit": true,
+                "reply": "item.ToolViews[0].Sections[0].Items[0].Draft.Reply",
+                "open": "item.ToolViews[0].Sections[0].Items[0].Draft.Open",
+                "pop": true,
+                "push": {},
+                "set": {},
+                "values": {
+                  "": ""
+                }
+              },
+              "suggestions": true,
+              "comments": [
+                {
+                  "id": "item.ToolViews[0].Sections[0].Items[0].Comments[0].ID",
+                  "author": "item.ToolViews[0].Sections[0].Items[0].Comments[0].Author",
+                  "avatar": {},
+                  "at": "2026-11-28T16:13:53Z",
+                  "body": "item.ToolViews[0].Sections[0].Items[0].Comments[0].Body",
+                  "badge": {
+                    "text": ""
+                  },
+                  "event": true
+                }
+              ],
+              "resolved": true,
+              "reply": {
+                "id": "item.ToolViews[0].Sections[0].Items[0].Reply.ID",
+                "confirm": "item.ToolViews[0].Sections[0].Items[0].Reply.Confirm",
+                "submit": true,
+                "reply": "item.ToolViews[0].Sections[0].Items[0].Reply.Reply",
+                "open": "item.ToolViews[0].Sections[0].Items[0].Reply.Open",
+                "pop": true,
+                "push": {},
+                "set": {},
+                "values": {
+                  "": ""
+                }
+              },
+              "buttons": [
+                {
+                  "title": "item.ToolViews[0].Sections[0].Items[0].Buttons[0].Title",
+                  "action": {
+                    "id": ""
+                  },
+                  "tone": "item.ToolViews[0].Sections[0].Items[0].Buttons[0].Tone"
+                }
+              ],
+              "src": {
+                "url": "item.ToolViews[0].Sections[0].Items[0].Src.URL",
+                "ref": "item.ToolViews[0].Sections[0].Items[0].Src.Ref",
+                "path": "item.ToolViews[0].Sections[0].Items[0].Src.Path",
+                "width": 48,
+                "height": 49
+              },
+              "alt": "item.ToolViews[0].Sections[0].Items[0].Alt",
+              "aspect": "item.ToolViews[0].Sections[0].Items[0].Aspect",
+              "fit": "item.ToolViews[0].Sections[0].Items[0].Fit",
+              "no_zoom": true,
+              "tiles": [
+                {
+                  "key": "item.ToolViews[0].Sections[0].Items[0].Tiles[0].Key",
+                  "title": "item.ToolViews[0].Sections[0].Items[0].Tiles[0].Title",
+                  "subtitle": "item.ToolViews[0].Sections[0].Items[0].Tiles[0].Subtitle",
+                  "value": "item.ToolViews[0].Sections[0].Items[0].Tiles[0].Value",
+                  "icon": "item.ToolViews[0].Sections[0].Items[0].Tiles[0].Icon",
+                  "image": {},
+                  "color": "item.ToolViews[0].Sections[0].Items[0].Tiles[0].Color",
+                  "badge": {
+                    "text": ""
+                  },
+                  "active": true,
+                  "spark": {
+                    "values": null
+                  },
+                  "control": {
+                    "kind": "",
+                    "name": "",
+                    "action": {
+                      "id": ""
+                    }
+                  },
+                  "actions": [
+                    {
+                      "title": "",
+                      "action": {
+                        "id": ""
+                      }
+                    }
+                  ],
+                  "action": {
+                    "id": ""
+                  },
+                  "gauge": {
+                    "ratio": null
+                  }
+                }
+              ],
+              "max_columns": 49,
+              "width": "item.ToolViews[0].Sections[0].Items[0].Width",
+              "nodes": [
+                {
+                  "id": "item.ToolViews[0].Sections[0].Items[0].Nodes[0].ID",
+                  "title": "item.ToolViews[0].Sections[0].Items[0].Nodes[0].Title",
+                  "subtitle": "item.ToolViews[0].Sections[0].Items[0].Nodes[0].Subtitle",
+                  "badge": {
+                    "text": ""
+                  },
+                  "tone": "item.ToolViews[0].Sections[0].Items[0].Nodes[0].Tone",
+                  "color": "item.ToolViews[0].Sections[0].Items[0].Nodes[0].Color",
+                  "icon": "item.ToolViews[0].Sections[0].Items[0].Nodes[0].Icon",
+                  "progress": 0,
+                  "group": "item.ToolViews[0].Sections[0].Items[0].Nodes[0].Group",
+                  "action": {
+                    "id": ""
+                  },
+                  "started_at": 0,
+                  "ended_at": 0,
+                  "facts": [
+                    {
+                      "value": ""
+                    }
+                  ],
+                  "detail": "item.ToolViews[0].Sections[0].Items[0].Nodes[0].Detail",
+                  "links": [
+                    {
+                      "title": "",
+                      "url": ""
+                    }
+                  ]
+                }
+              ],
+              "edges": [
+                {
+                  "from": "item.ToolViews[0].Sections[0].Items[0].Edges[0].From",
+                  "to": "item.ToolViews[0].Sections[0].Items[0].Edges[0].To",
+                  "label": "item.ToolViews[0].Sections[0].Items[0].Edges[0].Label",
+                  "tone": "item.ToolViews[0].Sections[0].Items[0].Edges[0].Tone"
+                }
+              ],
+              "steps": [
+                {
+                  "title": "item.ToolViews[0].Sections[0].Items[0].Steps[0].Title",
+                  "detail": "item.ToolViews[0].Sections[0].Items[0].Steps[0].Detail",
+                  "nodes": [
+                    ""
+                  ],
+                  "edges": [
+                    {
+                      "from": "",
+                      "to": ""
+                    }
+                  ]
+                }
+              ],
+              "layout": "item.ToolViews[0].Sections[0].Items[0].Layout",
+              "direction": "item.ToolViews[0].Sections[0].Items[0].Direction",
+              "folded": [
+                "item.ToolViews[0].Sections[0].Items[0].Folded[0]"
+              ],
+              "poster": {
+                "url": "item.ToolViews[0].Sections[0].Items[0].Poster.URL",
+                "ref": "item.ToolViews[0].Sections[0].Items[0].Poster.Ref",
+                "path": "item.ToolViews[0].Sections[0].Items[0].Poster.Path",
+                "width": 51,
+                "height": 52
+              },
+              "camera": {
+                "yaw": 0,
+                "pitch": 0,
+                "zoom": 0
+              },
+              "shapes": [
+                {
+                  "kind": "item.ToolViews[0].Sections[0].Items[0].Shapes[0].Kind",
+                  "center": [
+                    0
+                  ],
+                  "size": [
+                    0
+                  ],
+                  "yaw": 0,
+                  "round": 0,
+                  "bottom": 0,
+                  "top": 0,
+                  "color": "item.ToolViews[0].Sections[0].Items[0].Shapes[0].Color",
+                  "material": "item.ToolViews[0].Sections[0].Items[0].Shapes[0].Material",
+                  "wall": true,
+                  "radius": 55.5,
+                  "points": [
+                    null
+                  ]
+                }
+              ],
+              "labels": [
+                {
+                  "text": "item.ToolViews[0].Sections[0].Items[0].Labels[0].Text",
+                  "at": [
+                    0
+                  ],
+                  "height": 0
+                }
+              ],
+              "pins": [
+                {
+                  "id": "item.ToolViews[0].Sections[0].Items[0].Pins[0].ID",
+                  "at": [
+                    0
+                  ],
+                  "height": 0,
+                  "label": "item.ToolViews[0].Sections[0].Items[0].Pins[0].Label",
+                  "state": "item.ToolViews[0].Sections[0].Items[0].Pins[0].State",
+                  "icon": "item.ToolViews[0].Sections[0].Items[0].Pins[0].Icon",
+                  "tone": "item.ToolViews[0].Sections[0].Items[0].Pins[0].Tone",
+                  "color": "item.ToolViews[0].Sections[0].Items[0].Pins[0].Color",
+                  "light": {},
+                  "action": {
+                    "id": ""
+                  }
+                }
+              ],
+              "viewport": {
+                "center": {
+                  "lat": null,
+                  "lon": null
+                },
+                "span_lat": 0,
+                "span_lon": 0
+              },
+              "markers": [
+                {
+                  "id": "item.ToolViews[0].Sections[0].Items[0].Markers[0].ID",
+                  "lat": 0,
+                  "lon": 0,
+                  "kind": "item.ToolViews[0].Sections[0].Items[0].Markers[0].Kind",
+                  "label": "item.ToolViews[0].Sections[0].Items[0].Markers[0].Label",
+                  "subtitle": "item.ToolViews[0].Sections[0].Items[0].Markers[0].Subtitle",
+                  "detail": "item.ToolViews[0].Sections[0].Items[0].Markers[0].Detail",
+                  "icon": "item.ToolViews[0].Sections[0].Items[0].Markers[0].Icon",
+                  "tone": "item.ToolViews[0].Sections[0].Items[0].Markers[0].Tone",
+                  "color": "item.ToolViews[0].Sections[0].Items[0].Markers[0].Color",
+                  "action": {
+                    "id": ""
+                  }
+                }
+              ],
+              "routes": [
+                {
+                  "id": "item.ToolViews[0].Sections[0].Items[0].Routes[0].ID",
+                  "label": "item.ToolViews[0].Sections[0].Items[0].Routes[0].Label",
+                  "mode": "item.ToolViews[0].Sections[0].Items[0].Routes[0].Mode",
+                  "distance_meters": 0,
+                  "duration_seconds": 0,
+                  "summary": "item.ToolViews[0].Sections[0].Items[0].Routes[0].Summary",
+                  "selected": true,
+                  "tone": "item.ToolViews[0].Sections[0].Items[0].Routes[0].Tone",
+                  "color": "item.ToolViews[0].Sections[0].Items[0].Routes[0].Color",
+                  "points": [
+                    {
+                      "lat": null,
+                      "lon": null
+                    }
+                  ]
+                }
+              ],
+              "links": [
+                {
+                  "title": "item.ToolViews[0].Sections[0].Items[0].Links[0].Title",
+                  "url": "item.ToolViews[0].Sections[0].Items[0].Links[0].URL"
+                }
+              ],
+              "static": true,
+              "show_list": true,
+              "cells": [
+                {
+                  "id": "item.ToolViews[0].Sections[0].Items[0].Cells[0].ID",
+                  "label": "item.ToolViews[0].Sections[0].Items[0].Cells[0].Label",
+                  "value": null,
+                  "tone": null,
+                  "color": null,
+                  "active": null,
+                  "width_ratio": null
+                }
+              ],
+              "row_labels": [
+                "item.ToolViews[0].Sections[0].Items[0].RowLabels[0]"
+              ],
+              "col_labels": [
+                "item.ToolViews[0].Sections[0].Items[0].ColLabels[0]"
+              ],
+              "view_box": [
+                49.5
+              ],
+              "terms": [
+                {
+                  "kind": "item.ToolViews[0].Sections[0].Items[0].Terms[0].Kind",
+                  "text": null,
+                  "sub": null,
+                  "sup": null,
+                  "tone": null,
+                  "color": null,
+                  "num": [
+                    {
+                      "kind": ""
+                    }
+                  ],
+                  "den": [
+                    {
+                      "kind": ""
+                    }
+                  ],
+                  "children": [
+                    {
+                      "kind": ""
+                    }
+                  ]
+                }
+              ],
+              "bind": "item.ToolViews[0].Sections[0].Items[0].Bind",
+              "options": [
+                {
+                  "label": "item.ToolViews[0].Sections[0].Items[0].Options[0].Label",
+                  "value": "item.ToolViews[0].Sections[0].Items[0].Options[0].Value"
+                }
+              ],
+              "min": 42.5,
+              "max": 42.5,
+              "step": 43.5
+            }
+          ],
+          "more": {
+            "title": "item.ToolViews[0].Sections[0].More.Title",
+            "action": {
+              "id": "item.ToolViews[0].Sections[0].More.Action.ID",
+              "confirm": "item.ToolViews[0].Sections[0].More.Action.Confirm",
+              "submit": true,
+              "reply": "item.ToolViews[0].Sections[0].More.Action.Reply",
+              "open": "item.ToolViews[0].Sections[0].More.Action.Open",
+              "pop": true,
+              "push": {},
+              "set": {},
+              "values": {
+                "item.ToolViews[0].Sections[0].More.Action.Values.key": "item.ToolViews[0].Sections[0].More.Action.Values.value"
+              }
+            }
+          },
+          "pane": "item.ToolViews[0].Sections[0].Pane",
+          "span": "item.ToolViews[0].Sections[0].Span",
+          "icon": "item.ToolViews[0].Sections[0].Icon",
+          "icon_color": "item.ToolViews[0].Sections[0].IconColor",
+          "link": {
+            "title": "item.ToolViews[0].Sections[0].Link.Title",
+            "action": {
+              "id": "item.ToolViews[0].Sections[0].Link.Action.ID",
+              "confirm": "item.ToolViews[0].Sections[0].Link.Action.Confirm",
+              "submit": true,
+              "reply": "item.ToolViews[0].Sections[0].Link.Action.Reply",
+              "open": "item.ToolViews[0].Sections[0].Link.Action.Open",
+              "pop": true,
+              "push": {},
+              "set": {},
+              "values": {
+                "item.ToolViews[0].Sections[0].Link.Action.Values.key": "item.ToolViews[0].Sections[0].Link.Action.Values.value"
+              }
+            }
+          },
+          "columns": 37
+        }
+      ],
+      "state": "item.ToolViews[0].State",
+      "refresh_after": 30,
+      "search": {
+        "placeholder": "item.ToolViews[0].Search.Placeholder",
+        "value": "item.ToolViews[0].Search.Value",
+        "action": {
+          "id": "item.ToolViews[0].Search.Action.ID",
+          "confirm": "item.ToolViews[0].Search.Action.Confirm",
+          "submit": true,
+          "reply": "item.ToolViews[0].Search.Action.Reply",
+          "open": "item.ToolViews[0].Search.Action.Open",
+          "pop": true,
+          "push": {
+            "ui": "item.ToolViews[0].Search.Action.Push.UI",
+            "page": "item.ToolViews[0].Search.Action.Push.Page",
+            "state": "item.ToolViews[0].Search.Action.Push.State",
+            "title": "item.ToolViews[0].Search.Action.Push.Title"
+          },
+          "set": {},
+          "values": {
+            "item.ToolViews[0].Search.Action.Values.key": "item.ToolViews[0].Search.Action.Values.value"
+          }
+        }
+      },
+      "filter": {
+        "name": "item.ToolViews[0].Filter.Name",
+        "title": "item.ToolViews[0].Filter.Title",
+        "choices": [
+          {
+            "value": "item.ToolViews[0].Filter.Choices[0].Value",
+            "title": "item.ToolViews[0].Filter.Choices[0].Title"
+          }
+        ],
+        "value": "item.ToolViews[0].Filter.Value",
+        "action": {
+          "id": "item.ToolViews[0].Filter.Action.ID",
+          "confirm": "item.ToolViews[0].Filter.Action.Confirm",
+          "submit": true,
+          "reply": "item.ToolViews[0].Filter.Action.Reply",
+          "open": "item.ToolViews[0].Filter.Action.Open",
+          "pop": true,
+          "push": {
+            "ui": "item.ToolViews[0].Filter.Action.Push.UI",
+            "page": "item.ToolViews[0].Filter.Action.Push.Page",
+            "state": "item.ToolViews[0].Filter.Action.Push.State",
+            "title": "item.ToolViews[0].Filter.Action.Push.Title"
+          },
+          "set": {},
+          "values": {
+            "item.ToolViews[0].Filter.Action.Values.key": "item.ToolViews[0].Filter.Action.Values.value"
+          }
+        }
+      },
+      "tabs": {
+        "name": "item.ToolViews[0].Tabs.Name",
+        "value": "item.ToolViews[0].Tabs.Value",
+        "items": [
+          {
+            "value": "item.ToolViews[0].Tabs.Items[0].Value",
+            "title": "item.ToolViews[0].Tabs.Items[0].Title",
+            "badge": "item.ToolViews[0].Tabs.Items[0].Badge"
+          }
+        ],
+        "action": {
+          "id": "item.ToolViews[0].Tabs.Action.ID",
+          "confirm": "item.ToolViews[0].Tabs.Action.Confirm",
+          "submit": true,
+          "reply": "item.ToolViews[0].Tabs.Action.Reply",
+          "open": "item.ToolViews[0].Tabs.Action.Open",
+          "pop": true,
+          "push": {
+            "ui": "item.ToolViews[0].Tabs.Action.Push.UI",
+            "page": "item.ToolViews[0].Tabs.Action.Push.Page",
+            "state": "item.ToolViews[0].Tabs.Action.Push.State",
+            "title": "item.ToolViews[0].Tabs.Action.Push.Title"
+          },
+          "set": {},
+          "values": {
+            "item.ToolViews[0].Tabs.Action.Values.key": "item.ToolViews[0].Tabs.Action.Values.value"
+          }
+        }
+      },
+      "layout": "item.ToolViews[0].Layout",
+      "review": {
+        "count": 30,
+        "name": "item.ToolViews[0].Review.Name",
+        "placeholder": "item.ToolViews[0].Review.Placeholder",
+        "buttons": [
+          {
+            "title": "item.ToolViews[0].Review.Buttons[0].Title",
+            "action": {
+              "id": "item.ToolViews[0].Review.Buttons[0].Action.ID",
+              "confirm": "item.ToolViews[0].Review.Buttons[0].Action.Confirm",
+              "submit": true,
+              "reply": "item.ToolViews[0].Review.Buttons[0].Action.Reply",
+              "open": "item.ToolViews[0].Review.Buttons[0].Action.Open",
+              "pop": true,
+              "push": {},
+              "set": {},
+              "values": {
+                "item.ToolViews[0].Review.Buttons[0].Action.Values.key": "item.ToolViews[0].Review.Buttons[0].Action.Values.value"
+              }
+            },
+            "tone": "item.ToolViews[0].Review.Buttons[0].Tone"
+          }
+        ],
+        "discard": {
+          "id": "item.ToolViews[0].Review.Discard.ID",
+          "confirm": "item.ToolViews[0].Review.Discard.Confirm",
+          "submit": true,
+          "reply": "item.ToolViews[0].Review.Discard.Reply",
+          "open": "item.ToolViews[0].Review.Discard.Open",
+          "pop": true,
+          "push": {
+            "ui": "item.ToolViews[0].Review.Discard.Push.UI",
+            "page": "item.ToolViews[0].Review.Discard.Push.Page",
+            "state": "item.ToolViews[0].Review.Discard.Push.State",
+            "title": "item.ToolViews[0].Review.Discard.Push.Title"
+          },
+          "set": {},
+          "values": {
+            "item.ToolViews[0].Review.Discard.Values.key": "item.ToolViews[0].Review.Discard.Values.value"
+          }
+        }
+      },
+      "fallback": "item.ToolViews[0].Fallback",
+      "pages": {
+        "item.ToolViews[0].Pages.key": {
+          "title": "item.ToolViews[0].Pages.value.Title",
+          "sections": [
+            {
+              "visible": "item.ToolViews[0].Pages.value.Sections[0].Visible",
+              "key": "item.ToolViews[0].Pages.value.Sections[0].Key",
+              "title": "item.ToolViews[0].Pages.value.Sections[0].Title",
+              "footer": "item.ToolViews[0].Pages.value.Sections[0].Footer",
+              "items": [
+                {
+                  "type": "item.ToolViews[0].Pages.value.Sections[0].Items[0].Type",
+                  "visible": null,
+                  "key": "item.ToolViews[0].Pages.value.Sections[0].Items[0].Key",
+                  "text": "item.ToolViews[0].Pages.value.Sections[0].Items[0].Text",
+                  "style": "item.ToolViews[0].Pages.value.Sections[0].Items[0].Style",
+                  "label": "item.ToolViews[0].Pages.value.Sections[0].Items[0].Label",
+                  "value": "item.ToolViews[0].Pages.value.Sections[0].Items[0].Value",
+                  "detail": "item.ToolViews[0].Pages.value.Sections[0].Items[0].Detail",
+                  "tone": "item.ToolViews[0].Pages.value.Sections[0].Items[0].Tone",
+                  "icon": "item.ToolViews[0].Pages.value.Sections[0].Items[0].Icon",
+                  "icon_color": "item.ToolViews[0].Pages.value.Sections[0].Items[0].IconColor",
+                  "spark": {
+                    "values": null
+                  },
+                  "ratio": 0,
+                  "title": "item.ToolViews[0].Pages.value.Sections[0].Items[0].Title",
+                  "subtitle": "item.ToolViews[0].Pages.value.Sections[0].Items[0].Subtitle",
+                  "badge": {
+                    "text": ""
+                  },
+                  "action": {
+                    "id": ""
+                  },
+                  "avatar": {},
+                  "thumbnail": {},
+                  "control": {
+                    "kind": "",
+                    "name": "",
+                    "action": {
+                      "id": ""
+                    }
+                  },
+                  "actions": [
+                    {
+                      "title": "",
+                      "action": {
+                        "id": ""
+                      }
+                    }
+                  ],
+                  "role": "item.ToolViews[0].Pages.value.Sections[0].Items[0].Role",
+                  "url": "item.ToolViews[0].Pages.value.Sections[0].Items[0].URL",
+                  "name": "item.ToolViews[0].Pages.value.Sections[0].Items[0].Name",
+                  "kind": "item.ToolViews[0].Pages.value.Sections[0].Items[0].Kind",
+                  "choices": [
+                    {
+                      "value": ""
+                    }
+                  ],
+                  "placeholder": "item.ToolViews[0].Pages.value.Sections[0].Items[0].Placeholder",
+                  "earliest": "item.ToolViews[0].Pages.value.Sections[0].Items[0].Earliest",
+                  "latest": "item.ToolViews[0].Pages.value.Sections[0].Items[0].Latest",
+                  "series": [
+                    {
+                      "points": null
+                    }
+                  ],
+                  "unit": "item.ToolViews[0].Pages.value.Sections[0].Items[0].Unit",
+                  "stacked": true,
+                  "center": "item.ToolViews[0].Pages.value.Sections[0].Items[0].Center",
+                  "rising": "item.ToolViews[0].Pages.value.Sections[0].Items[0].Rising",
+                  "stats": [
+                    {
+                      "label": "",
+                      "value": ""
+                    }
+                  ],
+                  "columns": [
+                    {
+                      "title": ""
+                    }
+                  ],
+                  "rows": [
+                    null
+                  ],
+                  "caption": "item.ToolViews[0].Pages.value.Sections[0].Items[0].Caption",
+                  "sortable": true,
+                  "cell_styles": [
+                    {
+                      "row": 0,
+                      "col": 0
+                    }
+                  ],
+                  "button": {
+                    "title": "",
+                    "action": {
+                      "id": ""
+                    }
+                  },
+                  "html": "item.ToolViews[0].Pages.value.Sections[0].Items[0].Html",
+                  "height": 57,
+                  "badges": [
+                    {
+                      "text": ""
+                    }
+                  ],
+                  "facts": [
+                    {
+                      "value": ""
+                    }
+                  ],
+                  "crumbs": [
+                    {
+                      "title": ""
+                    }
+                  ],
+                  "entries": [
+                    {
+                      "path": ""
+                    }
+                  ],
+                  "selected": "item.ToolViews[0].Pages.value.Sections[0].Items[0].Selected",
+                  "expand": {
+                    "id": ""
+                  },
+                  "path": "item.ToolViews[0].Pages.value.Sections[0].Items[0].Path",
+                  "language": "item.ToolViews[0].Pages.value.Sections[0].Items[0].Language",
+                  "start_line": 60,
+                  "highlight": {
+                    "start": 0,
+                    "end": 0
+                  },
+                  "truncated": true,
+                  "load": {
+                    "id": ""
+                  },
+                  "line_url": "item.ToolViews[0].Pages.value.Sections[0].Items[0].LineURL",
+                  "navigate": {
+                    "id": ""
+                  },
+                  "old_path": "item.ToolViews[0].Pages.value.Sections[0].Items[0].OldPath",
+                  "status": "item.ToolViews[0].Pages.value.Sections[0].Items[0].Status",
+                  "additions": 60,
+                  "deletions": 60,
+                  "binary": true,
+                  "collapsed": true,
+                  "hunks": [
+                    {
+                      "old_start": 0,
+                      "new_start": 0,
+                      "lines": null
+                    }
+                  ],
+                  "threads": [
+                    {
+                      "side": "",
+                      "line": 0,
+                      "comments": null
+                    }
+                  ],
+                  "comment": {
+                    "id": ""
+                  },
+                  "context": {
+                    "id": ""
+                  },
+                  "viewed": true,
+                  "mark_viewed": {
+                    "id": ""
+                  },
+                  "revision": "item.ToolViews[0].Pages.value.Sections[0].Items[0].Revision",
+                  "generated": true,
+                  "similarity": 61,
+                  "draft": {
+                    "id": ""
+                  },
+                  "suggestions": true,
+                  "comments": [
+                    {
+                      "author": ""
+                    }
+                  ],
+                  "resolved": true,
+                  "reply": {
+                    "id": ""
+                  },
+                  "buttons": [
+                    {
+                      "title": "",
+                      "action": {
+                        "id": ""
+                      }
+                    }
+                  ],
+                  "src": {},
+                  "alt": "item.ToolViews[0].Pages.value.Sections[0].Items[0].Alt",
+                  "aspect": "item.ToolViews[0].Pages.value.Sections[0].Items[0].Aspect",
+                  "fit": "item.ToolViews[0].Pages.value.Sections[0].Items[0].Fit",
+                  "no_zoom": true,
+                  "tiles": [
+                    {
+                      "title": ""
+                    }
+                  ],
+                  "max_columns": 61,
+                  "width": "item.ToolViews[0].Pages.value.Sections[0].Items[0].Width",
+                  "nodes": [
+                    {
+                      "id": "",
+                      "title": ""
+                    }
+                  ],
+                  "edges": [
+                    {
+                      "from": "",
+                      "to": ""
+                    }
+                  ],
+                  "steps": [
+                    {
+                      "title": ""
+                    }
+                  ],
+                  "layout": "item.ToolViews[0].Pages.value.Sections[0].Items[0].Layout",
+                  "direction": "item.ToolViews[0].Pages.value.Sections[0].Items[0].Direction",
+                  "folded": [
+                    ""
+                  ],
+                  "poster": {},
+                  "camera": {},
+                  "shapes": [
+                    {
+                      "kind": ""
+                    }
+                  ],
+                  "labels": [
+                    {
+                      "text": "",
+                      "at": null
+                    }
+                  ],
+                  "pins": [
+                    {
+                      "id": "",
+                      "at": null,
+                      "label": ""
+                    }
+                  ],
+                  "viewport": {
+                    "center": {
+                      "lat": null,
+                      "lon": null
+                    }
+                  },
+                  "markers": [
+                    {
+                      "id": "",
+                      "lat": null,
+                      "lon": null,
+                      "label": ""
+                    }
+                  ],
+                  "routes": [
+                    {
+                      "id": "",
+                      "points": null
+                    }
+                  ],
+                  "links": [
+                    {
+                      "title": "",
+                      "url": ""
+                    }
+                  ],
+                  "static": true,
+                  "show_list": true,
+                  "cells": [
+                    {
+                      "label": null
+                    }
+                  ],
+                  "row_labels": [
+                    null
+                  ],
+                  "col_labels": [
+                    null
+                  ],
+                  "view_box": [
+                    0
+                  ],
+                  "terms": [
+                    {
+                      "kind": ""
+                    }
+                  ],
+                  "bind": "item.ToolViews[0].Pages.value.Sections[0].Items[0].Bind",
+                  "options": [
+                    {
+                      "label": "",
+                      "value": null
+                    }
+                  ],
+                  "min": 0,
+                  "max": 0,
+                  "step": 0
+                }
+              ],
+              "more": {
+                "title": "item.ToolViews[0].Pages.value.Sections[0].More.Title",
+                "action": {
+                  "id": ""
+                }
+              },
+              "pane": "item.ToolViews[0].Pages.value.Sections[0].Pane",
+              "span": "item.ToolViews[0].Pages.value.Sections[0].Span",
+              "icon": "item.ToolViews[0].Pages.value.Sections[0].Icon",
+              "icon_color": "item.ToolViews[0].Pages.value.Sections[0].IconColor",
+              "link": {
+                "title": "item.ToolViews[0].Pages.value.Sections[0].Link.Title",
+                "action": {
+                  "id": ""
+                }
+              },
+              "columns": 49
+            }
+          ],
+          "state": "item.ToolViews[0].Pages.value.State",
+          "refresh_after": 42,
+          "search": {
+            "placeholder": "item.ToolViews[0].Pages.value.Search.Placeholder",
+            "value": "item.ToolViews[0].Pages.value.Search.Value",
+            "action": {
+              "id": "item.ToolViews[0].Pages.value.Search.Action.ID",
+              "confirm": "item.ToolViews[0].Pages.value.Search.Action.Confirm",
+              "submit": true,
+              "reply": "item.ToolViews[0].Pages.value.Search.Action.Reply",
+              "open": "item.ToolViews[0].Pages.value.Search.Action.Open",
+              "pop": true,
+              "push": {},
+              "set": {},
+              "values": {
+                "item.ToolViews[0].Pages.value.Search.Action.Values.key": "item.ToolViews[0].Pages.value.Search.Action.Values.value"
+              }
+            }
+          },
+          "filter": {
+            "name": "item.ToolViews[0].Pages.value.Filter.Name",
+            "title": "item.ToolViews[0].Pages.value.Filter.Title",
+            "choices": [
+              {
+                "value": "item.ToolViews[0].Pages.value.Filter.Choices[0].Value",
+                "title": "item.ToolViews[0].Pages.value.Filter.Choices[0].Title"
+              }
+            ],
+            "value": "item.ToolViews[0].Pages.value.Filter.Value",
+            "action": {
+              "id": "item.ToolViews[0].Pages.value.Filter.Action.ID",
+              "confirm": "item.ToolViews[0].Pages.value.Filter.Action.Confirm",
+              "submit": true,
+              "reply": "item.ToolViews[0].Pages.value.Filter.Action.Reply",
+              "open": "item.ToolViews[0].Pages.value.Filter.Action.Open",
+              "pop": true,
+              "push": {},
+              "set": {},
+              "values": {
+                "item.ToolViews[0].Pages.value.Filter.Action.Values.key": "item.ToolViews[0].Pages.value.Filter.Action.Values.value"
+              }
+            }
+          },
+          "tabs": {
+            "name": "item.ToolViews[0].Pages.value.Tabs.Name",
+            "value": "item.ToolViews[0].Pages.value.Tabs.Value",
+            "items": [
+              {
+                "value": "item.ToolViews[0].Pages.value.Tabs.Items[0].Value",
+                "title": "item.ToolViews[0].Pages.value.Tabs.Items[0].Title",
+                "badge": "item.ToolViews[0].Pages.value.Tabs.Items[0].Badge"
+              }
+            ],
+            "action": {
+              "id": "item.ToolViews[0].Pages.value.Tabs.Action.ID",
+              "confirm": "item.ToolViews[0].Pages.value.Tabs.Action.Confirm",
+              "submit": true,
+              "reply": "item.ToolViews[0].Pages.value.Tabs.Action.Reply",
+              "open": "item.ToolViews[0].Pages.value.Tabs.Action.Open",
+              "pop": true,
+              "push": {},
+              "set": {},
+              "values": {
+                "item.ToolViews[0].Pages.value.Tabs.Action.Values.key": "item.ToolViews[0].Pages.value.Tabs.Action.Values.value"
+              }
+            }
+          },
+          "layout": "item.ToolViews[0].Pages.value.Layout",
+          "review": {
+            "count": 42,
+            "name": "item.ToolViews[0].Pages.value.Review.Name",
+            "placeholder": "item.ToolViews[0].Pages.value.Review.Placeholder",
+            "buttons": [
+              {
+                "title": "item.ToolViews[0].Pages.value.Review.Buttons[0].Title",
+                "action": {
+                  "id": ""
+                },
+                "tone": "item.ToolViews[0].Pages.value.Review.Buttons[0].Tone"
+              }
+            ],
+            "discard": {
+              "id": "item.ToolViews[0].Pages.value.Review.Discard.ID",
+              "confirm": "item.ToolViews[0].Pages.value.Review.Discard.Confirm",
+              "submit": true,
+              "reply": "item.ToolViews[0].Pages.value.Review.Discard.Reply",
+              "open": "item.ToolViews[0].Pages.value.Review.Discard.Open",
+              "pop": true,
+              "push": {},
+              "set": {},
+              "values": {
+                "": ""
+              }
+            }
+          },
+          "fallback": "item.ToolViews[0].Pages.value.Fallback",
+          "pages": {
+            "item.ToolViews[0].Pages.value.Pages.key": {
+              "title": "item.ToolViews[0].Pages.value.Pages.value.Title",
+              "sections": [
+                {
+                  "visible": null,
+                  "key": "item.ToolViews[0].Pages.value.Pages.value.Sections[0].Key",
+                  "title": "item.ToolViews[0].Pages.value.Pages.value.Sections[0].Title",
+                  "footer": "item.ToolViews[0].Pages.value.Pages.value.Sections[0].Footer",
+                  "items": [
+                    {
+                      "type": ""
+                    }
+                  ],
+                  "more": {
+                    "action": {
+                      "id": ""
+                    }
+                  },
+                  "pane": "item.ToolViews[0].Pages.value.Pages.value.Sections[0].Pane",
+                  "span": "item.ToolViews[0].Pages.value.Pages.value.Sections[0].Span",
+                  "icon": "item.ToolViews[0].Pages.value.Pages.value.Sections[0].Icon",
+                  "icon_color": "item.ToolViews[0].Pages.value.Pages.value.Sections[0].IconColor",
+                  "link": {
+                    "title": "",
+                    "action": {
+                      "id": ""
+                    }
+                  },
+                  "columns": 61
+                }
+              ],
+              "state": "item.ToolViews[0].Pages.value.Pages.value.State",
+              "refresh_after": 54,
+              "search": {
+                "placeholder": "item.ToolViews[0].Pages.value.Pages.value.Search.Placeholder",
+                "value": "item.ToolViews[0].Pages.value.Pages.value.Search.Value",
+                "action": {
+                  "id": ""
+                }
+              },
+              "filter": {
+                "name": "item.ToolViews[0].Pages.value.Pages.value.Filter.Name",
+                "title": "item.ToolViews[0].Pages.value.Pages.value.Filter.Title",
+                "choices": [
+                  {
+                    "value": ""
+                  }
+                ],
+                "value": "item.ToolViews[0].Pages.value.Pages.value.Filter.Value",
+                "action": {
+                  "id": ""
+                }
+              },
+              "tabs": {
+                "name": "item.ToolViews[0].Pages.value.Pages.value.Tabs.Name",
+                "value": "item.ToolViews[0].Pages.value.Pages.value.Tabs.Value",
+                "items": [
+                  {
+                    "value": ""
+                  }
+                ],
+                "action": {
+                  "id": ""
+                }
+              },
+              "layout": "item.ToolViews[0].Pages.value.Pages.value.Layout",
+              "review": {
+                "count": 54,
+                "name": "item.ToolViews[0].Pages.value.Pages.value.Review.Name",
+                "placeholder": "item.ToolViews[0].Pages.value.Pages.value.Review.Placeholder",
+                "buttons": [
+                  {
+                    "title": "",
+                    "action": {
+                      "id": ""
+                    }
+                  }
+                ],
+                "discard": {
+                  "id": ""
+                }
+              },
+              "fallback": "item.ToolViews[0].Pages.value.Pages.value.Fallback",
+              "pages": {
+                "item.ToolViews[0].Pages.value.Pages.value.Pages.key": {
+                  "title": "item.ToolViews[0].Pages.value.Pages.value.Pages.value.Title",
+                  "sections": [
+                    {
+                      "items": null
+                    }
+                  ],
+                  "state": "item.ToolViews[0].Pages.value.Pages.value.Pages.value.State",
+                  "refresh_after": 66,
+                  "search": {
+                    "action": {
+                      "id": ""
+                    }
+                  },
+                  "filter": {
+                    "name": "",
+                    "choices": null,
+                    "value": "",
+                    "action": {
+                      "id": ""
+                    }
+                  },
+                  "tabs": {
+                    "name": "",
+                    "value": "",
+                    "items": null,
+                    "action": {
+                      "id": ""
+                    }
+                  },
+                  "layout": "item.ToolViews[0].Pages.value.Pages.value.Pages.value.Layout",
+                  "review": {
+                    "count": 0,
+                    "name": "",
+                    "buttons": null
+                  },
+                  "fallback": "item.ToolViews[0].Pages.value.Pages.value.Pages.value.Fallback",
+                  "pages": {
+                    "": {
+                      "sections": null
+                    }
+                  },
+                  "model": {},
+                  "display_mode": "item.ToolViews[0].Pages.value.Pages.value.Pages.value.DisplayMode",
+                  "counts": [
+                    {
+                      "label": "",
+                      "count": 0
+                    }
+                  ],
+                  "entry_count": 64,
+                  "needs_look": true
+                }
+              },
+              "model": {},
+              "display_mode": "item.ToolViews[0].Pages.value.Pages.value.DisplayMode",
+              "counts": [
+                {
+                  "label": "item.ToolViews[0].Pages.value.Pages.value.Counts[0].Label",
+                  "count": 57,
+                  "color": "item.ToolViews[0].Pages.value.Pages.value.Counts[0].Color"
+                }
+              ],
+              "entry_count": 52,
+              "needs_look": true
+            }
+          },
+          "model": {},
+          "display_mode": "item.ToolViews[0].Pages.value.DisplayMode",
+          "counts": [
+            {
+              "label": "item.ToolViews[0].Pages.value.Counts[0].Label",
+              "count": 45,
+              "color": "item.ToolViews[0].Pages.value.Counts[0].Color"
+            }
+          ],
+          "entry_count": 40,
+          "needs_look": true
+        }
+      },
+      "model": {},
+      "display_mode": "item.ToolViews[0].DisplayMode",
+      "counts": [
+        {
+          "label": "item.ToolViews[0].Counts[0].Label",
+          "count": 33,
+          "color": "item.ToolViews[0].Counts[0].Color"
+        }
+      ],
+      "entry_count": 28,
+      "needs_look": true
+    }
+  ]
+}

@@ -178,6 +178,11 @@ func (d *DB) PutTodoSupervision(ctx context.Context, r TodoSupervisionRow) error
 		if err != nil {
 			return err
 		}
+		if w, ok := ctx.Value(dispatchWriter{}).(dispatchWriter); ok && w.todo == r.TodoID {
+			if err := checkDispatchWriter(ctx, tx, w.todo, w.machine, w.session); err != nil {
+				return err
+			}
+		}
 		if err := edit.checkRun(r.StateGuard.Run); err != nil {
 			return err
 		}

@@ -1,3 +1,5 @@
+//go:build !hub_shard || hub_push
+
 package hub
 
 // An extension's hub.push_localized carries one payload per language it wrote: a device in a language it left out gets

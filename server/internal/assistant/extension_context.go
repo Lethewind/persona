@@ -13,10 +13,10 @@ import (
 // does not know the calls, or none at all, is no context. The Inbox's half, the never-quote check with it, is in
 // inbox_extension_context.go.
 
-// projectExtensionContext is what the extensions wrote for these projects, by slug.
+// projectExtensionContext is what the extensions wrote for these projects, by slug; none for a visitor's (outward_reader.go).
 func (s *Service) projectExtensionContext(ctx context.Context, slugs []string) map[string][]prompts.ExtensionContext {
 	out := map[string][]prompts.ExtensionContext{}
-	if len(slugs) == 0 {
+	if len(slugs) == 0 || s.visitorTodo(ctx, "") != "" {
 		return out
 	}
 	var res assistantwire.ExtensionContextResult

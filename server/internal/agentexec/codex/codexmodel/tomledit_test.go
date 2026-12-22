@@ -1,8 +1,12 @@
 package codexmodel_test
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/pelletier/go-toml/v2"
 
 	"github.com/nwverse/persona/server/internal/agentexec/codex/codexmodel"
 )
@@ -234,5 +238,92 @@ func TestCodexTopLevelAndSetRespectDottedKeyMultilineValues(t *testing.T) {
 	}
 	if got := codexmodel.TomlSet("a . b = \"old\"\nmodel = \"m\"\n", "a.b", "new"); got != "a.b = \"new\"\nmodel = \"m\"\n" {
 		t.Fatalf("TomlSet dotted key match/normalization:\n%s", got)
+	}
+}
+
+func TestCodexTopLevelHandlesMultilineStringsInsideArrays(t *testing.T) {
+	cases := []struct {
+		name string
+		cfg  string
+	}{
+		{
+			name: "plain multiline basic string closing on bracket line",
+			cfg: "notes = [\n" +
+				"  \"\"\"\n" +
+				"  plain text\n" +
+				"  \"\"\"]\n" +
+				"model = \"gpt-5.5\"\n" +
+				"model_reasoning_effort = \"high\"\n" +
+				"model_catalog_json = \"catalog.json\"\n",
+		},
+		{
+			name: "multiline basic string closing on bracket line",
+			cfg: "notes = [\n" +
+				"  \"\"\"\n" +
+				"  contains [unbalanced and ]]] and # hash\n" +
+				"  model = \"fake\"\n" +
+				"  [fake_table]\n" +
+				"  \"\"\"]\n" +
+				"model = \"gpt-5.5\"\n" +
+				"model_reasoning_effort = \"high\"\n" +
+				"model_catalog_json = \"catalog.json\"\n",
+		},
+		{
+			name: "multiline literal string closing on bracket line with trailing backslash",
+			cfg: "notes = [\n" +
+				"  '''\n" +
+				"  literal [ and ] and C:\\dir\\''']\n" +
+				"model = \"gpt-5.5\"\n" +
+				"model_reasoning_effort = \"high\"\n" +
+				"model_catalog_json = \"catalog.json\"\n",
+		},
+		{
+			name: "array opens multiline basic string on key line with escaped triple quote and four-quote close",
+			cfg: "notes = [\"\"\"\n" +
+				"  escaped \\\"\"\" stays open [[\n" +
+				"  ends with quote \"\"\"\"]\n" +
+				"model = \"gpt-5.5\"\n" +
+				"model_reasoning_effort = \"high\"\n" +
+				"model_catalog_json = \"catalog.json\"\n",
+		},
+		{
+			name: "two multiline strings in one array sharing a middle line",
+			cfg: "notes = [\"\"\"\n" +
+				"  first [\n" +
+				"  \"\"\", '''\n" +
+				"  second ]]\n" +
+				"  ''']\n" +
+				"model = \"gpt-5.5\"\n" +
+				"model_reasoning_effort = \"high\"\n" +
+				"model_catalog_json = \"catalog.json\"\n",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var parsed map[string]any
+			if err := toml.Unmarshal([]byte(tc.cfg), &parsed); err != nil {
+				t.Fatalf("fixture is not valid TOML: %v\n%s", err, tc.cfg)
+			}
+
+			home := t.TempDir()
+			if err := os.WriteFile(filepath.Join(home, "config.toml"), []byte(tc.cfg), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			model, rawModel, effort, catalog := codexmodel.ReadConfigTopLevelAll(home)
+			if model != "gpt-5.5" || rawModel != "gpt-5.5" || effort != "high" || catalog != "catalog.json" {
+				t.Fatalf("ReadConfigTopLevelAll = (%q, %q, %q, %q), want (\"gpt-5.5\", \"gpt-5.5\", \"high\", \"catalog.json\")",
+					model, rawModel, effort, catalog)
+			}
+
+			updated := codexmodel.TomlSet(tc.cfg, "model", "gpt-5.6")
+			var updatedDoc map[string]any
+			if err := toml.Unmarshal([]byte(updated), &updatedDoc); err != nil {
+				t.Fatalf("TomlSet produced invalid TOML: %v\n%s", err, updated)
+			}
+			if updatedDoc["model"] != "gpt-5.6" {
+				t.Fatalf("TomlSet model = %v, want \"gpt-5.6\"\n%s", updatedDoc["model"], updated)
+			}
+		})
 	}
 }

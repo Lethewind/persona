@@ -274,6 +274,8 @@ TABLE = (
         (("scripts/ci/web_privacy_check.py",), ("scripts/test/test_privacy_check.py",)),
         (("scripts/operations/pr_watch_merge.py", "scripts/ci/changed_ratchets.py"),
          ("scripts/test/test_merge_pr_sh.py",)),
+        (("scripts/ci/_proc.py",),
+         ("scripts/ci/test_proc.py", "scripts/test/test_merge_pr_sh.py", "scripts/test/test_check_fast_inputs.py")),
         (("scripts/ci/merge_verify.py",),
          ("scripts/ci/test_merge_verify.py", "scripts/test/test_merge_pr_sh.py")),
         (("scripts/ci/go_failure_compare.py",),

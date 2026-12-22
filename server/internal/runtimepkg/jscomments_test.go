@@ -98,7 +98,11 @@ func TestRuntimePackagesStripCleanly(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				out, ok := stripJSComments(data, false)
+				rel, err := filepath.Rel(root, m)
+				if err != nil {
+					t.Fatal(err)
+				}
+				out, ok := stripJSComments(data, compactJS(filepath.ToSlash(rel)))
 				if !ok {
 					t.Errorf("%s (%s): its comments could not be stripped safely, so it would be packed with them; see jscomments.go", m, name)
 				}
@@ -113,14 +117,29 @@ func TestRuntimePackagesStripCleanly(t *testing.T) {
 	}
 }
 
-func TestPackedAntigravityRuntimeIndentation(t *testing.T) {
-	const runtime = "antigravity/lib/runtime.js"
-	src := []byte("/*! keep */\n  const value = `a\n  b`\n\tread(value) // drop\n")
-	want := "/*! keep */\nconst value = `a\n  b`\nread(value)\n"
-	if got := packedJS(runtime, src); string(got) != want {
-		t.Fatalf("packed runtime = %q, want %q", got, want)
+func TestPackedRuntimeIndentation(t *testing.T) {
+	src := []byte("#!/usr/bin/env node\n/*! keep */\n  const value = `a\n  b`\n\tread(value) // drop\n")
+	want := "#!/usr/bin/env node\n/*! keep */\nconst value = `a\n  b`\nread(value)\n"
+	for _, rel := range []string{
+		"antigravity/lib/runtime.js", "antigravity/lib/map.js", "antigravity/mcp-proxy.mjs",
+		"opencode/lib/companion.js", "paseo/lib/bridge.js", "pi/lib/pi.js", "kiro/lib/runtime.js",
+		"runtime-sdk/lib/runtime.js", "runtime-sdk/lib/shell-gates.js", "runtime-sdk/lib/package.js", "runtime-sdk/lib/queue-journal.js",
+	} {
+		if got := packedJS(rel, src); string(got) != want {
+			t.Fatalf("packed %s = %q, want %q", rel, got, want)
+		}
 	}
-	if got := packedJS("antigravity/lib/other.js", src); !bytes.Contains(got, []byte("\n  const value")) {
-		t.Fatalf("another script lost its indentation: %q", got)
+	for _, rel := range []string{"antigravity/lib/other.js", "antigravity/other.mjs", "runtime-sdk/lib/other.js", "other/lib/runtime.js", "pi/index.js", "opencode/companion.mjs", "kiro/lib/not-js.mjs"} {
+		if got := packedJS(rel, src); !bytes.Contains(got, []byte("\n  const value")) {
+			t.Fatalf("another script %s lost its indentation: %q", rel, got)
+		}
+	}
+}
+
+func TestPackedRuntimeSeparatorsPreserveSyntax(t *testing.T) {
+	src := []byte("const x = { a: [ 1, 2], b: 'a, b' }; f( x, /, /.test('a, '))\nfunction g() { return\n  [ 1 ] }\n")
+	got := packedJS("antigravity/lib/runtime.js", src)
+	if !sameSyntax(src, got) || bytes.Count(src, []byte("\n")) != bytes.Count(got, []byte("\n")) || !bytes.Contains(got, []byte("{a:[1,2],b:'a, b'")) || !bytes.Contains(got, []byte("return\n[")) {
+		t.Fatalf("unexpected packed runtime: %s", got)
 	}
 }

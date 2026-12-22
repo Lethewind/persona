@@ -99,6 +99,20 @@ class DocumentScanBridgeImpl {
 export const documentScanBridge: DocumentScanBridgeImpl = new DocumentScanBridgeImpl();
 
 export class NativeVisionTools {
+  private static ocrQueue: Promise<void> = Promise.resolve();
+
+  private static runSerializedOcr<T>(task: () => Promise<T>): Promise<T> {
+    const previous = NativeVisionTools.ocrQueue;
+    let releaseQueue: () => void = (): void => {};
+    const current = new Promise<void>((resolve: () => void): void => {
+      releaseQueue = resolve;
+    });
+    NativeVisionTools.ocrQueue = previous.then((): Promise<void> => current, (): Promise<void> => current);
+    return previous.then(task, task).finally((): void => {
+      releaseQueue();
+    });
+  }
+
   static isImageAnalyzerSupported(): boolean {
     try {
       return canIUse('SystemCapability.AI.VisionImageAnalyzer');
@@ -127,59 +141,61 @@ export class NativeVisionTools {
     if (!pixelMap || !NativeVisionTools.isOcrSupported()) {
       return { supported: NativeVisionTools.isOcrSupported(), text: '', blocks: [], characters: 0, truncated: false, onDevice: true };
     }
-    let initialized = false;
-    try {
-      initialized = await textRecognition.init();
-      if (!initialized) {
+    return NativeVisionTools.runSerializedOcr<StructuredOcrResult>(async (): Promise<StructuredOcrResult> => {
+      let initialized = false;
+      try {
+        initialized = await textRecognition.init();
+        if (!initialized) {
+          return { supported: true, text: '', blocks: [], characters: 0, truncated: false, onDevice: true };
+        }
+        const result = await textRecognition.recognizeText({ pixelMap: pixelMap }, { isDirectionDetectionSupported: true });
+        const rawText = (result?.value || '').trim();
+        let truncated = rawText.length > MAX_OCR_CHARS;
+        const text = truncated ? rawText.slice(0, MAX_OCR_CHARS) : rawText;
+        const blocks: StructuredOcrBlock[] = [];
+        const rawBlocks = result?.blocks || [];
+        if (rawBlocks.length > MAX_OCR_BLOCKS) truncated = true;
+        let budgetChars = MAX_OCR_CHARS;
+        for (let bi = 0; bi < rawBlocks.length && blocks.length < MAX_OCR_BLOCKS && budgetChars > 0; bi++) {
+          const block = rawBlocks[bi];
+          const lines: StructuredOcrLine[] = [];
+          const rawLines = block.lines || [];
+          for (const line of rawLines) {
+            if (budgetChars <= 0) { truncated = true; break; }
+            const rawLineText = (line.value || '').trim();
+            if (!rawLineText) continue;
+            const clippedLine = rawLineText.length > budgetChars ? rawLineText.slice(0, budgetChars) : rawLineText;
+            if (clippedLine.length < rawLineText.length) truncated = true;
+            budgetChars -= clippedLine.length;
+            const pts = (line.cornerPoints || []).map((pt: textRecognition.PixelPoint): StructuredOcrPoint => ({
+              x: Math.round(pt.x),
+              y: Math.round(pt.y)
+            }));
+            const entry: StructuredOcrLine = { text: clippedLine };
+            if (pts.length > 0) entry.cornerPoints = pts;
+            lines.push(entry);
+          }
+          const blockText = (block.value || lines.map((l: StructuredOcrLine) => l.text).join('\n')).trim().slice(0, MAX_OCR_CHARS);
+          if (blockText || lines.length > 0) {
+            blocks.push({ text: blockText, lines: lines });
+          }
+        }
+        return {
+          supported: true,
+          text: text,
+          blocks: blocks,
+          characters: text.length,
+          truncated: truncated,
+          onDevice: true
+        };
+      } catch (_) {
         return { supported: true, text: '', blocks: [], characters: 0, truncated: false, onDevice: true };
-      }
-      const result = await textRecognition.recognizeText({ pixelMap: pixelMap }, { isDirectionDetectionSupported: true });
-      const rawText = (result?.value || '').trim();
-      let truncated = rawText.length > MAX_OCR_CHARS;
-      const text = truncated ? rawText.slice(0, MAX_OCR_CHARS) : rawText;
-      const blocks: StructuredOcrBlock[] = [];
-      const rawBlocks = result?.blocks || [];
-      if (rawBlocks.length > MAX_OCR_BLOCKS) truncated = true;
-      let budgetChars = MAX_OCR_CHARS;
-      for (let bi = 0; bi < rawBlocks.length && blocks.length < MAX_OCR_BLOCKS && budgetChars > 0; bi++) {
-        const block = rawBlocks[bi];
-        const lines: StructuredOcrLine[] = [];
-        const rawLines = block.lines || [];
-        for (const line of rawLines) {
-          if (budgetChars <= 0) { truncated = true; break; }
-          const rawLineText = (line.value || '').trim();
-          if (!rawLineText) continue;
-          const clippedLine = rawLineText.length > budgetChars ? rawLineText.slice(0, budgetChars) : rawLineText;
-          if (clippedLine.length < rawLineText.length) truncated = true;
-          budgetChars -= clippedLine.length;
-          const pts = (line.cornerPoints || []).map((pt: textRecognition.PixelPoint): StructuredOcrPoint => ({
-            x: Math.round(pt.x),
-            y: Math.round(pt.y)
-          }));
-          const entry: StructuredOcrLine = { text: clippedLine };
-          if (pts.length > 0) entry.cornerPoints = pts;
-          lines.push(entry);
-        }
-        const blockText = (block.value || lines.map((l: StructuredOcrLine) => l.text).join('\n')).trim().slice(0, MAX_OCR_CHARS);
-        if (blockText || lines.length > 0) {
-          blocks.push({ text: blockText, lines: lines });
+      } finally {
+        if (initialized) {
+          try { await textRecognition.release(); } catch (_) {}
         }
       }
-      return {
-        supported: true,
-        text: text,
-        blocks: blocks,
-        characters: text.length,
-        truncated: truncated,
-        onDevice: true
-      };
-    } catch (_) {
-      return { supported: true, text: '', blocks: [], characters: 0, truncated: false, onDevice: true };
-    } finally {
-      if (initialized) {
-        try { await textRecognition.release(); } catch (_) {}
-      }
-    }
+    });
   }
 
   static async recognizeTextFromPixelMap(pixelMap: image.PixelMap | undefined): Promise<string> {
@@ -238,7 +254,11 @@ export class NativeVisionTools {
     let uris = providedUris.filter((u: string) => typeof u === 'string' && u.trim().length > 0).slice(0, clampedMax);
     if (uris.length === 0) {
       if (documentScanBridge.hasInteractiveScanner()) {
-        uris = (await documentScanBridge.captureUris({ maxPages: clampedMax, docType: docType })).slice(0, clampedMax);
+        try {
+          uris = (await documentScanBridge.captureUris({ maxPages: clampedMax, docType: docType })).slice(0, clampedMax);
+        } catch (_) {
+          uris = [];
+        }
       } else {
         try {
           const picker = new photoAccessHelper.PhotoViewPicker();
@@ -306,7 +326,7 @@ export class NativeVisionTools {
       const text = await NativeVisionTools.recognizeTextFromUri(uris[0]);
       return { cancelled: false, supported: true, text: text };
     } catch (_) {
-      return { cancelled: false, supported: false, text: '' };
+      return { cancelled: true, supported: true, text: '' };
     }
   }
 }

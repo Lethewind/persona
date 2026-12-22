@@ -1,7 +1,8 @@
 import { InsightIntentEntry, InsightIntentEntryExecutor, insightIntent } from '@kit.AbilityKit';
 import { tr } from '../../design/Strings';
-import { XiaoYiRuntimeContext } from '../XiaoYiRuntimeContext';
-import { PersonaActionResultEntity, errorIntentResult, okIntentResult } from './PersonaIntentEntities';
+import { validXiaoYiId, validXiaoYiText } from '../../core/XiaoYiActions';
+import { HeadlessHubFailure, HeadlessHubService } from '../HeadlessHubService';
+import { PersonaActionResultEntity, okIntentResult, runPersonaIntent } from './PersonaIntentEntities';
 
 @InsightIntentEntry({
   intentName: 'ManageMeetingJoin',
@@ -26,6 +27,7 @@ import { PersonaActionResultEntity, errorIntentResult, okIntentResult } from './
     type: 'object',
     properties: {
       entityId: { type: 'string' },
+      choices: { type: 'array', items: { type: 'string' } },
       summary: { type: 'string' },
       status: { type: 'string' },
       deepLinkUri: { type: 'string' }
@@ -39,12 +41,15 @@ export default class ManageMeetingJoinIntent extends InsightIntentEntryExecutor<
   titleQuery: string = '';
 
   async onExecute(): Promise<insightIntent.IntentResult<PersonaActionResultEntity>> {
-    const hub = XiaoYiRuntimeContext.openHub();
-    try {
-      const result = await hub.manageMeetingJoin(this.action || 'join', {
-        meetingId: (this.meetingId || '').trim(),
-        bookingId: (this.bookingId || '').trim(),
-        titleQuery: (this.titleQuery || '').trim()
+    return runPersonaIntent('ManageMeetingJoin', 'persona://open?dest=recording', async (hub: HeadlessHubService) => {
+      if ((this.meetingId !== '' && !validXiaoYiId(this.meetingId)) || (this.bookingId !== '' && !validXiaoYiId(this.bookingId)) ||
+        (this.titleQuery !== '' && !validXiaoYiText(this.titleQuery, 256)) ||
+        ((this.meetingId || this.bookingId) && this.titleQuery)) throw new HeadlessHubFailure('xiaoyi_needs_screen');
+      const result = await hub.manageMeetingJoin(this.action, {
+        meetingId: this.meetingId,
+        bookingId: this.bookingId,
+        titleQuery: this.titleQuery,
+        requireUnique: true
       });
       const isGeneric = result.redacted || !result.title;
       const key = result.action === 'skip'
@@ -60,11 +65,6 @@ export default class ManageMeetingJoinIntent extends InsightIntentEntryExecutor<
         result.redacted ? 'redacted' : 'ok',
         result.deepLinkUri
       );
-    } catch (error) {
-      const errUri = await hub.scopedErrorDeepLink('recording');
-      return errorIntentResult('meeting:error', error as Error, errUri);
-    } finally {
-      await hub.close();
-    }
+    });
   }
 }

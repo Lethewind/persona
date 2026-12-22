@@ -153,24 +153,6 @@ func (n *Node) resumeDesktopSession(ctx context.Context, p runtimeStartParams) (
 	return n.desktopNewFlow().ResumeSession(ctx, newDesktopRequest(p))
 }
 
-// The verified resume protocol imports a transcript by id; it has no verified native environment selector.
-// Refuse explicit environment selections before any seed, import, or send instead of silently changing projects.
-func claudeDesktopProjectSelectionError(projectID string) error {
-	code, message := desktop.DesktopNewProjectSelectionIssue(projectID)
-	if code == "" {
-		return nil
-	}
-	return refusal(code, message, nil)
-}
-
-func (n *Node) checkClaudeDesktopProject(projectID, cwd string) error {
-	code, message, bad := desktop.DesktopNewCheckProject(projectID, cwd, n.home, realPath)
-	if !bad {
-		return nil
-	}
-	return refusal(code, message, nil)
-}
-
 // awaitDesktopImport waits for the app's index to list session id.
 func (n *Node) awaitDesktopImport(ctx context.Context, id string) bool {
 	return n.desktopNewFlow().AwaitImport(ctx, id)

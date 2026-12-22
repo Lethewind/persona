@@ -21,6 +21,10 @@ import (
 // ErrSendFactStoreUnavailable is returned when the configured store cannot query send facts.
 var ErrSendFactStoreUnavailable = errors.New("outbound send fact store is unavailable")
 
+// ErrGroupBotReviewRequired means verification refused the send before a
+// transport write, the refusal was recorded, and the claim was released.
+var ErrGroupBotReviewRequired = errors.New("group bot unavailable before sending, owner review required")
+
 const (
 	sendFactNotifyBuffer    = 256
 	defaultStaleSameBootAge = 5 * time.Minute
@@ -1157,9 +1161,17 @@ func (c *Component) ExecuteAuditedSend(
 		}
 		return false, fmt.Errorf("delivery may have occurred; audit %d is pending; inspect before retrying: %w", id, saveErr)
 	}
+	reviewGroup := err != nil && settled.releaseSendClaim && req.kind == "standing_authorization" &&
+		settled.auditOutcome == string(connectorwire.SendFactOutcomeUnavailable) &&
+		outboundvoice.IsGroupBotKey(proto.SenderKey(req.selectedSender))
+	if reviewGroup && !transitioned {
+		// Recovery may have settled the row first. Preserve its claim and
+		// never offer a new card for a send with an uncertain outcome.
+		return false, ErrAlreadyAttempted
+	}
 	state = db.SendStateDelivered
 	if err != nil {
-		if req.kind == "user_direct" && settled.releaseSendClaim {
+		if reviewGroup || (req.kind == "user_direct" && settled.releaseSendClaim) {
 			state = ""
 		} else {
 			state = db.SendStateUnknown // even a known failure needs a deliberate, manual retry
@@ -1184,6 +1196,9 @@ func (c *Component) ExecuteAuditedSend(
 		}
 		row.LetThrough = setLetThroughOutcomeJSON(row.LetThrough, outcome)
 		c.NotifySentRow(row, settledSeq)
+	}
+	if reviewGroup {
+		return false, ErrGroupBotReviewRequired
 	}
 	return settled.already, err
 }

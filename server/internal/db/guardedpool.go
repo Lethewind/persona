@@ -56,6 +56,7 @@ type poolGuard struct {
 	reentrant        atomic.Int64
 	saturated        atomic.Int64
 	lockNotAvailable atomic.Int64
+	abnormalDestroy  atomic.Int64
 	txBegun          atomic.Int64
 	// reported dedupes re-entry logs by call site: one line per site per reentrantLogEvery.
 	reportedMu sync.Mutex
@@ -74,14 +75,23 @@ type rolePool struct {
 	// reported, and an acquire that finds a slot costs no timer. nil (a pool wrapPool guards, without the tracer):
 	// pgxpool waits, under a bounded ctx.
 	sem chan struct{}
+	// dialSem bounds concurrent replacement dials when connections are being opened or replaced after abnormal
+	// teardown so a burst of short-ctx cancellations cannot stampede Postgres with simultaneous reconnects.
+	dialSem chan struct{}
 	// open is how many connections the pool has open (AfterConnect, BeforeClose): fewer than the slots taken means
 	// the acquire dials, which is bounded too.
-	open    atomic.Int64
-	waiting atomic.Int64
+	open       atomic.Int64
+	waiting    atomic.Int64
+	destroying atomic.Int64
 	// lastReport rate-limits the holder dumps of one pool (unix nanoseconds).
-	lastReport atomic.Int64
-	mu         sync.Mutex
-	holders    map[*pgx.Conn]*holder
+	lastReport     atomic.Int64
+	mu             sync.Mutex
+	holders        map[*pgx.Conn]*holder
+	abnormalStreak int
+	lastAbnormal   time.Time
+	closing        bool
+	closed         chan struct{}
+	cooldownWG     sync.WaitGroup
 	// rows and row are slabs the wrappers of Query and QueryRow are cut from, as pgxpool cuts its own: one
 	// allocation per slabSize reads, never reused (a closed Rows may still be asked its Err).
 	slabMu sync.Mutex
@@ -173,6 +183,14 @@ const (
 	reentrantLogEvery = time.Minute
 	// holderFrames is how many frames a holder keeps.
 	holderFrames = 32
+	// abnormalDestroyCooldownBase and abnormalDestroyCooldownMax bound the per-slot reconnect cooldown
+	// after an abnormal connection teardown (closed, busy, or non-idle transaction on Release).
+	abnormalDestroyCooldownBase = 100 * time.Millisecond
+	abnormalDestroyCooldownMax  = 2 * time.Second
+	// abnormalCleanupWait bounds how long a destroyed slot waits on pgconn.CleanupDone() before applying cooldown.
+	abnormalCleanupWait = 2 * time.Second
+	// abnormalStreakReset clears the exponential cooldown streak after a quiet window without abnormal destroys.
+	abnormalStreakReset = 10 * time.Second
 )
 
 // PoolRole names a pool of a manager's bulkheads: foreground (requests: RPC handlers, tools, interactions), background
@@ -335,9 +353,10 @@ func openPools(ctx context.Context, url, app string, cfg *openConfig) (*guardedP
 		reportAfter: cfg.reportAfter, logf: cfg.logf}}
 	specs := append([]rolePoolSpec{{role: cfg.role, maxConns: cfg.maxConns}}, cfg.extra...)
 	for i, spec := range specs {
-		rp := &rolePool{id: poolIDs.Add(1), role: spec.role, guard: g.guard, holders: map[*pgx.Conn]*holder{}}
+		rp := &rolePool{id: poolIDs.Add(1), role: spec.role, guard: g.guard, holders: map[*pgx.Conn]*holder{}, closed: make(chan struct{})}
 		if !g.guard.off {
 			rp.sem = make(chan struct{}, spec.maxConns)
+			rp.dialSem = make(chan struct{}, max(1, min(int(spec.maxConns)/2, 4)))
 		}
 		p, err := connectPool(ctx, url, app, spec.role, spec.maxConns, cfg.pids, rp, cfg)
 		if err != nil {
@@ -399,16 +418,40 @@ func (g *guardedPool) acquire(ctx context.Context) (*pgxpool.Conn, *rolePool, er
 			return nil, rp, err
 		}
 	}
-	// A slot is a connection pgxpool has idle or may open. Opening one dials: that is bounded as the wait is.
-	actx, cancel := ctx, context.CancelFunc(nil)
-	if rp.open.Load() < int64(len(rp.sem)) {
-		actx, _, cancel = g.guard.bounded(ctx)
+	// A slot is a connection pgxpool has idle or may open. Opening one dials: that is bounded as the wait is,
+	// and concurrent replacement dials are capped by dialSem so abnormal teardown storms cannot stampede Postgres.
+	actx, budget, cancel := ctx, time.Duration(0), context.CancelFunc(nil)
+	needsDial := rp.open.Load() < int64(len(rp.sem)) || rp.destroying.Load() > 0
+	if needsDial {
+		actx, budget, cancel = g.guard.bounded(ctx)
+	}
+	if needsDial && rp.dialSem != nil {
+		select {
+		case rp.dialSem <- struct{}{}:
+			defer func() { <-rp.dialSem }()
+		case <-actx.Done():
+			err := actx.Err()
+			if budget > 0 && ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
+				g.guard.saturated.Add(1)
+				err = &saturatedError{pool: rp.app, waited: budget}
+			}
+			if cancel != nil {
+				cancel()
+			}
+			rp.freeSlot()
+			freeHolder(h)
+			return nil, rp, err
+		}
 	}
 	c, err := rp.p.Acquire(actx)
 	if cancel != nil {
 		cancel()
 	}
 	if err != nil {
+		if budget > 0 && ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
+			g.guard.saturated.Add(1)
+			err = &saturatedError{pool: rp.app, waited: budget}
+		}
 		rp.freeSlot()
 		freeHolder(h)
 		return nil, rp, err
@@ -573,16 +616,110 @@ func (rp *rolePool) addHolder(c *pgx.Conn, h *holder) {
 	rp.mu.Unlock()
 }
 
-// released forgets c's holder and gives its slot back.
+// isAbnormalRelease mirrors pgxpool's Conn.Release destroy condition so the guard can hold
+// back slot reuse while pgconn finishes asynchronous cancel/close cleanup and avoid reconnect storms.
+func isAbnormalRelease(c *pgx.Conn) bool {
+	if c == nil {
+		return false
+	}
+	pgc := c.PgConn()
+	return c.IsClosed() || pgc == nil || pgc.IsBusy() || pgc.TxStatus() != 'I'
+}
+
+func abnormalCooldownFor(streak int) time.Duration {
+	if streak <= 0 {
+		return 0
+	}
+	d := abnormalDestroyCooldownBase
+	for i := 1; i < streak && d < abnormalDestroyCooldownMax; i++ {
+		d *= 2
+	}
+	return min(d, abnormalDestroyCooldownMax)
+}
+
+// deferAbnormalSlot holds a destroyed connection's semaphore slot until pgconn finishes
+// async teardown (bounded) plus the adaptive cooldown, waking immediately on pool Close.
+func (rp *rolePool) deferAbnormalSlot(c *pgx.Conn, cooldown time.Duration) {
+	var cleanupDone <-chan struct{}
+	if c != nil && c.PgConn() != nil {
+		cleanupDone = c.PgConn().CleanupDone()
+	}
+	go func() {
+		defer rp.cooldownWG.Done()
+		defer rp.destroying.Add(-1)
+		defer rp.freeSlot()
+		if cleanupDone != nil {
+			t := time.NewTimer(abnormalCleanupWait)
+			select {
+			case <-cleanupDone:
+				t.Stop()
+			case <-t.C:
+			case <-rp.closed:
+				t.Stop()
+				return
+			}
+		}
+		if cooldown > 0 {
+			t := time.NewTimer(cooldown)
+			select {
+			case <-t.C:
+			case <-rp.closed:
+				t.Stop()
+				return
+			}
+		}
+	}()
+}
+
+func (rp *rolePool) closeCooldowns() {
+	rp.mu.Lock()
+	if !rp.closing {
+		rp.closing = true
+		if rp.closed != nil {
+			close(rp.closed)
+		}
+	}
+	rp.mu.Unlock()
+	rp.cooldownWG.Wait()
+}
+
+// released forgets c's holder and gives its slot back (with bounded teardown cooldown on abnormal destroy).
 func (rp *rolePool) released(c *pgx.Conn) {
+	abnormal := isAbnormalRelease(c)
 	rp.mu.Lock()
 	h, ok := rp.holders[c]
 	delete(rp.holders, c)
-	rp.mu.Unlock()
-	if ok {
+	if !ok {
+		rp.mu.Unlock()
+		return
+	}
+	if !abnormal {
+		rp.abnormalStreak = 0
+		rp.mu.Unlock()
 		freeHolder(h)
 		rp.freeSlot()
+		return
 	}
+	rp.guard.abnormalDestroy.Add(1)
+	now := time.Now()
+	if !rp.lastAbnormal.IsZero() && now.Sub(rp.lastAbnormal) > abnormalStreakReset {
+		rp.abnormalStreak = 0
+	}
+	rp.abnormalStreak++
+	rp.lastAbnormal = now
+	cooldown := abnormalCooldownFor(rp.abnormalStreak)
+	deferSlot := rp.sem != nil && !rp.closing
+	if deferSlot {
+		rp.cooldownWG.Add(1)
+		rp.destroying.Add(1)
+	}
+	rp.mu.Unlock()
+	freeHolder(h)
+	if deferSlot {
+		rp.deferAbnormalSlot(c, cooldown)
+		return
+	}
+	rp.freeSlot()
 }
 
 // HolderInfo is one borrowed connection as PoolStats and the holder logs show it.
@@ -784,6 +921,7 @@ func (g *guardedPool) Config() *pgxpool.Config { return g.primary.p.Config() }
 // Close closes every pool.
 func (g *guardedPool) Close() {
 	for _, rp := range g.all {
+		rp.closeCooldowns()
 		if rp.p != nil {
 			rp.p.Close()
 		}
@@ -940,6 +1078,8 @@ type PoolStatsReport struct {
 	SaturatedTotal int64
 	// LockNotAvailableTotal counts Postgres SQLSTATE 55P03 errors from lock_timeout and NOWAIT.
 	LockNotAvailableTotal int64
+	// AbnormalDestroyTotal counts connections released closed, busy, or inside an open transaction.
+	AbnormalDestroyTotal int64
 	// TransactionsBegun counts the transactions begun on the pools.
 	TransactionsBegun int64
 	Pools             []PoolStat
@@ -949,7 +1089,8 @@ type PoolStatsReport struct {
 func (d *DB) PoolStats() PoolStatsReport {
 	g := d.pool
 	out := PoolStatsReport{Guard: !g.guard.off, Strict: g.guard.strict, ReentrantAcquireTotal: g.guard.reentrant.Load(),
-		SaturatedTotal: g.guard.saturated.Load(), LockNotAvailableTotal: g.guard.lockNotAvailable.Load(), TransactionsBegun: g.guard.txBegun.Load()}
+		SaturatedTotal: g.guard.saturated.Load(), LockNotAvailableTotal: g.guard.lockNotAvailable.Load(),
+		AbnormalDestroyTotal: g.guard.abnormalDestroy.Load(), TransactionsBegun: g.guard.txBegun.Load()}
 	for _, rp := range g.all {
 		st := rp.p.Stat()
 		out.Pools = append(out.Pools, PoolStat{Role: rp.role.name, Application: rp.app, MaxConns: st.MaxConns(), Total: st.TotalConns(),

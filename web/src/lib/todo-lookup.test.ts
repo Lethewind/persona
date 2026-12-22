@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ensureTodo, getState, reset, subscribe, updateTodoCache } from "./store";
 import { LOOKUP_CONCURRENCY, LOOKUP_REMEMBER_MS, lookUpTodo, resetTodoLookups } from "./todo-lookup";
-import type { Todo } from "./todos";
+import { isCancelled, isClosedForHistory, isSupersededFailedStart, type Todo } from "./todos";
 
 describe("lookUpTodo", () => {
   let rowReads: string[] = [];
@@ -104,7 +104,10 @@ describe("lookUpTodo", () => {
     expect(getState().todos.some((x) => x.id === cancelledFailedStart.id)).toBe(true);
     lookUpTodo(cancelledFailedStart.id);
     await settle();
-    expect(rowReads).toEqual([cancelledFailedStart.id]);
+    // This pre-#5322 row has no done_by/cancelled_at, so the web's isCancelled does not recognize it (#24264): the
+    // corrected predicate therefore takes the one legacy view supplement (which returns no view here). The repeat
+    // ask is served from the minute cache and adds no further read.
+    expect(rowReads).toEqual([cancelledFailedStart.id, cancelledFailedStart.id]);
   });
 
   it("puts back a row read in the last minute without reading it again, and reads it once the minute is over", async () => {
@@ -194,5 +197,139 @@ describe("lookUpTodo", () => {
     expect(most).toBe(LOOKUP_CONCURRENCY);
     expect(seen).toHaveLength(1);
     expect(ids.every((id) => getState().olderClosedTodos.some((x) => x.id === id))).toBe(true);
+  });
+
+  it("sends only the /tasks read for a normal completed cold row (no legacy view supplement)", async () => {
+    const paths: string[] = [];
+    const completed = { ...closedLong, id: "todo_done_cold", done_at: "2026-12-15T10:00:00Z" };
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      const path = new URL(url, "http://hub.example").pathname;
+      if (path === "/api/v1/tasks/todo_done_cold") {
+        paths.push(path);
+        return json({ task: completed });
+      }
+      if (path === "/api/v1/todos/todo_done_cold") paths.push(path);
+      return json({});
+    }));
+    lookUpTodo("todo_done_cold");
+    await settle();
+    expect(paths).toEqual(["/api/v1/tasks/todo_done_cold"]);
+    const row = getState().olderClosedTodos.find((x) => x.id === "todo_done_cold");
+    expect(row).toBeDefined();
+    expect(isSupersededFailedStart(row!)).toBe(false);
+  });
+
+  it("supplements the legacy board view for a start_error cold row without done_at so superseded starts classify correctly", async () => {
+    const paths: string[] = [];
+    const failedStartCold: Todo = {
+      id: "todo_failed_start_cold", title: "Failed start, superseded later",
+      start_error: "agent did not start", created_at: "2026-11-01T10:00:00Z", updated_at: "2026-11-02T10:00:00Z", agents: [],
+    };
+    const supersededView = { reason: "superseded" as const, line: { key: "superseded" as const } };
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      const path = new URL(url, "http://hub.example").pathname;
+      if (path === "/api/v1/tasks/todo_failed_start_cold") {
+        paths.push(path);
+        return json({ task: failedStartCold });
+      }
+      if (path === "/api/v1/todos/todo_failed_start_cold") {
+        paths.push(path);
+        return json({ todo: { ...failedStartCold, view: supersededView } });
+      }
+      return json({});
+    }));
+    lookUpTodo("todo_failed_start_cold");
+    await settle();
+    expect(paths).toEqual(["/api/v1/tasks/todo_failed_start_cold", "/api/v1/todos/todo_failed_start_cold"]);
+    const row = getState().olderClosedTodos.find((x) => x.id === "todo_failed_start_cold");
+    expect(row?.view).toEqual(supersededView);
+    expect(isSupersededFailedStart(row!)).toBe(true);
+  });
+
+  it("supplements the view for a done_at failed-start cold row so a ProjectStartFailure closes as superseded", async () => {
+    const paths: string[] = [];
+    // The server stamps a ProjectStartFailure start with both done_at and start_error and no cancellation mark.
+    const failedStartDoneAt: Todo = {
+      id: "todo_failed_start_done_at", title: "Failed start stamped done_at, superseded later",
+      done_at: "2026-12-16T09:00:00Z", start_error: "agent did not start",
+      created_at: "2026-11-01T10:00:00Z", updated_at: "2026-12-16T09:00:00Z", agents: [],
+    };
+    const supersededView = { reason: "superseded" as const, line: { key: "superseded" as const } };
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      const path = new URL(url, "http://hub.example").pathname;
+      if (path === "/api/v1/tasks/todo_failed_start_done_at") {
+        paths.push(path);
+        return json({ task: failedStartDoneAt });
+      }
+      if (path === "/api/v1/todos/todo_failed_start_done_at") {
+        paths.push(path);
+        return json({ todo: { ...failedStartDoneAt, view: supersededView } });
+      }
+      return json({});
+    }));
+    lookUpTodo("todo_failed_start_done_at");
+    await settle();
+    expect(paths).toEqual([
+      "/api/v1/tasks/todo_failed_start_done_at",
+      "/api/v1/todos/todo_failed_start_done_at",
+    ]);
+    const row = getState().olderClosedTodos.find((x) => x.id === "todo_failed_start_done_at");
+    expect(row?.view).toEqual(supersededView);
+    expect(isSupersededFailedStart(row!)).toBe(true);
+    expect(isClosedForHistory(row!)).toBe(true);
+  });
+
+  it.each([
+    { id: "todo_cancelled_at", cancel: { cancelled_at: "2026-12-16T09:05:00Z" } },
+    { id: "todo_cancelled_by", cancel: { done_by: "cancelled" } },
+  ] as const)("reads a cancelled start_error cold row ($id) only via /tasks and closes it for history", async ({ id, cancel }) => {
+    const paths: string[] = [];
+    const cancelled: Todo = {
+      id, title: "Failed start then cancelled", done_at: "2026-12-16T09:00:00Z", start_error: "agent did not start",
+      created_at: "2026-11-01T10:00:00Z", updated_at: "2026-12-16T09:05:00Z", agents: [], ...cancel,
+    };
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      const path = new URL(url, "http://hub.example").pathname;
+      if (path === `/api/v1/tasks/${id}`) {
+        paths.push(path);
+        return json({ task: cancelled });
+      }
+      if (path === `/api/v1/todos/${id}`) paths.push(path);
+      return json({});
+    }));
+    lookUpTodo(id);
+    await settle();
+    expect(paths).toEqual([`/api/v1/tasks/${id}`]);
+    const row = getState().olderClosedTodos.find((x) => x.id === id);
+    expect(row).toBeDefined();
+    expect(isCancelled(row!)).toBe(true);
+    expect(isClosedForHistory(row!)).toBe(true);
+  });
+
+  it("fails safe and keeps the /tasks row when the legacy view supplement is 404 or errors", async () => {
+    const paths: string[] = [];
+    const failedStartCold: Todo = {
+      id: "todo_failed_start_missing", title: "Failed start, legacy row unavailable",
+      start_error: "agent did not start", created_at: "2026-11-01T10:00:00Z", updated_at: "2026-11-02T10:00:00Z", agents: [],
+    };
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      const path = new URL(url, "http://hub.example").pathname;
+      if (path === "/api/v1/tasks/todo_failed_start_missing") {
+        paths.push(path);
+        return json({ task: failedStartCold });
+      }
+      if (path === "/api/v1/todos/todo_failed_start_missing") {
+        paths.push(path);
+        return json({ code: "todo_not_found", error: "todo not found" }, 404);
+      }
+      return json({});
+    }));
+    lookUpTodo("todo_failed_start_missing");
+    await settle();
+    expect(paths).toEqual(["/api/v1/tasks/todo_failed_start_missing", "/api/v1/todos/todo_failed_start_missing"]);
+    const row = getState().todos.find((x) => x.id === "todo_failed_start_missing");
+    expect(row).toMatchObject({ id: "todo_failed_start_missing", start_error: "agent did not start" });
+    expect(row?.view).toBeUndefined();
+    expect(getState().todoGone.todo_failed_start_missing).toBeUndefined();
   });
 });

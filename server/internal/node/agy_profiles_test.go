@@ -47,7 +47,7 @@ func TestAgyProfileLauncherAndUsage(t *testing.T) {
 		writeAgyProfileFixture(t, token, fmt.Sprintf(`{"id_token_email":"%[1]s@example.com","token":{"refresh_token":"fixture-%[1]s","expiry":"2999-01-01T00:00:00Z"}}`, id))
 	}
 	list := n.withAgyProfileLaunchers(original)
-	if len(list) != 3 || list[1].Name != "agy@alpha" || list[1].Source != "agy-profile" ||
+	if len(list) != 3 || list[1].Name != "agy@alpha" || list[1].Source != "agy-profile" || list[1].RunHere ||
 		list[1].QuotaScope != "agy-profile:alpha" || list[1].IsolationMode != "file" ||
 		list[1].ProfileID != "alpha" || !list[1].Assistant || !list[1].SupervisionPolicy || !list[1].ModelRun {
 		t.Fatalf("unexpected native launchers: %+v", list)
@@ -85,7 +85,7 @@ printf '{"status":"SUCCESS","command":{"name":"usage","data":{"buckets":[{"windo
 	findAgyExecutable = func() string { return bin }
 	t.Cleanup(func() { findAgyExecutable = oldFind })
 	found := map[string]proto.UsageNodeAccount{}
-	updates := n.collectAgyWrapperUsage(t.Context(), nil, nil, found, usageRefreshManual)
+	updates := n.collectAgyWrapperUsage(t.Context(), nil, nil, found, true)
 	if len(updates) != 2 || len(found) != 2 {
 		t.Fatalf("usage probes = %+v, found = %+v", updates, found)
 	}

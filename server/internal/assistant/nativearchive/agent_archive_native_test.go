@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -1141,6 +1142,229 @@ func TestNativeArchiveR18ColdListedSerializedSaveAndNoRefusalSpin(t *testing.T) 
 		gotStored := stored(t, hSer)
 		if gotStored[kB].RetirementToken != "tok-b" || !gotStored[kB].TokenRequired || gotStored[kA].State != Done {
 			t.Fatalf("serialized store missing guarded record B or A: %+v", gotStored)
+		}
+	})
+}
+
+type failFirstReadStore struct {
+	platform.Store
+	mu          sync.Mutex
+	failedOnce  bool
+	onFirstRead func()
+}
+
+func (s *failFirstReadStore) Setting(ctx context.Context, key string, out any) (bool, error) {
+	s.mu.Lock()
+	first := !s.failedOnce
+	s.failedOnce = true
+	cb := s.onFirstRead
+	s.mu.Unlock()
+	if first {
+		if cb != nil {
+			cb()
+		}
+		return false, errors.New("transient read failed")
+	}
+	return s.Store.Setting(ctx, key, out)
+}
+
+type lockProbeHost struct {
+	*fakeHost
+	book     *Book
+	lockHeld atomic.Bool
+}
+
+func (h *lockProbeHost) PhysicalSession(machine, session string) (proto.Session, bool) {
+	if h.book.mu.TryLock() {
+		h.book.mu.Unlock()
+	} else {
+		h.lockHeld.Store(true)
+	}
+	return h.fakeHost.PhysicalSession(machine, session)
+}
+
+// A concurrent Listed guard upgrade that lands while a worker is saving a non-guarded attempt must be
+// reconciled and durably persisted by the running worker instead of being dropped when nativeArchiveRun exits.
+func TestNativeArchiveRunReconcilesGuardUpgradeDuringSave(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, h := newTest()
+		bStore := &blockingPutStore{
+			Store:      h.store,
+			blockFirst: true,
+			firstInPut: make(chan struct{}),
+			releasePut: make(chan struct{}),
+		}
+		c = New(&hookPersonaHost{fakeHost: h, overrideStore: bStore}, c.book)
+
+		sid := "s-desktop-guard-race"
+		key := archiveread.RuntimeListID("mac", sid)
+		loaded(c, map[string]agentNativeArchive{
+			key: {MachineID: "mac", SessionID: sid, Archived: true, State: Pending, wish: 1},
+		})
+		h.answer = func(nodeCall) (any, error) {
+			return nil, errors.New("machine offline")
+		}
+
+		c.nativeArchiveKick(key)
+		<-bStore.firstInPut
+
+		// While the first save writes the unguarded Pending snapshot, Listed upgrades the record in place.
+		h.mu.Lock()
+		h.persona = personaRecords{
+			key: {session: proto.Session{MachineID: "mac", SessionID: sid, Agent: "antigravity-desktop"}, archived: true, personaOnly: true},
+		}
+		h.mu.Unlock()
+		c.Listed("mac")
+
+		close(bStore.releasePut)
+		synctest.Wait()
+
+		calls, _, _ := h.got()
+		if len(calls) != 1 {
+			t.Fatalf("calls = %+v, want only the initial attempt before guard upgrade", calls)
+		}
+		rec, ok := record(c, key)
+		if !ok || !rec.TokenRequired || rec.State != Unsupported || rec.guardDirty {
+			t.Fatalf("in-memory record after guard upgrade = %+v (ok=%v), want TokenRequired=true State=Unsupported guardDirty=false", rec, ok)
+		}
+		saved := stored(t, h)[key]
+		if !saved.TokenRequired || saved.State != Unsupported {
+			t.Fatalf("persisted record after guard upgrade = %+v, want TokenRequired=true State=Unsupported", saved)
+		}
+	})
+}
+
+// A newer wish queued into b.intents while load() fails transiently must be picked up by the active worker
+// rather than dropped when nativeArchiveRun checks only b.records on exit.
+func TestNativeArchiveRunReplaysIntentQueuedDuringFailedLoad(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, h := newTest()
+		row := proto.Session{MachineID: "mac", SessionID: "s1"}
+		key := archiveread.RuntimeListID("mac", "s1")
+		var fStore *failFirstReadStore
+		fStore = &failFirstReadStore{
+			Store: h.store,
+			onFirstRead: func() {
+				c.Wanted(row, false)
+			},
+		}
+		c = New(&hookPersonaHost{fakeHost: h, overrideStore: fStore}, c.book)
+
+		c.Wanted(row, true)
+		synctest.Wait()
+
+		calls, _, _ := h.got()
+		if want := []nodeCall{archiveCall("mac", SessionUnarchive, "s1")}; !reflect.DeepEqual(calls, want) {
+			t.Fatalf("calls = %+v, want %+v", calls, want)
+		}
+		rec, ok := record(c, key)
+		if !ok || rec.Archived || rec.State != Done {
+			t.Fatalf("record = %+v (ok=%v), want Archived=false State=Done", rec, ok)
+		}
+	})
+}
+
+// nativeArchiveRun must release Book.mu before calling host.PhysicalSession to check whether a new refusal
+// has already been cleared by a concurrent session list update.
+func TestNativeArchiveRunChecksRefusalClearedWithoutHoldingBookLock(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, h := newTest()
+		probe := &lockProbeHost{fakeHost: h, book: c.book}
+		c = New(probe, c.book)
+
+		at := time.Now().UTC()
+		row := proto.Session{MachineID: "mac", SessionID: "s1", SourceKind: "runtime", UpdatedAt: at}
+		key := archiveread.RuntimeListID("mac", "s1")
+		var attempt atomic.Int32
+		h.answer = func(nodeCall) (any, error) {
+			if attempt.Add(1) == 1 {
+				// Simulate a session list update arriving while the refusal is recorded.
+				updated := row
+				updated.UpdatedAt = at.Add(time.Minute)
+				h.list("mac", "s1", updated)
+				return nil, &rpc.Error{Code: codeSessionNotFound, Message: "no such session"}
+			}
+			return map[string]any{"native": Done, "via": "runtime"}, nil
+		}
+
+		c.Wanted(row, true)
+		synctest.Wait()
+
+		if probe.lockHeld.Load() {
+			t.Fatal("host.PhysicalSession was called while Book.mu was held")
+		}
+		calls, _, _ := h.got()
+		if len(calls) != 2 {
+			t.Fatalf("calls = %+v, want 2 (initial refusal + cleared retry)", calls)
+		}
+		rec, ok := record(c, key)
+		if !ok || rec.State != Done || !rec.Archived {
+			t.Fatalf("record = %+v (ok=%v), want Archived=true State=Done", rec, ok)
+		}
+	})
+}
+
+type refusalCheckHookHost struct {
+	*fakeHost
+	onPhysical func(machine, session string) (proto.Session, bool)
+}
+
+func (h *refusalCheckHookHost) PhysicalSession(machine, session string) (proto.Session, bool) {
+	if h.onPhysical != nil {
+		return h.onPhysical(machine, session)
+	}
+	return h.fakeHost.PhysicalSession(machine, session)
+}
+
+// A Listed wakeup carrying refusal-clearing evidence that arrives while nativeArchiveRun is running its
+// unlocked nativeArchiveRefusalCleared check against the older row must not be dropped when the worker exits.
+func TestNativeArchiveRunPreservesRefusalClearWakeupDuringUnlockedCheck(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, h := newTest()
+		at := time.Now().UTC()
+		row := proto.Session{MachineID: "mac", SessionID: "s1", SourceKind: "runtime", UpdatedAt: at}
+		key := archiveread.RuntimeListID("mac", "s1")
+		h.list("mac", "s1", row)
+
+		var injected atomic.Bool
+		hookHost := &refusalCheckHookHost{fakeHost: h}
+		c = New(hookHost, c.book)
+		hookHost.onPhysical = func(machine, session string) (proto.Session, bool) {
+			oldRow, ok := h.PhysicalSession(machine, session)
+			rec, hasRec := record(c, key)
+			if hasRec && rec.Refusal != nil && injected.CompareAndSwap(false, true) {
+				// Simulate a new session list arriving and calling Listed("mac") while the worker
+				// has already read the stale row during its unlocked refusal check.
+				updated := row
+				updated.UpdatedAt = at.Add(time.Minute)
+				h.list("mac", "s1", updated)
+				c.Listed("mac")
+				return oldRow, ok
+			}
+			return oldRow, ok
+		}
+
+		var attempt atomic.Int32
+		h.answer = func(nodeCall) (any, error) {
+			if attempt.Add(1) == 1 {
+				return nil, &rpc.Error{Code: codeSessionNotFound, Message: "no such session"}
+			}
+			return map[string]any{"native": Done, "via": "runtime"}, nil
+		}
+
+		c.Wanted(row, true)
+		synctest.Wait()
+
+		if !injected.Load() {
+			t.Fatal("refusal-clear wakeup hook never fired during unlocked check")
+		}
+		calls, _, _ := h.got()
+		if len(calls) != 2 {
+			t.Fatalf("calls = %+v, want 2 (initial refusal + retry from coalesced Listed wakeup)", calls)
+		}
+		rec, ok := record(c, key)
+		if !ok || rec.State != Done || !rec.Archived {
+			t.Fatalf("record = %+v (ok=%v), want Archived=true State=Done", rec, ok)
 		}
 	})
 }

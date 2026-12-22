@@ -402,6 +402,7 @@ type Contributes struct {
 	SecretProviders        []SecretProviderItem       `json:"secret_providers,omitempty"`
 	LarkTokenProviders     []LarkTokenProviderItem    `json:"lark_token_providers,omitempty"`
 	RepositoryProviders    []RepositoryProviderItem   `json:"repository_providers,omitempty"`
+	DeploymentVerifiers    []DeploymentVerifierItem   `json:"deployment_verifiers,omitempty"`
 	TextLookup             []TextLookupItem           `json:"text_lookup,omitempty"`
 	MemorySources          []MemorySourceItem         `json:"memory_sources,omitempty"`
 	DiskOffload            []DiskOffloadItem          `json:"disk_offload,omitempty"`
@@ -422,7 +423,7 @@ func (v *Contributes) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	declared := map[string]json.RawMessage{}
-	for _, key := range []string{"connectors", "voice", "transcription", "meeting_audio", "speech", "computer", "browser", "iphone", "quota", "usage", "providers", "model_channels", "api", "assistant", "mcp_servers", "mcp_tools", "prompt_sections", "ui", "track_kinds", "agent_sources", "channel", "events", "shortcuts", "skills", "prompts", "themes", "looks", "triage_templates", "agent_filters", "tunnels", "routine_facts", "schedules", "notification_categories", "inbox_scopes", "error_reports", "auth_relay", "secret_providers", "lark_token_providers", "repository_providers", "text_lookup", "memory_sources", "disk_offload", "web_shells", "web_surfaces", "cloud_hosts", "code_intelligence", "terminal_sessions", "outbound", "messaging"} {
+	for _, key := range []string{"connectors", "voice", "transcription", "meeting_audio", "speech", "computer", "browser", "iphone", "quota", "usage", "providers", "model_channels", "api", "assistant", "mcp_servers", "mcp_tools", "prompt_sections", "ui", "track_kinds", "agent_sources", "channel", "events", "shortcuts", "skills", "prompts", "themes", "looks", "triage_templates", "agent_filters", "tunnels", "routine_facts", "schedules", "notification_categories", "inbox_scopes", "error_reports", "auth_relay", "secret_providers", "lark_token_providers", "repository_providers", "deployment_verifiers", "text_lookup", "memory_sources", "disk_offload", "web_shells", "web_surfaces", "cloud_hosts", "code_intelligence", "terminal_sessions", "outbound", "messaging"} {
 		if value, ok := extra[key]; ok {
 			declared[key] = value
 			delete(extra, key)
@@ -454,7 +455,7 @@ func (v Contributes) MarshalJSON() ([]byte, error) {
 	}
 	for key, value := range v.AdditionalProperties {
 		switch key {
-		case "connectors", "voice", "transcription", "meeting_audio", "speech", "computer", "browser", "iphone", "quota", "usage", "providers", "model_channels", "api", "assistant", "mcp_servers", "mcp_tools", "prompt_sections", "ui", "track_kinds", "agent_sources", "channel", "events", "shortcuts", "skills", "prompts", "themes", "looks", "triage_templates", "agent_filters", "tunnels", "routine_facts", "schedules", "notification_categories", "inbox_scopes", "error_reports", "auth_relay", "secret_providers", "lark_token_providers", "repository_providers", "text_lookup", "memory_sources", "disk_offload", "web_shells", "web_surfaces", "cloud_hosts", "code_intelligence", "terminal_sessions", "outbound", "messaging":
+		case "connectors", "voice", "transcription", "meeting_audio", "speech", "computer", "browser", "iphone", "quota", "usage", "providers", "model_channels", "api", "assistant", "mcp_servers", "mcp_tools", "prompt_sections", "ui", "track_kinds", "agent_sources", "channel", "events", "shortcuts", "skills", "prompts", "themes", "looks", "triage_templates", "agent_filters", "tunnels", "routine_facts", "schedules", "notification_categories", "inbox_scopes", "error_reports", "auth_relay", "secret_providers", "lark_token_providers", "repository_providers", "deployment_verifiers", "text_lookup", "memory_sources", "disk_offload", "web_shells", "web_surfaces", "cloud_hosts", "code_intelligence", "terminal_sessions", "outbound", "messaging":
 			continue
 		}
 		fields[key] = value
@@ -885,6 +886,30 @@ type RepositoryProviderItem struct {
 	// What else the program answers (#11584): pr_status, the state of a pull request for delivery checks
 	// (repo.pr_status). Without it the manager reads repo.describe's state. Each at most once.
 	Capabilities []string `json:"capabilities,omitempty"`
+}
+
+// DeploymentVerifierContributionID: identifies one deployment_verifiers contribution within its extension.
+type DeploymentVerifierContributionID string
+
+// String returns the ID as it is on the wire.
+func (v DeploymentVerifierContributionID) String() string { return string(v) }
+
+// DeploymentVerifierItem: A read-only external deployment verifier for the declared environments and hosts or
+// repositories: the manager asks the program (deploy.check; deployment.schema.json) and re-checks every answer. Needs
+// the program to speak the protocol. Reserved environment local_hub is refused, and any (environment, repository) or
+// (environment, host) pair already claimed by another installed extension or item fails validation.
+type DeploymentVerifierItem struct {
+	ID DeploymentVerifierContributionID `json:"id"`
+	// Display name for this deployment verifier (1 to 80 characters, not only spaces, no control characters).
+	Name string `json:"name"`
+	// The deployment environments this verifier checks (1 to 16 distinct identifiers; local_hub is reserved).
+	Environments []string `json:"environments"`
+	// Exact lowercase repository host names this verifier covers (1 to 16; not an IP address). At least one of hosts or
+	// repositories is required.
+	Hosts []string `json:"hosts,omitempty"`
+	// Exact canonical repositories (<host>/<path>) this verifier covers (1 to 64). At least one of hosts or repositories
+	// is required.
+	Repositories []string `json:"repositories,omitempty"`
 }
 
 // TextLookupContributionID: identifies one text_lookup dictionary within its extension.
@@ -1485,8 +1510,10 @@ type ModelChannelItem struct {
 }
 
 type APIItem struct {
-	ID       string       `json:"id"`
-	Prefix   string       `json:"prefix"`
+	ID     string `json:"id"`
+	Prefix string `json:"prefix"`
+	// Optional "<METHOD> /<subpath>" routes relative to /api/v1/<prefix>; empty keeps the whole prefix.
+	Routes   []string     `json:"routes,omitempty"`
 	Features []string     `json:"features,omitempty"`
 	Events   []string     `json:"events,omitempty"`
 	Receipts []APIReceipt `json:"receipts,omitempty"`
@@ -3292,7 +3319,8 @@ var ButtonRoles = []string{"normal", "destructive"}
 
 // Placement: A slot in the apps an extension draws at (docs "UI slots"). extension_page is plugin_page's new name (UI
 // version 3): the hub takes both and answers the new API with extension_page, the old one with plugin_page.
-// side_panel is a page the Web opens in the right-hand panel beside any page; clients that do not know it ignore it.
+// side_panel is a page the Web opens in the right-hand panel beside any page; meetings_section is a section on the
+// Meetings page; clients that do not know either ignore it.
 const (
 	PlacementPluginPage      = "plugin_page"
 	PlacementLauncherSection = "launcher_section"
@@ -3304,10 +3332,11 @@ const (
 	PlacementWidget          = "widget"
 	PlacementCapsuleCard     = "capsule_card"
 	PlacementSidePanel       = "side_panel"
+	PlacementMeetingsSection = "meetings_section"
 )
 
 // Placements are the values of Placement, in order.
-var Placements = []string{"plugin_page", "launcher_section", "nav_page", "overview_card", "machine_section", "inbox_item", "extension_page", "widget", "capsule_card", "side_panel"}
+var Placements = []string{"plugin_page", "launcher_section", "nav_page", "overview_card", "machine_section", "inbox_item", "extension_page", "widget", "capsule_card", "side_panel", "meetings_section"}
 
 // Size: how much room a view has: compact (a card), full (a page, a section), or for a widget the family it is drawn
 // for (WidgetFamily).
@@ -12758,6 +12787,77 @@ type RepoPRStatusResult struct {
 	ViewerIsAuthor *bool `json:"viewer_is_author,omitempty"`
 }
 
+// DeployErrorCode: error.code a verifier answers besides the base ErrorCode: not_found (target environment or
+// deployment not found), not_signed_in (the user has to sign in to the deployment platform first), refused (the
+// platform refused the read: say why in message), failed (anything else, say why in message). The manager folds every
+// error into unknown (fail-closed) and shows the message on one line, clipped.
+const (
+	DeployErrorCodeNotFound    = "not_found"
+	DeployErrorCodeNotSignedIn = "not_signed_in"
+	DeployErrorCodeRefused     = "refused"
+	DeployErrorCodeFailed      = "failed"
+)
+
+// DeployErrorCodes are the values of DeployErrorCode, in order.
+var DeployErrorCodes = []string{"not_found", "not_signed_in", "refused", "failed"}
+
+// DeployState: deployment verification state: in (environment is running and includes commit), out (environment is
+// healthy and running a version that does not include commit), unverified (repository has no deployment mapping in
+// this environment), unknown (unreachable, timed out, auth expired, rolling deploy in progress, or unverifiable;
+// fail-closed).
+// A value this side does not know keeps its raw string and is not Valid.
+type DeployState string
+
+const (
+	DeployStateIn         DeployState = "in"
+	DeployStateOut        DeployState = "out"
+	DeployStateUnverified DeployState = "unverified"
+	DeployStateUnknown    DeployState = "unknown"
+)
+
+// DeployStates are the values of DeployState, in order.
+var DeployStates = []DeployState{DeployStateIn, DeployStateOut, DeployStateUnverified, DeployStateUnknown}
+
+// Valid reports whether v is one of DeployStates.
+func (v DeployState) Valid() bool {
+	switch v {
+	case DeployStateIn, DeployStateOut, DeployStateUnverified, DeployStateUnknown:
+		return true
+	}
+	return false
+}
+
+// DeployCheckParams: deploy.check: whether environment is currently running commit for repository. Read-only; commit
+// is a full 40-character lowercase hex SHA; pr_url is optional and normalized without credentials.
+type DeployCheckParams struct {
+	// The deployment_verifiers item's id.
+	Contribution DeploymentVerifierContributionID `json:"contribution"`
+	// The deployment environment identifier (never local_hub).
+	Environment string `json:"environment"`
+	// Canonical repository identifier (<host>/<path>).
+	Repository string `json:"repository"`
+	// Full 40-character lowercase hexadecimal commit SHA to verify.
+	Commit string `json:"commit"`
+	// Optional normalized pull/merge request URL without credentials.
+	PrURL string `json:"pr_url,omitempty"`
+}
+
+// DeployCheckResult: the deployment verification answer. When state is "in", at least one of running_commit or
+// running_version must be present and valid, otherwise the manager refuses the answer and fails closed to unknown.
+type DeployCheckResult struct {
+	State DeployState `json:"state"`
+	// Full 40-character lowercase hex SHA currently running in the environment.
+	RunningCommit string `json:"running_commit,omitempty"`
+	// Human-readable release or build version currently running in the environment.
+	RunningVersion string `json:"running_version,omitempty"`
+	// RFC 3339 timestamp when the environment was checked.
+	CheckedAt time.Time `json:"checked_at,omitzero"`
+	// Short explanation of the verification result; kept on one line and clipped to 200 characters by the manager.
+	Detail string `json:"detail,omitempty"`
+	// Optional https URL to the deployment dashboard or release record.
+	TargetURL string `json:"target_url,omitempty"`
+}
+
 // MemoryErrorCode: error.code a memory source answers besides the base ErrorCode: not_ready (its entries are not
 // loaded yet; the manager uses none of them this time and asks again at the next assembly), failed (anything else,
 // say why in message).
@@ -16251,6 +16351,7 @@ var newDef = map[string]func() any{
 	"SecretProviderItem":                  func() any { return new(SecretProviderItem) },
 	"LarkTokenProviderItem":               func() any { return new(LarkTokenProviderItem) },
 	"RepositoryProviderItem":              func() any { return new(RepositoryProviderItem) },
+	"DeploymentVerifierItem":              func() any { return new(DeploymentVerifierItem) },
 	"TextLookupItem":                      func() any { return new(TextLookupItem) },
 	"CodeIntelligenceItem":                func() any { return new(CodeIntelligenceItem) },
 	"DiskOffloadItem":                     func() any { return new(DiskOffloadItem) },
@@ -16935,6 +17036,8 @@ var newDef = map[string]func() any{
 	"RepoDescribeResult":                  func() any { return new(RepoDescribeResult) },
 	"RepoPRStatusParams":                  func() any { return new(RepoPRStatusParams) },
 	"RepoPRStatusResult":                  func() any { return new(RepoPRStatusResult) },
+	"DeployCheckParams":                   func() any { return new(DeployCheckParams) },
+	"DeployCheckResult":                   func() any { return new(DeployCheckResult) },
 	"MemoryEntriesParams":                 func() any { return new(MemoryEntriesParams) },
 	"MemoryEntriesResult":                 func() any { return new(MemoryEntriesResult) },
 	"MemoryEntry":                         func() any { return new(MemoryEntry) },
@@ -17219,6 +17322,7 @@ var Calls = map[string]Call{
 	"repo.link":                        {Name: "repo.link", From: "hub", Params: "RepoLinkParams", Result: "RepoLinkResult"},
 	"repo.describe":                    {Name: "repo.describe", From: "hub", Params: "RepoDescribeParams", Result: "RepoDescribeResult"},
 	"repo.pr_status":                   {Name: "repo.pr_status", From: "hub", Params: "RepoPRStatusParams", Result: "RepoPRStatusResult"},
+	"deploy.check":                     {Name: "deploy.check", From: "hub", Params: "DeployCheckParams", Result: "DeployCheckResult"},
 	"memory.entries":                   {Name: "memory.entries", From: "hub", Params: "MemoryEntriesParams", Result: "MemoryEntriesResult"},
 	"offload.inventory":                {Name: "offload.inventory", From: "hub", Params: "OffloadInventoryParams", Result: "OffloadInventory"},
 	"offload.run":                      {Name: "offload.run", From: "hub", Params: "OffloadRunParams", Result: "OffloadRunResult"},

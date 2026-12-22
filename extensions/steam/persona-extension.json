@@ -1,0 +1,320 @@
+{
+  "manifest_version": 1,
+  "id": "steam",
+  "name": "Steam",
+  "version": "0.3.43",
+  "icon": "assets/icon.png",
+  "description": "Research Steam Store games, check public wishlist prices, and set local price targets. Add a personal Steam Web API key for read-only access to your library, recent playtime, achievements, and optional Friends Radar and gaming profile memory.",
+  "publisher": "nwverse",
+  "homepage": "https://github.com/nwverse/persona-extensions/blob/main/docs/extensions/steam.md",
+  "tags": ["Steam", "游戏", "成就", "愿望单"],
+  "engines": {"persona": ">=202612130046", "plugin_protocol": 1},
+  "runtime": {
+    "command": {
+      "linux-amd64": "bin/steam-linux-amd64",
+      "linux-arm64": "bin/steam-linux-arm64",
+      "darwin-amd64": "bin/steam-darwin-amd64",
+      "darwin-arm64": "bin/steam-darwin-arm64"
+    }
+  },
+  "activation_events": ["on_startup"],
+  "conversation_scopes": [
+    {"id": "collection", "ui": ["steam"], "prompts": ["steam-collection-discuss"], "operations": ["read", "propose_update"]},
+    {"id": "guide", "ui": ["steam"], "prompts": ["steam-guide-discuss"], "operations": ["read", "propose_update"]}
+  ],
+  "off_by_default": ["skills/steam-game-discovery", "skills/steam-game-guide"],
+  "contributes": {
+    "connectors": [{
+      "id": "steam",
+      "name": "Steam",
+      "capabilities": ["status", "tools", "actions", "events", "inbox", "fallback"],
+      "hosts": ["store.steampowered.com", "steamcommunity.com"],
+      "agent_tools": ["steam_*"],
+      "confirm_always": ["steam_workspace_apply"],
+      "kinds": ["wishlist_price", "wishlist_giveaway", "wishlist_release", "wishlist_demo", "wishlist_sale_roundup"]
+    }],
+    "memory_sources": [{
+      "id": "steam-gaming-profile",
+      "name": "Steam 游玩画像"
+    }],
+    "ui": [
+      {
+        "id": "steam",
+        "title": "Steam",
+        "placement": "nav_page",
+        "icon": "play",
+        "group": {"id": "personal", "title": "个人"}
+      },
+      {
+        "id": "steam-summary",
+        "title": "Steam 概况",
+        "placement": "overview_card",
+        "opens": "steam"
+      },
+      {
+        "id": "mahjong-table",
+        "title": "雀魂牌桌",
+        "placement": "extension_page",
+        "clients": ["web"],
+        "fallback_ui": "steam",
+        "web_bundle": {
+          "tier": "static",
+          "entry": "index.html",
+          "files": [
+            {"path": "app.js", "sha256": "128f4214387be483dad383fe3bacd139413fbbae229924971997140162684bfb", "bytes": 40761},
+            {"path": "assets/tiles/0m.webp", "sha256": "82b7f5e50199322e17fe52d524fb28017008fecba4a7ca846722291c9502b67f", "bytes": 992},
+            {"path": "assets/tiles/0p.webp", "sha256": "b1f9ef1d9ec276203602708ef0d1658c3902bba7970b57f19fe6b2202a4d0b0b", "bytes": 1072},
+            {"path": "assets/tiles/0s.webp", "sha256": "ed2b2f30899ed832d940ac54f63ebfdaf38b80d180c2e80f5765d5e822fb38d0", "bytes": 1018},
+            {"path": "assets/tiles/1m.webp", "sha256": "f16719df3ef9c995f0991b8ab28b67df1e9f0f26dfa31fa49fb65df1865c1019", "bytes": 842},
+            {"path": "assets/tiles/1p.webp", "sha256": "71df9c8531401843020ecde386e07738cd3c37967b1b91e48655b2d3fd78c68d", "bytes": 1388},
+            {"path": "assets/tiles/1s.webp", "sha256": "6306b5167468dc538cdeabcbdd784f6d7321d636a346fcb334778f2c10b61e05", "bytes": 1498},
+            {"path": "assets/tiles/1z.webp", "sha256": "5ee24d619b1fa2f3ef0b44ae28a424fc8022dc7372d14109501862c95c1cc7bf", "bytes": 870},
+            {"path": "assets/tiles/2m.webp", "sha256": "558ca927b30e70538628ce562120e0f8a7501920e6e19ae1b4ef1f63ceaf7a67", "bytes": 836},
+            {"path": "assets/tiles/2p.webp", "sha256": "6e0943fb27c6c737cf2cdeca6680bd9385e097a83c012cabb9e55a962a4a1794", "bytes": 1112},
+            {"path": "assets/tiles/2s.webp", "sha256": "b4895797e0f976d7f7e7b55251175d858e02280d9fd7ff0db2ff8039e7ccb5e9", "bytes": 714},
+            {"path": "assets/tiles/2z.webp", "sha256": "54a327f5b420d51757f64091e6161b57dcb868c55a8e6acc3835169fd221ff87", "bytes": 710},
+            {"path": "assets/tiles/3m.webp", "sha256": "23c1909a7a404b87c5939f142222a4bf7566ce22dd350f5831597d364610e3f3", "bytes": 756},
+            {"path": "assets/tiles/3p.webp", "sha256": "8726813b01c5f4e18358b2fc2d9c848d4bb94c5b78a50c1c67937ec5e4455566", "bytes": 1268},
+            {"path": "assets/tiles/3s.webp", "sha256": "6d28249ce62b27aa046d76337d5a3e2239faed559588be70e7226cdc2507a57c", "bytes": 820},
+            {"path": "assets/tiles/3z.webp", "sha256": "f4bd2e488b98313928a018e22eb949b11474d85ce6f0e345065e5db560731172", "bytes": 716},
+            {"path": "assets/tiles/4m.webp", "sha256": "45803f6c8742fec32e0a5403f0ecb213847c9c40c72bec55c120b8b3819b124b", "bytes": 1044},
+            {"path": "assets/tiles/4p.webp", "sha256": "83aa9a83324b5e0649b9f14d505bafb89f461abe9a9255a21d12da9b2e2338e5", "bytes": 1360},
+            {"path": "assets/tiles/4s.webp", "sha256": "3025363cfab602db08f497bcd22a437a79745a051767c04a38c2c61195cac509", "bytes": 1034},
+            {"path": "assets/tiles/4z.webp", "sha256": "8ab6a36112508006c6180b4ec26a5fe034502ca12ffaf5c930b16aede04fd719", "bytes": 880},
+            {"path": "assets/tiles/5m.webp", "sha256": "74444d30f34728c158b0061af9ce04ab01e41f4e8eb6452a425c8443938fb311", "bytes": 790},
+            {"path": "assets/tiles/5p.webp", "sha256": "c2bfcc239bfb33c5651538b49047ab435c9daefc49323845f163c049ce42d3b0", "bytes": 1446},
+            {"path": "assets/tiles/5s.webp", "sha256": "0bb5f979fd402be609564feaf9544c5a56ff0a241ecfb663360592ea1978b82b", "bytes": 1032},
+            {"path": "assets/tiles/5z.webp", "sha256": "e212f602e627b9859bcaa57a3f11cdfc4935601deb385a97409689f15bfdf3f1", "bytes": 742},
+            {"path": "assets/tiles/6m.webp", "sha256": "d869eaada8bab62e27aede659aed82d0c9b454f8c94b4395bbfdd7b1570e20af", "bytes": 1160},
+            {"path": "assets/tiles/6p.webp", "sha256": "265e39e727ba03c999c72215c72249f3182556c19278129c7dffeae13e84800b", "bytes": 1314},
+            {"path": "assets/tiles/6s.webp", "sha256": "b0cb281b0dfbbae373fd5597b051401f2fb2439cd08b77f807af35d690600215", "bytes": 966},
+            {"path": "assets/tiles/6z.webp", "sha256": "f0ec95acb0eea3d08d248f947831c481bac93307fc44b21e1a14320181eb64f8", "bytes": 974},
+            {"path": "assets/tiles/7m.webp", "sha256": "6a943f9cfd6a82a15e9e822f7368269e2b0313a9e65af326dcbb95ea22f4f24a", "bytes": 1090},
+            {"path": "assets/tiles/7p.webp", "sha256": "ba385cd4c6d194f32a134aa8a14f482507e2e550eea9d62f30682658989054c0", "bytes": 1292},
+            {"path": "assets/tiles/7s.webp", "sha256": "0f7913cc60752a703392f555c64cc19b247bc2279632e6e948d1ac2d9b85c134", "bytes": 1036},
+            {"path": "assets/tiles/7z.webp", "sha256": "178267a377637e16740170d5629e2bfbdcb94189409790ccce0dcf63bc0e63d7", "bytes": 704},
+            {"path": "assets/tiles/8m.webp", "sha256": "4a08e2f2135cb55591a09574024c89465343b95fc6fef0416f5ba4d8493c2a70", "bytes": 1186},
+            {"path": "assets/tiles/8p.webp", "sha256": "3e89214a6736a71f4b67b08669d8671ef357f2ec960f6d5ffa3d2c19d3b145ed", "bytes": 1352},
+            {"path": "assets/tiles/8s.webp", "sha256": "179e0ae324ce36b580b488864a6245f69170380c22934cdfa8d7559cd6a99a62", "bytes": 1394},
+            {"path": "assets/tiles/9m.webp", "sha256": "7b4757bea4e66a3b1fe8c5ffcf761e10f7483d7bfe9a49cc2c6e7909b01b7fbf", "bytes": 902},
+            {"path": "assets/tiles/9p.webp", "sha256": "e5282a36672c587ecc947f7fb5131e0ca7b23f8f735511a921bade78289b03a8", "bytes": 1276},
+            {"path": "assets/tiles/9s.webp", "sha256": "b752183ca3a10566c87ea45016a271b3a82d13facb0034fe38e649e5313322b4", "bytes": 1238},
+            {"path": "assets/tiles/back.webp", "sha256": "0a5faf9631bd7b89848ce8d6ebde6771b012e98c572ef1c59b5cc6efe74fb28e", "bytes": 1064},
+            {"path": "index.html", "sha256": "271aa112d932b04cfa6bab85510be67f866af3032989def5686de023c81f0b5b", "bytes": 9597},
+            {"path": "solver.js", "sha256": "9c0e4d61d181c90a107b2d6c968f8e979d6d20d07cc406291b80e3a2cd5c7e25", "bytes": 18992},
+            {"path": "styles.css", "sha256": "b475bd57763b4e0dbac2d00602bdf8f670bc61d88ee16aac4e8e4315bd8887cc", "bytes": 31840}
+          ]
+        }
+      }
+    ],
+    "skills": [
+      {"id": "steam-game-discovery", "dir": "assistant/steam-discovery-skills", "source": "data"},
+      {"id": "steam-game-guide", "dir": "assistant/steam-guide-skills", "source": "data"}
+    ],
+    "prompts": [
+      {
+        "id": "steam-collection-discuss",
+        "kind": "quick",
+        "title": "讨论这份 Steam 游戏清单",
+        "text": "请用 steam_workspace_read 读取当前绑定的清单，结合场景偏好帮我调整候选。只通过 steam_workspace_apply 提议增量变更，等我审批，不改私人备注或全局偏好。没有绑定时请先问我想讨论哪份清单，只给建议。"
+      },
+      {
+        "id": "steam-guide-discuss",
+        "kind": "quick",
+        "title": "讨论这份 Steam 攻略与 Wiki",
+        "text": "请用 steam_workspace_read 读取当前绑定攻略的可见内容，遵守剧透边界。只通过 steam_workspace_apply 提议章节或 Wiki 词条增量变更，等我审批，不改私人笔记或进度。没有绑定时请先询问游戏与进度，只给建议。"
+      },
+      {
+        "id": "steam-game-recommend",
+        "kind": "quick",
+        "title": "AI 发现 Steam 商店新游戏",
+        "text": "请用 steam-game-discovery 技能搜索 Steam 商店，结合我的游戏库、游玩历史、评分和愿望单，按类型、心情、预算和平台（含 Steam Deck）推荐 3–5 款游戏，排除已拥有的游戏。偏好不全时，先根据可用的游戏库信息推荐，再请我补充。若当前对话无法使用技能或工具，请停止调研并说明限制。仅在返回 discovery_disabled 时提示我开启 Steam 扩展的 discovery_tools_enabled。"
+      },
+      {
+        "id": "steam-library-recommend",
+        "kind": "quick",
+        "title": "AI 从我的 Steam 游戏库挑选今晚的游戏",
+        "text": "今晚只从我的 Steam 游戏库中挑选已拥有的游戏。请用 steam_tonight_pick 获取候选，按需用 steam_library 和 steam_backlog_summary 核对游玩记录、评分和进度，推荐最多 3 款并说明理由。不要搜索商店或推荐购买。若无法读取游戏库，请告诉我并询问我有哪些游戏，不要猜测。"
+      },
+      {
+        "id": "steam-topic-build",
+        "kind": "quick",
+        "title": "构建游戏专题",
+        "text": "请用 steam_topic_context 读取 topic_build 的游戏，结合可用的 Steam 游玩进度和可靠攻略来源，用 steam_topic_upsert 保存一个结构化专题。"
+      },
+      {
+        "id": "steam-topic-refresh",
+        "kind": "quick",
+        "title": "刷新游戏专题",
+        "text": "请用 steam_topic_context 读取 topic_refresh 的游戏。检查已有专题、近期官方更新和可用的成就进度，用 steam_topic_upsert 更新需要修订的内容。"
+      },
+      {
+        "id": "steam-mahjong-review",
+        "kind": "quick",
+        "title": "复盘日麻手牌",
+        "text": "请用 steam_topic_context 读取 mahjong_review 的手牌，先用 steam_mahjong_analyze 核对向听和有效进张，再结合已知局面说明何切建议。"
+      }
+    ]
+  },
+  "configuration": {
+    "type": "object",
+    "properties": {
+      "steam_id": {
+        "type": "string",
+        "title": "Steam profile URL or SteamID64",
+        "section": "connection",
+        "description": "Paste your Steam Community profile URL or 17-digit SteamID64. Custom /id/ URLs and vanity names require a personal Steam Web API key.",
+        "maxLength": 128
+      },
+      "inbox_events_enabled": {
+        "type": "boolean",
+        "title": "Steam 收件箱事件",
+        "section": "inbox",
+        "description": "自动检查愿望单并提醒优惠、发售和试玩。关闭时无需后台检查或额外 AI Token。",
+        "default": false
+      },
+      "sale_roundup_enabled": {
+        "type": "boolean",
+        "title": "愿望单大促汇总",
+        "section": "inbox",
+        "description": "至少 3 款愿望单付费游戏同时打折时，优先单独提醒已达目标价的游戏，其余优惠合并为一条精选。需要开启收件箱事件。默认关闭。",
+        "default": false
+      },
+      "wishlist_event_triggers": {
+        "type": "array",
+        "title": "愿望单提醒类型",
+        "section": "inbox",
+        "description": "收件箱开启后，选择要接收的愿望单提醒。同一促销价格或已提醒的发售、试玩版本只提醒一次。",
+        "items": {"type": "string", "enum": ["discount", "local_low", "release", "demo", "giveaway"]},
+        "default": ["discount", "local_low", "release", "demo", "giveaway"],
+        "maxItems": 5,
+        "uniqueItems": true
+      },
+      "wishlist_discount_threshold": {
+        "type": "integer",
+        "title": "愿望单折扣门槛（%）",
+        "section": "inbox",
+        "description": "折扣达到或超过该百分比时提醒。范围 1–100，默认 50。",
+        "default": 50,
+        "minimum": 1,
+        "maximum": 100
+      },
+      "inbox_max_events_per_day": {
+        "type": "integer",
+        "title": "Steam 收件箱每日事件上限",
+        "section": "inbox",
+        "description": "每个 UTC 自然日最多生成的 Steam 收件箱事件数。范围 1–50，默认 5。",
+        "default": 5,
+        "minimum": 1,
+        "maximum": 50
+      },
+      "triage_rules": {
+        "type": "string",
+        "title": "分拣规则",
+        "section": "inbox",
+        "maxLength": 4000,
+        "description": "用你自己的话设置 Steam 愿望单提醒在收件箱中的分拣方式（需要你、知悉即可或噪音）。例如「愿望单降价提醒归为知悉即可」。留空时使用收件箱的全局分拣规则。输入 \\n 可以换行。"
+      },
+      "friends_radar_enabled": {
+        "type": "boolean",
+        "title": "好友开黑雷达",
+        "description": "默认关闭。仅在开启时读取好友在线状态与 Steam 公开分享的游戏库，供 Steam 页面和助手工具使用。",
+        "default": false
+      },
+      "patch_notes_summary_enabled": {
+        "type": "boolean",
+        "title": "重大更新 AI 摘要",
+        "description": "向助手提供简短的更新公告正文片段以生成摘要。默认关闭，此时可查看标题、日期、来源和链接。",
+        "default": false
+      },
+      "memory_export_enabled": {
+        "type": "boolean",
+        "title": "将游玩画像导出到助手记忆",
+        "description": "允许 Persona 使用精简的 Steam 游玩画像。默认关闭，关闭时无导出条目、Steam 请求或额外上下文 Token。",
+        "default": false
+      },
+      "discovery_tools_enabled": {
+        "type": "boolean",
+        "title": "Steam 游戏调研工具和技能",
+        "description": "游戏调研工具默认开启，调研技能可在贡献列表单独开启，投递由 Hub 管理。关闭此设置后同时停用。",
+        "default": true
+      },
+      "country_code": {
+        "type": "string",
+        "title": "Store country or region override",
+        "section": "advanced",
+        "description": "Leave blank to use the public profile country when a Web API key is configured and Steam shares a country. The default is US. Choose a country or region to compare prices or research games there.",
+        "enum": [
+          "", "CN", "HK", "TW", "MO", "JP", "KR", "SG", "US", "CA", "GB", "AU", "NZ", "IN",
+          "ID", "MY", "PH", "TH", "VN", "AT", "BE", "CH", "CZ", "DE", "DK", "ES", "FI", "FR",
+          "GR", "IE", "IT", "NL", "NO", "PL", "PT", "RO", "SE", "AE", "IL", "SA", "TR", "UA",
+          "RU", "KZ", "ZA", "AR", "BR", "CL", "CO", "MX", "PE", "AD", "AF", "AG", "AI", "AL",
+          "AM", "AO", "AQ", "AS", "AW", "AX", "AZ", "BA", "BB", "BD", "BF", "BG", "BH", "BI",
+          "BJ", "BL", "BM", "BN", "BO", "BQ", "BS", "BT", "BV", "BW", "BY", "BZ", "CC", "CD",
+          "CF", "CG", "CI", "CK", "CM", "CR", "CU", "CV", "CW", "CX", "CY", "DJ", "DM", "DO",
+          "DZ", "EC", "EE", "EG", "EH", "ER", "ET", "FJ", "FK", "FM", "FO", "GA", "GD", "GE",
+          "GF", "GG", "GH", "GI", "GL", "GM", "GN", "GP", "GQ", "GS", "GT", "GU", "GW", "GY",
+          "HM", "HN", "HR", "HT", "HU", "IM", "IO", "IQ", "IR", "IS", "JE", "JM", "JO", "KE",
+          "KG", "KH", "KI", "KM", "KN", "KP", "KW", "KY", "LA", "LB", "LC", "LI", "LK", "LR",
+          "LS", "LT", "LU", "LV", "LY", "MA", "MC", "MD", "ME", "MF", "MG", "MH", "MK", "ML",
+          "MM", "MN", "MP", "MQ", "MR", "MS", "MT", "MU", "MV", "MW", "MZ", "NA", "NC", "NE",
+          "NF", "NG", "NI", "NP", "NR", "NU", "OM", "PA", "PF", "PG", "PK", "PM", "PN", "PR",
+          "PS", "PW", "PY", "QA", "RE", "RS", "RW", "SB", "SC", "SD", "SH", "SI", "SJ", "SK",
+          "SL", "SM", "SN", "SO", "SR", "SS", "ST", "SV", "SX", "SY", "SZ", "TC", "TD", "TF",
+          "TG", "TJ", "TK", "TL", "TM", "TN", "TO", "TT", "TV", "TZ", "UG", "UM", "UY", "UZ",
+          "VA", "VC", "VE", "VG", "VI", "VU", "WF", "WS", "YE", "YT", "ZM", "ZW"
+        ]
+      },
+      "memory_export_dimensions": {
+        "type": "array",
+        "title": "导出的游玩画像维度",
+        "section": "advanced",
+        "description": "选择游玩偏好、近期活跃游戏、吃灰进度和里程碑。默认全选，取消全选即停止导出。",
+        "items": {"type": "string", "enum": ["playstyle", "active_games", "backlog_progress", "milestones"]},
+        "default": ["playstyle", "active_games", "backlog_progress", "milestones"],
+        "maxItems": 4,
+        "uniqueItems": true
+      },
+      "memory_max_items": {
+        "type": "integer",
+        "title": "导出的游玩画像条目上限",
+        "section": "advanced",
+        "description": "画像导出的条目上限为 1–100，默认 20。全部条目正文共用 2,048 字节预算。",
+        "default": 20,
+        "minimum": 1,
+        "maximum": 100
+      },
+      "cache_max_mb": {
+        "type": "integer",
+        "title": "Steam disk cache limit (MiB)",
+        "section": "advanced",
+        "description": "Limit disk space for Steam snapshots and images. The oldest cached files are evicted first. Local annotations, price targets and history are kept separately.",
+        "default": 256,
+        "minimum": 32,
+        "maximum": 2048
+      },
+      "discovery_max_results": {
+        "type": "integer",
+        "title": "单次游戏调研候选上限",
+        "section": "advanced",
+        "description": "单次调研工具返回条目数的上限。范围 1–50，默认 15。每批详情还受 10 款上限约束。",
+        "default": 15,
+        "minimum": 1,
+        "maximum": 50
+      }
+    }
+  },
+  "secrets": [{
+    "name": "steam_api_key",
+    "title": "Personal Steam Web API key (optional)",
+    "description": "Get your personal key at steamcommunity.com/dev/apikey. Add it for read-only access to your library, playtime, and achievements. Leave it blank for public wishlist access with a SteamID64 or numeric profile URL."
+  }],
+  "permissions": {
+    "network": [
+      "api.steampowered.com",
+      "store.steampowered.com",
+      "shared.fastly.steamstatic.com",
+      "avatars.steamstatic.com"
+    ]
+  }
+}

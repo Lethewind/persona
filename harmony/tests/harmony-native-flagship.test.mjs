@@ -24,6 +24,7 @@ import {
 import {
   MAX_DROP_TEXT_CHARS,
   MAX_DROP_URIS,
+  isSafeCodeFilePath,
   isSafeDropUri,
   mergeDroppedTextIntoDraft,
   sanitizeDropRecords,
@@ -241,6 +242,80 @@ test('DragDropPayload sanitizes text, enforces URI allowlist & traversal guards,
   assert.equal(mergeDroppedTextIntoDraft('', 'Hello'), 'Hello');
   assert.equal(mergeDroppedTextIntoDraft('Existing', 'Dropped'), 'Existing\nDropped');
   assert.equal(mergeDroppedTextIntoDraft('Existing\n', 'Dropped'), 'Existing\nDropped');
+});
+
+test('DragDropPayload blocks double-encoded traversal, decoded control bytes, userinfo, system paths, and surrogate splits', () => {
+  // Legitimate URIs with percent-encoded spaces or user subfolders named dev/vendor stay allowed
+  assert.equal(isSafeDropUri('file:///data/my%20photo.png'), true);
+  assert.equal(isSafeDropUri('file:///data/storage/el2/base/files/dev/notes.md'), true);
+  assert.equal(isSafeCodeFilePath('/repo/vendor/pkg/index.ts'), true);
+
+  for (const badUri of [
+    'file:///data/storage/%252e%252e/etc/passwd',
+    'file:///data/%252e./secret',
+    'file:///data/a%255c..%255csecret',
+    'file:///data/sample.png%00.jpg',
+    'file:///data/line%0abreak.txt',
+    'file://user@host/data/pic.png',
+    'datashare://user%40provider/media/1',
+    'file:///etc/passwd',
+    'file:///proc/self/environ',
+    'file:///data/system/users/0',
+    'file:///data/local/tmp/x',
+    'file://localhost/etc/hosts'
+  ]) {
+    assert.equal(isSafeDropUri(badUri), false, `expected rejected URI: ${badUri}`);
+  }
+
+  for (const badPath of [
+    '/repo/%252e%252e/etc/passwd',
+    '/repo/%252e./secret',
+    '/repo/src/app.ts%00',
+    '/repo/src/a%0db.ts'
+  ]) {
+    assert.equal(isSafeCodeFilePath(badPath), false, `expected rejected code path: ${badPath}`);
+  }
+
+  // Surrogate pair truncation must never emit a dangling high surrogate
+  const clipped = sanitizeDropText('ab🚀cd', 3);
+  assert.equal(clipped, 'ab');
+  assert.equal(sanitizeDropText('ab🚀cd', 4), 'ab🚀');
+
+  const mergedNew = mergeDroppedTextIntoDraft('', 'ab🚀cd', 3);
+  assert.equal(mergedNew, 'ab');
+  const mergedAppend = mergeDroppedTextIntoDraft('hi', '🚀cd', 4);
+  assert.equal(mergedAppend, 'hi\n');
+});
+
+test('DragDropPayload accepts encoded literal percents and blocks uncanonicalized protected file:// paths', () => {
+  // Valid filenames containing percent-encoded literal % (%25) must stay accepted
+  for (const goodUri of [
+    'file:///data/report%25.pdf',
+    'file:///data/100%25_done.png',
+    'file:///data/save-10%25aa.pdf'
+  ]) {
+    assert.equal(isSafeDropUri(goodUri), true, `expected valid percent-encoded URI to pass: ${goodUri}`);
+  }
+  assert.equal(isSafeCodeFilePath('/repo/report%25.md'), true);
+
+  // Malformed raw percent escapes, nested traversal, and nested control bytes must still be rejected
+  for (const badUri of [
+    'file:///data/report%.pdf',
+    'file:///data/%ZZ.pdf',
+    'file:///data/%252e%252e/secret',
+    'file:///data/%252e%252e/%25ff',
+    'file:///data/%2500.png',
+    'file:///data/%2500%25ff.png',
+    // Uncanonicalized protected system paths (duplicate slashes / dot segments)
+    'file:///data//local/tmp/x',
+    'file:///data/./local/tmp/x',
+    'file:///./etc/passwd',
+    'file:///data/./system/users/0',
+    'file:///data//system/x',
+    'file://localhost/./etc/hosts'
+  ]) {
+    assert.equal(isSafeDropUri(badUri), false, `expected rejected URI: ${badUri}`);
+  }
 });
 
 test('HealthKitBridge normalizes summaries, water/protein/workout payloads, and localization keys', () => {

@@ -402,13 +402,14 @@ func (c *Component) loadSwitchQueue(ctx context.Context) {
 		}
 	}
 	q.mu.Lock()
-	defer q.mu.Unlock()
 	if q.loaded {
+		q.mu.Unlock()
 		return
 	}
 	if items == nil {
 		items = map[string]queuedSwitch{}
 	}
+	dirty := len(q.items) > 0
 	maps.Copy(items, q.items) // queued while it was read
 	if q.running == nil {
 		q.running = map[string]bool{}
@@ -417,6 +418,10 @@ func (c *Component) loadSwitchQueue(ctx context.Context) {
 		q.retry = map[string]time.Time{}
 	}
 	q.items, q.loaded = items, true
+	q.mu.Unlock()
+	if dirty {
+		c.saveSwitchQueue(ctx)
+	}
 }
 
 // saveSwitchQueue writes the queue as it is now.
@@ -429,6 +434,10 @@ func (c *Component) saveSwitchQueue(ctx context.Context) {
 	q.saveMu.Lock()
 	defer q.saveMu.Unlock()
 	q.mu.Lock()
+	if !q.loaded {
+		q.mu.Unlock()
+		return
+	}
 	items := maps.Clone(q.items)
 	q.mu.Unlock()
 	if err := st.PutSetting(ctx, switchQueueKey, items); err != nil {
@@ -569,6 +578,9 @@ func (s *Component) runQueuedSwitch(ctx context.Context, w queuedSwitch, c proto
 		if s.stoppedOnLimit(c) {
 			text = prompts.RenderAgentLimitContinue(answerlang.Of(s.host.Hello(ctx).Locale))
 			source = s.host.AutoContinueSource()
+			if theirs, err := s.host.SupervisedElsewhere(ctx, w.By, m, c); err == nil && theirs {
+				text = prompts.RenderSideConversation(text)
+			}
 		}
 		err = s.moveAgent(ctx, m, c, t, text, source)
 	}

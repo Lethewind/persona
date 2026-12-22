@@ -159,6 +159,10 @@ function parseCronField(
       const endToken = base.slice(dashIdx + 1);
       // Reject stepped range ending in 7 to match server sundaySeven() rule.
       if (allowSevenAsZero && slashParts.length === 2 && endToken === '7') return null;
+      if (allowSevenAsZero && slashParts.length === 1 && startToken === '7' && endToken === '7') {
+        out.add(0);
+        continue;
+      }
       const startVal = parseFieldAtom(startToken, min, max, names, false);
       let endVal: number | null = null;
       let wrapsSunday = false;
@@ -431,53 +435,139 @@ function dayMatchesSpec(spec: ParsedCronSpec, dayOfMonth: number, dayOfWeek: num
   return domMatch && dowMatch;
 }
 
+function localOffsetMs(instantMs: number): number {
+  return -new Date(instantMs).getTimezoneOffset() * 60_000;
+}
+
+function localWallClockUtcMs(instantMs: number): number {
+  const d = new Date(instantMs);
+  return Date.UTC(
+    d.getFullYear(),
+    d.getMonth(),
+    d.getDate(),
+    d.getHours(),
+    d.getMinutes(),
+    d.getSeconds(),
+    d.getMilliseconds()
+  );
+}
+
+function showsLocalWall(d: Date, year: number, month: number, day: number, hour: number, minute: number): boolean {
+  return d.getFullYear() === year &&
+    d.getMonth() === month &&
+    d.getDate() === day &&
+    d.getHours() === hour &&
+    d.getMinutes() === minute;
+}
+
+function localWallInstantMs(wallUtcMs: number): number {
+  const w = new Date(wallUtcMs);
+  const year = w.getUTCFullYear();
+  const month = w.getUTCMonth();
+  const day = w.getUTCDate();
+  const hour = w.getUTCHours();
+  const minute = w.getUTCMinutes();
+  const t = new Date(year, month, day, hour, minute, 0, 0);
+  const beforeOff = localOffsetMs(t.getTime() - 12 * 3600_000);
+  if (!showsLocalWall(t, year, month, day, hour, minute)) {
+    const exactUtc = Date.UTC(year, month, day, hour, minute, 0, 0);
+    return exactUtc - beforeOff;
+  }
+  const off = localOffsetMs(t.getTime());
+  if (beforeOff > off) {
+    const earlier = new Date(t.getTime() - (beforeOff - off));
+    if (showsLocalWall(earlier, year, month, day, hour, minute)) {
+      return earlier.getTime();
+    }
+  }
+  return t.getTime();
+}
+
+function nextWallSpecMatchUtcMs(spec: ParsedCronSpec, afterWallUtcMs: number, maxWallUtcMs: number): number | null {
+  const cursor = new Date(afterWallUtcMs);
+  cursor.setUTCSeconds(0, 0);
+  cursor.setUTCMinutes(cursor.getUTCMinutes() + 1);
+  let guard = 0;
+  while (cursor.getTime() <= maxWallUtcMs && guard < 150000) {
+    guard++;
+    const month = cursor.getUTCMonth() + 1;
+    if (!spec.months.has(month)) {
+      cursor.setUTCMonth(cursor.getUTCMonth() + 1, 1);
+      cursor.setUTCHours(0, 0, 0, 0);
+      continue;
+    }
+    const dom = cursor.getUTCDate();
+    const dow = cursor.getUTCDay();
+    if (!dayMatchesSpec(spec, dom, dow)) {
+      cursor.setUTCDate(dom + 1);
+      cursor.setUTCHours(0, 0, 0, 0);
+      continue;
+    }
+    const hour = cursor.getUTCHours();
+    if (!spec.hours.has(hour)) {
+      cursor.setUTCHours(hour + 1, 0, 0, 0);
+      continue;
+    }
+    const minute = cursor.getUTCMinutes();
+    if (!spec.minuteSet.has(minute)) {
+      const nextMin = spec.minutes.find((m: number) => m > minute);
+      if (nextMin !== undefined) {
+        cursor.setUTCMinutes(nextMin, 0, 0);
+      } else {
+        cursor.setUTCHours(hour + 1, 0, 0, 0);
+      }
+      continue;
+    }
+    return cursor.getTime();
+  }
+  return null;
+}
+
+function nextLocalCronInstantMs(spec: ParsedCronSpec, afterMs: number): number | null {
+  let wall = localWallClockUtcMs(afterMs);
+  const afterOff = localOffsetMs(afterMs);
+  const prevOff = localOffsetMs(afterMs - 12 * 3600_000);
+  if (afterOff > prevOff) {
+    const gapMs = afterOff - prevOff;
+    if (localOffsetMs(afterMs - gapMs) < afterOff) {
+      wall -= gapMs;
+    }
+  }
+  const maxWallUtcMs = wall + 5 * 366 * 24 * 60 * 60 * 1000;
+  let best: number | null = null;
+  let stop = 0;
+  for (let iter = 0; iter < 1000; iter++) {
+    const matched = nextWallSpecMatchUtcMs(spec, wall, maxWallUtcMs);
+    if (matched === null) break;
+    wall = matched;
+    if (best !== null && wall >= stop) break;
+    const at = localWallInstantMs(wall);
+    if (at > afterMs && (best === null || at < best)) {
+      best = at;
+      stop = localWallClockUtcMs(best);
+      if (wall >= stop) break;
+    }
+  }
+  return best;
+}
+
 /**
  * Local fallback calculating up to `count` upcoming ISO-8601 run timestamps
  * when the hub preview endpoint is unreachable or unsupported.
  */
 export function computeLocalNextRuns(expr: string, count: number = 5, nowMs: number = Date.now()): string[] {
   const parsed = parseCronInternal(expr);
-  if (!parsed.spec || count <= 0) return [];
+  if (!parsed.spec || !Number.isFinite(count) || count <= 0) return [];
+  const limit = Math.trunc(count);
+  if (limit <= 0) return [];
   const spec = parsed.spec;
   const results: string[] = [];
-  const cursor = new Date(nowMs);
-  cursor.setSeconds(0, 0);
-  cursor.setMinutes(cursor.getMinutes() + 1);
-
-  const maxLimitMs = nowMs + 4 * 366 * 24 * 60 * 60 * 1000;
-  let guard = 0;
-  while (results.length < count && cursor.getTime() <= maxLimitMs && guard < 150000) {
-    guard++;
-    const month = cursor.getMonth() + 1;
-    if (!spec.months.has(month)) {
-      cursor.setMonth(cursor.getMonth() + 1, 1);
-      cursor.setHours(0, 0, 0, 0);
-      continue;
-    }
-    const dom = cursor.getDate();
-    const dow = cursor.getDay();
-    if (!dayMatchesSpec(spec, dom, dow)) {
-      cursor.setDate(dom + 1);
-      cursor.setHours(0, 0, 0, 0);
-      continue;
-    }
-    const hour = cursor.getHours();
-    if (!spec.hours.has(hour)) {
-      cursor.setHours(hour + 1, 0, 0, 0);
-      continue;
-    }
-    const minute = cursor.getMinutes();
-    if (!spec.minuteSet.has(minute)) {
-      const nextMin = spec.minutes.find((m: number) => m > minute);
-      if (nextMin !== undefined) {
-        cursor.setMinutes(nextMin, 0, 0);
-      } else {
-        cursor.setHours(hour + 1, 0, 0, 0);
-      }
-      continue;
-    }
-    results.push(cursor.toISOString());
-    cursor.setMinutes(minute + 1, 0, 0);
+  let after = Number.isFinite(nowMs) ? nowMs : Date.now();
+  while (results.length < limit) {
+    const next = nextLocalCronInstantMs(spec, after);
+    if (next === null) break;
+    results.push(new Date(next).toISOString());
+    after = next;
   }
   return results;
 }

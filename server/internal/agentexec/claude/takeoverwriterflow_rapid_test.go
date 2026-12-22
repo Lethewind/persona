@@ -126,8 +126,9 @@ func TestTakeoverWriterGoneMarkTransition(t *testing.T) {
 	if !w.Gone(port) {
 		t.Fatal("changed start mark must report gone")
 	}
-	// A platform gone report with a live check also ends it.
+	// A platform gone report also ends it. On macOS ProcGone is !AliveMine and Gone also needs Alive false.
 	port.marks[4242] = "mark-a"
+	port.alive[4242] = false
 	port.gone[4242] = true
 	if !w.Gone(port) {
 		t.Fatal("ProcGone must report gone")

@@ -187,6 +187,21 @@ func (n *Node) codexSessionIDForRoute(id string, route proto.SessionRouteRef) st
 	return id
 }
 
+// The pane on a dialog answer is a constraint, never authority to type. A host
+// scan can omit a slow pane, so confirm a missing binding once before refusing.
+func (n *Node) confirmCodexPane(ctx context.Context, id, pane string, expected proto.SessionRouteRef) bool {
+	// Runtime membership can coexist with a local pane. AllowsTerminal
+	// already rejects a lease that selects the runtime instead.
+	if _, live := n.agent(id); !live {
+		h, ref, err := n.paneHost(pane)
+		_, known := n.codexSource(id)
+		if !known || err != nil || ref.Kind != host.Herdr && ref.Kind != host.HerdrCore || n.refreshHostForPaneStrict(ctx, h, pane) != nil {
+			return false
+		}
+	}
+	return !n.codexBlocked(id) && n.codexTerminalControlRoute("session.keys", id) == expected
+}
+
 // codexTerminalControlRoute selects the live Codex pane on this session's own row.
 // The caller has already checked the lease epoch. An app-server lease can carry chat,
 // but only this pane can take its screen's keys or close its terminal.

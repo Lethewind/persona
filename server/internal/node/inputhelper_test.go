@@ -49,7 +49,6 @@ const (
 	testInputRecordType    = 200
 	testInputRecordVersion = 1
 	testInputRecordSize    = 16
-	testInputKindHello     = 0
 	testInputKindScroll    = 1
 )
 

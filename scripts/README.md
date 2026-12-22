@@ -7,6 +7,7 @@ Scripts are grouped by purpose and resolve their own repository root. Build/depl
 | `ci/` | Portable hosted-runner checks and path/result aggregation | `ci/server.sh`, `ci/web.sh`, `ci/android.sh`, `ci/apple.sh`, `ci/core.sh`, `ci/scripts.sh`, `ci/runtimes.sh`, `ci/hub-image.sh`; the module e2e gate `ci/module-e2e.py` |
 | `app/` | Apple / Android builds, simulator control and screenshots | `app/sim-boot.sh`, `app/sim.sh`, `app/android.sh`, `app/personactl.py`, `app/mac-link.sh` |
 | `deploy/` | Hub / node installation and service definitions | `deploy/deploy.sh`, `deploy/install.sh`, `deploy/link-systemd.sh` |
+| `dev/` | Local development synchronization with isolated output and cache directories | `dev/sync-bundled-extensions.sh` |
 | `release/` | App / binary releases, signing and artifact checks | `release/release.sh`, `release/publish.sh`, `release/asc_testflight.py`, `release/entitlements.py` |
 | `migrate/` | One-shot, explicitly approved offline maintenance | `migrate/persona-cutover.py` (plan only by default; never starts a service) |
 | `mock/` | Synthetic hub and screenshot/demo fixtures | `mock/mock_hub.py`, `mock/mock_scenarios.py`, `mock/make_demo_data.py` |

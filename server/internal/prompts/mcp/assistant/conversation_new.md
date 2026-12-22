@@ -1,4 +1,4 @@
-Open a requested chat; get ID and preset. Reports via conversation_send; failure or silence leaves one notice. Honor read-only refusals.{{template "shared/mcp_language" .}}
+Open requested chat. Return ID/preset. Report via conversation_send, notify once on failure/silence. Honor read-only.{{template "shared/mcp_language" .}}
 
 ```json
 {
@@ -7,32 +7,35 @@ Open a requested chat; get ID and preset. Reports via conversation_send; failure
     "text"
   ],
   "properties": {
+    "task": {
+      "type": "boolean",
+      "description": "Only if requested: bind independent task with shared memory (default false)"
+    },
     "text": {
       "type": "string",
-      "description": "Self-contained first message"
+      "description": "Standalone first message"
     },
     "machine_id": {
-      "type": "string",
-      "description": "Target computer"
+      "type": "string"
     },
     "tags": {
       "type": "array",
       "items": {
         "type": "string"
       },
-      "description": "Only if asked; max 10 tags, 32 chars each"
+      "description": "If asked, max 10 of 32 chars"
     },
     "tier": {
       "type": "string",
-      "description": "Active preset or alias; unknown/incompatible refused"
+      "description": "Active preset/alias"
     },
     "pin": {
       "type": "boolean",
-      "description": "Request direction approval after turn one"
+      "description": "Seek direction approval after turn one"
     },
     "quote": {
       "type": "string",
-      "description": "“latest”, a message ID or the owner’s exact words"
+      "description": "latest, message ID or exact user quote"
     }
   }
 }

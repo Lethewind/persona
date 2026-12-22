@@ -8,6 +8,7 @@ import { useCallback, useSyncExternalStore } from "react";
 import { api, enc } from "./api";
 import { stampedHeaders } from "./manager-choice";
 import { getState, hubHas } from "./store";
+import { isPersonalDomainRow } from "./todo-domain-wire";
 import { SHELVE_AFTER_MS } from "./todo-triage";
 
 const KEY = "persona.todos.restored";
@@ -54,8 +55,15 @@ function tellHub(id: string): void {
   const at = read().get(id);
   if (at === undefined || told.get(id) === at || !hubHas(features, RESTORE_FEATURE)) return;
   told.set(id, at);
-  const manager = todos.find((todo) => todo.id === id)?.manager;
-  void api(`/todos/${enc(id)}/restored`, { method: "PUT", headers: stampedHeaders(manager) }).catch(() => told.delete(id));
+  const todo = todos.find((item) => item.id === id);
+  const manager = todo?.manager;
+  const headers = stampedHeaders(manager);
+  // Personal-domain rows use the module's narrow restore route; AI/Core tasks stay on the safe legacy route until
+  // the server adds PUT /tasks/{id}/restored (PR-W1 scope).
+  const path = isPersonalDomainRow(todo)
+    ? `/modules/personal-todos/items/${enc(id)}/restored`
+    : `/todos/${enc(id)}/restored`;
+  void api(path, { method: "PUT", headers }).catch(() => told.delete(id));
 }
 
 /** Tells the hub of the restores this browser kept before it did (once each, #25810 D4): those of open to-dos the hub

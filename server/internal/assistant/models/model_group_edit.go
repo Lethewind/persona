@@ -1,6 +1,7 @@
 package models
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -214,4 +215,74 @@ func (c *Component) ApplyModelGroupPatch(ctx context.Context, approved ModelGrou
 		return fmt.Sprintf("Saved %s, but reading back the saved view failed: %v", ModelKey(id), err), nil
 	}
 	return text, nil
+}
+
+// PrepareGroupSetting accepts a provider name, a sparse edit or a reset to
+// inheritance. The same preparation drives the approval, restore and batch write.
+func (c *Component) PrepareGroupSetting(ctx context.Context, id string, value json.RawMessage) (ModelGroupPreparation, string, error) {
+	var patch ModelPatch
+	var err error
+	raw := bytes.TrimSpace(value)
+	background := id != PurposeLarkAgent && id != PurposeLarkxGuest
+	reset := bytes.Equal(raw, []byte("null"))
+	providerOnly := background && (len(raw) > 0 && raw[0] == '"' || reset && id == "kb")
+	strict := background && !providerOnly && !reset
+	var provider string
+	switch {
+	case providerOnly:
+		provider, err = ModelGroupProviderValue(value)
+		patch.Provider, _ = json.Marshal(provider)
+	case background && reset:
+		clear := json.RawMessage("null")
+		patch = ModelPatch{Provider: clear, Model: clear, Effort: clear, Orchestrator: clear}
+	default:
+		patch, err = ParseModelGroupValue(value, PurposeName(i18n.En, id))
+	}
+	if err != nil {
+		return ModelGroupPreparation{}, "", err
+	}
+	prep, err := c.PrepareModelGroupPatch(ctx, id, patch, providerOnly, strict)
+	if err != nil || !prep.Unchanged() {
+		return prep, "", err
+	}
+	if !providerOnly {
+		return prep, fmt.Sprintf("%s is unchanged; nothing to do.", ModelKey(id)), nil
+	}
+	text := fmt.Sprintf("%s already has provider %s; nothing to change.", ModelKey(id), provider)
+	if warning := c.BindingAPIWarning(ctx, prep.purpose.Kind, prep.purpose.Effective); warning != "" {
+		text += "\n\n" + warning
+	}
+	return prep, text, nil
+}
+
+func (p ModelGroupPreparation) Guarded() bool { return p.providerRequired || p.strictList }
+
+// Restore binds the exact before and after images and the inverse of the approved patch.
+func (prep ModelGroupPreparation) Restore() (json.RawMessage, json.RawMessage, json.RawMessage) {
+	id := prep.purpose.ID
+	before := prep.Purpose().Override
+	var restoreArgs json.RawMessage
+	var beforeAudit any
+	if prep.providerRequired {
+		restoreProvider := before.Provider
+		if restoreProvider == "" {
+			restoreProvider = prep.Before().Provider
+		}
+		if restoreProvider != "" {
+			restoreArgs = settings.SettingJSON(map[string]any{"action": "set", "key": ModelKey(id), "value": restoreProvider})
+		}
+		beforeAudit = map[string]any{"revision": prep.Revision(), "provider": restoreProvider, "override": before, "effective": prep.Before(), "inherited": prep.InheritedBefore()}
+	} else {
+		orNull := func(v string) any {
+			if v == "" {
+				return nil
+			}
+			return v
+		}
+		restoreValue := map[string]any{"provider": orNull(before.Provider), "model": orNull(before.Model), "effort": orNull(before.Effort)}
+		restoreArgs = settings.SettingJSON(map[string]any{"action": "set", "key": ModelKey(id), "value": restoreValue})
+		beforeAudit = map[string]any{"revision": prep.Revision(), "override": before, "effective": prep.Before(), "inherited": prep.InheritedBefore()}
+	}
+	after := settings.SettingJSON(map[string]any{"revision": prep.Revision(), "override": prep.Binding(), "effective": prep.After()})
+	return settings.SettingJSON(beforeAudit), after, restoreArgs
 }

@@ -35,50 +35,50 @@ func (s *Service) sweepParkRepliesBounded(now time.Time) {
 		return
 	}
 	defer b.running.Unlock()
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	if s.ensureTodosLoaded(ctx) != nil {
-		return
-	}
-	tasks := s.todosWhere(ctx, "*", func(t *Todo) bool {
-		p := t.Supervision.parking()
-		return t.DoneAt == nil && p != nil && p.WaitingOn == parkSomeoneElse && !p.At.IsZero() && parkReplyBinding(p.Evidence)
-	})
-	if b.asked == nil {
-		b.asked = map[string]time.Time{}
-	}
-	active := make(map[string]bool, len(tasks))
-	for _, t := range tasks {
-		active[t.ID] = true
-	}
-	for id := range b.asked {
-		if !active[id] {
-			delete(b.asked, id)
-		}
-	}
-	slices.SortFunc(tasks, func(a, c Todo) int {
-		return cmp.Or(b.asked[a.ID].Compare(b.asked[c.ID]), strings.Compare(a.ID, c.ID))
-	})
-	for _, t := range tasks[:min(4, len(tasks))] {
-		if ctx.Err() != nil {
+	s.tasks.turns.judging.RunTimeout(context.Background(), "", 30*time.Second, func(ctx context.Context) {
+		if s.ensureTodosLoaded(ctx) != nil {
 			return
 		}
-		if at := b.asked[t.ID]; !at.IsZero() && now.Sub(at) < time.Minute {
-			continue
+		tasks := s.todosWhere(ctx, "*", func(t *Todo) bool {
+			p := t.Supervision.parking()
+			return t.DoneAt == nil && p != nil && p.WaitingOn == parkSomeoneElse && !p.At.IsZero() && parkReplyBinding(p.Evidence)
+		})
+		if b.asked == nil {
+			b.asked = map[string]time.Time{}
 		}
-		b.asked[t.ID] = now
-		p := t.Supervision.parking()
-		cctx, stop := context.WithTimeout(ctx, 8*time.Second)
-		var receipt connectorwire.LarkReplyObservation
-		err := s.appCall(cctx, AppConnectors, assistantwire.ConnectorsLarkReply, *p.Evidence.Reply, &receipt)
-		stop()
-		if err == nil {
-			err = s.applyParkReply(ctx, t, receipt)
+		active := make(map[string]bool, len(tasks))
+		for _, t := range tasks {
+			active[t.ID] = true
 		}
-		if err != nil {
-			s.logf("task %s: read bound person reply: %v", t.ID, err)
+		for id := range b.asked {
+			if !active[id] {
+				delete(b.asked, id)
+			}
 		}
-	}
+		slices.SortFunc(tasks, func(a, c Todo) int {
+			return cmp.Or(b.asked[a.ID].Compare(b.asked[c.ID]), strings.Compare(a.ID, c.ID))
+		})
+		for _, t := range tasks[:min(4, len(tasks))] {
+			if ctx.Err() != nil {
+				return
+			}
+			if at := b.asked[t.ID]; !at.IsZero() && now.Sub(at) < time.Minute {
+				continue
+			}
+			b.asked[t.ID] = now
+			p := t.Supervision.parking()
+			cctx, stop := context.WithTimeout(ctx, 8*time.Second)
+			var receipt connectorwire.LarkReplyObservation
+			err := s.appCall(cctx, AppConnectors, assistantwire.ConnectorsLarkReply, *p.Evidence.Reply, &receipt)
+			stop()
+			if err == nil {
+				err = s.applyParkReply(ctx, t, receipt)
+			}
+			if err != nil {
+				s.tasks.turns.judging.LogErr(err, s.logf, "task %s: read bound person reply: %v", t.ID)
+			}
+		}
+	})
 }
 
 func parkReplyMatches(p *TaskReview, o connectorwire.LarkReplyObservation) bool {

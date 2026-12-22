@@ -21,6 +21,10 @@ export function NewSegmentDialog({ open, session, blocked, onClose }: {
   const [carry, setCarry] = useState<"continue" | "none">();
   const [reference, setReference] = useState(false);
   const [epoch, setEpoch] = useState<number>();
+  // An "active" switch already activated the new segment; its handoff waits for the first real input (#14488). It is
+  // not a running operation, and the server refuses another switch until that segment settles, so guide the owner
+  // to send the first message instead of presenting the choices as busy.
+  const [activeReady, setActiveReady] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [operation, setOperation] = useState("");
@@ -35,6 +39,8 @@ export function NewSegmentDialog({ open, session, blocked, onClose }: {
       if (signal.aborted) return;
       if (!state.enabled || !Number.isSafeInteger(state.epoch) || state.epoch < 1) {
         setError(t("assistant-assistantchat.segment_unavailable"));
+      } else if (state.switch?.phase === "active") {
+        setActiveReady(true);
       } else if (state.switch) {
         setError(t("assistant-assistantchat.segment_busy"));
       } else {
@@ -47,7 +53,7 @@ export function NewSegmentDialog({ open, session, blocked, onClose }: {
 
   async function confirm(mode: "continue" | "none") {
     const signal = controller.current?.signal;
-    if (!signal || signal.aborted || !epoch || submitting.current || blocked) return;
+    if (!signal || signal.aborted || !epoch || activeReady || submitting.current || blocked) return;
     submitting.current = true;
     setBusy(true);
     setError("");
@@ -88,7 +94,7 @@ export function NewSegmentDialog({ open, session, blocked, onClose }: {
         {(["continue", "none"] as const).map((mode) => (
           <div key={mode}>
             <Button tone={mode === "continue" ? "primary" : "secondary"} className="w-full"
-              disabled={!epoch || blocked || busy || Boolean(carry && carry !== mode)}
+              disabled={!epoch || activeReady || blocked || busy || Boolean(carry && carry !== mode)}
               onClick={() => void confirm(mode)}>
               {operation && !busy && carry === mode ? t("personaassistant.retry")
                 : mode === "continue" ? t("assistant-assistantchat.segment_summary") : t("assistant-assistantchat.segment_none")}
@@ -99,6 +105,7 @@ export function NewSegmentDialog({ open, session, blocked, onClose }: {
           </div>
         ))}
       </div>
+      {activeReady && !blocked && <p role="status" className="mt-3 text-sm leading-relaxed text-ink-2">{t("assistant-assistantchat.segment_active_ready")}</p>}
       {(error || (blocked && !busy)) && <p role="alert" className="mt-3 text-sm text-danger">{error || t("assistant-assistantchat.segment_busy")}</p>}
     </Dialog>
   );

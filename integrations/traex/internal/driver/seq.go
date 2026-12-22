@@ -22,13 +22,61 @@ import (
 // are indistinguishable when their content is identical, so fingerprinting is
 // only a fallback for legacy/lifecycle records, never a replacement for ids.
 type seqBook struct {
-	mu   sync.Mutex
-	high int64
-	seen map[string]int64
+	mu      sync.Mutex
+	high    int64
+	seen    map[string]int64
+	history string
 }
 
 func newSeqBook() *seqBook {
 	return &seqBook{seen: map[string]int64{}}
+}
+
+// historyToken returns the rollout generation token last recorded for this book.
+func (b *seqBook) historyToken() string {
+	if b == nil {
+		return ""
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.history
+}
+
+// setHistory records the rollout generation token for this book.
+func (b *seqBook) setHistory(token string) {
+	if b == nil || token == "" {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.history = token
+}
+
+// resetDisk replaces the book's sequence state after a rollout rewrite or
+// truncation so canonical sequence numbering restarts from the new generation
+// and matches Store.ReadPage.
+func (b *seqBook) resetDisk(items []runtimesdk.SessionItem, history string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.high = 0
+	b.seen = make(map[string]int64, len(items))
+	for _, it := range items {
+		seq := it.Seq
+		if seq <= 0 {
+			seq = b.high + 1
+		}
+		if seq > b.high {
+			b.high = seq
+		}
+		if key := itemKey(it); key != "" {
+			if _, exists := b.seen[key]; !exists {
+				b.seen[key] = seq
+			}
+		}
+	}
+	if history != "" {
+		b.history = history
+	}
 }
 
 // seedDisk registers the canonical disk projection. It raises the high-water

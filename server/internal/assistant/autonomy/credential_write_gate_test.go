@@ -28,11 +28,13 @@ func TestCredentialOrLockWriteKeepsOwnerCard(t *testing.T) {
 		{"irreversible verb stays with the tier", card("examplenotes_archive", proto.DecisionIrreversible), true},
 		{"word inside another word", card("exampledocs_keynote_update", ""), true},
 		{"password reset", card("examplebank_reset_password", proto.DecisionIrreversible), false},
-		{"token rotation", card("examplevault_rotate_token", ""), false},
+		{"secret rotation", card("examplevault_rotate_secret", ""), false},
 		{"door unlock", card("examplehome_unlock_door", ""), false},
 		{"alarm disarm", card("examplehome_alarm_disarm", ""), false},
 		{"mixed-case unlock", card("ExampleHome_Unlock_Door", ""), false},
-		{"mcp login tool", card("mcp__exampleidp__start_login", proto.DecisionOutward), false},
+		{"benign pin message", card("examplechat_pin_message", ""), true},
+		{"benign token usage", card("examplemetrics_token_usage", ""), true},
+		{"mcp credential tool", card("mcp__exampleidp__store_credential", proto.DecisionOutward), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for gate, dec := range map[string]GateDecision{

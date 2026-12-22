@@ -57,6 +57,9 @@ UUID_RE = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{
 PREFIXED_ID_RE = re.compile(r"\b((?:msg|toolu|srvtoolu|call|req|fc|rs|exec|ws)_?-?)[A-Za-z0-9]{8,}\b")
 IPV4_RE = re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}\b")
 TS_RE = re.compile(r"\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[Zz]|[+-]\d{2}:\d{2})")
+TOKEN_RE = re.compile(
+    f"(?P<ts>{TS_RE.pattern})|(?P<uuid>{UUID_RE.pattern})|(?P<ip>{IPV4_RE.pattern})|(?P<pid>{PREFIXED_ID_RE.pattern})"
+)
 TAG_RE = re.compile(r"</?([A-Za-z][A-Za-z0-9_-]*)((?:\s+[A-Za-z_-]+=\"[^\"]*\")*)\s*/?>")
 WORD_RE = re.compile(r"[A-Za-z0-9_]+|[^\x00-\x7f\s\W]+", re.UNICODE)
 
@@ -152,10 +155,21 @@ class Redactor:
             protected.add(value)
             return value
 
-        s = TS_RE.sub(lambda m: protect(self.ts(m.group(0))), s)
-        s = IPV4_RE.sub(lambda m: protect(self.ip(m.group(0))), s)  # before words: octets are short numbers
-        s = UUID_RE.sub(lambda m: protect(self.new_id(m.group(0))), s)
-        s = PREFIXED_ID_RE.sub(lambda m: protect(self.new_id(m.group(0))), s)
+        def replace_token(match):
+            kind = match.lastgroup
+            token = match.group(0)
+            if kind == "ts":
+                try:
+                    return protect(self.ts(token))
+                except (ValueError, OverflowError):
+                    return token
+            if kind == "ip":
+                return protect(self.ip(token))
+            return protect(self.new_id(token))
+
+        # Replace timestamps, UUIDs, IPv4 addresses, and prefixed IDs in one pass so a remapped
+        # value (for example a UUID ending in fc...) is never re-matched by a later pattern.
+        s = TOKEN_RE.sub(replace_token, s)
         # Match longer replacements first when one address or ID is a prefix of another.
         pattern = "|".join(re.escape(v) for v in sorted(protected, key=len, reverse=True))
         kept = re.compile(f"({pattern})") if pattern else None
@@ -199,7 +213,10 @@ class Redactor:
         if v.startswith("data:image/"):
             return "data:image/png;base64," + PNG_1x1
         if key in ("timestamp", "created_at", "updated_at") and TS_RE.fullmatch(v):
-            return self.ts(v)
+            try:
+                return self.ts(v)
+            except (ValueError, OverflowError):
+                pass
         if UUID_RE.fullmatch(v) or PREFIXED_ID_RE.fullmatch(v):
             return self.new_id(v)
         if key in ENUM_KEYS and ENUM_RE.fullmatch(v) and not names_a_host(v):

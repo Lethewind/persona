@@ -8,8 +8,131 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
+
+type roleCheckHost struct {
+	*serviceHost
+	switched *db.LogicalConversation
+}
+
+func (h *roleCheckHost) LogicalPickConversation(_ context.Context, machine, sid string) (*db.LogicalConversation, error) {
+	if machine == "owner" && sid == "main" {
+		return h.switched, nil
+	}
+	return nil, nil
+}
+
+func TestOrchestratorRoleCheckBeforeSave(t *testing.T) {
+	s, f, st := modelService(t)
+	h := &roleCheckHost{serviceHost: f}
+	s.host = h
+	ctx := t.Context()
+	f.sessions["owner"] = nil
+	f.hello.Assistant.Machines = []string{"server", "owner"}
+	f.zshrc = map[string][]proto.Launcher{}
+	for _, machine := range f.hello.Assistant.Machines {
+		f.zshrc[machine] = []proto.Launcher{{Name: "agy", Agent: "agy", Source: "agy", Assistant: true, BuiltinCompanion: true}}
+	}
+	if err := st.PutSetting(ctx, rootSettingsKey, rootSettings{Main: "main", MainMachineID: "owner", MachineID: "server"}); err != nil {
+		t.Fatal(err)
+	}
+	previous := ModelRecord{Revision: 3, Binding: assistantwire.ModelBinding{Provider: "launcher.agy", Model: "gemini-pro-orchestrator-neon",
+		Orchestrator: proto.OrchestratorConfig{Planner: "plan-high", Executor: "run-high"}}}
+	if err := st.PutSetting(ctx, ModelRecordKey(PurposeMain), previous); err != nil {
+		t.Fatal(err)
+	}
+	type check struct {
+		Name, Model, Purpose string
+		SessionID            string `json:"session_id"`
+		Orchestrator         *proto.OrchestratorConfig
+	}
+	var last check
+	var target string
+	f.answerNode(assistantwire.DeviceLaunchersModelCheck, func(machine string, raw json.RawMessage) (any, error) {
+		target, last = machine, check{}
+		if err := json.Unmarshal(raw, &last); err != nil {
+			return nil, err
+		}
+		if last.Orchestrator != nil && last.Orchestrator.Executor == "unavailable" {
+			return nil, &rpc.Error{Code: proto.CodeOrchestratorOverrideUnsupported, Message: "raw diagnostic"}
+		}
+		return map[string]string{"agent": "agy"}, nil // older node, no role confirmation
+	})
+	r := modelRequest(s, http.MethodPatch, PurposeMain, `{"revision":3,"orchestrator":{"planner":"plan-high","executor":"unavailable"}}`)
+	var failure struct{ Code, Error string }
+	if err := json.Unmarshal(r.Body.Bytes(), &failure); err != nil || r.Code != http.StatusBadRequest || failure.Code != proto.CodeOrchestratorOverrideUnsupported || failure.Error != errOrchestratorOverride.Error() {
+		t.Fatalf("role refusal = %d %s", r.Code, r.Body)
+	}
+	if target != "owner" || last.SessionID != "main" || last.Name != "agy" || last.Model != previous.Binding.Model || last.Purpose != "assistant" || last.Orchestrator == nil || last.Orchestrator.Planner != "plan-high" {
+		t.Fatalf("role check = %s %+v", target, last)
+	}
+	if rec, err := s.ModelRecord(ctx, PurposeMain); err != nil || rec.Binding != previous.Binding || rec.Revision != previous.Revision {
+		t.Fatalf("refused edit changed previous binding: %+v, err=%v", rec, err)
+	}
+
+	h.switched = &db.LogicalConversation{Segments: []logwire.Segment{{State: "active", Ordinal: 2, MachineID: "server", SessionID: "current", Launcher: "agy"}}}
+	r = modelRequest(s, http.MethodPatch, PurposeMain, `{"revision":3,"orchestrator":{"executor":"run-medium"}}`)
+	if r.Code != http.StatusOK || target != "server" || last.SessionID != "current" || last.Orchestrator == nil || last.Orchestrator.Executor != "run-medium" {
+		t.Fatalf("switched segment check = %s %+v, %d %s", target, last, r.Code, r.Body)
+	}
+	r = modelRequest(s, http.MethodPatch, PurposeMain, `{"revision":4,"orchestrator":null}`)
+	if r.Code != http.StatusOK || last.Orchestrator != nil || last.SessionID != "" {
+		t.Fatalf("clearing roles = %+v, %d %s", last, r.Code, r.Body)
+	}
+	r = modelRequest(s, http.MethodPatch, "agent.new", `{"revision":0,"provider":"launcher.agy","model":"gemini-pro-orchestrator-neon","orchestrator":{"executor":"unavailable"}}`)
+	if r.Code != http.StatusOK || last.Orchestrator != nil || last.Purpose != "" || last.SessionID != "" {
+		t.Fatalf("terminal role check = %+v, %d %s", last, r.Code, r.Body)
+	}
+}
+
+func TestOrchestratorCheckWithoutBaseModel(t *testing.T) {
+	s, f, _ := modelService(t)
+	ctx := t.Context()
+	f.zshrc = map[string][]proto.Launcher{
+		"server": {{Name: "agy", Agent: "agy", Source: "agy", Assistant: true, BuiltinCompanion: true}},
+	}
+	p, err := s.ModelPurposeDef(ctx, PurposeSupervise)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := assistantwire.ModelBinding{Provider: "launcher.agy", Orchestrator: proto.OrchestratorConfig{Executor: "run-high"}}
+	providers := []ModelProvider{{ID: b.Provider, Agent: "agy", Kind: "launcher", Machines: []string{"server"}}}
+	p.ProviderIDs = []string{b.Provider}
+	var calls int
+	var answer error = context.DeadlineExceeded
+	f.answerNode(assistantwire.DeviceLaunchersModelCheck, func(machine string, raw json.RawMessage) (any, error) {
+		calls++
+		var args struct {
+			Orchestrator *proto.OrchestratorConfig
+			SessionID    string `json:"session_id"`
+		}
+		if json.Unmarshal(raw, &args) != nil || machine != "server" || args.SessionID != "" || !args.Orchestrator.Equal(&b.Orchestrator) {
+			t.Fatalf("unexpected roles-only check = %s %s", machine, raw)
+		}
+		return nil, answer
+	})
+	if err := s.ValidateModel(ctx, p, b, providers); err != nil || calls != 1 {
+		t.Fatalf("unverified roles-only probe = %v, calls=%d", err, calls)
+	}
+	answer = &rpc.Error{Code: proto.CodeOrchestratorOverrideUnsupported}
+	if err := s.ValidateModel(ctx, p, b, providers); err != errOrchestratorOverride {
+		t.Fatalf("explicit role refusal = %v", err)
+	}
+	unbound := p
+	unbound.MachineID = ""
+	if err := s.ValidateModel(ctx, unbound, b, providers); err != nil || calls != 2 {
+		t.Fatalf("unbound probe = %v, calls=%d", err, calls)
+	}
+	answer = context.DeadlineExceeded
+	b.Model = "gemini-pro-orchestrator-neon"
+	if err := s.ValidateModel(ctx, p, b, providers); err == nil || calls != 3 {
+		t.Fatalf("base model timeout = %v, calls=%d", err, calls)
+	}
+}
 
 func TestOrchestratorResolutionEditProfilesAndApply(t *testing.T) {
 	s, f, st := modelService(t)

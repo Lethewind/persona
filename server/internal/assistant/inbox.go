@@ -8,6 +8,7 @@ import (
 
 	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/assistant/inboxcontext"
+	"github.com/nwverse/persona/server/internal/assistant/inboxreconcile"
 	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connectorwire"
@@ -217,6 +218,7 @@ type InboxItem struct {
 	// OwnerResponse is the user's reply or reaction in the source a connector reported as evidence and the settle pass
 	// has yet to judge (inbox_owner_response.go), kept, not listed. A newer move replaces or clears it.
 	OwnerResponse *connectorwire.OwnerResponse `json:"owner_response,omitempty"`
+	timing        inboxreconcile.Stages
 	// ArrivedAt is the clock here when the item first held Last (ArrivedOf), as listed or saved: a bulk "Done" over a
 	// filter leaves what arrived after the list it acted on (inbox_bulk.go). Rows stored before have UpdatedAt.
 	ArrivedOf string    `json:"arrived_of,omitempty"`
@@ -345,7 +347,7 @@ func (it *InboxItem) listed() InboxItem {
 	c.VisibilityContentRefs = nil
 	c.ReplyInstruction, c.RejectedReplyDraft = nil, ""
 	c.RejectedReplyDrafts = nil
-	c.ArrivedAt = time.Time{}
+	c.ArrivedAt, c.timing = time.Time{}, inboxreconcile.Stages{}
 	c.Meta, c.Group, c.MailReceipts = nil, nil, nil
 	if c.Connector != nil && c.Connector.OwnerPromise != nil {
 		connector := *c.Connector

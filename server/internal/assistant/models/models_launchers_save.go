@@ -707,6 +707,7 @@ func (c *Component) storeManagedWithKeys(ctx context.Context, list []StoredLaunc
 		if err := batch.PutSettings(ctx, writes); err != nil {
 			return err
 		}
+		c.onSettingsWritten(writes)
 	} else {
 		if !slices.Equal(old, keys) {
 			if err := c.PutSetting(ctx, LaunchersMachineKeysKey, keys); err != nil {

@@ -150,7 +150,90 @@
         "owner": {"$ref": "#/$defs/UIPlacementOwnerRef"},
         "revision": {"$ref": "#/$defs/UIPlacementRevision"},
         "baseline": {"type": "array", "items": {"$ref": "#/$defs/UIPlacementBucket"}},
-        "overrides": {"type": "array", "items": {"$ref": "#/$defs/UIPlacementBucket"}}
+        "overrides": {"type": "array", "items": {"$ref": "#/$defs/UIPlacementBucket"}},
+        "timeline": {"$ref": "#/$defs/UIPlacementTimelineSection", "description": "Optional timeline scene. Present only for an explicitly timeline-negotiated read; older clients omit it."}
+      }
+    },
+    "UIPlacementTimelineClassID": {
+      "type": "string",
+      "x-enum": "closed",
+      "enum": ["supervision", "conversation_relay", "patrol_followup", "scheduled_task", "settled_dispatch", "settled_approval", "inbox_auto_forward", "extension_info", "task_done_notice", "auto_rollover", "today_briefing", "active_task_card", "answered_receipt", "draft_suggestion", "dynamic_view_report", "compaction_recap", "mode_change", "device_handoff"],
+      "description": "A configurable timeline class. protected and unknown are intentionally absent: hard-locked and unrecognized entries can never be placed by this resource."
+    },
+    "UIPlacementTimelinePosition": {
+      "type": "string",
+      "x-enum": "closed",
+      "enum": ["inside", "outside"]
+    },
+    "UIPlacementTimelineDisclosure": {
+      "type": "string",
+      "x-enum": "closed",
+      "enum": ["collapsed", "expanded"]
+    },
+    "UIPlacementTimelineGrouping": {
+      "type": "string",
+      "x-enum": "closed",
+      "enum": ["adjacent", "same_class", "single"]
+    },
+    "UIPlacementTimelineStyle": {
+      "type": "string",
+      "x-enum": "closed",
+      "enum": ["compact", "card"]
+    },
+    "UIPlacementTimelineLeaf": {
+      "type": "string",
+      "x-enum": "closed",
+      "enum": ["position", "initial_disclosure", "grouping", "style"]
+    },
+    "UIPlacementTimelineEntry": {
+      "type": "object",
+      "required": ["class_id"],
+      "properties": {
+        "class_id": {"$ref": "#/$defs/UIPlacementTimelineClassID"},
+        "position": {"$ref": "#/$defs/UIPlacementTimelinePosition"}
+      }
+    },
+    "UIPlacementTimelineBucket": {
+      "type": "object",
+      "description": "One timeline scope layer. Every omitted leaf inherits independently through global, form factor and client scope.",
+      "required": ["scope"],
+      "properties": {
+        "scope": {"$ref": "#/$defs/UIPlacementScope"},
+        "entries": {"type": "array", "items": {"$ref": "#/$defs/UIPlacementTimelineEntry"}},
+        "initial_disclosure": {"$ref": "#/$defs/UIPlacementTimelineDisclosure"},
+        "grouping": {"$ref": "#/$defs/UIPlacementTimelineGrouping"},
+        "style": {"$ref": "#/$defs/UIPlacementTimelineStyle"}
+      }
+    },
+    "UIPlacementTimelineSection": {
+      "type": "object",
+      "description": "The accepted timeline baseline and explicit overrides stored in the same owner row and revision as the conversation layout. adopted is false until the first baseline adoption.",
+      "required": ["baseline", "overrides"],
+      "properties": {
+        "adopted": {"type": "boolean"},
+        "baseline": {"type": "array", "items": {"$ref": "#/$defs/UIPlacementTimelineBucket"}},
+        "overrides": {"type": "array", "items": {"$ref": "#/$defs/UIPlacementTimelineBucket"}}
+      }
+    },
+    "UIPlacementTimelineCatalogEntry": {
+      "type": "object",
+      "required": ["class_id", "hosts", "default_position"],
+      "properties": {
+        "class_id": {"$ref": "#/$defs/UIPlacementTimelineClassID"},
+        "hosts": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "default_position": {"$ref": "#/$defs/UIPlacementTimelinePosition"}
+      }
+    },
+    "UIPlacementTimelineRecommendation": {
+      "type": "object",
+      "description": "Timeline classes, hosts and scene choices offered by this owner. The whole member contributes to the recommendation digest.",
+      "required": ["catalog", "baseline", "disclosures", "groupings", "styles"],
+      "properties": {
+        "catalog": {"type": "array", "items": {"$ref": "#/$defs/UIPlacementTimelineCatalogEntry"}},
+        "baseline": {"type": "array", "items": {"$ref": "#/$defs/UIPlacementTimelineBucket"}},
+        "disclosures": {"type": "array", "items": {"$ref": "#/$defs/UIPlacementTimelineDisclosure"}},
+        "groupings": {"type": "array", "items": {"$ref": "#/$defs/UIPlacementTimelineGrouping"}},
+        "styles": {"type": "array", "items": {"$ref": "#/$defs/UIPlacementTimelineStyle"}}
       }
     },
     "UIPlacementVariantChoices": {
@@ -204,7 +287,8 @@
         "variant_choices": {"type": "array", "items": {"$ref": "#/$defs/UIPlacementVariantChoices"}},
         "entry_choices": {"type": "array", "x-go-pointer": true, "items": {"$ref": "#/$defs/UIPlacementEntryChoices"}},
         "indent_choices": {"type": "array", "x-go-pointer": true, "items": {"$ref": "#/$defs/UIPlacementIndentChoices"}},
-        "presets": {"type": "array", "items": {"$ref": "#/$defs/UIPlacementPreset"}, "description": "The built-in curated presets available for this owner. Absent (empty) for owners without a catalog, such as the assistant-private owner; older clients ignore the member."}
+        "presets": {"type": "array", "items": {"$ref": "#/$defs/UIPlacementPreset"}, "description": "The built-in curated presets available for this owner. Absent (empty) for owners without a catalog, such as the assistant-private owner; older clients ignore the member."},
+        "timeline": {"$ref": "#/$defs/UIPlacementTimelineRecommendation", "description": "Present only when the client explicitly negotiates ui_placements_timeline_v1. This member participates in digest."}
       }
     },
     "UIPlacementTarget": {
@@ -241,6 +325,10 @@
         {"$ref": "#/$defs/UIPlacementSetIndent"},
         {"$ref": "#/$defs/UIPlacementClearOverride"},
         {"$ref": "#/$defs/UIPlacementAdoptRecommendation"},
+        {"$ref": "#/$defs/UIPlacementAdoptTimelineBaseline"},
+        {"$ref": "#/$defs/UIPlacementSetTimelinePosition"},
+        {"$ref": "#/$defs/UIPlacementSetTimelineScene"},
+        {"$ref": "#/$defs/UIPlacementClearTimelineOverride"},
         {"$ref": "#/$defs/UIPlacementUndoGroupedAdoption"}
       ],
       "x-discriminator": "op",
@@ -341,6 +429,50 @@
       "properties": {
         "op": {"const": "undo_grouped_adoption"},
         "revision": {"$ref": "#/$defs/UIPlacementRevision"}
+      }
+    },
+    "UIPlacementSetTimelinePosition": {
+      "type": "object",
+      "description": "Set one registered class's position in a timeline scope. protected, unknown and unregistered class IDs reject the whole batch.",
+      "required": ["op", "scope", "class_id", "position"],
+      "properties": {
+        "op": {"const": "set_timeline_position"},
+        "scope": {"$ref": "#/$defs/UIPlacementScope"},
+        "class_id": {"$ref": "#/$defs/UIPlacementTimelineClassID"},
+        "position": {"$ref": "#/$defs/UIPlacementTimelinePosition"}
+      }
+    },
+    "UIPlacementSetTimelineScene": {
+      "type": "object",
+      "description": "Set only the supplied scene leaves in one timeline scope. At least one of initial_disclosure, grouping or style is required.",
+      "required": ["op", "scope"],
+      "properties": {
+        "op": {"const": "set_timeline_scene"},
+        "scope": {"$ref": "#/$defs/UIPlacementScope"},
+        "initial_disclosure": {"$ref": "#/$defs/UIPlacementTimelineDisclosure"},
+        "grouping": {"$ref": "#/$defs/UIPlacementTimelineGrouping"},
+        "style": {"$ref": "#/$defs/UIPlacementTimelineStyle"}
+      }
+    },
+    "UIPlacementClearTimelineOverride": {
+      "type": "object",
+      "description": "Clear one timeline override leaf. position requires class_id; the scene leaves forbid it.",
+      "required": ["op", "scope", "leaf"],
+      "properties": {
+        "op": {"const": "clear_timeline_override"},
+        "scope": {"$ref": "#/$defs/UIPlacementScope"},
+        "leaf": {"$ref": "#/$defs/UIPlacementTimelineLeaf", "x-go-field": "TimelineLeaf", "x-go-pointer": true},
+        "class_id": {"$ref": "#/$defs/UIPlacementTimelineClassID"}
+      }
+    },
+    "UIPlacementAdoptTimelineBaseline": {
+      "type": "object",
+      "description": "Adopt the previewed timeline baseline under the supplied revision and recommendation digest. The first adoption seeds the legacy fold decision once; later adoptions never read or write that profile value. The whole pre-image participates in the same protected undo as grouped recommendation adoption.",
+      "required": ["op", "revision", "recommendation_digest"],
+      "properties": {
+        "op": {"const": "adopt_timeline_baseline"},
+        "revision": {"$ref": "#/$defs/UIPlacementRevision"},
+        "recommendation_digest": {"type": "string", "minLength": 1}
       }
     },
     "UIPlacementPatch": {

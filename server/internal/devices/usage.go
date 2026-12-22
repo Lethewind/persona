@@ -102,6 +102,10 @@ type usageWrite struct {
 	replaceFrom time.Time
 	add         bool
 	dirs        []proto.UsageDir // what the node resolved directories to, kept before the buckets
+	// sessionShards is the same per-bucket local-session split as sessions,
+	// persisted for task attribution (#33440 batch 11). It is the node's
+	// negotiated UsageReportBucket.Sessions decomposition.
+	sessionShards []map[string]proto.UsageCounts
 }
 
 // onUsage takes a node's "usage" notification: the island's sums (in memory), and Postgres for the charts.
@@ -139,15 +143,31 @@ func (d *Devices) onUsage(machine string, params json.RawMessage, now time.Time)
 	if store == nil || (len(p.Buckets) == 0 && !p.Full && len(dirs) == 0) {
 		return
 	}
-	w := usageWrite{machine: machine, buckets: make([]proto.UsageBucket, len(p.Buckets)), add: p.Add, dirs: dirs}
+	w := usageWrite{
+		machine:       machine,
+		buckets:       make([]proto.UsageBucket, len(p.Buckets)),
+		add:           p.Add,
+		dirs:          dirs,
+		sessionShards: make([]map[string]proto.UsageCounts, len(p.Buckets)),
+	}
+	hasShards := false
 	for i, b := range p.Buckets {
 		w.buckets[i] = b.UsageBucket
-		if len(b.Sessions) > 0 && d.opts.UsageOwners != nil {
-			if w.sessions == nil {
-				w.sessions = make([]map[string]proto.UsageCounts, len(p.Buckets))
+		if len(b.Sessions) > 0 {
+			// Persist the session split for task attribution regardless of the
+			// direction owner lookup; the lookup only drives directions.
+			w.sessionShards[i] = b.Sessions
+			hasShards = true
+			if d.opts.UsageOwners != nil {
+				if w.sessions == nil {
+					w.sessions = make([]map[string]proto.UsageCounts, len(p.Buckets))
+				}
+				w.sessions[i] = b.Sessions
 			}
-			w.sessions[i] = b.Sessions
 		}
+	}
+	if !hasShards {
+		w.sessionShards = nil
 	}
 	if p.Full {
 		w.replaceFrom = now.Add(-usageNodeWindow).Truncate(time.Minute).Add(time.Minute)
@@ -271,7 +291,7 @@ func (d *Devices) saveUsage(ctx context.Context, st usageStore, writes []usageWr
 	owners := d.usageOwners(ctx, writes)
 	batch := make([]db.UsageWrite, len(writes))
 	for i, w := range writes {
-		batch[i] = db.UsageWrite{Machine: w.machine, Buckets: w.buckets, ReplaceFrom: w.replaceFrom, Add: w.add, Dirs: w.dirs, Directions: w.allocations(owners)}
+		batch[i] = db.UsageWrite{Machine: w.machine, Buckets: w.buckets, ReplaceFrom: w.replaceFrom, Add: w.add, Dirs: w.dirs, Directions: w.allocations(owners), SessionShards: w.sessionShards}
 	}
 	wctx, cancel := context.WithTimeout(ctx, usageWriteTimeout)
 	defer cancel()

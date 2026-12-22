@@ -105,7 +105,6 @@ vi.mock("./webgl-manager", () => ({
 }));
 
 import { TerminalFeed } from "./feed";
-import { readTerminalRenderer, writeTerminalRenderer } from "../../../lib/labs";
 import type { TerminalRendererState } from "./webgl-manager";
 
 const KEY = "persona.terminal.webgl";
@@ -115,7 +114,7 @@ function emit(type: string, msg: Record<string, unknown>) {
 }
 
 const inputs = () => hub.sent.filter((m) => m.type === "terminal_input" && "text" in m);
-describe("the terminal renderer chosen in Labs", () => {
+describe("the terminal renderer (WebGL for every terminal since #36568)", () => {
   const feeds: TerminalFeed[] = [];
   async function open(sid = "s1") {
     const feed = new TerminalFeed("m1", sid);
@@ -145,40 +144,22 @@ describe("the terminal renderer chosen in Labs", () => {
     localStorage.clear();
   });
 
-  it("draws with WebGL by default without writing the preference", async () => {
+  it("draws with WebGL without writing anything", async () => {
     const feed = await open();
-    expect(feed.snapshot()).toMatchObject({ rendererChosen: "webgl", renderer: "webgl", rendererFellBack: false });
+    expect(feed.snapshot()).toMatchObject({ renderer: "webgl", rendererFellBack: false });
     expect(renderers).toHaveLength(1);
     expect(localStorage.getItem(KEY)).toBeNull();
   });
 
-  it("uses Standard without allocating WebGL when explicitly chosen", async () => {
+  it("starts WebGL even where a Standard choice was saved before it graduated", async () => {
     localStorage.setItem(KEY, "0");
     const feed = await open();
-    expect(feed.snapshot()).toMatchObject({ rendererChosen: "standard", renderer: "standard", rendererFellBack: false });
-    expect(renderers).toHaveLength(0);
-  });
-
-  it("applies a Labs change to the next terminal and keeps input flowing in the open one", async () => {
-    localStorage.setItem(KEY, "0");
-    const first = await open("s1");
-    emit("terminal_control", { machine_id: "m1", session_id: "s1", state: "active" });
-    typed.onData!("echo hi");
-    expect(writeTerminalRenderer("webgl").ok).toBe(true);
-    expect(first.snapshot()).toMatchObject({ rendererChosen: "standard", renderer: "standard" });
-    expect(renderers).toHaveLength(0);
-    typed.onData!("\r");
-    expect(inputs().map((m) => m.text)).toEqual(["echo hi", "\r"]);
-
-    const second = await open("s2");
-    expect(second.snapshot()).toMatchObject({ rendererChosen: "webgl", renderer: "webgl" });
+    expect(feed.snapshot()).toMatchObject({ renderer: "webgl", rendererFellBack: false });
     expect(renderers).toHaveLength(1);
-    expect(writeTerminalRenderer("standard").ok).toBe(true);
-    expect(second.snapshot().renderer).toBe("webgl");
+    expect(localStorage.getItem(KEY)).toBe("0");
   });
 
-  it("keeps its input and saved WebGL preference when this instance falls back", async () => {
-    localStorage.setItem(KEY, "1");
+  it("keeps its input when this instance falls back, and the next terminal tries WebGL again", async () => {
     const feed = await open();
     const renderer = renderers[0];
     emit("terminal_control", { machine_id: "m1", session_id: "s1", state: "active" });
@@ -187,8 +168,7 @@ describe("the terminal renderer chosen in Labs", () => {
     expect(feed.snapshot()).toMatchObject({ renderer: "standard", rendererFellBack: false });
     typed.onData!("during recovery");
     renderer.update({ renderer: "standard", rendererFellBack: true });
-    expect(feed.snapshot()).toMatchObject({ rendererChosen: "webgl", renderer: "standard", rendererFellBack: true });
-    expect(readTerminalRenderer()).toEqual({ value: "webgl", source: "saved", raw: "1" });
+    expect(feed.snapshot()).toMatchObject({ renderer: "standard", rendererFellBack: true });
     typed.onData!("still typing");
     expect(inputs().map((m) => m.text)).toEqual(["during recovery", "still typing"]);
     expect((await open("s2")).snapshot().renderer).toBe("webgl");

@@ -1,0 +1,64 @@
+{
+  "method": "connector.older",
+  "params": {
+    "chat": "imessage-a37ddf0b269b",
+    "id": "imessage",
+    "limit": 200
+  },
+  "mac": true,
+  "result": {
+    "chat": {
+      "id": "imessage-a37ddf0b269b",
+      "name": "Alice Example",
+      "members": [
+        {
+          "handle": "alice@example.com",
+          "name": "Alice Example"
+        }
+      ],
+      "services": [
+        "iMessage"
+      ],
+      "last": "2026-10-29T10:00:00Z"
+    },
+    "messages": [
+      {
+        "id": "10",
+        "at": "2026-10-29T09:00:00Z",
+        "kind": "message",
+        "sender": {
+          "handle": "alice@example.com",
+          "name": "Alice Example"
+        },
+        "text": "示例链接 https://example.com/a",
+        "service": "iMessage"
+      },
+      {
+        "id": "11",
+        "at": "2026-10-29T09:30:00Z",
+        "kind": "message",
+        "from_me": true,
+        "text": "这是一条很长的示例消息。这是一条很长的示例消息。这是一条很长的示例消息。这是一条很长的示例消息。这是一条很长的示例消息。这是一条很长的示例消息。这是一条很长的示例消息。这是一条很长的示例消息。这是一条很长的示例消息。这是一条很长的示例消息。这是一条很长的示例消息。这是一条很长的示例消息。这是一条很长的示例消息。这是一条很长的示例消息。这是一条很长的示例消息。这是一条很长的示例消息。这是一条很长的示例消息。这是一条很长的示例消息。这是一条很长的示例消息。这是一条很长的示例消息。",
+        "service": "iMessage"
+      },
+      {
+        "id": "12",
+        "at": "2026-10-29T10:00:00Z",
+        "kind": "message",
+        "sender": {
+          "handle": "alice@example.com",
+          "name": "Alice Example"
+        },
+        "service": "iMessage",
+        "attachments": [
+          {
+            "kind": "audio",
+            "name": "Audio Message.caf",
+            "mime": "audio/x-caf",
+            "size": 23456
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -286,6 +286,17 @@ func (b LaunchDraftBuilder) WithEntry(entry EntryPoint) LaunchDraftBuilder {
 	return LaunchDraftBuilder{launchDraftBuilder: d}
 }
 
+// LaunchDraftVisitor receives the optional entry point recorded on a draft. Entry point names classify the kind of
+// work for routing; they do not alter launch resolution.
+type LaunchDraftVisitor interface {
+	VisitEntryPoint(EntryPoint)
+}
+
+// Accept tells v the draft's entry point when one was recorded.
+func (d LaunchDraft) Accept(v LaunchDraftVisitor) {
+	d.entry.Match(func(e EntryPoint) { v.VisitEntryPoint(e) }, func() {})
+}
+
 // Build validates and returns the LaunchDraft.
 func (b LaunchDraftBuilder) Build() (out outcome.Of[LaunchDraft, Fail]) {
 	return out.Ok(b.launchDraftBuilder)

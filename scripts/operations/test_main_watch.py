@@ -221,6 +221,79 @@ class MainWatchTests(unittest.TestCase):
             number, ownership = self.watch.prepare_issue(self.head, [check()])
         self.assertEqual((number, ownership), (123, "claimed"))
 
+    def test_prepare_issue_preserves_file_line_diagnostics_and_dedupes_across_heads(self):
+        self.watch.config["publish"] = True
+        first_item = check(
+            output="/private/worktrees/main-" + "a" * 16 + "/server_test.go:108: got 3, want 4\nHOME=/private/user\n"
+        )
+        moved_item = check(
+            output="/private/worktrees/main-" + "b" * 16 + "/server_test.go:115: got 3, want 4\n"
+        )
+        expected_digest = main_watch.normalized_failed_checks([first_item])[1]
+        self.assertEqual(expected_digest, main_watch.normalized_failed_checks([moved_item])[1])
+
+        created = {}
+
+        def fake_checked(argv, **kwargs):
+            if argv[:3] == ["gh", "issue", "create"]:
+                created["title"] = argv[argv.index("--title") + 1]
+                created["body"] = argv[argv.index("--body") + 1]
+                return "https://github.com/owner/repository/issues/456\n"
+            raise AssertionError(f"unexpected command: {argv}")
+
+        with mock.patch("main_watch.gh_json", return_value=[]), \
+                mock.patch("main_watch.check_public_text"), \
+                mock.patch("main_watch.checked", side_effect=fake_checked), \
+                mock.patch("main_watch.github_post"), \
+                mock.patch.object(self.watch, "existing_pr", return_value=None), \
+                mock.patch.object(self.watch, "claim_conflict", return_value=False):
+            number, ownership = self.watch.prepare_issue(self.head, [first_item])
+
+        self.assertEqual((number, ownership), (456, "owned"))
+        self.assertIn("server_test.go:108: got 3, want 4", created["body"])
+        self.assertNotIn("/private/worktrees", created["body"])
+        self.assertNotIn("HOME=/private/user", created["body"])
+        self.assertIn(f"<!-- {main_watch.MARKER}:{expected_digest} -->", created["body"])
+
+        existing = {
+            "number": 456,
+            "state": "OPEN",
+            "title": created["title"],
+            "body": created["body"],
+            "comments": [],
+        }
+        with mock.patch("main_watch.gh_json", side_effect=[[existing], existing]), \
+                mock.patch("main_watch.checked", side_effect=AssertionError("must not create duplicate issue")), \
+                mock.patch("main_watch.github_post"), \
+                mock.patch.object(self.watch, "existing_pr", return_value=None), \
+                mock.patch.object(self.watch, "claim_conflict", return_value=False):
+            reused_number, reused_ownership = self.watch.prepare_issue("b" * 40, [moved_item])
+        self.assertEqual((reused_number, reused_ownership), (456, "owned"))
+
+    def test_prepare_issue_embeds_matching_marker_for_keyword_diagnostic(self):
+        self.watch.config["publish"] = True
+        item = check()
+        expected_digest = main_watch.normalized_failed_checks([item])[1]
+        created = {}
+
+        def fake_checked(argv, **kwargs):
+            if argv[:3] == ["gh", "issue", "create"]:
+                created["title"] = argv[argv.index("--title") + 1]
+                created["body"] = argv[argv.index("--body") + 1]
+                return "https://github.com/owner/repository/issues/457\n"
+            raise AssertionError(f"unexpected command: {argv}")
+
+        with mock.patch("main_watch.gh_json", return_value=[]), \
+                mock.patch("main_watch.check_public_text"), \
+                mock.patch("main_watch.checked", side_effect=fake_checked), \
+                mock.patch("main_watch.github_post"), \
+                mock.patch.object(self.watch, "existing_pr", return_value=None), \
+                mock.patch.object(self.watch, "claim_conflict", return_value=False):
+            number, ownership = self.watch.prepare_issue(self.head, [item])
+
+        self.assertEqual((number, ownership), (457, "owned"))
+        self.assertIn(f"<!-- {main_watch.MARKER}:{expected_digest} -->", created["body"])
+
     def init_repository(self):
         subprocess.run(["git", "init", "-q", str(self.checkout)], check=True)
         subprocess.run(["git", "-C", str(self.checkout), "config", "user.name", "Test"], check=True)

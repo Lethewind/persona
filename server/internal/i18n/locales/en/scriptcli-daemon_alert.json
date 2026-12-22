@@ -1,0 +1,11 @@
+{
+  "body_invalid_utf8": "alert body must be valid UTF-8 text",
+  "body_required": "--body - requires standard input",
+  "body_too_long": "alert body exceeds 4000 characters",
+  "id_required": "exactly one non-empty conversation id",
+  "invalid_flags": "invalid arguments: {reason}",
+  "key_required": "--key <key> is required and must be non-empty",
+  "severity_invalid": "--severity must be warning or critical",
+  "title_required": "--title <title> is required and must be non-empty",
+  "usage": "usage: personad daemon-alert <conversation-id> --key <key> --title <title> [--severity warning|critical] [--source <label>] [--body <text|->] [--state <state>]\n  --body - reads the body or JSON from standard input (at most 4000 characters)\n  exit: 0 delivered / queued / replaced / deduplicated (receipt JSON printed), 1 rejected or failed, 2 usage / invalid, 4 unavailable, 130 interrupted"
+}

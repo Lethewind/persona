@@ -503,6 +503,61 @@ func TestTurningARuleOffDropsItsBookings(t *testing.T) {
 	}
 }
 
+// Turning off one rule keeps a booking and any active wait when another enabled rule still matches the meeting,
+// updating the booking's attributed rule instead of dropping it or stopping its wait.
+func TestTurningOneOverlappingRuleOffKeepsStillMatchedBookingsAndWaits(t *testing.T) {
+	t.Run("active wait", func(t *testing.T) {
+		r := newRig(t)
+		soon := base.Add(time.Hour)
+		r.setCalendar(
+			mine(occ("a_0", "", "Budget review", soon, time.Hour, "111111111")),
+			mine(occ("b_0", "", "Design", soon.Add(3*time.Hour), time.Hour, "222222222")),
+		)
+		r.p.set(func(p *fakeProvider) { p.joinState = meetingwire.MeetingJoinStateWaiting })
+		r.setRules(t, rulesOn([]string{"budget"}, meetingwire.MeetingRuleKindOrganizer, meetingwire.MeetingRuleKindTitle))
+		r.at(soon.Add(-4 * time.Minute))
+		joins := r.p.joined()
+		if len(joins) != 1 || joins[0].Event != "a_0" {
+			t.Fatalf("joins = %+v", joins)
+		}
+
+		// Disabling organizer while title ("budget") stays enabled must keep a_0's wait and drop only b_0.
+		r.setRules(t, rulesOn([]string{"budget"}, meetingwire.MeetingRuleKindTitle))
+		if slices.Contains(r.p.stops(), joins[0].JoinID) {
+			t.Fatalf("active wait for still-matched meeting was stopped: %v", r.p.stops())
+		}
+		if got := r.ruleBookings(t); slices.Contains(eventsOf(got), "b_0") {
+			t.Fatalf("unmatched booking b_0 survived: %v", eventsOf(got))
+		}
+	})
+
+	t.Run("stale view preserves booking id and reassigns rule", func(t *testing.T) {
+		r := newRig(t)
+		later := base.Add(26 * time.Hour)
+		r.setCalendar(
+			mine(occ("a_0", "", "Budget review", later, time.Hour, "111111111")),
+			mine(occ("b_0", "", "Design", later.Add(2*time.Hour), time.Hour, "222222222")),
+		)
+		r.setRules(t, rulesOn([]string{"budget"}, meetingwire.MeetingRuleKindOrganizer, meetingwire.MeetingRuleKindTitle))
+		r.at(base.Add(time.Minute))
+		before := r.ruleBookings(t)["a_0"]
+		if before.Rule != meetingwire.MeetingRuleKindOrganizer {
+			t.Fatalf("before rule = %q, want organizer", before.Rule)
+		}
+
+		// Expire the cached calendar view so SetRules cannot rely on applyRules to re-create bookings.
+		r.clock.set(base.Add(ruleViewAge + 2*time.Minute))
+		r.setRules(t, rulesOn([]string{"budget"}, meetingwire.MeetingRuleKindTitle))
+		got := r.ruleBookings(t)
+		if !slices.Equal(eventsOf(got), []string{"a_0"}) {
+			t.Fatalf("rule bookings = %v, want [a_0]", eventsOf(got))
+		}
+		if after := got["a_0"]; after.ID != before.ID || after.Rule != meetingwire.MeetingRuleKindTitle {
+			t.Fatalf("after = %+v, want same ID %s with rule title", after, before.ID)
+		}
+	})
+}
+
 // Join online meetings off, another account and an unpairing stop every rule booking; nothing of them is joined or told.
 // The rules stay the account's: back on, the same account's rules book again from the calendar; another account's
 // rules are dropped.

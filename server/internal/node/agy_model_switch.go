@@ -120,10 +120,8 @@ func (n *Node) agyCatalogFor(launcher, model string) (agyCatalogEntry, bool) {
 			}
 		}
 		if n.runtimes != nil {
-			if res, ok := launcherModelsOf(n.runtimes.launcherRuntime(name), name); ok && (res.Agent == "" || res.Agent == agyAgent) && len(res.Models) > 0 {
-				if entry, found := lookupAgyCatalogEntry(res.Models, model); found {
-					return entry, true
-				}
+			if entry, found := n.agyRuntimeCatalogLookup(name, model); found {
+				return entry, true
 			}
 		}
 	}
@@ -140,13 +138,21 @@ func (n *Node) agyCatalogFor(launcher, model string) (agyCatalogEntry, bool) {
 	}
 	agyModelCatalogCache.Unlock()
 	if n != nil && n.runtimes != nil {
-		if res, ok := launcherModelsOf(n.runtimes.launcherRuntime(agyAgent), agyAgent); ok && len(res.Models) > 0 {
-			if entry, found := lookupAgyCatalogEntry(res.Models, model); found {
-				return entry, true
-			}
-		}
+		return n.agyRuntimeCatalogLookup(agyAgent, model)
 	}
 	return agyCatalogEntry{}, false
+}
+
+func (n *Node) agyRuntimeCatalogLookup(name, model string) (agyCatalogEntry, bool) {
+	h := n.runtimes.launcherRuntime(name)
+	res, ok := launcherModelsOf(h, name)
+	if !ok || (res.Agent != "" && res.Agent != agyAgent) || len(res.Models) == 0 {
+		return agyCatalogEntry{}, false
+	}
+	if name == agyAgent && (n.isBuiltinAgyRuntime(h) || h.localAgyRuntime()) {
+		return lookupAgyCatalogEntry(agy.NormalizePaneModels(res.Models), model)
+	}
+	return lookupAgyCatalogEntry(res.Models, model)
 }
 
 // agyModelEffort extracts the trailing effort tier from a suffixed agy model ID, or "" if none.

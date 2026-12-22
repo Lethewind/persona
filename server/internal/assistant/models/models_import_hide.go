@@ -91,6 +91,11 @@ func (c *Component) ImportHideFacts(ctx context.Context, machine string, rc []Zs
 		if r.Binding.Provider != "" {
 			f.tasks = append(f.tasks, taskLauncher{label: t.Label, provider: r.Binding.Provider})
 		}
+		for _, fb := range r.FallbackList() {
+			if fb.Provider != "" && fb.Provider != r.Binding.Provider {
+				f.tasks = append(f.tasks, taskLauncher{label: t.Label, provider: fb.Provider})
+			}
+		}
 	}
 	return f, nil
 }

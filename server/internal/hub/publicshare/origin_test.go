@@ -22,7 +22,10 @@ func TestCanonicalOrigin(t *testing.T) {
 		"http://share.example.test:",
 		"http://share.example.test:70000",
 		"http://share.example.test:0",
+		"http://share.example.test:00",
 		"http://share.example.test:abc",
+		"https://share.example.test:18446744073709552059",
+		"http://share.example.test:18446744073709551696",
 		"http://share.example.test\\@evil.example",
 		"http://share.example.test with space",
 	} {
@@ -35,9 +38,14 @@ func TestCanonicalOrigin(t *testing.T) {
 		want string
 	}{
 		{raw: "https://Share.Example.Test:443", want: "https://share.example.test"},
+		{raw: "https://share.example.test:0443", want: "https://share.example.test"},
 		{raw: "http://Share.Example.Test:80", want: "http://share.example.test"},
+		{raw: "http://share.example.test:0080", want: "http://share.example.test"},
+		{raw: "https://share.example.test:08443", want: "https://share.example.test:8443"},
 		{raw: "https://[2001:DB8::1]:443", want: "https://[2001:db8::1]"},
+		{raw: "https://[2001:DB8::1]:0443", want: "https://[2001:db8::1]"},
 		{raw: "https://[2001:db8::1]:8443", want: "https://[2001:db8::1]:8443"},
+		{raw: "https://[2001:DB8::1]:08443", want: "https://[2001:db8::1]:8443"},
 	}
 	for _, tc := range cases {
 		if got := CanonicalOrigin(tc.raw); got != tc.want {
@@ -52,8 +60,19 @@ func TestMatchesOriginHost(t *testing.T) {
 	if !MatchesOriginHost(r, "https://share.example.test") {
 		t.Fatal("mixed-case default-port Host must match canonical origin")
 	}
+	if !MatchesOriginHost(r, "https://Share.Example.Test:443") {
+		t.Fatal("Host must match non-canonical equivalent origin")
+	}
 	if MatchesOriginHost(r, "https://other.example.test") {
 		t.Fatal("unrelated origin matched")
+	}
+	for _, bad := range []string{"", "share.example.test", "ftp://share.example.test", "https://share.example.test/path"} {
+		if MatchesOriginHost(r, bad) {
+			t.Fatalf("invalid or empty origin %q must not match", bad)
+		}
+	}
+	if MatchesOriginHost(nil, "https://share.example.test") {
+		t.Fatal("nil request must not match")
 	}
 }
 

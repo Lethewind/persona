@@ -153,11 +153,16 @@ func bashCommand(raw json.RawMessage) string {
 	return strings.TrimSpace(in.Command)
 }
 
-// TaskWorkspaceMode binds a named workspace grant before launcher defaults
-// are applied, including when a queued task is placed again.
+// TaskWorkspaceMode binds a named workspace or full grant before launcher defaults
+// are applied, including when a queued task is placed again. A named full is Allow all on every runtime (the launch
+// already refused it above the caller's ceiling): left to the defaults, a runtime without Allow all by default (Codex)
+// would settle the hub's default mode instead of the capability asked.
 func TaskWorkspaceMode(request string, r assistantwire.ResolvedLaunchWire, caller *string, readonly bool) string {
 	if readonly || IsPlanCapability(request) || ExplicitCallerPermission(caller) {
 		return ""
+	}
+	if strings.EqualFold(strings.TrimSpace(request), "full") && r.Capability != "readonly" {
+		return proto.ModeBypass
 	}
 	named := strings.EqualFold(strings.TrimSpace(request), "workspace")
 	// Configured modes already flow through TaskDefault. They must not
@@ -168,7 +173,7 @@ func TaskWorkspaceMode(request string, r assistantwire.ResolvedLaunchWire, calle
 	if r.LegacyMode == "plan" || r.Capability == "readonly" {
 		return "plan"
 	}
-	if r.Runtime == "claude" {
+	if r.Runtime == "claude" || r.Runtime == "agy" { // both take accept-edits explicitly (agy: --mode accept-edits)
 		return "acceptEdits"
 	}
 	switch r.LegacyMode {

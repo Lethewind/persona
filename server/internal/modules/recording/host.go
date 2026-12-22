@@ -90,8 +90,8 @@ type SettingsPort interface {
 
 // NotifyPort is pushes and channels.
 type NotifyPort interface {
-	Notify(ctx context.Context, n assistantwire.Notification) error
-	NoteCard(ctx context.Context, source string, n assistantwire.Notification)
+	Notify(ctx context.Context, n assistantwire.Notification) (assistantwire.NotifyResult, error)
+	NoteCard(ctx context.Context, source string, n assistantwire.Notification, result assistantwire.NotifyResult)
 	ChannelsPushed(machine, session, title, body string)
 	FeishuPushKeyed(ctx context.Context, machine, session, title, body, key string) error
 	ChannelPushTo(ctx context.Context, machine, session, title, body, ref string, took func(id string) bool) (map[string]error, error)
@@ -193,8 +193,8 @@ func (s *Recordings) meetingPolicy(ctx context.Context) recordingwire.MeetingPol
 // store is the manager's settings rows (the narrow SettingsPort; nil store: none written, none read).
 func (s *Recordings) store() SettingsPort { return s.h }
 
-func (s *Recordings) noteCard(ctx context.Context, source string, n Notification) {
-	s.h.NoteCard(ctx, source, n)
+func (s *Recordings) noteCard(ctx context.Context, source string, n Notification, result assistantwire.NotifyResult) {
+	s.h.NoteCard(ctx, source, n, result)
 }
 func (s *Recordings) channelsPushed(machine, session, title, body string) {
 	s.h.ChannelsPushed(machine, session, title, body)

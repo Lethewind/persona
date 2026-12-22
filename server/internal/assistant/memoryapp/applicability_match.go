@@ -352,7 +352,7 @@ func (s Scene) Applicable(e proto.AssistantEntry, strict, check bool, place [4]s
 		return true
 	}
 	if strict || s.params.Space != "" || len(s.params.Projects) > 0 {
-		if !located(e.Where, place, main, s.params.Projects, strict) {
+		if !located(e.Where, place, main, s.params.Projects, strict && !s.taskContext) {
 			return false
 		}
 		return !check || whoAllows(e.Who, role) && whenAllows(e.When, now, closed)

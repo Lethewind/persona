@@ -24,13 +24,9 @@ const (
 	leaderDecisionsMaxCount = 12
 )
 
-// withLeaderMemory appends a leader conversation's bound-project extension memory and active scoped user decisions
+// withLeaderMemoryWith appends a leader conversation's bound-project extension memory and active scoped user decisions
 // to its snapshot. Because the node sends full snapshot sections on start, resume, and after compaction (and only
 // changed sections between turns), leaders deterministically receive these blocks without restarting their process.
-func (s *Service) withLeaderMemory(ctx context.Context, machine, session, snapshot string) string {
-	return s.withLeaderMemoryWith(ctx, machine, session, snapshot, nil)
-}
-
 func (s *Service) withLeaderMemoryWith(ctx context.Context, machine, session, snapshot string, dedup *memrecall.TurnDedup) string {
 	if !s.supervisionRoleOf(ctx, session).IsLeader() {
 		return snapshot
@@ -81,13 +77,18 @@ func (s *Service) leaderProjectMemoryEntriesWith(ctx context.Context, machine, s
 	s.checkMemoryApplicability(ctx, &f, session, "leader", slug)
 	left := leaderProjectMemoryMax
 	seenNorm := map[string]bool{}
+	b := s.cachedExtensionMemoryBatch(ctx)
+	checkDedup := dedup
+	if checkDedup == nil {
+		checkDedup = s.standingTurnDedup(ctx, machine, session, b)
+	}
 	addLine := func(source, raw string, whole ...bool) bool {
 		line := oneLine(prompts.ContextBody(raw))
 		if line == "" || left <= 0 {
 			return false
 		}
 		norm := normalizeMemoryLine(line)
-		if norm == "" || seenNorm[norm] {
+		if norm == "" || seenNorm[norm] || checkDedup.Has("", norm) {
 			return false
 		}
 		if len(line) > left {
@@ -118,7 +119,7 @@ func (s *Service) leaderProjectMemoryEntriesWith(ctx context.Context, machine, s
 					continue
 				}
 				if addLine(src, ln) {
-					dedup.Add("", normalizeMemoryLine(ln))
+					checkDedup.Add("", normalizeMemoryLine(ln))
 				}
 				if left == 0 {
 					return name, entries
@@ -128,13 +129,8 @@ func (s *Service) leaderProjectMemoryEntriesWith(ctx context.Context, machine, s
 	}
 
 	// 2. memory_sources entries bound to this project via unified memrecall.EntryProjectMatch.
-	b := s.cachedExtensionMemoryBatch(ctx)
 	if len(b.Entries) == 0 || left <= 0 {
 		return name, entries
-	}
-	checkDedup := dedup
-	if checkDedup == nil {
-		checkDedup = s.standingTurnDedup(ctx, machine, session, b)
 	}
 	visible := s.nonSensitiveExtensionEntries(ctx, session, b, f)
 	for _, entry := range memoryapp.ProjectHits(visible, slug, name, checkDedup, normalizeMemoryLine) {
@@ -144,7 +140,7 @@ func (s *Service) leaderProjectMemoryEntriesWith(ctx context.Context, machine, s
 			text += entry.Provenance(f.MemoryPlace, f.MemoryMain, f.MemoryLang)
 		}
 		if addLine("project/"+slug+"/memory/"+entry.ID(), text, f.MemoryCheck) {
-			dedup.Add(string(e.ID), normalizeMemoryLine(e.Text))
+			checkDedup.Add(string(e.ID), normalizeMemoryLine(e.Text))
 			delivered = append(delivered, proto.AssistantEntry{ID: e.ID, MemoryExtension: e.MemoryExtension})
 		}
 		if left == 0 {

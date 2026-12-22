@@ -99,6 +99,8 @@ func (b Borrow) Args(ctx context.Context, tools []proto.Tool) []proto.Tool {
 }
 
 type readArgs struct {
+	Segment      string `json:"segment"`
+	Query        string `json:"query"`
 	Space        string `json:"borrow_space"`
 	ID           string `json:"id"`
 	Turns        int    `json:"turns"`
@@ -117,6 +119,9 @@ func (b Borrow) Read(ctx context.Context, self string, args json.RawMessage) (te
 		return "", false, nil
 	}
 	space := strings.ToLower(strings.TrimSpace(a.Space))
+	if space != "" && (a.Segment != "" || a.Query != "") {
+		return "", true, errors.New("borrow_space only supports recent turns, without segment or query")
+	}
 	if space == "" || !spaceRe.MatchString(space) || !b.host.Enabled(ctx) {
 		return "", false, nil
 	}

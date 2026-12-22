@@ -147,6 +147,8 @@ test('Wave 16 UI wiring: bottom-docked toasts, Inbox /retry, keep_seen_unread, C
   const inboxModelSrc = readFileSync(new URL('../entry/src/main/ets/models/InboxWorkspace.ets', import.meta.url), 'utf8');
   const inboxPageSrc = readFileSync(new URL('../entry/src/main/ets/components/InboxWorkspacePage.ets', import.meta.url), 'utf8');
   const clientModelSrc = readFileSync(new URL('../entry/src/main/ets/models/ClientModel.ets', import.meta.url), 'utf8');
+  const connectionSrc = readFileSync(new URL('../entry/src/main/ets/models/ClientConnectionController.ets', import.meta.url), 'utf8');
+  const storeSrc = readFileSync(new URL('../entry/src/main/ets/models/ClientSessionStore.ets', import.meta.url), 'utf8');
   const settingsSrc = readFileSync(new URL('../entry/src/main/ets/components/SettingsPage.ets', import.meta.url), 'utf8');
   const sessionWsSrc = readFileSync(new URL('../entry/src/main/ets/models/SessionWorkspace.ets', import.meta.url), 'utf8');
   const sessionToolsSrc = readFileSync(new URL('../entry/src/main/ets/components/SessionTools.ets', import.meta.url), 'utf8');
@@ -157,15 +159,16 @@ test('Wave 16 UI wiring: bottom-docked toasts, Inbox /retry, keep_seen_unread, C
   assert.match(toastSrc, /@Param dockedBottom:\s*boolean\s*=\s*false/);
   assert.match(indexSrc, /isWide:\s*this\.wide\(\)/);
   assert.match(overlayHostSrc, /dockedBottom:\s*!this\.isWide/);
-  assert.match(indexSrc, /toastBottomOffset:\s*this\.toastBottomOffset\(\)/);
+  assert.match(indexSrc, /toastBottomOffset:\s*this\.overlayToastBottom\(\)/);
+  assert.match(indexSrc, /private overlayToastBottom\(\): number \{\s*try \{ return toastBottomOffset\(this\.getUIContext\(\), this\.environment, this\.phoneBottomBarRoom\(\)\)/);
   assert.match(overlayHostSrc, /bottomOffset:\s*this\.toastBottomOffset/);
   assert.match(routeStateSrc, /if \(keyboardVp > 0\) return 16;/);
-  assert.match(indexSrc, /windowHeightPx - this\.environment\.safeBottomPx/);
+  assert.match(readFileSync(new URL('../entry/src/main/ets/components/ShellBannerOverlayHost.ets', import.meta.url), 'utf8'), /windowHeightPx - environment\.safeBottomPx/);
 
   const topicsSrc = readFileSync(new URL('../entry/src/main/ets/components/ConversationTopicsSection.ets', import.meta.url), 'utf8');
   assert.match(topicsSrc, /SheetKeyboardAvoidMode\.RESIZE_ONLY/);
   assert.match(topicsSrc, /id\('overview\.topics\.empty'\)/);
-  assert.match(clientModelSrc, /conversationTopicsStore\.reconnect\(this\)/);
+  assert.match(connectionSrc, /conversationTopicsStore\.reconnect\(this\.model\)/);
 
   assert.match(inboxModelSrc, /retryInboxItem\(/);
   assert.match(inboxModelSrc, /this\.targetActionPath\(row,\s*'retry'\)/);
@@ -173,7 +176,7 @@ test('Wave 16 UI wiring: bottom-docked toasts, Inbox /retry, keep_seen_unread, C
   assert.match(inboxPageSrc, /id\('inbox\.handling\.retry'\)/);
 
   assert.match(clientModelSrc, /setKeepSeenUnread\(/);
-  assert.match(clientModelSrc, /keep_seen_unread/);
+  assert.match(storeSrc, /keep_seen_unread/);
   assert.match(settingsSrc, /id\('appearance\.keep-seen-unread'\)/);
 
   assert.match(sessionWsSrc, /buildTerminalSubscribePayload\(/);

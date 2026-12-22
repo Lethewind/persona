@@ -32,7 +32,7 @@ func (s *Service) feishuInteractionDone(ix proto.Interaction, how string) {
 
 // postInteractionCard posts ix's card whatever the switches say.
 func (s *Service) postInteractionCard(ctx context.Context, ix proto.Interaction) {
-	s.larkModule().AskPost(ctx, ix)
+	_ = s.larkModule().AskPost(ctx, ix)
 }
 
 // feishuDetach: the cards ids are about to end because their node went away.

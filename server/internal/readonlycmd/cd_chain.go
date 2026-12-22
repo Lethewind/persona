@@ -99,14 +99,6 @@ func (policy scope) resolveCD(w []string, physCwd, logicCwd string) (string, str
 		// deny_shell_syntax before reaching this propagator.
 		return "", "", Verdict{Code: "deny_cd_chain", Subject: "cd"}
 	}
-	if !cdOperandCDPATHProvable(dir) {
-		// A bare relative operand (e.g. `sub`, `links/x`, `sub/..`) is resolved
-		// by bash against the caller's CDPATH before the current directory. The
-		// hook cannot observe or pin the interactive shell's CDPATH, so a same
-		// named tree elsewhere could be entered. Require a provable form and point
-		// the guidance at `./sub`.
-		return "", "", Verdict{Code: "deny_cd_chain", Subject: "cd"}
-	}
 
 	// Physical-first interpretation (symlinks resolved before ".."). This is
 	// also the path gate every other segment and `git -C` use.
@@ -190,21 +182,6 @@ func conditionalCDFollowedByStatement(groups [][]string) bool {
 		}
 	}
 	return false
-}
-
-// cdOperandCDPATHProvable reports whether a literal cd operand is independent
-// of the caller's CDPATH lookup. Bash consults CDPATH for any relative operand
-// that is not exactly "." / ".." and does not start with "./" or "../"; an
-// absolute operand bypasses CDPATH entirely. This mirrors the same gate used
-// by the Lark literal-directory normalizer.
-func cdOperandCDPATHProvable(dir string) bool {
-	if filepath.IsAbs(dir) {
-		return true
-	}
-	if dir == "." || dir == ".." {
-		return true
-	}
-	return strings.HasPrefix(dir, "./") || strings.HasPrefix(dir, "../")
 }
 
 // parseLiteralCD accepts only a single literal cd directory with the supported

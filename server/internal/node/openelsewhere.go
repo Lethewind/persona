@@ -306,10 +306,10 @@ func desktopEntrypoint(entrypoint string) bool {
 	return strings.HasPrefix(entrypoint, "claude-desktop")
 }
 
-// openElsewhereRefusal is the refusal for a resume of a session open in another client, nil when none has it open.
-// Its words name no device: the send may have come from the phone, the web or a computer.
-func (n *Node) openElsewhereRefusal(id string) error {
-	pid, where, ok := n.claudeOpenElsewhere(id)
+// openElsewhereRefusal is the refusal for a resume of a session open in another client, nil when none has it open,
+// passing over the processes in excludePids (claudeOpenElsewhereExcept). Its words name no device.
+func (n *Node) openElsewhereRefusal(id string, excludePids ...int) error {
+	pid, where, ok := n.claudeOpenElsewhereExcept(id, excludePids...)
 	if !ok {
 		return nil
 	}

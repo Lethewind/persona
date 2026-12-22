@@ -3,6 +3,8 @@ package meetingsessionapp
 import (
 	"context"
 	"fmt"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -89,6 +91,24 @@ func (s *Service) machineKey(machine, session string) string {
 	return s.canonicalMachine(machine) + "/" + session
 }
 
+// canonicalEntryKey derives the current canonical "<machine>/<session>" key for a stored map entry. It splits the
+// existing map key first so multi-hop absorptions advance from the key's current machine id, falling back to the row's
+// MachineID and SessionID when the key has no separator or an empty component.
+func (s *Service) canonicalEntryKey(key, machine, session string) string {
+	if km, ks, ok := strings.Cut(key, "/"); ok {
+		if km != "" {
+			machine = km
+		}
+		if ks != "" {
+			session = ks
+		}
+	}
+	if machine == "" && session == "" {
+		return key
+	}
+	return s.machineKey(machine, session)
+}
+
 // loadTurnsLocked reads the turn book once and sweeps it at the current clock. The mutex is held.
 func (s *Service) loadTurnsLocked(ctx context.Context) error {
 	if !s.turnsLoaded {
@@ -163,9 +183,14 @@ func decodeJustMe(rec meetingsessionwire.JustMeRecord) (meetingsession.JustMe, m
 	return outcome.Unpack(meetingsessionadapt.JustMeFromRecord(rec))
 }
 
-// sweepTurnsLocked applies the pure expiry rule to every turn. The mutex is held.
+// sweepTurnsLocked applies the pure expiry rule to every turn and re-keys entries whose machine was absorbed. The
+// mutex is held.
 func (s *Service) sweepTurnsLocked(now instant.Instant) {
 	for key, rec := range s.turns {
+		if rec == nil {
+			delete(s.turns, key)
+			continue
+		}
 		turn, fail := decodeTurn(*rec)
 		if fail != nil {
 			continue // a row the core rejects is left untouched rather than silently dropped
@@ -179,17 +204,73 @@ func (s *Service) sweepTurnsLocked(now instant.Instant) {
 			s.turns[key] = &row
 		}
 	}
+	s.rekeyTurnsLocked()
 }
 
-// sweepJustMeLocked applies the pure Just me expiry rule. The mutex is held.
+// rekeyTurnsLocked moves turn entries whose stored map key uses an absorbed machine id to their current canonical key.
+// Collisions deterministically keep the entry with the newer SentAt. The mutex is held.
+func (s *Service) rekeyTurnsLocked() {
+	var stale []string
+	for key, rec := range s.turns {
+		if rec == nil {
+			delete(s.turns, key)
+			continue
+		}
+		if s.canonicalEntryKey(key, string(rec.MachineID), string(rec.SessionID)) != key {
+			stale = append(stale, key)
+		}
+	}
+	slices.Sort(stale)
+	for _, oldKey := range stale {
+		rec := s.turns[oldKey]
+		delete(s.turns, oldKey)
+		canonKey := s.canonicalEntryKey(oldKey, string(rec.MachineID), string(rec.SessionID))
+		if existing := s.turns[canonKey]; existing == nil || rec.SentAt.After(existing.SentAt) {
+			s.turns[canonKey] = rec
+		}
+	}
+}
+
+// sweepJustMeLocked applies the pure Just me expiry rule and re-keys entries whose machine was absorbed. The mutex is
+// held.
 func (s *Service) sweepJustMeLocked(now instant.Instant) {
 	for key, rec := range s.justMe {
+		if rec == nil {
+			delete(s.justMe, key)
+			continue
+		}
 		mark, fail := decodeJustMe(*rec)
 		if fail != nil {
 			continue
 		}
 		if meetingsession.JustMeSweep(mark, now).IsDrop() {
 			delete(s.justMe, key)
+		}
+	}
+	s.rekeyJustMeLocked()
+}
+
+// rekeyJustMeLocked moves Just-me entries whose stored map key uses an absorbed machine id to their current canonical
+// key, preserving pointer identity for active undo closures. Collisions deterministically keep the entry with the newer
+// SentAt. The mutex is held.
+func (s *Service) rekeyJustMeLocked() {
+	var stale []string
+	for key, rec := range s.justMe {
+		if rec == nil {
+			delete(s.justMe, key)
+			continue
+		}
+		if s.canonicalEntryKey(key, string(rec.MachineID), string(rec.SessionID)) != key {
+			stale = append(stale, key)
+		}
+	}
+	slices.Sort(stale)
+	for _, oldKey := range stale {
+		rec := s.justMe[oldKey]
+		delete(s.justMe, oldKey)
+		canonKey := s.canonicalEntryKey(oldKey, string(rec.MachineID), string(rec.SessionID))
+		if existing := s.justMe[canonKey]; existing == nil || rec.SentAt.After(existing.SentAt) {
+			s.justMe[canonKey] = rec
 		}
 	}
 }

@@ -1,11 +1,13 @@
 package assistant
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"slices"
 
+	"github.com/nwverse/persona/server/internal/assistant/rolepipeline"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -132,8 +134,12 @@ func ownerAnswerSendableAgents(ctx context.Context, live []proto.Session, last p
 func (s *Service) ownerAnswerResumeCandidate(ctx context.Context, t Todo) (proto.Session, bool) {
 	links := slices.Clone(t.Agents)
 	slices.SortFunc(links, func(a, b TodoAgent) int { return b.LinkedAt.Compare(a.LinkedAt) })
+	pipeline, err := s.loadRolePipeline(ctx, t.ID)
+	if err != nil {
+		s.logf("task %s: owner answer resume pipeline lookup: %v", t.ID, err)
+	}
 	for _, a := range links {
-		if a.DismissedAt != nil {
+		if a.DismissedAt != nil || a.ReleasedAt != nil && rolepipeline.IsReleasedReadonlyStageCandidate(pipeline, a.MachineID, a.SessionID) {
 			continue
 		}
 		c, _, ok := s.resolveTaskSession(ctx, a.MachineID, a.SessionID)
@@ -141,12 +147,8 @@ func (s *Service) ownerAnswerResumeCandidate(ctx context.Context, t Todo) (proto
 			continue
 		}
 		c.MachineID, c.SessionID = a.MachineID, a.SessionID
-		if c.Cwd == "" {
-			c.Cwd = a.Cwd
-		}
-		if c.Agent == "" {
-			c.Agent = a.Agent
-		}
+		c.Cwd = cmp.Or(c.Cwd, a.Cwd)
+		c.Agent = cmp.Or(c.Agent, a.Agent)
 		return c, true
 	}
 	return proto.Session{}, false

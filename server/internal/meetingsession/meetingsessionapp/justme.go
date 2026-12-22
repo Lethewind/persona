@@ -16,13 +16,25 @@ func (s *Service) JustMeSent(machine, session string) {
 	s.JustMeMark(machine, session)
 }
 
-// JustMeMark marks the provisional Just me turn and returns an undo that restores the previous mark (or removes this
-// one) when the send did not deliver and the turn never started. A failed read yields a no-op undo, as before.
+// JustMeMark is the legacy fire-and-forget entry. New failure-aware callers should use JustMeMarkE so a read or write
+// failure can refuse the send instead of proceeding without a reliable private-turn mark.
 func (s *Service) JustMeMark(machine, session string) func() {
+	rollback, _ := s.JustMeMarkE(machine, session)
+	if rollback == nil {
+		return func() {}
+	}
+	return rollback
+}
+
+// JustMeMarkE marks the provisional Just me turn and returns an undo that restores the previous mark (or removes this
+// one) when the send did not deliver and the turn never started. A read failure returns no undo and the error. A save
+// failure returns both the rollback and the error: the conservative in-memory mark stays installed for a caller that
+// cannot refuse the send, while the bridge refuses to start a send whose mark was not persisted.
+func (s *Service) JustMeMarkE(machine, session string) (func(), error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.loadJustMeLocked(context.Background()); err != nil {
-		return func() {}
+		return nil, err
 	}
 	key := s.machineKey(machine, session)
 	var previous *meetingsessionwire.JustMeRecord
@@ -36,23 +48,39 @@ func (s *Service) JustMeMark(machine, session string) func() {
 		SentAt:    s.clock.Now(),
 	}
 	s.justMe[key] = mark
-	s.saveJustMeLocked()
-	return func() {
+	rollback := func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		if err := s.loadJustMeLocked(context.Background()); err != nil {
 			return
 		}
-		if s.justMe[key] != mark || mark.Started {
+		curKey := s.machineKey(machine, session)
+		if s.justMe[curKey] != mark || mark.Started {
 			return
 		}
 		if previous != nil {
-			s.justMe[key] = previous
+			s.justMe[curKey] = previous
 		} else {
-			delete(s.justMe, key)
+			delete(s.justMe, curKey)
 		}
 		s.saveJustMeLocked()
 	}
+	return rollback, s.saveJustMeMarkE()
+}
+
+// saveJustMeMarkE persists the current Just me book and reports the failure to the caller as well as the service's
+// diagnostic hook. The mutex is held.
+func (s *Service) saveJustMeMarkE() error {
+	if s.store == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), saveTimeout)
+	defer cancel()
+	if err := s.store.PutSetting(ctx, JustMeKey, s.justMe); err != nil {
+		s.reportSaveError(err)
+		return err
+	}
+	return nil
 }
 
 // JustMeStarted records a Just me session seen working. newTurn marks a turn after a stop; woken marks one started by

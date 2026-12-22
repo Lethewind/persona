@@ -123,9 +123,22 @@ def strings(directory):
     return found
 
 
+def _string_placeholders(text):
+    found, seq = set(), 0
+    for spec in PLACEHOLDER.findall(text):
+        if spec == '%%':
+            continue
+        if '$' in spec:
+            found.add(spec)
+        else:
+            seq += 1
+            found.add(f'%{seq}${spec[1:]}')
+    return found
+
+
 def placeholders(value):
     texts = value.values() if isinstance(value, dict) else value if isinstance(value, list) else [value]
-    return sorted({p for text in texts for p in PLACEHOLDER.findall(text) if p != '%%'})
+    return sorted({spec for text in texts for spec in _string_placeholders(text)})
 
 
 def resource_problems(module, root=ANDROID):

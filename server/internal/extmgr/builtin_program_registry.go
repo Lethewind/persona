@@ -74,14 +74,49 @@ func (h *Manager) nodeAdvertisesBuiltin(m *Machine, programID string) bool {
 	return slices.Contains(programs, programID)
 }
 
+// builtinProgramSupportsOS reports whether goos is an eligible platform for programID according to its registered
+// extension manifest's machine-picker schema (node.machines -> x-os). When no extension registry or OS declaration is
+// present (such as unit tests without started extensions or legacy manifests), it falls back to darwin-only so
+// single-platform built-ins never match unsupported machines by accident.
+func (h *Manager) builtinProgramSupportsOS(programID, goos string) bool {
+	if h.extensions != nil {
+		h.extensions.mu.Lock()
+		reg := h.extensions.reg
+		h.extensions.mu.Unlock()
+		if reg != nil {
+			if p := reg.Snapshot(programID); p != nil && p.Schema != nil && p.Manifest != nil && p.Manifest.Node != nil {
+				fieldName := p.Manifest.Node.Machines
+				for _, f := range p.Schema.Fields {
+					if f.Name != fieldName {
+						continue
+					}
+					var allowed []string
+					if f.Items != nil && len(f.Items.OS) > 0 {
+						allowed = f.Items.OS
+					} else if len(f.OS) > 0 {
+						allowed = f.OS
+					}
+					if len(allowed) > 0 {
+						return slices.Contains(allowed, goos)
+					}
+					break
+				}
+			}
+		}
+	}
+	return goos == "darwin"
+}
+
 // builtinProgramAvailableOnConfigured reports whether one of the configured machine ids can serve programID. The
-// assistant tool surface is hub-global, so one capable or not-yet-known Mac keeps the tools; the surface is hidden
-// only when every machine that could be a Mac is a confirmed trimmed node that omits the program.
+// assistant tool surface is hub-global, so one capable or not-yet-known machine on a supported platform keeps the
+// tools; the surface is hidden only when every configured machine on a supported platform is a confirmed trimmed node
+// that omits the program.
 //
 // A configured machine whose record is missing or whose node.info / OS has not arrived (a hub restart with an offline
-// Mac) gives no evidence it lacks the program, so it is treated as available rather than as a trim. A known
-// non-Darwin machine cannot run the Mac program and is ignored. A known Darwin Mac with an empty list is judged by
-// the modern marker: legacy unknown keeps availability, a modern authoritative empty list trims it.
+// machine) gives no evidence it lacks the program, so it is treated as available rather than as a trim. A known
+// machine whose OS is not among the program's supported platforms (declared on its extension manifest) is ignored. A
+// known supported-platform machine with an empty list is judged by the modern marker: legacy unknown keeps
+// availability, a modern authoritative empty list trims it.
 func (h *Manager) builtinProgramAvailableOnConfigured(programID string, machineIDs []string) bool {
 	for _, id := range machineIDs {
 		m := h.machineByID(id)
@@ -98,19 +133,19 @@ func (h *Manager) builtinProgramAvailableOnConfigured(programID string, machineI
 			// node.info has not been reported yet (e.g. after a restart): capability unknown.
 			return true
 		}
-		if goos != "darwin" {
+		if !h.builtinProgramSupportsOS(programID, goos) {
 			continue
 		}
 		if len(programs) == 0 {
 			if !modern {
 				return true // legacy node: the empty list means unknown
 			}
-			continue // modern trimmed Mac: authoritative absence; check the next machine
+			continue // modern trimmed node: authoritative absence; check the next machine
 		}
 		if slices.Contains(programs, programID) {
 			return true
 		}
-		// Known Mac with a non-empty list omitting the program: trimmed; keep checking other machines.
+		// Known supported-platform machine with a non-empty list omitting the program: trimmed; keep checking other machines.
 	}
 	return false
 }

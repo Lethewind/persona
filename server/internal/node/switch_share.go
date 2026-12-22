@@ -3,6 +3,8 @@ package node
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"sync"
 
@@ -41,6 +43,9 @@ type switchShare struct {
 	pending      map[string]proto.PendingSwitch
 	queuedModels map[string]*queuedModel // model picks of sessions without a state record
 	modelRetries map[string]queuedModelRetry
+	// late: the switches to Codex whose thread is looked for still (watchLateCodex), the latest last: listed and kept as
+	// under way meanwhile (decorateIn, listed, keep), as that thread may yet take the conversation.
+	late []*lateSwitch
 	// marked: the sessions a message has taken a switch up for, from before its checks until it ends (how many).
 	marked map[string]int
 	// flights: the switches past their checks, from just before the quit until they end: the row listed meanwhile, and
@@ -62,8 +67,15 @@ type switchShare struct {
 	delivering bool
 }
 
+// lateSwitch: its session's row, its stretch's id in the thread's history (an Antigravity pane's names its conversation).
+type lateSwitch struct {
+	row proto.Session
+	leg string
+}
+
 type switchFlight struct {
 	row  proto.Session
+	leg  string // its stretch's id in the history of the session it starts, once known (carrying)
 	done chan struct{}
 	// unlisted: the parked session a switch to the other engine resumes (hold), waited for and kept from restarting as
 	// a session switching is, but no row of its own: the switch's session is the conversation's row meanwhile.
@@ -87,6 +99,31 @@ func (s *switchShare) pendingOf(id string) *proto.PendingSwitch {
 		return &ps
 	}
 	return nil
+}
+
+// lateOf is session id's switch whose thread is looked for still (late), nil when none.
+func (s *switchShare) lateOf(id string) *proto.PendingSwitch {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, l := range slices.Backward(s.late) {
+		if l.row.SessionID == id && l.row.PendingSwitchValue() != nil {
+			return new(*l.row.PendingSwitchValue())
+		}
+	}
+	return nil
+}
+
+// looking keeps row's switch, its stretch leg, as looked for late until done is called.
+func (s *switchShare) looking(row proto.Session, leg string) (done func()) {
+	l := &lateSwitch{row, leg}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.late = append(s.late, l)
+	return func() {
+		s.mu.Lock()
+		s.late = slices.DeleteFunc(s.late, func(v *lateSwitch) bool { return v == l })
+		s.mu.Unlock()
+	}
 }
 
 // setPending keeps ps as session id's switch here (nil: none).
@@ -132,6 +169,15 @@ func (s *switchShare) begin(id string, row proto.Session) bool {
 	}
 	s.flights[id] = &switchFlight{row: row, done: make(chan struct{})}
 	return true
+}
+
+// carrying names leg as the stretch session id's switch under way leaves in the history of the session it starts.
+func (s *switchShare) carrying(id, leg string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if f := s.flights[id]; f != nil {
+		f.leg = leg
+	}
 }
 
 // hold registers session id as taken up by a switch under way (the conversation's earlier session that a switch to the
@@ -223,7 +269,8 @@ func (s *switchShare) wait(ctx context.Context, id string) error {
 	}
 }
 
-// listed are the rows of the switches under way that the list has not seen (the agent is quit, its new one not up).
+// listed are the rows of the switches under way that the list has not seen (the agent is quit, its new one not up, or
+// its thread looked for late).
 func (s *switchShare) listed(seen map[string]bool) []proto.Session {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -233,21 +280,30 @@ func (s *switchShare) listed(seen map[string]bool) []proto.Session {
 			out = append(out, f.row)
 		}
 	}
+	for _, l := range slices.Backward(s.late) { // a session's latest
+		if id := l.row.SessionID; !seen[id] && s.flights[id] == nil {
+			out, seen[id] = append(out, l.row), true
+		}
+	}
 	sort.Slice(out, func(i, j int) bool { return out[i].SessionID < out[j].SessionID })
 	return out
 }
 
-// keep takes the record v of session id that Node from could not send its hub, when a switch of it is under way, or
-// v is the record of the session a switch to the other engine starts (written by the switch, which outlived from's
-// connection): for the Node whose state has loaded now, after what it is being given already, or held until one has.
-// A record its own Node could not send is held for the next one: that Node's connection has gone too, and it takes no
-// more. false: not a switch's, not taken.
+// keep takes the record v of session id that Node from could not send its hub, when a switch of it is under way or
+// its thread looked for late, or v is the record of the session a switch to the other engine starts or of the stretch
+// it leaves (an Antigravity pane's conversation; written by the switch, or its look for a late thread, which outlived
+// from's connection): for the Node whose state has loaded now,
+// after what it is being given already, or held until one has. A record its own Node could not send is held for the
+// next one: that Node's connection has gone too, and it takes no more. false: not a switch's, not taken.
 func (s *switchShare) keep(from *Node, id string, v sessionState) bool {
 	s.mu.Lock()
 	// A switch to the other engine (engine_switch.go) writes the record of the session it starts too, under another id:
 	// that record names the switch's session as the stretch it continues.
-	carried := len(v.EngineHistory) > 0 && s.flights[v.EngineHistory[len(v.EngineHistory)-1].SessionID] != nil
-	if s.flights[id] == nil && !carried {
+	var leg string
+	if k := len(v.EngineHistory); k > 0 {
+		leg = v.EngineHistory[k-1].SessionID
+	}
+	if !s.carries(id) && !s.carries(leg) {
 		s.mu.Unlock()
 		return false
 	}
@@ -265,6 +321,12 @@ func (s *switchShare) keep(from *Node, id string, v sessionState) bool {
 		s.drain()
 	}
 	return true
+}
+
+// carries: id is the session of a switch under way or whose thread is looked for late, or its stretch's (s.mu held).
+func (s *switchShare) carries(id string) bool {
+	return id != "" && (s.flights[id] != nil || slices.ContainsFunc(slices.Collect(maps.Values(s.flights)), func(f *switchFlight) bool { return f.leg == id }) ||
+		slices.ContainsFunc(s.late, func(l *lateSwitch) bool { return l.row.SessionID == id || l.leg == id }))
 }
 
 // receive makes n, whose state has loaded, the Node that takes the records switches write from now on, and gives it

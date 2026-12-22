@@ -65,8 +65,7 @@ func (h *Hub) inboxRoutesRelayed(api *http.ServeMux) {
 					return
 				}
 				r = withManager(r, id)
-				if h.busConnOf(id) == nil {
-					writeErrCode(w, http.StatusServiceUnavailable, assistantwire.CodeAssistantOffline, errAssistantOffline)
+				if !h.requireBusConn(w, r, id) {
 					return
 				}
 				receipt(w, r)
@@ -86,8 +85,7 @@ func (h *Hub) inboxRoutesRelayed(api *http.ServeMux) {
 				if !ok {
 					return
 				}
-				if h.busConnOf(id) == nil {
-					writeErrCode(w, http.StatusServiceUnavailable, assistantwire.CodeAssistantOffline, errAssistantOffline)
+				if !h.requireBusConn(w, r, id) {
 					return
 				}
 				h.forwardSend(w, r, id)
@@ -114,8 +112,7 @@ func (h *Hub) inboxRoutesRelayed(api *http.ServeMux) {
 					return
 				}
 				r = withManager(r, id)
-				if h.busConnOf(id) == nil {
-					writeErrCode(w, http.StatusServiceUnavailable, assistantwire.CodeAssistantOffline, errAssistantOffline)
+				if !h.requireBusConn(w, r, id) {
 					return
 				}
 				if !h.handoffImagesAllowed(w, r, id) {

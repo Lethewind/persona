@@ -164,3 +164,99 @@ test('cardOf skips malformed question and option entries and answerOf rejects ar
   assert.equal(answerOf({ kind: 'question', event: { id: 'q-bad' } }, { answers: ['cn-beijing'] }), undefined)
 })
 
+test('pendingAsks keeps asks emitted after an earlier pause or interrupt and ignores non-blocking thread idle', () => {
+  const ask1 = { id: 't1', type: 'agent.tool_use', name: 'bash', input: { command: 'echo 1' }, evaluated_permission: 'ask' }
+  const ask2 = { id: 't2', type: 'agent.tool_use', name: 'bash', input: { command: 'echo 2' }, evaluated_permission: 'ask' }
+
+  // After turn 1 ended, a new ask in turn 2 must be visible before turn 2's status_idle arrives.
+  const afterEndTurn = [
+    ask1,
+    { type: 'session.status_idle', stop_reason: { type: 'end_turn' } },
+    { type: 'user.message', content: [{ type: 'text', text: 'next' }] },
+    { type: 'session.status_running' },
+    ask2,
+  ]
+  assert.deepEqual(pendingAsks(afterEndTurn, TOOLS).map((a) => a.event.id), ['t2'])
+
+  // After an interrupt drops ask1, a later turn's ask2 must not be suppressed by the older interrupt.
+  const afterInterrupt = [
+    ask1,
+    { type: 'user.interrupt' },
+    { type: 'user.message', content: [{ type: 'text', text: 'retry' }] },
+    { type: 'session.status_running' },
+    ask2,
+  ]
+  assert.deepEqual(pendingAsks(afterInterrupt, TOOLS).map((a) => a.event.id), ['t2'])
+
+  // After ask1 was paused and answered, a new ask2 in the resumed turn must not be hidden by turn 1's requires_action list.
+  const afterPreviousPause = [
+    ask1,
+    { type: 'session.status_idle', stop_reason: { type: 'requires_action', event_ids: ['t1'] } },
+    { type: 'user.tool_confirmation', tool_use_id: 't1', result: 'allow' },
+    { type: 'session.status_running' },
+    ask2,
+  ]
+  assert.deepEqual(pendingAsks(afterPreviousPause, TOOLS).map((a) => a.event.id), ['t2'])
+
+  // A sub-thread ending with end_turn must not hide an earlier session-level end_turn or resurrect stale asks.
+  const afterThreadIdle = [
+    ask1,
+    { type: 'session.status_idle', stop_reason: { type: 'end_turn' } },
+    { type: 'session.thread_status_idle', stop_reason: { type: 'end_turn' } },
+  ]
+  assert.deepEqual(pendingAsks(afterThreadIdle, TOOLS), [])
+})
+
+test('logStatus transitions requires_action from waiting to working once all blocking asks are answered', () => {
+  const pausedOne = [
+    { id: 't1', type: 'agent.tool_use', name: 'bash', input: { command: 'ls' }, evaluated_permission: 'ask' },
+    { type: 'session.status_idle', stop_reason: { type: 'requires_action', event_ids: ['t1'] } },
+  ]
+  assert.equal(logStatus(pausedOne), 'waiting')
+  assert.equal(
+    logStatus([...pausedOne, { type: 'user.tool_confirmation', tool_use_id: 't1', result: 'allow' }]),
+    'working',
+    'answering the sole permission ask must clear waiting before session.status_running arrives',
+  )
+  assert.equal(
+    logStatus([...pausedOne, { type: 'user.tool_result', tool_use_id: 't1', content: 'ok' }]),
+    'working',
+    'self-hosted user.tool_result must clear waiting before session.status_running arrives',
+  )
+
+  const pausedCustom = [
+    { id: 'q1', type: 'agent.custom_tool_use', name: 'AskQuestion', input: { question: 'Proceed?' } },
+    { type: 'session.status_idle', stop_reason: { type: 'requires_action', event_ids: ['q1'] } },
+  ]
+  assert.equal(
+    logStatus([...pausedCustom, { type: 'user.custom_tool_result', custom_tool_use_id: 'q1', content: 'yes' }]),
+    'working',
+    'answering the sole custom tool ask must clear waiting before session.status_running arrives',
+  )
+
+  // Multiple blocking event_ids: stay waiting until EVERY blocking ask has an answer.
+  const pausedTwo = [
+    { id: 't1', type: 'agent.tool_use', name: 'bash', input: { command: 'ls' }, evaluated_permission: 'ask' },
+    { id: 'c1', type: 'agent.custom_tool_use', name: 'generate_video', input: {} },
+    { type: 'session.status_idle', stop_reason: { type: 'requires_action', event_ids: ['t1', 'c1'] } },
+  ]
+  assert.equal(
+    logStatus([...pausedTwo, { type: 'user.tool_confirmation', tool_use_id: 't1', result: 'allow' }]),
+    'waiting',
+    'answering only one of two blocking event_ids must stay waiting',
+  )
+  assert.equal(
+    logStatus([
+      ...pausedTwo,
+      { type: 'user.tool_confirmation', tool_use_id: 't1', result: 'allow' },
+      { type: 'user.custom_tool_result', custom_tool_use_id: 'c1', content: 'done' },
+    ]),
+    'working',
+    'answering all blocking event_ids must transition to working',
+  )
+
+  // Interrupt without server end_turn must keep waiting so session.interrupt waits for end_turn.
+  assert.equal(logStatus([...pausedOne, { type: 'user.interrupt' }]), 'waiting')
+})
+
+

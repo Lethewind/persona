@@ -1,0 +1,183 @@
+{
+  "inbox_things": {
+    "things": [
+      {
+        "thread": "imessage-000000000001",
+        "kind": "dm",
+        "title": "张三",
+        "sender": "张三",
+        "preview": "示例：验证码 •••• 别告诉别人",
+        "context": "我（10-30 07:58）：在吗\n张三（10-30 07:59）：示例：验证码 •••• 别告诉别人",
+        "at": "2026-12-04T14:15:26Z",
+        "last": "1796393726000000000",
+        "open_url": "sms:+15550100",
+        "reply_to": "在「信息」里回复（Persona 不替你发）",
+        "tier": "action",
+        "tags": [
+          {
+            "key": "chat",
+            "value": "imessage-000000000001",
+            "name": "张三"
+          }
+        ]
+      },
+      {
+        "thread": "imessage-000000000002",
+        "kind": "group",
+        "label": "群聊",
+        "title": "周末徒步",
+        "sender": "张三",
+        "preview": "张三：我也去",
+        "context": "我（10-30 07:58）：在吗\n张三（10-30 07:59）：示例：验证码 •••• 别告诉别人",
+        "at": "2026-12-04T13:16:26Z",
+        "last": "1796390186000000000",
+        "reply_to": "在「信息」里回复（Persona 不替你发）",
+        "tier": "fyi",
+        "tags": [
+          {
+            "key": "chat",
+            "value": "imessage-000000000002",
+            "name": "周末徒步"
+          }
+        ]
+      },
+      {
+        "thread": "imessage-000000000003",
+        "kind": "dm",
+        "title": "Alice Example",
+        "sender": "Alice Example",
+        "preview": "好的",
+        "at": "2026-12-04T12:16:26Z",
+        "last": "1796386586000000000",
+        "open_url": "sms:alice@example.com",
+        "reply_to": "在「信息」里回复（Persona 不替你发）",
+        "tier": "action",
+        "done": "replied",
+        "tags": [
+          {
+            "key": "chat",
+            "value": "imessage-000000000003",
+            "name": "Alice Example"
+          }
+        ]
+      },
+      {
+        "thread": "imessage-000000000004",
+        "kind": "dm",
+        "title": "李四",
+        "sender": "李四",
+        "preview": "收到",
+        "at": "2026-12-04T11:16:26Z",
+        "last": "1796382986000000000",
+        "open_url": "sms:+15550101",
+        "reply_to": "在「信息」里回复（Persona 不替你发）",
+        "tier": "action",
+        "read": true,
+        "tags": [
+          {
+            "key": "chat",
+            "value": "imessage-000000000004",
+            "name": "李四"
+          }
+        ]
+      }
+    ]
+  },
+  "sources": [
+    {
+      "id": "imessage",
+      "name": "信息",
+      "tools": [
+        {
+          "name": "chats",
+          "description": "List the user's iMessage / SMS conversations (the Messages app on their Mac), newest first: each one's name, id, whether it is a group and who is in it, when the last message came, how many are unread and the last message. Only real conversations are listed (someone in the user's contacts, or the user has written there); one-time codes are masked. Use imessage_read with an id to read a conversation, imessage_search to find messages by what they say.",
+          "input_schema": {
+            "type": "object",
+            "properties": {
+              "limit": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 100,
+                "description": "How many conversations (default 30)"
+              },
+              "before": {
+                "type": "string",
+                "description": "The before value a previous answer gave, for older conversations"
+              }
+            },
+            "additionalProperties": false
+          },
+          "read_only": true
+        },
+        {
+          "name": "read",
+          "description": "Read one iMessage / SMS conversation of the user's: its newest messages, oldest first, with who wrote each one and when (what a reply answers, attachments as [图片] / [文件 name] / [语音], group changes as lines; one-time codes masked). Ask again with the before value it gives for earlier messages.",
+          "input_schema": {
+            "type": "object",
+            "properties": {
+              "chat": {
+                "type": "string",
+                "description": "The conversation's id (imessage-\u003c12 hex\u003e) from imessage_chats or imessage_search"
+              },
+              "limit": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 200,
+                "description": "How many messages (default 40)"
+              },
+              "before": {
+                "type": "string",
+                "description": "The before value a previous answer gave, for earlier messages"
+              }
+            },
+            "required": [
+              "chat"
+            ],
+            "additionalProperties": false
+          },
+          "read_only": true
+        },
+        {
+          "name": "search",
+          "description": "Search the user's iMessage / SMS messages for a word or phrase (plain substring, any case; not a query language): the newest matching messages, each with its conversation's name and id, who wrote it and when. Covers the last year by default. Only real conversations are searched (someone in the user's contacts, or the user has written there); one-time codes are masked. Read the conversation around a hit with imessage_read.",
+          "input_schema": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string",
+                "description": "Text the message contains"
+              },
+              "days": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 3650,
+                "description": "How far back to look, in days (default 365)"
+              },
+              "limit": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 50,
+                "description": "How many messages (default 20)"
+              }
+            },
+            "required": [
+              "query"
+            ],
+            "additionalProperties": false
+          },
+          "read_only": true
+        },
+        {
+          "name": "inbox_things",
+          "description": "The Inbox rows of the user's newest iMessage / SMS conversations (those of the last week), as Persona's Inbox gets them: one a conversation, with who it is, whether it is a group, the last messages of an unread one, whether it is read or the user wrote last, and the link that opens it in Messages. For a subscription that brings iMessage into the Inbox; to read conversations use imessage_chats and imessage_read.",
+          "input_schema": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": false
+          },
+          "read_only": true
+        }
+      ]
+    }
+  ]
+}

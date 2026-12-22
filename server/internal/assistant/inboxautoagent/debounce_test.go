@@ -225,3 +225,77 @@ func TestSyncFutureDebounceWakeNeverFiresExpired(t *testing.T) {
 		t.Fatalf("CollectDebounceWake total calls = %d, want 2", got)
 	}
 }
+
+func TestWakeAlarmFencesStaleCallbackOnStopAndReschedule(t *testing.T) {
+	t.Run("stop_beats_fired_callback", func(t *testing.T) {
+		var alarm WakeAlarm
+		defer alarm.Stop()
+
+		fired := make(chan int, 2)
+		t0 := time.Now().UTC()
+		alarm.Sync(t0.Add(15*time.Millisecond), t0, func() { fired <- 1 })
+
+		// Hold alarm.mu so Stop() queues ahead of the soon-to-fire AfterFunc callback on the mutex.
+		alarm.mu.Lock()
+		stopEntered, stopDone := make(chan struct{}), make(chan struct{})
+		go func() {
+			close(stopEntered)
+			alarm.Stop()
+			close(stopDone)
+		}()
+		<-stopEntered
+		<-time.After(5 * time.Millisecond)
+		<-time.After(25 * time.Millisecond)
+		if alarm.timer.Stop() {
+			alarm.mu.Unlock()
+			t.Fatal("expected timer to have already fired while mu was held")
+		}
+		alarm.mu.Unlock()
+		<-stopDone
+
+		select {
+		case got := <-fired:
+			t.Fatalf("stale callback fired after Stop(): %d", got)
+		case <-time.After(40 * time.Millisecond):
+		}
+	})
+
+	t.Run("reschedule_beats_fired_callback", func(t *testing.T) {
+		var alarm WakeAlarm
+		defer alarm.Stop()
+
+		fired := make(chan int, 2)
+		t0 := time.Now().UTC()
+		later := t0.Add(time.Hour)
+		alarm.Sync(t0.Add(15*time.Millisecond), t0, func() { fired <- 1 })
+
+		alarm.mu.Lock()
+		syncEntered, syncDone := make(chan struct{}), make(chan struct{})
+		go func() {
+			close(syncEntered)
+			alarm.Sync(later, t0, func() { fired <- 2 })
+			close(syncDone)
+		}()
+		<-syncEntered
+		<-time.After(5 * time.Millisecond)
+		<-time.After(25 * time.Millisecond)
+		if alarm.timer.Stop() {
+			alarm.mu.Unlock()
+			t.Fatal("expected initial timer to have already fired while mu was held")
+		}
+		alarm.mu.Unlock()
+		<-syncDone
+
+		select {
+		case got := <-fired:
+			t.Fatalf("stale callback fired after Sync rescheduled to later deadline: %d", got)
+		case <-time.After(40 * time.Millisecond):
+		}
+		alarm.mu.Lock()
+		armed := alarm.timer != nil && alarm.wakeAt.Equal(later)
+		alarm.mu.Unlock()
+		if !armed {
+			t.Fatal("rescheduled timer was not preserved")
+		}
+	})
+}

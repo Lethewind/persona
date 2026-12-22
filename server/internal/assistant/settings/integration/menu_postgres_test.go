@@ -132,7 +132,7 @@ func TestMenuAuditCommitPostgres(t *testing.T) {
 }
 
 // Let an independent HTTP writer commit after the MCP check, just before
-// its conditional write. The batch has already committed the font by then.
+// its conditional write. A lost comparison must also leave the font untouched.
 func TestMenuCrossEntryPostgres(t *testing.T) {
 	for _, tc := range []struct {
 		name, method    string
@@ -183,18 +183,14 @@ func TestMenuCrossEntryPostgres(t *testing.T) {
 					input = menuBatch
 				}
 				card, done := pendingMenu(t, ctx, s, h, input)
-				if batch {
-					answerCard(t, ctx, s, card.ID, true)
-				} else {
-					answerCardExpectEnded(t, ctx, s, card.ID, true)
-				}
+				answerCardExpectEnded(t, ctx, s, card.ID, true)
 				result = <-done
 			}
 			text := labResultText(result)
 			switch {
 			case batch:
 				font := g.ReadRow(t, st, "web.fonts.sans")
-				if !strings.Contains(text, "applied 1 of 2") || !strings.Contains(text, menuKey) || font.Rev != 2 || !strings.Contains(font.JSON, "inter") {
+				if !strings.Contains(text, "fresh approval") || font.Rev != 1 || !strings.Contains(font.JSON, "default") {
 					t.Fatalf("partial result: %s, font=%+v", text, font)
 				}
 			case tc.automatic:
@@ -258,9 +254,9 @@ func TestMenuCompetingApprovalsPostgres(t *testing.T) {
 	batchErr := tryAnswerCard(ctx, batch, two.ID, true)
 	singleErr := <-answered
 	x, y := labResultText(<-first), labResultText(<-second)
-	singleWon := strings.Contains(x, "Saved "+menuKey) && strings.Contains(y, "applied 1 of 2")
+	singleWon := strings.Contains(x, "Saved "+menuKey) && strings.Contains(y, "fresh approval")
 	batchWon := strings.Contains(x, "fresh approval") && strings.Contains(y, "Saved "+menuKey)
-	if batchErr != nil || (singleWon && singleErr != nil) || (batchWon && singleErr == nil) {
+	if (batchErr == nil) != batchWon || (singleErr == nil) != singleWon {
 		t.Fatalf("singleErr=%v batchErr=%v single=%s batch=%s", singleErr, batchErr, x, y)
 	}
 	if singleWon == batchWon || a.events.Load()+b.events.Load() != 1 || a.snapshots.Load()+b.snapshots.Load() != 0 {
@@ -268,9 +264,36 @@ func TestMenuCompetingApprovalsPostgres(t *testing.T) {
 	}
 	row := g.ObservedOptionalPair(t, observer)[0]
 	font := g.ReadRow(t, st, "web.fonts.sans")
+	wantRev, wantFont := int64(1), "default"
+	if batchWon {
+		wantRev, wantFont = 2, "inter"
+	}
 	var saved assistant.Settings
 	if row.Rev != 2 || json.Unmarshal([]byte(row.JSON), &saved) != nil || saved.MainContextMenu != w.LabOn ||
-		st.writes.Load() != 2 || st.waits.Load() != 0 || font.Rev != 2 || !strings.Contains(font.JSON, "inter") {
+		st.writes.Load() != 2 || st.waits.Load() != 0 || font.Rev != wantRev || !strings.Contains(font.JSON, wantFont) {
 		t.Fatalf("profile=%+v font=%+v writes=%d waits=%d", row, font, st.writes.Load(), st.waits.Load())
+	}
+}
+
+// The transaction writes "assistant" before "web.fonts.sans" in key order.
+// Fail the second write in PostgreSQL and inspect the first from another connection.
+func TestMenuBatchRollbackPostgres(t *testing.T) {
+	ctx := t.Context()
+	database, observer, _ := pooltest.OpenObserved(t, pooltest.Migrated(t, db.ManagerSet, true))
+	st := repositorystore.New(database)
+	g.Put(t, st, settings.ProfileKey, json.RawMessage(menuProfile))
+	if _, err := observer.Exec(ctx, "ALTER TABLE settings ADD CONSTRAINT reject_font CHECK (key <> 'web.fonts.sans')"); err != nil {
+		t.Fatal(err)
+	}
+	s, h := newMenuManager(t, st, false)
+	card, done := pendingMenu(t, ctx, s, h, menuBatch)
+	answerCard(t, ctx, s, card.ID, true)
+	if got := <-done; !got.IsError || !strings.Contains(labResultText(got), "reject_font") {
+		t.Fatalf("expected the injected write failure, got %s", labResultText(got))
+	}
+	row := g.ObservedOptionalPair(t, observer)[0]
+	var saved assistant.Settings
+	if row.Rev != 1 || json.Unmarshal([]byte(row.JSON), &saved) != nil || saved.MainContextMenu != w.LabUnset || h.events.Load() != 0 {
+		t.Fatalf("failed batch: profile=%+v events=%d", row, h.events.Load())
 	}
 }

@@ -143,7 +143,7 @@ export interface AgentGroup {
 
 export function splitAgentSessions(all: Session[], machines: Machine[], keepOffline?: (s: Session) => boolean) {
   const online = new Set(machines.filter((m) => m.online).map((m) => m.id));
-  const agents = all.filter((s) => !s.assistant);
+  const agents = all.filter((s) => !s.assistant || Boolean(s.listed_in_agents));
   const live = agents.filter((s) => s.view?.counted || (activityOf(s) !== "offline" && online.has(s.machine_id)) || keepOffline?.(s));
   const listed = new Set(live);
   const recent = agents

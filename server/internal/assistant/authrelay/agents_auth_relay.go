@@ -12,6 +12,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/extmgr"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/textfmt"
@@ -47,6 +48,10 @@ const (
 
 // memberKind is the kind the devices give a computer only a member hub has (devices/paths.go).
 const memberKind = "hub"
+
+// ansiCSIRe matches ANSI CSI terminal escape sequences (such as SGR color/underline codes) that PTY-backed
+// command output keeps in tool results.
+var ansiCSIRe = lazyre.New(`\x1b\[[0-9;?]*[ -/]*[@-~]`)
 
 // Relay asks the extensions to complete w's link for c. done: authorized and the agent told (w says so, no card).
 // why is the line the card adds when it was tried and left to the user ("" when nothing was tried).
@@ -162,6 +167,7 @@ func commandPrinted(items []proto.Item, link string, full func(id string) (strin
 			}
 		}
 		text = strings.NewReplacer(`\u0026`, "&", `\/`, "/").Replace(text) // a JSON printer's escapes
+		text = ansiCSIRe.ReplaceAllString(text, "")
 		if containsWhole(text, link) {
 			return true
 		}
@@ -191,7 +197,7 @@ func containsWhole(text, link string) bool {
 		rest := text[i+j+len(link):]
 		r, n := utf8.DecodeRuneInString(rest)
 		switch {
-		case rest == "" || unicode.IsSpace(r) || strings.ContainsRune(`"'<>()[]{}\`+"`", r):
+		case rest == "" || unicode.IsSpace(r) || r == '\x07' || strings.HasPrefix(rest, "\x1b\\") || strings.ContainsRune(`"'<>()[]{}\`+"`", r):
 			return true
 		case strings.ContainsRune(".,;:!?", r):
 			if r2, _ := utf8.DecodeRuneInString(rest[n:]); rest[n:] == "" || unicode.IsSpace(r2) {

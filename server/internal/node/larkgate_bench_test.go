@@ -32,15 +32,3 @@ func BenchmarkClassifyLark(b *testing.B) {
 		})
 	}
 }
-
-func BenchmarkGateWrite(b *testing.B) {
-	gates := benchGates()
-	cmd := `for i in 1 2; do ex GET /messages/$i; done`
-	b.ReportAllocs()
-	for b.Loop() {
-		for _, g := range gates {
-			gateWrite([]proto.CommandGate{g}, cmd)
-		}
-		gateWrite(gates, cmd)
-	}
-}

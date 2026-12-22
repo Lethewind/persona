@@ -59,6 +59,9 @@ func TestWaveC1aAudioSocketClassifierMethodSensitive(t *testing.T) {
 		want   bool
 	}{
 		{http.MethodGet, "/api/v1/recordings/r1/audio", true},
+		{http.MethodGet, "/api/v1/recordings/r%2F1/audio", true},
+		{http.MethodGet, "/api/v1/recordings/r/1/audio", false},
+		{http.MethodGet, "/api/v1/recordings/%2e%2e/audio", false},
 		{http.MethodGet, "/api/v1/recordings/r1/audio?at=1", true},
 		{http.MethodPut, "/api/v1/recordings/r1/audio", false},
 		{http.MethodGet, "/api/v1/recordings/r1", false},

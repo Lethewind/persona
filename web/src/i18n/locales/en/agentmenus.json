@@ -44,5 +44,6 @@
   "section_conversation": "Conversation",
   "section_view": "View",
   "section_terminal": "Terminal",
-  "section_organize": "Organize"
+  "section_organize": "Organize",
+  "move_to_persona_chats": "Move back to Persona chats"
 }

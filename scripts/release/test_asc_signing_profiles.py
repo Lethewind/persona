@@ -317,6 +317,36 @@ class PruneCiDevelopmentCertificatesTests(unittest.TestCase):
         asc.create.assert_not_called()
         asc.request.assert_not_called()
 
+    def test_negative_keep_is_rejected_without_revoking_certificates(self):
+        signing, _, _ = self.signing()
+        for keep, check_only in ((-1, False), (-2, True)):
+            with self.subTest(keep=keep, check_only=check_only), \
+                    patch.object(signing, 'get_all', side_effect=AssertionError('no API read on invalid keep')), \
+                    patch.object(signing, 'request', side_effect=AssertionError('no delete on invalid keep')):
+                with self.assertRaises(ValueError):
+                    signing.prune_ci_development_certificates(keep=keep, check_only=check_only)
+
+    def test_cli_rejects_negative_missing_or_invalid_flag_values(self):
+        signing, _, asc = self.signing()
+        bad_argvs = (
+            ['asc_signing.py', '--prune-ci-dev-certificates', '--prune-keep', '-1'],
+            ['asc_signing.py', '--prune-ci-dev-certificates', '--prune-keep'],
+            ['asc_signing.py', '--prune-ci-dev-certificates', '--prune-keep', 'abc'],
+            ['asc_signing.py', '--only'],
+        )
+        for argv in bad_argvs:
+            with self.subTest(argv=argv), \
+                    patch.object(signing, 'prune_ci_development_certificates',
+                                 side_effect=AssertionError('prune must not run on invalid CLI flags')), \
+                    patch.object(signing, 'certificate',
+                                 side_effect=AssertionError('certificate must not run on invalid CLI flags')), \
+                    patch.object(sys, 'argv', argv):
+                with self.assertRaises(SystemExit) as raised:
+                    signing.main()
+                self.assertNotEqual(raised.exception.code, 0)
+        asc.create.assert_not_called()
+        asc.request.assert_not_called()
+
 
 if __name__ == '__main__':
     unittest.main()

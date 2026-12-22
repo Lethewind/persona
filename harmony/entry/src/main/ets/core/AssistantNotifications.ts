@@ -387,7 +387,7 @@ function isInterceptCovered(
 
     const notifSession = trimmed(notif.record.session_id);
     const notifMachine = trimmed(notif.record.machine_id);
-    const notifTodo = trimmed(notif.record.todo_id);
+    const notifTodo = trimmed(notif.record.todo_id) || relatedTodoId(notif.record.related_key);
 
     if (recSession && notifSession) {
       if (recSession !== notifSession) continue;
@@ -405,7 +405,7 @@ function isInterceptCovered(
     }
     if (sameTarget && body && notif.body) {
       if (body === notif.body) return true;
-      if (body.endsWith('…') && notif.body.startsWith(body.slice(0, -1))) return true;
+      if (body.length > 1 && body.endsWith('…') && notif.body.startsWith(body.slice(0, -1))) return true;
     }
   }
   return false;
@@ -501,8 +501,10 @@ export function mergeNotificationsAndIntercepts(input: MergeNotificationsInput):
     const recMgr = trimmed(rec.manager);
     if (recMgr && targetMgr && recMgr !== targetMgr) continue;
 
-    const primary = [oneLine(rec.title), oneLine(rec.summary)].find((item: string) => item.length > 0) || '';
+    const summaryLine = oneLine(rec.summary);
+    const primary = oneLine(rec.title) || summaryLine;
     const bodyText = oneLine(rec.body);
+    const secondary = bodyText || summaryLine;
     const alsoTitles = (rec.also || []).map((item: string) => oneLine(item)).filter((item: string) => item.length > 0);
 
     const primaryCovered = isInterceptCovered(primary, bodyText, rec, ms, reason, heldNotifs);
@@ -523,7 +525,7 @@ export function mergeNotificationsAndIntercepts(input: MergeNotificationsInput):
       extraLines = remainingAlso.slice(1);
     } else if (primary) {
       displayTitle = primary;
-      displaySummary = bodyText && bodyText !== primary ? bodyText : '';
+      displaySummary = secondary && secondary !== primary ? secondary : '';
       extraLines = remainingAlso;
     } else {
       displayTitle = bodyText;
@@ -765,6 +767,8 @@ export function runsToFallbackNotifications(raw: Record<string, Object>): Notifi
     const taskTitle = trimmed(str(rec, 'title')) || trimmed(str(rec, 'task_title'));
     const body = trimmed(str(rec, 'error')) || trimmed(str(rec, 'summary')) || trimmed(str(rec, 'body'));
     const taskId = trimmed(str(rec, 'ref_id')) || trimmed(str(rec, 'task_id'));
+    const effectiveRunStatus =
+      deliveryUnknown || (runStatus === 'ok' && hasPhaseInfo && runPhase !== 'succeeded') ? '' : runStatus;
     out.push({
       id: `run:${id}`,
       kind: 'routine_push',
@@ -781,7 +785,7 @@ export function runsToFallbackNotifications(raw: Record<string, Object>): Notifi
       task_id: taskId || undefined,
       task_title: taskTitle || undefined,
       run_id: id,
-      run_status: runStatus,
+      run_status: effectiveRunStatus,
       run_phase: hasPhaseInfo ? runPhase : undefined,
       ack: { state: 'unhandled' }
     });
@@ -1468,12 +1472,24 @@ export function buildUnifiedHistoryItems(input: BuildUnifiedHistoryInput): Unifi
     const entry = input.entries[i];
     const rec = entry.record;
     if (pendingIds.has(entry.id) || (rec && pendingIds.has(rec.id))) continue;
-    if (rec && rec.todo_id && (pendingIds.has(rec.todo_id) || seenDecisionTodoIds.has(rec.todo_id))) {
+    const entryTodoId = trimmed(rec?.todo_id) || relatedTodoId(rec?.related_key) ||
+      trimmed(entry.intercept?.todo_id) || relatedTodoId(entry.intercept?.related_key);
+    if (rec && entryTodoId) {
       const k = trimmed(rec.kind).toLowerCase();
-      if (k === 'needs_user') continue;
+      if (
+        k === 'needs_user' &&
+        (pendingIds.has(entryTodoId) ||
+          pendingIds.has(`todo:${entryTodoId}`) ||
+          pendingIds.has(`decision:${entryTodoId}`) ||
+          seenDecisionTodoIds.has(entryTodoId))
+      ) {
+        continue;
+      }
     }
     const relatedIx = extractInteractionIdFromRelatedKey(rec?.related_key ?? entry.intercept?.related_key);
-    if (relatedIx && seenIxIds.has(relatedIx)) continue;
+    if (relatedIx && (seenIxIds.has(relatedIx) || pendingIds.has(relatedIx) || pendingIds.has(`ix:${relatedIx}`))) {
+      continue;
+    }
 
     const item = notificationEntryToHistoryItem(entry, mainSessionId, mainMachineId, input.sessionTitleById);
     if (!item || seenIds.has(item.id)) continue;

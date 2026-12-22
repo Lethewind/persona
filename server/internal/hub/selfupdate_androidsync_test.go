@@ -1,3 +1,5 @@
+//go:build !hub_shard || hub_update
+
 package hub
 
 import (
@@ -14,37 +16,11 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/update"
 )
-
-// syncLog collects the hub's log lines.
-type syncLog struct {
-	mu    sync.Mutex
-	lines []string
-}
-
-func (l *syncLog) Write(p []byte) (int, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.lines = append(l.lines, strings.TrimSpace(string(p)))
-	return len(p), nil
-}
-
-func (l *syncLog) about(s string) int {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	n := 0
-	for _, line := range l.lines {
-		if strings.Contains(line, s) {
-			n++
-		}
-	}
-	return n
-}
 
 // A hub that follows the releases offers its phones the Android app the release carries, through the endpoints they
 // already update from, with no setup (#5563). It says so in its log once, and a refusal once, not at every check.

@@ -1,0 +1,50 @@
+{
+  "method": "connector.older",
+  "params": {
+    "chat": "imessage-c10388222af3",
+    "id": "imessage",
+    "keep": "contacts",
+    "limit": 200
+  },
+  "mac": true,
+  "result": {
+    "chat": {
+      "id": "imessage-c10388222af3",
+      "name": "李四、+15550102",
+      "group": true,
+      "members": [
+        {
+          "handle": "+15550101",
+          "name": "李四"
+        },
+        {
+          "handle": "+15550102"
+        }
+      ],
+      "services": [
+        "iMessage"
+      ],
+      "last": "2026-10-30T02:05:00Z"
+    },
+    "messages": [
+      {
+        "id": "18",
+        "at": "2026-10-30T02:00:00Z",
+        "kind": "message",
+        "sender": {
+          "handle": "+15550102"
+        },
+        "text": "示例：可变的字符串",
+        "service": "iMessage"
+      },
+      {
+        "id": "19",
+        "at": "2026-10-30T02:05:00Z",
+        "kind": "message",
+        "from_me": true,
+        "text": "收到",
+        "service": "iMessage"
+      }
+    ]
+  }
+}

@@ -49,6 +49,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.constrainHeight
+import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
 import persona.core.designsystem.icons.PhIcon
@@ -99,6 +101,12 @@ fun JSectionHeader(
     trailingIsFoldAction: Boolean = false,
     /** Actions to move into an overflow menu only when the full title, count and ordinary actions do not fit. */
     overflowActions: List<JAction> = emptyList(),
+    /**
+     * Let the title and the ordinary [action] share a line when they fit and flow onto separate lines on a narrow screen
+     * or with a long title (#36013), instead of the single measured row. Only the ordinary-action path uses it; the
+     * overflow path keeps its measured layout. Defaults off so every existing header keeps its render tree.
+     */
+    wrapAction: Boolean = false,
     // Last, so a caller can pass it as a trailing lambda: `JSectionHeader(title) { … }`.
     action: (@Composable RowScope.() -> Unit)? = null,
 ) {
@@ -116,6 +124,12 @@ fun JSectionHeader(
         .semantics { heading(); fold?.let { stateDescription = it.state } }
     val headerTone = tone?.let { palette.tone(it) }
     val capsuleTone = countTone?.let { palette.status(it) } ?: headerTone
+    val titleColor = when {
+        muted -> palette.ink3
+        headerTone != null -> headerTone.text
+        sub || style == AppStyle.Glass -> palette.ink2
+        else -> palette.ink
+    }
     @Composable
     fun leadingContent() {
         leading?.let { it(); Spacer(Modifier.width(Tokens.Space.xs)) }
@@ -134,12 +148,7 @@ fun JSectionHeader(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 title, style = titleStyle,
-                color = when {
-                    muted -> palette.ink3
-                    headerTone != null -> headerTone.text
-                    sub || style == AppStyle.Glass -> palette.ink2
-                    else -> palette.ink
-                },
+                color = titleColor,
                 maxLines = if (wrap) Int.MAX_VALUE else 1, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f, fill = false),
             )
@@ -155,13 +164,65 @@ fun JSectionHeader(
         }
     }
     @Composable
-    fun ordinaryActions() {
-        if (trailing != null || action != null) Spacer(Modifier.width(Tokens.Space.s))
+    fun ordinaryActions(leadingSpacer: Boolean = true) {
+        // The row layout keeps a fixed gap here; a flow layout already arranges spaced gaps between its children.
+        if (leadingSpacer && (trailing != null || action != null)) Spacer(Modifier.width(Tokens.Space.s))
         trailing?.let {
             Text(it, style = PersonaTheme.type.caption, color = palette.ink3, maxLines = 1,
                 modifier = if (trailingIsFoldAction && fold != null) Modifier.clearAndSetSemantics {} else Modifier)
         }
         if (action != null) Row { action.invoke(this) }
+    }
+    if (wrapAction && overflowActions.isEmpty()) {
+        // The title group is one atomic child, so a leading marker or count can never be split from the title by wrapping.
+        // When the title and action fit, the action hugs the row's right edge like the ordinary header; otherwise the action
+        // folds onto a second line. Measuring loose keeps the weighted title text safe while its max width stays bounded.
+        Layout(
+            modifier = headerModifier(),
+            content = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    leadingContent()
+                    titleGroup(false)
+                }
+                if (trailing != null || action != null) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        ordinaryActions(leadingSpacer = false)
+                    }
+                }
+            },
+        ) { measurables, constraints ->
+            val loose = constraints.copy(minWidth = 0, minHeight = 0)
+            val titlePlaceable = measurables[0].measure(loose)
+            val actionPlaceable = measurables.getOrNull(1)?.measure(loose)
+            val gapPx = Tokens.Space.s.roundToPx()
+            val rowGapPx = Tokens.Space.xs.roundToPx()
+            if (actionPlaceable == null) {
+                val width = constraints.constrainWidth(titlePlaceable.width)
+                val height = constraints.constrainHeight(titlePlaceable.height)
+                layout(width, height) {
+                    titlePlaceable.placeRelative(0, (height - titlePlaceable.height) / 2)
+                }
+            } else {
+                val maxWidth = if (constraints.hasBoundedWidth) constraints.maxWidth
+                else titlePlaceable.width + gapPx + actionPlaceable.width
+                if (titlePlaceable.width + gapPx + actionPlaceable.width <= maxWidth) {
+                    val width = constraints.constrainWidth(maxWidth)
+                    val height = constraints.constrainHeight(maxOf(titlePlaceable.height, actionPlaceable.height))
+                    layout(width, height) {
+                        titlePlaceable.placeRelative(0, (height - titlePlaceable.height) / 2)
+                        actionPlaceable.placeRelative(width - actionPlaceable.width, (height - actionPlaceable.height) / 2)
+                    }
+                } else {
+                    val width = constraints.constrainWidth(maxOf(titlePlaceable.width, actionPlaceable.width))
+                    val height = constraints.constrainHeight(titlePlaceable.height + rowGapPx + actionPlaceable.height)
+                    layout(width, height) {
+                        titlePlaceable.placeRelative(0, 0)
+                        actionPlaceable.placeRelative(0, titlePlaceable.height + rowGapPx)
+                    }
+                }
+            }
+        }
+        return
     }
     if (overflowActions.isEmpty()) {
         Row(

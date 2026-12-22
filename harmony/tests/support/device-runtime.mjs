@@ -141,6 +141,7 @@ export const native = {
   capabilities: new Map(),
   permissions: new Map(),
   permissionRequests: [],
+  onPermissionRequest: undefined,
   preferenceValues: new Map(),
   contacts: {queryCount: 0},
   clipboard: {writes: [], text: '', mime: 'text/plain', changeCount: 0, writeGate: undefined, patterns: [], readCount: 0},
@@ -250,6 +251,7 @@ export const native = {
     this.batteryInfo.chargingStatus = 0;
     this.batteryInfo.batterySOC = 75;
     this.audioHarness.reset();
+    this.onPermissionRequest = undefined;
   },
   setPermission(permission, status) { this.permissions.set(permission, permissionCodes[status] ?? permissionCodes.invalid); }
 };
@@ -265,9 +267,11 @@ const abilityAccessCtrl = {
       getSelfPermissionStatus(permission) { return native.permissions.get(permission) ?? 99; },
       async requestPermissionsFromUser(context, permissions) {
         native.permissionRequests.push({kind: 'user', context, permissions: [...permissions]});
+        if (native.onPermissionRequest) await native.onPermissionRequest('user', permissions);
       },
       async requestPermissionOnSetting(context, permissions) {
         native.permissionRequests.push({kind: 'settings', context, permissions: [...permissions]});
+        if (native.onPermissionRequest) await native.onPermissionRequest('settings', permissions);
       }
     };
   }
@@ -708,6 +712,7 @@ export function makeClient({manager = 'personal', rosterDefaultId = '', machine 
       {role: 'assistant', text: 'Earlier response'}
     ],
     decision: undefined,
+    isDetached() { return false; },
     setDeviceEvents(handler) { state.deviceEvent = handler; },
     scope() { return 'hub:' + state.manager; },
     target() { return state.target; },
@@ -726,7 +731,8 @@ export function makeClient({manager = 'personal', rosterDefaultId = '', machine 
     async refreshDecisions() { native.decisionRefreshes++; },
     watchDecisions(_visible) {},
     answerDecision() { native.decisionMutations++; },
-    resolveDecision() { native.decisionMutations++; }
+    resolveDecision() { native.decisionMutations++; },
+    suspendBackgroundTransport() {}
   };
   state.setTarget = (nextMachine, nextSession) => {
     state.target = 'session:' + nextSession;

@@ -39,6 +39,7 @@ type preparedState struct {
 
 	Clarified  bool
 	Waiting    bool // its decision window ended unanswered and it was kept for the owner (keepWaiting)
+	OneShot    bool // origin conversation is offline/unlisted: stays non-clarifiable and never detaches
 	OwnerSpoke bool // an owner message arrived before startPreparedTimer armed the initial wait
 	Release    chan struct{}
 	Attempt    *clarifyAttemptState
@@ -150,6 +151,21 @@ func (a *Prepared) StopTimersLocked() {
 func (a *Prepared) DetachedWaitElapsedLocked(persistent bool, now time.Time) bool {
 	return a != nil && a.Waiting && !a.Paused && !persistent && !a.DecisionDeadline.IsZero() &&
 		!a.DecisionDeadline.After(now)
+}
+
+// OneShotElapsedLocked reports whether a one-shot prepared card's deadline has
+// elapsed. One-shot cards never detach or pause, so a delayed timer must not
+// extend execution authority past the card's deadline. The caller holds the
+// fleet mutex.
+func (a *Prepared) OneShotElapsedLocked(ixExpiresAt time.Time, persistent bool, now time.Time) bool {
+	if a == nil || !a.OneShot || persistent {
+		return false
+	}
+	deadline := a.DecisionDeadline
+	if deadline.IsZero() {
+		deadline = ixExpiresAt
+	}
+	return !deadline.IsZero() && !deadline.After(now)
 }
 
 // PauseLocked preserves the remaining decision time and returns the cumulative

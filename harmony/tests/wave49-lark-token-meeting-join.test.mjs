@@ -285,3 +285,67 @@ test('Wave 49 4-locale string files are complete with zero duplicate key collisi
     }
   }
 });
+
+test('LarkMeetingJoin validates https grant_link URLs and rejects traversal/surrogate recordingId path segments', () => {
+  const validGrantLinks = [
+    'https://open.feishu.cn/grant/1',
+    'https://open.larksuite.com:8443/grant?code=1&user=me@example.com',
+    'https://[2001:db8::1]:8443/grant'
+  ];
+  for (const link of validGrantLinks) {
+    const res = meetingJoin.parseLarkUpcomingMeetings({
+      calendar: 'needs_grant',
+      grant_pending: true,
+      grant_link: link,
+      events: []
+    });
+    assert.equal(res.grantLink, link, `expected valid https grant_link to be kept: ${link}`);
+  }
+
+  const unsafeGrantLinks = [
+    'javascript:alert(1)',
+    'data:text/html,<script>alert(1)</script>',
+    'file:///etc/passwd',
+    'http://open.feishu.cn/grant/1',
+    'https://user:secret@example.com/grant/1',
+    'https://open.feishu.cn/grant/1\r\nX-Injected: 1',
+    'https://open.feishu.cn/grant 1',
+    'https://open.feishu.cn/grant\\1',
+    'https://open.feishu.cn:0/grant/1',
+    'https://open.feishu.cn:65536/grant/1',
+    'https://..bad../grant/1',
+    'https://[bad]/grant/1'
+  ];
+  for (const link of unsafeGrantLinks) {
+    const res = meetingJoin.parseLarkUpcomingMeetings({
+      calendar: 'needs_grant',
+      grant_pending: true,
+      grant_link: link,
+      events: []
+    });
+    assert.equal(res.grantLink, '', `expected unsafe grant_link to be rejected: ${link}`);
+  }
+
+  assert.equal(meetingJoin.larkMeetingJoinPollPath('rec-1'), '/api/v1/meetings/lark/join/rec-1');
+  assert.equal(meetingJoin.larkMeetingJoinStopPath('rec-1'), '/api/v1/recordings/rec-1/stop');
+  assert.equal(meetingJoin.larkMeetingJoinPollPath('rec_2026:abc'), '/api/v1/meetings/lark/join/rec_2026%3Aabc');
+  assert.equal(meetingJoin.larkMeetingJoinStopPath('rec_2026:abc'), '/api/v1/recordings/rec_2026%3Aabc/stop');
+
+  const unsafeRecordingIds = [
+    '',
+    '   ',
+    '.',
+    '..',
+    ' .. ',
+    'rec/../../admin',
+    'rec\\evil',
+    'rec\r\nX-Hdr: 1',
+    'rec\u0000id',
+    'rec\ud800',
+    'rec\udc00'
+  ];
+  for (const badId of unsafeRecordingIds) {
+    assert.equal(meetingJoin.larkMeetingJoinPollPath(badId), '', `expected poll path to reject ${JSON.stringify(badId)}`);
+    assert.equal(meetingJoin.larkMeetingJoinStopPath(badId), '', `expected stop path to reject ${JSON.stringify(badId)}`);
+  }
+});

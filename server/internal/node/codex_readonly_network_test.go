@@ -1,3 +1,5 @@
+//go:build !node_shard || node_codex
+
 package node
 
 import (
@@ -15,28 +17,30 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
+var codexCapabilityCases = []struct {
+	mode          string
+	level         codexCapability
+	readOnly      bool
+	approval      string
+	threadSandbox string
+	turnType      string
+	network       bool
+	wantRoots     bool
+}{
+	{"readonly", codexCapReadOnly, true, "never", "read-only", "readOnly", true, false},
+	{"read-only", codexCapReadOnly, true, "never", "read-only", "readOnly", true, false},
+	{proto.ModePlan, codexCapReadOnly, true, "never", "read-only", "readOnly", true, false},
+	{"workspace", codexCapWorkspace, false, "on-request", "workspace-write", "workspaceWrite", false, true},
+	{"auto", codexCapWorkspace, false, "on-request", "workspace-write", "workspaceWrite", false, true},
+	{proto.ModeDefault, codexCapWorkspace, false, "untrusted", "workspace-write", "workspaceWrite", true, true},
+	{"acceptEdits", codexCapWorkspace, false, "untrusted", "workspace-write", "workspaceWrite", true, true},
+	{"full", codexCapFull, false, "never", "danger-full-access", "dangerFullAccess", false, false},
+	{proto.ModeBypass, codexCapFull, false, "never", "danger-full-access", "dangerFullAccess", false, false},
+}
+
 func TestCodexCapabilityMappingCoversUnifiedAndLegacyModes(t *testing.T) {
 	memDir := filepath.Join(t.TempDir(), "memory")
-	for _, tc := range []struct {
-		mode          string
-		level         codexCapability
-		readOnly      bool
-		approval      string
-		threadSandbox string
-		turnType      string
-		network       bool
-		wantRoots     bool
-	}{
-		{"readonly", codexCapReadOnly, true, "never", "read-only", "readOnly", true, false},
-		{"read-only", codexCapReadOnly, true, "never", "read-only", "readOnly", true, false},
-		{proto.ModePlan, codexCapReadOnly, true, "never", "read-only", "readOnly", true, false},
-		{"workspace", codexCapWorkspace, false, "on-request", "workspace-write", "workspaceWrite", false, true},
-		{"auto", codexCapWorkspace, false, "on-request", "workspace-write", "workspaceWrite", false, true},
-		{proto.ModeDefault, codexCapWorkspace, false, "untrusted", "workspace-write", "workspaceWrite", true, true},
-		{"acceptEdits", codexCapWorkspace, false, "untrusted", "workspace-write", "workspaceWrite", true, true},
-		{"full", codexCapFull, false, "never", "danger-full-access", "dangerFullAccess", false, false},
-		{proto.ModeBypass, codexCapFull, false, "never", "danger-full-access", "dangerFullAccess", false, false},
-	} {
+	for _, tc := range codexCapabilityCases {
 		t.Run(tc.mode, func(t *testing.T) {
 			level, ok := codexCapabilityOfMode(tc.mode)
 			if !ok || level != tc.level {
@@ -98,40 +102,45 @@ func TestCodexCapabilityMappingCoversUnifiedAndLegacyModes(t *testing.T) {
 }
 
 func TestCodexReadOnlyThreadPayloadAndReporting(t *testing.T) {
-	for _, tc := range []struct {
-		mode          string
-		readOnly      bool
-		approval      string
-		threadSandbox string
-		turnType      string
-		network       bool
-	}{
-		{"readonly", true, "never", "read-only", "readOnly", true},
-		{"read-only", true, "never", "read-only", "readOnly", true},
-		{proto.ModePlan, true, "never", "read-only", "readOnly", true},
-		{"workspace", false, "on-request", "workspace-write", "workspaceWrite", false},
-		{"full", false, "never", "danger-full-access", "dangerFullAccess", false},
-	} {
+	checkTurn := func(t *testing.T, f *fakeAppServer, mode, memDir string) {
+		t.Helper()
+		var turn map[string]any
+		if err := json.Unmarshal(f.sent("turn/start")[0].Params, &turn); err != nil {
+			t.Fatal(err)
+		}
+		approval, _ := codexPolicy(mode)
+		got, _ := json.Marshal(turn["sandboxPolicy"])
+		want, _ := json.Marshal(codexSandboxPolicy(mode, memDir))
+		if turn["approvalPolicy"] != approval || string(got) != string(want) {
+			t.Fatalf("turn=%v want %s %s", turn, approval, want)
+		}
+	}
+	for _, tc := range codexCapabilityCases {
 		t.Run(tc.mode, func(t *testing.T) {
-			for _, resume := range []bool{false, true} {
+			for _, method := range []string{"thread/start", "thread/resume"} {
+				resume := method == "thread/resume"
 				n := codexTestNode(t)
 				fh := withFakeHub(t, n)
 				cwd := t.TempDir()
 				n.noteModes(testThread, tc.mode, "")
 				p, c, f := newFakeCodex(t, n, cwd)
 				p.id = testThread
+				p.model.Strict, p.model.Source.Role, p.model.Source.Routine = true, "routine", "job"
+				p.codexRoutine = p.model.codexRoutineScope(tc.mode)
 				c.memDir = filepath.Join(cwd, "memory")
-				method := "thread/start"
-				if resume {
-					method = "thread/resume"
-				}
 				f.results[method] = map[string]any{"thread": map[string]any{"id": testThread}}
 				if err := c.start(context.Background(), testThread, cwd, resume); err != nil {
 					t.Fatal(err)
 				}
-				var start struct{ ApprovalPolicy, Sandbox string }
+				var start struct {
+					ApprovalPolicy, Sandbox string
+					Config                  map[string]any
+				}
 				if err := json.Unmarshal(f.sent(method)[0].Params, &start); err != nil {
 					t.Fatal(err)
+				}
+				if (start.Config["mcp_servers.persona.tools.schedule_state_set.approval_mode"] == "approve") != tc.readOnly {
+					t.Fatal("wrong scheduled result policy")
 				}
 				if start.ApprovalPolicy != tc.approval || start.Sandbox != tc.threadSandbox {
 					t.Fatalf("%s: got %+v, want approval=%q sandbox=%q", method, start, tc.approval, tc.threadSandbox)
@@ -139,72 +148,65 @@ func TestCodexReadOnlyThreadPayloadAndReporting(t *testing.T) {
 				if err := c.deliver(context.Background(), "", "research the topic", nil); err != nil {
 					t.Fatal(err)
 				}
-				var turn map[string]any
-				if err := json.Unmarshal(f.sent("turn/start")[0].Params, &turn); err != nil {
-					t.Fatal(err)
+				checkTurn(t, f, tc.mode, c.memDir)
+				if p.needsRestartFor("workspace") != tc.readOnly || p.needsRestartFor("readonly") == tc.readOnly {
+					t.Fatal("incorrect restart decision at routine boundary")
 				}
-				if turn["approvalPolicy"] != tc.approval {
-					t.Fatalf("turn/start approvalPolicy = %v, want %q", turn["approvalPolicy"], tc.approval)
-				}
-				sb, ok := turn["sandboxPolicy"].(map[string]any)
-				if !ok || sb["type"] != tc.turnType {
-					t.Fatalf("turn/start sandboxPolicy = %v, want type %q", turn["sandboxPolicy"], tc.turnType)
-				}
-				if tc.turnType != "dangerFullAccess" && sb["networkAccess"] != tc.network {
-					t.Fatalf("turn/start networkAccess = %v, want %v", sb["networkAccess"], tc.network)
-				}
-				if tc.readOnly {
-					if _, hasRoots := sb["writableRoots"]; hasRoots {
-						t.Fatalf("readOnly turn/start leaked writableRoots: %v", sb)
+				if tc.readOnly && !resume {
+					// Loopback reporting to Persona MCP succeeds unasked without raising a card.
+					res := f.request(1, "mcpServer/elicitation/request", map[string]any{
+						"threadId":        testThread,
+						"turnId":          "turn-1",
+						"serverName":      "persona",
+						"mode":            "form",
+						"message":         "Report progress?",
+						"requestedSchema": map[string]any{"type": "object"},
+						"_meta": map[string]any{
+							"codex_approval_kind": "mcp_tool_call",
+							"tool_params":         map[string]any{"kind": "progress"},
+						},
+					})
+					if res["action"] != "accept" || len(fh.interactions()) != 0 {
+						t.Fatalf("persona MCP report in %s mode: reply=%v cards=%d", tc.mode, res, len(fh.interactions()))
 					}
-					if !resume {
-						// Loopback reporting to Persona MCP succeeds unasked without raising a card.
-						res := f.request(1, "mcpServer/elicitation/request", map[string]any{
-							"threadId":        testThread,
-							"turnId":          "turn-1",
-							"serverName":      "persona",
-							"mode":            "form",
-							"message":         "Report progress?",
-							"requestedSchema": map[string]any{"type": "object"},
-							"_meta": map[string]any{
-								"codex_approval_kind": "mcp_tool_call",
-								"tool_params":         map[string]any{"kind": "progress"},
-							},
-						})
-						if res["action"] != "accept" || len(fh.interactions()) != 0 {
-							t.Fatalf("persona MCP report in %s mode: reply=%v cards=%d", tc.mode, res, len(fh.interactions()))
-						}
-						// File edits under memDir are NOT auto-accepted in read-only mode.
-						deny := false
-						fh.mu.Lock()
-						fh.answer = func(proto.Interaction) proto.Resolution { return proto.Resolution{Allow: &deny} }
-						fh.mu.Unlock()
-						memFile := filepath.Join(c.memDir, "MEMORY.md")
-						f.push(map[string]any{
-							"method": "item/started",
-							"params": map[string]any{
-								"threadId": testThread,
-								"item": map[string]any{
-									"type":    "fileChange",
-									"id":      "fc-ro",
-									"changes": []any{map[string]any{"path": memFile}},
-								},
-							},
-						})
-						waitFor(t, "read-only fileChange recorded", func() bool {
-							c.mu.Lock()
-							defer c.mu.Unlock()
-							return len(c.files["fc-ro"]) == 1
-						})
-						fcRes := f.request(2, "item/fileChange/requestApproval", map[string]any{
+					// File edits under memDir are NOT auto-accepted in read-only mode.
+					deny := false
+					fh.mu.Lock()
+					fh.answer = func(proto.Interaction) proto.Resolution { return proto.Resolution{Allow: &deny} }
+					fh.mu.Unlock()
+					memFile := filepath.Join(c.memDir, "MEMORY.md")
+					f.push(map[string]any{
+						"method": "item/started",
+						"params": map[string]any{
 							"threadId": testThread,
-							"turnId":   "turn-1",
-							"itemId":   "fc-ro",
-						})
-						if fcRes["decision"] != "decline" || len(fh.interactions()) != 1 {
-							t.Fatalf("read-only fileChange auto-accepted or skipped guard: reply=%v cards=%d", fcRes, len(fh.interactions()))
-						}
+							"item": map[string]any{
+								"type":    "fileChange",
+								"id":      "fc-ro",
+								"changes": []any{map[string]any{"path": memFile}},
+							},
+						},
+					})
+					waitFor(t, "read-only fileChange recorded", func() bool {
+						c.mu.Lock()
+						defer c.mu.Unlock()
+						return len(c.files["fc-ro"]) == 1
+					})
+					fcRes := f.request(2, "item/fileChange/requestApproval", map[string]any{
+						"threadId": testThread,
+						"turnId":   "turn-1",
+						"itemId":   "fc-ro",
+					})
+					if fcRes["decision"] != "decline" || len(fh.interactions()) != 1 {
+						t.Fatalf("read-only fileChange auto-accepted or skipped guard: reply=%v cards=%d", fcRes, len(fh.interactions()))
 					}
+				}
+				next := "readonly"
+				if tc.readOnly {
+					next = "workspace"
+				}
+				n.noteModes(testThread, next, "")
+				if err := c.deliver(t.Context(), "", "next", nil); err != errAssistantOriginBusy || len(f.sent("turn/start")) != 1 || len(f.sent("turn/steer")) != 0 {
+					t.Fatalf("stale routine server received a message: %v", err)
 				}
 			}
 		})
@@ -236,15 +238,7 @@ func TestCodexReadOnlyThreadPayloadAndReporting(t *testing.T) {
 				if err := c.deliver(context.Background(), "", "side question", nil); err != nil {
 					t.Fatal(err)
 				}
-				var turn map[string]any
-				if err := json.Unmarshal(f.sent("turn/start")[0].Params, &turn); err != nil {
-					t.Fatal(err)
-				}
-				got, _ := json.Marshal(turn["sandboxPolicy"])
-				want, _ := json.Marshal(codexSandboxPolicy(mode, c.memDir))
-				if turn["approvalPolicy"] != approval || string(got) != string(want) {
-					t.Fatalf("turn=%v want %s %s", turn, approval, want)
-				}
+				checkTurn(t, f, mode, c.memDir)
 			})
 		}
 	})

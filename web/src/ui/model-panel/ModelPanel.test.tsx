@@ -385,6 +385,19 @@ describe("the model panel", () => {
     expect(onPick).not.toHaveBeenCalled();
   });
 
+  it("a hint on top is a plain line: every row stays open and a pick goes through", async () => {
+    const { onPick } = await open({
+      state: { ...baseState, hint: "这次回复结束后生效" },
+    });
+    const note = document.body.querySelector('[role="note"]');
+    expect(note?.textContent).toContain("这次回复结束后生效");
+    expect(note?.className).not.toContain("text-orange");
+    expect(rows().some((r) => r.getAttribute("aria-disabled") === "true")).toBe(false);
+    key(row("Sonnet"), "Enter");
+    await flush();
+    expect(onPick).toHaveBeenCalled();
+  });
+
   it("while busy the running model's row stays reachable for its flyout, but Enter picks nothing", async () => {
     const { onPick } = await open({
       state: { ...baseState, busy: "Agent 正在工作" },

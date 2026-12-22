@@ -1,0 +1,28 @@
+{
+  "sheets": [
+    {
+      "name": "Sales",
+      "header": ["Month", "Date", "Revenue", "Cost", "Margin"],
+      "rows": [
+        ["Jan", "2026-01-31", 1200.5, 800, "=C2-D2"],
+        ["Feb", "2026-02-28", 1350.25, 820, "=C3-D3"],
+        ["Mar", "2026-03-31", 990, 700.75, "=C4-D4"],
+        ["Total", "", "=SUM(C2:C4)", "=SUM(D2:D4)", "=ROUND(E2+E3+E4, 2)"]
+      ],
+      "widths": [10, 12, 14, 14, 14],
+      "formats": ["", "yyyy-mm-dd", "#,##0.00", "#,##0.00", "0.0%"],
+      "freeze": true
+    },
+    {
+      "name": "Notes",
+      "header": ["Key", "Value", "Flag"],
+      "rows": [
+        ["owner", "me@example.com", true],
+        ["code", "007", false],
+        ["ratio", 0.25, true],
+        ["link", "=HYPERLINK(\"https://example.com\", \"site\")", false],
+        ["text", "'=not a formula", false]
+      ]
+    }
+  ]
+}

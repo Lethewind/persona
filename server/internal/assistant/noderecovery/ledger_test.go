@@ -172,3 +172,61 @@ func TestLedgerInFlightAsyncCheckpointSerializesWithSyncOffline(t *testing.T) {
 		t.Fatalf("persisted OfflineSince after serialized race = %v, %v; want %v", since, ok, offlineAt)
 	}
 }
+
+func TestLedgerUnfinishedOutageSweepSurvivesRetryNoteOnlineAndColdStart(t *testing.T) {
+	ctx := context.Background()
+	st := newMemSettingStore()
+	base := time.Date(2026, 12, 13, 4, 0, 0, 0, time.UTC)
+	sameBoot := base.Add(-time.Hour).Unix()
+
+	var l1 Ledger
+	l1.Hydrate(ctx, func(s string) string { return s }, st.load, nil)
+	_, rebooted, sweep, _ := l1.RecordConnect(ctx, "nas", base, base, sameBoot, 10*time.Minute, st.save, nil)
+	if rebooted || sweep {
+		t.Fatalf("initial connect should not sweep: rebooted=%v sweep=%v", rebooted, sweep)
+	}
+
+	// Extended outage without host reboot qualifies for sweep.
+	recon := base.Add(15 * time.Minute)
+	outage, rebooted, sweep, prevOnline := l1.RecordConnect(ctx, "nas", recon, recon, sameBoot, 10*time.Minute, st.save, nil)
+	if rebooted || !sweep || outage != 15*time.Minute || !prevOnline.Equal(base) {
+		t.Fatalf("first outage reconnect = (outage=%s rebooted=%v sweep=%v prev=%v), want 15m/false/true/%v",
+			outage, rebooted, sweep, prevOnline, base)
+	}
+	if _, offline := l1.OfflineSince("nas"); offline {
+		t.Fatal("OfflineSince must clear once node reconnects")
+	}
+
+	// A NoteOnline heartbeat arriving while the sweep is unfinished must not erase the pending outage.
+	if flush := l1.NoteOnline("nas", recon.Add(2*time.Minute)); flush != nil {
+		flush(ctx, st.save, nil)
+	}
+
+	// Before MarkSwept, retrying RecordConnect on the same connection must still qualify with full outage duration.
+	retryNow := recon.Add(5 * time.Second)
+	outageRetry, rebootedRetry, sweepRetry, prevRetry := l1.RecordConnect(ctx, "nas", retryNow, recon, sameBoot, 10*time.Minute, st.save, nil)
+	if rebootedRetry || !sweepRetry || outageRetry != 15*time.Minute+5*time.Second || !prevRetry.Equal(base) {
+		t.Fatalf("retry before MarkSwept = (outage=%s rebooted=%v sweep=%v prev=%v), want 15m5s/false/true/%v",
+			outageRetry, rebootedRetry, sweepRetry, prevRetry, base)
+	}
+
+	// A hub cold restart before MarkSwept must also preserve the unfinished outage sweep from persisted state.
+	var l2 Ledger
+	l2.Hydrate(ctx, func(s string) string { return s }, st.load, nil)
+	coldNow := recon.Add(10 * time.Second)
+	outageCold, rebootedCold, sweepCold, _ := l2.RecordConnect(ctx, "nas", coldNow, recon, sameBoot, 10*time.Minute, st.save, nil)
+	if rebootedCold || !sweepCold || outageCold != 15*time.Minute+10*time.Second {
+		t.Fatalf("cold-start retry before MarkSwept = (outage=%s rebooted=%v sweep=%v), want 15m10s/false/true",
+			outageCold, rebootedCold, sweepCold)
+	}
+
+	// Once MarkSwept runs, lastOnline advances and neither the same connection nor a brief subsequent blip re-sweeps.
+	l2.MarkSwept(ctx, "nas", recon, sameBoot, coldNow, st.save, nil)
+	if _, _, dup, _ := l2.RecordConnect(ctx, "nas", coldNow.Add(time.Second), recon, sameBoot, 10*time.Minute, st.save, nil); dup {
+		t.Fatal("completed outage sweep must not repeat on the same connection")
+	}
+	shortRecon := coldNow.Add(2 * time.Minute)
+	if _, _, blip, _ := l2.RecordConnect(ctx, "nas", shortRecon, shortRecon, sameBoot, 10*time.Minute, st.save, nil); blip {
+		t.Fatal("brief reconnect after MarkSwept should not re-trigger outage sweep")
+	}
+}

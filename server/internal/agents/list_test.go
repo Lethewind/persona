@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/sessionlist"
 )
@@ -139,5 +141,135 @@ func TestPersonalAgentsRejectRuntimeSearch(t *testing.T) {
 		if err := read(); !errors.As(err, &typed) || typed.Code != "invalid_query" {
 			t.Fatalf("runtime search reached personal provider: %v", err)
 		}
+	}
+}
+
+type hookKV struct {
+	KV
+	mu        sync.Mutex
+	onSetting func(key string)
+}
+
+func (h *hookKV) Setting(ctx context.Context, key string, out any) (bool, error) {
+	h.mu.Lock()
+	fn := h.onSetting
+	h.mu.Unlock()
+	if fn != nil {
+		fn(key)
+	}
+	return h.KV.Setting(ctx, key, out)
+}
+
+func TestRefreshListIndexDoesNotWipeFreshlyCachedSource(t *testing.T) {
+	ctx := context.Background()
+	a := &memSource{name: "first", sessions: []AgentSession{{SessionKey: "a"}}}
+	b := &memSource{name: "second", sessions: []AgentSession{{SessionKey: "b"}}, fail: errors.New("transient timeout")}
+	var s *Service
+	recovered := false
+	logf := func(format string, args ...any) {
+		if recovered || !strings.Contains(format, "paginated sessions") {
+			return
+		}
+		recovered = true
+		b.fail = nil
+		s.PollOnce(ctx)
+	}
+	s = NewService(nil, nil, logf, a, b)
+	if _, err := s.ListPage(ctx, sessionlist.Options{}); err != nil {
+		t.Fatalf("initial ListPage: %v", err)
+	}
+	if !recovered {
+		t.Fatal("expected recovery hook to run during failed refresh")
+	}
+	page, err := s.ListPage(ctx, sessionlist.Options{})
+	if err != nil {
+		t.Fatalf("subsequent ListPage: %v", err)
+	}
+	if page.Total != 2 {
+		t.Fatalf("healthy cached source wiped from listIndex: got total=%d, want 2", page.Total)
+	}
+	counts, err := s.ListCounts(ctx, sessionlist.Options{})
+	if err != nil || counts.Total != 2 {
+		t.Fatalf("healthy cached source missing from ListCounts: %+v %v", counts, err)
+	}
+}
+
+func TestHideReindexDoesNotResurrectRemovedSource(t *testing.T) {
+	ctx := context.Background()
+	old := time.Now().Add(-time.Hour).UnixMilli()
+	src := &memSource{name: "gw", sessions: []AgentSession{
+		{SessionKey: "a", RankTimeMs: old},
+		{SessionKey: "b", RankTimeMs: old},
+	}}
+	kv := &hookKV{KV: &memKV{m: map[string][]byte{}}}
+	s := NewService(kv, nil, nil, src)
+	if _, err := s.ListPage(ctx, sessionlist.Options{}); err != nil {
+		t.Fatal(err)
+	}
+	removeDone := make(chan struct{})
+	var once sync.Once
+	kv.mu.Lock()
+	kv.onSetting = func(key string) {
+		if key != prefsKey {
+			return
+		}
+		// Wait until Hide's prefs.update has persisted the hidden entry so this fires during reindex -> indexSessions.
+		var saved Prefs
+		ok, err := kv.KV.Setting(ctx, prefsKey, &saved)
+		if err != nil || !ok || len(saved.Hidden) == 0 {
+			return
+		}
+		once.Do(func() {
+			go func() {
+				s.Remove("gw")
+				close(removeDone)
+			}()
+			timer := time.NewTimer(50 * time.Millisecond)
+			defer timer.Stop()
+			select {
+			case <-removeDone:
+			case <-timer.C:
+			}
+		})
+	}
+	kv.mu.Unlock()
+
+	if _, err := s.Hide(ctx, "gw:a"); err != nil {
+		t.Fatal(err)
+	}
+	<-removeDone
+	page, err := s.ListPage(ctx, sessionlist.Options{})
+	if err != nil || page.Total != 0 {
+		t.Fatalf("removed source resurrected in listIndex: %+v %v", page, err)
+	}
+}
+
+func TestUnhideReindexesAfterCacheTTLExpires(t *testing.T) {
+	ctx := context.Background()
+	old := time.Now().Add(-time.Hour).UnixMilli()
+	src := &memSource{name: "gw", sessions: []AgentSession{
+		{SessionKey: "a", RankTimeMs: old},
+		{SessionKey: "b", RankTimeMs: old},
+	}}
+	s := NewService(&memKV{m: map[string][]byte{}}, nil, nil, src)
+	if _, err := s.ListPage(ctx, sessionlist.Options{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Hide(ctx, "gw:a"); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate the user remaining on the page past cache.ttl (20s) before calling Unhide.
+	s.cache.mu.Lock()
+	e := s.cache.sessions["gw"]
+	e.at = time.Now().Add(-time.Minute)
+	s.cache.sessions["gw"] = e
+	s.cache.mu.Unlock()
+
+	if _, err := s.Unhide(ctx, "gw:a"); err != nil {
+		t.Fatal(err)
+	}
+	page, err := s.listIndex.Query(sessionlist.Options{})
+	if err != nil || page.Total != 2 {
+		t.Fatalf("listIndex stayed stale after Unhide past cache TTL: got total=%d, want 2 err=%v", page.Total, err)
 	}
 }

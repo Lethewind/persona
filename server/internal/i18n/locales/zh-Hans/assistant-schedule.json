@@ -121,7 +121,7 @@
   "unknown_space": "这个空间不能用于定时任务。请换一个空间，或者不选空间。",
   "bad_topic_policy": "请选择每次运行是开新对话，还是接着同一个对话。",
   "space_owner_only": "只有你本人能在 App 里把任务移进或移出空间。",
-  "bad_delivery": "投递锚点必须指定 channel 为 \"feishu\" 及有效的 chat_id 和 thread_id。",
+  "bad_delivery": "请选择「飞书」渠道（channel 为 \"feishu\"）并填写有效的群 chat_id。如需回复到话题，请填写有效的 thread_id。",
   "bad_push": "跑完推送 {push} 不认识（\"\" 每次 / \"asked\" 只在它自己提醒时）",
   "push_null": "跑完推送不能是 null（\"\" 每次 / \"asked\" 只在它自己提醒时）",
   "push_not_string": "跑完推送要是字符串：{error}",

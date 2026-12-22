@@ -2,6 +2,7 @@ package memorydream
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -16,12 +17,14 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 type dreamProvHost struct {
 	page      Page
 	noteRaw   *string
 	body      string
+	brandNew  bool
 	generated string
 	applied   []string
 	logs      []string
@@ -31,7 +34,7 @@ type dreamProvHost struct {
 func (h *dreamProvHost) Recent(context.Context, string, string) (Page, error) { return h.page, nil }
 func (h *dreamProvHost) Memory(context.Context, string, string) (Snapshot, error) {
 	body := h.body
-	if body == "" && h.noteRaw == nil {
+	if body == "" && h.noteRaw == nil && !h.brandNew {
 		body = "owner-note"
 	}
 	return Snapshot{Transactional: true, Revision: "rev-1", Note: h.noteRaw, Body: body}, nil
@@ -55,10 +58,11 @@ func (h *dreamProvHost) Log(line string, args ...any) {
 
 type dreamProvStore struct {
 	preferencesTestStore
-	mu       sync.Mutex
-	versions map[assistantwire.ProvenanceArtifactID][]assistantwire.ArtifactProvenanceVersion
-	staged   map[assistantwire.ProvenanceStageID]assistantwire.ArtifactProvenanceStaged
-	seq      int
+	mu        sync.Mutex
+	versions  map[assistantwire.ProvenanceArtifactID][]assistantwire.ArtifactProvenanceVersion
+	staged    map[assistantwire.ProvenanceStageID]assistantwire.ArtifactProvenanceStaged
+	seq       int
+	latestErr error
 }
 
 func newDreamProvStore() *dreamProvStore {
@@ -84,6 +88,7 @@ func (s *dreamProvStore) AppendArtifactProvenanceVersion(_ context.Context, in d
 		Source:        in.Source,
 		PinnedOwner:   in.PinnedOwner || in.Source.IsOwner(),
 		Author:        in.Author,
+		MachineID:     in.MachineID,
 		LineageID:     in.LineageID,
 		ContentDigest: db.ArtifactContentDigest(in.ContentText),
 		ContentText:   in.ContentText,
@@ -97,6 +102,9 @@ func (s *dreamProvStore) AppendArtifactProvenanceVersion(_ context.Context, in d
 func (s *dreamProvStore) LatestArtifactProvenanceVersion(_ context.Context, id assistantwire.ProvenanceArtifactID) (assistantwire.ArtifactProvenanceVersion, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.latestErr != nil {
+		return assistantwire.ArtifactProvenanceVersion{}, s.latestErr
+	}
 	list := s.versions[id]
 	if len(list) == 0 {
 		return assistantwire.ArtifactProvenanceVersion{}, db.ErrArtifactProvenanceNotFound
@@ -130,6 +138,14 @@ func (s *dreamProvStore) ListArtifactProvenanceHistory(_ context.Context, id ass
 func (s *dreamProvStore) CreateArtifactProvenanceStaged(_ context.Context, in db.ArtifactProvenanceStageCreate) (assistantwire.ArtifactProvenanceStaged, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if in.LineageID != "" {
+		for _, existing := range s.staged {
+			if existing.ArtifactID == in.ArtifactID && existing.Status == assistantwire.ProvenanceStagePending &&
+				existing.LineageID == in.LineageID && existing.BaseVersion == in.BaseVersion {
+				return existing, nil
+			}
+		}
+	}
 	s.seq++
 	id := assistantwire.ProvenanceStageID(fmt.Sprintf("stg_%d", s.seq))
 	st := assistantwire.ArtifactProvenanceStaged{
@@ -143,6 +159,7 @@ func (s *dreamProvStore) CreateArtifactProvenanceStaged(_ context.Context, in db
 		BaseDigest:      in.BaseDigest,
 		ProposedDigest:  db.ArtifactContentDigest(in.ProposedContent),
 		ProposedContent: in.ProposedContent,
+		MachineID:       in.MachineID,
 		LineageID:       in.LineageID,
 		Status:          assistantwire.ProvenanceStagePending,
 	}
@@ -200,12 +217,13 @@ func openDreamProvStore(t *testing.T) (Store, provenance.Store) {
 func TestMemoryDreamProvenanceGuardObserveAndEnforce(t *testing.T) {
 	st, pStore := openDreamProvStore(t)
 
-	// Owner pins dreaming.md (v1) with full YAML frontmatter.
+	// Owner pins dreaming.md (v1) on machine "server" (/home/me) with full YAML frontmatter.
+	scope := dreamArtifactScope("server", "/home/me")
 	v1Raw := dreamNoteHeader + "owner manual preference\n"
 	ownerReq := provenance.NewWriteRequest(
-		assistantwire.ArtifactKindMemoryFile, "", "dreaming.md",
+		assistantwire.ArtifactKindMemoryFile, scope, "dreaming.md",
 		assistantwire.ProvenanceSourceOwnerManual, v1Raw,
-	).WithAuthor("owner")
+	).WithAuthor("owner").WithMachine(wireids.MachineID("server"))
 	if _, err := provenance.RecordVersion(t.Context(), pStore, ownerReq); err != nil {
 		t.Fatal(err)
 	}
@@ -246,9 +264,9 @@ func TestMemoryDreamProvenanceGuardObserveAndEnforce(t *testing.T) {
 	// Owner pins v3, then enforce mode blocks MemoryDream from touching disk and stages full-file proposal with frontmatter.
 	v3Raw := dreamNoteHeader + "owner-v3\n"
 	if _, err := provenance.RecordVersion(t.Context(), pStore, provenance.NewWriteRequest(
-		assistantwire.ArtifactKindMemoryFile, "", "dreaming.md",
+		assistantwire.ArtifactKindMemoryFile, scope, "dreaming.md",
 		assistantwire.ProvenanceSourceOwnerManual, v3Raw,
-	)); err != nil {
+	).WithMachine(wireids.MachineID("server"))); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv(provenance.EnvGuardMode, "enforce")
@@ -277,9 +295,16 @@ func TestMemoryDreamProvenanceGuardObserveAndEnforce(t *testing.T) {
 type undoProvHost struct {
 	*fakeHost
 	pStore platform.Store
+	idle   bool
 }
 
 func (h *undoProvHost) Store() platform.Store { return h.pStore }
+func (h *undoProvHost) SessionBusy(ctx context.Context, m, s string) bool {
+	if h.idle {
+		return false
+	}
+	return h.fakeHost.SessionBusy(ctx, m, s)
+}
 
 func TestMemoryDreamLegacyBaselineFrontmatterDedupAndUndo(t *testing.T) {
 	st, pStore := openDreamProvStore(t)
@@ -307,7 +332,7 @@ func TestMemoryDreamLegacyBaselineFrontmatterDedupAndUndo(t *testing.T) {
 	}
 	PreferencesOn(st, h).Run(t.Context(), "server", "main", "/home/me", "default")
 
-	artID := assistantwire.BuildProvenanceArtifactID(assistantwire.ArtifactKindMemoryFile, "", "dreaming.md")
+	artID := dreamArtifactID("server", "/home/me")
 	v1, err := pStore.GetArtifactProvenanceVersion(t.Context(), artID, 1)
 	if err != nil || v1.Source != assistantwire.ProvenanceSourceOwnerManual || !v1.PinnedOwner || v1.ContentText != customBefore {
 		t.Fatalf("legacy baseline v1 = %+v err=%v", v1, err)
@@ -317,12 +342,12 @@ func TestMemoryDreamLegacyBaselineFrontmatterDedupAndUndo(t *testing.T) {
 		t.Fatalf("dream v2 = %+v err=%v", v2, err)
 	}
 
-	// Crash-recovery dedup: replaying recordDreamProvenanceDedup with same run.ID + content MUST NOT append v3!
+	// Crash-recovery dedup: replaying recordDreamProvenanceDedupLocked with same run.ID + content MUST NOT append v3!
 	dupReq := provenance.NewWriteRequest(
-		assistantwire.ArtifactKindMemoryFile, "", "dreaming.md",
+		assistantwire.ArtifactKindMemoryFile, dreamArtifactScope("server", "/home/me"), "dreaming.md",
 		assistantwire.ProvenanceSourceAutomatedRetro, wantCustomAfter,
-	).WithLineage(v2.LineageID)
-	if err := recordDreamProvenanceDedup(t.Context(), pStore, dupReq, assistantwire.MemoryDreamOperationID(v2.LineageID), wantCustomAfter); err != nil {
+	).WithMachine(wireids.MachineID("server")).WithLineage(v2.LineageID)
+	if err := recordDreamProvenanceDedupLocked(t.Context(), pStore, dupReq, assistantwire.MemoryDreamOperationID(v2.LineageID), wantCustomAfter); err != nil {
 		t.Fatalf("dedup replay: %v", err)
 	}
 	latestAfterDedup, err := pStore.LatestArtifactProvenanceVersion(t.Context(), artID)
@@ -400,6 +425,248 @@ func TestMemoryDreamLegacyBaselineFrontmatterDedupAndUndo(t *testing.T) {
 	v3, err := pStore.LatestArtifactProvenanceVersion(t.Context(), artID)
 	if err != nil || v3.Version != 3 || v3.Source != assistantwire.ProvenanceSourceOwnerRollback || !v3.PinnedOwner || v3.ContentText != customBefore {
 		t.Fatalf("undo rollback provenance v3 = %+v err=%v", v3, err)
+	}
+}
+
+func TestMemoryDreamLegacyBodyOnlyIntentDoesNotInventFrontmatter(t *testing.T) {
+	st, pStore := openDreamProvStore(t)
+
+	// Legacy pre-PR journaled intent: Before != "" (body only), BeforeRaw == "", AfterRaw == "".
+	legacyChange := Change{
+		Before:   "- Custom owner rule",
+		After:    "- Updated dream rule",
+		Cwd:      "/home/me",
+		Progress: &Progress{Machine: "machine-legacy", Session: "main"},
+	}
+	if raw, ok := dreamBeforeRaw(legacyChange); ok || raw != "" {
+		t.Fatalf("legacy BeforeRaw must not synthesize YAML header: raw=%q ok=%v", raw, ok)
+	}
+	if raw, ok := dreamAfterRaw(legacyChange); ok || raw != "" {
+		t.Fatalf("legacy AfterRaw must not synthesize YAML header: raw=%q ok=%v", raw, ok)
+	}
+	if err := ensureDreamBaselineLocked(t.Context(), pStore, "machine-legacy", "main", legacyChange); err != nil {
+		t.Fatalf("ensureDreamBaselineLocked: %v", err)
+	}
+	artID := dreamArtifactID("machine-legacy", "/home/me")
+	if _, err := pStore.LatestArtifactProvenanceVersion(t.Context(), artID); !errors.Is(err, db.ErrArtifactProvenanceNotFound) {
+		t.Fatalf("legacy body-only intent must NOT synthesize baseline version: err=%v", err)
+	}
+
+	// Undo of legacy body-only intent MUST NOT store fabricated YAML frontmatter.
+	platStore, isPlat := pStore.(platform.Store)
+	base := platformtest.NewBase(t)
+	if !isPlat {
+		platStore = &memPlatformProvStore{Store: base.MemStore(), pStore: pStore}
+	}
+	fh := &fakeHost{FakeBase: base}
+	fh.HandleCalls(func(_ context.Context, _, _ string, _ any) (any, error) {
+		return WriteResult{State: Undone}, nil
+	})
+	entry := Entry{
+		MemoryDreamRunIntent: Run{
+			ID:     "legacy-run-1",
+			Kind:   assistantwire.MemoryDreamKindPreferences,
+			Change: &legacyChange,
+		},
+		State: assistantwire.MemoryDreamStateChanged,
+		Undo:  assistantwire.MemoryDreamUndoPending,
+	}
+	if err := platStore.PutSetting(t.Context(), settingKey, book{History: []Entry{entry}}); err != nil {
+		t.Fatal(err)
+	}
+	comp := New(&undoProvHost{fakeHost: fh, pStore: platStore})
+	undoRes, err := comp.finishMemoryDreamUndo(t.Context(), entry)
+	if err != nil || undoRes != assistantwire.MemoryDreamUndoUndone {
+		t.Fatalf("finishMemoryDreamUndo legacy = %v err=%v", undoRes, err)
+	}
+	if _, err := pStore.LatestArtifactProvenanceVersion(t.Context(), artID); !errors.Is(err, db.ErrArtifactProvenanceNotFound) {
+		t.Fatalf("legacy undo must NOT store fabricated frontmatter version: err=%v", err)
+	}
+
+	// Machine isolation: machine-A and machine-B produce completely separate dreaming.md chains.
+	t.Setenv(provenance.EnvGuardMode, "enforce")
+	rawA := dreamNoteHeader + "only on machine A\n"
+	if _, err := provenance.RecordVersion(t.Context(), pStore, provenance.NewWriteRequest(
+		assistantwire.ArtifactKindMemoryFile, dreamArtifactScope("machine-A", "/home/me"), "dreaming.md",
+		assistantwire.ProvenanceSourceOwnerManual, rawA,
+	).WithAuthor("owner").WithMachine("machine-A")); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PutSetting(t.Context(), ProgressKey, Progress{
+		Machine: "machine-B", Session: "main", Seq: 0, History: "h-b",
+		CheckedAt: time.Now().UTC().Add(-25 * time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	hB := &dreamProvHost{
+		page:      Page{History: "h-b", Items: []proto.Item{{Seq: 1, Role: "user", Kind: proto.KindText, Text: "Use Go."}}},
+		brandNew:  true,
+		generated: "machine-B pref",
+		nonce:     "bbbbbbbbbbbbbbbb",
+	}
+	PreferencesOn(st, hB).Run(t.Context(), "machine-B", "main", "/home/me", "default")
+	if len(hB.applied) != 1 {
+		t.Fatalf("owner pin on machine-A must NOT block unpinned machine-B: applied=%v", hB.applied)
+	}
+	idA := dreamArtifactID("machine-A", "/home/me")
+	idB := dreamArtifactID("machine-B", "/home/me")
+	if idA == idB {
+		t.Fatalf("machine-A and machine-B collided on dreaming.md artifact_id: %s", idA)
+	}
+	vA, err := pStore.LatestArtifactProvenanceVersion(t.Context(), idA)
+	if err != nil || vA.Version != 1 || vA.ContentText != rawA {
+		t.Fatalf("machine-A chain polluted: vA=%+v err=%v", vA, err)
+	}
+	vB, err := pStore.LatestArtifactProvenanceVersion(t.Context(), idB)
+	if err != nil || vB.Version != 1 || vB.MachineID != "machine-B" || vB.ContentText != dreamNoteHeader+"machine-B pref\n" {
+		t.Fatalf("machine-B chain missing: vB=%+v err=%v", vB, err)
+	}
+}
+
+func TestMemoryDreamEnforcePinCheckFailsClosedOnStoreError(t *testing.T) {
+	ms := newDreamProvStore()
+	ms.latestErr = errors.New("transient pg connection reset")
+	if err := ms.PutSetting(t.Context(), ProgressKey, Progress{
+		Machine: "server", Session: "main", Seq: 0, History: "h-err",
+		CheckedAt: time.Now().UTC().Add(-25 * time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Preferences.Run with Note == nil && Body != "" (no raw frontmatter) MUST fail closed in enforce mode on DB error!
+	t.Setenv(provenance.EnvGuardMode, "enforce")
+	hRun := &dreamProvHost{
+		page:      Page{History: "h-err", Items: []proto.Item{{Seq: 1, Role: "user", Kind: proto.KindText, Text: "Use tabs."}}},
+		noteRaw:   nil,
+		body:      "existing body without raw",
+		generated: "updated body",
+		nonce:     "eeeeeeeeeeeeeeee",
+	}
+	PreferencesOn(ms, hRun).Run(t.Context(), "server", "main", "/home/me", "default")
+	if len(hRun.applied) != 0 {
+		t.Fatalf("enforce mode MUST fail closed on DB pin-check error without calling Apply: applied=%v", hRun.applied)
+	}
+
+	// memoryDreamOutcome recovery of a legacy body-only intent MUST also fail closed on DB error without calling dream-apply!
+	base := platformtest.NewBase(t)
+	fh := &fakeHost{FakeBase: base, binding: NewBinding("server", "main", true, func(context.Context) string { return "server" })}
+	var applyCalled bool
+	fh.HandleCalls(func(_ context.Context, _, _ string, _ any) (any, error) {
+		applyCalled = true
+		return WriteResult{State: Applied}, nil
+	})
+	comp := New(&undoProvHost{fakeHost: fh, pStore: &memPlatformProvStore{Store: base.MemStore(), pStore: ms}, idle: true})
+	state, reason, err := comp.memoryDreamOutcome(t.Context(), Run{
+		ID:        "legacy-recover-err",
+		Kind:      assistantwire.MemoryDreamKindPreferences,
+		StartedAt: time.Now(),
+		Change: &Change{
+			Before:   "legacy body",
+			After:    "new body",
+			Cwd:      "/home/me",
+			Progress: &Progress{Machine: "server", Session: "main"},
+		},
+	})
+	if err == nil || state != dreamFailed || reason != assistantwire.MemoryDreamReasonMemory || applyCalled {
+		t.Fatalf("recovery enforce pin-check must fail closed: state=%v reason=%v err=%v applyCalled=%v", state, reason, err, applyCalled)
+	}
+}
+
+func TestMemoryDreamZeroByteFileParityAndUndo(t *testing.T) {
+	st, pStore := openDreamProvStore(t)
+
+	// 1. Existing 0-byte dreaming.md (Note = &"") MUST match localext.dreamUpdatedPair (NO dreamNoteHeader!).
+	empty := ""
+	if got := renderDreamNoteContent(&empty, "- Keep it brief"); got != "- Keep it brief" {
+		t.Fatalf("renderDreamNoteContent(&empty) = %q, want %q (no fabricated header)", got, "- Keep it brief")
+	}
+	if got := renderDreamNoteContent(nil, "- Keep it brief"); got != dreamNoteHeader+"- Keep it brief\n" {
+		t.Fatalf("renderDreamNoteContent(nil) = %q, want standard header", got)
+	}
+
+	if err := st.PutSetting(t.Context(), ProgressKey, Progress{
+		Machine: "zero-box", Session: "main", Seq: 0, History: "h-zero",
+		CheckedAt: time.Now().UTC().Add(-25 * time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(provenance.EnvGuardMode, "observe")
+	hZero := &dreamProvHost{
+		page:      Page{History: "h-zero", Items: []proto.Item{{Seq: 1, Role: "user", Kind: proto.KindText, Text: "Brief answers."}}},
+		noteRaw:   &empty,
+		body:      "",
+		generated: "- Keep it brief",
+		nonce:     "0000000000000001",
+	}
+	PreferencesOn(st, hZero).Run(t.Context(), "zero-box", "main", "/home/zero", "default")
+	zeroID := dreamArtifactID("zero-box", "/home/zero")
+	v1, err := pStore.LatestArtifactProvenanceVersion(t.Context(), zeroID)
+	if err != nil || v1.Version != 1 || v1.ContentText != "- Keep it brief" {
+		t.Fatalf("existing 0-byte dreaming.md recorded wrong content: v1=%+v err=%v", v1, err)
+	}
+
+	// Undo of existing 0-byte dreaming.md restores 0-byte file (NOT DeleteTombstoneNote)!
+	platStore, isPlat := pStore.(platform.Store)
+	base := platformtest.NewBase(t)
+	if !isPlat {
+		platStore = &memPlatformProvStore{Store: base.MemStore(), pStore: pStore}
+	}
+	fh := &fakeHost{FakeBase: base}
+	fh.HandleCalls(func(_ context.Context, _, _ string, _ any) (any, error) {
+		return WriteResult{State: Undone}, nil
+	})
+	zeroEntry := Entry{
+		MemoryDreamRunIntent: Run{
+			ID:   "zero-undo-1",
+			Kind: assistantwire.MemoryDreamKindPreferences,
+			Change: &Change{
+				Before:    "",
+				BeforeRaw: "",
+				After:     "- Keep it brief",
+				AfterRaw:  "- Keep it brief",
+				Cwd:       "/home/zero",
+				Progress:  &Progress{Machine: "zero-box", Session: "main"},
+			},
+		},
+		State: assistantwire.MemoryDreamStateChanged,
+		Undo:  assistantwire.MemoryDreamUndoPending,
+	}
+	brandNewEntry := Entry{
+		MemoryDreamRunIntent: Run{
+			ID:   "brandnew-undo-1",
+			Kind: assistantwire.MemoryDreamKindPreferences,
+			Change: &Change{
+				Before:    "",
+				BeforeRaw: "",
+				After:     "- Brand new pref",
+				AfterRaw:  dreamNoteHeader + "- Brand new pref\n",
+				Cwd:       "/home/new",
+				Progress:  &Progress{Machine: "new-box", Session: "main"},
+			},
+		},
+		State: assistantwire.MemoryDreamStateChanged,
+		Undo:  assistantwire.MemoryDreamUndoPending,
+	}
+	if err := platStore.PutSetting(t.Context(), settingKey, book{History: []Entry{zeroEntry, brandNewEntry}}); err != nil {
+		t.Fatal(err)
+	}
+	comp := New(&undoProvHost{fakeHost: fh, pStore: platStore})
+
+	if res, err := comp.finishMemoryDreamUndo(t.Context(), zeroEntry); err != nil || res != assistantwire.MemoryDreamUndoUndone {
+		t.Fatalf("undo existing 0-byte: res=%v err=%v", res, err)
+	}
+	zeroUndoVer, err := pStore.LatestArtifactProvenanceVersion(t.Context(), zeroID)
+	if err != nil || zeroUndoVer.Version != 2 || zeroUndoVer.ContentText != "" || strings.HasPrefix(zeroUndoVer.Note, provenance.DeleteTombstoneNote) {
+		t.Fatalf("existing 0-byte undo MUST NOT set DeleteTombstoneNote: ver=%+v err=%v", zeroUndoVer, err)
+	}
+
+	if res, err := comp.finishMemoryDreamUndo(t.Context(), brandNewEntry); err != nil || res != assistantwire.MemoryDreamUndoUndone {
+		t.Fatalf("undo brand-new: res=%v err=%v", res, err)
+	}
+	newID := dreamArtifactID("new-box", "/home/new")
+	newUndoVer, err := pStore.LatestArtifactProvenanceVersion(t.Context(), newID)
+	if err != nil || newUndoVer.Version != 1 || newUndoVer.ContentText != "" || !strings.HasPrefix(newUndoVer.Note, provenance.DeleteTombstoneNote) {
+		t.Fatalf("brand-new file undo MUST set DeleteTombstoneNote: ver=%+v err=%v", newUndoVer, err)
 	}
 }
 

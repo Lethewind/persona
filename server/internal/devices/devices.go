@@ -183,6 +183,8 @@ type Options struct {
 	// WriterEpoch returns the manager's current writer lease epoch (0 when unleased).
 	// Propagated on node.info handshakes and outbound RPC frames (W5-1 Hook #8).
 	WriterEpoch func() int64
+	// IsProbation reports whether the manager's current writer lease is in Stage-A handover probation.
+	IsProbation func() bool
 	// SideEffectGate fences outbound side-effecting node calls/notifications when the
 	// manager's writer lease is fenced, frozen, or in probation. Nil disables gating.
 	SideEffectGate *rpc.SideEffectGate
@@ -268,6 +270,11 @@ type Devices struct {
 	desktopsRep desktopsReporter
 	ringMu      sync.Mutex
 	ring        chan struct{}
+
+	// usageTaskCache holds short-TTL read-only task-outcome and coverage replies
+	// with singleflight coalescing (usage_task_cache.go). Checked only after
+	// usageTaskOutcomesEnabled succeeds.
+	usageTaskCache usageTaskCache
 
 	packages nodePackages // the node builds for the machines' platforms (packages.go)
 	switches linkSwitches // the switches of ssh computers to Persona Link (link_switch.go)
@@ -1148,7 +1155,13 @@ func (d *Devices) summaryOf(m *Machine) Summary {
 		GoalSync:       m.online && m.info.Protocol > 0 && slices.Contains(m.info.Capabilities, nodeproto.GoalSync)}
 	m.mu.Unlock()
 	s.Reachable = m.reachable()
+	s.HubOwn = d.hubOwn(m)
 	return s
+}
+
+// hubOwn: one of m's paths is a local entry (Summary.HubOwn).
+func (d *Devices) hubOwn(m *Machine) bool {
+	return slices.ContainsFunc(d.pathsOf(m), func(p *nodePath) bool { return p.via == "local" })
 }
 
 // Summary is List's entry for the machine id names (an entry another one absorbed: that one's), false when List has
@@ -1255,6 +1268,11 @@ type Summary struct {
 	RepoAdapters      bool // the online node advertised a local repository adapter
 	TodoCreationID    bool
 	GoalSync          bool
+	// HubOwn: one of the computer's paths is a local entry, so it is the hub's own computer, whatever kind the entry
+	// it is listed under has. A link entry whose node reports the local node's machine_uid is merged into the same
+	// computer ("Multiple paths to one computer", docs/server/mesh.md), and is listed under its kind when hub.json
+	// names it first (#36529).
+	HubOwn bool
 }
 
 // Shown is how a machine's sessions are shown now, for a reader that takes them as the computer's word (the assistant's
@@ -1262,8 +1280,11 @@ type Summary struct {
 // given on this connection is not known, as report has it). Until: until when the machine is shown as before while
 // its node is away (the reconnect grace, a warm start after a restart, a resident's reload); zero when it is not.
 type Shown struct {
-	Listed bool
-	Until  time.Time
+	// Generation is an opaque, process-local identity. It changes when a
+	// new connection takes over even if the wall clock has not advanced.
+	Generation *byte `json:"-"`
+	Listed     bool
+	Until      time.Time
 }
 
 // Shown is machine id's Shown; false when there is no such machine.
@@ -1275,7 +1296,7 @@ func (d *Devices) Shown(id string) (Shown, bool) {
 	now := time.Now()
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	s := Shown{Listed: m.sessions != nil || m.sessionsListed}
+	s := Shown{Listed: m.sessions != nil || m.sessionsListed, Generation: m.sessionGeneration}
 	if m.warmLocked(now) {
 		s.Until = m.warmUntil
 	}

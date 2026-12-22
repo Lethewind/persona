@@ -1,0 +1,42 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["bio_overview", "bio_sentences", "dimension_summaries"],
+  "properties": {
+    "bio_overview": {
+      "type": "string",
+      "description": "3 to 5 coherent sentences strictly describing who the user is, with zero operational rules or sensitive facts."
+    },
+    "bio_sentences": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["text", "claim_ids"],
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "One grounded sentence of the bio overview."
+          },
+          "claim_ids": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 3,
+            "items": {
+              "type": "string"
+            },
+            "description": "1 to 3 input claim IDs that directly support this sentence."
+          }
+        }
+      },
+      "description": "Sentence-by-sentence breakdown of bio_overview bound to supporting input claim IDs."
+    },
+    "dimension_summaries": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      },
+      "description": "Map from general dimension key to a 1-2 sentence synthesized summary."
+    }
+  }
+}

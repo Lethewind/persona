@@ -2,7 +2,7 @@ Inspect source 原文
 
 This task is read-only: do not change project files, commit, or write to external systems. Internal supervisor reporting via report_to_supervisor is allowed and is not an external write.
 
-This assignment investigates several issues. Before returning the report, call report_to_supervisor with each actionable unresolved finding in findings (stable id, summary, next action, and source), or findings: [] if there are none. Keep the same ID for later updates. Findings in the written report alone do not establish an owner or follow-up.
+This assignment investigates several issues. Before returning the report, call report_to_supervisor with each actionable unresolved finding in findings (stable `id`, `summary`, `next` (the action), and `source`), or findings: [] if there are none. Keep the same ID for later updates. Findings in the written report alone do not establish an owner or follow-up.
 
 Keep temporary files and drafts outside repository checkouts, for example in the OS temporary directory.
 

@@ -558,8 +558,8 @@ func linkFallbackTitle(rawURL string) string {
 	if p == "" {
 		return u.Host
 	}
-	if len(p) > 48 {
-		p = p[:48] + "…"
+	if r := []rune(p); len(r) > 48 {
+		p = string(r[:48]) + "…"
 	}
 	return u.Host + "/" + p
 }

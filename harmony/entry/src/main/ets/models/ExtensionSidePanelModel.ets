@@ -27,6 +27,7 @@ export class ExtensionSidePanelModel {
   private coordinator: ExtensionSidePanelCoordinator = new ExtensionSidePanelCoordinator();
   private client: ClientModel | undefined;
   private owner: string = '';
+  private refreshSeq: number = 0;
   private eventsOff: (() => void) | undefined;
 
   private sync(): void {
@@ -59,7 +60,15 @@ export class ExtensionSidePanelModel {
     this.places = [];
     this.sync();
     this.eventsOff = client.observeEvents((_payload: string, kind: string): void => {
-      if (kind === 'hello' || extensionCatalogueEvent(kind)) {
+      if (kind === 'hello') {
+        Promise.resolve().then((): void => {
+          if (this.client === client && this.owner === nextOwner) {
+            this.refresh().catch(() => {});
+          }
+        });
+        return;
+      }
+      if (extensionCatalogueEvent(kind)) {
         this.refresh().catch(() => {});
       }
     });
@@ -68,6 +77,7 @@ export class ExtensionSidePanelModel {
   async refresh(): Promise<void> {
     const client = this.client;
     if (!client || !client.connected) return;
+    const seq = ++this.refreshSeq;
     const generation = client.connectionGeneration();
     const scope = client.scope();
     const owner = this.owner;
@@ -79,13 +89,13 @@ export class ExtensionSidePanelModel {
     }
     try {
       const res = await client.repo().call(extensionSidePanelSlotsPath(client.features));
-      if (client !== this.client || owner !== this.owner || !client.owns(generation, scope)) return;
+      if (seq !== this.refreshSeq || client !== this.client || owner !== this.owner || !client.owns(generation, scope)) return;
       const parsed = parseSidePanelPlaces(Wire.rows(res, 'ui'), owner);
       this.places = parsed;
       this.coordinator.reconcilePlaces(parsed, owner);
       this.sync();
     } catch (_) {
-      if (client === this.client && owner === this.owner && client.owns(generation, scope)) {
+      if (seq === this.refreshSeq && client === this.client && owner === this.owner && client.owns(generation, scope)) {
         this.places = [];
         this.coordinator.reconcilePlaces([], owner);
         this.sync();
@@ -143,6 +153,7 @@ export class ExtensionSidePanelModel {
   }
 
   dispose(): void {
+    this.refreshSeq++;
     this.eventsOff?.();
     this.eventsOff = undefined;
     this.client = undefined;

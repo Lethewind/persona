@@ -195,6 +195,10 @@ func (s *Engine) undoCardShownInTurn(to, id string, at, prevSince, prevInTurn ti
 	return s.d.UndoCardShownInTurn(to, id, at, prevSince, prevInTurn)
 }
 
+func (s *Engine) relayCanExpandEvent(ctx context.Context, machine, session string) bool {
+	return s.d.RelayCanExpandEvent(ctx, machine, session)
+}
+
 func (s *Engine) budgetSystemEvent(ctx context.Context, machine, session string, e systemEvent) (string, error) {
 	return s.d.BudgetSystemEvent(ctx, machine, session, SystemEventView{
 		Budget: e.budget, Key: e.key, Title: e.title, Source: e.source, Status: e.status,

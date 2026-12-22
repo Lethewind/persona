@@ -290,7 +290,7 @@ func TestPlanSeedUnansweredCall(t *testing.T) {
 	far := 3 + planSeedLookahead + 1
 	lines[far] = p.result("toolu_2", "Task #2 created successfully: Never answered", false, t0)
 	var read []int
-	m := planSeed([]int{1, 3}, far+1, false, func(n int) []byte {
+	m := planSeed([]int{1, 3}, far+1, false, false, func(n int) []byte {
 		read = append(read, n)
 		if s, ok := lines[n]; ok {
 			return []byte(s)

@@ -52,32 +52,55 @@ func testPrincipalOf(ctx context.Context) testPrincipal {
 
 // memSettingsStore is an in-memory settings store for tests.
 type memSettingsStore struct {
-	mu   sync.Mutex
-	vals map[string]json.RawMessage
+	mu               sync.Mutex
+	vals             map[string]json.RawMessage
+	checkCtx         bool
+	failPutRemaining int
+	putAttempts      int
+	bindingsReads    int
+	putErr           error
 }
 
 func newMemSettingsStore() *memSettingsStore {
 	return &memSettingsStore{vals: map[string]json.RawMessage{}}
 }
 
-func (s *memSettingsStore) Setting(_ context.Context, key string, out any) (bool, error) {
+func (s *memSettingsStore) Setting(ctx context.Context, key string, out any) (bool, error) {
 	s.mu.Lock()
+	if key == bindingsKey {
+		s.bindingsReads++
+	}
+	checkCtx := s.checkCtx
 	raw, ok := s.vals[key]
 	s.mu.Unlock()
+	if checkCtx && ctx.Err() != nil {
+		return false, ctx.Err()
+	}
 	if !ok {
 		return false, nil
 	}
 	return true, json.Unmarshal(raw, out)
 }
 
-func (s *memSettingsStore) PutSetting(_ context.Context, key string, v any) error {
+func (s *memSettingsStore) PutSetting(ctx context.Context, key string, v any) error {
 	raw, err := json.Marshal(v)
 	if err != nil {
 		return err
 	}
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.putAttempts++
+	if s.checkCtx && ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if s.failPutRemaining > 0 {
+		s.failPutRemaining--
+		if s.putErr != nil {
+			return s.putErr
+		}
+		return context.DeadlineExceeded
+	}
 	s.vals[key] = raw
-	s.mu.Unlock()
 	return nil
 }
 
@@ -278,6 +301,7 @@ type fakeUserAuth struct {
 	now        func() time.Time
 	refreshes  atomic.Int32
 	refresh    func(app larksyncwire.App, refreshToken string) (larksyncwire.Token, error)
+	refreshCtx func(ctx context.Context, app larksyncwire.App, refreshToken string) (larksyncwire.Token, error)
 	configure  larksyncwire.RedirectReport
 	configured []string
 	deviceErr  error
@@ -305,11 +329,15 @@ func (f *fakeUserAuth) Exchange(_ context.Context, _ larksyncwire.App, code, red
 	return tok, nil
 }
 
-func (f *fakeUserAuth) Refresh(_ context.Context, app larksyncwire.App, refreshToken string) (larksyncwire.Token, error) {
+func (f *fakeUserAuth) Refresh(ctx context.Context, app larksyncwire.App, refreshToken string) (larksyncwire.Token, error) {
 	f.refreshes.Add(1)
 	f.mu.Lock()
+	fnCtx := f.refreshCtx
 	fn := f.refresh
 	f.mu.Unlock()
+	if fnCtx != nil {
+		return fnCtx(ctx, app, refreshToken)
+	}
 	if fn != nil {
 		return fn(app, refreshToken)
 	}

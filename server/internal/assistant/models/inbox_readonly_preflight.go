@@ -72,7 +72,7 @@ func (c *Component) PreflightInboxAgent(ctx context.Context, machine, tier, mode
 		}
 	}
 
-	_, pick, resolveErr := c.ResolveLaunch(ctx, LaunchResolveReq{
+	_, pick, resolveErr := c.resolveLaunchCandidates(ctx, LaunchResolveReq{
 		Draft: assistantwire.LaunchDraftInput{
 			Machine:    target.ID,
 			Preset:     resolvedTier,

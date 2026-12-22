@@ -26,7 +26,7 @@ func (s *Service) searchIndex() *searchindex.Component {
 	if c := s.search.Load(); c != nil {
 		return c
 	}
-	s.search.CompareAndSwap(nil, searchindex.New(searchindexHost{s, s, s}))
+	s.search.CompareAndSwap(nil, searchindex.NewWithOwners(searchindexHost{s, s, s}, s.logicalHistory().LogicalIndexCached, s.physicalAliases))
 	return s.search.Load()
 }
 

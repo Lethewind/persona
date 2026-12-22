@@ -160,6 +160,31 @@ describe("a Persona chat's pill on a hub that keeps picks", () => {
     expect(sent("PUT")).toEqual([{ launcher: "claude", model: "opus", effort: "high", machine_id: mid() }]);
   });
 
+  it("shows the running model and says High once before and after the catalog arrives", async () => {
+    Object.assign(getState().assistant!, { main: "main", launcher: "agy" });
+    const original = fetch;
+    let resolveModels!: (response: Response) => void;
+    const models = new Promise<Response>((resolve) => { resolveModels = resolve; });
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/launchers?purpose=assistant")) return Promise.resolve(json({
+        launchers: [{ name: "agy", agent: "agy", assistant: true }],
+      }));
+      if (url.includes("/agy/models")) return models;
+      return original(input, init);
+    });
+    const model = "gemini-4-neon-high";
+    await show(chat({ agent: "agy", launcher: "agy", model, requested_model: "", effort: "high" }));
+    expect(pill().querySelector('[title="Gemini 4 Neon"]')).toBeTruthy();
+    expect(pill().textContent?.match(/High/g)).toHaveLength(1);
+    resolveModels(json({ agent: "agy", models: [
+      { id: "gemini-4-neon", name: "Neon", aliases: [model], effort_models: { high: model } },
+    ] }));
+    await flush();
+    expect(pill().querySelector('[title="Neon"]')).toBeTruthy();
+    expect(pill().textContent?.match(/High/g)).toHaveLength(1);
+  });
+
   it("keeps an Inbox conversation's model and effort when its launcher is absent from the Assistant picker", async () => {
     Object.assign(getState().assistant!, { main: "main", launcher: "agy" });
     const original = fetch;

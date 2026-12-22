@@ -271,7 +271,7 @@ func (s *Service) toolAgentCommunication(ctx context.Context, machine, session s
 	var chosen *assistantwire.InboxOutboundOption
 	for i := range prep.Options {
 		opt := &prep.Options[i]
-		if opt.Disabled || string(opt.Identity) != g.Messages.Identity {
+		if opt.Disabled || outboundvoice.IsBotInviteOption(*opt) || string(opt.Identity) != g.Messages.Identity {
 			continue
 		}
 		// Never authorize a connector redirect or an unclassified destination.

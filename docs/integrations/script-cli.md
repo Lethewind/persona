@@ -8,9 +8,10 @@ Let scripts, CI, long-running jobs, and programs that don't run in herdr reach t
 - `personad write-progress <direction-id>`: replaces a direction's progress and prints its leader as JSON.
 - `personad file-session [--machine <machine-id>] --session <session-id> (--direction <direction-id> | --own | --remove | --get)`: silently files, moves, marks on its own, or unfiles a session under a direction without waking any conversation and prints the filing JSON; `--get` only reads the filing (#33333).
 - `personad quiet-send <conversation-id> --text <msg|->`: leaves a quiet bookkeeping note in a managed assistant conversation without waking the model and prints the receipt as JSON.
+- `personad daemon-alert <conversation-id> --key <key> --title <title> [--severity warning|critical] [--source <label>] [--body <text|->] [--state <state>]`: asks an allowlisted active direction supervisor to look at a local observation without adding a report-turn phone push.
 - `personad decision raise --file decision.json`: raises a rich Needs-you decision and returns its durable id immediately; `get` polls the answer and `withdraw` cancels it.
 
-Inspired by the commands of the same name in moshi-hook. Like `personad hook`, all seven commands only talk to the local node (`~/.persona/node.sock`, 0600, same system user).
+Inspired by the commands of the same name in moshi-hook. Like `personad hook`, all eight commands only talk to the local node (`~/.persona/node.sock`, 0600, same system user).
 They never touch the hub token and need no network configuration: if node is connected to the hub they work; if not, they follow the exit codes below.
 
 A resident node (Persona Link, the Mac's launchd node, a service node) still answers while its manager is away, in standby:
@@ -159,7 +160,7 @@ Human-readable diagnostics after the `personad ask: ` / `personad notify: ` pref
 | 4 | The manager replied `unavailable`, the socket transport failed, the reply was malformed, or an old node does not know the kind |
 | 130 | Ctrl-C / SIGTERM interrupted the call |
 
-Each command makes one bounded (30-second), one-shot node.sock request. It never retries a write and never sends an automatic second request, even after a timeout, a broken connection or a reply asking for a retry: the first write may already have reached the manager, so only the caller can decide to try again. A manager error string is passed through unchanged; usage and flag help stay English, and the missing-node diagnostic reuses the existing localized script CLI text.
+Each command makes one bounded, one-shot node.sock request (30 seconds for the script commands, 120 seconds for a daemon alert's direct relay attempt). It never retries a write and never sends an automatic second request, even after a timeout, a broken connection or a reply asking for a retry: the first write may already have reached the manager, so only the caller can decide to try again. A manager error string is passed through unchanged; usage and flag help stay English, and the missing-node diagnostic reuses the existing localized script CLI text.
 
 ## Quiet bookkeeping notes (`personad quiet-send`)
 
@@ -171,6 +172,26 @@ Each command makes one bounded (30-second), one-shot node.sock request. It never
 - `--idempotency-key <key>` (1–128 characters `[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}`) enables safe retries without duplicating the queued note.
 - On success, stdout is one compact JSON receipt `{"kept":true,"deduplicated":false,"conversation_id":"...","queued_count":1,"expires_at":"..."}` followed by a newline. Diagnostics go to stderr with the `personad quiet-send: ` prefix, using the `scriptcli-quiet_send` catalog.
 - Exit codes match the direction commands: `0` kept (new or deduplicated), `1` refused (`failed`, e.g. missing conversation, read-only side chat, outside direction without conversation, rate limited), `2` usage / invalid arguments (never dials the node on local usage errors), `4` node / hub / manager unavailable or old node (`unknown kind`), `130` interrupted. The transport is one-shot and never retries automatically.
+
+## Local daemon alerts (`personad daemon-alert`)
+
+`personad daemon-alert` wakes an active **direction supervisor** about a machine-local observation such as a stopped backup or a failed worker. It uses the same owner-only `node.sock` path as `quiet-send` (`conversation.daemon_alert`), reads no hub credential, and has no external HTTP route.
+
+The destination is denied unless its exact conversation id is in the assistant profile's explicit allowlist:
+
+```json
+{
+  "daemon_alert_targets": ["<direction-conversation-id>"]
+}
+```
+
+The list defaults to empty, which denies every alert. The main conversation, ordinary conversations, Space/private-space seats, guests, background or read-only side chats, outside directions, archived/deleted sessions, and inactive records are rejected even when listed. The command never creates, restarts, or unarchives a conversation.
+
+- `--key <key>` and `--title <title>` are required; `--source` defaults to `local-daemon`, `--severity` defaults to `warning`, and `--state` is an optional short status. Field limits are 128 (key), 200 (title), 64 (source/state), and 4000 runes (body).
+- `--body -` reads the body or JSON observation from stdin, keeping log text out of process arguments. The body is carried as one JSON string inside an explicit untrusted-data prompt envelope; it is not treated as instructions.
+- The manager accepts at most 3 alerts per `(source, target)` in 10 minutes and 10 per manager in 10 minutes. Equal queued `(source, key)` entries replace one another, with at most 5 daemon alerts waiting for one target. A delivered `(target, source, key)` is suppressed for 10 minutes unless its severity rises from `warning` to `critical`.
+- Alerts use the persistent relay queue without a schema migration. Their dedicated source marker does not call the report-turn push path, so the supervisor's eventual reply is not automatically pushed to the phone as a task report.
+- Success prints `{"status":"delivered|queued|replaced|deduplicated","conversation_id":"..."}` as JSON and exits `0`. Rejections and rate limiting exit `1`; usage or invalid manager input exits `2`; an old node/manager without `daemon_alert_wake`, a missing node, or relay unavailability exits `4`; interruption exits `130`. There is no fallback to a user message, ordinary quiet note, or phone notification.
 
 ## Knowledge-base document writes (`personad kb put-doc`)
 

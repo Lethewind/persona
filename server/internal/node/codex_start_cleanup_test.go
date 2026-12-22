@@ -1,3 +1,5 @@
+//go:build !node_shard || node_codex
+
 package node
 
 import (
@@ -13,22 +15,6 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
-
-func stalledCodexNode(t *testing.T) (*Node, *fakeHerdr) {
-	t.Helper()
-	withCodexLaunchers(t, map[string][]string{"codex": {"codex"}})
-	n, f, home := herdrNode(t)
-	cwd := mkdir(t, filepath.Join(home, "proj"))
-	f.reply("workspace.list", map[string]any{"workspaces": []any{map[string]any{"workspace_id": "w1", "label": "proj"}}})
-	f.reply("session.snapshot", snapshot(nil, nil, nil, nil))
-	f.reply("tab.create", map[string]any{"tab": map[string]any{"tab_id": "w1:t2"}, "root_pane": map[string]any{"pane_id": "w1:p2"}})
-	f.reply("agent.get", map[string]any{"agent": agentOf("codex", "", proto.StatusBlocked, "w1:p2", "w1:t2", "w1", cwd, "")})
-	f.setScreen("w1:p2", "Codex is waiting for setup\n")
-	old := codexStartWait
-	codexStartWait = 0
-	t.Cleanup(func() { codexStartWait = old })
-	return n, f
-}
 
 func TestCodexStalledStartClosesBeforeRetry(t *testing.T) {
 	n, f := stalledCodexNode(t)

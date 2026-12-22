@@ -191,8 +191,9 @@ func (c *Component) asideNodeReady(machine string) bool {
 }
 
 // asideEligible refuses a side chat of a conversation that cannot have one: not an assistant conversation of this
-// manager's, archived, a guest's, an Inbox handling chat, the background supervisor, a scheduled task's own
-// conversation, a meeting's room, or a side chat itself.
+// manager's, archived, a guest's, in a private-chat visitor's tree (or one whose tree cannot be told: the side chat
+// would read as the owner's), an Inbox handling chat, the background supervisor, a scheduled task's own conversation,
+// a meeting's room, or a side chat itself.
 func (s *Component) asideEligible(ctx context.Context, machine, id string) error {
 	unsupported := asideRefused(http.StatusConflict, "aside_unsupported", "unsupported")
 	if id == "" || machine == "" {
@@ -205,9 +206,9 @@ func (s *Component) asideEligible(ctx context.Context, machine, id string) error
 	if s.host.IsBackground(ctx, id) || s.host.IsRoom(id) {
 		return unsupported
 	}
-	if _, guest, err := s.host.GuestOf(ctx, machine, id); err != nil {
+	if closed, err := s.host.GuestOrVisitor(ctx, machine, id); err != nil {
 		return err
-	} else if guest {
+	} else if closed {
 		return unsupported
 	}
 	origin, ok := s.host.OriginOf(ctx, id)

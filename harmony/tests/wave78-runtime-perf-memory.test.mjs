@@ -1039,7 +1039,7 @@ test('Behavioral ArkUI lifecycles: ReviewDocument listener, MarkdownText recycle
   for (let i = 0; i < 20; i++) docCache.parse(`doc ${i}`);
   let lastLevel = 0;
   const conv = Object.assign(new ConvHarness(), {
-    documents: docCache,
+    messages: { documents: docCache },
     environment: { activePaneCount: 1 },
     active: true,
     model: {

@@ -130,7 +130,9 @@ func TestAgyProfileDeletionWaitsForDrainBeforeCleanup(t *testing.T) {
 func TestAgyProfilesRPC(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("ANTIGRAVITY_CLI_CONFIG_DIR", agyProfileData(home))
-	n := &Node{home: home}
+	n, prevOS, prevKC := &Node{home: home}, agyRuntimeGOOS, agy.KeychainStampFn
+	t.Cleanup(func() { agyRuntimeGOOS, agy.KeychainStampFn = prevOS, prevKC })
+	agyRuntimeGOOS, agy.KeychainStampFn = "linux", func() string { return "" }
 	call := func(method, body string) assistantwire.AgyProfiles {
 		t.Helper()
 		response, err := n.agyProfilesCall(method, json.RawMessage(body))
@@ -139,7 +141,9 @@ func TestAgyProfilesRPC(t *testing.T) {
 		}
 		return response.(assistantwire.AgyProfiles)
 	}
-	if view := call(assistantwire.AgyProfilesListRPC, "{}"); view.PoolMode != assistantwire.AgyPoolExplicit || len(view.Profiles) != 1 {
+	// A Linux default account with no token file may be signed in through the system keyring: unknown (#37938).
+	if view := call(assistantwire.AgyProfilesListRPC, "{}"); view.PoolMode != assistantwire.AgyPoolExplicit || len(view.Profiles) != 1 ||
+		view.Profiles[0].SignedIn != proto.BoolUnset || view.Profiles[0].IsolationMode != "" {
 		t.Fatalf("initial view: %+v", view)
 	}
 	if _, err := n.agyProfilesCall(assistantwire.AgyProfilesPatchRPC, json.RawMessage(`{"pool_mode":"pooled"}`)); err == nil {

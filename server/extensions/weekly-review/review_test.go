@@ -33,7 +33,7 @@ func TestStandardProgramAndManifest(test *testing.T) {
 	if manifest.ID != program.ID || manifest.Version != program.Version || program.Init == nil || program.HTTP == nil || program.UI["reviews"].Action == nil || !bytes.Equal(program.Manifest, Manifest) {
 		test.Fatal("entry and manifest disagree")
 	}
-	expected := []string{"appointments.read", "appointments.manage", "appointments.call", "models", "notify", "style.read", "todos.read"}
+	expected := []string{"appointments.read", "appointments.manage", "appointments.call", "models", "models.catalog.read", "notify", "style.read", "todos.read"}
 	for _, selector := range []string{"owner_activity", "owner_words", "agent_conclusions", "owner_agent_words", "chat_days", "project_activity", "meeting_minutes"} {
 		expected = append(expected, "activity.read:"+selector)
 	}
@@ -408,5 +408,37 @@ func TestExtensionViews(test *testing.T) {
 	must(test, fixture.host.Call("ui.action", request, &prepared))
 	if prepared.Push == nil || prepared.Push.State != opened.Push.State {
 		test.Fatal("prepare should open the current week")
+	}
+}
+
+func TestPreviewSettingsPreservesCurrentOmittedFields(test *testing.T) {
+	fixture := testService(test, friday)
+	initialBody := `{"enabled":false,"weekday":4,"time":"14:30","sources":{"chats":false,"knowledge":false},"call":"notify"}`
+	var initial reviewSettings
+	must(test, json.Unmarshal(fixture.send(test, "PUT", settingsPath, initialBody, 200, "full"), &initial))
+
+	partialBody := `{"enabled":true,"weekday":5,"time":"10:00","sources":{"todos":false}}`
+	var preview struct {
+		Before reviewSettings `json:"before"`
+		After  reviewSettings `json:"after"`
+	}
+	must(test, json.Unmarshal(fixture.send(test, "POST", settingsPath+"/preview", partialBody, 200, "full"), &preview))
+	if preview.Before != initial {
+		test.Fatalf("preview.Before = %+v, want %+v", preview.Before, initial)
+	}
+
+	var saved reviewSettings
+	must(test, json.Unmarshal(fixture.send(test, "PUT", settingsPath, partialBody, 200, "full"), &saved))
+	if preview.After != saved {
+		test.Fatalf("preview.After = %+v, does not match PUT result %+v", preview.After, saved)
+	}
+
+	var resetPreview struct {
+		Before reviewSettings `json:"before"`
+		After  reviewSettings `json:"after"`
+	}
+	must(test, json.Unmarshal(fixture.send(test, "POST", settingsPath+"/preview", `null`, 200, "full"), &resetPreview))
+	if resetPreview.After != defaultSettings() {
+		test.Fatalf("null preview.After = %+v, want defaults %+v", resetPreview.After, defaultSettings())
 	}
 }

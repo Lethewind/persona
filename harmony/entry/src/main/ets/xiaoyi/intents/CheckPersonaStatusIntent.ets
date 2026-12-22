@@ -1,6 +1,7 @@
 import { InsightIntentEntry, InsightIntentEntryExecutor, insightIntent } from '@kit.AbilityKit';
-import { XiaoYiRuntimeContext } from '../XiaoYiRuntimeContext';
-import { PersonaActionResultEntity, errorIntentResult, okIntentResult } from './PersonaIntentEntities';
+import { buildXiaoYiScopedDeepLink } from '../../core/XiaoYiActions';
+import { HeadlessHubService } from '../HeadlessHubService';
+import { PersonaActionResultEntity, okIntentResult, runPersonaIntent } from './PersonaIntentEntities';
 
 @InsightIntentEntry({
   intentName: 'CheckPersonaStatus',
@@ -20,6 +21,7 @@ import { PersonaActionResultEntity, errorIntentResult, okIntentResult } from './
     type: 'object',
     properties: {
       entityId: { type: 'string' },
+      choices: { type: 'array', items: { type: 'string' } },
       summary: { type: 'string' },
       status: { type: 'string' },
       deepLinkUri: { type: 'string' }
@@ -28,13 +30,12 @@ import { PersonaActionResultEntity, errorIntentResult, okIntentResult } from './
 })
 export default class CheckPersonaStatusIntent extends InsightIntentEntryExecutor<PersonaActionResultEntity> {
   async onExecute(): Promise<insightIntent.IntentResult<PersonaActionResultEntity>> {
-    const hub = XiaoYiRuntimeContext.openHub();
-    try {
-      const status = await hub.checkStatus();
+    return runPersonaIntent('CheckPersonaStatus', 'persona://open?dest=agents', async (hub: HeadlessHubService, locked: boolean) => {
+      const status = await hub.checkStatus(locked);
+      if (!status.profileId) return okIntentResult('redacted', status.headline, 'redacted');
       const top = status.topPending;
-      const uri = top && top.machineId && top.sessionId
-        ? 'persona://open?dest=session&machine=' + encodeURIComponent(top.machineId) + '&session=' + encodeURIComponent(top.sessionId)
-        : 'persona://open?dest=agents';
+      const uri = buildXiaoYiScopedDeepLink(top ? 'session' : 'agents', status.profileId, status.managerId,
+        top?.machineId, top?.sessionId);
       return okIntentResult(
         'status:' + String(status.workingCount) + ':' + String(status.pendingCount),
         status.spokenText,
@@ -43,10 +44,6 @@ export default class CheckPersonaStatusIntent extends InsightIntentEntryExecutor
         top ? top.machineId : '',
         top ? top.sessionId : ''
       );
-    } catch (error) {
-      return errorIntentResult('status:error', error as Error, 'persona://open?dest=agents');
-    } finally {
-      await hub.close();
-    }
+    });
   }
 }

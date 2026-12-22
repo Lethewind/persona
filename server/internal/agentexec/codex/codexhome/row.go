@@ -94,7 +94,8 @@ func UnavailableRow(s proto.Session, p RowPorts) proto.Session {
 	}
 	// A history gap does not remove a live native pane. Only a healthy row for the
 	// same pane can retain its controls; a failed revalidation removes that evidence.
-	if agent, live := p.agent(s.SessionID); live && agent.agent == "codex" && s.PaneID != "" && s.PaneID == agent.paneID {
+	agent, live := p.agent(s.SessionID)
+	if live && agent.agent == "codex" && s.PaneID != "" && s.PaneID == agent.paneID {
 		kind := host.ParsePane(agent.paneID).Kind
 		if kind == host.Herdr || kind == host.HerdrCore {
 			row.PaneID, row.TabID, row.WorkspaceID = agent.paneID, agent.tabID, agent.workspaceID
@@ -113,7 +114,12 @@ func UnavailableRow(s proto.Session, p RowPorts) proto.Session {
 		row.Capabilities = &proto.SessionCapabilities{Read: true,
 			Send: owner.parent == "", Attach: owner.parent == "", Approve: owner.joined, Interrupt: owner.turn != "" && owner.parent == ""}
 		row.Capabilities.QueueEdit, row.Capabilities.QueueSendNow = owner.queueEdit, owner.queueSendNow
-		if agent, pane := p.agent(s.SessionID); owner.parent == "" && (!pane || agent.agent != "codex" || owner.joined) {
+		// A startup dialog can block the revalidated terminal before a turn exists.
+		// Keep the owner's controls and only carry the live pane's terminal evidence.
+		if row.PaneID != "" && agent.agentStatus == proto.StatusBlocked && owner.parent == "" && owner.turn == "" && owner.status != proto.StatusWorking {
+			row.Status, row.Capabilities.Terminal = proto.StatusBlocked, true
+		}
+		if owner.parent == "" && (!live || agent.agent != "codex" || owner.joined) {
 			row.Capabilities.Model = proto.Bool(true)
 		}
 		if owner.title != "" {

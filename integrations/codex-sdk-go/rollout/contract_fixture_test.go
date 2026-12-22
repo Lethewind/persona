@@ -150,6 +150,21 @@ func TestRealCodexFixtureContract(t *testing.T) {
 			t.Fatalf("event %d negative offset", i)
 		}
 	}
+
+	// Real Codex 0.163 AgentMessage items use capitalized "Text" content
+	// blocks; Item.TextContent must extract non-empty text for each of them.
+	agentMessages := 0
+	for _, ev := range events {
+		if ev.Item != nil && ev.Item.Type == "AgentMessage" {
+			agentMessages++
+			if got := ev.Item.TextContent(); got == "" {
+				t.Fatalf("AgentMessage %s TextContent() is empty", ev.Item.ID)
+			}
+		}
+	}
+	if agentMessages != 2 {
+		t.Fatalf("codex-0.163.jsonl AgentMessage count = %d, want 2", agentMessages)
+	}
 }
 
 func TestRealUsageFixtureContract(t *testing.T) {

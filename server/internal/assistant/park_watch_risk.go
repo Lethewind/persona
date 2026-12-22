@@ -4,8 +4,6 @@ import "github.com/nwverse/persona/server/internal/assistant/parkwatch"
 
 var (
 	classifyParkWatchCommand = parkwatch.ClassifyCommand
-	parkWatchWords           = parkwatch.Words
-	parkWatchMatch           = parkwatch.Match
 )
 
 // parkWatchApprovedRisk reclassifies at admission and execution so revoking an entry survives restart.

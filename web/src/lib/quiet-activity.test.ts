@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { chatLines } from "./turns";
 import { splitBackgroundActivity } from "./quiet-activity";
 import type { FeedItem } from "./feed";
+import type { Todo } from "./todos";
 import type { Item } from "./types";
 
 // i18n-ignore: fixed synthetic supervision protocol input.
@@ -14,6 +15,9 @@ const receipt = item(3, "user", "tool_result", { tool_use_id: "finish", text: '{
 const answer = item(4, "assistant", "text", { text: "The fictional checks are complete." });
 const next = item(8, "user", "text", { text: "A separate real request" });
 const feed = (id: string, kind: FeedItem["kind"], seconds: number): FeedItem => ({ id, kind, conversation: "main", at: at(seconds) });
+const doneTodo = (id: string): Todo => ({ id, title: id, created_at: at(0), updated_at: at(0), done_at: at(1) });
+const settled = (...ids: string[]) => ({ todos: ids.map(doneTodo) });
+const dispatchedTask = (id: string, seconds: number, todoId = id): FeedItem => ({ ...feed(id, "task", seconds), ref: todoId });
 const ordered = (items: Item[]) => items.map((entry, index) => ({ ...entry, id: `i${index + 1}#0`, seq: index + 1, ts: at(index + 1) }));
 const reviewRound = (verdict: string, receiptText: string, userCheck = false) => ordered([
   input,
@@ -32,7 +36,8 @@ describe("Background activity projection", () => {
   });
 
   it("keeps live, silently completed, rejected and tool-only triage in the same drawer", () => {
-    const taskCard = feed("task", "task", 2);
+    const taskCard = dispatchedTask("task", 2);
+    const settlement = settled("task");
     const throughFinish = [input, finish, receipt, answer];
     for (const [items, live] of [
       [[input, finish], true],
@@ -41,7 +46,7 @@ describe("Background activity projection", () => {
       [[input, finish, { ...receipt, is_error: true, text: "Silent finish rejected." }, answer], false],
       [[input, item(2, "assistant", "tool_use", { tool_name: "Read" })], false],
     ] as const) {
-      const split = splitBackgroundActivity(chatLines([...items], { main: true, live }), [taskCard]);
+      const split = splitBackgroundActivity(chatLines([...items], { main: true, live }), [taskCard], undefined, settlement);
       expect(split.timeline).toEqual([]);
       expect(split.timelineFeed).toEqual([]);
       expect(split.activity).toHaveLength(1);
@@ -103,8 +108,8 @@ describe("Background activity projection", () => {
   it("moves an internal accepted conclusion and its full tool trace into Background activity", () => {
     for (const source of ["independent review", "rework", "internal subtask"]) {
       const lines = chatLines(reviewRound("accepted", '{"background":true,"message":"accepted"}'), { main: true });
-      const taskCard = feed("task", "task", 3);
-      const split = splitBackgroundActivity(lines, [taskCard]);
+      const taskCard = dispatchedTask("task", 3);
+      const split = splitBackgroundActivity(lines, [taskCard], undefined, settled("task"));
       expect(split.timeline, source).toEqual([lines[lines.length - 1]]);
       expect(split.timelineFeed, source).toEqual([]);
       expect(split.activity, source).toHaveLength(1);
@@ -133,8 +138,8 @@ describe("Background activity projection", () => {
     ];
     for (const test of visibleCases) {
       const lines = chatLines(reviewRound(test.verdict, test.receipt, test.userCheck), { main: true });
-      const taskCard = feed("visible", "task", 3);
-      const split = splitBackgroundActivity(lines, [taskCard]);
+      const taskCard = dispatchedTask("visible", 3, "todo-visible");
+      const split = splitBackgroundActivity(lines, [taskCard], undefined, settled("todo-visible"));
       expect(split.timeline, test.name).toEqual(lines);
       expect(split.timelineFeed, test.name).toEqual([taskCard]);
       expect(split.activity, test.name).toEqual([]);
@@ -151,8 +156,8 @@ describe("Background activity projection", () => {
     ];
     for (const test of foldedCases) {
       const lines = chatLines(reviewRound(test.verdict, test.receipt), { main: true });
-      const taskCard = feed("visible", "task", 3);
-      const split = splitBackgroundActivity(lines, [taskCard]);
+      const taskCard = dispatchedTask("visible", 3, "todo-visible");
+      const split = splitBackgroundActivity(lines, [taskCard], undefined, settled("todo-visible"));
       expect(split.timeline, test.name).toEqual([lines[lines.length - 1]]);
       expect(split.timelineFeed, test.name).toEqual([]);
       expect(split.activity, test.name).toHaveLength(1);
@@ -162,11 +167,11 @@ describe("Background activity projection", () => {
 
   it("splits the round and only its task/routed/answered feed cards before timeline disclosure", () => {
     const all = [
-      feed("before", "task", 0), feed("task", "task", 2), feed("routed", "routed", 3), feed("answered", "answered", 4),
+      feed("before", "task", 0), dispatchedTask("task", 2, "todo-task"), feed("routed", "routed", 3), feed("answered", "answered", 4),
       feed("plan", "plan", 2), feed("message", "message", 3), feed("notice", "notice", 4), feed("brief", "brief", 5),
       feed("review", "review", 5), feed("at-next-input", "task", 8), feed("later", "task", 9),
     ];
-    const split = splitBackgroundActivity(lines, all);
+    const split = splitBackgroundActivity(lines, all, undefined, settled("todo-task"));
     expect(split.timeline).toEqual([lines[1]]);
     expect(split.activity).toHaveLength(1);
     expect(split.activity[0].line).toBe(quiet);
@@ -176,7 +181,8 @@ describe("Background activity projection", () => {
 
   it("keeps later feed in the final round's open-ended interval and never associates invalid times", () => {
     const open = chatLines([input, finish, receipt, answer], { main: true });
-    const split = splitBackgroundActivity(open, [feed("later", "task", 30), { ...feed("bad", "task", 2), at: "not-a-time" }]);
+    const split = splitBackgroundActivity(open, [dispatchedTask("later", 30, "todo-later"), { ...feed("bad", "task", 2), at: "not-a-time" }],
+      undefined, settled("todo-later"));
     expect(split.activity[0].feed.map((item) => item.id)).toEqual(["later"]);
     expect(split.timelineFeed.map((item) => item.id)).toEqual(["bad"]);
   });
@@ -202,6 +208,45 @@ describe("Background activity projection", () => {
     const split = splitBackgroundActivity(open, [ownerRelay, personaRouted]);
     expect(split.activity[0].feed.map((entry) => entry.id)).toEqual(["persona-routed"]);
     expect(split.timelineFeed.map((entry) => entry.id)).toEqual(["owner-answer"]);
+  });
+
+  it("keeps every unproven task card on the main timeline inside a background round's time window", () => {
+    const lines = chatLines([input, finish, receipt, answer, next], { main: true });
+    const base = { title: "Fictional task", created_at: at(0), updated_at: at(0) };
+    const todos = [
+      { ...base, id: "t-running", agents: [{ machine_id: "m1", session_id: "s1", linked_at: at(1) }] },
+      { ...base, id: "t-needs", view: { section: "needs_you", reason: "ask" } },
+      { ...base, id: "t-failed", start_error: "launcher unavailable", done_at: at(4) },
+      { ...base, id: "t-queued", view: { reason: "queued" } },
+      { ...base, id: "t-working", view: { section: "working" } },
+    ] as unknown as Todo[];
+    const cards = [
+      ...todos.map((todo) => dispatchedTask(`f-${todo.id}`, 3, todo.id)),
+      dispatchedTask("f-missing", 3, "t-absent"),
+      feed("f-no-ref", "task", 3),
+    ];
+    const split = splitBackgroundActivity(lines, cards, undefined, { todos });
+    expect(split.activity).toHaveLength(1);
+    expect(split.activity[0].feed).toEqual([]);
+    expect(split.timelineFeed.map((item) => item.id)).toEqual(cards.map((item) => item.id));
+  });
+
+  it("moves only confirmed successful Inbox auto-forward receipts into the round", () => {
+    const lines = chatLines([input, finish, receipt, answer, next], { main: true });
+    const forward = (id: string, status?: string): FeedItem => ({
+      ...feed(id, "routed", 3),
+      body: {
+        from: "assistant",
+        text: `Inbox auto-forward (${status ?? ""}): https://example.com/pr/1 from CI (github:${id})`,
+        ...(status ? { todo_forward_status: status } : {}),
+      },
+    });
+    const confirmed = ["forwarded", "queued", "resumed"].map((status) => forward(`ok-${status}`, status));
+    const unconfirmed = ["failed", "fallback", "uncertain", "delivered", "unknown"].map((status) => forward(`bad-${status}`, status));
+    unconfirmed.push(forward("bad-missing-status"));
+    const split = splitBackgroundActivity(lines, [...confirmed, ...unconfirmed]);
+    expect(split.activity[0].feed.map((item) => item.id)).toEqual(confirmed.map((item) => item.id));
+    expect(split.timelineFeed.map((item) => item.id)).toEqual(unconfirmed.map((item) => item.id));
   });
 
   it("retires Antigravity timestamp-wrapped silent supervision rounds with fallback OK replies into Background activity", () => {

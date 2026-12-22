@@ -67,11 +67,8 @@ func TestSOTAProxyHarness(t *testing.T) {
 			if m["name"] != "task_plan" {
 				return nil, fmt.Errorf("unexpected node call %v", m["name"])
 			}
-			want := assistantwire.MCPCallViaDiscovered
-			switch string(m["args"].(json.RawMessage)) {
-			case `{"wait_seconds":0}`:
-				want = "" // no promotion has been advertised to the client yet
-			case `{"wait_seconds":1}`:
+			want := assistantwire.MCPCallVia("") // Antigravity is never advertised a promotion (#36669)
+			if string(m["args"].(json.RawMessage)) == `{"wait_seconds":1}` {
 				want = assistantwire.MCPCallViaFold
 			}
 			got, _ := m["via"].(string)
@@ -219,54 +216,37 @@ func testSOTAThroughAntigravityProxy(t *testing.T, scene toolfold.Scene, lang st
 	if search.ID != 3 || len(search.Result.Content) != 1 {
 		t.Fatalf("unexpected search %+v", search)
 	}
-	var hit struct{ Promoted []string }
-	if err := json.Unmarshal([]byte(search.Result.Content[0].Text), &hit); err != nil || !slices.Equal(hit.Promoted, []string{"task_plan"}) {
-		t.Fatalf("search did not promote task_plan: %s (%v)", search.Result.Content[0].Text, err)
+	var hit struct {
+		Promoted []string
+		Tools    []sotaListedTool
 	}
-	if msg := read(); msg.Method != "notifications/tools/list_changed" {
-		t.Fatalf("missing change notification: %+v", msg)
+	if err := json.Unmarshal([]byte(search.Result.Content[0].Text), &hit); err != nil || len(hit.Promoted) != 0 ||
+		len(hit.Tools) != 1 || hit.Tools[0].Name != "task_plan" {
+		t.Fatalf("search did not return task_plan unpromoted: %s (%v)", search.Result.Content[0].Text, err)
 	}
+	var typed, expected map[string]any
+	_ = json.Unmarshal(hit.Tools[0].InputSchema, &typed)
+	_ = json.Unmarshal(toolschema.Portable(prompts.RoleDispatchTool("task_plan", lang).InputSchema), &expected)
+	taskFields := typed["properties"].(map[string]any)["tasks"].(map[string]any)["items"].(map[string]any)["properties"].(map[string]any)
+	fields := len(taskFields) + len(typed["properties"].(map[string]any))
+	// Count both agent_notes in each task and preview_parents at the top level, plus role_pipeline, read_scopes
+	// and runtime (#35061) in each task (the role-dispatch schema renders with collaboration roles on and execution pools off).
+	if !reflect.DeepEqual(typed, expected) || fields != 53 {
+		t.Fatalf("the proxy did not preserve the 53-field typed schema (got %d fields)", fields)
+	}
+	// No tools/list_changed follows the search: the next line is this call's reply (#36669).
 	send(`{"jsonrpc":"2.0","method":"tools/call","id":8,"params":{"name":"task_plan","arguments":{"wait_seconds":0}}}`)
-	if result := read(); len(result.Result.Content) != 1 || result.Result.Content[0].Text != "native task plan reached the node" {
-		t.Fatalf("call before the refreshed list: %+v", result)
+	if result := read(); result.ID != 8 || len(result.Result.Content) != 1 || result.Result.Content[0].Text != "native task plan reached the node" {
+		t.Fatalf("a direct call after the search: %+v", result)
 	}
 	send(`{"jsonrpc":"2.0","method":"tools/list","id":4}`)
-	promoted := read()
-	var promotedBytes int
-	for _, tool := range promoted.Result.Tools {
-		data, _ := json.Marshal(tool)
-		promotedBytes += len(data) + toolfold.DeclarationOverhead
-		if tool.Name == "task_plan" {
-			var typed, expected map[string]any
-			_ = json.Unmarshal(tool.InputSchema, &typed)
-			_ = json.Unmarshal(toolschema.Portable(prompts.RoleDispatchTool("task_plan", lang).InputSchema), &expected)
-			taskFields := typed["properties"].(map[string]any)["tasks"].(map[string]any)["items"].(map[string]any)["properties"].(map[string]any)
-			fields := len(taskFields) + len(typed["properties"].(map[string]any))
-			// Count both agent_notes in each task and preview_parents at the top level, plus role_pipeline, read_scopes
-			// and runtime (#35061) in each task (the role-dispatch schema renders with collaboration roles on and execution pools off).
-			if !reflect.DeepEqual(typed, expected) || fields != 53 {
-				t.Fatalf("the proxy did not preserve the 53-field typed schema (got %d fields)", fields)
-			}
-		}
+	if after := read(); after.ID != 4 || !reflect.DeepEqual(after.Result, list.Result) {
+		t.Fatalf("the search changed tools/list: %+v", after.Result.Tools)
 	}
-	if promotedBytes > 26_000 || !promoted.Result.Meta["persona/toolBudgetApplied"] || !slices.ContainsFunc(promoted.Result.Tools, func(tool sotaListedTool) bool {
-		return tool.Name == "task_plan"
-	}) {
-		t.Fatalf("expanded list exceeded the declared budget or lost task_plan: %d B", promotedBytes)
-	}
-	if oversizedPin && slices.ContainsFunc(promoted.Result.Tools, func(tool sotaListedTool) bool { return tool.Name == "fixture_oversized_pin" }) {
-		t.Fatal("the oversized manual pin unexpectedly entered the expanded list")
-	}
-	t.Logf("Expanded Antigravity list %d weighted B, original typed task_plan present", promotedBytes)
-	for id, params := range []string{
-		`{"name":"task_plan","arguments":{}}`,
-		`{"name":"persona_tool_call","arguments":{"name":"task_plan","arguments":{"wait_seconds":1}}}`,
-	} {
-		send(fmt.Sprintf(`{"jsonrpc":"2.0","method":"tools/call","id":%d,"params":%s}`, id+5, params))
-		result := read()
-		if len(result.Result.Content) != 1 || result.Result.Content[0].Text != "native task plan reached the node" {
-			t.Fatalf("call %d did not go to the original name: %+v", id, result)
-		}
+	t.Logf("Antigravity list unchanged after the search, %d weighted B", total)
+	send(`{"jsonrpc":"2.0","method":"tools/call","id":5,"params":{"name":"persona_tool_call","arguments":{"name":"task_plan","arguments":{"wait_seconds":1}}}}`)
+	if result := read(); len(result.Result.Content) != 1 || result.Result.Content[0].Text != "native task plan reached the node" {
+		t.Fatalf("persona_tool_call did not reach task_plan: %+v", result)
 	}
 }
 
@@ -372,7 +352,8 @@ func TestSOTAClientBudgetReportsOnlyTheLastAdvertisedDirectory(t *testing.T) {
 	t.Setenv("PERSONA_ASSISTANT", "1")
 	installFoldRecorder(t, sotaSessionCatalog("rev-1", "main"), nil)
 	state := &sotaConnection{}
-	state.initializeBudget("antigravity-client", 26_000)
+	// A peer that promotes; Antigravity keeps its startup list (#36669).
+	state.initializeBudget("codex", 26_000)
 	ctx := context.WithValue(t.Context(), sotaConnectionKey{}, state)
 	initial, err := listToolsOnce(ctx, toolSnapshot{})
 	if err != nil {
@@ -670,4 +651,70 @@ func TestSOTACancelledSearchLeavesPromotionUnchanged(t *testing.T) {
 	c.request(4, "tools/call", sotaTaskPlanSearch)
 	c.listChanged()
 	c.hasTaskPlan(5, true)
+}
+
+// rawList returns the exact tools/list result bytes the client receives.
+func (c sotaTestClient) rawList(id int) []byte {
+	c.t.Helper()
+	c.send(fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"method":"tools/list","params":{}}`, id))
+	var reply struct {
+		ID     int
+		Method string
+		Result json.RawMessage
+	}
+	if err := c.reader.Decode(&reply); err != nil || reply.ID != id || len(reply.Result) == 0 {
+		c.t.Fatalf("reply to tools/list %d: %+v (%v)", id, reply, err)
+	}
+	return reply.Result
+}
+
+// An Antigravity search answers with the matches but keeps tools/list byte for byte, so the next turn reuses the
+// cached prompt prefix (#36669); Claude Code, Codex and unnamed peers still get the promotion and list_changed.
+func TestSOTASearchPromotionByClient(t *testing.T) {
+	t.Setenv("PERSONA_ASSISTANT", "1")
+	for _, tc := range []struct {
+		client  string
+		promote bool
+	}{
+		{"antigravity", false},
+		{"antigravity-client", false},
+		{"claude-code", true},
+		{"codex", true},
+		{"", true},
+	} {
+		t.Run("client="+tc.client, func(t *testing.T) {
+			oldDial := dialNode
+			t.Cleanup(func() { dialNode = oldDial })
+			dialNode = func(context.Context, any) ([]byte, error) { return sotaSessionCatalog("", "main"), nil }
+			c := newSOTATestClient(t)
+			c.request(1, "initialize", fmt.Sprintf(`{"clientInfo":{"name":%q}}`, tc.client))
+			before := c.rawList(2)
+			search := c.request(3, "tools/call", sotaTaskPlanSearch)
+			var hit struct {
+				Tools    []sotaListedTool
+				Promoted []string
+			}
+			if len(search.Result.Content) != 1 || json.Unmarshal([]byte(search.Result.Content[0].Text), &hit) != nil ||
+				len(hit.Tools) != 1 || hit.Tools[0].Name != "task_plan" || len(hit.Tools[0].InputSchema) == 0 {
+				t.Fatalf("search did not return task_plan with its schema: %+v", search.Result.Content)
+			}
+			if tc.promote {
+				if !slices.Equal(hit.Promoted, []string{"task_plan"}) {
+					t.Fatalf("promoted %v, want [task_plan]", hit.Promoted)
+				}
+				c.listChanged()
+				c.hasTaskPlan(4, true)
+				return
+			}
+			if len(hit.Promoted) != 0 {
+				t.Fatalf("Antigravity search promoted %v", hit.Promoted)
+			}
+			// A list_changed would be written right after the search reply, ahead of this reply.
+			after := c.rawList(4)
+			if string(after) != string(before) {
+				t.Fatalf("tools/list changed after a search:\nbefore %s\nafter  %s", before, after)
+			}
+			t.Logf("tools/list %d bytes before and after the search, identical", len(before))
+		})
+	}
 }

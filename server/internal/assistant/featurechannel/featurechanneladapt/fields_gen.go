@@ -11,7 +11,6 @@ func managerFields() []managerField {
 	return []managerField{
 		{name: "sidebar_keep_place", feature: featurechannel.FeatureSidebarKeepPlace()},
 		{name: "verify_drawer", feature: featurechannel.FeatureVerifyDrawer()},
-		{name: "todo_detail_layout", feature: featurechannel.FeatureTodoDetailLayout()},
 		{name: "review_report", feature: featurechannel.FeatureReviewReport()},
 		{name: "code_projects", feature: featurechannel.FeatureCodeProjects()},
 		{name: "focused_directions", feature: featurechannel.FeatureFocusedDirections()},
@@ -47,7 +46,6 @@ func labsWindows() []labsWindow {
 // channel, and each device applies its own choice.
 func deviceFeatures() []featurechannel.Feature {
 	return []featurechannel.Feature{
-		featurechannel.FeatureTerminalWebGL(),
 		featurechannel.FeatureTerminalLocalOutput(),
 		featurechannel.FeatureGraphNarrow(),
 		featurechannel.FeatureKBTopicTree(),

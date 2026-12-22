@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { CHANGE_MS, connectionAttrs, GET_RETRY_MS, NET_MAX_MS, startLink, WRITE_RETRY_MS, type LinkDeps } from "./link";
+import { startPageLife } from "./page-life";
 import type { WebSpan } from "./sender";
 
 class Conn extends EventTarget {
@@ -10,8 +11,9 @@ class Conn extends EventTarget {
   saveData? = false;
 }
 
-function harness(opts: { ratio?: number; random?: number; live?: boolean } = {}) {
+function harness(opts: { takes?: boolean; live?: boolean } = {}) {
   let t = 10_000;
+  let slept = 0; // how far the wall clock got ahead of the page's (lib/rum/page-life.ts)
   let ids = 0;
   const timers: { at: number; id: number; fn: () => void }[] = [];
   const spans: WebSpan[] = [];
@@ -20,14 +22,14 @@ function harness(opts: { ratio?: number; random?: number; live?: boolean } = {})
   const doc = Object.assign(new EventTarget(), { visibilityState: "visible" });
   const connection = new Conn();
   const nav = { onLine: true, connection };
-  let socket: ((live: boolean) => void) | null = null;
+  let socket: ((live: boolean, code?: number) => void) | null = null;
   const stateListeners = new Set<() => void>();
   let state = { nextTry: 0, restarting: false };
   const deps: LinkDeps = {
     now: () => t,
     epoch: (x) => 1_800_000_000_000 + x,
-    random: () => opts.random ?? 0,
-    ratio: () => opts.ratio ?? 1,
+    takes: () => opts.takes ?? true,
+    life: startPageLife({ now: () => t, wall: () => 1_800_000_000_000 + t + slept, every: () => () => {}, doc, win }),
     emit: (s) => spans.push(s),
     setTimer: (fn, ms) => {
       timers.push({ at: t + ms, id: ++ids, fn });
@@ -74,7 +76,8 @@ function harness(opts: { ratio?: number; random?: number; live?: boolean } = {})
     fire: (target: EventTarget, type: string) => target.dispatchEvent(new Event(type)),
     win,
     doc,
-    socket: (live: boolean) => socket?.(live),
+    socket: (live: boolean, code?: number) => socket?.(live, code),
+    sleep: (ms: number) => (slept += ms),
     setState: (next: Partial<typeof state>) => {
       state = { ...state, ...next };
       stateListeners.forEach((f) => f());
@@ -168,6 +171,41 @@ describe("startLink", () => {
     expect(hidden.spans[0]!.attrs).toMatchObject({ cause: "hidden", hidden_ms: 30_000 });
   });
 
+  it("says how the socket closed, and how long of the drop the page was frozen and the computer asleep", () => {
+    const h = harness();
+    h.socket(false, 1006);
+    h.advance(1_000);
+    h.fire(h.doc, "freeze");
+    h.advance(3_000);
+    h.sleep(60_000); // the computer slept: the page's clock stood still
+    h.fire(h.doc, "resume");
+    h.advance(1_000);
+    h.socket(true);
+    expect(h.spans[0]!.attrs).toMatchObject({ close_code: 1006, frozen_ms: 3_000, slept_ms: 60_000, down_ms: 5_000 });
+    // no code (the app closed it itself) or one outside the protocol's range: none said
+    for (const code of [undefined, 99, 1006.5]) {
+      const g = harness();
+      g.socket(false, code);
+      g.socket(true);
+      expect(g.spans[0]!.attrs).not.toHaveProperty("close_code");
+      expect(g.spans[0]!.attrs).toMatchObject({ frozen_ms: 0, slept_ms: 0 });
+    }
+  });
+
+  it("sends a drop still open when the page goes away, cancelled", () => {
+    const h = harness();
+    h.socket(false, 4000);
+    h.advance(2_500);
+    h.fire(h.win, "pagehide");
+    expect(h.spans).toHaveLength(1);
+    expect(h.spans[0]).toMatchObject({ name: "ws.drop", status: "cancelled", duration: 2_500 });
+    expect(h.spans[0]!.attrs).toMatchObject({ close_code: 4000, down_ms: 2_500 });
+    // the next hello ends nothing more, and a page going away with no drop sends nothing
+    h.socket(true);
+    h.fire(h.win, "pagehide");
+    expect(h.spans).toHaveLength(1);
+  });
+
   it("starts no drop while the socket was not live", () => {
     const h = harness({ live: false });
     h.socket(false);
@@ -234,14 +272,12 @@ describe("startLink", () => {
     expect(h.spans).toHaveLength(1);
   });
 
-  it("sends nothing the sampler leaves out, while the ratio is unknown, or once stopped", () => {
-    for (const opts of [{ ratio: 0 }, { ratio: 0.5, random: 0.7 }]) {
-      const h = harness(opts);
-      h.fire(h.win, "offline");
-      h.fire(h.win, "online");
-      expect(h.spans).toHaveLength(0);
-      expect(h.crumbs).toEqual(["net.offline ok"]);
-    }
+  it("sends every span, unsampled, until the server says it takes none; nothing once stopped", () => {
+    const none = harness({ takes: false });
+    none.fire(none.win, "offline");
+    none.fire(none.win, "online");
+    expect(none.spans).toHaveLength(0);
+    expect(none.crumbs).toEqual(["net.offline ok"]);
     const h = harness();
     h.link.stop();
     h.fire(h.win, "offline");

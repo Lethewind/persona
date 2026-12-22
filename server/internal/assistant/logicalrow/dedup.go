@@ -206,6 +206,18 @@ func ShadowedAssistantKeys(machine string, rows []proto.Session, primaryHost str
 	return hidden
 }
 
+// CloneHiddenKeys returns a shallow mutable copy of src, or nil when src is empty.
+func CloneHiddenKeys(src map[[2]string]bool) map[[2]string]bool {
+	if len(src) == 0 {
+		return nil
+	}
+	out := make(map[[2]string]bool, len(src))
+	for k := range src {
+		out[k] = true
+	}
+	return out
+}
+
 // MergeHiddenKeys merges src into dst, allocating dst only when src is non-empty.
 func MergeHiddenKeys(dst, src map[[2]string]bool) map[[2]string]bool {
 	if len(src) == 0 {

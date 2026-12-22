@@ -3,11 +3,11 @@ package node
 import (
 	"path/filepath"
 
-	larkgate "github.com/nwverse/persona/server/internal/larkgate"
+	larkgate "github.com/nwverse/persona/server/internal/node/larkgate"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// Usage/wrapper rules live in internal/larkgate (W10-1d2); the node keeps the
+// Usage/wrapper rules live in internal/node/larkgate (W10-1d2); the node keeps the
 // host-bound wrapper-presence check against the assistant's launch directory.
 
 var (
@@ -28,6 +28,6 @@ func (n *Node) hasGateUsageWrapper(launchCwd string, g proto.CommandGate) bool {
 	if launchCwd == "" || !safeCommandName(g.Command) || script == "" {
 		return false
 	}
-	body, err := readSafeRegularBodyFile(filepath.Join(n.assistantBin(launchCwd), g.Command))
+	body, err := larkgate.ReadSafeRegularBodyFile(filepath.Join(n.assistantBin(launchCwd), g.Command))
 	return err == nil && string(body) == gateCommandWrapper(g, script)
 }

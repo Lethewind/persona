@@ -59,8 +59,6 @@ type a2aWireTask struct {
 	Metadata  map[string]any `json:"metadata,omitempty"`
 }
 
-func a2aWireState(state string) string { return relaypriority.A2AWireState(state) }
-
 // a2aTaskWire projects a task to the A2A wire shape. It is a package function
 // rather than a method because a2aTask is now an alias of the non-local
 // a2ahop.Task type, on which root cannot declare methods.
@@ -98,7 +96,7 @@ func a2aTaskWire(t *a2aTask, history *int, artifacts bool) a2aWireTask {
 			out.History = append(out.History, *m)
 		}
 		if e.State != "" {
-			out.Status = a2aStatus{State: a2aWireState(e.State), Timestamp: e.At, Message: m}
+			out.Status = a2aStatus{State: relaypriority.A2AWireState(e.State), Timestamp: e.At, Message: m}
 		}
 		if e.State == a2aComplete && artifacts && m != nil {
 			out.Artifacts = append(out.Artifacts, a2aArtifact{ID: e.ID, Name: "Result", Parts: m.Parts})

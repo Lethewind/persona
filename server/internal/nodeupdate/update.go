@@ -1226,10 +1226,9 @@ func renameStill(src, dst, want string) error {
 	return replaceFile(src, dst)
 }
 
-// ReplaceProgram puts src at dst, a program file that may be running, for an install outside this package's update
-// protocol: a tailcat upload (internal/tunnel). Linux and macOS replace a running program's file in one rename.
-// Windows refuses that (#32712), so there dst moves aside to a retired name first, as an update does; the retired
-// files earlier replacements left in dst's folder are deleted first, and the node's next start deletes this one.
+// ReplaceProgram installs src at dst for persona-link install and tailcat uploads. On Windows an existing program
+// may still be running (#32712), so it moves aside first. Later installs and node starts sweep retired files
+// once the processes using them exit. Linux and macOS install the program in one rename.
 func ReplaceProgram(src, dst string) error {
 	removeRetired(filepath.Dir(dst))
 	return replaceFile(src, dst)

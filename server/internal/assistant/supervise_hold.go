@@ -91,13 +91,8 @@ func (s *Service) saveSupervisionHoldsLocked(ctx context.Context) error {
 	if !b.holdsDirty {
 		return nil
 	}
-	if st := s.store(); st != nil {
-		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		defer cancel()
-		if err := st.PutSetting(cctx, supervisionHoldsKey, b.holds); err != nil {
-			s.logf("supervise: save push holds: %v", err)
-			return err
-		}
+	if err := s.tasks.turns.judging.LogErr(s.tasks.turns.judging.DetachPut(ctx, 5*time.Second, s.store(), supervisionHoldsKey, b.holds), s.logf, "supervise: save push holds: %v"); err != nil {
+		return err
 	}
 	b.holdsDirty = false
 	return nil
@@ -207,13 +202,8 @@ func (s *Service) saveStallsHandledLocked(ctx context.Context) error {
 	if !b.stallsHandledDirty {
 		return nil
 	}
-	if st := s.store(); st != nil {
-		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		defer cancel()
-		if err := st.PutSetting(cctx, supervisionStallsHandledKey, b.stallsHandled); err != nil {
-			s.logf("supervise: save handled stalls: %v", err)
-			return err
-		}
+	if err := s.tasks.turns.judging.LogErr(s.tasks.turns.judging.DetachPut(ctx, 5*time.Second, s.store(), supervisionStallsHandledKey, b.stallsHandled), s.logf, "supervise: save handled stalls: %v"); err != nil {
+		return err
 	}
 	b.stallsHandledDirty = false
 	return nil

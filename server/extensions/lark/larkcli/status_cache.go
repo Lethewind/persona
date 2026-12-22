@@ -31,6 +31,7 @@ type StatusCache[C, M any] struct {
 	version    entry[string]
 	executable executableIdentity
 	generation uint64
+	chatGen    uint64
 	profile    string
 	auth       entry[[]byte]
 	chats      map[ChatKey]entry[C]
@@ -156,12 +157,44 @@ func ReadAuth[C, M any](ctx context.Context, s *StatusCache[C, M], profile strin
 // Invalidate drops every identity-dependent entry. In-flight reads from the
 // old generation can finish but cannot refill any of these caches.
 func Invalidate[C, M any](s *StatusCache[C, M]) {
+	if s == nil {
+		return
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.generation++
+	s.chatGen++
 	s.auth = entry[[]byte]{}
 	s.chats = nil
 	s.members = nil
+}
+
+// InvalidateChat drops cached chat metadata and member rosters for chatID
+// across all profiles and identities (or all chats when chatID is empty)
+// without disturbing cached auth or version status. In-flight chat/member loads
+// started before invalidation cannot refill the cache.
+func InvalidateChat[C, M any](s *StatusCache[C, M], chatID string) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.chatGen++
+	if chatID == "" {
+		s.chats = nil
+		s.members = nil
+		return
+	}
+	for k := range s.chats {
+		if k.chatID == chatID {
+			delete(s.chats, k)
+		}
+	}
+	for k := range s.members {
+		if k.chatID == chatID {
+			delete(s.members, k)
+		}
+	}
 }
 
 // ChatKey binds the resolved profile and actor to a validated chat ID.
@@ -188,19 +221,23 @@ func store[T any](entries *map[ChatKey]entry[T], key ChatKey, value entry[T]) {
 	(*entries)[key] = value
 }
 
-// ReadChat retains successful metadata and only those negative results the host
-// considers definitive (bot absence).
+// ReadChat retains successful metadata for chatTTL and definitive negative
+// results (bot absence) for failureTTL so manual bot invites take effect quickly.
 func ReadChat[C, M any](ctx context.Context, s *StatusCache[C, M], key ChatKey, load func() (C, error), definitive func(error) bool) (C, error) {
 	s.mu.Lock()
-	cached, gen := s.chats[key], s.generation
+	cached, gen, cgen := s.chats[key], s.generation, s.chatGen
 	s.mu.Unlock()
-	if cached.fresh(s.clock(), chatTTL) {
+	ttl := chatTTL
+	if cached.err != nil {
+		ttl = failureTTL
+	}
+	if cached.fresh(s.clock(), ttl) {
 		return cached.value, cached.err
 	}
 	value, err := load()
 	if ctx.Err() == nil && (err == nil || definitive(err)) {
 		s.mu.Lock()
-		if gen == s.generation {
+		if gen == s.generation && cgen == s.chatGen {
 			store(&s.chats, key, entry[C]{value, err, s.clock()})
 		}
 		s.mu.Unlock()
@@ -212,12 +249,12 @@ func ReadChat[C, M any](ctx context.Context, s *StatusCache[C, M], key ChatKey, 
 // Errors are never cached.
 func ReadMembers[C, M any](ctx context.Context, s *StatusCache[C, M], key ChatKey, load func(context.Context) (M, error)) (M, error) {
 	s.mu.Lock()
-	gen := s.generation
+	gen, cgen := s.generation, s.chatGen
 	s.mu.Unlock()
-	flight := "members\x00" + key.profile + "\x00" + key.identity + "\x00" + key.chatID + "\x00" + strconv.FormatUint(gen, 10)
+	flight := "members\x00" + key.profile + "\x00" + key.identity + "\x00" + key.chatID + "\x00" + strconv.FormatUint(gen, 10) + "\x00" + strconv.FormatUint(cgen, 10)
 	return shared(ctx, &s.flights, flight, func(ctx context.Context) (M, error) {
 		s.mu.Lock()
-		cached, match := s.members[key], gen == s.generation
+		cached, match := s.members[key], gen == s.generation && cgen == s.chatGen
 		s.mu.Unlock()
 		if match && cached.fresh(s.clock(), membersTTL) {
 			return cached.value, nil
@@ -225,7 +262,7 @@ func ReadMembers[C, M any](ctx context.Context, s *StatusCache[C, M], key ChatKe
 		value, err := load(ctx)
 		if err == nil {
 			s.mu.Lock()
-			if gen == s.generation {
+			if gen == s.generation && cgen == s.chatGen {
 				store(&s.members, key, entry[M]{value: value, at: s.clock()})
 			}
 			s.mu.Unlock()

@@ -24,12 +24,13 @@ import (
 
 type permTestHub struct {
 	*resumeFakeHub
-	mu            sync.Mutex
-	launchers     []proto.Launcher
-	scratchCalls  []nodeproto.ScratchWorkspaceRequest
-	failStart     error
-	nextSeq       int
-	decisionReply string
+	mu             sync.Mutex
+	launchers      []proto.Launcher
+	scratchCalls   []nodeproto.ScratchWorkspaceRequest
+	failStart      error
+	nextSeq        int
+	decisionReply  string
+	loseRetryReply bool
 }
 
 func newPermTestHub(launchers ...proto.Launcher) *permTestHub {
@@ -116,6 +117,10 @@ func (h *permTestHub) DeviceCall(ctx context.Context, p assistant.DeviceCall) (j
 		}
 		h.nextSeq++
 		sid := fmt.Sprintf("perm-sess-%d", h.nextSeq)
+		lost := h.loseRetryReply && h.nextSeq == 2
+		if lost {
+			sid, _ = m["session_id"].(string)
+		}
 		h.mu.Unlock()
 		cwd, _ := m["cwd"].(string)
 		mode, _ := m["permission_mode"].(string)
@@ -131,6 +136,9 @@ func (h *permTestHub) DeviceCall(ctx context.Context, p assistant.DeviceCall) (j
 		h.resumeFakeHub.mu.Lock()
 		h.resumeFakeHub.sessions[p.Device] = append(h.resumeFakeHub.sessions[p.Device], sess)
 		h.resumeFakeHub.mu.Unlock()
+		if lost {
+			return nil, context.DeadlineExceeded
+		}
 		return json.Marshal(map[string]any{"session": sess})
 	}
 	return h.resumeFakeHub.DeviceCall(ctx, p)
@@ -182,6 +190,9 @@ func permHTTP(t *testing.T, svc *assistant.Service, method, path string, body an
 	} else {
 		req.Header.Set("X-Persona-Role", "full")
 	}
+	if method == http.MethodPut && path == "/api/v1/assistant" {
+		req.Header.Set(w.ManagerHeader, "assistant")
+	}
 	if method == http.MethodPost && strings.Contains(path, "/accept") {
 		req.Header.Set(w.PersonHeader, "1")
 	}
@@ -228,13 +239,42 @@ func createPlanID(t *testing.T, svc *assistant.Service, tasks []map[string]any) 
 	return list.Plans[len(list.Plans)-1].ID
 }
 
+// savedEarlier saves plan id again as an earlier hub would have, its task i in a named mode its card cannot confirm,
+// and returns the copy's id.
+func savedEarlier(t *testing.T, database *db.DB, id string, i int, mode string) string {
+	t.Helper()
+	row, err := database.TaskPlan(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tasks []map[string]any
+	if err := json.Unmarshal(row.Tasks, &tasks); err != nil {
+		t.Fatal(err)
+	}
+	tasks[i]["permission"], tasks[i]["caller_permission"] = mode, mode
+	if resolved, ok := tasks[i]["resolved"].(map[string]any); ok {
+		resolved["legacy_mode"] = mode
+	}
+	copied := *row
+	copied.ID = id + "e"
+	if copied.Tasks, err = json.Marshal(tasks); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.CreateTaskPlan(t.Context(), copied); err != nil {
+		t.Fatal(err)
+	}
+	return copied.ID
+}
+
+// The row the owner starts later is one that only turned unsupported after its plan was saved (task_plan refuses a
+// plan with one that already is): an earlier hub's plan with a Codex task in a named default.
 func TestBatchPermissionPartialStartAndResume(t *testing.T) {
 	hub := newPermTestHub(proto.Launcher{Name: "claude", Agent: "claude"}, proto.Launcher{Name: "codex", Agent: "codex"})
 	svc, database := setupPermService(t, hub)
-	planID := createPlanID(t, svc, []map[string]any{
+	planID := savedEarlier(t, database, createPlanID(t, svc, []map[string]any{
 		{"title": "Trip", "prompt": "Plan a trip", "machine": "box", "launcher": "claude", "permission": proto.ModeBypass, "workspace": "scratch"},
-		{"title": "Journal", "prompt": "Write a journal", "machine": "box", "launcher": "codex", "permission": proto.ModeDefault, "workspace": "scratch"},
-	})
+		{"title": "Journal", "prompt": "Write a journal", "machine": "box", "launcher": "codex", "permission": proto.ModeBypass, "workspace": "scratch"},
+	}), 1, proto.ModeDefault)
 
 	// Preview must be dry-run only and identify ready + unsupported tasks.
 	raw := permHTTP(t, svc, http.MethodPost, "/api/v1/task-plans/"+planID+"/permission-preview", map[string]any{}, "", http.StatusOK)
@@ -584,4 +624,65 @@ func TestExecutionPermissionDecision(t *testing.T) {
 	permHTTP(t, svc, http.MethodPost, "/api/v1/todos/"+todoID+"/accept", map[string]string{"asked_at": ask.AskedAt, "option": "Repair", "execution_mode": proto.ModeDefault, "execution_revision": offer.Revision}, "", http.StatusOK)
 	permHTTP(t, svc, http.MethodPost, "/api/v1/todos/"+todoID+"/accept", map[string]string{"asked_at": ask.AskedAt, "option": "Repair", "execution_mode": proto.ModeDefault, "execution_revision": offer.Revision}, "", http.StatusOK)
 	permHTTP(t, svc, http.MethodPost, "/api/v1/todos/"+todoID+"/accept", map[string]string{"asked_at": ask.AskedAt, "option": "Repair", "execution_mode": proto.ModeBypass, "execution_revision": offer.Revision}, "", http.StatusConflict)
+}
+
+func TestAgentStartConfirmedPlanRetry(t *testing.T) {
+	for _, tc := range []struct {
+		name, capability, want string
+		lost                   bool
+	}{
+		{"plan", "plan", "workspace", false}, {"workspace", "workspace", "workspace", false},
+		{"full", "full", "full", false}, {"bare", "", "readonly", false}, {"lost reply", "full", "full", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hub := newPermTestHub()
+			hub.loseRetryReply = tc.lost
+			svc, database := setupPermService(t, hub)
+			permHTTP(t, svc, http.MethodPut, "/api/v1/assistant", map[string]any{"default_permission_mode": proto.ModeBypass}, "", http.StatusOK)
+			id := createPlanID(t, svc, []map[string]any{{
+				"title": "Repair retry", "prompt": "Plan a retry fix", "machine": "box", "launcher": "claude",
+				"cwd": "/code/app", "permission": proto.ModePlan, "capability": tc.capability, "goal": "Review the retry",
+			}})
+			endpoint := "/api/v1/task-plans/" + id + "/permission-"
+			var review w.PlanPermissionReview
+			raw := permHTTP(t, svc, http.MethodPost, endpoint+"preview", map[string]any{}, "", http.StatusOK)
+			if err := json.Unmarshal(raw, &review); err != nil || review.ReadyCount != 1 || review.Permissions[0].Effective != proto.ModePlan {
+				t.Fatalf("preview: %+v, %v", review, err)
+			}
+			permHTTP(t, svc, http.MethodPost, endpoint+"start", map[string]any{"permissions": review.Permissions}, "", http.StatusOK)
+			waitWorkspaceCond(t, "initial worker", func() bool { return len(hub.startedList()) == 1 })
+			todo := waitTodoIDIn(t, svc)
+			waitWorkspaceCond(t, "initial binding", func() bool {
+				v, ok := todoByID(t, svc, todo)
+				return ok && len(v.Agents) == 1
+			})
+			_, err := runToolJSON(t, svc, "conv1", "agent_start", map[string]any{
+				"todo_id": todo, "machine": "box", "cwd": "/code/app", "launcher": "claude", "prompt": "Retry the plan",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			starts := hub.startedList()
+			if len(starts) != 2 {
+				t.Fatalf("starts = %d", len(starts))
+			}
+			for i, start := range starts {
+				sid := fmt.Sprintf("perm-sess-%d", i+1)
+				if tc.lost && i == 1 {
+					sid, _ = start["session_id"].(string)
+				}
+				row, err := database.Custody(t.Context(), "box", sid)
+				var launch w.ResolvedLaunchWire
+				if err != nil || row == nil || json.Unmarshal(row.ResolvedLaunch, &launch) != nil {
+					t.Fatalf("worker %d custody: %+v, %v", i, row, err)
+				}
+				if tc.want == "workspace" && start["plan_then"] != proto.ModeDefault || tc.want == "full" && start["plan_then"] != proto.ModeBypass {
+					t.Errorf("worker %d plan_then=%v for %q", i, start["plan_then"], tc.want)
+				}
+				if launch.Capability != tc.want || start["permission_mode"] != proto.ModePlan || (start["enforce_readonly"] == true) != (tc.want == "readonly") {
+					t.Errorf("worker %d capability=%q mode=%v readonly=%v", i, launch.Capability, start["permission_mode"], start["enforce_readonly"])
+				}
+			}
+		})
+	}
 }

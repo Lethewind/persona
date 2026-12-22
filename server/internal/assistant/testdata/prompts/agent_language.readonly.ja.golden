@@ -2,7 +2,7 @@ Inspect source 原文
 
 このタスクは読み取り専用です。プロジェクトのファイル変更、コミット、外部システムへの書き込みは禁止です。監督者への内部報告（report_to_supervisor）は許可されており、外部書き込みには該当しません。
 
-This assignment investigates several issues. Before returning the report, call report_to_supervisor with each actionable unresolved finding in findings (stable id, summary, next action, and source), or findings: [] if there are none. Keep the same ID for later updates. Findings in the written report alone do not establish an owner or follow-up.
+This assignment investigates several issues. Before returning the report, call report_to_supervisor with each actionable unresolved finding in findings (stable `id`, `summary`, `next` (the action), and `source`), or findings: [] if there are none. Keep the same ID for later updates. Findings in the written report alone do not establish an owner or follow-up.
 
 一時ファイルや下書きは、OS の一時ディレクトリなど、リポジトリの外に保存してください。
 

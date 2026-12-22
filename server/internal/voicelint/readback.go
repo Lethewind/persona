@@ -592,6 +592,7 @@ func xmlToPlainText(s string, skipCodeBlocks bool) string {
 	n := len(s)
 	var b strings.Builder
 	b.Grow(n)
+	inlineDepth := 0
 	for i := 0; i < n; {
 		if s[i] != '<' {
 			b.WriteByte(s[i])
@@ -611,13 +612,25 @@ func xmlToPlainText(s string, skipCodeBlocks bool) string {
 			i++
 			continue
 		}
-		if skipCodeBlocks && !isClose && !selfClose && (name == "pre" || name == "codeblock" || name == "code_block" || name == "code-block" || name == "script" || name == "style") {
+		if skipCodeBlocks && !isClose && (isXMLAlwaysCodeBlockTag(name) || name == "script" || name == "style" ||
+			(name == "code" && (inlineDepth == 0 || xmlTagHasLangAttr(s[i:tagEnd])))) {
 			b.WriteByte('\n')
+			if selfClose {
+				i = tagEnd
+				continue
+			}
 			if closeEnd := findClosingHTMLTag(s, tagEnd, name); closeEnd >= 0 {
 				i = closeEnd
 				continue
 			}
 			break
+		}
+		if isXMLInlineTextContainer(name) {
+			if !isClose && !selfClose {
+				inlineDepth++
+			} else if isClose && inlineDepth > 0 {
+				inlineDepth--
+			}
 		}
 		if !xmlInlineTags[name] {
 			b.WriteByte('\n')

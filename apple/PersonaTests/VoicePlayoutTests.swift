@@ -542,6 +542,101 @@ struct VoicePlayoutTests {
         #expect(!playout.inReply, "the extension clears before it ends the reply it cuts off")
     }
 
+    // MARK: The lead comes down again (#33179)
+
+    /// One reply of the measured service at four times its pace, the player never under `left`: no stall, not slow.
+    private func keptUp(_ playout: inout VoicePlayout<Int>, at start: TimeInterval, left: TimeInterval = 5) {
+        for n in 0..<20 { _ = playout.add(n, frames: servicePiece, left: left, at: start + Double(n) * 0.384 / 4) }
+        playout.endReply()
+    }
+
+    /// A raised lead is no longer for the rest of the call: `calmToLower` replies in a row that kept up and never needed
+    /// the part of it above the step below bring it down a step, and so on down to the first lead.
+    @Test func calmRepliesBringARaisedLeadDownAStepAtATime() {
+        var playout = VoicePlayout<Int>(rate: 16000, level: 2)
+        var at: TimeInterval = 0
+        for step in [2, 1] {
+            for n in 0..<VoicePlayout<Int>.calmToLower {
+                #expect(playout.level == step)
+                keptUp(&playout, at: at)
+                at += 10
+                let ended = playout.takeEnded()
+                #expect(ended?.loweredLead == (n == VoicePlayout<Int>.calmToLower - 1))
+            }
+            #expect(playout.level == step - 1)
+            #expect(playout.calm == 0)
+        }
+        for _ in 0..<5 {
+            keptUp(&playout, at: at)
+            at += 10
+        }
+        #expect(playout.level == 0, "the first lead is as low as it goes")
+        #expect(playout.lead.level == 0, "the next call of this voice starts from where it came down to")
+    }
+
+    /// A reply that ran dry, came slow, or left the player with less than the part of the lead above the step below
+    /// starts the count again; a cut-off one says nothing either way.
+    @Test func onlyRepliesInARowThatNeverNeededTheLeadBringItDown() {
+        var playout = VoicePlayout<Int>(rate: 16000, level: 2)
+        let margin = VoicePlayout<Int>.raisedLeads[1] - VoicePlayout<Int>.raisedLeads[0]
+        keptUp(&playout, at: 0)
+        keptUp(&playout, at: 10)
+        #expect(playout.calm == 2)
+        keptUp(&playout, at: 20, left: margin - 0.1) // it used the raised part of the lead
+        #expect(playout.calm == 0)
+        #expect(playout.level == 2)
+        keptUp(&playout, at: 30)
+        keptUp(&playout, at: 40)
+        _ = playout.add(0, frames: servicePiece, left: 5, at: 50)
+        _ = playout.add(1, frames: servicePiece, left: 5, at: 50.1)
+        playout.clear() // the user cut in: no word on the link
+        #expect(playout.calm == 2)
+        #expect(playout.level == 2)
+        keptUp(&playout, at: 60)
+        #expect(playout.level == 1)
+        // A stall resets the count at once, and raises the lead as before.
+        keptUp(&playout, at: 70)
+        #expect(playout.add(0, frames: 16000, left: nil, at: 80) == [0], "a second of it: more than the lead")
+        _ = playout.add(1, frames: servicePiece, left: -0.1, at: 81.1) // the player ran dry 100 ms before it came
+        #expect(playout.calm == 0)
+        #expect(playout.level == 2)
+        // A new player for the same call keeps the count.
+        keptUp(&playout, at: 90)
+        #expect(playout.moved(to: 24000).calm == playout.calm)
+    }
+
+    /// What the playout holds, in seconds, for the `playout` reports (#33179).
+    @Test func heldSecondsCountWhatWaitsForTheLead() {
+        var playout = VoicePlayout<Int>(rate: 16000)
+        #expect(playout.heldSeconds == 0)
+        #expect(playout.add(1, frames: 1600, left: nil, at: 0).isEmpty)
+        #expect(abs(playout.heldSeconds - 0.1) < 1e-9)
+        _ = playout.release()
+        #expect(playout.heldSeconds == 0)
+    }
+
+    /// What the speaker played of a reply, for the extension's `playout` (#33179).
+    @Test func thePlayoutReportSaysWhatWasHeardOfTheReply() {
+        var report = VoicePlayoutReport()
+        #expect(report.report(pending: 0) == nil, "no reply yet")
+        report.begin(4)
+        report.add(0.5)
+        report.add(0.5)
+        #expect(report.report(pending: 0.6) == .init(replyID: 4, playedMs: 400))
+        #expect(report.report(pending: 0.6) == nil, "nothing moved")
+        #expect(report.report(pending: 0.6, force: true) == .init(replyID: 4, playedMs: 400))
+        #expect(report.report(pending: 0) == .init(replyID: 4, playedMs: 1000))
+        // The reply before it still playing: none of this one heard yet.
+        report.begin(5)
+        report.add(1)
+        #expect(report.report(pending: 1.5) == .init(replyID: 5, playedMs: 0))
+        report.reset()
+        #expect(report.report(pending: 0, force: true) == nil)
+        report.begin(nil)
+        report.add(1)
+        #expect(!report.active && report.report(pending: 0, force: true) == nil)
+    }
+
     private struct Replies {
         /// The gaps inside each reply, where the player ran dry.
         var gapsByReply: [[TimeInterval]]

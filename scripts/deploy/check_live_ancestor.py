@@ -612,15 +612,19 @@ def evaluate(
             resolved_live = resolve_commit(repo_dir, norm_rev)
 
         # Try containment first: a recent/HEAD commit is already provable in a shallow clone and
-        # must not pay for an unshallow fetch. Only a negative/inconclusive answer triggers
-        # deepening; a still-shallow clone with a negative answer is "cannot determine", never a
-        # definite drop.
+        # must not pay for an unshallow fetch. Only a negative/inconclusive answer (including a
+        # short or unfetchable SHA outside the shallow window) triggers deepening; a still-shallow
+        # clone with a negative/missing answer is "cannot determine", never a definite drop or an
+        # unpushed commit.
         is_inside = resolved_live is not None and is_ancestor(repo_dir, resolved_live, head_sha)
         history_complete = True
-        if not is_inside and resolved_live is not None:
+        if not is_inside:
             history_complete = ensure_history_complete(repo_dir, allow_fetch=not no_fetch)
             if history_complete:
-                is_inside = is_ancestor(repo_dir, resolved_live, head_sha)
+                if resolved_live is None:
+                    resolved_live = resolve_commit(repo_dir, norm_rev)
+                if resolved_live is not None:
+                    is_inside = is_ancestor(repo_dir, resolved_live, head_sha)
 
         if is_inside:
             pass
@@ -635,7 +639,7 @@ def evaluate(
                     f"deploy: {target}: allowing overwrite of uncontained live commit {short_live} "
                     f"(matched {matched})."
                 )
-            elif resolved_live is not None and not history_complete:
+            elif not history_complete:
                 # Ancestry is unprovable in the remaining shallow clone. The explicit
                 # unknown:<target> token is the human's acknowledgment; a SHA prefix above also works.
                 if unknown_token in allow_tokens:

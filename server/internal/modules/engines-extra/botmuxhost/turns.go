@@ -326,7 +326,10 @@ func (h *Host) probeCaps(ctx context.Context, sessionID string) caps {
 			}
 			c := caps{known: true, turnsAPI: false, ownerActor: false, base: base, token: token, stamp: st, at: time.Now()}
 			h.mu.Lock()
-			h.setCapsLocked(c)
+			if base == h.base && token == h.token {
+				h.setCapsLocked(c)
+				c = h.caps
+			}
 			h.mu.Unlock()
 			return c
 		case http.StatusOK:
@@ -336,8 +339,12 @@ func (h *Host) probeCaps(ctx context.Context, sessionID string) caps {
 				c.ownerActor, c.ownerUnionID = capsOf(res.Capabilities)
 			}
 			h.mu.Lock()
-			h.setCapsLocked(c)
-			c = h.caps
+			if base == h.base && token == h.token {
+				h.setCapsLocked(c)
+				c = h.caps
+			} else if h.ownerUnechoed.active(c.base, c.token, c.stamp, c.at) {
+				c.ownerActor, c.ownerUnionID = false, false
+			}
 			h.mu.Unlock()
 			return c
 		default:
@@ -432,12 +439,14 @@ func (h *Host) RefreshSessionTurnsAsync(parent context.Context, sessionID string
 	}()
 }
 
-func (h *Host) backOffTurnsOnError(ctx context.Context, err error) {
+func (h *Host) backOffTurnsOnError(ctx context.Context, base, token string, err error) {
 	if ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 		return
 	}
 	h.mu.Lock()
-	h.turnsBackoffUntil = time.Now().Add(turnsErrorBackoff)
+	if base == h.base && token == h.token {
+		h.turnsBackoffUntil = time.Now().Add(turnsErrorBackoff)
+	}
 	h.mu.Unlock()
 }
 
@@ -455,11 +464,12 @@ func (h *Host) SessionTurns(ctx context.Context, sessionID string) ([]transcript
 		h.mu.Unlock()
 		return cached, false
 	}
+	prevBase, prevToken := h.base, h.token
 	h.mu.Unlock()
 
 	base, token, err := h.dashboard(ctx, false)
 	if err != nil {
-		h.backOffTurnsOnError(ctx, err)
+		h.backOffTurnsOnError(ctx, prevBase, prevToken, err)
 		return h.CachedSessionTurns(sessionID), false
 	}
 	h.mu.Lock()
@@ -499,9 +509,10 @@ func (h *Host) SessionTurns(ctx context.Context, sessionID string) ([]transcript
 			(status >= 300 && status < 400))
 		if authStale && !refreshed {
 			refreshed = true
+			prevBase, prevToken := base, token
 			base, token, err = h.dashboard(ctx, true)
 			if err != nil {
-				h.backOffTurnsOnError(ctx, err)
+				h.backOffTurnsOnError(ctx, prevBase, prevToken, err)
 				break
 			}
 			cursor = "0"
@@ -509,11 +520,15 @@ func (h *Host) SessionTurns(ctx context.Context, sessionID string) ([]transcript
 			continue
 		}
 		if err != nil {
-			h.backOffTurnsOnError(ctx, err)
+			h.backOffTurnsOnError(ctx, base, token, err)
 			break
 		}
 		if status == http.StatusNotFound {
 			h.mu.Lock()
+			if base != h.base || token != h.token {
+				h.mu.Unlock()
+				break
+			}
 			if errCode == "unknown_session" {
 				if h.unknownBackoff == nil {
 					h.unknownBackoff = map[string]time.Time{}
@@ -530,12 +545,18 @@ func (h *Host) SessionTurns(ctx context.Context, sessionID string) ([]transcript
 		}
 		if status != http.StatusOK {
 			h.mu.Lock()
-			h.turnsBackoffUntil = time.Now().Add(turnsErrorBackoff)
+			if base == h.base && token == h.token {
+				h.turnsBackoffUntil = time.Now().Add(turnsErrorBackoff)
+			}
 			h.mu.Unlock()
 			break
 		}
 		if !res.OK || res.Schema != transcript.BotmuxTurnsSchema {
 			h.mu.Lock()
+			if base != h.base || token != h.token {
+				h.mu.Unlock()
+				break
+			}
 			if h.setCapsLocked(caps{known: true, turnsAPI: false, ownerActor: false, base: base, token: token, stamp: st, at: time.Now()}) {
 				noticeChanged = true
 			}

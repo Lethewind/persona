@@ -280,3 +280,17 @@ func TestBotmuxDashboardFormats(t *testing.T) {
 		}
 	}
 }
+
+func TestBotmuxScreenRefusal(t *testing.T) {
+	h := &Host{}
+	if h.CanDriveScreen() {
+		t.Fatal("a message-only host cannot drive a screen")
+	}
+	ctx, pane := context.Background(), host.PaneRef{Kind: host.Botmux, ID: "test"}
+	_, read := h.Read(ctx, pane, host.ReadOpts{})
+	for _, err := range []error{read, h.SendText(ctx, pane, "message"), h.SendKeys(ctx, pane, "enter")} {
+		if !errors.Is(err, host.ErrUnsupported) || err.Error() == host.ErrUnsupported.Error() {
+			t.Fatalf("missing terminal refusal or explanation: %v", err)
+		}
+	}
+}

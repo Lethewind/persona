@@ -61,8 +61,8 @@ type ownerActionAttributionStore struct {
 // It keeps the plan history and feed conversations production code finds by type assertion, which an ambiguous
 // selector would drop without a compile error.
 var (
-	_ planExecutionHistoryStore = (*ownerActionAttributionStore)(nil)
-	_ feedConversationStore     = (*ownerActionAttributionStore)(nil)
+	_ func(*ownerActionAttributionStore, context.Context, time.Time) ([]db.TaskPlanRow, error) = (*ownerActionAttributionStore).TaskPlansMadeSince
+	_ feedConversationStore                                                                    = (*ownerActionAttributionStore)(nil)
 )
 
 func (st *ownerActionAttributionStore) Setting(ctx context.Context, key string, out any) (bool, error) {

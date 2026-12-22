@@ -4,6 +4,7 @@
  * Strictly strips tokens, secrets, passwords, SSH keys, cookies, and credentialed URLs.
  */
 
+import { countdownMs, elapsedSinceMs } from './WidgetSnapshot.ts';
 import { TokenFormat } from './TokenFormat.ts';
 
 export const WIDGET_CARDS_VERSION: number = 1;
@@ -240,13 +241,13 @@ export function formatWidgetMeetingCountdown(
   endsAtMs: number,
   nowMs: number
 ): string {
-  if (phase === 'none') return '';
+  if (phase === 'none' || !Number.isFinite(nowMs) || nowMs < 0) return '';
   const effectiveEndMs = endsAtMs > 0
     ? endsAtMs
     : (startsAtMs > 0 ? startsAtMs + WIDGET_UNKNOWN_MEETING_DURATION_MS : 0);
   if (effectiveEndMs <= 0 || nowMs >= effectiveEndMs) return '';
   if (startsAtMs > 0) {
-    const deltaMs = startsAtMs - nowMs;
+    const deltaMs = countdownMs(startsAtMs, nowMs);
     if (deltaMs <= 0) return 'LIVE';
     const totalMinutes = Math.floor(deltaMs / 60_000);
     if (totalMinutes < 1) return '<1m';
@@ -504,6 +505,64 @@ export function sanitizeWidgetId(raw: Object | string | undefined): string {
   if (!trimmed || trimmed.length > 128) return '';
   if (hasSensitiveText(trimmed)) return '';
   return trimmed;
+}
+
+export const WIDGET_FORM_LIMIT: number = 64;
+
+export function validFormId(id: string): boolean {
+  return /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(id) && !['constructor', 'prototype', 'toString'].includes(id);
+}
+
+export function parseFormIds(raw: string): string[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw) as Object;
+    if (!Array.isArray(parsed)) return [];
+    const items = parsed as Object[];
+    const ids: string[] = [];
+    for (const item of items) {
+      if (typeof item === 'string' && validFormId(item) && !ids.includes(item)) {
+        ids.push(item);
+        if (ids.length === WIDGET_FORM_LIMIT) break;
+      }
+    }
+    return ids;
+  } catch (_) {
+    return [];
+  }
+}
+
+export function parseFormDims(raw: string): Record<string, string> {
+  const dims: Record<string, string> = {};
+  if (!raw) return dims;
+  try {
+    const parsed = JSON.parse(raw) as Object;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return dims;
+    const rec = parsed as Record<string, Object>;
+    for (const key of Object.keys(rec).slice(0, WIDGET_FORM_LIMIT)) {
+      if (!validFormId(key)) continue;
+      const value = rec[key];
+      if (value === '2*2' || value === '2*4' || value === '4*4') {
+        dims[key] = value as string;
+      }
+    }
+  } catch (_) {}
+  return dims;
+}
+
+export function parseFormNames(raw: string): Record<string, WidgetFormName> {
+  const names: Record<string, WidgetFormName> = {};
+  if (!raw) return names;
+  try {
+    const parsed = JSON.parse(raw) as Object;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return names;
+    const rec = parsed as Record<string, Object>;
+    for (const key of Object.keys(rec).slice(0, WIDGET_FORM_LIMIT)) {
+      if (!validFormId(key)) continue;
+      names[key] = normalizeWidgetFormName(rec[key]);
+    }
+  } catch (_) {}
+  return names;
 }
 
 export function normalizeWidgetFormName(raw: Object | string | undefined): WidgetFormName {
@@ -1365,7 +1424,8 @@ export function toCardFormBindingObject(
   formName: WidgetFormName,
   snapshot: WidgetCardsSnapshot,
   dimension: string = '2*4',
-  nowMs: number = Date.now()
+  nowMs: number = Date.now(),
+  startedAtEpochMs: number = 0
 ): Record<string, Object> {
   const fresh = reconcileWidgetMeetingAtTime(snapshot, nowMs);
   const nextMeetingCountdown = formatWidgetMeetingCountdown(
@@ -1376,6 +1436,11 @@ export function toCardFormBindingObject(
   );
   const validDim = dimension === '2*2' || dimension === '2*4' || dimension === '4*4' ? dimension : '2*4';
   const result: Record<string, Object> = {};
+  result['profileId'] = fresh.profileId;
+  result['managerId'] = fresh.managerId;
+  result['targetEpochMs'] = fresh.nextMeetingStartsAtMs;
+  result['remainingMs'] = countdownMs(fresh.nextMeetingStartsAtMs, nowMs);
+  result['elapsedMs'] = elapsedSinceMs(fresh.nextMeetingStartsAtMs, nowMs);
   result['version'] = fresh.version;
   result['dimension'] = validDim;
   result['demoMode'] = fresh.demoMode;
@@ -1394,8 +1459,6 @@ export function toCardFormBindingObject(
     result['nextMeetingAutoJoin'] = fresh.nextMeetingAutoJoin;
     result['nextMeetingRedacted'] = fresh.nextMeetingRedacted;
     result['nextMeetingCountdown'] = nextMeetingCountdown;
-    result['profileId'] = fresh.profileId;
-    result['managerId'] = fresh.managerId;
     return result;
   }
 
@@ -1430,6 +1493,8 @@ export function toCardFormBindingObject(
   }
 
   if (formName === 'QuickRecordWidget') {
+    result['startedAtEpochMs'] = startedAtEpochMs;
+    result['recordingElapsedMs'] = elapsedSinceMs(startedAtEpochMs, nowMs);
     result['needsYouCount'] = fresh.needsYouCount;
     result['openTodos'] = fresh.openTodos;
     result['swarmActiveCount'] = fresh.swarmActiveCount;
@@ -1448,8 +1513,6 @@ export function toCardFormBindingObject(
   result['openTodos'] = fresh.openTodos;
   result['onlineComputers'] = fresh.onlineComputers;
   result['totalComputers'] = fresh.totalComputers;
-  result['profileId'] = fresh.profileId;
-  result['managerId'] = fresh.managerId;
   result['swarmActiveCount'] = fresh.swarmActiveCount;
   result['swarmWorkingCount'] = fresh.swarmWorkingCount;
   result['swarmWaitingCount'] = fresh.swarmWaitingCount;

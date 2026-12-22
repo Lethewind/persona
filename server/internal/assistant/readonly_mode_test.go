@@ -6,8 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net/http"
-	"reflect"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -17,82 +15,6 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
-
-func TestReadonlyModeSettingsHTTP(t *testing.T) {
-	ctx := context.Background()
-	st := &memStore{}
-	f := newFakeHub().withMachine()
-	f.settings = nil
-	s := newServiceOn(t, f, st)
-	w, view := permissionSettingsRequest(t, s, "GET", "/api/v1/assistant", "assistant", "full", "")
-	if w.Code != http.StatusOK || view.ReadonlyMode != readonlySandbox {
-		t.Fatalf("default: %d %+v", w.Code, view)
-	}
-	before, _ := s.savedSettings(ctx)
-	for _, bad := range []string{`""`, `null`, `true`, `17`, `{}`, `"unknown"`, `"PROMPT"`} {
-		w, _ := permissionSettingsRequest(t, s, "PUT", "/api/v1/assistant", "assistant", "full",
-			`{"readonly_mode":`+bad+`,"notes":"must not be saved"}`)
-		if got, _ := s.savedSettings(ctx); w.Code != http.StatusBadRequest || !reflect.DeepEqual(got, before) {
-			t.Fatalf("invalid %s: %d %+v", bad, w.Code, got)
-		}
-	}
-	for _, tc := range []struct {
-		path, target, role string
-		status             int
-	}{
-		{"/api/v1/assistant", "", "full", http.StatusBadRequest},
-		{"/api/v1/assistant", "m-other", "full", http.StatusForbidden},
-		{"/api/v1/assistant?manager=m-other", "assistant", "full", http.StatusBadRequest},
-		{"/api/v1/assistant", "assistant", "answer", http.StatusForbidden},
-		{"/api/v1/assistant", "assistant", "extension", http.StatusForbidden},
-	} {
-		w, _ := permissionSettingsRequest(t, s, "PUT", tc.path, tc.target, tc.role, `{"readonly_mode":"prompt"}`)
-		if got, _ := s.savedSettings(ctx); w.Code != tc.status || !reflect.DeepEqual(got, before) {
-			t.Fatalf("scope %+v: %d %+v", tc, w.Code, got)
-		}
-	}
-	for _, mode := range []string{readonlyPrompt, readonlySandbox} {
-		w, view := permissionSettingsRequest(t, s, "PUT", "/api/v1/assistant", "assistant", "full",
-			`{"readonly_mode":"`+mode+`"}`)
-		if w.Code != http.StatusOK || view.ReadonlyMode != mode {
-			t.Fatalf("save %s: %d %+v", mode, w.Code, view)
-		}
-		s = newServiceOn(t, f, st)
-		if got := s.view(ctx, false).ReadonlyMode; got != mode {
-			t.Fatalf("reload = %q, want %q", got, mode)
-		}
-	}
-	setSettings(t, s, func(v *Settings) { v.ReadonlyMode = "unknown" })
-	if got := s.view(ctx, false).ReadonlyMode; got != readonlySandbox {
-		t.Fatalf("unknown saved mode did not fail safe: %q", got)
-	}
-}
-
-func TestReadonlyModeManagersKeepIndependentSettings(t *testing.T) {
-	f := newFakeHub().withMachine()
-	f.settings = nil
-	stores := []*memStore{{}, {}}
-	ids := []string{"assistant", "m-example"}
-	for pass := 0; pass < 2; pass++ {
-		for i, id := range ids {
-			store := stores[i]
-			s := withSettings(t, f, New(Options{ID: id, Hub: f, Store: func() Store { return store }, Logf: testLogf(t)}))
-			if pass == 0 && i == 0 {
-				w, _ := permissionSettingsRequest(t, s, "PUT", "/api/v1/assistant", id, "full", `{"readonly_mode":"prompt"}`)
-				if w.Code != http.StatusOK {
-					t.Fatalf("save: %d %s", w.Code, w.Body)
-				}
-			}
-			want := readonlySandbox
-			if i == 0 {
-				want = readonlyPrompt
-			}
-			if got := s.view(context.Background(), false).ReadonlyMode; got != want {
-				t.Fatalf("pass %d manager %s: %q, want %q", pass, id, got, want)
-			}
-		}
-	}
-}
 
 func TestReadonlyModeToolConfirmation(t *testing.T) {
 	yes, no := true, false

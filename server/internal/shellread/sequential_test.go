@@ -11,6 +11,7 @@ func TestSequentialChain(t *testing.T) {
 		"cd -P /abs/dir && pwd",
 		"LANG=C cd sub && ls",
 		"cat f && sed -n '1p' g",
+		"cd sub && cat f | head",
 		// Shape is sequential even with a redirection; CheckedPipeline owns the
 		// redirection verdict.
 		"cd sub && cat f > out",
@@ -31,7 +32,6 @@ func TestSequentialChain(t *testing.T) {
 		"! cd sub; cat f",
 		"for d in a b; do cd $d; done",
 		"if cd sub; then cat f; fi",
-		"cd sub && cat f | head",
 		"",
 	}
 	for _, line := range wantFalse {

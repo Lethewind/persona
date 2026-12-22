@@ -40,6 +40,7 @@ export interface XiaoYiInteraction {
   hasSenderOptions?: boolean;
   hasEditableText?: boolean;
   hasVoiceLintHardBlocks?: boolean;
+  requiresAppReview?: boolean;
 }
 
 export interface XiaoYiMuteRules {
@@ -49,6 +50,7 @@ export interface XiaoYiMuteRules {
 }
 
 export interface XiaoYiMachineSelection {
+  choices?: string[];
   ok: boolean;
   machine?: XiaoYiMachine;
   errorCode: string;
@@ -56,6 +58,7 @@ export interface XiaoYiMachineSelection {
 }
 
 export interface XiaoYiSessionSelection {
+  choices?: string[];
   ok: boolean;
   session?: XiaoYiSession;
   errorCode: string;
@@ -73,6 +76,7 @@ export interface XiaoYiStatusSummary {
   pendingCount: number;
   unreadPersonalCount: number;
   topPending?: XiaoYiInteraction;
+  pendingChoices?: string[];
   headline: string;
   detail: string;
   spokenText: string;
@@ -119,6 +123,7 @@ export interface XiaoYiWatchRule {
 }
 
 export interface XiaoYiWatchSelection {
+  choices?: string[];
   ok: boolean;
   watch?: XiaoYiWatchRule;
   targetAction?: 'pause' | 'resume';
@@ -167,9 +172,11 @@ export interface XiaoYiMeetingTargetQuery {
   bookingId?: string;
   titleQuery?: string;
   freeQuery?: string;
+  requireUnique?: boolean;
 }
 
 export interface XiaoYiMeetingTargetSelection {
+  choices?: string[];
   ok: boolean;
   meeting?: XiaoYiMeetingOccurrence;
   action: 'join' | 'skip' | '';
@@ -301,7 +308,7 @@ function parseTimestampMs(raw: string): number {
   return frac ? ms + Number('0.' + frac[1]) : ms;
 }
 
-function isInteractionClosed(status: string): boolean {
+export function isInteractionClosed(status: string): boolean {
   const s = (status || '').toLowerCase();
   return s !== '' && s !== 'open' && s !== 'pending';
 }
@@ -360,6 +367,10 @@ export function selectPendingApprovals(
  * Plans ONLY approve with `acceptEdits` (NEVER `bypassPermissions`); questions/screens defer to the app.
  */
 export function buildApprovalPayload(decision: XiaoYiInteraction): XiaoYiApprovalPayload {
+  if (decision.requiresAppReview || hasSensitiveXiaoYiText(decision.summary) ||
+    (decision.kind === 'plan' && (decision.hasRequiredFields || decision.hasSenderOptions || decision.hasEditableText || decision.hasVoiceLintHardBlocks))) {
+    return { kind: 'needs_screen', reason: 'requires_review' };
+  }
   if (decision.kind === 'permission') {
     if (decision.hasRequiredFields || decision.toolName === 'secret_run' || decision.toolName === 'secret_handoff') {
       return { kind: 'needs_screen', reason: 'secret_fields' };
@@ -372,105 +383,82 @@ export function buildApprovalPayload(decision: XiaoYiInteraction): XiaoYiApprova
     return { kind: 'resolve', reason: 'permission_allow', body: body };
   }
   if (decision.kind === 'plan') {
-    if (decision.planThen === 'bypassPermissions') {
+    if (decision.planThen && !['acceptEdits', 'default'].includes(decision.planThen)) {
       return { kind: 'needs_screen', reason: 'bypass_requires_app' };
     }
     const body: Record<string, Object> = {};
     body['approve'] = true;
-    body['mode'] = decision.planThen && ['default', 'acceptEdits', 'auto'].includes(decision.planThen)
-      ? decision.planThen
-      : 'acceptEdits';
+    body['mode'] = decision.planThen || 'acceptEdits';
     return { kind: 'resolve', reason: 'plan_accept_edits', body: body };
   }
   return { kind: 'needs_screen', reason: decision.kind || 'unsupported' };
 }
 
-/**
- * Machine selection rule matching iOS IntentPicker:
- * explicit request (fuzzy match; fail if offline or missing, never silently switch) -> remembered -> first online trusted.
- */
-export function selectMachine(
-  machines: readonly XiaoYiMachine[],
-  requestedName: string = '',
-  rememberedMachineId: string = ''
-): XiaoYiMachineSelection {
-  const trusted = machines.filter((m: XiaoYiMachine): boolean => m.trusted && !!m.id);
-  const query = requestedName.trim();
-  if (query) {
-    const lowered = query.toLowerCase();
-    let matched = trusted.find((m: XiaoYiMachine): boolean => m.id === query);
-    if (!matched) matched = trusted.find((m: XiaoYiMachine): boolean => m.name.toLowerCase() === lowered);
-    if (!matched) {
-      matched = trusted.find((m: XiaoYiMachine): boolean =>
-        m.name.toLowerCase().includes(lowered) || m.id.toLowerCase().includes(lowered)
-      );
-    }
-    if (!matched) {
-      return { ok: false, errorCode: 'xiaoyi_machine_not_found', target: query };
-    }
-    if (!matched.online) {
-      return { ok: false, errorCode: 'xiaoyi_machine_offline', target: matched.name || matched.id };
-    }
-    return { ok: true, machine: matched, errorCode: '', target: matched.name || matched.id };
-  }
-
-  const online = trusted.filter((m: XiaoYiMachine): boolean => m.online);
-  if (rememberedMachineId) {
-    const remembered = online.find((m: XiaoYiMachine): boolean => m.id === rememberedMachineId);
-    if (remembered) {
-      return { ok: true, machine: remembered, errorCode: '', target: remembered.name || remembered.id };
-    }
-  }
-  if (online.length > 0) {
-    const first = online[0];
-    return { ok: true, machine: first, errorCode: '', target: first.name || first.id };
-  }
-  return { ok: false, errorCode: 'xiaoyi_no_online_machine', target: '' };
+/** IDs are opaque: reject malformed path segments rather than normalizing them to another target. */
+export function validXiaoYiId(value: string): boolean {
+  return validXiaoYiText(value, 256) && value === sanitizeXiaoYiId(value) &&
+    value !== '.' && value !== '..' && !/[\\/?#]|%(?:2e|2f|5c)|[\u202a-\u202e\u2066-\u2069]/i.test(value);
 }
 
-/** Select an active non-offline sendable agent session on the chosen machine. */
-export function selectLiveSession(
-  sessions: readonly XiaoYiSession[],
-  machineId: string,
-  requestedName: string = ''
-): XiaoYiSessionSelection {
-  const live = sessions.filter((s: XiaoYiSession): boolean =>
-    s.machineId === machineId &&
-    !s.assistant &&
-    s.canSend !== false &&
-    s.status.toLowerCase() !== 'offline' &&
-    s.state.toLowerCase() !== 'offline'
-  );
-  const ordered = live.slice().sort((a: XiaoYiSession, b: XiaoYiSession): number => {
-    const ta = Date.parse(a.updatedAt);
-    const tb = Date.parse(b.updatedAt);
-    const va = Number.isFinite(ta) ? ta : 0;
-    const vb = Number.isFinite(tb) ? tb : 0;
-    if (va !== vb) return vb - va;
-    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
-  });
+export function validXiaoYiText(value: string, limit: number, optional: boolean = false): boolean {
+  if (typeof value !== 'string' || value.length > limit || (!optional && !value.trim()) ||
+    /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\u202a-\u202e\u2066-\u2069]/.test(value)) return false;
+  try {
+    encodeURIComponent(value);
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
 
+/** Never break a tie by roster order, recency or the last used setup. */
+function matchesByName<T>(rows: readonly T[], query: string, id: (row: T) => string, label: (row: T) => string): T[] {
+  const needle = query.toLowerCase();
+  const exact = rows.filter((r: T): boolean => id(r) === query || label(r).toLowerCase() === needle);
+  if (exact.length > 0) return exact;
+  return rows.filter((r: T): boolean => label(r).toLowerCase().includes(needle) || id(r).toLowerCase().includes(needle));
+}
+
+export function selectMachine(
+  machines: readonly XiaoYiMachine[], requestedName: string = ''
+): XiaoYiMachineSelection {
+  if (requestedName !== '' && !validXiaoYiId(requestedName)) return { ok: false, errorCode: 'xiaoyi_machine_not_found', target: '' };
   const query = requestedName.trim();
-  if (query) {
-    const lowered = query.toLowerCase();
-    let matched = ordered.find((s: XiaoYiSession): boolean => s.id === query);
-    if (!matched) matched = ordered.find((s: XiaoYiSession): boolean => s.title.toLowerCase() === lowered);
-    if (!matched) {
-      matched = ordered.find((s: XiaoYiSession): boolean =>
-        s.title.toLowerCase().includes(lowered) || s.id.toLowerCase().includes(lowered)
-      );
-    }
-    if (!matched) {
-      return { ok: false, errorCode: 'xiaoyi_no_live_session', target: query };
-    }
-    return { ok: true, session: matched, errorCode: '', target: matched.title || matched.id };
+  const trusted = machines.filter((m: XiaoYiMachine): boolean => m.trusted && validXiaoYiId(m.id));
+  const matches = query ? matchesByName(trusted, query, (m: XiaoYiMachine): string => m.id,
+    (m: XiaoYiMachine): string => m.name) : trusted.filter((m: XiaoYiMachine): boolean => m.online);
+  if (matches.length > 1) {
+    return { ok: false, errorCode: 'xiaoyi_ambiguous', target: '', choices: matches.map((m: XiaoYiMachine): string => m.id) };
   }
+  if (matches.length === 0) {
+    return { ok: false, errorCode: query ? 'xiaoyi_machine_not_found' : 'xiaoyi_no_online_machine', target: query };
+  }
+  const machine = matches[0];
+  const target = machine.name || machine.id;
+  if (!machine.online) return { ok: false, errorCode: 'xiaoyi_machine_offline', target: target };
+  return { ok: true, machine: machine, errorCode: '', target: target };
+}
 
-  if (ordered.length > 0) {
-    const latest = ordered[0];
-    return { ok: true, session: latest, errorCode: '', target: latest.title || latest.id };
+export function selectLiveSession(
+  sessions: readonly XiaoYiSession[], machineId: string, requestedName: string = ''
+): XiaoYiSessionSelection {
+  if (!validXiaoYiId(machineId) || (requestedName !== '' && !validXiaoYiId(requestedName))) {
+    return { ok: false, errorCode: 'xiaoyi_no_live_session', target: '' };
   }
-  return { ok: false, errorCode: 'xiaoyi_no_live_session', target: machineId };
+  const query = requestedName.trim();
+  const scoped = sessions.filter((s: XiaoYiSession): boolean => s.machineId === machineId && validXiaoYiId(s.id));
+  const live = (s: XiaoYiSession): boolean => !s.assistant && s.canSend === true &&
+    s.status.toLowerCase() !== 'offline' && s.state.toLowerCase() !== 'offline';
+  const matches = query ? matchesByName(scoped, query, (s: XiaoYiSession): string => s.id,
+    (s: XiaoYiSession): string => s.title) : scoped.filter(live);
+  if (matches.length > 1) {
+    return { ok: false, errorCode: 'xiaoyi_ambiguous', target: '', choices: matches.map((s: XiaoYiSession): string => s.id) };
+  }
+  if (!matches.length || !live(matches[0])) {
+    return { ok: false, errorCode: 'xiaoyi_no_live_session', target: query || machineId };
+  }
+  const session = matches[0];
+  return { ok: true, session: session, errorCode: '', target: session.title || session.id };
 }
 
 function normalizeLocale(locale: string): 'zh-Hans' | 'ja' | 'en' {
@@ -491,14 +479,15 @@ export function formatStatusSummary(
   sessions: readonly XiaoYiSession[],
   pendingApprovals: readonly XiaoYiInteraction[],
   unreadPersonalAgents: number = 0,
-  locale: string = 'en'
+  locale: string = 'en',
+  locked: boolean = false
 ): XiaoYiStatusSummary {
   const lang = normalizeLocale(locale);
   const workingCount = sessions.filter((s: XiaoYiSession): boolean =>
     !s.assistant && (s.state === 'working' || s.status === 'working' || s.status === 'running')
   ).length;
   const pendingCount = pendingApprovals.length;
-  const top = pendingCount > 0 ? pendingApprovals[0] : undefined;
+  const top = !locked && pendingCount > 0 ? pendingApprovals[0] : undefined;
   const topLabel = top ? truncateClip(top.summary || top.toolName || top.kind, 120) : '';
 
   let headline: string;
@@ -545,6 +534,7 @@ export function formatStatusSummary(
     pendingCount: pendingCount,
     unreadPersonalCount: unreadPersonalAgents,
     topPending: top,
+    pendingChoices: !locked && pendingCount > 1 ? pendingApprovals.slice(0, 8).map((item: XiaoYiInteraction): string => item.id) : undefined,
     headline: headline,
     detail: detail,
     spokenText: spokenText
@@ -654,6 +644,7 @@ export function formatXiaoYiError(code: string, host: string = '', target: strin
     'xiaoyi_already_handled',
     'xiaoyi_ssh_open_app',
     'xiaoyi_unlock_required',
+    'xiaoyi_ambiguous',
     'xiaoyi_offline',
     'xiaoyi_machine_offline',
     'xiaoyi_machine_not_found',
@@ -696,30 +687,28 @@ export function formatXiaoYiError(code: string, host: string = '', target: strin
 export function selectWatchRule(
   watches: readonly XiaoYiWatchRule[],
   query: string,
-  requestedAction: string = 'toggle'
+  requestedAction: string = 'toggle',
+  exactId: boolean = false
 ): XiaoYiWatchSelection {
-  const cleanQuery = (query || '').trim();
-  const cleanAction = (requestedAction || 'toggle').trim().toLowerCase();
+  const cleanQuery = validXiaoYiId(query) ? query : '';
+  const cleanAction = validXiaoYiText(requestedAction, 16) ? requestedAction.trim().toLowerCase() : '';
   if (cleanAction !== 'pause' && cleanAction !== 'resume' && cleanAction !== 'toggle') {
     return { ok: false, errorCode: 'xy2_watch_invalid_action', target: cleanQuery };
   }
   if (!cleanQuery) {
     return { ok: false, errorCode: 'xy2_watch_not_found', target: '' };
   }
-  const lowered = cleanQuery.toLowerCase();
-  let matched = watches.find((w: XiaoYiWatchRule): boolean => w.id === cleanQuery);
-  if (!matched) matched = watches.find((w: XiaoYiWatchRule): boolean => w.title.toLowerCase() === lowered);
-  if (!matched) {
-    const partial = watches.filter((w: XiaoYiWatchRule): boolean =>
-      w.title.toLowerCase().includes(lowered) || w.id.toLowerCase().includes(lowered)
-    );
-    if (partial.length === 1) matched = partial[0];
+  const matches = exactId ? watches.filter((w: XiaoYiWatchRule): boolean => w.id === cleanQuery)
+    : matchesByName(watches, cleanQuery, (w: XiaoYiWatchRule): string => w.id, (w: XiaoYiWatchRule): string => w.title);
+  if (matches.length > 1) {
+    return { ok: false, errorCode: 'xiaoyi_ambiguous', target: '', choices: matches.map((w: XiaoYiWatchRule): string => w.id) };
   }
-  if (!matched) {
+  const matched = matches[0];
+  if (!matched || !validXiaoYiId(matched.id)) {
     return { ok: false, errorCode: 'xy2_watch_not_found', target: cleanQuery };
   }
-  const st = (matched.status || 'active').trim().toLowerCase();
-  if (st === 'completed') {
+  const st = matched.status.trim().toLowerCase();
+  if (st !== 'active' && st !== 'watching' && st !== 'paused') {
     return { ok: false, errorCode: 'xy2_watch_not_toggleable', target: matched.title || matched.id };
   }
   const targetAction: 'pause' | 'resume' = cleanAction === 'pause'
@@ -741,7 +730,8 @@ export function selectWatchRule(
 /** Build a localized, privacy-safe summary of autonomous "Watching for you" rules. */
 export function formatWatchesSummary(
   watches: readonly XiaoYiWatchRule[],
-  locale: string = 'en'
+  locale: string = 'en',
+  locked: boolean = false
 ): XiaoYiWatchesSummary {
   const lang = normalizeLocale(locale);
   let activeCount = 0;
@@ -754,7 +744,7 @@ export function formatWatchesSummary(
     else if (st !== 'completed') activeCount++;
     if (w.triggerCount > 0) matchTotal += w.triggerCount;
   }
-  const names = watches
+  const names = locked ? [] : watches
     .filter((w: XiaoYiWatchRule): boolean => (w.status || 'active').toLowerCase() !== 'completed')
     .slice(0, 3)
     .map((w: XiaoYiWatchRule): string => truncateClip(w.title || w.id, 48))
@@ -847,7 +837,7 @@ function extractSafeXiaoYiProvider(raw: string): string {
 }
 
 export function buildXiaoYiScopedDeepLink(
-  dest: 'recording' | 'agents' | 'session' | 'todos' | 'share',
+  dest: 'recording' | 'agents' | 'session' | 'todos' | 'share' | 'inbox' | 'knowledge',
   profileId: string = '',
   managerId: string = '',
   machine: string = '',
@@ -958,7 +948,7 @@ export function summarizeXiaoYiNextMeetings(
 ): XiaoYiMeetingSummary {
   const lang = normalizeLocale(locale);
   const effectiveNow = Number.isFinite(nowMs) && nowMs > 0 ? Math.floor(nowMs) : Date.now();
-  const deepLinkUri = buildXiaoYiScopedDeepLink('recording', profileId, managerId);
+  const deepLinkUri = locked ? '' : buildXiaoYiScopedDeepLink('recording', profileId, managerId);
 
   // Pre-scan duplicate IDs before filtering invalid/past entries so a private copy always restricts.
   const restrictedIds = collectRestrictedMeetingIds(meetings);
@@ -999,7 +989,7 @@ export function summarizeXiaoYiNextMeetings(
       headline: emptyHeadline,
       detail: detail,
       spokenText: detail ? emptyHeadline + ' ' + detail : emptyHeadline,
-      redacted: false,
+      redacted: locked,
       recordingAllowed: recordingAllowed,
       deepLinkUri: deepLinkUri
     };
@@ -1077,10 +1067,16 @@ export function selectXiaoYiMeetingTarget(
   nowMs: number = Date.now(),
   locked: boolean = false
 ): XiaoYiMeetingTargetSelection {
-  const cleanAction = (rawAction || '').trim().toLowerCase();
+  const cleanAction = validXiaoYiText(rawAction, 16) ? rawAction.trim().toLowerCase() : '';
   const query: XiaoYiMeetingTargetQuery = typeof targetInput === 'string'
     ? { freeQuery: targetInput }
     : targetInput;
+  if (!query || typeof query !== 'object' || Array.isArray(query) || (query.meetingId !== undefined && !validXiaoYiText(query.meetingId, 256, true)) ||
+    (query.bookingId !== undefined && !validXiaoYiText(query.bookingId, 256, true)) ||
+    (query.freeQuery !== undefined && !validXiaoYiText(query.freeQuery, 256, true)) ||
+    (query.titleQuery !== undefined && !validXiaoYiText(query.titleQuery, 256, true))) {
+    return { ok: false, action: '', redacted: true, transportProvider: '', errorCode: 'xy2_meeting_not_found', target: '' };
+  }
   const reqMeetingId = sanitizeXiaoYiId(query.meetingId || '');
   const rawMeetingId = (query.meetingId || '').trim();
   const reqBookingId = sanitizeXiaoYiId(query.bookingId || '');
@@ -1113,6 +1109,11 @@ export function selectXiaoYiMeetingTarget(
     return { ok: false, action: action, redacted: true, transportProvider: '', errorCode: 'xy2_meeting_not_found', target: '' };
   }
 
+  const ambiguous = (rows: XiaoYiMeetingOccurrence[]): XiaoYiMeetingTargetSelection => {
+    const choices = rows.filter((m: XiaoYiMeetingOccurrence): boolean => !isXiaoYiMeetingRedacted(m, restrictedIds, locked))
+      .map((m: XiaoYiMeetingOccurrence): string => m.id);
+    return { ok: false, action: action, redacted: true, transportProvider: '', errorCode: 'xy2_meeting_ambiguous', target: '', choices: choices };
+  };
   let matched: XiaoYiMeetingOccurrence | undefined;
   if (reqMeetingId || reqBookingId) {
     // Explicit IDs match ONLY their exact identifier field(s), never title substrings.
@@ -1126,7 +1127,7 @@ export function selectXiaoYiMeetingTarget(
     if (idMatches.length === 1) {
       matched = idMatches[0];
     } else if (idMatches.length > 1) {
-      return { ok: false, action: action, redacted: true, transportProvider: '', errorCode: 'xy2_meeting_ambiguous', target: '' };
+      return ambiguous(idMatches);
     } else {
       return { ok: false, action: action, redacted: false, transportProvider: '', errorCode: 'xy2_meeting_not_found', target: '' };
     }
@@ -1137,7 +1138,7 @@ export function selectXiaoYiMeetingTarget(
     );
     if (titleMatches.length === 1) matched = titleMatches[0];
     else if (titleMatches.length > 1) {
-      return { ok: false, action: action, redacted: false, transportProvider: '', errorCode: 'xy2_meeting_ambiguous', target: reqTitle };
+      return ambiguous(titleMatches);
     }
   } else if (reqFree) {
     const safeFreeId = sanitizeXiaoYiId(reqFree);
@@ -1149,7 +1150,7 @@ export function selectXiaoYiMeetingTarget(
     if (exactMatches.length === 1) {
       matched = exactMatches[0];
     } else if (exactMatches.length > 1) {
-      return { ok: false, action: action, redacted: true, transportProvider: '', errorCode: 'xy2_meeting_ambiguous', target: '' };
+      return ambiguous(exactMatches);
     } else {
       const lowered = reqFree.toLowerCase();
       const titleMatches = eligible.filter((m: XiaoYiMeetingOccurrence): boolean =>
@@ -1157,7 +1158,7 @@ export function selectXiaoYiMeetingTarget(
       );
       if (titleMatches.length === 1) matched = titleMatches[0];
       else if (titleMatches.length > 1) {
-        return { ok: false, action: action, redacted: false, transportProvider: '', errorCode: 'xy2_meeting_ambiguous', target: reqFree };
+        return ambiguous(titleMatches);
       }
     }
   } else {
@@ -1165,9 +1166,10 @@ export function selectXiaoYiMeetingTarget(
     if (eligible.length === 0) {
       return { ok: false, action: action, redacted: false, transportProvider: '', errorCode: 'xy2_meeting_not_found', target: '' };
     }
+    if (query.requireUnique && eligible.length > 1) return ambiguous(eligible);
     const live = eligible.filter((m: XiaoYiMeetingOccurrence): boolean => Math.floor(m.startMs) <= effectiveNow);
     if (live.length > 1) {
-      return { ok: false, action: action, redacted: true, transportProvider: '', errorCode: 'xy2_meeting_ambiguous', target: '' };
+      return ambiguous(live);
     }
     if (live.length === 1) {
       matched = live[0];
@@ -1179,7 +1181,7 @@ export function selectXiaoYiMeetingTarget(
       }
       const earliest = eligible.filter((m: XiaoYiMeetingOccurrence): boolean => Math.floor(m.startMs) === minStart);
       if (earliest.length > 1) {
-        return { ok: false, action: action, redacted: true, transportProvider: '', errorCode: 'xy2_meeting_ambiguous', target: '' };
+        return ambiguous(earliest);
       }
       matched = earliest[0];
     }
@@ -1195,7 +1197,7 @@ export function selectXiaoYiMeetingTarget(
   const canonicalBookingId = sanitizeXiaoYiId(matched.bookingId);
 
   if (action === 'skip') {
-    if (!canonicalId || !canonicalBookingId || matched.canSkip !== true) {
+    if (!canonicalId || !validXiaoYiId(canonicalBookingId) || matched.canSkip !== true) {
       return { ok: false, action: 'skip', redacted: redacted, transportProvider: '', errorCode: 'xy2_meeting_not_skippable', target: displayTarget };
     }
   } else {
@@ -1274,11 +1276,11 @@ export function summarizeXiaoYiSwarmStatus(
     : Math.min(100, Math.round((clampedDone / totalThreads) * 100));
 
   const rawTitle = primary && typeof primary.title === 'string' ? primary.title : '';
-  const redacted = activeCount > 0 && (locked === true || hasSensitiveXiaoYiText(rawTitle));
+  const redacted = locked || (activeCount > 0 && hasSensitiveXiaoYiText(rawTitle));
   const primaryTitle = redacted ? '' : sanitizeXiaoYiLabel(rawTitle, 120);
   const safeMachine = activeCount === 1 && !locked && primary ? sanitizeXiaoYiId(primary.machine) : '';
   const safeSession = activeCount === 1 && !locked && primary ? sanitizeXiaoYiId(primary.session) : '';
-  const deepLinkUri = safeMachine && safeSession
+  const deepLinkUri = locked ? '' : safeMachine && safeSession
     ? buildXiaoYiScopedDeepLink('session', profileId, managerId, safeMachine, safeSession)
     : buildXiaoYiScopedDeepLink('agents', profileId, managerId);
 
@@ -1340,6 +1342,11 @@ export function planXiaoYiVoiceCapture(
   profileId: string = '',
   managerId: string = ''
 ): XiaoYiVoiceCapturePlan {
+  if (!validXiaoYiText(rawTarget, 16) || (rawTarget.trim().toLowerCase() !== 'todo' && normalizeXiaoYiCaptureTarget(rawTarget) !== 'draft') ||
+    typeof rawText !== 'string' || typeof rawNotes !== 'string') {
+    return { ok: false, errorCode: 'xiaoyi_needs_screen', target: 'draft', title: '', notes: '', draftText: '',
+      deepLinkUri: '', autoSend: false, redacted: true };
+  }
   const target: 'todo' | 'draft' = normalizeXiaoYiCaptureTarget(rawTarget);
   const safeDest: 'todos' | 'share' = target === 'draft' ? 'share' : 'todos';
   // Detect credentials BOTH on raw input (pre-truncation) AND after control-char removal.

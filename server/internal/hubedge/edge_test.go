@@ -85,8 +85,18 @@ func fakeSlot(name string) int {
 		return 0
 	}
 	var busy atomic.Bool
-	s.SetIdle(func() bool { return !busy.Load() })
-	s.SetReleaseCheck(func() bool { return true })
+	s.SetIdle(func() error {
+		if busy.Load() {
+			return errors.New("device \"local\": conversation_turn")
+		}
+		return nil
+	})
+	s.SetReleaseCheck(func() error {
+		if os.Getenv("HUBEDGE_TEST_OFFLINE_DEVICE") == "1" {
+			return errors.New("device \"remote\": device_offline")
+		}
+		return nil
+	})
 	var websockets sync.WaitGroup
 	srv := &http.Server{ConnContext: func(ctx context.Context, c net.Conn) context.Context {
 		return context.WithValue(ctx, localKey{}, c.LocalAddr().String())
@@ -113,7 +123,9 @@ func fakeSlot(name string) int {
 			if r.URL.Query().Get("confirm") == "1" {
 				s.Confirmed()
 			}
-			fmt.Fprint(w, s.RefreshEdge(r.Context(), filepath.Join(filepath.Dir(os.Args[0]), "control.sock")))
+			fmt.Fprint(w, s.RefreshEdge(r.Context(), filepath.Join(filepath.Dir(os.Args[0]), "control.sock"), func(context.Context) bool {
+				return r.URL.Query().Get("hold") != "1"
+			}))
 			return
 		case "/busy":
 			busy.Store(r.URL.Query().Get("on") == "1")

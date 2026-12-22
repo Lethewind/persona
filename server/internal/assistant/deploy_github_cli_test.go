@@ -87,7 +87,8 @@ exit 1
 
 func TestGitHubCLIAuthenticationFailureDoesNotUseHTTP(t *testing.T) {
 	fakeDeliveryGH(t, "", 1)
-	t.Setenv("GH_TOKEN", "synthetic-test-credential")
+	t.Setenv("GH_TOKEN", "")
+	t.Setenv("GITHUB_TOKEN", "")
 	transport := &noAnonymousGitHub{}
 	g := githubForge{base: "https://api.github.com", client: &http.Client{Transport: transport}}
 	_, _, err := g.PRMerge(context.Background(), "o/r", 9)

@@ -356,11 +356,123 @@ function finiteOrNull(value: number): number | null {
   return Number.isFinite(value) ? value : null;
 }
 
-function exprEqual(left: ExprValue, right: ExprValue): boolean {
+interface FmtPlaceholderMatch {
+  readonly index: number;
+  readonly end: number;
+}
+
+function exprEqual(left: ExprValue, right: ExprValue, depth: number = 0): boolean {
+  if (depth > DATA_MODEL_DEPTH_MOST + 4) return false;
+  if (left === null || left === undefined) return right === null || right === undefined;
+  if (right === null || right === undefined) return false;
   const nl = toFiniteNumber(left);
   const nr = toFiniteNumber(right);
-  if (nl !== undefined && nr !== undefined) return nl === nr;
+  if (nl !== undefined || nr !== undefined) return nl !== undefined && nr !== undefined && nl === nr;
+  if (typeof left === 'string' || typeof left === 'boolean') return left === right;
+  if (Array.isArray(left)) {
+    if (!Array.isArray(right)) return false;
+    const a = left as Object[];
+    const b = right as Object[];
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+      if (!exprEqual(a[i], b[i], depth + 1)) return false;
+    }
+    return true;
+  }
+  const recL = asRecord(left as Object | null | undefined);
+  if (recL) {
+    const recR = asRecord(right as Object | null | undefined);
+    if (!recR) return false;
+    const keysL = Object.keys(recL);
+    const keysR = Object.keys(recR);
+    if (keysL.length !== keysR.length) return false;
+    for (let i = 0; i < keysL.length; i++) {
+      const k = keysL[i];
+      if (!hasOwn(recR, k) || !exprEqual(recL[k], recR[k], depth + 1)) return false;
+    }
+    return true;
+  }
   return left === right;
+}
+
+function matchFmtPlaceholder(tpl: string, start: number, argCount: number): FmtPlaceholderMatch | undefined {
+  let j = start + 1;
+  if (j >= tpl.length) return undefined;
+  const firstCode = tpl.charCodeAt(j);
+  if (firstCode < 0x30 || firstCode > 0x39) return undefined;
+  if (firstCode === 0x30 && j + 1 < tpl.length) {
+    const nextCode = tpl.charCodeAt(j + 1);
+    if (nextCode >= 0x30 && nextCode <= 0x39) return undefined;
+  }
+  let n = 0;
+  while (j < tpl.length) {
+    const code = tpl.charCodeAt(j);
+    if (code < 0x30 || code > 0x39) break;
+    n = n * 10 + (code - 0x30);
+    if (n >= argCount) return undefined;
+    j++;
+  }
+  if (j >= tpl.length || tpl.charCodeAt(j) !== 0x7d) return undefined;
+  return { index: n, end: j + 1 };
+}
+
+function evalFmt(tpl: string, rawArgs: ExprValue[], maxBytes: number): ExprEvalResult {
+  if (rawArgs.length === 0) {
+    if (utf8ByteLength(tpl) > maxBytes) {
+      return { ok: false, value: null, error: 'expr: formatted string exceeds ' + String(maxBytes) + ' bytes', timedOut: false };
+    }
+    return { ok: true, value: tpl, error: '', timedOut: false };
+  }
+  const args: string[] = [];
+  const argBytes: number[] = [];
+  for (let i = 0; i < rawArgs.length; i++) {
+    const s = exprString(rawArgs[i]);
+    args.push(s);
+    argBytes.push(utf8ByteLength(s));
+  }
+  let out = '';
+  let outBytes = 0;
+  let i = 0;
+  while (i < tpl.length) {
+    if (tpl.charCodeAt(i) === 0x7b) {
+      const matched = matchFmtPlaceholder(tpl, i, args.length);
+      if (matched !== undefined) {
+        const sb = argBytes[matched.index];
+        if (sb > maxBytes - outBytes) {
+          return { ok: false, value: null, error: 'expr: formatted string exceeds ' + String(maxBytes) + ' bytes', timedOut: false };
+        }
+        out += args[matched.index];
+        outBytes += sb;
+        i = matched.end;
+        continue;
+      }
+    }
+    const code = tpl.charCodeAt(i);
+    let charLen = 1;
+    let charBytes = 1;
+    if (code < 0x80) {
+      charBytes = 1;
+    } else if (code < 0x800) {
+      charBytes = 2;
+    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < tpl.length) {
+      const low = tpl.charCodeAt(i + 1);
+      if (low >= 0xdc00 && low <= 0xdfff) {
+        charLen = 2;
+        charBytes = 4;
+      } else {
+        charBytes = 3;
+      }
+    } else {
+      charBytes = 3;
+    }
+    if (charBytes > maxBytes - outBytes) {
+      return { ok: false, value: null, error: 'expr: formatted string exceeds ' + String(maxBytes) + ' bytes', timedOut: false };
+    }
+    out += charLen === 2 ? tpl.slice(i, i + 2) : tpl.charAt(i);
+    outBytes += charBytes;
+    i += charLen;
+  }
+  return { ok: true, value: out, error: '', timedOut: false };
 }
 
 function exprString(value: ExprValue): string {
@@ -609,19 +721,20 @@ function evalCall(arr: Object[], ctx: EvalContext, item: ExprValue, depth: numbe
 
   if (op === 'fmt') {
     if (vals.length === 0) return { ok: true, value: '', error: '', timedOut: false };
-    let out = exprString(vals[0]);
-    for (let i = 1; i < vals.length; i++) {
-      const placeholder = '{' + String(i - 1) + '}';
-      const replacement = exprString(vals[i]);
-      out = out.split(placeholder).join(replacement);
-    }
-    return { ok: true, value: out, error: '', timedOut: false };
+    return evalFmt(exprString(vals[0]), vals.slice(1), DATA_MODEL_BYTES_MOST);
   }
 
   if (op === 'concat') {
     let out = '';
+    let outBytes = 0;
     for (let i = 0; i < vals.length; i++) {
-      out += exprString(vals[i]);
+      const s = exprString(vals[i]);
+      const sb = utf8ByteLength(s);
+      if (sb > DATA_MODEL_BYTES_MOST - outBytes) {
+        return { ok: false, value: null, error: 'expr: concatenated string exceeds ' + String(DATA_MODEL_BYTES_MOST) + ' bytes', timedOut: false };
+      }
+      out += s;
+      outBytes += sb;
     }
     return { ok: true, value: out, error: '', timedOut: false };
   }
@@ -647,7 +760,9 @@ function evalCall(arr: Object[], ctx: EvalContext, item: ExprValue, depth: numbe
       const d = toFiniteNumber(vals[1]);
       if (d !== undefined) digits = d;
     }
-    return { ok: true, value: formatFixedNumber(n * 100, digits) + '%', error: '', timedOut: false };
+    const scaled = n * 100;
+    if (!Number.isFinite(scaled)) return { ok: true, value: '', error: '', timedOut: false };
+    return { ok: true, value: formatFixedNumber(scaled, digits) + '%', error: '', timedOut: false };
   }
 
   if (op === 'get') {
@@ -842,6 +957,11 @@ function deepCloneJson(value: Object | null | undefined): Object {
   return JSON.parse(JSON.stringify(value)) as Object;
 }
 
+function deepCloneJsonValue(value: Object | null | undefined): Object {
+  if (value === null || value === undefined) return null as Object;
+  return JSON.parse(JSON.stringify(value)) as Object;
+}
+
 /** RFC 7396 JSON Merge Patch subset for `patch_model`. */
 export function mergeDataModelPatch(
   base: Record<string, Object>,
@@ -852,13 +972,16 @@ export function mergeDataModelPatch(
   for (let i = 0; i < baseKeys.length; i++) {
     const key = baseKeys[i];
     if (isForbiddenProtoKey(key)) continue;
-    out[key] = deepCloneJson(base[key]);
+    const bv = base[key];
+    if (bv === undefined) continue;
+    out[key] = deepCloneJsonValue(bv);
   }
   const patchKeys = Object.keys(patch);
   for (let i = 0; i < patchKeys.length; i++) {
     const key = patchKeys[i];
     if (isForbiddenProtoKey(key)) continue;
     const pv = patch[key];
+    if (pv === undefined) continue;
     if (pv === null) {
       delete out[key];
       continue;
@@ -869,7 +992,7 @@ export function mergeDataModelPatch(
       out[key] = mergeDataModelPatch(curRec, pRec);
       continue;
     }
-    out[key] = deepCloneJson(pv);
+    out[key] = deepCloneJsonValue(pv);
   }
   return out;
 }
@@ -943,7 +1066,7 @@ export class ViewDataModelStore {
       if (!key || runeLength(key) > 128 || isForbiddenProtoKey(key)) return false;
       const evaluated = evalExprNode(setTarget[key], this.data, options);
       if (!evaluated.ok) return false;
-      next[key] = (evaluated.value === undefined ? null : evaluated.value) as Object;
+      next[key] = deepCloneJsonValue(evaluated.value as Object | null | undefined);
     }
     const checked = validateDataModel(next);
     if (!checked.ok) return false;

@@ -63,10 +63,49 @@ export interface HealthDailyActivitySampleDelta {
   hasValidMetric: boolean;
 }
 
-export interface HealthWatchedSampleLike {
+export interface HealthSyncCursor {
   id: string;
   endMs: number;
+}
+
+export interface HealthWatchedSampleLike extends HealthSyncCursor {
   json: Record<string, Object>;
+}
+
+export function compareHealthCursor(a: HealthSyncCursor, b: HealthSyncCursor): number {
+  if (a.endMs !== b.endMs) return a.endMs - b.endMs;
+  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+}
+
+/** Select an oldest-first page without moving the committed cursor. The ID breaks ties
+ * when a page boundary splits multiple samples at the same millisecond. A caller
+ * reconciling a retention window can also supply its known IDs for late arrivals. */
+export function nextHealthSyncBatch<T extends HealthSyncCursor>(
+  samples: readonly T[],
+  cursor: HealthSyncCursor,
+  throughMs: number,
+  limit: number = MAX_WATCHED_SAMPLES_PER_TYPE,
+  retainedIds?: Set<string>
+): T[] {
+  if (!Number.isSafeInteger(throughMs) || !Number.isSafeInteger(cursor.endMs) || cursor.endMs < 0 ||
+    typeof cursor.id !== 'string' || throughMs < cursor.endMs || !Number.isSafeInteger(limit) || limit < 1) return [];
+  const byId = new Map<string, T>();
+  for (const sample of samples) {
+    if (!sample || !Number.isSafeInteger(sample.endMs) || sample.endMs <= 0 || sample.endMs > throughMs ||
+      typeof sample.id !== 'string' || !sample.id || sample.id.trim() !== sample.id ||
+      sample.id === cursor.id || (retainedIds ? retainedIds.has(sample.id) : compareHealthCursor(sample, cursor) <= 0)) continue;
+    const prior = byId.get(sample.id);
+    if (!prior || prior.endMs < sample.endMs) byId.set(sample.id, sample);
+  }
+  const ordered = Array.from(byId.values());
+  ordered.sort((a: T, b: T): number => {
+    // A replay of an over-capacity window must not starve forward progress.
+    const aLate = compareHealthCursor(a, cursor) <= 0;
+    const bLate = compareHealthCursor(b, cursor) <= 0;
+    if (aLate !== bLate) return aLate ? 1 : -1;
+    return aLate ? compareHealthCursor(b, a) : compareHealthCursor(a, b);
+  });
+  return ordered.slice(0, Math.min(limit, MAX_WATCHED_SAMPLES_PER_TYPE));
 }
 
 function clampNonNegative(value: number | undefined, max: number = Number.MAX_SAFE_INTEGER): number {

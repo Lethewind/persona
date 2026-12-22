@@ -57,7 +57,6 @@ import persona.core.designsystem.PersonaTheme
 import persona.core.designsystem.Status
 import persona.core.designsystem.Tokens
 import persona.core.designsystem.icons.PersonaIcons
-import persona.core.designsystem.icons.PhIcons
 import persona.core.designsystem.rememberToastState
 import persona.core.moduleapi.SecondaryAction
 import persona.core.moduleapi.SecondaryPlacement
@@ -252,7 +251,7 @@ fun CompactFocusPresetItem(editor: UIPlacementEditor) {
                 stringResource(R.string.settings_layout_preset_compact_focus),
                 titleLines = 2,
                 subtitle = stringResource(R.string.settings_layout_preset_compact_focus_hint),
-                leadingIcon = PhIcons.Sparkle,
+                leadingIcon = PersonaIcons.ai,
                 enabled = ready,
                 value = when {
                     saving || state.access == UIPlacementAccess.Saving ->

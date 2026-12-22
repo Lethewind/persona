@@ -148,6 +148,9 @@ func (g *SideEffectGate) SetMode(mode GateMode) {
 	g.mu.Lock()
 	g.modeOverride = mode
 	g.hasMode = true
+	if mode.IsObserve() && !g.enforcedHold {
+		g.wakeLocked()
+	}
 	g.mu.Unlock()
 }
 

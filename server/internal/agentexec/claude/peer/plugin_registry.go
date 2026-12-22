@@ -109,15 +109,15 @@ func (r *PluginRegistry) Polled(id string, pid int, version, engine string, caps
 		}
 	}
 	s := r.Sessions[id]
+	if s != nil && s.Done != nil {
+		close(s.Done)
+		s.Poll, s.Done = nil, nil
+	}
 	isNew := false
 	if s == nil || s.Pid != pid {
 		s = &PluginSession{Pid: pid, Acks: map[string]chan PluginAck{}}
 		r.Sessions[id] = s
 		isNew = true
-	}
-	if s.Done != nil {
-		close(s.Done)
-		s.Poll, s.Done = nil, nil
 	}
 	auth := caps.Permissions && allowPerms
 	permAuthChanged = s.PermAuthorized != auth
@@ -237,7 +237,15 @@ func (r *PluginRegistry) QueueSettings(id, model, effort string) {
 	if r.Queued == nil {
 		r.Queued = map[string]pluginQueuedSettings{}
 	}
-	prev := r.Queued[id].Settings
+	now := time.Now()
+	var prev PluginSettings
+	if q, ok := r.Queued[id]; ok {
+		if now.Sub(q.At) > PluginQueuedTTL {
+			delete(r.Queued, id)
+		} else {
+			prev = q.Settings
+		}
+	}
 	if model == "" {
 		model = prev.Model
 	}
@@ -251,7 +259,7 @@ func (r *PluginRegistry) QueueSettings(id, model, effort string) {
 		delete(r.Queued, id)
 		return
 	}
-	r.Queued[id] = pluginQueuedSettings{Settings: upd, At: time.Now()}
+	r.Queued[id] = pluginQueuedSettings{Settings: upd, At: now}
 }
 
 // MoveQueuedSettings moves pre-queued settings oldID -> newID.
@@ -266,8 +274,45 @@ func (r *PluginRegistry) MoveQueuedSettings(oldID, newID string) {
 		return
 	}
 	delete(r.Queued, oldID)
-	if r.Queued == nil {
-		r.Queued = map[string]pluginQueuedSettings{}
+	now := time.Now()
+	if now.Sub(q.At) > PluginQueuedTTL {
+		return
+	}
+	if dst, hasDst := r.Queued[newID]; hasDst {
+		if now.Sub(dst.At) > PluginQueuedTTL {
+			delete(r.Queued, newID)
+		} else {
+			merged := q.Settings
+			at := q.At
+			if dst.At.After(q.At) {
+				at = dst.At
+				if dst.Settings.Model != "" {
+					merged.Model = dst.Settings.Model
+				}
+				if dst.Settings.Effort != "" {
+					merged.Effort = dst.Settings.Effort
+				}
+			} else {
+				if merged.Model == "" {
+					merged.Model = dst.Settings.Model
+				}
+				if merged.Effort == "" {
+					merged.Effort = dst.Settings.Effort
+				}
+			}
+			merged.ID = UUIDHex()
+			q = pluginQueuedSettings{Settings: merged, At: at}
+		}
+	}
+	if s := r.Sessions[newID]; s != nil && s.Caps.Settings && s.Poll != nil {
+		upd := q.Settings
+		if upd.ID == "" {
+			upd.ID = UUIDHex()
+		}
+		s.Poll <- PluginDelivery{Messages: []PluginMessage{}, Settings: &upd}
+		s.Poll, s.Done = nil, nil
+		delete(r.Queued, newID)
+		return
 	}
 	r.Queued[newID] = q
 }
@@ -346,6 +391,10 @@ func (r *PluginRegistry) Status(live map[string]int) []PluginStatus {
 	out := []PluginStatus{}
 	for id, s := range r.Sessions {
 		if live[id] != s.Pid {
+			if s.Done != nil {
+				close(s.Done)
+				s.Poll, s.Done = nil, nil
+			}
 			delete(r.Sessions, id)
 			continue
 		}

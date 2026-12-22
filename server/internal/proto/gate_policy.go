@@ -71,23 +71,31 @@ const (
 	MaxCommandGateRuleNameBytes = 128
 	// MaxCommandGateRuleReasonBytes bounds the byte length of CommandGateRule.Reason.
 	MaxCommandGateRuleReasonBytes = 512
+	// MaxCommandGateTrustedCLIs bounds the number of entries in CommandGatePolicy.TrustedCLIs.
+	MaxCommandGateTrustedCLIs = 32
 )
 
-// IsZero reports whether p carries no enabled flags and no custom rules.
-// encoding/json's omitzero tag consults IsZero so both nil and empty Rules slices omit "policy" on the wire.
+// IsZero reports whether p carries no enabled flags, no mode override, no trusted CLIs, and no custom rules.
+// encoding/json's omitzero tag consults IsZero so both nil and empty slices omit "policy" on the wire.
 func (p CommandGatePolicy) IsZero() bool {
-	return !p.AllowLocalDownloadPaths &&
+	return p.Mode == "" &&
+		!p.AllowLocalDownloadPaths &&
 		!p.RelaxNonGatedBypassScripts &&
 		!p.AllowInboxLocalReadOnlyBash &&
+		!p.UnattendedFullAccess &&
+		len(p.TrustedCLIs) == 0 &&
 		len(p.Rules) == 0
 }
 
 // Equal reports whether p and other represent the same effective CommandGatePolicy.
 // Nil and empty slices are treated as equivalent.
 func (p CommandGatePolicy) Equal(other CommandGatePolicy) bool {
-	if p.AllowLocalDownloadPaths != other.AllowLocalDownloadPaths ||
+	if p.Mode != other.Mode ||
+		p.AllowLocalDownloadPaths != other.AllowLocalDownloadPaths ||
 		p.RelaxNonGatedBypassScripts != other.RelaxNonGatedBypassScripts ||
 		p.AllowInboxLocalReadOnlyBash != other.AllowInboxLocalReadOnlyBash ||
+		p.UnattendedFullAccess != other.UnattendedFullAccess ||
+		!slices.Equal(p.TrustedCLIs, other.TrustedCLIs) ||
 		len(p.Rules) != len(other.Rules) {
 		return false
 	}
@@ -102,6 +110,11 @@ func (p CommandGatePolicy) Equal(other CommandGatePolicy) bool {
 // Clone returns a deep copy of p with independent slice backing arrays.
 func (p CommandGatePolicy) Clone() CommandGatePolicy {
 	out := p
+	if len(p.TrustedCLIs) > 0 {
+		out.TrustedCLIs = slices.Clone(p.TrustedCLIs)
+	} else {
+		out.TrustedCLIs = nil
+	}
 	if len(p.Rules) == 0 {
 		out.Rules = nil
 		return out
@@ -111,6 +124,21 @@ func (p CommandGatePolicy) Clone() CommandGatePolicy {
 		out.Rules[i] = p.Rules[i].Clone()
 	}
 	return out
+}
+
+// TrustsCLI reports whether cli (matched by executable basename, case-insensitively) is explicitly trusted in p.
+func (p CommandGatePolicy) TrustsCLI(cli string) bool {
+	want := path.Base(strings.ReplaceAll(strings.TrimSpace(cli), "\\", "/"))
+	if want == "" || want == "." || want == "/" {
+		return false
+	}
+	for _, entry := range p.TrustedCLIs {
+		got := path.Base(strings.ReplaceAll(strings.TrimSpace(entry), "\\", "/"))
+		if strings.EqualFold(got, want) {
+			return true
+		}
+	}
+	return false
 }
 
 // Equal reports whether r and other represent the same CommandGateRule.
@@ -150,6 +178,17 @@ func (r CommandGateRule) Clone() CommandGateRule {
 // Validate checks p against fail-closed configuration invariants.
 // An invalid policy must be rejected by config loaders so the last known valid policy stays in effect.
 func (p CommandGatePolicy) Validate() error {
+	if p.Mode != "" && !p.Mode.Valid() {
+		return fmt.Errorf("mode %q must be one of default, connectors_only, off", p.Mode)
+	}
+	if len(p.TrustedCLIs) > MaxCommandGateTrustedCLIs {
+		return fmt.Errorf("trusted_clis count %d exceeds maximum %d", len(p.TrustedCLIs), MaxCommandGateTrustedCLIs)
+	}
+	for i, cli := range p.TrustedCLIs {
+		if err := validateRuleExecutable(cli); err != nil {
+			return fmt.Errorf("trusted_clis[%d]: %w", i, err)
+		}
+	}
 	if len(p.Rules) > MaxCommandGateRules {
 		return fmt.Errorf("rules count %d exceeds maximum %d", len(p.Rules), MaxCommandGateRules)
 	}

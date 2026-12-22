@@ -85,7 +85,7 @@ ids expiring within a week or due for review. The same entries render the same b
 A rulebook whose `audience.inject_snapshot` is on and whose `audience.roles` name a leader (`leader`, or
 `leader:<conversation id or direction project>`), with `audience.project`, when set, equal to the direction's project,
 goes into that leader's `<persona-context>` snapshot (`assistant/rulebooks/leader_rulebooks.go`, called from
-`withLeaderMemory` through the root's `leader_rulebooks.go`; template `prompts/assistant/snapshot_rulebooks.md`). Each
+`withLeaderMemoryWith` through the root's `leader_rulebooks.go`; template `prompts/assistant/snapshot_rulebooks.md`). Each
 rulebook is one top-level snapshot line whose heading never changes, its active rules indented under it, so the node's
 section diff (`node/assistant_context.go`) sends nothing for an unchanged rulebook and only the changed one otherwise,
 without restarting the leader or breaking its cached prefix. Past `snapshot_max_bytes` (default 12288) every rule with

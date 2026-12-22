@@ -326,7 +326,7 @@ test('Extracted ArkTS hosts preserve Z-order, UI IDs, reactivity, diagnostics wi
   assert.match(voiceHostSrc, /onOpenVoiceSettings/);
 
   // 4. ClientModel & SettingsPage diagnostics wiring
-  assert.match(clientSrc, /executeColdStartStages\(/);
+  assert.match(readEts('models/ClientConnectionController.ets'), /executeColdStartStages\(/);
   assert.match(clientSrc, /@Trace bootstrapMetrics: ColdStartMetrics/);
   assert.match(clientSrc, /bootstrapDiagnosticsSummary\(\): string/);
   assert.match(settingsSrc, /id\('settings\.diagnostics\.bootstrap'\)/);

@@ -1,6 +1,7 @@
 package startfailure
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/proto"
@@ -68,4 +69,30 @@ func singleLinePreserveSpaces(s string) string {
 		b.WriteRune(r)
 	}
 	return strings.TrimSpace(b.String())
+}
+
+// AgentStartTaskWarning reports a task link problem after a successful start.
+func AgentStartTaskWarning(closed bool, linkErr error) string {
+	if linkErr != nil {
+		return fmt.Sprintf(" Warning: the Agent started, but its task link could not be recorded: %v. "+
+			"Do NOT start it again; use the existing session.", linkErr)
+	}
+	if closed {
+		return " Warning: the task closed while the Agent started; it remains linked to that task for cleanup. Do NOT start it again."
+	}
+	return ""
+}
+
+// PendingAgentStart reports an unknown outcome without inviting a duplicate start.
+func PendingAgentStart(machine, cwd, task, note string, closed bool) string {
+	result := fmt.Sprintf("The agent may already be starting on %s in %s, but the machine did not answer within the wait, "+
+		"so the result is unknown. ", machine, cwd)
+	if closed {
+		return result + fmt.Sprintf("Task %s closed while the start was in flight; the node's creation-id confirmation can "+
+			"still link the Agent to that task for cleanup. Do NOT start it again: check the app's Agents tab (or call "+
+			"agents_list) for the new session there.%s", task, note)
+	}
+	return result + fmt.Sprintf("Task %s stays open for the node's creation-id confirmation. Do NOT start it again: "+
+		"check the app's Agents tab (or call agents_list) for a new session there, and only start again if no new session appears.%s",
+		task, note)
 }

@@ -42,3 +42,48 @@ func TestWithShellExplicitShellLauncherKeepsItsName(t *testing.T) {
 		}
 	}
 }
+
+// Replacing a shell fallback or PATH wrapper of the same agent carries forward
+// RunHere so terminal panes can run the local CLI, while runtime-only launchers
+// and mismatched-agent replacements (including empty-agent Claude Code
+// providers replacing an agy fallback) stay RunHere=false (#37993, #38500).
+func TestMergeShellLaunchersPreservesRunHereForMatchingAgentOnly(t *testing.T) {
+	shell := []proto.Launcher{
+		{Name: agyAgent, Agent: agyAgent, Source: "zshrc", RuntimeFallback: true, RunHere: true},
+		{Name: "agy-c", Agent: agyAgent, Source: "path", RunHere: true},
+		{Name: "mismatch", Agent: agyAgent, Source: "zshrc", RuntimeFallback: true, RunHere: true},
+		{Name: "claude-on-agy", Agent: agyAgent, Source: "zshrc", RuntimeFallback: true, RunHere: true},
+		{Name: "claude-fb", Agent: "", Source: "zshrc", RuntimeFallback: true, RunHere: true},
+	}
+	runtime := []proto.Launcher{
+		{Name: agyAgent, Agent: agyAgent, Source: agyAgent, Assistant: true},
+		{Name: "agy-c", Agent: agyAgent, Source: "agy-c"},
+		{Name: "mismatch", Agent: "codex", Source: "other"},
+		{Name: "claude-on-agy", Agent: "", Source: "other"},
+		{Name: "claude-fb", Agent: "", Source: "other"},
+		{Name: "runtime-only", Agent: agyAgent, Source: "other"},
+	}
+	out := runtimereg.MergeShellLaunchers(runtime, shell)
+	byName := map[string]proto.Launcher{}
+	for _, l := range out {
+		byName[l.Name] = l
+	}
+	if got := byName[agyAgent]; got.Source != agyAgent || !got.RunHere {
+		t.Fatalf("fallback agy = %+v, want Source=%q and RunHere=true", got, agyAgent)
+	}
+	if got := byName["agy-c"]; got.Source != "agy-c" || !got.RunHere {
+		t.Fatalf("path wrapper agy-c = %+v, want Source=agy-c and RunHere=true", got)
+	}
+	if got := byName["mismatch"]; got.RunHere {
+		t.Fatalf("mismatched agent replacement = %+v, want RunHere=false", got)
+	}
+	if got := byName["claude-on-agy"]; got.Source != "other" || got.RunHere {
+		t.Fatalf("empty-agent (Claude) replacement of agy fallback = %+v, want RunHere=false", got)
+	}
+	if got := byName["claude-fb"]; got.Source != "other" || !got.RunHere {
+		t.Fatalf("empty-agent (Claude) replacement of Claude fallback = %+v, want RunHere=true", got)
+	}
+	if got := byName["runtime-only"]; got.RunHere {
+		t.Fatalf("runtime-only launcher = %+v, want RunHere=false", got)
+	}
+}

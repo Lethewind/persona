@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"time"
 )
@@ -23,6 +24,7 @@ const (
 	kindUnknown = iota
 	kindTransport
 	kindUnauthorized
+	kindReadOnly
 	kindFinal
 	kindExpired
 	kindDeleted
@@ -129,6 +131,10 @@ func (e *Error) Retryable() bool {
 // Unauthorized reports a missing, wrong, revoked or rotated instance token.
 func (e *Error) Unauthorized() bool { return e.kind == kindUnauthorized }
 
+// ReadOnly reports the host archive is opened read-only: the write or delete
+// was refused with kb_read_only and must not be retried.
+func (e *Error) ReadOnly() bool { return e.kind == kindReadOnly }
+
 // Final reports the recording is final and rejects new writes.
 func (e *Error) Final() bool { return e.kind == kindFinal }
 
@@ -231,15 +237,17 @@ func (c *Client) do(ctx context.Context, method, path, query string, body io.Rea
 
 // idQuery builds the canonical id/from query.
 func idQuery(id string, from int64) string {
-	var b bytes.Buffer
-	b.WriteString("id=")
-	b.WriteString(id)
-	b.WriteString("&from=")
-	b.WriteString(strconv.FormatInt(from, 10))
-	return b.String()
+	q := url.Values{}
+	q.Set("id", id)
+	q.Set("from", strconv.FormatInt(from, 10))
+	return q.Encode()
 }
 
-func idOnlyQuery(id string) string { return "id=" + id }
+func idOnlyQuery(id string) string {
+	q := url.Values{}
+	q.Set("id", id)
+	return q.Encode()
+}
 
 // decodeState reads a JSON state response or classifies the error body.
 func decodeState(res *http.Response) (State, error) {
@@ -275,6 +283,8 @@ func decodeError(res *http.Response) error {
 	switch {
 	case res.StatusCode == http.StatusUnauthorized:
 		ae.kind = kindUnauthorized
+	case res.StatusCode == http.StatusForbidden && doc.Error == "kb_read_only":
+		ae.kind = kindReadOnly
 	case res.StatusCode == http.StatusConflict && doc.Error == "final":
 		ae.kind = kindFinal
 	case res.StatusCode == http.StatusConflict && doc.Error == "expired":
@@ -338,8 +348,11 @@ func (c *Client) ReadRange(ctx context.Context, id string, from, maxBytes int64)
 	if maxBytes <= 0 {
 		maxBytes = DefaultReadMost
 	}
-	query := idQuery(id, from) + "&max_bytes=" + strconv.FormatInt(maxBytes, 10)
-	res, err := c.do(ctx, http.MethodGet, PathRead, query, nil, "")
+	q := url.Values{}
+	q.Set("id", id)
+	q.Set("from", strconv.FormatInt(from, 10))
+	q.Set("max_bytes", strconv.FormatInt(maxBytes, 10))
+	res, err := c.do(ctx, http.MethodGet, PathRead, q.Encode(), nil, "")
 	if err != nil {
 		return Range{}, err
 	}

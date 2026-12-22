@@ -1,3 +1,5 @@
+//go:build !node_shard || node_codex
+
 package node
 
 import (
@@ -10,27 +12,6 @@ import (
 
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-const continuationSegment = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
-
-func continuationFixture(t *testing.T, path, thread, parent string) []byte {
-	t.Helper()
-	payload := map[string]any{"id": thread, "cwd": "/project"}
-	if parent != "" {
-		payload["session_id"], payload["parent_thread_id"] = parent, parent
-		payload["source"] = map[string]any{"subagent": map[string]string{"other": "guardian"}}
-	}
-	header, err := json.Marshal(map[string]any{"type": "session_meta", "payload": payload})
-	if err != nil {
-		t.Fatal(err)
-	}
-	body := append(header, '\n')
-	body = append(body, []byte(`{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","id":"u-current","content":[{"type":"text","text":"current segment"}]}}}`+"\n")...)
-	if err := os.WriteFile(path, body, 0600); err != nil {
-		t.Fatal(err)
-	}
-	return body
-}
 
 func TestCodexContinuationHasOneIdentityAndCurrentTranscript(t *testing.T) {
 	n := remoteTestNode(t)

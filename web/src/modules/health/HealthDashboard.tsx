@@ -121,6 +121,13 @@ export function HealthDashboard({ panel, overlay, onClose, trial, enhanced, onSu
       </header>
       <div className="health-dashboard-body" ref={body} hidden={Boolean(activeDetail)}>
         {items.enabled && items.ask && <HealthItemsAsk items={items} />}
+        {items.enabled && !items.ask && items.shown?.length === 0 && (
+          // nothing added: say so where Today goes, with the editor one press away (#36574)
+          <section className="mb-7 flex flex-col items-center rounded-card bg-surface px-4 py-5 text-center shadow-card" data-testid="health-items-none">
+            <h3 className="text-meta font-medium text-ink">{t("health.items_none")}</h3>
+            <Button className="mt-3" icon="sliders" onClick={() => setEditing(true)}>{t("health.items_edit")}</Button>
+          </section>
+        )}
         <HealthTodayCards workspace compact={enhanced} intake={intake} items={items.enabled ? { kinds: items.shown, error: items.error, reload: items.reload } : undefined}
           dashboard={trial ? { onSummary, onOpen: openDetail, onReports: openReports, onCoach } : undefined} />
         <section className="health-resources">

@@ -368,7 +368,7 @@ func (d *DB) extendManagerWriterLease(ctx context.Context, l *ManagerWriterLease
 		err := conn.QueryRow(ctx, `UPDATE `+managerWriterLeasesTable+`
 		SET expires_at = GREATEST(
 			clock_timestamp() + make_interval(secs => $5),
-			CASE WHEN $6::boolean THEN expires_at END
+			CASE WHEN $6::boolean OR probation THEN expires_at END
 		),
 		    updated_at = now()
 		WHERE lease_key = $1

@@ -9,21 +9,19 @@ import "time"
 //
 // What counts as the user speaking: a caption of theirs (any part of one; not when the app records without echo
 // cancellation, speechGate.echoes), a line they typed, or their own voice in the app's audio (ownVoice). Captions come
-// late on some services: the measured one sends the user's words 1.2–1.4 s
-// after they stop, after the model has begun to answer and called its tool (docs/lessons/voice.md "Timeline"), so a
-// handover that does not pass waits gateWait for them first. When the model's reply only calls a tool and says
-// nothing, it holds them until a reply of the model's speaks, after that call's result (9 of 9 runs: 0.9–1.1 s after
-// the result, however long it waited; lessons "Late captions on replies that only call a tool", #5672): waiting cannot
-// pass, so the user's voice before the call counts too. Not any voice: a stretch of spokeVoice, all of it heard
-// echoTail or more after the model's speech played out (its computed play end), so the model's own words coming back
-// through the microphone (an agent's words read out) never count; and, as a caption, only since the agent time.
+// late on some services: the measured one sends the user's words 1.2–1.4 s after they stop, after the model has begun
+// to answer and called its tool (docs/lessons/voice.md "Timeline"), so a handover that does not pass waits gateWait for
+// them first. When the model's reply only calls a tool and says nothing, it holds them until a reply of the model's
+// speaks, after that call's result (9 of 9 runs: 0.9–1.1 s after the result, however long it waited; lessons "Late
+// captions on replies that only call a tool", #5672): waiting cannot pass, so the user's voice before the call counts
+// too. Not any voice: a stretch of spokeVoice, all of it heard echoTail or more after the model's speech played out
+// (its play end), so the model's own words coming back through the microphone (an agent's words read out)
+// never count; and, as a caption, only since the agent time.
 //
 // When the model took the agent's words in: the measured service holds a commentary sent while the model speaks until
-// that speech is over (26–40 s and more, lessons row 3) and then acks it (session.commentary.appended, evAck). Words
-// sent close the gate at once (for a service that does not ack, or takes them in at once); their ack closes it again,
-// so what the user said while they waited does not count for what the model does after reading them. A handover is held
-// to the gate as it was when the model made it (the agent time then): words it had not taken in yet cannot have driven
-// it.
+// that speech is over (26–40 s and more, lessons row 3) and then acks it (evAck). Words sent close the gate at once;
+// their ack closes it again, so what the user said while they waited does not count for what the model does after
+// reading them. A handover is held to the gate as it was when the model made it (the agent time then).
 
 // gateWindow is how old the user's last words may be. 90 s, not the 30 s it was (#33179): a result read out takes
 // 20–40 s, and the user answering it ("then send it") came after the window and was refused as unprompted.
@@ -99,11 +97,9 @@ func (g *speechGate) openSince(agent, now time.Time) bool {
 	return !words.IsZero() && words.After(agent) && now.Sub(words) <= gateWindow
 }
 
-// lateWordsMost is how long after the user-speech gate refused a handover (unprompted) the user's words still send it
-// (#33179): the caption of what they said can come seconds after the model acted on it (lessons "Late captions"), past
-// gateWait. When the app's audio had their voice in it after the agent words and before the model acted, their caption
-// coming within this sends the handover kept for it as their resend would, instead of the model asking them to say it
-// again (softGate, tracker.lateWords); the refusal is said only when none came by then.
+// lateWordsMost is how long after the gate refused a handover (unprompted) the user's late caption still sends it, as
+// their resend would, when their voice was heard after the agent words and before the model acted (#33179; softGate,
+// tracker.lateWords): the refusal is said only when none came by then.
 var lateWordsMost = 5 * time.Second
 
 // openedBy is what of the user's opened the gate since agent (openSince), for the log: a line they typed, else a
@@ -121,11 +117,10 @@ func (g *speechGate) heardSince(agent, now time.Time) bool {
 	return !g.voice.IsZero() && g.voice.After(agent) && !g.voice.After(now) && now.Sub(g.voice) <= gateWindow
 }
 
-// explain is what the gate's decision on a handover went by, for the log (calllog.go: times and sources, never
-// words): from when the model acted (acted; at its agent time then), the agent's words and what moved the agent time
-// there, and the user's last caption, typed line and own voice, each with whether it counted and why not, as
-// openSince (at now) and heardSince (at acted) count them. voice is the user's own voice as heardSince had it when the
-// model acted: heard again while a caption is waited for, the gate's own voice is not what the decision went by.
+// explain is what the gate's decision on a handover went by, for the log (times and sources, never words): from when
+// the model acted (acted; at its agent time then), the agent's words and what moved the agent time there, and the
+// user's last caption, typed line and own voice (voice: as heardSince had it when the model acted), each with whether
+// it counted and why not, as openSince (at now) and heardSince (at acted) count them.
 func (g *speechGate) explain(at, acted, now, voice time.Time) string {
 	agent := "none"
 	if !at.IsZero() {
@@ -190,23 +185,19 @@ func fromHandover(t, acted time.Time) string {
 }
 
 var (
-	// spokeVoice is how long the user's own voice, by the audio's own length, is them speaking: a one-syllable answer
-	// ("对", "好", "二") has 240–320 ms of it; a click, a cough or a cup set down has less.
+	// spokeVoice is how long the user's own voice is them speaking: a one-syllable answer has 240–320 ms; a cough less.
 	spokeVoice = 200 * time.Millisecond
-	// echoTail is how long after the model's computed play end the app's audio may still have its speech in it: the
-	// app plays it later than it reached us, by the network's delay and its own buffers, and what its microphone picks
-	// up comes back later by the network's delay again (not measured on a phone yet).
+	// echoTail is how long after the model's play end the app's audio may still have its speech in it: the network's
+	// delay, and the app's buffers unless it reports its playout (not measured on a phone yet).
 	echoTail = 500 * time.Millisecond
 )
 
 // ownVoice is the user's voice in the app's audio as the user-speech gate counts it (under conversation.mu): a stretch
-// of it (gaps between words up to bargeGap, by the audio's own length), all of it heard echoTail or more after the
-// model's speech played out.
+// of it (gaps up to bargeGap), all of it heard echoTail or more after the model's speech played out.
 type ownVoice struct{ run barge }
 
 // add takes a frame of length d, voiced or not, arrived at now while the model's speech plays out at playEnd: whether
-// the user has been speaking for spokeVoice by it. A voiced frame while the model's speech may still be in the audio
-// ends the stretch: what follows counts from after it.
+// the user has been speaking for spokeVoice by it. A voiced frame inside the echo tail ends the stretch.
 func (o *ownVoice) add(now time.Time, voiced bool, d time.Duration, playEnd time.Time) bool {
 	if voiced && now.Before(playEnd.Add(echoTail)) {
 		o.run = barge{}
@@ -220,24 +211,19 @@ func (o *ownVoice) add(now time.Time, voiced bool, d time.Duration, playEnd time
 // until
 //   - the user has been quiet for userQuiet, by the energy of the app's audio: their caption comes 1.2–1.4 s after
 //     they stop, whole, too late to tell; a say sent while they talk is swallowed (lessons row 3);
-//   - the model's own speech has played out for speechQuiet: its play end is added up from the audio's length, since
-//     the audio comes 9–10 times faster than it plays;
-//   - the model's last handover is replyAudioIn old: the reply it hands over in is its acknowledgement (4–5 s, no
-//     separate one on the measured service), and the play end of that reply is not known before its audio is in;
-//     once it is, the say waits for that reply to play out (playEnd), not for a fixed 3 s (delegationQuiet, #33179).
-// A delegation's own answer (its one commentary) waits for the user to be quiet and for the model's speech to have
-// played out (no margin): the measured service holds a commentary until that speech is over by itself (lessons row 3,
-// specific to it), but a standard upstream may let one cut the model off, and voice mode only counts on the standard.
-// An answer ready at once (a status: 0.1–0.3 s) would beat the audio of the reply the model handed over in (its call
-// comes 0.1–0.2 s into that reply), so it also waits replyAudioIn after the model's last handover: by then that audio
-// is in (it comes 9–10 times faster than it plays) and its play end is known. On the measured service none of this
-// costs time: it holds the answer that long anyway. A tool's result on its call is not held.
+//   - the model's own speech has played out for speechQuiet: its play end is added up from the audio's length (it
+//     comes 9–10 times faster than it plays), or taken from the app's playout reports (pacing.report);
+//   - the model's last handover is replyAudioIn old: the reply it hands over in (its acknowledgement, 4–5 s) has its
+//     audio in by then, and the say waits for it to play out (playEnd), not a fixed 3 s (delegationQuiet, #33179).
+// A delegation's own answer (its one commentary) waits for the user to be quiet and the model's speech to have played
+// out (no margin; a standard upstream may let one cut the model off), and replyAudioIn after the last handover, so an
+// answer ready at once (a status: 0.1–0.3 s) does not beat the audio of the reply the model handed over in. On the
+// measured service none of this costs time: it holds a commentary that long anyway (lessons row 3). A tool's result on
+// its call is not held.
 //
-// The user's voice holds nothing for ever: the app's level can stay over voiceRMS with nobody talking to the model (a
-// TV, a car, people nearby, echo residue; lessons "Suggested constants" asks for real devices), so a frame has a voice in it
-// only when it is also well over the quietest the audio has been lately (noiseFloor), and past answerHoldMost (an
-// answer) or sayHoldMost (a say) from when it was queued the user's voice no longer holds it. The model's speech still
-// does: that always ends.
+// The user's voice holds nothing for ever: the app's level can stay over voiceRMS with nobody talking (a TV, echo
+// residue), so a voiced frame must also be well over the noise floor (noiseFloor), and past answerHoldMost (an answer)
+// or sayHoldMost (a say) from when it was queued the user's voice no longer holds it. The model's speech always ends.
 
 var (
 	userQuiet    = 1200 * time.Millisecond
@@ -270,6 +256,45 @@ type pacing struct {
 	playEnd    time.Time // when what the model said so far has played out
 	delegated  time.Time // the model last handed something over (a delegation, a function call)
 	floor      noiseFloor
+	est        time.Time // playEnd from the audio's length alone, whatever the app reports
+	out        playout   // the reply the app plays (feature playout, docs/assistant/voice.md 3.2)
+}
+
+// playout: a reply's id (reply{start}), its audio sent to the app, what the app said it played of it (heard; told once
+// it did), whether it was cut off, and what of the reply before it was still to play when it began at (carry: it plays
+// first, so the app reports none of this one heard until it has). playoutSlack: the furthest a report moves playEnd past
+// est (the app holds up to 3.5 s).
+type playout struct {
+	id                 int
+	sent, heard, carry time.Duration
+	at                 time.Time
+	told, cut          bool
+}
+
+const playoutSlack = 4 * time.Second
+
+// begin starts the next reply at now (openReply). drop: the app drops what it has not played (a cut, a hold, a lost
+// upstream), so the estimate starts again from now too.
+func (p *pacing) begin(now time.Time) {
+	p.out = playout{id: p.out.id + 1, carry: max(0, p.playEnd.Sub(now)), at: now}
+}
+func (p *pacing) drop(now time.Time) { p.playEnd, p.est, p.out.cut = now, now, true }
+
+// report is the app's word at now that it played played of reply id: another reply's says nothing, a cut one's only
+// what was heard; else playEnd is when the rest (and what of the reply before it is left) plays out, at most est+slack.
+func (p *pacing) report(now time.Time, id int, played time.Duration) {
+	if id == 0 || id != p.out.id || played < 0 {
+		return
+	}
+	p.out.heard, p.out.told = max(p.out.heard, min(played, p.out.sent)), true
+	if rest, most := p.out.sent-p.out.heard, p.est.Add(playoutSlack); !p.out.cut {
+		if p.out.heard == 0 {
+			rest += max(0, p.out.carry-now.Sub(p.out.at))
+		}
+		if p.playEnd = now.Add(rest); p.playEnd.After(most) {
+			p.playEnd = most
+		}
+	}
 }
 
 // played adds a piece of the model's audio, n bytes of PCM16 at rate, arrived at now.
@@ -277,10 +302,8 @@ func (p *pacing) played(now time.Time, n, rate int) {
 	if rate <= 0 || n <= 0 {
 		return
 	}
-	if p.playEnd.Before(now) {
-		p.playEnd = now
-	}
-	p.playEnd = p.playEnd.Add(time.Duration(n/2) * time.Second / time.Duration(rate))
+	d := time.Duration(n/2) * time.Second / time.Duration(rate)
+	p.playEnd, p.est, p.out.sent = latest(p.playEnd, now).Add(d), latest(p.est, now).Add(d), p.out.sent+d
 }
 
 // heard takes a frame of the app's audio, of mean square ms, arrived at now: whether it has the user's voice in it
@@ -372,30 +395,22 @@ func meanSquare(pcm []byte) float64 {
 // "mm-hm" did not) and says so (response.incomplete): clear follows that, at once. An upstream that never says when its
 // replies start, end or are cut off gets the energy rule instead: the app's audio has had the user's voice in it for
 // bargeMin in a row (gaps between words up to bargeGap) while the model's speech still plays (its computed play end).
-// Not by the caption, nor a list of backchannel words: the caption comes 1.2 s after the user stops, too late for
-// 0.5 s; and not the model's own 0.8 s to stop, which misses the 0.64–0.70 s cut-ins it stops for, while its abandoned
-// answer is mostly in the app already (it comes 9–10 times faster than it plays). A long backchannel ("yeah yeah yeah",
-// 0.7 s) cuts the answer too, as it does the measured model's.
+// Not by the caption (1.2 s after the user stops), a list of backchannel words, nor the model's own 0.8 s to stop
+// (its abandoned answer is mostly in the app already). A long backchannel (0.7 s) cuts the answer too, as it does the
+// measured model's.
 //
-// What the model says next, its reply to the user, is not dropped with the rest: its audio comes 1.2–1.3 s after they
-// stop (its reply begins 0.9 s after), before the 1.5 s pause that ends a drop otherwise and often before their
-// caption (lessons "Timeline"). Audio once they have been quiet replyAfterVoice, after a pause of cutGap in what came (the
-// rest of the dropped answer comes in one burst, 9–10 times faster than it plays), is that reply.
+// The model's next reply is not dropped with the rest: its audio comes 1.2–1.3 s after the user stops, before the
+// 1.5 s pause that ends a drop otherwise (lessons "Timeline"). Audio once they have been quiet replyAfterVoice, after a
+// pause of cutGap in what came (the dropped answer comes in one burst), is that reply.
 //
-// With streaming TTS the rule stays armed while the speech plays (session_app.go cutIn), and the speech's own echo is
-// in the app's audio when the phone's echo canceller lets it through: it has not settled when playing starts, and the
-// voice comes in bursts (a short first piece, the rest seconds later) that the app gathers before playing, so it starts
-// up to a few seconds after the extension sent it (#28961). A stretch that begins in the first ttsEchoSettle after the
-// app began to play TTS speech (with nothing of it left to play before) therefore does not cut at bargeMin by itself:
-// it cuts once the service heard the user too (their caption, or the model's next reply, within bargeConfirm after
-// their voice; its own interruption, speech_started or response.incomplete, cuts at once as ever), or once it has gone
-// on for bargeSettling. A stretch that began before the speech played (the user still talking) or after
-// ttsEchoSettle cuts at bargeMin, as before.
+// With streaming TTS the rule stays armed while the speech plays (session_app.go cutIn). The phone's echo canceller has
+// not settled when playing starts, and the app gathers the voice's bursts, so it plays up to a few seconds after the
+// extension sent it (#28961): a stretch that begins in the first ttsEchoSettle of the app's TTS speech cuts only once
+// the service heard the user too (their caption or the model's next reply within bargeConfirm; its own interruption
+// cuts at once) or it lasts bargeSettling. Other stretches cut at bargeMin, as before.
 //
-// With echo cancellation the app said it has (echo_cancellation: true, #33179) the model's own voice is not in the
-// app's audio once the canceller has settled, so a shorter stretch cuts in (bargeMinAEC) and TTS speech settles in
-// ttsEchoSettleAEC; the energy rule then also runs on an upstream that signals its own interruptions: the energy rule
-// clears at once, and the upstream's response.incomplete, when it comes, only ends the reply (no second clear).
+// With echo cancellation said on (echo_cancellation: true, #33179) bargeMinAEC and ttsEchoSettleAEC apply, and the rule
+// also runs on an upstream that signals its interruptions: it clears first; response.incomplete only ends the reply.
 var (
 	bargeMin        = 500 * time.Millisecond
 	bargeMinAEC     = 300 * time.Millisecond

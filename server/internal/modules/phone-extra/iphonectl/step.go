@@ -153,14 +153,25 @@ func touchOf(st Step, tg resolved, scr *Screen) Touch {
 	return t
 }
 
-// fingerprint is what the owner approves: the step's targets (with their labels and values: a relabeled amount is
-// not what they approved), the field that has the keyboard, the app, and what the rules found. A resumed step goes ahead only when it is the same on the screen then.
-func fingerprint(st Step, tg resolved, scr *Screen, needs []Sensitivity) string {
+// fingerprint is what the owner approves: the step's targets and elements under its touch points (with their labels
+// and values: a relabeled amount or shifted row is not what they approved), the field that has the keyboard, the app,
+// and what the rules found. A resumed step goes ahead only when it is the same on the screen then.
+func fingerprint(st Step, tg resolved, touch Touch, scr *Screen, needs []Sensitivity) string {
 	part := func(e *Numbered) string {
 		if e == nil {
 			return "-"
 		}
 		return fmt.Sprintf("%d\x01%s\x01%s\x01%s", e.N, identity(e.Element), e.Label, e.Value)
+	}
+	parts := func(els []Numbered) string {
+		if len(els) == 0 {
+			return "-"
+		}
+		out := make([]string, len(els))
+		for i := range els {
+			out[i] = part(&els[i])
+		}
+		return strings.Join(out, "\x02")
 	}
 	app, focused := "", "-"
 	if scr != nil {
@@ -174,7 +185,7 @@ func fingerprint(st Step, tg resolved, scr *Screen, needs []Sensitivity) string 
 		ns[i] = string(n)
 	}
 	slices.Sort(ns)
-	return strings.Join([]string{st.Action, app, part(tg.target), part(tg.to), focused, strings.Join(ns, ",")}, "\x00")
+	return strings.Join([]string{st.Action, app, part(tg.target), part(tg.to), parts(touch.Under), parts(touch.UnderTo), focused, strings.Join(ns, ",")}, "\x00")
 }
 
 // resumed is what the owner approved for a step: its fingerprint ("" for none) and, without an element tree, the
@@ -269,7 +280,8 @@ func (c *Controller) step(ctx context.Context, cl *call, i int, st Step, resume 
 	if sized == nil {
 		sized = &Screen{Size: cl.info.Size}
 	}
-	v := rules.Check(st, touchOf(st, tg, sized), scr)
+	touch := touchOf(st, tg, sized)
+	v := rules.Check(st, touch, scr)
 	if v.Refused != "" {
 		return fail(DeliveryNotSent, "refused: "+v.Refused)
 	}
@@ -287,10 +299,9 @@ func (c *Controller) step(ctx context.Context, cl *call, i int, st Step, resume 
 	// A resumed step is compared with what the owner approved even when the rules find nothing now: a password
 	// approved for one field must not go to another that happens to need no approval.
 	if len(needs) > 0 || approved != "" {
-		print := fingerprint(st, tg, scr, needs)
+		print := fingerprint(st, tg, touch, scr, needs)
 		switch {
 		case approved == "":
-			r.Needs, r.Waiting = needs, true
 			a := newApproval(i, st, tg.target, scr, Verdict{Needs: needs, Evidence: v.Evidence})
 			a.At = tg.at
 			if slices.Contains(needs, Confirm) {
@@ -306,7 +317,11 @@ func (c *Controller) step(ctx context.Context, cl *call, i int, st Step, resume 
 			if cl.noTree {
 				// The owner is shown the screen as it is now; the step goes only if it is still that screen.
 				w.shot = c.before(ctx, cl, deadline)
+				if w.shot == nil {
+					return fail(DeliveryNotSent, "not sent: could not capture the screen for approval; look again")
+				}
 			}
+			r.Needs, r.Waiting = needs, true
 			r.Delivery = DeliveryNotSent
 			r.Detail = "waits for the owner's approval (" + joinNeeds(needs) + "); nothing of it was sent"
 			return r, w

@@ -47,7 +47,7 @@ func (d *historyDriver) sourceState(src history.KBHistorySource, info *history.A
 	if why != "deferred" {
 		return sourceState{State: why}
 	}
-	return d.deferredState(src.Name, p, e, sel, info)
+	return d.deferredStateFor(src, p, e, sel, info)
 }
 
 // deferredState records whether a person requested another try or the
@@ -55,6 +55,11 @@ func (d *historyDriver) sourceState(src history.KBHistorySource, info *history.A
 // last reported mode and each chat's own DeferredFill: a process that stopped after changing the source status but
 // before requeuing every chat must not strand the ones still carrying the old mode.
 func (d *historyDriver) deferredState(source string, p Plan, e Assets, sel Rules, info *history.ArchiveSource) sourceState {
+	return d.deferredStateFor(history.KBHistorySource{Name: source}, p, e, sel, info)
+}
+
+func (d *historyDriver) deferredStateFor(src history.KBHistorySource, p Plan, e Assets, sel Rules, info *history.ArchiveSource) sourceState {
+	source := src.Name
 	st := readStatus(d.data)[source]
 	state := sourceState{State: "deferred", Requeue: st.RequeueDeferred}
 	if state.Requeue || info.HistoryFill == "" {
@@ -64,7 +69,11 @@ func (d *historyDriver) deferredState(source string, p Plan, e Assets, sel Rules
 		state.ModeChanged = true
 		return state
 	}
+	deferChats := normalizeChatList(src.DeferChats)
 	for _, r := range planReading(p, sel) {
+		if matchesChatList(deferChats, r.chat.ID) {
+			continue
+		}
 		id := archiveID(r.chat.FiledAs, r.chat.ID)
 		hs, ok, err := e.HistoryState(id)
 		if err == nil && ok && hs.State == history.HistoryDeferred && Covers(hs.Plan, r.need) &&
@@ -240,6 +249,14 @@ func (d *historyDriver) runOnce(ctx context.Context) error {
 	for _, i := range order {
 		src := approved[i]
 		info := infos[src.Name]
+		if !info.History {
+			d.setStatus(src.Name, func(st *sourceStatus) {
+				if st.State != "error" {
+					st.State = "unavailable"
+				}
+			})
+			continue
+		}
 		// Recheck consent and completion after backup and any preceding source.
 		if !d.sourceState(src, &info, e, e.Selection()).due() {
 			continue
@@ -338,6 +355,7 @@ func (d *historyDriver) runSource(ctx context.Context, src history.KBHistorySour
 	d.sourceCfg = src
 	d.pageOverride = src.PageLimit            // The first window can be planned before the first gate.
 	d.runLast = normalizeRunLast(src.RunLast) // so is the first pick, and nothing carries over from another source
+	d.deferChats = normalizeChatList(src.DeferChats)
 	name := src.Name
 	d.running.Store(&name)
 	status := d.status(src.Name)
@@ -562,7 +580,7 @@ func (d *historyDriver) runSource(ctx context.Context, src history.KBHistorySour
 			return false, halt(false, "plan_gone")
 		}
 		sel := e.Selection()
-		released, err := releaseDeferredChats(ctx, e, name, p, sel, d.now().UTC())
+		released, err := releaseDeferredChats(ctx, e, name, p, sel, d.now().UTC(), d.deferChats)
 		if err != nil {
 			return false, failed(ctx, "state_save_failed", err)
 		}
@@ -884,7 +902,14 @@ func (d *historyDriver) sourceWork(ctx context.Context, e Assets, anchors *histo
 			return nil, 0, halt(true, "state_unreadable", "chat", historyHash(d.key, w.chat.FiledAs, w.chat.ID))
 		}
 		ref := historyHash(d.key, w.chat.FiledAs, w.chat.ID)
-		if st.State == history.HistoryDeferred && (requeueAll || fill != "" && st.DeferredFill != "" && st.DeferredFill != fill) {
+		if !st.Finished() && d.isDeferredByConfig(w.chat.ID) {
+			if st.State != history.HistoryDeferred || st.Retries > 0 || st.Stalls > 0 || st.ZeroYieldRetries > 0 || !st.RetryAt.IsZero() {
+				applyConfigDefer(&st)
+				if err := d.saveState(ctx, e, w, &st); err != nil {
+					return nil, 0, err
+				}
+			}
+		} else if st.State == history.HistoryDeferred && (requeueAll || fill != "" && st.DeferredFill != "" && st.DeferredFill != fill) {
 			// Both manual and mode-based releases enforce the same visibility boundary.
 			releaseDeferred(&st)
 			if err := d.saveState(ctx, e, w, &st); err != nil {

@@ -46,6 +46,7 @@ type Entry = orcawire.BookEntry
 
 // Book is the bridge's book, by Orca session id.
 type Book struct {
+	writeMu sync.Mutex // serializes disk flushes; lock order: writeMu -> mu
 	mu      sync.Mutex
 	path    string
 	byOrca  map[string]*Entry
@@ -184,8 +185,12 @@ func (b *Book) Entry(orca string) (Entry, bool) {
 }
 
 // Flush writes the book when it changed, at most every few seconds (any time when force), keeping the BookMax chats
-// seen last. The write goes to a temporary file renamed over the book.
+// seen last. Disk writes are serialized through writeMu and staged through a unique 0600 temp file so concurrent
+// flushes cannot corrupt chats.json or reorder snapshots, and failed writes keep dirty set for retry.
 func (b *Book) Flush(now time.Time, force bool) {
+	b.writeMu.Lock()
+	defer b.writeMu.Unlock()
+
 	b.mu.Lock()
 	if !b.dirty || !force && now.Sub(b.savedAt) < 5*time.Second {
 		b.mu.Unlock()
@@ -210,18 +215,60 @@ func (b *Book) Flush(now time.Time, force bool) {
 		}
 		entries = entries[:BookMax]
 	}
-	b.dirty, b.savedAt = false, now
+	b.dirty = false
 	path := b.path
 	b.mu.Unlock()
 	if path == "" {
+		b.mu.Lock()
+		b.savedAt = now
+		b.mu.Unlock()
 		return
 	}
+	if err := writeBookFile(path, entries); err != nil {
+		b.mu.Lock()
+		b.dirty = true
+		b.mu.Unlock()
+		return
+	}
+	b.mu.Lock()
+	b.savedAt = now
+	b.mu.Unlock()
+}
+
+func writeBookFile(path string, entries []Entry) error {
 	raw, err := json.Marshal(entries)
 	if err != nil {
-		return
+		return err
 	}
-	tmp := path + ".tmp"
-	if os.WriteFile(tmp, raw, 0o600) == nil {
-		_ = os.Rename(tmp, path)
+	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*.tmp")
+	if err != nil {
+		return err
 	}
+	tmp := f.Name()
+	renamed := false
+	defer func() {
+		if !renamed {
+			_ = os.Remove(tmp)
+		}
+	}()
+	if err := f.Chmod(0o600); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if _, err := f.Write(raw); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		return err
+	}
+	renamed = true
+	return nil
 }

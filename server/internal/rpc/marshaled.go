@@ -158,6 +158,9 @@ func (p *Peer) notifyRoute(ctx context.Context, event string, params any, r rout
 	case json.RawMessage:
 		body = v
 	}
+	if p.BufferNotify != nil && event != "" && event != cancelEvent && p.tryBufferNotify(event, body, params) {
+		return nil
+	}
 	kind := FrameEvent
 	if event == "" {
 		kind = frameMessage
@@ -181,6 +184,16 @@ func (p *Peer) notifyRoute(ctx context.Context, event string, params any, r rout
 		return p.encodeParams(message{Event: event, Trace: trace, Lineage: lineage, Epoch: epoch}, layout, params)
 	})
 	return err
+}
+
+//go:noinline
+func (p *Peer) tryBufferNotify(event string, body []byte, params any) bool {
+	return p.BufferNotify(event, func() ([]byte, error) {
+		if len(body) > 0 {
+			return body, nil
+		}
+		return json.Marshal(params)
+	})
 }
 
 type kept struct {

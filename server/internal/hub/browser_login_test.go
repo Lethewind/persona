@@ -531,3 +531,56 @@ func TestBrowserLoginAllowsExtensionOriginsOnHandshakeOnly(t *testing.T) {
 		})
 	}
 }
+
+func TestBrowserLoginBlockedDuringDRQuarantine(t *testing.T) {
+	f := newBrowserFixture(t)
+	store := f.h.store.(*pairStore)
+	beforeTokens := len(store.rows)
+
+	// Prepare one pending handshake and one phone-approved handshake before quarantine activates.
+	cPending, pollPending := f.start(t, nil)
+	cApproved, pollApproved := f.start(t, nil)
+	pollApproved["number"] = f.allow(t, cApproved)
+
+	for _, tc := range []struct {
+		name     string
+		cause    string
+		wantCode string
+	}{
+		{name: "promote", cause: db.DRQuarantineCausePromote, wantCode: "dr_quarantined"},
+		{name: "self_fenced", cause: db.DRQuarantineCauseSelfFenced, wantCode: "dr_self_fenced"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f.h.admin.dr.SetMemoryState(db.DRQuarantine{Active: true, Cause: tc.cause}, "")
+			t.Cleanup(func() {
+				f.h.admin.dr.SetMemoryState(db.DRQuarantine{Active: false}, "")
+			})
+
+			startResp := browserCall(t, f.mux, "start", "", map[string]any{"name": "Quarantined Browser"}, http.StatusServiceUnavailable)
+			if startResp["code"] != tc.wantCode {
+				t.Fatalf("start code=%v want=%q resp=%v", startResp["code"], tc.wantCode, startResp)
+			}
+
+			pollResp := browserCall(t, f.mux, "poll", "", pollPending, http.StatusServiceUnavailable)
+			if pollResp["code"] != tc.wantCode {
+				t.Fatalf("poll code=%v want=%q resp=%v", pollResp["code"], tc.wantCode, pollResp)
+			}
+
+			approveResp := browserCall(t, f.mux, "approve", f.phone["token"].(string), map[string]any{
+				"id": cPending["id"], "hub": f.h.hubID(), "allow": true, "show_number": true,
+			}, http.StatusServiceUnavailable)
+			if approveResp["code"] != tc.wantCode {
+				t.Fatalf("approve code=%v want=%q resp=%v", approveResp["code"], tc.wantCode, approveResp)
+			}
+
+			confirmResp := browserCall(t, f.mux, "confirm", "", pollApproved, http.StatusServiceUnavailable)
+			if confirmResp["code"] != tc.wantCode {
+				t.Fatalf("confirm code=%v want=%q resp=%v", confirmResp["code"], tc.wantCode, confirmResp)
+			}
+
+			if len(store.rows) != beforeTokens {
+				t.Fatalf("expected no new device tokens during DR quarantine: got %d want %d", len(store.rows), beforeTokens)
+			}
+		})
+	}
+}

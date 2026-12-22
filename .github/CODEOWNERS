@@ -69,6 +69,8 @@
 /server/extensions/briefing/
 /server/extensions/cache-monitor/
 /server/extensions/deepseek-speech/
+/server/extensions/deploy-health-check/
+/server/extensions/deploy-release-file/
 /server/extensions/engines-extra/
 /server/extensions/github/
 /server/extensions/imessage/
@@ -150,3 +152,13 @@
 /web/src/lib/todo-view-wire.ts @chyroc @szupzj18 @zhangqian-silk
 /web/src/lib/configuration/ @chyroc @szupzj18 @zhangqian-silk
 # END persona-core
+
+# Marketplace extensions: first-party reserved ids, avatar2d, extension tooling and catalog metadata
+/.github/ @chyroc @szupzj18
+/scripts/extensions/ @chyroc @szupzj18
+/catalog/ @chyroc @szupzj18
+/extensions/imessage/ @chyroc @szupzj18
+/extensions/office/ @chyroc @szupzj18
+/extensions/voice/ @chyroc @szupzj18
+/extensions/volc/ @chyroc @szupzj18
+/extensions/avatar2d/ @chyroc @szupzj18

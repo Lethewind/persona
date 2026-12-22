@@ -24,7 +24,7 @@ var automaticSourceKinds = map[string]bool{
 }
 
 var (
-	contextKindRe   = regexp.MustCompile("\\bkind\\s*=\\s*[\"']([^\"']+)[\"']")
+	contextKindRe   = regexp.MustCompile("(?i)\\bkind\\s*=\\s*[\"']([^\"']+)[\"']")
 	scheduledTaskRe = regexp.MustCompile(`(?is)^<scheduled-task\b([^>]*)>([\s\S]*?)(?:</scheduled-task>|$)`)
 	userInitAttrRe  = regexp.MustCompile(`(?i)\buser_initiated\s*=\s*(?:"true"|'true'|true\b)`)
 	wakeHeadRe      = regexp.MustCompile(`^⏰（Persona 叫醒你，第 \d+ 次）`)
@@ -128,17 +128,13 @@ func classifyLeadingContext(text string) (string, contextVerdict) {
 		}
 		pos = end
 
-		if kind := contextKindFromAttrs(block.attrs); kind != "" {
-			if automaticSourceKinds[kind] {
-				return text[pos:], contextVerdictAutomatic
-			}
-			if kind == "message-source" {
-				if v := provenanceFromJSON(block.body); v != contextVerdictNone {
-					return text[pos:], v
-				}
-			}
-		} else if strings.HasPrefix(strings.TrimSpace(block.body), "{") {
-			if v := provenanceFromJSON(block.body); v != contextVerdictNone {
+		ctxKind := contextKindFromAttrs(block.attrs)
+		if ctxKind != "" && automaticSourceKinds[ctxKind] {
+			return text[pos:], contextVerdictAutomatic
+		}
+		body := strings.TrimSpace(block.body)
+		if ctxKind == "message-source" || strings.HasPrefix(body, "{") {
+			if v := provenanceFromJSON(body, ctxKind); v != contextVerdictNone {
 				return text[pos:], v
 			}
 		}
@@ -216,17 +212,20 @@ func matchLeadingContextBlock(s string, pos int) (contextBlock, int, bool) {
 // indexAtWordBoundary returns the index of openTag in s at or after from when
 // it is a real opening tag (followed by > or whitespace), or -1.
 func indexAtWordBoundary(s string, from int, openTag string) int {
-	idx := strings.Index(s[from:], openTag)
-	if idx < 0 {
-		return -1
-	}
-	at := from + idx
-	after := at + len(openTag)
-	if after < len(s) {
-		switch s[after] {
-		case '>', ' ', '\t', '\r', '\n':
-			return at
+	for from < len(s) {
+		idx := strings.Index(s[from:], openTag)
+		if idx < 0 {
+			return -1
 		}
+		at := from + idx
+		after := at + len(openTag)
+		if after < len(s) {
+			switch s[after] {
+			case '>', ' ', '\t', '\r', '\n':
+				return at
+			}
+		}
+		from = after
 	}
 	return -1
 }
@@ -239,25 +238,31 @@ func contextKindFromAttrs(attrs string) string {
 	return strings.ToLower(strings.TrimSpace(m[1]))
 }
 
-// provenanceFromJSON reads a leading JSON metadata object's author/kind.
-func provenanceFromJSON(body string) contextVerdict {
+// provenanceFromJSON reads a leading context block's JSON metadata author/kind,
+// matching server/internal/assistant/histguard/paging.go and
+// integrations/runtime-sdk/lib/items.js.
+func provenanceFromJSON(body, ctxKind string) contextVerdict {
 	body = strings.TrimSpace(body)
-	if !strings.HasPrefix(body, "{") {
+	var decoded any
+	if err := json.Unmarshal([]byte(body), &decoded); err != nil {
+		if ctxKind == "message-source" {
+			return contextVerdictUser
+		}
 		return contextVerdictNone
 	}
-	var meta struct {
-		Author string `json:"author"`
-		Kind   string `json:"kind"`
-	}
-	dec := json.NewDecoder(strings.NewReader(body))
-	if err := dec.Decode(&meta); err != nil {
+	raw, ok := decoded.(map[string]any)
+	if !ok {
 		return contextVerdictNone
 	}
-	if meta.Author == "user" {
+	if author, _ := raw["author"].(string); author == "user" {
 		return contextVerdictUser
 	}
-	if kind := strings.ToLower(strings.TrimSpace(meta.Kind)); kind != "" && automaticSourceKinds[kind] {
+	kind, _ := raw["kind"].(string)
+	if kind = strings.ToLower(strings.TrimSpace(kind)); kind != "" && automaticSourceKinds[kind] {
 		return contextVerdictAutomatic
+	}
+	if ctxKind == "message-source" && kind == "" {
+		return contextVerdictUser
 	}
 	return contextVerdictNone
 }

@@ -8,6 +8,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/outboundtext"
 	"github.com/nwverse/persona/server/internal/connector"
+	"github.com/nwverse/persona/server/internal/prompts"
 )
 
 // SelectInboxReplyPreview picks the bounded single-line reply preview matching (wantFamily, target, replyTo)
@@ -456,4 +457,96 @@ func FallbackEventTier(t connector.InboxThing, ruleTier, defaultTier string) str
 		return ruleTier
 	}
 	return defaultTier
+}
+
+// AdmitDeferredNoteTransition executes the handling and wake state transition for one replayed
+// deferred inbox note in the exact order established by admitInboxSourceWake.
+func AdmitDeferredNoteTransition(
+	noteName, handlingState, backState, stateLooking, stateWaiting, stateAgent, stateDone string,
+	hasHandling, hasSuggestion, currentAgentStop, matchesFollowTask, isTaskProgress bool,
+	wake func(),
+	setHandling func(string),
+	setBack func(string),
+	preserveStartedAt func(func()),
+	onTaskProgress func(),
+	onTaskDone func(),
+) {
+	switch noteName {
+	case prompts.NoteAgentStopped:
+		if !currentAgentStop {
+			return
+		}
+		if hasHandling {
+			switch handlingState {
+			case stateAgent:
+				if backState == stateAgent {
+					setBack("")
+				}
+				setHandling(stateLooking)
+			case stateWaiting:
+				setBack(stateWaiting)
+				setHandling(stateLooking)
+			}
+		}
+		wake()
+	case prompts.NoteSelfReplied:
+		if hasHandling && handlingState == stateAgent {
+			restoreWaiting := backState == stateWaiting
+			preserveStartedAt(func() {
+				wake()
+				if restoreWaiting {
+					setBack(stateWaiting)
+				}
+			})
+			return
+		}
+		if !hasSuggestion {
+			setHandling(stateWaiting)
+		}
+		wake()
+		setHandling(stateLooking)
+	case prompts.NoteSelfRead:
+		wake()
+		setHandling(stateLooking)
+	case prompts.NoteTaskEvent:
+		wake()
+		if matchesFollowTask {
+			if isTaskProgress {
+				onTaskProgress()
+			} else {
+				onTaskDone()
+				setBack(stateDone)
+			}
+		}
+		setHandling(stateLooking)
+	default:
+		wake()
+	}
+}
+
+// EscalationSkipped reports whether an open, non-excluded inbox item must be skipped during escalation.
+func EscalationSkipped(
+	source, kind, itemLast string,
+	hasAgent bool,
+	agentOf, agentSessionID string,
+	agentSavingRetry, agentHasStartedAt, agentWake, agentHasReadyPending bool,
+	looking bool,
+	twinNever, twinFirst, policyBlocked, policyPending, policyAllowed bool,
+	handlesNewMessages, tiered, handled, tierAction, autoEscalate bool,
+	updatedAfterSince bool,
+) bool {
+	if source == "larkcli" && kind == "bot_handoff" {
+		return true
+	}
+	if hasAgent && IsUnstartedLooking(true, looking, agentSessionID, agentOf, itemLast, agentHasStartedAt, agentWake, agentHasReadyPending, agentSavingRetry) &&
+		(twinNever || policyBlocked || policyPending) {
+		return true
+	}
+	if !handlesNewMessages && (!tiered || twinNever || !handled && !tierAction && !twinFirst) || !autoEscalate {
+		return true
+	}
+	if !policyAllowed {
+		return true
+	}
+	return (!hasAgent || agentOf == "" && !agentHasStartedAt && agentSessionID == "") && !updatedAfterSince
 }

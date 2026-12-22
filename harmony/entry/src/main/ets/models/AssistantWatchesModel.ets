@@ -67,6 +67,7 @@ export class AssistantWatchesModel {
   private boundDefaultManager: string = '';
   private boundDemo: boolean = false;
   private readSeq: number = 0;
+  private latestLoadSeq: number = 0;
   private scopeEpoch: number = 0;
   private pendingById: Map<string, HarmonyAssistantWatch> = new Map();
   private deletedIds: Set<string> = new Set();
@@ -106,6 +107,7 @@ export class AssistantWatchesModel {
   private resetState(model?: ClientModel): void {
     this.scopeEpoch++;
     this.readSeq++;
+    this.latestLoadSeq = 0;
     this.boundModel = model;
     this.boundRepo = undefined;
     this.boundHub = '';
@@ -137,7 +139,25 @@ export class AssistantWatchesModel {
   }
 
   private captureBinding(owner: ClientModel): void {
-    const firstCapture = !this.boundRepo || this.boundModel !== owner || this.boundHub !== owner.profile.id;
+    const scopeChanged =
+      this.boundRepo !== undefined &&
+      (this.boundModel !== owner || this.boundHub !== owner.profile.id || this.boundDemo !== owner.demo);
+    const firstCapture = !this.boundRepo || scopeChanged;
+    if (scopeChanged) {
+      this.scopeEpoch++;
+      this.readSeq++;
+      this.latestLoadSeq = 0;
+      this.watches = undefined;
+      this.counts = undefined;
+      this.loading = false;
+      this.refreshing = false;
+      this.failureKind = '';
+      this.errorMessage = '';
+      this.busyIds = [];
+      this.pendingById.clear();
+      this.deletedIds.clear();
+      this.toggleRevision++;
+    }
     this.boundModel = owner;
     this.boundRepo = owner.repo();
     this.boundHub = owner.profile.id;
@@ -208,6 +228,7 @@ export class AssistantWatchesModel {
     }
     const manager = this.boundManager;
     const seq = ++this.readSeq;
+    this.latestLoadSeq = seq;
     const epoch = this.scopeEpoch;
 
     if (this.watches === undefined) {
@@ -270,7 +291,7 @@ export class AssistantWatchesModel {
         this.errorMessage = msg;
       }
     } finally {
-      if (seq === this.readSeq && epoch === this.scopeEpoch) {
+      if (seq === this.latestLoadSeq && epoch === this.scopeEpoch) {
         this.loading = false;
         this.refreshing = false;
       }

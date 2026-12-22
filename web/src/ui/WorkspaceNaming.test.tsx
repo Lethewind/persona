@@ -164,7 +164,7 @@ it("shows the effective assistant fallback for tasks and clears only the task ov
   expect(document.body.textContent).not.toContain("System default");
   await type(""); await click("Save");
   const save = calls.at(-1)!;
-  expect(save.path).toBe("/todos/todo_example/workspace-rules");
+  expect(save.path).toBe("/modules/task-workspace/tasks/todo_example/workspace-rules");
   expect(JSON.parse(save.init.body as string)).toEqual({ expected_revision: 4, workspace_rules: { base_directory: null, task_directory_template: null, branch_template: "task/{task-id}" } });
   await answer(save, { todo_id: "todo_example", revision: 5, workspace_rules: { branch_template: "task/{task-id}" } });
   await refreshTask({ todo_id: "todo_example", revision: 5, workspace_rules: { branch_template: "task/{task-id}" } }, { ...settings, effective_workspace_rules: fallback });
@@ -297,7 +297,7 @@ it("keeps a cleared task override after a failed save and reload, then retries w
   await answer(taskRepositoryCalls().at(-1)!, taskRepositories);
   expect(field.value).toBe(""); expect(button("Save").disabled).toBe(false);
   await click("Save"); const retry = calls.at(-1)!;
-  expect(retry.path).toBe("/todos/todo_example/workspace-rules");
+  expect(retry.path).toBe("/modules/task-workspace/tasks/todo_example/workspace-rules");
   expect(JSON.parse(retry.init.body as string)).toEqual({ expected_revision: 4, workspace_rules: { base_directory: null, task_directory_template: null, branch_template: null } });
   await answer(retry, { todo_id: "todo_example", revision: 5, workspace_rules: {} });
   await refreshTask({ todo_id: "todo_example", revision: 5, workspace_rules: {} });

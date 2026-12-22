@@ -6,6 +6,7 @@ package machinecards
 
 import (
 	"net/url"
+	"strings"
 
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -34,10 +35,29 @@ func DedupeByUID(list []proto.Machine) []proto.Machine {
 
 // RedactProxy is a proxy URL without its password.
 func RedactProxy(raw string) string {
-	u, err := url.Parse(raw)
-	if err != nil || u.User == nil {
+	if !strings.Contains(raw, "@") {
 		return raw
 	}
-	u.User = url.User(u.User.Username())
-	return u.String()
+	if u, err := url.Parse(raw); err == nil && u.User != nil {
+		u.User = url.User(u.User.Username())
+		return u.String()
+	}
+	scheme := ""
+	rest := raw
+	if idx := strings.Index(raw, "://"); idx >= 0 {
+		scheme = raw[:idx+3]
+		rest = raw[idx+3:]
+	}
+	at := strings.LastIndex(rest, "@")
+	if at < 0 {
+		return raw
+	}
+	userinfo, host := rest[:at], rest[at+1:]
+	if user, _, hasColon := strings.Cut(userinfo, ":"); hasColon {
+		if user == "" {
+			return scheme + host
+		}
+		return scheme + user + "@" + host
+	}
+	return raw
 }

@@ -37,6 +37,26 @@ func TestDataSecretName(t *testing.T) {
 	}
 }
 
+func TestDataSecretNameCaseInsensitive(t *testing.T) {
+	secret := []string{
+		"HUB.JSON", "Hub.Json.Bak", "APNS.json", "Manager.JSON", "RELAY.SECRET", "Mail_Accounts.json",
+		"AuthKey_12345.P8", "Private.PEM", "Secret.KEY", "Secret.KEY.BAK", "Edge.TOKEN~1", "Cert.CRT", "DB.PASSWORD-old",
+	}
+	for _, name := range secret {
+		if !DataSecretName(name) {
+			t.Errorf("%q: want a credential name regardless of case", name)
+		}
+	}
+	readable := []string{
+		"MCP.JSON", "NOTES.MD", "Notes.KEYWORDS", "Edge.TOKENS", ".HUB.JSON.12345",
+	}
+	for _, name := range readable {
+		if DataSecretName(name) {
+			t.Errorf("%q: want an ordinary name", name)
+		}
+	}
+}
+
 func TestDataCredentialGlobs(t *testing.T) {
 	for _, name := range []string{
 		"secret.key", ".key", "secret.key.bak", "secret.key.", "handles.key~", "handles.key~1", "hub.key-old",

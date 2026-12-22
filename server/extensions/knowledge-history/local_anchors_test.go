@@ -69,6 +69,30 @@ func TestLocalAnchorSeedRefreshAfterBackup(t *testing.T) {
 	}
 }
 
+func TestRunOnceSkipsSourceWhenPostBackupRefreshDropsHistory(t *testing.T) {
+	msgs := historyConv("g", 10, recentStart(10, time.Minute), time.Minute, 5)
+	src := &fakeHistory{
+		info:  history.ArchiveSource{ID: testSource, History: true},
+		chats: []history.HistoryChat{{ID: "g", Kind: "group"}},
+		convs: map[string][]history.SourceMessage{"g": msgs},
+	}
+	ht := newHistoryTest(t, src)
+	ht.d.src = &backupAwareHistory{
+		fakeHistory: src,
+		data:        ht.data,
+		latest:      []history.ArchiveSource{{ID: testSource, History: false}},
+	}
+	ht.plan(true, map[string]string{"g": "full"})
+	ht.run()
+
+	if n := src.count("page"); n != 0 {
+		t.Fatalf("expected no history page calls after refresh reported History=false, got %d (%v)", n, src.calls)
+	}
+	if st := ht.d.status(testSource); st.State != "unavailable" {
+		t.Fatalf("status = %q, want unavailable", st.State)
+	}
+}
+
 // TestLocalAnchorSeedFastPaginationUnlocksPersonalChatsAndRemoteCompletes verifies that when a source declares
 // HistoryLocalAnchors and reports HistoryFill=="local":
 //  1. Multi-page fill="local" anchor seeding runs on localPacer (omitting chat/since/until and using the local page

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"sync"
@@ -585,6 +586,86 @@ func TestStartFailureSettlementSkipsSupersededAttempt(t *testing.T) {
 	if !ok || todo.StartError != "" || todo.DoneAt != nil {
 		t.Fatalf("superseded settlement mutated todo: ok=%v todo=%+v", ok, todo)
 	}
+}
+
+func TestStartFailureSettlementMissingPlanMatchesLoadPlanError(t *testing.T) {
+	t.Run("keyed_missing_plan_is_superseded", func(t *testing.T) {
+		st := newAutoRetryStore()
+		h := newAutoRetryHub()
+		var deleted atomic.Bool
+		var settlementChecked atomic.Bool
+		st.onGetPlan = func(string) {
+			if deleted.Load() {
+				settlementChecked.Store(true)
+			}
+		}
+		h.onStart = func(_ *autoRetryHub, _ map[string]any) (string, error) {
+			if deleted.CompareAndSwap(false, true) {
+				st.plansMu.Lock()
+				clear(st.plans)
+				st.plansMu.Unlock()
+			}
+			return "", &rpc.Error{Code: "permission_denied", Message: "denied", Data: json.RawMessage(`{"idempotency_recorded":true}`)}
+		}
+		s := newAutoRetryService(t, h, st, []time.Duration{})
+		_ = startAutoRetryPlan(t, s, "missing plan supersedes keyed start")
+		waitWorkspaceCond(t, "settlement to check missing plan", settlementChecked.Load)
+		s.Close()
+
+		var todos []assistant.Todo
+		code, body := resumeHTTPJSON(t, s, http.MethodGet, "/api/v1/todos", nil)
+		if code != http.StatusOK {
+			t.Fatalf("GET /api/v1/todos = %d %s", code, body)
+		}
+		var resp struct {
+			Todos []assistant.Todo `json:"todos"`
+		}
+		if err := json.Unmarshal(body, &resp); err != nil {
+			t.Fatal(err)
+		}
+		todos = resp.Todos
+		if len(todos) != 1 || todos[0].StartError != "" || todos[0].DoneAt != nil {
+			t.Fatalf("missing plan failed to supersede keyed settlement: todos=%+v", todos)
+		}
+	})
+
+	t.Run("unkeyed_missing_plan_still_settles", func(t *testing.T) {
+		st := newAutoRetryStore()
+		h := newAutoRetryHub()
+		h.devices[1].StartIdempotency = false
+		var deleted atomic.Bool
+		h.onStart = func(_ *autoRetryHub, _ map[string]any) (string, error) {
+			if deleted.CompareAndSwap(false, true) {
+				st.plansMu.Lock()
+				clear(st.plans)
+				st.plansMu.Unlock()
+			}
+			return "", &rpc.Error{Code: "permission_denied", Message: "denied"}
+		}
+		s := newAutoRetryService(t, h, st, []time.Duration{})
+		_ = startAutoRetryPlan(t, s, "missing plan unkeyed start still fails")
+		var todo assistant.Todo
+		waitWorkspaceCond(t, "unkeyed start on missing plan to settle", func() bool {
+			code, body := resumeHTTPJSON(t, s, http.MethodGet, "/api/v1/todos", nil)
+			if code != http.StatusOK {
+				return false
+			}
+			var resp struct {
+				Todos []assistant.Todo `json:"todos"`
+			}
+			if json.Unmarshal(body, &resp) != nil || len(resp.Todos) != 1 {
+				return false
+			}
+			if resp.Todos[0].StartError != "" && resp.Todos[0].DoneAt != nil {
+				todo = resp.Todos[0]
+				return true
+			}
+			return false
+		})
+		if todo.StartError == "" || todo.DoneAt == nil {
+			t.Fatalf("unkeyed start on missing plan did not settle: %+v", todo)
+		}
+	})
 }
 
 // Real unconfirmed RPC receipts (delivered:"unknown" without context.DeadlineExceeded, or start_outcome_unknown)
@@ -1333,6 +1414,7 @@ func TestAutoRetryLauncherScopePrecheckNotSentDoesNotIncrementRetryCount(t *test
 	var calls atomic.Int32
 	var cleared atomic.Bool
 	var scopeRestricted atomic.Bool
+	var svc *assistant.Service
 	st.onUpdate = func(store *autoRetryStore, _ string, _, _ string, tasks json.RawMessage) {
 		if calls.Load() == 0 {
 			return
@@ -1351,6 +1433,14 @@ func TestAutoRetryLauncherScopePrecheckNotSentDoesNotIncrementRetryCount(t *test
 			}); err != nil {
 				t.Errorf("PutSetting managed launchers: %v", err)
 			}
+			// Invalidate the managed-launcher cache through the existing model-config write path.
+			req := httptest.NewRequest(http.MethodPut, "/api/v1/model-config/purposes/agent.new", strings.NewReader(`{"revision":0}`))
+			req.Header.Set(w.RoleHeader, "full")
+			rec := httptest.NewRecorder()
+			svc.ServeHTTP(rec, req)
+			if rec.Code == http.StatusInternalServerError {
+				t.Errorf("PUT model-config = %d %s", rec.Code, rec.Body.String())
+			}
 		}
 	}
 	h.onStart = func(_ *autoRetryHub, _ map[string]any) (string, error) {
@@ -1359,8 +1449,8 @@ func TestAutoRetryLauncherScopePrecheckNotSentDoesNotIncrementRetryCount(t *test
 		}
 		return "unexpected-second-call", nil
 	}
-	s := newAutoRetryService(t, h, st, []time.Duration{time.Millisecond, 2 * time.Millisecond})
-	_, todo := createAndWaitAutoRetryPlan(t, s, st, "launcher scope precheck not sent zero retries")
+	svc = newAutoRetryService(t, h, st, []time.Duration{time.Millisecond, 2 * time.Millisecond})
+	_, todo := createAndWaitAutoRetryPlan(t, svc, st, "launcher scope precheck not sent zero retries")
 	if !scopeRestricted.Load() {
 		t.Fatal("expected managed launcher scope restriction to trigger after new attempt save")
 	}

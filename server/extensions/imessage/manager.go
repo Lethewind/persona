@@ -76,7 +76,14 @@ func ManagerProgram() ext.Program {
 				if remote.Status(ctx).State == wire.ConnectorStateOk {
 					// The host caches status. Ask it to refresh and resume the
 					// archive even when the newest conversation has not changed.
-					remote.wakeWatch()
+					started := false
+					watch.Do(func() {
+						started = true
+						startWatch()
+					})
+					if !started {
+						remote.wakeWatch()
+					}
 					changed(wire.ConnectorScopeChats)
 				}
 			}

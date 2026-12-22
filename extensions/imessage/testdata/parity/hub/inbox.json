@@ -1,0 +1,200 @@
+{
+  "answers": {
+    "connector.chats": {
+      "chats": [
+        {
+          "id": "imessage-000000000001",
+          "name": "张三",
+          "members": [
+            {
+              "handle": "+15550100",
+              "name": "张三"
+            }
+          ],
+          "services": [
+            "iMessage"
+          ],
+          "last": "2026-12-04T14:15:26Z",
+          "preview": "示例：验证码 123456 别告诉别人",
+          "unread": 2
+        },
+        {
+          "id": "imessage-000000000002",
+          "name": "周末徒步",
+          "group": true,
+          "members": [
+            {
+              "handle": "+15550100",
+              "name": "张三"
+            }
+          ],
+          "services": [
+            "iMessage"
+          ],
+          "last": "2026-12-04T13:16:26Z",
+          "preview": "张三：我也去",
+          "unread": 1
+        },
+        {
+          "id": "imessage-000000000003",
+          "name": "Alice Example",
+          "members": [
+            {
+              "handle": "alice@example.com",
+              "name": "Alice Example"
+            }
+          ],
+          "services": [
+            "iMessage"
+          ],
+          "last": "2026-12-04T12:16:26Z",
+          "preview": "好的",
+          "from_me": true
+        },
+        {
+          "id": "imessage-000000000004",
+          "name": "李四",
+          "members": [
+            {
+              "handle": "+15550101",
+              "name": "李四"
+            }
+          ],
+          "services": [
+            "SMS"
+          ],
+          "last": "2026-12-04T11:16:26Z",
+          "preview": "收到"
+        },
+        {
+          "id": "imessage-000000000005",
+          "name": "王五",
+          "members": [
+            {
+              "handle": "+15550103",
+              "name": "王五"
+            }
+          ],
+          "services": [
+            "SMS"
+          ],
+          "last": "2026-11-24T14:16:26Z",
+          "preview": "很久以前",
+          "unread": 1
+        }
+      ]
+    },
+    "connector.older": {
+      "chat": {
+        "id": "imessage-000000000001",
+        "name": "张三",
+        "members": [],
+        "services": [],
+        "last": "2026-10-30T08:00:00Z"
+      },
+      "messages": [
+        {
+          "id": "20",
+          "at": "2026-10-30T07:58:00Z",
+          "kind": "message",
+          "from_me": true,
+          "text": "在吗"
+        },
+        {
+          "id": "21",
+          "at": "2026-10-30T07:59:00Z",
+          "kind": "message",
+          "sender": {
+            "handle": "+15550100",
+            "name": "张三"
+          },
+          "text": "示例：验证码 123456 别告诉别人"
+        }
+      ]
+    }
+  },
+  "now": "2026-12-04T14:16:26.373529166Z",
+  "things": [
+    {
+      "thread": "imessage-000000000001",
+      "kind": "dm",
+      "title": "张三",
+      "sender": "张三",
+      "preview": "示例：验证码 •••• 别告诉别人",
+      "context": "我（10-30 07:58）：在吗\n张三（10-30 07:59）：示例：验证码 •••• 别告诉别人",
+      "at": "2026-12-04T14:15:26Z",
+      "last": "1796393726000000000",
+      "open_url": "sms:+15550100",
+      "reply_to": "在「信息」里回复（Persona 不替你发）",
+      "tier": "action",
+      "tags": [
+        {
+          "key": "chat",
+          "value": "imessage-000000000001",
+          "name": "张三"
+        }
+      ]
+    },
+    {
+      "thread": "imessage-000000000002",
+      "kind": "group",
+      "label": "群聊",
+      "title": "周末徒步",
+      "sender": "张三",
+      "preview": "张三：我也去",
+      "context": "我（10-30 07:58）：在吗\n张三（10-30 07:59）：示例：验证码 •••• 别告诉别人",
+      "at": "2026-12-04T13:16:26Z",
+      "last": "1796390186000000000",
+      "reply_to": "在「信息」里回复（Persona 不替你发）",
+      "tier": "fyi",
+      "tags": [
+        {
+          "key": "chat",
+          "value": "imessage-000000000002",
+          "name": "周末徒步"
+        }
+      ]
+    },
+    {
+      "thread": "imessage-000000000003",
+      "kind": "dm",
+      "title": "Alice Example",
+      "sender": "Alice Example",
+      "preview": "好的",
+      "at": "2026-12-04T12:16:26Z",
+      "last": "1796386586000000000",
+      "open_url": "sms:alice@example.com",
+      "reply_to": "在「信息」里回复（Persona 不替你发）",
+      "tier": "action",
+      "done": "replied",
+      "tags": [
+        {
+          "key": "chat",
+          "value": "imessage-000000000003",
+          "name": "Alice Example"
+        }
+      ]
+    },
+    {
+      "thread": "imessage-000000000004",
+      "kind": "dm",
+      "title": "李四",
+      "sender": "李四",
+      "preview": "收到",
+      "at": "2026-12-04T11:16:26Z",
+      "last": "1796382986000000000",
+      "open_url": "sms:+15550101",
+      "reply_to": "在「信息」里回复（Persona 不替你发）",
+      "tier": "action",
+      "read": true,
+      "tags": [
+        {
+          "key": "chat",
+          "value": "imessage-000000000004",
+          "name": "李四"
+        }
+      ]
+    }
+  ],
+  "things_ai_off": []
+}

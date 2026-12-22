@@ -68,17 +68,18 @@ one, is more specific).
   items, `total` all of them, `current` is the first `in_progress` item's `activeForm` (else its subject) on one line,
   clipped to 120 characters. With no item in progress `current` is empty: the next pending item is not what the agent
   is doing. A list whose items are all done stays as "N/N" until the next one; an empty list is no plan. `at` moves only
-  when done, total or current change. Subagents' sidechain calls are excluded. Codex rollout parsing also accepts a native `plan_update` event or a
-  successful `update_plan` response. It emits the same todo snapshot and coalesces the two records when they describe
-  the same revision.
+  when the counts, current step or shown items change. Subagents' sidechain calls are excluded. Codex rollout parsing
+  accepts a native `plan_update` event or a successful `update_plan` response. It emits the same todo snapshot and
+  coalesces the two records when they describe the same revision.
 - **node**: a `TodoWrite` is often far back in a long turn, so the plan is read by the same `bgScan` as the goal. Its
-  markers are the call lines (`"name":"TodoWrite"`, `"TaskCreate"`, `"TaskUpdate"`, `"TaskList"`); a result line does
-  not name its tool, so the scan also parses lines holding the id of a call still waiting for its result
+  markers cover the plan call lines and Codex's `plan_update` event; a result line does not name its tool, so
+  the scan also parses lines holding the id of a call still waiting for its result
   (`Meta.PlanPending`). Big first reads stay in `scanBackgroundLater`; a resident node's next hub connection goes on
   with the last one's scans (`server/internal/node/carry.go`), so its first list already has the plan. `Session.plan` is
-  set for agents in panes, Claude background sessions and runtime sessions whose conversation is a Claude transcript
-  here (#5809), not for other runtimes; the list's key has done, total and current, so a step is pushed when it
-  happens.
+  set for agents in panes, Claude background sessions and runtime sessions whose conversation is a local Claude or
+  Codex transcript. A connected Codex app-server also publishes `turn/plan/updated` directly to the row, including
+  explicit clears, without waiting for the rollout. The checklist notification is independent of the `plan` item
+  carrying a proposal for approval. Both live and historical updates use the same progress counts.
 - **Snapshot** (`prompts/assistant/snapshot_plan.md`): a task's line and the agents' rows say "计划 3/5：<current>";
   a task whose agent reported to the supervisor after the plan last changed shows only the report.
 - **Web**: the task card has a line "3/5 · current" under the step (`data-plan-line`, `lib/plan.ts`) unless a newer

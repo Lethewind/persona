@@ -147,7 +147,11 @@ func TestCheckpointIsAtomicAndConversationFirst(t *testing.T) {
 // A missing checkpoint is refused before conversation or file changes, and so is any checkpoint of a session whose
 // folder is outside Git (#35821): not a 502.
 func TestCheckpointMissingTouchesNothing(t *testing.T) {
-	for _, f := range []*fakeNode{{points: []checkpointEntry{{Turn: 1}}}, {listErr: &rpc.Error{Code: proto.CodeNotGit, Message: "not a Git repository"}}} {
+	for _, f := range []*fakeNode{
+		{points: []checkpointEntry{{Turn: 1}}},
+		{listErr: &rpc.Error{Code: proto.CodeNotGit, Message: "not a Git repository"}},
+		{listErr: &rpc.Error{Code: proto.CodeNoFolder, Message: "folder is not there"}}, // #36558
+	} {
 		w := post(t, f, checkpointBody())
 		if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), `"code":"checkpoint_not_found"`) {
 			t.Fatalf("missing checkpoint: %d %s", w.Code, w.Body.String())
@@ -155,6 +159,19 @@ func TestCheckpointMissingTouchesNothing(t *testing.T) {
 		if strings.Join(f.calls, ",") != assistantwire.DeviceCheckpointList {
 			t.Fatalf("calls = %v, want only the existence check", f.calls)
 		}
+	}
+}
+
+// Git that cannot read the checkpoints stops the rewind before anything moves, and is not "no checkpoint": the
+// refusal keeps its own code (#36558).
+func TestCheckpointUnreadableTouchesNothing(t *testing.T) {
+	f := &fakeNode{listErr: &rpc.Error{Code: proto.CodeCheckpointsUnreadable, Message: "could not read the checkpoints: for-each-ref failed"}}
+	w := post(t, f, checkpointBody())
+	if w.Code == http.StatusOK || strings.Contains(w.Body.String(), "checkpoint_not_found") {
+		t.Fatalf("unreadable checkpoints: %d %s", w.Code, w.Body.String())
+	}
+	if strings.Join(f.calls, ",") != assistantwire.DeviceCheckpointList {
+		t.Fatalf("calls = %v, want only the existence check", f.calls)
 	}
 }
 

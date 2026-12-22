@@ -218,3 +218,56 @@ func TestHandoverRegistryChecksumRetentionFallbackAndRace(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestRestoreLatestReturnsZeroOnParticipantRestoreError(t *testing.T) {
+	ctx := t.Context()
+	st := newMemHandoverStore()
+
+	var srcWatch writerlease.Watch
+	srcReg := srcWatch.Handover()
+	srcReg.Register(writerlease.NewParticipant("a_ok", func(context.Context) (int, []byte, error) {
+		return 1, []byte(`{"v":"good-a"}`), nil
+	}, nil))
+	srcReg.Register(writerlease.NewParticipant("b_bad", func(context.Context) (int, []byte, error) {
+		return 1, []byte(`{"v":"good-b"}`), nil
+	}, nil))
+
+	gen, err := srcReg.CaptureAndSave(ctx, st, 1, "build-1", nil)
+	if err != nil || gen != 1 {
+		t.Fatalf("CaptureAndSave: gen=%d err=%v", gen, err)
+	}
+
+	// If any registered participant's Restore fails, RestoreLatest MUST return (0, err),
+	// never returning the generation as restored, while leaving assistant.handover replayable.
+	errBoom := errors.New("rejected participant payload")
+	var badWatch writerlease.Watch
+	badReg := badWatch.Handover()
+	badReg.Register(writerlease.NewParticipant("a_ok", nil, func(context.Context, int, []byte) error {
+		return nil
+	}))
+	badReg.Register(writerlease.NewParticipant("b_bad", nil, func(context.Context, int, []byte) error {
+		return errBoom
+	}))
+
+	gotGen, rerr := badReg.RestoreLatest(ctx, st, nil)
+	if gotGen != 0 || !errors.Is(rerr, errBoom) {
+		t.Fatalf("RestoreLatest on participant error = (%d, %v), want (0, %v)", gotGen, rerr, errBoom)
+	}
+
+	// Snapshot remains unconfirmed & un-rolled-back, so a subsequent healthy restore replays all participants.
+	var gotA, gotB string
+	var okWatch writerlease.Watch
+	okReg := okWatch.Handover()
+	okReg.Register(writerlease.NewParticipant("a_ok", nil, func(_ context.Context, _ int, raw []byte) error {
+		gotA = string(raw)
+		return nil
+	}))
+	okReg.Register(writerlease.NewParticipant("b_bad", nil, func(_ context.Context, _ int, raw []byte) error {
+		gotB = string(raw)
+		return nil
+	}))
+	gotGen, rerr = okReg.RestoreLatest(ctx, st, nil)
+	if rerr != nil || gotGen != 1 || gotA != `{"v":"good-a"}` || gotB != `{"v":"good-b"}` {
+		t.Fatalf("subsequent replay RestoreLatest = (%d, %v, a=%q, b=%q)", gotGen, rerr, gotA, gotB)
+	}
+}

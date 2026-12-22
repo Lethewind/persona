@@ -110,7 +110,7 @@ test('buildApprovalPayload permits safe permission/plan approvals and refuses by
   assert.equal(screen.kind, 'needs_screen');
 });
 
-test('selectMachine obeys explicit fuzzy match without silent switching, then remembered, then first online trusted', () => {
+test('selectMachine obeys explicit fuzzy match without silent switching, and refuses ambiguous defaults', () => {
   const machines = [
     { id: 'm-pending', name: 'Untrusted', online: true, trusted: false, manager: '' },
     { id: 'm-off', name: 'Office Mac', online: false, trusted: true, manager: '' },
@@ -131,20 +131,17 @@ test('selectMachine obeys explicit fuzzy match without silent switching, then re
   assert.equal(explicit.ok, true);
   assert.equal(explicit.machine?.id, 'm-work');
 
-  const remembered = selectMachine(machines, '', 'm-work');
-  assert.equal(remembered.ok, true);
-  assert.equal(remembered.machine?.id, 'm-work');
-
-  const fallback = selectMachine(machines, '', 'm-off');
-  assert.equal(fallback.ok, true);
-  assert.equal(fallback.machine?.id, 'm-home');
+  const ambiguous = selectMachine(machines);
+  assert.equal(ambiguous.ok, false);
+  assert.deepEqual(ambiguous.choices, ['m-home', 'm-work']);
+  assert.equal(selectMachine(machines.slice(0, 3)).machine?.id, 'm-home');
 
   const none = selectMachine([machines[0], machines[1]]);
   assert.equal(none.ok, false);
   assert.equal(none.errorCode, 'xiaoyi_no_online_machine');
 });
 
-test('selectLiveSession picks fuzzy match or newest sendable live non-assistant session', () => {
+test('selectLiveSession picks a unique fuzzy match but never guesses by recency', () => {
   const sessions = [
     session({ id: 'assistant-1', assistant: true, updatedAt: '2026-11-26T09:00:00Z' }),
     session({ id: 's-readonly', title: 'Read only newest', canSend: false, updatedAt: '2026-11-26T08:30:00Z' }),
@@ -153,8 +150,8 @@ test('selectLiveSession picks fuzzy match or newest sendable live non-assistant 
     session({ id: 's-new', title: 'XiaoYi integration', updatedAt: '2026-11-26T07:00:00Z' })
   ];
   const latest = selectLiveSession(sessions, 'm1');
-  assert.equal(latest.ok, true);
-  assert.equal(latest.session?.id, 's-new');
+  assert.equal(latest.ok, false);
+  assert.deepEqual(latest.choices, ['s-old', 's-new']);
 
   const named = selectLiveSession(sessions, 'm1', 'docs');
   assert.equal(named.ok, true);

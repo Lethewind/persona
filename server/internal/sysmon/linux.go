@@ -47,9 +47,6 @@ func ReadSystem(ctx context.Context) proto.System {
 	return s
 }
 
-// cgroupRoot is where the cgroup hierarchy is mounted (cgroupMemory).
-const cgroupRoot = "/sys/fs/cgroup"
-
 type linuxCollector struct {
 	cpu   cpuTimes
 	cores []cpuTimes

@@ -3,6 +3,7 @@ package proto
 import (
 	"bytes"
 	"encoding/json"
+	"slices"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/wireids"
@@ -123,6 +124,7 @@ func (w *WorkState) UnmarshalJSON(data []byte) error {
 	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
 		return nil
 	}
+	cp := cloneWorkState(*w)
 	type plain WorkState
 	decoded := struct {
 		WakeAt        workTime `json:"wake_at"`
@@ -131,20 +133,56 @@ func (w *WorkState) UnmarshalJSON(data []byte) error {
 		RetiredTurnAt workTime `json:"retired_turn_at"`
 		*plain
 	}{
-		WakeAt:        workTime{Time: w.WakeAt},
-		ResetsAt:      workTime{Time: w.ResetsAt},
-		RetiredAt:     workTime{Time: w.RetiredAt},
-		RetiredTurnAt: workTime{Time: w.RetiredTurnAt},
-		plain:         (*plain)(w),
+		WakeAt:        workTime{Time: cp.WakeAt},
+		ResetsAt:      workTime{Time: cp.ResetsAt},
+		RetiredAt:     workTime{Time: cp.RetiredAt},
+		RetiredTurnAt: workTime{Time: cp.RetiredTurnAt},
+		plain:         (*plain)(&cp),
 	}
 	if err := json.Unmarshal(data, &decoded); err != nil {
 		return err
 	}
-	w.WakeAt = decoded.WakeAt.Time
-	w.ResetsAt = decoded.ResetsAt.Time
-	w.RetiredAt = decoded.RetiredAt.Time
-	w.RetiredTurnAt = decoded.RetiredTurnAt.Time
+	cp.WakeAt = decoded.WakeAt.Time
+	cp.ResetsAt = decoded.ResetsAt.Time
+	cp.RetiredAt = decoded.RetiredAt.Time
+	cp.RetiredTurnAt = decoded.RetiredTurnAt.Time
+	*w = cp
 	return nil
+}
+
+func cloneWorkState(w WorkState) WorkState {
+	if w.Agent != nil {
+		v := *w.Agent
+		w.Agent = &v
+	}
+	if w.Link != nil {
+		v := *w.Link
+		w.Link = &v
+	}
+	if w.Artifacts != nil {
+		w.Artifacts = slices.Clone(w.Artifacts)
+	}
+	if w.Closeout != nil {
+		v := *w.Closeout
+		v.Did = slices.Clone(v.Did)
+		if v.Checked != nil {
+			c := *v.Checked
+			v.Checked = &c
+		}
+		w.Closeout = &v
+	}
+	if w.CI != nil {
+		v := *w.CI
+		w.CI = &v
+	}
+	if w.Questions != nil {
+		qs := slices.Clone(w.Questions)
+		for i := range qs {
+			qs[i].Options = slices.Clone(qs[i].Options)
+		}
+		w.Questions = qs
+	}
+	return w
 }
 
 // A closeout's status, and its answers on merged and deployed.
@@ -236,18 +274,20 @@ func (l *WorkLink) UnmarshalJSON(data []byte) error {
 	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
 		return nil
 	}
+	cp := *l
 	type plain WorkLink
 	decoded := struct {
 		ExpiresAt workTime `json:"expires_at"`
 		*plain
 	}{
-		ExpiresAt: workTime{Time: l.ExpiresAt},
-		plain:     (*plain)(l),
+		ExpiresAt: workTime{Time: cp.ExpiresAt},
+		plain:     (*plain)(&cp),
 	}
 	if err := json.Unmarshal(data, &decoded); err != nil {
 		return err
 	}
-	l.ExpiresAt = decoded.ExpiresAt.Time
+	cp.ExpiresAt = decoded.ExpiresAt.Time
+	*l = cp
 	return nil
 }
 

@@ -475,7 +475,7 @@ func (s *Service) triageTurn(ctx context.Context, v *workView, machine string, c
 	if personWait && backgroundRunning(c) {
 		// Its turn end was put off for the background work (taskAgentSettled): settle it now that its state says why
 		// it stopped, so its task gets its receipt, judgment and supervision signal.
-		go s.taskTurnSettled(context.WithoutCancel(ctx), machine, c.SessionID)
+		s.tasks.turns.judging.Go(context.WithoutCancel(ctx), "", func(ctx context.Context) { s.taskTurnSettled(ctx, machine, c.SessionID) })
 	}
 	if e.Work.Phase == proto.WorkDone {
 		s.work.mu.Lock()

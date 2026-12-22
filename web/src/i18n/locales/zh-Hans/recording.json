@@ -530,5 +530,6 @@
   "meetings_passcode_unreadable": "保存的会议密码无法读取，请带上密码重新预约。",
   "meetings_bookings_failed": "没能读取你的预约。读取成功前无法取消任何预约。",
   "meetings_booking_changed": "这个预约有了变化，请重新查看后再取消。",
-  "meetings_cancel_late": "会议已经开始，Persona 没能取消：它已在会中。"
+  "meetings_cancel_late": "会议已经开始，Persona 没能取消：它已在会中。",
+  "meetings_extension_sections": "扩展提供的会议"
 }

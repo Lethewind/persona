@@ -1,6 +1,14 @@
 import assert from 'node:assert/strict'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { test } from 'node:test'
-import { addItem, applyUpdate, eventTs, flush, transcript } from '../lib/items.js'
+import { fileURLToPath } from 'node:url'
+import { startFakeNode, until } from '../../runtime-sdk/testing/fake-node.js'
+import { addItem, applyUpdate, eventTs, flush, reconcileReplay, restoreFailures, transcript } from '../lib/items.js'
+import { createHermesRuntime } from '../lib/runtime.js'
+
+const fixture = fileURLToPath(new URL('./acp-fixture.mjs', import.meta.url))
 
 // Synthetic fixtures: fixed ancient instants and generic placeholder text.
 const ANCIENT_ISO = '2025-01-01T00:00:00.000Z'
@@ -125,4 +133,86 @@ test('live chunked messages without persisted times stamp the observation moment
   flush(state)
   assert.equal(state.items[0].text, 'live reply')
   assert.ok(Date.parse(state.items[0].ts) >= before - 1000)
+})
+
+test('restoreFailures and reconcileReplay clear replay fallbackTs so subsequent live turns use wall-clock time', () => {
+  // Empty failures path: replay state returned verbatim must clear fallbackTs.
+  const replay = transcript()
+  replay.fallbackTs = ANCIENT_MS
+  applyUpdate(replay, textUpdate('user_message_chunk', 'old prompt'), true)
+  applyUpdate(replay, textUpdate('agent_message_chunk', 'old reply'), true)
+  flush(replay)
+  assert.equal(replay.items[0].ts, ANCIENT_ISO)
+
+  const live = reconcileReplay(undefined, restoreFailures(replay, []))
+  assert.equal(live.fallbackTs, undefined)
+
+  const beforeLive = Date.now()
+  const livePrompt = addItem(live, { role: 'user', kind: 'text', text: 'new live prompt' })
+  applyUpdate(live, textUpdate('agent_message_chunk', 'new live reply'), false)
+  flush(live)
+  const liveReply = live.items.at(-1)
+  assert.ok(Date.parse(livePrompt.ts) >= beforeLive - 1000, `live prompt must not be backdated: ${livePrompt.ts}`)
+  assert.ok(Date.parse(liveReply.ts) >= beforeLive - 1000, `live reply must not be backdated: ${liveReply.ts}`)
+
+  // Non-empty failures path: historical items missing ts inherit state.fallbackTs during copy,
+  // and restored state clears fallbackTs before returning so later live items use wall-clock time.
+  const replayWithFailure = transcript()
+  replayWithFailure.fallbackTs = ANCIENT_MS
+  replayWithFailure.items.push({ id: '1#0', seq: 1, role: 'user', kind: 'text', text: 'historical without ts' })
+  const restored = restoreFailures(replayWithFailure, [{
+    userIndex: 1,
+    items: [
+      { role: 'user', kind: 'text', text: 'failed turn', ts: '2025-02-01T00:00:00.000Z' },
+      { role: 'system', kind: 'notice', text: '出错了', ts: '2025-02-01T00:00:01.000Z' },
+    ],
+  }])
+  assert.equal(restored.items[0].ts, ANCIENT_ISO)
+  assert.equal(restored.fallbackTs, undefined)
+  const afterRestore = addItem(restored, { role: 'user', kind: 'text', text: 'live after restore' })
+  assert.ok(Date.parse(afterRestore.ts) >= beforeLive - 1000, `post-restore live item must not be backdated: ${afterRestore.ts}`)
+})
+
+test('live prompts and replies sent after loading an ancient Hermes session keep current timestamps', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'hermes-live-ts-'))
+  const storage = join(root, 'profile')
+  const cwd = join(root, 'workspace')
+  await Promise.all([mkdir(storage), mkdir(cwd)])
+  const node = await startFakeNode(t, { strict: true })
+  const runtime = createHermesRuntime({
+    bin: fixture, socketPath: node.path,
+    env: { ...process.env, HERMES_HOME: storage, HERMES_TEST_STATE: storage },
+    retryMs: 20, scanMs: 60_000, idleMs: 60_000,
+  })
+  t.after(async () => {
+    await runtime.stop()
+    await rm(root, { recursive: true, force: true })
+  })
+
+  await writeFile(join(storage, 'ancient-live.json'), JSON.stringify({
+    info: { sessionId: 'ancient-live', cwd, updatedAt: ANCIENT_ISO },
+    updates: [
+      textUpdate('user_message_chunk', 'historical prompt'),
+      textUpdate('agent_message_chunk', 'historical reply'),
+    ],
+  }))
+  await runtime.start()
+  await until('runtime hello', () => node.hellos > 0 && node.peer)
+
+  const session = { session_id: 'hermes-ancient-live' }
+  const loaded = await node.peer.call('session.items', session)
+  assert.deepEqual(loaded.items.map((i) => i.ts), [ANCIENT_ISO, ANCIENT_ISO])
+
+  const beforeSend = Date.now()
+  await node.peer.call('session.send', { ...session, text: 'live follow-up' })
+  await until(
+    'live follow-up reply received',
+    async () => (await node.peer.call('session.items', session)).items.at(-1)?.text === 'echo: live follow-up',
+  )
+  const after = await node.peer.call('session.items', session)
+  assert.equal(after.items.length, 4)
+  assert.equal(after.items[0].ts, ANCIENT_ISO)
+  assert.equal(after.items[1].ts, ANCIENT_ISO)
+  assert.ok(Date.parse(after.items[2].ts) >= beforeSend - 1000, `live user prompt was backdated to ${after.items[2].ts}`)
+  assert.ok(Date.parse(after.items[3].ts) >= beforeSend - 1000, `live assistant reply was backdated to ${after.items[3].ts}`)
 })

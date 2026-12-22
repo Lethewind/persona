@@ -52,7 +52,7 @@ export async function localFile(target: FileTarget, identify = () =>
   try {
     if (await identify() !== target.machine) return false;
     const canonical = await realpath(path);
-    if (canonical !== path && !(path.startsWith("/tmp/") && canonical === "/private" + path)) return false;
+    if (canonical !== path && !((path.startsWith("/tmp/") || path.startsWith("/var/")) && canonical === "/private" + path)) return false;
     const stat = await lstat(path);
     return stat.isFile() && (!target.video || !(stat.mode & 0o111));
   } catch {

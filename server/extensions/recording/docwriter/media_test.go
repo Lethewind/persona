@@ -312,3 +312,34 @@ func TestPhotoBookJSONShape(t *testing.T) {
 		}
 	}
 }
+
+func TestUpdatePhotoMissingRecordingAndOutcomeID(t *testing.T) {
+	ctx := context.Background()
+	_, svc := newMemService(t)
+
+	missingID := "00000000-0000-4000-8000-000000000099"
+	if _, err := svc.UpdatePhoto(ctx, missingID, 1, docwriter.PhotoUpdate{Caption: "updated"}); !errors.Is(err, docwriter.ErrNotFound) {
+		t.Fatalf("UpdatePhoto on missing recording want ErrNotFound, got %v", err)
+	}
+
+	seedMeeting(t, ctx, svc, testDomain)
+	if _, err := svc.AddPhoto(ctx, testDomain, photoInput(photoUUID1, "digest-id", []byte("png-bytes")), false); err != nil {
+		t.Fatalf("AddPhoto: %v", err)
+	}
+
+	upd, err := svc.UpdatePhoto(ctx, testDomain, 1, docwriter.PhotoUpdate{Caption: "updated caption"})
+	if err != nil {
+		t.Fatalf("UpdatePhoto: %v", err)
+	}
+	if upd.ID != materialalgo.PhotoID(photoUUID1) {
+		t.Fatalf("UpdatePhoto outcome ID = %q, want %q", upd.ID, photoUUID1)
+	}
+
+	noop, err := svc.UpdatePhoto(ctx, testDomain, 1, docwriter.PhotoUpdate{Caption: "updated caption"})
+	if err != nil {
+		t.Fatalf("noop UpdatePhoto: %v", err)
+	}
+	if noop.Changed || noop.ID != materialalgo.PhotoID(photoUUID1) {
+		t.Fatalf("noop UpdatePhoto outcome = %+v, want Changed=false ID=%q", noop, photoUUID1)
+	}
+}

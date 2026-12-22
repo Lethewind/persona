@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -1157,6 +1158,13 @@ func TestMessagingOutboundIsolatesBotScopeAndBotOptionKeyFromPipelineVersion(t *
 						ChatScope:      connector.OutboundChatScopeGroup,
 						ResolvedTarget: req.Target,
 					},
+					{
+						OptionKey:      "bot_invite",
+						Label:          "Bot invite option key",
+						Identity:       connector.OutboundIdentityUser,
+						ChatScope:      connector.OutboundChatScopeGroup,
+						ResolvedTarget: req.Target,
+					},
 				},
 			}, nil
 		},
@@ -1177,6 +1185,7 @@ func TestMessagingOutboundIsolatesBotScopeAndBotOptionKeyFromPipelineVersion(t *
 	}{
 		{"bot_dm chat scope", "extim:user", "cid-botdm"},
 		{"bot-prefixed option key", "extim:bot:acct1", "cid-botkey"},
+		{"bot_invite option key", "extim:bot_invite", "cid-botinvite"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			code, out := call(t, mux, "POST", "/api/v1/messaging/extim/conversations/c_1/outbound", phone,
@@ -1190,5 +1199,43 @@ func TestMessagingOutboundIsolatesBotScopeAndBotOptionKeyFromPipelineVersion(t *
 				t.Fatalf("row leaked pipeline_version: %+v ok=%v", row, ok)
 			}
 		})
+	}
+}
+
+func TestChooseMessagingDefaultSenderSkipsBotInvite(t *testing.T) {
+	inviteOnly := []assistantwire.InboxOutboundOption{{
+		Key:       proto.SenderKey("larkcli:bot_invite"),
+		Connector: "larkcli",
+		OptionKey: "bot_invite",
+		Identity:  connectorwire.OutboundIdentityBot,
+		ChatScope: connectorwire.OutboundChatScopeGroup,
+	}}
+	if got := chooseMessagingDefaultSender(inviteOnly, "larkcli", "", "bot"); got != "" {
+		t.Fatalf("chooseMessagingDefaultSender(larkcli) auto-selected bot_invite: %q", got)
+	}
+	if got := chooseMessagingDefaultSender(inviteOnly, "larkcli", "", "bot_invite"); got != "" {
+		t.Fatalf("chooseMessagingDefaultSender(larkcli, owner=bot_invite) auto-selected bot_invite: %q", got)
+	}
+	disabledBotPlusInvite := []assistantwire.InboxOutboundOption{
+		{
+			Key:       proto.SenderKey("larkcli:bot"),
+			Connector: "larkcli",
+			OptionKey: "bot",
+			Identity:  connectorwire.OutboundIdentityBot,
+			Disabled:  true,
+		},
+		inviteOnly[0],
+	}
+	if got := chooseMessagingDefaultSender(disabledBotPlusInvite, "larkcli", "", "bot"); got != proto.SenderKey("larkcli:bot") {
+		t.Fatalf("chooseMessagingDefaultSender(disabled bot + bot_invite) = %q, want disabled larkcli:bot", got)
+	}
+	otherInviteOnly := []assistantwire.InboxOutboundOption{{
+		Key:       proto.SenderKey("extim:bot_invite"),
+		Connector: "extim",
+		OptionKey: "bot_invite",
+		Identity:  connectorwire.OutboundIdentityBot,
+	}}
+	if got := chooseMessagingDefaultSender(otherInviteOnly, "extim", "", "bot"); got != "" {
+		t.Fatalf("chooseMessagingDefaultSender(extim) auto-selected bot_invite: %q", got)
 	}
 }

@@ -191,7 +191,10 @@ func (s *Service) reconcileKeyedOutcome(ctx context.Context, t *PlanTask, fallba
 		},
 		func(session string) (string, string, error) {
 			if sess, ok := s.session(ctx, t.startAttempt.Machine, session); ok {
-				t.startedAgent = sess.Agent
+				if err := s.checkStartedPermission(ctx, t, t.startAttempt.Machine, sess, true); err != nil {
+					return t.startAttempt.Machine, session, err
+				}
+				t.startedAgent, t.NativePermission = sess.Agent, sess.PermissionMode
 			}
 			if adoptPlacement {
 				return s.adoptReconciled(ctx, t, t.startAttempt.Machine, session)
@@ -329,7 +332,7 @@ func (s *Service) startAttemptSuperseded(ctx context.Context, planID string, i i
 		return false
 	}
 	if p, err := s.loadPlan(ctx, planID); err != nil {
-		return errors.Is(err, db.ErrTaskPlanNotFound) && t.startAttempt != nil
+		return errors.Is(err, errPlanNotFound) && t.startAttempt != nil
 	} else {
 		return i < 0 || i >= len(p.Tasks) || !sameStartSettlement(p.Tasks[i], t)
 	}

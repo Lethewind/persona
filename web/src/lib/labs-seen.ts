@@ -3,7 +3,7 @@ import { onCredentialChange } from "./api";
 import { BASE } from "./base";
 import { feedCacheScope, scopedKey } from "./feed-cache";
 import { LABS_CATALOG, isUnseenLab, type LabId } from "./labs-catalog";
-import { readTerminalRenderer, subscribeTerminalLocalOutput, subscribeTerminalRenderer, terminalLocalOutputEnabled } from "./labs";
+import { subscribeTerminalLocalOutput, terminalLocalOutputEnabled } from "./labs";
 import { useShownManager } from "./manager-choice";
 import { settledAdvancedFeatureIds } from "./settings/feature-targets";
 import { useStore } from "./store";
@@ -86,8 +86,6 @@ export function pendingLabsSeen(manager: string, ids: readonly LabId[]) {
   };
 }
 
-const webglEnabled = () => readTerminalRenderer().value === "webgl";
-
 export function labsProfileMatches(assistant: AssistantInfo | null, manager: string): assistant is AssistantInfo {
   return typeof assistant?.machine_id === "string" && (!assistant.manager || assistant.manager === manager);
 }
@@ -96,9 +94,8 @@ export function useLabsInputs(manager: string, legacy: boolean) {
   const key = legacy ? fallbackKey(manager) : null;
   const fallback = fallbackIds(useSyncExternalStore(subscribe, () => key ? readFallbackRaw(key) : "", () => ""));
   const waiting = useSyncExternalStore(subscribe, () => pending.get(manager) ?? EMPTY, () => EMPTY);
-  const webgl = useSyncExternalStore(subscribeTerminalRenderer, webglEnabled, () => false);
   const localOutput = useSyncExternalStore(subscribeTerminalLocalOutput, terminalLocalOutputEnabled, () => false);
-  return { fallback, waiting, terminal: { webgl, localOutput } };
+  return { fallback, waiting, terminal: { localOutput } };
 }
 
 export function useHasUnseenLabs(): boolean {

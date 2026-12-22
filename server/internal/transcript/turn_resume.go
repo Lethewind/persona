@@ -163,7 +163,9 @@ func assessTurnResume(items []proto.Item, ownerID string, wantHash []byte, settl
 		return out, TurnResumeNoOwner
 	}
 	owner := items[ownerIndex]
-	if owner.Queued || owner.Withdrawn {
+	// Queued transcript items were absorbed into a running turn. The owner's
+	// latest delivery can be one of them, while a system turn needs its own opening.
+	if owner.Withdrawn || (systemTurn && owner.Queued) {
 		return out, TurnResumeNoOwner
 	}
 	if !systemTurn {
@@ -192,6 +194,11 @@ func assessTurnResume(items []proto.Item, ownerID string, wantHash []byte, settl
 	continuationAnswered := false
 	for _, it := range items[ownerIndex+1:] {
 		if it.Kind == proto.KindNotice && it.Text == InterruptedNotice {
+			if ownerAnswered || continuationAnswered {
+				// A short-circuit cancel/interrupt emitted after a completed silent
+				// supervision_finish or final answer does not undo the completed turn.
+				continue
+			}
 			// Only the normalized user-Stop notice is terminal here. API/network
 			// errors may quote "interrupted" and are exactly the killed-request
 			// case this feature resumes; the durable Stop generation is separate.
@@ -316,7 +323,7 @@ func assessTurnResume(items []proto.Item, ownerID string, wantHash []byte, settl
 }
 
 func isSameOwnerPromptPart(owner, it proto.Item) bool {
-	if it.Queued || it.Withdrawn || it.Wake || it.From != "" || it.Injected != nil ||
+	if it.Queued != owner.Queued || it.Withdrawn || it.Wake || it.From != "" || it.Injected != nil ||
 		prompts.ItemSource(it) != nil || prompts.ParseInjected(it.Text) != nil {
 		return false
 	}

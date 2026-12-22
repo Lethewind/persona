@@ -49,7 +49,7 @@ const (
 // and why, and one line per snapshot.
 func Start(ctx context.Context, role, dir string, logf func(string, ...any)) {
 	self, _ := os.ReadFile(cgroupFile)
-	cgroup, _ := cgroupMemoryLimit(cgroupRoot, self, os.ReadFile)
+	cgroup, _ := CgroupMemoryLimit(cgroupRoot, self, os.ReadFile)
 	limit, why := softLimit(os.LookupEnv, cgroup, logf)
 	if limit > 0 {
 		debug.SetMemoryLimit(limit)

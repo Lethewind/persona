@@ -34,7 +34,7 @@ func (h *Hub) sessionNavigation(w http.ResponseWriter, r *http.Request, m *Machi
 	if !preview && !around {
 		return false
 	}
-	for _, key := range []string{"user_inputs", "meta_only", "before_seq", "after_seq", "from_seq", "through_seq", "limit", "turns", "strict", "fold_work", "fold_background"} {
+	for _, key := range []string{"user_inputs", "meta_only", "before_seq", "after_seq", "from_seq", "through_seq", "limit", "turns", "strict", "fold_work", "fold_background", "timeline_meta", "fold_classes"} {
 		if q.Has(key) {
 			writeErr(w, http.StatusBadRequest, i18n.Err("chat-navigation.invalid"))
 			return true

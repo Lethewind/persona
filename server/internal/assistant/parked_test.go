@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/matter/truth"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -73,6 +74,60 @@ func TestParkedIsRefusedWithoutEachRequiredField(t *testing.T) {
 	}
 	if v := todoNow(s, todo.ID).Supervision; v.State != "" || len(v.Reviews) != 0 {
 		t.Fatalf("another conversation's park changed the ledger: %+v", v)
+	}
+}
+
+func TestTaskReviewParkUnlistedHistory(t *testing.T) {
+	s, f, todo := newSupervisedService(t)
+	f.setSessions("box")
+	id := todo.Agents[0].SessionID
+	f.answerNode("session.info", func(string, json.RawMessage) (any, error) {
+		return map[string]any{"session_id": id, "stop_cause": proto.StopTaskCompleted}, nil
+	})
+	if _, err := reviewErr(s, todo.ID, waitingPark()); err == nil || !strings.Contains(err.Error(), "cannot confirm") {
+		t.Fatalf("old info passed: %v", err)
+	}
+	f.answerNode("session.info", func(_ string, raw json.RawMessage) (any, error) {
+		if !strings.Contains(string(raw), `"check_stopped":true`) {
+			t.Error("missing stop request")
+		}
+		return map[string]any{"session_id": id, "confirmed_stopped": true}, nil
+	})
+	if s.taskRuntimeSettled(t.Context(), todo) {
+		t.Fatal("missing transcript settled a turn")
+	}
+	if _, err := reviewErr(s, todo.ID, waitingPark()); err != nil {
+		t.Fatal(err)
+	}
+	cur := todoNow(s, todo.ID)
+	if cur.Supervision.parking() == nil || !cur.Agents[0].active() || len(s.stuckWatch(t.Context(), time.Now().Add(2*time.Hour), nil)) != 0 {
+		t.Fatal("park did not retain its Agent and silence the stuck watch")
+	}
+	if _, ok := allStoppedSignal(cur, []Todo{cur}, nil, time.Now().Add(time.Hour)); ok {
+		t.Fatal("parked task escalated")
+	}
+}
+
+func TestArchivedTurnStillNeedsNativeEnd(t *testing.T) {
+	s, f, todo := newSupervisedService(t)
+	f.setSessions("box")
+	id := todo.Agents[0].SessionID
+	row := proto.Session{SessionID: id, Agent: "codex", SourceKind: "codex_history", Status: proto.StatusOffline, Rev: 14, UpdatedAt: time.Now(), Capabilities: &proto.SessionCapabilities{Read: true}}
+	f.answerNode("session.info", func(string, json.RawMessage) (any, error) {
+		return map[string]any{"session_id": id, "confirmed_stopped": true, "stopped_history": row}, nil
+	})
+	f.setItems(proto.Item{Role: "assistant", Kind: proto.KindText, Text: "waiting for review"})
+	if s.taskRuntimeSettled(t.Context(), todo) {
+		t.Fatal("open history was judged")
+	}
+	row.Rev++
+	f.setItems(proto.Item{ID: "end", Kind: "turn_duration", TurnDuration: &proto.TurnDuration{TurnID: "turn"}, TS: time.Now()})
+	if !s.taskRuntimeSettled(t.Context(), todo) {
+		t.Fatal("verified archive still holds settlement")
+	}
+	rows := s.stoppedHistory(t.Context(), todo, nil, nil)
+	if holders := taskSettleHolders(todo, rows, s.roundProofs(t.Context(), todo, rows).ProvenSet(rows), nil); holders != "" {
+		t.Fatal(holders)
 	}
 }
 
@@ -861,5 +916,48 @@ func TestMatterReviewActiveDropsUnwokenParksPastUntil(t *testing.T) {
 				t.Errorf("%s +%v: matterReviewActive=%v, want %v", tc.name, later, got, tc.wantActive)
 			}
 		}
+	}
+}
+
+func TestParkDiscardsUnattendedInFlight(t *testing.T) {
+	s, f, todo := newSupervisedService(t)
+	holdDigest(s)
+	f.setSessions("box", reviewWorker(proto.StatusIdle))
+	at := time.Now().UTC()
+	g := superviseSignal{Todo: todo.ID, Kind: truth.Unattended, At: at, Key: at.Format(time.RFC3339Nano), To: "conv1"}
+	s.signal(g)
+	pending := func() bool {
+		s.supervise.mu.Lock()
+		defer s.supervise.mu.Unlock()
+		_, ok := s.supervise.pending[g.id()]
+		return ok
+	}
+	if !pending() {
+		t.Fatal("missing initial wake")
+	}
+	if _, err := reviewErr(s, todo.ID, waitingPark()); err != nil {
+		t.Fatal(err)
+	}
+	if pending() || !s.parkedMatter(todo.ID, at.Add(11*time.Second)) {
+		t.Fatal("unattended wake survived park")
+	}
+	if _, deliver, retry := s.digestEntryForCurrentSignal(t.Context(), g, ""); deliver || retry {
+		t.Fatal("in-flight wake was not discarded")
+	}
+}
+
+func TestParkAfterSettledReport(t *testing.T) {
+	s, f, todo := newSupervisedService(t)
+	at := time.Now().UTC()
+	row := reviewWorker(proto.StatusDone)
+	row.State, row.BackgroundWorking = proto.StateWorking, true
+	row.Background = []proto.BackgroundTask{{ID: "shell", Kind: "shell", MovedFromForeground: true, StartedAt: at.Add(-time.Minute)}}
+	holdDigest(s)
+	f.setSessions("box", row)
+	if _, err := s.reportNow(t.Context(), todo, row.MachineID, row.SessionID, upReportDone, "Work delivered.", nil, 0, 0, at, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reviewErr(s, todo.ID, waitingPark()); err != nil {
+		t.Fatalf("settled turn blocked: %v", err)
 	}
 }

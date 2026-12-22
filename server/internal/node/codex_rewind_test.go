@@ -1,3 +1,5 @@
+//go:build !node_shard || node_codex
+
 package node
 
 import (
@@ -14,17 +16,6 @@ import (
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
-
-func rewindTurn(id string, texts ...string) codexRewindTurn {
-	items := []json.RawMessage{}
-	for _, text := range texts {
-		items = append(items, json.RawMessage(userItem("u-"+id, text)[1]))
-	}
-	b, _ := json.Marshal(map[string]any{"id": id, "status": "completed", "items": items})
-	var turn codexRewindTurn
-	_ = json.Unmarshal(b, &turn)
-	return turn
-}
 
 func TestCodexHistoryLineageExcludesAbandonedDatabaseRows(t *testing.T) {
 	home := t.TempDir()

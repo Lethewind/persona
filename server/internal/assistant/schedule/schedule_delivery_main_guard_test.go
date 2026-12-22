@@ -6,6 +6,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/channel"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // deliveryGuardTestHost supplies only KnownMain; TaskDeliveryForConversation's main guard and
@@ -26,6 +27,28 @@ func testFeishuThreadAnchor() *TaskDelivery {
 	}
 }
 
+func TestGroupDeliveryFiltersPrivateTurnsInReusedConversation(t *testing.T) {
+	group := &TaskDelivery{Channel: channel.Feishu, ChatID: "oc_group"}
+	accept := DeliveryTurnFilter(group)
+	run := proto.Item{Role: "user", Kind: proto.KindText, Text: "Check status", Source: &proto.MessageSource{Kind: proto.SourcePatrol}}
+	owner := proto.Item{Role: "user", Kind: proto.KindText, Text: "Private follow-up", ClientMsgID: "app-message"}
+	relay := proto.Item{Role: "user", Kind: proto.KindText, Text: "Relayed request", Source: &proto.MessageSource{Kind: proto.SourceConversation}}
+	for _, items := range [][]proto.Item{nil, {owner}, {run, owner}, {relay}} {
+		if accept(items) {
+			t.Fatalf("accepted a private or mixed turn: %+v", items)
+		}
+	}
+	for _, kind := range []string{proto.SourcePatrol, proto.SourceFollowup} {
+		run.Source.Kind = kind
+		if !accept([]proto.Item{run}) {
+			t.Fatalf("refused scheduled input %s", kind)
+		}
+	}
+	if DeliveryTurnFilter(nil) != nil || DeliveryTurnFilter(testFeishuThreadAnchor()) != nil {
+		t.Fatal("changed private or topic mirrors")
+	}
+}
+
 // A default push=every one-off carrying a Feishu thread anchor, created from the main
 // conversation, must be isolated into its own execution conversation so its result can reach
 // the source topic without keeping the main chat as the run conversation (#25018).
@@ -36,6 +59,18 @@ func TestIsolateScheduledConversationForFeishuThreadDelivery(t *testing.T) {
 	isolateScheduledConversation(mainDelivery, mayBeMain)
 	if mainDelivery.SessionID != "" {
 		t.Fatalf("main-sourced delivery one-off SessionID = %q, want cleared", mainDelivery.SessionID)
+	}
+
+	group := &Task{Repeat: RepeatOnce, SessionID: "main-chat", Delivery: &TaskDelivery{Channel: channel.Feishu, ChatID: "oc_group"}}
+	isolateScheduledConversation(group, mayBeMain)
+	if group.SessionID != "" {
+		t.Fatal("a one-off group delivery must leave the main conversation")
+	}
+
+	group.SessionID = "ordinary-chat"
+	isolateScheduledConversation(group, mayBeMain)
+	if group.SessionID != "" {
+		t.Fatal("unrelated turns in the source chat must never go to the group")
 	}
 
 	// A plain main-sourced one-off without a delivery anchor keeps its source session (existing behavior).
@@ -92,6 +127,24 @@ func TestTaskDeliveryForConversationSuppressesMainSessionAtSource(t *testing.T) 
 	label, delivery = c.TaskDeliveryForConversation(context.Background(), "server", "topic-1")
 	if label == "" || delivery == nil || delivery.ThreadID != assistantwire.FeishuThreadID("omt_topic") {
 		t.Fatalf("topic session lookup = (%q, %+v), want its delivery anchor", label, delivery)
+	}
+
+	mainTask.Delivery.ThreadID = ""
+	mainTask.RunMachineID, mainTask.RunSessionID = "server", "main-chat"
+	mainTask.LastSessionID = "last"
+	c.sched.Tasks = []Task{mainTask}
+	if label, d := c.TaskDeliveryForConversation(t.Context(), "server", "main-chat"); label != "" || d != nil {
+		t.Fatalf("group targeted the main chat: %q %+v", label, d)
+	}
+	if _, d := c.TaskDeliveryForConversation(t.Context(), "server", "last"); !IsFeishuDelivery(d) || d.ThreadID != "" {
+		t.Fatalf("lost the last run's group: %+v", d)
+	}
+
+	// A stored source is not evidence of a scheduled run for a top-level group post.
+	mainTask.SessionID = "ordinary-chat"
+	c.sched.Tasks = []Task{mainTask}
+	if label, d := c.TaskDeliveryForConversation(t.Context(), "server", "ordinary-chat"); label != "" || d != nil {
+		t.Fatalf("unrelated source session acquired a group destination: %q %+v", label, d)
 	}
 
 	// When the main conversation cannot be identified, the conservative mayBeMain predicate

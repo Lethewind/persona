@@ -209,6 +209,9 @@
     <string name="machines_browser_switch_failed_on">オンにできませんでした：%1$s</string>
     <string name="machines_browser_switch_failed_off">オフにできませんでした：%1$s</string>
     <string name="machines_usage_title">サブスクリプションの利用上限</string>
+    <string name="machines_usage_scale_used">使用済み</string>
+    <string name="machines_usage_scale_remaining">残り</string>
+    <string name="machines_usage_scale_label">表示モード</string>
     <string name="machines_usage_stale_age">古いデータ · %1$s</string>
     <string name="machines_usage_pace_over">ペースが速い</string>
     <string name="machines_usage_pace_under">ペースが遅い</string>

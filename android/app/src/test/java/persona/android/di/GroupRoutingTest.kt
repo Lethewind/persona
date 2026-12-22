@@ -542,7 +542,7 @@ class GroupRoutingTest {
         assertSame(repository, repository.inGroup(primary))
     }
 
-    @Test fun groupedChatLaunchersAndModelsUseTheHubsPlainMachineId() = runBlocking<Unit> {
+    @Test fun groupedChatLaunchersModelsAndFilesUseTheHubsPlainMachineId() = runBlocking<Unit> {
         MockWebServer().use { server ->
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
             try {
@@ -565,8 +565,23 @@ class GroupRoutingTest {
                 val hub = HubScope("synthetic-hub", "synthetic-generation")
                 fun service() = HttpAgentCreationService(hub.path, server.url("/").toString(), "test-token", OkHttpClient())
                 var activeService: AgentCreationService? = service()
+                val fileCalls = mutableListOf<String>()
+                val files = object : SessionFiles {
+                    override suspend fun stat(machineId: String, cwd: String, paths: List<String>): SessionPathStats {
+                        fileCalls += "stat:$machineId"
+                        return SessionPathStats()
+                    }
+                    override suspend fun file(machineId: String, cwd: String, path: String): SessionFileContent {
+                        fileCalls += "file:$machineId"
+                        return SessionFileContent(path, "file")
+                    }
+                    override suspend fun status(machineId: String, cwd: String): SessionGitStatus {
+                        fileCalls += "status:$machineId"
+                        return SessionGitStatus(true, root = cwd, branch = "main")
+                    }
+                }
                 val bindings = ChatAppBindings(hub, scope, unused(), connection, unused(), composer, unused(), unused(),
-                    sender, worktrees = { activeService })
+                    sender, files = files, worktrees = { activeService })
 
                 assertSame(bindings, bindings.inGroup(primary))
                 for (group in listOf(primary, other)) {
@@ -587,7 +602,15 @@ class GroupRoutingTest {
                     assertEquals("/api/v1/machines/machine/launchers/claude/models", server.takeRequest(5, java.util.concurrent.TimeUnit.SECONDS)?.path)
                     assertEquals("claude", service.launchers(machineId).single().name)
                     assertEquals("/api/v1/machines/machine/launchers", server.takeRequest(5, java.util.concurrent.TimeUnit.SECONDS)?.path)
+                    val chatFiles = requireNotNull(bindings.inGroup(group).files)
+                    chatFiles.stat(machineId, "/repo", listOf("README.md"))
+                    chatFiles.file(machineId, "/repo", "README.md")
+                    chatFiles.status(machineId, "/repo")
                 }
+                assertEquals(
+                    listOf("stat:machine", "file:machine", "status:machine", "stat:machine", "file:machine", "status:machine"),
+                    fileCalls,
+                )
             } finally {
                 scope.cancel()
             }

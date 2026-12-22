@@ -1802,3 +1802,100 @@ func TestStreamHelperIdentityDoesNotStoreWhatOutlivesAReset(t *testing.T) {
 		})
 	}
 }
+
+// A hash or probe in flight for an older file key must not overwrite the cache after a newer lookup rekeyed it to a
+// replaced binary on disk (for example an externally managed PERSONA_SCREEN_HELPER binary updated without reset).
+func TestStreamHelperIdentityDoesNotOverwriteNewerRekey(t *testing.T) {
+	for _, step := range []string{"hash", "probe"} {
+		t.Run(step, func(t *testing.T) {
+			dir := withInstallSandbox(t)
+			external := filepath.Join(dir, "custom-screen.exe")
+			if err := os.WriteFile(external, []byte("MZ v1"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			key1, ok := streamHelperFileKeyOf(external)
+			if !ok {
+				t.Fatal("v1 helper file missing")
+			}
+
+			started, release := make(chan struct{}), make(chan struct{})
+			unblock := func() {
+				select {
+				case <-release:
+				default:
+					close(release)
+				}
+			}
+			var runs atomic.Int32
+			oldDigest, oldVersion := streamHelperDigest, streamHelperVersion
+			streamHelperDigest = func(path string) (string, int64, error) {
+				if runs.Add(1) == 1 {
+					close(started)
+					<-release
+					return strings.Repeat("1", 64), 5, nil
+				}
+				return strings.Repeat("2", 64), 12, nil
+			}
+			streamHelperVersion = func(context.Context, string) (string, error) {
+				if runs.Add(1) == 1 {
+					close(started)
+					<-release
+					return fmt.Sprintf("persona-screen 1.0.0 (wire %d)", screenVideoVersion), nil
+				}
+				return fmt.Sprintf("persona-screen 2.0.0 (wire %d)", screenVideoVersion), nil
+			}
+			t.Cleanup(func() {
+				unblock()
+				streamHelperDigest, streamHelperVersion = oldDigest, oldVersion
+				streamHelperIdentities.reset()
+			})
+
+			lookup := func(key streamHelperFileKey) (string, bool) {
+				if step == "hash" {
+					return streamHelperIdentities.digest(external, key)
+				}
+				return streamHelperIdentities.version(context.Background(), external, key)
+			}
+			type answer struct {
+				value string
+				ok    bool
+			}
+			firstDone := make(chan answer, 1)
+			go func() {
+				v, ok := lookup(key1)
+				firstDone <- answer{v, ok}
+			}()
+			<-started
+
+			// Replace the binary on disk with a different size so key2 differs without calling reset().
+			if err := os.WriteFile(external, []byte("MZ v2 helper"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			key2, ok := streamHelperFileKeyOf(external)
+			if !ok || key2.same(key1) {
+				t.Fatalf("expected distinct key2, got %+v vs %+v", key2, key1)
+			}
+			wantV2, ok := lookup(key2)
+			if !ok || wantV2 == "" || runs.Load() != 2 {
+				t.Fatalf("v2 lookup = (%q, %v) after %d runs, want 2 runs", wantV2, ok, runs.Load())
+			}
+
+			// Let the stale v1 lookup complete; it must not revert the cache back to key1.
+			unblock()
+			first := <-firstDone
+			if !first.ok || first.value == "" || first.value == wantV2 {
+				t.Fatalf("stale v1 lookup = %+v, want distinct v1 answer", first)
+			}
+
+			streamHelperIdentities.mu.Lock()
+			cachedKey := streamHelperIdentities.key
+			streamHelperIdentities.mu.Unlock()
+			if !cachedKey.same(key2) {
+				t.Fatalf("stale lookup overwrote cached key: got %+v, want %+v", cachedKey, key2)
+			}
+			if got, ok := lookup(key2); !ok || got != wantV2 || runs.Load() != 2 {
+				t.Fatalf("subsequent v2 lookup = (%q, %v) after %d runs, want cached (%q, true) with 2 runs", got, ok, runs.Load(), wantV2)
+			}
+		})
+	}
+}

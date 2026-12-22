@@ -611,6 +611,9 @@ test('#21829 neutral queued tones, source hygiene, Surpass-iOS Read Aloud transl
     'components/MarkdownText.ets',
     'components/AssistantMessage.ets',
     'components/Conversation.ets',
+    'components/ConversationMessageRow.ets',
+    'components/ConversationStreamOverlay.ets',
+    'models/ConversationMessages.ets',
     'components/ConversationMessageFooter.ets',
     'components/AdminWorkspacePage.ets'
   ];
@@ -631,8 +634,8 @@ test('#21829 neutral queued tones, source hygiene, Surpass-iOS Read Aloud transl
   assert.match(conv, /readAloudTranslation/);
   const footer = readEts('components/ConversationMessageFooter.ets');
   assert.match(footer, /chat\.translate\.read\./);
-  assert.match(conv, /onReadTranslation:.*this\.readAloudTranslation/);
-  assert.match(conv, /ttsLocaleForTarget/);
+  assert.match(conv, /onReadTranslation:.*this\.messages\.readAloudTranslation/);
+  assert.match(readEts('models/ConversationMessages.ets'), /ttsLocaleForTarget/);
   assert.match(conv + '\n' + readEts('components/ConversationInteractionHost.ets'), /formatHeldStatusLine/);
   assert.match(readEts('core/HeldMessagePresentation.ts'), /chat_undelivered_queued_default/);
   assert.match(footer, /!\s*\/?\^?\[a-z0-9_\]\+\$\/\.test\(trimmed\)/);
@@ -664,4 +667,215 @@ test('#21829 neutral queued tones, source hygiene, Surpass-iOS Read Aloud transl
       assert.ok(typeof entry.value === 'string' && entry.value.trim().length > 0, `${loc}:${entry.name} empty`);
     }
   }
+});
+
+test('ReplyTranslationController prunes orphaned slots on layout change, cancels detachTimer on startRun, guards stale poll goneRestarts, and drops partials on cancel', async () => {
+  const flushMicrotasks = async () => {
+    for (let i = 0; i < 6; i++) await new Promise((resolve) => setImmediate(resolve));
+  };
+
+  // 1. Orphaned slots pruned when start delivers a new block layout
+  const layoutCtrl = new ReplyTranslationController('Hello', 'zh-Hans', {
+    start: async () => ({ id: 'l1', events: [], next: 0 }),
+    poll: async () => ({ id: 'l1', events: [], next: 0 }),
+    cancel: async () => {}
+  });
+  layoutCtrl.applyEvents([
+    { type: 'start', blocks: [{ id: 'old-b0', kind: 'paragraph', prefix: '', source: 'Hello' }], suffix: '' },
+    { type: 'end', id: 'old-b0', text: '你好', kept: false }
+  ]);
+  assert.equal(layoutCtrl.hasText, true);
+  assert.equal(layoutCtrl.hasSpeakableText, true);
+  layoutCtrl.applyEvents([
+    { type: 'start', blocks: [{ id: 'new-b0', kind: 'paragraph', prefix: '', source: 'Hello' }], suffix: '' }
+  ]);
+  assert.equal(layoutCtrl.snapshot().slots.has('old-b0'), false, 'obsolete block slot must be pruned on layout change');
+  assert.equal(layoutCtrl.hasText, false);
+  assert.equal(layoutCtrl.hasSpeakableText, false);
+
+  // 2. Hub-cancelled run drops partial deltas
+  const cancelCtrl = new ReplyTranslationController('Hello', 'zh-Hans', {
+    start: async () => ({
+      id: 'c1',
+      events: [
+        { type: 'start', blocks: [{ id: 'b0', kind: 'paragraph', prefix: '', source: 'Hello' }], suffix: '' },
+        { type: 'delta', id: 'b0', text: '半截' }
+      ],
+      next: 2
+    }),
+    poll: async () => ({ id: 'c1', events: [{ type: 'error', code: 'cancelled' }], next: 3 }),
+    cancel: async () => {}
+  });
+  cancelCtrl.show();
+  await flushMicrotasks();
+  assert.equal(cancelCtrl.phase, 'stopped');
+  assert.equal(cancelCtrl.slotState('b0').text, '', 'partial delta text must be cleared on hub cancel');
+
+  // 3. startRun clears pending detachTimer so a retried run is not killed by an old detach
+  const origSetTimeout = globalThis.setTimeout;
+  const origClearTimeout = globalThis.clearTimeout;
+  const pendingTimers = new Map();
+  let nextTimerId = 1;
+  globalThis.setTimeout = (fn) => {
+    const id = nextTimerId++;
+    pendingTimers.set(id, fn);
+    return id;
+  };
+  globalThis.clearTimeout = (id) => {
+    pendingTimers.delete(id);
+  };
+  try {
+    let runCounter = 0;
+    const polls = [];
+    const timerCtrl = new ReplyTranslationController(
+      'Detach race',
+      'zh-Hans',
+      {
+        start: async () => ({ id: 't-' + (++runCounter), events: [], next: 0 }),
+        poll: async () => await new Promise((resolve) => { polls.push(resolve); }),
+        cancel: async () => {}
+      },
+      () => {},
+      () => 'bilingual',
+      300
+    );
+    const detach = timerCtrl.attach();
+    timerCtrl.show();
+    await flushMicrotasks();
+    detach();
+    assert.equal(pendingTimers.size, 1, 'detach should schedule grace timer');
+    timerCtrl.retry();
+    await flushMicrotasks();
+    assert.equal(pendingTimers.size, 0, 'startRun must clear stale detachTimer');
+    for (const fn of Array.from(pendingTimers.values())) fn();
+    assert.equal(timerCtrl.running, true);
+    timerCtrl.stop(false);
+    for (const resolve of polls) resolve({ events: [], next: 0 });
+  } finally {
+    globalThis.setTimeout = origSetTimeout;
+    globalThis.clearTimeout = origClearTimeout;
+  }
+
+  // 4. Late poll resolution from a cancelled run must not reset goneRestarts on the active run
+  let seq = 0;
+  let resolveStalePoll;
+  let rejectFinalPoll;
+  const goneCtrl = new ReplyTranslationController(
+    'Gone race',
+    'zh-Hans',
+    {
+      start: async () => ({ id: 'g-' + (++seq), events: [], next: 0 }),
+      poll: async (id) => {
+        if (id === 'g-1') {
+          return await new Promise((resolve) => { resolveStalePoll = resolve; });
+        }
+        if (id === 'g-2' || id === 'g-3' || id === 'g-4') {
+          throw new HttpFailure(404, 'translation_gone');
+        }
+        return await new Promise((_resolve, reject) => { rejectFinalPoll = reject; });
+      },
+      cancel: async () => {}
+    },
+    () => {},
+    () => 'bilingual',
+    0
+  );
+  goneCtrl.show();
+  await flushMicrotasks();
+  goneCtrl.retry(); // cancels g-1, starts g-2 -> g-3 -> g-4 -> g-5 (3 gone restarts consumed)
+  await flushMicrotasks();
+  assert.equal(seq, 5);
+  // Late resolution of g-1's poll must NOT reset goneRestarts
+  resolveStalePoll({ id: 'g-1', events: [], next: 1 });
+  await flushMicrotasks();
+  rejectFinalPoll(new HttpFailure(404, 'translation_gone'));
+  await flushMicrotasks();
+  assert.equal(seq, 5, 'stale poll resolution must not reset goneRestarts and allow extra restart');
+  assert.equal(goneCtrl.phase, 'failed');
+  assert.equal(goneCtrl.error, 'translation_gone');
+});
+
+test('ReplyTranslation resets changed reused-ID slots, stops on terminal event, bounds empty-poll 404 restarts, and places slots before trailing newlines', async () => {
+  const flushMicrotasks = async () => {
+    for (let i = 0; i < 12; i++) await new Promise((resolve) => setImmediate(resolve));
+  };
+
+  // 1. Reused block ID whose source changed must reset stale ended state so new deltas are accepted
+  const reusedCtrl = new ReplyTranslationController('Updated text', 'zh-Hans', {
+    start: async () => ({ id: 'r1', events: [], next: 0 }),
+    poll: async () => ({ id: 'r1', events: [], next: 0 }),
+    cancel: async () => {}
+  });
+  reusedCtrl.applyEvents([
+    { type: 'start', blocks: [{ id: 'b0', kind: 'paragraph', prefix: '', source: 'Old text' }], suffix: '' },
+    { type: 'end', id: 'b0', text: '旧文本', kept: false }
+  ]);
+  assert.equal(reusedCtrl.slotState('b0').ended, true);
+  reusedCtrl.applyEvents([
+    { type: 'start', blocks: [{ id: 'b0', kind: 'paragraph', prefix: '', source: 'Updated text' }], suffix: '' },
+    { type: 'delta', id: 'b0', text: '新文本' }
+  ]);
+  assert.equal(reusedCtrl.slotState('b0').ended, false, 'changed block with reused ID must clear stale ended flag');
+  assert.equal(reusedCtrl.slotState('b0').text, '新文本', 'new deltas must not be dropped by stale ended slot');
+
+  // 2. applyEvents stops at the first terminal event and ignores trailing events in the same batch
+  const termCtrl = new ReplyTranslationController('Hello', 'zh-Hans', {
+    start: async () => ({ id: 'tm1', events: [], next: 0 }),
+    poll: async () => ({ id: 'tm1', events: [], next: 0 }),
+    cancel: async () => {}
+  });
+  const term = termCtrl.applyEvents([
+    { type: 'start', blocks: [{ id: 'b0', kind: 'paragraph', prefix: '', source: 'Hello' }], suffix: '' },
+    { type: 'error', code: 'model_refused', error: 'refused' },
+    { type: 'delta', id: 'b0', text: 'should_ignore' },
+    { type: 'done' }
+  ]);
+  assert.equal(term?.type, 'error', 'trailing done must not overwrite earlier error terminal');
+  assert.equal(term?.code, 'model_refused');
+  assert.equal(termCtrl.slotState('b0').text, '', 'trailing delta after terminal event must be ignored');
+
+  // 3. Empty long-poll responses must NOT reset goneRestarts and cause infinite 404 restart loops
+  let flapStarts = 0;
+  const pollCountById = new Map();
+  const flapCtrl = new ReplyTranslationController(
+    'Flapping hub',
+    'zh-Hans',
+    {
+      start: async () => {
+        flapStarts++;
+        if (flapStarts > 10) throw new Error('infinite_restart_loop');
+        return { id: 'fl-' + flapStarts, events: [], next: 0 };
+      },
+      poll: async (id) => {
+        const seen = (pollCountById.get(id) ?? 0) + 1;
+        pollCountById.set(id, seen);
+        if (seen === 1) return { id, events: [], next: 0 };
+        throw new HttpFailure(404, 'translation_gone');
+      },
+      cancel: async () => {}
+    },
+    () => {},
+    () => 'bilingual',
+    0
+  );
+  flapCtrl.show();
+  await flushMicrotasks();
+  assert.equal(flapStarts, 4, 'initial start + 3 MAX_GONE_RESTARTS must bound empty-poll 404 loops');
+  assert.equal(flapCtrl.phase, 'failed');
+  assert.equal(flapCtrl.error, 'translation_gone');
+
+  // 4. bilingualSlottedMarkdown keeps slot markers inside headings with trailing newlines and skips kind="code"
+  const slotted = bilingualSlottedMarkdown(
+    [
+      { id: 'h0', kind: 'heading', prefix: '# ', source: 'Release\n' },
+      { id: 'c1', kind: 'code', prefix: '\n', source: '    const x = 1;\n' },
+      { id: 'p2', kind: 'paragraph', prefix: '\n', source: 'Done.' }
+    ],
+    ''
+  );
+  const parsed = parseMarkdown(slotted, true);
+  assert.equal(parsed[0].kind, 'heading');
+  assert.equal(parsed[0].slotId, 'h0', 'slot marker must stay on heading line before trailing newline');
+  assert.equal(slotted.includes('\uE010c1\uE011'), false, 'indented kind=code blocks must not get slot markers');
+  assert.equal(parsed.some((b) => b.slotId === 'p2'), true);
 });

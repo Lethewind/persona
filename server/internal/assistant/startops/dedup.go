@@ -391,6 +391,9 @@ func (d *Deduper) do(
 	if st == nil {
 		return receiptUnavailableOutcome(lang, errors.New("assistant start receipt store unavailable")), nil
 	}
+	if err := ctx.Err(); err != nil {
+		return Outcome{}, err
+	}
 
 	d.mu.Lock()
 	if existing := d.inflight[opID]; existing != nil {

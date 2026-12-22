@@ -28,9 +28,8 @@ import (
 
 func stubAgyUsagePolling(t *testing.T) {
 	t.Helper()
-	oldProbe, oldNow, oldCodex := agyUsageProbeFunc, agyUsageNow, codexUsageCLI
-	codexUsageCLI = func() (string, error) { return "", errors.New("Codex disabled for this test") }
-	t.Cleanup(func() { agyUsageProbeFunc, agyUsageNow, codexUsageCLI = oldProbe, oldNow, oldCodex })
+	oldProbe, oldNow := agyUsageProbeFunc, agyUsageNow
+	t.Cleanup(func() { agyUsageProbeFunc, agyUsageNow = oldProbe, oldNow })
 }
 
 func TestAgyUsagePollsMultipleWrappersAndBacksOff(t *testing.T) {
@@ -111,7 +110,7 @@ func TestAgyUsageWithOnlyPlainLauncherDoesZeroWork(t *testing.T) {
 	}
 	n := &Node{}
 	found := map[string]proto.UsageNodeAccount{}
-	if updates := n.collectAgyWrapperUsage(t.Context(), nil, nil, found, usageRefreshScheduled); len(updates) != 0 || len(found) != 0 {
+	if updates := n.collectAgyWrapperUsage(t.Context(), nil, nil, found, false); len(updates) != 0 || len(found) != 0 {
 		t.Fatalf("plain agy produced probe state %v or accounts %v", updates, found)
 	}
 	launcherCache.Lock()
@@ -375,10 +374,9 @@ func TestAgyUsageManualRefreshBypassesBackoffAndReverifiesIdentity(t *testing.T)
 		"agy-b": "/example/bin/agy-b",
 	}, time.Now())
 
-	oldCLI, oldACP, oldNow, oldCodex := agyUsageCLIProbe, agyUsageACPProbe, agyUsageNow, codexUsageCLI
-	codexUsageCLI = func() (string, error) { return "", errors.New("Codex disabled for this test") }
+	oldCLI, oldACP, oldNow := agyUsageCLIProbe, agyUsageACPProbe, agyUsageNow
 	t.Cleanup(func() {
-		agyUsageCLIProbe, agyUsageACPProbe, agyUsageNow, codexUsageCLI = oldCLI, oldACP, oldNow, oldCodex
+		agyUsageCLIProbe, agyUsageACPProbe, agyUsageNow = oldCLI, oldACP, oldNow
 		agyWrapperState.reset()
 	})
 	agyWrapperState.reset()
@@ -491,10 +489,9 @@ func TestAgyUsageTimedResetCollisionRechecksViaACP(t *testing.T) {
 	setup := func(t *testing.T, launchers []proto.Launcher, scripts map[string]string) (time.Time, *time.Time) {
 		t.Helper()
 		cacheAgyUsageLaunchers(t, launchers, scripts, time.Now())
-		oldCLI, oldACP, oldNow, oldCodex := agyUsageCLIProbe, agyUsageACPProbe, agyUsageNow, codexUsageCLI
-		codexUsageCLI = func() (string, error) { return "", errors.New("Codex disabled for this test") }
+		oldCLI, oldACP, oldNow := agyUsageCLIProbe, agyUsageACPProbe, agyUsageNow
 		t.Cleanup(func() {
-			agyUsageCLIProbe, agyUsageACPProbe, agyUsageNow, codexUsageCLI = oldCLI, oldACP, oldNow, oldCodex
+			agyUsageCLIProbe, agyUsageACPProbe, agyUsageNow = oldCLI, oldACP, oldNow
 			agyWrapperState.reset()
 		})
 		agyWrapperState.reset()

@@ -60,7 +60,10 @@ export function inOpenedFold(scope: string, seq?: number): boolean {
 
 /** Expansion entries under a chat scope (read-only, for the measured height cache's fold state key). */
 export function expandedEntries(scope: string): ReadonlyArray<readonly [string, boolean]> {
-  return [...opened.entries()].filter(([key]) => key.startsWith(scope));
+  const merged = new Map<string, boolean>();
+  for (const [key, open] of opened) if (key.startsWith(scope)) merged.set(key, open);
+  for (const [key, open] of liveOverrides) if (key.startsWith(scope)) merged.set(key, open);
+  return [...merged.entries()];
 }
 
 /** Fold ranges opened for a chat scope. */

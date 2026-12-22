@@ -39,7 +39,9 @@ const configState = {
   'orchestrator.planner': 'test-model',
   'orchestrator.executor': 'test-model',
 }
-const allConfigOptions = () => Object.entries(configState).map(([id, currentValue]) => ({ id, currentValue }))
+const allConfigOptions = ctrl => Object.entries(configState)
+  .filter(([id]) => !ctrl.omitOptions?.includes(id))
+  .map(([id, currentValue]) => ({ id, currentValue, options: ctrl.choices?.[id], readOnly: ctrl.readOnly?.includes(id) }))
 
 let promptIds = []
 let consumed = 0
@@ -116,14 +118,18 @@ input.on('line', (line) => {
         sessionId: resolvedId,
         modes: { currentModeId: 'default', availableModes: [{ id: 'default', name: 'Default' }, { id: 'plan', name: 'Plan' }] },
         models: { currentModelId: 'test-model', availableModels: [{ modelId: 'test-model', name: 'Test Model' }, { modelId: 'other-model', name: 'Other Model' }] },
-        configOptions: allConfigOptions(),
+        configOptions: req.method === 'session/resume' && ctrl.omitOnResume ? undefined : allConfigOptions(ctrl),
       },
     })
     return
   }
   if (req.method === 'session/set_config_option') {
-    if (req.params?.configId) configState[req.params.configId] = req.params.value
-    send({ id: req.id, result: { configOptions: allConfigOptions() } })
+    if (ctrl.failOption && req.params.configId === ctrl.failOption) {
+      send({ id: req.id, error: { code: -32000, message: 'Option refused before prompt' } })
+      return
+    }
+    if (req.params?.configId && req.params.configId !== ctrl.ignoreOption) configState[req.params.configId] = req.params.value
+    send({ id: req.id, result: { configOptions: allConfigOptions(ctrl) } })
     return
   }
   if (req.method === 'session/set_mode') {
@@ -284,6 +290,17 @@ function heldPromptExport(fx) {
     marker: () => readFileSync(marker, 'utf8').trim(),
     input: (text, id, media) => step('USER_INPUT', 'USER_EXPLICIT', text, id, media),
     reply: text => step('PLANNER_RESPONSE', 'MODEL', text),
+    backgroundTask: (num = 1, description = 'Background work') => {
+      const createdAt = new Date().toISOString()
+      appendJsonLine(log, {
+        step_index: stepIndex++, type: 'PLANNER_RESPONSE', source: 'MODEL', status: 'DONE', created_at: createdAt,
+        tool_calls: [{ name: 'run_command', args: { CommandLine: 'sleep 60' } }],
+      })
+      appendJsonLine(log, {
+        step_index: stepIndex++, type: 'GENERIC', source: 'SYSTEM', status: 'RUNNING', created_at: createdAt,
+        content: `Created At: ${createdAt}\nTool is running as a background task with task id: ${SESSION}/task-${num}\nTask Description: ${description}`,
+      })
+    },
     checkpoint: () => step('CHECKPOINT', 'SYSTEM', '# Resuming from compaction'),
     prompts: () => promptRequests().map(call => call.params.prompt[0].text),
     respond: (index, error) => {
@@ -297,8 +314,8 @@ function rejection(op, code, detail, queue_len) {
   return { event: 'agy_queue_rpc_rejected', op, code, detail, queue_len }
 }
 
-async function heldQueue(t, options, nodeFeatures = []) {
-  const fx = await startFixture(t, {}, options, nodeFeatures)
+async function heldQueue(t, options, nodeFeatures = [], control = {}) {
+  const fx = await startFixture(t, control, options, nodeFeatures)
   const history = heldPromptExport(fx)
   const call = (method, params) => fx.n.peer.call(method, { session_id: fx.pid, ...params })
   const queue = async (text, id, options) => {
@@ -321,6 +338,127 @@ async function heldQueue(t, options, nodeFeatures = []) {
   }
   return { fx, history, call, queue, journal, blockWrites }
 }
+
+const unsupportedOrchestrator = {
+  code: 'orchestrator_override_unsupported', data: { delivered: 'none', retryable: false },
+}
+
+test('a busy Orchestrator rejects an incompatible relay before enqueue and accepts a corrected same-ID send', async t => {
+  const { fx, history, call } = await heldQueue(t, {}, [], { omitOptions: ['orchestrator.executor'] })
+  const path = join(fx.agyDir, 'settings.json')
+  writeFileSync(path, JSON.stringify({ orchestrator: { executor: 'Test Model' } }))
+  const roles = { planner: 'other-model', executor: 'other-model' }
+  const probe = (args = {}) => call('launchers.orchestrator.check', { orchestrator: roles, ...args })
+  const send = (orchestrator) => call('session.send', {
+    assistant: true, text: 'Review', client_msg_id: 'follow-up', once_id: 'relay-one', steer: true, orchestrator,
+  })
+  const changes = () => fx.calls().filter(c => c.method === 'session/set_config_option' && c.params.configId.startsWith('orchestrator.'))
+  const before = fx.calls().length
+  assert.deepEqual(await probe({ session_id: undefined }), { ok: true, agent: 'agy', orchestrator_checked: false })
+  assert.equal((await probe({ model: 'another-model' })).orchestrator_checked, false)
+  assert.equal((await probe({ channel: { id: 'different', auth_mode: 'oauth' } })).orchestrator_checked, false)
+  await assert.rejects(probe(), unsupportedOrchestrator)
+  await assert.rejects(send(roles), unsupportedOrchestrator)
+  assert.equal(fx.calls().length, before, 'no ACP call for the probe or refusal')
+  assert.equal(fx.row()?.queued, undefined)
+  const corrected = { planner: 'other-model', executor: 'test-model' }
+  assert.equal((await probe({ orchestrator: corrected })).orchestrator_checked, true)
+  const queued = { ok: true, queued: true }
+  assert.deepEqual(await send(corrected), queued)
+  assert.deepEqual(await send(roles), queued, 'an existing receipt takes priority over a new validation error')
+  assert.deepEqual(changes(), [], 'the busy worker is unchanged until dispatch')
+  history.reply('Opening reply')
+  history.respond(0)
+  await until('the corrected relay reaches ACP exactly once', () => history.prompts().length === 2, SLOW)
+  assert.deepEqual(history.prompts(), ['Opening turn', 'Review'])
+  assert.deepEqual(changes().map(c => [c.params.configId, c.params.value]), [['orchestrator.planner', 'other-model']])
+})
+
+test('a live Orchestrator checks advertised role values and resolves native option labels', async t => {
+  const { fx, call } = await heldQueue(t, {}, [], { choices: {
+    'orchestrator.planner': [{ value: 'other-model', name: 'Alternate planner' }],
+    'orchestrator.executor': [{ group: 'Models', options: [{ value: 'test-model', name: 'Test Model' }] }],
+  } })
+  const check = orchestrator => call('launchers.orchestrator.check', { orchestrator, model: 'test-model' })
+  const params = { planner: 'Alternate planner', executor: 'Test Model' }
+  assert.equal((await check(params)).orchestrator_checked, true)
+  const incompatible = { ...params, executor: 'other-model' }
+  await assert.rejects(check(incompatible), unsupportedOrchestrator)
+  await assert.rejects(call('session.modes', { orchestrator: incompatible }), unsupportedOrchestrator)
+  const writes = () => fx.calls().filter(c => c.method === 'session/set_config_option')
+  assert.deepEqual(writes(), [], 'a failed second check must not write the first option')
+  await call('session.modes', { orchestrator: params })
+  assert.deepEqual(writes().map(c => c.params.value), ['other-model', 'test-model'])
+})
+
+test('a resume without configOptions leaves the probe undecided and preserves known controls on that worker', async t => {
+  const { fx, call } = await heldQueue(t, {}, [], { omitOnResume: true })
+  assert.ok(fx.calls().some(c => c.method === 'session/resume'))
+  const params = { orchestrator: { planner: 'other-model' } }
+  assert.equal((await call('launchers.orchestrator.check', params)).orchestrator_checked, false)
+  await call('session.modes', params)
+  const changes = fx.calls().filter(c => c.method === 'session/set_config_option')
+  assert.deepEqual(changes.map(c => [c.params.configId, c.params.value]), [['orchestrator.planner', 'other-model']])
+})
+
+test('a read-only role must already match and incomplete option metadata cannot prove a conflict', async t => {
+  const { fx, call } = await heldQueue(t, {}, [], {
+    readOnly: ['orchestrator.executor'], choices: { 'orchestrator.planner': [{ name: 'label without an ID' }] },
+  })
+  const check = executor => call('launchers.orchestrator.check', { orchestrator: { planner: 'other-model', executor } })
+  await assert.rejects(check('other-model'), unsupportedOrchestrator)
+  await check('test-model')
+  await call('session.modes', { orchestrator: { planner: 'other-model', executor: 'test-model' } })
+  const changes = fx.calls().filter(c => c.method === 'session/set_config_option')
+  assert.deepEqual(changes.map(c => c.params.configId), ['orchestrator.planner'])
+})
+
+test('a changed Orchestrator default after queue admission preserves the draft with a repairable reason', async t => {
+  const { fx, history, call, queue } = await heldQueue(t, {}, [], { omitOptions: ['orchestrator.planner'] })
+  const settings = planner => writeFileSync(join(fx.agyDir, 'settings.json'), JSON.stringify({ orchestrator: { planner } }))
+  settings('test-model')
+  await queue('Keep me', 'review', { orchestrator: { planner: 'test-model' } })
+  settings('other-model')
+  history.reply('Opening reply')
+  history.respond(0)
+  await until('the queue reports a role error', () => fx.runtime.idle() && fx.row()?.turn_error, SLOW)
+  assert.equal(fx.row().turn_error_code, 'orchestrator_override_unsupported')
+  assert.deepEqual(fx.row().queued, ['Keep me'])
+  assert.deepEqual(history.prompts(), ['Opening turn'])
+  settings('test-model')
+  await call('session.queue.send_now')
+  await until('the retained input is delivered after repair', () => history.prompts().length === 2, SLOW)
+  assert.deepEqual(history.prompts(), ['Opening turn', 'Keep me'])
+})
+
+test('a successful ACP reply that reports a different role must not send or cache the selection', async t => {
+  const fx = await startFixture(t, { ignoreOption: 'orchestrator.executor' })
+  await fx.n.peer.call('session.start', { cwd: fx.dir })
+  const send = () => fx.n.peer.call('session.send', {
+    session_id: fx.pid, client_msg_id: 'one', text: 'Review', orchestrator: { executor: 'other-model' },
+  })
+  const prompts = () => fx.calls().filter(c => c.method === 'session/prompt')
+  await assert.rejects(send(), unsupportedOrchestrator)
+  assert.equal(prompts().length, 0)
+  fx.setControl({})
+  await send()
+  await until('the corrected role was applied once', () => prompts().length === 1, SLOW)
+})
+
+test('Orchestrator restores the first ACP role when the second write fails', async t => {
+  const fx = await startFixture(t, { failOption: 'orchestrator.executor' })
+  await fx.n.peer.call('session.start', { cwd: fx.dir })
+  const params = { session_id: fx.pid, orchestrator: { planner: 'other-model', executor: 'other-model' } }
+  await assert.rejects(fx.n.peer.call('session.modes', params), /Option refused before prompt/)
+  const changes = () => fx.calls().filter(c => c.method === 'session/set_config_option')
+    .map(c => [c.params.configId, c.params.value])
+  assert.deepEqual(changes(), [
+    ['orchestrator.planner', 'other-model'], ['orchestrator.executor', 'other-model'], ['orchestrator.planner', 'test-model'],
+  ])
+  fx.setControl({})
+  await fx.n.peer.call('session.modes', params)
+  assert.deepEqual(changes().slice(3), [['orchestrator.planner', 'other-model'], ['orchestrator.executor', 'other-model']])
+})
 
 test('only replayable journaled relays acknowledge durable admission, including after restart', async t => {
   const { fx, call, journal, blockWrites } = await heldQueue(t)
@@ -3685,6 +3823,28 @@ test('cold queue isolates uncertain dispatch until a matching native export arri
   assert.deepEqual(history.prompts(), ['Opening turn', 'Opening turn'])
 })
 
+// A queued message that leads with a quote (`> ` lines, as the apps send "Quote") and lost its write receipt clears once
+// the native export shows what was written, with or without its client_msg_id.
+for (const withId of [true, false]) {
+  test(`a quoted message in doubt clears when its native export arrives (${withId ? 'with' : 'without'} client_msg_id)`, async t => {
+    const { fx, history, call, queue } = await heldQueue(t)
+    const quoted = '> Summary: the **garden** plan is settled as of **2026-01-15**, but the budget is still open\n' +
+      '> 总结：“花园”计划——截至 **2026-01-15** 已经定了，预算还没定，也…\n\nWhat do you make of this?' // i18n-ignore: synthetic quoted reply
+    await queue(quoted, 'quoted')
+    await queue('Do this later', 'later')
+    history.reply('Ready')
+    history.respond(0)
+    await until('head written without native echo', () => history.prompts().length === 2, SLOW)
+    await fx.restart()
+    assert.deepEqual(fx.row().queued_unconfirmed, [0])
+    const sent = history.prompts().at(-1)
+    assert.equal(sent, quoted, 'written as queued')
+    history.input(sent, withId ? 'quoted' : undefined)
+    await call('session.items')
+    await until('the quoted message confirmed', () => fx.row()?.queued?.[0] === 'Do this later' && !fx.row()?.queued_unconfirmed, SLOW)
+  })
+}
+
 test('cold queue refuses to replay a steered prompt when a different ID echoes the same text', async t => {
   const { fx, history, call, queue } = await heldQueue(t)
   await queue('Same text', 'steered')
@@ -3727,6 +3887,37 @@ for (const path of ['steer', 'handoff']) {
     history.input('Do once', 'once')
     await call('session.items')
     await until('late input confirmed', () => !fx.row()?.queued, SLOW)
+  })
+}
+
+// A pipe that closed before the client handled the process's exit refuses the write. That input certainly never went
+// in, so it stays an ordinary queued message instead of one in doubt that only a native echo could clear.
+for (const path of ['steer', 'handoff']) {
+  test(`a ${path} refused before the write leaves the head sendable`, async t => {
+    const { fx, history, call, queue } = await heldQueue(t)
+    await queue('Do once', 'once')
+    const prompt = AgyAcpClient.prototype.call
+    let refuse = true
+    t.mock.method(AgyAcpClient.prototype, 'call', function (method, ...args) {
+      if (method !== 'session/prompt' || !refuse || !this.proc) return prompt.call(this, method, ...args)
+      refuse = false
+      // The pipe is already closed; the exit has not been handled yet.
+      const stdin = this.proc.stdin
+      Object.defineProperty(stdin, 'writable', { value: false, configurable: true })
+      return prompt.call(this, method, ...args).finally(() => delete stdin.writable)
+    })
+    if (path === 'steer') {
+      await call('session.queue.send_now')
+      await until('steer refused', () => !refuse, SLOW)
+    }
+    history.reply('Done')
+    history.respond(0)
+    if (path === 'handoff') await until('handoff refused', () => !refuse, SLOW)
+    await until('head settled', () => history.prompts().length > 1 || fx.runtime.idle(), SLOW)
+    assert.equal(fx.row()?.queued_unconfirmed, undefined, 'not in doubt')
+    if (history.prompts().length === 1) await call('session.queue.send_now')
+    await until('head written', () => history.prompts().length === 2, SLOW)
+    assert.deepEqual(history.prompts(), ['Opening turn', 'Do once'])
   })
 }
 
@@ -4340,6 +4531,7 @@ test('Send now behind background work cancels the safe hold and admits the FIFO 
       const queued = await fx.n.peer.call('session.send', { session_id: fx.pid, assistant: true, text, client_msg_id: 'q-other', model: 'other-model' })
       assert.equal(queued.queued, true)
       history.input('Start background work')
+      history.backgroundTask(1, 'Long-running job')
       history.reply('Started; it keeps running in the background.')
       await until('foreground releases with the head waiting', () => fx.row()?.status === 'done' && fx.row().queued?.[0] === text && history.marker())
       await new Promise(resolve => setTimeout(resolve, 200)) // past the settle window: the head cannot join
@@ -5282,6 +5474,150 @@ test('preserves accepted setup-window steer when acpFor throws before runTurn en
     const row = n3.last('runtime.sessions')?.sessions.find((s) => s.session_id === first.pid)
     return row && row.status !== 'working' && /channel/i.test(row.turn_error || '')
   }, SLOW)
+})
+
+test('an input queued behind a turn refused for good with channel_required leaves the queue instead of parking it (#36759)', async (t) => {
+  const savedChannel = { id: 'custom-provider', auth_mode: 'oauth', rev: 'r1', env: { EXAMPLE_EXTENSION_CREDENTIAL: 'example-credential' } }
+  const warmupRaw = '33333333-4444-4444-8555-888888888888'
+  const first = await startFixture(t)
+  await first.n.peer.call('session.start', { cwd: first.dir, assistant: true, channel: savedChannel })
+  await first.runtime.stop()
+
+  mkdirSync(join(first.agyDir, 'brain', warmupRaw, '.system_generated', 'logs'), { recursive: true })
+  let blockStamp = false
+  let stampEnteredResolve
+  let releaseStamp
+  const stampEntered = new Promise((r) => { stampEnteredResolve = r })
+  const n2 = await startFakeNode(t, { features: ['prefer_running', 'resume_argv', 'handover', 'input', 'session_live', 'assistant_pids', 'a2a_mcp'] })
+  const rt2 = createAgyRuntime({
+    agyBin: first.agyBin,
+    agyDir: first.agyDir,
+    personadBin: first.personadBin,
+    home: first.dir,
+    socketPath: n2.path,
+    exportPollMs: 50,
+    readCredentialStamp: async () => {
+      if (!blockStamp) return 'stamp-1'
+      stampEnteredResolve?.()
+      await new Promise((r) => { releaseStamp = r })
+      return 'stamp-1'
+    },
+    log: () => {},
+  })
+  t.after(() => rt2.stop())
+  rt2.start()
+  await n2.ready
+
+  first.setControl({ nextSessionId: warmupRaw })
+  await n2.peer.call('session.start', { cwd: first.dir, assistant: false, prompt: 'warm up oauth worker' })
+  await until('warmup prompt reached ACP', () => first.calls().some((c) => c.method === 'session/prompt' && c.params?.sessionId === warmupRaw), SLOW)
+  first.pushUpdate({ sessionId: warmupRaw, sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'warmed' } })
+  first.pushUpdate({ sessionId: warmupRaw, end: true })
+  await until('warmup settled', () => n2.last('runtime.sessions')?.sessions.find((s) => s.session_id === toPersonaId(warmupRaw))?.status !== 'working', SLOW)
+
+  // The first send waits in setup, so the second one queues behind it; then both meet the missing channel.
+  blockStamp = true
+  const credGate = rt2._checkCredentials(true)
+  await stampEntered
+  const send1 = n2.peer.call('session.send', { session_id: first.pid, text: 'first, no channel', assistant: true, client_msg_id: 'cmsg-refused-1' })
+  const send2 = n2.peer.call('session.send', { session_id: first.pid, text: 'second, no channel', assistant: true, client_msg_id: 'cmsg-refused-2' })
+    .then((value) => value, (error) => error)
+  blockStamp = false
+  releaseStamp()
+  await credGate
+  const refused = (error) => error?.code === 'channel_required' && error.data?.delivered === 'none' && error.data?.retryable === false
+  await assert.rejects(send1, refused)
+  const second = await send2
+  assert.ok(second?.queued === true || refused(second), `the second send is queued or refused for good, got ${JSON.stringify(second)}`)
+
+  // Nothing stays held: the queue is empty (not paused behind a parked head) and the row says why it stopped.
+  await until('the refused input left the queue', () => {
+    const row = n2.last('runtime.sessions')?.sessions.find((s) => s.session_id === first.pid)
+    return row && row.status !== 'working' && !(row.queued?.length) && /channel/i.test(row.turn_error || '')
+  }, SLOW)
+  assert.equal(first.calls().some((c) => c.method === 'session/prompt' && c.params?.sessionId === SESSION), false)
+})
+
+test('a long queue behind a channel_required head is refused at once with one turn setup, and an input with its channel goes on (#37348)', async (t) => {
+  const savedChannel = { id: 'custom-provider', auth_mode: 'oauth', rev: 'r1', env: { EXAMPLE_EXTENSION_CREDENTIAL: 'example-credential' } }
+  const warmupRaw = '33333333-4444-4444-8555-999999999999'
+  const first = await startFixture(t)
+  await first.n.peer.call('session.start', { cwd: first.dir, assistant: true, channel: savedChannel })
+  await first.runtime.stop()
+
+  mkdirSync(join(first.agyDir, 'brain', warmupRaw, '.system_generated', 'logs'), { recursive: true })
+  let blockStamp = false
+  let stampEnteredResolve
+  let releaseStamp
+  const stampEntered = new Promise((r) => { stampEnteredResolve = r })
+  const lines = []
+  const n2 = await startFakeNode(t, { features: ['prefer_running', 'resume_argv', 'handover', 'input', 'session_live', 'assistant_pids', 'a2a_mcp'] })
+  const rt2 = createAgyRuntime({
+    agyBin: first.agyBin,
+    agyDir: first.agyDir,
+    personadBin: first.personadBin,
+    home: first.dir,
+    socketPath: n2.path,
+    exportPollMs: 50,
+    readCredentialStamp: async () => {
+      if (!blockStamp) return 'stamp-1'
+      stampEnteredResolve?.()
+      await new Promise((r) => { releaseStamp = r })
+      return 'stamp-1'
+    },
+    log: (line) => lines.push(String(line)),
+  })
+  t.after(() => rt2.stop())
+  rt2.start()
+  await n2.ready
+
+  first.setControl({ nextSessionId: warmupRaw })
+  await n2.peer.call('session.start', { cwd: first.dir, assistant: false, prompt: 'warm up oauth worker' })
+  await until('warmup prompt reached ACP', () => first.calls().some((c) => c.method === 'session/prompt' && c.params?.sessionId === warmupRaw), SLOW)
+  first.pushUpdate({ sessionId: warmupRaw, sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'warmed' } })
+  first.pushUpdate({ sessionId: warmupRaw, end: true })
+  await until('warmup settled', () => n2.last('runtime.sessions')?.sessions.find((s) => s.session_id === toPersonaId(warmupRaw))?.status !== 'working', SLOW)
+
+  // The head waits in setup while 120 inputs without a channel queue behind it, then one that brings its channel.
+  blockStamp = true
+  const credGate = rt2._checkCredentials(true)
+  await stampEntered
+  const head = n2.peer.call('session.send', { session_id: first.pid, text: 'head, no channel', assistant: true, client_msg_id: 'cmsg-backlog-head' })
+  const backlog = []
+  for (let i = 0; i < 120; i++) {
+    backlog.push(n2.peer.call('session.send', { session_id: first.pid, text: `backlog ${i}`, assistant: true, client_msg_id: `cmsg-backlog-${i}` })
+      .then((value) => value, (error) => error))
+  }
+  const withChannel = n2.peer.call('session.send', { session_id: first.pid, text: 'brings its channel', assistant: true, channel: savedChannel, client_msg_id: 'cmsg-backlog-channel' })
+    .then((value) => value, (error) => error)
+  await until('the whole backlog queued behind the head', () =>
+    (n2.last('runtime.sessions')?.sessions.find((s) => s.session_id === first.pid)?.queued?.length ?? 0) >= 121, SLOW)
+  blockStamp = false
+  releaseStamp()
+  await credGate
+  const refused = (error) => error?.code === 'channel_required' && error.data?.delivered === 'none' && error.data?.retryable === false
+  await assert.rejects(head, refused)
+  for (const answer of await Promise.all(backlog)) {
+    assert.ok(answer?.queued === true || refused(answer), `a backlog send is queued or refused for good, got ${JSON.stringify(answer)}`)
+  }
+
+  await until('the input with its channel reached ACP', () =>
+    first.calls().some((c) => c.method === 'session/prompt' && c.params?.sessionId === SESSION && JSON.stringify(c.params?.prompt).includes('brings its channel')), SLOW)
+  first.pushUpdate({ sessionId: SESSION, sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'done' } })
+  first.pushUpdate({ sessionId: SESSION, end: true })
+  await until('the queue is empty and the session idle', () => {
+    const row = n2.last('runtime.sessions')?.sessions.find((s) => s.session_id === first.pid)
+    return row && row.status !== 'working' && !(row.queued?.length)
+  }, SLOW)
+  const answer = await withChannel
+  assert.ok(!refused(answer), `the input with its channel is not refused: ${JSON.stringify(answer)}`)
+
+  // One turn setup for the whole backlog, one line for it, and no backlog text ever reached Antigravity.
+  assert.equal(lines.filter((l) => /agy prompt setup failed/.test(l)).length, 1, lines.filter((l) => /setup failed|refused for good/.test(l)).join('\n'))
+  const once = lines.filter((l) => /agy queue refused for good/.test(l))
+  assert.equal(once.length, 1, once.join('\n'))
+  assert.match(once[0], /: 12\d input\(s\)$/)
+  assert.equal(first.calls().some((c) => c.method === 'session/prompt' && /backlog \d/.test(JSON.stringify(c.params?.prompt))), false)
 })
 
 test('steered mid-turn USER_INPUT persists .persona-steered-inputs before brain dir exists and keeps queued:true across settle and cold restart', async (t) => {
@@ -6241,6 +6577,87 @@ test('mid-turn session.modes keeps active turn steer options in sync', async (t)
     fx.pushUpdate({ end: true })
     await until('turn settles', () => fx.row()?.status !== 'working', SLOW)
   })
+})
+
+test('context-bearing sends need explicit current authority before cold recovery', async (t) => {
+  const { fx, history, call, queue, journal } = await heldQueue(t, undefined, ['assistant_write_boundary'])
+  await queue('Routine context send', 'ctx-1', {
+    context: '<persona-context>\nClock: 10:00\n</persona-context>',
+    assistant_write_boundary: false,
+    assistant_write_generation: 7,
+  })
+  await until('queued before restart', () => fx.row()?.queued?.length === 1)
+  const data = JSON.parse(readFileSync(journal(), 'utf8'))
+  assert.equal(data.inputs[0].resumeKey, 'persona-resume-review:v1')
+  await fx.restart()
+  assert.deepEqual(fx.row()?.queued, ['Routine context send'])
+  await assert.rejects(call('session.queue.send_now'), { code: 'queue_changed' })
+  assert.deepEqual(history.prompts(), ['Opening turn'])
+  await call('session.queue.send_now', { assistant_write_boundary: false, assistant_write_generation: 8 })
+  await until('routine send resumed', () => history.prompts().length === 2, SLOW)
+  history.input('Routine context send', 'ctx-1')
+  history.reply('Recovered cleanly.')
+  history.respond(1)
+  await until('queue drained', () => fx.runtime.idle(), SLOW)
+  assert.deepEqual(history.prompts(), ['Opening turn', 'Routine context send'])
+})
+
+test('parked non-recovered queue on an idle chat auto-drains when a new sendTurn arrives', async (t) => {
+  const fx = await startFixture(t)
+  const history = heldPromptExport(fx)
+  const call = (method, params) => fx.n.peer.call(method, { session_id: fx.pid, ...params })
+
+  await fx.n.peer.call('session.start', { cwd: fx.dir, assistant: true, prompt: 'First turn', client_msg_id: 'turn-1' })
+  await until('first prompt held', () => history.prompts().length === 1, SLOW)
+  history.input('First turn', 'turn-1')
+
+  // Queue a follow-up that requires session/set_mode and cause a transient setup failure so runQueue parks it.
+  fx.setControl({ failSetMode: true })
+  assert.deepEqual(await call('session.send', { assistant: true, text: 'Parked follow-up', client_msg_id: 'parked-1', mode: 'plan' }), { ok: true, queued: true })
+  history.reply('First reply.')
+  history.respond(0)
+  await until('runner parked non-recovered head and went idle', () => fx.runtime.idle() && fx.row()?.queued?.[0] === 'Parked follow-up', SLOW)
+
+  // Clear the transient setup error and send a new message: must auto-drain from the parked head in FIFO order.
+  fx.setControl({})
+  assert.deepEqual(await call('session.send', { assistant: true, text: 'Trigger auto-drain', client_msg_id: 'drain-2' }), { ok: true, queued: true })
+  await until('parked head dispatched first', () => history.prompts().length === 2, SLOW)
+  assert.equal(history.prompts()[1], 'Parked follow-up')
+  history.input('Parked follow-up', 'parked-1')
+  history.reply('Parked reply.')
+  history.respond(1)
+  await until('new follow-up dispatched second', () => history.prompts().length === 3, SLOW)
+  assert.equal(history.prompts()[2], 'Trigger auto-drain')
+  history.input('Trigger auto-drain', 'drain-2')
+  history.reply('Drained reply.')
+  history.respond(2)
+  await until('all queued messages drained', () => fx.runtime.idle() && !fx.row()?.queued, SLOW)
+  assert.deepEqual(history.prompts(), ['First turn', 'Parked follow-up', 'Trigger auto-drain'])
+})
+
+test('open idle PromptSession closes and dispatches an incompatible already-queued head instead of hanging with deadline=0', async (t) => {
+  const fx = await startFixture(t, {}, {
+    promptInactivityMs: 0, quietSettleMs: 70, exportPollMs: 20, interruptSettleMs: 120,
+  })
+  const history = heldPromptExport(fx)
+  await fx.n.peer.call('session.start', { cwd: fx.dir, assistant: true, prompt: 'First idle-open turn' })
+  await until('initial prompt written', () => history.prompts().length === 1, SLOW)
+  const text = 'Switch model after idle prompt'
+  const queued = await fx.n.peer.call('session.send', {
+    session_id: fx.pid, assistant: true, text, client_msg_id: 'q-idle-model', model: 'other-model',
+  })
+  assert.equal(queued.queued, true)
+
+  // Foreground settles with NO active background tasks, leaving the native prompt open and idle.
+  history.input('First idle-open turn')
+  history.reply('Foreground finished with no background work.')
+  await until('idle native prompt closes and dispatches incompatible head', () => history.prompts().length === 2, SLOW)
+  assert.deepEqual(history.prompts(), ['First idle-open turn', text])
+  assert.ok(fx.calls().some((c) => c.method === 'session/set_model' && c.params?.modelId === 'other-model'))
+  history.input(text, 'q-idle-model')
+  history.reply('Ran on other-model.')
+  history.respond(1)
+  await until('incompatible head settled cleanly', () => fx.runtime.idle() && !fx.row()?.queued && !fx.row()?.turn_error, SLOW)
 })
 
 test('Send Now verified-off profile injection clears historical markers without a disk record', async t => {

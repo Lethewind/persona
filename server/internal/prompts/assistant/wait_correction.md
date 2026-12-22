@@ -1,1 +1,1 @@
-{{if or (eq .Language "en") (eq .Language "English")}}The summary mentions waiting for the user, but no pending request was found. Recheck and continue within existing permission.{{else if or (eq .Language "ja") (eq .Language "日本語")}}要約にあるユーザー待ちに対応する依頼が見つかりません。再確認し、許可の範囲で続けてください。{{else}}摘要声称在等用户，未查到对应请求。请复核，在已有授权范围内继续。{{end}}
+The summary mentions waiting for the user, but no pending request was found. Recheck and continue within existing permission. Write any user-facing reply in {{outputLanguage .Language}}.

@@ -357,3 +357,71 @@ func TestBookRecordSweepWithQuotaDefensiveCopyAndReset(t *testing.T) {
 		t.Fatalf("expected nil quota detail after RecordSweep, got %+v", cleared)
 	}
 }
+
+func TestBookMachinelessTurnMarksMatchOnCanonicalReadAndConsume(t *testing.T) {
+	night := time.Date(2026, 12, 4, 23, 30, 0, 0, time.UTC)
+	var b Book
+	b.SetNow(func() time.Time { return night })
+
+	b.MarkQuietTurn("", "lead1", night)
+	b.MarkReplenishTurn("", "lead1", night)
+
+	if !b.QuietTurnActive("server", "lead1") {
+		t.Fatal("QuietTurnActive(server, lead1) missed machineless mark")
+	}
+	if !b.ReplenishTurnActive("server", "lead1") {
+		t.Fatal("ReplenishTurnActive(server, lead1) missed machineless mark")
+	}
+	if !b.ConsumeQuietTurn("server", "lead1") {
+		t.Fatal("ConsumeQuietTurn(server, lead1) dropped machineless mark while returning false")
+	}
+	if b.ConsumeQuietTurn("server", "lead1") || b.QuietTurnActive("", "lead1") {
+		t.Fatal("ConsumeQuietTurn must clear machineless mark after consuming it")
+	}
+
+	// An expired machine-specific mark must not mask a fresher machineless mark.
+	b.MarkQuietTurn("server", "lead2", night.Add(-2*TurnHoldMax))
+	b.MarkQuietTurn("", "lead2", night)
+	if !b.QuietTurnActive("server", "lead2") {
+		t.Fatal("QuietTurnActive(server, lead2) masked fresh machineless mark behind expired machine mark")
+	}
+	if !b.ConsumeQuietTurn("server", "lead2") {
+		t.Fatal("ConsumeQuietTurn(server, lead2) masked fresh machineless mark behind expired machine mark")
+	}
+}
+
+func TestBookRecoveryLoadFlushesMergedPreLoadReplenishState(t *testing.T) {
+	ctx := context.Background()
+	base := time.Date(2026, 12, 4, 14, 0, 0, 0, time.UTC)
+	st := newMemSettingStore()
+	oldWake := base.Add(-2 * time.Hour)
+	if err := st.PutSetting(ctx, ReplenishStateKey, replenishPersisted{
+		Directions: map[string]replenishDirState{
+			"lead1": {LastWakeAt: oldWake, TodoIDs: []string{"t_old_1"}},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var b Book
+	st.setReadErr(ReplenishStateKey, errors.New("simulated db outage"))
+	b.RecordReplenishTodoCreated(ctx, st, nil, "lead1", "t_mem")
+	b.RecordReplenishWake(ctx, st, nil, "lead2", base)
+
+	st.setReadErr(ReplenishStateKey, nil)
+	if !b.EnsureReplenishLoaded(ctx, st, nil) {
+		t.Fatal("EnsureReplenishLoaded must succeed after store recovery")
+	}
+
+	var persisted replenishPersisted
+	found, err := st.Setting(ctx, ReplenishStateKey, &persisted)
+	if err != nil || !found {
+		t.Fatalf("read persisted replenish state after recovery load: found=%v err=%v", found, err)
+	}
+	if got := persisted.Directions["lead1"].TodoIDs; len(got) != 2 || got[0] != "t_old_1" || got[1] != "t_mem" {
+		t.Fatalf("persisted lead1 todo_ids = %v, want [t_old_1 t_mem]", got)
+	}
+	if got := persisted.Directions["lead2"].LastWakeAt; !got.Equal(base) {
+		t.Fatalf("persisted lead2 last_wake_at = %v, want %v", got, base)
+	}
+}

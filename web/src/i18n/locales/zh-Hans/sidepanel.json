@@ -63,7 +63,7 @@
   "tab_overview": "概览",
   "new_tab": "新标签页",
   "new_tab_open": "新建标签页",
-  "new_tab_heading": "选一个打开",
+  "new_tab_heading": "要打开什么？",
   "new_tab_no_agent": "这个对话把任务交给 Agent 后，也可以在这里打开它的对话和文件。",
   "pick_agent": "选择这些标签显示的 Agent",
   "agent_needs_you": "有 Agent 在等你"

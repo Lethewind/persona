@@ -278,7 +278,10 @@ func RunStartFile(f StartFile, codex bool, p RunnerPorts) error {
 	if err != nil {
 		return fmt.Errorf("%s %v", StartErrorPrefix, err)
 	}
-	argv := append([]string(nil), words...)
+	argv := slices.Clone(words)
+	if codex {
+		argv = terminalArgs(argv)
+	}
 	readonlyWindows := runtime.GOOS == "windows" && p.HasReadOnlyNetworkArgs(argv)
 	if (f.IsolateHooks && OwnProcess(argv) == "" || readonlyWindows) && !OnRemote(argv) && !slices.Contains(argv, "--no-daemon") {
 		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)

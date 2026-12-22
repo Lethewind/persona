@@ -6,6 +6,7 @@ import type { SettingsV2Route } from "../../lib/settings/compat-routes";
 import type { IntegrationsRoute, IntegrationView } from "../../lib/settings-href";
 import { Loading } from "../../ui/atoms";
 import { PageBoundary } from "../PageBoundary";
+import { SettingsAdvancedReveal } from "../settings/SettingsParts";
 import type { ModelsPage } from "../settings/models-pages";
 import type { SettingsSection } from "../settings/nav";
 import {
@@ -59,6 +60,7 @@ export interface CategoryContentProps {
   manager: string | undefined;
   linkedManager: string | undefined;
   search: string;
+  revealAdvanced?: boolean;
   phone: boolean;
   integration: IntegrationsRoute | undefined;
   integrationsSplit: boolean;
@@ -195,8 +197,10 @@ function CategoryPage({
 export function CategoryContent(props: CategoryContentProps) {
   const page = props.category === "automation" && props.isAdmissionSubpage ? "admission" : props.category;
   return (
-    <Lazy page={`settings-${page}`}>
-      <CategoryPage {...props} />
-    </Lazy>
+    <SettingsAdvancedReveal.Provider value={props.revealAdvanced ?? false}>
+      <Lazy page={`settings-${page}`}>
+        <CategoryPage {...props} />
+      </Lazy>
+    </SettingsAdvancedReveal.Provider>
   );
 }

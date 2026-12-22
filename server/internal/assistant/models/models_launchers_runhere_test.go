@@ -47,3 +47,42 @@ func TestManagedCodexLauncherFollowsTheNodes(t *testing.T) {
 		})
 	}
 }
+
+// A managed Antigravity CLI launcher mirrors the node's own agy RunHere capability (#37993).
+func TestManagedAgyLauncherFollowsTheNodes(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		node proto.Launcher
+		here bool
+	}{
+		{"node with agy Run Agent Here", proto.Launcher{Name: "agy", Agent: "agy", Source: "agy", RunHere: true}, true},
+		{"node with runtime-only agy", proto.Launcher{Name: "agy", Agent: "agy", Source: "agy"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, f, _ := modelService(t)
+			f.launcherList = []proto.Launcher{tc.node, {Name: "claude"}}
+			if rec := request(s, "POST", "/api/v1/launchers", `{"name":"myagy","agent":"agy","base_url":"https://gw.example.com","model":"m"}`); rec.Code != 200 {
+				t.Fatalf("%d %s", rec.Code, rec.Body.String())
+			}
+			got, err := s.MachineLaunchers(context.Background(), "server")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var found bool
+			for _, l := range got {
+				switch {
+				case l.Name == "myagy":
+					found = true
+					if l.Agent != "agy" || l.RunHere != tc.here {
+						t.Errorf("managed %+v, want RunHere=%v", l, tc.here)
+					}
+				case l.Agent != "agy" && l.RunHere:
+					t.Errorf("%s says run_here", l.Name)
+				}
+			}
+			if !found {
+				t.Fatalf("no managed agy launcher in %+v", got)
+			}
+		})
+	}
+}

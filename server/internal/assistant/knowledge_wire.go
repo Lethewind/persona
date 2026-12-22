@@ -166,8 +166,8 @@ func (h knowledgeHost) HistoryNotice(ctx context.Context, title, body string) {
 func (h knowledgeHost) OutageNotice(ctx context.Context, id, title, body string) error {
 	cfg := h.s.settings(ctx)
 	res, err := h.s.pushResult(withCard(ctx, cardKBOutage), Notification{
-		ID: id, Kind: "notify", Subtitle: "Persona", DeviceID: cfg.MachineID, SessionID: cfg.Main,
-		Title: title, Body: body, Asked: true, Level: "P1", RelatedKey: "kb-outage:" + id,
+		ID: id, Subtitle: "Persona", DeviceID: cfg.MachineID, SessionID: cfg.Main,
+		Title: title, Body: body, Level: "P1", RelatedKey: "kb-outage:" + id,
 		Link: deeplink.Knowledge(""),
 	})
 	if err == nil {

@@ -385,12 +385,12 @@ func (s *Service) keepTodoStageWithClaimLocked(ctx context.Context, id string, s
 	next := maps.Clone(s.reports.stages)
 	next[id] = st
 	if store := s.store(); store != nil {
-		var err error
-		if claim == nil {
-			err = store.PutSetting(ctx, reportStagesKey, next)
-		} else {
-			err = putPRStatusClaim(ctx, store, *claim, next)
-		}
+		err := s.tasks.turns.judging.Write(ctx, func(ctx context.Context) error { // the gate of task supervision's writes (putStages)
+			if claim == nil {
+				return store.PutSetting(ctx, reportStagesKey, next)
+			}
+			return putPRStatusClaim(ctx, store, *claim, next)
+		})
 		if err != nil {
 			return fmt.Errorf("save task stage: %w", err)
 		}

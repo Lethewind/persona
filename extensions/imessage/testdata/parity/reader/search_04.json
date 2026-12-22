@@ -1,0 +1,224 @@
+{
+  "method": "connector.search",
+  "params": {
+    "days": 36500,
+    "id": "imessage",
+    "keep": "contacts",
+    "limit": 20,
+    "query": "示例"
+  },
+  "mac": true,
+  "result": {
+    "hits": [
+      {
+        "chat": {
+          "id": "imessage-c10388222af3",
+          "name": "李四、+15550102",
+          "group": true,
+          "members": [
+            {
+              "handle": "+15550101",
+              "name": "李四"
+            },
+            {
+              "handle": "+15550102"
+            }
+          ],
+          "services": [
+            "iMessage"
+          ],
+          "last": "2026-10-30T02:05:00Z"
+        },
+        "message": {
+          "id": "18",
+          "at": "2026-10-30T02:00:00Z",
+          "kind": "message",
+          "sender": {
+            "handle": "+15550102"
+          },
+          "text": "示例：可变的字符串",
+          "service": "iMessage"
+        }
+      },
+      {
+        "chat": {
+          "id": "imessage-e3726f993b78",
+          "name": "周末徒步",
+          "group": true,
+          "members": [
+            {
+              "handle": "+15550100",
+              "name": "张三"
+            },
+            {
+              "handle": "+15550101",
+              "name": "李四"
+            },
+            {
+              "handle": "alice@example.com",
+              "name": "Alice Example"
+            }
+          ],
+          "services": [
+            "iMessage"
+          ],
+          "last": "2026-10-30T01:30:00Z"
+        },
+        "message": {
+          "id": "15",
+          "at": "2026-10-30T01:10:00Z",
+          "kind": "message",
+          "sender": {
+            "handle": "alice@example.com",
+            "name": "Alice Example"
+          },
+          "text": "示例：带水和零食",
+          "service": "iMessage"
+        }
+      },
+      {
+        "chat": {
+          "id": "imessage-e3726f993b78",
+          "name": "周末徒步",
+          "group": true,
+          "members": [
+            {
+              "handle": "+15550100",
+              "name": "张三"
+            },
+            {
+              "handle": "+15550101",
+              "name": "李四"
+            },
+            {
+              "handle": "alice@example.com",
+              "name": "Alice Example"
+            }
+          ],
+          "services": [
+            "iMessage"
+          ],
+          "last": "2026-10-30T01:30:00Z"
+        },
+        "message": {
+          "id": "14",
+          "at": "2026-10-30T01:05:00Z",
+          "kind": "message",
+          "sender": {
+            "handle": "+15550101",
+            "name": "李四"
+          },
+          "text": "@张三 明天的示例会议改到十点",
+          "service": "iMessage"
+        }
+      },
+      {
+        "chat": {
+          "id": "imessage-a37ddf0b269b",
+          "name": "Alice Example",
+          "members": [
+            {
+              "handle": "alice@example.com",
+              "name": "Alice Example"
+            }
+          ],
+          "services": [
+            "iMessage"
+          ],
+          "last": "2026-10-29T10:00:00Z"
+        },
+        "message": {
+          "id": "11",
+          "at": "2026-10-29T09:30:00Z",
+          "kind": "message",
+          "from_me": true,
+          "text": "这是一条很长的示例消息。这是一条很长的示例消息。这是一条很长的示例消息。这是一条很长的示例消息。这是一条很长的示例消息。这是一条很长的示例消息。这是一条很长的示例消息。这是一条很长的示例消息。这是一条很长的示例消息。这是一条很长的示例消息。这是一条很长的示例消息。这是一条很长的示例消息。这是一条很长的示例消息。这是一条很长的示例消息。这是一条很长的示例消息。这是一条很长的示例消息。这是一条很长的示例消息。这是一条很长的示例消息。这是一条很长的示例消息。这是一条很长的示例消息。",
+          "service": "iMessage"
+        }
+      },
+      {
+        "chat": {
+          "id": "imessage-a37ddf0b269b",
+          "name": "Alice Example",
+          "members": [
+            {
+              "handle": "alice@example.com",
+              "name": "Alice Example"
+            }
+          ],
+          "services": [
+            "iMessage"
+          ],
+          "last": "2026-10-29T10:00:00Z"
+        },
+        "message": {
+          "id": "10",
+          "at": "2026-10-29T09:00:00Z",
+          "kind": "message",
+          "sender": {
+            "handle": "alice@example.com",
+            "name": "Alice Example"
+          },
+          "text": "示例链接 https://example.com/a",
+          "service": "iMessage"
+        }
+      },
+      {
+        "chat": {
+          "id": "imessage-6d07330f7a00",
+          "name": "张三",
+          "members": [
+            {
+              "handle": "+15550100",
+              "name": "张三"
+            }
+          ],
+          "services": [
+            "SMS",
+            "iMessage"
+          ],
+          "last": "2026-10-30T08:00:00Z"
+        },
+        "message": {
+          "id": "3",
+          "at": "2026-10-28T02:00:00Z",
+          "kind": "message",
+          "sender": {
+            "handle": "+15550100",
+            "name": "张三"
+          },
+          "text": "示例消息：周五下午三点见",
+          "service": "iMessage"
+        }
+      },
+      {
+        "chat": {
+          "id": "imessage-6d07330f7a00",
+          "name": "张三",
+          "members": [
+            {
+              "handle": "+15550100",
+              "name": "张三"
+            }
+          ],
+          "services": [
+            "SMS",
+            "iMessage"
+          ],
+          "last": "2026-10-30T08:00:00Z"
+        },
+        "message": {
+          "id": "1",
+          "at": "2026-10-27T01:00:00Z",
+          "kind": "message",
+          "sender": {
+            "handle": "+15550100",
+            "name": "张三"
+          },
+          "text": "示例：今天的快递到了吗",
+          "service": "SMS"
+        }
+      }
+    ]
+  }
+}

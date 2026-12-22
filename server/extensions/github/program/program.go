@@ -112,6 +112,7 @@ func (c *connector) methods(manifest wire.Manifest) ext.Methods {
 			if c.auth.Source == gh.SourceMachine && c.auth.Machine == p.Machine {
 				// The selected computer may have changed logins while disconnected.
 				c.acct.Replace("")
+				c.clearRateStateLocked()
 				c.auth.Scopes, c.auth.ScopesKnown = nil, false
 				c.status = wire.ConnectorStatus{State: wire.ConnectorStateStarting}
 				c.signal()

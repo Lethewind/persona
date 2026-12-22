@@ -256,8 +256,8 @@ func TestModelCandidatesUserSwitchesOffOrReplaces(t *testing.T) {
 			t.Fatalf("%s: %d %s", body, r.Code, r.Body.String())
 		}
 	}
-	if r := modelRequest(s, "PATCH", "kb", `{"revision":0,"candidates":{"mode":"off"}}`); r.Code != 400 {
-		t.Fatalf("kb took candidates: %d", r.Code)
+	if r := modelRequest(s, "PATCH", "assistant", `{"revision":0,"candidates":{"mode":"off"}}`); r.Code != 400 {
+		t.Fatalf("launcher purpose took candidates: %d", r.Code)
 	}
 	if r := modelRequest(s, "PATCH", "extension.kb-curator", `{"revision":3,"candidates":null}`); r.Code != 200 {
 		t.Fatal(r.Body.String())

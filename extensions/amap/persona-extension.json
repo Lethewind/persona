@@ -1,0 +1,67 @@
+{
+  "manifest_version": 1,
+  "id": "amap",
+  "name": "高德地图",
+  "version": "0.5.0",
+  "icon": "assets/icon.png",
+  "description": "在 Persona 里用高德地图查中国境内的地点和出行，附带一张本月用量卡片：按名字搜地点与输入联想，看附近有什么（距离、电话、营业时间、评分、人均），地址和坐标互查，查行政区划，算驾车（含途经点）、步行、骑行、电动车和公交路线（距离、时长、过路费、打车约多少钱、坐哪条线），批量测多个起点到终点的距离耗时，生成带标注/连线/路况的静态地图图片，查中国城市的实况天气和未来几天预报；并支持在设置里配置「家」「公司」等常用地点（可直接问「回家要多久」）。用你自己在高德开放平台申请的「Web服务」Key，加密存在 hub；保存时先试一次。搜索词、地址和坐标（包括助手转交的你当前的位置）会从 hub 发给高德。",
+  "publisher": "nwverse",
+  "homepage": "https://github.com/nwverse/persona-extensions/blob/main/docs/extensions/amap.md",
+  "tags": ["地图", "高德", "路线", "周边", "导航", "天气", "出行"],
+  "engines": {"persona": ">=202611070439", "extension_protocol": 1},
+  "runtime": {
+    "command": {
+      "linux-amd64": "bin/amap-linux-amd64",
+      "linux-arm64": "bin/amap-linux-arm64",
+      "darwin-arm64": "bin/amap-darwin-arm64",
+      "darwin-amd64": "bin/amap-darwin-amd64"
+    }
+  },
+  "contributes": {
+    "connectors": [{
+      "id": "amap", "name": "高德地图", "capabilities": ["status", "tools"],
+      "hosts": ["restapi.amap.com"]
+    }],
+    "ui": [
+      {"id": "amap-card", "title": "高德地图", "placement": "overview_card"}
+    ],
+    "skills": [{"id": "amap", "dir": "skills/amap"}]
+  },
+  "settings_check": true,
+  "configuration": {
+    "type": "object",
+    "properties": {
+      "home": {
+        "type": "string",
+        "title": "家",
+        "description": "常用「家」的位置：写地址、地名，或 WGS-84「纬度,经度」（也可「名称 纬度,经度」），如「北京市朝阳区阜通东大街6号」或「39.9967,116.4809」。设好后可直接让助手查「回家要多久」「家附近」「家天气」。",
+        "maxLength": 160
+      },
+      "company": {
+        "type": "string",
+        "title": "公司",
+        "description": "常用「公司」的位置：写地址、地名，或 WGS-84「纬度,经度」（也可「名称 纬度,经度」）。助手识别「公司 / 单位 / work / office」，可直接问「去公司要多久」。",
+        "maxLength": 160
+      },
+      "places": {
+        "type": "array",
+        "title": "其他常用地点",
+        "description": "每条写「名称: 地址、地名或 WGS-84 纬度,经度」（中英文冒号均可），或「名称 纬度,经度」，如「父母家: 31.2304,121.4737」或「首都机场: 北京首都国际机场」。设好后可在路线、周边、测距、地图和天气里直接用这个名字。",
+        "maxItems": 20,
+        "items": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        }
+      }
+    }
+  },
+  "secrets": [{
+    "name": "api_key",
+    "title": "高德 Web 服务 Key",
+    "description": "在高德开放平台（lbs.amap.com）的 控制台 › 应用管理 › 我的应用 里创建应用，再「添加 Key」，服务平台选「Web服务」，复制那串 32 位的 Key。不要开「数字签名」；开了 IP 白名单的话，要把 hub 这台机器的公网 IP 加进去。保存前会用它查一次地址试一试；只发往 restapi.amap.com，不会出现在日志和助手看到的内容里",
+    "required": true,
+    "hint": "last4"
+  }],
+  "permissions": {"network": ["restapi.amap.com"]}
+}

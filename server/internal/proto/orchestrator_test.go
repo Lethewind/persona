@@ -13,6 +13,9 @@ func TestIsOrchestratorModelID(t *testing.T) {
 		"gemini-pro-orchestrator-argon",
 		"gemini-orchestrator-carbon",
 		"GEMINI-PRO-ORCHESTRATOR-NEON",
+		"gemini-pro-orchestrator-neon[1m]",
+		"gemini-orchestrator-carbon[1M]",
+		"  gemini-pro-orchestrator[1m]  ",
 	} {
 		if !IsOrchestratorModelID(id) {
 			t.Errorf("IsOrchestratorModelID(%q) = false, want true", id)
@@ -20,7 +23,9 @@ func TestIsOrchestratorModelID(t *testing.T) {
 	}
 	for _, id := range []string{
 		"",
+		"[1m]",
 		"gemini-4-neon-high",
+		"gemini-4-neon-high[1m]",
 		"gemini-4-hydrogen-medium",
 		"claude-opus-5-5-high",
 		"Orchestrator (Neon)",
@@ -63,7 +68,9 @@ func TestOrchestratorConfigValidationAndJSON(t *testing.T) {
 	for _, bad := range []OrchestratorConfig{
 		{Planner: "Gemini 4 Neon (XHigh)"},
 		{Planner: "gemini-pro-orchestrator-neon"},
+		{Planner: "gemini-pro-orchestrator-neon[1m]"},
 		{Executor: "gemini-pro-orchestrator"},
+		{Executor: "gemini-orchestrator-carbon[1M]"},
 		{Executor: "not valid"},
 	} {
 		if err := (&bad).Validate(); err == nil {

@@ -15,6 +15,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/hubedge"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/managerconf"
 	"github.com/nwverse/persona/server/internal/procs"
@@ -113,6 +114,7 @@ func (h *Hub) superviseAssistant(ctx context.Context) {
 	}
 	first, most := time.Second, time.Minute
 	delay := first
+	handoverSpec := hubedge.InitialChildHandoverSpec(func() { h.beginChildHandoverHold(ctx) })
 	for ctx.Err() == nil {
 		// A Web development snapshot stops the manager and starts it again
 		// afterward (quiesce.go); while paused the supervisor waits here.
@@ -126,7 +128,9 @@ func (h *Hub) superviseAssistant(ctx context.Context) {
 			cancel()
 			continue
 		}
-		err := h.runAssistant(runCtx, token)
+		spec := handoverSpec
+		handoverSpec = "" // one-shot: subsequent restarts never re-inject stale handover tokens
+		err := h.runAssistant(runCtx, token, spec)
 		stopped := runCtx.Err() != nil
 		cancel()
 		paused := h.assistantProc.unregister()
@@ -139,6 +143,13 @@ func (h *Hub) superviseAssistant(ctx context.Context) {
 		if stopped {
 			delay = first
 			continue // a requested restart does not use the crash backoff
+		}
+		if h.bus.childProbation.ShouldHaltRespawn(h.slot != nil, spec, err, h.bus.handover.Stats(busAssistant).ConfirmedTotal(), h.busConnOf(busAssistant) != nil,
+			func() {
+				h.dropProbationConn(busAssistant, "probation child exited")
+				_ = h.bus.handover.Abort(busAssistant, 0)
+			}, h.logf) {
+			return
 		}
 		if time.Since(began) >= time.Minute {
 			delay = first
@@ -165,7 +176,7 @@ func (h *Hub) assistantHubURL() string {
 // runAssistant runs the assistant's process once, until it exits or ctx ends (then it is asked to stop: SIGTERM,
 // killed 10 s later). Its stdin stays open while this process lives: it stops when it closes, so a hub that died
 // leaves no assistant behind.
-func (h *Hub) runAssistant(ctx context.Context, token string) error {
+func (h *Hub) runAssistant(ctx context.Context, token, handoverSpec string) error {
 	cmd, err := assistantCommand(ctx)
 	if err != nil {
 		return err
@@ -175,8 +186,10 @@ func (h *Hub) runAssistant(ctx context.Context, token string) error {
 		return err
 	}
 	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
-	cmd.Env = procs.ChildEnv(identity.Environment(os.Environ(),
+	env := procs.ChildEnv(identity.Environment(os.Environ(),
 		"PERSONA_ASSISTANT_HUB="+h.assistantHubURL(), "PERSONA_ASSISTANT_DEPLOY=child"))
+	env = hubedge.WithChildHandoverEnv(env, handoverSpec)
+	cmd.Env = env
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.WaitDelay = 10 * time.Second
 	if err := cmd.Start(); err != nil {

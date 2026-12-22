@@ -116,14 +116,42 @@ export function parseCloseoutData(raw: Object | undefined): CloseoutData | undef
   };
 }
 
+function isValidArtifactTcpPort(port: string): boolean {
+  if (!/^\d{1,5}$/.test(port)) return false;
+  const num = Number(port);
+  return Number.isInteger(num) && num >= 1 && num <= 65535;
+}
+
+function isValidArtifactAuthority(authority: string): boolean {
+  if (!authority || authority.includes('@') || authority.includes('\\')) return false;
+  if (authority.startsWith('[')) {
+    const close = authority.indexOf(']');
+    if (close <= 1) return false;
+    const inner = authority.slice(1, close);
+    if (!inner.includes(':') || !/^[0-9a-fA-F:.]+$/.test(inner)) return false;
+    const tail = authority.slice(close + 1);
+    if (tail && (!tail.startsWith(':') || !isValidArtifactTcpPort(tail.slice(1)))) return false;
+    return true;
+  }
+  if (authority.includes('[') || authority.includes(']')) return false;
+  const colonIdx = authority.indexOf(':');
+  let host = authority;
+  if (colonIdx >= 0) {
+    if (authority.indexOf(':', colonIdx + 1) >= 0) return false;
+    if (!isValidArtifactTcpPort(authority.slice(colonIdx + 1))) return false;
+    host = authority.slice(0, colonIdx);
+  }
+  return host.length > 0 && !host.startsWith('.') && !host.endsWith('.') && !host.includes('..') &&
+    /^[A-Za-z0-9.-]+$/.test(host);
+}
+
 export function workArtifactLink(ref: string): string | undefined {
   const trimmed = (ref || '').trim();
-  if (!trimmed || /[\u0000-\u0020\u007f]/.test(trimmed)) return undefined;
+  if (!trimmed || /[\u0000-\u0020\u007f\s\\]/.test(trimmed)) return undefined;
   if (!/^https?:\/\//i.test(trimmed)) return undefined;
   const afterScheme = trimmed.replace(/^https?:\/\//i, '');
   const authority = afterScheme.split(/[/?#]/, 1)[0];
-  if (!authority || authority.includes('@')) return undefined;
-  if (authority.startsWith(':') || authority.startsWith('.') || authority.endsWith('.')) return undefined;
+  if (!isValidArtifactAuthority(authority)) return undefined;
   return trimmed;
 }
 

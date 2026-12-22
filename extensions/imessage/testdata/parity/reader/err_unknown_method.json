@@ -1,0 +1,11 @@
+{
+  "method": "connector.nope",
+  "params": {
+    "id": "imessage"
+  },
+  "mac": true,
+  "error": {
+    "code": "",
+    "message": "unknown method connector.nope"
+  }
+}

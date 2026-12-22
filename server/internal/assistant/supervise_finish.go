@@ -180,10 +180,6 @@ func (s *Service) promoteSupervisionLockedForRelay(ctx context.Context, key, mat
 // Remove ONLY this lease from activeHolds (preserving any other concurrent active leases
 // without resurrecting already-deferred leases) and record it in pendingHolds[key][relayID]
 // so the finishing tool can verify this exact relay ID in the transcript before restoring it.
-func (s *Service) deferSupervisionHold(id string, at time.Time) {
-	s.deferSupervisionHoldLease(id, supervisionHoldLease{at: at}, false)
-}
-
 func (s *Service) deferSupervisionHoldLease(id string, lease supervisionHoldLease, queued bool) {
 	if lease.at.IsZero() {
 		return

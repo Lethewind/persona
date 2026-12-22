@@ -115,7 +115,6 @@ func (e *Executor) reclaimCheckouts(ctx context.Context, req taskworkspace.Recla
 	if code := e.checkReclaimLeases(ctx, req); code != "" {
 		return e.reclaimProblem(code, "", root)
 	}
-	e.settleReclaimLeases(req)
 	// A sibling check may take time. Never publish partial cleanup on a refusal.
 	for _, r := range missing {
 		if e.ownershipProblem(r.Path) != "workspace_drift" {
@@ -151,13 +150,14 @@ func (e *Executor) reclaimCheckouts(ctx context.Context, req taskworkspace.Recla
 				return e.reclaimProblem(code, r.RepoID, r.Path)
 			}
 		}
-		if _, removed := e.removeReclaimCheckout(ctx, r); !removed {
-			return e.reclaimProblem("cleanup_failed", r.RepoID, r.Path)
+		if _, code := e.removeReclaimCheckout(ctx, r, req); code != "" {
+			return e.reclaimProblem(code, r.RepoID, r.Path)
 		}
 		if err := e.save(); err != nil {
 			return e.reclaimProblem("persistence_failed", r.RepoID, r.Path)
 		}
 	}
+	e.settleReclaimLeases(req) // Also settle an already missing checkout.
 	problem, _ := e.finishReclaimRoot()
 	return problem
 }
@@ -224,7 +224,7 @@ func (e *Executor) reclaimOccupant(ctx context.Context, root string) string {
 	return ""
 }
 
-func (e *Executor) removeReclaimCheckout(ctx context.Context, r *taskworkspace.Instance) (*int64, bool) {
+func (e *Executor) removeReclaimCheckout(ctx context.Context, r *taskworkspace.Instance, req taskworkspace.ReclaimRequest) (*int64, string) {
 	j := &e.journal
 	if j.Cleanup == nil {
 		j.Cleanup = &taskworkspace.CleanupResult{RetainedPaths: []string{}, ReleasedBytes: new(int64)}
@@ -235,18 +235,24 @@ func (e *Executor) removeReclaimCheckout(ctx context.Context, r *taskworkspace.I
 	if e.n != nil {
 		e.n.HarvestWorktreeTargetCache(ctx, r.Path)
 	}
+	// The final Git scan and cache harvest can take seconds. Recheck
+	// before retiring any launch and handing the checkout to Git.
+	if code := e.checkReclaimLeases(ctx, req); code != "" {
+		return nil, code
+	}
+	e.settleReclaimLeases(req)
 	PrepareSeededWorktreeRemoval(r.Path)
 	measure := measureWorkspaceRemoval(r.Path, j.Cleanup)
 	// A late edit can cause Git to refuse. Never erase a cache tree and
 	// retry after losing the clean status observation.
 	if !managedworkspace.RemoveCheckout(ctx, r.CommonDir, r.Path, false, e.git) {
-		return nil, false
+		return nil, "cleanup_failed"
 	}
 	r.Removed = true
 	if e.n != nil {
 		e.n.PruneOrphanWorktreeCacheByCommon(ctx, r.CommonDir)
 	}
-	return measure(), true
+	return measure(), ""
 }
 
 func (e *Executor) finishReclaimRoot() (*taskworkspace.Problem, *int64) {

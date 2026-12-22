@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { injectedOf, parseInjected } from "./injected";
 import { lineOfItem } from "./chat-search";
 import { displayLines } from "./feed";
-import { chatLines, mergeItems, segments, stripToolResultTimestampHeaders } from "./turns";
+import { chatLines, mergeItems, segments, stripToolResultTimestampHeaders, withSessionTurnError } from "./turns";
 import { splitBackgroundActivity } from "./quiet-activity";
 import type { Item } from "./types";
 
@@ -346,5 +346,37 @@ describe("supervision rounds", () => {
     expect(chatLines(page)[0].kind).toBe("segment");
     expect(chatLines(mergeItems([], [user(1), fold()]))[0].kind).toBe("supervision");
     expect(chatLines(page).map((l) => l.id)).toEqual(["seg:u1#0"]);
+  });
+
+  it("folds trailing generation errors after silent supervision_finish instead of rendering an API error card", () => {
+    const fullFold = { background: true, main: true, pushGrading: true } as const;
+    const silent = call(2, "mcp__persona__supervision_finish", { visibility: "silent", summary: "All clear." });
+    const genErr: Item = {
+      id: "e4#0", seq: 4, role: "assistant", kind: "text", ts: "2026-12-21T11:20:09Z",
+      text: "API Error: response encountered a generation error", is_error: true,
+    };
+    const items = [user(1), silent, result(3, silent, receipt("silent")), genErr];
+    const lines = chatLines(items, fullFold);
+    expect(lines.some((l) => l.kind === "apiError")).toBe(false);
+    expect(lines.length).toBe(1);
+    expect(lines[0].kind).toBe("supervision");
+
+    const withErr = withSessionTurnError(lines, {
+      turn_error: "response encountered a generation error",
+      turn_error_kind: "transient",
+    });
+    expect(withErr.some((l) => l.kind === "apiError")).toBe(false);
+  });
+
+  it("preserves generation errors when supervision_finish was promoted to visibility=user", () => {
+    const fullFold = { background: true, main: true, pushGrading: true } as const;
+    const promoted = call(2, "mcp__persona__supervision_finish", { visibility: "silent", summary: "Visible." });
+    const genErr: Item = {
+      id: "e4#0", seq: 4, role: "assistant", kind: "text", ts: "2026-12-21T11:20:09Z",
+      text: "API Error: response encountered a generation error", is_error: true,
+    };
+    const items = [user(1), promoted, result(3, promoted, receipt("user")), genErr];
+    const lines = chatLines(items, fullFold);
+    expect(lines.some((l) => l.kind === "apiError")).toBe(true);
   });
 });

@@ -232,3 +232,72 @@ func TestRound3ConcurrentAppendNeverRotatesToken(t *testing.T) {
 		t.Fatalf("generation = %d after pure concurrent appends, want 0", gen)
 	}
 }
+
+func TestHashHistoryFileLongFirstLineIncludesFullPrefix(t *testing.T) {
+	dir := t.TempDir()
+	// First line exceeds the 64 KiB read buffer so the newline arrives in chunk 2.
+	makeContent := func(prefixChar string) ([]byte, []byte) {
+		firstLine := `{"type":"session_meta","instructions":"` +
+			strings.Repeat(prefixChar, 70*1024) +
+			strings.Repeat("z", 2*1024) + `"}`
+		full := firstLine + "\n" + `{"type":"response_item","id":"m1"}` + "\n"
+		return []byte(firstLine), []byte(full)
+	}
+
+	firstA, contentA := makeContent("a")
+	pathA := filepath.Join(dir, "rollout-a.jsonl")
+	if err := os.WriteFile(pathA, contentA, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fA, err := os.Open(pathA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fA.Close()
+	_, _, gotA, _ := hashHistoryFile(fA, 0, false)
+	if wantA := crc32.ChecksumIEEE(firstA); gotA != wantA {
+		t.Fatalf("firstCRC for >64 KiB first line = %08x, want %08x", gotA, wantA)
+	}
+
+	// Two rollouts differing only inside the first 64 KiB must not collide.
+	firstB, contentB := makeContent("b")
+	pathB := filepath.Join(dir, "rollout-b.jsonl")
+	if err := os.WriteFile(pathB, contentB, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fB, err := os.Open(pathB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fB.Close()
+	_, _, gotB, _ := hashHistoryFile(fB, 0, false)
+	if wantB := crc32.ChecksumIEEE(firstB); gotB != wantB {
+		t.Fatalf("firstCRC B = %08x, want %08x", gotB, wantB)
+	}
+	if gotA == gotB {
+		t.Fatalf("distinct >64 KiB first lines collided on firstCRC %08x", gotA)
+	}
+}
+
+func TestHistoryTokenIncludesProjectionRevision(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "rollout.jsonl")
+	body := `{"timestamp":"2026-12-21T10:00:00Z","type":"session_meta","payload":{"id":"t1"}}` + "\n" +
+		`{"timestamp":"2026-12-21T10:00:01Z","type":"event_msg","payload":{"type":"user_message","message":"hi"}}` + "\n"
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	tok := HistoryToken(path)
+	if !strings.HasPrefix(tok, "traex-hist-p3-") {
+		t.Fatalf("HistoryToken = %q, want projection-versioned prefix %q so pre-upgrade cursors reset", tok, "traex-hist-p3-")
+	}
+	if !strings.HasSuffix(tok, ".r0") {
+		t.Fatalf("HistoryToken = %q, want .r0 suffix preserved", tok)
+	}
+
+	missing := HistoryToken(filepath.Join(dir, "missing.jsonl"))
+	if !strings.HasPrefix(missing, "traex-hist-p3-") {
+		t.Fatalf("missing path HistoryToken = %q, want projection-versioned prefix %q", missing, "traex-hist-p3-")
+	}
+}

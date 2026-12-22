@@ -45,18 +45,22 @@ func TestSettingsCheckAndStatusPage(t *testing.T) {
 	})
 
 	t.Run("STT-only server with 404 on derived TTS still passes check and records TTS state", func(t *testing.T) {
+		var sttCalls, ttsCalls int
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path == "/v1/audio/transcriptions" {
+				sttCalls++
 				w.Header().Set("Content-Type", "application/json")
 				_, _ = w.Write([]byte(`{"text":""}`))
 				return
 			}
+			ttsCalls++
 			http.NotFound(w, r)
 		}))
 		defer srv.Close()
 
+		dataDir := t.TempDir()
 		pl := newPlugin(settingsForm{STTURL: srv.URL + "/v1"}, "", "en", nil)
-		pl.board.load(t.TempDir(), fingerprint("", pl.form))
+		pl.board.load(dataDir, fingerprint("", pl.form))
 		res := pl.checkSettings(t.Context(), pl.form, "", srv.Client())
 		if !res.Ok {
 			t.Fatalf("STT-only server should pass with derived TTS 404, got: %+v", res)
@@ -64,6 +68,25 @@ func TestSettingsCheckAndStatusPage(t *testing.T) {
 		asr, tts := pl.board.get()
 		if asr == nil || !asr.OK || tts == nil || tts.OK || tts.Kind != failNotFound {
 			t.Fatalf("unexpected board state: asr=%+v tts=%+v", asr, tts)
+		}
+
+		// Subsequent save changing a non-STT setting skips ASR (already OK) and re-probes
+		// derived TTS (still 404); it must continue to pass and preserve ASR state.
+		next := pl.form
+		next.Advanced.Language = "en"
+		next.TTSVoice = "nova"
+		res2 := pl.checkSettings(t.Context(), next, "", srv.Client())
+		if !res2.Ok {
+			t.Fatalf("subsequent save on STT-only server should pass when ASR is already verified, got: %+v", res2)
+		}
+		if sttCalls != 1 || ttsCalls != 2 {
+			t.Fatalf("expected sttCalls=1 ttsCalls=2, got sttCalls=%d ttsCalls=%d", sttCalls, ttsCalls)
+		}
+		var reloaded board
+		reloaded.load(dataDir, fingerprint("", next))
+		asr2, tts2 := reloaded.get()
+		if asr2 == nil || !asr2.OK || tts2 == nil || tts2.OK || tts2.Kind != failNotFound {
+			t.Fatalf("unexpected reloaded board state after subsequent save: asr=%+v tts=%+v", asr2, tts2)
 		}
 	})
 

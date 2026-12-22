@@ -3,6 +3,7 @@ package outboundvoice
 import (
 	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connectorwire"
@@ -201,6 +202,61 @@ func TestChooseDefaultSenderRejectsMismatchedIdentity(t *testing.T) {
 	}}
 	if got := ChooseDefaultSender(spoofedBotKey, "larkcli", "bot"); got != "" {
 		t.Fatalf("ChooseDefaultSender accepted mismatched identity for OptionKey=bot: %q", got)
+	}
+
+	// P0: bot_invite must never be auto-selected as default sender across any helper.
+	botInviteOnly := []assistantwire.InboxOutboundOption{{
+		Key: "larkcli:bot_invite", Connector: "larkcli", OptionKey: "bot_invite", Identity: connectorwire.OutboundIdentityBot, ChatScope: connectorwire.OutboundChatScopeGroup,
+	}}
+	if got := ChooseDefaultSender(botInviteOnly, "larkcli", "bot"); got != "" {
+		t.Fatalf("ChooseDefaultSender auto-selected bot_invite: %q", got)
+	}
+	if got := ChooseMessageSendDefaultSender(botInviteOnly, "larkcli", "oc_team", "", "", "bot"); got != "" {
+		t.Fatalf("ChooseMessageSendDefaultSender(larkcli) auto-selected bot_invite: %q", got)
+	}
+	disabledBotPlusInvite := []assistantwire.InboxOutboundOption{
+		{Key: "larkcli:bot", Connector: "larkcli", OptionKey: "bot", Identity: connectorwire.OutboundIdentityBot, ChatScope: connectorwire.OutboundChatScopeGroup, Disabled: true},
+		{Key: "larkcli:bot_invite", Connector: "larkcli", OptionKey: "bot_invite", Identity: connectorwire.OutboundIdentityBot, ChatScope: connectorwire.OutboundChatScopeGroup},
+	}
+	if got := ChooseMessageSendDefaultSender(disabledBotPlusInvite, "lark", "oc_team", "", "", "bot"); got != "" {
+		t.Fatalf("ChooseMessageSendDefaultSender(lark alias) auto-selected bot_invite: %q", got)
+	}
+	if got := ChooseInboxDefaultSender(botInviteOnly, "larkcli", "", "bot"); got != "" {
+		t.Fatalf("ChooseInboxDefaultSender(larkcli) auto-selected bot_invite: %q", got)
+	}
+	if got := ChooseInboxDefaultSender(botInviteOnly, "extim", "", "bot"); got != "" {
+		t.Fatalf("ChooseInboxDefaultSender(other) auto-selected bot_invite: %q", got)
+	}
+	if !IsBotSenderKey("larkcli:bot_invite") || !IsBotSenderKey("bot_invite") {
+		t.Fatal("IsBotSenderKey must recognize bot_invite sender keys for im_bot telemetry isolation")
+	}
+	for _, kind := range []string{"card", "user_direct"} {
+		if !AllowsBotInviteDispatch(kind) {
+			t.Fatalf("AllowsBotInviteDispatch(%q) = false, want true", kind)
+		}
+	}
+	for _, kind := range []string{"", "autonomous", "standing_authorization", "agent_communication", "composite_one_shot"} {
+		if AllowsBotInviteDispatch(kind) {
+			t.Fatalf("AllowsBotInviteDispatch(%q) = true, want false", kind)
+		}
+	}
+
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	since, until := now.Add(-time.Hour), now.Add(time.Hour)
+	plainBotRow := connectorwire.SentAsUser{
+		At:         now,
+		Connector:  "larkcli",
+		Action:     "message_send",
+		Target:     json.RawMessage(`{"chat":"oc_team_1","identity":"bot"}`),
+		LetThrough: json.RawMessage(`{"kind":"card","scenario":"assistant_message","outcome":"sent","selected_sender":"larkcli:bot"}`),
+	}
+	if chat, scenario, ok := SelfCheckBotRuleCandidate(plainBotRow, since, until); !ok || chat != "oc_team_1" || scenario != "assistant_message" {
+		t.Fatalf("SelfCheckBotRuleCandidate(plain bot) = (%q, %q, %v)", chat, scenario, ok)
+	}
+	botInviteRow := plainBotRow
+	botInviteRow.LetThrough = json.RawMessage(`{"kind":"card","scenario":"assistant_message","outcome":"sent","selected_sender":"larkcli:bot_invite"}`)
+	if _, _, ok := SelfCheckBotRuleCandidate(botInviteRow, since, until); ok {
+		t.Fatal("SelfCheckBotRuleCandidate must exclude bot_invite sends from standing rule recommendations")
 	}
 }
 

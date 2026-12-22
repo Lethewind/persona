@@ -63,6 +63,8 @@ type Host interface {
 	HeadroomChecker(ctx context.Context) func(machine, launcher, model string, now time.Time) (known bool, h float64, percent float64)
 	GroupClaims(group string) int
 	TryClaimGroup(group string, active, cap int) (release func(), inFlight int, ok bool)
+	PoolOwner(ctx context.Context) func(machineID, sessionID string) string
+	NotePoolSession(ctx context.Context, machineID, sessionID, poolID string)
 	RequestLang(r *http.Request) i18n.Lang
 	AppLang(ctx context.Context, lang string) i18n.Lang
 }

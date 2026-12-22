@@ -53,6 +53,8 @@ module openai-speech
 module deepseek-speech
 module outbound-style
 module proposal-brief
+module deploy-health-check
+module deploy-release-file
 module captures
 # Module roots, standard extensions and portable driver clients.
 go server/extensions/briefing briefing
@@ -68,6 +70,8 @@ go server/extensions/office/... office
 go server/extensions/openai-speech openai-speech
 go server/extensions/outbound-style/... outbound-style
 go server/extensions/proposal-brief/... proposal-brief
+go server/extensions/deploy-health-check/... deploy-health-check
+go server/extensions/deploy-release-file/... deploy-release-file
 go server/extensions/recording/... recording
 go server/extensions/second-opinion second-opinion
 go server/extensions/volc/... volc
@@ -98,6 +102,7 @@ go sdk/go/textfmt core
 go sdk/go/wire core
 go server/cmd/briefing briefing
 go server/cmd/deepseek-speech deepseek-speech
+go server/cmd/focus-lab core
 go server/cmd/openai-speech openai-speech
 go server/cmd/password-wasm core
 go server/cmd/persona-carrier core
@@ -153,6 +158,8 @@ go server/internal/agentexec/codex/codexrewrite core
 go server/internal/agentexec/codex/codexspare core
 go server/internal/agentexec/codex/codexstart core
 go server/internal/agentexec/codex/codextakeover core
+go server/internal/agentexec/codex/focusbox core
+go server/internal/agentexec/codex/focusbox/outboxwire core
 go server/internal/agentexec/codex/traex core
 go server/internal/agentexec/light core
 go server/internal/agentexec/modelpool core
@@ -306,7 +313,9 @@ go server/internal/assistant/decisionbrief core
 go server/internal/assistant/decisionformat core
 go server/internal/assistant/delivered core
 go server/internal/assistant/deliveryverify core
-go server/internal/assistant/deploymentwake core
+go server/internal/assistant/deployverify core
+go server/internal/assistant/deployverify/deploymentwake core
+go server/internal/assistant/deployverify/ledger core
 go server/internal/assistant/devicelist core
 go server/internal/assistant/devicelist/integration core
 go server/internal/assistant/devupdate core
@@ -314,9 +323,15 @@ go server/internal/assistant/dictationsocket core
 go server/internal/assistant/directionidle core
 go server/internal/assistant/directionwake core
 go server/internal/assistant/dispatchcap core
+go server/internal/assistant/dispatch/dispatchcontrol core
+go server/internal/assistant/dispatch/dispatchcontrol/plancheck core
+go server/internal/assistant/dispatch/dispatchcontrol/waitcheck core
 go server/internal/assistant/dispatchguard core
 go server/internal/assistant/dispatchlimit core
 go server/internal/assistant/dispatchmatch core
+go server/internal/assistant/dispatch/dispatchwait core
+go server/internal/assistant/dispatch/dispatchwaitpg core
+go server/internal/assistant/dispatch/dispatchwaitwire core
 go server/internal/assistant/dispatchworkspace core
 go server/internal/assistant/dispatchworkspace/dispatchworkspaceadapt core
 go server/internal/assistant/donealert core
@@ -349,6 +364,7 @@ go server/internal/assistant/fleetstate core
 go server/internal/assistant/fleetview core
 go server/internal/assistant/foldadapt core
 go server/internal/assistant/githubdiag core
+go server/internal/assistant/githubdiag/integration core
 go server/internal/assistant/gitlabhost core
 go server/internal/assistant/idleclose core
 go server/internal/assistant/idleness core
@@ -416,6 +432,7 @@ go server/internal/assistant/limitwait core
 go server/internal/assistant/linkroles core
 go server/internal/assistant/livecalls core
 go server/internal/assistant/livesnapshot core
+go server/internal/assistant/livesnapshot/snapshottest core
 go server/internal/assistant/localimage core
 go server/internal/assistant/localreport core
 go server/internal/assistant/logicalhistory core
@@ -468,6 +485,7 @@ go server/internal/assistant/organization core
 go server/internal/assistant/outboundonce core
 go server/internal/assistant/outboundreceipt core
 go server/internal/assistant/overviewdigest core
+go server/internal/assistant/overviewdigest/integration core
 go server/internal/assistant/ownconfig core
 go server/internal/assistant/owndb core
 go server/internal/assistant/ownercard core
@@ -547,6 +565,7 @@ go server/internal/assistant/schedulebackoff core
 go server/internal/assistant/scheduledrun core
 go server/internal/assistant/schedulewatch core
 go server/internal/assistant/screencard core
+go server/internal/assistant/screencard/integration core
 go server/internal/assistant/searchindex core
 go server/internal/assistant/secondopinionadapt core
 go server/internal/assistant/secretfill core
@@ -559,6 +578,7 @@ go server/internal/assistant/sessionreview core
 go server/internal/assistant/sessionspatch core
 go server/internal/assistant/settingcard core
 go server/internal/assistant/settings core
+go server/internal/assistant/settings/dispatchcatalog core
 go server/internal/assistant/settings/doneclose core
 go server/internal/assistant/settings/idlecompact core
 go server/internal/assistant/settings/integration core
@@ -623,6 +643,7 @@ go server/internal/assistant/task/taskapp/integration core
 go server/internal/assistant/task/taskapp/roundbind core
 go server/internal/assistant/task/taskfiles core
 go server/internal/assistant/task/workspace core
+go server/internal/assistant/taskconversation core
 go server/internal/assistant/threadguard core
 go server/internal/assistant/titleguard core
 go server/internal/assistant/titlelang core
@@ -766,7 +787,6 @@ go server/internal/entityref core
 go server/internal/errreport core
 go server/internal/errreport/nodeerrors core
 go server/internal/exportfile core
-go server/internal/execpolicy core
 go server/internal/execpoolhost core
 go server/internal/extension core
 go server/internal/extension/conformance core
@@ -817,6 +837,7 @@ go server/internal/hub/extterminal/extsocket/extsockettest core
 go server/internal/hub/federation core
 go server/internal/hub/federation/integration core
 go server/internal/hub/httpauth core
+go server/internal/hub/httpauth/healthstatus core
 go server/internal/hub/hubttft core
 go server/internal/hub/inboxdelta core
 go server/internal/hub/inboxdelta/deltatest core
@@ -869,7 +890,6 @@ go server/internal/kbwire core
 go server/internal/knowledgeuihost core
 go server/internal/knowledgeuihost/historyadapt knowledge-history
 go server/internal/larkcommentwire core
-go server/internal/larkgate core
 go server/internal/larkhost core
 go server/internal/larkmeetingwire core
 go server/internal/larksyncwire core
@@ -937,9 +957,11 @@ go server/internal/node/compactliveness core
 go server/internal/node/computerport core
 go server/internal/node/echomatch core
 go server/internal/node/engineport core
+go server/internal/node/execpolicy core
 go server/internal/node/hubwatch core
 go server/internal/node/imessageport core
 go server/internal/node/iphoneport core
+go server/internal/node/larkgate core
 go server/internal/node/larkgateport core
 go server/internal/node/launchhook core
 go server/internal/node/localext core
@@ -949,6 +971,7 @@ go server/internal/node/netdiag core
 go server/internal/node/nodekit core
 go server/internal/node/peerrelaytest core
 go server/internal/node/planstarttest core
+go server/internal/node/preview/local core
 go server/internal/node/resident core
 go server/internal/node/runtimeextras core
 go server/internal/node/runtimerelay core
@@ -997,7 +1020,6 @@ go server/internal/passwordpake core
 go server/internal/pgdocker core
 go server/internal/pinneddial core
 go server/internal/preview core
-go server/internal/preview/local core
 go server/internal/procinfo core
 go server/internal/procs core
 go server/internal/promptcontent core
@@ -1076,6 +1098,7 @@ go server/internal/testkit core
 go server/internal/testkit/fakeexe core
 go server/internal/textfmt core
 go server/internal/textlang core
+go server/internal/timelinewire core
 go server/internal/tmux core
 go server/internal/todocli core
 go server/internal/tokenuse core
@@ -1095,6 +1118,8 @@ go server/internal/update/updatetest core
 go server/internal/updatelayers core
 go server/internal/upgrade core
 go server/internal/upgrade/cutovertrace core
+go server/internal/usageattrib core
+go server/internal/usageattribwire core
 go server/internal/usagemeter core
 go server/internal/usagemeter/local core
 go server/internal/usagesource core

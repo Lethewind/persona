@@ -37,12 +37,14 @@ func (s *Service) setReadonlyMode(ctx context.Context, raw json.RawMessage) (*ow
 	if s.store() == nil {
 		return nil, fmt.Errorf("no database on this manager")
 	}
+	assign := func(v *Settings) error { v.ReadonlyMode = mode; return nil }
 	return &ownChange{
+		batchProfile: &reversibleSetting{assign: assign},
 		cardText: func(l i18n.Lang) string {
 			return i18n.T(l, "assistant-settings_tool.change_readonly_mode", i18n.Args{"before": before, "after": mode})
 		},
 		apply: func(ctx context.Context) (string, error) {
-			if _, err := s.updateSettings(ctx, func(v *Settings) error { v.ReadonlyMode = mode; return nil }); err != nil {
+			if _, err := s.updateSettings(ctx, assign); err != nil {
 				return "", err
 			}
 			s.settingsChanged(ctx)

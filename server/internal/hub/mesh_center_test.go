@@ -938,11 +938,11 @@ func TestCenterMemberPairingViaAndTokenExchange(t *testing.T) {
 	// 1. Probe health on member and match center.hub_id against the link's `hub`.
 	hbody := member.request(t, http.MethodGet, "/api/v1/health", "", "", http.StatusOK)
 	healthResp := meshDecode[struct {
-		OK     bool          `json:"ok"`
-		HubID  string        `json:"hub_id"`
-		Center *healthCenter `json:"center"`
+		OK     bool              `json:"ok"`
+		HubID  string            `json:"hub_id"`
+		Center map[string]string `json:"center"`
 	}](t, hbody)
-	if !healthResp.OK || healthResp.HubID != hubA || healthResp.Center == nil || healthResp.Center.HubID != mu.Query().Get("hub") {
+	if !healthResp.OK || healthResp.HubID != hubA || healthResp.Center == nil || healthResp.Center["hub_id"] != mu.Query().Get("hub") {
 		t.Fatalf("member health mismatch: %+v", healthResp)
 	}
 
@@ -1231,16 +1231,16 @@ func TestCenterBlockedClientPairsOnlyThroughMemberVia(t *testing.T) {
 				t.Fatalf("stranger health: %v", err)
 			}
 			var strangerHealth struct {
-				OK     bool          `json:"ok"`
-				HubID  string        `json:"hub_id"`
-				Center *healthCenter `json:"center"`
+				OK     bool              `json:"ok"`
+				HubID  string            `json:"hub_id"`
+				Center map[string]string `json:"center"`
 			}
 			err = json.NewDecoder(strangerResp.Body).Decode(&strangerHealth)
 			strangerResp.Body.Close()
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !strangerHealth.OK || strangerHealth.HubID == wantHub || (strangerHealth.Center != nil && strangerHealth.Center.HubID == wantHub) {
+			if !strangerHealth.OK || strangerHealth.HubID == wantHub || (strangerHealth.Center != nil && strangerHealth.Center["hub_id"] == wantHub) {
 				t.Fatalf("stranger health unexpectedly matched center: %+v", strangerHealth)
 			}
 
@@ -1251,16 +1251,16 @@ func TestCenterBlockedClientPairsOnlyThroughMemberVia(t *testing.T) {
 				t.Fatalf("via health: %v", err)
 			}
 			var memberHealth struct {
-				OK     bool          `json:"ok"`
-				HubID  string        `json:"hub_id"`
-				Center *healthCenter `json:"center"`
+				OK     bool              `json:"ok"`
+				HubID  string            `json:"hub_id"`
+				Center map[string]string `json:"center"`
 			}
 			err = json.NewDecoder(healthResp.Body).Decode(&memberHealth)
 			healthResp.Body.Close()
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !memberHealth.OK || memberHealth.HubID != hubA || memberHealth.Center == nil || memberHealth.Center.HubID != wantHub {
+			if !memberHealth.OK || memberHealth.HubID != hubA || memberHealth.Center == nil || memberHealth.Center["hub_id"] != wantHub {
 				t.Fatalf("via health mismatch: %+v", memberHealth)
 			}
 

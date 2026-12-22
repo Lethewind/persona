@@ -53,6 +53,9 @@ class ReleaseMergeCheckTests(unittest.TestCase):
         payload = json.loads(calls[0][1]["input"])
         self.assertEqual(payload["conclusion"], "failure")
         self.assertEqual(payload["status"], "completed")
+        with self.assertRaisesRegex(subject.CheckError, "upload"):
+            subject.conclude("nwverse/persona", 42, "success", "token", runner=run)
+        self.assertEqual(len(calls), 1)
         with self.assertRaises(subject.CheckError):
             subject.conclude("nwverse/persona", 42, "skipped", "token", runner=run)
 

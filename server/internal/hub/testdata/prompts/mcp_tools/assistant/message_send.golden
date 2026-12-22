@@ -1,6 +1,6 @@
 {
   "name": "message_send",
-  "description": "Send IM (no CLI/ask_user); approval/oc_ bot grant; keep id/key; verify uncertain. Name issues, tickets, clusters, services, tasks, docs, or code changes by verified title/link without repeating linked IDs; render code/DB enums/fields in plain words unless needed for debugging/search. If unnamed, state role + ID once (never invent names); keep exact IDs for search, logs (`LogID`/`trace_id`), or user requests. In cold-start chat (outside an active thread), anchor the topic and name/link remaining items instead of bare ratios; favor one-glance clarity over telegram brevity. In everyday chat, unpack doc/KB/PRD noun compounds into spoken verb phrases and reuse recent chat wording over KB jargon.",
+  "description": "IM (no CLI/ask_user); approval/oc_ grant; verify uncertain. Name issues, tickets, clusters, services, tasks, docs, or code changes by verified title/link without repeating linked IDs; render code/DB enums/fields in plain words unless needed for debugging/search. If unnamed, state role + ID once (never invent names); keep exact IDs for search, logs (`LogID`/`trace_id`), or user requests. In cold-start chat (outside an active thread), anchor the topic and name/link remaining items instead of bare ratios; favor one-glance clarity over telegram brevity. In everyday chat, unpack doc/KB/PRD noun compounds into spoken verb phrases and reuse recent chat wording over KB jargon.",
   "input_schema": {
     "type": "object",
     "properties": {
@@ -9,7 +9,7 @@
       },
       "target": {
         "type": "string",
-        "description": "oc_/ou_/feedId; resolve."
+        "description": "oc_/ou_/feedId"
       },
       "text": {
         "type": "string",
@@ -20,7 +20,7 @@
         "items": {
           "type": "object"
         },
-        "description": "{user_id(ou_/num/all),name}"
+        "description": "{user_id,name}"
       },
       "reply_to": {
         "type": "string"
@@ -62,6 +62,9 @@
         "maxLength": 200
       },
       "allow_long": {
+        "type": "boolean"
+      },
+      "allow_truncated_url": {
         "type": "boolean"
       },
       "purpose": {

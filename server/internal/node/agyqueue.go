@@ -65,15 +65,6 @@ func (q *agyQueues) paneQueueLocked(pane, id, conversation string) *agyPaneQueue
 	return p
 }
 
-// agyPreviewMatchesText reports whether a TUI queue preview (possibly truncated with "..." or "…") represents fullText.
-func agyPreviewMatchesText(preview, fullText string) bool {
-	return agy.PreviewMatchesText(preview, fullText)
-}
-
-func agyScreenShowsQueued(lines []string, text string, beforeCount int) bool {
-	return agy.ScreenShowsQueued(lines, text, beforeCount)
-}
-
 // recordAgyQueued records a prompt accepted into agy's TUI queue while busy.
 func (n *Node) recordAgyQueued(id, pane, text string, watch *agySendWatch, screenLines []string) {
 	if pane == "" {
@@ -133,7 +124,7 @@ func (n *Node) agyQueuedFor(id, pane string) []string {
 	cur := q.byPane[pane]
 	if cur != p {
 		if cur != nil && cur.matchesConversation(conv) {
-			return combineAgyQueued(cur.tracked, cur.screenQueued)
+			return agy.CombineItems(cur.tracked, cur.screenQueued, func(i *agyQueuedItem) string { return i.text })
 		}
 		return nil
 	}
@@ -159,7 +150,7 @@ func (n *Node) agyQueuedFor(id, pane string) []string {
 			if len(p.screenQueued) > 0 {
 				for _, item := range removed {
 					for i, preview := range p.screenQueued {
-						if agyPreviewMatchesText(preview, item.text) {
+						if agy.PreviewMatchesText(preview, item.text) {
 							p.screenQueued = slices.Delete(p.screenQueued, i, i+1)
 							break
 						}
@@ -181,15 +172,7 @@ func (n *Node) agyQueuedFor(id, pane string) []string {
 		gen := p.screenGen
 		go n.pollAgyPaneQueue(pane, p, gen)
 	}
-	return combineAgyQueued(p.tracked, p.screenQueued)
-}
-
-func combineAgyQueued(tracked []*agyQueuedItem, screenQueued []string) []string {
-	texts := make([]string, len(tracked))
-	for i, item := range tracked {
-		texts[i] = item.text
-	}
-	return agy.CombineQueued(texts, screenQueued)
+	return agy.CombineItems(p.tracked, p.screenQueued, func(i *agyQueuedItem) string { return i.text })
 }
 
 func (n *Node) pollAgyPaneQueue(pane string, p *agyPaneQueue, gen uint64) {
@@ -208,9 +191,9 @@ func (n *Node) pollAgyPaneQueue(pane string, p *agyPaneQueue, gen uint64) {
 	var nextGen uint64
 	if q.byPane[pane] == p {
 		if err == nil && p.screenGen == gen {
-			before := combineAgyQueued(p.tracked, p.screenQueued)
+			before := agy.CombineItems(p.tracked, p.screenQueued, func(i *agyQueuedItem) string { return i.text })
 			p.screenQueued = lines
-			after := combineAgyQueued(p.tracked, p.screenQueued)
+			after := agy.CombineItems(p.tracked, p.screenQueued, func(i *agyQueuedItem) string { return i.text })
 			changed = !slices.Equal(before, after)
 		}
 		if p.repoll {

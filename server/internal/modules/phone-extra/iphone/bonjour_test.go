@@ -3,8 +3,10 @@ package iphone
 import (
 	"context"
 	"errors"
+	"net"
 	"net/netip"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -124,5 +126,208 @@ func TestFindPhoneAsksTheBridgeOncePerAdvertisement(t *testing.T) {
 	match = func(context.Context, string, Service) (bool, error) { return false, errors.New("bridge broke") }
 	if got, err := findPhone(context.Background(), browse, match, "/rec"); got != nil || err == nil {
 		t.Fatalf("findPhone = %+v, %v", got, err)
+	}
+}
+
+func TestBrowseResolvesThreeStagePTRSRVA(t *testing.T) {
+	if q, err := newQuerier(); err == nil {
+		hasIf := len(q.ifs) > 0
+		q.close()
+		if !hasIf {
+			t.Skip("no non-loopback multicast interface available")
+		}
+	}
+	pc, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	origV4, origV6 := mdnsV4, mdnsV6
+	mdnsV4 = pc.LocalAddr().(*net.UDPAddr)
+	mdnsV6 = nil
+	var wg sync.WaitGroup
+	wg.Add(1)
+	t.Cleanup(func() {
+		_ = pc.Close()
+		wg.Wait()
+		mdnsV4, mdnsV6 = origV4, origV6
+	})
+
+	// Responder answers each DNS-SD stage with only the requested record type (no unsolicited Additionals):
+	// PTR -> SRV + TXT -> A.
+	go func() {
+		defer wg.Done()
+		buf := make([]byte, 9000)
+		for {
+			n, src, err := pc.ReadFrom(buf)
+			if err != nil {
+				return
+			}
+			var q dnsmessage.Message
+			if q.Unpack(buf[:n]) != nil || q.Header.Response {
+				continue
+			}
+			var answers []dnsmessage.Resource
+			for _, qu := range q.Questions {
+				name := strings.ToLower(qu.Name.String())
+				switch {
+				case qu.Type == dnsmessage.TypePTR && name == ServiceType:
+					answers = append(answers, dnsmessage.Resource{
+						Header: rrHeader(ServiceType, dnsmessage.TypePTR),
+						Body:   &dnsmessage.PTRResource{PTR: dnsmessage.MustNewName(testInstance)},
+					})
+				case qu.Type == dnsmessage.TypeSRV && name == strings.ToLower(testInstance):
+					answers = append(answers, dnsmessage.Resource{
+						Header: rrHeader(testInstance, dnsmessage.TypeSRV),
+						Body:   &dnsmessage.SRVResource{Port: 49152, Target: dnsmessage.MustNewName("phone-one.local.")},
+					})
+				case qu.Type == dnsmessage.TypeTXT && name == strings.ToLower(testInstance):
+					answers = append(answers, dnsmessage.Resource{
+						Header: rrHeader(testInstance, dnsmessage.TypeTXT),
+						Body:   &dnsmessage.TXTResource{TXT: []string{"identifier=ABC-123", "authTag=tag-of-ABC-123"}},
+					})
+				case qu.Type == dnsmessage.TypeA && name == "phone-one.local.":
+					answers = append(answers, dnsmessage.Resource{
+						Header: rrHeader("phone-one.local.", dnsmessage.TypeA),
+						Body:   &dnsmessage.AResource{A: [4]byte{192, 0, 2, 10}},
+					})
+				}
+			}
+			if len(answers) == 0 {
+				continue
+			}
+			resp := dnsmessage.Message{Header: dnsmessage.Header{Response: true, Authoritative: true}, Answers: answers}
+			if b, err := resp.Pack(); err == nil {
+				_, _ = pc.WriteTo(b, src)
+			}
+		}
+	}()
+
+	got, err := Browse(context.Background(), 500*time.Millisecond, func(svcs []Service) bool {
+		return len(svcs) == 1 && svcs[0].usable()
+	})
+	if err != nil {
+		t.Fatalf("Browse error: %v", err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("services = %+v, want 1", got)
+	}
+	s := got[0]
+	wantAddr := netip.MustParseAddr("192.0.2.10")
+	if !s.usable() || s.Port != 49152 || s.Host != "phone-one.local." || len(s.Addrs) != 1 || s.Addrs[0] != wantAddr {
+		t.Fatalf("service = %+v, want usable service with addr %v", s, wantAddr)
+	}
+}
+
+func TestQuerierBrowseThreeStageAndDeduplication(t *testing.T) {
+	const instTwo = "Phone Two._remotepairing._tcp.local."
+	q := &querier{c: newCache(), got: make(chan struct{}, 1)}
+	inject := func(answers ...dnsmessage.Resource) {
+		if q.c.add(response(t, answers, nil), "") {
+			select {
+			case q.got <- struct{}{}:
+			default:
+			}
+		}
+	}
+
+	var rounds [][]dnsmessage.Question
+	send := func(qs []dnsmessage.Question) {
+		rounds = append(rounds, append([]dnsmessage.Question(nil), qs...))
+		var answers []dnsmessage.Resource
+		for _, qu := range qs {
+			name := strings.ToLower(qu.Name.String())
+			switch {
+			case qu.Type == dnsmessage.TypePTR && name == ServiceType:
+				answers = append(answers,
+					dnsmessage.Resource{Header: rrHeader(ServiceType, dnsmessage.TypePTR), Body: &dnsmessage.PTRResource{PTR: dnsmessage.MustNewName(testInstance)}},
+					dnsmessage.Resource{Header: rrHeader(ServiceType, dnsmessage.TypePTR), Body: &dnsmessage.PTRResource{PTR: dnsmessage.MustNewName(instTwo)}},
+				)
+			case qu.Type == dnsmessage.TypeSRV && name == strings.ToLower(testInstance):
+				answers = append(answers, dnsmessage.Resource{Header: rrHeader(testInstance, dnsmessage.TypeSRV), Body: &dnsmessage.SRVResource{Port: 49152, Target: dnsmessage.MustNewName("shared-host.local.")}})
+			case qu.Type == dnsmessage.TypeSRV && name == strings.ToLower(instTwo):
+				answers = append(answers, dnsmessage.Resource{Header: rrHeader(instTwo, dnsmessage.TypeSRV), Body: &dnsmessage.SRVResource{Port: 49153, Target: dnsmessage.MustNewName("shared-host.local.")}})
+			case qu.Type == dnsmessage.TypeTXT && name == strings.ToLower(testInstance):
+				answers = append(answers, dnsmessage.Resource{Header: rrHeader(testInstance, dnsmessage.TypeTXT), Body: &dnsmessage.TXTResource{TXT: []string{"identifier=ID-1", "authTag=TAG-1"}}})
+			case qu.Type == dnsmessage.TypeTXT && name == strings.ToLower(instTwo):
+				answers = append(answers, dnsmessage.Resource{Header: rrHeader(instTwo, dnsmessage.TypeTXT), Body: &dnsmessage.TXTResource{TXT: []string{"identifier=ID-2", "authTag=TAG-2"}}})
+			case qu.Type == dnsmessage.TypeA && name == "shared-host.local.":
+				answers = append(answers, dnsmessage.Resource{Header: rrHeader("shared-host.local.", dnsmessage.TypeA), Body: &dnsmessage.AResource{A: [4]byte{192, 0, 2, 20}}})
+			}
+		}
+		if len(answers) > 0 {
+			inject(answers...)
+		}
+	}
+
+	got, err := q.browse(context.Background(), 20*time.Millisecond, func(svcs []Service) bool {
+		return len(svcs) == 2 && svcs[0].usable() && svcs[1].usable()
+	}, send)
+	if err != nil {
+		t.Fatalf("browse error: %v", err)
+	}
+	if len(rounds) != 3 {
+		t.Fatalf("rounds = %d, want 3 (PTR -> SRV/TXT -> A/AAAA): %+v", len(rounds), rounds)
+	}
+	if len(rounds[2]) != 2 {
+		t.Fatalf("round 3 questions = %v, want 2 deduplicated questions (A and AAAA for shared-host.local.)", rounds[2])
+	}
+	wantAddr := netip.MustParseAddr("192.0.2.20")
+	if len(got) != 2 || !got[0].usable() || !got[1].usable() || got[0].Addrs[0] != wantAddr || got[1].Addrs[0] != wantAddr {
+		t.Fatalf("services = %+v, want both usable with %v", got, wantAddr)
+	}
+}
+
+func TestQuerierBrowseSkipsThirdRoundWhenNothingNewUnlocked(t *testing.T) {
+	q := &querier{c: newCache(), got: make(chan struct{}, 1)}
+	var rounds int
+	send := func(qs []dnsmessage.Question) {
+		rounds++
+		if rounds == 1 {
+			q.c.add(response(t, []dnsmessage.Resource{{
+				Header: rrHeader(ServiceType, dnsmessage.TypePTR),
+				Body:   &dnsmessage.PTRResource{PTR: dnsmessage.MustNewName(testInstance)},
+			}}, nil), "")
+			select {
+			case q.got <- struct{}{}:
+			default:
+			}
+		}
+		// Round 2 SRV/TXT gets no answer; Round 3 must not re-ask the same unanswered questions.
+	}
+
+	got, err := q.browse(context.Background(), 12*time.Millisecond, nil, send)
+	if err != nil {
+		t.Fatalf("browse error: %v", err)
+	}
+	if rounds != 2 {
+		t.Fatalf("rounds = %d, want 2 (no duplicate 3rd round when nothing new was unlocked)", rounds)
+	}
+	if len(got) != 1 || got[0].usable() {
+		t.Fatalf("services = %+v", got)
+	}
+}
+
+func TestQuerierBrowseStopsOnContextCancel(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	q := &querier{c: newCache(), got: make(chan struct{}, 1)}
+	var rounds int
+	send := func(qs []dnsmessage.Question) {
+		rounds++
+		q.c.add(response(t, []dnsmessage.Resource{{
+			Header: rrHeader(ServiceType, dnsmessage.TypePTR),
+			Body:   &dnsmessage.PTRResource{PTR: dnsmessage.MustNewName(testInstance)},
+		}}, nil), "")
+		cancel()
+	}
+
+	got, err := q.browse(ctx, 20*time.Millisecond, nil, send)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	if got != nil {
+		t.Fatalf("services = %+v, want nil on cancel", got)
+	}
+	if rounds != 1 {
+		t.Fatalf("rounds = %d, want 1 (must not send follow-up after context cancellation)", rounds)
 	}
 }

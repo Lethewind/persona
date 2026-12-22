@@ -6,8 +6,8 @@ import UIKit.UIGestureRecognizerSubclass
 
 nonisolated extension Theme {
     /// Opt-in press-and-hold on the unfocused composer input field (`ComposerFieldHoldCatcher`, #32910):
-    /// a short stationary tap focuses the field, while holding dictates through `ComposerHold` without
-    /// altering the floating composer's idle glass look or placeholder.
+    /// a short stationary tap focuses the field, while holding dictates through `ComposerHold`. The gesture
+    /// does not change the floating composer’s glass, layout, or controls.
     enum FieldHold {
         /// Maximum finger drift in points while waiting for a field press to become a hold (or count as a tap).
         static let tapSlop: CGFloat = 16
@@ -206,7 +206,8 @@ nonisolated struct ComposerFieldPress: Equatable, Sendable {
 }
 
 /// Invisible UIKit touch catcher mounted over the unfocused composer field only when `ComposerFieldHold` is enabled
-/// (#32910). Preserves the floating Liquid Glass composer appearance and normal placeholder 100% unchanged.
+/// (#32910). The catcher draws nothing. `ShellComposerBar` may show the hold prompt in the existing placeholder
+/// slot when the field is empty, idle, and unfocused; a contextual queue or suggestion prompt takes priority.
 /// While focused, `enabled` is false and every touch passes straight through to `BoundedComposerEditor`'s `UITextView`
 /// for caret placement, text selection, and the paste callout.
 struct ComposerFieldHoldCatcher: View {

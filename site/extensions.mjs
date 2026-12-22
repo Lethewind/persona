@@ -16,13 +16,15 @@
 // mainland China, while this site is not (the Hong Kong entry). Only the icon_url the catalog names for that id is
 // fetched, only image types come back, and the response cannot run anything on this origin.
 
-// The page shows the public official market and nothing else: the catalog must say it was generated from this
-// repository, and every source link points into it.
+// The page shows the public official market and nothing else: the catalog must say it was generated from the
+// distribution repository, while source links point into the monorepo's extensions/ directory.
 export const MARKET_REPO = "nwverse/persona-extensions";
+export const SOURCE_REPO = "nwverse/persona";
 export const CATALOG_URL = `https://raw.githubusercontent.com/${MARKET_REPO}/main/persona-extensions.json`;
-const SOURCE_ROOT = `https://github.com/${MARKET_REPO}/`;
-// Bump when the slim shape changes, so no edge keeps serving the old shape.
-const CACHE_KEY = "https://extensions-catalog.invalid/v2";
+const MARKET_SOURCE_ROOT = `https://github.com/${MARKET_REPO}/`;
+const SOURCE_ROOT = `https://github.com/${SOURCE_REPO}/`;
+// Bump when the slim shape or canonical source URLs change, so no edge keeps serving stale links.
+const CACHE_KEY = "https://extensions-catalog.invalid/v3";
 export const FRESH_MS = 10 * 60 * 1000;
 const KEEP_SECONDS = 30 * 24 * 3600;
 const FETCH_TIMEOUT_MS = 8000;
@@ -65,8 +67,17 @@ export function slim(index) {
       description: str(m.description),
       version: str(m.version, 40),
       publisher: str(m.publisher, 80),
-      // Many manifests declare no homepage; every official extension's source is extensions/<id> in the repository.
-      source: httpsURL(m.homepage).startsWith(SOURCE_ROOT) ? httpsURL(m.homepage) : `${SOURCE_ROOT}tree/main/extensions/${encodeURIComponent(id)}`,
+      // Many manifests declare no homepage (or still carry the legacy market repo URL); map official extension
+      // source links to nwverse/persona/tree/main/extensions/<id> while keeping in-monorepo custom homepages.
+      source: (() => {
+        const hp = httpsURL(m.homepage);
+        if (hp.startsWith(SOURCE_ROOT)) return hp;
+        if (hp.startsWith(MARKET_SOURCE_ROOT)) {
+          const rest = hp.slice(MARKET_SOURCE_ROOT.length);
+          if (/^(?:tree|blob)\/main\/extensions\//.test(rest)) return SOURCE_ROOT + rest;
+        }
+        return `${SOURCE_ROOT}tree/main/extensions/${encodeURIComponent(id)}`;
+      })(),
       tags: (Array.isArray(entry.tags) ? entry.tags : []).map((t) => str(t, 40)).filter(Boolean).slice(0, 12),
       categories: [...new Set(categories)],
       pack: Array.isArray(m.extension_pack) && m.extension_pack.length > 0,
@@ -145,7 +156,8 @@ export async function serveCatalog(request, env, ctx) {
   if (refused) return refused;
   const data = await catalogData(env, ctx);
   if (!data) {
-    return Response.json({ error: "extension catalog unavailable" }, { status: 503, headers: { "cache-control": "no-store" } });
+    const r = Response.json({ error: "extension catalog unavailable" }, { status: 503, headers: { "cache-control": "no-store" } });
+    return request.method === "HEAD" ? new Response(null, { status: r.status, headers: r.headers }) : r;
   }
   const r = Response.json(data, {
     headers: {
@@ -192,15 +204,16 @@ async function readBounded(stream, maxBytes) {
 export async function serveIcon(request, env, ctx, id) {
   const refused = onlyRead(request);
   if (refused) return refused;
+  const reply = (body, init) => new Response(request.method === "HEAD" ? null : body, init);
   const data = await catalogData(env, ctx);
   if (!data) {
-    return new Response(request.method === "HEAD" ? null : "extension catalog unavailable", {
+    return reply("extension catalog unavailable", {
       status: 503,
       headers: { "cache-control": "no-store" },
     });
   }
   const ext = data.extensions.find((e) => e.id === id);
-  if (!ext?.icon_url) return new Response("not found", { status: 404 });
+  if (!ext?.icon_url) return reply("not found", { status: 404 });
   let upstream;
   try {
     upstream = await fetch(ext.icon_url, {
@@ -209,25 +222,25 @@ export async function serveIcon(request, env, ctx, id) {
       cf: { cacheEverything: true, cacheTtl: 86400 },
     });
   } catch {
-    return new Response("icon unavailable", { status: 502 });
+    return reply("icon unavailable", { status: 502 });
   }
   const type = (upstream.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
   if (!upstream.ok || !ICON_TYPES.has(type)) {
     await upstream.body?.cancel?.().catch(() => {});
-    return new Response("icon unavailable", { status: 502 });
+    return reply("icon unavailable", { status: 502 });
   }
   const declared = upstream.headers.get("content-length");
   if (declared !== null && Number(declared) > ICON_MAX_BYTES) {
     await upstream.body?.cancel?.().catch(() => {});
-    return new Response("icon too large", { status: 502 });
+    return reply("icon too large", { status: 502 });
   }
   let body;
   try {
     body = await readBounded(upstream.body, ICON_MAX_BYTES);
   } catch {
-    return new Response("icon unavailable", { status: 502 });
+    return reply("icon unavailable", { status: 502 });
   }
-  if (body === null) return new Response("icon too large", { status: 502 });
+  if (body === null) return reply("icon too large", { status: 502 });
   const headers = {
     "content-type": type,
     "cache-control": "public, max-age=86400",
@@ -235,5 +248,5 @@ export async function serveIcon(request, env, ctx, id) {
     // An SVG opened on its own must not run scripts or load anything on this origin.
     "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
   };
-  return new Response(request.method === "HEAD" ? null : body, { headers });
+  return reply(body, { headers });
 }

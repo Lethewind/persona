@@ -2,9 +2,10 @@ import XCTest
 @testable import Persona
 import PersonaWire
 
-/// A group title's pull-down (#10422, docs/assistant/inbox.md "Group titles"): FYI's Mark All Seen and Collapsed's Clear
-/// All for the group or the whole section, with the counts the titles show and, under a filter or a search, what "all"
-/// covers. None for Needs You and In Progress. The web's InboxList.group-clear.test.tsx checks the same rules.
+/// A group title's choice (#10422, docs/assistant/inbox.md "Group titles"; the page's dialog on iOS, #36577): FYI's Mark
+/// All Seen and Collapsed's Clear All for the group or the whole section, with the counts the titles show and, under a
+/// filter or a search, what "all" covers. None for Needs You and In Progress. The web's InboxList.group-clear.test.tsx
+/// checks the same rules.
 final class InboxGroupClearTests: XCTestCase {
     private func item(_ id: String, source: String = "lark") throws -> InboxItem {
         let json = """
@@ -29,6 +30,19 @@ final class InboxGroupClearTests: XCTestCase {
         XCTAssertEqual(clear.choices[0].title, InboxGroupClear.title(.fyi, count: 2, in: "Mail · me@example.com"))
         XCTAssertEqual(clear.choices[1].title, InboxGroupClear.title(.fyi, count: 5, in: InboxItem.Tier.fyi.title))
         XCTAssertNil(clear.scope, "the whole Inbox: nothing to say under the choices")
+        XCTAssertEqual(clear.tier, .fyi)
+        XCTAssertEqual(clear.group, "mail:a", "the group's key: the list finds the next group's title after it")
+    }
+
+    /// The dialog's line under its title: that Undo follows, and with a filter or a search on, what the list shows first.
+    func testTheDialogSaysWhatItCoversAndThatItCanBeUndone() throws {
+        let (group, section) = try setup()
+        let whole = try XCTUnwrap(InboxGroupClear.make(.fyi, group: group, section: section, filters: [], query: ""))
+        XCTAssertEqual(whole.note, String(localized: "You can undo it afterward."))
+        let filtered = try XCTUnwrap(InboxGroupClear.make(.noise, group: group, section: section, filters: ["@Me"], query: ""))
+        let scope = InboxBulk.scope(filters: ["@Me"], query: "")
+        XCTAssertTrue(filtered.note.contains(scope), "the scope in Clean up all's words: \(filtered.note)")
+        XCTAssertNotEqual(filtered.note, whole.note)
     }
 
     func testTheTitlesNameTheCountAndTheGroup() throws {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/moduleswitch"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -107,5 +108,71 @@ func TestConfiguredToolsSurvivePendingNodeInfoAfterRestart(t *testing.T) {
 				t.Errorf("computerTools present=%v, want %v", got, tc.wantTools)
 			}
 		})
+	}
+}
+
+// builtinProgramAvailableOnConfigured reads supported OS platforms neutrally from each extension's manifest schema
+// (node.machines -> x-os) rather than hardcoding specific extension IDs in the generic registry.
+func TestBuiltinProgramAvailableUsesManifestPlatforms(t *testing.T) {
+	h := newTestManagerWithModules(t, moduleswitch.Set{})
+	h.store = newExtensionStore()
+	startTestExtensions(t, h)
+
+	addTestBuiltin := func(id string, xos string) {
+		t.Helper()
+		m := &extension.Manifest{
+			ManifestVersion: extension.ManifestVersion,
+			ID:              id,
+			Name:            id,
+			Version:         "1.0.0",
+			Configuration:   json.RawMessage(`{"type":"object","properties":{"machines":{"type":"array","items":{"type":"string","format":"machine","x-os":` + xos + `},"uniqueItems":true}}}`),
+			Node:            builtinNode("machines"),
+		}
+		if err := h.extensions.reg.AddBuiltin(m, "", false); err != nil {
+			t.Fatalf("AddBuiltin(%s): %v", id, err)
+		}
+	}
+	addTestBuiltin("demo-linux-only", `["linux"]`)
+	addTestBuiltin("demo-cross-platform", `["darwin","linux"]`)
+	addTestBuiltin("demo-darwin-only", `["darwin"]`)
+
+	addAvailabilityMachine(t, h, "linux-box", proto.NodeInfo{
+		OS:              "linux",
+		BuiltinPrograms: []string{"demo-linux-only", "demo-cross-platform", "demo-darwin-only"},
+		BuiltinHandoffs: []string{"imessage"},
+	})
+	addAvailabilityMachine(t, h, "mac-box", proto.NodeInfo{
+		OS:              "darwin",
+		BuiltinPrograms: []string{"demo-linux-only", "demo-cross-platform", "demo-darwin-only"},
+		BuiltinHandoffs: []string{"imessage"},
+	})
+	addAvailabilityMachine(t, h, "win-box", proto.NodeInfo{
+		OS:              "windows",
+		BuiltinPrograms: []string{"demo-linux-only", "demo-cross-platform", "demo-darwin-only"},
+		BuiltinHandoffs: []string{"imessage"},
+	})
+
+	if !h.builtinProgramAvailableOnConfigured("demo-linux-only", []string{"linux-box"}) {
+		t.Fatal("linux-only manifest program must be available on linux")
+	}
+	if h.builtinProgramAvailableOnConfigured("demo-linux-only", []string{"mac-box"}) {
+		t.Fatal("linux-only manifest program must not match darwin")
+	}
+	if !h.builtinProgramAvailableOnConfigured("demo-cross-platform", []string{"linux-box"}) ||
+		!h.builtinProgramAvailableOnConfigured("demo-cross-platform", []string{"mac-box"}) {
+		t.Fatal("cross-platform manifest program must be available on both darwin and linux")
+	}
+	if h.builtinProgramAvailableOnConfigured("demo-cross-platform", []string{"win-box"}) {
+		t.Fatal("cross-platform manifest program must not match undeclared windows")
+	}
+	if h.builtinProgramAvailableOnConfigured("demo-darwin-only", []string{"linux-box"}) {
+		t.Fatal("darwin-only manifest program must not match linux")
+	}
+	if !h.builtinProgramAvailableOnConfigured("demo-darwin-only", []string{"mac-box"}) {
+		t.Fatal("darwin-only manifest program must match darwin")
+	}
+	// Unregistered program safely falls back to darwin-only.
+	if h.builtinProgramAvailableOnConfigured("unregistered-program", []string{"linux-box"}) {
+		t.Fatal("unregistered program must fall back to darwin-only and ignore linux")
 	}
 }

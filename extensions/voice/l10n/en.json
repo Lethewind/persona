@@ -1,0 +1,108 @@
+{
+  "name": "Real-time Voice",
+  "description": "Have real-time voice conversations with Persona in the app through a GPT-Live-compatible realtime service. Enter the service URL and key in settings to enable it.",
+  "configuration": {
+    "url": {
+      "title": "Service address",
+      "description": "A GPT-Live-compatible session address, wss://<host>/v1/live; use ws:// only on a trusted LAN because the key is sent in plain text."
+    },
+    "name": {
+      "title": "Name",
+      "description": "Shown after the model name when several services are configured."
+    },
+    "dialect": {
+      "title": "Protocol",
+      "choices": {
+        "live": "GPT-Live",
+        "codex": "Codex (gpt-live-1-codex)",
+        "realtime": "OpenAI Realtime (gpt-realtime)"
+      }
+    },
+    "models": {
+      "title": "Models",
+      "description": "Leave empty to read the model list from the service itself."
+    },
+    "default_model": {
+      "title": "Default model"
+    },
+    "input_rate": {
+      "title": "Microphone sample rate",
+      "description": "When empty, GPT-Live uses 16000 and Codex uses 24000."
+    },
+    "owner": {
+      "title": "How the voice addresses you"
+    },
+    "notes": {
+      "title": "Extra instructions for the voice assistant"
+    },
+    "archive_machine": {
+      "title": "Archive calls to which computer",
+      "description": "This package does not write call archives yet (an extension cannot write files to a computer yet); the setting is kept. Pick a computer: after each call hangs up, both sides' words are written in order with timestamps into one Markdown file on that computer; the hub does not store them. Leave unset to keep no archive."
+    },
+    "archive_dir": {
+      "title": "Archive directory",
+      "description": "This package does not write call archives yet. A directory on that computer starting with ~/ or an absolute path; empty defaults to ~/PersonaCalls."
+    },
+    "tts_url": {
+      "title": "TTS Endpoint",
+      "description": "Optional OpenAI-compatible streaming TTS address (http:// or https://, base URL or full …/v1/audio/speech). Leave empty to use the realtime service's own voice"
+    },
+    "tts_model": {
+      "title": "TTS Model",
+      "description": "Model name sent to the TTS endpoint; leave empty to send \"default\""
+    },
+    "tts_default_voice": {
+      "title": "TTS Default Voice",
+      "description": "Fallback voice ID used when the app picks none or picks one the TTS endpoint does not list"
+    },
+    "tts_sample_rate": {
+      "title": "TTS Sample Rate",
+      "description": "Optional fallback PCM sample rate in Hz (8000–48000) when the TTS endpoint sends no rate header"
+    },
+    "avatar_url": {
+      "title": "Avatar service",
+      "description": "Optional talking-head avatar service (http:// or https://) that speaks the replies with a face on the call page. Leave empty for voice only"
+    },
+    "avatar_dialect": {
+      "title": "Avatar service type",
+      "description": "How a call starts and ends its avatar at the service",
+      "choices": {
+        "generic": "LiveKit avatar (generic)"
+      }
+    },
+    "avatar_id": {
+      "title": "Avatar ID",
+      "description": "Which of the service's avatars to use; leave empty for its default"
+    },
+    "avatar_room_url": {
+      "title": "LiveKit server",
+      "description": "The LiveKit server where calls meet the avatar (ws:// or wss://). A cloud avatar service must be able to reach it"
+    },
+    "avatar_video": {
+      "title": "Avatar video",
+      "description": "Longest side and frame rate asked of the service, such as 720@25 (the default)"
+    }
+  },
+  "secrets": {
+    "key": {
+      "title": "API Key",
+      "description": "Sent to the service address above as Authorization: Bearer."
+    },
+    "tts_key": {
+      "title": "TTS API Key",
+      "description": "Optional API key, sent to the TTS endpoint above as Authorization: Bearer"
+    },
+    "avatar_key": {
+      "title": "Avatar service key",
+      "description": "Optional key, sent only to the avatar service above as Authorization: Bearer"
+    },
+    "avatar_room_api_key": {
+      "title": "LiveKit API key",
+      "description": "The LiveKit server's API key. It only signs each call's room access on this machine and is never sent"
+    },
+    "avatar_room_api_secret": {
+      "title": "LiveKit API secret",
+      "description": "The LiveKit server's API secret. It only signs each call's room access on this machine and is never sent"
+    }
+  }
+}

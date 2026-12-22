@@ -182,6 +182,7 @@ func (s *Component) saveExternalDirectory(ctx context.Context, d assistantwire.D
 	}
 	c.ZshrcMu.Lock()
 	c.Zshrc = seen
+	c.zshrcMissAt, c.zshrcMissStore, c.zshrcMissComparable = time.Time{}, nil, false
 	c.ZshrcMu.Unlock()
 	return nil
 }

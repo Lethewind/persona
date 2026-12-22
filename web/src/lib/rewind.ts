@@ -145,6 +145,7 @@ export function rewindFailure(e: unknown): string {
   if (e instanceof ApiError && e.status === 403) return t("rewind.needs_full_device");
   if (e instanceof ApiError && e.code === "checkpoint_not_found") return t("rewind.checkpoint_not_found");
   if (e instanceof ApiError && e.code === "checkpoint_restore_failed") return t("rewind.checkpoint_restore_failed");
+  if (e instanceof ApiError && e.code === "checkpoints_unreadable") return t("rewind.checkpoints_unreadable_failed");
   if (e instanceof ApiError && e.code === "rewind_before_compact") return t("chat-rewind-edit.error_before_compact");
   if (e instanceof ApiError && e.code === "rewind_retired_segment") return t("chat-rewind-edit.error_retired_segment");
   return errorText(e);

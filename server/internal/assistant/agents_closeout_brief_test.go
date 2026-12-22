@@ -129,6 +129,7 @@ func TestCloseoutStart(t *testing.T) {
 	s.todos.todos["todo_r"] = &Todo{ID: "todo_r", Title: "x", Supervision: &Supervision{AutoReview: &AutoReview{ID: "rv_1",
 		State: autoRunning, MachineID: "box", Worktree: "/tmp/review-1"}},
 		Agents: []TodoAgent{{MachineID: "box", SessionID: "rev1", Source: sourceReview}}}
+	s.todos.gen.Add(1)
 	s.todos.mu.Unlock()
 	if c := ask("new", "/tmp/review-1"); c != "" {
 		t.Fatalf("a reviewer was told, by its worktree: %q", c)

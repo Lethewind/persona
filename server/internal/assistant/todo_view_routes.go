@@ -15,6 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/reconcile"
 	"github.com/nwverse/persona/server/internal/assistant/todo/projection"
 	"github.com/nwverse/persona/server/internal/assistant/todolist"
+	"github.com/nwverse/persona/server/internal/assistant/traytell"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -174,38 +175,36 @@ func (s *Service) hydrateTodoReadRows(ctx context.Context, list []listedTodo, br
 	return list, nil
 }
 
-// taskPlanMap reads the named plans in one batch and answers every id, nil for one that does not exist. Storeless, the
-// plans live in memory and each id is read there. An error other than errPlanNotFound fails the read, as the per-row
-// loadPlan call it replaces did.
+// taskPlanMap answers every named id, nil when absent, using the process generation cache; values are read-only.
+// Storeless plans come from memory. An error other than errPlanNotFound fails the read, as the per-row loadPlan did.
 func (s *Service) taskPlanMap(ctx context.Context, ids []string) (map[string]*TaskPlan, error) {
-	plans := make(map[string]*TaskPlan, len(ids))
-	if len(ids) == 0 {
-		return plans, nil
-	}
-	st := s.store()
-	if st == nil {
-		for _, id := range ids {
-			plan, err := s.loadPlan(ctx, id)
-			if err != nil && !errors.Is(err, errPlanNotFound) {
-				return nil, err
+	return traytell.Map(ctx, &s.tasks.mu, ids, func(ctx context.Context, missing []string) (map[string]*TaskPlan, error) {
+		plans := make(map[string]*TaskPlan, len(missing))
+		st := s.store()
+		if st == nil {
+			for _, id := range missing {
+				plan, err := s.loadPlan(ctx, id)
+				if err != nil && !errors.Is(err, errPlanNotFound) {
+					return nil, err
+				}
+				plans[id] = plan
 			}
-			plans[id] = plan
+			return plans, nil
+		}
+		rows, err := st.TaskPlansByID(ctx, missing)
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			plans[row.ID] = planFromRow(row)
+		}
+		for _, id := range missing {
+			if _, ok := plans[id]; !ok {
+				plans[id] = nil
+			}
 		}
 		return plans, nil
-	}
-	rows, err := st.TaskPlansByID(ctx, ids)
-	if err != nil {
-		return nil, err
-	}
-	for _, row := range rows {
-		plans[row.ID] = planFromRow(row)
-	}
-	for _, id := range ids { // a batch leaves a missing id out; keep the explicit nil the per-row load cached
-		if _, ok := plans[id]; !ok {
-			plans[id] = nil
-		}
-	}
-	return plans, nil
+	})
 }
 
 // planMapForPieces reads in one batch the plans the request-gated pieces of list name (a piece whose root carries

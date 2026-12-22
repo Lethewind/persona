@@ -1,17 +1,8 @@
 package node
 
-// Built-in programs (#1830 steps 5 and 6, docs/plans/plan-extensions.md "Migrating cua / ego" and "How iMessage uses it"): the
-// extensions cua (Cua Driver on this Mac), ego (ego lite) and imessage (this Mac's Messages, read-only) are programs on
-// computers like any extension's, but they run in this process, not as a package the hub sends. A hub that sees them
-// in node.info's builtin_programs asks them over plugin.node.call {id, method, params}; one from before asks by their
-// old names (computer.<method>, browser.<method>, and for imessage connector.<method>), which stay. Both go through
-// builtinCall: the same code answers either way.
-//
-// A built-in id in builtinHandoffs may instead be taken over by an installed package of the same id (#16271): the
-// node announces it in node.info's builtin_handoffs, plugin.node.start accepts that id, and while the package runs
-// with a live lease the calls go to it (plugins_run.go's callHandoff); otherwise the code below answers as before.
-// The package is a child of the node, so it runs under the macOS privacy grant the node already has (privacy_env.go).
-// Only imessage is handed off; cua, ego and iphone never are.
+// Built-in programs (#1830 steps 5-6): cua, ego and imessage run in-process. Hubs using builtin_programs call
+// plugin.node.call {id, method, params}; legacy hubs use computer.*/browser.*/connector.*. Both route here.
+// Handoff ids in builtinHandoffs (imessage only) may be taken over by an installed package while its lease is live.
 
 import (
 	"context"
@@ -132,6 +123,8 @@ func builtinCall(ctx context.Context, id, method string, params json.RawMessage,
 			return bridge.CookiesImport(ctx, params)
 		case "cookies.clear":
 			return bridge.CookiesClear(ctx, params)
+		case "cookies.export":
+			return bridge.CookiesExport(ctx, params)
 		}
 	case "iphone":
 		iphone := iphoneBridgeFor(nodeModules()) // the phone-extra module's (internal/node/iphoneport); none: no such method

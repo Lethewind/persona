@@ -151,9 +151,13 @@ struct AudioFileView: View {
                 player
             } else {
                 VStack(spacing: Theme.Space.m) {
-                    ProgressView(value: Double(model.received), total: Double(max(model.total, 1)))
+                    if model.total > 0 {
+                        ProgressView(value: Double(min(model.received, model.total)), total: Double(model.total))
+                    } else {
+                        ProgressView()
+                    }
                     Text("Downloading audio…").font(Theme.Font.body)
-                    Text(model.received.storageText + " / " + model.total.storageText)
+                    Text(model.total > 0 ? model.received.storageText + " / " + model.total.storageText : model.received.storageText)
                         .font(Theme.Font.caption)
                         .foregroundStyle(.secondary)
                 }

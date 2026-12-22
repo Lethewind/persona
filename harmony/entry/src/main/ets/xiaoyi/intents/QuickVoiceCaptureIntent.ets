@@ -1,8 +1,8 @@
 import { InsightIntentEntry, InsightIntentEntryExecutor, insightIntent } from '@kit.AbilityKit';
-import { normalizeXiaoYiCaptureTarget } from '../../core/XiaoYiActions';
 import { tr } from '../../design/Strings';
-import { XiaoYiRuntimeContext } from '../XiaoYiRuntimeContext';
-import { PersonaActionResultEntity, errorIntentResult, okIntentResult } from './PersonaIntentEntities';
+import { validXiaoYiText } from '../../core/XiaoYiActions';
+import { HeadlessHubFailure, HeadlessHubService } from '../HeadlessHubService';
+import { PersonaActionResultEntity, okIntentResult, runPersonaIntent } from './PersonaIntentEntities';
 
 @InsightIntentEntry({
   intentName: 'QuickVoiceCapture',
@@ -10,7 +10,7 @@ import { PersonaActionResultEntity, errorIntentResult, okIntentResult } from './
   intentVersion: '1.0.0',
   displayName: 'Quick Voice Capture',
   displayDescription: 'Save a voice memo as a personal to-do or non-auto-sending draft',
-  llmDescription: 'Capture dictated text as either a personal to-do or a review-first draft inside Persona. Drafts are never sent automatically, and credential-bearing captures require unlocking the device.',
+  llmDescription: 'Capture dictated text as either a personal to-do or a review-first draft inside Persona. Drafts are never sent automatically, and all captures require unlocking the device.',
   keywords: ['Voice note', 'Quick capture', '语音速记', '速记待办', '速记草稿', '音声メモ'],
   abilityName: 'EntryAbility',
   executeMode: [
@@ -30,6 +30,7 @@ import { PersonaActionResultEntity, errorIntentResult, okIntentResult } from './
     type: 'object',
     properties: {
       entityId: { type: 'string' },
+      choices: { type: 'array', items: { type: 'string' } },
       summary: { type: 'string' },
       status: { type: 'string' },
       deepLinkUri: { type: 'string' }
@@ -42,9 +43,12 @@ export default class QuickVoiceCaptureIntent extends InsightIntentEntryExecutor<
   notes: string = '';
 
   async onExecute(): Promise<insightIntent.IntentResult<PersonaActionResultEntity>> {
-    const hub = XiaoYiRuntimeContext.openHub();
-    try {
-      const result = await hub.quickVoiceCapture(this.content, this.target || 'todo', this.notes || '');
+    return runPersonaIntent('QuickVoiceCapture', 'persona://open?dest=todos', async (hub: HeadlessHubService) => {
+      if (!['todo', 'draft'].includes(this.target) || !validXiaoYiText(this.content, this.target === 'todo' ? 240 : 2000) ||
+        !validXiaoYiText(this.notes, 2000, true) || (this.target === 'draft' && this.notes)) {
+        throw new HeadlessHubFailure('xiaoyi_needs_screen');
+      }
+      const result = await hub.quickVoiceCapture(this.content, this.target, this.notes);
       const isRedacted = result.redacted === true || !result.text;
       const key = result.target === 'draft'
         ? (isRedacted ? 'xy2_capture_draft_redacted' : 'xy2_capture_draft_receipt')
@@ -61,12 +65,6 @@ export default class QuickVoiceCaptureIntent extends InsightIntentEntryExecutor<
         isRedacted ? 'redacted' : 'ok',
         result.deepLinkUri
       );
-    } catch (error) {
-      const dest: 'share' | 'todos' = normalizeXiaoYiCaptureTarget(this.target || '') === 'draft' ? 'share' : 'todos';
-      const errUri = await hub.scopedErrorDeepLink(dest);
-      return errorIntentResult('capture:error', error as Error, errUri);
-    } finally {
-      await hub.close();
-    }
+    });
   }
 }

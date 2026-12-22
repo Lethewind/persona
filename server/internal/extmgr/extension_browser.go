@@ -22,11 +22,19 @@ import (
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
-// DefaultBrowserBackend is the built-in ego lite backend name.
+// DefaultBrowserBackend is the built-in ego lite backend name; CDPBrowserBackend is the built-in Linux loopback CDP
+// backend name.
 const (
 	DefaultBrowserBackend = "ego"
+	CDPBrowserBackend     = "cdp"
 	maxBrowserTimeoutMs   = 120000
 )
+
+// siteGuardedBrowserBackend is implemented only by built-in backends whose nodes enforce permissions.browser.sites.
+// Unexported so external/test backends cannot bypass the fail-closed site-guard check.
+type siteGuardedBrowserBackend interface {
+	enforcesBrowserSitePolicy() bool
+}
 
 var browserSlotRe = lazyre.New(`^[a-z0-9][a-z0-9_-]{0,31}$`)
 
@@ -67,6 +75,21 @@ func (r *browserRegistry) register(b BrowserBackend) {
 	r.mu.Unlock()
 }
 
+func (r *browserRegistry) registerIfAbsent(b BrowserBackend) {
+	if b == nil || strings.TrimSpace(b.Name()) == "" {
+		return
+	}
+	key := strings.ToLower(strings.TrimSpace(b.Name()))
+	r.mu.Lock()
+	if r.backends == nil {
+		r.backends = map[string]BrowserBackend{}
+	}
+	if _, exists := r.backends[key]; !exists {
+		r.backends[key] = b
+	}
+	r.mu.Unlock()
+}
+
 func (r *browserRegistry) get(name string) BrowserBackend {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -90,17 +113,17 @@ func (h *Manager) RegisterBrowserBackend(b BrowserBackend) {
 }
 
 func (h *Manager) ensureDefaultBrowserBackend() {
-	if h.browserBackends.get(DefaultBrowserBackend) == nil {
-		h.browserBackends.register(&egoBrowserBackend{h: h})
-	}
+	h.browserBackends.registerIfAbsent(&egoBrowserBackend{h: h})
+	h.browserBackends.registerIfAbsent(&cdpBrowserBackend{h: h})
 }
 
-// egoBrowserBackend drives Persona's built-in ego lite browser plugin across paired machines.
+// egoBrowserBackend drives Persona's built-in ego lite browser plugin across paired Macs.
 type egoBrowserBackend struct {
 	h *Manager
 }
 
-func (e *egoBrowserBackend) Name() string { return DefaultBrowserBackend }
+func (e *egoBrowserBackend) Name() string                    { return DefaultBrowserBackend }
+func (e *egoBrowserBackend) enforcesBrowserSitePolicy() bool { return true }
 
 func (e *egoBrowserBackend) Machines(context.Context) ([]wire.BrowserMachine, error) {
 	out := []wire.BrowserMachine{}
@@ -109,7 +132,7 @@ func (e *egoBrowserBackend) Machines(context.Context) ([]wire.BrowserMachine, er
 	}
 	for _, m := range e.h.machinesNow() {
 		b := e.h.browserOf(m)
-		if b == nil || !b.Enabled {
+		if b == nil || !b.Enabled || b.Backend == CDPBrowserBackend {
 			continue
 		}
 		out = append(out, wire.BrowserMachine{
@@ -124,9 +147,54 @@ func (e *egoBrowserBackend) Machines(context.Context) ([]wire.BrowserMachine, er
 }
 
 func (e *egoBrowserBackend) Run(ctx context.Context, extID string, p wire.BrowserRunParams, policy BrowserSitePolicy) (wire.BrowserRunResult, error) {
-	m, err := e.h.browserMachine(p.MachineID)
+	return runBuiltinBrowserBackend(ctx, e.h, DefaultBrowserBackend, extID, p, policy)
+}
+
+// cdpBrowserBackend drives Persona's built-in Linux loopback Chromium CDP browser across paired Linux machines.
+type cdpBrowserBackend struct {
+	h *Manager
+}
+
+func (c *cdpBrowserBackend) Name() string                    { return CDPBrowserBackend }
+func (c *cdpBrowserBackend) enforcesBrowserSitePolicy() bool { return true }
+
+func (c *cdpBrowserBackend) Machines(context.Context) ([]wire.BrowserMachine, error) {
+	out := []wire.BrowserMachine{}
+	if c.h == nil {
+		return out, nil
+	}
+	for _, m := range c.h.machinesNow() {
+		b := c.h.browserOf(m)
+		if b == nil || !b.Enabled || b.Backend != CDPBrowserBackend {
+			continue
+		}
+		out = append(out, wire.BrowserMachine{
+			MachineID: m.cfg.ID,
+			Name:      m.name(),
+			Backend:   CDPBrowserBackend,
+			Online:    m.isOnline(),
+			Ready:     m.isOnline() && b.Ready,
+		})
+	}
+	return out, nil
+}
+
+func (c *cdpBrowserBackend) Run(ctx context.Context, extID string, p wire.BrowserRunParams, policy BrowserSitePolicy) (wire.BrowserRunResult, error) {
+	return runBuiltinBrowserBackend(ctx, c.h, CDPBrowserBackend, extID, p, policy)
+}
+
+func runBuiltinBrowserBackend(ctx context.Context, h *Manager, backendName, extID string, p wire.BrowserRunParams, policy BrowserSitePolicy) (wire.BrowserRunResult, error) {
+	m, err := h.browserMachine(p.MachineID)
 	if err != nil {
 		return wire.BrowserRunResult{}, &rpc.Error{Code: "browser_unavailable", Message: err.Error()}
+	}
+	b := h.browserOf(m)
+	isCDP := b != nil && b.Backend == CDPBrowserBackend
+	if backendName == CDPBrowserBackend && !isCDP {
+		return wire.BrowserRunResult{}, &rpc.Error{Code: "browser_unavailable", Message: m.cfg.ID + " does not use the cdp browser backend"}
+	}
+	if backendName == DefaultBrowserBackend && isCDP {
+		return wire.BrowserRunResult{}, &rpc.Error{Code: "browser_unavailable", Message: m.cfg.ID + " uses the cdp browser backend, not ego"}
 	}
 	if !policy.Legacy {
 		m.mu.Lock()
@@ -158,7 +226,7 @@ func (e *egoBrowserBackend) Run(ctx context.Context, extID string, p wire.Browse
 		return wire.BrowserRunResult{}, &rpc.Error{Code: "browser_failed", Message: err.Error()}
 	}
 	out := wire.BrowserRunResult{
-		Backend: DefaultBrowserBackend,
+		Backend: backendName,
 		Output:  string(res.Output),
 	}
 	var parsed struct {
@@ -240,7 +308,8 @@ func (ps *extensions) extensionBrowserCall(ctx context.Context, id, method strin
 			policy = BrowserSitePolicy{Sites: slices.Clone(ext.Full.Permissions.Browser.Sites)}
 		}
 		if !policy.Legacy {
-			if _, guarded := b.(*egoBrowserBackend); !guarded {
+			guard, guarded := b.(siteGuardedBrowserBackend)
+			if !guarded || !guard.enforcesBrowserSitePolicy() {
 				return nil, &rpc.Error{
 					Code:    extension.CodeBrowserSiteGuardUnavailable,
 					Message: "browser.run: backend " + backendName + " cannot enforce permissions.browser.sites",

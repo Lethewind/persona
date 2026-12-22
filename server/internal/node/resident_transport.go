@@ -13,10 +13,11 @@ import (
 
 // LocalConfig gives the node's data and protocol endpoints independent locations.
 type LocalConfig struct {
-	DataDir     string
-	AttachPath  string
-	HookPath    string
-	RuntimePath string
+	DataDir             string
+	AttachPath          string
+	HookPath            string
+	RuntimePath         string
+	OnStandaloneClaimed func(context.Context)
 }
 
 // DefaultLocalConfig resolves the installed layout for the node being started.

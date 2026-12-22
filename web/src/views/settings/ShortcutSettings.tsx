@@ -54,6 +54,15 @@ export function ShortcutSettings() {
   const [pending, setPending] = useState<Pending | null>(null);
   const platform = currentPlatform();
   const changed = prefs.off || SHORTCUTS.some((s) => !isDefault(s.id, prefs));
+  // Duplicate chords need the same protection as a conflict found while recording. Their groups stay visible, and the
+  // alert hints below give Group a fresh edge when a duplicate arrives after a customized group was folded by hand.
+  const conflicts = new Map<string, ShortcutDef>();
+  for (const s of SHORTCUTS) {
+    const chord = configured[s.id] ?? s.chord;
+    if (!chord) continue;
+    const other = conflictOf(s.id, chord, configured);
+    if (other) conflicts.set(s.id, other);
+  }
 
   // the app's own shortcuts stand aside while a chord is awaited
   useEffect(() => (recording ? holdShortcuts() : undefined), [recording]);
@@ -118,6 +127,10 @@ export function ShortcutSettings() {
         <Group
           key={scope}
           title={SCOPE_LABEL[scope]}
+          collapsible
+          reveal={SHORTCUTS.some((s) =>
+            s.scope === scope && (!isDefault(s.id, prefs) || conflicts.has(s.id) || recording === s.id || pending?.id === s.id || problem?.id === s.id),
+          )}
           footer={
             n === SCOPES.length - 1
               ? t(platform === "mac" ? "settings-shortcutsettings.footer_mac" : "settings-shortcutsettings.footer_other", {
@@ -133,15 +146,20 @@ export function ShortcutSettings() {
             const on = !prefs.disabled.includes(s.id);
             const asking = pending?.id === s.id ? pending : null;
             const error = problem?.id === s.id ? problem.text : "";
+            const conflict = conflicts.get(s.id);
             const hint = asking ? (
-              <span className="text-orange">
+              <span role="alert" className="text-orange">
                 {t(asking.reset ? "settings-shortcutsettings.default_taken" : "settings-shortcutsettings.taken", {
                   chord: chordParts(asking.chord, platform).join(platform === "mac" ? "" : "+"),
                   label: shortcutDef(asking.with)?.label ?? asking.with,
                 })}
               </span>
             ) : error ? (
-              <span className="text-red">{error}</span>
+              <span role="alert" className="text-red">{error}</span>
+            ) : conflict ? (
+              <span role="alert" className="text-orange">
+                {t("lib-shortcuts.check_conflict", { label: shortcutDef(conflict.id)?.label ?? conflict.id })}
+              </span>
             ) : !on ? (
               t("settings-shortcutsettings.row_off")
             ) : undefined;
@@ -199,7 +217,7 @@ export function ShortcutSettings() {
           })}
         </Group>
       ))}
-      <Group title={t("settings-shortcutsettings.terminal_title")} anchor="shortcuts-terminal" footer={t("settings-shortcutsettings.terminal_footer")}>
+      <Group title={t("settings-shortcutsettings.terminal_title")} anchor="shortcuts-terminal" footer={t("settings-shortcutsettings.terminal_footer")} collapsible>
         {LOCAL_SHORTCUTS.map((s) => (
           <Row key={s.id} anchor={`shortcut-${s.id}`} label={s.label} hint={platform === "other" ? s.note : undefined}>
             <span className="flex items-center gap-1 px-1.5">

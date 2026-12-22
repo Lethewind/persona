@@ -107,6 +107,8 @@ type runtimeHello struct {
 		// RemoteAgent: the assistant runtime runs remotely (cloud API / extension backend) without local filesystem
 		// tools; node exposes memory_read/memory_write MCP tools and enforces confirm-writes posture.
 		RemoteAgent bool `json:"remote_agent"`
+		// StandingMemory: local runtime reads MEMORY.md into its per-session system layer.
+		StandingMemory bool `json:"standing_memory,omitempty"`
 		// SupervisionPolicy: manager-owned supervision_instructions on its own policy channel (separate from user
 		// messages) on start/send; a nonempty policy it cannot apply fails closed (#11173).
 		SupervisionPolicy bool `json:"supervision_policy"`
@@ -488,6 +490,12 @@ func (n *Node) isRemoteRuntimeSession(session string) bool {
 	return false
 }
 
+func (h *runtimeConn) standingMemory() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.hello.Caps.Assistant && h.hello.Caps.StandingMemory && !h.hello.Caps.RemoteAgent
+}
+
 // supervisionPolicy: the runtime runs assistant conversations and accepts supervision_instructions on its own policy
 // channel (caps.assistant && caps.supervision_policy).
 func (h *runtimeConn) supervisionPolicy() bool {
@@ -845,15 +853,6 @@ func (h *runtimeConn) isClosed(id string) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.closed[id]
-}
-
-func (h *runtimeConn) clearClosed(id string) {
-	if h == nil || id == "" {
-		return
-	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	delete(h.closed, id)
 }
 
 type pendingPlanMode struct {

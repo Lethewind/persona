@@ -449,3 +449,67 @@ func TestConfirmRoundtableAgendaRejectsPausedAndSupersededDrafts(t *testing.T) {
 		t.Fatalf("expected ActiveRunID=%s preserved, got %q", linearPost.Run.ID, grpAfterLinear.ActiveRunID)
 	}
 }
+
+func TestConfirmRoundtableAgendaPersistsTimeoutGuardrailStop(t *testing.T) {
+	ctx := context.Background()
+	eng, g, clock := setupRoundtableGroup(t, 3, 2)
+
+	var stoppedEvents []collabwire.CollabEvent
+	eng.SubscribeEvents(func(ev collabwire.CollabEvent) {
+		if ev.Kind == collabwire.CollabEventKindRunStopped {
+			stoppedEvents = append(stoppedEvents, ev)
+		}
+	})
+
+	draft, err := eng.StartRoundtable(ctx, collabwire.StartRoundtableRequest{
+		GroupID:       g.ID,
+		Topic:         "Expired draft agenda",
+		Agenda:        []string{"Item 1"},
+		AutoConfirm:   false,
+		InitiatedByID: "p_owner",
+	})
+	if err != nil || draft.Status != collabwire.GroupRunStatusQueued {
+		t.Fatalf("StartRoundtable(draft): %+v (%v)", draft, err)
+	}
+
+	// Advance past the run wall-clock deadline before confirming the agenda.
+	clock.Advance(time.Duration(draft.Policy.MaxWallClockMs)*time.Millisecond + time.Second)
+
+	stopped, err := eng.ConfirmRoundtableAgenda(ctx, g.ID, draft.ID, "p_chair", nil)
+	if !errors.Is(err, collab.ErrGuardrailTripped) {
+		t.Fatalf("ConfirmRoundtableAgenda expired err = %v, want ErrGuardrailTripped", err)
+	}
+	if stopped.ID != draft.ID || stopped.Status != collabwire.GroupRunStatusStopped || stopped.StopReason != collabwire.RunStopReasonTimeoutGuardrail {
+		t.Fatalf("returned run = %+v, want stopped with timeout_guardrail", stopped)
+	}
+
+	stored, err := eng.GetRun(ctx, draft.ID)
+	if err != nil {
+		t.Fatalf("GetRun: %v", err)
+	}
+	if stored.Status != collabwire.GroupRunStatusStopped || stored.StopReason != collabwire.RunStopReasonTimeoutGuardrail || stored.ActiveTurn != nil {
+		t.Fatalf("persisted run = %+v, want stopped with timeout_guardrail and nil ActiveTurn", stored)
+	}
+
+	grpNow, err := eng.GetGroup(ctx, g.ID)
+	if err != nil {
+		t.Fatalf("GetGroup: %v", err)
+	}
+	if grpNow.ActiveRunID != "" {
+		t.Fatalf("group.ActiveRunID = %q after timeout guardrail stop, want empty", grpNow.ActiveRunID)
+	}
+	if len(stoppedEvents) != 1 || stoppedEvents[0].RunID != draft.ID {
+		t.Fatalf("expected 1 RunStopped event for %s, got %+v", draft.ID, stoppedEvents)
+	}
+
+	// The group must no longer be wedged: starting a fresh roundtable must succeed.
+	nextRun, err := eng.StartRoundtable(ctx, collabwire.StartRoundtableRequest{
+		GroupID:       g.ID,
+		Topic:         "Fresh roundtable after expired draft",
+		AutoConfirm:   true,
+		InitiatedByID: "p_owner",
+	})
+	if err != nil || nextRun.Status != collabwire.GroupRunStatusRunning || nextRun.ActiveTurn == nil {
+		t.Fatalf("StartRoundtable after expired draft failed: %+v (%v)", nextRun, err)
+	}
+}

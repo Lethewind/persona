@@ -1,0 +1,297 @@
+{
+  "id": "machine.ID",
+  "manager": "machine.Manager",
+  "name": "machine.Name",
+  "kind": "machine.Kind",
+  "icon": "machine.Icon",
+  "ssh_host": "machine.SSHHost",
+  "online": true,
+  "error": "machine.Error",
+  "error_code": "machine.ErrorCode",
+  "trust": "machine.Trust",
+  "hostname": "machine.Hostname",
+  "os": "machine.OS",
+  "arch": "machine.Arch",
+  "home": "machine.Home",
+  "herdr_version": "machine.HerdrVersion",
+  "claude_version": "machine.ClaudeVersion",
+  "last_seen": "2026-11-28T16:13:16Z",
+  "node_version": "machine.NodeVersion",
+  "node_mismatch": true,
+  "node_pinned": true,
+  "node_protocol": 20,
+  "node_incompatible": "machine.NodeIncompatible",
+  "session_image_preview": true,
+  "session_clear": "machine.SessionClear",
+  "deploying": true,
+  "deploy_error": "machine.DeployError",
+  "can_deploy": true,
+  "deploy_source": "machine.DeploySource",
+  "deploy_reason": "machine.DeployReason",
+  "update_managed_by": "machine.UpdateManagedBy",
+  "deploy_no_package": true,
+  "deploy_phase": "machine.DeployPhase",
+  "link_switch": {
+    "available": true,
+    "reason": "machine.LinkSwitch.Reason",
+    "phase": "machine.LinkSwitch.Phase",
+    "error": "machine.LinkSwitch.Error",
+    "rollback_unconfirmed": true,
+    "at": "2026-11-28T16:13:21Z"
+  },
+  "system": {
+    "os": "machine.System.OS",
+    "distro": "machine.System.Distro",
+    "like": "machine.System.Like",
+    "name": "machine.System.Name",
+    "version": "machine.System.Version",
+    "build": "machine.System.Build",
+    "kernel": "machine.System.Kernel",
+    "arch": "machine.System.Arch",
+    "model": "machine.System.Model",
+    "cpu": "machine.System.CPU",
+    "cores": 20,
+    "memory": 21,
+    "boot_time": 23,
+    "timezone": "machine.System.Timezone"
+  },
+  "link": {
+    "version": "machine.Link.Version",
+    "address": "machine.Link.Address",
+    "since": "2026-11-28T16:13:18Z"
+  },
+  "transport": "machine.Transport",
+  "tailcat": true,
+  "tailcat_path": "machine.TailcatPath",
+  "engine": "machine.Engine",
+  "engines": [
+    {
+      "id": "machine.Engines[0].ID",
+      "name": "machine.Engines[0].Name",
+      "available": true,
+      "version": "machine.Engines[0].Version",
+      "note": "machine.Engines[0].Note",
+      "state": "machine.Engines[0].State"
+    }
+  ],
+  "engine_hosts": [
+    "machine.EngineHosts[0]"
+  ],
+  "engine_default": "machine.EngineDefault",
+  "engine_suggested": {
+    "hosts": [
+      "machine.EngineSuggested.Hosts[0]"
+    ],
+    "default": "machine.EngineSuggested.Default"
+  },
+  "engine_sets_unsupported": true,
+  "desktop": {
+    "vnc": true,
+    "port": 20,
+    "version": "machine.Desktop.Version",
+    "security_types": [
+      32
+    ],
+    "checked": "2026-11-28T16:13:23Z"
+  },
+  "computer": {
+    "enabled": true,
+    "installed": true,
+    "version": "machine.Computer.Version",
+    "daemon": true,
+    "accessibility": "machine.Computer.Accessibility",
+    "screen_recording": "machine.Computer.ScreenRecording",
+    "desktop": "machine.Computer.Desktop",
+    "screen_sharing": true,
+    "displays": [
+      {
+        "id": 31,
+        "x": 30,
+        "y": 30,
+        "width": 34,
+        "height": 35,
+        "main": true,
+        "scale": 34.5
+      }
+    ],
+    "no_auto_lock": true,
+    "screen_x264": true,
+    "backend": "machine.Computer.Backend",
+    "chatgpt": true,
+    "ready": true,
+    "note": "machine.Computer.Note",
+    "checked": "2026-11-28T16:13:24Z",
+    "job": {
+      "kind": "machine.Computer.Job.Kind",
+      "state": "machine.Computer.Job.State",
+      "step": "machine.Computer.Job.Step",
+      "error": "machine.Computer.Job.Error",
+      "code": "machine.Computer.Job.Code",
+      "device": "machine.Computer.Job.Device",
+      "started": "2026-11-28T16:13:28Z"
+    },
+    "screen_video": {
+      "version": 36,
+      "codecs": [
+        "machine.Computer.ScreenVideo.Codecs[0]"
+      ],
+      "permission": "machine.Computer.ScreenVideo.Permission",
+      "asked": true,
+      "x264": "machine.Computer.ScreenVideo.X264"
+    },
+    "screen_input": {
+      "version": 36,
+      "permission": "machine.Computer.ScreenInput.Permission",
+      "asked": true
+    },
+    "phone_screen": {
+      "version": 36,
+      "permission": "machine.Computer.PhoneScreen.Permission"
+    }
+  },
+  "browser": {
+    "enabled": true,
+    "installed": true,
+    "version": "machine.Browser.Version",
+    "set_up": true,
+    "imported": true,
+    "analytics": "machine.Browser.Analytics",
+    "ready": true,
+    "note": "machine.Browser.Note",
+    "screen_sharing": true,
+    "displays": [
+      {
+        "id": 30,
+        "x": 29,
+        "y": 29,
+        "width": 33,
+        "height": 34,
+        "main": true,
+        "scale": 33.5
+      }
+    ],
+    "job": {
+      "kind": "machine.Browser.Job.Kind",
+      "state": "machine.Browser.Job.State",
+      "step": "machine.Browser.Job.Step",
+      "error": "machine.Browser.Job.Error",
+      "code": "machine.Browser.Job.Code",
+      "device": "machine.Browser.Job.Device",
+      "started": "2026-11-28T16:13:27Z"
+    },
+    "checked": "2026-11-28T16:13:23Z",
+    "screen_video": {
+      "version": 35,
+      "codecs": [
+        "machine.Browser.ScreenVideo.Codecs[0]"
+      ],
+      "permission": "machine.Browser.ScreenVideo.Permission",
+      "asked": true,
+      "x264": "machine.Browser.ScreenVideo.X264"
+    },
+    "screen_input": {
+      "version": 35,
+      "permission": "machine.Browser.ScreenInput.Permission",
+      "asked": true
+    },
+    "phone_screen": {
+      "version": 35,
+      "permission": "machine.Browser.PhoneScreen.Permission"
+    }
+  },
+  "iphone": {
+    "enabled": true,
+    "installed": true,
+    "version": "machine.IPhone.Version",
+    "devices": [
+      {
+        "id": "machine.IPhone.Devices[0].ID",
+        "name": "machine.IPhone.Devices[0].Name",
+        "product_type": "machine.IPhone.Devices[0].ProductType",
+        "ios": "machine.IPhone.Devices[0].IOS",
+        "paired": true,
+        "usb": true,
+        "state": "machine.IPhone.Devices[0].State",
+        "transport": "machine.IPhone.Devices[0].Transport",
+        "connected": true,
+        "locked": true,
+        "capabilities": {
+          "machine.IPhone.Devices[0].Capabilities.key": true
+        },
+        "ready": true,
+        "note": "machine.IPhone.Devices[0].Note",
+        "code": "machine.IPhone.Devices[0].Code",
+        "developer_mode": true,
+        "auto_prepare": true,
+        "allowed": true
+      }
+    ],
+    "note": "machine.IPhone.Note",
+    "code": "machine.IPhone.Code",
+    "ddi_present": true,
+    "checked": "2026-11-28T16:13:22Z",
+    "job": {
+      "kind": "machine.IPhone.Job.Kind",
+      "state": "machine.IPhone.Job.State",
+      "step": "machine.IPhone.Job.Step",
+      "error": "machine.IPhone.Job.Error",
+      "code": "machine.IPhone.Job.Code",
+      "device": "machine.IPhone.Job.Device",
+      "started": "2026-11-28T16:13:26Z"
+    }
+  },
+  "clipboard": {
+    "supported": true,
+    "enabled": true,
+    "reason": "machine.Clipboard.Reason",
+    "reason_code": "machine.Clipboard.ReasonCode"
+  },
+  "file_transfer": {
+    "enabled": true,
+    "inbox": "machine.FileTransfer.Inbox"
+  },
+  "orca_chat_starts": "machine.OrcaChatStarts",
+  "claude_plugin": {
+    "state": "machine.ClaudePlugin.State",
+    "auto": true,
+    "bundled": "machine.ClaudePlugin.Bundled",
+    "version": "machine.ClaudePlugin.Version",
+    "claude_version": "machine.ClaudePlugin.ClaudeVersion",
+    "config_dirs": [
+      {
+        "path": "machine.ClaudePlugin.ConfigDirs[0].Path",
+        "state": "machine.ClaudePlugin.ConfigDirs[0].State",
+        "version": "machine.ClaudePlugin.ConfigDirs[0].Version",
+        "opted_out": "machine.ClaudePlugin.ConfigDirs[0].OptedOut",
+        "error": "machine.ClaudePlugin.ConfigDirs[0].Error"
+      }
+    ],
+    "changed": true,
+    "error": "machine.ClaudePlugin.Error",
+    "checked_at": "2026-11-28T16:13:30Z",
+    "next_check": "2026-11-28T16:13:30Z"
+  },
+  "node_instance": {
+    "id": "machine.NodeInstance.ID",
+    "pid": 24,
+    "started_at": "2026-11-28T16:13:30Z"
+  },
+  "legacy_runners": 21,
+  "hub_id": "machine.HubID",
+  "hub_name": "machine.HubName",
+  "machine_uid": "machine.MachineUID",
+  "route": {
+    "via": "machine.Route.Via",
+    "hops": 18,
+    "rtt_ms": 19
+  },
+  "paths": [
+    {
+      "via": "machine.Paths[0].Via",
+      "hub_id": "machine.Paths[0].HubID",
+      "ok": true,
+      "rtt_ms": 22,
+      "active": true
+    }
+  ]
+}

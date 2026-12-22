@@ -42,6 +42,43 @@ func TestFingerprintEscapesLikeJavaScript(t *testing.T) {
 	}
 }
 
+func TestFingerprintPreservesLiteralLineSeparatorEscapesAndControlShorts(t *testing.T) {
+	cases := []struct {
+		name  string
+		input string
+		jsLit string // exact output of JavaScript JSON.stringify(input)
+	}{
+		{
+			name:  "literal-u2028-u2029",
+			input: `str.replace(/\u2028|\u2029/g, "")`,
+			jsLit: `"str.replace(/\\u2028|\\u2029/g, \"\")"`,
+		},
+		{
+			name:  "backslash-plus-raw-and-double-backslash-literal",
+			input: "\\\u2028\\\\u2028",
+			jsLit: `"\\` + "\u2028" + `\\\\u2028"`,
+		},
+		{
+			name:  "backspace-formfeed-and-controls",
+			input: "\b\f\n\r\t\x00\x01\x1f\x7f\"\\<>&\u2028\u2029",
+			jsLit: `"\b\f\n\r\t\u0000\u0001\u001f` + "\x7f" + `\"\\<>&` + "\u2028\u2029" + `"`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := orcart.Fingerprint("agentSession.send", "s", map[string]any{"t": tc.input})
+			if err != nil {
+				t.Fatal(err)
+			}
+			canonical := `{"fields":{"t":` + tc.jsLit + `},"method":"agentSession.send","sessionId":"s"}`
+			sum := sha256.Sum256([]byte(canonical))
+			if want := hex.EncodeToString(sum[:]); got != want {
+				t.Errorf("Fingerprint(%q) = %s, want %s (canonical %s)", tc.input, got, want, canonical)
+			}
+		})
+	}
+}
+
 func TestOperationID(t *testing.T) {
 	at := time.UnixMilli(1793850000000)
 	re := regexp.MustCompile(`^\d{13}-[0-9a-f]{32}$`)

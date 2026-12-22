@@ -1,0 +1,39 @@
+{
+  "manifest_version": 1,
+  "id": "deploy-release-file",
+  "name": "Release Manifest Deployment Verifier",
+  "description": "Reference read-only deployment verifier that reads a local JSON release ledger file to check deployed commits.",
+  "version": "0.1.0",
+  "engines": {
+    "extension_protocol": 1
+  },
+  "runtime": {
+    "command": {
+      "linux-amd64": "bin/deploy-release-file-linux-amd64",
+      "linux-arm64": "bin/deploy-release-file-linux-arm64",
+      "darwin-amd64": "bin/deploy-release-file-darwin-amd64",
+      "darwin-arm64": "bin/deploy-release-file-darwin-arm64"
+    },
+    "rpc": "stdio"
+  },
+  "activation_events": ["on_call"],
+  "configuration": {
+    "type": "object",
+    "properties": {
+      "ledger_path": {
+        "type": "string",
+        "title": "Release ledger JSON file path"
+      }
+    }
+  },
+  "contributes": {
+    "deployment_verifiers": [
+      {
+        "id": "release-file",
+        "name": "Release Manifest File",
+        "environments": ["prod", "canary"],
+        "hosts": ["gitlab.com"]
+      }
+    ]
+  }
+}

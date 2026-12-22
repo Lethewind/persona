@@ -230,12 +230,12 @@ func TestFailureNoticeConfirmsPreDispatchFailureOnce(t *testing.T) {
 	want := i18n.T(i18n.En, "assistant-schedule.run_failed", i18n.Args{"name": "Patrol"})
 	n := 0
 	for _, p := range f.pushed() {
-		if p.Title == want {
+		if p.Title == want && !p.Asked && strings.HasPrefix(p.RelatedKey, "schedule:p:") {
 			n++
 		}
 	}
 	if n != 1 {
-		t.Fatalf("confirmed pre-dispatch failures were told %d times, want 1: %+v", n, f.pushed())
+		t.Fatalf("wanted one keyed routine push for the pre-dispatch failure, got %d: %+v", n, f.pushed())
 	}
 }
 

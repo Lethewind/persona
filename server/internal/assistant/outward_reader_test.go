@@ -78,7 +78,7 @@ func TestOutwardConversationsReadNoPrivateProfile(t *testing.T) {
 	}
 
 	// A conversation not noted yet while a start is under way on its machine might be one: it reads less.
-	done := s.beginAssistantStart("mac")
+	done := s.beginAssistantStartSpace("mac", "", "")
 	if get, _ := read("starting"); strings.Contains(get, "too slow to answer") {
 		t.Errorf("a conversation starting read a view:\n%s", get)
 	}

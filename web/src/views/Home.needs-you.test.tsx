@@ -278,3 +278,27 @@ describe("Home cross-direction needs_user decisions", () => {
     }
   });
 });
+
+it.each([
+  [false, "Choose a topic", "Choose a topic"],
+  [false, "  ", undefined],
+  [false, "Open /private/log", undefined],
+  [true, undefined, undefined],
+] as const)("routes an uncarded wait by terminal access (%s, %s)", async (terminal, reason, shown) => {
+  await loadPages();
+  fake.sessions = [{ machine_id: "mac", session_id: "s1", status: "blocked", state: "needs_you", title: "Review",
+    cwd: "", attention_reason: reason, capabilities: { read: true, send: true, terminal } }];
+  try {
+    const html = renderToStaticMarkup(<Home onToggleSidebar={() => {}} />);
+    expect(html).toContain(`/s/mac/s1?view=${terminal ? "term" : "chat"}`);
+    expect(html).toContain(terminal ? t("overview-morning.open_terminal") : t("overview-morning.open_session"));
+    if (terminal) expect(html).toContain(t("lib-state-labels.terminal_dialog"));
+    else {
+      expect(html).not.toContain(t("lib-state-labels.terminal_dialog"));
+      expect(html).not.toContain("Open /private/log");
+      if (shown) expect(html).toContain(shown);
+    }
+  } finally {
+    fake.sessions = [];
+  }
+});

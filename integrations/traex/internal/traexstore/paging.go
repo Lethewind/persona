@@ -65,7 +65,7 @@ func PageItems(items []runtimesdk.SessionItem, p PageParams) Page {
 // is dense and monotonic (seq starts at 1), but the boundary comparisons are
 // written against item seq values so a shared-seq group is never split.
 func pageItems(all []runtimesdk.SessionItem, p PageParams) Page {
-	n := int64(len(all))
+	n := tipSeq(all)
 
 	// 1) Explicit inclusive range wins.
 	if p.ThroughSeq > 0 {
@@ -86,6 +86,16 @@ func pageItems(all []runtimesdk.SessionItem, p PageParams) Page {
 	return pageBackward(base, p.BeforeSeq, p.Turns, p.Limit, n)
 }
 
+func tipSeq(all []runtimesdk.SessionItem) int64 {
+	var tip int64
+	for _, it := range all {
+		if it.Seq > tip {
+			tip = it.Seq
+		}
+	}
+	return tip
+}
+
 func pageRange(all []runtimesdk.SessionItem, from, through, n int64) Page {
 	lo := from
 	if lo <= 0 {
@@ -94,9 +104,14 @@ func pageRange(all []runtimesdk.SessionItem, from, through, n int64) Page {
 	// Select the inclusive span by scanning; never size a slice from
 	// hi-lo+1, which is negative when a stale/rewritten cursor asks for a
 	// span past the tip or inverted (from > through).
+	hasMore := false
 	rng := make([]runtimesdk.SessionItem, 0, len(all))
 	for _, it := range all {
-		if it.Seq >= lo && it.Seq <= through {
+		if it.Seq < lo {
+			hasMore = true
+			continue
+		}
+		if it.Seq <= through {
 			rng = append(rng, it)
 		}
 	}
@@ -131,8 +146,8 @@ func pageRange(all []runtimesdk.SessionItem, from, through, n int64) Page {
 		ToSeq:     to,
 		FromSeq:   fromSpan,
 		More:      more,
-		HasMore:   lo > 1,
-		MoreAfter: through < n,
+		HasMore:   hasMore,
+		MoreAfter: to < n,
 	}
 }
 
@@ -214,12 +229,17 @@ func pageBackward(base []runtimesdk.SessionItem, beforeSeq int64, turns, limit i
 		start = minStart
 		for i := m - 1; i >= minStart; i-- {
 			it := base[i]
+			// A multi-part user turn (e.g. text + image at the same seq) counts
+			// once, matching runtime-sdk/lib/items.js page().
+			if isUserMessageItem(it) && i > 0 && isUserMessageItem(base[i-1]) && base[i-1].Seq == it.Seq {
+				continue
+			}
 			// Anchor fallback records the newest ANY user text/image row, taken
 			// before the isPagePrompt filter: a window that holds only automatic
 			// supervision/wake/scheduled records (or whose real question lies
 			// past the item cap) still reaches the fallback. Mirrors the
 			// lastUser assignment in runtime-sdk/lib/items.js page().
-			if it.Role == "user" && (it.Kind == "text" || it.Kind == "image" || it.Kind == "") {
+			if isUserMessageItem(it) {
 				if lastUser < 0 {
 					lastUser = i
 				}
@@ -285,6 +305,10 @@ func filterBefore(all []runtimesdk.SessionItem, before int64) []runtimesdk.Sessi
 		}
 	}
 	return out
+}
+
+func isUserMessageItem(it runtimesdk.SessionItem) bool {
+	return it.Role == "user" && (it.Kind == "text" || it.Kind == "image" || it.Kind == "")
 }
 
 // isPagePrompt reports whether an item starts a real user turn for the turns

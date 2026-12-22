@@ -111,7 +111,8 @@ nonisolated final class VoiceUplink: @unchecked Sendable {
     private var levelsOff = false
     private var barge = VoiceBargeIn()
     private var bargeArmedFlag = false
-    private var bargeSink: (@Sendable () -> Void)?
+    private var bargeSink: (@Sendable (Int) -> Void)?
+    private var bargeEpoch = 0
 
     /// What is sent at a time when held audio goes out: a tenth of a second.
     static let chunkSeconds = 0.1
@@ -136,7 +137,22 @@ nonisolated final class VoiceUplink: @unchecked Sendable {
 
     var isMuted: Bool {
         get { lock.withLock { mutedFlag } }
-        set { lock.withLock { mutedFlag = newValue } }
+        set {
+            lock.withLock {
+                guard mutedFlag != newValue else { return }
+                mutedFlag = newValue
+                levelSum = 0
+                levelCount = 0
+                resetBarge()
+                // Mute speech still waiting for ready, even if we unmute before it arrives.
+                // Keep each piece's duration and rate for the normal reconnect replay.
+                if newValue {
+                    for i in held.indices {
+                        held[i].pcm = VoicePCM.silence(bytes: held[i].pcm.count)
+                    }
+                }
+            }
+        }
     }
 
     /// Whether pushes go out right now (false: held, or closed).
@@ -172,22 +188,32 @@ nonisolated final class VoiceUplink: @unchecked Sendable {
             lock.withLock {
                 guard bargeArmedFlag != newValue else { return }
                 bargeArmedFlag = newValue
-                barge.reset()
+                resetBarge()
             }
         }
     }
 
+    // Invalidate a cut already queued on the main actor as well as the stretch in progress.
+    private func resetBarge() {
+        bargeEpoch += 1
+        barge.reset()
+    }
+
+    func acceptsBargeIn(_ epoch: Int) -> Bool {
+        lock.withLock { !closed && !mutedFlag && bargeArmedFlag && bargeEpoch == epoch }
+    }
+
     /// Called, on the audio thread, when the user has talked over the voice long enough while barge-in is armed
     /// (`VoiceBargeIn`).
-    func onBargeIn(_ sink: @escaping @Sendable () -> Void) {
+    func onBargeIn(_ sink: @escaping @Sendable (Int) -> Void) {
         lock.withLock { bargeSink = sink }
     }
 
     /// One buffer from the microphone, PCM16 at `rate`. Any thread.
     func push(_ pcm: Data, rate: Int) {
         guard !pcm.isEmpty, rate > 0 else { return }
-        let (level, cut): (Float?, Bool) = lock.withLock {
-            guard !closed else { return (nil, false) }
+        let (level, cut): (Float?, Int?) = lock.withLock {
+            guard !closed else { return (nil, nil) }
             let squares = VoicePCM.sumOfSquares(pcm)
             let count = pcm.count / 2
             if !levelsOff {
@@ -196,7 +222,7 @@ nonisolated final class VoiceUplink: @unchecked Sendable {
             }
             // The level the orb gets, per buffer, for local barge-in (#33179): nothing while muted.
             let rms = mutedFlag || count == 0 ? 0 : min(1, (squares / Float(count)).squareRoot())
-            let cutIn = barge.push(rms: rms, seconds: Double(count) / Double(rate), armed: bargeArmedFlag && !mutedFlag)
+            let cutIn = barge.push(rms: rms, seconds: Double(count) / Double(rate), armed: bargeArmedFlag && !mutedFlag) ? bargeEpoch : nil
             let out = mutedFlag ? VoicePCM.silence(bytes: pcm.count) : pcm
             if gated {
                 // Outside a span, or while the socket is away, the audio goes nowhere: never held for later.
@@ -213,7 +239,7 @@ nonisolated final class VoiceUplink: @unchecked Sendable {
             return (value, cutIn)
         }
         if let level { lock.withLock { levelSink }?(level) }
-        if cut { lock.withLock { bargeSink }?() }
+        if let cut { lock.withLock { bargeSink }?(cut) }
     }
 
     /// Sends what is held (at `rate`), then everything pushed from now on, through `send`.
@@ -248,6 +274,9 @@ nonisolated final class VoiceUplink: @unchecked Sendable {
         lock.withLock {
             sink = nil
             sinkRate = 0
+            // New playback must arm barge-in again, with no speech from the old socket.
+            bargeArmedFlag = false
+            resetBarge()
             // A span is the socket's: one that went away took it along.
             talking = false
         }
@@ -298,6 +327,8 @@ nonisolated struct VoiceBargeIn {
     static let floorSeconds = 6
     static let minimum = 0.3
     static let gap = 0.12
+    // Summing per-buffer seconds can put six 20 ms buffers just above 120 ms.
+    private static let tolerance = 1e-9
 
     private var voiced = 0.0
     private var silent = 0.0
@@ -317,9 +348,9 @@ nonisolated struct VoiceBargeIn {
             silent = 0
         } else if voiced > 0 {
             silent += seconds
-            if silent > Self.gap { reset() }
+            if silent > Self.gap + Self.tolerance { reset() }
         }
-        guard voiced >= Self.minimum - 1e-9 else { return false }
+        guard voiced >= Self.minimum - Self.tolerance else { return false }
         reset()
         return true
     }

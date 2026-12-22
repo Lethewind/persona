@@ -216,6 +216,10 @@ func provenanceHistoryCmd(ctx context.Context, prefix string, args []string, out
 	fmt.Fprintf(out, "Artifact: %s  guard=%s  versions=%d\n",
 		clitext.Inert(string(res.ArtifactID)), clitext.Inert(string(res.GuardMode)), len(res.Versions))
 	for _, v := range res.Versions {
+		machine := ""
+		if v.MachineID != "" {
+			machine = " machine=" + clitext.Inert(string(v.MachineID))
+		}
 		restored := ""
 		if v.RestoredFromVersion > 0 {
 			restored = fmt.Sprintf(" restored_from=v%d", v.RestoredFromVersion)
@@ -224,13 +228,14 @@ func provenanceHistoryCmd(ctx context.Context, prefix string, args []string, out
 		if v.Note != "" {
 			note = " note=" + clitext.Inert(v.Note)
 		}
-		fmt.Fprintf(out, "  v%-4d %s %-15s pinned=%-5v author=%-12s %s%s%s\n",
+		fmt.Fprintf(out, "  v%-4d %s %-15s pinned=%-5v author=%-12s %s%s%s%s\n",
 			v.Version,
 			v.CreatedAt.UTC().Format(time.RFC3339),
 			clitext.Inert(string(v.Source)),
 			v.PinnedOwner,
 			clitext.Inert(v.Author),
 			clitext.Inert(shortDigest(v.ContentDigest)),
+			machine,
 			restored,
 			note,
 		)

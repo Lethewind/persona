@@ -1,3 +1,5 @@
+//go:build !node_shard || node_codex
+
 package node
 
 import (
@@ -11,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/node/codexapptest"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -107,61 +108,6 @@ func TestCodexHistoryAsksUnknownWithoutReadableMetadata(test *testing.T) {
 	pass := newCodexListPass()
 	pass.stats[path] = codexStat{err: os.ErrPermission}
 	check("failed stat", node.sessionListIn(context.Background(), false, pass))
-}
-
-const (
-	appChat     = "019a0000-0000-7000-8000-000000000001" // in a project; its rollout is gone
-	appOld      = "019a0000-0000-7000-8000-000000000002" // without a project; its rollout is older than two weeks
-	appDeleted  = "019a0000-0000-7000-8000-000000000003" // still in the sidebar's list, deleted from the database
-	appArchived = "019a0000-0000-7000-8000-000000000004"
-	appExec     = "019a0000-0000-7000-8000-000000000005" // in the database, not in the sidebar
-	appMigrated = "019a0000-0000-7000-8000-000000000006" // in the database only: the migrated App writes no legacy keys
-)
-
-const codexAppSchema = `CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT NOT NULL, created_at INTEGER NOT NULL,
-	updated_at INTEGER NOT NULL, source TEXT NOT NULL, cwd TEXT NOT NULL, title TEXT NOT NULL,
-	archived INTEGER NOT NULL DEFAULT 0, updated_at_ms INTEGER, name TEXT, originator TEXT);`
-
-// writeCodexApp writes the App's sidebar (appChat in project Alpha at project; appOld, appDeleted and appArchived without
-// one) and runs sql against its state database in home.
-func writeCodexApp(t *testing.T, home, project, sql string) {
-	t.Helper()
-	state := fmt.Sprintf(`{"projectless-thread-ids": [%q, %q, %q, "not-an-id"],
-		"thread-project-assignments": {%q: {"projectKind": "local", "projectId": "p1"}},
-		"local-projects": {"p1": {"name": "Alpha", "rootPaths": [%q]}}}`, appOld, appDeleted, appArchived, appChat, project)
-	if err := os.MkdirAll(home, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(home, ".codex-global-state.json"), []byte(state), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	sqliteWrite(t, filepath.Join(home, "state_5.sqlite"), sql)
-	codexAppDBs.Lock()
-	clear(codexAppDBs.byHome) // read the database again now, not after codexAppDBRefresh (under any spelling of home)
-	codexAppDBs.Unlock()
-}
-
-func codexAppRow(id, rollout, cwd, name string, updated time.Time, archived int, originator ...string) string {
-	q := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
-	o := "Codex Desktop"
-	if len(originator) > 0 {
-		o = originator[0]
-	}
-	return fmt.Sprintf("INSERT INTO threads VALUES (%s, %s, 0, %d, 'vscode', %s, 'auto title', %d, %d, %s, %s);",
-		q(id), q(rollout), updated.Unix(), q(cwd), archived, updated.UnixMilli(), q(name), q(o))
-}
-
-// writeAppRollout writes a Codex App rollout (originator Codex Desktop) under home, last written at written.
-func writeAppRollout(t *testing.T, home, id, cwd string, written time.Time) string {
-	return codexapptest.WriteAppRollout(t, home, id, cwd, written)
-}
-
-func rowsByThread(rows []proto.Session) map[string]proto.Session {
-	out := map[string]proto.Session{}
-	for _, s := range rows {
-		out[s.SourceThreadID] = s
-	}
-	return out
 }
 
 // The App's sidebar lists chats whose rollout it deleted after moving their history into its database, and chats whose

@@ -172,13 +172,10 @@ func (n *Node) runtimeStartOn(ctx context.Context, h *runtimeConn, p runtimeStar
 		params["defer_mcp"] = true
 	}
 	if h.agent() == agyAgent {
-		if err := p.Orchestrator.Validate(); err != nil {
-			return nil, nil, refusal("invalid_orchestrator_model", err.Error(), nil)
+		if err := runtimeextras.ValidateRuntimeOrchestratorModel(p.Model, p.Orchestrator, refusal); err != nil {
+			return nil, nil, err
 		}
 		if orch := p.Orchestrator.Normalized(); orch != nil {
-			if p.Model != "" && !proto.IsOrchestratorModelID(p.Model) {
-				return nil, nil, refusal("orchestrator_requires_orchestrator_model", "Orchestrator planner and executor settings require an Orchestrator model", nil)
-			}
 			params["orchestrator"] = orch
 		}
 		if err := n.applyAgySessionParams(ctx, h, "", p.Launcher, params, p.EnforceReadonly, true); err != nil {
@@ -240,7 +237,7 @@ func (n *Node) runtimeStartOn(ctx context.Context, h *runtimeConn, p runtimeStar
 			n.ttft.disarmOwned(n.runtimeTrackKey(h, startGen, p.SessionID), h.serial, startGen, sentAt)
 		}
 		n.logf("runtime %s session.start failed (reason=%s)", h.id(), creationFailureReason(err))
-		return nil, nil, runtimeextras.NormalizeAgyAuthError(h.agent() == agyAgent, err, cmp.Or(p.Launcher, agyAgent))
+		return nil, nil, runtimeextras.NormalizeAgyPreExecError(h.agent() == agyAgent, err, cmp.Or(p.Launcher, agyAgent))
 	}
 	var s proto.Session
 	var row struct {

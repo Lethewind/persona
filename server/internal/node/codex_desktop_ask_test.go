@@ -1,3 +1,5 @@
+//go:build !node_shard || node_codex
+
 package node
 
 import (
@@ -192,8 +194,6 @@ func TestCodexOlderInventoryCannotHideNewerQuestion(t *testing.T) {
 		t.Fatal("late partial scan replaced healthy inventory")
 	}
 }
-
-const codexHooksReviewScreen = "  Hooks need review\n  8 hooks are new or changed.\n  Hooks can run outside the sandbox after you trust them.\n\n› 1. Review hooks\n  2. Trust all and continue\n  3. Continue without trusting (hooks won't run)\n\n  enter confirm · esc skip\n"
 
 func TestRestingHerdrCodexHooksReviewIsBlocked(t *testing.T) {
 	n, f, _ := codexNode(t, proto.StatusIdle)

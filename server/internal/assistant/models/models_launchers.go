@@ -258,8 +258,9 @@ type SettingsMemoKey struct{}
 // settingsMemo is what one read-only request has read of the settings, by key: Settings › Model configuration
 // resolves every purpose against the same provider list and records, which would otherwise be read again for each.
 type settingsMemo struct {
-	mu   sync.Mutex
-	vals map[string]memoVal
+	mu      sync.Mutex
+	vals    map[string]memoVal
+	managed *managedLaunchersSnapshot
 }
 
 type memoVal struct {
@@ -316,19 +317,11 @@ func (c *Component) StoredLaunchersKnown(ctx context.Context) ([]StoredLauncher,
 	if list, ok := ctx.Value(ManagedSnapshotKey{}).([]StoredLauncher); ok {
 		return list, true
 	}
-	st := c.host.Store()
-	if st == nil {
-		return nil, true // no database configured: no managed launchers, as before
+	if c == nil || c.host == nil {
+		return nil, true
 	}
-	var list []StoredLauncher
-	if _, err := MemoSetting(ctx, st, LaunchersManagedKey, &list); err != nil {
-		return nil, false
-	}
-	catalog, ok := c.channelCatalog(ctx)
-	if !ok {
-		return list, false
-	}
-	return WithChannelAliases(list, catalog, c.RuntimeCaps(ctx)), true
+	view, known := c.managedLaunchersView(ctx)
+	return slices.Clone(view.list), known
 }
 
 var errManagedLaunchersRead = errors.New("managed provider configuration unavailable")
@@ -395,5 +388,9 @@ func (c *Component) PutSetting(ctx context.Context, key string, v any) error {
 	if st == nil {
 		return errors.New("no database")
 	}
-	return st.PutSetting(ctx, key, v)
+	if err := st.PutSetting(ctx, key, v); err != nil {
+		return err
+	}
+	c.onSettingWritten(key)
+	return nil
 }

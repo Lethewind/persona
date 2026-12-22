@@ -1,0 +1,78 @@
+{
+  "manifest_version": 1,
+  "id": "voice",
+  "name": "实时语音",
+  "version": "1.1.7",
+  "publisher": "nwverse",
+  "icon": "assets/icon.png",
+  "description": "在 App 里和 Persona 实时语音对话，语音来自 GPT-Live 兼容的实时服务。填服务地址和 Key 后打开。",
+  "engines": {"extension_protocol": 1, "persona": ">=202612101205"},
+  "runtime": {"http": true, "command": {
+    "linux-amd64": "bin/voice-linux-amd64",
+    "linux-arm64": "bin/voice-linux-arm64",
+    "darwin-amd64": "bin/voice-darwin-amd64",
+    "darwin-arm64": "bin/voice-darwin-arm64"
+  }},
+  "activation_events": ["on_startup"],
+  "permissions": {
+    "hub": ["kb.read", "agents.read", "agents.control", "machines.read", "assistant.ask", "style.read"],
+    "network": ["config:url:http", "config:tts_url:http", "config:avatar_url:http", "config:avatar_room_url:http"]
+  },
+  "contributes": {
+    "voice": [{"id": "voice", "name": "实时语音"}],
+    "transcription": [{"id": "gpt-live", "name": "GPT-Live"}],
+    "events": [{"id": "runs", "subscribe": ["agent.changed"]}]
+  },
+  "secrets": [
+    {
+      "name": "key",
+      "title": "API Key",
+      "required": true,
+      "description": "作为 Authorization: Bearer 发给上面的服务地址"
+    },
+    {
+      "name": "tts_key",
+      "title": "TTS API Key",
+      "description": "可选 API Key，作为 Authorization: Bearer 发给上面的 TTS 地址"
+    },
+    {
+      "name": "avatar_key",
+      "title": "数字人服务 Key",
+      "description": "可选 Key，只作为 Authorization: Bearer 发给上面的数字人服务"
+    },
+    {
+      "name": "avatar_room_api_key",
+      "title": "LiveKit API Key",
+      "description": "LiveKit 服务器的 API Key。只在本机给每通电话的房间签发进入凭证，从不发出去"
+    },
+    {
+      "name": "avatar_room_api_secret",
+      "title": "LiveKit API Secret",
+      "description": "LiveKit 服务器的 API Secret。只在本机给每通电话的房间签发进入凭证，从不发出去"
+    }
+  ],
+  "configuration": {
+    "type": "object",
+    "properties": {
+      "url": {"type": "string", "format": "uri", "title": "服务地址", "description": "GPT-Live 兼容的会话地址，wss://<主机>/v1/live；ws:// 只用于内网，Key 会明文传输", "pattern": "^wss?://[^/?#\\s]+"},
+      "name": {"type": "string", "title": "名字", "description": "有几个服务时显示在模型名后面", "default": "GPT-Live"},
+      "dialect": {"type": "string", "title": "协议", "oneOf": [{"const": "live", "title": "GPT-Live"}, {"const": "codex", "title": "Codex（gpt-live-1-codex）"}, {"const": "realtime", "title": "OpenAI Realtime（gpt-realtime）"}], "default": "live"},
+      "models": {"type": "array", "title": "模型", "description": "不填时读服务自己的模型列表", "items": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"}, "uniqueItems": true},
+      "default_model": {"type": "string", "title": "默认模型", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"},
+      "input_rate": {"type": "integer", "title": "麦克风采样率", "description": "不填时 GPT-Live 用 16000，Codex 用 24000", "enum": [16000, 24000]},
+      "owner": {"type": "string", "title": "语音里怎么称呼你"},
+      "notes": {"type": "string", "title": "给语音助手的补充说明"},
+      "archive_machine": {"type": "string", "format": "machine", "title": "通话存档到哪台电脑", "description": "这个扩展包还不写通话存档（扩展还不能往电脑上写文件），设置会保留。选一台电脑后，每通电话挂断后两边说的话按先后、带时间写成一份 Markdown 存到那台电脑上；hub 不落盘。不选不存"},
+      "archive_dir": {"type": "string", "title": "存档目录", "description": "这个扩展包还不写通话存档。那台电脑上的目录，~/ 开头或绝对路径；空着是 ~/PersonaCalls", "pattern": "^(~/|/)"},
+      "tts_url": {"type": "string", "format": "uri", "title": "TTS 服务地址", "description": "可选的 OpenAI 兼容流式 TTS 服务地址（http:// 或 https://，基础地址或完整 …/v1/audio/speech）。留空时继续使用实时服务自带的声音", "pattern": "^https?://[^/?#@\\s]+(/[^?#\\s]*)?$"},
+      "tts_model": {"type": "string", "title": "TTS 模型", "description": "发给 TTS 服务的模型名；留空时发送 \"default\"", "maxLength": 128, "pattern": "^\\S+$"},
+      "tts_default_voice": {"type": "string", "title": "TTS 默认音色", "description": "App 未选音色或所选音色不在 TTS 列表里时使用的默认音色 ID", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"},
+      "tts_sample_rate": {"type": "integer", "title": "TTS 采样率", "description": "可选回退 PCM 采样率（8000–48000 Hz），仅在 TTS 响应未带采样率响应头时使用", "minimum": 8000, "maximum": 48000},
+      "avatar_url": {"type": "string", "format": "uri", "title": "数字人服务", "description": "可选的数字人服务地址（http:// 或 https://），通话页上会有一张跟着声音说话的脸。留空就只有声音", "pattern": "^https?://[^/?#@\\s]+(/[^?#\\s]*)?$"},
+      "avatar_dialect": {"type": "string", "title": "数字人服务类型", "description": "通话怎样在这个服务上开始和结束数字人", "oneOf": [{"const": "generic", "title": "LiveKit 数字人（通用）"}], "default": "generic"},
+      "avatar_id": {"type": "string", "title": "数字人形象 ID", "description": "用服务里的哪个形象；留空用它的默认形象", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"},
+      "avatar_room_url": {"type": "string", "format": "uri", "title": "LiveKit 服务器", "description": "通话和数字人见面的 LiveKit 服务器（ws:// 或 wss://）。用云端数字人服务时，它必须能连到这里", "pattern": "^wss?://[^/?#@\\s]+(/[^?#\\s]*)?$"},
+      "avatar_video": {"type": "string", "title": "数字人画面", "description": "向服务要的画面最长边和帧率，例如 720@25（默认）", "pattern": "^[0-9]{3,4}@[0-9]{1,2}$"}
+    }
+  }
+}

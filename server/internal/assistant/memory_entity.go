@@ -31,32 +31,7 @@ const (
 // nonSensitiveExtensionEntries returns the entries from b that conversation session may use and that carry no
 // sensitive category (strictly non-sensitive and known).
 func (s *Service) nonSensitiveExtensionEntries(ctx context.Context, session string, b memoryExtensionBatch, f assembleFor) []memoryExtensionEntry {
-	if len(b.Entries) == 0 {
-		return nil
-	}
-	info := s.memoryExtensionUses(ctx, b.Tagged)
-	var out []memoryExtensionEntry
-	for _, e := range b.Entries {
-		if !f.Scene.Includes(e) {
-			continue
-		}
-		ae := e.Assistant(f.MemoryLang)
-
-		ae.Scope.Executor = memoryapp.MemoryExecutor(ae, f.MemoryCheck, f.MemoryRole)
-		if !f.Scene.Applicable(ae, false, f.MemoryCheck, f.MemoryPlace, f.MemoryMain, f.MemoryRole, f.MemoryNow, f.MemoryTodoClosed) {
-			continue
-		}
-		u := info(ae)
-		if !u.Known || u.Sensitive() {
-			continue
-		}
-		rule := usage(u, entryScene(u, f), extensionGrant{})
-		if rule != usageAllow && rule != usageRelevant {
-			continue
-		}
-		out = append(out, e)
-	}
-	return out
+	return memoryapp.SelectEntities(b.Entries, memoryAssembly(f), s.memoryExtensionUses(ctx, b.Tagged), memoryUsage)
 }
 
 func normalizeMemoryLine(text string) string {
@@ -71,7 +46,7 @@ func (s *Service) standingTurnDedup(ctx context.Context, machine, session string
 	if len(b.Entries) == 0 {
 		return d
 	}
-	f := s.assembleForConversation(ctx, session, assembleStanding)
+	f := s.assembleForConversation(ctx, session, memoryapp.RoleStanding)
 	f.renderStanding = true
 	a := s.assembleExtension(ctx, f, b)
 	_, selected := memoryapp.Standing(a.Entries, f.MemoryLang, b.standingBudget(s.memoryExtensionStandingBytes(ctx)))
@@ -99,7 +74,7 @@ func (s *Service) entityMemorySectionWith(ctx context.Context, machine, session,
 	if !s.canReadPersonalMemory(ctx, machine, session) {
 		return ""
 	}
-	f := s.assembleForConversation(ctx, session, assembleRecall)
+	f := s.assembleForConversation(ctx, session, memoryapp.RoleRecall)
 	f.Scene = f.Scene.WithQuery(query)
 	limit := memoryMainEntityMax
 	if f.Scene.InSpace() {

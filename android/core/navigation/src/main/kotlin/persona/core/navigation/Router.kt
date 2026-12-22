@@ -177,6 +177,9 @@ class Router(
         OverviewRoute, WorkspaceBoardRoute, SidebarScheduleRoute, StarredMessagesRoute, PublishedPagesRoute -> ResolvedRoute(AppTab.Persona, key)
         TodosRoute -> ResolvedRoute(AppTab.Agents, key)
         is TodoDetailRoute -> key.takeIf { it.todoId.isNotBlank() }?.let { ResolvedRoute(AppTab.Agents, it) }
+        is TaskReportRoute -> key.takeIf { it.todoId.isNotBlank() && it.reportId.isNotBlank() }?.let {
+            ResolvedRoute(AppTab.Agents, it)
+        }
         CoreTasksRoute -> ResolvedRoute(AppTab.Persona, key)
         is CoreTaskDetailRoute -> key.takeIf { it.manager.isNotBlank() && it.taskId.isNotBlank() }?.let { ResolvedRoute(AppTab.Persona, it) }
         PersonalTodosRoute -> ResolvedRoute(AppTab.Persona, key)

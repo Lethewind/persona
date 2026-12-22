@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -27,9 +29,11 @@ type ledgerStore struct {
 	failClear, turnsErr, turnsRefuse, reviewErr, outage, down, unreadDown, roundsUnread atomic.Bool
 	cleared, turnsErred, reviewErred, refused, roundsRefused                            atomic.Int32
 
-	mu                         sync.Mutex
-	armed, holding, holdingRun bool
-	entered, letGo             chan struct{}
+	mu                                        sync.Mutex
+	armed, holding, holdingRun, holdIgnoreCtx bool
+	entered, letGo                            chan struct{}
+	postCloseWrites                           atomic.Int32
+	trackPostClose                            atomic.Bool
 }
 
 // holdTurnsAfterReview holds the turn ledger's first write after the next pending review is stored: entered closes as
@@ -48,39 +52,88 @@ func (w *ledgerStore) holdTurnsAfterReview() (entered <-chan struct{}, release f
 func (w *ledgerStore) holdRun() (entered <-chan struct{}, release func()) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.holdingRun, w.entered, w.letGo = true, make(chan struct{}), make(chan struct{})
+	w.holdingRun, w.holdIgnoreCtx, w.entered, w.letGo = true, false, make(chan struct{}), make(chan struct{})
+	letGo := w.letGo
+	var once sync.Once
+	return w.entered, func() { once.Do(func() { close(letGo) }) }
+}
+
+// holdRunUntilRelease holds the next read of a task's run without aborting on ctx.Done(), simulating an in-flight
+// read begun before Close that does not observe cancellation until it returns.
+func (w *ledgerStore) holdRunUntilRelease() (entered <-chan struct{}, release func()) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.holdingRun, w.holdIgnoreCtx, w.entered, w.letGo = true, true, make(chan struct{}), make(chan struct{})
 	letGo := w.letGo
 	var once sync.Once
 	return w.entered, func() { once.Do(func() { close(letGo) }) }
 }
 
 func (w *ledgerStore) Setting(ctx context.Context, key string, out any) (bool, error) {
-	if key == "assistant.task_turns" && w.down.Load() && w.unreadDown.Load() {
-		return false, errors.New("simulated transient database outage reading the turn ledger")
-	}
-	if key == "assistant.task_rounds" && w.roundsUnread.Load() {
-		w.roundsRefused.Add(1)
-		return false, errors.New("simulated transient error reading the round record")
+	if err := w.readFault(key); err != nil {
+		return false, err
 	}
 	return w.DB.Setting(ctx, key, out)
 }
 
+// SettingWithRevision is how the turn ledger is read: it fails as Setting does.
+func (w *ledgerStore) SettingWithRevision(ctx context.Context, key string, out any) (int64, bool, error) {
+	if err := w.readFault(key); err != nil {
+		return 0, false, err
+	}
+	return w.DB.SettingWithRevision(ctx, key, out)
+}
+
+// readFault is the error a read of key fails with, nil when it is read.
+func (w *ledgerStore) readFault(key string) error {
+	if key == "assistant.task_turns" && w.down.Load() && w.unreadDown.Load() {
+		return errors.New("simulated transient database outage reading the turn ledger")
+	}
+	if key == "assistant.task_rounds" && w.roundsUnread.Load() {
+		w.roundsRefused.Add(1)
+		return errors.New("simulated transient error reading the round record")
+	}
+	return nil
+}
+
 func (w *ledgerStore) PutSetting(ctx context.Context, key string, v any) error {
+	if w.trackPostClose.Load() {
+		w.postCloseWrites.Add(1)
+	}
+	_, err := w.write(ctx, key, v, func() (bool, error) { return true, w.DB.PutSetting(ctx, key, v) })
+	return err
+}
+
+// CompareSettingRevision is how the turn ledger is written: it fails and holds as PutSetting does.
+func (w *ledgerStore) CompareSettingRevision(ctx context.Context, key string, rev int64, v any) (int64, bool, error) {
+	if w.trackPostClose.Load() {
+		w.postCloseWrites.Add(1)
+	}
+	var next int64
+	saved, err := w.write(ctx, key, v, func() (saved bool, err error) {
+		next, saved, err = w.DB.CompareSettingRevision(ctx, key, rev, v)
+		return saved, err
+	})
+	return next, saved, err
+}
+
+// write stores v under key through store, the database's own write, unless a fault refuses or holds it first.
+func (w *ledgerStore) write(ctx context.Context, key string, v any, store func() (bool, error)) (bool, error) {
 	raw, _ := json.Marshal(v)
 	if key == db.TodoStagesKey && strings.Contains(string(raw), `"check":{`) && w.outage.CompareAndSwap(true, false) {
 		w.down.Store(true)
 	}
 	if w.down.Load() {
 		w.refused.Add(1)
-		return errors.New("simulated transient database write outage")
+		return false, errors.New("simulated transient database write outage")
 	}
 	if key != "assistant.task_turns" {
-		return w.DB.PutSetting(ctx, key, v)
+		return store()
 	}
 	judged := strings.Contains(string(raw), `"judged":{`)
 	if judged && w.turnsRefuse.CompareAndSwap(true, false) {
 		w.refused.Add(1)
-		return errors.New("simulated transient error: the turn ledger was not stored")
+		return false, errors.New("simulated transient error: the turn ledger was not stored")
 	}
 	w.mu.Lock()
 	hold, entered, letGo := w.holding, w.entered, w.letGo
@@ -91,34 +144,41 @@ func (w *ledgerStore) PutSetting(ctx context.Context, key string, v any) error {
 		select {
 		case <-letGo:
 		case <-ctx.Done():
-			return ctx.Err()
+			return false, ctx.Err()
 		}
 	}
-	err := w.DB.PutSetting(ctx, key, v)
-	if err == nil && judged && w.turnsErr.CompareAndSwap(true, false) {
+	saved, err := store()
+	if err == nil && saved && judged && w.turnsErr.CompareAndSwap(true, false) {
 		w.turnsErred.Add(1)
-		return errors.New("simulated connection reset after the turn ledger was stored")
+		return true, errors.New("simulated connection reset after the turn ledger was stored")
 	}
-	return err
+	return saved, err
 }
 
 func (w *ledgerStore) ReadTodoRun(ctx context.Context, id string) (db.TodoRun, error) {
 	w.mu.Lock()
-	hold, entered, letGo := w.holdingRun, w.entered, w.letGo
-	w.holdingRun = false
+	hold, ignoreCtx, entered, letGo := w.holdingRun, w.holdIgnoreCtx, w.entered, w.letGo
+	w.holdingRun, w.holdIgnoreCtx = false, false
 	w.mu.Unlock()
 	if hold {
 		close(entered)
-		select {
-		case <-letGo:
-		case <-ctx.Done():
-			return db.TodoRun{}, ctx.Err()
+		if ignoreCtx {
+			<-letGo
+		} else {
+			select {
+			case <-letGo:
+			case <-ctx.Done():
+				return db.TodoRun{}, ctx.Err()
+			}
 		}
 	}
 	return w.DB.ReadTodoRun(ctx, id)
 }
 
 func (w *ledgerStore) PutTodoSupervision(ctx context.Context, r db.TodoSupervisionRow) error {
+	if w.trackPostClose.Load() {
+		w.postCloseWrites.Add(1)
+	}
 	if w.down.Load() {
 		w.refused.Add(1)
 		return errors.New("simulated transient database error writing todo_supervision")
@@ -148,6 +208,9 @@ func ledgerTask(t *testing.T, judgeReply string, st func(*db.DB) assistant.Store
 	if err := database.PutSetting(t.Context(), "assistant", map[string]any{"machine_id": "server", "main": "main0001", "done_delay_ms": 1}); err != nil {
 		t.Fatal(err)
 	}
+	// A hub that kept its ledger since before the task: written before the service reads it, as one written behind its
+	// back is another service's (the service's next write of its own is refused, and it reads the ledger again).
+	rr5BackdateLedger(t, database)
 	hub := newRRHub(t, judgeReply)
 	hub.setSessions("server", proto.Session{SessionID: "main0001", MachineID: "server", Assistant: true,
 		Status: proto.StatusIdle, State: proto.StateIdle, Cwd: "/home/u/.persona/assistant"})
@@ -177,7 +240,6 @@ func ledgerTask(t *testing.T, judgeReply string, st func(*db.DB) assistant.Store
 	if code != http.StatusOK || json.Unmarshal(body, &list) != nil || len(list.Todos) != 1 {
 		t.Fatalf("GET /api/v1/todos = %d: %s", code, body)
 	}
-	rr5BackdateLedger(t, database)
 	for _, pid := range peers {
 		if c, b := resumeHTTPJSON(t, s, http.MethodPut, "/api/v1/todos/"+list.Todos[0].ID+"/agents/box/"+pid, nil); c != http.StatusOK {
 			t.Fatalf("PUT peer %s = %d: %s", pid, c, b)
@@ -640,7 +702,7 @@ func TestCloseStopsTheJudgmentBeingMade(t *testing.T) {
 	var st *ledgerStore
 	s, hub, database, todoID := ledgerTask(t, `{"verdict":"done","reason":"round 1 verified"}`,
 		func(d *db.DB) assistant.Store { st = &ledgerStore{DB: d}; return st }, parentID, peerID)
-	entered, release := st.holdRun()
+	entered, release := st.holdRunUntilRelease()
 	defer release()
 	roundEnds(t, s, hub, todoID, parentID, peerID, "closing", false)
 	if !pollUntil(5*time.Second, func() bool {
@@ -652,6 +714,89 @@ func TestCloseStopsTheJudgmentBeingMade(t *testing.T) {
 		}
 	}) {
 		t.Fatal("no judgment began")
+	}
+	callsAtClose := hub.judgeCalls.Load()
+	closed := make(chan struct{})
+	go func() {
+		defer close(closed)
+		s.Close()
+	}()
+	if pollUntil(300*time.Millisecond, func() bool {
+		select {
+		case <-closed:
+			return true
+		default:
+			return false
+		}
+	}) {
+		t.Fatal("the service closed while a judgment of it was being made")
+	}
+	release()
+	<-closed
+	st.trackPostClose.Store(true)
+	if pollUntil(300*time.Millisecond, func() bool {
+		return hub.judgeCalls.Load()-callsAtClose != 0 || st.postCloseWrites.Load() != 0
+	}) {
+		t.Fatalf("the closed service remained active after Close returned: model_calls=%d store_writes=%d",
+			hub.judgeCalls.Load()-callsAtClose, st.postCloseWrites.Load())
+	}
+	st.trackPostClose.Store(false)
+	s = restartOnStore(t, hub, st)
+	if state := readStaleTodo(t, s, todoID).Supervision.State; state == "pending_review" {
+		t.Fatalf("the closed service's judgment asked for its review: state=%q", state)
+	}
+	runSupervisionSweeps(t, s, hub.settleIntegrationHub, 4)
+	ok := runLoopFor(t, s, 4*time.Second, reviewPendingAgain(s, t, todoID))
+	if err := acceptTask(t, s, todoID); !ok || err != nil {
+		cur := readStaleTodo(t, s, todoID)
+		t.Fatalf("the turn was not judged again after the close: state=%q judged=%d accept=%v receipts=%+v",
+			cur.Supervision.State, hub.judgeCalls.Load(), err, readTodoReceipts(t, database, todoID))
+	}
+}
+
+// TestCloseWaitsForTheOwnersResultRelease: the owner sends a deferred result, and the service is closed while the
+// release is being written (held at the turn ledger's write after its pending review). Closing waits for the release,
+// as for a judgment, so nothing of the closed service is written after the next one reads the store; that one finds
+// the review asked for, and its supervisor's next review is written over it.
+func TestCloseWaitsForTheOwnersResultRelease(t *testing.T) {
+	restore := assistant.SetSuperviseTimings(10*time.Millisecond, 50*time.Millisecond, 50*time.Millisecond)
+	t.Cleanup(restore)
+	parentID, peerID := "01a27901-release-parent", "01a27901-release-peer"
+	var st *ledgerStore
+	s, hub, database, todoID := ledgerTask(t, `{"verdict":"done","reason":"verified"}`,
+		func(d *db.DB) assistant.Store { st = &ledgerStore{DB: d}; return st }, parentID, peerID)
+	ctx := t.Context()
+	now := time.Now().UTC()
+	hub.setConnectedAt("box", now)
+	pWork := rr5Codex(parentID, "box", "Codex parent", proto.StatusWorking, proto.StateWorking, now, 11)
+	aWork := rr5Codex(peerID, "box", "Peer", proto.StatusWorking, proto.StateWorking, now, 11)
+	hub.setSessions("box", pWork, aWork)
+	rr5NodeSessions(s, "box", pWork, aWork)
+	s.UserSpoke(ctx, assistant.SessionRef{MachineID: "box", SessionID: parentID}) // the owner spoke: the review waits
+	s.TurnStarted(ctx, assistant.SessionRef{MachineID: "box", SessionID: parentID})
+	endRound(s, hub, parentID, peerID, "release", now)
+	var resultID string
+	if !runLoopFor(t, s, 5*time.Second, func() bool {
+		report, _ := rr5RawTodo(t, s, todoID)["result_report"].(map[string]any)
+		resultID, _ = report["id"].(string)
+		return hub.judgeCalls.Load() >= 1 && resultID != ""
+	}) {
+		t.Fatal("no deferred result to send")
+	}
+	entered, release := st.holdTurnsAfterReview()
+	defer release()
+	if code, body := resumeHTTPJSON(t, s, http.MethodPost, "/api/v1/todos/"+todoID+"/send-result", map[string]any{"result_id": resultID}); code != http.StatusOK && code != http.StatusAccepted {
+		t.Fatalf("POST send-result = %d: %s", code, body)
+	}
+	if !pollUntil(5*time.Second, func() bool {
+		select {
+		case <-entered:
+			return true
+		default:
+			return false
+		}
+	}) {
+		t.Fatal("the release never reached its pending review")
 	}
 	closed := make(chan struct{})
 	go func() {
@@ -666,19 +811,172 @@ func TestCloseStopsTheJudgmentBeingMade(t *testing.T) {
 			return false
 		}
 	}) {
-		t.Fatal("the service closed while a judgment of it was being made")
+		release()
+		t.Fatal("the service closed while the owner's result release was still being written")
 	}
 	release()
 	<-closed
-	s = restartOnStore(t, hub, st)
-	if state := readStaleTodo(t, s, todoID).Supervision.State; state == "pending_review" {
-		t.Fatalf("the closed service's judgment asked for its review: state=%q", state)
+	s = restartOnStore(t, hub, database)
+	if state := readStaleTodo(t, s, todoID).Supervision.State; state != "pending_review" {
+		t.Fatalf("the released review is not what the next service reads: state=%q", state)
 	}
-	runSupervisionSweeps(t, s, hub.settleIntegrationHub, 4)
-	ok := runLoopFor(t, s, 4*time.Second, reviewPendingAgain(s, t, todoID))
-	if err := acceptTask(t, s, todoID); !ok || err != nil {
-		cur := readStaleTodo(t, s, todoID)
-		t.Fatalf("the turn was not judged again after the close: state=%q judged=%d accept=%v receipts=%+v",
-			cur.Supervision.State, hub.judgeCalls.Load(), err, readTodoReceipts(t, database, todoID))
+	res, err := runToolOn(t, s, "server", "main0001", "task_review", map[string]any{
+		"todo_id": todoID, "verdict": "rework", "note": "One more check after the restart",
+	})
+	if state := readStaleTodo(t, s, todoID).Supervision.State; err != nil || state != "rework" {
+		t.Fatalf("a review after the close: state=%q err=%v res=%s", state, err, res)
+	}
+}
+
+// TestCloseEndsTheRetryOfAFailedJudgment: a judgment whose model call fails (a reply with no verdict) as the service
+// closes is not asked again, and nothing of it is written. Close does not wait out the three seconds before the
+// second ask, longer than its two-second drain, and the turn ledger counts no failed judgment for the next service.
+func TestCloseEndsTheRetryOfAFailedJudgment(t *testing.T) {
+	restore := assistant.SetSuperviseTimings(10*time.Millisecond, 50*time.Millisecond, 50*time.Millisecond)
+	t.Cleanup(restore)
+	parentID, peerID := "01a27901-retryclose-parent", "01a27901-retryclose-peer"
+	s, hub, database, todoID := ledgerTask(t, `{"verdict":"done","reason":"unused"}`, nil, parentID, peerID)
+	asked, answer, calls := heldJudge(t, hub)
+	roundEnds(t, s, hub, todoID, parentID, peerID, "retryclose", false)
+	if !pollUntil(5*time.Second, func() bool { return isClosed(asked) }) {
+		t.Fatal("no judgment asked the model")
+	}
+	closing, closed := time.Now(), make(chan struct{})
+	go func() {
+		defer close(closed)
+		s.Close()
+	}()
+	answer() // before or after Close stops the judgments: either way the failed call is not asked again
+	<-closed
+	if took := time.Since(closing); took >= 2*time.Second {
+		pollUntil(3*time.Second, func() bool { return calls.Load() > 1 }) // the judgment Close gave up on goes on
+		t.Errorf("Close waited %s, its whole drain, for a failed judgment's second ask", took)
+	}
+	if n := calls.Load(); n != 1 {
+		t.Errorf("the closed service asked the model %d times, want only the call made before the close", n)
+	}
+	var doc struct {
+		Turns map[string]struct {
+			JudgeFailures int    `json:"judge_failures"`
+			JudgeError    string `json:"judge_error"`
+		} `json:"turns"`
+	}
+	if ok, err := database.Setting(t.Context(), "assistant.task_turns", &doc); err != nil {
+		t.Fatal(err)
+	} else if e := doc.Turns[todoID]; ok && (e.JudgeFailures != 0 || e.JudgeError != "") {
+		t.Errorf("the closed service counted a failed judgment in the turn ledger: %d (%q)", e.JudgeFailures, e.JudgeError)
+	}
+}
+
+// heldJudge has hub's model answer the done judge with no verdict, its first call (asked: it came) only once answer
+// is called; calls counts the judge's calls.
+func heldJudge(t *testing.T, hub *rrHub) (asked <-chan struct{}, answer func(), calls *atomic.Int32) {
+	t.Helper()
+	came, held := make(chan struct{}), make(chan struct{})
+	answer = sync.OnceFunc(func() { close(held) })
+	calls = new(atomic.Int32)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if body, _ := io.ReadAll(r.Body); strings.Contains(string(body), "verdict") && calls.Add(1) == 1 {
+			close(came)
+			<-held
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"content": []any{map[string]any{"type": "text", "text": "no verdict here"}}, "stop_reason": "end_turn",
+		})
+	}))
+	t.Cleanup(srv.Close)
+	t.Cleanup(answer) // runs first: the call held ends before the server closes
+	hub.resumeFakeHub.mu.Lock()
+	hub.hello.Models.AI.BaseURL = srv.URL
+	hub.resumeFakeHub.mu.Unlock()
+	return came, answer, calls
+}
+
+func isClosed(c <-chan struct{}) bool {
+	select {
+	case <-c:
+		return true
+	default:
+		return false
+	}
+}
+
+// TestRecheckOvertakenByAParkAppliesNothing: a Re-check reads the task, and its supervisor parks the task while the
+// Re-check is still judging (held at its read of the task's run). A park writes a review without a new rework round, so
+// the Re-check's judgment is of a round that is over: it applies nothing, says so, and the task stays parked. The
+// sweep that looks at the round's ends next keeps them as ended before the park, and judges nothing.
+func TestRecheckOvertakenByAParkAppliesNothing(t *testing.T) {
+	restore := assistant.SetSuperviseTimings(10*time.Millisecond, 50*time.Millisecond, 50*time.Millisecond)
+	t.Cleanup(restore)
+	parentID, peerID := "01a27901-parked-parent", "01a27901-parked-peer"
+	var st *ledgerStore
+	s, hub, database, todoID := ledgerTask(t, `{"verdict":"done","reason":"round 1 verified"}`,
+		func(d *db.DB) assistant.Store { st = &ledgerStore{DB: d}; return st }, parentID, peerID)
+	t1 := time.Now().UTC()
+	hub.setConnectedAt("box", t1)
+	hub.setItems(parentID, closedCodexItems(t1, "parked-p1", "Parent round 1 done.")...)
+	hub.setItems(peerID, closedCodexItems(t1, "parked-a1", "Peer round 1 done.")...)
+	parent := exitedRow("box", parentID, "Codex parent", "codex", "codex_history", false, "", proto.SessionCapabilities{Read: true}, t1, 21)
+	peer := exitedRow("box", peerID, "Peer", "codex", "codex_history", false, "", proto.SessionCapabilities{Read: true}, t1, 21)
+	hub.setSessions("box", peer, parent)
+	entered, release := st.holdRun()
+	defer release()
+	applied := make(chan bool, 1)
+	go func() {
+		code, body := resumeHTTPJSON(t, s, http.MethodPost, "/api/v1/todos/"+todoID+"/done-check", map[string]any{"apply": true})
+		var out struct {
+			Applied bool `json:"applied"`
+		}
+		if code != http.StatusOK || json.Unmarshal(body, &out) != nil {
+			t.Errorf("POST done-check = %d: %s", code, body)
+		}
+		applied <- out.Applied
+	}()
+	if !pollUntil(5*time.Second, func() bool {
+		select {
+		case <-entered:
+			return true
+		default:
+			return false
+		}
+	}) {
+		t.Fatal("the Re-check never began its judgment")
+	}
+	if res, err := runToolOn(t, s, "server", "main0001", "task_review", map[string]any{
+		"todo_id": todoID, "verdict": "parked", "until": "2h", "waiting_on": "external_event", "reason": "Waiting on CI",
+		"evidence": map[string]any{"kind": "external_event", "target": "CI pipeline", "url": "https://example.com/ci/runs/1",
+			"wake": "CI pipeline turns green", "next_actor": "external"},
+	}); err != nil {
+		release()
+		t.Fatalf("park while the Re-check judges: %v (%s)", err, res)
+	}
+	release()
+	if <-applied {
+		t.Fatal("a Re-check overtaken by a park says it applied")
+	}
+	if state := readStaleTodo(t, s, todoID).Supervision.State; state != "parked" {
+		t.Fatalf("a Re-check overtaken by a park wrote over it: state=%q", state)
+	}
+	// Run until the sweep took up one of the round's ends (as ended before the park, or as a turn to judge), and then
+	// stop it: the end of Run waits for the recoveries and judgments it began, so whatever it does with that end is done.
+	calls := hub.judgeCalls.Load()
+	runCtx, stopRun := context.WithCancel(t.Context())
+	ran := make(chan struct{})
+	go func() {
+		defer close(ran)
+		s.Run(runCtx)
+	}()
+	tookUp := pollUntil(10*time.Second, func() bool {
+		doc, _ := readTaskTurnsDoc(t, database)
+		key := doc.Turns[todoID].Key
+		return key == "parked-p1" || key == "parked-a1"
+	})
+	stopRun()
+	<-ran
+	if !tookUp {
+		t.Fatal("the sweep never took up the parked round's ends")
+	}
+	if state := readStaleTodo(t, s, todoID).Supervision.State; state != "parked" || hub.judgeCalls.Load() != calls {
+		t.Fatalf("the sweep judged the parked round again: state=%q judged=%d", state, hub.judgeCalls.Load()-calls)
 	}
 }

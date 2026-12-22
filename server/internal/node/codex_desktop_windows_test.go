@@ -9,62 +9,20 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/tailscale/go-winio"
+	"github.com/nwverse/persona/server/internal/agentexec/codex/focusbox"
+	"github.com/nwverse/persona/server/internal/node/codexapptest"
+
 	"golang.org/x/sys/windows"
 
 	"github.com/nwverse/persona/server/internal/agentexec/codex/codexdesktop"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// The Codex App's bus on Windows is the named pipe \\.\pipe\codex-ipc (codex_desktop_windows.go). Tests serve a fake
-// one under a name of their own (codexDesktopPipe): none may reach the user's App.
-
-var fakePipeSeq atomic.Int64
-
-// fakeCodexPipeName is a pipe name no other test, nor the App, serves.
-func fakeCodexPipeName() string {
-	return fmt.Sprintf(`\\.\pipe\persona-test-codex-ipc-%d-%d`, os.Getpid(), fakePipeSeq.Add(1))
-}
-
-// useCodexPipe points the App bus at name for the test (and forgets whether the last one was up). The App is never
-// asked to open a thread either: codex:// would reach the user's App.
-func useCodexPipe(t *testing.T, name string) {
-	t.Helper()
-	old, open := codexDesktopPipe, openCodexThread
-	codexDesktopPipe = name
-	openCodexThread = func(string) error { return fmt.Errorf("tests do not open codex:// links") }
-	resetCodexPipeSeen()
-	t.Cleanup(func() { codexDesktopPipe, openCodexThread = old, open; resetCodexPipeSeen() })
-}
-
 func resetCodexPipeSeen() { codexPipeSeen = codexdesktop.PipeProbe{} }
 
-// listenFakeCodexBus serves a fake App bus where the App on Windows does: a named pipe, one per session — here one
-// per test — with the App's home elsewhere. Its buffers are libuv's (the App is Node): with go-winio's default of none,
-// a write waits for the other side to read, and the bus's question after initialize deadlocks with the next request.
-func listenFakeCodexBus(t *testing.T) (home string, l net.Listener) {
-	t.Helper()
-	name := fakeCodexPipeName()
-	l, err := winio.ListenPipe(name, &winio.PipeConfig{InputBufferSize: 64 << 10, OutputBufferSize: 64 << 10})
-	if err != nil {
-		t.Fatal(err)
-	}
-	useCodexPipe(t, name)
-	home = filepath.Join(t.TempDir(), ".codex")
-	if err := os.MkdirAll(home, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	return home, l
-}
-
-// noFakeCodexBus: the App bus is a pipe nobody serves.
-func noFakeCodexBus(t *testing.T) { useCodexPipe(t, fakeCodexPipeName()) }
-
-// The App's chat is sendable only while its bus is there and its home is the App's (the pipe does not say which home).
 func TestCodexDesktopAvailableNeedsThePipeAndTheAppsHome(t *testing.T) {
 	home, _ := startFakeCodexBus(t, "thread-a")
 	if !codexDesktopAvailable(home) {
@@ -448,4 +406,99 @@ func TestWindowsQueueWithoutFollower(t *testing.T) {
 	if err := openCodexQueueThread(t.Context(), "codex.exe", src); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// useCodexPipe points the App bus at name for the test (and forgets whether the last one was up). The App is never
+// asked to open a thread either: codex:// would reach the user's App.
+func useCodexPipe(t *testing.T, name string) {
+	t.Helper()
+	old, open := codexDesktopPipe, openCodexThread
+	codexDesktopPipe = name
+	openCodexThread = func(string) error { return fmt.Errorf("tests do not open codex:// links") }
+	resetCodexPipeSeen()
+	t.Cleanup(func() { codexDesktopPipe, openCodexThread = old, open; resetCodexPipeSeen() })
+}
+
+func listenFakeCodexBus(t *testing.T) (string, net.Listener) {
+	return codexapptest.ListenBus(t, useCodexPipe)
+}
+
+// noFakeCodexBus: the App bus is a pipe nobody serves.
+func noFakeCodexBus(t *testing.T) { useCodexPipe(t, codexapptest.PipeName()) }
+
+func TestFocusLabGate(t *testing.T) {
+	codexapptest.CheckPrivateGate(t, newUUID, func(t *testing.T, kind, id, other string) codexapptest.PrivateGate {
+		owner := "other"
+		if kind == "loaded" {
+			owner = id
+		}
+		home, bus := startFakeCodexBus(t, owner)
+		if kind == "absent" {
+			noFakeCodexBus(t)
+		}
+		openCodexThread = func(string) error { t.Fatal("unexpected wake"); return nil }
+		old := codexDesktopQueueCLI
+		t.Cleanup(func() { codexDesktopQueueCLI = old })
+		codexDesktopQueueCLI = func(string) string { t.Fatal("automatic queue fallback"); return "" }
+		path := writeCodexAppRollout(t, home, id, codexAppClient, t.TempDir())
+		n, _ := testNode(t)
+		n.codices = newCodexRegistry()
+		n.codices.threads[id] = codexSource{home, id, path}
+
+		n.codices.threads[other] = codexSource{home, other, writeCodexAppRollout(t, home, other, codexAppClient, t.TempDir())}
+		return codexapptest.PrivateGate{
+			Home: home, Send: func(method string, p map[string]any) (map[string]any, error) { return request(t, n, method, p) },
+			Quiet:  func() bool { return len(bus.turns) == 0 && len(bus.stops) == 0 && len(bus.asked) == 0 },
+			Mark:   func() { n.applySessionContentTaint(id, &proto.ContentTaint{SourceClass: proto.TaintSourceWeb}, false) },
+			Marked: func() bool { return n.hasSessionContentTaint(id) },
+		}
+	})
+}
+func TestFocusLabDefaultPipe(t *testing.T) {
+	if !focusbox.Available {
+		t.Skip("requires focuslab")
+	}
+	t.Setenv("PERSONA_FOCUS_LAB_DIR", "")
+	id := newUUID()
+	home, bus := startFakeCodexBus(t, id)
+	openCodexThread = func(string) error { t.Fatal("unneeded wake"); return nil }
+	n := &Node{dir: t.TempDir()}
+	if _, h, _ := n.focusHold("session.send", id, "ok", sendOpts{}, false, nil); h {
+		t.Fatal("normal mode intercepted")
+	}
+	ctx := context.WithValue(t.Context(), sendTraceKey{}, "stable")
+	if e := n.sendCodexDesktop(ctx, codexSource{home: home, thread: id}, "ok", nil); e != nil {
+		t.Fatal(e)
+	}
+	r := (<-bus.turns)["turnStart"].(map[string]any)["request"].(map[string]any)
+	if r["clientUserMessageId"] != "stable" || r["threadId"] != id {
+		t.Fatal("identity changed")
+	}
+}
+
+func TestFocusLabNative(t *testing.T) {
+	codexapptest.CheckPrivateNative(t, newUUID, rolloutUUID, querySQLite, maybeDelivered,
+		func(ctx context.Context, cli, home, base string) (focusbox.Call, func()) {
+			s, err := startCodexStdio(ctx, cli, home, base)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return s.call, func() { s.close() }
+		}, func(home, cli string) {
+			noFakeCodexBus(t)
+			openCodexThread = func(string) error { t.Fatal("URI invoked"); return nil }
+			old := codexDesktopQueueCLI
+			t.Cleanup(func() { codexDesktopQueueCLI = old })
+			codexDesktopQueueCLI = func(h string) string {
+				if h == home {
+					return cli
+				}
+				return ""
+			}
+		}, func(home, id string) (codexapptest.PrivateRequest, focusbox.Client) {
+			n, _ := testNode(t)
+			n.codices = newCodexRegistry()
+			n.codices.threads[id] = codexSource{home, id, rolloutPath(home, id)}
+			return func(method string, p map[string]any) (map[string]any, error) { return request(t, n, method, p) }, n.privateChat(id)
+		})
 }

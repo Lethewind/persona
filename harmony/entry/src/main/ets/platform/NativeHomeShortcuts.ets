@@ -32,9 +32,18 @@ function parseRowTimestampMs(raw: Record<string, Object>): number {
  */
 export class NativeHomeShortcutsController {
   private visibilityCache: Map<string, boolean> = new Map();
+  private visibilitySeq: Map<string, number> = new Map();
   private lastRecentsSerialized: string = '';
   private cachedRecents: RecentChatShortcutItem[] = [];
   private lastPendingCount: number = 0;
+  private stateSeq: number = 0;
+
+  /** Only the OS-supplied caller identity authenticates a launch. Even a real form ID can be copied. */
+  verifiedQuickRecordLaunch(context: common.Context, uri: string, params: Record<string, Object>): boolean {
+    if (uri || params['uri'] !== undefined || params['deep_link'] !== undefined || params['personaXiaoYiUri'] !== undefined) return false;
+    const caller = Wire.text(params, 'ohos.aafwk.param.callerBundleName');
+    return caller.length > 0 && caller === context.applicationInfo.name;
+  }
 
   isSupported(): boolean {
     try {
@@ -55,13 +64,19 @@ export class NativeHomeShortcutsController {
     }
   }
 
-  async setShortcutVisible(shortcutId: string, visible: boolean): Promise<void> {
+  async setShortcutVisible(shortcutId: string, visible: boolean, expectedStateSeq?: number): Promise<void> {
     if (!shortcutId) return;
+    if (expectedStateSeq !== undefined && expectedStateSeq !== this.stateSeq) return;
     if (this.visibilityCache.get(shortcutId) === visible) return;
     if (!this.isSupported()) return;
-    this.visibilityCache.set(shortcutId, visible);
+    const vSeq = (this.visibilitySeq.get(shortcutId) || 0) + 1;
+    this.visibilitySeq.set(shortcutId, vSeq);
     try {
       await shortcutManager.setShortcutVisibleForSelf(shortcutId, visible);
+      if (this.visibilitySeq.get(shortcutId) === vSeq &&
+        (expectedStateSeq === undefined || expectedStateSeq === this.stateSeq)) {
+        this.visibilityCache.set(shortcutId, visible);
+      }
     } catch (_) {}
   }
 
@@ -69,17 +84,21 @@ export class NativeHomeShortcutsController {
     pendingCount: number,
     recentChatsCount: number,
     connected: boolean,
-    demoMode: boolean
+    demoMode: boolean,
+    expectedStateSeq?: number
   ): Promise<void> {
     const plan = computeShortcutVisibilityPlan(pendingCount, recentChatsCount, connected, demoMode);
     for (let i = 0; i < plan.length; i++) {
-      await this.setShortcutVisible(plan[i].shortcutId, plan[i].visible);
+      if (expectedStateSeq !== undefined && expectedStateSeq !== this.stateSeq) return;
+      await this.setShortcutVisible(plan[i].shortcutId, plan[i].visible, expectedStateSeq);
     }
   }
 
   async loadRecentChats(context: common.Context): Promise<RecentChatShortcutItem[]> {
+    const seq = this.stateSeq;
     try {
       const raw = await widgetSharedStore.get(context, HOME_SHORTCUTS_RECENTS_KEY, HOME_SHORTCUTS_PREFS_NAME);
+      if (seq !== this.stateSeq) return this.cachedRecents.slice();
       const parsed = parseRecentChatShortcuts(raw);
       this.cachedRecents = parsed;
       this.lastRecentsSerialized = serializeRecentChatShortcuts(parsed);
@@ -101,15 +120,23 @@ export class NativeHomeShortcutsController {
     return parsed;
   }
 
-  async persistRecentChats(context: common.Context, items: readonly RecentChatShortcutItem[]): Promise<void> {
+  async persistRecentChats(
+    context: common.Context,
+    items: readonly RecentChatShortcutItem[],
+    expectedStateSeq?: number
+  ): Promise<void> {
+    const seq = expectedStateSeq !== undefined ? expectedStateSeq : ++this.stateSeq;
+    if (seq !== this.stateSeq) return;
     const serialized = serializeRecentChatShortcuts(items);
     this.cachedRecents = items.slice();
     if (serialized === this.lastRecentsSerialized) return;
-    this.lastRecentsSerialized = serialized;
     try {
       const writes: Record<string, string> = {};
       writes[HOME_SHORTCUTS_RECENTS_KEY] = serialized;
       await widgetSharedStore.putMany(context, writes, HOME_SHORTCUTS_PREFS_NAME);
+      if (seq === this.stateSeq) {
+        this.lastRecentsSerialized = serialized;
+      }
     } catch (_) {}
   }
 
@@ -120,10 +147,12 @@ export class NativeHomeShortcutsController {
     connected: boolean,
     demoMode: boolean
   ): Promise<RecentChatShortcutItem[]> {
+    const seq = ++this.stateSeq;
     this.lastPendingCount = Number.isFinite(pendingCount) ? Math.max(0, Math.floor(pendingCount)) : 0;
     const projected = projectRecentChatShortcuts(candidates, connected, demoMode);
-    await this.persistRecentChats(context, projected);
-    await this.applyVisibilityPlan(this.lastPendingCount, projected.length, connected, demoMode);
+    await this.persistRecentChats(context, projected, seq);
+    if (seq !== this.stateSeq) return projected;
+    await this.applyVisibilityPlan(this.lastPendingCount, projected.length, connected, demoMode, seq);
     return projected;
   }
 
@@ -132,8 +161,9 @@ export class NativeHomeShortcutsController {
     connected: boolean,
     demoMode: boolean
   ): Promise<void> {
+    const seq = ++this.stateSeq;
     this.lastPendingCount = Number.isFinite(pendingCount) ? Math.max(0, Math.floor(pendingCount)) : 0;
-    await this.applyVisibilityPlan(this.lastPendingCount, this.cachedRecents.length, connected, demoMode);
+    await this.applyVisibilityPlan(this.lastPendingCount, this.cachedRecents.length, connected, demoMode, seq);
   }
 
   /**
@@ -145,6 +175,7 @@ export class NativeHomeShortcutsController {
     context: common.Context,
     activeHubId: string = ''
   ): Promise<void> {
+    const seq = ++this.stateSeq;
     const remaining = await widgetSharedStore.update<RecentChatShortcutItem[]>(
       context,
       [HOME_SHORTCUTS_RECENTS_KEY],
@@ -160,20 +191,24 @@ export class NativeHomeShortcutsController {
       HOME_SHORTCUTS_PREFS_NAME
     );
 
+    if (seq !== this.stateSeq) return;
     this.cachedRecents = remaining;
     this.lastRecentsSerialized = serializeRecentChatShortcuts(remaining);
     const forgotActive = !hubId || !activeHubId || activeHubId === hubId;
     if (remaining.length === 0 || forgotActive) {
       this.visibilityCache.clear();
+      this.visibilitySeq.clear();
       this.lastPendingCount = 0;
-      await this.applyVisibilityPlan(0, 0, false, false);
+      await this.applyVisibilityPlan(0, 0, false, false, seq);
     } else {
-      await this.applyVisibilityPlan(this.lastPendingCount, remaining.length, true, false);
+      await this.applyVisibilityPlan(this.lastPendingCount, remaining.length, true, false, seq);
     }
   }
 
   resetCache(): void {
+    this.stateSeq++;
     this.visibilityCache.clear();
+    this.visibilitySeq.clear();
     this.lastRecentsSerialized = '';
     this.cachedRecents = [];
     this.lastPendingCount = 0;

@@ -205,6 +205,12 @@ function parseK1BlockedEntries(
   return out;
 }
 
+function parseMachineCount(raw?: number): number | undefined {
+  if (typeof raw !== "number" || !Number.isFinite(raw) || raw < 0) return undefined;
+  const count = Math.floor(raw);
+  return Number.isSafeInteger(count) ? count : undefined;
+}
+
 /**
  * Aggregates launcher health across online computers from per-machine launcher snapshots,
  * hub health records, model-config provider machine lists, and optional K1 read-only summaries.
@@ -315,10 +321,10 @@ export function aggregateLauncherFleetHealth(input: FleetAggregationInput): Map<
   for (const { launcher, entry } of parseK1BlockedEntries(input.k1?.blocked_launchers)) {
     const existing = summaries.get(launcher);
     const verifiedHealthy = verifiedHealthyByLauncher.get(launcher) ?? 0;
-    const k1Total = typeof entry.total_machines === "number" && entry.total_machines >= 0 ? entry.total_machines : undefined;
-    const k1Blocked = typeof entry.blocked_machines === "number" && entry.blocked_machines >= 0 ? entry.blocked_machines : undefined;
-    const k1Failing = typeof entry.failing_machines === "number" && entry.failing_machines >= 0 ? entry.failing_machines : 0;
-    const k1Healthy = typeof entry.healthy_machines === "number" && entry.healthy_machines >= 0 ? entry.healthy_machines : 0;
+    const k1Total = parseMachineCount(entry.total_machines);
+    const k1Blocked = parseMachineCount(entry.blocked_machines);
+    const k1Failing = parseMachineCount(entry.failing_machines) ?? 0;
+    const k1Healthy = parseMachineCount(entry.healthy_machines) ?? 0;
     const k1Kind = (entry.kind ?? "").trim();
     const k1Error = cleanError(entry.error ?? entry.reason);
     const marksAllBlocked = k1Healthy === 0 && (k1Total === undefined || k1Blocked === undefined || k1Blocked >= k1Total);
@@ -344,18 +350,21 @@ export function aggregateLauncherFleetHealth(input: FleetAggregationInput): Map<
         healthyMachines: marksAllBlocked ? 0 : k1Healthy,
         dominantKind: existing.dominantKind || k1Kind || "other",
         sampleError: existing.sampleError || k1Error,
+        ...(k1Healthy > 0 ? { inferredOnly: false } : {}),
         ...(marksAllBlocked ? { k1Blocked: true } : {}),
       });
     } else {
       const total = k1Total ?? k1Blocked ?? onlineIds.size;
-      const failing = k1Blocked === undefined ? Math.min(k1Failing, total) : k1Failing;
-      const blocked = k1Blocked ?? total - failing;
+      // When blocked is omitted, preserve reported health before dividing the remaining pool.
+      const healthy = k1Blocked === undefined ? Math.min(k1Healthy, total) : k1Healthy;
+      const failing = k1Blocked === undefined ? Math.min(k1Failing, total - healthy) : k1Failing;
+      const blocked = k1Blocked ?? total - failing - healthy;
       summaries.set(launcher, {
         launcher,
         totalMachines: total,
         blockedMachines: blocked,
         failingMachines: failing,
-        healthyMachines: k1Healthy,
+        healthyMachines: healthy,
         dominantKind: k1Kind || "other",
         sampleError: k1Error,
         ...(marksAllBlocked ? { k1Blocked: true } : {}),

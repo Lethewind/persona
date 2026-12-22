@@ -3,6 +3,8 @@
   "other_engine": "Switching from {from} to {to} needs a new conversation",
   "model_fixed": "{agent} can't change the model of a running session",
   "pending_note": "Switches on your next message: the Agent restarts on {provider} and keeps this conversation",
+  "queued_note": "Takes effect after this reply",
+  "queued_failed": "Couldn't switch to {model}; still using {current}",
   "switch_scheduled": "Switch scheduled: your next message moves the Agent to {target}",
   "engine_note": "Switching engines rebuilds context and may lose content",
   "switch_scheduled_engine": "Switch scheduled: will change to {agent} · {model} when your next message is sent",

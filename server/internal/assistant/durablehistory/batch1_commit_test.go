@@ -42,6 +42,18 @@ func TestCommittedPersistPrefix(t *testing.T) {
 	if len(kept) != 10 || through != 10 || !tail {
 		t.Fatalf("commit beyond page: n=%d through=%d tail=%v", len(kept), through, tail)
 	}
+
+	// Empty page whose proven end is committed must preserve pageEnd as through.
+	commit6 := 6
+	kept, through, tail = committedPersistPrefix(nil, &commit6, 6)
+	if len(kept) != 0 || through != 6 || !tail {
+		t.Fatalf("committed empty tail: n=%d through=%d tail=%v, want 0/6/true", len(kept), through, tail)
+	}
+	commit5 := 5
+	kept, through, tail = committedPersistPrefix(nil, &commit5, 6)
+	if len(kept) != 0 || through != 0 || tail {
+		t.Fatalf("uncommitted empty page: n=%d through=%d tail=%v, want 0/0/false", len(kept), through, tail)
+	}
 }
 
 func TestRememberPersistsOnlyCommittedPrefix(t *testing.T) {
@@ -186,5 +198,131 @@ func TestSyncLeavesProjectionTailPending(t *testing.T) {
 	h2, _ := st.ConversationHistory(ctx, "pc", "s1")
 	if h2.TailSeq == nil || *h2.TailSeq != 8 {
 		t.Fatalf("fully committed sync must advance tail to 8, got %+v", h2.TailSeq)
+	}
+}
+
+func TestRunHistoryDeltaCommittedEmptyTailPersistsRevision(t *testing.T) {
+	c, host, node, st := newDeltaFixture(t)
+	ctx := t.Context()
+	seedDeltaHistory(t, st, deltaItems(6), 100)
+	host.setSession(proto.Session{SessionID: "s1", Assistant: true, Rev: 101})
+	node.setAnswer(func(_ context.Context, p Params) (any, error) {
+		if p.After == nil || *p.After != 6 {
+			return nil, nil
+		}
+		return map[string]any{
+			"items":            []proto.Item{},
+			"history":          "h1",
+			"from_seq":         6,
+			"to_seq":           6,
+			"more_after":       false,
+			"committed_to_seq": 6,
+		}, nil
+	})
+
+	h, err := st.ConversationHistory(ctx, "pc", "s1")
+	if err != nil || h == nil {
+		t.Fatalf("seed history missing: %v", err)
+	}
+	res := c.runHistoryDelta(ctx, st, "pc", "s1", h)
+	if res.kind != deltaPersisted {
+		t.Fatalf("delta kind = %d err=%v, want deltaPersisted", res.kind, res.err)
+	}
+	if res.commitPending {
+		t.Fatal("fully committed empty tail confirmation must not stay commitPending")
+	}
+	if res.updated == nil {
+		t.Fatal("fully committed empty tail confirmation must persist and return updated history")
+	}
+	if res.updated.Revision != 101 {
+		t.Fatalf("updated Revision = %d, want 101", res.updated.Revision)
+	}
+	if res.updated.TailSeq == nil || *res.updated.TailSeq != 6 {
+		t.Fatalf("updated TailSeq = %v, want 6", res.updated.TailSeq)
+	}
+
+	// An uncommitted projection-only delta must still skip persisting and stay pending.
+	host.setSession(proto.Session{SessionID: "s1", Assistant: true, Rev: 102})
+	node.setAnswer(func(_ context.Context, p Params) (any, error) {
+		if p.After == nil || *p.After != 6 {
+			return nil, nil
+		}
+		return map[string]any{
+			"items":            []proto.Item{deltaNewItem(7, "projection")},
+			"history":          "h1",
+			"from_seq":         6,
+			"to_seq":           7,
+			"more_after":       false,
+			"committed_to_seq": 6,
+		}, nil
+	})
+	resProj := c.runHistoryDelta(ctx, st, "pc", "s1", res.updated)
+	if resProj.kind != deltaPersisted || !resProj.commitPending || resProj.updated != nil {
+		t.Fatalf("uncommitted projection-only delta = %+v, want kind=deltaPersisted commitPending=true updated=nil", resProj)
+	}
+}
+
+func TestSyncCommittedEmptyTailRestoresClearedTailAndAdvancesRevision(t *testing.T) {
+	c, host, node, _ := newDeltaFixture(t)
+	ctx := t.Context()
+	fake := newPageStore()
+	st := &pgRevisionTailStore{pageStore: fake}
+
+	seedDeltaHistory(t, fake, deltaItems(6), 100)
+	host.setSession(proto.Session{SessionID: "s1", Assistant: true, Rev: 200})
+	node.setAnswer(func(_ context.Context, p Params) (any, error) {
+		if p.After == nil || *p.After != 6 {
+			return nil, nil
+		}
+		return map[string]any{
+			"items":            []proto.Item{deltaNewItem(7, "committed"), deltaNewItem(8, "projection")},
+			"history":          "h1",
+			"from_seq":         6,
+			"to_seq":           8,
+			"more_after":       false,
+			"committed_to_seq": 7,
+		}, nil
+	})
+	h, err := st.ConversationHistory(ctx, "pc", "s1")
+	if err != nil || h == nil {
+		t.Fatalf("seed history missing: %v", err)
+	}
+	res := c.runHistoryDelta(ctx, st, "pc", "s1", h)
+	if res.kind != deltaPersisted || !res.commitPending {
+		t.Fatalf("partial projection delta = %+v, want persisted+pending", res)
+	}
+	mid, _ := st.ConversationHistory(ctx, "pc", "s1")
+	if mid.TailSeq != nil {
+		t.Fatalf("partial revision advance should clear TailSeq, got %d", *mid.TailSeq)
+	}
+
+	// Transient projection seq 8 settles with no new durable items at Rev 201.
+	session := proto.Session{SessionID: "s1", Assistant: true, Rev: 201}
+	host.setSession(session)
+	node.setAnswer(func(_ context.Context, p Params) (any, error) {
+		if p.After == nil || *p.After != 7 {
+			return map[string]any{"items": []proto.Item{}, "history": "h1", "to_seq": 7}, nil
+		}
+		return map[string]any{
+			"items":            []proto.Item{},
+			"history":          "h1",
+			"from_seq":         7,
+			"to_seq":           7,
+			"more_after":       false,
+			"committed_to_seq": 7,
+		}, nil
+	})
+	node.setHandoffAnswer(func(context.Context, Params) (any, error) {
+		return map[string]any{"summary": "settled"}, nil
+	})
+	if err := c.Sync(ctx, st, "pc", session); err != nil {
+		t.Fatalf("Sync after projection settles: %v", err)
+	}
+	h2, _ := st.ConversationHistory(ctx, "pc", "s1")
+	if h2.TailSeq == nil || *h2.TailSeq != 7 {
+		t.Fatalf("TailSeq after committed empty tail confirmation = %v, want 7", h2.TailSeq)
+	}
+	if h2.Revision != 201 {
+		t.Fatalf("Revision after committed empty tail confirmation = %d, want 201", h2.Revision)
 	}
 }

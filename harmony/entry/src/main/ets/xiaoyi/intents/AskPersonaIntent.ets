@@ -1,7 +1,7 @@
 import { InsightIntentEntry, InsightIntentEntryExecutor, insightIntent } from '@kit.AbilityKit';
 import { tr } from '../../design/Strings';
-import { XiaoYiRuntimeContext } from '../XiaoYiRuntimeContext';
-import { PersonaActionResultEntity, errorIntentResult, okIntentResult } from './PersonaIntentEntities';
+import { HeadlessHubService } from '../HeadlessHubService';
+import { PersonaActionResultEntity, okIntentResult, runPersonaIntent } from './PersonaIntentEntities';
 
 @InsightIntentEntry({
   intentName: 'AskPersona',
@@ -24,6 +24,7 @@ import { PersonaActionResultEntity, errorIntentResult, okIntentResult } from './
     type: 'object',
     properties: {
       entityId: { type: 'string' },
+      choices: { type: 'array', items: { type: 'string' } },
       summary: { type: 'string' },
       status: { type: 'string' },
       deepLinkUri: { type: 'string' }
@@ -34,8 +35,7 @@ export default class AskPersonaIntent extends InsightIntentEntryExecutor<Persona
   question: string = '';
 
   async onExecute(): Promise<insightIntent.IntentResult<PersonaActionResultEntity>> {
-    const hub = XiaoYiRuntimeContext.openHub();
-    try {
+    return runPersonaIntent('AskPersona', 'persona://open?dest=assistant', async (hub: HeadlessHubService) => {
       const result = await hub.askPersona(this.question);
       const summary = result.answer ||
         (result.askUserPrompt ? result.askUserPrompt : tr('xiaoyi_sent_still_thinking'));
@@ -48,10 +48,6 @@ export default class AskPersonaIntent extends InsightIntentEntryExecutor<Persona
         result.machineId,
         result.sessionId
       );
-    } catch (error) {
-      return errorIntentResult('ask:error', error as Error, 'persona://open?dest=assistant');
-    } finally {
-      await hub.close();
-    }
+    });
   }
 }

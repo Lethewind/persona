@@ -1,0 +1,261 @@
+{
+  "terminal_only": true,
+  "node_question_id": "interaction.NodeQuestionID",
+  "native_question_indices": [
+    36
+  ],
+  "question_source_unavailable": true,
+  "can_queue_answer": true,
+  "can_answer_working": true,
+  "answer_wait_reason": "interaction.AnswerWaitReason",
+  "can_interrupt_answer": true,
+  "manager": "interaction.Manager",
+  "private": true,
+  "id": "interaction.ID",
+  "mirror_of": "interaction.MirrorOf",
+  "mirror_main": true,
+  "machine_id": "interaction.MachineID",
+  "session_id": "interaction.SessionID",
+  "session_title": "interaction.SessionTitle",
+  "task_title": "interaction.TaskTitle",
+  "todo_id": "interaction.TodoID",
+  "cwd": "interaction.Cwd",
+  "kind": "interaction.Kind",
+  "created_at": "2026-11-28T16:13:21Z",
+  "expires_at": "2026-11-28T16:13:21Z",
+  "seen_at": "2026-11-28T16:13:18Z",
+  "seen_ttl_seconds": 26,
+  "tool_name": "interaction.ToolName",
+  "tool_use_id": "interaction.ToolUseID",
+  "questions": [
+    {
+      "question": "interaction.Questions[0].Question",
+      "header": "interaction.Questions[0].Header",
+      "multi_select": true,
+      "options": [
+        {
+          "label": "interaction.Questions[0].Options[0].Label",
+          "description": "interaction.Questions[0].Options[0].Description",
+          "action": "interaction.Questions[0].Options[0].Action",
+          "preview": "interaction.Questions[0].Options[0].Preview"
+        }
+      ],
+      "body": "interaction.Questions[0].Body",
+      "body_format": "interaction.Questions[0].BodyFormat",
+      "recommend": "interaction.Questions[0].Recommend"
+    }
+  ],
+  "plan": "interaction.Plan",
+  "context_view": "interaction.ContextView",
+  "review_report": "interaction.ReviewReport",
+  "review_count": 23,
+  "blocking_count": 31,
+  "reviewer_session_id": "interaction.ReviewerSessionID",
+  "reviewer_launcher": "interaction.ReviewerLauncher",
+  "reviewer_model": "interaction.ReviewerModel",
+  "review_kind": "interaction.ReviewKind",
+  "review_content_hash": "interaction.ReviewContentHash",
+  "tool_input": "interaction.ToolInput",
+  "gated_command": {
+    "risk": "interaction.GatedCommand.Risk",
+    "script": true,
+    "references": [
+      "interaction.GatedCommand.References[0]"
+    ],
+    "interpreters": [
+      "interaction.GatedCommand.Interpreters[0]"
+    ],
+    "line_count": 34,
+    "local_files": true
+  },
+  "message_preview": {
+    "target_name": "interaction.MessagePreview.TargetName",
+    "target_id": "interaction.MessagePreview.TargetID",
+    "target_kind": "interaction.MessagePreview.TargetKind",
+    "mentions": [
+      "interaction.MessagePreview.Mentions[0]"
+    ],
+    "body": "interaction.MessagePreview.Body",
+    "truncated": true
+  },
+  "read_only_command": true,
+  "plan_then": "interaction.PlanThen",
+  "editable_text": "interaction.EditableText",
+  "sender_options": [
+    {
+      "key": "interaction.SenderOptions[0].Key",
+      "label": "interaction.SenderOptions[0].Label",
+      "detail": "interaction.SenderOptions[0].Detail",
+      "connector": "interaction.SenderOptions[0].Connector",
+      "identity": "interaction.SenderOptions[0].Identity",
+      "chat_scope": "interaction.SenderOptions[0].ChatScope",
+      "disabled": true,
+      "unavailable_reason": "interaction.SenderOptions[0].UnavailableReason",
+      "hint": "interaction.SenderOptions[0].Hint"
+    }
+  ],
+  "default_sender": "interaction.DefaultSender",
+  "lint_report": {
+    "lang": "interaction.LintReport.Lang",
+    "hard_blocks": [
+      {
+        "code": "interaction.LintReport.HardBlocks[0].Code",
+        "msg": "interaction.LintReport.HardBlocks[0].Msg",
+        "source_clause": "interaction.LintReport.HardBlocks[0].SourceClause",
+        "out_clause": "interaction.LintReport.HardBlocks[0].OutClause"
+      }
+    ],
+    "soft_hints": [
+      {
+        "code": "interaction.LintReport.SoftHints[0].Code",
+        "msg": "interaction.LintReport.SoftHints[0].Msg"
+      }
+    ],
+    "auto_fixes": [
+      "interaction.LintReport.AutoFixes[0]"
+    ]
+  },
+  "draft_sha256": "interaction.DraftSHA256",
+  "outward_write": true,
+  "decision_class": "interaction.DecisionClass",
+  "format": "interaction.Format",
+  "summary": "interaction.Summary",
+  "screen": "interaction.Screen",
+  "agent_id": "interaction.AgentID",
+  "agent_type": "interaction.AgentType",
+  "mcp_server_name": "interaction.MCPServerName",
+  "mcp_config_source": "interaction.MCPConfigSource",
+  "elicitation": {
+    "mode": "interaction.Elicitation.Mode",
+    "message": "interaction.Elicitation.Message",
+    "requested_schema": "interaction.Elicitation.RequestedSchema",
+    "url": "interaction.Elicitation.URL",
+    "elicitation_id": "interaction.Elicitation.ID"
+  },
+  "can_cancel": true,
+  "can_clarify": true,
+  "no_hand_back": true,
+  "detachable": true,
+  "continue_approval_id": "interaction.ContinueApprovalID",
+  "write_operation": true,
+  "execution_cwd": "interaction.ExecutionCwd",
+  "dialog": {
+    "header": "interaction.Dialog.Header",
+    "question": "interaction.Dialog.Question",
+    "detail": "interaction.Dialog.Detail",
+    "warning": "interaction.Dialog.Warning",
+    "deadline": "interaction.Dialog.Deadline",
+    "command": "interaction.Dialog.Command",
+    "description": "interaction.Dialog.Description",
+    "risk": "interaction.Dialog.Risk",
+    "deadline_action": "interaction.Dialog.DeadlineAction",
+    "deadline_at": "2026-11-28T16:13:29Z",
+    "options": [
+      {
+        "key": "interaction.Dialog.Options[0].Key",
+        "label": "interaction.Dialog.Options[0].Label",
+        "detail": "interaction.Dialog.Options[0].Detail",
+        "kind": "interaction.Dialog.Options[0].Kind",
+        "keys": [
+          "interaction.Dialog.Options[0].Keys[0]"
+        ],
+        "checked": true,
+        "text": "interaction.Dialog.Options[0].Text"
+      }
+    ],
+    "multi": true,
+    "submit": "interaction.Dialog.Submit",
+    "steps": [
+      {
+        "label": "interaction.Dialog.Steps[0].Label",
+        "done": true
+      }
+    ],
+    "review": true,
+    "incomplete": true,
+    "rev": "interaction.Dialog.Rev",
+    "held": {
+      "cause": "interaction.Dialog.Held.Cause",
+      "deliver": "interaction.Dialog.Held.Deliver",
+      "deny": "interaction.Dialog.Held.Deny",
+      "from": "interaction.Dialog.Held.HeldSend.From",
+      "from_runtime": "interaction.Dialog.Held.HeldSend.FromRuntime",
+      "from_session": "interaction.Dialog.Held.HeldSend.FromSession",
+      "text": "interaction.Dialog.Held.HeldSend.Text"
+    }
+  },
+  "secret": true,
+  "fields": [
+    {
+      "key": "interaction.Fields[0].Key",
+      "label": "interaction.Fields[0].Label",
+      "placeholder": "interaction.Fields[0].Placeholder",
+      "secret": true,
+      "optional": true
+    }
+  ],
+  "resumable": true,
+  "approval_batch_id": "interaction.ApprovalBatchID",
+  "approval_item_id": "interaction.ApprovalItemID",
+  "owner_proposal": true,
+  "no_expiry": true,
+  "owner_approval_phrases": [
+    "interaction.OwnerApprovalPhrases[0]"
+  ],
+  "agent": "interaction.Agent",
+  "reason": "interaction.Reason",
+  "context_text": "interaction.ContextText",
+  "always_label": "interaction.AlwaysLabel",
+  "agent_label": "interaction.AgentLabel",
+  "always_keys": [
+    "interaction.AlwaysKeys[0]"
+  ],
+  "family_keys": [
+    "interaction.FamilyKeys[0]"
+  ],
+  "always_honored": true,
+  "tool_title": "interaction.ToolTitle",
+  "tool_name_title": "interaction.ToolNameTitle",
+  "delegating": true,
+  "push_level": "interaction.PushLevel",
+  "delegate": {
+    "links": [
+      {
+        "label": "interaction.Delegate.Links[0].Label",
+        "url": "interaction.Delegate.Links[0].URL",
+        "kind": "interaction.Delegate.Links[0].Kind"
+      }
+    ],
+    "what": "interaction.Delegate.What",
+    "why_now": "interaction.Delegate.WhyNow",
+    "recommend": "interaction.Delegate.Recommend",
+    "cost": "interaction.Delegate.Cost",
+    "reason": "interaction.Delegate.Reason",
+    "deadline": "2026-11-28T16:13:29Z"
+  },
+  "suggestion": {
+    "id": "interaction.Suggestion.ID",
+    "kind": "interaction.Suggestion.Kind",
+    "text": "interaction.Suggestion.Text",
+    "scope": {
+      "machine_id": "interaction.Suggestion.Scope.MachineID",
+      "machine": "interaction.Suggestion.Scope.Machine",
+      "directory": "interaction.Suggestion.Scope.Directory",
+      "action": "interaction.Suggestion.Scope.Action",
+      "conditions": [
+        "interaction.Suggestion.Scope.Conditions[0]"
+      ],
+      "quote": "interaction.Suggestion.Scope.Quote"
+    },
+    "creates": "interaction.Suggestion.Creates",
+    "setting": "interaction.Suggestion.Setting",
+    "count": 28
+  },
+  "muted": true,
+  "folded_under": "interaction.FoldedUnder",
+  "folded_under_machine_id": "interaction.FoldedUnderMachineID",
+  "folded_as": "interaction.FoldedAs",
+  "folded_side": "interaction.FoldedSide",
+  "deadline": "2026-11-28T16:13:20Z",
+  "reversible": true
+}

@@ -171,11 +171,11 @@ func TestAssistantViewAndConversationsListIncludeNonHubLeader(t *testing.T) {
 		return map[string]any{"items": []proto.Item{{Seq: 1, Role: "assistant", Kind: proto.KindText, Text: "Status from box"}}}, nil
 	})
 	readOut, err := e.s.toolConversationRead(ctx, "conv1", json.RawMessage(`{"id":"lead-box-12345"}`))
-	if err != nil {
-		t.Fatalf("conversation_read: %v", err)
+	if err != nil || !strings.Contains(readOut, "Status from box") || strings.Contains(readOut, `"segments"`) {
+		t.Fatalf("conversation_read = %q, %v", readOut, err)
 	}
-	if !strings.Contains(readOut, "Status from box") {
-		t.Fatalf("conversation_read = %s", readOut)
+	if got, err := e.s.toolConversationRead(ctx, "conv1", json.RawMessage(`{"id":"lead-box-12345","include_segments":false,"segment":"","query":""}`)); err != nil || got != readOut {
+		t.Fatalf("explicit defaults changed the read: %q, %v", got, err)
 	}
 
 	sendOut, err := e.s.toolConversationSend(ctx, "conv1", json.RawMessage(`{"id":"lead-box-12345","text":"Check the release status"}`))

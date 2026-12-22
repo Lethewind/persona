@@ -7,7 +7,7 @@ const source = path => readFileSync(new URL('../entry/src/main/ets/' + path, imp
 test('first run opens the demo tour, whose button starts the demo', () => {
   const index = source('pages/Index.ets');
   const firstRun = source('components/PhoneFirstRun.ets');
-  assert.ok(index.includes("onDemo:()=>this.openSheet('tour')"), 'the unified first run');
+  assert.ok(index.includes("onDemo: (): void => this.openSheet('tour')"), 'the unified first run');
   assert.ok(firstRun.includes("this.shortcut('demo', $r('sys.symbol.play_circle'), () => this.onDemo())"), 'first run demo shortcut');
   assert.ok(index.includes("if (this.sheetKind === 'tour') HubDemoVideo({ onDemo: () => { this.showSheet = false; this.model.useDemo(); }, onClose: () => { this.showSheet = false; } })"));
 });

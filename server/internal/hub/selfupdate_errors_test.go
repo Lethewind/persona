@@ -1,3 +1,5 @@
+//go:build !hub_shard || hub_update
+
 package hub
 
 import (
@@ -16,33 +18,6 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/update"
 )
-
-type updateSettingsErrorStore struct {
-	settingsStore
-	readErr  error
-	writeErr error
-	reads    int
-}
-
-func (s *updateSettingsErrorStore) Setting(ctx context.Context, key string, out any) (bool, error) {
-	s.reads++
-	if err := ctx.Err(); err != nil {
-		return false, err
-	}
-	if s.readErr != nil {
-		// A decoding failure can leave the destination partially populated.
-		out.(*updateSettings).Bad = []int64{999}
-		return false, s.readErr
-	}
-	return s.settingsStore.Setting(ctx, key, out)
-}
-
-func (s *updateSettingsErrorStore) PutSetting(ctx context.Context, key string, value any) error {
-	if s.writeErr != nil {
-		return s.writeErr
-	}
-	return s.settingsStore.PutSetting(ctx, key, value)
-}
 
 func updaterWithStoredSettings(t *testing.T) (*updater, *updateSettingsErrorStore, updateSettings) {
 	t.Helper()

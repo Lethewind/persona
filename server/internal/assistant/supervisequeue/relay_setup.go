@@ -176,7 +176,7 @@ func SetupErrorCode(err error) string {
 // JSON-RPC -32600 Invalid Request, or the node's code-less invalid-session answer) that should back off
 // exponentially and stop after the retry cap.
 func PermanentRPCError(err error) (code string, permanent bool) {
-	if err == nil {
+	if err == nil || OriginUnavailable(err) {
 		return "", false
 	}
 	var re *rpc.Error
@@ -233,10 +233,34 @@ type setupEntry struct {
 	until   time.Time
 }
 
-// SetupTracker tracks in-memory per-conversation exponential backoff for setup-class relay failures.
+// SetupTracker tracks in-memory per-conversation exponential backoff for setup-class relay failures, and which
+// conversations the owner was already pushed about for a refusal that FoldsRefusalNotice names.
 // Callers synchronize access under their relay queue mutex.
 type SetupTracker struct {
-	entries map[string]setupEntry
+	entries     map[string]setupEntry
+	refused     map[string]string          // conversation → the folded refusal code the owner was pushed about
+	unconfirmed map[string]unconfirmedRest // conversation → its rest with messages whose delivery is unconfirmed
+}
+
+// FoldsRefusalNotice reports whether a refusal for good with code refuses every later message to the same
+// conversation too, so the owner hears of it once rather than once per message (#36759): an Antigravity conversation
+// made under an account or sign-in this computer no longer uses.
+func FoldsRefusalNotice(code string) bool { return code == proto.CodeAgyChannelRequired }
+
+// RefusalNoticeDue reports whether the owner is pushed about conversation conv refusing a message for good with code,
+// and notes it. A code FoldsRefusalNotice names is pushed once per conversation until Clear (a message went in).
+func (t *SetupTracker) RefusalNoticeDue(conv, code string) bool {
+	if !FoldsRefusalNotice(code) {
+		return true
+	}
+	if t.refused[conv] == code {
+		return false
+	}
+	if t.refused == nil {
+		t.refused = map[string]string{}
+	}
+	t.refused[conv] = code
+	return true
 }
 
 // Record notes a setup-class failure for conversation conv on machine with setup code at now, advancing its
@@ -285,8 +309,10 @@ func (t *SetupTracker) Machine(conv string) string { return t.entries[conv].mach
 // Len returns how many conversations currently have tracked setup-failure backoff state.
 func (t *SetupTracker) Len() int { return len(t.entries) }
 
-// Clear removes setup-failure backoff state for conv and reports whether an entry existed.
+// Clear removes setup-failure backoff state for conv and reports whether an entry existed. It also forgets the folded
+// refusal conv was pushed about: after a message went in, a new refusal is news again.
 func (t *SetupTracker) Clear(conv string) bool {
+	delete(t.refused, conv)
 	if _, ok := t.entries[conv]; !ok {
 		return false
 	}
@@ -431,7 +457,10 @@ func ExtractMissingLauncher(err error, code string) string {
 func SetupHeldNotice(lang i18n.Lang, machine, conv, convName, code, launcher string) assistantwire.Notification {
 	title := i18n.T(lang, "assistant-conversations.relay_setup_held_title")
 	body := i18n.T(lang, "assistant-conversations.relay_setup_held_generic", i18n.Args{"conversation": convName})
-	if ToolSetupCode(code) {
+	if code == InputUnconfirmed {
+		title = i18n.T(lang, "assistant-conversations.input_unconfirmed_title")
+		body = i18n.T(lang, "assistant-conversations.input_unconfirmed", i18n.Args{"conversation": convName})
+	} else if ToolSetupCode(code) {
 		// The launcher is there; its tools did not load. Nothing for the owner to fix first: delivery resumes by itself.
 		title = i18n.T(lang, "assistant-conversations.relay_tools_held_title")
 		body = i18n.T(lang, "assistant-conversations.relay_tools_held", i18n.Args{"conversation": convName})

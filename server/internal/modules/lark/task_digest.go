@@ -1,6 +1,7 @@
 package lark
 
 import (
+	"cmp"
 	"context"
 	"strconv"
 	"strings"
@@ -538,24 +539,19 @@ func (l *Layer) TaskDigestMirror(ctx context.Context, to assistantwire.LarkMirro
 	ctx, cancel := context.WithTimeout(s.sendAs(ctx, "task", to.MachineID, to.SessionID), pushTimeout)
 	defer cancel()
 	f, ready := s.feishuFeatures(ctx)
-	if !ready || !f.Pushes {
+	if !ready || !f.Pushes && to.ThreadChatID == "" {
 		return
 	}
-	// A notifications companion that is registered and polling takes scheduled-task results via
-	// postMirror's diversion (companions.go): delegate to the full Mirror path so companion users
-	// keep their existing routing and the cards never pour into the owner DM through the digest poster.
-	if s.noticesTaken(ctx) {
+	// The DM digest discards group destinations and bypasses notification companions.
+	if to.ThreadChatID != "" || s.noticesTaken(ctx) {
 		l.Mirror(ctx, to, s.botLang(ctx), turn)
 		return
 	}
-	head := strings.TrimSpace(turn.Question)
-	if head == "" {
-		head = strings.TrimSpace(oneLine(to.Label))
-	}
+	label := strings.TrimSpace(oneLine(to.Label))
 	entry := taskDigestEntry{
 		to:     to.SessionRef,
-		label:  strings.TrimSpace(oneLine(to.Label)),
-		head:   clip(head, 80),
+		label:  label,
+		head:   clip(cmp.Or(strings.TrimSpace(turn.Question), label), 80),
 		text:   turn.Answer,
 		turnID: turn.Turn,
 		at:     s.h.PostNow(),
@@ -578,36 +574,16 @@ func (d taskDigestDriver) digestLog(format string, args ...any) {
 	d.core().h.Logf("bots: task digest: "+format, args...)
 }
 
-// renderFirst draws the window's first arrival as the ordinary, full per-run task card — the same
-// layout Layer.Mirror produces (answerCards over the whole answer, the task label as the header, the
-// open button). Independent sessions whose task runs once per window land here (total==1), so they
-// must not be degraded into a clipped "汇总 · 1" row. The compact taskDigestCard summary is used from
-// the second arrival on (or when one long answer is split into several answer cards), and the coalescer
-// edits the first card into that summary in place.
+// The first arrival uses the normal mirror layout when it fits a single editable card.
 func (d taskDigestDriver) renderFirst(ctx context.Context, _ string, e taskDigestEntry) (*botcard.Card, string) {
 	s := d.core()
 	lang := s.botLang(ctx)
 	cards := answerCards(ctx, lang, s.linkNamer(ctx), e.text, false, nil, "", nil, nil)
-	if len(cards) == 0 {
+	if len(cards) != 1 {
 		return taskDigestCard(lang, s, ctx, []taskDigestEntry{e}, 1)
 	}
-	// A long first turn split into multiple answer cards cannot be carried by the window's single
-	// editable message: fall back to the one-card compact digest row for this entry.
-	if len(cards) > 1 {
-		return taskDigestCard(lang, s, ctx, []taskDigestEntry{e}, 1)
-	}
-	ac := cards[0]
-	if ac.card.Header == nil && e.label != "" {
-		color := botcard.Blue
-		if strings.HasPrefix(strings.TrimSpace(e.text), "API Error:") {
-			color = botcard.Orange
-		}
-		ac.card.Header = botcard.NewCard(clip(e.label, 50), color, "").Header
-	} else if e.label != "" {
-		ac.card.Note(e.label)
-	}
-	ac.card.AppendToLinks(s.openButton(ctx, e.to.MachineID, e.to.SessionID))
-	return ac.card, ac.fallback
+	s.finishMirrorCards(ctx, cards, e.to, e.label, e.text)
+	return cards[0].card, cards[0].fallback
 }
 
 func (d taskDigestDriver) renderSummary(ctx context.Context, _ string, entries []taskDigestEntry, total int) (*botcard.Card, string) {

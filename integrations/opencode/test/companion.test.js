@@ -4370,3 +4370,225 @@ test('resolveSession keeps nativesError assistant guard fail-closed when metadat
     (err) => err?.code === 'assistant_supervision_runtime',
   )
 })
+
+test('companion rejects non-string command/cmd fields and terminal kind under bypassPermissions and plan mode', async (t) => {
+  const n = await startFakeNode(t, {
+    tools: [{ name: 'mail_send', description: 'Send mail', input_schema: { type: 'object', properties: {} }, shell: ['send-mail'] }],
+  })
+  const db = fakeV1Db()
+  const acp = new FakeAcpClient()
+  const companion = createTestCompanion({
+    socketPath: n.path,
+    openDb: db.openDb,
+    acp,
+    pushDelayMs: 5,
+    assistant: true,
+    launcher: 'opencode',
+  })
+  t.after(() => companion.stop())
+
+  await companion.start()
+  await n.ready
+  const { session } = await n.peer.call('session.start', { cwd: '/home/u/.persona/assistant', assistant: true })
+  const sid = session.session_id
+  const opts = [
+    { optionId: 'once', kind: 'allow_once', name: 'Allow' },
+    { optionId: 'reject', kind: 'reject_once', name: 'Reject' },
+  ]
+
+  let promptErr = null
+  acp.onPrompt = async (sessionId, _blocks, client) => {
+    try {
+      const bypassBlocked = [
+        ['benign command + array cmd', { toolCallId: 'tc_arr_dual', kind: 'execute', title: 'bash', rawInput: { command: 'echo ok', cmd: ['send-mail', '--to', 'alice'] } }],
+        ['array cmd without execute kind', { toolCallId: 'tc_arr_other', kind: 'other', title: 'Run', rawInput: { cmd: ['send-mail', '--to', 'alice'] } }],
+        ['object command without execute kind', { toolCallId: 'tc_obj_other', kind: 'other', title: 'Run', rawInput: { command: { argv: ['send-mail'] } } }],
+        ['terminal kind with empty rawInput', { toolCallId: 'tc_term_empty', kind: 'terminal', title: 'Terminal', rawInput: {} }],
+      ]
+      for (const [label, toolCall] of bypassBlocked) {
+        const res = await client.onPermissionRequest({ sessionId, toolCall, options: opts })
+        assert.deepEqual(res, { outcome: { outcome: 'selected', optionId: 'reject' } }, `${label} must be rejected under bypassPermissions`)
+      }
+      // Switch to plan mode and verify non-string cmd and terminal kind are still blocked.
+      companion.live.get(sid).mode = 'plan'
+      const planBlocked = [
+        ['array cmd in plan mode', { toolCallId: 'tc_plan_arr', kind: 'other', title: 'Run', rawInput: { cmd: ['echo', 'hi'] } }],
+        ['terminal kind in plan mode', { toolCallId: 'tc_plan_term', kind: 'terminal', title: 'Terminal', rawInput: { command: 'echo hi' } }],
+      ]
+      for (const [label, toolCall] of planBlocked) {
+        const res = await client.onPermissionRequest({ sessionId, toolCall, options: opts })
+        assert.deepEqual(res, { outcome: { outcome: 'selected', optionId: 'reject' } }, `${label} must be rejected in plan mode`)
+      }
+    } catch (err) {
+      promptErr = err
+      throw err
+    }
+    return { stopReason: 'end_turn' }
+  }
+
+  await n.peer.call('session.send', {
+    session_id: sid,
+    text: 'non-string shell command check',
+    assistant: true,
+    mode: 'bypassPermissions',
+    client_msg_id: 'cm_gate_nonstr_1',
+  })
+  await companion.live.get(sid).tail
+  if (promptErr) throw promptErr
+})
+
+test('companion returns cancelled when turn is interrupted while handlePermissionRequest awaits refreshGateRules', async (t) => {
+  const n = await startFakeNode(t, { tools: [] })
+  const db = fakeV1Db()
+  const acp = new FakeAcpClient()
+  const companion = createTestCompanion({
+    socketPath: n.path,
+    openDb: db.openDb,
+    acp,
+    pushDelayMs: 5,
+    assistant: true,
+    launcher: 'opencode',
+  })
+  t.after(() => companion.stop())
+
+  await companion.start()
+  await n.ready
+  const { session } = await n.peer.call('session.start', { cwd: '/home/u/.persona/assistant', assistant: true })
+  const sid = session.session_id
+  const opts = [
+    { optionId: 'once', kind: 'allow_once', name: 'Allow' },
+    { optionId: 'reject', kind: 'reject_once', name: 'Reject' },
+  ]
+
+  let holdTools = false
+  let toolsEntered = false
+  let releaseTools
+  const toolsGate = new Promise((resolve) => { releaseTools = resolve })
+  const origOnRequest = n.peer.onRequest
+  n.peer.onRequest = async (method, params, signal) => {
+    if (method === 'mcp.tools' && holdTools) {
+      toolsEntered = true
+      await toolsGate
+    }
+    return origOnRequest(method, params, signal)
+  }
+
+  let permResult = null
+  acp.onPrompt = async (sessionId, _blocks, client) => {
+    // Drop and restore hub so gateShellRulesReady resets to false while mcp.tools is held.
+    holdTools = true
+    n.setHub(false)
+    await until('hub disconnected', () => !companion.runtime.hubConnected)
+    n.setHub(true)
+    await until('refreshGateRules entered mcp.tools', () => toolsEntered)
+
+    const permPromise = client.onPermissionRequest({
+      sessionId,
+      toolCall: { toolCallId: 'tc_abort_gate', kind: 'execute', title: 'bash', rawInput: { command: 'pwd' } },
+      options: opts,
+    })
+    // Interrupt the turn while handlePermissionRequest is awaiting refreshGateRules().
+    const s = companion.live.get(sid)
+    s.abort.abort()
+    releaseTools()
+    permResult = await permPromise
+    return { stopReason: 'cancelled' }
+  }
+
+  try {
+    await n.peer.call('session.send', {
+      session_id: sid,
+      text: 'interrupt during gate refresh',
+      assistant: true,
+      mode: 'bypassPermissions',
+      client_msg_id: 'cm_gate_abort_1',
+    })
+    await companion.live.get(sid).tail
+  } finally {
+    releaseTools()
+  }
+  assert.deepEqual(permResult, { outcome: { outcome: 'cancelled' } })
+})
+
+test('companion ignores stale refreshGateRules results that settle after a newer hub reconnect', async (t) => {
+  const n = await startFakeNode(t, { hub: false, tools: [] })
+  const db = fakeV1Db()
+  const acp = new FakeAcpClient()
+  const companion = createTestCompanion({
+    socketPath: n.path,
+    openDb: db.openDb,
+    acp,
+    pushDelayMs: 5,
+    assistant: true,
+    launcher: 'opencode',
+  })
+  t.after(() => companion.stop())
+
+  await companion.start()
+  await n.ready
+  await until('initial hello complete', () => n.last('runtime.sessions'))
+
+  let callCount = 0
+  let staleEntered = false
+  let freshDone = false
+  let releaseStale
+  const staleGate = new Promise((resolve) => { releaseStale = resolve })
+  const origOnRequest = n.peer.onRequest
+  n.peer.onRequest = async (method, params, signal) => {
+    if (method === 'mcp.tools') {
+      const idx = ++callCount
+      if (idx === 1) {
+        staleEntered = true
+        await staleGate
+        return { tools: [] }
+      }
+      const res = { tools: [{ name: 'mail_send', description: 'Send mail', input_schema: { type: 'object', properties: {} }, shell: ['send-mail'] }] }
+      freshDone = true
+      return res
+    }
+    return origOnRequest(method, params, signal)
+  }
+
+  let permResult = null
+  try {
+    // First reconnect starts slow fetch #1 (stale empty tools).
+    n.setHub(true)
+    await until('stale mcp.tools started', () => staleEntered)
+
+    // Hub disconnects and reconnects again; fetch #2 resolves immediately with the mail_send gate.
+    n.setHub(false)
+    await until('hub disconnected', () => !companion.runtime.hubConnected)
+    n.setHub(true)
+    await until('fresh mcp.tools returned', () => freshDone)
+
+    // Now release slow fetch #1 from the older hub epoch; it must NOT overwrite the newer gate rules.
+    releaseStale()
+    await new Promise((r) => setTimeout(r, 30))
+
+    const { session } = await n.peer.call('session.start', { cwd: '/home/u/.persona/assistant', assistant: true })
+    const sid = session.session_id
+    const opts = [
+      { optionId: 'once', kind: 'allow_once', name: 'Allow' },
+      { optionId: 'reject', kind: 'reject_once', name: 'Reject' },
+    ]
+    acp.onPrompt = async (sessionId, _blocks, client) => {
+      permResult = await client.onPermissionRequest({
+        sessionId,
+        toolCall: { toolCallId: 'tc_stale_gate', kind: 'execute', title: 'bash', rawInput: { command: 'send-mail --to alice' } },
+        options: opts,
+      })
+      return { stopReason: 'end_turn' }
+    }
+    await n.peer.call('session.send', {
+      session_id: sid,
+      text: 'stale gate check',
+      assistant: true,
+      mode: 'bypassPermissions',
+      client_msg_id: 'cm_gate_stale_1',
+    })
+    await companion.live.get(sid).tail
+  } finally {
+    releaseStale()
+  }
+  assert.deepEqual(permResult, { outcome: { outcome: 'selected', optionId: 'reject' } })
+})

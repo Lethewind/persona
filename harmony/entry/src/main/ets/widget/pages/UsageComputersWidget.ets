@@ -1,3 +1,4 @@
+import { widgetRouteParams } from '../../core/CardRoutes';
 import { Tokens } from '../../design/Tokens';
 
 const cardStorage: LocalStorage = LocalStorage.getShared();
@@ -5,6 +6,8 @@ const cardStorage: LocalStorage = LocalStorage.getShared();
 @Entry(cardStorage)
 @Component
 struct UsageComputersWidget {
+  @LocalStorageProp('profileId') profileId: string = '';
+  @LocalStorageProp('managerId') managerId: string = '';
   @LocalStorageProp('todayTokens') todayTokens: string = '0';
   @LocalStorageProp('onlineComputers') onlineComputers: number = 0;
   @LocalStorageProp('totalComputers') totalComputers: number = 0;
@@ -15,9 +18,7 @@ struct UsageComputersWidget {
     postCardAction(this, {
       action: 'router',
       abilityName: 'EntryAbility',
-      params: {
-        personaWidgetDest: dest
-      }
+      params: widgetRouteParams('UsageComputersWidget', dest, this.profileId, this.managerId)
     });
   }
 

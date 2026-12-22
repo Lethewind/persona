@@ -22,6 +22,7 @@
   "segment_fresh": "新しいセッション · 最初から開始しました",
   "segment_done": "新しいセッションを開始しました",
   "segment_busy": "現在の処理が終わるまでお待ちください。",
+  "segment_active_ready": "これはすでに新しいセッションです。メッセージを送ると開始されます。",
   "segment_unavailable": "このチャットでは現在、新しいセッションを開始できません。",
   "compact": "コンテキストを圧縮",
   "new_main_ellipsis": "メインチャットを切り替える…",

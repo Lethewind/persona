@@ -273,6 +273,69 @@ func TestSlogRedactionGroupsValueScrubbingAndErrreport(t *testing.T) {
 	}
 }
 
+func TestSlogRedactionQueryColonAndJSONInlineSecrets(t *testing.T) {
+	const (
+		traceID = "4bf92f3577b34da6a3ce929d0e0e4736"
+		spanID  = "00f067aa0ba902b7"
+		linID   = "lin_4bf92f3577b34da6"
+	)
+
+	cases := []struct {
+		name      string
+		msg       string
+		leaked    []string
+		preserved []string
+	}{
+		{
+			name:      "query string parameters",
+			msg:       "GET https://hub.example/ws?foo=bar&token=qsSecretTok123&api_key=qsApiKey456&x=sk-queryPrefixed98765&trace_id=" + traceID,
+			leaked:    []string{"qsSecretTok123", "qsApiKey456", "sk-queryPrefixed98765"},
+			preserved: []string{"https://hub.example/ws?foo=bar", traceID},
+		},
+		{
+			name:      "colon inline without space including base64 padding",
+			msg:       "token:colonSecret123 password:colonPass456 token:YWJjZA== Authorization:Bearer colonBearer789 info:sk-colonPrefixed12345 wf:2026-12-19.step_1",
+			leaked:    []string{"colonSecret123", "colonPass456", "YWJjZA", "colonBearer789", "sk-colonPrefixed12345"},
+			preserved: []string{"wf:2026-12-19.step_1"},
+		},
+		{
+			name:      "json double-quoted key-value pairs",
+			msg:       `{"token":"jsonSecret123","password": "jsonPass456","authorization":"Bearer jsonBearer789","trace_id":"` + traceID + `","span_id":"` + spanID + `"}`,
+			leaked:    []string{"jsonSecret123", "jsonPass456", "jsonBearer789"},
+			preserved: []string{traceID, spanID},
+		},
+		{
+			name:      "single-quoted key-value pairs",
+			msg:       `{'api_key':'singleQuoteSecret123','lineage_id':'` + linID + `'}`,
+			leaked:    []string{"singleQuoteSecret123"},
+			preserved: []string{linID},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			logger := causaltrace.NewLogger(&buf, "http")
+			logger.Warn("request failed", slog.String("detail", tc.msg))
+			out := buf.String()
+			for _, secret := range tc.leaked {
+				if strings.Contains(out, secret) {
+					t.Errorf("slog output leaked %q:\n%s", secret, out)
+				}
+			}
+			for _, keep := range tc.preserved {
+				if !strings.Contains(out, keep) {
+					t.Errorf("slog output corrupted %q:\n%s", keep, out)
+				}
+			}
+		})
+	}
+
+	if tg, ok := causaltrace.NewTag("detail", `{"token":"tagJsonSecret999"}`); !ok || strings.Contains(tg.Value(), "tagJsonSecret999") {
+		t.Fatalf("NewTag leaked JSON inline secret: ok=%v val=%q", ok, tg.Value())
+	}
+}
+
 func TestRequestSlotTrustPolicy(t *testing.T) {
 	ctx, slot := causaltrace.BeginRequest(context.Background())
 	snap := slot.Snapshot()

@@ -426,6 +426,7 @@ def wait_for_health_and_reconnect(
     reconnect_timeout_s: float,
     require_breakaway: bool,
     poll_interval_s: float = DEFAULT_POLL_INTERVAL_S,
+    prior_statuses: Sequence[Optional[LinkStatusSnapshot]] = (),
 ) -> tuple[Optional[int], bool]:
     """Wait for service start, optional Job breakaway verification, and node auto-reconnect."""
     start_deadline = controller.now() + start_timeout_s
@@ -443,15 +444,16 @@ def wait_for_health_and_reconnect(
             )
 
     reconnect_deadline = controller.now() + reconnect_timeout_s
-    pre_pid = pre_status.pid if pre_status is not None else 0
+    prior = [s for s in (pre_status, *prior_statuses) if s is not None]
+    prior_pids = {s.pid for s in prior if s.pid > 0}
     while True:
         if not controller.is_service_running(task_name, target_exe):
             raise UpgradeError("Service exited before node reconnected")
         st = controller.read_status(status_path)
-        if st is not None and st.state == "connected" and st.node == "online":
+        if st is not None and st.state == "connected" and st.node == "online" and st not in prior:
             ts = parse_rfc3339(st.updated_at)
             fresh_time = ts is not None and ts >= started_at
-            fresh_pid = st.pid > 0 and (pre_pid == 0 or st.pid != pre_pid)
+            fresh_pid = st.pid > 0 and (not prior_pids or st.pid not in prior_pids)
             if fresh_time or fresh_pid:
                 return limit_flags, True
         if controller.now() >= reconnect_deadline:
@@ -606,6 +608,7 @@ def perform_upgrade(
             report.final_sha256 = restored_sha
             report.steps.append(f"restored backup executable to {target_exe} (verified sha256={restored_sha[:12]})")
 
+            pre_rollback_status = controller.read_status(status_path)
             rollback_started_at = controller.wall_now()
             controller.start_task(task_name)
             _, reconnected = wait_for_health_and_reconnect(
@@ -613,12 +616,13 @@ def perform_upgrade(
                 task_name,
                 target_exe,
                 status_path,
-                pre_status,
+                pre_rollback_status,
                 rollback_started_at,
                 start_timeout_s,
                 reconnect_timeout_s,
                 require_breakaway=False,  # old binary may predate BREAKAWAY_OK
                 poll_interval_s=poll_interval_s,
+                prior_statuses=(pre_status,),
             )
             report.rollback_verified = reconnected
             report.node_reconnected = reconnected

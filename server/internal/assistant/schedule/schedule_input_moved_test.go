@@ -47,12 +47,11 @@ func TestTaskInputContextUsesDraftExecutionWithoutSaving(t *testing.T) {
 	}
 }
 
-// An input-context preview with a topic_policy that is not one is refused as a bad request (400), not as the node's
-// failure (502).
-func TestTaskInputContextBadTopicPolicy(t *testing.T) {
+// Reject invalid task routing before looking up the execution environment on the node.
+func TestTaskInputContextBadRouting(t *testing.T) {
 	s := newTestServiceST(t, newFakeHubST().withMachine())
 	setTasks(s)
-	for _, body := range []string{`{"topic_policy":"sometimes"}`, `{"topic_policy":1}`} {
+	for _, body := range []string{`{"topic_policy":"sometimes"}`, `{"topic_policy":1}`, `{"delivery":{"channel":"feishu","chat_id":"oc bad"}}`} {
 		if w := request(s, "POST", "/api/v1/assistant/tasks/input-context", body); w.Code != 400 {
 			t.Errorf("%s: %d %s", body, w.Code, w.Body.String())
 		}

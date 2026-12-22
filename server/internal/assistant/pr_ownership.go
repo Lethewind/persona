@@ -8,13 +8,6 @@ import (
 	"time"
 )
 
-// prOwnershipForge answers whether a GitHub PR was opened by the authenticated viewer. known=false means ownership
-// cannot be established (GitHub unconnected, a host the forge does not read): callers keep the conservative delivery
-// default instead of treating it as foreign.
-type prOwnershipForge interface {
-	PROwnedByViewer(ctx context.Context, repo string, number int) (owned, known bool, err error)
-}
-
 // PROwnedByViewer compares a PR's opening author with the authenticated login. Both reads are GitHub API data; a
 // missing authentication degrades to known=false rather than erroring, matching the gate's host-not-connected rule.
 func (g githubForge) PROwnedByViewer(ctx context.Context, repo string, number int) (bool, bool, error) {

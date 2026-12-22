@@ -72,11 +72,29 @@ type BackgroundActivityBridge struct {
 	mu    sync.Mutex
 	read  func(context.Context) (bool, error)
 	write func(context.Context, bool) error
+	// profileRow is set by the settings-row composition. It lets the HTTP route merge the fold field into the same
+	// checked transaction as the layout row instead of calling write after the layout commit.
+	profileRow  bool
+	afterChange func(context.Context)
 }
 
 // NewBackgroundActivityBridge builds the bridge from the Service's canonical accessors.
 func NewBackgroundActivityBridge(read func(context.Context) (bool, error), write func(context.Context, bool) error) *BackgroundActivityBridge {
 	return &BackgroundActivityBridge{read: read, write: write}
+}
+
+// commitsProfileRow reports whether the route can stage the profile fold update itself. The function-ported seam keeps
+// the legacy post-commit write for alternate compositions and tests.
+func (b *BackgroundActivityBridge) commitsProfileRow() bool {
+	return b != nil && b.profileRow
+}
+
+// profileCommitted runs the composition root's cache-invalidation and change notification after a transaction that
+// already wrote the profile row.
+func (b *BackgroundActivityBridge) profileCommitted(ctx context.Context) {
+	if b != nil && b.afterChange != nil {
+		b.afterChange(ctx)
+	}
 }
 
 // Folded returns the authoritative fold state.
@@ -97,8 +115,13 @@ func (b *BackgroundActivityBridge) SetVisibility(ctx context.Context, visibility
 		return nil
 	}
 	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.write(ctx, folded)
+	err := b.write(ctx, folded)
+	b.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	b.profileCommitted(ctx)
+	return nil
 }
 
 // Reconcile overlays the canonical fold result onto a placement read so every client readback agrees, including

@@ -146,7 +146,7 @@ type Asks interface {
 	// AskAnnounced: a new interaction (interaction.announced): its card is posted when the bot's switches want one
 	// (AskWanted). AskPost posts it whatever the switches say (a report's decision, a card brought to the bottom).
 	AskAnnounced(ix proto.Interaction)
-	AskPost(ctx context.Context, ix proto.Interaction)
+	AskPost(ctx context.Context, ix proto.Interaction) error
 	AskWanted(ctx context.Context, ix proto.Interaction) bool
 	// AskEnded: ix is over (answered anywhere, withdrawn, expired) and how says how; inChat: it was taken back
 	// because the user wrote in the conversation, so their next words are no late answer to it.
@@ -555,7 +555,7 @@ func (None) DivertNotices(_ context.Context, kind assistantwire.NoticeKind, _ []
 
 // No cards for what is asked without a channel: none is wanted, none is posted.
 func (None) AskAnnounced(proto.Interaction)                            {}
-func (None) AskPost(context.Context, proto.Interaction)                {}
+func (None) AskPost(context.Context, proto.Interaction) error          { return nil }
 func (None) AskWanted(context.Context, proto.Interaction) bool         { return false }
 func (None) AskEnded(proto.Interaction, string, bool)                  {}
 func (None) AskDetached([]string, time.Duration)                       {}

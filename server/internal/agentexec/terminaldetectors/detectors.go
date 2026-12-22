@@ -66,18 +66,35 @@ func RegisterBuiltinTerminalDetectors(r *agentexec.Registry) error {
 // Detector constructors are stateless; the registered values are safe for
 // concurrent Detect calls.
 
-// ClaudeTerminalDetector recognizes Claude Code panes.
-type ClaudeTerminalDetector struct{}
-
-// Detect implements agentexec.TerminalDetector.
-func (ClaudeTerminalDetector) Detect(_ context.Context, panes []agentexec.TerminalSnapshot) ([]agentexec.PaneClaim, error) {
+// detectPanes applies one family's pure recognizer to every pane. It checks
+// cancellation at entry and before each pane so a canceled scan returns without
+// spending work or returning partial claims.
+func detectPanes(ctx context.Context, panes []agentexec.TerminalSnapshot,
+	detect func(agentexec.TerminalSnapshot) (agentexec.PaneClaim, bool)) ([]agentexec.PaneClaim, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	out := make([]agentexec.PaneClaim, 0, len(panes))
 	for _, snap := range panes {
-		if c, ok := detectClaude(snap); ok {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if c, ok := detect(snap); ok {
 			out = append(out, c)
 		}
 	}
 	return out, nil
+}
+
+// ClaudeTerminalDetector recognizes Claude Code panes.
+type ClaudeTerminalDetector struct{}
+
+// Detect implements agentexec.TerminalDetector.
+func (ClaudeTerminalDetector) Detect(ctx context.Context, panes []agentexec.TerminalSnapshot) ([]agentexec.PaneClaim, error) {
+	return detectPanes(ctx, panes, detectClaude)
 }
 
 // ClassifyState implements agentexec.TerminalClaimer.
@@ -89,14 +106,8 @@ func (ClaudeTerminalDetector) ClassifyState(_ context.Context, snap agentexec.Te
 type CodexTerminalDetector struct{}
 
 // Detect implements agentexec.TerminalDetector.
-func (CodexTerminalDetector) Detect(_ context.Context, panes []agentexec.TerminalSnapshot) ([]agentexec.PaneClaim, error) {
-	out := make([]agentexec.PaneClaim, 0, len(panes))
-	for _, snap := range panes {
-		if c, ok := detectCodex(snap); ok {
-			out = append(out, c)
-		}
-	}
-	return out, nil
+func (CodexTerminalDetector) Detect(ctx context.Context, panes []agentexec.TerminalSnapshot) ([]agentexec.PaneClaim, error) {
+	return detectPanes(ctx, panes, detectCodex)
 }
 
 // ClassifyState implements agentexec.TerminalClaimer.
@@ -108,14 +119,8 @@ func (CodexTerminalDetector) ClassifyState(_ context.Context, snap agentexec.Ter
 type AgyTerminalDetector struct{}
 
 // Detect implements agentexec.TerminalDetector.
-func (AgyTerminalDetector) Detect(_ context.Context, panes []agentexec.TerminalSnapshot) ([]agentexec.PaneClaim, error) {
-	out := make([]agentexec.PaneClaim, 0, len(panes))
-	for _, snap := range panes {
-		if c, ok := detectAgy(snap); ok {
-			out = append(out, c)
-		}
-	}
-	return out, nil
+func (AgyTerminalDetector) Detect(ctx context.Context, panes []agentexec.TerminalSnapshot) ([]agentexec.PaneClaim, error) {
+	return detectPanes(ctx, panes, detectAgy)
 }
 
 // ClassifyState implements agentexec.TerminalClaimer.
@@ -128,14 +133,8 @@ func (AgyTerminalDetector) ClassifyState(_ context.Context, snap agentexec.Termi
 type TraexTerminalDetector struct{}
 
 // Detect implements agentexec.TerminalDetector.
-func (TraexTerminalDetector) Detect(_ context.Context, panes []agentexec.TerminalSnapshot) ([]agentexec.PaneClaim, error) {
-	out := make([]agentexec.PaneClaim, 0, len(panes))
-	for _, snap := range panes {
-		if c, ok := detectTraex(snap); ok {
-			out = append(out, c)
-		}
-	}
-	return out, nil
+func (TraexTerminalDetector) Detect(ctx context.Context, panes []agentexec.TerminalSnapshot) ([]agentexec.PaneClaim, error) {
+	return detectPanes(ctx, panes, detectTraex)
 }
 
 // ClassifyState implements agentexec.TerminalClaimer.

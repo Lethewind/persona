@@ -37,7 +37,7 @@ FAKE_PYTHON = '#!/bin/sh\nprintf "%s|%s\\n" "$PWD" "$*" >> "$FAKE_PYTHON_LOG"\n'
 # (#12894): what a throwaway repository needs to plan and report.
 CHECK_FAST_FILES = ("scripts/test/check-fast.sh", "scripts/ci/check_fast_map.py", "scripts/ci/check_fast_compare.py",
                     "scripts/ci/affected_drift.py", "scripts/test/go_test_partitioned.py", "scripts/test/go_partitions.py",
-                    "scripts/ci/gofmt.py")
+                    "scripts/ci/gofmt.py", "scripts/ci/_proc.py")
 # A go for the --compare-main tests: TestRed fails everywhere, TestMine only outside the merge base's checkout, where
 # go also hangs when FAKE_GO_HANG names a pid file; the repo-wide guards and go vet pass. Each call is logged with its
 # directory.
@@ -332,6 +332,16 @@ class CheckFastTableTests(unittest.TestCase):
         for path in ("web/e2e/agents_hub_test.go", "sdk/templates/go/main.go", "docs/x.md"):
             with self.subTest(path=path):
                 self.assertEqual([], [c for c in checks(path) if c.startswith("go-vet")])
+
+    def test_node_root_and_component_paths_share_the_node_go_group(self):
+        # check-fast's node component rule sees every node path through this one group, as assistant does; the
+        # narrowing decides whether that group's root package tests run (#33387).
+        checks = self.table.checks
+        for path in ("server/internal/node/node.go", "server/internal/node/agyswarm/swarm.go",
+                     "server/internal/node/agyswarm/testdata/case.json"):
+            with self.subTest(path=path):
+                self.assertIn("go-package:internal/node", checks(path))
+                self.assertIn("go-guards", checks(path))
 
     def test_check_fast_and_the_table_name_the_same_checks(self):
         text = (ROOT / "scripts/test/check-fast.sh").read_text()

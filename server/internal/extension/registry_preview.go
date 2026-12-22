@@ -210,6 +210,7 @@ func MorePermissions(cur *Extension, m *Manifest) bool {
 		slices.ContainsFunc(m.Topics(), func(t string) bool { return !slices.Contains(was.Topics(), t) }) ||
 		slices.ContainsFunc(m.Surfaces(), func(t string) bool { return !slices.Contains(was.Surfaces(), t) }) ||
 		len(newChannels(was, m)) > 0 || len(newSendsAsUser(was, m)) > 0 || len(newOutboundSenders(was, m)) > 0 || len(newRepositoryHosts(was, m)) > 0 ||
+		len(newDeploymentVerifierScopes(was, m)) > 0 ||
 		len(newLarkTokenKinds(was, m)) > 0 ||
 		len(expandedWebBundles(was, m)) > 0 || len(newWebShells(was, m)) > 0 || len(newAgentSkills(was, m)) > 0 ||
 		len(newMCPTools(was, m)) > 0 || len(newAgentMCPTools(was, m)) > 0 ||
@@ -594,6 +595,13 @@ func claimClashes(m *Manifest, owners map[string]*Manifest) []error {
 		for _, otherID := range ids {
 			if other := owners[otherID]; otherID != m.ID && other != nil && slices.Contains(other.RepositoryHosts(), host) {
 				errs = append(errs, fmt.Errorf("repository_providers: the host %q is already extension %s's", host, otherID))
+			}
+		}
+	}
+	for _, scope := range m.DeploymentVerifierScopes() {
+		for _, otherID := range ids {
+			if other := owners[otherID]; otherID != m.ID && other != nil && slices.Contains(other.DeploymentVerifierScopes(), scope) {
+				errs = append(errs, fmt.Errorf("deployment_verifiers: scope %q is already extension %s's", formatDeploymentScope(scope), otherID))
 			}
 		}
 	}

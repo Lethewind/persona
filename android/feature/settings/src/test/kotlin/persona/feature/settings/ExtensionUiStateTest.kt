@@ -35,6 +35,7 @@ private class FakeUi : ExtensionApiStub() {
     ))))
     var answer = ExtensionUiResult()
     var pending: CompletableDeferred<ExtensionUiResult>? = null
+    var pendingRender: CompletableDeferred<ExtensionView>? = null
     var fail: Exception? = null
     val renders = mutableListOf<Pair<ExtensionUiContext?, String?>>()
     val actions = mutableListOf<Triple<String, String?, Map<String, String>?>>()
@@ -44,7 +45,7 @@ private class FakeUi : ExtensionApiStub() {
     override suspend fun renderUi(extension: String, ui: String, context: ExtensionUiContext?, state: String?): ExtensionView {
         renders += context to state
         fail?.let { throw it }
-        return view
+        return pendingRender?.await() ?: view
     }
     override suspend fun uiAction(extension: String, ui: String, action: String, context: ExtensionUiContext?, state: String?,
         values: Map<String, String>?): ExtensionUiResult {
@@ -768,6 +769,182 @@ class ExtensionUiStateTest {
         model.invalidate()
         assertEquals(2, api.renders.size)
         assertEquals(mapOf("note" to "还没发出去的话", "subject" to "新字段"), model.state.value.values)
+    }
+
+    @Test fun anInvalidateDuringLoadRefreshesOnceAndKeepsTypedFields() = runTest {
+        val api = FakeUi()
+        val model = ExtensionViewModel(api, "example-gateway", "home")
+        model.load()
+        model.shown(true)
+        model.edit("note", "draft")
+        val old = api.view.copy(title = "Old")
+        val first = CompletableDeferred<ExtensionView>()
+        api.pendingRender = first
+        val loading = launch { model.load(keepTyped = true) }
+        runCurrent()
+
+        model.invalidate()
+        assertEquals(2, api.renders.size)
+        api.view = old.copy(title = "New")
+        api.pendingRender = null
+        first.complete(old)
+        loading.join()
+
+        assertEquals(3, api.renders.size)
+        assertEquals("New", model.state.value.view?.title)
+        assertEquals("draft", model.state.value.values["note"])
+    }
+
+    @Test fun invalidatesDuringLoadShareOneFollowUp() = runTest {
+        val api = FakeUi()
+        val model = ExtensionViewModel(api, "example-gateway", "home")
+        model.load()
+        model.shown(true)
+        val old = api.view.copy(title = "Old")
+        val first = CompletableDeferred<ExtensionView>()
+        api.pendingRender = first
+        val loading = launch { model.load(keepTyped = true) }
+        runCurrent()
+
+        model.invalidate()
+        model.invalidate()
+        model.invalidate()
+        assertEquals(2, api.renders.size)
+        api.view = old.copy(title = "New")
+        api.pendingRender = null
+        first.complete(old)
+        loading.join()
+
+        assertEquals(3, api.renders.size)
+        assertEquals("New", model.state.value.view?.title)
+    }
+
+    @Test fun anInvalidateDuringLoadWaitsForAHiddenPageToBeShown() = runTest {
+        val api = FakeUi()
+        val model = ExtensionViewModel(api, "example-gateway", "home")
+        model.load()
+        model.shown(true)
+        val old = api.view.copy(title = "Old")
+        val first = CompletableDeferred<ExtensionView>()
+        api.pendingRender = first
+        val loading = launch { model.load(keepTyped = true) }
+        runCurrent()
+
+        model.invalidate()
+        model.shown(false)
+        api.view = old.copy(title = "New")
+        api.pendingRender = null
+        first.complete(old)
+        loading.join()
+        assertEquals(2, api.renders.size)
+        assertEquals("Old", model.state.value.view?.title)
+
+        model.shown(true)
+        assertEquals(3, api.renders.size)
+        assertEquals("New", model.state.value.view?.title)
+    }
+
+    @Test fun shownDuringLoadKeepsTheStaleRefreshPending() = runTest {
+        val api = FakeUi()
+        val model = ExtensionViewModel(api, "example-gateway", "home")
+        model.load()
+        model.shown(true)
+        val old = api.view.copy(title = "Old")
+        val first = CompletableDeferred<ExtensionView>()
+        api.pendingRender = first
+        val loading = launch { model.load(keepTyped = true) }
+        runCurrent()
+
+        model.shown(false)
+        model.invalidate()
+        model.shown(true)
+        assertEquals(2, api.renders.size)
+        api.view = old.copy(title = "New")
+        api.pendingRender = null
+        first.complete(old)
+        loading.join()
+
+        assertEquals(3, api.renders.size)
+        assertEquals("New", model.state.value.view?.title)
+    }
+
+    @Test fun anInvalidateDuringAFailedLoadStillRefreshesOnce() = runTest {
+        val api = FakeUi()
+        val model = ExtensionViewModel(api, "example-gateway", "home")
+        model.load()
+        model.shown(true)
+        val first = CompletableDeferred<ExtensionView>()
+        api.pendingRender = first
+        val loading = launch { model.load(keepTyped = true) }
+        runCurrent()
+
+        model.invalidate()
+        api.view = api.view.copy(title = "New")
+        api.pendingRender = null
+        first.completeExceptionally(IllegalStateException("offline"))
+        loading.join()
+
+        assertEquals(3, api.renders.size)
+        assertEquals("New", model.state.value.view?.title)
+        assertNull(model.state.value.error)
+    }
+
+    @Test fun keepFreshCancellingFollowUpRetriesItWhileShown() = runTest {
+        val api = FakeUi()
+        api.view = api.view.copy(refreshAfter = 30)
+        val model = ExtensionViewModel(api, "example-gateway", "home", now = { testScheduler.currentTime })
+        model.load()
+        model.shown(true)
+        val old = api.view
+        val fresh = launch { model.keepFresh() }
+        runCurrent()
+
+        val first = CompletableDeferred<ExtensionView>()
+        api.pendingRender = first
+        advanceTimeBy(30_000)
+        runCurrent()
+        model.invalidate()
+        val followUp = CompletableDeferred<ExtensionView>()
+        api.pendingRender = followUp
+        api.view = old.copy(title = "New", refreshAfter = 0)
+        first.complete(old.copy(title = "First", refreshAfter = 0))
+        runCurrent()
+
+        // Removing refresh_after cancels the follow-up, then the new null-refreshAt round retries it without a hide/show.
+        assertEquals(4, api.renders.size)
+        assertTrue(model.state.value.loading)
+        assertEquals("First", model.state.value.view?.title)
+
+        followUp.complete(api.view)
+        runCurrent()
+        assertEquals(4, api.renders.size)
+        assertFalse(model.state.value.loading)
+        assertEquals("New", model.state.value.view?.title)
+        fresh.cancel()
+    }
+
+    @Test fun cancellingALoadLeavesItsPendingRefreshForTheNextShown() = runTest {
+        val api = FakeUi()
+        val model = ExtensionViewModel(api, "example-gateway", "home")
+        model.load()
+        model.shown(true)
+        val first = CompletableDeferred<ExtensionView>()
+        api.pendingRender = first
+        val loading = launch { model.load(keepTyped = true) }
+        runCurrent()
+
+        model.invalidate()
+        model.shown(false)
+        loading.cancel()
+        loading.join()
+        assertEquals(2, api.renders.size)
+        assertFalse(model.state.value.loading)
+
+        api.view = api.view.copy(title = "New")
+        api.pendingRender = null
+        model.shown(true)
+        assertEquals(3, api.renders.size)
+        assertEquals("New", model.state.value.view?.title)
     }
 
     @Test fun comingBackFromAPushedPageKeepsWhatIsBeingTyped() = runTest {

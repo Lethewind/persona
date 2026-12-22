@@ -5,6 +5,7 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/link"
+	"github.com/nwverse/persona/server/internal/nodeupdate"
 	"github.com/nwverse/persona/server/internal/update"
 
 	"encoding/json"
@@ -177,6 +178,9 @@ func nodeInstall(e *env, from string, fromAny ...bool) error {
 		}
 		for _, step := range [][]string{{"daemon-reload"}, {"enable", "--now", e.residentUnitName()}} {
 			if out, err := e.systemctl(step...); err != nil {
+				if step[0] == "enable" {
+					_, _ = e.systemctl("disable", "--now", e.residentUnitName())
+				}
 				_ = os.Remove(file)
 				_, _ = e.systemctl("daemon-reload")
 				return link.NewTextError("link-cli.systemctl_step_failed", nil, i18n.Args{"step": strings.Join(step, " "), "error": orErr(out, err)})
@@ -401,7 +405,7 @@ func copyExecutable(src, dst string) error {
 		err = cerr
 	}
 	if err == nil {
-		err = os.Rename(tmp, dst)
+		err = nodeupdate.ReplaceProgram(tmp, dst)
 	}
 	if err != nil {
 		os.Remove(tmp)

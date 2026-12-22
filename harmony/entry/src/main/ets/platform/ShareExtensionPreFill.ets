@@ -6,7 +6,7 @@ import type {
 } from '../core/ShareExtensionFlow';
 import {
   MAX_SHARE_EXT_OCR_TEXT,
-  isSafeSharedMediaUri,
+  isSharedProviderUri,
   mergeSharePrefill
 } from '../core/ShareExtensionFlow';
 import { NativeNlpEntities } from './NativeNlpEntities';
@@ -76,7 +76,7 @@ export class ShareExtensionPreFill {
     const imageUris: string[] = [];
     for (let i = 0; i < payload.mediaItems.length && imageUris.length < MAX_OCR_SHARE_IMAGES; i++) {
       const item = payload.mediaItems[i];
-      if (item.isImage && isSafeSharedMediaUri(item.uri)) {
+      if (item.isImage && isSharedProviderUri(item.uri)) {
         imageUris.push(item.uri);
       }
     }

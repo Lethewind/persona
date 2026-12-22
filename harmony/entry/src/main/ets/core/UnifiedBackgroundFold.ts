@@ -356,12 +356,19 @@ export function isInternalAskEscalateResult(text: unknown): boolean {
   const raw = stripResultTimestampHeaders(text);
   const trimmed = raw.trim();
   if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
-    const receipt = parsedJson(trimmed);
+    if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) return false;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      return false;
+    }
+    const receipt = asObject(parsed);
     if (!receipt || receipt['background'] !== true) return false;
     return Object.keys(receipt).every(key => key === 'background' ||
       (key === 'message' && typeof receipt[key] === 'string'));
   }
-  return LEGACY_STANDALONE_ESCALATE_RE.test(raw) || LEGACY_SPACE_CHAIN_ESCALATE_RE.test(raw);
+  return LEGACY_STANDALONE_ESCALATE_RE.test(trimmed) || LEGACY_SPACE_CHAIN_ESCALATE_RE.test(trimmed);
 }
 
 /** Parse a tool input that may arrive as an object or a JSON string. */
@@ -807,10 +814,16 @@ export function reduceBackgroundFoldPage(
   const merged = mergeFoldItems(cached?.items ?? [], expanded);
   const lastSeq = pageItems.length > 0 ? pageItems[pageItems.length - 1].seq : undefined;
   const through = fold.fold?.through_seq;
+  const minNextFrom = Math.max(
+    fold.seq + 1,
+    typeof cached?.nextFrom === 'number' && Number.isSafeInteger(cached.nextFrom) ? cached.nextFrom + 1 : 0,
+  );
   let nextFrom: number | undefined;
-  if (more && lastSeq !== undefined) {
+  if (more && typeof lastSeq === 'number' && Number.isSafeInteger(lastSeq)) {
     const candidate = lastSeq + 1;
-    if (typeof through === 'number' && candidate <= through) nextFrom = candidate;
+    if (typeof through === 'number' && candidate >= minNextFrom && candidate <= through) {
+      nextFrom = candidate;
+    }
   }
   return { items: merged, more: more && nextFrom !== undefined, nextFrom };
 }
@@ -926,7 +939,15 @@ export function mergeContiguousTailWindow(
   for (const item of current) byId.set(item.id, item);
   for (const item of older) if (!byId.has(item.id)) byId.set(item.id, item);
   const all = [...byId.values()].sort(compareItems);
-  const bounded = maxItems > 0 && all.length > maxItems ? all.slice(all.length - maxItems) : all;
+  const cap = Number.isFinite(maxItems) && maxItems > 0 ? Math.floor(maxItems) : 0;
+  let begin = cap > 0 && all.length > cap ? all.length - cap : 0;
+  while (begin > 0 && begin < all.length) {
+    const currentSeq = all[begin].seq;
+    const olderSeq = all[begin - 1].seq;
+    if (typeof currentSeq !== 'number' || typeof olderSeq !== 'number' || currentSeq !== olderSeq) break;
+    begin++;
+  }
+  const bounded = begin > 0 ? all.slice(begin) : all;
   const trimmed = bounded.length < all.length;
   return { items: bounded, hasMore: serverHasMore === true || trimmed };
 }
@@ -1027,11 +1048,15 @@ export function selectStandaloneServerFolds(
 
 export function summarizeServerBackgroundFold(item: TranscriptItem): ServerBackgroundFoldView | undefined {
   if (!isServerBackgroundFold(item) || !item.fold) return undefined;
-  const categories = parseFoldCategories(item.fold.categories)
-    .map((entry: FoldCategoryCount): UnifiedCategoryView => ({
-      kind: normalizeCategoryKind(entry.kind), labelKey: unifiedCategoryLabelKey(entry.kind), count: entry.count,
-    }))
-    .sort((left: UnifiedCategoryView, right: UnifiedCategoryView): number =>
-      UNIFIED_CATEGORY_ORDER.indexOf(left.kind) - UNIFIED_CATEGORY_ORDER.indexOf(right.kind));
+  const counts = new Map<UnifiedBackgroundCategory, number>();
+  for (const entry of parseFoldCategories(item.fold.categories)) {
+    const kind = normalizeCategoryKind(entry.kind);
+    counts.set(kind, (counts.get(kind) ?? 0) + entry.count);
+  }
+  const categories = UNIFIED_CATEGORY_ORDER
+    .filter((kind: UnifiedBackgroundCategory): boolean => (counts.get(kind) ?? 0) > 0)
+    .map((kind: UnifiedBackgroundCategory): UnifiedCategoryView => ({
+      kind, labelKey: unifiedCategoryLabelKey(kind), count: counts.get(kind) ?? 0,
+    }));
   return { foldId: item.id, total: serverFoldRoundCount(item.fold), categories };
 }

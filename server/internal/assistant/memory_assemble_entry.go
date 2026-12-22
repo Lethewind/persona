@@ -2,7 +2,6 @@ package assistant
 
 import (
 	"context"
-	"strings"
 
 	"github.com/nwverse/persona/server/internal/assistant/memoryapp"
 	"github.com/nwverse/persona/server/internal/db"
@@ -129,8 +128,8 @@ type memoryExtensionBatch struct {
 
 // standingBudget applies the pure memoryapp budget rule with this manager's choices (#15312).
 func (b memoryExtensionBatch) standingBudget(owner int) int {
-	return min(memoryExtensionStandingCeiling, memoryapp.StandingBudget(b.StandingBytes, owner, memoryExtensionStandingDefault,
-		memoryExtensionStandingCeiling, memoryExtensionStandingOptions))
+	return min(memoryapp.StandingCeiling, memoryapp.StandingBudget(b.StandingBytes, owner, memoryapp.StandingDefault,
+		memoryapp.StandingCeiling, memoryExtensionStandingOptions))
 }
 
 // memoryExtensionSource hands the assembler the memory extension's entries: personal says the receiver may see what is about the owner (every one of them is).
@@ -151,10 +150,6 @@ func (s *Service) memoryExtensionEntries(ctx context.Context, personal bool) mem
 	return b
 }
 
-func (b memoryExtensionBatch) assistantEntries() []proto.AssistantEntry {
-	return memoryapp.Scene{}.Entries(b.Entries, "")
-}
-
 // memoryExtensionUses applies the same strict rules: tagged entries keep their track and inherit defaults; untagged ones are unknown-track and sensitive elsewhere; unknown category/track is not known.
 func (s *Service) memoryExtensionUses(ctx context.Context, tagged bool) func(proto.AssistantEntry) infoUse {
 	return func(e proto.AssistantEntry) infoUse {
@@ -170,16 +165,5 @@ func (s *Service) memoryExtensionUses(ctx context.Context, tagged bool) func(pro
 
 // memorySources are the assembler's sources together, oldest first: the memory extension's entries, then the ledger's. Each entry is seen by its own source's rules and spends its own source's budget (assembleEntries).
 func (s *Service) memorySources(ctx context.Context, ledger []proto.AssistantEntry, ext memoryExtensionBatch, f assembleFor) ([]proto.AssistantEntry, func(proto.AssistantEntry) infoUse) {
-	extEntries := f.Scene.Entries(ext.Entries, f.MemoryLang)
-	if len(extEntries) == 0 {
-		return ledger, s.memoryEntryUses(ctx, ledger)
-	}
-	ledgerUse, extUse := s.memoryEntryUses(ctx, ledger), s.memoryExtensionUses(ctx, ext.Tagged)
-	all := append(extEntries, ledger...)
-	return all, func(e proto.AssistantEntry) infoUse {
-		if strings.HasPrefix(string(e.ID), memoryExtensionIDPrefix) {
-			return extUse(e)
-		}
-		return ledgerUse(e)
-	}
+	return memoryapp.Sources(ledger, ext.Entries, f.Scene, f.MemoryLang, s.memoryEntryUses(ctx, ledger), s.memoryExtensionUses(ctx, ext.Tagged))
 }

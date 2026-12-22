@@ -494,11 +494,93 @@ func TestUnmarshalReplyRepairsUnescapedInteriorQuotes(t *testing.T) {
 	var arrOut struct {
 		Items []string `json:"items"`
 	}
-	arrJSON := `{"items":["第一条 "测试", 继续","第二条"]}`
-	if err := unmarshalReply([]byte(arrJSON), &arrOut); err != nil || len(arrOut.Items) != 2 ||
-		arrOut.Items[0] != `第一条 "测试", 继续` || arrOut.Items[1] != "第二条" {
-		t.Fatalf("array unmarshalReply = %+v, %v", arrOut, err)
+	for _, tc := range []struct {
+		name string
+		in   string
+		want []string
+	}{
+		{
+			name: "repair followed by valid second element",
+			in:   `{"items":["第一条 "测试", 继续","第二条"]}`,
+			want: []string{`第一条 "测试", 继续`, `第二条`},
+		},
+		{
+			name: "quoted comma list in prose stays single item",
+			in:   `{"items":["包含 "a", "b" 说明"]}`,
+			want: []string{`包含 "a", "b" 说明`},
+		},
+		{
+			name: "multi-item quoted comma list in prose stays single item",
+			in:   `{"items":["包含 "a", "b", "c" 说明","第二条"]}`,
+			want: []string{`包含 "a", "b", "c" 说明`, `第二条`},
+		},
+		{
+			name: "prose keyword or number unit stays single item",
+			in:   `{"items":["等待 "alpha", true story 20ms"]}`,
+			want: []string{`等待 "alpha", true story 20ms`},
+		},
+		{
+			name: "prose numeric suffix stays single item",
+			in:   `{"items":["等待 "alpha", 20ms 结束"]}`,
+			want: []string{`等待 "alpha", 20ms 结束`},
+		},
+		{
+			name: "separator preserved before later string with interior quotes",
+			in:   `{"items":["first","bad "quote" text"]}`,
+			want: []string{`first`, `bad "quote" text`},
+		},
+		{
+			name: "separator preserved before later string with raw newline and quotes",
+			in:   "{\"items\":[\"first\",\"line1\n\"bad\" line2\",\"third\"]}",
+			want: []string{`first`, "line1\n\"bad\" line2", `third`},
+		},
+		{
+			name: "separator preserved before nested object with repairable value",
+			in:   `{"items":["first",{"msg":"ok "now""},"third"]}`,
+			want: []string{`first`},
+		},
+	} {
+		arrOut.Items = nil
+		if tc.name == "separator preserved before nested object with repairable value" {
+			var mixed struct {
+				Items []any `json:"items"`
+			}
+			if err := unmarshalReply([]byte(tc.in), &mixed); err != nil || len(mixed.Items) != 3 || mixed.Items[0] != "first" || mixed.Items[2] != "third" {
+				t.Fatalf("%s: mixed unmarshalReply = %+v, %v", tc.name, mixed.Items, err)
+			}
+			continue
+		}
+		if err := unmarshalReply([]byte(tc.in), &arrOut); err != nil || !equalStrings(arrOut.Items, tc.want) {
+			t.Fatalf("%s: array unmarshalReply = %+v, %v; want %+v", tc.name, arrOut.Items, err, tc.want)
+		}
 	}
+
+	// Verify O(N) repair scaling on large arrays with an unrelated repairable escape.
+	const nLarge = 4000
+	elems := make([]string, nLarge)
+	for i := range elems {
+		elems[i] = `"item "q" v"`
+	}
+	largeIn := `{"note":"it\'s ok","items":[` + strings.Join(elems, ",") + `]}`
+	var largeOut struct {
+		Note  string   `json:"note"`
+		Items []string `json:"items"`
+	}
+	if err := unmarshalReply([]byte(largeIn), &largeOut); err != nil || len(largeOut.Items) != nLarge || largeOut.Items[nLarge-1] != `item "q" v` {
+		t.Fatalf("large array unmarshalReply: len=%d err=%v", len(largeOut.Items), err)
+	}
+}
+
+func equalStrings(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func TestJSONRequestToleratesInteriorQuotesWrappingBraces(t *testing.T) {

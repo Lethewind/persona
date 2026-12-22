@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { markdownProseText, markdownCodeSelection, ConversationMarkdownCache, chatImagePath, markdownLinkProvider, markdownImagePaths, markdownMediaRuns, chatFilePath, markdownFilePath, structuredBubble, markdownInlineText, markdownTableWidths, markdownVisibleText, parseMarkdown, agentReplyBodySize, markdownProseRuns, recapGlyphSize } from '../entry/src/main/ets/core/Markdown.ts';
+import { markdownProseText, markdownCodeSelection, ConversationMarkdownCache, chatImagePath, markdownLinkProvider, markdownImagePaths, markdownMediaRuns, chatFilePath, markdownFilePath, structuredBubble, markdownInlineText, markdownTableWidths, markdownVisibleText, parseMarkdown, resolveReplyMarkdownLinks, agentReplyBodySize, markdownProseRuns, recapGlyphSize } from '../entry/src/main/ets/core/Markdown.ts';
 import { chatCodeRuns } from '../entry/src/main/ets/core/ChatCode.ts';
 import { readFileSync } from 'node:fs';
 
@@ -354,4 +354,56 @@ test('slash commands stay together in prose and selections keep the original tex
   const at=rendered.indexOf('/');
   assert.equal(markdownCodeSelection(nodes,at,at+4,true),'/ai');
   assert.equal(markdownCodeSelection(nodes,at+1,at+2,true),'');
+});
+
+test('Markdown preserves CommonMark fences, code spans, table boundaries, and titled links', () => {
+  const todos = [{ id: 'todo_1', title: 'Ship parser fix', manager: 'mgr1' }];
+
+  // 1. resolveReplyMarkdownLinks respects CommonMark fence length/char, blockquotes, and inline code spans
+  const reply = [
+    '````md',
+    '```',
+    '[todo_1](/todos/todo_1)',
+    '```',
+    '````',
+    '```ts',
+    '~~~',
+    '[todo_1](/todos/todo_1)',
+    '```',
+    '> ```',
+    '> [todo_1](/todos/todo_1)',
+    '> ```',
+    '```code``` [todo_1](/todos/todo_1)',
+    'Run `[todo_1](/todos/todo_1)` or open [todo_1](/todos/todo_1).'
+  ].join('\n');
+  const resolved = resolveReplyMarkdownLinks(reply, todos, 'mgr1');
+  assert.ok(resolved.includes('````md\n```\n[todo_1](/todos/todo_1)\n```\n````'), '4-backtick fence must protect inner link');
+  assert.ok(resolved.includes('```ts\n~~~\n[todo_1](/todos/todo_1)\n```'), 'mismatched ~~~ must not close ``` fence');
+  assert.ok(resolved.includes('> ```\n> [todo_1](/todos/todo_1)\n> ```'), 'blockquote fence must protect inner link');
+  assert.ok(resolved.includes('```code``` [Ship parser fix](/todos/todo_1)'), 'inline triple-backtick span must not toggle fence state');
+  assert.ok(resolved.includes('Run `[todo_1](/todos/todo_1)` or open [Ship parser fix](/todos/todo_1).'), 'inline code span must stay literal while real link resolves');
+
+  // 2. Unclosed multi-backtick run must not split into a spurious shorter code span
+  const unclosedTicks = parseMarkdown('``foo`bar');
+  assert.deepEqual(unclosedTicks[0].inlines.map((n) => n.kind), ['text']);
+  assert.equal(markdownVisibleText(unclosedTicks), '``foo`bar');
+
+  // 3. Unmatched backtick inside a GFM table cell must not swallow remaining columns
+  const tickTable = parseMarkdown('| Label | Status |\n| --- | --- |\n| literal ` tick | active |');
+  assert.equal(tickTable.length, 1);
+  assert.equal(tickTable[0].kind, 'table');
+  assert.deepEqual(
+    tickTable[0].rows[1].cells.map((c) => markdownInlineText(c)),
+    ['literal ` tick', 'active']
+  );
+
+  // 4. Tables must stop before block-starting lines even when those lines contain pipes
+  const tableThenBlocks = parseMarkdown('| A | B |\n| --- | --- |\n| 1 | 2 |\n> quote a | b\n## head c | d');
+  assert.deepEqual(tableThenBlocks.map((b) => b.kind), ['table', 'quote', 'heading']);
+  assert.equal(tableThenBlocks[0].rows.length, 2);
+
+  // 5. Standard Markdown links with quoted titles parse as clickable links, while unquoted HTML stays inert
+  const titled = parseMarkdown('[Docs](https://example.com/guide "API Guide") and [Ref](<https://example.com/a)b> \'Title\') and [bad](https://example.com <script>x()</script>)');
+  assert.deepEqual(linkUrls(titled), ['https://example.com/guide', 'https://example.com/a)b']);
+  assert.ok(markdownVisibleText(titled).includes('[bad](https://example.com <script>x()</script>)'));
 });

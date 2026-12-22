@@ -1,0 +1,25 @@
+{
+  "name": "Google Tasks",
+  "description": "查看和管理 Google Tasks 清单与任务（全部、今天、逾期、近期），支持 Google Personal 模式一键建端与通用本机回环 OAuth 自动授权（远程/旧端优雅降级）、原生早晚报 routine_facts 注入及零 token 后台主动提醒；写操作统一经由 Hub 确认与持久化幂等回执执行，永久删除强制 confirm_always。",
+  "configuration": {
+    "default_tasklist": {
+      "title": "默认任务清单 ID",
+      "description": "留空则使用 Google Tasks 默认清单（@default）。"
+    },
+    "proactive_reminders": {
+      "title": "主动任务提醒",
+      "description": "后台轻量轮询未完成任务，仅在外部新增临期任务或到期/逾期任务命中提醒窗口时向主对话发送原生事件（无变化 0 模型消耗，绝不自动修改任务）。"
+    },
+    "poll_interval_minutes": {
+      "title": "后台轮询间隔（分钟）",
+      "description": "后台检查 Google Tasks 变化的时间间隔（5–120 分钟，默认 15 分钟）。"
+    },
+    "quiet_hours": {
+      "title": "免打扰时段",
+      "description": "在此本地时段内不发送主动提醒事件（24 小时制 HH:MM-HH:MM，支持跨午夜，默认 22:00-08:30；留空表示关闭免打扰）。"
+    }
+  },
+  "ui": {
+    "google-tasks": "Google 任务"
+  }
+}

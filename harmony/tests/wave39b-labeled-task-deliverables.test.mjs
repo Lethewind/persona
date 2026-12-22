@@ -552,17 +552,20 @@ test('UI components wire CardLinksView and DelegateNotes across escalated permis
   assert.match(devicePageSrc, /InteractionDecisionForm\(\{[\s\S]*onScopedLink:/);
 
   const indexSrc = readEts('pages/Index.ets');
-  assert.match(indexSrc, /assistantCardResource\(address,\s*this\.model\.profile\.id,\s*manager \|\|/);
-  assert.match(indexSrc, /this\.model\.pendingXiaoYiRoute = JSON\.stringify\(xiaoYiRoute\)/);
+  assert.match(readEts('models/ShellRoutes.ets'), /assistantCardResource\(address,\s*this\.model\.profile\.id,\s*manager \|\|/);
+  assert.match(readEts('models/ShellRoutes.ets'), /this\.model\.pendingXiaoYiRoute = JSON\.stringify\(xiaoYiRoute\)/);
   assert.match(indexSrc, /onScopedLink:\s*\(address:\s*string,\s*manager:\s*string\)\s*=>\s*this\.openReader\(address,\s*manager\)/);
-  assert.match(indexSrc, /PhoneBackgroundActivity\(\{[\s\S]*onScopedLink:\s*\(address:\s*string,\s*manager:\s*string\)\s*=>\s*this\.openReader\(address,\s*manager\)/);
+  assert.match(readEts('components/ShellModalSheetsHost.ets'), /PhoneBackgroundActivity\(\{[\s\S]*onScopedLink:\s*\(address:\s*string,\s*manager:\s*string\): void => this\.routes\.openReader\(address,\s*manager\)/);
   assert.match(indexSrc, /DevicePage\(\{[\s\S]*onScopedLink:\s*\(address:\s*string,\s*manager:\s*string\)\s*=>\s*this\.openReader\(address,\s*manager\)/);
   assert.ok(indexSrc.split('\n').length < 7450, `Index.ets expected < 7450 lines, got ${indexSrc.split('\n').length}`);
 
   const convSrc = readEts('components/Conversation.ets');
   assert.ok(convSrc.split('\n').length < 7050, `Conversation.ets expected < 7050 lines, got ${convSrc.split('\n').length}`);
-  assert.match(convSrc, /DelegatedCard\(\{[\s\S]*onLink:\s*\(address:\s*string\)\s*=>\s*this\.onLink\(address\),\s*onScopedLink:\s*\(address:\s*string,\s*manager:\s*string\)\s*=>\s*this\.forwardScopedLink\(address,\s*manager\)/);
-  assert.match(convSrc, /AgentPendingCards\([\s\S]*onScopedLink:\s*\(address:\s*string,\s*manager:\s*string\)\s*=>\s*this\.forwardScopedLink\(address,\s*manager\)/);
+  const transcriptSrc = readEts('components/ConversationTranscriptList.ets');
+  assert.match(convSrc, /onLink:\s*\(address: string\): void => this\.onLink\(address\),\s*forwardScopedLink:\s*\(address: string, manager: string\): void => this\.forwardScopedLink\(address, manager\)/);
+  assert.match(transcriptSrc, /DelegatedCard\(\{[\s\S]*?onLink:\s*\(address:\s*string\): void\s*=>\s*this\.onLink\(address\),\s*onScopedLink:\s*\(address:\s*string,\s*manager:\s*string\): void\s*=>\s*this\.forwardScopedLink\(address,\s*manager\)/);
+  assert.match(readEts('components/ConversationDecisionDock.ets'), /AgentPendingCards\([\s\S]*onScopedLink: \(address: string, manager: string\): void => this\.onScopedLink\(address, manager\)/);
+  assert.match(convSrc, /ConversationDecisionDock\([\s\S]*onScopedLink:\s*\(address:\s*string,\s*manager:\s*string\): void\s*=>\s*this\.forwardScopedLink\(address,\s*manager\)/);
   assert.match(convSrc, /SideSessionPage\([\s\S]*onLink:\s*\(address:\s*string\)\s*=>\s*this\.onLink\(address\),\s*onScopedLink:\s*\(address:\s*string,\s*manager:\s*string\)\s*=>\s*this\.forwardScopedLink\(address,\s*manager\)/);
 
   const sideSessionsSrc = readEts('components/SideSessionsViews.ets');
@@ -583,4 +586,35 @@ test('UI components wire CardLinksView and DelegateNotes across escalated permis
   assert.equal(/\b(interface|type)\s+(TodoCardLink|TodoCardLinkKind|UnknownTodoCardLinkKind)\b/.test(coreSrc), false,
     'CardLinks.ts must not redeclare generated CardLinksWire types');
   assert.equal(existsSync(resolve(etsRoot.pathname, 'components/CardLinksView.ets')), true);
+});
+
+test('CardLinks security: blocks %25-assisted double-encoded traversal/separator bypasses and invalid TCP ports while allowing literal %25 names', () => {
+  const bypasses = [
+    'persona://file/m1/%2Ftmp%2F100%25%2F%252e%252e%2Fetc%2Fpasswd',
+    'persona://file/m1/%2Ftmp%2F100%25%255c..%255cpasswd',
+    'persona://file/m1/%2Ftmp%2F100%25%2500.md',
+    'persona://task/100%25%252f..%252fsecret',
+    'persona://kb/docs/100%25%252fhidden',
+    'persona://session/m1/100%25%252fother',
+    'https://example.com:0/report',
+    'https://example.com:65536/report',
+    'https://example.com:999999/report',
+    'https://[2001:db8::1]:0/dashboard',
+    'https://[2001:db8::1]:70000/dashboard'
+  ];
+  for (const bad of bypasses) {
+    assert.equal(sanitizeCardDeliverableUrl(bad, 'todo-42'), '', `expected rejected URL: ${bad}`);
+  }
+
+  const validLiteralPercent = [
+    'persona://file/m1/%2Ftmp%2Freport%25.md',
+    'persona://file/m1/%2Ftmp%2Fsales-10%252026.md',
+    'persona://task/rate-10%25',
+    'https://example.com:1/ok',
+    'https://example.com:65535/ok',
+    'https://[2001:db8::1]:65535/ok'
+  ];
+  for (const ok of validLiteralPercent) {
+    assert.equal(sanitizeCardDeliverableUrl(ok, 'todo-42'), ok, `expected allowed URL: ${ok}`);
+  }
 });

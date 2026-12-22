@@ -1284,7 +1284,10 @@ test('UI components satisfy ArkTS strict typing, anti-rubber-stamp, role gating,
   const menuStateSrc = readEts('models/SessionReviewMenuState.ets');
   const interactionFormSrc = readEts('components/InteractionDecisionForm.ets');
   const todoFormSrc = readEts('components/PhoneTodoDetailForm.ets');
-  const assistantCardsSrc = readEts('components/AssistantCards.ets');
+  const approvalSrc = readEts('components/AssistantApprovalCard.ets');
+  const planSrc = readEts('components/AssistantPlanCard.ets');
+  const assistantCardsSrc = readEts('components/AssistantCards.ets') + '\n' + approvalSrc + '\n' + planSrc +
+    '\n' + readEts('components/AssistantTrayPanel.ets') + '\n' + readEts('components/AssistantTaskBoard.ets');
   const todoPageSrc = readEts('components/TodoWorkspacePage.ets');
   const coreTasksSrc = readEts('components/CoreTasksView.ets');
   const conversationSrc = readEts('components/Conversation.ets');
@@ -1362,13 +1365,13 @@ test('UI components satisfy ArkTS strict typing, anti-rubber-stamp, role gating,
   assert.equal(todoFormSrc.includes('autoReviewExpandedKey'), true);
   assert.equal(todoFormSrc.includes('MarkdownText'), true);
 
-  // 6. SecondOpinionPanel mounted in AssistantCards (with reviewHasTodoAsk + readOnly), TodoWorkspacePage (readOnly), CoreTasksView (canWrite + non-terminal + typed TasksKernelAskOption)
-  assert.equal(assistantCardsSrc.includes('SecondOpinionPanel'), true);
-  assert.equal(assistantCardsSrc.includes('planEditDraftTasks'), true);
-  assert.equal(assistantCardsSrc.includes('sendDraftTasks: true'), true);
-  assert.equal(assistantCardsSrc.includes('reviewHasTodoAsk'), true);
-  assert.equal(assistantCardsSrc.includes('return Object.keys(ask).length > 0 ? ask : Wire.payload([], []);'), true);
-  assert.equal(assistantCardsSrc.includes('readOnly: !this.active || !this.model.canApprove()'), true);
+  // 6. SecondOpinionPanel mounted in the review card (with reviewHasTodoAsk + readOnly), TodoWorkspacePage (readOnly), CoreTasksView (canWrite + non-terminal + typed TasksKernelAskOption)
+  assert.equal(approvalSrc.includes('SecondOpinionPanel'), true);
+  assert.equal(planSrc.includes('planEditDraftTasks'), true);
+  assert.equal(planSrc.includes('sendDraftTasks: true'), true);
+  assert.equal(approvalSrc.includes('reviewHasTodoAsk'), true);
+  assert.equal(approvalSrc.includes('return Object.keys(ask).length > 0 ? ask : Wire.payload([], []);'), true);
+  assert.equal(approvalSrc.includes('readOnly: !this.active || !this.model.canApprove()'), true);
   assert.equal(todoPageSrc.includes('SecondOpinionPanel'), true);
   assert.equal(todoPageSrc.includes('ownerDecisionSection'), true);
   assert.equal(todoPageSrc.includes('readOnly: !this.workspace.detailEditable()'), true);

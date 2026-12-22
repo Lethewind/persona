@@ -46,11 +46,11 @@ func TestRealParseAndBriefCombineInOneCall(t *testing.T) {
 	}
 }
 
-// TestRealInternalConflictBriefExempt pins the mode rule: an internal-scoped call with an owner reason is a parser
-// conflict, and the brief gate is exempt for internal calls, so the combined error carries the conflict only (plus
-// any other parser items), not spurious brief fields.
+// TestRealInternalConflictBriefExempt pins the mode rule: an internal-scoped call with a redline owner reason is a
+// parser conflict, and the brief gate is exempt for internal calls, so the combined error carries the conflict only
+// (plus any other parser items), not spurious brief fields.
 func TestRealInternalConflictBriefExempt(t *testing.T) {
-	raw := json.RawMessage(`{"decision_scope":"internal","why_owner":"priority","questions":[{"question":"Q?"}]}`)
+	raw := json.RawMessage(`{"decision_scope":"internal","why_owner":"irreversible","questions":[{"question":"Q?"}]}`)
 	a, _, _, report := Parse(raw, time.Now())
 	brief := decisionbrief.Policy{}.CheckAskUserFindings(raw, a.DecisionScope, a.OwnerAction)
 	if len(brief) != 0 {

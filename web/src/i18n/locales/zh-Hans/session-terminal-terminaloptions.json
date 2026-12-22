@@ -26,7 +26,6 @@
   "renderer_standard": "此终端：标准",
   "renderer_webgl": "此终端：WebGL",
   "renderer_fell_back": "此终端：标准（WebGL 不可用）",
-  "renderer_tooltip": "可在「设置 › 实验室」中切换，更改后将对后续新打开的终端生效。",
-  "renderer_open_labs": "实验室",
+  "renderer_tooltip": "终端使用 WebGL 绘制；WebGL 不可用时自动改用标准方式。",
   "edit_shortcuts": "编辑快捷命令…"
 }

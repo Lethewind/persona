@@ -4,7 +4,7 @@ import { registerHooks, stripTypeScriptTypes } from 'node:module';
 import test from 'node:test';
 import { resolveArkTSImport } from './support/arkts-import.mjs';
 import { parseWorkspaceInventory, parseWorkspaceRemoval, reclaimBlockerKey } from '../entry/src/main/ets/core/AgentWorktree.ts';
-import { blockedDecisionChoice, resolveBlockedDecisionRound } from '../entry/src/main/ets/core/CardActions.ts';
+import { harness as trayHarness } from './support/assistant-tray-board.mjs';
 import { isMeaningfulTime } from '../entry/src/main/ets/core/TimeRule.ts';
 import { activityFeedRound, auditTime, compareAuditTime } from '../entry/src/main/ets/core/BackgroundActivity.ts';
 import { buildConversationFeedPath, extractFeedPlansIndex, hydrateFeedItemsWithPlans, MAIN_FEED_TAIL_LIMIT } from '../entry/src/main/ets/core/FeedTailProtocol.ts';
@@ -462,9 +462,7 @@ test('a delayed revoke requires the same mounted owner and selected snapshot', (
   }
 });
 test('a pending free-text receipt yields to the refreshed blocked round and resends its recorded option', async () => {
-  const source = read('components/AssistantCards.ets');
-  const Card = component(between(source,'  private blockedChoiceFor(', '  private runningFoldedResult(') +
-    between(source,'  private todoFixedResponses(', '  private fixedResponseLabel('), {Wire,blockedDecisionChoice,resolveBlockedDecisionRound});
+  const { host, tray, buttons, renderTray } = trayHarness();
   const row = new ResourceRow('conv-1', 'Main', 'conversation');
   row.manager = 'owner';
   row.group = 'hub';
@@ -481,23 +479,36 @@ test('a pending free-text receipt yields to the refreshed blocked round and rese
   const {model} = reviewClient();
   Object.assign(model, {mainId:row.id,selected:row,conversations:[],sessions:[],profile:{id:row.group,manager:row.manager},
     canApprove:()=>true,operationBlocked:()=>false,repo:()=>repo,target:()=>row.id});
-  const feed = new AssistantFeedModel(), card = Object.assign(new Card(), {feed,model});
+  const feed = new AssistantFeedModel();
+  const entry = { kind: 'todo', bucket: 'needs', id: todo.id, title: 'Decision', key: () => 'todo:' + todo.id, data: todo };
+  Object.assign(host, { feed, model, trayBucket: entry.bucket, expandedEntry: entry.key(), trayRows: [entry] });
   await feed.open(model, row, false);
   try {
     assert.equal(await feed.sendTodoDecisionWords(todo.id, askedAt, askId, row.id, chosen), true);
-    assert.equal(card.decisionReceipt(todo), 'pending');
+    const resendId = 'tray.decision.blocked_resend.' + todo.id;
+    renderTray();
+    assert.equal(tray.decisionReceipt(todo), 'pending');
+    assert.equal(buttons.has(resendId), false);
     const refreshed = feed.todos[0];
-    assert.equal(card.decisionReceipt(refreshed), '');
-    assert.equal(card.blockedChoiceFor(refreshed), chosen);
-    assert.equal(await card.resendBlockedDecision(refreshed), true);
+    host.trayRows = [{ ...entry, data: refreshed }];
+    renderTray();
+    assert.equal(tray.decisionReceipt(refreshed), '');
+    assert.equal(host.blockedChoiceFor(refreshed), chosen);
+    const resend = buttons.get(resendId);
+    assert.equal(resend.enabled, true);
+    let result;
+    const submit = host.resendBlockedDecision.bind(host);
+    host.resendBlockedDecision = data => {
+      assert.equal(data, refreshed);
+      result = submit(data);
+    };
+    resend.onClick();
+    assert.equal(await result, true);
     assert.deepEqual(posts, [
       ['/api/v1/tasks/task-1/asks/' + encodeURIComponent(askId) + '/answer?manager=owner', {text:chosen}],
       ['/api/v1/tasks/task-1/accept?manager=owner', {asked_at:askedAt,option:chosen}]
     ]);
   } finally { feed.close(); }
-  const body = between(source, '@Builder trayTodoDecisionBody(', '@Builder trayTodoVerifyBody(');
-  assert.match(body, /this\.decisionReceipt\(todo\) === 'pending'/);
-  assert.match(body, /onClick\(\(\) => \{ void this\.resendBlockedDecision\(todo\); \}\)/);
 });
 
 test('primary interaction selectors stay unique and expanded audit events have distinct native IDs', () => {

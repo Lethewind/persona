@@ -142,7 +142,7 @@ func (h *Manager) callConnector(ctx context.Context, by asker, name string, args
 	ctx = context.WithValue(ctx, sentTraceKey{}, trace)
 	var moveCall *mailMoveCall
 	if name == mailwire.ToolMove {
-		moveCall = &mailMoveCall{}
+		moveCall = newMailMoveCall()
 		ctx = context.WithValue(ctx, mailMoveKey{}, moveCall)
 	}
 	class := connectorApprovalDecisionClass(name, args)
@@ -154,12 +154,20 @@ func (h *Manager) callConnector(ctx context.Context, by asker, name string, args
 				defer cancel()
 				res, err := buswire.Call(check, assistantCaller(h.callAssistant), assistantwire.OutboundPrivacyMethod,
 					assistantwire.OutboundPrivacyParams{Text: content})
-				privacyReview = err != nil || !res.Clear
+				if err != nil {
+					h.logf("outbound privacy check unavailable for %s: %v", name, err)
+					privacyReview = false
+					return false
+				}
+				privacyReview = !res.Clear
 				return privacyReview
 			})
 		}
 	}
 	prep, immediate := h.connectors.PrepareCall(ctx, name, args)
+	if moveCall != nil {
+		moveCall.seal() // the gate has decided: a move from here on runs only as the approval path prepared it
+	}
 	if immediate != nil {
 		return *immediate
 	}
@@ -946,10 +954,22 @@ func isMailAction(name string) bool { return name == mailwire.ToolSend || name =
 
 // mailMoveCall carries the prepared move from Describe to DoRef within this connector call. The registry invokes
 // them synchronously around the confirmation step. Ungated paths never acquire a prepared move.
+//
+// inPlace marks a call the gate has not decided yet (newMailMoveCall, made only by callConnector). A write that
+// reaches applyMail on such a call without Describe is the one the gate let through by a rule (connector.Allow), so
+// applyMail prepares and applies it there, once (#38350). Describe, applyMail and callConnector, once PrepareCall
+// returns, clear it, so a card, a replay or a second write never prepares a move of its own. The zero call never does.
 type mailMoveCall struct {
 	apply   mailwire.PreparedMove
 	summary string
+	inPlace bool
 }
+
+func newMailMoveCall() *mailMoveCall { return &mailMoveCall{inPlace: true} }
+
+// seal ends in-place preparation: the move runs only as Describe prepared it, or not at all.
+func (c *mailMoveCall) seal() { c.inPlace = false }
+
 type mailMoveKey struct{}
 
 // describeMail refuses an invalid write before the user is asked.
@@ -960,6 +980,7 @@ func describeMail(ctx context.Context, client Mail, name string, args json.RawMe
 		if call == nil {
 			return act, "", mailMoveNeedsApproval(ctx)
 		}
+		call.seal()
 		summary, move, err := client.PrepareMove(ctx, args)
 		if err != nil {
 			return act, "", mailMoveError(ctx, err)
@@ -998,9 +1019,23 @@ func mailHasAttachments(name string, args json.RawMessage) bool {
 func (h *Manager) applyMail(ctx context.Context, client Mail, name string, args json.RawMessage) (connector.DoResult, error) {
 	if name == mailwire.ToolMove {
 		call, _ := ctx.Value(mailMoveKey{}).(*mailMoveCall)
-		if call == nil || call.apply == nil || ctx.Err() != nil {
+		if call == nil || ctx.Err() != nil {
 			return connector.DoResult{}, mailMoveNeedsApproval(ctx)
 		}
+		if call.apply == nil && call.inPlace {
+			// The gate let this move through by a rule, without a card: prepare it as Describe would, with the
+			// same checks and errors, and apply it now.
+			call.seal()
+			summary, move, err := client.PrepareMove(ctx, args)
+			if err != nil {
+				return connector.DoResult{}, mailMoveError(ctx, err)
+			}
+			call.apply, call.summary = move, summary
+		}
+		if call.apply == nil {
+			return connector.DoResult{}, mailMoveNeedsApproval(ctx)
+		}
+		call.seal()
 		apply := call.apply
 		call.apply = nil
 		result, err := apply(ctx)

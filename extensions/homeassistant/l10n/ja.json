@@ -1,0 +1,35 @@
+{
+  "name": "Home Assistant",
+  "description": "自分の Home Assistant を接続。「家」ページに稼働デバイス数、部屋の温湿度、屋外天気、注意事項の概要と、「帰宅」「就寝」などのワンタップシーン、照明・扇風機・エアコン・カーテンの明るさ・風量・温度・開度調整をまとめます。部屋やデバイス、24時間の変化、履歴、オートメーション、スクリプトを閲覧し、アシスタントに状態・統計・カメラ確認や実行・編集を頼めます（スマホ確認必須。鍵・警報・オートメーション変更・スピーカーでの読み上げは常に確認します）。ドア開放・漏水・オフライン・湿度超過をプッシュ通知します。",
+  "ui": {
+    "home": "家"
+  },
+  "configuration": {
+    "url": {
+      "title": "Home Assistant のアドレス",
+      "description": "このハブから接続できるアドレス。例：http://homeassistant.example:8123、http://<LAN アドレス>:8123"
+    },
+    "insecure_tls": {
+      "title": "証明書を検証しない",
+      "description": "アドレスが https で自己署名証明書を使っている場合にオンにします"
+    },
+    "writable_domains": {
+      "title": "操作できる種類",
+      "description": "操作を許可するエンティティの種類（domain）。空欄なら照明、スイッチ、扇風機、カーテン、エアコン、プレーヤー、掃除機、シーン、スクリプト、鍵、警報など一般的なデバイスです。homeassistant や shell_command など、システム全体やコマンドを扱う種類は、明記しない限り含まれません"
+    },
+    "hidden_areas": {
+      "title": "表示しないエリア",
+      "description": "エリアの名前または id。ページにもアシスタントにも、そのエリアのものは見えません"
+    },
+    "watches": {
+      "title": "通知ルール",
+      "description": "1 行に 1 件：対象 条件 [for=継続時間] [do=notify|assistant|both] [level=time-sensitive] [cooldown=30m] [name=名前] [message=メモ]。対象はエンティティ id（* 可）または「種類@エリア」、条件は =状態、>数値、<数値、offline。例：binary_sensor.front_door =on for=1m；switch.* offline"
+    }
+  },
+  "secrets": {
+    "token": {
+      "title": "長期アクセストークン",
+      "description": "Home Assistant の「プロフィール › セキュリティ › 長期アクセストークン」で作成します。エリア別に表示するには管理者アカウントで作成してください"
+    }
+  }
+}

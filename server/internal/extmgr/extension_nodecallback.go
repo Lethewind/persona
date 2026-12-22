@@ -8,7 +8,6 @@ import (
 	"time"
 	"weak"
 
-	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/extension"
 	contract "github.com/nwverse/persona/server/internal/extension/hostmodule"
 	"github.com/nwverse/persona/server/internal/extmgr/hostmodule"
@@ -176,7 +175,7 @@ func (h *Manager) BindNodeStorageRun(ctx context.Context, machineID, extensionID
 	defer cancel()
 	initial, _ := json.Marshal(storage.NewState())
 	_, err = backend.ExtensionStorage(call, scope, initial, func(raw json.RawMessage, previous string) (json.RawMessage, any, bool, error) {
-		state, loadErr := loadBusinessStorage(raw)
+		state, loadErr := storage.Load(raw)
 		if loadErr != nil {
 			return nil, nil, false, loadErr
 		}
@@ -257,20 +256,5 @@ func (h *Manager) routeNodeProgramHubCall(ctx context.Context, machineID string,
 }
 
 func (ps *extensions) nodeStorageCall(ctx context.Context, p *extension.Extension, boundRun, method string, params json.RawMessage) (any, error) {
-	backend, err := ps.storageBackend()
-	if err != nil {
-		return nil, storeError(ctx, err)
-	}
-	scope, err := ps.storageScope(p, boundRun)
-	if err != nil || scope.Granted == nil {
-		return nil, storeError(ctx, storage.ErrDenied)
-	}
-	if wire.ValidateParams(method, params) != nil {
-		return nil, storeError(ctx, storage.ErrInvalid)
-	}
-	call, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	initial, _ := json.Marshal(storage.NewState())
-	value, err := backend.ExtensionStorage(call, scope, initial, storageCallUpdate(scope, method, params))
-	return value, storeError(ctx, err)
+	return ps.execStorageCall(ctx, p, boundRun, method, params)
 }

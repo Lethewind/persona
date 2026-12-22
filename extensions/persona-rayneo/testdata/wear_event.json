@@ -1,0 +1,14 @@
+{
+  "extension": "persona-rayneo",
+  "contribution": "rayneo",
+  "action": "wear_event",
+  "values": {
+    "v": "1",
+    "event": "connected",
+    "nonce": "0123456789abcdef0123456789abcdef",
+    "build": "1428"
+  },
+  "result": {
+    "toast": "0123456789abcdef0123456789abcdef\nPersona 已连接\nNext 1428 · 雷鸟插件 0.7.38"
+  }
+}

@@ -325,6 +325,73 @@ func TestSnapshotStale(t *testing.T) {
 	}
 }
 
+func TestParseGuardrailModels(t *testing.T) {
+	snap := parseGuardrailDoc(t, `{"schema":"quota/1","model_guardrails":[
+		{"id":"missing","provider":"example","mode":"hard_pool"},
+		{"id":"empty","provider":"example","mode":"soft_tiered","models":[]},
+		{"id":"invalid","provider":"example","mode":"soft_tiered","models":[null,42,""," bad"]},
+		{"id":"scalar","provider":"example","mode":"soft_tiered","models":"family-*"},
+		{"id":"null","provider":"example","mode":"soft_tiered","models":null},
+		{"provider":"example","mode":"hard_pool","models":["*"]},
+		{"id":"no-provider","mode":"hard_pool","models":["*"]},
+		{"id":"no-mode","provider":"example","models":["*"]},
+		{"id":"bad-percent","provider":"example","mode":"hard_pool","models":["*"],"observed_percent":101},
+		{"id":"scoped","provider":"example","mode":"hard_pool","level":"blocked","models":[false,"family-*",{},"family-*","variant-?"]},
+		{"id":"scoped","provider":"example","mode":"hard_pool","level":"blocked","models":["*"]}
+	]}`)
+	gs := snap.ModelGuardrails()
+	if len(gs) != 1 || gs[0].ID() != "scoped" || len(snap.Guardrails()) != 0 {
+		t.Fatalf("unexpected guardrails after filtering invalid scopes: %+v", gs)
+	}
+	globs := gs[0].Models()
+	if !slices.Equal(globs, []string{"family-*", "variant-?"}) {
+		t.Fatalf("model globs = %v", globs)
+	}
+	globs[0] = "*"
+	if gs[0].Models()[0] != "family-*" {
+		t.Fatal("Models exposed the guardrail's slice")
+	}
+	q := query("other").WithModelGuardrails(gs)
+	gs[0].models[0] = "*"
+	if snap.ModelGuardrails()[0].Models()[0] != "family-*" {
+		t.Fatal("ModelGuardrails exposed the snapshot's model globs")
+	}
+	if _, ok := ScorePool(guardrailPool("shared"), q).Guardrail(); ok {
+		t.Fatal("WithModelGuardrails retained the caller's slice")
+	}
+}
+
+func TestModelGuardrailLimitsAreIndependent(t *testing.T) {
+	var globs, rules []string
+	for i := 0; i <= PoolModelsMost; i++ {
+		globs = append(globs, fmt.Sprintf(`"family-%d"`, i))
+	}
+	for i := 0; i <= GuardrailsMost; i++ {
+		rules = append(rules, fmt.Sprintf(`{"id":"g%d","provider":"example","mode":"hard_pool","models":[%s]}`, i, strings.Join(globs, ",")))
+	}
+	snap := parseGuardrailDoc(t, `{"schema":"quota/1","guardrails":[`+minimalGuardrail("g0")+`],"model_guardrails":[`+strings.Join(rules, ",")+`]}`)
+	gs := snap.ModelGuardrails()
+	if len(gs) != GuardrailsMost || gs[0].ID() != "g0" || len(gs[0].Models()) != PoolModelsMost || len(snap.Guardrails()) != 1 {
+		t.Fatalf("unexpected guardrail limits or shared IDs: %d model rules, %d provider rules", len(gs), len(snap.Guardrails()))
+	}
+}
+
+func TestAttachedGuardrailIgnoresModelScope(t *testing.T) {
+	snap := parseGuardrailDoc(t, `{"schema":"quota/1","pools":[
+		{"id":"shared","provider":"example","pool_kind":"unlimited",
+		 "guardrail":{"mode":"hard_pool","level":"blocked","models":["large-*"]}}
+	]}`)
+	pool := snap.Pools()[0]
+	if g, ok := pool.Guardrail(); !ok || len(g.Models()) != 0 {
+		t.Fatalf("expected an attached guardrail without model globs, got %+v", g)
+	}
+	for _, model := range []string{"large-one", "other", ""} {
+		if got := ScorePool(pool, query(model)); got.State() != StateBlocked {
+			t.Errorf("model %q escaped the attached pool limit", model)
+		}
+	}
+}
+
 func TestParse(t *testing.T) {
 	for name, raw := range map[string]string{
 		"empty": ``, "not JSON": `{`, "an array": `[]`, "no schema": `{"pools":[]}`, "another schema": `{"schema":"quota/2","pools":[]}`,

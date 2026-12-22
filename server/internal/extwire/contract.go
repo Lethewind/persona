@@ -26,6 +26,15 @@ const (
 	// header or env metadata, key references or quota, and opens neither a launcher's detail, quota, uses or health
 	// routes nor the per-machine launcher routes. Granted by name only.
 	ScopeLaunchersRead = "launchers.read"
+	// ScopeModelsCatalogRead opens the redacted model catalog and one provider's online model list. The catalog keeps
+	// purpose ids and effective provider/model bindings (including only the caller's own extension purpose), active tier
+	// ids and candidate provider/model bindings, provider id, kind, default model, managed/hidden state, saved models and
+	// gateway sync state with unlisted_models.
+	// Saved and online models keep only ids and capability metadata. Neither route returns credentials, auth
+	// metadata, addresses, proxy or environment settings, machines, paths, display names/descriptions, profile
+	// prose/history, usage or raw errors. The online route ignores an extension's machine query.
+	// Full configuration, profiles, launcher details and every write stay full-credentials only. Granted by name only.
+	ScopeModelsCatalogRead = "models.catalog.read"
 	// ScopeMachinesExec lets an extension run a single bounded command on a confirmed, online computer (machines.exec)
 	// only after the owner explicitly approves a confirmation card for each invocation. Granted by name only, never
 	// covered by legacy all-scope tokens (#16741).

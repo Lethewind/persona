@@ -64,14 +64,13 @@ func TestLocalizedWaitAndAlerts(t *testing.T) {
 			}
 		}
 		reasons := []string{
-			DescribeRelayWait(lang, false, false, false, false, false, true, 1, 1),
-			DescribeRelayWait(lang, false, false, false, false, true, false, 1, 1),
-			DescribeRelayWait(lang, false, false, true, false, false, false, 1, 1),
-			DescribeRelayWait(lang, true, false, false, false, false, false, 2, 4),
-			DescribeRelayWait(lang, true, false, false, false, false, false, 1, 1),
-			DescribeRelayWait(lang, false, false, false, true, false, false, 1, 1),
-			DescribeRelayWait(lang, false, false, false, false, false, false, 3, 5),
-			DescribeRelayWait(lang, false, false, false, false, false, false, 1, 1),
+			DescribeRelayWait(lang, false, false, false, false, true, 1, 1),
+			DescribeRelayWait(lang, false, false, false, true, false, 1, 1),
+			DescribeRelayWait(lang, false, false, true, false, false, 1, 1),
+			DescribeRelayWait(lang, true, false, false, false, false, 2, 4),
+			DescribeRelayWait(lang, true, false, false, false, false, 1, 1),
+			DescribeRelayWait(lang, false, false, false, false, false, 3, 5),
+			DescribeRelayWait(lang, false, false, false, false, false, 1, 1),
 		}
 		for idx, r := range reasons {
 			if strings.TrimSpace(r) == "" || strings.Contains(r, "assistant-conversations.") {

@@ -185,7 +185,6 @@ import {
 } from '../../../main/ets/core/XiaoYiIntentCatalog';
 import {
   buildPushKitDiagnosticsSnapshot,
-  computePushKitTokenFingerprint,
   maskPushKitToken,
   normalizePushKitStatus
 } from '../../../main/ets/core/PushKitDiagnostics';
@@ -1205,20 +1204,14 @@ export default function wave35MegaE2ETests(): void {
     });
 
     it('verifies_wave35_pushkit_diagnostics_masking_and_safety', 0, async (): Promise<void> => {
-      // 1. Token masking & non-reversible fingerprint
+      // 1. Constant token mask
       expect(maskPushKitToken('')).assertEqual('');
-      expect(maskPushKitToken('abcd')).assertEqual('****');
-      expect(maskPushKitToken('12345678')).assertEqual('12...78');
+      expect(maskPushKitToken('abcd')).assertEqual('[redacted]');
+      expect(maskPushKitToken('12345678')).assertEqual('[redacted]');
       const rawToken = 'push-token-alpha-beta-9876';
       const masked = maskPushKitToken(rawToken);
-      expect(masked).assertEqual('push-t...9876');
+      expect(masked).assertEqual('[redacted]');
       expect(masked === rawToken).assertFalse();
-
-      const fp1 = computePushKitTokenFingerprint(rawToken);
-      const fp2 = computePushKitTokenFingerprint('push-token-alpha-beta-9877');
-      expect(/^[0-9a-f]{8}$/.test(fp1)).assertTrue();
-      expect(fp1 === fp2).assertFalse();
-      expect(computePushKitTokenFingerprint('')).assertEqual('');
 
       // 2. Status normalization & snapshot builder
       expect(normalizePushKitStatus(undefined, true, true)).assertEqual('registered');
@@ -1235,9 +1228,9 @@ export default function wave35MegaE2ETests(): void {
       });
       expect(diagSnap.status).assertEqual('registered');
       expect(diagSnap.hasToken).assertTrue();
-      expect(diagSnap.maskedToken).assertEqual('push-t...9876');
+      expect(diagSnap.maskedToken).assertEqual('[redacted]');
       expect(diagSnap.tokenLength).assertEqual(rawToken.length);
-      expect(diagSnap.tokenFingerprint).assertEqual(fp1);
+      expect(JSON.stringify(diagSnap).includes('tokenFingerprint')).assertFalse();
       expect(diagSnap.messageCount).assertEqual(5);
 
       // 3. NativePushKit.inspectToken() safety: never triggers registerToken, preserves cached state offline
@@ -1261,13 +1254,10 @@ export default function wave35MegaE2ETests(): void {
       pushCached.status = 'registered';
       const cachedInspect = await pushCached.inspectToken();
       expect(cachedInspect.hasToken).assertTrue();
-      expect(cachedInspect.maskedToken.length > 0).assertTrue();
-      expect(cachedInspect.maskedToken === cachedRaw).assertFalse();
-      expect(/^[0-9a-f]{8}$/.test(cachedInspect.tokenFingerprint)).assertTrue();
+      expect(cachedInspect.maskedToken).assertEqual('[redacted]');
       if (pushCached.getTokenForCopy() === cachedRaw) {
         expect(cachedInspect.registered).assertTrue();
         expect(cachedInspect.status).assertEqual('registered');
-        expect(cachedInspect.maskedToken).assertEqual('cached...abcd');
       }
 
       const incoming = pushCached.handleIncoming('IM', {

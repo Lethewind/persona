@@ -1,7 +1,7 @@
 {
   "wait_until/en": {
     "Name": "wait_until",
-    "Description": "Wait for CI, releases, approvals or batch jobs on your own task, then end the turn. Use changed, match_any or match_regex; avoid Monitor/sleep polling. Monitor only for \u003c=10m with changes-only output. Owner decisions and runnable work stay active. The hub checks without a model and resumes this exact session on a hit, timeout, repeated watch failure or cancellation; timeout also notifies the supervisor. Ordinary stalled nudges are suppressed while active. Give exactly one condition: `watch`, `url` with `pr_event`, or `deploy_contains`. For `watch`, omit `machine` for this Agent's computer or use its registered id/name/UID; unknown values are refused at admission. Watches keep the existing approval rules and run at least 60 seconds apart. Repeating the call returns the active registration.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
+    "Description": "Wait for CI, releases, approvals or batch jobs on your own task, then end the turn. Use changed, match_any or match_regex; avoid Monitor/sleep polling. Monitor only for \u003c=10m with changes-only output. Owner decisions and runnable work stay active. The hub checks without a model and resumes this exact session on a hit, timeout, repeated watch failure or cancellation; timeout also notifies the supervisor. Ordinary stalled nudges are suppressed while active. Give exactly one condition: `watch`, `url` with `pr_event`, `deploy_contains`, or `background_task` (when enabled, a supervised job bound to this task). For `watch`, omit `machine` for this Agent's computer or use its registered id/name/UID; unknown values are refused at admission. Watches keep the existing approval rules and run at least 60 seconds apart. Repeating the call returns the active registration.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
     "InputSchema": {
       "type": "object",
       "required": [
@@ -17,6 +17,12 @@
         "until": {
           "type": "string",
           "description": "Duration or RFC3339; default 2h, range 1m–30d."
+        },
+        "background_task": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "Wait for completion of this task’s supervised job ID."
         },
         "target": {
           "type": "string",
@@ -157,7 +163,7 @@
   },
   "wait_until/ja": {
     "Name": "wait_until",
-    "Description": "Wait for CI, releases, approvals or batch jobs on your own task, then end the turn. Use changed, match_any or match_regex; avoid Monitor/sleep polling. Monitor only for \u003c=10m with changes-only output. Owner decisions and runnable work stay active. The hub checks without a model and resumes this exact session on a hit, timeout, repeated watch failure or cancellation; timeout also notifies the supervisor. Ordinary stalled nudges are suppressed while active. Give exactly one condition: `watch`, `url` with `pr_event`, or `deploy_contains`. For `watch`, omit `machine` for this Agent's computer or use its registered id/name/UID; unknown values are refused at admission. Watches keep the existing approval rules and run at least 60 seconds apart. Repeating the call returns the active registration.\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
+    "Description": "Wait for CI, releases, approvals or batch jobs on your own task, then end the turn. Use changed, match_any or match_regex; avoid Monitor/sleep polling. Monitor only for \u003c=10m with changes-only output. Owner decisions and runnable work stay active. The hub checks without a model and resumes this exact session on a hit, timeout, repeated watch failure or cancellation; timeout also notifies the supervisor. Ordinary stalled nudges are suppressed while active. Give exactly one condition: `watch`, `url` with `pr_event`, `deploy_contains`, or `background_task` (when enabled, a supervised job bound to this task). For `watch`, omit `machine` for this Agent's computer or use its registered id/name/UID; unknown values are refused at admission. Watches keep the existing approval rules and run at least 60 seconds apart. Repeating the call returns the active registration.\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
     "InputSchema": {
       "type": "object",
       "required": [
@@ -173,6 +179,12 @@
         "until": {
           "type": "string",
           "description": "Duration or RFC3339; default 2h, range 1m–30d."
+        },
+        "background_task": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "Wait for completion of this task’s supervised job ID."
         },
         "target": {
           "type": "string",
@@ -313,7 +325,7 @@
   },
   "wait_until/zh-Hans": {
     "Name": "wait_until",
-    "Description": "Wait for CI, releases, approvals or batch jobs on your own task, then end the turn. Use changed, match_any or match_regex; avoid Monitor/sleep polling. Monitor only for \u003c=10m with changes-only output. Owner decisions and runnable work stay active. The hub checks without a model and resumes this exact session on a hit, timeout, repeated watch failure or cancellation; timeout also notifies the supervisor. Ordinary stalled nudges are suppressed while active. Give exactly one condition: `watch`, `url` with `pr_event`, or `deploy_contains`. For `watch`, omit `machine` for this Agent's computer or use its registered id/name/UID; unknown values are refused at admission. Watches keep the existing approval rules and run at least 60 seconds apart. Repeating the call returns the active registration.",
+    "Description": "Wait for CI, releases, approvals or batch jobs on your own task, then end the turn. Use changed, match_any or match_regex; avoid Monitor/sleep polling. Monitor only for \u003c=10m with changes-only output. Owner decisions and runnable work stay active. The hub checks without a model and resumes this exact session on a hit, timeout, repeated watch failure or cancellation; timeout also notifies the supervisor. Ordinary stalled nudges are suppressed while active. Give exactly one condition: `watch`, `url` with `pr_event`, `deploy_contains`, or `background_task` (when enabled, a supervised job bound to this task). For `watch`, omit `machine` for this Agent's computer or use its registered id/name/UID; unknown values are refused at admission. Watches keep the existing approval rules and run at least 60 seconds apart. Repeating the call returns the active registration.",
     "InputSchema": {
       "type": "object",
       "required": [
@@ -329,6 +341,12 @@
         "until": {
           "type": "string",
           "description": "Duration or RFC3339; default 2h, range 1m–30d."
+        },
+        "background_task": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "Wait for completion of this task’s supervised job ID."
         },
         "target": {
           "type": "string",

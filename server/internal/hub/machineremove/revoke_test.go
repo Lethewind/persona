@@ -314,3 +314,49 @@ func TestMultiAliasUnrevokeAndBookUIDUpdate(t *testing.T) {
 		t.Fatal("ServeUnrevoke left alias or UID revoked on member")
 	}
 }
+
+func TestServeRevokeProtectsCoRevokedUIDAliasesFromSameVersionSync(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		payload string
+	}{
+		{
+			name:    "explicit machine_uid",
+			payload: `{"machine_id":"m-center","machine_uid":"uid-shared","reason":"compromised"}`,
+		},
+		{
+			name:    "resolved machine_uid",
+			payload: `{"machine_id":"m-center","reason":"compromised"}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			member := newFakeRevokePort()
+			member.isCenter = false
+			member.primary = "hub-center"
+			member.uids["m-center"] = "uid-shared"
+			member.uids["m-alias"] = "uid-shared"
+
+			// Establish baseline center sync version (epoch=1, rev=2) before direct revocation.
+			SyncFromCenter(t.Context(), member, 1, 2, nil, nil, nil)
+
+			if _, err := ServeRevoke(t.Context(), member, "hub-center", json.RawMessage(tc.payload)); err != nil {
+				t.Fatalf("ServeRevoke: %v", err)
+			}
+			if !member.Book().IsRevoked("m-center", "") || !member.Book().IsRevoked("m-alias", "") || !member.Book().IsRevoked("", "uid-shared") {
+				t.Fatal("expected ServeRevoke to revoke primary ID, local UID alias, and UID")
+			}
+
+			// Replay of the same center snapshot (1, 2) must not unrevoke the co-revoked alias or cascade-unrevoke the primary machine.
+			SyncFromCenter(t.Context(), member, 1, 2, nil, nil, nil)
+			if !member.Book().IsRevoked("m-center", "") || !member.Book().IsRevoked("m-alias", "") || !member.Book().IsRevoked("", "uid-shared") {
+				t.Fatal("same-version SyncFromCenter unrevoked directly revoked machine or its local UID alias")
+			}
+
+			// Strictly newer snapshot (1, 3) from center without the machine must still reconcile and unrevoke both.
+			SyncFromCenter(t.Context(), member, 1, 3, nil, nil, nil)
+			if member.Book().IsRevoked("m-center", "") || member.Book().IsRevoked("m-alias", "") || member.Book().IsRevoked("", "uid-shared") {
+				t.Fatal("newer SyncFromCenter failed to reconcile unrevocation")
+			}
+		})
+	}
+}

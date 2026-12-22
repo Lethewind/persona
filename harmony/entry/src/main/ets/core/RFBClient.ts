@@ -170,6 +170,7 @@ export class RFBClient {
   private readonly zrle: RFBInflater;
   private active: boolean = false;
   private started: boolean = false;
+  private closed: boolean = false;
   private live: boolean = false;
   private work: Promise<void> | undefined;
   private pointerX: number = 0;
@@ -201,7 +202,7 @@ export class RFBClient {
   }
 
   start(): Promise<void> {
-    if (this.started) return this.work || Promise.resolve();
+    if (this.started || this.closed) return this.work || Promise.resolve();
     this.started = true;
     this.active = true;
     this.work = this.run();
@@ -215,10 +216,13 @@ export class RFBClient {
   }
 
   close(): void {
-    if (!this.active && this.started) return;
+    if (this.closed || (!this.active && this.started)) return;
+    this.closed = true;
+    this.started = true;
     this.active = false;
     this.live = false;
     this.reader.close();
+    this.zrle.close();
     this.transport.close();
     this.onState('closed', '', '');
   }
@@ -304,7 +308,10 @@ export class RFBClient {
         if (low >= 56320 && low <= 57343) { codepoint = 65536 + ((codepoint - 55296) * 1024) + low - 56320; at++; }
       }
       let keysym: number = codepoint;
-      if (codepoint === 10 || codepoint === 13) keysym = 65293;
+      if (codepoint === 13) {
+        if (at < text.length && text.charCodeAt(at) === 10) at++;
+        keysym = 65293;
+      } else if (codepoint === 10) keysym = 65293;
       else if (codepoint === 9) keysym = 65289;
       else if (codepoint < 32 || codepoint === 127) continue;
       else if (codepoint > 255) return false;
@@ -446,18 +453,25 @@ export class RFBClient {
     if (!plainAvailable) throw new RFBIssue('unsupported', 'rfb_vencrypt_plain');
     if (!this.send(RFBAuth.be32(RFBAuth.plain))) throw new RFBIssue('connection_lost');
     const credentials: RFBCredentials = await this.askForCredentials();
-    const encoder = util.TextEncoder.create('utf-8');
-    const accountBytes: Uint8Array = encoder.encodeInto(credentials.account);
-    const passwordBytes: Uint8Array = encoder.encodeInto(credentials.password);
-    if (accountBytes.length > 4096 || passwordBytes.length > 4096) {
-      accountBytes.fill(0); passwordBytes.fill(0); credentials.account = ''; credentials.password = '';
-      throw new RFBIssue('unsupported', 'rfb_credential_limit');
+    let accountBytes: Uint8Array | undefined;
+    let passwordBytes: Uint8Array | undefined;
+    let payload: Uint8Array | undefined;
+    try {
+      const encoder = util.TextEncoder.create('utf-8');
+      accountBytes = encoder.encodeInto(credentials.account);
+      passwordBytes = encoder.encodeInto(credentials.password);
+      if (accountBytes.length > 4096 || passwordBytes.length > 4096) {
+        throw new RFBIssue('unsupported', 'rfb_credential_limit');
+      }
+      payload = RFBAuth.plainCredentials(credentials.account, credentials.password);
+      if (!this.send(payload)) throw new RFBIssue('connection_lost');
+    } finally {
+      accountBytes?.fill(0);
+      passwordBytes?.fill(0);
+      payload?.fill(0);
+      credentials.account = '';
+      credentials.password = '';
     }
-    const payload: Uint8Array = RFBAuth.plainCredentials(credentials.account, credentials.password);
-    accountBytes.fill(0); passwordBytes.fill(0); credentials.account = ''; credentials.password = '';
-    const sent: boolean = this.send(payload);
-    payload.fill(0);
-    if (!sent) throw new RFBIssue('connection_lost');
   }
 
   private async vncAuth(): Promise<void> {
@@ -644,7 +658,7 @@ export class RFBClient {
     this.onClipboard(latin1(await this.reader.bytes(length)));
   }
 
-  private inputAllowed(): boolean { return this.active && this.started && this.canControl(); }
+  private inputAllowed(): boolean { return this.active && this.live && this.canControl(); }
 
   private send(bytes: Uint8Array, replaceQueuedMotion: boolean = false): boolean {
     if (!this.active) return false;
@@ -657,6 +671,7 @@ export class RFBClient {
     const code: string = issue ? issue.code : error.message === 'rfb_connection_lost' ? 'connection_lost' :
       error.message.startsWith('rfb_') ? 'unsupported' : 'connection_failed';
     const detail: string = issue ? issue.detail : error.message;
+    this.closed = true;
     this.active = false;
     this.live = false;
     this.reader.close();

@@ -4,12 +4,12 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"github.com/nwverse/persona/server/internal/assistant/quotaroute"
 	"maps"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/quotaroute"
 	"github.com/nwverse/persona/server/internal/db"
 )
 
@@ -36,6 +36,7 @@ type ModelProfileCandidatesView struct {
 
 // modelCandidateStatus is one candidate's current quota headroom and 14-day measured efficiency.
 type modelCandidateStatus struct {
+	guardrailNotice
 	Score     *float64               `json:"score,omitempty"`
 	Skip      string                 `json:"skip,omitempty"`
 	WouldPick bool                   `json:"would_pick,omitempty"`
@@ -222,6 +223,7 @@ func (s *Component) ModelProfileCandidates(ctx context.Context, id string, machi
 		Tiers: make(map[string][]modelCandidateStatus, len(tiersCopy)),
 	}
 	cfg := s.quotaRoutingConfig(ctx)
+	snaps := s.quotaSnapshots(avail.now)
 	for _, tierName := range slices.Sorted(maps.Keys(tiersCopy)) {
 		t := tiersCopy[tierName]
 		list := slices.Clone(t.List())
@@ -229,7 +231,7 @@ func (s *Component) ModelProfileCandidates(ctx context.Context, id string, machi
 		// would add (routing.auto says which rows they are).
 		auto := map[int]string{}
 		if cfg.Mode() == quotaroute.ModeOn {
-			for _, a := range s.autoQuotaCandidates(ctx, cfg, t.QuotaClassFor(tierName), t.Policy(), machine, list, avail.now) {
+			for _, a := range s.autoQuotaCandidates(ctx, cfg, t.QuotaClassFor(tierName), t.Policy(), machine, quotaroute.WorkloadInteractiveMain, list, avail.now) {
 				auto[len(list)] = a.pool
 				list = append(list, TierCandidate{Launcher: a.launcher})
 			}
@@ -268,7 +270,8 @@ func (s *Component) ModelProfileCandidates(ctx context.Context, id string, machi
 		items := make([]modelCandidateStatus, len(list))
 		for i, line := range choice.Scores {
 			items[i] = modelCandidateStatus{
-				Index: i, Launcher: line.Launcher, Model: line.Model,
+				guardrailNotice: s.previewGuardrail(ctx, snaps, machine, line.Launcher, line.Model, avail.now),
+				Index:           i, Launcher: line.Launcher, Model: line.Model,
 				Headroom: headroomView(line.Headroom), Stats: candidateStatsView(line.Stats),
 				Score: line.Score, Skip: line.Skip, WouldPick: i == choice.Index,
 			}

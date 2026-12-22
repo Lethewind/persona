@@ -58,7 +58,10 @@ call) tool="$4"; input=$(cat); printf '%s\n%s\n' "$tool" "$input" >> "$d/calls.l
   case "$tool" in
   get_window_state)
     n=$(cat "$d/reads" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "$d/reads"; mode=$(cat "$d/mode")
-    if [ "$mode" = secure ] || { [ "$mode" = flip ] && [ $n -eq 1 ]; }; then
+    if [ "$mode" = read-fail ] && [ $n -gt 1 ]; then
+      printf 'window state unavailable\n' >&2; exit 2
+    fi
+    if [ "$mode" = secure ] || { { [ "$mode" = flip ] || [ "$mode" = read-fail ]; } && [ $n -eq 1 ]; }; then
       el='{"element_index": 2, "element_token": "s00000001:2", "role": "AXTextField", "value": "", "value_description": "contains secure text"}'
     else
       el='{"element_index": 2, "element_token": "s00000001:2", "role": "AXTextField", "value": "x"}'
@@ -248,6 +251,27 @@ func TestComputerFillEmptiesAFieldThatShowsThePassword(t *testing.T) {
 	last := calls[len(calls)-1]
 	if a := stepArgs(last, 0, "set_value"); last.tool != "run_steps" || a["element_token"] != "s00000001:2" || a["value"] != "" {
 		t.Fatalf("the field emptied last: %s", last.input)
+	}
+	for _, c := range calls {
+		if stepArgs(c, 0, "click") != nil {
+			t.Fatal("the steps after the password ran")
+		}
+	}
+}
+
+// When the post-fill get_window_state read fails, Persona still empties the probed password field using its known token.
+func TestComputerFillEmptiesFieldWhenPostFillReadFails(t *testing.T) {
+	dir, sec := computerFillTest(t, "read-fail", computerFillUser, fillTestPassword)
+	_, err := computerCall(context.Background(), computerFillParams(t, sec, `{"app": "com.example.signin", "steps": [
+		{"set_value": {"role": "textfield", "name": "Password", "secret": "op://Personal/Example Login/password"}},
+		{"click": {"role": "button", "name": "Sign In"}}]}`))
+	if err == nil || !strings.Contains(err.Error(), "emptied the field") {
+		t.Fatalf("want the stop after the fill: %v", err)
+	}
+	calls := fakeCuaCalls(t, dir)
+	last := calls[len(calls)-1]
+	if a := stepArgs(last, 0, "set_value"); last.tool != "run_steps" || a["element_token"] != "s00000001:2" || a["value"] != "" {
+		t.Fatalf("expected password field to be emptied via fallback token, got last call %s: %s", last.tool, last.input)
 	}
 	for _, c := range calls {
 		if stepArgs(c, 0, "click") != nil {

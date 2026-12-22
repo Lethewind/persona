@@ -32,7 +32,7 @@ func TestScheduleTagSchemas(t *testing.T) {
 	}
 }
 
-// TestScheduleToolsExposeDeliveryAnchor pins the model-facing contract for the optional Feishu thread
+// TestScheduleToolsExposeDeliveryAnchor pins the model-facing contract for the optional Feishu group
 // delivery anchor (#25018, follow-up to #17139): the scheduling tool handlers already parse `delivery`,
 // but the JSON schemas rendered from mcp/schedule/*.md must advertise it so the model can pass it.
 func TestScheduleToolsExposeDeliveryAnchor(t *testing.T) {
@@ -60,15 +60,11 @@ func TestScheduleToolsExposeDeliveryAnchor(t *testing.T) {
 		if !reflect.DeepEqual(delivery["type"], wantDeliveryType[name]) {
 			t.Fatalf("%s: delivery type = %v, want %v", name, delivery["type"], wantDeliveryType[name])
 		}
-		required := map[string]bool{}
-		for _, r := range delivery["required"].([]any) {
-			required[r.(string)] = true
+		if !reflect.DeepEqual(delivery["required"], []any{"channel", "chat_id"}) {
+			t.Errorf("%s: delivery.required = %v, want only channel and chat_id", name, delivery["required"])
 		}
 		dprops, _ := delivery["properties"].(map[string]any)
 		for _, field := range []string{"channel", "chat_id", "thread_id"} {
-			if !required[field] {
-				t.Errorf("%s: delivery.required missing %q (got %v)", name, field, delivery["required"])
-			}
 			prop, ok := dprops[field].(map[string]any)
 			if !ok {
 				t.Errorf("%s: delivery.properties missing %q", name, field)
@@ -83,21 +79,20 @@ func TestScheduleToolsExposeDeliveryAnchor(t *testing.T) {
 		if len(enum) != 1 || enum[0] != "feishu" {
 			t.Errorf("%s: delivery.channel enum = %v, want [feishu]", name, channel["enum"])
 		}
-		// The localized renders keep the same schema contract (descriptions are the only localized part).
 		for _, lang := range []string{"en", "ja", "zh-Hans"} {
-			localized := Tool(name, lang)
-			var got map[string]any
-			if err := json.Unmarshal(localized.InputSchema, &got); err != nil {
-				t.Fatalf("%s/%s: schema: %v", name, lang, err)
-			}
-			lprops, _ := got["properties"].(map[string]any)
-			ldelivery, ok := lprops["delivery"].(map[string]any)
-			if !ok {
-				t.Errorf("%s/%s: localized schema lost delivery", name, lang)
-				continue
-			}
-			if !reflect.DeepEqual(ldelivery["type"], wantDeliveryType[name]) {
-				t.Errorf("%s/%s: localized delivery type = %v, want %v", name, lang, ldelivery["type"], wantDeliveryType[name])
+			for _, variant := range []MCPTool{Tool(name, lang), SOTATool(name, lang)} {
+				var got struct {
+					Properties map[string]any
+				}
+				if err := json.Unmarshal(variant.InputSchema, &got); err != nil {
+					t.Fatalf("%s/%s: schema: %v", name, lang, err)
+				}
+				d, _ := got.Properties["delivery"].(map[string]any)
+				for _, field := range []string{"type", "required", "properties"} {
+					if !reflect.DeepEqual(d[field], delivery[field]) {
+						t.Errorf("%s/%s: delivery.%s differs from default: %v", name, lang, field, d[field])
+					}
+				}
 			}
 		}
 	}

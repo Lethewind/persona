@@ -47,8 +47,9 @@ export function readHead(path, id) {
       }
     })
     if (!records[0]) return undefined
-    const from = records[0].forkedFrom?.sessionId
-    const parent = typeof from === 'string' && CLAUDE_ID.test(from) && from !== id ? from : undefined
+    const parent = records
+      .map((r) => r?.forkedFrom?.sessionId)
+      .find((from) => typeof from === 'string' && CLAUDE_ID.test(from) && from !== id)
     const startedAt = records.map((r) => Date.parse(r?.timestamp)).find((t) => Number.isFinite(t))
     return { parent, startedAt }
   } catch {
@@ -127,7 +128,7 @@ export function createLineage({ dirs = () => [], home = homedir(), env = process
     let h = path && head(path, id)
     const created = Date.parse(createdAt)
     if (!h?.parent || !Number.isFinite(created) || !(h.startedAt >= created - BEGAN_SLACK)) {
-      if (h) { // read, and no fork of its agent's own: it stays so (an agent's every change asks again)
+      if (h && (!h.parent || !Number.isFinite(h.startedAt))) { // read, and never a fork for any createdAt
         if (plain.size > 4000) plain.clear()
         plain.add(id)
       }

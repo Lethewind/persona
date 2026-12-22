@@ -21,11 +21,13 @@ import (
 type kindDevs struct {
 	DeviceLayer
 	kinds map[string]string
+	// hubOwn are the machines one of whose paths is the hub's local entry (devices.Summary.HubOwn).
+	hubOwn map[string]bool
 }
 
 func (d kindDevs) Summary(id string) (devices.Summary, bool) {
 	k, ok := d.kinds[id]
-	return devices.Summary{ID: id, Kind: k}, ok
+	return devices.Summary{ID: id, Kind: k, HubOwn: d.hubOwn[id]}, ok
 }
 
 func (d kindDevs) Canonical(id string) string   { return id }
@@ -236,6 +238,47 @@ func TestTieredBaseURLUnknownMachineKeepsStored(t *testing.T) {
 	addProviderM7(t, s, `{"name":"gate","base_url":"http://127.0.0.1:8088","remote_base_url":"https://gw.example.com","model":"m1","api_key":"sk-test-gate-00000"}`)
 	if pub, ok := catalogEntry(t, f, "mac", "gate"); !ok || pub.BaseURL != "http://127.0.0.1:8088" {
 		t.Fatalf("mac without a device layer: %+v (%v)", pub, ok)
+	}
+}
+
+// The hub's own computer listed under a link entry (#36529: Persona Link and the node service on the hub's machine,
+// merged with its local entry by machine_uid) is not a remote one: it keeps a loopback-only provider, and the address
+// as stored when the provider has a remote one too. A link or SSH computer elsewhere is still refused it, or gets the
+// remote address, and a computer the device layer does not know keeps the stored address as before.
+func TestTieredBaseURLHubOwnLinkEntryKeepsLoopback(t *testing.T) {
+	s, f := scopeService(t)
+	f.mu.Lock()
+	f.sessions["box"], f.sessions["elsewhere"] = nil, nil
+	f.devs = kindDevs{kinds: map[string]string{"server": "local", "box": "link", "mac": "link", "work": "ssh"}, hubOwn: map[string]bool{"box": true}}
+	f.mu.Unlock()
+	addProviderM7(t, s, `{"name":"gate","base_url":"http://localhost:18417","model":"m1","api_key":"sk-test-gate-00000"}`)
+	addProviderM7(t, s, `{"name":"tiered","base_url":"http://127.0.0.1:8088","remote_base_url":"https://gw.example.com","model":"m1","api_key":"sk-test-tier-00000"}`)
+
+	for machine, want := range map[string]string{"box": "http://localhost:18417", "elsewhere": "http://localhost:18417"} {
+		pub, ok := catalogEntry(t, f, machine, "gate")
+		if !ok || pub.BaseURL != want {
+			t.Fatalf("%s's catalog: %+v (in it: %v), want base %s", machine, pub, ok, want)
+		}
+		full, err := pull(t, s, machine, "gate")
+		if err != nil || full.BaseURL != want {
+			t.Fatalf("%s's pull: %+v %v, want base %s", machine, full, err, want)
+		}
+	}
+	l, _ := s.ManagedNamed(context.Background(), "gate")
+	for machine, want := range map[string]string{"box": "", "server": "", "mac": "err_scope_loopback", "work": "err_scope_loopback"} {
+		if key := s.ScopeReason(l, machine); key != want {
+			t.Fatalf("scope reason on %s: %q, want %q", machine, key, want)
+		}
+	}
+	for _, machine := range []string{"mac", "work"} {
+		if pub, ok := catalogEntry(t, f, machine, "gate"); ok {
+			t.Fatalf("a remote computer (%s) was given a loopback-only provider: %+v", machine, pub)
+		}
+	}
+	for machine, want := range map[string]string{"box": "http://127.0.0.1:8088", "server": "http://127.0.0.1:8088", "mac": "https://gw.example.com", "work": "https://gw.example.com", "elsewhere": "http://127.0.0.1:8088"} {
+		if pub, ok := catalogEntry(t, f, machine, "tiered"); !ok || pub.BaseURL != want {
+			t.Fatalf("%s's catalog for a provider with a remote address: %+v (%v), want %s", machine, pub, ok, want)
+		}
 	}
 }
 

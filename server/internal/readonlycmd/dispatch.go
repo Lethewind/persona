@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/lazyre"
@@ -14,12 +15,78 @@ import (
 )
 
 func isReadonlyPersonaTool(name string) bool {
-	switch name {
-	case "report_to_supervisor", "a2a_report", "a2a_get", "expand_event":
-		return true
-	default:
+	return assistantwire.IsReadonlyReportTool(name)
+}
+
+func safeScratchRel(rel string) bool {
+	if rel == "" || rel == "." || !filepath.IsLocal(rel) {
 		return false
 	}
+	for _, seg := range strings.Split(filepath.ToSlash(rel), "/") {
+		if readonlyCredentialSegment(seg) || strings.HasPrefix(strings.ToLower(seg), "manager.json") {
+			return false
+		}
+	}
+	return true
+}
+
+// safePersonaScratchJSONFile permits a read-only internal tool --json-file operand pointing strictly
+// inside a Persona scratch directory, while keeping every other .persona file (such as hub.json or
+// admin.cred), symlink escapes, traversal segments, and credential names denied.
+func (policy scope) safePersonaScratchJSONFile(pathArg, cwd string) bool {
+	if pathArg == "" || strings.ContainsRune(pathArg, '\\') || strings.ContainsRune(pathArg, '\x00') || hasDotDotSegment(pathArg) {
+		return false
+	}
+	if !policy.local() {
+		for _, stateDir := range []string{".persona", compat.StateDir} {
+			prefix := "~/" + stateDir + "/" + scratchDirName + "/"
+			if rel, ok := strings.CutPrefix(pathArg, prefix); ok {
+				return safeScratchRel(filepath.FromSlash(rel))
+			}
+		}
+		return false
+	}
+	target := pathArg
+	if strings.HasPrefix(target, "~/") {
+		if policy.home == "" {
+			return false
+		}
+		target = filepath.Join(policy.home, target[2:])
+	} else if !filepath.IsAbs(target) {
+		target = filepath.Join(cwd, target)
+	}
+	physical, ok := physicalPath(target)
+	if !ok {
+		return false
+	}
+	var scratchRoots []string
+	for _, dir := range policy.state {
+		if dir != "" {
+			scratchRoots = append(scratchRoots, filepath.Join(dir, scratchDirName))
+		}
+	}
+	if policy.home != "" {
+		scratchRoots = append(scratchRoots,
+			filepath.Join(policy.home, ".persona", scratchDirName),
+			filepath.Join(policy.home, compat.StateDir, scratchDirName),
+		)
+	}
+	for _, scratchRoot := range scratchRoots {
+		realRoot, ok := physicalPath(scratchRoot)
+		if !ok || realRoot != scratchRoot {
+			continue
+		}
+		rel, err := filepath.Rel(scratchRoot, physical)
+		if err != nil || !safeScratchRel(rel) {
+			continue
+		}
+		if info, err := os.Stat(physical); err != nil {
+			return os.IsNotExist(err)
+		} else {
+			return info.Mode().IsRegular()
+		}
+	}
+	return false
 }
 
 // safeReadonlyPersonaTool allows CLI-form invocations of internal Persona reporting tools that
@@ -39,6 +106,13 @@ func (policy scope) safeReadonlyPersonaTool(args []string, cwd string) bool {
 		return false
 	}
 	toolArgs := rest[1:]
+	// A report retry must pass the same payload and file checks as the initial submission.
+	if rest[0] == "report_to_supervisor" && len(toolArgs) >= 3 && toolArgs[0] == "--op-id" {
+		if !nodeproto.ValidReportOpID(toolArgs[1]) {
+			return false
+		}
+		toolArgs = toolArgs[2:]
+	}
 	switch len(toolArgs) {
 	case 0:
 		return true
@@ -48,7 +122,7 @@ func (policy scope) safeReadonlyPersonaTool(args []string, cwd string) bool {
 			return true
 		}
 		if pathArg, ok := strings.CutPrefix(arg, "--json-file="); ok {
-			return pathArg == "-" || policy.readPath(pathArg, cwd, false) && policy.inWorkspace(pathArg, cwd)
+			return pathArg == "-" || policy.readPath(pathArg, cwd, false) && policy.inWorkspace(pathArg, cwd) || policy.safePersonaScratchJSONFile(pathArg, cwd)
 		}
 		if strings.HasPrefix(arg, "-") {
 			return false
@@ -60,7 +134,7 @@ func (policy scope) safeReadonlyPersonaTool(args []string, cwd string) bool {
 			return false
 		}
 		pathArg := toolArgs[1]
-		return pathArg == "-" || policy.readPath(pathArg, cwd, false) && policy.inWorkspace(pathArg, cwd)
+		return pathArg == "-" || policy.readPath(pathArg, cwd, false) && policy.inWorkspace(pathArg, cwd) || policy.safePersonaScratchJSONFile(pathArg, cwd)
 	default:
 		return false
 	}
@@ -597,6 +671,9 @@ func (policy scope) readPath(arg, cwd string, recursive bool) (allowed bool) {
 	if !policy.local() {
 		return policy.workspacePath(arg, cwd)
 	}
+	if strings.ContainsRune(arg, '*') && !strings.ContainsAny(arg, "?[]{}$~\\") {
+		return policy.readGlobPath(arg, cwd, recursive)
+	}
 	if !policy.validPathSyntax(arg, cwd, true) {
 		return false
 	}
@@ -625,6 +702,71 @@ func (policy scope) readPath(arg, cwd string, recursive bool) (allowed bool) {
 	}
 	remaining := 100000
 	return policy.inspectTree(target, target, &remaining, 0)
+}
+
+// readGlobPath validates a non-leading `*`-only glob pattern on the local
+// filesystem, refusing credential patterns/segments and requiring every
+// matched file to satisfy policy.readPath.
+func (policy scope) readGlobPath(arg, cwd string, recursive bool) bool {
+	if arg == "" || strings.ContainsRune(arg, '\x00') || strings.HasPrefix(arg, "-") ||
+		strings.HasPrefix(arg, "*") || hasWindowsDrivePrefix(arg) || isUnsafeCrossOSOrUNCPath(arg) {
+		return false
+	}
+	norm := normalizeReadonlySlash(arg)
+	segs := strings.Split(norm, "/")
+	for i, seg := range segs {
+		if seg == ".." {
+			return false
+		}
+		if seg == "." && i == 0 {
+			continue
+		}
+		if strings.HasPrefix(seg, ".") || readonlyCredentialSegment(seg) {
+			return false
+		}
+		if strings.ContainsRune(seg, '*') {
+			lower := strings.ToLower(seg)
+			for _, bad := range []string{".env", ".pem", ".key", ".cred", ".p12", ".pfx", ".keychain", "hub.json", "credentials", "secrets", "id_rsa", "id_ed25519", "id_ecdsa", ".ssh", ".aws", ".persona"} {
+				if strings.Contains(lower, bad) {
+					return false
+				}
+			}
+		}
+	}
+	// Resolve the static parent directory prefix before the first wildcard segment.
+	var prefixSegs []string
+	for _, seg := range segs {
+		if strings.ContainsRune(seg, '*') {
+			break
+		}
+		prefixSegs = append(prefixSegs, seg)
+	}
+	dir := strings.Join(prefixSegs, "/")
+	if dir == "" {
+		dir = "."
+	}
+	if !policy.readPath(dir, cwd, false) {
+		return false
+	}
+	absPattern := arg
+	if !filepath.IsAbs(absPattern) {
+		absPattern = filepath.Join(cwd, arg)
+	}
+	matches, err := filepath.Glob(absPattern)
+	if err != nil {
+		return false
+	}
+	if len(matches) == 0 {
+		// Unmatched glob is allowed only when its leaf has a fixed non-credential suffix (e.g. `*.go`).
+		leaf := segs[len(segs)-1]
+		return leaf != "*" && strings.Contains(leaf, ".")
+	}
+	for _, m := range matches {
+		if !policy.readPath(m, cwd, recursive) {
+			return false
+		}
+	}
+	return true
 }
 
 // Limit both directory fan-out and depth. Never treat a partial scan,

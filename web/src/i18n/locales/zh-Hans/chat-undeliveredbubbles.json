@@ -24,9 +24,6 @@
   "background_tasks_fallback_no_desc_other": "还有 {count} 个后台任务在跑，结束后自动发送",
   "stop_background_and_send": "停止后台任务并发送",
   "send_now": "立即发送",
-  "confirm_send_now_title": "立即发送这条消息？",
-  "confirm_send_now_body": "会先中断当前这一轮工作（正在运行的命令也会停下），然后马上发送这条消息。",
-  "confirm_send_now_label": "中断并发送",
   "wait_activity": "{activity}，已 {duration}",
   "waited": "已等 {duration}"
 }

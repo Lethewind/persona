@@ -1,11 +1,9 @@
 package assistant
 
 import (
-	"cmp"
 	"context"
 	"fmt"
 	"maps"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -17,9 +15,13 @@ import (
 var agentSendOfflineGrace = 2 * time.Minute
 var agentSendWaitTTL = 6 * time.Hour
 
+type agentSendReplyWakeMode = agentwait.ReplyWakeMode
+type agentSendWakeTarget = agentwait.ReplyWakeTarget
+
 type agentSendWaitKey struct {
 	Supervisor string
 	TodoID     string
+	ReplyWake  agentSendReplyWakeMode
 }
 
 type agentSendWaitTracker struct {
@@ -32,6 +34,7 @@ type agentSendWaitBatch struct {
 	targets    map[SessionRef]*agentSendWaitTarget
 	lastSentAt time.Time
 	epoch      uint64
+	replyWake  agentwait.ReplyWakeWindow
 	// Keep the settled targets while the wake can still be retracted and expanded by another send.
 	wakeKey string
 }
@@ -46,6 +49,7 @@ type agentSendWaitTarget struct {
 	settled           bool
 	settledAt         time.Time
 	outcome           string
+	wakeKey           string
 }
 
 // agentWaitPoll is how often the inline wait of agent_send, agent_start and task_plan (agentwait.Wait) reads the
@@ -54,78 +58,37 @@ var agentWaitPoll = agentwait.PollInterval
 
 type agentWaitResult = agentwait.Result
 
-func fixedWaitTarget(machine, session string) agentwait.Target {
-	return func(context.Context) (string, string, error) { return machine, session, nil }
-}
-
 func (s *Service) waitAgentReply(ctx context.Context, receipt, inputID string, wait time.Duration, target agentwait.Target) string {
-	text, _ := s.waitAgentReplyWithOutcome(ctx, receipt, inputID, wait, target)
+	text, _ := agentwait.Wait(ctx, s, receipt, inputID, wait, agentWaitPoll, target, questionSummary)
 	return text
 }
-
-func (s *Service) waitAgentReplyWithOutcome(ctx context.Context, receipt, inputID string, wait time.Duration, target agentwait.Target) (string, *agentwait.Result) {
-	return agentwait.Wait(ctx, s, receipt, inputID, wait, agentWaitPoll, target, questionSummary)
+func (s *Service) trackAgentSendReplyWait(ctx context.Context, self, machine string, pre proto.Session, sentAt time.Time, inputIDs ...string) {
+	s.trackAgentSendReplyWaitWithPolicy(ctx, self, machine, pre, sentAt, agentwait.NewReplyWakePolicy(agentwait.ReplyWakeImmediate), inputIDs...)
 }
-
-func shouldTrackAgentSendWake(text string, attachments int, obs *agentwait.Result) bool {
-	if attachments == 0 && exitText(text) {
-		return false
+func (s *Service) restoredAgentSendBatch(key agentSendWaitKey) *agentSendWaitBatch {
+	s.restoreSupervisePending(context.Background())
+	b := &s.supervise
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	g, ok := b.pending[(superviseSignal{Todo: key.TodoID, Kind: sigAgentSendReplies, To: key.Supervisor, AgentSendReplyWake: key.ReplyWake}).id()]
+	if !ok {
+		return nil
 	}
-	return obs == nil || obs.State == "" || obs.State == "timeout" || obs.State == "unavailable"
-}
-
-func (w *agentSendWaitTracker) nextEpochLocked() uint64 { return w.handled.NextEpoch() }
-
-func (w *agentSendWaitTracker) markRetractedLocked(g superviseSignal, at time.Time) {
-	if g.Kind == sigAgentSendReplies {
-		w.handled.MarkRetracted(g.id(), g.Key, at)
-	}
-}
-
-func (w *agentSendWaitTracker) isRetractedLocked(g superviseSignal) bool {
-	return g.Kind == sigAgentSendReplies && w.handled.IsRetracted(g.id(), g.Key)
-}
-
-func (w *agentSendWaitTracker) recordHandledLocked(supervisor string, ref SessionRef, at time.Time) {
-	w.handled.RecordHandled(supervisor, ref.MachineID, ref.SessionID, at)
-}
-
-func (w *agentSendWaitTracker) recordTodoHandledLocked(supervisor, todoID string, at time.Time) {
-	w.handled.RecordTodoHandled(supervisor, todoID, at)
-}
-
-func (w *agentSendWaitTracker) isTodoHandledLocked(g superviseSignal) bool {
-	return w.handled.IsTodoHandled(g.To, g.Todo, g.At)
-}
-
-func (w *agentSendWaitTracker) targetHandledLocked(supervisor string, signalAt time.Time, t agentSendWakeTarget) bool {
-	return w.handled.TargetHandled(supervisor, t.MachineID, t.SessionID, signalAt, t.SentAt, t.SettledAt)
-}
-
-func (w *agentSendWaitTracker) unreadTargetsLocked(supervisor string, signalAt time.Time, targets []agentSendWakeTarget) []agentSendWakeTarget {
-	unread := make([]agentSendWakeTarget, 0, len(targets))
-	for _, t := range targets {
-		if !w.targetHandledLocked(supervisor, signalAt, t) {
-			unread = append(unread, t)
+	batch := &agentSendWaitBatch{targets: map[SessionRef]*agentSendWaitTarget{}, lastSentAt: g.At, wakeKey: g.Key,
+		replyWake: agentwait.RestoreReplyWakeWindow(agentwait.NewReplyWakePolicy(key.ReplyWake, g.AgentSendReplyWakeInterval), g.NotBefore)}
+	for _, target := range g.AgentSendTargets {
+		batch.targets[SessionRef{MachineID: target.MachineID(), SessionID: target.SessionID()}] = &agentSendWaitTarget{
+			sentAt: target.SentAt(), label: target.Label(), settled: true, settledAt: target.SettledAt(), outcome: target.Outcome(), wakeKey: g.Key,
 		}
 	}
-	return unread
+	return batch
 }
-
-func (w *agentSendWaitTracker) allRefsHandledLocked(supervisor string, signalAt time.Time, refs []SessionRef) bool {
-	pairs := make([][2]string, len(refs))
-	for i, r := range refs {
-		pairs[i] = [2]string{r.MachineID, r.SessionID}
-	}
-	return w.handled.AllRefsHandled(supervisor, signalAt, pairs)
-}
-
-func (s *Service) trackAgentSendReplyWait(ctx context.Context, self, machine string, pre proto.Session, sentAt time.Time, inputIDs ...string) {
+func (s *Service) trackAgentSendReplyWaitWithPolicy(ctx context.Context, self, machine string, pre proto.Session, sentAt time.Time, policy agentwait.ReplyWakePolicy, inputIDs ...string) {
 	inputID := ""
 	if len(inputIDs) > 0 {
 		inputID = inputIDs[0]
 	}
-	key := agentSendWaitKey{Supervisor: self}
+	key := agentSendWaitKey{Supervisor: self, ReplyWake: policy.Mode()}
 	if t, ok := s.taskOf(ctx, machine, pre.SessionID); ok {
 		owner := t.Origin
 		if t.Supervision != nil {
@@ -136,7 +99,12 @@ func (s *Service) trackAgentSendReplyWait(ctx context.Context, self, machine str
 		}
 	}
 	ref := SessionRef{MachineID: machine, SessionID: pre.SessionID}
+	var restored *agentSendWaitBatch
+	if key.ReplyWake != agentwait.ReplyWakeImmediate {
+		restored = s.restoredAgentSendBatch(key)
+	}
 	w := &s.tasks.agentSendWaits
+	var retracts, wakes []superviseSignal
 	w.mu.Lock()
 	w.prune(sentAt)
 	if w.batches == nil {
@@ -144,18 +112,32 @@ func (s *Service) trackAgentSendReplyWait(ctx context.Context, self, machine str
 	}
 	batch := w.batches[key]
 	if batch == nil {
-		batch = &agentSendWaitBatch{targets: make(map[SessionRef]*agentSendWaitTarget)}
+		if restored != nil {
+			batch = restored
+		} else {
+			batch = &agentSendWaitBatch{targets: make(map[SessionRef]*agentSendWaitTarget), replyWake: agentwait.NewReplyWakeWindow(policy)}
+		}
 		w.batches[key] = batch
 	}
-	if target := batch.targets[ref]; target != nil && sentAt.Before(target.sentAt) {
+	if target := batch.targets[ref]; target != nil && agentwait.ReplySendIsOlder(sentAt, target.sentAt) {
 		w.mu.Unlock()
 		return // an older concurrent send finished its call after the newer send registered
 	}
-	oldWakeKey := batch.wakeKey
-	if oldWakeKey != "" {
-		w.markRetractedLocked(superviseSignal{Todo: key.TodoID, Kind: sigAgentSendReplies, To: self, Key: oldWakeKey}, sentAt)
+	batch.replyWake.SetPolicy(policy)
+	for otherKey, otherBatch := range w.batches {
+		if otherKey == key || otherKey.Supervisor != key.Supervisor || otherKey.TodoID != key.TodoID || otherBatch.targets[ref] == nil || agentwait.ReplySendIsOlder(sentAt, otherBatch.targets[ref].sentAt) {
+			continue
+		}
+		w.removeBatchTargetLocked(otherKey, otherBatch, ref, sentAt, &retracts, &wakes)
 	}
-	batch.epoch, batch.wakeKey = w.nextEpochLocked(), ""
+	oldWakeKey := batch.wakeKey
+	keepPending := key.ReplyWake != agentwait.ReplyWakeImmediate && oldWakeKey != ""
+	if !keepPending {
+		if oldWakeKey != "" {
+			w.handled.MarkRetracted((superviseSignal{Todo: key.TodoID, Kind: sigAgentSendReplies, To: key.Supervisor, Key: oldWakeKey, AgentSendReplyWake: key.ReplyWake}).id(), oldWakeKey, sentAt)
+		}
+		batch.epoch, batch.wakeKey = w.handled.NextEpoch(), ""
+	}
 	if sentAt.After(batch.lastSentAt) {
 		batch.lastSentAt = sentAt
 	}
@@ -163,72 +145,80 @@ func (s *Service) trackAgentSendReplyWait(ctx context.Context, self, machine str
 		sentAt: sentAt, inputID: inputID, baselineRev: pre.Rev, baselineUpdatedAt: pre.UpdatedAt, label: agentLabel(pre),
 	}
 	w.mu.Unlock()
-	s.retractSuperviseSignal(superviseSignal{Todo: key.TodoID, Kind: sigAgentSendReplies, To: self, Key: oldWakeKey})
+	if !keepPending {
+		s.retractSuperviseSignal(superviseSignal{Todo: key.TodoID, Kind: sigAgentSendReplies, To: key.Supervisor, Key: oldWakeKey, AgentSendReplyWake: key.ReplyWake})
+	}
+	for _, g := range retracts {
+		s.retractSuperviseSignal(g)
+	}
+	for _, g := range wakes {
+		s.signal(g)
+	}
 }
-
 func (t *agentSendWaitTarget) settle(outcome string, now time.Time) {
 	t.settled, t.outcome, t.settledAt = true, outcome, now
 }
-
-func agentSendTurnOutcome(sess proto.Session) string {
-	if err, kind := latestTurnError(sess); err != "" || kind != "" {
-		return "interrupted"
-	}
-	return "replied"
-}
-
-func formatAgentSendTargetDetail(t agentSendWakeTarget) string {
-	return fmt.Sprintf("%s (%s/%s): %s", clip(oneLine(t.Label), 80), t.MachineID, t.SessionID, t.Outcome)
-}
-
-func formatAgentSendTargets(targets []agentSendWakeTarget) (detail string, incomplete bool, at time.Time, sorted []agentSendWakeTarget) {
-	sorted = slices.Clone(targets)
-	slices.SortFunc(sorted, func(a, b agentSendWakeTarget) int {
-		if d := cmp.Compare(formatAgentSendTargetDetail(a), formatAgentSendTargetDetail(b)); d != 0 {
-			return d
-		}
-		if d := cmp.Compare(a.MachineID, b.MachineID); d != 0 {
-			return d
-		}
-		return cmp.Compare(a.SessionID, b.SessionID)
-	})
-	details := make([]string, 0, len(sorted))
-	for _, t := range sorted {
-		if t.SettledAt.After(at) {
-			at = t.SettledAt
-		}
-		incomplete = incomplete || t.Outcome != "replied"
-		details = append(details, formatAgentSendTargetDetail(t))
-	}
-	return strings.Join(details, "; "), incomplete, at, sorted
-}
-
-func (b *agentSendWaitBatch) completedSignal(key agentSendWaitKey) (superviseSignal, bool) {
-	if b.wakeKey != "" || len(b.targets) == 0 {
-		return superviseSignal{}, false
-	}
-	for _, target := range b.targets {
-		if !target.settled {
-			return superviseSignal{}, false
-		}
+func (b *agentSendWaitBatch) completedSignal(key agentSendWaitKey, nextEpoch func() uint64) (superviseSignal, agentwait.ReplyWakeDecision, bool) {
+	if len(b.targets) == 0 {
+		return superviseSignal{}, agentwait.ReplyWakeDecision{}, false
 	}
 	targets := make([]agentSendWakeTarget, 0, len(b.targets))
+	newSettled := false
 	for ref, target := range b.targets {
-		targets = append(targets, agentSendWakeTarget{
-			MachineID: ref.MachineID,
-			SessionID: ref.SessionID,
-			Label:     target.label,
-			Outcome:   target.outcome,
-			SentAt:    target.sentAt,
-			SettledAt: target.settledAt,
-		})
+		if !target.settled {
+			continue
+		}
+		newSettled = newSettled || b.wakeKey == "" || target.wakeKey != b.wakeKey
+		targets = append(targets, agentwait.NewReplyWakeTarget(ref.MachineID, ref.SessionID, target.label, target.outcome, target.sentAt, target.settledAt))
 	}
-	detail, incomplete, at, sorted := formatAgentSendTargets(targets)
+	if len(targets) == 0 {
+		return superviseSignal{}, agentwait.ReplyWakeDecision{}, false
+	}
+	detail, incomplete, at, sorted := agentwait.FormatReplyWakeTargets(targets)
+	urgent := incomplete || b.wakeKey != "" && b.replyWake.Deadline().IsZero()
+	decision := b.replyWake.Decide(at, urgent)
+	if !b.replyWake.Admit(b.wakeKey, len(b.targets), len(targets), newSettled, incomplete) {
+		if key.ReplyWake == agentwait.ReplyWakeNone && newSettled && len(targets) > 0 {
+			return superviseSignal{}, decision, false
+		}
+		return superviseSignal{}, agentwait.ReplyWakeDecision{}, false
+	}
+	if key.ReplyWake == agentwait.ReplyWakeDeferred && b.wakeKey != "" {
+		b.epoch = nextEpoch()
+	}
 	b.wakeKey = fmt.Sprintf("%d@%d", b.lastSentAt.UnixNano(), b.epoch)
+	for _, target := range b.targets {
+		if target.settled {
+			target.wakeKey = b.wakeKey
+		}
+	}
 	return superviseSignal{
 		Todo: key.TodoID, To: key.Supervisor, Kind: sigAgentSendReplies, At: at,
-		Key: b.wakeKey, Detail: detail, AgentSendIncomplete: incomplete, AgentSendTargets: sorted, agentSendTracked: true,
-	}, true
+		Key: b.wakeKey, Detail: detail, AgentSendIncomplete: incomplete, AgentSendTargets: sorted,
+		AgentSendReplyWake: key.ReplyWake, AgentSendReplyWakeInterval: b.replyWake.Policy().Interval(),
+		NotBefore: decision.NotBefore(), agentSendTracked: true,
+	}, decision, true
+}
+func (s *Service) mergeAgentSendReplyPoliciesLocked(cur, next superviseSignal) superviseSignal {
+	if cur.Kind != sigAgentSendReplies || next.Kind != sigAgentSendReplies {
+		return next
+	}
+	merged, other := next, cur
+	targets := agentwait.MergeReplyWakeTargets(cur.AgentSendTargets, next.AgentSendTargets)
+	merged.AgentSendTargets = targets
+	merged.Detail, merged.AgentSendIncomplete, merged.At, _ = agentwait.FormatReplyWakeTargets(targets)
+	merged.NotBefore, merged.AgentSendReplyWakeInterval = agentwait.MergeReplyWakeTiming(cur.NotBefore, cur.AgentSendReplyWakeInterval, next.NotBefore, next.AgentSendReplyWakeInterval)
+	w := &s.tasks.agentSendWaits
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if otherBatch := w.batches[agentSendWaitKey{Supervisor: other.To, TodoID: other.Todo, ReplyWake: other.AgentSendReplyWake}]; agentwait.ShouldRetireMergedReplyWake(other.AgentSendReplyWake, merged.AgentSendReplyWake, other.Key, merged.Key) && otherBatch != nil {
+		maps.DeleteFunc(otherBatch.targets, func(_ SessionRef, target *agentSendWaitTarget) bool { return target.settled })
+		if len(otherBatch.targets) == 0 {
+			delete(w.batches, agentSendWaitKey{Supervisor: other.To, TodoID: other.Todo, ReplyWake: other.AgentSendReplyWake})
+		}
+		w.handled.MarkRetracted(other.id(), other.Key, time.Now())
+	}
+	return merged
 }
 
 func (s *Service) noteAgentSendReplyObserved(machine string, sess proto.Session, now time.Time) {
@@ -242,12 +232,14 @@ func (s *Service) noteAgentSendReplyObserved(machine string, sess proto.Session,
 		if target == nil || target.settled || now.Before(target.sentAt) {
 			continue
 		}
-		outcome := agentSendTurnOutcome(sess)
-		if agentSendNeedsYou(&sess) {
+		outcome := agentwait.ReplyTurnOutcomeFunc(latestTurnError)(sess)
+		if agentwait.NeedsYou(&sess) {
 			outcome = "needs_you"
 		}
 		target.settle(outcome, now)
-		if g, ok := batch.completedSignal(key); ok {
+		g, decision, ok := batch.completedSignal(key, w.handled.NextEpoch)
+		agentwait.LogReplyWakeDecision(s.logf, key.Supervisor, key.TodoID, decision)
+		if ok {
 			wakes = append(wakes, g)
 		}
 	}
@@ -256,19 +248,16 @@ func (s *Service) noteAgentSendReplyObserved(machine string, sess proto.Session,
 		s.signal(g)
 	}
 }
-
-func agentSendNeedsYou(sess *proto.Session) bool { return agentwait.NeedsYou(sess) }
-
 func (t *agentSendWaitTarget) reconcile(sess *proto.Session, now time.Time) bool {
-	if outcome, ok := agentwait.ReconcileTarget(t.sentAt, t.baselineUpdatedAt, t.baselineRev, &t.sawWorking, sess, now, agentSendOfflineGrace, agentSendTurnOutcome); ok {
+	if outcome, ok := agentwait.ReconcileTarget(t.sentAt, t.baselineUpdatedAt, t.baselineRev, &t.sawWorking, sess, now, agentSendOfflineGrace, agentwait.ReplyTurnOutcomeFunc(latestTurnError)); ok {
 		t.settle(outcome, now)
 	}
 	return t.settled
 }
-
 func (s *Service) reconcileAgentSendReplyWaits(machine string, list []proto.Session, now time.Time) {
 	w := &s.tasks.agentSendWaits
 	var wakes []superviseSignal
+	var traces []string
 	var listed map[string]*proto.Session
 	w.mu.Lock()
 	w.prune(now)
@@ -291,12 +280,17 @@ func (s *Service) reconcileAgentSendReplyWaits(machine string, list []proto.Sess
 			}
 		}
 		if settled {
-			if g, ok := batch.completedSignal(key); ok {
+			g, decision, ok := batch.completedSignal(key, w.handled.NextEpoch)
+			if trace := decision.Trace(key.Supervisor, key.TodoID); trace != "" {
+				traces = append(traces, trace)
+			}
+			if ok {
 				wakes = append(wakes, g)
 			}
 		}
 	}
 	w.mu.Unlock()
+	agentwait.LogReplyWakeTraces(s.logf, traces)
 	for _, g := range wakes {
 		s.signal(g)
 	}
@@ -327,25 +321,19 @@ func (s *Service) sweepAgentSendReplyWaits(now time.Time) {
 		}
 	}
 }
-
 func (w *agentSendWaitTracker) prune(now time.Time) {
 	for key, batch := range w.batches {
-		if now.Sub(batch.lastSentAt) >= agentSendWaitTTL {
+		if due := batch.replyWake.Deadline(); now.Sub(batch.lastSentAt) >= agentSendWaitTTL && (due.IsZero() || now.Sub(due) >= agentSendWaitTTL) {
 			delete(w.batches, key)
 		}
 	}
 	w.handled.Prune(now, agentSendWaitTTL)
 }
-
 func (s *Service) pruneExpiredAgentSendWaits(now time.Time) {
 	w := &s.tasks.agentSendWaits
 	w.mu.Lock()
 	w.prune(now)
 	w.mu.Unlock()
-}
-
-func agentReadObservedReply(target *agentSendWaitTarget, sess proto.Session, items []proto.Item, readAt time.Time) bool {
-	return agentwait.ObservedReply(target.settled, target.sentAt, target.baselineUpdatedAt, target.baselineRev, target.inputID, &target.sawWorking, sess, items, readAt, agentSendOfflineGrace)
 }
 
 // removeBatchTargetLocked removes ref from batch, recording any retraction and emitting a narrowed
@@ -354,19 +342,19 @@ func (w *agentSendWaitTracker) removeBatchTargetLocked(key agentSendWaitKey, bat
 	delete(batch.targets, ref)
 	oldWakeKey := batch.wakeKey
 	if oldWakeKey != "" {
-		old := superviseSignal{Todo: key.TodoID, Kind: sigAgentSendReplies, To: key.Supervisor, Key: oldWakeKey}
-		w.markRetractedLocked(old, at)
+		old := superviseSignal{Todo: key.TodoID, Kind: sigAgentSendReplies, To: key.Supervisor, Key: oldWakeKey, AgentSendReplyWake: key.ReplyWake}
+		w.handled.MarkRetracted(old.id(), old.Key, at)
 		*retracts = append(*retracts, old)
 	}
 	if len(batch.targets) == 0 {
 		delete(w.batches, key)
 		if oldWakeKey == "" {
-			*retracts = append(*retracts, superviseSignal{Todo: key.TodoID, Kind: sigAgentSendReplies, To: key.Supervisor})
+			*retracts = append(*retracts, superviseSignal{Todo: key.TodoID, Kind: sigAgentSendReplies, To: key.Supervisor, AgentSendReplyWake: key.ReplyWake})
 		}
 		return
 	}
-	batch.epoch, batch.wakeKey = w.nextEpochLocked(), ""
-	if g, ok := batch.completedSignal(key); ok {
+	batch.epoch, batch.wakeKey = w.handled.NextEpoch(), ""
+	if g, _, ok := batch.completedSignal(key, w.handled.NextEpoch); ok {
 		*wakes = append(*wakes, g)
 	}
 }
@@ -392,7 +380,7 @@ func (s *Service) noteAgentSendReplyRead(self, machine string, sess proto.Sessio
 		if target == nil {
 			continue
 		}
-		if !agentReadObservedReply(target, sess, items, readAt) {
+		if !agentwait.ObservedReply(target.settled, target.sentAt, target.baselineUpdatedAt, target.baselineRev, target.inputID, &target.sawWorking, sess, items, readAt, agentSendOfflineGrace) {
 			unsettledInBatch = true
 			continue
 		}
@@ -400,7 +388,7 @@ func (s *Service) noteAgentSendReplyRead(self, machine string, sess proto.Sessio
 		w.removeBatchTargetLocked(key, batch, ref, readAt, &retracts, &wakes)
 	}
 	if observed || !unsettledInBatch {
-		w.recordHandledLocked(self, ref, readAt)
+		w.handled.RecordHandled(self, ref.MachineID, ref.SessionID, readAt)
 	}
 	w.mu.Unlock()
 	for _, g := range retracts {
@@ -422,7 +410,7 @@ func (s *Service) dismissAgentSendReplyTarget(self string, ref SessionRef, at ti
 	var retracts, wakes []superviseSignal
 	w.mu.Lock()
 	w.prune(at)
-	w.recordHandledLocked(self, ref, at)
+	w.handled.RecordHandled(self, ref.MachineID, ref.SessionID, at)
 	for key, batch := range w.batches {
 		if key.Supervisor != self || batch.targets[ref] == nil {
 			continue
@@ -449,15 +437,15 @@ func (s *Service) dismissAgentSendReplyWaitsForTodo(self, todoID string, at time
 	var retracts, wakes []superviseSignal
 	w.mu.Lock()
 	w.prune(at)
-	w.recordTodoHandledLocked(self, todoID, at)
+	w.handled.RecordTodoHandled(self, todoID, at)
 	for key, batch := range w.batches {
 		if key.TodoID == todoID && (self == "" || key.Supervisor == self) {
 			if batch.wakeKey != "" {
-				old := superviseSignal{Todo: todoID, Kind: sigAgentSendReplies, To: key.Supervisor, Key: batch.wakeKey}
-				w.markRetractedLocked(old, at)
+				old := superviseSignal{Todo: key.TodoID, Kind: sigAgentSendReplies, To: key.Supervisor, Key: batch.wakeKey, AgentSendReplyWake: key.ReplyWake}
+				w.handled.MarkRetracted(old.id(), old.Key, at)
 				retracts = append(retracts, old)
 			} else {
-				retracts = append(retracts, superviseSignal{Todo: todoID, Kind: sigAgentSendReplies, To: key.Supervisor})
+				retracts = append(retracts, superviseSignal{Todo: key.TodoID, Kind: sigAgentSendReplies, To: key.Supervisor, AgentSendReplyWake: key.ReplyWake})
 			}
 			delete(w.batches, key)
 			continue
@@ -469,7 +457,7 @@ func (s *Service) dismissAgentSendReplyWaitsForTodo(self, todoID string, at time
 				}
 				ref := SessionRef{MachineID: a.MachineID, SessionID: a.SessionID}
 				if target := batch.targets[ref]; target != nil && target.settled {
-					w.recordHandledLocked(self, ref, at)
+					w.handled.RecordHandled(self, ref.MachineID, ref.SessionID, at)
 					w.removeBatchTargetLocked(key, batch, ref, at, &retracts, &wakes)
 					if w.batches[key] == nil {
 						break
@@ -498,20 +486,19 @@ func (s *Service) markAgentSendReplyTodoDone(todoID string, at time.Time) {
 	w := &s.tasks.agentSendWaits
 	w.mu.Lock()
 	w.prune(at)
-	w.recordTodoHandledLocked("", todoID, at)
+	w.handled.RecordTodoHandled("", todoID, at)
 	for key, batch := range w.batches {
 		if key.TodoID != todoID {
 			continue
 		}
 		if batch.wakeKey != "" {
-			w.markRetractedLocked(superviseSignal{Todo: todoID, Kind: sigAgentSendReplies, To: key.Supervisor, Key: batch.wakeKey}, at)
+			w.handled.MarkRetracted((superviseSignal{Todo: key.TodoID, Kind: sigAgentSendReplies, To: key.Supervisor, Key: batch.wakeKey, AgentSendReplyWake: key.ReplyWake}).id(), batch.wakeKey, at)
 		}
 		delete(w.batches, key)
 	}
 	w.handled.MarkPendingRetractTodo(todoID, at)
 	w.mu.Unlock()
 }
-
 func (s *Service) flushPendingAgentSendReplyTodoRetractions() {
 	w := &s.tasks.agentSendWaits
 	w.mu.Lock()
@@ -545,17 +532,17 @@ func (s *Service) noteAgentSendInteractionAnswered(self, machine, sessionID stri
 		if target.settled && target.outcome == "needs_you" {
 			activeInBatch = true
 			if batch.wakeKey != "" {
-				old := superviseSignal{Todo: key.TodoID, Kind: sigAgentSendReplies, To: self, Key: batch.wakeKey}
-				w.markRetractedLocked(old, at)
+				old := superviseSignal{Todo: key.TodoID, Kind: sigAgentSendReplies, To: key.Supervisor, Key: batch.wakeKey, AgentSendReplyWake: key.ReplyWake}
+				w.handled.MarkRetracted(old.id(), old.Key, at)
 				retracts = append(retracts, old)
 			} else {
-				retracts = append(retracts, superviseSignal{Todo: key.TodoID, Kind: sigAgentSendReplies, To: self})
+				retracts = append(retracts, superviseSignal{Todo: key.TodoID, Kind: sigAgentSendReplies, To: key.Supervisor, AgentSendReplyWake: key.ReplyWake})
 			}
 			target.settled, target.outcome, target.settledAt = false, "", time.Time{}
 			target.sawWorking = false
 			target.sentAt, target.inputID = at, ""
 			target.baselineRev, target.baselineUpdatedAt = sess.Rev, sess.UpdatedAt
-			batch.epoch, batch.wakeKey = w.nextEpochLocked(), ""
+			batch.epoch, batch.wakeKey = w.handled.NextEpoch(), ""
 			if at.After(batch.lastSentAt) {
 				batch.lastSentAt = at
 			}
@@ -564,7 +551,7 @@ func (s *Service) noteAgentSendInteractionAnswered(self, machine, sessionID stri
 		}
 	}
 	if !activeInBatch {
-		w.recordHandledLocked(self, ref, at)
+		w.handled.RecordHandled(self, ref.MachineID, ref.SessionID, at)
 	}
 	w.mu.Unlock()
 	for _, g := range retracts {
@@ -574,36 +561,12 @@ func (s *Service) noteAgentSendInteractionAnswered(self, machine, sessionID stri
 		s.consumePendingAgentSendReplyTarget(self, ref, at, true)
 	}
 }
-
-func parseAgentSendDetailRefs(detail string) []SessionRef {
-	pairs := agentwait.ParseDetailRefs(detail)
-	refs := make([]SessionRef, 0, len(pairs))
-	for _, p := range pairs {
-		refs = append(refs, SessionRef{MachineID: p[0], SessionID: p[1]})
-	}
-	return refs
-}
-
 func narrowAgentSendSignal(g superviseSignal, ref SessionRef, at time.Time, onlyNeedsYou bool, nextEpoch func() uint64) (superviseSignal, bool, bool) {
 	if len(g.AgentSendTargets) > 0 {
-		remaining := make([]agentSendWakeTarget, 0, len(g.AgentSendTargets))
-		removed := false
-		for _, t := range g.AgentSendTargets {
-			if t.MachineID == ref.MachineID && t.SessionID == ref.SessionID &&
-				(!onlyNeedsYou || t.Outcome == "needs_you") &&
-				(t.SettledAt.IsZero() || !t.SettledAt.After(at)) {
-				removed = true
-				continue
-			}
-			remaining = append(remaining, t)
+		detail, incomplete, latestAt, sorted, removed, drop := agentwait.NarrowReplyWakeTargets(g.AgentSendTargets, ref.MachineID, ref.SessionID, at, onlyNeedsYou)
+		if !removed || drop {
+			return superviseSignal{}, removed, drop
 		}
-		if !removed {
-			return superviseSignal{}, false, false
-		}
-		if len(remaining) == 0 {
-			return superviseSignal{}, true, true
-		}
-		detail, incomplete, latestAt, sorted := formatAgentSendTargets(remaining)
 		narrowed := g
 		narrowed.Key = fmt.Sprintf("%s~%d", g.Key, nextEpoch())
 		narrowed.Detail = detail
@@ -626,7 +589,6 @@ func narrowAgentSendSignal(g superviseSignal, ref SessionRef, at time.Time, only
 	narrowed.Key, narrowed.Detail, narrowed.AgentSendIncomplete, narrowed.PendingPredecessors = fmt.Sprintf("%s~%d", g.Key, nextEpoch()), detail, incomplete, nil
 	return narrowed, true, false
 }
-
 func clearEmptyBatchBucketLocked(b *superviseBook, to string) {
 	if to == "" {
 		return
@@ -651,20 +613,20 @@ func (s *Service) consumePendingAgentSendReplyTarget(self string, ref SessionRef
 	liveOwned := func(g superviseSignal) bool {
 		w.mu.Lock()
 		defer w.mu.Unlock()
-		batch := w.batches[agentSendWaitKey{Supervisor: g.To, TodoID: g.Todo}]
-		return batch != nil && batch.wakeKey != "" && batch.wakeKey == g.Key
+		batch := w.batches[agentSendWaitKey{Supervisor: g.To, TodoID: g.Todo, ReplyWake: g.AgentSendReplyWake}]
+		return batch != nil && batch.wakeKey != "" && batch.wakeKey == g.Key && batch.targets[ref] != nil
 	}
 	markAndNext := func(old superviseSignal) func() uint64 {
 		return func() uint64 {
 			w.mu.Lock()
 			defer w.mu.Unlock()
-			w.markRetractedLocked(old, at)
-			return w.nextEpochLocked()
+			w.handled.MarkRetracted(old.id(), old.Key, at)
+			return w.handled.NextEpoch()
 		}
 	}
 	markRetracted := func(old superviseSignal) {
 		w.mu.Lock()
-		w.markRetractedLocked(old, at)
+		w.handled.MarkRetracted(old.id(), old.Key, at)
 		w.mu.Unlock()
 	}
 
@@ -740,7 +702,6 @@ func (s *Service) consumePendingAgentSendReplyTarget(self string, ref SessionRef
 	}
 	r.mu.Unlock()
 }
-
 func (s *Service) retractPendingAgentSendRepliesForTodo(self, todoID string, at time.Time) {
 	prefix := todoID + "|" + sigAgentSendReplies + "@"
 	matches := func(id string, g superviseSignal) bool {
@@ -794,40 +755,10 @@ func (s *Service) retractPendingAgentSendRepliesForTodo(self, todoID string, at 
 	if len(retracted) > 0 {
 		w.mu.Lock()
 		for _, g := range retracted {
-			w.markRetractedLocked(g, at)
+			w.handled.MarkRetracted(g.id(), g.Key, at)
 		}
 		w.mu.Unlock()
 	}
-}
-
-// The generation check covers an observation or digest retry racing with a later send's retraction,
-// as well as restored wakes whose targets were already read or whose to-do was already handled.
-func (s *Service) agentSendReplyWakeCurrent(g superviseSignal) bool {
-	if g.Kind != sigAgentSendReplies {
-		return true
-	}
-	w := &s.tasks.agentSendWaits
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.isRetractedLocked(g) {
-		return false
-	}
-	if batch := w.batches[agentSendWaitKey{Supervisor: g.To, TodoID: g.Todo}]; batch != nil {
-		return batch.wakeKey != "" && batch.wakeKey == g.Key
-	}
-	if g.agentSendTracked {
-		return false
-	}
-	if w.isTodoHandledLocked(g) {
-		return false
-	}
-	if len(g.AgentSendTargets) > 0 {
-		return len(w.unreadTargetsLocked(g.To, g.At, g.AgentSendTargets)) > 0
-	}
-	if refs := parseAgentSendDetailRefs(g.Detail); len(refs) > 0 && w.allRefsHandledLocked(g.To, g.At, refs) {
-		return false
-	}
-	return true
 }
 
 // agentSendReplyStillValid revalidates a sigAgentSendReplies signal before rendering or retrying a
@@ -841,10 +772,10 @@ func (s *Service) agentSendReplyStillValid(g superviseSignal, triedQueued bool) 
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if !triedQueued {
-		if w.isRetractedLocked(g) {
+		if w.handled.IsRetracted(g.id(), g.Key) {
 			return superviseSignal{}, false
 		}
-		if batch := w.batches[agentSendWaitKey{Supervisor: g.To, TodoID: g.Todo}]; batch != nil {
+		if batch := w.batches[agentSendWaitKey{Supervisor: g.To, TodoID: g.Todo, ReplyWake: g.AgentSendReplyWake}]; batch != nil {
 			if batch.wakeKey != "" && batch.wakeKey == g.Key {
 				return g, true
 			}
@@ -854,16 +785,16 @@ func (s *Service) agentSendReplyStillValid(g superviseSignal, triedQueued bool) 
 			return superviseSignal{}, false
 		}
 	}
-	if w.isTodoHandledLocked(g) {
+	if w.handled.IsTodoHandled(g.To, g.Todo, g.At) {
 		return superviseSignal{}, false
 	}
 	if len(g.AgentSendTargets) > 0 {
-		unread := w.unreadTargetsLocked(g.To, g.At, g.AgentSendTargets)
+		unread := w.handled.UnreadTargets(g.To, g.At, g.AgentSendTargets)
 		if len(unread) == 0 {
 			return superviseSignal{}, false
 		}
 		if !triedQueued && len(unread) < len(g.AgentSendTargets) {
-			detail, incomplete, latestAt, sorted := formatAgentSendTargets(unread)
+			detail, incomplete, latestAt, sorted := agentwait.FormatReplyWakeTargets(unread)
 			g.Detail = detail
 			g.AgentSendIncomplete = incomplete
 			g.AgentSendTargets = sorted
@@ -873,26 +804,51 @@ func (s *Service) agentSendReplyStillValid(g superviseSignal, triedQueued bool) 
 		}
 		return g, true
 	}
-	if refs := parseAgentSendDetailRefs(g.Detail); len(refs) > 0 && w.allRefsHandledLocked(g.To, g.At, refs) {
+	if refs := agentwait.ParseDetailRefs(g.Detail); len(refs) > 0 && w.handled.AllRefsHandled(g.To, g.At, refs) {
 		return superviseSignal{}, false
 	}
 	return g, true
 }
-
+func (w *agentSendWaitTracker) retireDeferredAgentSendBatchLocked(key agentSendWaitKey, batch *agentSendWaitBatch, g superviseSignal) []superviseSignal {
+	for _, dt := range g.AgentSendTargets {
+		ref := SessionRef{MachineID: dt.MachineID(), SessionID: dt.SessionID()}
+		if cur := batch.targets[ref]; cur != nil && cur.settled && (dt.SentAt().IsZero() || !cur.sentAt.After(dt.SentAt())) {
+			delete(batch.targets, ref)
+		}
+	}
+	batch.replyWake.Reset()
+	if len(batch.targets) == 0 {
+		delete(w.batches, key)
+		return nil
+	}
+	batch.epoch, batch.wakeKey = w.handled.NextEpoch(), ""
+	if next, _, ok := batch.completedSignal(key, w.handled.NextEpoch); ok {
+		return []superviseSignal{next}
+	}
+	return nil
+}
 func (s *Service) retireAgentSendReplyWakes(list []superviseSignal) {
 	w := &s.tasks.agentSendWaits
 	now := time.Now()
+	var wakes []superviseSignal
 	for _, g := range list {
 		if g.Kind != sigAgentSendReplies {
 			continue
 		}
-		key := agentSendWaitKey{Supervisor: g.To, TodoID: g.Todo}
+		key := agentSendWaitKey{Supervisor: g.To, TodoID: g.Todo, ReplyWake: g.AgentSendReplyWake}
 		w.mu.Lock()
-		w.markRetractedLocked(g, now)
+		w.handled.MarkRetracted(g.id(), g.Key, now)
 		if batch := w.batches[key]; batch != nil && batch.wakeKey == g.Key {
-			delete(w.batches, key)
+			if key.ReplyWake == agentwait.ReplyWakeDeferred {
+				wakes = append(wakes, w.retireDeferredAgentSendBatchLocked(key, batch, g)...)
+			} else {
+				delete(w.batches, key)
+			}
 		}
 		w.mu.Unlock()
+	}
+	for _, g := range wakes {
+		s.signal(g)
 	}
 }
 
@@ -907,20 +863,24 @@ func (s *Service) retireDeliveredAgentSendReplyWakes(list []superviseSignal) {
 		if g.Kind != sigAgentSendReplies {
 			continue
 		}
-		w.markRetractedLocked(g, now)
-		key := agentSendWaitKey{Supervisor: g.To, TodoID: g.Todo}
+		w.handled.MarkRetracted(g.id(), g.Key, now)
+		key := agentSendWaitKey{Supervisor: g.To, TodoID: g.Todo, ReplyWake: g.AgentSendReplyWake}
 		batch := w.batches[key]
 		if batch == nil {
 			continue
 		}
 		if batch.wakeKey == g.Key {
-			delete(w.batches, key)
+			if key.ReplyWake == agentwait.ReplyWakeDeferred {
+				wakes = append(wakes, w.retireDeferredAgentSendBatchLocked(key, batch, g)...)
+			} else {
+				delete(w.batches, key)
+			}
 			continue
 		}
 		removed := false
 		for _, dt := range g.AgentSendTargets {
-			ref := SessionRef{MachineID: dt.MachineID, SessionID: dt.SessionID}
-			if cur := batch.targets[ref]; cur != nil && cur.settled && (dt.SentAt.IsZero() || !cur.sentAt.After(dt.SentAt)) {
+			ref := SessionRef{MachineID: dt.MachineID(), SessionID: dt.SessionID()}
+			if cur := batch.targets[ref]; cur != nil && cur.settled && (dt.SentAt().IsZero() || !cur.sentAt.After(dt.SentAt())) {
 				delete(batch.targets, ref)
 				removed = true
 			}
@@ -930,16 +890,16 @@ func (s *Service) retireDeliveredAgentSendReplyWakes(list []superviseSignal) {
 		}
 		oldWakeKey := batch.wakeKey
 		if oldWakeKey != "" {
-			old := superviseSignal{Todo: key.TodoID, Kind: sigAgentSendReplies, To: key.Supervisor, Key: oldWakeKey}
-			w.markRetractedLocked(old, now)
+			old := superviseSignal{Todo: key.TodoID, Kind: sigAgentSendReplies, To: key.Supervisor, Key: oldWakeKey, AgentSendReplyWake: key.ReplyWake}
+			w.handled.MarkRetracted(old.id(), old.Key, now)
 			retracts = append(retracts, old)
 		}
 		if len(batch.targets) == 0 {
 			delete(w.batches, key)
 			continue
 		}
-		batch.epoch, batch.wakeKey = w.nextEpochLocked(), ""
-		if next, ok := batch.completedSignal(key); ok {
+		batch.epoch, batch.wakeKey = w.handled.NextEpoch(), ""
+		if next, _, ok := batch.completedSignal(key, w.handled.NextEpoch); ok {
 			wakes = append(wakes, next)
 		}
 	}
@@ -951,7 +911,6 @@ func (s *Service) retireDeliveredAgentSendReplyWakes(list []superviseSignal) {
 		s.signal(g)
 	}
 }
-
 func (s *Service) retargetAgentSendWaits(oldSupervisor, newSupervisor string, todoIDs map[string]bool) {
 	if oldSupervisor == "" || newSupervisor == "" || oldSupervisor == newSupervisor || len(todoIDs) == 0 {
 		return
@@ -960,8 +919,12 @@ func (s *Service) retargetAgentSendWaits(oldSupervisor, newSupervisor string, to
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	for todoID := range todoIDs {
-		oldKey, newKey := agentSendWaitKey{oldSupervisor, todoID}, agentSendWaitKey{newSupervisor, todoID}
-		if batch, ok := w.batches[oldKey]; ok {
+		for oldKey, batch := range w.batches {
+			if oldKey.Supervisor != oldSupervisor || oldKey.TodoID != todoID {
+				continue
+			}
+			newKey := oldKey
+			newKey.Supervisor = newSupervisor
 			delete(w.batches, oldKey)
 			if existing := w.batches[newKey]; existing != nil {
 				if existing.targets == nil {

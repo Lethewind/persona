@@ -93,6 +93,7 @@
   "chat-modelfallback",
   "chat-modelpill.aria",
   "chat-modelpill.current_and_next",
+  "chat-modelpill.current_and_queued",
   "chat-modelpill.default_model",
   "chat-modelpill.failed",
   "chat-modelpill.follow_default",

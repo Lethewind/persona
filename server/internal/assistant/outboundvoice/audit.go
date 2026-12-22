@@ -1,5 +1,7 @@
 package outboundvoice
 
+import "github.com/nwverse/persona/server/internal/proto"
+
 // The sent-as-user row of an audited outward write (the assistant's auditedOutboundMessage): how it was let through
 // and where it went, as the row first has them (docs/extensions/connectors.md "Sent as the user").
 
@@ -21,6 +23,10 @@ func AuditThrough(kind, id, surface, scenario, selectedSender, editedFrom, decis
 		}
 	}
 	switch kind {
+	case "standing_authorization":
+		if IsGroupBotKey(proto.SenderKey(selectedSender)) {
+			set("selected_sender", selectedSender)
+		}
 	case "card":
 		through["interaction_id"] = id
 		set("selected_sender", selectedSender)

@@ -265,6 +265,7 @@ POST /api/v1/sessions/{mid}/{sid}/attach
 POST /api/v1/sessions/{mid}/{sid}/clear
 POST /api/v1/sessions/{mid}/{sid}/close
 POST /api/v1/sessions/{mid}/{sid}/continue-in-new-chat # starts a new chat from the computer's handoff, like POST /api/v1/sessions and .../fork (context_handoff.go, #12751)
+POST /api/v1/sessions/{mid}/{sid}/focus
 POST /api/v1/sessions/{mid}/{sid}/fork
 POST /api/v1/sessions/{mid}/{sid}/interrupt
 POST /api/v1/sessions/{mid}/{sid}/keys

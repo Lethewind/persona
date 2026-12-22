@@ -116,7 +116,7 @@ services:
   # Built-in assistant manager service (runs when hub.json has assistant.mode: "service", the default for new installs).
   # Stays connected across blue-green hub slot switches through http://edge:18660.
   manager:
-    image: ${PERSONA_IMAGE-${JARVIS_IMAGE:-}}
+    image: ${PERSONA_MANAGER_IMAGE:-${PERSONA_IMAGE-${JARVIS_IMAGE:-}}}
     restart: unless-stopped
     init: true
     stop_grace_period: ${PERSONA_MANAGER_STOP_GRACE:-30s}
@@ -140,8 +140,8 @@ services:
       TZ: ${TZ:-UTC}
       PERSONA_DATABASE_URL: postgres://${PERSONA_DB_USER:-jarvis}:${PERSONA_DB_PASSWORD-${JARVIS_DB_PASSWORD:-}}@postgres:5432/${PERSONA_DB_NAME:-jarvis}?sslmode=disable
       JARVIS_DATABASE_URL: postgres://${PERSONA_DB_USER:-jarvis}:${PERSONA_DB_PASSWORD-${JARVIS_DB_PASSWORD:-}}@postgres:5432/${PERSONA_DB_NAME:-jarvis}?sslmode=disable
-      PERSONA_IMAGE: ${PERSONA_IMAGE-${JARVIS_IMAGE:-}}
-      JARVIS_IMAGE: ${PERSONA_IMAGE-${JARVIS_IMAGE:-}}
+      PERSONA_IMAGE: ${PERSONA_MANAGER_IMAGE:-${PERSONA_IMAGE-${JARVIS_IMAGE:-}}}
+      JARVIS_IMAGE: ${PERSONA_MANAGER_IMAGE:-${PERSONA_IMAGE-${JARVIS_IMAGE:-}}}
       PERSONA_NODE_PACKAGES: ${PERSONA_NODE_PACKAGES:-}
       PERSONA_SPLIT_PROGRAMS: ${PERSONA_SPLIT_PROGRAMS:-}
       PERSONA_MANAGER_STOP_WAIT_SECONDS: ${PERSONA_MANAGER_STOP_WAIT_SECONDS:-}

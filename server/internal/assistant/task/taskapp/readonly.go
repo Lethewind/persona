@@ -56,6 +56,16 @@ func OwnerReadonlyApproval(rows []db.TodoDecisionRow, readonlyAt time.Time) (tim
 	return time.Time{}, false
 }
 
+// AdvanceReadonlyFallback tracks the latest non-resume agent link timestamp when
+// a task lacks an explicit readonly-start record. Resuming an already-linked session
+// on an owner answer must not advance readonlyAt past an owner approval.
+func AdvanceReadonlyFallback(readonlyAt time.Time, source string, linkedAt time.Time) time.Time {
+	if source == "answer_resume" || !linkedAt.After(readonlyAt) {
+		return readonlyAt
+	}
+	return linkedAt
+}
+
 // PermissionRank orders modes by the authority retained across a provider or launcher switch.
 func PermissionRank(mode string, readonly bool) int {
 	switch m := strings.TrimSpace(mode); m {

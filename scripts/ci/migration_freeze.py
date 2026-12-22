@@ -130,6 +130,15 @@ class FreezeError(Exception):
     """The check could not be run (no base commit, or git failed)."""
 
 
+def _is_escape_string(text, start):
+    """Whether the single quote at start opens a PostgreSQL E'...' / e'...' escape string."""
+    return (
+        start > 0
+        and text[start - 1] in ("E", "e")
+        and (start == 1 or not (text[start - 2].isalnum() or text[start - 2] in ("_", "$")))
+    )
+
+
 def normalize_sql(text):
     """SQL with comments removed and whitespace outside quotes removed.
 
@@ -148,14 +157,25 @@ def normalize_sql(text):
                 i += 1
             continue
         if ch == "/" and i + 1 < n and text[i + 1] == "*":
+            depth = 1
             i += 2
-            while i + 1 < n and not (text[i] == "*" and text[i + 1] == "/"):
-                i += 1
-            i = i + 2 if i + 1 < n else n
+            while i < n and depth:
+                if text.startswith("/*", i):
+                    depth += 1
+                    i += 2
+                elif text.startswith("*/", i):
+                    depth -= 1
+                    i += 2
+                else:
+                    i += 1
             continue
         if ch in ("'", '"'):
+            escape = ch == "'" and _is_escape_string(text, i)
             j = i + 1
             while j < n:
+                if escape and text[j] == "\\":
+                    j = min(j + 2, n)
+                    continue
                 if text[j] == ch:
                     if j + 1 < n and text[j + 1] == ch:
                         j += 2

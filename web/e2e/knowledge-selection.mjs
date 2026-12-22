@@ -30,9 +30,9 @@ const timeout = setTimeout(() => { console.error("FAIL knowledge selection accep
 async function open(lang, theme, mode = "normal", phone = false) {
   const strings = JSON.parse(await readFile(new URL(`../src/i18n/locales/${lang}/settings-knowledge.json`, import.meta.url), "utf8"));
   const nav = JSON.parse(await readFile(new URL(`../src/i18n/locales/${lang}/settings-nav.json`, import.meta.url), "utf8"));
-  const run = { lang, theme, mode, phone, reads: [], writes: [], errors: [], blocked: [], mockHellos: 0 };
+  const run = { lang, theme, mode, phone, reads: [], writes: [], timezoneWrites: 0, errors: [], blocked: [], mockHellos: 0 };
   result.runs.push(run);
-  const context = await browser.newContext({ viewport: { width: phone ? 390 : 1280, height: 900 }, colorScheme: theme, deviceScaleFactor: 1 });
+  const context = await browser.newContext({ viewport: { width: phone ? 390 : 1440, height: 900 }, colorScheme: theme, deviceScaleFactor: 1 });
   await context.addInitScript(({ lang, theme }) => {
     localStorage.setItem("persona.token", "fixture-token");
     localStorage.setItem("persona.language", lang);
@@ -74,6 +74,14 @@ async function open(lang, theme, mode = "normal", phone = false) {
       if (path === "/kb/docs") return route.fulfill({ json: { items: [{ kind: "docs", id: "sanitized-filename", name: "Project notes" }] } });
       if (path === "/kb/docs/sanitized-filename") return route.fulfill({ json: { detail: { id: "sanitized-filename", meta: { id: "original/token:exact", source: "example-docs" } } } });
     }
+    if (path === "/assistant" && request.method() === "PUT") {
+      const body = request.postDataJSON();
+      assert.deepEqual(Object.keys(body), ["timezone"]);
+      assert.equal(typeof body.timezone, "string");
+      assert.ok(body.timezone.length > 0);
+      run.timezoneWrites++;
+      return route.continue();
+    }
     assert.ok(["GET", "HEAD"].includes(request.method()), `Unexpected write ${path}`);
     const data = {
       "/sessions": { sessions: [], total: 0, has_more: false, revision: "fixture" },
@@ -106,6 +114,18 @@ async function open(lang, theme, mode = "normal", phone = false) {
   await form.waitFor();
   const dm = () => page.locator('[data-selection-rule="messages/dm"] input').first();
   const save = () => page.getByRole("button", { name: strings.save, exact: true });
+  const groupToggle = (anchor) => page.locator(`[data-settings-group="${anchor}"] [data-group-title] button[aria-expanded]`);
+  const expandGroup = async (anchor) => {
+    const toggle = groupToggle(anchor);
+    await toggle.waitFor();
+    if (await toggle.getAttribute("aria-expanded") !== "true") await toggle.click();
+    await page.waitForFunction((id) => {
+      const group = document.querySelector(`[data-settings-group="${id}"]`);
+      const toggle = group?.querySelector("[data-group-title] button[aria-expanded]");
+      const body = group?.querySelector(".rounded-card");
+      return toggle?.getAttribute("aria-expanded") === "true" && body && !body.closest("[inert]");
+    }, anchor);
+  };
   const shot = async (state) => {
     await page.evaluate(() => document.fonts.ready);
     await page.waitForTimeout(350); // finite presentation transitions
@@ -114,13 +134,19 @@ async function open(lang, theme, mode = "normal", phone = false) {
     const file = `${lang}-${theme}${phone ? "-phone" : ""}-${state}.png`;
     await page.screenshot({ path: join(output, file) }); result.screenshots.push(file);
   };
-  return { context, page, form, run, strings, nav, dm, save, shot, setRead: (fails) => { failRead = fails; }, release: () => releaseRead?.(), emit: (event) => socket.send(JSON.stringify(event)) };
+  return { context, page, form, run, strings, nav, dm, save, groupToggle, expandGroup, shot, setRead: (fails) => { failRead = fails; }, release: () => releaseRead?.(), emit: (event) => socket.send(JSON.stringify(event)) };
 }
 
 try {
   for (const lang of ["en", "zh-Hans", "ja"]) for (const theme of ["light", "dark"]) {
     const x = await open(lang, theme);
     const { page, strings: s, dm, save, run } = x;
+    for (const anchor of ["knowledge-messages", "knowledge-docs"]) {
+      const toggle = x.groupToggle(anchor);
+      await toggle.waitFor();
+      assert.equal(await toggle.getAttribute("aria-expanded"), "false", `${anchor} starts folded`);
+    }
+    await x.expandGroup("knowledge-messages");
     await dm().waitFor();
     await page.getByRole("button", { name: s.add_chat, exact: true }).click();
     const source = page.getByLabel(s.source, { exact: true });
@@ -149,12 +175,13 @@ try {
     expected.items.at(-1).store = true;
     assert.deepEqual(run.writes.map((w) => w.body), [expected]);
     await page.locator('[data-settings-group="knowledge-items"]').scrollIntoViewIfNeeded(); await x.shot("items");
+    await x.expandGroup("knowledge-docs");
     await page.locator('[data-settings-group="knowledge-docs"]').scrollIntoViewIfNeeded(); await x.shot("document-rules");
     await page.getByRole("button", { name: s.reload, exact: true }).click(); await dm().waitFor();
     assert.equal(await dm().inputValue(), "30");
     await dm().fill("31"); x.emit({ type: "kb_selection", manager: "assistant" });
     await page.getByRole("alert").filter({ hasText: s.external_change }).waitFor(); assert.equal(await save().isDisabled(), true);
-    assert.ok(run.mockHellos > 0); assert.deepEqual(run.blocked, []); assert.deepEqual(run.errors, []);
+    assert.ok(run.mockHellos > 0); assert.equal(run.timezoneWrites, 1); assert.deepEqual(run.blocked, []); assert.deepEqual(run.errors, []);
     result.checks.push(`${lang}/${theme}: real Settings, named pickers, original identity, whole-document round-trip, priorities, observable stale edit`);
     await x.context.close();
   }
@@ -162,19 +189,19 @@ try {
     const x = await open("en", "light", mode), { page, strings: s } = x;
     if (mode === "read-error") {
       await page.getByText(/Selection unavailable/).waitFor(); assert.equal(await x.save().count(), 0);
-      x.setRead(false); await page.getByRole("button", { name: s.reload, exact: true }).click(); await x.dm().waitFor();
+      x.setRead(false); await page.getByRole("button", { name: s.reload, exact: true }).click(); await x.expandGroup("knowledge-messages"); await x.dm().waitFor();
       assert.equal(await x.save().isDisabled(), true); assert.equal(x.run.writes.length, 0);
     } else if (mode === "write-error") {
-      await x.dm().fill("7"); await x.save().click(); await page.getByText(/Read-only device/).waitFor();
+      await x.expandGroup("knowledge-messages"); await x.dm().fill("7"); await x.save().click(); await page.getByText(/Read-only device/).waitFor();
       assert.equal(await x.dm().inputValue(), "7"); assert.equal(await x.save().isDisabled(), false);
       assert.equal(await page.getByRole("status").filter({ hasText: s.saved }).count(), 0);
     } else {
-      await page.locator("select").first().selectOption("second"); await x.dm().waitFor(); assert.equal(await x.dm().inputValue(), "42");
+      await page.getByRole("radio", { name: "Second", exact: true }).click(); await x.expandGroup("knowledge-messages"); await x.dm().waitFor(); assert.equal(await x.dm().inputValue(), "42");
       x.release(); await page.waitForTimeout(100); assert.equal(await x.dm().inputValue(), "42");
     }
-    result.checks.push(`${mode}: negative control reached`); assert.deepEqual(x.run.errors, []); await x.context.close();
+    result.checks.push(`${mode}: negative control reached`); assert.equal(x.run.timezoneWrites, 1); assert.deepEqual(x.run.errors, []); await x.context.close();
   }
-  const phone = await open("ja", "dark", "normal", true); await phone.dm().waitFor(); await phone.shot("editor"); await phone.context.close();
+  const phone = await open("ja", "dark", "normal", true); await phone.expandGroup("knowledge-messages"); await phone.dm().waitFor(); await phone.shot("editor"); assert.equal(phone.run.timezoneWrites, 1); await phone.context.close();
   result.status = "passed";
 } catch (e) {
   result.status = "failed"; result.failure = e.stack; process.exitCode = 1;

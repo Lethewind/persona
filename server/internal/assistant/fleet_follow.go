@@ -9,6 +9,7 @@ import (
 
 	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/assistant/coalesce"
+	dc "github.com/nwverse/persona/server/internal/assistant/dispatch/dispatchcontrol"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/toolfold"
@@ -102,15 +103,39 @@ func (s *Service) observeToolItems(machine string, raw json.RawMessage, page Ses
 
 // observeSettledToolItems covers conversations that did not have a live transcript watcher for this turn.
 func (s *Service) observeSettledToolItems(parent context.Context, machine, session string) {
-	if s.devs == nil || !s.fleetOn() || s.followed(machine, session) {
+	if s.devs == nil || !s.fleetOn() {
 		return
 	}
-	ctx, cancel := context.WithTimeout(parent, 3*time.Second)
-	defer cancel()
-	page := SessionItems{SessionID: session}
-	if err := s.nodeCall(ctx, machine, DeviceSessionItems, map[string]any{"session_id": session, "turns": 1, "lazy_images": true}, &page); err == nil {
-		s.observeToolItems(machine, nil, page)
+	dc.ObserveSettled(parent, s.store(), machine, session, s.followed(machine, session),
+		func(m, sid string) (dc.SettledTodo, bool) {
+			t, ok := s.openTodoOfAgent(m, sid)
+			return settledTodoView(t), ok
+		},
+		func(ctx context.Context, m, sid string) (dc.SettledPage, error) {
+			page := SessionItems{SessionID: sid}
+			if err := s.nodeCall(ctx, m, DeviceSessionItems, map[string]any{"session_id": sid, "turns": 1, "lazy_images": true}, &page); err != nil {
+				return page, err
+			}
+			s.observeInboxTiming(m, sid, page.Items)
+			return page, nil
+		},
+		func(m string, page dc.SettledPage) { s.observeToolItems(m, nil, page) },
+		s.logf)
+}
+func settledTodoView(t Todo) dc.SettledTodo {
+	v := dc.NewSettledTodo(t.ID, t.Project, t.DoneAt != nil, string(t.Phase)).WithWaitState(t.WaitState != nil)
+	if s := t.Supervision; s != nil {
+		var lastReviewAt time.Time
+		if len(s.Reviews) > 0 {
+			lastReviewAt = s.Reviews[len(s.Reviews)-1].At
+		}
+		v = v.WithSupervision(s.state(t), s.Waits != nil, s.Round, lastReviewAt, s.DoneWhen)
 	}
+	agents := make([]dc.SettledAgent, 0, len(t.Agents))
+	for _, a := range t.Agents {
+		agents = append(agents, dc.NewSettledAgent(a.MachineID, a.SessionID, a.active(), a.LinkedAt))
+	}
+	return v.WithAgents(agents)
 }
 
 // followedItems: new items of a session; to the channels when it is followed (or an assistant conversation's answers
@@ -123,6 +148,7 @@ func (s *Service) followedItems(machine string, params json.RawMessage) {
 	if json.Unmarshal(params, &p) != nil || p.SessionID == "" || len(p.Items) == 0 {
 		return
 	}
+	s.observeInboxTiming(machine, p.SessionID, p.Items)
 	items := p.Items
 	if !s.followed(machine, p.SessionID) {
 		m, ok := s.fleetMachine(machine)

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/modapi"
 )
 
@@ -82,16 +83,16 @@ func TestDueGroupsPassTheBoardsCases(t *testing.T) {
 			want := [][]string{c.Overdue, c.DueToday, c.Later}
 			var keys []string
 			for i, g := range due.Groups {
-				keys = append(keys, g.Key)
-				got := make([]string, len(g.TodoIDs))
-				for j, id := range g.TodoIDs {
+				keys = append(keys, string(g.Key))
+				got := make([]string, len(g.TodoIds))
+				for j, id := range g.TodoIds {
 					got[j] = string(id)
 				}
 				if i < len(want) && !slices.Equal(got, want[i]) {
 					t.Errorf("%s = %v, want %v", g.Key, got, want[i])
 				}
-				if g.TotalCount != len(g.TodoIDs) || g.VisibleCount != len(g.TodoIDs) {
-					t.Errorf("%s: total %d visible %d for %d rows", g.Key, g.TotalCount, g.VisibleCount, len(g.TodoIDs))
+				if g.TotalCount != len(g.TodoIds) || g.VisibleCount != len(g.TodoIds) {
+					t.Errorf("%s: total %d visible %d for %d rows", g.Key, g.TotalCount, g.VisibleCount, len(g.TodoIds))
 				}
 			}
 			if !slices.Equal(keys, []string{"overdue", "due_today", "later"}) {
@@ -130,9 +131,58 @@ func TestDueGroupsLeaveSomedayOut(t *testing.T) {
 		{ID: "back", DueDate: "2026-12-08", SomedayUntil: until("2026-12-08T08:00:00Z")},
 	}
 	due := dueGroups(items, now, time.UTC)
-	if got := due.Groups[1].TodoIDs; !slices.Equal(got, []modapi.PersonalTodoID{"back"}) || due.Groups[0].TotalCount+due.Groups[2].TotalCount != 0 {
+	if got := due.Groups[1].TodoIds; !slices.Equal(got, []modapi.PersonalTodoID{"back"}) || due.Groups[0].TotalCount+due.Groups[2].TotalCount != 0 {
 		t.Errorf("buckets %+v, want only back, due today", due.Groups)
 	}
+}
+
+func TestDueGroupsNextBoundaryIncludesDatedSomedayWakeup(t *testing.T) {
+	now := parseTime(t, "2026-12-08T09:00:00Z")
+	ts := func(s string) modapi.PersonalTodoTime {
+		at := parseTime(t, s)
+		return modapi.PersonalTodoTimeOf(&at)
+	}
+
+	t.Run("dated SomedayUntil wakes earlier than active items", func(t *testing.T) {
+		items := []modapi.PersonalTodo{
+			{ID: "snoozed", SomedayUntil: ts("2026-12-08T14:00:00Z")},
+			{ID: "tomorrow", DueDate: "2026-12-09"},
+			{ID: "undated"},
+		}
+		loc, err := time.LoadLocation("America/New_York")
+		if err != nil {
+			t.Fatal(err)
+		}
+		due := dueGroups(items, now, loc)
+		want := parseTime(t, "2026-12-08T14:00:00Z").In(loc)
+		if !due.NextBoundary.Equal(want) || due.NextBoundary.Location().String() != loc.String() {
+			t.Fatalf("NextBoundary = %v (%s), want %v (%s)", due.NextBoundary, due.NextBoundary.Location(), want, loc)
+		}
+	})
+
+	t.Run("dated SomedayUntil sets NextBoundary when active items have no due boundary", func(t *testing.T) {
+		items := []modapi.PersonalTodo{
+			{ID: "snoozed", SomedayUntil: ts("2026-12-10T08:00:00Z")},
+			{ID: "undated"},
+		}
+		due := dueGroups(items, now, time.UTC)
+		want := parseTime(t, "2026-12-10T08:00:00Z")
+		if !due.NextBoundary.Equal(want) {
+			t.Fatalf("NextBoundary = %v, want %v", due.NextBoundary, want)
+		}
+	})
+
+	t.Run("undated Someday sentinel and completed items do not set NextBoundary", func(t *testing.T) {
+		items := []modapi.PersonalTodo{
+			{ID: "someday-no-date", SomedayUntil: ts("9999-12-31T00:00:00Z")},
+			{ID: "done-someday", DoneAt: ts("2026-12-08T08:00:00Z"), SomedayUntil: ts("2026-12-08T14:00:00Z")},
+			{ID: "undated"},
+		}
+		due := dueGroups(items, now, time.UTC)
+		if !due.NextBoundary.IsZero() {
+			t.Fatalf("NextBoundary = %v, want zero", due.NextBoundary)
+		}
+	})
 }
 
 // listPort answers the list and the owner's zone; nothing else is called.
@@ -167,13 +217,13 @@ func TestListRouteCarriesDue(t *testing.T) {
 		t.Fatalf("status %d: %s", w.Code, w.Body)
 	}
 	var got struct {
-		Items []json.RawMessage `json:"items"`
-		Due   dueBoard          `json:"due"`
+		Items []json.RawMessage          `json:"items"`
+		Due   assistantwire.TodoBoardDue `json:"due"`
 	}
 	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
-	ids := func(i int) []modapi.PersonalTodoID { return got.Due.Groups[i].TodoIDs }
+	ids := func(i int) []modapi.PersonalTodoID { return got.Due.Groups[i].TodoIds }
 	if len(got.Items) != 3 || len(got.Due.Groups) != 3 || !slices.Equal(ids(0), []modapi.PersonalTodoID{"dentist"}) ||
 		!slices.Equal(ids(1), []modapi.PersonalTodoID{"groceries"}) || !slices.Equal(ids(2), []modapi.PersonalTodoID{"books"}) {
 		t.Fatalf("list %s", w.Body)

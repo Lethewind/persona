@@ -5,12 +5,14 @@
    header (PlanCard.tsx PlanChip), the row holding both is what sticks (`[data-work-head]`) and Collapse is a button of
    its own. Only in a chat: an exported copy of the summary draws its header where it is, and Collapse stays hidden
    there. Loaded with the first summary opened; none of it is needed before. The fill is the page twice over: Frosted
-   Glass makes the page see-through, and the words passing under the header would show through it. */
+   Glass makes the page see-through, and the words passing under the header would show through it; while only pinned
+   (not yet stuck) a running capsule keeps its own surface or glow tint, and the stuck watch follows the pin through
+   the fold's closing run so a header folded while stuck keeps the opaque fill while still at the top. */
 [data-chat-scroll] [data-work-group][data-pin] { --work-head-fill: linear-gradient(var(--page), var(--page)) var(--page); }
-[data-chat-scroll] [data-work-group][data-pin] > :is(button, [data-work-head]) { position: sticky; top: 0; z-index: 3; background: var(--work-head-fill); }
+[data-chat-scroll] [data-work-group][data-pin] > :is(button, [data-work-head]) { position: sticky; top: 0; z-index: 3; }
 [data-chat-scroll] [data-work-group][data-pin] > button:is(:hover, :active) { opacity: 1; }
 [data-chat-scroll] [data-work-group][data-pin] > button:hover > * { opacity: .8; }
-[data-chat-scroll] [data-work-group][data-stuck] > :is(button, [data-work-head]) { box-shadow: 0 6px 0 var(--page), 0 6px 0 var(--page), 0 7px 0 var(--line); }
+[data-chat-scroll] [data-work-group][data-stuck] > :is(button, [data-work-head]) { background: var(--work-head-fill); box-shadow: 0 6px 0 var(--page), 0 6px 0 var(--page), 0 7px 0 var(--line); }
 [data-chat-scroll] [data-work-group][data-stuck] > button.turn-capsule:is(*, :hover, :active) { width: 100%; border-color: transparent; border-radius: 0; background: var(--work-head-fill); }
 [data-chat-scroll] [data-work-group][data-stuck] > [data-work-head] > button.turn-capsule:is(*, :hover, :active) { border-color: transparent; background: transparent; }
 [data-chat-scroll] [data-work-group][data-stuck] > :is(button, [data-work-head]) [data-work-collapse] { display: flex; }

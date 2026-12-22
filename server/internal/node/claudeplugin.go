@@ -14,11 +14,7 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// The Persona plugin for Claude Code (internal/claudeplugin, docs/operations/link.md "Claude Code plugin"): the
-// resident node keeps it installed itself and reports its state in node.info and "claude.plugin"; `personad
-// claude-plugin` / `persona-link plugin` check and change it by hand.
-
-// claudePluginKeeper is the resident node's keeper (nil in a node that is not resident).
+// Persona's Claude Code plugin (internal/claudeplugin, docs/operations/link.md): resident and standalone nodes keep it installed.
 var claudePluginKeeper atomic.Pointer[claudeplugin.Keeper]
 
 var claudePluginAuto = runtime.GOOS == "darwin" || runtime.GOOS == "windows" || runtime.GOOS == "linux"
@@ -89,11 +85,11 @@ var claudeDesktopCLIs = func(goos, home string) []string {
 var claudeDesktopCLIsIn = claude.DesktopCLIsIn
 var desktopCLIVersion = claude.DesktopCLIVersion
 
-// StartClaudePlugin starts the resident node's keeper (runResident).
+// StartClaudePlugin starts the node's Claude Code plugin keeper (runResident, standalone runNode).
 func StartClaudePlugin(ctx context.Context, logger *log.Logger) {
 	k := claudeplugin.NewKeeper(ClaudePluginManager(logger.Printf))
 	claudePluginKeeper.Store(k)
-	go k.Run(ctx)
+	go func() { defer claudePluginKeeper.CompareAndSwap(k, nil); k.Run(ctx) }()
 	k.Wake()
 }
 

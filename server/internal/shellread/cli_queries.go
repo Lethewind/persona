@@ -232,15 +232,15 @@ func JqFilterWithExpr(w []string) bool {
 	return len(w) > 0 && w[0] == "jq" && stdinJq(w[1:], true)
 }
 
-// stdinJq permits jq ONLY as a pure stdin filter with safe output
-// formatting flags (no -n/--null-input, no -L/--library-path, no file flags),
-// zero file operands, and (when provided) a strictly allowlisted read-only filter
-// expression. When requireFilter is false, zero operands are permitted because jq
-// defaults to the identity `.` filter on stdin.
+// stdinJq permits jq as a pure query filter with safe query/formatting flags
+// (blocking --run-tests, -f/--from-file, -L/--library-path, --rawfile,
+// --slurpfile, and --argfile), zero file operands, and a validated filter
+// expression. When requireFilter is false, zero operands are permitted because
+// jq defaults to the identity `.` filter on stdin.
 func stdinJq(args []string, requireFilter bool) bool {
-	// Deliberately excludes -n/--null-input, -L/--library-path, -f/--from-file,
-	// --rawfile, --slurpfile, --argfile, --arg, --argjson.
-	const shortBool = "rceSMasjCR"
+	// Deliberately excludes -L/--library-path, -f/--from-file, --run-tests,
+	// --rawfile, --slurpfile, --argfile.
+	const shortBool = "rceSMasjCRnb"
 	afterEnd := false
 	filterSeen := false
 	for i := 0; i < len(args); i++ {
@@ -254,13 +254,19 @@ func stdinJq(args []string, requireFilter bool) bool {
 			case "--raw-output", "--compact-output", "--exit-status", "--sort-keys",
 				"--monochrome-output", "--ascii-output", "--slurp", "--unbuffered",
 				"--join-output", "--color-output", "--raw-input", "--tab", "--raw-output0",
-				"--seq", "--stream", "--stream-errors":
+				"--seq", "--stream", "--stream-errors", "--null-input", "--binary":
 				continue
 			case "--indent":
 				if i+1 >= len(args) || !digits(args[i+1]) {
 					return false
 				}
 				i++
+				continue
+			case "--arg", "--argjson":
+				if i+2 >= len(args) || args[i+1] == "" || args[i+1] == "ENV" {
+					return false
+				}
+				i += 2
 				continue
 			default:
 				return false
@@ -447,7 +453,7 @@ func parseYqFilter(args []string) ([]string, bool) {
 		}
 		break
 	}
-	if i >= len(args) || !strings.HasPrefix(args[i], ".") || isGuardedYqDotfile(args[i]) || !isSafeJqFilterExpr(args[i]) {
+	if i >= len(args) || !strings.HasPrefix(args[i], ".") || isGuardedYqDotfile(args[i]) || !isSafeYqFilterExpr(args[i]) {
 		return nil, false
 	}
 	return args[i+1:], true

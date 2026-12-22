@@ -17,9 +17,26 @@ beforeEach(() => {
 });
 afterEach(() => { act(() => root.unmount()); host.remove(); });
 const original: HiddenAgentDirsState = { rules: [{ pattern: "~/work/*", enabled: true }, { pattern: "*scratch*", enabled: false }], home: "/home/me" };
+async function expand() {
+ const group = host.querySelector<HTMLElement>('[data-settings-group="agent-folders"]')!;
+ const toggle = group.querySelector<HTMLButtonElement>('[data-group-title] button[aria-expanded]')!;
+ expect(toggle.getAttribute("aria-expanded")).toBe("false");
+ expect(group.querySelector("[data-row]")!.closest("[inert]")).not.toBeNull();
+ await act(async () => toggle.click());
+ expect(toggle.getAttribute("aria-expanded")).toBe("true");
+ expect(group.querySelector("[data-row]")!.closest("[inert]")).toBeNull();
+ await act(async () => toggle.click());
+ await act(async () => { await new Promise((resolve) => setTimeout(resolve, 500)); });
+ expect(toggle.getAttribute("aria-expanded")).toBe("false");
+ expect(group.querySelector("[data-row]")!.closest("[inert]")).not.toBeNull();
+ await act(async () => toggle.click());
+ expect(toggle.getAttribute("aria-expanded")).toBe("true");
+ expect(group.querySelector("[data-row]")!.closest("[inert]")).toBeNull();
+}
 async function show() {
  await act(async () => root.render(<HiddenAgentDirs />));
  await act(async () => calls[0].resolve(original));
+ await expand();
 }
 it("loads an offline computer's own list and toggles one rule by saving that computer's whole list", async () => {
  await show();
@@ -182,6 +199,7 @@ describe("a save still out when the view changes", () => {
   await act(async () => root.render(<HiddenAgentDirs />));
   expect(host.textContent).not.toContain("stale-empty-err");
   await act(async () => calls.at(-1)!.resolve({ rules: [{ pattern: "/opt/first", enabled: true, action: "block" }] }));
+  await expand();
   expect(sw().disabled).toBe(false);
  });
 });

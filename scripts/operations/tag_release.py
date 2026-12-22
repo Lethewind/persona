@@ -31,6 +31,7 @@ import tempfile
 import time
 import urllib.request
 
+import release_pr
 from windows_release import check_windows_artifacts
 
 TAG = re.compile(r"v[0-9A-Za-z][0-9A-Za-z._-]*\Z")
@@ -490,18 +491,17 @@ def upload(repository, tag, assets, gh="gh"):
     verify_remote_assets(repository, tag, assets, listed, gh, missing=True)
 
 
-def check_tag_feed(url, version, build):
+def check_tag_feed(url, expected):
     """The immutable tag's served manifest must name this release before its stable Latest pointer can move."""
     try:
         with urllib.request.urlopen(url, timeout=60) as response:
             body = response.read((4 << 20) + 1)
         if len(body) > 4 << 20:
             raise ConfigError("latest.json is too large")
-        manifest = json.loads(body)
-    except (OSError, ValueError) as error:
+    except OSError as error:
         raise ConfigError("Release latest.json does not read: " + str(error)) from error
-    if not isinstance(manifest, dict) or manifest.get("version") != version or manifest.get("build") != build:
-        raise ConfigError("Release latest.json reports another version or build")
+    if body != expected:
+        raise ConfigError("fixed tag latest.json differs from the verified manifest")
 
 
 def stable_version(tag):
@@ -509,40 +509,62 @@ def stable_version(tag):
     return tuple(int(part) for part in match.groups()) if match else None
 
 
-def promote_latest(repository, tag, assets, platform, gh="gh"):
-    """Only the complete, verified stable hub receipt owns the Latest pointer."""
-    if platform != "hub" or not any(item["name"] == "latest.json" for item in assets):
-        return
-    details = json.loads(subprocess.check_output(
-        [gh, "release", "view", tag, "--repo", repository, "--json", "isPrerelease"], text=True, timeout=60))
-    if details.get("isPrerelease") is True:
-        return
-    if details.get("isPrerelease") is not False:
-        raise ConfigError("GitHub did not say whether this Release is a prerelease")
+def advance_latest(repository, tag, manifest_path, plan, gh="gh"):
+    """Shared final action for protected publication and verified hub receipt recovery."""
     candidate = stable_version(tag)
-    if candidate is None:
-        raise ConfigError("stable Latest promotion requires a vX.Y.Z tag")
+    raw = manifest_path.read_bytes()
+    manifest = json.loads(raw)
+    if (candidate is None or plan["repository"] != repository or plan["tag"] != tag
+            or plan["channel"] != "release" or manifest.get("channel") != "release"
+            or manifest["version"] != tag[1:] or manifest["commit"] != plan["commit"]
+            or type(manifest["build"]) is not int or manifest["build"] != plan["build"]
+            or not plan.get("previous_stable")):
+        raise ConfigError("stable Latest requires a policy-verified manifest for this exact version, build and source")
     releases = json.loads(subprocess.check_output(
         [gh, "release", "list", "--repo", repository, "--exclude-drafts", "--exclude-pre-releases",
          "--limit", "1000", "--json", "tagName"], text=True, timeout=60))
-    versions = [stable_version(item.get("tagName", "")) for item in releases if isinstance(item, dict)] \
-        if isinstance(releases, list) else []
-    versions = [version for version in versions if version is not None]
+    versions = [stable_version(item["tagName"]) for item in releases]
     if candidate not in versions:
         raise ConfigError("GitHub's stable Release list does not contain the exact tag")
-    if max(versions) > candidate:
+    if any(version and version > candidate for version in versions):
         print("Not moving Latest back to older stable Release " + tag, flush=True)
-        return
-    latest = next(Path(item["path"]) for item in assets if item["name"] == "latest.json")
-    manifest = json.loads(latest.read_text())
-    version, build = manifest.get("version"), manifest.get("build")
-    if version != tag[1:]:
-        raise ConfigError("latest.json reports another version than the Release tag")
-    # releases/latest/download still names the previous release here. Check the immutable tag asset whose bytes were
-    # just verified, then make that same tag Latest as the final publication action.
-    url = "https://github.com/%s/releases/download/%s/latest.json" % (repository, tag)
-    check_tag_feed(url, version, build)
-    subprocess.run([gh, "release", "edit", tag, "--repo", repository, "--latest"], check=True, timeout=60)
+        return False
+    if release_pr.tag_commit(repository, tag) != plan["commit"]:
+        raise ConfigError("stable tag does not resolve to the verified commit")
+    check_tag_feed(f"https://github.com/{repository}/releases/download/{tag}/latest.json", raw)
+    body = release_pr.read_body(repository, tag, gh)
+    notes = manifest.get("notes", "")
+    if body != release_pr.release_body(body, notes, plan["pr"]):
+        raise ConfigError("stable release notes or PR ownership changed")
+    if release_pr.latest_tag(repository, gh) != tag:
+        release_pr.check_baseline(plan, gh)
+        subprocess.run([gh, "release", "edit", tag, "--repo", repository, "--latest"], check=True, timeout=60)
+    if release_pr.latest_tag(repository, gh) != tag:
+        raise ConfigError("stable Release did not become GitHub Latest")
+    return True
+
+
+def verify_hub_plan(config, tag, commit, assets):
+    """Recheck the same plan against the final bytes, including merged CI and Windows downloads."""
+    path = config["state_dir"] / "plan.json"
+    channel = "beta" if is_beta_tag(tag) else "release"
+    plan = release_pr.load_plan(path, config["repository"], channel, commit)
+    if plan["tag"] != tag or plan["pr"] or release_pr.tag_commit(config["repository"], tag) != commit:
+        raise ConfigError("standalone hub plan does not match this tag")
+    worktree = config["worktree"]
+    if git(worktree, "rev-parse", "HEAD") != commit:
+        raise ConfigError("release policy must be verified from the tagged source")
+    if channel == "release":
+        # Refuse PR-owned releases before uploading any standalone assets.
+        release_pr.release_body(release_pr.read_body(config["repository"], tag), "", 0)
+        if release_pr.latest_tag(config["repository"]) != tag:
+            release_pr.check_baseline(plan)
+    with tempfile.TemporaryDirectory(prefix="persona-verify-hub-") as directory:
+        for item in assets:
+            shutil.copyfile(item["path"], Path(directory) / item["name"])
+        subprocess.run(["go", "run", "./cmd/personad", "release", "verify", "--plan", str(path.resolve()),
+                        "--dir", directory], cwd=worktree / "server", check=True, timeout=900)
+    return plan
 
 
 def write_state(path, state):
@@ -594,6 +616,7 @@ def ci_signing_conclusion(repository, tag, gh="gh", commit=None):
     """The signing job's conclusion, or None when this tag's workflow has no such job."""
     runs = json.loads(subprocess.check_output(
         [gh, "run", "list", "--repo", repository, "--workflow", "release.yml", "--branch", tag,
+         "--event", "push", "--user", "chyroc",
          "--json", "databaseId,status,headSha", "--limit", "1"],
         text=True, timeout=60))
     if not isinstance(runs, list):
@@ -768,6 +791,10 @@ def validate_assets(config, tag, assets):
 
 def finish_publication(config, tag, commit, platform, assets):
     validate_assets(config, tag, assets)
+    manifest = next((Path(item["path"]) for item in assets if item["name"] == "latest.json"), None)
+    if manifest and platform != "hub":
+        raise ConfigError("only the hub publisher can supply latest.json")
+    plan = verify_hub_plan(config, tag, commit, assets) if manifest else None
     upload(config["repository"], tag, assets)
     # Once remote digests verify, retain the exact receipt. A transient feed/promotion failure must not rebuild new
     # binaries under the same Release asset names on the next tick.
@@ -775,32 +802,57 @@ def finish_publication(config, tag, commit, platform, assets):
     state = config["state_dir"] / "state.json"
     write_state(state, {"tag": tag, "commit": commit, "platform": platform, "phase": "uploaded",
                         "store_verified": True, "assets": checkpoint})
-    promote_latest(config["repository"], tag, assets, platform)
+    if plan and plan["channel"] == "release":
+        release_pr.finalize_body(plan, config["state_dir"], manifest_path=manifest)
+        advance_latest(config["repository"], tag, manifest, plan)
     write_state(state, {"tag": tag, "commit": commit, "platform": platform, "phase": "complete", "assets": assets})
     print("Published " + platform + " " + tag, flush=True)
     return 0
 
 
-def publish_once(config, tag, commit):
+def resume_publication(config, tag, commit):
+    state = config["state_dir"] / "state.json"
+    if not state.exists():
+        return None
+    previous = json.loads(state.read_text())
+    if (previous.get("tag"), previous.get("commit")) != (tag, commit):
+        return None
+    if previous.get("phase") == "complete":
+        print("Already published " + config["platform"] + " " + tag, flush=True)
+        return 0
+    if previous.get("phase") == "uploaded":
+        return finish_publication(config, tag, commit, config["platform"], read_receipt(state, commit))
+    return None
+
+
+def publication_environment(config, tag, commit):
+    platform = config["platform"]
+    build = release_build(config["repository"], tag)
+    env = dict(os.environ, PERSONA_RELEASE_TAG=tag, PERSONA_RELEASE_COMMIT=commit,
+               PERSONA_RELEASE_VERSION=tag[1:], PERSONA_RELEASE_BUILD=str(build),
+               PERSONA_RELEASE_REPOSITORY=config["repository"],
+               PERSONA_RELEASE_PLATFORM=platform, PERSONA_RELEASE_WORKTREE=str(config["worktree"]))
+    if platform == "hub":
+        path = config["state_dir"] / "plan.json"
+        release_pr.standalone_plan(path, config["repository"], tag, commit, build, config["worktree"])
+        env["PERSONA_RELEASE_PLAN"] = str(path.resolve())
+    return env
+
+
+def publish_once(config, tag, commit, env=None):
+    if env is None:
+        resumed = resume_publication(config, tag, commit)
+        if resumed is not None:
+            return resumed
     platform = config["platform"]
     state = config["state_dir"] / "state.json"
-    if state.exists():
-        previous = json.loads(state.read_text())
-        if previous.get("tag") == tag and previous.get("commit") == commit and previous.get("phase") == "complete":
-            print("Already published " + platform + " " + tag, flush=True)
-            return 0
-        if previous.get("tag") == tag and previous.get("commit") == commit and previous.get("phase") == "uploaded":
-            assets = read_receipt(state, commit)
-            return finish_publication(config, tag, commit, platform, assets)
     prepare_worktree(config, commit)
     fields = {key: str(config[key]) for key in ("repo", "worktree", "state_dir")}
     fields.update(tag=tag, commit=commit, version=tag[1:])
     write_state(state, {"tag": tag, "commit": commit, "platform": platform, "phase": "publishing"})
     command = [item.format(**fields) for item in config["command"]]
-    env = dict(os.environ, PERSONA_RELEASE_TAG=tag, PERSONA_RELEASE_COMMIT=commit,
-               PERSONA_RELEASE_VERSION=tag[1:], PERSONA_RELEASE_BUILD=str(release_build(config["repository"], tag)),
-               PERSONA_RELEASE_REPOSITORY=config["repository"],
-               PERSONA_RELEASE_PLATFORM=platform, PERSONA_RELEASE_WORKTREE=str(config["worktree"]))
+    if env is None:
+        env = publication_environment(config, tag, commit)
     subprocess.run(command, cwd=config["worktree"], env=env, check=True)
     assets = read_receipt(Path(config["receipt"]).expanduser(), commit)
     assets = drop_missing_helpers(assets, config["state_dir"])
@@ -811,15 +863,9 @@ def publish_once(config, tag, commit):
 def invoke_agent(config, tag, commit):
     if "agent" not in config:
         return publish_once(config, tag, commit)
-    state = config["state_dir"] / "state.json"
-    if state.exists():
-        previous = json.loads(state.read_text())
-        if previous.get("tag") == tag and previous.get("commit") == commit and previous.get("phase") == "complete":
-            print("Already published " + config["platform"] + " " + tag, flush=True)
-            return 0
-        if previous.get("tag") == tag and previous.get("commit") == commit and previous.get("phase") == "uploaded":
-            assets = read_receipt(state, commit)
-            return finish_publication(config, tag, commit, config["platform"], assets)
+    resumed = resume_publication(config, tag, commit)
+    if resumed is not None:
+        return resumed
     # Prepare the source before the Agent starts, and retain this process's lock
     # across both its decision and the deterministic publication command.
     prepare_worktree(config, commit)
@@ -829,17 +875,18 @@ def invoke_agent(config, tag, commit):
     prompt = Path(__file__).with_name("tag_release_prompt.md")
     fields.update(tag=tag, commit=commit, version=tag[1:], prompt_file=str(prompt), log_file=str(log))
     command = [item.format(**fields) for item in config["agent"]]
-    environment = dict(os.environ, PERSONA_RELEASE_TAG=tag, PERSONA_RELEASE_COMMIT=commit,
-                       PERSONA_RELEASE_VERSION=tag[1:], PERSONA_RELEASE_REPOSITORY=config["repository"],
-                       PERSONA_RELEASE_PLATFORM=config["platform"], PERSONA_RELEASE_WORKTREE=str(config["worktree"]),
-                       PERSONA_RELEASE_COMMAND=json.dumps(config["command"]),
-                       PERSONA_RELEASE_RECEIPT=config.get("receipt", ""))
+    env = publication_environment(config, tag, commit)
+    if config["platform"] == "hub":
+        plan = Path(env["PERSONA_RELEASE_PLAN"])
+        digest = hashlib.sha256(plan.read_bytes()).hexdigest()
+    environment = dict(env, PERSONA_RELEASE_COMMAND=json.dumps(config["command"]),
+                       PERSONA_RELEASE_RECEIPT=config["receipt"])
     with log.open("a") as output:
         subprocess.run(command, cwd=config["repo"], env=environment, stdin=subprocess.DEVNULL,
                        stdout=output, stderr=subprocess.STDOUT, check=True)
-    # The command runs under the same lock and source identity even when an Agent
-    # chooses the concrete platform commands. It never receives credentials here.
-    return publish_once(config, tag, commit)
+    if config["platform"] == "hub":
+        release_pr.verify_plan_digest(plan, digest)
+    return publish_once(config, tag, commit, env)
 
 
 def tick(config):

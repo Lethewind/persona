@@ -66,6 +66,51 @@ class ContractDDLUnitTests(unittest.TestCase):
         )
         self.assertEqual(["drop_table"], [item[2] for item in v])
 
+    def test_nested_block_comments_do_not_bypass_or_false_trigger(self):
+        bypass = self._check(
+            "CREATE TABLE items (id text PRIMARY KEY);",
+            "/* outer /* inner */ tail */ DROP TABLE items;",
+        )
+        self.assertEqual(["drop_table"], [item[2] for item in bypass])
+
+        commented = self._check(
+            "CREATE TABLE items (id text PRIMARY KEY);",
+            "/* outer /* inner */ DROP TABLE items; */",
+        )
+        self.assertEqual([], commented)
+
+    def test_escape_string_literals_do_not_swallow_following_ddl(self):
+        after_insert = self._check(
+            "CREATE TABLE items (id text PRIMARY KEY);",
+            "INSERT INTO items (id) VALUES (E'don\\'t'); DROP TABLE items;",
+        )
+        self.assertEqual(["drop_table"], [item[2] for item in after_insert])
+
+        escaped_backslash = self._check(
+            "CREATE TABLE items (id text PRIMARY KEY);",
+            "INSERT INTO items (id) VALUES (E'trail\\\\'); DROP TABLE items;",
+        )
+        self.assertEqual(["drop_table"], [item[2] for item in escaped_backslash])
+
+        alter_actions = self._check(
+            "CREATE TABLE items (id text PRIMARY KEY, old_col text);",
+            "ALTER TABLE items ADD COLUMN note text DEFAULT e'don\\'t', DROP COLUMN old_col;",
+        )
+        self.assertEqual(["drop_column"], [item[2] for item in alter_actions])
+
+    def test_double_quoted_identifiers_and_dollar_quotes_preserved_in_clauses(self):
+        quoted_ident = self._check(
+            "CREATE TABLE items (id text PRIMARY KEY);",
+            "ALTER TABLE items ADD COLUMN ref_id text REFERENCES \"it's\"(id) NOT NULL;",
+        )
+        self.assertEqual(["add_not_null_no_default"], [item[2] for item in quoted_ident])
+
+        dollar_default = self._check(
+            "CREATE TABLE items (id text PRIMARY KEY, old_col text);",
+            "ALTER TABLE items ADD COLUMN note text DEFAULT $$it's, ok$$, DROP COLUMN old_col;",
+        )
+        self.assertEqual(["drop_column"], [item[2] for item in dollar_default])
+
     def test_truncate_table_blocked(self):
         v = self._check(
             "CREATE TABLE items (id text PRIMARY KEY);",

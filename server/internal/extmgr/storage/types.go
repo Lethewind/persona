@@ -39,6 +39,7 @@ var (
 	ErrCorrupt     = errors.New("stored extension data is invalid")
 	ErrUnknown     = errors.New("storage commit outcome is unknown")
 	ErrUnavailable = errors.New("storage is unavailable")
+	ErrBusy        = errors.New("extension storage concurrency limit reached")
 )
 
 // Scope is derived by the trusted manager, never accepted from source params.
@@ -110,7 +111,7 @@ func (s *State) Validate() error {
 	if len(s.Entries) > EntriesMost || len(s.Queues) > EntriesMost || len(s.Blobs) > BlobsMost || len(s.Receipts) > ReceiptsMost {
 		return ErrQuota
 	}
-	total, jobs := 0, 0
+	total, jobs, jsonUpperBound := 0, 0, 128
 	for key, value := range s.Entries {
 		if !extension.ValidStorageKey(key) || value.Revision == "" {
 			return ErrCorrupt
@@ -120,12 +121,14 @@ func (s *State) Validate() error {
 			return err
 		}
 		total += len(data) + len(key) + len(value.Revision)
+		jsonUpperBound += 6*len(key) + 6*len(value.Revision) + len(value.Data) + 48
 	}
 	for key, queue := range s.Queues {
 		if !extension.ValidStorageKey(key) || queue == nil {
 			return ErrCorrupt
 		}
 		total += len(key)
+		jsonUpperBound += 6*len(key) + 16
 		for id, job := range queue {
 			jobs++
 			if job == nil || job.ID != id || id == "" || len(job.Dedup) > extension.StorageKeyMost || job.Attempts < 0 {
@@ -141,6 +144,7 @@ func (s *State) Validate() error {
 				return err
 			}
 			total += len(data) + len(id) + len(job.Dedup) + len(job.Lease) + len(job.Run)
+			jsonUpperBound += 6*(2*len(id)+len(job.Dedup)+len(job.State)+len(job.Lease)+len(job.Run)) + len(job.Data) + 224
 		}
 	}
 	if jobs > JobsMost {
@@ -151,12 +155,14 @@ func (s *State) Validate() error {
 			return ErrCorrupt
 		}
 		bytes := 0
+		jsonUpperBound += 6*(len(handle)+len(blob.Key)) + 80
 		for _, chunk := range blob.Chunks {
 			data, err := decodeData(chunk, ChunkMost)
 			if err != nil {
 				return err
 			}
 			bytes += len(data)
+			jsonUpperBound += len(chunk) + 4
 		}
 		if bytes != blob.Bytes {
 			return ErrCorrupt
@@ -168,13 +174,16 @@ func (s *State) Validate() error {
 			return ErrCorrupt
 		}
 		total += len(id) + len(receipt.Fingerprint) + len(receipt.Result)
+		jsonUpperBound += 6*(len(id)+len(receipt.Fingerprint)) + 6*len(receipt.Result) + 64
 	}
 	if total > DataMost {
 		return ErrQuota
 	}
-	encoded, err := json.Marshal(s)
-	if err != nil || len(encoded) > DocumentMost {
-		return ErrQuota
+	if jsonUpperBound > DocumentMost {
+		encoded, err := json.Marshal(s)
+		if err != nil || len(encoded) > DocumentMost {
+			return ErrQuota
+		}
 	}
 	return nil
 }

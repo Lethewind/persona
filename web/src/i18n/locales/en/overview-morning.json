@@ -18,7 +18,7 @@
   "view_prompt": "View prompt",
   "private_request": "Private request",
   "open_terminal": "Open terminal",
-  "open_session": "Open conversation",
+  "open_session": "Open session",
   "decision_recheck_title": "Needs recheck · may be stale",
   "decision_recheck_one": "{count} decision may be outdated",
   "decision_recheck_other": "{count} decisions may be outdated",

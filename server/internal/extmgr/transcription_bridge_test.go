@@ -45,7 +45,7 @@ func newC2CHarness(t *testing.T, cfgs ...ExtensionConfig) *c2cHarness {
 	h.store = newExtensionStore()
 	// Start the seam before the extensions so bindTranscriptionBridge sees it
 	// while building every spec.
-	b, err := h.StartTranscriptionBridge("")
+	b, err := h.StartTranscriptionBridge("", "recording")
 	if err != nil {
 		t.Fatalf("start transcription bridge: %v", err)
 	}
@@ -808,7 +808,7 @@ func TestTranscriptionBridgeSlowConsumer(t *testing.T) {
 
 func TestTranscriptionBridgeBindInjectsGrant(t *testing.T) {
 	h := newTestManager(t)
-	b, err := h.StartTranscriptionBridge("")
+	b, err := h.StartTranscriptionBridge("", "recording")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -853,6 +853,21 @@ func TestTranscriptionBridgeBindInjectsGrant(t *testing.T) {
 	h.bindTranscriptionBridge("other-extension", &other)
 	if other.StartEnv != nil || other.Observe != nil {
 		t.Fatal("non-allowlisted extension received bridge wiring")
+	}
+}
+
+func TestTranscriptionBridgeConsumersFailClosed(t *testing.T) {
+	h := newTestManager(t)
+	b, err := h.StartTranscriptionBridge("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(b.Close)
+
+	var spec host.Spec
+	h.bindTranscriptionBridge("recording", &spec)
+	if spec.StartEnv != nil || spec.Observe != nil {
+		t.Fatal("bridge without allowed consumers granted a token")
 	}
 }
 

@@ -43,7 +43,7 @@ function fixture() {
     isTranslationCandidate: () => true,
     effectiveReplyUsage: () => ({ output: 10 }),
     liftEditLabelKey: () => '',
-    captureRevisionMenuLease: message => events.push(['lease', message.id]),
+    messages: { captureRevisionMenuLease: message => events.push(['lease', message.id]) },
     openRewindConfirmation: (message, variant) => events.push([variant, message.id]),
     copyMessage: message => events.push(['copy', message.id]),
   });
@@ -100,7 +100,7 @@ test('side chat and device speech use the same More, pin and click eligibility a
   host.model.selected = { title: 'Example' };
   host.model.canAskOnTheSide = () => true;
   host.model.sideParentRow = () => ({});
-  host.copyTextForMessage = message => message.text;
+  host.messages = { copyTextForMessage: message => message.text };
   host.openSelectionSideQuestion = text => events.push(text);
   host.quoteSideReply = () => events.push(send);
   host.readMessageAloud = () => events.push(read);

@@ -26,7 +26,7 @@ type UIItem struct {
 	// name, the extension is told the one it wrote), launcher_section (a section
 	// on the page of a launcher whose gateway is one of Hosts, or of any launcher when there are none: the plugin then
 	// answers unsupported for gateways not its own; it may send requests there with the key, as quota does), nav_page,
-	// overview_card, capsule_card, machine_section, inbox_item.
+	// overview_card, capsule_card, machine_section, inbox_item, widget, side_panel, meetings_section.
 	Placement string `json:"placement"`
 	// Clients narrows the extension's supported clients. Omitted inherits them.
 	Clients clientPlatforms `json:"clients,omitempty"`
@@ -122,6 +122,9 @@ var UISlots = []UISlot{
 	// (with its state) while they move between pages (docs/extensions/extensions.md "Side panel pages"). It is drawn
 	// full size, narrow: the extension learns the placement and lays out for a column. Clients without it ignore it.
 	{Name: "side_panel", Size: SizeFull, Shown: true, Since: 15},
+	// meetings_section is a section on the Meetings page (docs/extensions/extensions.md "UI slots"), such as live
+	// ongoing meetings or calls reported by an extension. Drawn full size; clients without it ignore it.
+	{Name: "meetings_section", Size: SizeFull, Shown: true, Since: 18},
 }
 
 // Widgets: the families a widget is drawn at and how often it is drawn again (docs/extensions/extensions.md "System-level placements").

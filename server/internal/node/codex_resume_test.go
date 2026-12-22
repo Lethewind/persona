@@ -1,3 +1,5 @@
+//go:build !node_shard || node_codex
+
 package node
 
 import (
@@ -6,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -15,52 +16,6 @@ import (
 )
 
 // Resuming a Codex thread nothing runs (codex_resume.go).
-
-// codexHistoryNode is a herdr node whose ~/.codex has one rollout, of a Codex CLI started outside Persona in cwd and
-// since closed: listed as a Codex history row.
-func codexHistoryNode(t *testing.T) (*Node, *fakeHerdr, string) {
-	t.Helper()
-	n, f, home := herdrNode(t)
-	cwd := mkdir(t, filepath.Join(home, "proj"))
-	day := time.Now()
-	dir := mkdir(t, filepath.Join(home, ".codex", "sessions", day.Format("2006"), day.Format("01"), day.Format("02")))
-	meta, _ := json.Marshal(map[string]any{"timestamp": day.UTC().Format(time.RFC3339Nano), "type": "session_meta",
-		"payload": map[string]any{"id": startThread, "cwd": cwd, "originator": "codex-tui", "source": "cli"}})
-	if err := os.WriteFile(filepath.Join(dir, "rollout-2026-11-02T10-00-00-"+startThread+".jsonl"), append(meta, '\n'), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	n.codices = newCodexRegistry()
-	n.codices.scan = func() []codexProcess { return nil }
-	n.codices.checked = func() ([]codexProcess, bool) { return nil, true }
-	fixtureCodexIndex(n.codices)
-	n.configureCodex(proto.CodexConfig{}) // ~/.codex is the legacy home: its thread ids are the session ids
-	return n, f, cwd
-}
-
-// resumeFile answers the tab the resume opens: it records what codex-start was given and lists the Codex in its pane.
-func resumeFile(f *fakeHerdr, cwd string) func() codexStartFile {
-	f.reply("workspace.list", map[string]any{"workspaces": []any{map[string]any{"workspace_id": "w1", "label": "proj"}}})
-	f.reply("session.snapshot", snapshot(nil, nil, nil, nil))
-	f.reply("tab.create", map[string]any{"tab": map[string]any{"tab_id": "w1:t2"}, "root_pane": map[string]any{"pane_id": "w1:p2"}})
-	// A resumed terminal has a composer. Tests for an update, trust dialog, or
-	// startup failure can still replace this screen on their own fake host.
-	f.setScreen("w1:p2", cxReady)
-	var mu sync.Mutex
-	var file codexStartFile
-	f.after(func(c herdrCall) {
-		if c.Method != "pane.send_input" {
-			return
-		}
-		if path := codexStartFilePath(str(c.Params["text"])); path != "" {
-			b, _ := os.ReadFile(path)
-			mu.Lock()
-			_ = json.Unmarshal(b, &file)
-			mu.Unlock()
-			f.reply("session.snapshot", snapshot(nil, nil, []any{agentOf("codex", "", proto.StatusWorking, "w1:p2", "w1:t2", "w1", cwd, "")}, nil))
-		}
-	})
-	return func() codexStartFile { mu.Lock(); defer mu.Unlock(); return file }
-}
 
 // A Codex history row nothing has open is a stopped agent (#4754): read-only, with its terminal page offered for
 // Resume, and a message to it is refused with nothing opened. While a process holds its rollout it stays view only, as

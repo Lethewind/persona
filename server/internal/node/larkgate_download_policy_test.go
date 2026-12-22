@@ -336,7 +336,7 @@ func TestLarkDownloadPolicyMatrix(t *testing.T) {
 
 // TestLarkDownloadCaseFoldedStartupPathsViaNode keeps the *Node gate outcome
 // coverage for case-folded startup/LaunchAgents output paths. The pure path
-// predicates live in internal/larkgate's relocated
+// predicates live in internal/node/larkgate's relocated
 // TestLarkDownloadTargetHardening table (W10-1d2).
 func TestLarkDownloadCaseFoldedStartupPathsViaNode(t *testing.T) {
 	needsLarkGate(t)

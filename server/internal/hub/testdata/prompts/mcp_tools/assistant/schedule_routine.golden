@@ -86,11 +86,10 @@
           "object",
           "null"
         ],
-        "description": "Feishu result thread from context (oc_ chat_id; omt_ or om_ root thread_id); omit=DM",
+        "description": "Opted-in Feishu group (oc_). Omit thread_id for a new card or reply to an omt_ thread or om_ root.",
         "required": [
           "channel",
-          "chat_id",
-          "thread_id"
+          "chat_id"
         ],
         "properties": {
           "channel": {

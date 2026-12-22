@@ -19,7 +19,8 @@ function valueToDirectionTarget(value: string): ReorganizeTarget {
  * Compact single-item direction picker panel rendered inside `TodoDetail`
  * strictly when `todos_v2 === true` (#15653, #16138).
  *
- * Calls `POST /api/v1/todos/reorganize` with `include_children` defaulting to
+ * Applies a reorganize draft through the injected `onApply` (the owning feature's module client posts to the
+ * Task Workspace reorganize route) with `include_children` defaulting to
  * `true` when the item has subtasks (so parent/child goals stay aligned unless
  * the user opts out) and `transfer_supervision` defaulting to `false` so
  * running Agents are never interrupted unless the user opts in.

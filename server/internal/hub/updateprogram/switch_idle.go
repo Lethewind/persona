@@ -2,6 +2,8 @@ package updateprogram
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"sync"
@@ -22,14 +24,29 @@ type IdleSource struct {
 	peer       idlePeer
 	connected  time.Time
 	uid, owner string
+	device     string
+	refusal    string
+}
+
+func unavailableIdleSource(device, reason string) IdleSource {
+	return IdleSource{device: device, refusal: reason}
 }
 
 // NewIdleSource only uses the new RPC on a peer announcing NativeIdle.
 // Legacy nodes continue serving normally. Defer planned release until they
 // can attest to native activity and guard admission, even with update_busy=false.
-func NewIdleSource(peer idlePeer, connected time.Time, info proto.NodeInfo, owner, mid string, rows []proto.Session, cards map[[2]string][2]int) IdleSource {
-	if peer == nil || !reflect.TypeOf(peer).Comparable() || info.MachineUID == "" || !slices.Contains(info.Capabilities, nodeproto.NativeIdle) {
-		return IdleSource{}
+func NewIdleSource(peer idlePeer, connected time.Time, info proto.NodeInfo, owner, mid string, rows []proto.Session, cards map[[2]string][2]int, online, ready bool) IdleSource {
+	if !online {
+		return unavailableIdleSource(mid, "device_offline")
+	}
+	if !ready {
+		return unavailableIdleSource(mid, "session_list_unready")
+	}
+	if peer == nil || !reflect.TypeOf(peer).Comparable() || info.MachineUID == "" {
+		return unavailableIdleSource(mid, "connection_unavailable")
+	}
+	if !slices.Contains(info.Capabilities, nodeproto.NativeIdle) {
+		return unavailableIdleSource(mid, "native_idle_unsupported")
 	}
 	for _, row := range rows {
 		// Clear only the Hub's card projection on this copy. Native activity,
@@ -38,34 +55,57 @@ func NewIdleSource(peer idlePeer, connected time.Time, info proto.NodeInfo, owne
 			row.State, row.PendingInteractions = "", 0
 		}
 		if proto.BlocksPlannedSwitch(row) {
-			return IdleSource{}
+			return unavailableIdleSource(mid, "session_busy_or_unknown")
 		}
 	}
 	select {
 	case <-peer.Done():
-		return IdleSource{}
+		return unavailableIdleSource(mid, "connection_unavailable")
 	default:
 	}
-	return IdleSource{peer, connected, info.MachineUID, owner}
+	return IdleSource{peer: peer, connected: connected, uid: info.MachineUID, owner: owner, device: mid}
 }
 
-// VerifyIdleRoster pins fleet membership independently of the filtered list.
+func IdleRefusal(device, reason string) error {
+	if device == "" {
+		return errors.New(reason)
+	}
+	return fmt.Errorf("device %q: %s", device, reason)
+}
+
+func BusyRefusal(items []BusyItem) error {
+	if len(items) == 0 {
+		return nil
+	}
+	return IdleRefusal(items[0].MachineID, items[0].Code)
+}
+
+// CheckIdleRoster pins fleet membership independently of the filtered list.
 // No admission is paused until the whole roster returns fresh native proof.
-// A nil roster is unknown. An authoritative empty roster needs no node RPC.
+// An authoritative empty roster needs no node RPC.
 // The deadline is below Edge's idleCheckWait, including the final native read.
-func VerifyIdleRoster[T comparable](roster func() []T, source func(T) IdleSource, busy func() bool, reserve bool) bool {
+func CheckIdleRoster[T comparable](roster func() ([]T, error), source func(T) IdleSource, busy func() error, reserve bool) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
-	machines := roster()
-	if machines == nil || busy() {
-		return false
+	machines, err := roster()
+	if err != nil {
+		return err
+	}
+	if err := busy(); err != nil {
+		return err
 	}
 	targets := make([]IdleSource, len(machines))
 	seen := map[string]bool{}
 	for i, m := range machines {
 		t := source(m)
-		if t.peer == nil || seen[t.uid] {
-			return false
+		if t.refusal != "" {
+			return IdleRefusal(t.device, t.refusal)
+		}
+		if t.peer == nil {
+			return IdleRefusal(t.device, "connection_unavailable")
+		}
+		if seen[t.uid] {
+			return IdleRefusal(t.device, "duplicate_node_identity")
 		}
 		seen[t.uid] = true
 		targets[i] = t
@@ -73,10 +113,10 @@ func VerifyIdleRoster[T comparable](roster func() []T, source func(T) IdleSource
 	proofs := make([]string, len(targets))
 	for _, seal := range []bool{false, true} {
 		if ctx.Err() != nil {
-			return false
+			return IdleRefusal("", "idle_check_timed_out")
 		}
 		var wg sync.WaitGroup
-		ok := make([]bool, len(targets))
+		refusals := make([]string, len(targets))
 		for i, t := range targets {
 			wg.Go(func() {
 				var response struct {
@@ -87,32 +127,52 @@ func VerifyIdleRoster[T comparable](roster func() []T, source func(T) IdleSource
 				if seal {
 					params["confirm"] = proofs[i]
 				}
-				if t.peer.Call(ctx, nodeproto.MethodUpdateCheckIdle, params, &response) != nil {
+				if err := t.peer.Call(ctx, nodeproto.MethodUpdateCheckIdle, params, &response); err != nil {
+					refusals[i] = "native_idle_rpc_failed"
+					if ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) {
+						refusals[i] = "idle_check_timed_out"
+					}
 					return
 				}
-				if seal {
-					ok[i] = response.Held
-					return
+				switch {
+				case seal && !response.Held:
+					refusals[i] = "native_idle_proof_not_confirmed"
+				case !seal && response.Proof == "":
+					refusals[i] = "native_idle_proof_missing"
+				case !seal:
+					proofs[i] = response.Proof
 				}
-				proofs[i] = response.Proof
-				ok[i] = response.Proof != ""
 			})
 		}
 		wg.Wait()
-		current := roster()
-		if ctx.Err() != nil || slices.Contains(ok, false) || current == nil || !slices.Equal(machines, current) || busy() {
-			return false
+		for i, refusal := range refusals {
+			if refusal != "" {
+				return IdleRefusal(targets[i].device, refusal)
+			}
+		}
+		current, err := roster()
+		if err != nil {
+			return err
+		}
+		if !slices.Equal(machines, current) {
+			return IdleRefusal("", "device_roster_changed")
+		}
+		if err := busy(); err != nil {
+			return err
 		}
 		for i, t := range targets {
 			if t != source(machines[i]) {
-				return false
+				return IdleRefusal(t.device, "idle_source_changed")
 			}
 		}
 		if !reserve {
 			break
 		}
 	}
-	return ctx.Err() == nil
+	if ctx.Err() != nil {
+		return IdleRefusal("", "idle_check_timed_out")
+	}
+	return nil
 }
 
 // UnwaitedCards counts each session's authoritative pending cards (by machine and session): all of them, and those

@@ -9,3 +9,6 @@ sdk/go/ext/tasks.go sdk:ext.HubHTTPClient.ListTasks server/extensions/weekly-rev
 sdk/go/ext/personal_todos.go sdk:ext.HubHTTPClient.ListPersonalTodoItems server/extensions/weekly-review/schedule.go server/internal/modules/voice/hub.go
 schema/extension/protocol.schema.json HubCapability.extension_drain server/extensions/outbound-style/main.go server/extensions/proposal-brief/main.go
 sdk/go/ext/ext.go sdk:ext.Program.Drain server/extensions/outbound-style/main.go server/extensions/proposal-brief/main.go
+schema/extension/manifest.schema.json Contributes.deployment_verifiers server/extensions/deploy-health-check/manifest.json server/extensions/deploy-release-file/manifest.json
+schema/extension/deployment.schema.json rpc:hub.deploy.check server/extensions/deploy-health-check/main.go server/extensions/deploy-release-file/main.go
+server/internal/extension/scopes.go scope:models.catalog.read server/extensions/second-opinion/manifest.json server/extensions/weekly-review/manifest.json

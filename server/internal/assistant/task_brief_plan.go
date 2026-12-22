@@ -17,12 +17,8 @@ import (
 
 // ---- the brief of a task_plan task (#3822) ----
 
-// briefRequired refuses a plan's task without done_when (writable) or goal (read-only); continuations keep their brief.
-func briefRequired(t *PlanTask) error {
-	_, err := briefRequiredForPolicy(t, false)
-	return err
-}
-
+// briefRequiredForPolicy refuses a plan's task without done_when (writable) or goal (read-only); continuations keep
+// their brief.
 func briefRequiredForPolicy(t *PlanTask, modelLed bool) (string, error) {
 	return taskapp.CheckPlanBrief(t.Title, &t.Goal, &t.ContinuesWhy, t.Continues != "", t.DoneWhen, t.Readonly, modelLed)
 }
@@ -51,13 +47,9 @@ func (s *Service) readonlyWriteApproval(ctx context.Context, id string) (time.Ti
 			}
 		}
 	}
-	if readonlyAt.IsZero() {
-		if todo, ok := s.todoNow(id); ok {
-			for _, agent := range todo.Agents {
-				if agent.LinkedAt.After(readonlyAt) {
-					readonlyAt = agent.LinkedAt
-				}
-			}
+	if todo, ok := s.todoNow(id); ok && readonlyAt.IsZero() {
+		for _, agent := range todo.Agents {
+			readonlyAt = taskapp.AdvanceReadonlyFallback(readonlyAt, agent.Source, agent.LinkedAt)
 		}
 	}
 	return taskapp.OwnerReadonlyApproval(rows, readonlyAt)

@@ -59,6 +59,7 @@ func TestSessionModesHonorsRowCapability(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newTestHub(t)
+			poolTestManager(t, h, "assistant", nil) // a manager from before agents.forks: not asked (session_side.go forks)
 			var calls []string
 			var gotParams map[string]any
 			const id = "runtime-session-1"

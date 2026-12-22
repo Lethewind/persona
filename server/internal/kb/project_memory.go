@@ -17,6 +17,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/nwverse/persona/server/internal/textfmt"
 )
 
 const (
@@ -109,9 +111,9 @@ func (e *Engine) AppendProjectMemoryBatch(slug string, records []ProjectMemoryRe
 			s.notify(KindProject, slug, "memory")
 		}
 	}()
-	raw := make([][]byte, len(records))
 	ids := map[string]bool{}
-	for i, record := range records {
+	anyLinks := false
+	for _, record := range records {
 		if record.ID == "" {
 			return errors.New("project memory record has no id")
 		}
@@ -119,11 +121,9 @@ func (e *Engine) AppendProjectMemoryBatch(slug string, records []ProjectMemoryRe
 			return errors.New("project memory batch has duplicate id " + record.ID)
 		}
 		ids[record.ID] = true
-		encoded, err := json.Marshal(record)
-		if err != nil {
-			return err
+		if len(record.Links) > 0 {
+			anyLinks = true
 		}
-		raw[i] = encoded
 	}
 	s.metaMu.Lock()
 	defer s.metaMu.Unlock()
@@ -132,19 +132,42 @@ func (e *Engine) AppendProjectMemoryBatch(slug string, records []ProjectMemoryRe
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	existing, err := s.projectMemoryIDsLocked(slug)
+	var (
+		all      []ProjectMemoryRecord
+		existing map[string]bool
+		err      error
+	)
+	if anyLinks {
+		all, existing, err = s.projectMemoryRecordsLocked(slug)
+	} else {
+		existing, err = s.projectMemoryIDsLocked(slug)
+	}
 	if err != nil {
 		return err
 	}
 	if existing[records[len(records)-1].ID] {
 		return nil
 	}
-	var payload bytes.Buffer
-	for i, record := range records {
+	toWrite := make([]ProjectMemoryRecord, 0, len(records))
+	for _, record := range records {
 		if existing[record.ID] {
 			continue
 		}
-		payload.Write(raw[i])
+		toWrite = append(toWrite, record)
+	}
+	if len(toWrite) == 0 {
+		return nil
+	}
+	if anyLinks {
+		sanitizeProjectMemoryBatchLinks(all, toWrite)
+	}
+	var payload bytes.Buffer
+	for _, record := range toWrite {
+		encoded, err := json.Marshal(record)
+		if err != nil {
+			return err
+		}
+		payload.Write(encoded)
 		payload.WriteByte('\n')
 		existing[record.ID] = true
 	}
@@ -700,11 +723,19 @@ func (e *Engine) SettleAcceptedProjectMemory(slug string, in AcceptedProjectMemo
 	}
 	batch = append(batch, seal)
 
-	var payload bytes.Buffer
+	toWrite := make([]ProjectMemoryRecord, 0, len(batch))
 	for _, r := range batch {
 		if existingIDs[r.ID] {
 			continue
 		}
+		toWrite = append(toWrite, r)
+	}
+	if len(toWrite) == 0 {
+		return nil
+	}
+	sanitizeProjectMemoryBatchLinks(all, toWrite)
+	var payload bytes.Buffer
+	for _, r := range toWrite {
 		encoded, err := json.Marshal(r)
 		if err != nil {
 			return err
@@ -991,6 +1022,179 @@ func mergeUniqueMemoryLinks(primary, fallback []string) []string {
 			}
 		}
 	}
+	return out
+}
+
+// sanitizeProjectMemoryBatchLinks de-pollutes Links across all records in batch as one atomic unit:
+//  1. Existing accepted records retired or superseded by batch remain available in byID so a
+//     superseding record preserves their full URLs, while retiring/superseded old records do not
+//     leak into the surviving accepted pool for unrelated records.
+//  2. Raw links from all surviving verification=="accepted" records in batch are pre-cleaned
+//     together first so an earlier truncated/partial promoted outcome cannot blind a fuller URL
+//     in a later record (such as the settlement seal) in the same batch.
+func sanitizeProjectMemoryBatchLinks(all []ProjectMemoryRecord, batch []ProjectMemoryRecord) {
+	if len(batch) == 0 {
+		return
+	}
+	batchSuperseded := make(map[string]bool)
+	for _, r := range batch {
+		if r.SupersedesID != "" {
+			batchSuperseded[r.SupersedesID] = true
+		}
+	}
+	survivingAccepted, preBatchAcceptedByID := effectiveAcceptedMemoryLinksWithSuperseded(all, batchSuperseded)
+
+	var batchAcceptedRaw []string
+	for _, r := range batch {
+		if r.Type == ProjectMemoryRetired || r.Type == ProjectMemoryLessonRetired {
+			continue
+		}
+		if r.ID != "" && batchSuperseded[r.ID] {
+			continue
+		}
+		if r.Verification != ProjectMemoryAccepted || len(r.Links) == 0 {
+			continue
+		}
+		var supersededAccepted []string
+		if r.SupersedesID != "" {
+			supersededAccepted = preBatchAcceptedByID[r.SupersedesID]
+		}
+		// Restore any downgraded links against the superseded accepted record before pooling.
+		restored := textfmt.FilterTruncatedMemoryLinks(r.Links, nil, supersededAccepted)
+		batchAcceptedRaw = append(batchAcceptedRaw, restored...)
+	}
+	cleanedBatchAccepted := textfmt.FilterTruncatedMemoryLinks(batchAcceptedRaw, survivingAccepted, nil)
+	effectivePool := make([]string, 0, len(survivingAccepted)+len(cleanedBatchAccepted))
+	effectivePool = append(effectivePool, survivingAccepted...)
+	effectivePool = append(effectivePool, cleanedBatchAccepted...)
+
+	for i := range batch {
+		if len(batch[i].Links) == 0 {
+			continue
+		}
+		var supersededAccepted []string
+		if batch[i].SupersedesID != "" {
+			supersededAccepted = preBatchAcceptedByID[batch[i].SupersedesID]
+		}
+		batch[i].Links = textfmt.FilterTruncatedMemoryLinks(batch[i].Links, effectivePool, supersededAccepted)
+	}
+}
+
+// effectiveAcceptedMemoryLinksWithSuperseded collects:
+//   - links: links from effective verification=="accepted" records in all that remain live after
+//     extraSuperseded is applied (newest first),
+//   - byID: links of all pre-batch effective verification=="accepted" records by ID so records
+//     explicitly superseding them can preserve their authoritative full URLs.
+func effectiveAcceptedMemoryLinksWithSuperseded(all []ProjectMemoryRecord, extraSuperseded map[string]bool) ([]string, map[string][]string) {
+	if len(all) == 0 {
+		return nil, nil
+	}
+	superseded := make(map[string]bool)
+	for _, r := range all {
+		if r.SupersedesID != "" {
+			superseded[r.SupersedesID] = true
+		}
+	}
+	var links []string
+	var byID map[string][]string
+	seen := make(map[string]bool)
+	for i := len(all) - 1; i >= 0; i-- {
+		r := all[i]
+		if r.Type == ProjectMemoryRetired || r.Type == ProjectMemoryLessonRetired {
+			continue
+		}
+		if r.ID != "" && superseded[r.ID] {
+			continue
+		}
+		if r.Verification != ProjectMemoryAccepted || len(r.Links) == 0 {
+			continue
+		}
+		if r.ID != "" {
+			if byID == nil {
+				byID = make(map[string][]string)
+			}
+			byID[r.ID] = slices.Clone(r.Links)
+			if extraSuperseded[r.ID] {
+				continue
+			}
+		}
+		for _, raw := range r.Links {
+			trimmed := strings.TrimSpace(raw)
+			if trimmed != "" && !seen[trimmed] {
+				seen[trimmed] = true
+				links = append(links, trimmed)
+			}
+		}
+	}
+	return links, byID
+}
+
+// AcceptedProjectMemoryLinks reads a bounded tail of slug's memory.jsonl newest-first and
+// returns deduplicated links from effective (non-superseded, non-retired) records whose
+// verification == "accepted", capped at maxLinks. Missing or unreadable files return nil.
+func (e *Engine) AcceptedProjectMemoryLinks(slug string, maxLinks int) []string {
+	if e == nil || e.Store == nil || strings.TrimSpace(slug) == "" || maxLinks <= 0 {
+		return nil
+	}
+	s := e.Store
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	f, err := os.Open(s.path(KindProject, slug, "memory.jsonl"))
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil
+	}
+	size, start := info.Size(), int64(0)
+	var partialFirstLine bool
+	if size > projectLessonsScanMost {
+		start = size - projectLessonsScanMost
+		var preceding [1]byte
+		if _, err := f.ReadAt(preceding[:], start-1); err != nil {
+			return nil
+		}
+		partialFirstLine = preceding[0] != '\n'
+	}
+	remaining := size - start
+	superseded := map[string]bool{}
+	seen := map[string]bool{}
+	var out []string
+	_ = linesBack(io.NewSectionReader(f, start, remaining), remaining, logChunk, func(line []byte) bool {
+		if partialFirstLine && remaining == int64(len(line)) {
+			return false
+		}
+		remaining -= int64(len(line)) + 1
+		var r ProjectMemoryRecord
+		if len(bytes.TrimSpace(line)) == 0 || json.Unmarshal(line, &r) != nil || r.ID == "" {
+			return true
+		}
+		if r.SupersedesID != "" {
+			superseded[r.SupersedesID] = true
+		}
+		if r.Type == ProjectMemoryRetired || r.Type == ProjectMemoryLessonRetired {
+			return true
+		}
+		if r.ID != "" && superseded[r.ID] {
+			return true
+		}
+		if r.Verification != ProjectMemoryAccepted || len(r.Links) == 0 {
+			return true
+		}
+		for _, raw := range r.Links {
+			trimmed := strings.TrimSpace(raw)
+			if trimmed != "" && !seen[trimmed] {
+				seen[trimmed] = true
+				out = append(out, trimmed)
+				if len(out) >= maxLinks {
+					return false
+				}
+			}
+		}
+		return true
+	})
 	return out
 }
 

@@ -25,6 +25,22 @@ type tellingStore struct {
 }
 
 func (w *tellingStore) PutSetting(ctx context.Context, key string, v any) error {
+	if err := w.refuse(key, v); err != nil {
+		return err
+	}
+	return w.DB.PutSetting(ctx, key, v)
+}
+
+// CompareSettingRevision is how the turn ledger is written: it is refused as PutSetting is.
+func (w *tellingStore) CompareSettingRevision(ctx context.Context, key string, rev int64, v any) (int64, bool, error) {
+	if err := w.refuse(key, v); err != nil {
+		return 0, false, err
+	}
+	return w.DB.CompareSettingRevision(ctx, key, rev, v)
+}
+
+// refuse is the error a write of v under key is refused with, nil when it is stored.
+func (w *tellingStore) refuse(key string, v any) error {
 	if key == "assistant.task_turns" && w.down.Load() {
 		raw, _ := json.Marshal(v)
 		if strings.Contains(string(raw), `"judged":{`) {
@@ -36,17 +52,28 @@ func (w *tellingStore) PutSetting(ctx context.Context, key string, v any) error 
 			return errors.New("simulated database outage: the turn ledger was not stored")
 		}
 	}
-	return w.DB.PutSetting(ctx, key, v)
+	return nil
 }
 
 func (w *tellingStore) Setting(ctx context.Context, key string, out any) (bool, error) {
+	w.readBack(key)
+	return w.DB.Setting(ctx, key, out)
+}
+
+// SettingWithRevision is how the turn ledger is read: a read back as Setting is.
+func (w *tellingStore) SettingWithRevision(ctx context.Context, key string, out any) (int64, bool, error) {
+	w.readBack(key)
+	return w.DB.SettingWithRevision(ctx, key, out)
+}
+
+// readBack counts a read of key that reads the turn ledger back after a refused write.
+func (w *tellingStore) readBack(key string) {
 	if key == "assistant.task_turns" && w.unread.CompareAndSwap(true, false) {
 		w.readBacks.Add(1)
 		if w.telling.Load() > 0 {
 			w.down.Store(false) // the hub gave the telling up and reads the ledger back: the outage ends here
 		}
 	}
-	return w.DB.Setting(ctx, key, out)
 }
 
 // toldUnjudged reports whether the turn ledger stores task todoID's turn as told unjudged.

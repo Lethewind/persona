@@ -21,6 +21,7 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/nwverse/persona/server/internal/agentexec/usagequota"
+	"github.com/nwverse/persona/server/internal/agentexec/usagequota/orchestrator"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -497,13 +498,10 @@ func parseClaudeGetUsage(data []byte, fallbackPlan string, now time.Time) (acct 
 	return usagequota.ParseClaudeGetUsage(data, fallbackPlan, now)
 }
 
-var (
-	// claudeLocalPlanMaxBytes caps .claude.json reads (swapped in tests to exercise oversized files).
-	claudeLocalPlanMaxBytes int64 = 32 << 20 // .claude.json also stores per-project state and caches
-
-	claudeLocalPlanCacheMu sync.Mutex
-	claudeLocalPlanCache   = map[string]claudeLocalPlanEntry{}
-)
+// The .claude.json stat-sensitive read cache and size gate live in
+// agentexec/usagequota/orchestrator/claude_plan_file.go (W10-1b6, #33387).
+// This root record keeps the historical white-box fields for node call sites;
+// readClaudeLocalPlan maps the orchestrator record onto it.
 
 // claudeLocalPlan is the non-secret subscription tier and hashed account key read from Claude Code's local global
 // config (.claude.json).
@@ -511,11 +509,6 @@ type claudeLocalPlan struct {
 	plan            string
 	fromDisplayName bool
 	accountKey      string
-}
-
-type claudeLocalPlanEntry struct {
-	info os.FileInfo
-	plan claudeLocalPlan
 }
 
 // claudeGlobalConfigPath returns the path to Claude Code's non-secret global config (.claude.json) for configDir
@@ -639,43 +632,11 @@ func (n *Node) hasExplicitClaudeDefaultProfile(defaultUserDir string) bool {
 // readClaudeLocalPlan reads non-secret subscription tier and opaque account UUID metadata from Claude Code's local
 // .claude.json oauthAccount block without reading any credentials, tokens, or emails. The raw account UUID is hashed
 // immediately into an opaque SHA-256 AccountKey. Missing, unreadable, oversized, or malformed files degrade silently.
+// The stat-sensitive cache and size gate live in the orchestrator leaf; the root keeps the swappable cap and the
+// white-box record shape.
 func readClaudeLocalPlan(path string) claudeLocalPlan {
-	if path == "" {
-		return claudeLocalPlan{}
-	}
-	maxBytes := claudeLocalPlanMaxBytes
-	st, err := os.Stat(path)
-	if err != nil || !st.Mode().IsRegular() || st.Size() <= 0 || st.Size() > maxBytes {
-		return claudeLocalPlan{}
-	}
-	claudeLocalPlanCacheMu.Lock()
-	if cached, ok := claudeLocalPlanCache[path]; ok &&
-		os.SameFile(cached.info, st) &&
-		cached.info.Size() == st.Size() &&
-		cached.info.ModTime().Equal(st.ModTime()) {
-		claudeLocalPlanCacheMu.Unlock()
-		return cached.plan
-	}
-	claudeLocalPlanCacheMu.Unlock()
-
-	f, err := os.Open(path)
-	if err != nil {
-		return claudeLocalPlan{}
-	}
-	data, readErr := io.ReadAll(io.LimitReader(f, maxBytes+1))
-	_ = f.Close()
-	if readErr != nil || int64(len(data)) > maxBytes {
-		return claudeLocalPlan{}
-	}
-	plan := parseClaudeLocalPlan(data)
-
-	claudeLocalPlanCacheMu.Lock()
-	if len(claudeLocalPlanCache) > 64 {
-		clear(claudeLocalPlanCache)
-	}
-	claudeLocalPlanCache[path] = claudeLocalPlanEntry{info: st, plan: plan}
-	claudeLocalPlanCacheMu.Unlock()
-	return plan
+	got := orchestrator.ReadClaudeLocalPlan(path)
+	return claudeLocalPlan{plan: got.Plan(), fromDisplayName: got.FromDisplayName(), accountKey: got.AccountKey()}
 }
 
 // parseClaudeLocalPlan extracts the non-secret subscription tier and opaque hashed account key from .claude.json bytes.

@@ -153,8 +153,14 @@ func (c *Poller) FollowUpCI(ctx context.Context) bool {
 		if !st.enter(epoch) {
 			return moved
 		}
-		m := *st.ci[thread]
-		st.ci[thread].checked = time.Now()
+		meta := st.ci[thread]
+		thing := st.things[thread]
+		if meta == nil || thing == nil || thing.Done != "" {
+			st.mu.Unlock()
+			continue
+		}
+		m := *meta
+		meta.checked = time.Now()
 		st.mu.Unlock()
 		check, err := c.ciCheck(ctx, m, time.Now())
 		if err != nil {

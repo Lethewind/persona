@@ -62,6 +62,20 @@ func TestTurnErrorFromNode(t *testing.T) {
 	if got, kind := TurnError(claude); got != claude.LastText || kind != "" {
 		t.Errorf("claude: %q, %q", got, kind)
 	}
+	// StateUnknown preserves an explicit runtime TurnError (e.g. an agy crash) without
+	// inferring one from LastText alone.
+	unknownErr := proto.Session{State: proto.StateUnknown, TurnError: "runtime crashed: exit status 1", TurnErrorKind: proto.TurnErrorTransient}
+	if got, kind := TurnError(unknownErr); got != unknownErr.TurnError || kind != proto.TurnErrorTransient {
+		t.Errorf("unknown with runtime TurnError: got (%q, %q), want (%q, %q)", got, kind, unknownErr.TurnError, proto.TurnErrorTransient)
+	}
+	unknownNoErr := proto.Session{State: proto.StateUnknown, LastText: "API Error: 529 Overloaded"}
+	if got, kind := TurnError(unknownNoErr); got != "" || kind != "" {
+		t.Errorf("unknown without explicit TurnError: got (%q, %q), want empty", got, kind)
+	}
+	needsYouErr := proto.Session{State: proto.StateNeedsYou, TurnError: "runtime crashed"}
+	if got, kind := TurnError(needsYouErr); got != "" || kind != "" {
+		t.Errorf("needs_you with TurnError: got (%q, %q), want empty", got, kind)
+	}
 }
 
 func TestTurnError(t *testing.T) {

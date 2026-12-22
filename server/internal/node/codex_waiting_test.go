@@ -1,8 +1,9 @@
+//go:build !node_shard || node_codex
+
 package node
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -21,76 +22,6 @@ import (
 // waiting row once Codex's input box is up, the first message from the app goes in as one paste and the row becomes
 // the thread it began, and a thread is attached only by what the pane's own Codex says (its process, herdr, the
 // message sent, the message on its screen alone), never by directory.
-
-// Screens of Codex 0.153.4 in a fresh herdr tab (2026-11-12), the directory replaced.
-const (
-	cxUpdateOffer = "\n  ✨ Update available! 0.153.4 -> 0.167.1\n\n  Release notes: https://github.com/openai/codex/releases/latest\n\n" +
-		"› 1. Update now (runs `sh -c 'curl -fsSL https://chatgpt.com/codex/install.sh | CODEX_NON_INTERACTIVE=1 sh'`)\n" +
-		"  2. Skip\n  3. Skip until next version\n\n  Press enter to continue\n"
-	cxTrust0153 = "  Welcome to Codex, OpenAI's command-line coding agent\n\n> You are in /tmp/proj\n\n" +
-		"  Do you trust the contents of this directory? Working with untrusted contents comes with higher risk of prompt injection. Trusting the directory allows\n" +
-		"  project-local config, hooks, and exec policies to load.\n\n› 1. Yes, continue\n  2. No, quit\n\n  Press enter to continue\n"
-	cxLoading = "╭──────────────────────────────────────╮\n│ >_ OpenAI Codex (v0.153.4)           │\n│                                      │\n" +
-		"│ model:     loading   /model to change │\n│ directory: /tmp/proj                 │\n╰──────────────────────────────────────╯\n\n\n" +
-		"› Ask Codex to do anything\n\n  ? for shortcuts\n"
-	cxMCP = "│ model:     gpt-6 xhigh   /model to change │\n│ directory: /tmp/proj                     │\n" +
-		"╰──────────────────────────────────────────╯\n\n• Starting MCP servers (1/3): codex_apps (0s • esc to interrupt)\n\n" +
-		"› Ask Codex to do anything\n\n  gpt-6 xhigh · /tmp/proj\n"
-	cxReady = "│ model:     gpt-6 xhigh   /model to change │\n│ directory: /tmp/proj                     │\n" +
-		"╰──────────────────────────────────────────╯\n\n› Ask Codex to do anything\n\n  gpt-6 xhigh · /tmp/proj\n"
-)
-
-// codexWaitHerdr is codexStartHerdr whose new tab shows Codex's update offer once the launcher runs, then (after Escape)
-// its box with the model loading, then ready a few reads later. The pane lists as a Codex herdr says works (it starts
-// its MCP servers), with no session id.
-func codexWaitHerdr(t *testing.T) (*Node, *fakeHerdr, string, *[]string) {
-	t.Helper()
-	withCodexWaits(t)
-	withCodexLaunchers(t, map[string][]string{"codex": {"codex"}})
-	n, f, cwd, cmds := codexStartHerdr(t, time.Hour)
-	var mu sync.Mutex
-	reads := -1
-	f.setScreen("w1:p2", "")
-	f.after(func(c herdrCall) {
-		if str(c.Params["pane_id"]) != "w1:p2" {
-			return
-		}
-		mu.Lock()
-		defer mu.Unlock()
-		switch {
-		case c.Method == "pane.send_input" && strings.Contains(str(c.Params["text"]), "codex-start"):
-			f.setScreen("w1:p2", cxUpdateOffer)
-		case c.Method == "pane.send_keys" && slices.Equal(keysOf(c), []string{"escape"}):
-			f.setScreen("w1:p2", cxLoading)
-			reads = 0
-		case c.Method == "pane.read" && reads >= 0:
-			if reads++; reads == 3 {
-				f.setScreen("w1:p2", cxReady)
-			}
-		}
-	})
-	return n, f, cwd, cmds
-}
-
-func withCodexWaits(t *testing.T) {
-	t.Helper()
-	oldTick, oldBox, oldFirst, oldGone, oldStartPoll, oldPause := codexWaitTick, codexBoxWait, codexFirstWait, codexWaitGone, codexStartPoll, codexDialogPause
-	codexWaitTick, codexBoxWait, codexFirstWait, codexWaitGone = time.Hour, 5*time.Second, 5*time.Second, 2
-	codexStartPoll, codexDialogPause = 20*time.Millisecond, 20*time.Millisecond
-	t.Cleanup(func() {
-		codexWaitTick, codexBoxWait, codexFirstWait, codexWaitGone = oldTick, oldBox, oldFirst, oldGone
-		codexStartPoll, codexDialogPause = oldStartPoll, oldPause
-	})
-}
-
-func startWaiting(t *testing.T, n *Node) proto.Session {
-	t.Helper()
-	res, err := request(t, n, "session.start", map[string]any{"cwd": "~/proj", "launcher": "codex"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return decodeSessions(t, []any{res["session"]})[0]
-}
 
 func TestCodexBlankStartWithMachineRules(t *testing.T) {
 	withCodexLaunchers(t, map[string][]string{"cx": {"codex"}})
@@ -622,38 +553,6 @@ func TestWaitCodexBox0174(t *testing.T) {
 		})
 	}
 }
-
-// writeWaitRollout writes a thread's rollout as Codex does once it has its first message.
-func writeWaitRollout(t *testing.T, home, cwd, thread string, at time.Time, first string) string {
-	t.Helper()
-	dir := mkdir(t, filepath.Join(home, ".codex", "sessions", at.Format("2006"), at.Format("01"), at.Format("02")))
-	resolved, _ := filepath.EvalSymlinks(cwd)
-	ts := at.UTC().Format(time.RFC3339Nano)
-	meta, _ := json.Marshal(map[string]any{"timestamp": ts, "type": "session_meta", "payload": map[string]any{"id": thread, "cwd": resolved}})
-	user, _ := json.Marshal(map[string]any{"timestamp": ts, "type": "event_msg", "payload": map[string]any{"type": "item_completed",
-		"item": map[string]any{"type": "UserMessage", "id": "u1", "content": []any{map[string]any{"type": "text", "text": first}}}}})
-	path := filepath.Join(dir, "rollout-"+at.Format("2006-01-02T15-04-05")+"-"+thread+".jsonl")
-	if err := os.WriteFile(path, []byte(string(meta)+"\n"+string(user)+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	clearRolloutCache(filepath.Join(home, ".codex"))
-	return path
-}
-
-func clearRolloutCache(home string) {
-	rolloutCaches.Lock()
-	for h, c := range rolloutCaches.byHome {
-		if h == home || strings.HasPrefix(h, home) || strings.HasPrefix(home, h) {
-			c.lock("test-expire-waiting-rollouts")
-			c.at = time.Time{}
-			c.unlock()
-		}
-	}
-	rolloutCaches.Unlock()
-}
-
-// windowsHoldOpen holds a file open from another process on Windows (set by codex_desktop_windows_test.go).
-var windowsHoldOpen func(t *testing.T, path string) int
 
 // holdOpenPID runs a process that holds path open, as a Codex holds its rollout, and returns its pid. On Windows, where
 // a child gets no extra files, it is holdOpen of codex_desktop_windows_test.go (windowsHoldOpen).

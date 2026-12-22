@@ -421,7 +421,7 @@ func (s *Component) relayDefaultModel(ctx context.Context, machine, sid, purpose
 		return // the adapter check reads the machine's launchers: the supervisor follows its model when they can't be read
 	}
 	p := maps.Clone(params)
-	if err := preservePermissionMode(p, func() error { return def.Apply(ctx, p) }); err != nil {
+	if err := PreservePermissionMode(p, func() error { return def.Apply(ctx, p) }); err != nil {
 		s.host.Logf("[%s] %s: the relay model of %s: %v; it keeps what it ran last", machine, textfmt.Short(sid), purpose, err)
 		return
 	}

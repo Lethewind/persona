@@ -49,7 +49,7 @@ type fakeForge struct {
 	compareCalls int
 }
 
-// PROwnedByViewer backs prOwnershipForge in tests; a missing key reads as unknown, never foreign.
+// PROwnedByViewer is githubForge.PROwnedByViewer in tests; a missing key reads as unknown, never foreign.
 func (f *fakeForge) PROwnedByViewer(_ context.Context, repo string, number int) (bool, bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

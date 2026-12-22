@@ -403,9 +403,9 @@ test('Core Tasks search capability follows roster strictly, sends q=, handles 40
 
 // ── 3. Personal To-dos Search + Active Due Groups + Reopen Where It Was (#25601/#25695/#25915) ─
 
-test('Personal To-dos due groups match all 7 shared spec/fixtures/due-groups/cases.json cases', () => {
+test('Personal To-dos due groups match all 9 shared spec/fixtures/due-groups/cases.json cases', () => {
   const fixture = readJson(resolve(repoRoot, 'spec/fixtures/due-groups/cases.json'));
-  assert.equal(fixture.cases.length, 7);
+  assert.equal(fixture.cases.length, 9);
 
   for (const c of fixture.cases) {
     const nowMs = Date.parse(c.now);
@@ -438,6 +438,68 @@ test('Personal To-dos due groups match all 7 shared spec/fixtures/due-groups/cas
       assert.equal(JSON.stringify(actual), c.json, `${c.name}: exact empty JSON mismatch`);
     }
   }
+});
+
+test('TodoDueBuckets handles midnight spring-forward DST gaps, invalid dueAt, and unrecognized IANA zones', () => {
+  // America/Havana springs forward at 2025-03-09 00:00 -> 01:00 (2025-03-09T05:00:00Z).
+  // At 2025-03-08 23:30:00 EST (2025-03-09T04:30:00Z), a 2025-03-08 all-day task is STILL due_today,
+  // and a 2025-03-09 all-day task is still later, with next_boundary at 2025-03-09T01:00:00-04:00.
+  const havanaEve = dueBuckets.computeDueGroups(
+    [
+      { id: 'today-allday', due_date: '2025-03-08', open: true },
+      { id: 'tomorrow-allday', due_date: '2025-03-09', open: true }
+    ],
+    Date.parse('2025-03-09T04:30:00Z'),
+    'America/Havana'
+  );
+  const havanaByKey = new Map(havanaEve.groups.map((g) => [g.key, g.todo_ids]));
+  assert.deepEqual(havanaByKey.get('overdue'), []);
+  assert.deepEqual(havanaByKey.get('due_today'), ['today-allday']);
+  assert.deepEqual(havanaByKey.get('later'), ['tomorrow-allday']);
+  assert.equal(havanaEve.next_boundary, '2025-03-09T01:00:00-04:00');
+
+  // At the post-gap instant (2025-03-09T05:00:00Z = 01:00 EDT), 2025-03-08 becomes overdue and 2025-03-09 becomes due_today.
+  const havanaNext = dueBuckets.computeDueGroups(
+    [
+      { id: 'today-allday', due_date: '2025-03-08', open: true },
+      { id: 'tomorrow-allday', due_date: '2025-03-09', open: true }
+    ],
+    Date.parse('2025-03-09T05:00:00Z'),
+    'America/Havana'
+  );
+  const havanaNextByKey = new Map(havanaNext.groups.map((g) => [g.key, g.todo_ids]));
+  assert.deepEqual(havanaNextByKey.get('overdue'), ['today-allday']);
+  assert.deepEqual(havanaNextByKey.get('due_today'), ['tomorrow-allday']);
+  assert.equal(havanaNext.next_boundary, '2025-03-10T00:00:00-04:00');
+
+  // Positive-offset midnight spring-forward: Asia/Beirut 2024-03-31 00:00 -> 01:00 (2024-03-30T22:00:00Z).
+  const beirutEve = dueBuckets.computeDueGroups(
+    [{ id: 'beirut-day', due_date: '2024-03-30', open: true }],
+    Date.parse('2024-03-30T21:30:00Z'),
+    'Asia/Beirut'
+  );
+  const beirutByKey = new Map(beirutEve.groups.map((g) => [g.key, g.todo_ids]));
+  assert.deepEqual(beirutByKey.get('overdue'), []);
+  assert.deepEqual(beirutByKey.get('due_today'), ['beirut-day']);
+  assert.equal(beirutEve.next_boundary, '2024-03-31T01:00:00+03:00');
+
+  // Malformed dueAt in calendarDisplayTime falls back cleanly to the civil day midnight instead of throwing RangeError.
+  const expectedCellMidnight = new Date('2025-03-08T00:00:00').getTime();
+  assert.equal(dueBuckets.calendarDisplayTime('2025-03-08', 'not-a-timestamp', 'America/Havana'), expectedCellMidnight);
+
+  // Unknown IANA zone strings fall back to UTC without throwing RangeError.
+  const fallbackZone = dueBuckets.computeDueGroups(
+    [{ id: 'z1', due_date: '2025-03-08', open: true }],
+    Date.parse('2025-03-08T12:00:00Z'),
+    'Invalid/Zone'
+  );
+  assert.equal(fallbackZone.zone, 'UTC');
+  assert.deepEqual(fallbackZone.groups.find((g) => g.key === 'due_today')?.todo_ids, ['z1']);
+  assert.equal(dueBuckets.calendarDisplayTime('2025-03-08', '2025-03-08T09:15:00Z', 'Invalid/Zone'), new Date('2025-03-08T09:15:00').getTime());
+  assert.equal(
+    dueBuckets.calendarSlotInstant(new Date(2025, 2, 8, 12, 0, 0).getTime(), 9 * 60 + 15, 0, 'Invalid/Zone'),
+    '2025-03-08T09:15:00.000Z'
+  );
 });
 
 test('Personal To-dos fallback all-day-first ordering, search, due sections, and per-device reopen persistence', async () => {

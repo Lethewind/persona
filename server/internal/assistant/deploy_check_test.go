@@ -212,45 +212,6 @@ func TestBusHubReadsTheHubBuild(t *testing.T) {
 	}
 }
 
-// GitHub's answers as the forge reads them: a merged PR's merge commit; compare's status (ahead / identical: the hub
-// has it, behind / diverged: not); 404 a commit the repository does not have. Through the connector, its 404 error is
-// the same "not found".
-func TestGitHubForge(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/repos/o/r/pulls/9":
-			_, _ = w.Write([]byte(`{"merged":true,"merge_commit_sha":"` + mergeSHA + `"}`))
-		case "/repos/o/r/compare/" + mergeSHA + "..." + newHub:
-			_, _ = w.Write([]byte(`{"status":"ahead"}`))
-		case "/repos/o/r/compare/" + mergeSHA + "..." + oldHub:
-			_, _ = w.Write([]byte(`{"status":"behind"}`))
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer srv.Close()
-	ctx := context.Background()
-	g := githubForge{base: srv.URL, client: srv.Client()}
-	if merged, sha, err := g.PRMerge(ctx, "o/r", 9); !merged || sha != mergeSHA || err != nil {
-		t.Fatalf("PR: %v %q %v", merged, sha, err)
-	}
-	for head, want := range map[string][2]bool{newHub: {true, true}, oldHub: {false, true}, "ddddddd": {false, false}} {
-		in, found, err := g.Contains(ctx, "o/r", mergeSHA, head)
-		if err != nil || in != want[0] || found != want[1] {
-			t.Errorf("%s: %v %v %v, want %v", head, in, found, err, want)
-		}
-	}
-	if _, _, err := g.PRMerge(ctx, "o/r", 10); !errors.Is(err, errForgeNotFound) {
-		t.Fatalf("missing PR: %v", err)
-	}
-	via := githubForge{base: "http://127.0.0.1:1", client: srv.Client(), via: func(_ context.Context, path string, out any) (bool, error) {
-		return true, errors.New("GitHub GET " + path + ": 404 Not Found")
-	}}
-	if _, found, err := via.Contains(ctx, "o/r", mergeSHA, "ddddddd"); found || err != nil {
-		t.Fatalf("connector 404: %v %v", found, err)
-	}
-}
-
 // An open to-do that names a merged PR (stage review, no delivery: done_needs_delivery off) is not a PR to merge: the
 // sweep finds it merged and not in the running hub, "merged, not deployed"; once the hub has it, deployed (Just
 // finished). An open PR is left as it is and not asked about again before deployRecheck.

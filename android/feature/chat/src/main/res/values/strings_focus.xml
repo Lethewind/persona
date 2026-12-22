@@ -1,0 +1,26 @@
+<resources>
+    <string name="focus_busy">Checking…</string>
+    <string name="focus_refresh">Private outbox · Refresh</string>
+    <string name="focus_mode">Private outbox</string>
+    <string name="focus_disable_warning">Turn off privacy? Ordinary sends can bring the chat to the foreground on your PC.</string>
+    <string name="focus_disable">Disable privacy</string>
+    <string name="focus_failure">Status unavailable. Refresh before proceeding. Do not resend.</string>
+    <string name="focus_tip">Privacy on. Text stays on the PC until continued. Open the chat on your PC first. Only held items can be cancelled.</string>
+    <string name="focus_held">Held on PC</string>
+    <string name="focus_queued">Queued · consumption unconfirmed</string>
+    <string name="focus_consumed">Read by Desktop · reply unconfirmed</string>
+    <string name="focus_cancelled">Cancelled</string>
+    <string name="focus_unknown">Unknown · do not resend</string>
+    <string name="focus_continue">Continue once</string>
+    <string name="focus_cancel">Cancel hold</string>
+    <string name="focus_check">Check consumption</string>
+    <string name="focus_draft">Private text</string>
+    <string name="focus_save">Hold on PC</string>
+    <string name="focus_confirm">Queue %1$s once? It may run immediately or later. It cannot be recalled here.</string>
+    <string name="focus_discard">Discard unsaved draft</string>
+    <string name="focus_replied">Desktop replied</string>
+    <string name="focus_full">Outbox full. Resolve pending messages or contact the PC owner.</string>
+    <string name="focus_archived">%1$d older records compacted</string>
+    <string name="focus_cancel_warning">Cancel held message %1$s? Its text will be deleted from the outbox.</string>
+    <string name="focus_discard_warning">Delete this unsaved draft?</string>
+</resources>

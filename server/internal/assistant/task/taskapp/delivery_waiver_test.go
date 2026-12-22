@@ -114,6 +114,56 @@ func TestDeliveryWaiverPurposeOKRealSamples(t *testing.T) {
 	}
 }
 
+func TestDeliveryWaiverPurposeOKReviewFindings(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		choice string
+		want   bool
+	}{
+		{name: "straight apostrophe refusal", choice: "can't close"},
+		{name: "curly apostrophe refusal", choice: "Can’t close the task"},
+		{name: "other contracted refusal", choice: "Shouldn’t close the task"},
+		{name: "chinese close refusal", choice: "不结项"},
+		{name: "chinese approval followed by refusal", choice: "验收通过，但不结项"},
+		{name: "chinese deployment withheld", choice: "确认交付，但不上线"},
+		{name: "unrelated chinese confirmation", choice: "确认这个调查结论"},
+		{name: "unrelated chinese investigation", choice: "通过日志排查"},
+		{name: "unrelated chinese agreement", choice: "同意这个排查方向"},
+		{name: "unrelated chinese permission", choice: "可以调整样式"},
+		{name: "unrelated reference links", choice: "附上参考链接"},
+		{name: "unrelated chinese deployment mention", choice: "查看已上线版本"},
+		{name: "bare english approval", choice: "Approved"},
+		{name: "unrelated english approval", choice: "Approve the investigation"},
+		{name: "unrelated english close", choice: "Close the browser tab"},
+		{name: "unrelated task manager close", choice: "Close task manager"},
+		{name: "unrelated english live", choice: "Review the live logs"},
+		{name: "english explicit close", choice: "Close the task.", want: true},
+		{name: "existing close task label", choice: "Close task", want: true},
+		{name: "english explicit deploy", choice: "It’s live!", want: true},
+		{name: "deployment to production", choice: "Deployed to production.", want: true},
+		{name: "deployment to a named test target", choice: "Deployed to the local hub", want: true},
+		{name: "negated qualified deployment", choice: "Not deployed to production"},
+		{name: "deployment mentioned in another action", choice: "Review what was deployed to production"},
+		{name: "deployment with no target", choice: "Deployed to ..."},
+		{name: "english explicit delivery change", choice: "Change delivery form", want: true},
+		{name: "chinese explicit delivery", choice: "确认交付", want: true},
+		{name: "chinese explicit close", choice: "关单", want: true},
+		{name: "chinese explicit deploy", choice: "确认上线", want: true},
+		{name: "chinese explicit link change", choice: "把两个 PR 改成参考链接", want: true},
+		{name: "japanese established close label", choice: " 承認してクローズ。 ", want: true},
+		{name: "japanese established deploy label", choice: "デプロイ済み", want: true},
+		{name: "japanese generic approval", choice: "承認"},
+		{name: "japanese close refusal", choice: "承認してクローズしない"},
+		{name: "japanese deploy followed by refusal", choice: "デプロイ済み, クローズしません"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := DeliveryWaiverPurposeOK(tc.choice); got != tc.want {
+				t.Fatalf("DeliveryWaiverPurposeOK(%q)=%v want %v", tc.choice, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestDeliveryWaiverAllowsMissingPR(t *testing.T) {
 	for _, mode := range []assistantwire.CompletionMode{
 		assistantwire.CompletionModeDraft,

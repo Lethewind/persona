@@ -1,0 +1,177 @@
+{
+  "manifest_version": 1,
+  "id": "macro-radar",
+  "name": "宏观经济日历",
+  "version": "0.1.0",
+  "icon": "assets/icon.png",
+  "description": "宏观经济日历与五市场箭头标注折线图：提供 7 列月视图日历（支持历史复盘与未来催化），以及以美债(10Y收益率)、美股(标普500)、金价(COMEX黄金)、港股(恒指)、A股(上证)真实点位/收益率为纵坐标、直接叠加多空事件箭头的趋势折线图；自动拉取中美欧港公开宏观日历、美联储官方 RSS 与五市场日线收盘，支持收件箱提醒、每日简报注入与助手读写。",
+  "publisher": "nwverse",
+  "tags": [
+    "宏观经济",
+    "日历",
+    "美债",
+    "美股",
+    "黄金",
+    "港股",
+    "A股",
+    "美联储"
+  ],
+  "engines": {
+    "plugin_protocol": 1
+  },
+  "activation_events": [
+    "on_startup"
+  ],
+  "runtime": {
+    "command": {
+      "linux-amd64": "bin/macro-radar-linux-amd64",
+      "linux-arm64": "bin/macro-radar-linux-arm64",
+      "darwin-amd64": "bin/macro-radar-darwin-amd64",
+      "darwin-arm64": "bin/macro-radar-darwin-arm64"
+    },
+    "http": true
+  },
+  "permissions": {
+    "network": [
+      "api-one-wscn.awtmt.com",
+      "nfs.faireconomy.media",
+      "www.federalreserve.gov",
+      "query1.finance.yahoo.com"
+    ],
+    "routine_facts": true
+  },
+  "contributes": {
+    "connectors": [
+      {
+        "id": "macroradar",
+        "name": "宏观经济日历",
+        "capabilities": [
+          "status",
+          "tools",
+          "inbox"
+        ],
+        "hosts": [
+          "api-one-wscn.awtmt.com",
+          "nfs.faireconomy.media",
+          "www.federalreserve.gov",
+          "query1.finance.yahoo.com"
+        ],
+        "kinds": [
+          "macro_reminder",
+          "macro_release"
+        ],
+        "kind_descriptions": {
+          "macro_reminder": "订阅的高影响宏观数据、央行议息或关注主题催化事件临近提醒（事前预警）",
+          "macro_release": "订阅的宏观经济数据已公布（含实际值与预期对比）或美联储发布最新货币政策声明"
+        }
+      }
+    ],
+    "routine_facts": [
+      {
+        "id": "macro-brief",
+        "title": "宏观经济与市场催化简报"
+      }
+    ],
+    "assistant": [
+      {
+        "id": "macro-radar",
+        "skills": [
+          "skills/macro-radar"
+        ],
+        "instructions": "assistant/instructions.md",
+        "gate": "assistant/gate.json"
+      }
+    ],
+    "ui": [
+      {
+        "id": "macro-radar",
+        "title": "宏观日历",
+        "placement": "nav_page",
+        "icon": "calendar"
+      },
+      {
+        "id": "macro-radar-today",
+        "title": "宏观经济日历",
+        "placement": "overview_card",
+        "opens": "macro-radar"
+      }
+    ]
+  },
+  "configuration": {
+    "type": "object",
+    "properties": {
+      "triage_rules": {
+        "type": "string",
+        "title": "收件箱分拣规则",
+        "maxLength": 4000,
+        "description": "宏观经济提醒按什么分「需要你 / 知悉即可 / 噪音」，用你自己的话写；留空使用全局规则。例：涉及美联储、非农、CPI 或中国政策会议的归入需要你，其余归入知悉即可"
+      },
+      "regions": {
+        "type": "array",
+        "title": "关注地区",
+        "description": "自动同步宏观日历时保留的国家/地区代码：US（美国）、CN（中国）、EU（欧元区）、HK（香港）、JP（日本）、UK（英国）",
+        "default": [
+          "US",
+          "CN",
+          "EU",
+          "HK"
+        ],
+        "items": {
+          "type": "string"
+        }
+      },
+      "min_importance": {
+        "type": "integer",
+        "title": "最低重要度（星级）",
+        "description": "自动同步时默认收录的最低星级（1–4，默认 3 星及以上；匹配关注主题关键词的 2 星事件也会自动收录）",
+        "default": 3,
+        "minimum": 1,
+        "maximum": 4
+      },
+      "remind_days": {
+        "type": "integer",
+        "title": "提前预警天数",
+        "description": "高影响事件在发生前多少天进入收件箱事前提醒（0–14 天，默认 3 天）",
+        "default": 3,
+        "minimum": 0,
+        "maximum": 14
+      },
+      "sync_interval_minutes": {
+        "type": "integer",
+        "title": "同步周期（分钟）",
+        "description": "后台自动拉取最新宏观日历、实盘收盘与公布结果的间隔（15–720 分钟，默认 60 分钟）",
+        "default": 60,
+        "minimum": 15,
+        "maximum": 720
+      },
+      "watch_themes": {
+        "type": "array",
+        "title": "关注主题",
+        "description": "命中这些主题的高影响事件将升级为高优先级提醒并在看板高亮显示",
+        "default": [
+          "美债与利率",
+          "美股与科技",
+          "黄金与贵金属",
+          "港股与中概",
+          "A股与内需",
+          "能源与大宗"
+        ],
+        "items": {
+          "type": "string"
+        }
+      },
+      "enable_faireconomy_fallback": {
+        "type": "boolean",
+        "title": "启用海外日历兜底源",
+        "description": "同时拉取 ForexFactory (Faireconomy) 周度公开 JSON 作为海外宏观数据补充与兜底",
+        "default": true
+      },
+      "enable_fed_rss": {
+        "type": "boolean",
+        "title": "启用美联储官方 RSS",
+        "description": "订阅美联储官网货币政策新闻稿 RSS，及时感知 FOMC 声明与会议纪要发布",
+        "default": true
+      }
+    }
+  }
+}

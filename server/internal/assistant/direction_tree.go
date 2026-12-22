@@ -15,6 +15,7 @@ import (
 	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/askround"
+	"github.com/nwverse/persona/server/internal/assistant/fleetinventory"
 	"github.com/nwverse/persona/server/internal/assistant/sidebar"
 	"github.com/nwverse/persona/server/internal/assistant/supervisors/supervisionstore"
 	"github.com/nwverse/persona/server/internal/assistant/todo/projection"
@@ -139,13 +140,24 @@ func (s *Service) directionTreeRoutes() {
 		if !s.todosReadable(r.Context(), w) {
 			return
 		}
-		if _, scoped := r.Context().Value(extensionReaderKey{}).(extensionGrant); scoped {
-			apierr.WriteJSON(w, s.directionTree(r.Context(), time.Now()).legacyProjection())
+		ctx, now, hot, err := todolist.ParseContext(r.Context(), time.Now(), r.URL.Query().Get("closed_window"))
+		if err != nil {
+			apierr.WriteCode(w, http.StatusBadRequest, "invalid_closed_window", err)
 			return
 		}
-		result := s.directionTreeRead(r.Context())
+		_, scoped := ctx.Value(extensionReaderKey{}).(extensionGrant)
+		if hot || scoped {
+			tree := s.directionTree(ctx, now)
+			if !scoped && r.URL.Query().Get("conversation_homes") == "1" {
+				apierr.WriteJSON(w, tree)
+			} else {
+				apierr.WriteJSON(w, tree.legacyProjection())
+			}
+			return
+		}
+		result := s.directionTreeRead(ctx)
 		if result == nil {
-			err := r.Context().Err()
+			err := ctx.Err()
 			status := http.StatusServiceUnavailable
 			if errors.Is(err, context.DeadlineExceeded) {
 				status = http.StatusGatewayTimeout
@@ -199,6 +211,23 @@ func (s *Service) directionTreeScheduleLocked() {
 }
 
 // directionTreeSessions schedules a rebuild when machine d can affect an open task or direction session.
+// directionTreeStop stops the tree's pending timers and waits for a comparison already running.
+func (s *Service) directionTreeStop() {
+	b := &s.dtree
+	b.mu.Lock()
+	if b.timer != nil && b.timer.Stop() {
+		b.runs.Done()
+		b.armed = false
+	}
+	b.timer = nil
+	if b.wakeTimer != nil {
+		b.wakeTimer.Stop()
+	}
+	b.wakeTimer, b.wake = nil, time.Time{}
+	b.mu.Unlock()
+	b.runs.Wait()
+}
+
 func (s *Service) directionTreeSessions(d DeviceSessions) {
 	if s.todoRunsOn(d.MachineID) || s.directionSessionsOn(context.Background(), d.MachineID, d.Sessions) {
 		s.directionTreeSoon()
@@ -548,7 +577,7 @@ func (s *Service) directionTreeWake(ctx context.Context, now time.Time) (directi
 	}
 	var privacyIDs []string
 	for _, task := range tb.todos {
-		privacyIDs = append(privacyIDs, task.Origin, task.ConversationID)
+		privacyIDs = append(privacyIDs, fleetinventory.TaskPrivacyIDs(task.Origin, task.ConversationID, task.Agents, func(a TodoAgent) string { return a.SessionID })...)
 	}
 	for key := range tb.sessions {
 		privacyIDs = append(privacyIDs, key[1])
@@ -561,15 +590,58 @@ func (s *Service) directionTreeWake(ctx context.Context, now time.Time) (directi
 			}
 		}
 	}
+	if snap := s.todoIndexSnapshot(); snap.HasClosedAgentIndex() {
+		var closedIDs map[string]bool
+		noteSess := func(sid string) bool {
+			for _, cid := range snap.ClosedTodosForSession(sid) {
+				if _, inTree := tb.todos[cid]; !inTree {
+					if closedIDs == nil {
+						closedIDs = map[string]bool{}
+					}
+					closedIDs[cid] = true
+				}
+			}
+			return false
+		}
+		visitTreeRows(out.Directions, nil, noteSess)
+		visitTreeRows(out.Conversations, nil, noteSess)
+		if len(closedIDs) > 0 {
+			s.todos.mu.RLock()
+			closedIDs = fleetinventory.ExpandDirectionTreeIDs(slices.Collect(maps.Keys(closedIDs)), func(id string, add func(string)) {
+				t := s.todos.todos[id]
+				if t == nil || t.Supervision == nil {
+					return
+				}
+				if m, sid, ok := parseLeaderRef(t.Supervision.Supervisor); ok {
+					for _, lid := range snap.LeaderTodos(s.canonical(m), sid) {
+						add(lid)
+					}
+				}
+			})
+			for cid := range closedIDs {
+				if ct := s.todos.todos[cid]; ct != nil {
+					cp := copyTodoLocked(ct)
+					privacyIDs = append(privacyIDs, fleetinventory.TaskPrivacyIDs(cp.Origin, cp.ConversationID, cp.Agents, func(a TodoAgent) string { return a.SessionID })...)
+					if _, inTree := tb.todos[cid]; !inTree {
+						tb.index(listedTodo{Todo: cp})
+					}
+				}
+			}
+			s.todos.mu.RUnlock()
+		}
+	}
 	spaces := s.conversationSpaces(ctx, privacyIDs)
-	for id, task := range tb.todos {
+	markHidden := func(id string, task Todo) {
 		space := spaces[cmp.Or(task.ConversationID, task.Origin)].space
-		if hiddenSessions[tb.taskOwner(task.Todo)] || s.privateSupervisor(ctx, space) {
+		if hiddenSessions[tb.taskOwner(task)] || s.privateSupervisor(ctx, space) {
 			hiddenTasks[id] = true
 			for _, agent := range task.Agents {
 				hiddenSessions[agent.SessionID] = true
 			}
 		}
+	}
+	for id, task := range tb.todos {
+		markHidden(id, task.Todo)
 	}
 	hidden := func(id string) bool {
 		if hiddenSessions[id] {
@@ -583,18 +655,25 @@ func (s *Service) directionTreeWake(ctx context.Context, now time.Time) (directi
 		return s.privateSupervisor(ctx, space.space)
 	}
 	userCheck := func(id string) bool { return isUserCheck(tb.todos[id]) }
-	out.Directions, err = supervisionstore.RedactLegacyGroups(out.Directions, hiddenTasks, hidden, userCheck)
-	if err == nil {
-		out.Conversations, err = supervisionstore.RedactLegacyGroups(out.Conversations, hiddenTasks, hidden, userCheck)
+	redactErr, redacted := error(nil), false
+	if visitTreeRows(out.Directions, hiddenTasks, hidden) {
+		out.Directions, redactErr = supervisionstore.RedactLegacyGroups(out.Directions, hiddenTasks, hidden, userCheck)
+		redacted = true
 	}
-	if err != nil || readErr != nil {
+	if redactErr == nil && visitTreeRows(out.Conversations, hiddenTasks, hidden) {
+		out.Conversations, redactErr = supervisionstore.RedactLegacyGroups(out.Conversations, hiddenTasks, hidden, userCheck)
+		redacted = true
+	}
+	if redactErr != nil || readErr != nil {
 		out.Directions, out.Conversations = []treeDirection{}, nil
 		tb.result.partial = true
 	}
-	for _, rows := range [][]treeDirection{out.Directions, out.Conversations} {
-		for i := range rows {
-			for j := range rows[i].Tasks {
-				rows[i].Tasks[j].last = tb.placed[rows[i].Tasks[j].ID].Last
+	if redacted {
+		for _, rows := range [][]treeDirection{out.Directions, out.Conversations} {
+			for i := range rows {
+				for j := range rows[i].Tasks {
+					rows[i].Tasks[j].last = tb.placed[rows[i].Tasks[j].ID].Last
+				}
 			}
 		}
 	}
@@ -666,7 +745,12 @@ func (s *Service) directionTreeParts(ctx context.Context, now time.Time) (*treeB
 	projects := s.directionProjects(ctx)
 	projectNames, namesOK := s.projectNames(ctx, projects...)
 	leads, names := s.currentLeadersNamed(ctx, cfg, projectNames, namesOK)
-	all := s.treeTodos()
+	all := s.directionTreeTodos()
+	// Resolve attribution before a hot window drops history needed for umbrella inference.
+	effectiveDirs := s.directionOwners(all).resolveEffectiveDirections(all, s.todoDirectionLabels(ctx, cfg))
+	if cutoff := todolist.FromContext(ctx); !cutoff.IsZero() {
+		all, _, _ = todolist.Select(all, cutoff, func(row listedTodo) todolist.Meta { return hotTodoMeta(&row.Todo) })
+	}
 	reviewErr := s.listDecisionReviews(ctx, all)
 	if reviewErr != nil {
 		s.logf("direction tree decision reviews: %v", reviewErr)
@@ -707,7 +791,7 @@ func (s *Service) directionTreeParts(ctx context.Context, now time.Time) (*treeB
 	tb := newTreeBuild(s, cfg.Main, leads, all, lists, cards, heldOnly, reached, now, loc, cfg, states)
 	tb.result = directionTreeResult{projects: projects, names: projectNames, namesOK: namesOK,
 		partial: !settingsOK || leadersErr != nil || reviewErr != nil || stateErr != nil}
-	tb.effectiveDirs = tb.resolveEffectiveDirections(all, s.todoDirectionLabels(ctx, cfg))
+	tb.effectiveDirs = effectiveDirs
 	return tb, cfg, names
 }
 
@@ -754,21 +838,137 @@ func (tb *treeBuild) treeDeadlines() {
 	tb.s.titles.mu.Unlock()
 }
 
+func visitTreeAgents(agents []treeAgent, fn func(string) bool) bool {
+	for _, a := range agents {
+		if fn(a.SessionID) || visitTreeAgents(a.Children, fn) {
+			return true
+		}
+	}
+	return false
+}
+
+func visitTreeRows(rows []treeDirection, hiddenTasks map[string]bool, fn func(string) bool) bool {
+	for _, row := range rows {
+		if fn(row.ID) {
+			return true
+		}
+		for _, task := range row.Tasks {
+			if hiddenTasks[task.ID] || visitTreeAgents(task.Agents, fn) {
+				return true
+			}
+		}
+		for _, sess := range row.Sessions {
+			if fn(sess.SessionID) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// directionTreeTodos returns the open/failed to-dos and the closed closure that can affect their tree placement.
+func (s *Service) directionTreeTodos() []listedTodo {
+	s.todos.mu.RLock()
+	curGen := s.todos.gen.Load()
+	if curGen == 0 {
+		s.todos.mu.RUnlock()
+		return s.treeTodos()
+	}
+	snap := s.todos.indexCache.SnapshotLocked(curGen, s.buildTodoIndexSnapshotLocked)
+	selected := fleetinventory.ExpandDirectionTreeIDs(snap.OpenOrFailedIDs(), func(id string, add func(string)) {
+		t := s.todos.todos[id]
+		if t == nil {
+			return
+		}
+		if t.PartOf != "" && s.todos.todos[t.PartOf] != nil {
+			add(t.PartOf)
+		}
+		for child := range s.todos.childrenByTodo[id] {
+			add(child)
+		}
+		if t.Supervision != nil {
+			if m, sid, ok := parseLeaderRef(t.Supervision.Supervisor); ok {
+				for _, lid := range snap.LeaderTodos(s.canonical(m), sid) {
+					add(lid)
+				}
+			}
+		}
+		if t.StartError != "" && !t.Cancelled() {
+			s.todos.collectRelatedLocked(t, func(rel *Todo) { add(rel.ID) })
+		}
+		if hasParkInteractionLink(t.Supervision) {
+			for _, a := range t.Agents {
+				if a.DismissedAt == nil && a.StartError == "" {
+					for _, oid := range snap.ClosedTodosForSession(a.SessionID) {
+						add(oid)
+					}
+				}
+			}
+		}
+	})
+	return s.copyTreeTodosLocked(selected)
+}
+
 // treeTodos are every to-do as the tree reads them, by id.
 func (s *Service) treeTodos() []listedTodo {
 	s.todos.mu.RLock()
-	all := make([]listedTodo, 0, len(s.todos.todos))
-	for _, t := range s.todos.todos {
+	return s.copyTreeTodosLocked(nil)
+}
+
+func (s *Service) copyTreeTodosLocked(selected map[string]bool) []listedTodo {
+	n := len(s.todos.todos)
+	if selected != nil {
+		n = len(selected)
+	}
+	all := make([]listedTodo, 0, n)
+	add := func(t *Todo) {
+		if t == nil {
+			return
+		}
 		raw := copyTodoLocked(t)
 		shown := formatOwnedTodo(raw)
-		// formatTodo uses "review" for older clients' cancellation labels. Keep the stored marker in this internal
-		// projection so the single-direction read can distinguish cancellation from ordinary completion.
 		shown.DoneBy = raw.DoneBy
 		all = append(all, listedTodo{Todo: shown})
+	}
+	if selected == nil {
+		for _, t := range s.todos.todos {
+			add(t)
+		}
+	} else {
+		for id := range selected {
+			add(s.todos.todos[id])
+		}
 	}
 	s.todos.mu.RUnlock()
 	slices.SortFunc(all, func(a, b listedTodo) int { return cmp.Compare(a.ID, b.ID) })
 	return all
+}
+
+func hotTodoMeta(t *Todo) todolist.Meta {
+	m := todolist.NewMeta(t.ID, !t.closedForGood(), t.DoneAt, t.After)
+	parent := func(id string) {
+		if id != "" {
+			m.AddParent(id)
+		}
+	}
+	parent(t.PartOf)
+	parent(t.SplitFrom)
+	parent(t.MergedInto)
+	parent(t.CoveredBy)
+	if sup := t.Supervision; sup != nil {
+		if _, session, ok := parseLeaderRef(sup.Supervisor); ok {
+			m.RequireLeader(session)
+		} else {
+			parent(sup.Supervisor)
+		}
+	}
+	for _, agent := range t.Agents {
+		parent(agent.Via)
+		if agent.Source == sourceLeader && agent.SessionID != "" {
+			m.ProvideLeader(agent.SessionID)
+		}
+	}
+	return m
 }
 
 // directionOwners indexes the to-dos and their task-leader Agents for attribution. It asks no computer.

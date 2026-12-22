@@ -84,3 +84,113 @@ test "saved prompt places only fill the active conversation's draft" {
     tap("chat-main-1")
     expect(state("draft") == "Review the plan.")
 }
+
+test "role pipeline dock stays hidden when collaboration_roles is off" {
+    handle("appear")
+    advance(50)
+    expect(!element("pipeline-dock").exists)
+    expect(!element("pipeline-dock-capsule").exists)
+}
+
+test "role pipeline dock collapses by default and expands to stage rail" {
+    handle("appear")
+    advance(50)
+    set(
+        collaborationRoles: true,
+        todos: [
+            [
+                "id": "p1",
+                "title": "Fix weak-network login crash",
+                "origin": "main-1",
+                "role_pipeline": [
+                    "state": "running",
+                    "current": 2,
+                    "total": 3,
+                    "rework_rounds": 0,
+                    "max_rework_rounds": 3,
+                    "stages": [
+                        ["id": "s1", "kind": "investigate", "role": "scout", "done": true],
+                        ["id": "s2", "kind": "implement", "role": "coder", "done": true],
+                        [
+                            "id": "s3",
+                            "kind": "verify",
+                            "role": "verifier",
+                            "current": true,
+                            "verify_seats": [
+                                ["role": "sec", "state": "passed"],
+                                ["role": "perf", "state": "running"]
+                            ]
+                        ]
+                    ]
+                ]
+            ]
+        ]
+    )
+    expect(element("pipeline-dock").exists)
+    expect(element("pipeline-dock-capsule").exists)
+    expect(!element("pipeline-dock-card").exists)
+    tap("pipeline-dock-capsule")
+    expect(element("pipeline-dock-card").exists)
+    expect(element("pipeline-details").exists)
+    // Verify seats present -> hot-swap pills must stay hidden (rules.go:378-380).
+    expect(!element("pipeline-swap-coder").exists)
+    tap("pipeline-collapse")
+    expect(!element("pipeline-dock-card").exists)
+}
+
+test "role pipeline hot-swap sends single @-prefixed request on /tasks without replay" {
+    handle("appear")
+    advance(50)
+    set(
+        collaborationRoles: true,
+        swapRoles: [["role": "reviewer"], ["role": "coder"]],
+        todos: [
+            [
+                "id": "p-swap",
+                "title": "Single stage task",
+                "origin": "main-1",
+                "role_pipeline": [
+                    "state": "running",
+                    "current": 0,
+                    "total": 1,
+                    "stages": [["id": "s1", "kind": "implement", "role": "@coder", "current": true]]
+                ]
+            ]
+        ]
+    )
+    tap("pipeline-dock-capsule")
+    expect(!element("pipeline-swap-coder").exists)
+    expect(element("pipeline-swap-reviewer").exists)
+    tap("pipeline-swap-reviewer")
+    advance(50)
+    expectCall("hub.post", args: ["/api/v1/tasks/p-swap/pipeline/hot-swap", ["role": "@reviewer"]], count: 1)
+}
+
+test "role pipeline dock scopes non-main chats and sorts multi pipelines by urgency" {
+    handle("appear")
+    advance(50)
+    set(
+        collaborationRoles: true,
+        todos: [
+            [
+                "id": "p-run",
+                "title": "Running task",
+                "origin": "main-1",
+                "role_pipeline": ["state": "running", "current": 1, "total": 3, "stages": [["id": "a", "kind": "investigate", "role": "scout", "done": true], ["id": "b", "kind": "implement", "role": "coder", "current": true]]]
+            ],
+            [
+                "id": "p-rework",
+                "title": "Rework task",
+                "effective_direction_id": "main-2",
+                "role_pipeline": ["state": "rework", "current": 1, "total": 3, "rework_rounds": 1, "max_rework_rounds": 3, "stages": [["id": "a", "kind": "investigate", "role": "scout", "done": true], ["id": "b", "kind": "implement", "role": "coder", "current": true]]]
+            ]
+        ]
+    )
+    tap("pipeline-dock-capsule")
+    expect(element("pipeline-row-p-rework").exists)
+    expect(element("pipeline-row-p-run").exists)
+    tap("chat-main-2")
+    advance(50)
+    expect(count(state("todos")) == 2)
+    expect(element("pipeline-dock-capsule").exists)
+}

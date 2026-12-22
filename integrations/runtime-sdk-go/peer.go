@@ -21,6 +21,10 @@ type rpcReply struct {
 	err    error
 }
 
+type runningRequest struct {
+	cancel context.CancelFunc
+}
+
 type peer struct {
 	conn      net.Conn
 	prefix    string
@@ -36,7 +40,7 @@ type peer struct {
 	closed     bool
 	closeErr   error
 	pending    map[string]chan rpcReply
-	running    map[string]context.CancelFunc
+	running    map[string]*runningRequest
 	done       chan struct{}
 	handlersWG sync.WaitGroup
 }
@@ -61,7 +65,7 @@ func newPeer(
 		onRequest: onRequest,
 		onEvent:   onEvent,
 		pending:   make(map[string]chan rpcReply),
-		running:   make(map[string]context.CancelFunc),
+		running:   make(map[string]*runningRequest),
 		done:      make(chan struct{}),
 	}
 	return p
@@ -150,9 +154,10 @@ func (p *peer) startRequest(frame wireFrame) {
 		return
 	}
 	if prev, ok := p.running[frame.ID]; ok {
-		prev()
+		prev.cancel()
 	}
-	p.running[frame.ID] = cancel
+	entry := &runningRequest{cancel: cancel}
+	p.running[frame.ID] = entry
 	p.handlersWG.Add(1)
 	p.mu.Unlock()
 
@@ -160,7 +165,9 @@ func (p *peer) startRequest(frame wireFrame) {
 		defer p.handlersWG.Done()
 		defer func() {
 			p.mu.Lock()
-			delete(p.running, frame.ID)
+			if p.running[frame.ID] == entry {
+				delete(p.running, frame.ID)
+			}
 			p.mu.Unlock()
 			cancel()
 		}()
@@ -191,16 +198,21 @@ func (p *peer) startRequest(frame wireFrame) {
 				reply.Result = raw
 			}
 		}
-		_ = p.writeFrame(reply)
+		if wErr := p.writeFrame(reply); wErr != nil && !errors.Is(wErr, ErrClosed) {
+			_ = p.writeFrame(wireFrame{
+				ID:    frame.ID,
+				Error: NewRPCError(ErrCodeInternal, wErr.Error(), nil),
+			})
+		}
 	}()
 }
 
 func (p *peer) cancelRunning(id string) {
 	p.mu.Lock()
-	cancel := p.running[id]
+	entry := p.running[id]
 	p.mu.Unlock()
-	if cancel != nil {
-		cancel()
+	if entry != nil {
+		entry.cancel()
 	}
 }
 
@@ -246,8 +258,7 @@ func (p *peer) call(ctx context.Context, method string, params any, result any) 
 		p.mu.Lock()
 		delete(p.pending, id)
 		p.mu.Unlock()
-		p.close(err)
-		return ErrClosed
+		return err
 	}
 
 	select {
@@ -326,13 +337,13 @@ func (p *peer) close(cause error) {
 	pending := p.pending
 	p.pending = make(map[string]chan rpcReply)
 	running := p.running
-	p.running = make(map[string]context.CancelFunc)
+	p.running = make(map[string]*runningRequest)
 	p.mu.Unlock()
 
 	_ = p.conn.Close()
 
-	for _, cancel := range running {
-		cancel()
+	for _, entry := range running {
+		entry.cancel()
 	}
 	for _, ch := range pending {
 		ch <- rpcReply{err: ErrClosed}

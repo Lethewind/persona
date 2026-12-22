@@ -12,7 +12,7 @@ import tempfile
 import uuid
 
 from android_apk_atomic import digest_file
-from publish_android_apk import parse_signer_certificate, tool
+from publish_android_apk import find_sdk_tool, parse_signer_certificate, tool
 
 HEX_SHA256 = r"[0-9a-f]{64}"
 
@@ -70,10 +70,9 @@ def validate_request(request, config):
 
 def sdk_tool(config, name):
     if config.get("sdk_dir"):
-        candidates = sorted(Path(config["sdk_dir"]).expanduser().glob(f"build-tools/*/{name}"), reverse=True)
-        for candidate in candidates:
-            if os.access(candidate, os.X_OK):
-                return str(candidate)
+        found = find_sdk_tool(Path(config["sdk_dir"]).expanduser(), name)
+        if found:
+            return found
         raise ValueError(f"SDK tool missing: {name}")
     return tool(name)
 

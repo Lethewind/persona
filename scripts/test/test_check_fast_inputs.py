@@ -687,6 +687,148 @@ class CheckFastServerInputsTests(unittest.TestCase):
         self.assertIn("server|build ./internal/assistant", self.go_calls())
         self.assertIn(self.ASSISTANT_INFO_COMPONENTS + " (internal/assistant/kbsent)", out)
 
+    # The node component rule (#33387): the same mechanism for ./internal/node/..., which will hold agentexec and
+    # sessionexec after their move into the node namespace. The root package imports the changed components, so it
+    # is excluded from the importer walk and only has to compile; its tests stay with the PR gate.
+    NODE_BASE = {
+        "server/internal/node/node.go":
+            'package node\n\nimport "example.com/server/internal/node/agyswarm"\n',
+        "server/internal/node/prompts/answer.md": "answer\n",  # embedded by the root: no .go file here
+        "server/internal/node/agyswarm/swarm.go": "package agyswarm\n",
+        "server/internal/node/agyswarm/testdata/case.json": "{}\n",
+        "server/internal/node/mcpcatalog/catalog.go": "package mcpcatalog\n",
+        # A direct non-test importer and one that imports it in turn.
+        "server/internal/node/swarmuser/user.go":
+            'package swarmuser\n\nimport "example.com/server/internal/node/agyswarm"\n',
+        "server/internal/node/swarmconsumer/consumer.go":
+            'package swarmconsumer\n\nimport "example.com/server/internal/node/swarmuser"\n',
+        # A test-only importer runs, but what imports it is not reached through it.
+        "server/internal/node/swarmtestonly/link_test.go":
+            'package swarmtestonly\n\nimport "example.com/server/internal/node/agyswarm"\n',
+        "server/internal/node/swarmtestonly/swarmtestonly.go": "package swarmtestonly\n",
+        "server/internal/node/aftertestonly/after.go":
+            'package aftertestonly\n\nimport "example.com/server/internal/node/swarmtestonly"\n',
+        # A node package reached through an importer outside internal/node; the outside package itself is not tested.
+        "server/internal/bridge/bridge.go":
+            'package bridge\n\nimport "example.com/server/internal/node/agyswarm"\n',
+        "server/internal/node/viabridge/via.go":
+            'package viabridge\n\nimport "example.com/server/internal/bridge"\n',
+        # Not importers: a comment and a directory go leaves out.
+        "server/internal/node/ignored/ignored.go":
+            'package ignored\n\n// Like "example.com/server/internal/node/agyswarm".\n',
+        "server/internal/node/testdata/planted/planted.go":
+            'package planted\n\nimport "example.com/server/internal/node/agyswarm"\n',
+        "server/internal/hub/hub.go": "package hub\n",
+        # A root package test that reads a fixture.
+        "server/internal/node/root_read_test.go":
+            'package node\n\nconst cases = "spec/fixtures/node-case"\n',
+        "spec/fixtures/node-case/a.json": "{}\n",
+    }
+    NODE_INFO_COMPONENTS = ("INFO  node: every changed server/ and sdk/go/ path is in a component package "
+                            "under internal/node")
+
+    def node_repo(self):
+        for path, text in self.NODE_BASE.items():
+            self.write(path, text)
+        self.git("add", "-A")
+        self.git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "node")
+        self.git("tag", "-f", "base")
+
+    def node_packages(self, packages):
+        return [package for package in packages if package.startswith("./internal/node")]
+
+    def test_a_node_component_change_runs_the_affected_subtree_and_builds_the_root(self):
+        self.node_repo()
+        for changed, text in (("server/internal/node/agyswarm/swarm.go",
+                               "package agyswarm\n\n// changed\n"),
+                              ("server/internal/node/agyswarm/testdata/case.json",
+                               '{"changed": true}\n')):  # testdata is its package's
+            with self.subTest(changed=changed):
+                self.git("checkout", "-q", "--", ".")
+                self.git("clean", "-fdq", "--", "server")
+                self.go_log.unlink(missing_ok=True)
+                self.write(changed, text)
+                out, packages = self.check_fast()
+                self.assertIn("./internal/node/agyswarm/...", self.node_packages(packages), out)
+                self.assertNotIn("./internal/node/...", self.node_packages(packages), out)
+                self.assertNotIn("./internal/node", self.node_packages(packages), out)
+                self.assertIn("PASS     server go build ./internal/node", out)
+                self.assertIn("server|build ./internal/node", self.go_calls())
+                self.assertNotIn("server|build ./internal/assistant", self.go_calls())
+                # The repo-wide guards stay; the node root is not one of the guard packages compiled by name.
+                self.assertEqual(1, len(self.guard_run_call()), out)
+                self.assertTrue(self.guard_run_call()[0].endswith(" " + GUARD_RUN_PACKAGES), out)
+                self.assertIn(self.NODE_INFO_COMPONENTS + " (internal/node/agyswarm)", out)
+                self.assertIn("left to the PR gate (scripts/ci/affected.sh) and CI on main", out)
+
+    def test_a_node_root_change_runs_the_whole_node_subtree(self):
+        self.node_repo()
+        for changed, text in (("server/internal/node/node.go", "package node\n\n// changed\n"),
+                              ("server/internal/node/prompts/answer.md", "changed\n")):
+            with self.subTest(changed=changed):
+                self.git("checkout", "-q", "--", ".")
+                self.git("clean", "-fdq", "--", "server")
+                self.go_log.unlink(missing_ok=True)
+                self.write(changed, text)
+                out, packages = self.check_fast()
+                self.assertEqual(["./internal/node/..."], self.node_packages(packages), out)
+                self.assertNotIn("server|build ./internal/node", self.go_calls())
+                self.assertTrue(self.guard_run_call()[0].endswith(" " + GUARD_RUN_PACKAGES), out)
+                self.assertIn("INFO  node: %s is in the root package, so go test ./internal/node/... runs whole"
+                              % changed, out)
+
+    def test_a_node_root_test_reading_a_changed_input_runs_the_whole_node_subtree(self):
+        self.node_repo()
+        self.write("server/internal/node/agyswarm/swarm.go", "package agyswarm\n\n// changed\n")
+        self.write("spec/fixtures/node-case/a.json", '{"changed": true}\n')
+        out, packages = self.check_fast()
+        self.assertEqual(["./internal/node/..."], self.node_packages(packages), out)
+        self.assertIn("INFO  node: a test of the root package reads a changed file", out)
+
+    def test_a_node_component_and_another_server_or_sdk_path_run_the_whole_node_subtree(self):
+        self.node_repo()
+        for other in ("server/internal/hub/hub.go", "server/go.mod", "sdk/go/x.go"):
+            with self.subTest(other=other):
+                self.git("checkout", "-q", "--", ".")
+                self.git("clean", "-fdq", "--", "server", "sdk")
+                self.go_log.unlink(missing_ok=True)
+                self.write("server/internal/node/agyswarm/swarm.go", "package agyswarm\n\n// changed\n")
+                self.write(other, "package hub\n\n// changed\n" if other == "server/internal/hub/hub.go" else
+                           ("package x\n" if other.endswith(".go") else "module example.com/server\n\n// x\n"))
+                out, packages = self.check_fast()
+                self.assertEqual(["./internal/node/..."], self.node_packages(packages), out)
+                self.assertNotIn("server|build ./internal/node", self.go_calls())
+                self.assertTrue(self.guard_run_call()[0].endswith(" " + GUARD_RUN_PACKAGES), out)
+                self.assertIn("INFO  node: %s changes too, outside internal/node" % other, out)
+                if other == "server/internal/hub/hub.go":
+                    self.assertIn("./internal/hub/...", packages, out)
+
+    def test_node_importers_are_followed_transitively_but_only_inside_the_root(self):
+        self.node_repo()
+        self.write("server/internal/node/agyswarm/swarm.go", "package agyswarm\n\n// changed\n")
+        out, packages = self.check_fast()
+        self.assertEqual([
+            "./internal/node/agyswarm/...",
+            "./internal/node/swarmconsumer/...",
+            "./internal/node/swarmtestonly/...",
+            "./internal/node/swarmuser/...",
+            "./internal/node/viabridge/...",
+        ], self.node_packages(packages), out)
+        self.assertNotIn("./internal/node/aftertestonly/...", packages, out)  # reached through a test-only edge
+        self.assertNotIn("./internal/bridge/...", packages, out)  # outside the root: the PR gate's packages
+        self.assertNotIn("./internal/node/mcpcatalog/...", packages, out)
+        self.assertNotIn("./internal/node/ignored/...", packages, out)
+        self.assertNotIn("./internal/node/testdata/planted/...", packages, out)
+
+    def test_a_non_node_change_does_not_trigger_the_node_rule(self):
+        self.node_repo()
+        self.write("server/internal/hub/hub.go", "package hub\n\n// changed\n")
+        out, packages = self.check_fast()
+        self.assertEqual(["./internal/hub/..."],
+                         [package for package in packages if package.startswith("./internal/hub/")], out)
+        self.assertNotIn("INFO  node:", out)
+        self.assertNotIn("server|build ./internal/node", self.go_calls())
+
     def go_flags_of_each_call(self):
         """Run check-fast with the real GOFLAGS helper on a change to one server package, a top-level server/ file and
         sdk/go; return its go test calls in server/ and its other go calls (vet, build, sdk/go's go test), each as

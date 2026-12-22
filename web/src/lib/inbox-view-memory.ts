@@ -41,6 +41,7 @@ export interface InboxViewMemory {
   chainOpen(itemKey: string): boolean;
   setChainOpen(itemKey: string, open: boolean): void;
   originalOpen(itemKey: string): boolean;
+  originalOpenState?(itemKey: string): boolean | undefined;
   setOriginalOpen(itemKey: string, open: boolean): void;
   /** Attach the view to the entry now current, carrying the view forward on an in-Inbox navigation. */
   attach(): void;
@@ -147,7 +148,11 @@ class ViewMemory implements InboxViewMemory {
   }
 
   originalOpen(itemKey: string): boolean {
-    return this.state.original?.item === itemKey && this.state.original.open;
+    return this.originalOpenState(itemKey) === true;
+  }
+
+  originalOpenState(itemKey: string): boolean | undefined {
+    return this.state.original?.item === itemKey ? this.state.original.open : undefined;
   }
 
   setOriginalOpen(itemKey: string, open: boolean): void {

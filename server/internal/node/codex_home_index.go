@@ -611,7 +611,8 @@ func (i *codexHomeIndex) probeWithFailure(home string, deadline time.Time, fn fu
 // A home which is slow to scan retains the identity and context the node last confirmed.
 // Historical display data stays separate from current ownership and operation authority.
 func (n *Node) unavailableCodexRow(s proto.Session) proto.Session {
-	return codexhome.UnavailableRow(s, codexhome.NewRowPorts(
+	var ownerThread remoteThread
+	row := codexhome.UnavailableRow(s, codexhome.NewRowPorts(
 		func(id string) (codexhome.AgentSnapshot, bool) {
 			agent, live := n.agent(id)
 			return codexhome.NewAgentSnapshot(agent.Agent, agent.PaneID, agent.TabID, agent.WorkspaceID, agent.AgentStatus), live
@@ -621,6 +622,7 @@ func (n *Node) unavailableCodexRow(s proto.Session) proto.Session {
 			if err != nil {
 				return codexhome.OwnerSnapshot{}, false
 			}
+			ownerThread = thread
 			edit, sendNow := ownerQueueControls(owner, thread)
 			return codexhome.NewOwnerSnapshot(owner.spec.ID, thread.status, thread.parent, thread.turn,
 				thread.title, thread.cwd, thread.model, thread.effort, thread.joined, edit, sendNow), true
@@ -628,4 +630,7 @@ func (n *Node) unavailableCodexRow(s proto.Session) proto.Session {
 		n.withdrawnQueuedIDs,
 		nativeCodexPaneCapabilities,
 	))
+	row.Plan = s.Plan
+	ownerThread.checklist.apply(&row, time.Time{})
+	return row
 }

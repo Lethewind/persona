@@ -115,5 +115,5 @@ func TaskStateLabel(st string) string {
 		"pr_conflicts": "PR 有冲突", "pr_changes_requested": "PR 待修改", "pr_checks_failed": "PR 检查失败", // i18n-ignore: the model reads these snapshot labels
 		"pr_in_review": "PR 评审中", "pr_checks_pending": "PR 检查中", "pr_waiting_merge": "等合入", // i18n-ignore: the model reads these snapshot labels
 		"parked": "已搁置", "tracking": "跟进中", "seen_open": "做完一轮，用户看过了，还没关（等用户确认完成后勾掉）", // i18n-ignore: the model reads these snapshot labels
-		"cancelled": "已取消", "waiting": "在等（后台命令、子 Agent 或外部条件，hub 会叫醒它，不用管）", "usage_limit": "订阅的用量额度用完了，等额度重置（没做完；重置前发「继续」也会被拒）"}[st] // i18n-ignore: the model reads it
+		"cancelled": "已取消", "starting": "启动中", "waiting": "在等（后台命令、子 Agent 或外部条件，hub 会叫醒它，不用管）", "usage_limit": "订阅的用量额度用完了，等额度重置（没做完；重置前发「继续」也会被拒）"}[st] // i18n-ignore: the model reads it
 }

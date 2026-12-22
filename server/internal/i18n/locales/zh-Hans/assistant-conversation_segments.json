@@ -11,6 +11,7 @@
   "segment_interaction_pending": "请先回答待处理的问题或审批，再清空对话。",
   "segment_background_work": "有后台工作正在运行，或无法确认其状态，暂时无法安全清空。",
   "segment_interrupt_unconfirmed": "无法确认这一轮是否已中断。请刷新对话查看状态。",
+  "agy_turn_running": "Antigravity 正在回复，这时不能改模型或思考强度；等这次回复结束再改。",
   "busy": "对话正在忙，请等当前工作结束后重试。",
   "needs_you": "请先回答待处理的问题或批准请求，再开始新的会话段。",
   "pending_switch": "这个对话正在切换到其他连接。请等切换完成后再试。",

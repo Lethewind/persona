@@ -55,14 +55,11 @@ func ProviderModelNoImageInput(models []proto.ProviderModel, model string) bool 
 	return false
 }
 
-// MessagesEffortForModel applies the provider's declared model capabilities on the Messages API.
-// Three capability states apply when thinking-off is requested:
-//  1. NoEffort == true: omit thinking and output_config.
-//  2. Declared efforts non-empty: Claude models and models whose declared catalog explicitly lists off/none/disabled
-//     preserve "off" (thinking.disabled, or Claude's model-specific fallback); other non-Claude models degrade to the
-//     lowest declared Messages-supported level rather than thinking.disabled.
-//  3. Unknown catalog (unlisted model or empty efforts with !NoEffort): preserve the requested effort so "off" sends
-//     thinking.disabled and relies on the HTTP 400 strip-and-retry cache if a gateway rejects it.
+// MessagesEffortForModel applies the provider's declared model capabilities on the Messages API. Thinking-off is
+// kept unless the catalog says the model takes no thinking level (NoEffort): a declared list of levels never carries
+// off (Claude Code's levels are low..max), so it is no reason to ask for a thinking level instead. The request then
+// sends thinking.disabled, and a gateway that rejects that value for the model gets its lowest declared level
+// (messagesEffortForRequest, Client.messages). An unlisted model or an empty list is unknown and keeps the effort.
 func MessagesEffortForModel(models []proto.ProviderModel, model, effort string) string {
 	effort = strings.TrimSpace(effort)
 	if effort == "" {
@@ -83,10 +80,7 @@ func MessagesEffortForModel(models []proto.ProviderModel, model, effort string) 
 			return effort
 		}
 		if ChatNoThinking(effort) {
-			if MessagesClaudeModel(model) || slices.ContainsFunc(levels, ChatNoThinking) {
-				return effort
-			}
-			return MessagesLowestEffort(levels)
+			return effort
 		}
 		if slices.ContainsFunc(levels, func(v string) bool { return strings.EqualFold(strings.TrimSpace(v), strings.TrimSpace(effort)) }) {
 			return effort

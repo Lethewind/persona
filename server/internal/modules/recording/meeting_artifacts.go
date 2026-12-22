@@ -30,7 +30,7 @@ const (
 // and links, plus later updates) into recording id's ready meeting room, one message per look, right
 // beside roomPhotos. An ask always goes first (the caller's gate and the room's one-ask turn slot).
 // Like photos, an artifact whose sends fail photoSendTries times lets batches proceed and is retried
-// under the same idempotent client_msg_id ("artifact-<n>-v<version>").
+// under the same idempotent client_msg_id ("artifact-<recording_id>-<n>-v<version>").
 func (s *Recordings) roomArtifacts(ctx context.Context, store roomStore, id string, r recordingwire.Recording, now time.Time, queued []recordingwire.RoomArtifact, rd *roomRead) (time.Time, bool) {
 	if len(queued) == 0 {
 		return time.Time{}, false
@@ -54,6 +54,15 @@ func (s *Recordings) roomArtifacts(ctx context.Context, store roomStore, id stri
 	src := &proto.MessageSource{Kind: proto.SourceMeeting, Title: feedMeetingName(r, loc)}
 	lang := string(s.lang(ctx))
 
+	recID := string(r.ID)
+	if canon, ok := recordingwire.RecordingID(recID); ok {
+		recID = canon
+	} else if canon, ok := recordingwire.RecordingID(id); ok {
+		recID = canon
+	} else if recID == "" {
+		recID = strings.ToLower(strings.TrimSpace(id))
+	}
+
 	type artMsg struct {
 		msgID string
 		art   recordingwire.RoomArtifact
@@ -61,7 +70,7 @@ func (s *Recordings) roomArtifacts(ctx context.Context, store roomStore, id stri
 	msgs := make([]artMsg, 0, len(queued))
 	for _, a := range queued {
 		msgs = append(msgs, artMsg{
-			msgID: fmt.Sprintf("artifact-%d-v%d", a.N, a.Version),
+			msgID: fmt.Sprintf("artifact-%s-%d-v%d", recID, a.N, a.Version),
 			art:   a,
 		})
 	}

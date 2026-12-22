@@ -1371,15 +1371,18 @@ func (e *Engine) startRoundtableLocked(ctx context.Context, req collabwire.Start
 func (e *Engine) ConfirmRoundtableAgenda(ctx context.Context, groupID collabwire.GroupID, runID collabwire.GroupRunID, actorID collabwire.ParticipantID, agenda []string) (collabwire.GroupRun, error) {
 	defer e.lock()()
 	var run collabwire.GroupRun
+	var confirmErr error
 	err := e.commitTurnChange(func() error {
-		var err error
-		run, err = e.confirmRoundtableAgendaLocked(ctx, groupID, runID, actorID, agenda)
-		return err
+		run, confirmErr = e.confirmRoundtableAgendaLocked(ctx, groupID, runID, actorID, agenda)
+		if errors.Is(confirmErr, ErrGuardrailTripped) {
+			return nil // the timeout transition itself must be durable
+		}
+		return confirmErr
 	})
 	if err != nil {
 		return collabwire.GroupRun{}, err
 	}
-	return run, nil
+	return run, confirmErr
 }
 
 func (e *Engine) confirmRoundtableAgendaLocked(ctx context.Context, groupID collabwire.GroupID, runID collabwire.GroupRunID, actorID collabwire.ParticipantID, agenda []string) (collabwire.GroupRun, error) {

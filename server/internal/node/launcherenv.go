@@ -12,9 +12,7 @@ import (
 
 var addNoProxy = modelswitch.AddNoProxy
 var anthropicEndpoint = modelswitch.AnthropicEndpoint
-var claudeKnows = modelswitch.ClaudeKnows
 var configuredClaudeRoute = modelswitch.ConfiguredClaudeRoute
-var declaredModelID = modelswitch.DeclaredModelID
 var envClearFor = modelswitch.EnvClearFor
 var envLine = modelswitch.EnvLine
 var envList = modelswitch.EnvList
@@ -30,11 +28,9 @@ var launcherProxyVars = modelswitch.LauncherProxyVars
 var legacyEnvClear = modelswitch.LegacyEnvClear
 var managedBaseURL = modelswitch.ManagedBaseURL
 
-const markedWindow = modelswitch.MarkedWindow
+const maxOutputEnv = modelswitch.MaxOutputEnv
 
 var matchesManagedDefault = modelswitch.MatchesManagedDefault
-
-const maxOutputEnv = modelswitch.MaxOutputEnv
 
 var mergeNoProxy = modelswitch.MergeNoProxy
 var mergesNoProxy = modelswitch.MergesNoProxy
@@ -44,14 +40,12 @@ var noEffortModels = modelswitch.NoEffortModels
 const oneMillionSuffix = modelswitch.OneMillionSuffix
 
 var otherSpelling = modelswitch.OtherSpelling
-var outputLimit = modelswitch.OutputLimit
 var outputLimits = modelswitch.OutputLimits
 
 const outputMarkEnv = modelswitch.OutputMarkEnv
 
 var outputTokens = modelswitch.OutputTokens
 
-var perStartEnv = modelswitch.PerStartEnv
 var pinnedEnv = modelswitch.PinnedEnv
 var planTier = modelswitch.PlanTier
 var providerAliasModel = modelswitch.ProviderAliasModel
@@ -62,8 +56,6 @@ var providerModelArg = modelswitch.ProviderModelArg
 var providerShaped = modelswitch.ProviderShaped
 var proxyEnvClear = modelswitch.ProxyEnvClear
 
-const refusalFallbackModels = modelswitch.RefusalFallbackModels
-
 var resolveTierFor = modelswitch.ResolveTierFor
 var sdkModel = modelswitch.SdkModel
 var sessionModel = modelswitch.SessionModel
@@ -73,7 +65,6 @@ var sessionOutput = modelswitch.SessionOutput
 const standardWindow = modelswitch.StandardWindow
 
 var tierModelVars = modelswitch.TierModelVars
-var unknownModelOutputCap = modelswitch.UnknownModelOutputCap
 var unpinnedOutput = modelswitch.UnpinnedOutput
 var withInheritedNoProxy = modelswitch.WithInheritedNoProxy
 var withMarkerFor = modelswitch.WithMarkerFor

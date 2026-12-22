@@ -86,30 +86,24 @@ func (k *KBDoc) requireDomain(id kbdoc.DomainID) (string, *Recording, error) {
 	return rid, r, nil
 }
 
-// requireSelectiveDomain is the lightweight resolution for the single-file
-// ReadPart/ReadBook paths. It applies the same id and tombstone checks as
-// requireDomain and confirms the domain by its meta.json (journal-aware), but it
-// never loads meeting.json: a selective read touches meta plus the one requested
-// file, not the meeting book or any other book/asset manifest. The revision is
-// the core record revision ReadSnapshot puts on a non-meeting part.
-func (k *KBDoc) requireSelectiveDomain(id kbdoc.DomainID) (string, *Recording, error) {
-	rid, err := k.domainID(id)
+// readSelectiveMetaLocked confirms rid is an existing domain by reading its
+// meta.json (journal-aware) under an already-held recFilesMu read lock, never
+// loading meeting.json or any other book/asset manifest. ReadPart and ReadBook
+// call this inside the same recFilesMu.RLock as their file read so domain
+// metadata, revision, and file content come from one point-in-time snapshot.
+func (k *KBDoc) readSelectiveMetaLocked(rid string) (*Recording, []byte, error) {
+	metaRaw, err := k.e.Store.recordingReadLocked(rid, "meta.json")
 	if err != nil {
-		return "", nil, err
+		return nil, nil, kbdocStoreError(err)
 	}
-	st := k.e.Store
-	if _, gone := st.tombstones()[rid]; gone {
-		return rid, nil, kbdocNotFound("domain_id", "domain was deleted")
+	if metaRaw == nil {
+		return nil, nil, kbdocNotFound("domain_id", "no such domain")
 	}
 	var r Recording
-	found, err := st.readEntityJSON(KindRecording, rid, &r)
-	if err != nil {
-		return rid, nil, kbdocStoreError(err)
+	if err := json.Unmarshal(metaRaw, &r); err != nil {
+		return nil, nil, kbdocNotFound("domain_id", "no such domain")
 	}
-	if !found {
-		return rid, nil, kbdocNotFound("domain_id", "no such domain")
-	}
-	return rid, &r, nil
+	return &r, metaRaw, nil
 }
 
 // --- CommitDomain -----------------------------------------------------------
@@ -705,13 +699,24 @@ func (k *KBDoc) replaceMeetingLocked(rid string, raw []byte, expectRev int64) (i
 	if _, gone := st.tombstones()[rid]; gone {
 		return 0, nil, kbdocNotFound("domain_id", "domain was deleted")
 	}
-	r, ok := st.Recording(rid)
-	if !ok {
+	// Read raw disk meta.json and meeting.json rather than Store.Recording so a
+	// multi-step CommitDomain sees its own just-created domain and earlier meeting
+	// patches while .kbdoc-commit-undo.json shields external readers.
+	st.recFilesMu.RLock()
+	metaRaw, metaErr := os.ReadFile(st.path(KindRecording, rid, "meta.json"))
+	var rec Recording
+	if metaErr != nil || json.Unmarshal(metaRaw, &rec) != nil {
+		st.recFilesMu.RUnlock()
 		return 0, nil, kbdocNotFound("domain_id", "no such domain")
 	}
+	conv, merr := st.readMeeting(rid)
+	st.recFilesMu.RUnlock()
+	if merr != nil {
+		conv = &Meeting{Room: &MeetingRoom{State: RoomNone}}
+	}
 	var before Meeting
-	if r.Conv != nil {
-		before = r.Conv.Clone()
+	if conv != nil {
+		before = conv.Clone()
 	}
 	current := meetingBookRevision(before)
 	m, newRev, parts, changed, err := planMeetingReplacement(before, incoming, expectRev)
@@ -1233,13 +1238,31 @@ func (k *KBDoc) ReadPart(ctx context.Context, id kbdoc.DomainID, kind kbdoc.DocK
 	if !validKBDocKind(kind) {
 		return kbdoc.DocPart{}, kbdocInvalid("kind", "unknown document kind")
 	}
-	rid, r, err := k.requireSelectiveDomain(id)
+	rid, err := k.domainID(id)
 	if err != nil {
 		return kbdoc.DocPart{}, err
 	}
-	raw, err := k.e.Store.recordingRead(rid, kbdocDocFile[kind])
+	st := k.e.Store
+	if _, gone := st.tombstones()[rid]; gone {
+		return kbdoc.DocPart{}, kbdocNotFound("domain_id", "domain was deleted")
+	}
+	if st.recordingReadWait != nil {
+		st.recordingReadWait()
+	}
+	st.recFilesMu.RLock()
+	defer st.recFilesMu.RUnlock()
+	r, metaRaw, err := k.readSelectiveMetaLocked(rid)
 	if err != nil {
-		return kbdoc.DocPart{}, kbdocStoreError(err)
+		return kbdoc.DocPart{}, err
+	}
+	var raw []byte
+	if kind == kbdoc.DocMeta {
+		raw = metaRaw
+	} else {
+		raw, err = st.recordingReadLocked(rid, kbdocDocFile[kind])
+		if err != nil {
+			return kbdoc.DocPart{}, kbdocStoreError(err)
+		}
 	}
 	if raw == nil {
 		return kbdoc.DocPart{}, kbdocNotFound("part", fmt.Sprintf("%s part does not exist", kind))
@@ -1261,13 +1284,22 @@ func (k *KBDoc) ReadBook(ctx context.Context, id kbdoc.DomainID, book kbdoc.Book
 	if !validKBDocBook(book) {
 		return kbdoc.BookPatch{}, kbdocInvalid("book", "must be one of photos, artifacts or meeting")
 	}
-	rid, _, err := k.requireSelectiveDomain(id)
+	rid, err := k.domainID(id)
 	if err != nil {
 		return kbdoc.BookPatch{}, err
 	}
 	st := k.e.Store
+	if _, gone := st.tombstones()[rid]; gone {
+		return kbdoc.BookPatch{}, kbdocNotFound("domain_id", "domain was deleted")
+	}
+	if st.recordingReadWait != nil {
+		st.recordingReadWait()
+	}
 	st.recFilesMu.RLock()
 	defer st.recFilesMu.RUnlock()
+	if _, _, err := k.readSelectiveMetaLocked(rid); err != nil {
+		return kbdoc.BookPatch{}, err
+	}
 	patch, err := k.readBookLocked(rid, book)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -1347,9 +1379,12 @@ func (k *KBDoc) readBookLocked(rid string, book kbdoc.BookName) (kbdoc.BookPatch
 	default:
 		return kbdoc.BookPatch{}, kbdocInvalid("book", "must be one of photos, artifacts or meeting")
 	}
-	raw, err := os.ReadFile(st.path(KindRecording, rid, name))
+	raw, err := st.recordingReadLocked(rid, name)
 	if err != nil {
 		return kbdoc.BookPatch{}, err
+	}
+	if raw == nil {
+		return kbdoc.BookPatch{}, os.ErrNotExist
 	}
 	patch := kbdoc.BookPatch{Book: book, Data: raw}
 	switch book {

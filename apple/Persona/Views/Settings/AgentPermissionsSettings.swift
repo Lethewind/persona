@@ -726,12 +726,42 @@ struct AgentPermissionsSections: View {
     }
 }
 
+/// The permission editor sheets' way out (#36132): the shared ✕ at the leading corner. With a changed choice it asks
+/// before dropping it, as `sheetCancel` does on a Mac, and the sheet can't be swiped away meanwhile; Save stays as is.
+private struct PermissionEditorClose: ViewModifier {
+    var unsaved: Bool
+    var saving: Bool
+    @Environment(\.dismiss) private var dismiss
+    @State private var asking = false
+
+    func body(content: Content) -> some View {
+        content
+            .toolbar {
+                SheetClose(disabled: saving) {
+                    if unsaved { asking = true } else { dismiss() }
+                }
+            }
+            .interactiveDismissDisabled(unsaved || saving)
+            .accessibleConfirmationDialog("Discard Unsaved Changes?", isPresented: $asking, titleVisibility: .visible, hasCancel: true) {
+                Button("Discard Changes", role: .destructive) { dismiss() }
+                Button("Keep Editing", role: .cancel) {}
+            } message: {
+                Text("If you close it, the changes you made won't be saved.")
+            }
+    }
+}
+
+private extension View {
+    func permissionEditorClose(unsaved: Bool, saving: Bool) -> some View {
+        modifier(PermissionEditorClose(unsaved: unsaved, saving: saving))
+    }
+}
+
 private struct PurposePermissionEditorSheet: View {
     var purpose: ModelPurpose
     var options: [SessionModes.Option]
     var saving: Bool
     var onSave: (String?) async -> Void
-    @Environment(\.dismiss) private var dismiss
     @State private var draft = ""
     @State private var initialized = false
 
@@ -754,10 +784,8 @@ private struct PurposePermissionEditorSheet: View {
             }
             .navigationTitle(purpose.name)
             .navigationBarTitleDisplayMode(.inline)
+            .permissionEditorClose(unsaved: initialized && draft != (purpose.override.permissionMode ?? ""), saving: saving)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }.disabled(saving)
-                }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") {
                         Task { await onSave(draft.isEmpty ? nil : draft) }
@@ -779,7 +807,6 @@ private struct RolePermissionEditorSheet: View {
     var options: [SessionModes.Option]
     var saving: Bool
     var onSave: (String?) async -> Void
-    @Environment(\.dismiss) private var dismiss
     @State private var draft = ""
     @State private var initialized = false
 
@@ -809,10 +836,8 @@ private struct RolePermissionEditorSheet: View {
             }
             .navigationTitle(name)
             .navigationBarTitleDisplayMode(.inline)
+            .permissionEditorClose(unsaved: initialized && draft != row.currentMode, saving: saving)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }.disabled(saving)
-                }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") {
                         Task { await onSave(draft.isEmpty ? nil : draft) }

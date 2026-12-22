@@ -97,7 +97,9 @@ export function listedAgents(rows: Session[], cards: readonly Interaction[] = []
     }
     sessions = rows.map((s) => resolved.get(s) ?? s);
   }
-  return foldRows(directoryVisible(sessions)).filter((s) => !s.assistant && !s.archived);
+  const ordinary = foldRows(directoryVisible(sessions)).filter((s) => !s.assistant && !s.archived);
+  const moved = sessions.filter((s) => Boolean(s.assistant && s.listed_in_agents && !s.archived && !s.hidden_by_directory));
+  return moved.length ? [...ordinary, ...moved] : ordinary;
 }
 
 /** The agents the lists show and count: without the child sessions folded under one of them, each parent in its folded
@@ -395,7 +397,7 @@ export function boundedCounts(counts: Pick<ListCounts, "state" | "background_wai
 /** `badge` without `open`, the agent on screen: it says it is waiting itself, so a count of only it would tell nothing.
  *  `quietCounted`: `badge` is the hub's own count, which has quiet agents in it. `held`: open agent was excluded for grading. */
 export function othersWaiting(badge: number, open: Session | undefined, quietCounted = false, held = false): number {
-  return Math.max(0, badge - (open && !open.assistant && !open.hidden_by_directory && (open.view ? open.view.counted : (quietCounted || !open.quiet) && !held && foldedState(open) === "needs_you") ? 1 : 0));
+  return Math.max(0, badge - (open && (!open.assistant || open.listed_in_agents) && !open.hidden_by_directory && (open.view ? open.view.counted : (quietCounted || !open.quiet) && !held && foldedState(open) === "needs_you") ? 1 : 0));
 }
 
 const scopedAgentCounts = () => runtimeAgents.getSnapshot().counts;

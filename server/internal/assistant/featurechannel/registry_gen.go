@@ -13,7 +13,7 @@ func FeatureVerifyDrawer() Feature {
 }
 
 // FeatureTodoDetailLayout is todo_detail_layout: A to-do's details with properties on top and an expandable Agent
-// list.
+// list, withdrawn unused.
 func FeatureTodoDetailLayout() Feature {
 	return Feature{feature: "todo_detail_layout"}
 }
@@ -229,7 +229,7 @@ func RegistryAll() Registry {
 	var r Registry
 	r = r.With(NewEntry(FeatureSidebarKeepPlace(), StageBeta()))
 	r = r.With(NewEntry(FeatureVerifyDrawer(), StageBeta()))
-	r = r.With(NewEntry(FeatureTodoDetailLayout(), StageBeta()))
+	r = r.With(NewEntry(FeatureTodoDetailLayout(), StageRemoved(ToggleOff())))
 	r = r.With(NewEntry(FeatureReviewReport(), StageBeta()))
 	r = r.With(NewEntry(FeatureCodeProjects(), StageBeta()))
 	r = r.With(NewEntry(FeatureFocusedDirections(), StageBeta()))
@@ -250,7 +250,7 @@ func RegistryAll() Registry {
 	r = r.With(NewEntry(FeatureSidebarDerivedNav(), StageBeta()))
 	r = r.With(NewEntry(FeatureIntelligentUIV1(), StageBeta()))
 	r = r.With(NewEntry(FeatureVisualAnswersLane2B(), StageDev()))
-	r = r.With(NewEntry(FeatureTerminalWebGL(), StageStable()))
+	r = r.With(NewEntry(FeatureTerminalWebGL(), StageRemoved(ToggleOn())))
 	r = r.With(NewEntry(FeatureTerminalLocalOutput(), StageBeta()))
 	r = r.With(NewEntry(FeatureGraphNarrow(), StageBeta()))
 	r = r.With(NewEntry(FeatureKBTopicTree(), StageBeta()))

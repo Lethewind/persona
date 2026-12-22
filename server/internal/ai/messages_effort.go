@@ -14,26 +14,6 @@ const (
 	messagesEffortCompatLimit = 128
 )
 
-// MessagesClaudeModel reports whether model identifies a Claude-family model whose Messages API accepts
-// Anthropic thinking controls (thinking.disabled, or the model-specific sonnet-5-5 / low-effort fallback).
-// Non-Claude models with a declared capability catalog that omits off/none/disabled fall back to their lowest
-// declared level; non-Claude models with an unknown catalog still attempt thinking.disabled and rely on the
-// HTTP 400 strip-and-retry cache if a gateway rejects it.
-func MessagesClaudeModel(model string) bool {
-	m := strings.ToLower(strings.TrimSpace(model))
-	if m == "" {
-		return false
-	}
-	if strings.Contains(m, "sonnet-5-5") || messagesThinkingDisabledUnsupported(m) {
-		return true
-	}
-	if i := strings.LastIndex(m, "/"); i >= 0 {
-		m = m[i+1:]
-	}
-	return m == "claude" || strings.HasPrefix(m, "claude-") || strings.HasPrefix(m, "claude_") ||
-		strings.Contains(m, ".claude-") || strings.Contains(m, ".claude_")
-}
-
 // MessagesLowestEffort returns the weakest valid Messages output_config.effort level present in efforts,
 // or "" when none of low/medium/high/xhigh/max is listed.
 func MessagesLowestEffort(efforts []string) string {
@@ -57,39 +37,37 @@ func containsEffortFold(efforts []string, target string) bool {
 	return false
 }
 
-func containsNoThinkingEffort(efforts []string) bool {
-	for _, candidate := range efforts {
-		if ChatNoThinking(candidate) {
-			return true
-		}
-	}
-	return false
-}
-
 // messagesEffortForRequest resolves the Messages effort for one call, combining Request.DisableThinking with
-// the model's declared capabilities (ModelNoEffort / ModelEfforts) and Claude vs non-Claude support.
+// the model's declared capabilities (ModelNoEffort / ModelEfforts).
 //
-// Three capability states apply when thinking-off is requested:
-//  1. ModelNoEffort == true: omit thinking and output_config.
-//  2. len(ModelEfforts) > 0: Claude models and models whose catalog explicitly lists off/none/disabled send "off";
-//     other non-Claude models degrade to the lowest declared Messages-supported level (e.g. "low").
-//  3. len(ModelEfforts) == 0 && !ModelNoEffort (unknown catalog): send "off" (thinking.disabled); if a gateway
-//     rejects it with HTTP 400, Client.messages strips thinking, retries once, and caches the rejection.
+// Thinking-off is the protocol's thinking.type=disabled (or a Claude model's own fallback, encodeReasoningEffort)
+// whatever levels the catalog lists: a catalog's levels are the ones Claude Code offers (low..max), which never
+// include off, so a list without off says nothing about whether the model can stop thinking, and a thinking level in
+// its place (output_config.effort=low) leaves a model that ignores effort thinking until max_tokens. Only
+// ModelNoEffort omits it, until a reply has spent its whole budget on thinking (Request.thoughtThrough). A gateway that
+// rejects the off value for a model gets its lowest declared level instead (messagesOffFallback, after the HTTP 400
+// that Client.messages remembers).
 func messagesEffortForRequest(cfg Config, r Request) string {
-	effort := strings.TrimSpace(effortForRequest(cfg.ReasoningEffort, r))
-	if effort == "" || cfg.ModelNoEffort {
+	effort := strings.TrimSpace(effortForRequest(cfg, r))
+	if effort == "" || (cfg.ModelNoEffort && !r.thoughtThrough) {
 		return ""
 	}
 	if ChatNoThinking(effort) {
-		if MessagesClaudeModel(cfg.Model) || len(cfg.ModelEfforts) == 0 || containsNoThinkingEffort(cfg.ModelEfforts) {
-			return "off"
-		}
-		return MessagesLowestEffort(cfg.ModelEfforts)
+		return "off"
 	}
 	if len(cfg.ModelEfforts) > 0 && !containsEffortFold(cfg.ModelEfforts, effort) {
 		return ""
 	}
 	return strings.ToLower(effort)
+}
+
+// messagesOffFallback is the level to ask for once a gateway has rejected thinking-off for cfg's model: the weakest
+// level the catalog declares, or "" when it declares none (the request then goes without thinking/output_config).
+func messagesOffFallback(cfg Config) string {
+	if cfg.ModelNoEffort {
+		return ""
+	}
+	return MessagesLowestEffort(cfg.ModelEfforts)
 }
 
 // normalizeMessagesEffortKey collapses off/none/disabled to one key so all spellings of "off" share a cache entry.

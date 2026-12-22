@@ -115,8 +115,14 @@ func ScanSecrets(files []File) []assistantwire.ArtifactWarning {
 				scanLine = scanLine[:64<<10]
 			}
 			for _, rule := range secretRules {
-				m := rule.re.FindString(scanLine)
-				if m == "" || PlaceholderSecret(m) {
+				var matched string
+				for _, candidate := range rule.re.FindAllString(scanLine, -1) {
+					if !PlaceholderSecret(candidate) {
+						matched = candidate
+						break
+					}
+				}
+				if matched == "" {
 					continue
 				}
 				out = append(out, assistantwire.ArtifactWarning{
@@ -124,7 +130,7 @@ func ScanSecrets(files []File) []assistantwire.ArtifactWarning {
 					Rule:    rule.name,
 					File:    f.path,
 					Line:    idx + 1,
-					Snippet: MaskSnippet(m),
+					Snippet: MaskSnippet(matched),
 				})
 				if len(out) >= maxFindings {
 					return out

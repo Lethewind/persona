@@ -519,6 +519,46 @@ class CheckLiveAncestorTests(unittest.TestCase):
         )
         self.assertEqual(acknowledged.returncode, 0, acknowledged.stderr)
 
+    def test_shallow_unresolved_short_describe_and_full_ancestor_unshallow_and_pass(self):
+        # An older ancestor commit outside the shallow window (short describe hash or a 40-char SHA
+        # whose direct fetch is unavailable) must unshallow and resolve instead of being rejected as
+        # an unpushed commit.
+        bare, _c0, c1, _div = self._linear_remote("shallowunresolved")
+        for label, extra in (
+            ("short-describe", ("--live-version", f"v0.1.0-0-g{c1[:10]}-202612100100")),
+            ("full-sha", ("--live-rev", c1)),
+        ):
+            with self.subTest(label=label):
+                clone = self._clone_shallow(bare, self.base / f"shallow-unres-{label}", 1)
+                self.assertTrue(cla.is_shallow_repository(str(clone)))
+                self.assertIsNone(cla.resolve_commit(str(clone), c1[:10]))
+                res = self._run_cli("--target", "box-a", "--repo-dir", str(clone), *extra)
+                self.assertEqual(res.returncode, 0, res.stderr)
+                self.assertFalse(cla.is_shallow_repository(str(clone)))
+
+    def test_shallow_unresolved_without_fetch_reports_cannot_determine(self):
+        bare, _c0, c1, _div = self._linear_remote("shallowunresnofetch")
+        clone = self._clone_shallow(bare, self.base / "shallow-unres-nofetch", 1)
+        self.assertIsNone(cla.resolve_commit(str(clone), c1))
+        res = self._run_cli(
+            "--target", "box-a",
+            "--repo-dir", str(clone),
+            "--live-rev", c1,
+            "--no-fetch",
+        )
+        self.assertEqual(res.returncode, 2)
+        self.assertIn("cannot be determined", res.stderr)
+        self.assertNotIn("unpushed branch commit", res.stderr)
+        self.assertIn("unknown:box-a", res.stderr)
+        acknowledged = self._run_cli(
+            "--target", "box-a",
+            "--repo-dir", str(clone),
+            "--live-rev", c1,
+            "--no-fetch",
+            "--allow-drop", "unknown:box-a",
+        )
+        self.assertEqual(acknowledged.returncode, 0, acknowledged.stderr)
+
     def test_bare_build_suffix_two_tags_different_commits_fails_closed(self):
         # SHOULD-FIX 3 reviewer repro: bare 0.1.0-<12digits> is both a build-suffixed v0.1.0 and a
         # literal prerelease tag; when both exist and differ, refuse rather than accept the base.

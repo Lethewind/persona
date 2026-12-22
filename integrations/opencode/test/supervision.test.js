@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtemp, mkdir, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createSupervisionStore, effectiveConfig, policyEnvironment, policyVersion, supportsSystemPrompt } from '../lib/supervision.js'
+import { createSupervisionStore, effectiveConfig, policyEnvironment, policyFingerprint, policyVersion, supportsSystemPrompt } from '../lib/supervision.js'
 
 async function fixture(t, options = {}) {
   const home = await mkdtemp(join(tmpdir(), 'opencode-policy-'))
@@ -250,4 +250,42 @@ test('a 2.x source list fails closed on a missing, duplicated or overridden priv
   f.setExtraSources([])
   f.setConfigured(false)
   await assert.rejects(f.store.verify(record, route), (error) => error.code === 'assistant_supervision_runtime')
+})
+
+test('concurrent setNative calls preserve every session update in memory and on disk', async (t) => {
+  const f = await fixture(t)
+  const p1 = policyFingerprint('POLICY_1')
+  const p2 = policyFingerprint('POLICY_2')
+  const p3 = policyFingerprint('POLICY_3')
+
+  await Promise.all([
+    f.store.setNative('ses-1', 'nat-1', p1),
+    f.store.setNative('ses-2', 'nat-2', p2),
+    f.store.setNative('ses-3', 'nat-3', p3),
+  ])
+
+  assert.equal(f.store.nativeOf('ses-1'), 'nat-1')
+  assert.equal(f.store.nativeOf('ses-2'), 'nat-2')
+  assert.equal(f.store.nativeOf('ses-3'), 'nat-3')
+  assert.equal(f.store.snapshotOf('ses-1'), p1)
+  assert.equal(f.store.snapshotOf('ses-2'), p2)
+  assert.equal(f.store.snapshotOf('ses-3'), p3)
+
+  const reloaded = createSupervisionStore({ home: f.home, directory: f.root, bin: 'unused', env: {} })
+  await reloaded.loadNatives()
+  assert.equal(reloaded.nativeOf('ses-1'), 'nat-1')
+  assert.equal(reloaded.nativeOf('ses-2'), 'nat-2')
+  assert.equal(reloaded.nativeOf('ses-3'), 'nat-3')
+})
+
+test('ensureRoot does not permanently cache a transient failure', async (t) => {
+  const f = await fixture(t)
+  // Block root creation with a regular file so the first ensureRoot() fails with EEXIST.
+  await writeFile(f.root, 'temporary blocker')
+  await assert.rejects(f.store.create('first attempt'))
+
+  // Once the blocker is cleared, subsequent create() calls must succeed.
+  await rm(f.root)
+  const record = await f.store.create('recovered policy')
+  assert.equal(await readFile(record.file, 'utf8'), 'recovered policy')
 })

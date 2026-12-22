@@ -47,11 +47,12 @@ For a new worker, set `read_scopes` on its task only when needed. For example, u
 
 ## Brief and completion
 
+- `task_type` describes this stage's deliverable. Use `architecture` for architectural decisions, `complex_plan` for a complex implementation plan, `plan` for routine planning, `research` for investigation without a diagnosis, `development` or `frontend` for implementation, `review` for code review, `visual` for visual design and `diagnose` for troubleshooting. Omit it when uncertain. Reassess each stage independently of the role. It cannot override an explicit model or grant permission.
 - `title` names the deliverable. `prompt` holds the goal, bounds and new facts, and the manager adds project context, criteria and rules. `context` holds extra facts outside project background. `skip_project_memory: true` leaves project and direction memory out of the prompt.
 - `agent_notes`: project or topic note slugs whose full text joins the Agent's first message when the owner has turned on `assistant.agent_notes_dispatch`, within that block's byte budget; with the switch off it adds nothing.
 - Writable tasks need `done_when` (up to 6 checkable results, shared with the Agent; ignored with `continues`). Read-only tasks need `goal`; a writable task's goal defaults to its title.
 - `out_of_bounds`: optional forbidden actions or areas, one per entry (up to 6).
-- `completion_mode` (new task): `inherit` uses the assistant settings, `draft` is a draft artifact, `ready` is ready for review, `landed` is merged or published, `verified` is confirmed live.
+- `completion_mode` (new task; code shipped by PR only, omit for ops/research): `inherit` = settings, `draft` draft PR, `ready` PR in review, `landed` merged, `verified` merged and live.
 - `user_requested` is true only when the owner's latest message asked for it. `started_why` saves the reason for a start the owner did not request. `owner_step` is `money`, `outward` (speaking for the owner) or `irreversible` (including deletion).
 - `why`: one line on the directory and model choice (and machine only when explicitly pinned).
 - `due`: a date, RFC 3339, or `2h`/`3d`; omit to keep or auto-set. `expect_minutes` overrides the expected minutes (0 or omitted: automatic or 60 minutes).

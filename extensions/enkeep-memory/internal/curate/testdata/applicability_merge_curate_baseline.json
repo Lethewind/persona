@@ -1,0 +1,247 @@
+{
+  "scope_merges": {
+    "observe_sighting_ws_plus_defaulted_global": {
+      "scopes": [
+        {
+          "kind": "global"
+        }
+      ],
+      "scope_defaulted": true
+    },
+    "project_plus_explicit_global": {
+      "scopes": [
+        {
+          "kind": "global"
+        }
+      ],
+      "scope_defaulted": false
+    },
+    "seed_ws_plus_defaulted_global": {
+      "scopes": [
+        {
+          "kind": "global"
+        }
+      ],
+      "scope_defaulted": true
+    },
+    "seed_ws_plus_history_global": {
+      "scopes": [
+        {
+          "kind": "global"
+        }
+      ],
+      "scope_defaulted": false
+    },
+    "two_projects": {
+      "scopes": [
+        {
+          "kind": "project",
+          "name": "ProjectAlpha"
+        },
+        {
+          "kind": "project",
+          "name": "ProjectBeta"
+        }
+      ],
+      "scope_defaulted": false
+    }
+  },
+  "leverage_merges": {
+    "cross_project_plus_project": {
+      "reach": "cross_project",
+      "horizon": "lasting"
+    },
+    "one_off_plus_every_turn": {
+      "reach": "every_turn",
+      "horizon": "months"
+    },
+    "project_plus_cross_project": {
+      "reach": "cross_project",
+      "horizon": "lasting",
+      "principle": "always preserve rollback"
+    }
+  },
+  "weekly_entries": [
+    {
+      "id": "abs-existing",
+      "grain": "abstract",
+      "facet": "judgement",
+      "text": "Prefer reversible validation steps before broad rollout",
+      "status": "candidate",
+      "members": [
+        "cls-a1"
+      ],
+      "scopes": [
+        {
+          "kind": "project",
+          "name": "ProjectAlpha"
+        },
+        {
+          "kind": "project",
+          "name": "ProjectBeta"
+        }
+      ],
+      "impact": {
+        "moment": "",
+        "action": ""
+      }
+    },
+    {
+      "id": "cls-a1",
+      "grain": "class",
+      "facet": "judgement",
+      "text": "Always verify rollback notes before merging changes",
+      "situation": "Before merging code changes in any repository",
+      "status": "candidate",
+      "scopes": [
+        {
+          "kind": "project",
+          "name": "ProjectAlpha"
+        },
+        {
+          "kind": "project",
+          "name": "ProjectBeta"
+        }
+      ],
+      "impact": {
+        "moment": "",
+        "action": ""
+      }
+    },
+    {
+      "id": "cls-a2",
+      "grain": "class",
+      "facet": "judgement",
+      "text": "Verify staging telemetry before wide deployment",
+      "situation": "Release verification",
+      "status": "retired",
+      "merged_into": "cls-a1",
+      "scopes": [
+        {
+          "kind": "project",
+          "name": "ProjectBeta"
+        }
+      ],
+      "impact": {
+        "moment": "",
+        "action": ""
+      },
+      "flags": [
+        "merged_status:stable"
+      ]
+    },
+    {
+      "id": "cls-a3",
+      "grain": "class",
+      "facet": "judgement",
+      "text": "Stage configuration changes on one node first",
+      "situation": "Config updates",
+      "status": "retired",
+      "merged_into": "cls-a1",
+      "scopes": [
+        {
+          "kind": "project",
+          "name": "ProjectAlpha"
+        }
+      ],
+      "impact": {
+        "moment": "",
+        "action": ""
+      },
+      "flags": [
+        "merged_status:stable"
+      ]
+    },
+    {
+      "id": "cls-m1",
+      "grain": "class",
+      "facet": "interaction",
+      "text": "Always verify rollback notes before merging changes",
+      "situation": "Before merging code changes in any repository",
+      "status": "candidate",
+      "scopes": [
+        {
+          "kind": "global"
+        }
+      ],
+      "scope_defaulted": true,
+      "impact": {
+        "moment": "",
+        "action": ""
+      },
+      "flags": [
+        "impact_none:470daf591e"
+      ]
+    },
+    {
+      "id": "cls-m2",
+      "grain": "class",
+      "facet": "interaction",
+      "text": "Confirm rollback notes prior to merge",
+      "situation": "Prior to code merge",
+      "status": "retired",
+      "merged_into": "cls-m1",
+      "scopes": [
+        {
+          "kind": "global"
+        }
+      ],
+      "scope_defaulted": true,
+      "impact": {
+        "moment": "",
+        "action": ""
+      },
+      "flags": [
+        "merged_status:stable"
+      ]
+    }
+  ],
+  "weekly_counts": {
+    "class_groups": 2,
+    "classes_generalised": 2,
+    "classes_merged": 3,
+    "impact_none": 1,
+    "impact_reviewed": 1,
+    "merge_calls": 2,
+    "review_calls": 1,
+    "review_refused": 0,
+    "status_candidate": 2
+  },
+  "threshold_checks": {
+    "ephemeral_quiet_no_end": {
+      "status": "dormant",
+      "why": "clock C ephemeral quiet for 30 days",
+      "ask": false
+    },
+    "future_start_vt": {
+      "status": "stable",
+      "why": "the user's own words",
+      "ask": false
+    },
+    "guardrail_expired_vt": {
+      "status": "stable",
+      "why": "clock A guardrail: never time-dormant",
+      "ask": false
+    },
+    "guardrail_no_end_quiet": {
+      "status": "stable",
+      "why": "clock A guardrail: never time-dormant",
+      "ask": false
+    },
+    "lasting_rule_quiet": {
+      "status": "stable",
+      "why": "clock A guardrail: never time-dormant",
+      "ask": false
+    },
+    "seed_recent_quiet_no_end": {
+      "status": "dormant",
+      "why": "a seed that dates (recent) with nothing new for its period",
+      "ask": false
+    },
+    "workflow_expired_vt": {
+      "status": "stable",
+      "why": "the user's own words",
+      "ask": false
+    }
+  }
+}

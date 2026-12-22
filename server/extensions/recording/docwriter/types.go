@@ -22,6 +22,9 @@ const (
 	// StatusStale means a newer protocol revision is already stored and the
 	// upload changed nothing.
 	StatusStale RecordingStatus = "stale"
+	// StatusExpired means retention trimmed the recording's transcript and the
+	// upload changed nothing.
+	StatusExpired RecordingStatus = "expired"
 )
 
 // WriteOutcome is the strong result of every document write.

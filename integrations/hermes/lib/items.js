@@ -64,9 +64,13 @@ export function flush(state) {
 }
 
 export function restoreFailures(state, failures) {
-  if (!failures.length) return state
+  if (!failures.length) {
+    state.fallbackTs = undefined
+    return state
+  }
   const users = state.items.flatMap((item, index) => isUserText(item) ? [index] : [])
   const restored = transcript()
+  restored.fallbackTs = state.fallbackTs
   const copy = ({ id, seq, ...item }) => addItem(restored, item)
   let copied = 0
   for (const failure of failures) {
@@ -87,6 +91,7 @@ export function restoreFailures(state, failures) {
     copied = end
   }
   state.items.slice(copied).forEach(copy)
+  restored.fallbackTs = undefined
   return restored
 }
 
@@ -95,7 +100,9 @@ export function isUserText(item) {
 }
 
 export function reconcileReplay(previous, next) {
+  next.fallbackTs = undefined
   if (!previous) return next
+  previous.fallbackTs = undefined
   const oldInputs = previous.items.filter(isUserText)
   const newInputs = next.items.filter(isUserText)
   // ACP replay does not carry Persona's client IDs. Keep them on the matching
@@ -132,9 +139,13 @@ function toolText(update) {
     .join('\n')
 }
 
+function hasRawInput(update) {
+  return Boolean(update?.rawInput && typeof update.rawInput === 'object' && !Array.isArray(update.rawInput) &&
+    Object.keys(update.rawInput).length)
+}
+
 export function toolInput(update) {
-  if (update.rawInput && typeof update.rawInput === 'object' && !Array.isArray(update.rawInput) &&
-      Object.keys(update.rawInput).length) {
+  if (hasRawInput(update)) {
     return clipInput(update.rawInput)
   }
   const text = toolText(update)
@@ -160,7 +171,8 @@ export function applyUpdate(state, update, replay, envelope) {
       const item = addItem(state, { role: 'assistant', kind: 'tool_use', tool_use_id: update.toolCallId,
         tool_name: toolName(update), tool_input: toolInput(update), ...(ts ? { ts } : {}) })
       state.activeTools.set(update.toolCallId, {
-        item, kind: update.kind, title: update.title, content: undefined, rawOutput: undefined,
+        item, kind: update.kind, title: update.title, hasRawInput: hasRawInput(update),
+        content: undefined, rawOutput: undefined,
       })
       break
     }
@@ -169,14 +181,19 @@ export function applyUpdate(state, update, replay, envelope) {
       if (!tracked) break
       const eventTsValue = updateTs(update, envelope)
       if (update.kind !== undefined) tracked.kind = update.kind
-      if (update.title !== undefined) {
-        tracked.title = update.title
-        if (tracked.item.tool_name === 'Tool') {
-          tracked.item.tool_name = toolName({ kind: tracked.kind, title: tracked.title })
-        }
+      if (update.title !== undefined) tracked.title = update.title
+      if (update.kind !== undefined || (update.title !== undefined && tracked.item.tool_name === 'Tool')) {
+        tracked.item.tool_name = toolName({ kind: tracked.kind, title: tracked.title })
       }
-      const nextInput = toolInput({ ...update, kind: tracked.kind })
-      if (Object.keys(nextInput).length) tracked.item.tool_input = nextInput
+      if (hasRawInput(update)) {
+        tracked.item.tool_input = clipInput(update.rawInput)
+        tracked.hasRawInput = true
+      } else if (!tracked.hasRawInput && !Object.keys(tracked.item.tool_input).length) {
+        const nextInput = ['completed', 'failed'].includes(update.status)
+          ? (update.locations?.[0]?.path ? { file_path: update.locations[0].path } : {})
+          : toolInput({ ...update, kind: tracked.kind })
+        if (Object.keys(nextInput).length) tracked.item.tool_input = nextInput
+      }
       if (toolText(update)) tracked.content = update.content
       if (update.rawOutput !== undefined && update.rawOutput !== null && update.rawOutput !== '') {
         tracked.rawOutput = update.rawOutput

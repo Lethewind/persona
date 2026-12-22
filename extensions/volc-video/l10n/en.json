@@ -1,0 +1,45 @@
+{
+  "name": "Volcengine Video",
+  "description": "Let the assistant make Seedance videos with your Volcengine Ark key: describe the shot, the assistant shows a confirmation card, then submits a billed task and hands you the video link. Queued, running, done and failed tasks all appear on the Volcengine Video page, where any task can be checked again. The key is sealed in the hub's database; checking it only reads the model list and spends no generation quota.",
+  "configuration": {
+    "model": {
+      "title": "Default model",
+      "description": "The Seedance model a task uses when the assistant names none. 2.5 makes the longest videos; 1.0 Pro Fast is the oldest and cheapest."
+    },
+    "resolution": {
+      "title": "Resolution",
+      "description": "Models differ in what they make: 2.0 and 2.5 Flash stop at 720p."
+    },
+    "ratio": {
+      "title": "Aspect ratio",
+      "description": "adaptive follows the reference image's shape; the other values are fixed frames."
+    },
+    "duration": {
+      "title": "Duration (seconds)",
+      "description": "The model decides the range: 1.0 makes 2-12 s, 2.0 makes 4-15 s, 2.5 makes 4-30 s."
+    },
+    "generate_audio": {
+      "title": "Generate synchronized audio",
+      "description": "2.x models write dialogue, effects and ambience with the picture; 1.0 has no audio. Off means no audio."
+    },
+    "service_url": {
+      "title": "Service URL",
+      "description": "Usually left empty: https://ark.cn-beijing.volces.com. Only a local test fills in a loopback address such as http://127.0.0.1."
+    },
+    "wait_seconds": {
+      "title": "Wait before answering (seconds)",
+      "description": "How long a generate call waits for its task. A task still running answers its id, which volcvideo_check_task reads later. 0 submits without waiting."
+    }
+  },
+  "ui": {
+    "status": "Status and history"
+  },
+  "mcp_tools": {
+    "volcvideo_generate_video": {
+      "description": "Generate a video with Volcengine Ark Seedance from a prompt. This creates a billed task, so show the user the confirmation card first. A finished task answers the video link; one still running answers its task id, which volcvideo_check_task reads later."
+    },
+    "volcvideo_check_task": {
+      "description": "Check a Volcengine Ark video task: queued, running, succeeded (with the video link) or failed (with the reason). Pass the task id volcvideo_generate_video returned."
+    }
+  }
+}

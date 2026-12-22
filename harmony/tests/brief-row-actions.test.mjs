@@ -5,7 +5,7 @@ import { registerHooks, stripTypeScriptTypes } from 'node:module';
 
 registerHooks({
   resolve(specifier, context, next) {
-    if (context.parentURL?.endsWith('.ets') && ['../core/ChatDiagnostics', '../core/OutboundSenders', '../core/SurfaceStream', '../core/DecisionEvidenceState', '../core/ViewExpr', '../core/FeedTailProtocol'].includes(specifier)) {
+    if (context.parentURL?.endsWith('.ets') && ['../core/ChatDiagnostics', '../core/OutboundSenders', '../core/SurfaceStream', '../core/DecisionEvidenceState', '../core/ViewExpr', '../core/FeedTailProtocol', '../core/ExecutionPermission'].includes(specifier)) {
       return {url:new URL(specifier+'.ts',context.parentURL).href,shortCircuit:true};
     }
     if (context.parentURL?.endsWith('.ets') && specifier.startsWith('.')) {
@@ -97,12 +97,13 @@ test('handled names the briefing manager, has no request body, and never sends a
 });
 test('direct completion verifies a current writable decision and writes only done=true to its own task',async()=>{
   const todo={id:'todo/a',manager:'work',ask:{outcome:'decide',asked_at:round}};
-  const s=await scenario(({method})=>({todo:method==='GET'?todo:{...todo,done_at:round}}),{row:{outcome:'decide'}});
+  // H1: canonical /tasks detail/PATCH answers the {task} envelope (the strict fallback may answer {todo}).
+  const s=await scenario(({method})=>({task:method==='GET'?todo:{...todo,done_at:round}}),{row:{outcome:'decide'}});
   assert.equal(s.feed.canBriefAction(s.item,'accept',s.row,'accept'),false);
-  assert.equal(await s.act('complete'),true);assert.deepEqual(s.calls.map(c=>[c.method,c.path,c.body]),[['GET','/api/v1/todos/todo%2Fa?manager=work',{}],['PATCH','/api/v1/todos/todo%2Fa?manager=work',{done:true}]]);
+  assert.equal(await s.act('complete'),true);assert.deepEqual(s.calls.map(c=>[c.method,c.path,c.body]),[['GET','/api/v1/tasks/todo%2Fa?manager=work',{}],['PATCH','/api/v1/tasks/todo%2Fa?manager=work',{done:true}]]);
   assert.equal(s.feed.briefOutcome('accept',s.row),'completed');
   for(const changed of [{id:'wrong'},{manager:'other'},{can_write:false},{done_at:round},{done:true},{ask:{outcome:'decide',asked_at:'new'}},{ask:{outcome:'done',asked_at:round}}]){
-    const x=await scenario(()=>({todo:{...todo,...changed}}),{row:{outcome:'decide'}});assert.equal(await x.act('complete'),false);
+    const x=await scenario(()=>({task:{...todo,...changed}}),{row:{outcome:'decide'}});assert.equal(await x.act('complete'),false);
     assert.equal(x.calls.length,1);assert.equal(x.calls[0].method,'GET');
   }
   const plain=await scenario(()=>({ok:true}));assert.equal(await plain.act('complete'),false);assert.equal(plain.calls.length,0);

@@ -200,6 +200,54 @@
       "out_zone": "UTC"
     },
     {
+      "name": "DST midnight gap: America/Havana (negative offset)",
+      "now": "2025-03-09T04:30:00Z",
+      "zone": "America/Havana",
+      "items": [
+        {
+          "id": "day-mar8",
+          "due_date": "2025-03-08"
+        },
+        {
+          "id": "day-mar9",
+          "due_date": "2025-03-09"
+        }
+      ],
+      "overdue": [],
+      "due_today": [
+        "day-mar8"
+      ],
+      "later": [
+        "day-mar9"
+      ],
+      "next_boundary": "2025-03-09T01:00:00-04:00",
+      "out_zone": "America/Havana"
+    },
+    {
+      "name": "DST midnight gap: Asia/Beirut (positive offset)",
+      "now": "2024-03-30T21:30:00Z",
+      "zone": "Asia/Beirut",
+      "items": [
+        {
+          "id": "day-mar30",
+          "due_date": "2024-03-30"
+        },
+        {
+          "id": "day-mar31",
+          "due_date": "2024-03-31"
+        }
+      ],
+      "overdue": [],
+      "due_today": [
+        "day-mar30"
+      ],
+      "later": [
+        "day-mar31"
+      ],
+      "next_boundary": "2024-03-31T01:00:00+03:00",
+      "out_zone": "Asia/Beirut"
+    },
+    {
       "name": "undated, in the machine's own zone",
       "now": "2026-12-05T20:00:00Z",
       "zone": "Local",

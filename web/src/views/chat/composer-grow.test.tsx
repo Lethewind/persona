@@ -5,7 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { onOverlayEntry } from "../../lib/back-close";
 import { loadPages } from "../../lib/lazy-page";
-import { Composer } from "../shell/chat/Composer";
+import { Composer, resetEmptyBoxHeightsForTests } from "../shell/chat/Composer";
 import { COMPOSER_LINES, lineCount, offersExpand } from "./composer-grow";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -38,6 +38,7 @@ beforeEach(() => {
   phone = true;
   narrow = false;
   localStorage.clear();
+  resetEmptyBoxHeightsForTests();
   Object.defineProperty(HTMLTextAreaElement.prototype, "scrollHeight", {
     configurable: true,
     get(this: HTMLTextAreaElement) { return this.value.split("\n").length * 24; },
@@ -210,6 +211,9 @@ describe("measuring the composer", () => {
 
   it("lays the page out twice when it measures (another chat): every read before its first write, no scroll offset written at the top (#36378)", () => {
     phone = false;
+    // the chat switched to has words of its own: they are measured
+    act(() => root.render(<Composer draftKey="r2" placeholder="" onSend={async () => true} />));
+    type("c");
     act(() => root.render(<Composer draftKey="r1" placeholder="" onSend={async () => true} />));
     type("a\nb");
     // reads and writes of this box and its holder only, in order; a read right after a write lays the page out
@@ -235,6 +239,23 @@ describe("measuring the composer", () => {
     const layouts = ops.filter((op, i) => op === "scroll" || (op === "read" && ops[i - 1] !== "read")).length;
     expect(ops.length).toBeGreaterThan(0);
     expect(layouts).toBe(2);
+    expect(box().style.height).toBe("24px");
+  });
+
+  it("writes an empty box's height without reading the page when it switches to a chat with no words (#37046)", () => {
+    phone = false;
+    // the first empty box is measured, and its height kept
+    act(() => root.render(<Composer draftKey="e1" placeholder="" onSend={async () => true} />));
+    type("a\nb");
+    expect(box().style.height).toBe(`${2 * 24}px`);
+    let reads = 0;
+    const el = box();
+    const scrollHeight = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "scrollHeight")!;
+    Object.defineProperty(el, "scrollHeight", { configurable: true, get() { reads++; return scrollHeight.get!.call(el); } });
+    const rect = el.parentElement!.getBoundingClientRect.bind(el.parentElement!);
+    el.parentElement!.getBoundingClientRect = () => (reads++, rect());
+    act(() => root.render(<Composer draftKey="e2" placeholder="" onSend={async () => true} />));
+    expect(reads).toBe(0);
     expect(box().style.height).toBe("24px");
   });
 });

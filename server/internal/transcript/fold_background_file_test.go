@@ -49,19 +49,18 @@ func TestPageTurnsBackgroundScanBudgetCrossesManyRounds(t *testing.T) {
 	}
 	opts := NewBackgroundFoldOptions(nil, TailRoundLive(page))
 	folded := FoldBackground(page, opts)
-	var bgFolds, realUsers int
-	var rounds int
+	var bgFolds, realUsers, rounds int
 	for _, it := range folded {
 		if it.Kind == proto.KindFold && it.Fold != nil && it.Fold.Scope == proto.FoldScopeBackground {
 			bgFolds++
-			rounds = it.Fold.Rounds
+			rounds += it.Fold.Rounds
 		}
 		if IsPagePrompt(it) {
 			realUsers++
 		}
 	}
-	if bgFolds != 1 || realUsers != 2 || rounds < 20 {
-		t.Fatalf("want 1 fold(>=20 rounds) + 2 real prompts, got folds=%d rounds=%d users=%d more=%v items=%d",
+	if bgFolds != 30 || rounds != 30 || realUsers != 2 {
+		t.Fatalf("want 30 one-round folds + 2 real prompts, got folds=%d rounds=%d users=%d more=%v items=%d",
 			bgFolds, rounds, realUsers, more, len(folded))
 	}
 }

@@ -55,14 +55,31 @@ func NewScrubber(names ...string) *Scrubber {
 		}
 		s.names = append(s.names, strings.ToLower(n))
 		// a host name's first label is the machine's name too ("box" of "box.example.com")
-		if i := strings.IndexByte(n, '.'); i >= 3 && !slices.Contains(s.names, strings.ToLower(n[:i])) {
-			s.names = append(s.names, strings.ToLower(n[:i]))
+		if label, _, ok := strings.Cut(n, "."); ok {
+			low := strings.ToLower(label)
+			if utf8.RuneCountInString(label) >= 3 && !slices.Contains(s.names, low) && !slices.Contains(genericNames, low) {
+				s.names = append(s.names, low)
+			}
 		}
 	}
 	// longest first: "box.example.com" goes before "box"
 	slices.SortFunc(s.names, func(a, b string) int { return len(b) - len(a) })
 	return s
 }
+
+const (
+	ipv4Core = `(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}`
+	ipv6Core = `(?:` +
+		`\b(?:[0-9a-f]{1,4}:){6}` + ipv4Core + `\b` +
+		`|\b(?:[0-9a-f]{1,4}:){1,5}:(?:[0-9a-f]{1,4}:){0,4}` + ipv4Core + `\b` +
+		`|::(?:[0-9a-f]{1,4}:){0,5}` + ipv4Core + `\b` +
+		`|\b(?:[0-9a-f]{1,4}:){1,7}(?::[0-9a-f]{1,4}){1,6}\b` +
+		`|\b(?:[0-9a-f]{1,4}:){1,7}:` +
+		`|::(?:[0-9a-f]{1,4}:){1,6}[0-9a-f]{1,4}\b` +
+		`|::1\b` +
+		`|\b(?:[0-9a-f]{1,4}:){4,7}[0-9a-f]{1,4}\b` +
+		`)`
+)
 
 var (
 	// secrets with their name: token=x, "password": "x", api_key: x. The names that only name a secret also count
@@ -93,11 +110,11 @@ var (
 	// position ("server.go:123") is no host (bareHost).
 	hostPort   = lazyre.New(`\b((?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\.)+[A-Za-z]{2,63}):(\d{1,5})\b(/[^\s"'<>?#]*)?(\?[^\s"'<>#]*)?(#[^\s"'<>]*)?`)
 	hostCalled = lazyre.New(`\b(GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS|lookup) ((?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\.)+[A-Za-z]{2,63})\b(/[^\s"'<>?#]*)?(\?[^\s"'<>#]*)?(#[^\s"'<>]*)?`)
-	ipv4       = lazyre.New(`\b(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}(:\d{1,5})?\b`)
-	// IPv6: one or more groups, a ::, and any number of groups (a form ending in :: has no word boundary to end on,
-	// hence its own alternative); or at least five groups (so 12:30:45 times are not addresses). The :: forms go
-	// first: the five-group form also matches the groups before a ::, and would leave the rest behind.
-	ipv6 = lazyre.New(`(?i)\[?\b([0-9a-f]{1,4}:){1,7}(:[0-9a-f]{1,4}){1,6}\b\]?|\[?\b([0-9a-f]{1,4}:){1,7}:\]?|\[?\b([0-9a-f]{1,4}:){4,7}[0-9a-f]{1,4}\b\]?|\[?::ffff:[0-9.]+\]?|\[::1\]`)
+	ipv4       = lazyre.New(`\b` + ipv4Core + `(:\d{1,5})?\b`)
+	// IPv6: IPv4-embedded forms (NAT64, ::ffff:, 6-group + IPv4) go first so pure-hex forms do not stop at the first
+	// IPv4 octet; :: forms go before the 5..8-group uncompressed form so groups before :: are not matched alone.
+	// Bracketed forms match both brackets together, including [::] and [::x].
+	ipv6 = lazyre.New(`(?i)\[(?:` + ipv6Core + `|::(?:[0-9a-f]{1,4})?)\]|` + ipv6Core)
 	// the user's name in home directories: /Users/x/, /home/x/, /data00/home/x/, C:\Users\x\
 	homeDir = lazyre.New(`(?i)(/Users/|/home/|/data\d*/home/|/var/home/|/root\b|[A-Z]:\\Users\\|[A-Z]:/Users/)([^/\\\s"'<>]*)`)
 	// quoted spans: what errors carry of the user's content most often. A quoted body may span lines (a message the
@@ -130,7 +147,7 @@ func (s *Scrubber) Text(v string) string {
 	v = email.ReplaceAllString(v, "<email>")
 	v = bareHost(v) // after email: a mail address's domain goes with its user name
 	v = homeDir.ReplaceAllString(v, "~")
-	v = ipv6.ReplaceAllString(v, "<ip>")
+	v = scrubIPv6(v)
 	v = ipv4.ReplaceAllString(v, "<ip>")
 	for _, n := range s.names {
 		v = outsidePlaceholders(v, func(part string) string { return replaceFold(part, n, "<machine>") })
@@ -152,6 +169,30 @@ func outsidePlaceholders(v string, f func(string) string) string {
 		last = m[1]
 	}
 	b.WriteString(f(v[last:]))
+	return b.String()
+}
+
+// scrubIPv6 replaces IPv6 literals with <ip>, skipping unbracketed leading-:: pure-hex matches directly after a word
+// character or colon so C++/Rust scope paths such as foo::1 or foo::dead:beef stay intact while IPv4-embedded
+// literals such as host::ffff:1.2.3.4 are still scrubbed.
+func scrubIPv6(v string) string {
+	var b strings.Builder
+	last := 0
+	for _, m := range ipv6.FindAllStringIndex(v, -1) {
+		if m[0] > 0 && v[m[0]] == ':' && strings.IndexByte(v[m[0]:m[1]], '.') < 0 {
+			prev := v[m[0]-1]
+			if prev >= 'a' && prev <= 'z' || prev >= 'A' && prev <= 'Z' || prev >= '0' && prev <= '9' || prev == '_' || prev == ':' {
+				continue
+			}
+		}
+		b.WriteString(v[last:m[0]])
+		b.WriteString("<ip>")
+		last = m[1]
+	}
+	if last == 0 {
+		return v
+	}
+	b.WriteString(v[last:])
 	return b.String()
 }
 

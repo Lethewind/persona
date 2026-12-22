@@ -10,6 +10,16 @@ import (
 // Snapshot prefers the atomic session snapshot. When herdr loses a large socket answer, smaller reads rebuild
 // the same fields. A failed read returns an error so callers can keep their old layout and fall back to agents.
 func (c *Client) Snapshot(ctx context.Context) (*Snapshot, error) {
+	return c.snapshot(ctx, false)
+}
+
+// SnapshotForSwitch requires one complete, atomic reply. Separate workspace
+// reads can miss a pane moving between them.
+func (c *Client) SnapshotForSwitch(ctx context.Context) (*Snapshot, error) {
+	return c.snapshot(ctx, true)
+}
+
+func (c *Client) snapshot(ctx context.Context, strict bool) (*Snapshot, error) {
 	var res struct {
 		Snapshot json.RawMessage `json:"snapshot"`
 	}
@@ -26,10 +36,13 @@ func (c *Client) Snapshot(ctx context.Context) (*Snapshot, error) {
 		_, panes := fields["panes"]
 		_, agents := fields["agents"]
 		snap.InventoryIncomplete = !panes || !agents
+		if strict && !snap.completeForSwitch() {
+			return nil, errors.New("herdr: incomplete switch inventory")
+		}
 		c.snapshotCut.Store(false)
 		return &snap, nil
 	}
-	if !errors.Is(err, ErrTruncated) || ctx.Err() != nil {
+	if strict || !errors.Is(err, ErrTruncated) || ctx.Err() != nil {
 		return nil, err
 	}
 	if !c.snapshotCut.Swap(true) && c.Log != nil {
@@ -119,4 +132,38 @@ func (c *Client) snapshotParts(ctx context.Context) (*Snapshot, error) {
 		}
 	}
 	return snap, nil
+}
+
+// A display may omit an agent that has no matching pane, or a failed restore.
+// Require both halves to agree before the layout projection loses those facts.
+func (s *Snapshot) completeForSwitch() bool {
+	if s.InventoryIncomplete || s.Panes == nil || s.Agents == nil {
+		return false
+	}
+	panes := make(map[string]*Agent, len(s.Panes))
+	for i := range s.Panes {
+		p := &s.Panes[i]
+		if p.PaneID == "" || panes[p.PaneID] != nil || p.LaunchPending {
+			return false
+		}
+		if p.Agent == "" && p.AgentStatus != "" && p.AgentStatus != "unknown" {
+			return false
+		}
+		panes[p.PaneID] = p
+	}
+	for _, a := range s.Agents {
+		p := panes[a.PaneID]
+		if p == nil || a.LaunchPending || p.RestoreError != "" || a.RestoreError != "" || a.Agent == "" ||
+			p.Agent != a.Agent || p.AgentStatus != a.AgentStatus || a.AgentStatus == "" ||
+			(p.AgentSession == nil) != (a.AgentSession == nil) || (p.AgentSession != nil && *p.AgentSession != *a.AgentSession) {
+			return false
+		}
+		delete(panes, a.PaneID)
+	}
+	for _, p := range panes {
+		if p.Agent != "" {
+			return false
+		}
+	}
+	return true
 }

@@ -148,3 +148,17 @@ func Visible(s prompts.Snapshot, hidden map[string]bool, privateSpace func(strin
 	}
 	return s
 }
+
+// Visitor is snap as a conversation has it: for a private-DM visitor's (larkxdm/visitor.go), the work it shares stays, the owner's
+// own life does not (their chats and calendar, phone and apps, follow-ups, routines and missed runs, plan cards, what
+// the Inbox follows, notifications, questions, source syncs and the knowledge base's digest).
+func Visitor(snap prompts.Snapshot, visitor bool) prompts.Snapshot {
+	if !visitor {
+		return snap
+	}
+	snap.Chats, snap.Calendar, snap.NoPhone, snap.Apps, snap.PhoneOnline, snap.KB, snap.SourceSync = nil, nil, true, nil, false, "", nil
+	snap.Followups, snap.FollowupsTotal, snap.Routines, snap.RoutinesTotal, snap.Missed, snap.MissedTotal = nil, 0, nil, 0, nil, 0
+	snap.Plans, snap.PlansTotal, snap.FollowingEnabled, snap.Following, snap.FollowingTotal = nil, 0, false, nil, 0
+	snap.Notified, snap.NotifiedTotal, snap.NotifiedUnavailable, snap.Asked, snap.MatterHealth = nil, 0, false, nil, nil
+	return snap
+}

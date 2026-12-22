@@ -230,13 +230,16 @@ func (s *State) Frame(data []byte) []byte {
 	case "sessions":
 		var mid string
 		_ = json.Unmarshal(frame["machine_id"], &mid)
+		if mid != "" && s.manager != "" && s.machineOwner(mid) != s.manager {
+			return nil
+		}
 		var rows []proto.Session
 		if json.Unmarshal(frame["sessions"], &rows) != nil {
 			return nil
 		}
 		shown := make([]proto.Session, 0, len(rows))
 		for _, row := range rows {
-			if s.manager != "" && cmp.Or(row.Manager, s.machineOwner(row.MachineID)) != s.manager {
+			if s.manager != "" && cmp.Or(row.Manager, s.machineOwner(cmp.Or(row.MachineID, mid))) != s.manager {
 				continue
 			}
 			if s.spacesHidden && sessionlist.SpaceSession(&row) {
@@ -244,7 +247,7 @@ func (s *State) Frame(data []byte) []byte {
 			}
 			shown = append(shown, row)
 		}
-		if len(shown) == len(rows) && (mid == "" || s.manager == "" || s.machineOwner(mid) == s.manager) {
+		if len(shown) == len(rows) {
 			return data
 		}
 		raw, err := json.Marshal(shown)

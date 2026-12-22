@@ -22,7 +22,7 @@ func RelayAlertDue(tool, from, to string, noWake, withdrawn, alerted bool, queue
 	if noWake || withdrawn || alerted || queuedAt.IsZero() {
 		return false
 	}
-	return now.Sub(queuedAt) >= threshold
+	return now.Round(0).Sub(queuedAt.Round(0)) >= threshold
 }
 
 // A2AAlertDue reports whether a queued or undelivered A2A request with wake enabled has
@@ -31,7 +31,7 @@ func A2AAlertDue(wake bool, sourceSession string, alerted bool, waitStart, now t
 	if threshold <= 0 || !wake || sourceSession == "" || alerted || waitStart.IsZero() {
 		return false
 	}
-	return now.Sub(waitStart) >= threshold
+	return now.Round(0).Sub(waitStart.Round(0)) >= threshold
 }
 
 // FormatWait renders a positive wait duration in lang using i18n locale resources.
@@ -54,7 +54,7 @@ func FormatWait(d time.Duration, lang i18n.Lang) string {
 
 // DescribeRelayWait produces a concise localized explanation of why a queued conversation_send
 // has not yet been delivered to its target conversation.
-func DescribeRelayWait(lang i18n.Lang, running, starting, ownerTurn, ownerPresence, rateLimited, offline bool, queuePos, queueLen int) string {
+func DescribeRelayWait(lang i18n.Lang, running, starting, ownerTurn, rateLimited, offline bool, queuePos, queueLen int) string {
 	switch {
 	case offline:
 		return i18n.T(lang, "assistant-conversations.relay_wait_offline")
@@ -67,8 +67,6 @@ func DescribeRelayWait(lang i18n.Lang, running, starting, ownerTurn, ownerPresen
 			return i18n.T(lang, "assistant-conversations.relay_wait_running_pos", i18n.Args{"pos": queuePos, "total": queueLen})
 		}
 		return i18n.T(lang, "assistant-conversations.relay_wait_running")
-	case ownerPresence:
-		return i18n.T(lang, "assistant-conversations.relay_wait_owner_presence")
 	case queueLen > 1 && queuePos > 1:
 		return i18n.T(lang, "assistant-conversations.relay_wait_queued_pos", i18n.Args{"pos": queuePos, "total": queueLen})
 	default:

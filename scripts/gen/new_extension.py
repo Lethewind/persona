@@ -4,8 +4,9 @@
     python3 scripts/gen/new_extension.py <id> --out <dir> \\
         --name "Display Name" --summary "One sentence about what it does."
 
-The default home for a new vertical feature is the official extension marketplace
-(`nwverse/persona-extensions`, under `extensions/<id>`), not this repository. The
+The default home for a new vertical feature is a standalone extension under top-level
+`extensions/<id>/` in this monorepo (distributed via the official marketplace
+`nwverse/persona-extensions`), not Persona Core or `server/extensions/`. The
 generated module depends only on the public SDK `github.com/nwverse/persona/sdk/go`
 and the Go standard library: it never imports `server/internal/*`.
 
@@ -21,8 +22,9 @@ The scaffold writes:
 * `README.md` - build, local `personad` mount/debug and marketplace submission.
 * `.gitignore` - the built `bin/` directory.
 
-For a marketplace checkout the default replace is `../../sdk/go` (the shared SDK
-at the marketplace repository root; copy it with `scripts/gen/sync-sdk.sh`). Pass
+For top-level `extensions/<id>/` in this monorepo (or an external/private marketplace
+checkout), the default replace is `../../sdk/go` (in-repo `sdk/go` directly; external
+repositories copy it with `scripts/gen/sync-sdk.sh`). Pass
 `--sdk-path <path>` to point the replace at any local SDK checkout (the generator
 test uses this to build offline against this repository's `sdk/go`).
 
@@ -82,10 +84,9 @@ def check_destination(out, allow_bundled, root=ROOT):
         inside = False
     if inside and not allow_bundled:
         raise Refused(
-            "New extensions default to the official marketplace "
-            "(%s); pass --allow-bundled only after builtin_standard admission "
-            "approval. For a marketplace extension run this generator with --out "
-            "pointing at a checkout of %s/extensions/<id>." % (MARKETPLACE_REPO, MARKETPLACE_REPO))
+            "New extensions default to top-level extensions/<id>/ (published to %s); "
+            "pass --allow-bundled only after builtin_standard admission approval. "
+            "Run this generator with --out extensions/<id>." % MARKETPLACE_REPO)
     return target, inside
 
 

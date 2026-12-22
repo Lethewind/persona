@@ -103,6 +103,7 @@
   "reason_source_pace": "the source asked to wait {seconds} s",
   "reason_transient": "the source answered {code}",
   "reason_slow": "slow: {method} took {ms} ms (over {limit} ms); interval ×{mult}",
+  "reason_slow_deferred_chat": "slow deferred chat: {method} took {ms} ms (over {limit} ms); backed off per chat",
   "reason_very_slow": "very slow: {method} took {ms} ms (over {limit} ms); resting {minutes} minutes",
   "reason_very_slow_list": "very slow: {method} took {ms} ms (over {limit} ms)",
   "reason_slow_repeated": "{count} slow calls among the last {of} ({method} took {ms} ms); resting {minutes} minutes, then the slowest pace",

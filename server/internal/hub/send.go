@@ -535,8 +535,22 @@ func (h *Hub) sendMessageOnce(w http.ResponseWriter, r *http.Request, m *Machine
 			h.modelUsed(h.sessionOwner(m.cfg.ID, sid), m.cfg.ID, launcher, picked)
 		}
 	}
+	deliver := h.deliverOnce
+	if apply, _ := p["apply_switch"].(bool); apply { // a switch to the other engine makes a session under an id its node picks
+		end, asked := h.carrying(w, r, m, true) // an owner's start (#33523): its answer names none, so under way unless refused
+		if !asked {
+			return
+		}
+		deliver = func(ctx context.Context, m *Machine, p map[string]any) (int, []byte, string) {
+			status, body, outcome := h.deliverOnce(ctx, m, p)
+			if state, _, _ := clientop.ConvergeSendResult(status, body); state == proto.MessageSendFailed { // nothing typed: none made
+				end(false, "", nil)
+			}
+			return status, body, outcome
+		}
+	}
 	if id == "" {
-		status, body, outcome := h.deliverOnce(ctx, m, p)
+		status, body, outcome := deliver(ctx, m, p)
 		body = withLauncherNote(status, body, note)
 		if assistantConv {
 			h.conversationSent(m.cfg.ID, sid, "", status, body, outcome)
@@ -590,7 +604,7 @@ func (h *Hub) sendMessageOnce(w http.ResponseWriter, r *http.Request, m *Machine
 		f.status, f.body = laterBody(nil)
 	default:
 		var outcome string
-		f.status, f.body, outcome = h.deliverOnce(ctx, m, p)
+		f.status, f.body, outcome = deliver(ctx, m, p)
 		if strict && f.status == http.StatusOK {
 			if outcome == sendDelivered && annotationSendConfirmed(f.body, m.cfg.ID, sid) {
 				f.body, _ = json.Marshal(map[string]string{"delivered": "yes", "machine_id": m.cfg.ID, "session_id": sid})

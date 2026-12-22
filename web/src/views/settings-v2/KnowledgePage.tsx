@@ -368,6 +368,7 @@ function KnowledgeSelectionV2({ manager, owner }: { manager: string; owner: stri
                 key={kind}
                 kind={kind}
                 value={selection[kind]}
+                reveal={!valid}
                 onChange={(value) => edit((s) => { s[kind] = value; })}
               />
             ))}
@@ -445,10 +446,12 @@ function InlineToggle(props: { label: string; on: boolean; disabled?: boolean; o
 function RuleGroup({
   kind,
   value,
+  reveal,
   onChange,
 }: {
   kind: "messages" | "docs";
   value: SelectionRules;
+  reveal: boolean;
   onChange: (rules: SelectionRules) => void;
 }) {
   const rule = (name: string, field: string, next: number | boolean | null) =>
@@ -459,6 +462,8 @@ function RuleGroup({
       title={text(kind)}
       anchor={`knowledge-${kind}`}
       footer={t(kind === "messages" ? "settings-v2.knowledge_messages_hint" : "settings-v2.knowledge_docs_hint")}
+      collapsible
+      reveal={reveal}
     >
       {value.order.map((level, index) => (
         <div key={level.join("/")} className="px-4 py-3" data-selection-level={`${kind}/${index}`}>

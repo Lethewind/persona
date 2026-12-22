@@ -115,6 +115,18 @@ func globalNavigationBuckets() []assistantwire.UIPlacementBucket {
 			},
 		},
 		{
+			Scope: "global", RegionID: "core/usage.task-outcomes",
+			Entries: []assistantwire.UIPlacementEntry{
+				web("core/usage.task-outcomes.filter-all", hidden),
+				web("core/usage.task-outcomes.filter-upgraded", hidden),
+				web("core/usage.task-outcomes.filter-unknown", hidden),
+				web("core/usage.task-outcomes.filter-open", hidden),
+				web("core/usage.task-outcomes.nature-filter", hidden),
+				web("core/usage.task-outcomes.type-filter", hidden),
+				web("core/usage.task-outcomes.open-detail", hidden),
+			},
+		},
+		{
 			// The Web right-hand workspace's New tab (#35847, Settings › Labs › Right-hand workspace): + after its tabs and
 			// the page of what the conversation can open there. Shown wherever the trial is on, which is off by default.
 			Scope: "global", RegionID: "core/shell.side-workspace",

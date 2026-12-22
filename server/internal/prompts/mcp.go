@@ -36,7 +36,8 @@ type MCPData struct {
 	Sota                 bool
 	// CoveredByTask renders the covered_by_todo_id argument into task_review (#31238). Default false keeps the
 	// historical schema byte-for-byte; the assistant passes the owner's covered_by_task setting.
-	CoveredByTask bool
+	CoveredByTask           bool
+	ExternalDeploymentWaits bool
 }
 
 // SOTATool returns the compact Assistant version of a tool with a distinct SOTA surface.
@@ -257,6 +258,20 @@ func TaskPlanWithPools(lang string, roles bool) MCPTool {
 		panic(err)
 	}
 	return tool
+}
+
+// WaitUntilTool exposes external deployment targets only while the Assistant's verifier setting is on.
+func WaitUntilTool(lang string, externalDeploy bool) proto.Tool {
+	name := "wait_until"
+	tool := Tool(name, lang)
+	if externalDeploy {
+		var err error
+		tool, err = renderMCPTool(name, "mcp/supervisor/wait_until", MCPData{Lang: lang, ExternalDeploymentWaits: true})
+		if err != nil {
+			panic(err)
+		}
+	}
+	return proto.Tool{Name: tool.Name, Description: tool.Description, InputSchema: tool.InputSchema}
 }
 
 // TaskReviewTool renders the task_review definition with the covered_by_todo_id argument included only when the

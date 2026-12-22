@@ -640,12 +640,12 @@ test('7. Placements, ClientModel WS hook, and 4-locale assistant_watches.json pa
   const routeStateSrc = readEts('core/ShellRouteState.ts');
   assert.match(indexSrc, /AssistantWatchesPage/);
   assert.match(indexSrc, /this\.phoneSettingsPage==='assistant_watches'/);
-  assert.match(indexSrc, /resolveSettingsLabelKey\(/);
+  assert.match(readEts('models/ShellRoutes.ets'), /resolveSettingsLabelKey\(/);
   assert.match(routeStateSrc, /page === 'assistant_watches'/);
 
   const clientModelSrc = readEts('models/ClientModel.ets');
   assert.match(clientModelSrc, /assistantWatchesRevision/);
-  assert.match(clientModelSrc, /type === 'assistant_watches'/);
+  assert.match(readEts('models/ClientConnectionController.ets'), /type === 'assistant_watches'/);
 
   // 4-locale assistant_watches.json verification
   const locales = ['base', 'en_US', 'zh_CN', 'ja_JP'];
@@ -777,8 +777,8 @@ test('8. Regressions: stale in-flight GET discarded across setWatching/deleteWat
   demoVm.dispose();
 
   // 8c. ClientModel WS assistant_watches filter uses assistantWatchesEventMatchesManager(eventManager, profile.manager, rosterDefaultId)
-  const clientSrc = readEts('models/ClientModel.ets');
-  assert.match(clientSrc, /assistantWatchesEventMatchesManager\(eventManager,\s*this\.profile\.manager,\s*this\.rosterDefaultId\)/);
+  const connectionSrc = readEts('models/ClientConnectionController.ets');
+  assert.match(connectionSrc, /assistantWatchesEventMatchesManager\(eventManager,\s*this\.model\.profile\.manager,\s*this\.model\.rosterDefaultId\)/);
 
   // 8d. AssistantWatchesPage invariants (watchRowKey completeness, || confirmDelete guard, watch_again_label, title fallback, last-matched lineHeight)
   const pageSrc = readEts('components/AssistantWatchesPage.ets');

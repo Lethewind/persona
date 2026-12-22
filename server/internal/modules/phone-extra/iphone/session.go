@@ -104,20 +104,21 @@ type session struct {
 	wake chan struct{}
 	turn chan struct{} // one call at a time (a semaphore, so waiting for it can be cancelled)
 
-	mu         sync.Mutex
-	running    bool
-	restart    bool // the live link was ended on purpose: connect again at once, not as a failure
-	usbSeen    bool // last USB attachment state observed by Manager.Devices
-	state      string
-	lastErr    error
-	errAt      time.Time // when lastErr was set
-	ep         Endpoint
-	info       json.RawMessage // the last device_info (the ready event's, then the health probe's)
-	cur        *conn
-	up         chan struct{} // closed while cur != nil
-	lastDemand time.Time     // last time a call wanted the link
-	lastUse    time.Time     // last time a call finished
-	since      time.Time     // when the state last changed
+	mu            sync.Mutex
+	running       bool
+	restart       bool               // the session was stopped on purpose: reload the record at once, not as a failure
+	attemptCancel context.CancelFunc // cancels an in-flight connect() when stop() is called
+	usbSeen       bool               // last USB attachment state observed by Manager.Devices
+	state         string
+	lastErr       error
+	errAt         time.Time // when lastErr was set
+	ep            Endpoint
+	info          json.RawMessage // the last device_info (the ready event's, then the health probe's)
+	cur           *conn
+	up            chan struct{} // closed while cur != nil
+	lastDemand    time.Time     // last time a call wanted the link
+	lastUse       time.Time     // last time a call finished
+	since         time.Time     // when the state last changed
 	// prepared: this link already tried to mount the developer disk image by itself (maybePrepare) and is not to try
 	// again; a failure that can clear by itself (prepareAgain) leaves it unset, so the next health check tries again.
 	prepared *conn
@@ -202,6 +203,8 @@ func (s *session) run() {
 		}
 		s.mu.Lock()
 		s.running = false
+		s.restart = false
+		s.attemptCancel = nil
 		s.state, s.since = StateIdle, s.m.now() // no link outlives the supervisor
 		s.mu.Unlock()
 	}()
@@ -209,6 +212,19 @@ func (s *session) run() {
 	for {
 		if s.m.ctx.Err() != nil {
 			return
+		}
+		s.mu.Lock()
+		restarted := s.restart
+		if restarted {
+			s.restart = false
+			backoff = 0
+		}
+		s.mu.Unlock()
+		if restarted {
+			select {
+			case <-s.wake:
+			default:
+			}
 		}
 		rec, err := s.m.store.Load(s.udid)
 		if errors.Is(err, ErrNotPaired) {
@@ -220,7 +236,7 @@ func (s *session) run() {
 		started := s.m.now()
 		if err == nil {
 			s.setState(StateConnecting, nil)
-			c, ep, err = s.connect(rec)
+			c, ep, err = s.connectAttempt(rec)
 		}
 		if err == nil {
 			s.serve(c, ep, rec)
@@ -236,8 +252,12 @@ func (s *session) run() {
 		restart := s.restart
 		s.restart = false
 		s.mu.Unlock()
-		if restart { // ended on purpose (pairing again, a new address): straight back
+		if restart { // ended on purpose (pairing again, a new address, or forgotten): straight back
 			backoff = 0
+			select {
+			case <-s.wake:
+			default:
+			}
 			continue
 		}
 		backoff = nextBackoff(backoff)
@@ -254,10 +274,36 @@ func (s *session) run() {
 	}
 }
 
-// wait sleeps d, cut short (but not below minGap since entering backoff) by a call or Connect wanting the link.
-// Returns (true, false) to retry, (false, true) if parked atomically into StateIdle (no demand for parkAfter),
-// or (false, false) if the manager closed.
+// connectAttempt runs connect with a per-attempt context that stop() cancels immediately.
+func (s *session) connectAttempt(rec Record) (*conn, Endpoint, error) {
+	attemptCtx, cancel := context.WithCancel(s.m.ctx)
+	s.mu.Lock()
+	if s.restart {
+		s.mu.Unlock()
+		cancel()
+		return nil, Endpoint{}, context.Canceled
+	}
+	s.attemptCancel = cancel
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		s.attemptCancel = nil
+		s.mu.Unlock()
+		cancel()
+	}()
+	return s.connect(attemptCtx, rec)
+}
+
+// wait sleeps d, cut short (but not below minGap since entering backoff, unless stop() asked to restart) by a call,
+// Connect, or stop() wanting the link reloaded. Returns (true, false) to retry, (false, true) if parked atomically
+// into StateIdle (no demand for parkAfter), or (false, false) if the manager closed.
 func (s *session) wait(d time.Duration) (cont, parked bool) {
+	s.mu.Lock()
+	if s.restart {
+		s.mu.Unlock()
+		return true, false
+	}
+	s.mu.Unlock()
 	started := s.m.now()
 	shortened := false
 	t := time.NewTimer(d)
@@ -268,6 +314,12 @@ func (s *session) wait(d time.Duration) (cont, parked bool) {
 			return false, false
 		case <-t.C:
 		case <-s.wake:
+			s.mu.Lock()
+			restart := s.restart
+			s.mu.Unlock()
+			if restart {
+				return true, false
+			}
 			if rem := minGap - s.m.now().Sub(started); rem > 0 {
 				if !shortened && rem < d {
 					t.Reset(rem)
@@ -277,7 +329,7 @@ func (s *session) wait(d time.Duration) (cont, parked bool) {
 			}
 		}
 		s.mu.Lock()
-		if s.m.now().Sub(s.lastDemand) >= parkAfter {
+		if !s.restart && s.m.now().Sub(s.lastDemand) >= parkAfter {
 			s.running = false
 			s.state, s.since = StateIdle, s.m.now()
 			s.mu.Unlock()
@@ -300,7 +352,7 @@ func nextBackoff(d time.Duration) time.Duration {
 }
 
 // connect tries where the phone may be, in order: the manual address, Bonjour, the last address that worked.
-func (s *session) connect(rec Record) (*conn, Endpoint, error) {
+func (s *session) connect(ctx context.Context, rec Record) (*conn, Endpoint, error) {
 	path, err := s.m.store.RecordPath(rec.UDID)
 	if err != nil {
 		return nil, Endpoint{}, err
@@ -316,6 +368,10 @@ func (s *session) connect(rec Record) (*conn, Endpoint, error) {
 	var tried []string
 	var lastErr error
 	try := func(ep Endpoint) *conn {
+		if ctx.Err() != nil {
+			lastErr = ctx.Err()
+			return nil
+		}
 		key := ep.String()
 		for _, t := range tried {
 			if t == key {
@@ -323,11 +379,16 @@ func (s *session) connect(rec Record) (*conn, Endpoint, error) {
 			}
 		}
 		tried = append(tried, key)
-		ctx, cancel := context.WithTimeout(s.m.ctx, readyTimeout+5*time.Second)
+		tctx, cancel := context.WithTimeout(ctx, readyTimeout+5*time.Second)
 		defer cancel()
-		link, info, err := dial(ctx, rec, path, ep)
+		link, info, err := dial(tctx, rec, path, ep)
 		if err != nil {
 			lastErr = err
+			return nil
+		}
+		if ctx.Err() != nil {
+			link.Close()
+			lastErr = ctx.Err()
 			return nil
 		}
 		s.mu.Lock()
@@ -351,7 +412,10 @@ func (s *session) connect(rec Record) (*conn, Endpoint, error) {
 			lastErr = err
 		}
 	}
-	if svc, err := s.find(path); svc != nil {
+	if ctx.Err() != nil {
+		return nil, Endpoint{}, ctx.Err()
+	}
+	if svc, err := s.find(ctx, path); svc != nil {
 		for _, a := range svc.Addrs {
 			ep := Endpoint{Host: a.String(), Port: svc.Port, Source: "bonjour"}
 			if c := try(ep); c != nil {
@@ -360,6 +424,9 @@ func (s *session) connect(rec Record) (*conn, Endpoint, error) {
 		}
 	} else if err != nil && lastErr == nil {
 		lastErr = err
+	}
+	if ctx.Err() != nil {
+		return nil, Endpoint{}, ctx.Err()
 	}
 	if rec.LastHost != "" {
 		ep := Endpoint{Host: rec.LastHost, Port: rec.LastPort, Source: "last"}
@@ -379,15 +446,18 @@ func (s *session) connect(rec Record) (*conn, Endpoint, error) {
 
 // find is the phone's Bonjour advertisement, asking the bridge about each new one as it arrives (only the record
 // can tell its phone's advertisement from others'), or nil.
-func (s *session) find(recordPath string) (*Service, error) {
+func (s *session) find(ctx context.Context, recordPath string) (*Service, error) {
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	match, err := s.m.matcher()
 	if err != nil {
 		return nil, err
 	}
-	// Browse's own rounds take at most 1.5 × browseWait; its context only stops it with the manager.
-	ctx, cancel := context.WithTimeout(s.m.ctx, 2*browseWait)
+	// Browse's own rounds take at most 1.5 × browseWait; its context stops it with the manager or stop().
+	bctx, cancel := context.WithTimeout(ctx, 2*browseWait)
 	defer cancel()
-	return findPhone(ctx, s.m.browse, match, recordPath)
+	return findPhone(bctx, s.m.browse, match, recordPath)
 }
 
 // findPhone browses for the advertisement match says is the record's phone.
@@ -465,8 +535,22 @@ func startConn(link Link, st stamp) *conn {
 // serve publishes c as the session's link until it ends, remembering where the phone was found and checking on it
 // while idle.
 func (s *session) serve(c *conn, ep Endpoint, rec Record) {
+	s.mu.Lock()
+	stale := s.restart
+	s.mu.Unlock()
+	if stale {
+		c.link.Close()
+		<-c.down
+		return
+	}
 	s.m.remember(s.udid, ep, s.infoNow())
 	s.mu.Lock()
+	if s.restart {
+		s.mu.Unlock()
+		c.link.Close()
+		<-c.down
+		return
+	}
 	s.cur, s.ep = c, ep
 	close(s.up)
 	s.mu.Unlock()
@@ -602,9 +686,19 @@ var prepareAgain = map[string]bool{"locked": true, bridgeTimeout: true, "tss_fai
 // restartLink ends c on purpose: the supervisor connects again at once.
 func (s *session) restartLink(c *conn) {
 	s.mu.Lock()
-	s.restart = true
+	wake := false
+	if s.cur == c || s.cur == nil {
+		s.restart = true
+		wake = true
+	}
 	s.mu.Unlock()
 	c.link.Close()
+	if wake {
+		select {
+		case s.wake <- struct{}{}:
+		default:
+		}
+	}
 }
 
 func (s *session) infoNow() json.RawMessage {
@@ -687,7 +781,7 @@ func (s *session) call(ctx context.Context, op string, args json.RawMessage) (js
 		answer, err := s.roundTrip(ctx, c, op, args)
 		if err == nil {
 			if op == opMountDDI {
-				s.refreshInfo(ctx, c)
+				s.refreshInfo(ctx, c, answer)
 			}
 			return answer, nil
 		}
@@ -699,8 +793,14 @@ func (s *session) call(ctx context.Context, op string, args json.RawMessage) (js
 			continue
 		}
 		lost := errors.Is(err, errLinkLost) || Code(err) == bridgeDisconnected
+		if Code(err) == bridgeDisconnected {
+			c.link.Close()
+		}
 		switch {
 		case readOnly && lost && retries < readOnlyRetry:
+			if !waitDown(ctx, c) {
+				return nil, &Error{Code: bridgeDisconnected, Message: "the link to the phone dropped"}
+			}
 			retries++
 			continue
 		case readOnly && errors.Is(err, errLinkLost):
@@ -719,11 +819,25 @@ func (s *session) call(ctx context.Context, op string, args json.RawMessage) (js
 }
 
 // refreshInfo reads device_info again on c right after the developer disk image was mounted, so the phone's status
-// (its capabilities, ddi_mounted) says so at once rather than at the next health check, up to healthEvery later. A
-// failure keeps what was there: the next health check, or the next link's ready event, reads it again.
-func (s *session) refreshInfo(ctx context.Context, c *conn) {
+// (its capabilities, ddi_mounted) says so at once rather than at the next health check, up to healthEvery later. When
+// mount_ddi reports services_refreshed=false (the bridge marked the session stale because RSD could not refresh in
+// place) or the refresh fails with a dropped link, restart the session intentionally without backoff so the fresh
+// link's ready event brings back the new developer services.
+func (s *session) refreshInfo(ctx context.Context, c *conn, mountAnswer json.RawMessage) {
+	var mounted struct {
+		ServicesRefreshed *bool `json:"services_refreshed"`
+	}
+	if json.Unmarshal(mountAnswer, &mounted) == nil && mounted.ServicesRefreshed != nil && !*mounted.ServicesRefreshed {
+		s.restartLink(c)
+		waitDown(ctx, c)
+		return
+	}
 	info, err := s.roundTrip(ctx, c, "device_info", nil)
 	if err != nil {
+		if Code(err) == bridgeDisconnected || errors.Is(err, errLinkLost) || errors.Is(err, errNotSent) {
+			s.restartLink(c)
+			waitDown(ctx, c)
+		}
 		return
 	}
 	s.mu.Lock()
@@ -862,13 +976,29 @@ func (s *session) status(d *Device) {
 	}
 }
 
-// stop ends the live link, if any, on purpose: the supervisor connects again at once with what the record says now.
+// stop ends the live link, cancels any in-flight connect attempt, or wakes a backoff wait on purpose: the supervisor
+// reloads the record on disk at once (reconnecting with a new address or pairing, or exiting when forgotten).
 func (s *session) stop() {
 	s.mu.Lock()
 	c := s.cur
+	cancel := s.attemptCancel
+	running := s.running
+	if running {
+		s.restart = true
+		s.lastDemand = s.m.now()
+	}
 	s.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
 	if c != nil {
-		s.restartLink(c)
+		c.link.Close()
+	}
+	if running {
+		select {
+		case s.wake <- struct{}{}:
+		default:
+		}
 	}
 }
 

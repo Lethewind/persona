@@ -641,6 +641,15 @@ func (o RepoOverride) TaskPlansMadeSince(ctx context.Context, since time.Time) (
 	return o.Store.TaskPlansMadeSince(ctx, since)
 }
 
+func (o RepoOverride) TaskPlansMadeSinceWindow(ctx context.Context, since time.Time, limit int) ([]db.TaskPlanRow, error) {
+	if f, ok := o.over.(interface {
+		TaskPlansMadeSinceWindow(context.Context, time.Time, int) ([]db.TaskPlanRow, error)
+	}); ok {
+		return f.TaskPlansMadeSinceWindow(ctx, since, limit)
+	}
+	return o.Store.TaskPlansMadeSinceWindow(ctx, since, limit)
+}
+
 func (o RepoOverride) TodoRepositories(ctx context.Context, id string) (repository.TaskSet, error) {
 	if f, ok := o.over.(interface {
 		TodoRepositories(context.Context, string) (repository.TaskSet, error)

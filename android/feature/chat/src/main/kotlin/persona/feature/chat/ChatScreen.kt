@@ -404,6 +404,7 @@ private class ChatPageActions {
 
 @Stable
 private class ChatPageContext(
+    val privateView: MutableState<persona.core.contracts.api.OutboxView?>,
     val inputs: ChatPageInputs,
     val actions: ChatPageActions,
     val saveables: ChatPageSaveables,
@@ -1198,6 +1199,9 @@ private fun ChatPage(inputs: ChatPageInputs) {
             !pageHeaderFold.chatList.programmaticScroll && !pageHeaderFold.search.pending && !pageHeaderFold.search.returning,
     )
     val ctx = ChatPageContext(
+        privateView = remember(session?.machineId, session?.sessionId) {
+            mutableStateOf<persona.core.contracts.api.OutboxView?>(null)
+        },
         inputs = inputs, actions = actions, saveables = saveables, flags = flags, pageSources = pageSources, pageSession = pageSession,
         snapshot = snapshot, liveItems = liveItems, pageCloseout = pageCloseout, canSend = canSend,
         canApprove = canApprove, canTerminal = canTerminal, connection = connection, controls = controls,
@@ -1498,7 +1502,15 @@ private fun ChatPageLinkBody(ctx: ChatPageContext, linkInset: Dp) {
             topBar = { ChatPageTopBar(ctx, linkInset, siblingSessions, activityPill, tabs, preferHerdrTabName) },
             bottomBar = { ChatPageBottomBar(ctx, footerMeasure, linkInset) },
         ) { pagePaddingValues ->
-            ChatPageReaderHost(ctx, pagePaddingValues)
+            val privateView = ctx.privateView.value
+            if (BuildConfig.FOCUS_LAB && ctx.viewSnapshot.items.isEmpty() && !ctx.readOnly &&
+                !ctx.rewindEdit.branchView.viewingHistory && privateView?.enabled == true &&
+                privateView.session == session?.sessionId && privateView.rows.any { it.state == "consumed" && it.body != null }
+            ) {
+                PrivateTranscript(privateView, Modifier.fillMaxSize().padding(pagePaddingValues))
+            } else {
+                ChatPageReaderHost(ctx, pagePaddingValues)
+            }
         }
         ChatSendFlightOverlay(ctx.sendFlight)
     }
@@ -2170,6 +2182,11 @@ private fun ChatPageActiveFooter(
     val composerWorking = !ctx.pageAwait.withdrawnTail && session?.isForegroundWorking == true && !(ctx.agentChat && ctx.pageRequests.machine?.online == false)
     val followUpOpts = ctx.followUpOptions()
     val followUpDeliveryMode = persona.core.domain.FollowUpDelivery.deliveryMode(session, followUpOpts)
+    if (BuildConfig.FOCUS_LAB && session != null && session.agent == "codex" && session.agentSurface == "desktop" &&
+        !ctx.readOnly && !ctx.rewindEdit.branchView.viewingHistory && chrome.actions != null
+    ) {
+        if (PrivateOutbox(session, chrome.actions, ctx.privateView, ctx.viewSnapshot.items.isEmpty())) return
+    }
     LargeWindowComposer(
         ctx.key, composer, composerWorking,
         ctx.interactionController.sending.value || ctx.interactionController.submittedDraft.value != null,

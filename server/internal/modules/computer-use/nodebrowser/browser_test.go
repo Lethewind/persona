@@ -19,8 +19,24 @@ import (
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
+func TestMain(m *testing.M) {
+	if v := os.Getenv("PERSONA_TEST_BROWSER_OS"); v != "" {
+		browserOS = v
+	}
+	os.Exit(m.Run())
+}
+
+// withDarwinBrowser pins browserOS to "darwin" for macOS ego tests so they stay on the Darwin backend on Linux CI.
+func withDarwinBrowser(t *testing.T) {
+	t.Helper()
+	oldOS := browserOS
+	browserOS = "darwin"
+	t.Cleanup(func() { browserOS = oldOS })
+}
+
 func fakeEgoTarget(t *testing.T, current, app string) {
 	t.Helper()
+	withDarwinBrowser(t)
 	oldOS, oldVersion, oldApp := installOS, macOSProductVersion, egoApp
 	installOS = "darwin"
 	macOSProductVersion = func(context.Context) string { return current }
@@ -184,6 +200,7 @@ func TestInstallEgoChecksOSBeforeDownloadAndCopy(t *testing.T) {
 // fakeEgoHome is a home with ego's first-run setup done (Local State, ego-browser) or not, and the statistics' consent.
 func fakeEgoHome(t *testing.T, setUp, imported, stats bool, cli string) string {
 	t.Helper()
+	withDarwinBrowser(t)
 	home := t.TempDir()
 	data := filepath.Join(home, "Library", "Application Support", "Citro Labs", "ego lite")
 	if err := os.MkdirAll(data, 0o700); err != nil {
@@ -998,5 +1015,123 @@ cat >/dev/null
 	_, err = browserCall(context.Background(), json.RawMessage(`{"session":"persona-1","script":"return 1"}`))
 	if err == nil || err.Error() != "ego-browser 没有给出结果" {
 		t.Fatalf("expected generic empty-result error, got: %v", err)
+	}
+}
+
+func TestProbeEgoCanceledContextDoesNotPoisonCache(t *testing.T) {
+	egoProbe.mu.Lock()
+	at, ok, note := egoProbe.at, egoProbe.ok, egoProbe.note
+	egoProbe.at, egoProbe.ok, egoProbe.note = time.Time{}, false, ""
+	egoProbe.mu.Unlock()
+	t.Cleanup(func() {
+		egoProbe.mu.Lock()
+		egoProbe.at, egoProbe.ok, egoProbe.note = at, ok, note
+		egoProbe.mu.Unlock()
+	})
+
+	// Script prints ready immediately when given a live context.
+	fakeEgoHome(t, true, false, false, "#!/bin/sh\necho 'ready 1'\n")
+
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if ready, why := probeEgo(canceled); ready || why != "" {
+		t.Fatalf("canceled probeEgo = (%v, %q), want (false, \"\")", ready, why)
+	}
+
+	// A healthy follow-up Status/probeEgo call must not inherit a 1-minute cached failure.
+	if ready, why := probeEgo(t.Context()); !ready || why != "" {
+		t.Fatalf("healthy follow-up probeEgo = (%v, %q), want (true, \"\")", ready, why)
+	}
+
+	// Reset cache and also cover mid-flight cancellation while ego-browser is still starting.
+	egoProbe.mu.Lock()
+	egoProbe.at, egoProbe.ok, egoProbe.note = time.Time{}, false, ""
+	egoProbe.mu.Unlock()
+
+	started := filepath.Join(t.TempDir(), "started")
+	fakeEgoHome(t, true, false, false, "#!/bin/sh\nif [ ! -f "+started+" ]; then\n  : > "+started+"\n  exec sleep 30\nfi\necho 'ready 2'\n")
+
+	midCtx, midCancel := context.WithCancel(t.Context())
+	go func() {
+		ticker := time.NewTicker(5 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ticker.C:
+				if _, err := os.Stat(started); err == nil {
+					midCancel()
+					return
+				}
+			case <-t.Context().Done():
+				return
+			}
+		}
+	}()
+
+	if ready, why := probeEgo(midCtx); ready || why != "" {
+		t.Fatalf("mid-flight canceled probeEgo = (%v, %q), want (false, \"\")", ready, why)
+	}
+
+	if ready, why := probeEgo(t.Context()); !ready || why != "" {
+		t.Fatalf("follow-up after mid-flight cancel = (%v, %q), want (true, \"\")", ready, why)
+	}
+}
+
+// Regression test for Linux CI (runtime.GOOS == "linux"): macOS ego test helpers must pin browserOS to "darwin"
+// even when browserOS starts as "linux", and restore browserOS on cleanup.
+func TestEgoTestHelpersPinDarwinWhenHostIsLinux(t *testing.T) {
+	oldOS := browserOS
+	browserOS = "linux"
+	t.Cleanup(func() { browserOS = oldOS })
+
+	t.Run("fakeEgoTarget pins Darwin for Status unsupported OS check", func(t *testing.T) {
+		fakeEgoHome(t, true, false, false, "#!/bin/sh\nprintf 'ready 1\\n'\n")
+		fakeEgoTarget(t, "12.7.4", t.TempDir())
+		egoProbe.mu.Lock()
+		at, ok, note := egoProbe.at, egoProbe.ok, egoProbe.note
+		egoProbe.at = time.Time{}
+		egoProbe.mu.Unlock()
+		t.Cleanup(func() {
+			egoProbe.mu.Lock()
+			egoProbe.at, egoProbe.ok, egoProbe.note = at, ok, note
+			egoProbe.mu.Unlock()
+		})
+		b := Status(t.Context())
+		const want = "当前 macOS 12.7.4 低于 ego lite 要求的 13.0，无法运行"
+		if !b.Installed || !b.SetUp || b.Ready || b.Note != want {
+			t.Fatalf("Status under simulated Linux host = %+v, want macOS unsupported-OS note %q", b, want)
+		}
+	})
+	if browserOS != "linux" {
+		t.Fatalf("browserOS after fakeEgoTarget cleanup = %q, want linux", browserOS)
+	}
+
+	t.Run("fakeEgoHome pins Darwin for browserCall", func(t *testing.T) {
+		fakeEgoHome(t, true, false, false, "#!/bin/sh\ncat >/dev/null\nprintf '@@persona-browser@@{\"value\":\"darwin-ego\"}\\n'\n")
+		res, err := browserCall(t.Context(), json.RawMessage(`{"session":"persona-linux-ci","script":"return 'darwin-ego'"}`))
+		if err != nil || !strings.Contains(string(res.Output), "darwin-ego") {
+			t.Fatalf("browserCall under simulated Linux host = (%+v, %v)", res, err)
+		}
+	})
+	if browserOS != "linux" {
+		t.Fatalf("browserOS after fakeEgoHome cleanup = %q, want linux", browserOS)
+	}
+
+	t.Run("withDarwinBrowser pins Darwin for browserCookies", func(t *testing.T) {
+		withDarwinBrowser(t)
+		oldRun := runEgo
+		t.Cleanup(func() { runEgo = oldRun })
+		runEgo = func(context.Context, string, string) (map[string]json.RawMessage, error) {
+			return map[string]json.RawMessage{
+				"cookies": json.RawMessage(`[{"name":"sid","domain":".example.com","path":"/","expires":2000000000,"session":false}]`),
+			}, nil
+		}
+		out, err := browserCookies(t.Context(), "browser.cookies.list", nil)
+		if err != nil || len(out.Sites) != 1 || out.Sites[0].Domain != "example.com" {
+			t.Fatalf("browserCookies under simulated Linux host = (%+v, %v)", out, err)
+		}
+	})
+	if browserOS != "linux" {
+		t.Fatalf("browserOS after withDarwinBrowser cleanup = %q, want linux", browserOS)
 	}
 }

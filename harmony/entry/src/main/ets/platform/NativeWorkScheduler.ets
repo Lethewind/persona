@@ -1,4 +1,5 @@
 import { common } from '@kit.AbilityKit';
+import type { BusinessError } from '@kit.BasicServicesKit';
 import { workScheduler } from '@kit.BackgroundTasksKit';
 import {
   WIDGET_STORE_LAST_BG_REFRESH_KEY,
@@ -8,19 +9,23 @@ import {
 } from '../core/WidgetCards';
 import {
   WIDGET_STORE_BG_HEALTH_KEY,
+  WIDGET_REFRESH_WORK_ID,
+  WORK_SCHEDULER_ABILITY_NAME,
   WORK_SCHEDULER_DEFAULT_CYCLE_MS,
   WORK_SCHEDULER_MIN_CYCLE_MS,
   computeAdaptiveWorkCycleMs,
   defaultWorkSchedulerHealth,
-  parseWorkSchedulerHealth
+  isWidgetRefreshWork,
+  parseWorkSchedulerHealth,
+  workRefreshConstraints
 } from '../core/WorkSchedulerPolicy';
 import type { WorkSchedulerHealthState } from '../core/WorkSchedulerPolicy';
 import { widgetSharedStore } from './WidgetSharedStore';
 
-export const WIDGET_REFRESH_WORK_ID: number = 2901;
-export const WORK_SCHEDULER_ABILITY_NAME: string = 'PersonaWorkSchedulerAbility';
+export { WIDGET_REFRESH_WORK_ID, WORK_SCHEDULER_ABILITY_NAME };
 export const MIN_WORK_SCHEDULER_CYCLE_MS: number = WORK_SCHEDULER_MIN_CYCLE_MS;
 export const DEFAULT_WORK_SCHEDULER_CYCLE_MS: number = WORK_SCHEDULER_DEFAULT_CYCLE_MS;
+const WORK_NOT_FOUND_ERROR_CODE: number = 9700004;
 
 export interface ScheduleRefreshOptions {
   consecutiveFailures?: number;
@@ -81,22 +86,45 @@ export function buildWidgetRefreshWorkInfo(
   context: common.Context | undefined,
   cycleMs: number = DEFAULT_WORK_SCHEDULER_CYCLE_MS,
   options?: ScheduleRefreshOptions
-): workScheduler.WorkInfo {
+): workScheduler.WorkInfo | undefined {
   const safeCycle = computeAdaptiveWorkCycleMs({
     baseCycleMs: cycleMs,
     consecutiveFailures: options?.consecutiveFailures,
     lowBattery: options?.lowBattery,
     hasPendingWork: options?.hasPendingWork
   });
+  // Production cold starts have no battery reading. Defer non-urgent maintenance
+  // to charging Wi-Fi by default; pending deliveries still require battery OK.
+  const pending = options?.hasPendingWork === true;
+  const conserve = options?.lowBattery ?? !pending;
+  const constraints = workRefreshConstraints(conserve, pending);
   const info: workScheduler.WorkInfo = {
     workId: WIDGET_REFRESH_WORK_ID,
     bundleName: resolveBundleName(context),
     abilityName: WORK_SCHEDULER_ABILITY_NAME,
-    networkType: workScheduler.NetworkType.NETWORK_TYPE_ANY,
     isRepeat: true,
     isPersisted: true,
     repeatCycleTime: safeCycle
   };
+  // A missing SDK enum must not turn deferred maintenance into an unrestricted job.
+  try {
+    const network = constraints.wifiOnly ? workScheduler.NetworkType.NETWORK_TYPE_WIFI :
+      workScheduler.NetworkType.NETWORK_TYPE_ANY;
+    if (!Number.isInteger(network)) return undefined;
+    info.networkType = network;
+    if (constraints.chargingOnly) {
+      const charger = workScheduler.ChargingType.CHARGING_PLUGGED_ANY;
+      if (!Number.isInteger(charger)) return undefined;
+      info.isCharging = true;
+      info.chargerType = charger;
+    }
+  } catch (_) {
+    return undefined;
+  }
+  if (constraints.idleOnly) {
+    info.isDeepIdle = true;
+    info.idleWaitTime = 60_000;
+  }
   if (options?.batteryOkayOnly !== false) {
     try {
       info.batteryStatus = workScheduler.BatteryStatus.BATTERY_STATUS_OKAY;
@@ -110,31 +138,98 @@ export function buildWidgetRefreshWorkInfo(
   return info;
 }
 
+function sameRefreshSchedule(a: workScheduler.WorkInfo, b: workScheduler.WorkInfo): boolean {
+  return a.repeatCycleTime === b.repeatCycleTime && a.isRepeat === b.isRepeat && a.isPersisted === b.isPersisted &&
+    a.networkType === b.networkType && a.batteryStatus === b.batteryStatus && a.storageRequest === b.storageRequest &&
+    (a.isCharging === true) === (b.isCharging === true) && (!b.isCharging || a.chargerType === b.chargerType) &&
+    (a.isDeepIdle === true) === (b.isDeepIdle === true) && (!b.isDeepIdle || a.idleWaitTime === b.idleWaitTime);
+}
+
 /**
  * Guarded wrapper around `@kit.BackgroundTasksKit` `workScheduler` for periodic widget
  * snapshot refresh and stale `'unknown'` mutation flagging across background suspensions.
  * Persists flags via multi-process-safe SQLite WAL (`widgetSharedStore`).
  */
 export class NativeWorkSchedulerController {
-  private scheduled: boolean = false;
+  private registered?: workScheduler.WorkInfo;
   private scheduleGeneration: number = 0;
 
   get isScheduled(): boolean {
-    return this.scheduled;
+    return this.registered !== undefined;
   }
 
-  schedulePeriodicRefresh(
+  // A persisted ID can outlive this controller. Never replace or cancel a foreign registration.
+  private async refreshRegistration(context: common.Context, gen: number): Promise<boolean> {
+    try {
+      let work: workScheduler.WorkInfo;
+      if (typeof workScheduler.obtainAllWorks === 'function') {
+        const works = await workScheduler.obtainAllWorks();
+        if (gen !== this.scheduleGeneration) return false;
+        this.registered = undefined;
+        const matching = works.filter((job: workScheduler.WorkInfo): boolean => job.workId === WIDGET_REFRESH_WORK_ID);
+        if (matching.length === 0) return true;
+        if (matching.length !== 1) return false;
+        work = matching[0];
+      } else {
+        // Without inventory, getWorkStatus must either return our owned job or throw the SDK's
+        // definitive work-not-found code (9700004) to prove the ID is free.
+        if (typeof workScheduler.getWorkStatus !== 'function') {
+          this.registered = undefined;
+          return false;
+        }
+        try {
+          work = await workScheduler.getWorkStatus(WIDGET_REFRESH_WORK_ID);
+        } catch (err) {
+          if (gen === this.scheduleGeneration) this.registered = undefined;
+          return gen === this.scheduleGeneration && (err as BusinessError)?.code === WORK_NOT_FOUND_ERROR_CODE;
+        }
+        if (gen !== this.scheduleGeneration) return false;
+        this.registered = undefined;
+      }
+      if (!work || work.bundleName !== resolveBundleName(context) ||
+        !isWidgetRefreshWork(work.workId, work.abilityName)) return false;
+      this.registered = work;
+      return true;
+    } catch (_) {
+      if (gen === this.scheduleGeneration) this.registered = undefined;
+      return false;
+    }
+  }
+
+  async schedulePeriodicRefresh(
     context: common.Context,
     cycleMs: number = DEFAULT_WORK_SCHEDULER_CYCLE_MS,
     options?: ScheduleRefreshOptions
-  ): boolean {
-    this.scheduleGeneration++;
+  ): Promise<boolean> {
     if (!isWorkSchedulerSupported()) return false;
-    const workInfo = buildWidgetRefreshWorkInfo(context, cycleMs, options);
+    const gen = ++this.scheduleGeneration;
+    const owned = await this.refreshRegistration(context, gen);
+    return owned && gen === this.scheduleGeneration && this.installRefresh(context, cycleMs, options);
+  }
+
+  private installRefresh(context: common.Context, cycleMs: number, options?: ScheduleRefreshOptions): boolean {
     try {
-      workScheduler.startWork(workInfo);
-      this.scheduled = true;
-      return true;
+      const next = buildWidgetRefreshWorkInfo(context, cycleMs, options);
+      if (!next) return false;
+      const previous = this.registered;
+      if (previous) {
+        if (previous.bundleName !== next.bundleName) return false;
+        if (sameRefreshSchedule(previous, next)) return true;
+        workScheduler.stopWork(previous, true);
+        this.registered = undefined;
+      }
+      try {
+        workScheduler.startWork(next);
+        this.registered = next;
+        return true;
+      } catch (_) {
+        // Preserve the existing periodic job if the system rejects a replacement.
+        if (previous) {
+          workScheduler.startWork(previous);
+          this.registered = previous;
+        }
+        return false;
+      }
     } catch (_) {
       return false;
     }
@@ -168,8 +263,10 @@ export class NativeWorkSchedulerController {
         }
       } catch (_) {}
     }
-    if (gen !== this.scheduleGeneration) return false;
-    return this.schedulePeriodicRefresh(context, DEFAULT_WORK_SCHEDULER_CYCLE_MS, {
+    if (gen !== this.scheduleGeneration || !isWorkSchedulerSupported()) return false;
+    const owned = await this.refreshRegistration(context, gen);
+    if (!owned || gen !== this.scheduleGeneration) return false;
+    return this.installRefresh(context, DEFAULT_WORK_SCHEDULER_CYCLE_MS, {
       consecutiveFailures: options?.consecutiveFailures !== undefined
         ? options.consecutiveFailures
         : health.consecutiveFailures,
@@ -180,21 +277,20 @@ export class NativeWorkSchedulerController {
     });
   }
 
-  cancelPeriodicRefresh(context: common.Context): boolean {
-    this.scheduleGeneration++;
-    this.scheduled = false;
+  async cancelPeriodicRefresh(context: common.Context): Promise<boolean> {
+    const gen = ++this.scheduleGeneration;
     if (!isWorkSchedulerSupported()) return false;
-    const workInfo = buildWidgetRefreshWorkInfo(context);
+    const owned = await this.refreshRegistration(context, gen);
+    if (!owned || gen !== this.scheduleGeneration) return false;
+    const previous = this.registered;
+    if (!previous) return true;
+    if (previous.bundleName !== resolveBundleName(context)) return false;
     try {
-      workScheduler.stopWork(workInfo, true);
+      workScheduler.stopWork(previous, true);
+      this.registered = undefined;
       return true;
     } catch (_) {
-      try {
-        workScheduler.stopAndClearWorks();
-        return true;
-      } catch (_inner) {
-        return false;
-      }
+      return false;
     }
   }
 
@@ -239,10 +335,23 @@ export class NativeWorkSchedulerController {
   }
 
   async consumeReconcileNeededOnResume(context: common.Context): Promise<ReconcileResumeFlag | undefined> {
-    const flag = await this.peekReconcileNeededOnResume(context);
-    if (!flag) return undefined;
-    await this.clearReconcileNeededOnResume(context);
-    return flag;
+    try {
+      return await widgetSharedStore.update<ReconcileResumeFlag | undefined>(
+        context,
+        [WIDGET_STORE_RECONCILE_FLAG_KEY],
+        (current: Record<string, string>) => {
+          const flag = parseReconcileFlag(current[WIDGET_STORE_RECONCILE_FLAG_KEY] || '');
+          const writes: Record<string, string> = {};
+          if (flag) {
+            writes[WIDGET_STORE_RECONCILE_FLAG_KEY] = '';
+          }
+          return { writes: writes, result: flag };
+        },
+        WIDGET_STORE_NAME
+      );
+    } catch (_) {
+      return undefined;
+    }
   }
 
   async readBackgroundHealth(context: common.Context): Promise<WorkSchedulerHealthState> {
@@ -273,9 +382,26 @@ export class NativeWorkSchedulerController {
     shouldCancel: boolean = true
   ): Promise<void> {
     if (!shouldCancel) return;
-    this.cancelPeriodicRefresh(context);
-    await this.clearReconcileNeededOnResume(context);
-    await this.clearBackgroundHealth(context);
+    const cancellation = this.cancelPeriodicRefresh(context);
+    const gen = this.scheduleGeneration;
+    await cancellation;
+    if (gen !== this.scheduleGeneration) return;
+    try {
+      const writes: Record<string, string> = {};
+      writes[WIDGET_STORE_RECONCILE_FLAG_KEY] = '';
+      writes[WIDGET_STORE_BG_HEALTH_KEY] = '';
+      writes[WIDGET_STORE_LAST_BG_REFRESH_KEY] = '';
+      if (typeof workScheduler.obtainAllWorks !== 'function') {
+        await widgetSharedStore.putMany(context, writes, WIDGET_STORE_NAME);
+        return;
+      }
+      // Recheck after the shared store's transaction queue, not just at submission.
+      await widgetSharedStore.update<boolean>(context, [], () => {
+        const empty: Record<string, string> = {};
+        const current = gen === this.scheduleGeneration;
+        return { writes: current ? writes : empty, result: current };
+      }, WIDGET_STORE_NAME);
+    } catch (_) {}
   }
 }
 

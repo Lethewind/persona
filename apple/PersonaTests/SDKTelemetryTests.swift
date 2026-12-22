@@ -307,6 +307,15 @@ struct SDKTelemetryTests {
         #expect(cell.tags["net.interface"] == "cellular" && cell.tags["net.expensive"] == "yes" && cell.tags["net.constrained"] == "yes")
         #expect(SDKLink.Path(up: false, transport: .wifi, expensive: false, constrained: false).tags["net.interface"] == "none")
         #expect(SDKLink.cause(restart: true, offline: 5) == "restart")
+        // a drop says how it ended when it knows (#38434): the close frame's code and the error's
+        let at = Date(timeIntervalSince1970: 1_000)
+        let ended = SDKLink.dropData(LinkDrop(at: at, restart: false, closeCode: 1006, errorCode: -1005), attempts: 2, offline: 0,
+                                     now: at.addingTimeInterval(3))
+        #expect(ended["close_code"] as? Int == 1006 && ended["error_code"] as? Int == -1005)
+        #expect(ended["attempts"] as? Int == 2 && ended["down_ms"] as? Int == 3000 && ended["cause"] as? String == "other")
+        let quiet = SDKLink.dropData(LinkDrop(at: at, restart: true), attempts: 1, offline: 0, now: at.addingTimeInterval(1))
+        #expect(quiet["close_code"] == nil && quiet["error_code"] == nil)
+        #expect(LinkSwitch.Reason.allCases.map(\.rawValue) == ["route", "stalled", "config"])
         #expect(SDKLink.cause(restart: false, offline: 0.5) == "offline")
         #expect(SDKLink.cause(restart: false, offline: 0) == "other")
         let t0 = Date(timeIntervalSince1970: 1_000)
@@ -333,6 +342,120 @@ struct SDKTelemetryTests {
         #expect((items[1].1["aggregates"] as? [[String: Any]])?.first?["exited"] as? Int == 1)
     }
 
+    // MARK: Session replay
+
+    /// Each item's type and raw payload, as the server reads them.
+    private func rawItems(_ data: Data) throws -> [(String, Data)] {
+        var r = try #require(SDKEnvelope.Reader(data))
+        _ = r.line()
+        var out: [(String, Data)] = []
+        while let line = r.line(), !line.isEmpty {
+            let h = try #require(try JSONSerialization.jsonObject(with: line) as? [String: Any])
+            let length = try #require(h["length"] as? Int)
+            let bytes = r.bytes(length)
+            let payload = try #require(bytes)
+            r.skipNewline()
+            out.append((h["type"] as? String ?? "", payload))
+        }
+        return out
+    }
+
+    @Test func aReplaySegmentLeavesWithItsVideoAndNoAddressTextOrIDs() throws {
+        let replayEvent: [String: Any] = [
+            "type": "replay_video", "replay_id": "r1", "segment_id": 3, "urls": ["ChatView", "\(bundleID).Settings"],
+            "user": ["id": "8C3F-INSTALL"], "contexts": ["culture": ["timezone": "Asia/Shanghai"], "device": ["name": "Ann's iPhone", "model": "iPhone19,7"]],
+            "request": ["url": "https://hub.example.com/api/v1/sessions?q=secret"],
+        ]
+        let events: [[String: Any]] = [
+            ["type": 4, "timestamp": 1, "data": ["href": "https://hub.example.com/", "width": 393, "height": 852]],
+            ["type": 3, "timestamp": 2, "data": ["source": 2, "type": 7, "id": 0, "x": 10.5, "y": 20, "pointerId": 1, "pointerType": 2]],
+            ["type": 5, "timestamp": 3, "data": ["tag": "video", "payload": ["segmentId": 3, "size": 1234, "duration": 5000, "encoding": "h264"]]],
+            ["type": 5, "timestamp": 3, "data": ["tag": "options", "payload": ["maskAllText": true, "maskedViewClasses": "TerminalCanvas"]]],
+            ["type": 5, "timestamp": 4, "data": ["tag": "breadcrumb", "payload": [
+                "type": "default", "category": "navigation", "timestamp": 4, "message": "Ann's chat", "data": ["to": "agents", "title": "Ann"]]]],
+            ["type": 5, "timestamp": 5, "data": ["tag": "breadcrumb", "payload": ["type": "default", "category": "ui.tap", "message": "Send to Ann"]]],
+            ["type": 5, "timestamp": 5, "data": ["tag": "breadcrumb", "payload": ["type": "default", "category": "console", "message": "secret"]]],
+            ["type": 5, "timestamp": 6, "data": ["tag": "breadcrumb", "payload": [
+                "type": "default", "category": "device.battery", "timestamp": 6, "data": ["level": 80, "charging": true]]]],
+            ["type": 5, "timestamp": 7, "data": ["tag": "performanceSpan", "payload": [
+                "op": "resource.http", "description": "https://hub.example.com/api/v1/sessions/studio/s1/items?q=secret",
+                "startTimestamp": 7, "endTimestamp": 8, "data": [
+                    "method": "GET", "statusCode": 200, "responseBodySize": 99,
+                    "request": ["size": 0, "headers": ["Authorization": "Bearer secret", "Content-Type": "application/json"]],
+                    "response": ["size": 99, "headers": ["Set-Cookie": "s=secret", "X-Request-Id": "req-1"],
+                                 "body": ["body": "Ann's notes"]],
+                ]]]],
+            ["type": 5, "timestamp": 9, "data": ["tag": "somethingNew", "payload": ["text": "Ann"]]],
+            ["type": 2, "timestamp": 9, "data": ["node": "Ann"]],
+        ]
+        var recording = json(["segment_id": 3, "extra": "Ann"])
+        recording.append(0x0A)
+        recording.append(try JSONSerialization.data(withJSONObject: events))
+        let video = Data((0..<64).map { UInt8($0) })
+        let packed = try #require(SDKEnvelope.MessagePack.pack([("replay_event", json(replayEvent)), ("replay_recording", recording),
+                                                               ("replay_video", video)]))
+        let data = envelope(["sent_at": "now"], [(["type": "replay_video"], packed, true)])
+        let out = try #require(SDKEnvelope.scrubbed(data, bundleID: bundleID))
+        let items = try rawItems(out)
+        #expect(items.map(\.0) == ["replay_video"])
+        let map = try #require(SDKEnvelope.MessagePack.map(items[0].1))
+        let parts = Dictionary(map, uniquingKeysWith: { a, _ in a })
+        #expect(parts["replay_video"] == video)
+        let eventData = try #require(parts["replay_event"])
+        let e = try #require(try JSONSerialization.jsonObject(with: eventData) as? [String: Any])
+        #expect(e["user"] == nil && (e["contexts"] as? [String: Any])?["culture"] == nil)
+        #expect(e["request"] as? [String: String] == ["url": "/api/v1/sessions"])
+        #expect(e["replay_id"] as? String == "r1" && (e["urls"] as? [String]) == ["ChatView", "<app>.Settings"])
+        let rec = try #require(parts["replay_recording"])
+        let newline = try #require(rec.firstIndex(of: 0x0A))
+        #expect(try JSONSerialization.jsonObject(with: Data(rec[rec.startIndex..<newline])) as? [String: Int] == ["segment_id": 3])
+        let kept = try #require(try JSONSerialization.jsonObject(with: Data(rec[rec.index(after: newline)...])) as? [[String: Any]])
+        let tags = kept.map { (($0["data"] as? [String: Any])?["tag"] as? String) ?? "type \($0["type"] ?? "")" }
+        #expect(tags == ["type 4", "type 3", "video", "options", "breadcrumb", "breadcrumb", "performanceSpan"])
+        #expect((kept[0]["data"] as? [String: Any])?["href"] == nil)
+        let nav = try #require(((kept[4]["data"] as? [String: Any])?["payload"]) as? [String: Any])
+        #expect(nav["message"] == nil && (nav["data"] as? [String: String]) == ["to": "agents"])
+        let span = try #require(((kept[6]["data"] as? [String: Any])?["payload"]) as? [String: Any])
+        #expect(span["description"] as? String == "/api/v1/sessions/:id/:id/items")
+        let spanData = try #require(span["data"] as? [String: Any])
+        #expect((spanData["request"] as? [String: Any])?["headers"] as? [String: String] == ["Content-Type": "application/json"])
+        #expect((spanData["response"] as? [String: Any])?["headers"] as? [String: String] == ["X-Request-Id": "req-1"])
+        #expect((spanData["response"] as? [String: Any])?["body"] == nil)
+        let text = String(decoding: items[0].1, as: UTF8.self)
+        for gone in ["hub.example.com", "Ann", "secret", "Bearer", "Asia/Shanghai", bundleID] { #expect(!text.contains(gone), "\(gone)") }
+    }
+
+    @Test func aReplaySegmentThatIsNotOneIsNotSent() throws {
+        let notPacked = envelope(["sent_at": "now"], [(["type": "replay_video"], Data("v".utf8), true)])
+        let notPackedOut = try #require(SDKEnvelope.scrubbed(notPacked, bundleID: bundleID))
+        #expect(try rawItems(notPackedOut).isEmpty)
+        let noVideo = try #require(SDKEnvelope.MessagePack.pack([("replay_event", json(["replay_id": "r1"]))]))
+        let data = envelope(["sent_at": "now"], [(["type": "replay_video"], noVideo, true)])
+        let noVideoOut = try #require(SDKEnvelope.scrubbed(data, bundleID: bundleID))
+        #expect(try rawItems(noVideoOut).isEmpty)
+        #expect(SDKEnvelope.MessagePack.map(Data([0x81, 0xD9, 0x05])) == nil)
+    }
+
+    @Test func theSDKKeepsABreadcrumbOnlyAsItMayLeaveWithARequestsStartAndDetailsForTheReplay() throws {
+        let start = Date(timeIntervalSince1970: 1)
+        let details = NSObject()
+        let request = try #require(SDKEnvelope.liveCrumb(category: "http", message: nil, data: [
+            "url": "https://hub.example.com/api/v1/sessions/studio/s1?q=secret", "method": "GET", "status_code": 200,
+            "http.query": "q=secret", "request_start": start, SDKEnvelope.networkDetailsKey: details, "reason": "Ann",
+        ]))
+        let data = try #require(request.data)
+        #expect(data["url"] as? String == "/api/v1/sessions/:id/:id" && data["method"] as? String == "GET")
+        #expect(data["request_start"] as? Date == start && data[SDKEnvelope.networkDetailsKey] as? NSObject === details)
+        #expect(data["http.query"] == nil && data["reason"] == nil && request.message == nil)
+        #expect(SDKEnvelope.liveCrumb(category: "touch", message: "Send to Ann", data: ["title": "Send"]) == nil)
+        #expect(SDKEnvelope.liveCrumb(category: "console", message: "secret", data: nil) == nil)
+        let nav = try #require(SDKEnvelope.liveCrumb(category: "navigation", message: "Ann", data: ["screen": "agents", "title": "Ann",
+                                                                                                  "request_start": start]))
+        #expect(nav.message == nil && nav.data?.keys.sorted() == ["screen"])
+        let mark = try #require(SDKEnvelope.liveCrumb(category: "persona.check", message: "new_chat_check", data: nil))
+        #expect(mark.message == "new_chat_check" && mark.data == nil)
+    }
+
     @Test func whatIsNotAnEnvelopeIsNotSent() {
         #expect(SDKEnvelope.scrubbed(Data(), bundleID: nil) == nil)
         #expect(SDKEnvelope.scrubbed(Data("not json\n".utf8), bundleID: nil) == nil)
@@ -349,7 +472,7 @@ struct SDKTelemetryTests {
         return out
     }
 
-    @Test func aGzippedEnvelopeIsReadAndSentPlain() async throws {
+    @Test func aSmallGzippedEnvelopeIsReadAndSentPlain() async throws {
         let plain = envelope(["event_id": "e"], [(["type": "session"], json(["sid": "s", "did": "d"]), true)])
         #expect(SDKEnvelope.gunzipped(try gzip(plain)) == plain)
         #expect(SDKEnvelope.gunzipped(try gzip(plain, named: true)) == plain)
@@ -358,8 +481,47 @@ struct SDKTelemetryTests {
         let hub = FakeHub()
         hub.on("POST", SDKTelemetry.path, json: #"{"enabled":true}"#)
         #expect(await SDKTelemetry.send(try gzip(plain), encoding: "gzip", via: hub.client) == .response(200, [:]))
-        let sent = try #require(hub.sent("POST", SDKTelemetry.path).first?.body)
+        let request = try #require(hub.sent("POST", SDKTelemetry.path).first)
+        let sent = try #require(request.body)
+        #expect(sent.count <= SDKTelemetry.gzipFrom && request.headers["Content-Encoding"] == nil)
         #expect(try read(sent).items.first?.1["did"] == nil)
+    }
+
+    /// #38013: a profile chunk holds 60 s of samples, some 6 to 7 MB plain, and the server's 6 MiB limit is on the bytes
+    /// as sent: past `gzipFrom` the scrubbed envelope goes gzipped, saying so.
+    @Test func aBigEnvelopeIsSentGzipped() async throws {
+        let samples: [[String: Any]] = (0..<120_000).map {
+            ["stack_id": $0 % 600, "thread_id": "\(259 + $0 % 15)", "timestamp": 1_800_000_000.0 + Double($0) / 101]
+        }
+        let chunk: [String: Any] = ["chunk_id": "c1", "profiler_id": "p1", "platform": "cocoa",
+                                    "profile": ["frames": [], "samples": samples, "stacks": [], "thread_metadata": [:]]]
+        let plain = envelope(["event_id": "e"], [(["type": "profile_chunk"], json(chunk), true)])
+        #expect(plain.count > 6 << 20)
+
+        let hub = FakeHub()
+        hub.on("POST", SDKTelemetry.path, json: #"{"enabled":true}"#)
+        #expect(await SDKTelemetry.send(try gzip(plain), encoding: "gzip", via: hub.client) == .response(200, [:]))
+        let request = try #require(hub.sent("POST", SDKTelemetry.path).first)
+        let sent = try #require(request.body)
+        #expect(request.headers["Content-Encoding"] == "gzip")
+        #expect(sent.count < plain.count / 5)
+        let items = try read(try #require(SDKEnvelope.gunzipped(sent))).items
+        #expect(items.map(\.0) == ["profile_chunk"])
+        #expect(((items.first?.1["profile"] as? [String: Any])?["samples"] as? [Any])?.count == samples.count)
+    }
+
+    /// What `gzipped` writes is a gzip member any reader takes: the header, and a trailer of the CRC-32 and the size
+    /// (little-endian), the CRC being the standard one (its check value for "123456789" is 0xCBF43926).
+    @Test func theAppsGzipIsAWholeMember() throws {
+        #expect(SDKEnvelope.crc32(Data("123456789".utf8)) == 0xCBF4_3926)
+        #expect(SDKEnvelope.crc32(Data()) == 0)
+        let data = Data((0..<50_000).map { UInt8(truncatingIfNeeded: $0 &* 7 / 3) })
+        let member = try #require(SDKEnvelope.gzipped(data))
+        #expect(Array(member.prefix(4)) == [0x1F, 0x8B, 8, 0])
+        let trailer = [UInt8](member.suffix(8))
+        let le = { (b: ArraySlice<UInt8>) in b.reversed().reduce(UInt32(0)) { $0 << 8 | UInt32($1) } }
+        #expect(le(trailer[0..<4]) == SDKEnvelope.crc32(data) && le(trailer[4..<8]) == UInt32(data.count))
+        #expect(SDKEnvelope.gunzipped(member) == data)
     }
 
     // MARK: Answers
@@ -420,16 +582,30 @@ struct SDKTelemetryTests {
     // MARK: Options
 
     #if os(iOS)
-    @Test func theOptionsTurnOnWhatTheSDKOffersAndKeepScreenshotsReplaysAndPIIOff() {
+    @Test func theOptionsTurnOnWhatTheSDKOffersAndKeepScreenshotsAndPIIOff() {
         let o = SDKTelemetry.optionValues()
         #expect(o["dsn"] == SDKTelemetry.dsn && o["urlSession"] == "app")
         #expect(o["release"]?.hasPrefix("persona-ios@") == true && o["release"]?.contains("+") == true)
+        // no screen reports its full display (#36930); the app's helper controllers are no screens
+        #expect(o["fullDisplay"] == "false" && o["swizzleExcludes"] == "MenuIslandController,PromptLine,TabBarHider")
         for off in ["sendDefaultPii", "attachScreenshot", "attachViewHierarchy", "propagateTraceparent", "memoryIntrospection", "logs"] {
             #expect(o[off] == "false", "\(off)")
         }
-        #expect(o["replaySession"] == "0.0" && o["replayOnError"] == "0.0" && o["tracePropagationTargets"] == "0")
+        #expect(o["replaySession"] == "1.0" && o["replayOnError"] == "1.0" && o["tracePropagationTargets"] == "0")
+        // the replay masks every text and image, the self-drawn views too, and keeps no body and only the listed headers
+        #expect(o["replayMaskText"] == "true" && o["replayMaskImages"] == "true" && o["replayBodies"] == "false")
+        #expect(o["replayMaskedViews"] == "TerminalCanvas,CodeGutterView" && o["beforeBreadcrumb"] == "true")
+        // the SDK adds its own defaults (Content-Type, Content-Length, Accept); SDKEnvelope drops any other on the way out
+        func headers(_ key: String) -> Set<String> { Set((o[key] ?? "").lowercased().split(separator: ",").map(String.init)) }
+        #expect(headers("replayRequestHeaders") == Set(SDKEnvelope.replayRequestHeaders))
+        #expect(headers("replayResponseHeaders") == Set(SDKEnvelope.replayResponseHeaders + ["accept"]))
+        let api = SDKTelemetry.apiURLs
+        func shown(_ url: String) -> Bool { api.firstMatch(in: url, range: NSRange(url.startIndex..., in: url)) != nil }
+        #expect(shown("https://hub.example.com/api/v1/sessions") && shown("http://hub.example.org:8080/persona/api/v1/inbox?x=1"))
+        #expect(!shown("https://hub.example.com/api/v1/telemetry/envelope") && !shown("https://hub.example.com/api/v1/error-reports"))
+        #expect(!shown("https://cdn.example.com/a.png") && !shown("https://evil.example.com/?u=https://hub.example.com/api/v1/x"))
         for on in ["appHangTracking", "crashHandler", "watchdogTerminations", "sessions", "networkBreadcrumbs", "failedRequests",
-                   "networkTracking", "fileIOTracing", "userInteractionTracing", "coreDataTracing", "fullDisplay", "profiling",
+                   "networkTracking", "fileIOTracing", "userInteractionTracing", "coreDataTracing", "profiling",
                    "allThreads"] {
             #expect(o[on] == "true", "\(on)")
         }

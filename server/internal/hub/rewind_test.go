@@ -4,62 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"io"
-	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/rpc"
 )
-
-// rewindNode is a node that answers session.rewind with answer/err and keeps what it was asked.
-type rewindNode struct {
-	mu     sync.Mutex
-	params []string
-	answer any
-	err    error
-	hub    *Hub
-}
-
-func newRewindNode(t *testing.T) *rewindNode {
-	t.Helper()
-	ctx, cancel := context.WithCancel(context.Background())
-	h2nR, h2nW := io.Pipe()
-	n2hR, n2hW := io.Pipe()
-	hubSide, nodeSide := rpc.New("h", h2nW), rpc.New("n", n2hW)
-	rn := &rewindNode{answer: map[string]any{"prompt": "x", "restore": "conversation", "code_restored": false, "input_cleared": true}}
-	nodeSide.OnRequest = func(_ context.Context, method string, params json.RawMessage) (any, error) {
-		rn.mu.Lock()
-		defer rn.mu.Unlock()
-		if method != "session.rewind" {
-			return map[string]any{}, nil
-		}
-		rn.params = append(rn.params, string(params))
-		return rn.answer, rn.err
-	}
-	go func() { _ = hubSide.Serve(ctx, n2hR) }()
-	go func() { _ = nodeSide.Serve(ctx, h2nR) }()
-	t.Cleanup(func() { cancel(); _ = h2nW.Close(); _ = n2hW.Close() })
-	h := &Hub{byID: map[string]*Machine{}, logger: log.New(io.Discard, "", 0)}
-	m := newMachine(h, MachineConfig{ID: "m1", Name: "m1"})
-	m.peer = hubSide
-	h.byID["m1"] = m
-	rn.hub = h
-	return rn
-}
-
-func (rn *rewindNode) post(role, sid, body string) *httptest.ResponseRecorder {
-	r := httptest.NewRequest("POST", "/api/v1/sessions/m1/"+sid+"/rewind", strings.NewReader(body))
-	r.SetPathValue("mid", "m1")
-	r.SetPathValue("sid", sid)
-	r = r.WithContext(context.WithValue(r.Context(), principalKey{}, principal{Role: role, ID: "dev"}))
-	w := httptest.NewRecorder()
-	rn.hub.withMachine(rn.hub.rewindSession)(w, r)
-	return w
-}
 
 const rewindBody = `{"prompt":"fix the flaky test","occurrence":2,"prompts_after":3,"restore":"code_and_conversation"}`
 

@@ -421,3 +421,75 @@ func TestPasswordLoginReplacesSameKindToken(t *testing.T) {
 		t.Fatalf("long replaces should still issue a token: %v", longWeb)
 	}
 }
+
+func TestPasswordLoginBlockedDuringDRQuarantine(t *testing.T) {
+	h, store, admin, client := passwordTestHub(t)
+	password := "dr-quarantine-password-2026"
+	registerClientPassword(t, admin, password, "", false)
+
+	// Prepare an in-flight finish proof and an issued PKCE exchange code before quarantine activates.
+	session, proof, err := passwordProof(t, client, password, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	verifier := strings.Repeat("a", 43)
+	pkceSession, pkceProof, err := passwordProof(t, client, password, httpauth.PKCEChallenge(verifier))
+	if err != nil {
+		t.Fatal(err)
+	}
+	exchange := passwordCall(t, client, "POST", "/api/v1/auth/password/finish", map[string]any{"session": pkceSession, "message": pkceProof}, 200)
+	exchangeCode, _ := exchange["code"].(string)
+	if exchangeCode == "" {
+		t.Fatalf("expected PKCE exchange code, got %v", exchange)
+	}
+
+	c, err := passwordpake.Configuration().Client()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ke1, err := c.GenerateKE1([]byte(password))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name     string
+		cause    string
+		wantCode string
+	}{
+		{name: "promote", cause: db.DRQuarantineCausePromote, wantCode: "dr_quarantined"},
+		{name: "self_fenced", cause: db.DRQuarantineCauseSelfFenced, wantCode: "dr_self_fenced"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h.admin.dr.SetMemoryState(db.DRQuarantine{Active: true, Cause: tc.cause}, "")
+			t.Cleanup(func() {
+				h.admin.dr.SetMemoryState(db.DRQuarantine{Active: false}, "")
+			})
+
+			// Read-only state discovery remains available.
+			state := passwordCall(t, client, "GET", "/api/v1/auth/password/state", nil, 200)
+			if state["enabled"] != true {
+				t.Fatalf("expected password state enabled=true, got %v", state)
+			}
+
+			startResp := passwordCall(t, client, "POST", "/api/v1/auth/password/start", map[string]any{"message": ke1.Serialize(), "name": "Quarantined Phone", "kind": "phone"}, http.StatusServiceUnavailable)
+			if startResp["code"] != tc.wantCode {
+				t.Fatalf("start code=%v want=%q resp=%v", startResp["code"], tc.wantCode, startResp)
+			}
+
+			finishResp := passwordCall(t, client, "POST", "/api/v1/auth/password/finish", map[string]any{"session": session, "message": proof}, http.StatusServiceUnavailable)
+			if finishResp["code"] != tc.wantCode {
+				t.Fatalf("finish code=%v want=%q resp=%v", finishResp["code"], tc.wantCode, finishResp)
+			}
+
+			exResp := passwordCall(t, client, "POST", "/api/v1/auth/password/exchange", map[string]any{"code": exchangeCode, "verifier": verifier}, http.StatusServiceUnavailable)
+			if exResp["code"] != tc.wantCode {
+				t.Fatalf("exchange code=%v want=%q resp=%v", exResp["code"], tc.wantCode, exResp)
+			}
+
+			if len(store.tokens) != 0 {
+				t.Fatalf("expected zero persisted device tokens during DR quarantine, got %d", len(store.tokens))
+			}
+		})
+	}
+}

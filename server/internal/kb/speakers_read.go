@@ -54,17 +54,11 @@ func (s *Store) recordSnapshotWithSpeakers(id string) (map[string][]byte, *Meeti
 	}
 	s.recFilesMu.RLock()
 	defer s.recFilesMu.RUnlock()
-	undo, err := s.readRecordingUndo(id)
+	files, err := s.recordingTripleLocked(id)
 	if err != nil {
 		return nil, nil, HubTranscript{}, nil, err
 	}
-	var files map[string][]byte
-	if undo != nil {
-		files = undo.Files
-	} else if files, err = s.recordingDiskSnapshot(id); err != nil {
-		return nil, nil, HubTranscript{}, nil, err
-	}
-	m, err := s.readMeeting(id)
+	m, err := s.readMeetingViewLocked(id)
 	if err != nil {
 		m = nil
 	}

@@ -6,9 +6,7 @@ import SwiftUI
 /// Keeps summary extraction, deliverable deduplication, criteria counting, and Return routing out of SwiftUI `body`
 /// (docs/apple/performance.md P4) so every rule is unit-tested directly.
 nonisolated enum ToVerifyPresentation {
-    /// Hub capability flag enabling `POST /api/v1/todos/{id}/criteria/review`.
-    static let criterionReviewFeature = "todo_criterion_review"
-    /// Server limit on `reason` for criterion return (`criterion_review.go`).
+    /// Server limit on `reason` for Return feedback.
     static let maxReturnReasonLength = 1000
 
     struct DeliverableImage: Equatable, Hashable, Identifiable, Sendable {
@@ -60,14 +58,7 @@ nonisolated enum ToVerifyPresentation {
         var totalCount: Int
     }
 
-    struct CriterionOption: Equatable, Hashable, Identifiable, Sendable {
-        var criterion: String
-        var revision: String
-        var id: String { criterion }
-    }
-
     enum ReturnRoute: Equatable, Sendable {
-        case criteria([CriterionOption])
         case verificationFeedback(conversation: String, askedAt: String)
         case taskFeedback(conversation: String)
     }
@@ -403,16 +394,7 @@ nonisolated enum ToVerifyPresentation {
     // MARK: - Return Routing & Normalization
 
     static func returnRoute(todo: TodoItem, ask: TodoAsk?, features: Set<String>) -> ReturnRoute? {
-        if features.contains(criterionReviewFeature), todo.goalReview == nil {
-            let options: [CriterionOption] = (todo.supervision?.criteria ?? []).compactMap { criterion in
-                guard let review = criterion.review,
-                      !review.revision.isEmpty,
-                      review.actions.contains("return"),
-                      !criterion.criterion.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-                return CriterionOption(criterion: criterion.criterion, revision: review.revision)
-            }
-            if !options.isEmpty { return .criteria(options) }
-        }
+        _ = features
         guard let origin = nonEmpty(todo.origin) else { return nil }
         if let ask, !ask.askedAt.isEmpty, nonEmpty(ask.outcome) == nil {
             return .verificationFeedback(conversation: origin, askedAt: ask.askedAt)
@@ -602,15 +584,13 @@ private nonisolated extension String {
         case returned(delivered: Bool)
         /// 409 on a verification round that was already handled elsewhere.
         case alreadyHandled
-        /// 409 on criterion review: evidence changed; keep draft so the owner doesn't lose their note.
-        case stale(String)
         /// Network / hub error; draft stays intact for retry.
         case failed(String)
 
         var isSettled: Bool {
             switch self {
             case .returned, .alreadyHandled: true
-            case .busy, .stale, .failed: false
+            case .busy, .failed: false
             }
         }
     }
@@ -619,11 +599,8 @@ private nonisolated extension String {
 
     private(set) var opened: Set<String> = []
     private(set) var drafts: [String: String] = [:]
-    private(set) var selectedCriteria: [String: String] = [:]
     private(set) var outcomes: [String: Outcome] = [:]
 
-    @ObservationIgnored private let returnCriterion: @MainActor (_ todoID: String, _ criterion: String, _ revision: String,
-                                                                 _ reason: String, _ group: String) async throws -> Bool
     @ObservationIgnored private let sendVerificationFeedback: @MainActor (_ conversation: String, _ todoID: String,
                                                                           _ askedAt: String, _ text: String, _ group: String) async throws -> Void
     @ObservationIgnored private let sendTaskFeedback: @MainActor (_ conversation: String, _ todoID: String,
@@ -631,14 +608,6 @@ private nonisolated extension String {
     @ObservationIgnored private let reloadTodos: @MainActor () -> Void
 
     init(
-        returnCriterion: @escaping @MainActor (_ todoID: String, _ criterion: String, _ revision: String,
-                                               _ reason: String, _ group: String) async throws -> Bool = { todoID, criterion, revision, reason, group in
-            guard let api = AppModel.shared.api(group)?.manager(TodoStore.shared.named(todoID)) else {
-                throw APIError(status: 0, message: String(localized: "Not connected to a hub [Todo Store 04f822]"))
-            }
-            let reply = try await api.returnCriterion(todoID: todoID, criterion: criterion, revision: revision, reason: reason)
-            return reply.delivery != "failed"
-        },
         sendVerificationFeedback: @escaping @MainActor (_ conversation: String, _ todoID: String,
                                                         _ askedAt: String, _ text: String, _ group: String) async throws -> Void = { conversation, todoID, askedAt, text, group in
             guard let api = AppModel.shared.api(group)?.manager(TodoStore.shared.named(todoID)) else {
@@ -655,7 +624,6 @@ private nonisolated extension String {
         },
         reloadTodos: @escaping @MainActor () -> Void = { TasksStore.shared.reloadTodos() }
     ) {
-        self.returnCriterion = returnCriterion
         self.sendVerificationFeedback = sendVerificationFeedback
         self.sendTaskFeedback = sendTaskFeedback
         self.reloadTodos = reloadTodos
@@ -671,36 +639,20 @@ private nonisolated extension String {
     func isBusy(_ key: String) -> Bool { outcomes[key] == .busy }
     func isSettled(_ key: String) -> Bool { outcomes[key]?.isSettled == true }
 
-    func selectedCriterion(_ key: String, options: [ToVerifyPresentation.CriterionOption]) -> ToVerifyPresentation.CriterionOption? {
-        if let picked = selectedCriteria[key], let match = options.first(where: { $0.criterion == picked }) {
-            return match
-        }
-        return options.first
-    }
-
-    func open(_ key: String, defaultCriterion: String? = nil) {
+    func open(_ key: String) {
         guard !isSettled(key) else { return }
         opened.insert(key)
-        if let defaultCriterion, selectedCriteria[key] == nil {
-            selectedCriteria[key] = defaultCriterion
-        }
     }
 
     func cancel(_ key: String) {
         guard !isBusy(key) else { return }
         opened.remove(key)
         if case .failed? = outcomes[key] { outcomes[key] = nil }
-        if case .stale? = outcomes[key] { outcomes[key] = nil }
     }
 
     func setDraft(_ text: String, for key: String) {
         drafts[key] = text.isEmpty ? nil : text
         if case .failed? = outcomes[key] { outcomes[key] = nil }
-    }
-
-    func selectCriterion(_ criterion: String, for key: String) {
-        selectedCriteria[key] = criterion
-        if case .stale? = outcomes[key] { outcomes[key] = nil }
     }
 
     func submit(key: String, todoID: String, group: String, route: ToVerifyPresentation.ReturnRoute,
@@ -711,13 +663,6 @@ private nonisolated extension String {
         outcomes[key] = .busy
         do {
             switch route {
-            case .criteria(let options):
-                guard let target = selectedCriterion(key, options: options) else {
-                    outcomes[key] = nil
-                    return
-                }
-                let delivered = try await returnCriterion(todoID, target.criterion, target.revision, reason, group)
-                outcomes[key] = .returned(delivered: delivered)
             case .verificationFeedback(let conversation, let askedAt):
                 let text = rawDraft.isEmpty
                     ? reason
@@ -736,13 +681,9 @@ private nonisolated extension String {
             Haptics.success()
             reloadTodos()
         } catch let error as APIError where error.status == 409 {
-            if case .criteria = route {
-                outcomes[key] = .stale(String(localized: "Evidence changed. Check again before returning; your feedback is kept. [To Verify]"))
-            } else {
-                outcomes[key] = .alreadyHandled
-                drafts[key] = nil
-                opened.remove(key)
-            }
+            outcomes[key] = .alreadyHandled
+            drafts[key] = nil
+            opened.remove(key)
             reloadTodos()
         } catch {
             Haptics.error()

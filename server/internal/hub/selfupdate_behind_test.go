@@ -1,11 +1,10 @@
+//go:build !hub_shard || hub_update
+
 package hub
 
 import (
 	"context"
-	"encoding/json"
 	"log"
-	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -27,27 +26,6 @@ func behindHub(t *testing.T, p *fakePublisher) (*Hub, *syncLog) {
 	logs := &syncLog{}
 	h.logger = log.New(logs, "", 0)
 	return h, logs
-}
-
-// getUpdate is GET /api/v1/hub/update as the app reads it: the view and the raw fields.
-func getUpdate(t *testing.T, u *updater) (updateView, map[string]any) {
-	t.Helper()
-	api := http.NewServeMux()
-	u.routes(api)
-	w := httptest.NewRecorder()
-	api.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/hub/update", nil))
-	if w.Code != http.StatusOK {
-		t.Fatalf("GET /api/v1/hub/update = %d: %s", w.Code, w.Body.String())
-	}
-	var v updateView
-	var raw map[string]any
-	if err := json.Unmarshal(w.Body.Bytes(), &v); err != nil {
-		t.Fatal(err)
-	}
-	if err := json.Unmarshal(w.Body.Bytes(), &raw); err != nil {
-		t.Fatal(err)
-	}
-	return v, raw
 }
 
 const behindLog = "looks stopped"

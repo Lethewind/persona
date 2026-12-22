@@ -2,6 +2,7 @@
 <resources>
     <string name="voice_title">音声</string>
     <string name="voice_connecting">接続中…</string>
+    <string name="voice_reconnecting">再接続しています…</string>
     <string name="voice_listening">聞いています</string>
     <string name="voice_speaking">話しています。話しかけると中断できます</string>
     <string name="voice_muted">ミュート中</string>

@@ -37,6 +37,14 @@
     <string name="app_password_login_certificate">无法确认 hub 证书</string>
     <string name="app_password_login_invalid_address">请输入有效的 HTTPS hub 地址，例如 https://hub.example.com</string>
     <string name="app_retry">重试</string>
+    <string name="task_report_title">任务报告</string>
+    <string name="task_report_loading">正在加载报告…</string>
+    <string name="task_report_not_found">找不到这份报告。</string>
+    <string name="task_report_forbidden">你没有权限查看这份报告。</string>
+    <string name="task_report_too_large">这份报告太大，无法在这里打开。</string>
+    <string name="task_report_failed">报告加载失败。请检查连接后重试。</string>
+    <string name="task_report_empty_title">报告是空的</string>
+    <string name="task_report_empty_description">这份报告里没有可读内容。</string>
     <string name="app_local_network_title">允许访问本地网络</string>
     <string name="app_local_network_denied">本地网络权限未开启。请到应用权限里允许访问本地网络，返回后继续配对。</string>
     <string name="app_local_network_ask">这个 hub 地址位于本地网络，需要允许 Persona 访问后才能配对。</string>

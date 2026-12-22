@@ -11,10 +11,6 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// digestPattern is retained for the root's identity/doctor wiring; the program
-// validation core moved to node/localext (W8-1b #33387).
-var digestPattern = localext.DigestPattern
-
 func (ph *pluginHost) loadIdentities() error {
 	if ph.identityLoaded {
 		return nil

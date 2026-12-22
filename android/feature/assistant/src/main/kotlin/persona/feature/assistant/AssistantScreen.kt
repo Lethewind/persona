@@ -327,7 +327,6 @@ private class AssistantPageFlags {
     val mentionOpen = mutableStateOf(false)
     val starterCallError = mutableStateOf<String?>(null)
     val starterHeld = mutableStateOf(false)
-    val swarmBoardFilter = mutableStateOf<persona.feature.chat.SwarmBoardFilter?>(null)
 }
 
 @Stable
@@ -457,6 +456,7 @@ private class AssistantPageContext(
     val focusTarget: State<ChatComposerState>,
     val latestMain: State<SessionKey?>,
     val hubFeatures: Set<String> = emptySet(),
+    val swarmBoardFilter: MutableState<persona.feature.chat.SwarmBoardFilter?>,
     val swarmTarget: persona.feature.chat.SwarmBoardTarget? = null,
     val swarmProbe: persona.feature.chat.SwarmProbeState = persona.feature.chat.SwarmProbeState.Hidden,
 ) {
@@ -926,22 +926,30 @@ private fun AssistantScreenContent(inputs: AssistantScreenInputs) {
     val activeConversationRow = remember(active, snapshot.conversations) {
         active?.let { key -> snapshot.conversations.firstOrNull { it.key == key } }
     }
-    val swarmTarget = remember(active, inputs.demo, activeConversationRow?.manager) {
+    // The hub stamps live rows, but the assistant profile can carry the owner only at page level.
+    val swarmManager = activeConversationRow?.manager?.takeIf(String::isNotBlank) ?: snapshot.managerId
+    val swarmTarget = remember(active, inputs.demo, swarmManager) {
         if (inputs.demo || active == null) null
         else persona.feature.chat.SwarmBoardTarget.AssistantTarget(
             conversationId = active.sessionId,
             machineId = active.machineId.takeIf(String::isNotBlank),
-            manager = activeConversationRow?.manager?.takeIf(String::isNotBlank),
+            manager = swarmManager,
         )
     }
-    val swarmProbe by persona.feature.chat.rememberSwarmProbe(
-        target = swarmTarget,
-        api = inputs.swarmBoard,
-        online = inputs.hubOnline && managers.offline == null,
-        working = activeConversationRow?.isForegroundWorking == true,
-        paused = flags.swarmBoardFilter.value != null,
-        refreshKey = activeConversationRow?.agentState,
-    )
+    val swarmBoardFilter = remember(managerChoice.generation, swarmTarget, inputs.swarmBoard) {
+        mutableStateOf<persona.feature.chat.SwarmBoardFilter?>(null)
+    }
+    // A hub or owner switch can reuse the same machine and conversation IDs.
+    val swarmProbe by key(managerChoice.generation) {
+        persona.feature.chat.rememberSwarmProbe(
+            target = swarmTarget,
+            api = inputs.swarmBoard,
+            online = inputs.hubOnline && managers.offline == null,
+            working = activeConversationRow?.isForegroundWorking == true,
+            paused = swarmBoardFilter.value != null,
+            refreshKey = activeConversationRow?.agentState,
+        )
+    }
     val ctx = AssistantPageContext(
         inputs = inputs, view = view, flags = flags, composerState = composerState,
         firstMessageFlight = firstMessageFlight, managerChoice = managerChoice, snapshot = snapshot,
@@ -959,7 +967,7 @@ private fun AssistantScreenContent(inputs: AssistantScreenInputs) {
         faceState = faceState, navigationActions = navigationActions, mainChatClear = mainChatClear,
         mutations = mutations, needsRoom = needsRoom, focusTarget = focusTarget, latestMain = latestMain,
         onLatestItemChanged = onLatestItemChanged, hubFeatures = hubFeatures,
-        swarmTarget = swarmTarget, swarmProbe = swarmProbe,
+        swarmTarget = swarmTarget, swarmProbe = swarmProbe, swarmBoardFilter = swarmBoardFilter,
     )
     latestPerformClearHolder.value = { onFailed -> ctx.performClearMain(onFailed) }
     SideEffect {
@@ -1373,8 +1381,8 @@ private fun AssistantTopBar(ctx: AssistantPageContext, headerActions: AssistantH
                 if (swarmPresent != null) {
                     persona.feature.chat.SwarmTopBarButton(
                         summary = swarmPresent.summary,
-                        selected = flags.swarmBoardFilter.value != null,
-                        onClick = { flags.swarmBoardFilter.value = persona.feature.chat.SwarmBoardFilter.All },
+                        selected = ctx.swarmBoardFilter.value != null,
+                        onClick = { ctx.swarmBoardFilter.value = persona.feature.chat.SwarmBoardFilter.All },
                     )
                 }
                 if (ctx.spacePage && ctx.spacesApi != null && ctx.spaces?.track(homeSpace.orEmpty())?.builtin == false) Box {
@@ -1991,7 +1999,7 @@ private fun AssistantOverlaysAndDialogs(ctx: AssistantPageContext, headerActions
         swarmProbe = ctx.swarmProbe,
         onOpenSwarmBoard = if (inputs.swarmBoard != null) ({ filter ->
             view.info.value = null
-            flags.swarmBoardFilter.value = filter
+            ctx.swarmBoardFilter.value = filter
         }) else null,
         onOpenWorkerSession = { workerKey ->
             view.info.value = null
@@ -1999,7 +2007,7 @@ private fun AssistantOverlaysAndDialogs(ctx: AssistantPageContext, headerActions
         },
         onInfoDismiss = { view.info.value = null },
     )
-    val openSwarmFilter = flags.swarmBoardFilter.value
+    val openSwarmFilter = ctx.swarmBoardFilter.value
     val openSwarmApi = inputs.swarmBoard
     val openSwarmTarget = ctx.swarmTarget
     if (openSwarmFilter != null && openSwarmApi != null && openSwarmTarget != null) {
@@ -2012,7 +2020,7 @@ private fun AssistantOverlaysAndDialogs(ctx: AssistantPageContext, headerActions
             onOpenWorkerSession = { workerKey ->
                 inputs.navigator.navigate(ChatRoute(workerKey.machineId, workerKey.sessionId, ConversationKind.Agent))
             },
-            onDismiss = { flags.swarmBoardFilter.value = null },
+            onDismiss = { ctx.swarmBoardFilter.value = null },
         )
     }
     DirectionMembershipSheet(

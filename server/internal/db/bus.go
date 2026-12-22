@@ -131,6 +131,45 @@ func (d *DB) SyncBusEpochFloor(ctx context.Context, id string, floor int64) erro
 	return err
 }
 
+// BusWriterEpoch returns identity id's highest persisted manager writer_epoch (0 when absent).
+func (d *DB) BusWriterEpoch(ctx context.Context, id string) (int64, error) {
+	var high int64
+	err := d.pool.QueryRow(ctx, `SELECT writer_epoch FROM bus_identities WHERE id = $1`, id).Scan(&high)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, nil
+	}
+	return high, err
+}
+
+// SyncBusWriterEpoch monotonically persists epoch to bus_identities.writer_epoch for id.
+// Returns (high, true, nil) when epoch >= persisted writer_epoch (advancing the row when higher),
+// or (high, false, nil) when epoch < persisted writer_epoch (stale epoch rejected across hub restarts).
+func (d *DB) SyncBusWriterEpoch(ctx context.Context, id string, epoch int64) (int64, bool, error) {
+	if epoch <= 0 {
+		high, err := d.BusWriterEpoch(ctx, id)
+		return high, true, err
+	}
+	var high int64
+	err := d.pool.QueryRow(ctx,
+		`UPDATE bus_identities SET writer_epoch = $2::bigint WHERE id = $1 AND writer_epoch <= $2::bigint RETURNING writer_epoch`,
+		id, epoch,
+	).Scan(&high)
+	if err == nil {
+		return high, true, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return 0, false, err
+	}
+	err = d.pool.QueryRow(ctx, `SELECT writer_epoch FROM bus_identities WHERE id = $1`, id).Scan(&high)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, true, nil
+	}
+	if err != nil {
+		return 0, false, err
+	}
+	return high, epoch >= high, nil
+}
+
 // DeleteBusIdentity removes identity id, and its install codes; it reports whether there was one. One transaction, so
 // the codes never go without the identity, in two statements, codes first: a join in flight holds its code's row, so
 // the first waits for it to commit, and the second, with a snapshot taken after that, sees the identity the join

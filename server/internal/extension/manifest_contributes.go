@@ -220,6 +220,30 @@ func (m *Manifest) RepositoryHosts() []string {
 	return out
 }
 
+// DeploymentVerifiers are the manifest's contributions to deployment_verifiers that hold to the point's rules.
+func (m *Manifest) DeploymentVerifiers() []DeploymentVerifierItem {
+	var items []DeploymentVerifierItem
+	_ = json.Unmarshal(m.Contributes["deployment_verifiers"], &items)
+	var out []DeploymentVerifierItem
+	for _, it := range items {
+		if checkDeploymentVerifier(it) == nil {
+			out = append(out, it)
+		}
+	}
+	return out
+}
+
+// DeploymentVerifierScopes are the canonical (environment, host/repository) scope keys claimed by the manifest's
+// deployment_verifiers contributions, sorted and deduplicated.
+func (m *Manifest) DeploymentVerifierScopes() []string {
+	var out []string
+	for _, p := range m.DeploymentVerifiers() {
+		out = append(out, deploymentVerifierScopeKeys(p)...)
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
 // TextLookups are the manifest's contributions to text_lookup whose languages hold to the point's rules. An omitted
 // languages list means ["en"]; any other list claims nothing.
 func (m *Manifest) TextLookups() []TextLookupItem {
@@ -366,7 +390,7 @@ var catalogCategoryRules = []struct {
 	{"models_engines", "model", []string{"providers", "model_channels", "agent_sources"}},
 	{"appearance", "lightMode", []string{"themes", "looks", "web_shells"}},
 	{"devices_infra", "machine", []string{
-		"iphone", "computer", "browser", "terminal_sessions", "tunnels", "cloud_hosts", "secret_providers", "lark_token_providers", "repository_providers", "disk_offload",
+		"iphone", "computer", "browser", "terminal_sessions", "tunnels", "cloud_hosts", "secret_providers", "lark_token_providers", "repository_providers", "deployment_verifiers", "disk_offload",
 		"auth_relay",
 	}},
 	{"governance_ops", "diagnostics", []string{"error_reports", "quota", "usage"}},

@@ -3,6 +3,7 @@ package assistant
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -14,6 +15,8 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/linkroles"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp/roundbind"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/botcard"
 	"github.com/nwverse/persona/server/internal/closeout"
@@ -266,7 +269,7 @@ func (s *Service) advanceTaskReplyAt(ctx context.Context, t Todo, machine, sessi
 					return
 				}
 				if s.applyTaskReplyStage(ctx, current, machine, session, text, stage, link, len(accepted) > 0, legacy) {
-					go s.askAcceptance(current, machine, session, text)
+					s.tasks.turns.judging.Go(ctx, t.ID, func(ctx context.Context) { s.askAcceptance(ctx, current, machine, session, text) })
 				}
 			})
 		if err != nil {
@@ -365,6 +368,7 @@ type reportItem struct {
 	tries   int  // sends already attempted for this change (0: the first send is pending)
 	cuts    int  // interrupted turns in a row so far, this one included (interrupted only)
 	cutOff  bool // these cuts make the task stuck: the one reaching reportStuckAfter, or a later one replacing it unsent
+	askOnly bool // report card already went out; retry only its unattempted decision card
 }
 
 type reportBook struct {
@@ -372,7 +376,7 @@ type reportBook struct {
 	mu           sync.Mutex
 	sending      sync.Mutex             // serializes sendReports: a later timer must not take a batch while a post is still in flight
 	pending      map[string]*reportItem // by todo id: the latest change of each
-	timer        *time.Timer
+	timer        taskapp.StoppableTimer
 	stages       map[string]todoStage // by todo id (reportStagesKey)
 	loaded       bool
 	delay        time.Duration  // 0: reportDelay (the tests' is shorter)
@@ -425,6 +429,16 @@ func (st todoStage) otherPRFacts() []TodoPRStatus {
 }
 
 const reportStagesKey = db.TodoStagesKey
+
+// putStages keeps the tasks' stages through the gate of task supervision's writes (roundbind.Judging.Write): none
+// once stopped for good, whatever context the caller has (stopTasks).
+func (s *Service) putStages(ctx context.Context, stages map[string]todoStage) error {
+	st := s.store()
+	if st == nil {
+		return nil
+	}
+	return s.tasks.turns.judging.Write(ctx, func(ctx context.Context) error { return st.PutSetting(ctx, reportStagesKey, stages) })
+}
 
 // empty: st keeps nothing (its row can go).
 func (st todoStage) empty() bool {
@@ -585,12 +599,8 @@ func (s *Service) taskReport(t Todo, state, machine string, session [2]string, t
 		delete(b.cuts, t.ID)
 	}
 	b.pending[t.ID] = it
-	if b.timer == nil {
-		d := b.delay
-		if d <= 0 {
-			d = reportDelay
-		}
-		b.timer = time.AfterFunc(d, s.sendReports)
+	if !s.tasks.turns.judging.Stopped() {
+		b.timer.Arm(cmp.Or(b.delay, reportDelay), s.sendReports)
 	}
 }
 
@@ -705,7 +715,7 @@ func (s *Service) writeTaskStage(ctx context.Context, id, stage, pr, kind string
 		t.Delivery = cur.Delivery
 		cur.applyRuntime(t)
 	}
-	s.todos.mu.Unlock()
+	s.todos.unlockMutated()
 	s.todosChanged(ctx)
 	return true
 }
@@ -805,19 +815,29 @@ func (s *Service) sendReports() {
 	b.sending.Lock()
 	defer b.sending.Unlock()
 	b.mu.Lock()
-	items := make([]*reportItem, 0, len(b.pending))
-	for _, it := range b.pending {
-		items = append(items, it)
-	}
-	b.pending, b.timer = nil, nil
+	items := slices.Collect(maps.Values(b.pending))
+	b.pending = nil
 	b.mu.Unlock()
 	if len(items) == 0 {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := s.tasks.turns.judging.Detach(context.Background(), 60*time.Second) // 60s report-card budget; also ends on stop
 	defer cancel()
+	if ctx.Err() != nil {
+		s.logf("bots: report: stopped before send (%d dropped)", len(items))
+		return
+	}
+	if s.writerLease.Held().Err() != nil {
+		s.requeueReports(items, false) // transient lease lapse: defer without burning retry budget
+		return
+	}
 	f, ready := s.chat().Features(ctx)
 	if !ready || !f.Reports {
+		if !ready && s.writerLease.Held().Err() != nil {
+			s.requeueReports(items, false)
+		} else if !ready && s.tasks.turns.judging.Stopped() {
+			s.logf("bots: report: stopped before send (%d dropped)", len(items))
+		}
 		return
 	}
 	var keep, asks []*reportItem // asks: decisions whose own card goes out without a line in the report (only_conclusions)
@@ -836,17 +856,11 @@ func (s *Service) sendReports() {
 		if t.Quiet && f.Sync && it.state != reportClosed {
 			continue // told in the main conversation, whose turns the chat mirrors (sync); closing is not told there
 		}
-		if quiet {
-			// Low-distraction mode (push_quiet.go): no progress, stuck or conclusion lines in the chat; the briefing and the
-			// board have them. A decision still gets its own answerable card.
+		// Low-distraction mode (push_quiet.go), only_conclusions, and ask-only retries skip the report card; a decision
+		// still gets its own answerable card.
+		if it.askOnly || quiet || f.OnlyConclusions && !reportConclusion(it.state) {
 			if it.state == reportNeeds && it.ix != nil {
 				asks = append(asks, it)
-			}
-			continue
-		}
-		if f.OnlyConclusions && !reportConclusion(it.state) {
-			if it.state == reportNeeds && it.ix != nil {
-				asks = append(asks, it) // the decision itself still reaches the owner
 			}
 			continue
 		}
@@ -861,7 +875,7 @@ func (s *Service) sendReports() {
 		keep = append(keep, it)
 	}
 	if len(keep) == 0 {
-		s.postReportAsks(asks)
+		s.requeueReports(s.postReportAsks(asks), false)
 		return
 	}
 	sort.SliceStable(keep, func(i, j int) bool {
@@ -884,31 +898,58 @@ func (s *Service) sendReports() {
 	// A notifications companion takes the report (feishu_companions.go); the decisions' own cards, which answer for
 	// the owner, still go to the chat below.
 	if s.divertNotices(ctx, assistantwire.NoticeReport(), cards, fallbacks) {
-		s.postReportAsks(append(asks, keep...))
+		s.requeueReports(s.postReportAsks(append(asks, keep...)), false)
 		return
 	}
 	// Every card must land: a failure after some went out requeues the whole batch (reposts early ones, retry-capped).
 	for i, c := range cards {
 		if _, err := s.chat().Post(ctx, larkhost.Target{}, "", c, fallbacks[i], ""); err != nil {
-			s.logf("bots: report: %v", err)
-			s.requeueReports(append(keep, asks...)) // the decisions held back from the card are not lost with it
+			if !s.tasks.turns.judging.StoppedErr(err) {
+				if !errors.Is(err, db.ErrWriterLeaseLost) {
+					s.logf("bots: report: %v", err)
+				}
+				s.requeueReports(append(keep, asks...), !errors.Is(err, roundbind.ErrSendNotStarted))
+			} else {
+				s.logf("bots: report: stopped during send (%d dropped)", len(keep)+len(asks))
+			}
 			return
 		}
 	}
-	s.postReportAsks(append(asks, keep...))
+	s.requeueReports(s.postReportAsks(append(asks, keep...)), false)
 }
 
 // postReportAsks: a decision to make gets its own card with the choices, answerable there, unless one is already in the chat.
-func (s *Service) postReportAsks(items []*reportItem) {
-	for _, it := range items {
-		if it.state == reportNeeds && it.ix != nil && !s.botCardOut(it.ix.ID) {
-			// Its card goes out whatever the cards switches say; answering it goes as any card's (the hub checks the
-			// owner pressed it).
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			s.larkModule().AskPost(ctx, *it.ix)
-			cancel()
+// Each card gets its own 30s stop-only context (fenced inside appCall) so a slow report card or earlier timeout never
+// drops later decisions; only unattempted or refused-before-send decisions return askOnly, and stops log any drops.
+func (s *Service) postReportAsks(items []*reportItem) (left []*reportItem) {
+	for i, it := range items {
+		if it.state != reportNeeds || it.ix == nil || s.botCardOut(it.ix.ID) {
+			continue
+		}
+		actx, cancel := s.tasks.turns.judging.Detach(context.Background(), 30*time.Second)
+		stopped, deferNow := actx.Err() != nil, s.writerLease.Held().Err() != nil
+		if !stopped && !deferNow {
+			err := s.larkModule().AskPost(actx, *it.ix)
+			deferNow = errors.Is(err, roundbind.ErrSendNotStarted)
+			stopped = deferNow && s.tasks.turns.judging.StoppedErr(err)
+		}
+		cancel()
+		if stopped || deferNow {
+			for _, r := range items[i:] {
+				if r.state == reportNeeds && r.ix != nil && !s.botCardOut(r.ix.ID) {
+					cp := *r
+					cp.askOnly = true
+					left = append(left, &cp)
+				}
+			}
+			if stopped {
+				s.logf("bots: report: stopped before decision card (%d dropped)", len(left))
+				return nil
+			}
+			return left
 		}
 	}
+	return nil
 }
 
 // stuck: the change says the task's goal is stuck — it did not start, or its turns were cut off reportStuckAfter times in
@@ -989,7 +1030,10 @@ func (s *Service) dropTaskReport(id string) {
 // todo that arrived while the send was in flight replaces the failed one when it is newer; items that have used
 // reportMaxRetries retries are given up (and logged). Whatever is pending afterwards — requeued or newly arrived —
 // gets one timer.
-func (s *Service) requeueReports(items []*reportItem) {
+func (s *Service) requeueReports(items []*reportItem, countTry bool) {
+	if len(items) == 0 {
+		return
+	}
 	b := &s.reports
 	b.mu.Lock()
 	if b.pending == nil {
@@ -1003,22 +1047,17 @@ func (s *Service) requeueReports(items []*reportItem) {
 			}
 			continue // a newer change of this todo arrived meanwhile
 		}
-		if it.tries >= reportMaxRetries {
-			gaveUp = append(gaveUp, it.todo)
-			continue
+		if countTry {
+			if it.tries >= reportMaxRetries {
+				gaveUp = append(gaveUp, it.todo)
+				continue
+			}
+			it.tries++
 		}
-		it.tries++
 		b.pending[it.todo] = it
 	}
-	if len(b.pending) > 0 {
-		if b.timer != nil {
-			b.timer.Stop() // a new change's normal-delay timer: the failed batch gets the short retry delay
-		}
-		d := b.retry
-		if d <= 0 {
-			d = reportRetryDelay
-		}
-		b.timer = time.AfterFunc(d, s.sendReports)
+	if !s.tasks.turns.judging.Stopped() && len(b.pending) > 0 {
+		b.timer.Replace(cmp.Or(b.retry, reportRetryDelay), s.sendReports)
 	}
 	b.mu.Unlock()
 	for _, id := range gaveUp {

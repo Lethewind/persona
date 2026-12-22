@@ -189,10 +189,12 @@ export function branchItems(entries, branch) {
  * (a jump back to an earlier point, nothing written yet). Unchanged while entries are only appended.
  */
 export function branchKey(entries, branch) {
+  if (branch.length === 0 && entries.length > 0) return 'root@'
   const prev = new Map(entries.map((e, i) => [e.id, entries[i - 1]?.id ?? null]))
   let key = 'root'
   for (const e of branch) {
-    if (e.parentId !== null && e.parentId !== undefined && prev.get(e.id) !== e.parentId) key = e.id
+    const parent = e.parentId ?? null
+    if (prev.has(e.id) && prev.get(e.id) !== parent) key = e.id
   }
   const leaf = branch.at(-1)?.id
   if (leaf !== undefined && entries.some((e) => e.parentId === leaf)) key += `@${leaf}`

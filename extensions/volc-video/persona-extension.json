@@ -1,0 +1,142 @@
+{
+  "manifest_version": 1,
+  "id": "volc-video",
+  "name": "火山视频",
+  "version": "0.1.1",
+  "publisher": "nwverse",
+  "icon": "assets/icon.png",
+  "description": "用你的火山方舟（Volcengine Ark）Key 让助手生成 Seedance 视频：说清楚要什么，助手先给你看一段确认，再提交计费任务，完成后把视频链接给你；任务排队、生成中、完成、失败都在「火山视频」页上看，还能随时再查一个任务。Key 加密存在 hub 的数据库里，检查 Key 只读模型列表，不消耗生成额度。",
+  "homepage": "https://github.com/nwverse/persona-extensions/tree/main/extensions/volc-video",
+  "tags": ["视频生成", "AI", "火山引擎"],
+  "engines": {"extension_protocol": 1, "persona": ">=202612060546"},
+  "runtime": {
+    "command": {
+      "linux-amd64": "bin/volc-video-linux-amd64",
+      "linux-arm64": "bin/volc-video-linux-arm64",
+      "darwin-arm64": "bin/volc-video-darwin-arm64",
+      "darwin-amd64": "bin/volc-video-darwin-amd64"
+    }
+  },
+  "activation_events": ["on_startup"],
+  "contributes": {
+    "mcp_tools": [
+      {
+        "id": "volcvideo_generate_video",
+        "description": "用火山方舟 Seedance 按提示词生成一段视频。这会创建一个计费任务，先让用户确认卡片再执行。完成后返回视频链接；还在生成时返回任务 ID，用 volcvideo_check_task 再查。",
+        "access": "write",
+        "input_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "prompt": {"type": "string", "minLength": 1, "maxLength": 2000, "description": "What the video shows, in one prompt."},
+            "model": {"type": "string", "description": "Seedance model id: doubao-seedance-2-5-260628, doubao-seedance-2-5-flash-261115, doubao-seedance-2-0-mini-260615, doubao-seedance-2-0-fast-260128, doubao-seedance-2-0-260128 or doubao-seedance-1-0-pro-fast-251015. The extension's setting by default."},
+            "resolution": {"type": "string", "description": "480p, 720p or 1080p. Not every model makes every size. The extension's setting by default."},
+            "ratio": {"type": "string", "description": "16:9, 9:16, 1:1, 4:3, 3:4, 21:9 or adaptive. The extension's setting by default."},
+            "duration": {"type": "integer", "minimum": 1, "maximum": 30, "description": "Whole seconds: 2-12 for 1.0, 4-15 for 2.0, 4-30 for 2.5."},
+            "fps": {"type": "integer", "description": "24 only: Seedance writes 24 fps."},
+            "generate_audio": {"type": "boolean", "description": "Generate synchronized audio. 2.x models only."},
+            "seed": {"type": "integer", "minimum": 0, "maximum": 2147483647, "description": "Same seed, same result, where the model honours it."}
+          },
+          "required": ["prompt"]
+        }
+      },
+      {
+        "id": "volcvideo_check_task",
+        "description": "查一个火山方舟视频任务：排队中、生成中、完成（给视频链接）或失败（给原因）。生成工具返回的任务 ID 直接拿来查。",
+        "access": "read",
+        "input_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "id": {"type": "string", "minLength": 1, "maxLength": 128, "description": "The task id volcvideo_generate_video returned."}
+          },
+          "required": ["id"]
+        }
+      }
+    ],
+    "ui": [{"id": "status", "title": "状态与历史", "placement": "extension_page"}]
+  },
+  "settings_check": true,
+  "secrets": [
+    {
+      "name": "ark_key",
+      "title": "API Key",
+      "hint": "last4",
+      "required": true,
+      "description": "在火山方舟控制台「API Key 管理」里复制。保存后会读一次模型列表确认 Key 能用：不消耗生成额度。"
+    }
+  ],
+  "configuration": {
+    "type": "object",
+    "properties": {
+      "model": {
+        "type": "string",
+        "title": "默认模型",
+        "default": "doubao-seedance-2-5-260628",
+        "oneOf": [
+          {"const": "doubao-seedance-2-5-260628", "title": "Seedance 2.5（默认）"},
+          {"const": "doubao-seedance-2-5-flash-261115", "title": "Seedance 2.5 Flash"},
+          {"const": "doubao-seedance-2-0-260128", "title": "Seedance 2.0"},
+          {"const": "doubao-seedance-2-0-fast-260128", "title": "Seedance 2.0 Fast"},
+          {"const": "doubao-seedance-2-0-mini-260615", "title": "Seedance 2.0 Mini"},
+          {"const": "doubao-seedance-1-0-pro-fast-251015", "title": "Seedance 1.0 Pro Fast"}
+        ]
+      },
+      "resolution": {
+        "type": "string",
+        "title": "分辨率",
+        "default": "720p",
+        "description": "每个模型能出的分辨率不同：2.0 和 2.5 Flash 最高 720p。",
+        "oneOf": [
+          {"const": "480p", "title": "480p"},
+          {"const": "720p", "title": "720p（默认）"},
+          {"const": "1080p", "title": "1080p"}
+        ]
+      },
+      "ratio": {
+        "type": "string",
+        "title": "画幅比例",
+        "default": "16:9",
+        "oneOf": [
+          {"const": "16:9", "title": "16:9（横屏）"},
+          {"const": "9:16", "title": "9:16（竖屏）"},
+          {"const": "1:1", "title": "1:1"},
+          {"const": "4:3", "title": "4:3"},
+          {"const": "3:4", "title": "3:4"},
+          {"const": "21:9", "title": "21:9"},
+          {"const": "adaptive", "title": "跟随参考图"}
+        ]
+      },
+      "duration": {
+        "type": "integer",
+        "title": "时长（秒）",
+        "default": 5,
+        "minimum": 1,
+        "maximum": 30,
+        "description": "模型决定可用范围：1.0 是 2–12 秒，2.0 是 4–15 秒，2.5 是 4–30 秒。"
+      },
+      "generate_audio": {
+        "type": "boolean",
+        "title": "生成同期声音",
+        "description": "打开后连声音一起生成（对白、音效、环境声），只有 2.x 模型有；关掉就不生成声音，1.0 本来就没有声音。"
+      },
+      "service_url": {
+        "type": "string",
+        "format": "uri",
+        "title": "服务地址",
+        "description": "一般不用改。留空用火山方舟的公开地址 https://ark.cn-beijing.volces.com；只有本地测试时才填 http://127.0.0.1 之类的地址。"
+      },
+      "wait_seconds": {
+        "type": "integer",
+        "title": "生成时最多等多久（秒）",
+        "default": 20,
+        "minimum": 0,
+        "maximum": 25,
+        "description": "助手调用时最多等这么久；还没完成就先回任务 ID，之后用 volcvideo_check_task 再查。填 0 就只提交、不等。"
+      }
+    }
+  },
+  "permissions": {
+    "network": ["ark.cn-beijing.volces.com", "config:service_url"]
+  }
+}

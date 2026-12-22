@@ -1,10 +1,13 @@
 package models
 
 import (
+	"context"
 	"math"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/quotaroute"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // BuildProfileQuotaWarning is the quota warning model_profiles_list and model_profile_get show for a tier candidate
@@ -35,3 +38,59 @@ func BuildProfileQuotaWarning(launcher, model, policy string, h candidateHeadroo
 
 // roundTenth rounds a percentage to one decimal place.
 func roundTenth(v float64) float64 { return math.Round(v*10) / 10 }
+
+// ProfileQuotaWarnings groups the planning tools' warnings by tier. A guardrail alone has no
+// measured headroom, so it must not invent a zero percent or an account recovery time.
+type ProfileQuotaWarnings map[string][]profileQuotaWarning
+
+type profileQuotaWarning struct {
+	Launcher string `json:"launcher"`
+	Model    string `json:"model,omitempty"`
+	*assistantwire.ProfileQuotaWarning
+	guardrailNotice
+}
+
+type guardrailNotice struct {
+	GuardrailLevel   string `json:"guardrail_level,omitempty"`
+	GuardrailWarning bool   `json:"guardrail_warning,omitempty"`
+}
+
+func (c *Component) previewGuardrail(ctx context.Context, snaps []quotaSnapshot, machine, launcher, model string, now time.Time) guardrailNotice {
+	r := c.readGuardrail(ctx, snaps, machine, launcher, model, quotaroute.WorkloadInteractiveMain, now, false)
+	if r.level == quotaroute.GuardrailLevelNormal && !r.warning() {
+		return guardrailNotice{}
+	}
+	return guardrailNotice{GuardrailLevel: r.level, GuardrailWarning: r.warning()}
+}
+
+// ProfileWarnings reads the quota documents once per tool call, including when usage accounts are absent.
+func (c *Component) ProfileWarnings(ctx context.Context, machine string, accounts []proto.UsageAccount, now time.Time, profiles []ModelProfileView) []ProfileQuotaWarnings {
+	snaps := c.quotaSnapshots(now)
+	var out []ProfileQuotaWarnings
+	for i, p := range profiles {
+		for name, tier := range p.Tiers {
+			policy := tier.Policy()
+			for _, candidate := range tier.List() {
+				launcher, model := candidate.Launcher, candidate.Model
+				h := c.CandidateHeadroomAtFor(ctx, accounts, machine, launcher, model, now, policy)
+				warning, ok := BuildProfileQuotaWarning(launcher, model, policy, h, now)
+				notice := c.previewGuardrail(ctx, snaps, machine, launcher, model, now)
+				if !ok && notice.GuardrailLevel == "" {
+					continue
+				}
+				row := profileQuotaWarning{Launcher: launcher, Model: model, guardrailNotice: notice}
+				if ok {
+					row.ProfileQuotaWarning = &warning
+				}
+				if out == nil {
+					out = make([]ProfileQuotaWarnings, len(profiles))
+				}
+				if out[i] == nil {
+					out[i] = make(ProfileQuotaWarnings)
+				}
+				out[i][name] = append(out[i][name], row)
+			}
+		}
+	}
+	return out
+}

@@ -83,16 +83,7 @@ Use `every` (5m–7d) for interval follow-ups or `at` for a one-off with advance
       "type": "string",
       "description": "\"\"=default; omit=keep"
     },
-    "delivery": {
-      "type": ["object", "null"],
-      "description": "Feishu result thread from context (oc_ chat_id; omt_ or om_ root thread_id); omit=DM",
-      "required": ["channel", "chat_id", "thread_id"],
-      "properties": {
-        "channel": { "type": "string", "enum": ["feishu"] },
-        "chat_id": { "type": "string" },
-        "thread_id": { "type": "string" }
-      }
-    },
+    "delivery": {{template "shared/schedule_delivery_schema" "routine"}},
     "run_if": {
       "type": ["object", "null"],
       "properties": {

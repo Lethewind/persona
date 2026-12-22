@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/answerlang"
+	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/nodeproto"
@@ -834,4 +835,101 @@ func TestSwitchWaitsOnlyForBlockingBackground(t *testing.T) {
 	if !switchWaits(s) {
 		t.Fatal("switch ignored active monitor")
 	}
+}
+
+type failReadOnceStore struct {
+	platform.Store
+	mu       sync.Mutex
+	failNext bool
+	err      error
+}
+
+func (s *failReadOnceStore) Setting(ctx context.Context, key string, out any) (bool, error) {
+	s.mu.Lock()
+	fail := s.failNext
+	s.failNext = false
+	err := s.err
+	s.mu.Unlock()
+	if fail {
+		return false, err
+	}
+	return s.Store.Setting(ctx, key, out)
+}
+
+// A transient read failure while loading the switch queue must not let a subsequent write wipe previously persisted
+// switches, and once the later load succeeds it must persist any items queued in memory during the outage.
+func TestQueueSaveBeforeLoadPreservesStoredSwitches(t *testing.T) {
+	h := newHost(t)
+	ctx := context.Background()
+	mem := h.MemStore()
+	stored := queuedSwitch{Machine: "mac", Session: "s1", Launcher: "work", From: "sub", At: time.Unix(100, 0).UTC(), By: "conv1"}
+	if err := mem.PutSetting(ctx, switchQueueKey, map[string]queuedSwitch{"mac/s1": stored}); err != nil {
+		t.Fatal(err)
+	}
+	h.SetStore(&failReadOnceStore{Store: mem, failNext: true, err: errors.New("transient read failed")})
+
+	var q Queue
+	c := New(h, &q)
+	if got := c.queueSwitch(ctx, &switchItem{m: mac, c: agent("s2", "sub", proto.StatusWorking)}, switchTarget{Launcher: "kimi"}, "conv2"); got != switchQueued {
+		t.Fatalf("queueSwitch = %q, want %q", got, switchQueued)
+	}
+
+	var saved map[string]queuedSwitch
+	if ok, err := mem.Setting(ctx, switchQueueKey, &saved); !ok || err != nil {
+		t.Fatalf("read store after failed load: ok=%v err=%v", ok, err)
+	}
+	equal(t, "stored switches preserved before load", saved, map[string]queuedSwitch{"mac/s1": stored})
+
+	// Once the database recovers, loading merges the pre-load queued item and persists both entries.
+	c.loadSwitchQueue(ctx)
+	loaded, items, _, _ := q.QueueStateForTest()
+	equal(t, "loaded", loaded, true)
+	if _, ok := items["mac/s1"]; !ok {
+		t.Fatalf("merged queue missing persisted mac/s1: %+v", items)
+	}
+	if _, ok := items["mac/s2"]; !ok {
+		t.Fatalf("merged queue missing pre-load mac/s2: %+v", items)
+	}
+
+	var persisted map[string]queuedSwitch
+	if ok, err := mem.Setting(ctx, switchQueueKey, &persisted); !ok || err != nil {
+		t.Fatalf("read store after recovery load: ok=%v err=%v", ok, err)
+	}
+	if _, ok := persisted["mac/s1"]; !ok {
+		t.Fatalf("persisted queue missing mac/s1: %+v", persisted)
+	}
+	if got, ok := persisted["mac/s2"]; !ok || got.Launcher != "kimi" || got.By != "conv2" {
+		t.Fatalf("persisted queue missing merged mac/s2: %+v", persisted)
+	}
+}
+
+// A queued usage-limit continuation for an agent supervised by another conversation must be framed as a side
+// conversation, matching immediate switches.
+func TestQueuedLimitContinueWrapsSideConversation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHost(t)
+		h.SetHello(assistantwire.Hello{Locale: "ja"})
+		h.SetSessions("mac", limited("s1limit"))
+		h.supervised = true
+		var q Queue
+		now := time.Now().UTC()
+		q.SeedQueueForTest(true, map[string]queuedSwitch{
+			"mac/s1limit": {Machine: "mac", Session: "s1limit", Launcher: "work", From: "sub", At: now, By: "conv1"},
+		}, nil, nil)
+		New(h, &q).runSwitchQueue(context.Background(), "mac")
+		synctest.Wait()
+
+		wantText := prompts.RenderSideConversation(prompts.RenderAgentLimitContinue(answerlang.Of("ja")))
+		equal(t, "supervision read", h.supervisions, []supervisionAsk{{"conv1", "mac", "s1limit"}})
+		equal(t, "node calls", h.nodeCalls(), []nodeCall{
+			{"mac", assistantwire.DeviceSessionModes, map[string]any{"session_id": "s1limit", "launcher": "work", "from": "sub"}},
+			{"mac", assistantwire.DeviceSessionSend, map[string]any{
+				"session_id":     "s1limit",
+				"text":           wantText,
+				"apply_switch":   true,
+				"switch_now":     true,
+				"message_source": &proto.MessageSource{Kind: proto.SourceAutoContinue},
+			}},
+		})
+	})
 }

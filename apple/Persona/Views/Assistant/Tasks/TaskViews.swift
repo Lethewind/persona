@@ -786,7 +786,7 @@ struct PlanTaskRow: View {
                     UltracodeChip(on: ultra.on, blocked: ultra.blocked, change: onUltra)
                 }
             }
-            if !task.isReadOnly, let summary = task.rolePipeline?.summaryText, !summary.isEmpty {
+            if let summary = task.rolePipeline?.summaryText, !summary.isEmpty {
                 Text(summary)
                     .font(Theme.Font.caption)
                     .foregroundStyle(.secondary)
@@ -796,6 +796,20 @@ struct PlanTaskRow: View {
             if let preview = permission {
                 if let ownerConfirm, preview.reason == "unverified", preview.ownerConfirmable == true, !preview.requested.isEmpty {
                     ownerConfirmView(ownerConfirm, mode: AgentPermissionCopy.modeTitle(preview.requested), machine: machineName)
+                } else if preview.reason == "unverified" {
+                    let copy = Self.unverifiedText(preview, machine: machineName)
+                    VStack(alignment: .leading, spacing: Theme.Space.xs) {
+                        Label(copy.why, systemImage: Theme.Icon.info)
+                            .font(Theme.Font.caption)
+                            .foregroundStyle(Theme.cautionText)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("plan.task.permission.blocked")
+                        Text(copy.next)
+                            .font(Theme.Font.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("plan.task.permission.next")
+                    }
                 } else if let reason = preview.reason, !reason.isEmpty {
                     let message = Self.blockedReasonText(reason: reason, requested: preview.requested, machine: machineName)
                     Label(message, systemImage: Theme.Icon.info)
@@ -855,6 +869,28 @@ struct PlanTaskRow: View {
                 .themedButton()
                 .accessibilityIdentifier("plan.task.permission.confirm")
             }
+        }
+    }
+
+    /// Why an unverified row can't start and what the owner can do, by the hub's unverified_cause (a hub from before it
+    /// sends none: the generic sentence); `edit` is the card's Edit button.
+    private static func unverifiedText(_ preview: TaskPermissionPreview, machine: String) -> (why: String, next: String) {
+        let edit = String(localized: "Edit [Task Views 928324]")
+        let pickComputer = String(localized: "Tap “\(edit)” to pick a computer, or tell Persona what to change. [Agent Permissions]")
+        switch preview.unverifiedCause {
+        case "agent_unknown":
+            let launcher = preview.launcher
+            return (launcher.isEmpty
+                    ? String(localized: "Persona can’t tell which Agent this task’s launcher runs, so it can’t check this permission for you. [Agent Permissions]")
+                    : String(localized: "Persona can’t tell which Agent the launcher “\(launcher)” runs, so it can’t check this permission for you. [Agent Permissions]"),
+                    String(localized: "Ask Persona to switch to a launcher it recognizes, such as Claude Code or Codex, or tap “\(edit)” to pick another computer. [Agent Permissions]"))
+        case "computer_offline":
+            return (String(localized: "\(machine) isn’t connected right now. [Agent Permissions]"),
+                    String(localized: "Start it once the computer is back, or tap “\(edit)” to pick another one. [Agent Permissions]"))
+        case "target_unresolved":
+            return (String(localized: "Persona couldn’t settle ahead of time the computer, folder or launcher this task needs. [Agent Permissions]"), pickComputer)
+        default:
+            return (String(localized: "Couldn’t verify the requested permissions on \(machine). [Agent Permissions]"), pickComputer)
         }
     }
 

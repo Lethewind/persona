@@ -213,8 +213,7 @@ func (s *Service) superviseJudged(ctx context.Context, t Todo, work time.Time, c
 				detail = strings.TrimSpace(detail + "\n" + unavailReason)
 			}
 		}
-		closed := false
-		reviewHeld := false
+		var closed, reviewHeld bool
 		v, _, uerr := s.updateSupervisionGuarded(ctx, t.ID, nil, func(v *Supervision) bool {
 			if p := v.parking(); p != nil && p.Evidence != nil && p.Evidence.Kind == "watch" {
 				reviewHeld = true
@@ -223,7 +222,8 @@ func (s *Service) superviseJudged(ctx context.Context, t Todo, work time.Time, c
 			if closed = s.closedSince(t.ID, work) || reviewClosedSince(v, work); closed {
 				return false // accepted or cancelled meanwhile: with the ledger's lock, so no review is undone
 			}
-			if v.State == reviewUserCheck || v.State == reviewNeedsUser {
+			if taskapp.OwnerDecisionHeld(v.State) || v.Waits != nil &&
+				(v.Waits.InteractionID != "" || taskapp.PendingOwnerQuestion(t.ID, s.pendingQuestions())) {
 				reviewHeld = true
 				return false // An owner check may have started while evaluating review eligibility.
 			}
@@ -306,7 +306,7 @@ func (s *Service) superviseJudged(ctx context.Context, t Todo, work time.Time, c
 		label, gate = deliveryLabels[c.Delivery.State], c.Delivery.Gate
 	}
 	detail := taskapp.FormatJudgeStopDetail(verdictWords[c.Verdict], c.Reason, false, held, label, gate)
-	s.signal(superviseSignal{Todo: t.ID, Kind: sigIdle, Key: key, Detail: detail})
+	s.signal(superviseSignal{Todo: t.ID, Kind: sigIdle, Key: key, Detail: detail, Unfinished: c.Verdict == verdictNotDone && c.reasonKey == ""})
 }
 
 // settleSupervisedExecution moves an open todo's canonical execution back to idle once all linked agents stop.
@@ -357,9 +357,8 @@ var verdictWords = map[string]string{verdictNotDone: "没做完", verdictWaiting
 // is the owner's, and hands it to the task's supervisor at once. The owner is never pushed from here: an agent asking
 // for the user is the supervisor's to weigh (decision rights: only goals, what only the user knows, speaking as them,
 // spending, an irreversible step not already agreed, or an action only they can do are the user's). The supervisor
-// passes a real one on with task_review needs_user, which makes the card and its one push; anything else it decides
-// and sends to the agent. Until then the task is not the user's: no Needs you, no badge, and it cannot be accepted
-// while the wait holds (ownerWaitError). The wait ends when the agent goes on (supervisedWorking).
+// uses task_review needs_user to create a card and push. Until then the wait blocks acceptance without a badge.
+// Resumed work or a subsequent done report after supervisor follow-up can retire the judge's wait.
 func (s *Service) noteOwnerWait(ctx context.Context, t Todo, work time.Time, reason string, runs ...*db.TodoRun) bool {
 	var run *db.TodoRun
 	if len(runs) > 0 {
@@ -501,6 +500,7 @@ func (s *Service) supervisedWorking(ctx context.Context, t Todo) {
 		}
 	}
 	if t.Supervision == nil || !taskapp.ShouldMarkSupervisionResumed(t.Supervision.State, len(t.Supervision.Reviews), t.Supervision.Waits != nil) {
+		s.roundStarted(ctx, t) // a first round gets no resumed mark: the turn ledger keeps its start instead
 		return
 	}
 	ownerWaitEnded, endedPendingReview := false, false

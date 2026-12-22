@@ -189,17 +189,18 @@ func ChoosesProvider(args []string) bool {
 		if strings.HasPrefix(a, "--") {
 			flag, val, attached = strings.Cut(a, "=")
 		} else if len(a) > 2 { // -cKEY=V, -pNAME: a short option with its value attached
-			flag, val, attached = a[:2], a[2:], true
+			flag, val, attached = a[:2], strings.TrimPrefix(a[2:], "="), true
 		}
 		if !attached && codexValueFlags[flag] && i+1 < len(args) {
 			i++
 			val = args[i]
 		}
 		key, _, _ := strings.Cut(val, "=")
+		trimmedKey := strings.TrimSpace(key)
 		switch {
 		case flag == "--oss", flag == "-p", flag == "--profile":
 			return true
-		case (flag == "-c" || flag == "--config") && strings.TrimSpace(key) == "model_provider":
+		case (flag == "-c" || flag == "--config") && (trimmedKey == "model_provider" || trimmedKey == "profile"):
 			return true
 		}
 	}
@@ -207,10 +208,11 @@ func ChoosesProvider(args []string) bool {
 }
 
 // CodexRunProvider reads the launcher's provider configuration and rewrites
-// run.Args so the -c/--config overrides are merged into the isolated config
-// instead of being passed to the CLI. It returns the config fragment to merge
-// into the isolated config.toml. The open TOML tree uses modelhttp's named
-// dynamic type so the execution domain stays free of untyped map payloads.
+// run.Args so -c/--config overrides and -p/--profile selections are merged into
+// the isolated config instead of being passed to the CLI. It returns the safe
+// allowlisted config fragment to merge into the isolated config.toml. The open
+// TOML tree uses modelhttp's named dynamic type so the execution domain stays
+// free of untyped map payloads.
 func CodexRunProvider(runArgs []string, runEnv []string, profile string) ([]string, modelhttp.CodexConfigTree, error) {
 	settings := modelhttp.CodexConfigTree{}
 	if envValue(runEnv, "CODEX_HOME") != "" || ChoosesProvider(runArgs) {
@@ -220,33 +222,102 @@ func CodexRunProvider(runArgs []string, runEnv []string, profile string) ([]stri
 		}
 	}
 	config := modelhttp.CodexConfigTree{}
+	if len(runArgs) == 0 {
+		return nil, config, nil
+	}
+	var (
+		overrides   []string
+		profileFlag string
+		hasProfile  bool
+	)
 	args := slices.Clone(runArgs[:1])
 	for rest := runArgs[1:]; len(rest) > 0; {
 		arg := rest[0]
 		rest = rest[1:]
-		var override string
+		if arg == "--" {
+			args = append(args, arg)
+			args = append(args, rest...)
+			break
+		}
 		switch {
 		case arg == "-c" || arg == "--config":
 			if len(rest) == 0 {
 				return nil, nil, errors.New("codex: missing launcher configuration value")
 			}
-			override, rest = rest[0], rest[1:]
+			overrides = append(overrides, rest[0])
+			rest = rest[1:]
 		case strings.HasPrefix(arg, "--config="):
-			override = strings.TrimPrefix(arg, "--config=")
+			overrides = append(overrides, strings.TrimPrefix(arg, "--config="))
 		case strings.HasPrefix(arg, "-c"):
-			override = strings.TrimPrefix(arg[2:], "=")
+			overrides = append(overrides, strings.TrimPrefix(arg[2:], "="))
+		case arg == "-p" || arg == "--profile":
+			if len(rest) == 0 {
+				return nil, nil, errors.New("codex: missing launcher profile value")
+			}
+			profileFlag, hasProfile = rest[0], true
+			rest = rest[1:]
+		case strings.HasPrefix(arg, "--profile="):
+			profileFlag, hasProfile = strings.TrimPrefix(arg, "--profile="), true
+		case strings.HasPrefix(arg, "-p"):
+			profileFlag, hasProfile = strings.TrimPrefix(arg[2:], "="), true
 		case arg == "--ignore-user-config":
 			continue
+		case codexValueFlags[arg]:
+			args = append(args, arg)
+			if len(rest) > 0 {
+				args = append(args, rest[0])
+				rest = rest[1:]
+			}
 		default:
 			args = append(args, arg)
-			continue
 		}
+	}
+	var includeModel, includeEffort bool
+	for _, override := range overrides {
 		if err := modelhttp.SetDottedOverride(settings, override); err != nil {
 			return nil, nil, err
 		}
 		key, _, _ := strings.Cut(override, "=")
-		if key == "model" || key == "model_reasoning_effort" {
-			config[key] = settings[key]
+		switch strings.TrimSpace(key) {
+		case "model", `"model"`, `'model'`:
+			includeModel = true
+		case "model_reasoning_effort", `"model_reasoning_effort"`, `'model_reasoning_effort'`:
+			includeEffort = true
+		}
+	}
+	selectedProfile, _ := settings["profile"].(string)
+	if hasProfile {
+		if profileFlag == "" {
+			return nil, nil, errors.New("codex: missing launcher profile value")
+		}
+		selectedProfile = profileFlag
+	}
+	if selectedProfile != "" {
+		layer := settings.Tree("profiles").Tree(selectedProfile)
+		if layer == nil {
+			return nil, nil, errors.New("codex: unknown launcher configuration profile")
+		}
+		if _, ok := layer["model"]; ok {
+			includeModel = true
+		}
+		if _, ok := layer["model_reasoning_effort"]; ok {
+			includeEffort = true
+		}
+		modelhttp.MergeCodexConfig(settings, layer)
+		for _, override := range overrides {
+			if err := modelhttp.SetDottedOverride(settings, override); err != nil {
+				return nil, nil, err
+			}
+		}
+	}
+	if includeModel {
+		if v, ok := settings["model"]; ok {
+			config["model"] = v
+		}
+	}
+	if includeEffort {
+		if v, ok := settings["model_reasoning_effort"]; ok {
+			config["model_reasoning_effort"] = v
 		}
 	}
 	if id, _ := settings["model_provider"].(string); id != "" {

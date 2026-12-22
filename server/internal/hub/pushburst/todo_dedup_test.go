@@ -174,6 +174,47 @@ func TestTodoPushBookResolveTodoAndCard(t *testing.T) {
 	b2.ResolveCard("ix_missing")
 }
 
+func TestTodoPushBookDeniedSecondCardPreservesPriorCardLink(t *testing.T) {
+	now := time.Date(2026, 1, 2, 10, 0, 0, 0, time.UTC)
+
+	// Denied concern state transition on the same card must keep the prior rung state linked to that card.
+	b := &TodoPushBook{}
+	r1, ok := b.ReserveCard(now, "concern:c1:blocked", "card-1")
+	if !ok {
+		t.Fatal("first concern reserve failed")
+	}
+	b.Settle(r1, true)
+	r2, ok := b.ReserveCard(now.Add(time.Minute), "concern:c1:ready", "card-1")
+	if !ok {
+		t.Fatal("second concern state reserve failed")
+	}
+	b.Settle(r2, false)
+	b.ResolveCard("card-1")
+	if _, ok := b.Reserve(now.Add(2*time.Minute), "concern:c1:blocked"); !ok {
+		t.Fatal("ResolveCard must still release prior active concern key after a denied second reservation on the same card")
+	}
+
+	// Denied second reason on the same to-do card must keep the first active reason linked to that card.
+	b2 := &TodoPushBook{}
+	decideKey := assistantwire.TodoPushKey("todo_1", assistantwire.TodoPushDecide)
+	needsKey := assistantwire.TodoPushKey("todo_1", assistantwire.TodoPushNeedsUser)
+	card := assistantwire.TodoAskCardID("todo_1")
+	rA, ok := b2.ReserveCard(now, decideKey, card)
+	if !ok {
+		t.Fatal("first todo reserve failed")
+	}
+	b2.Settle(rA, true)
+	rB, ok := b2.ReserveCard(now.Add(time.Minute), needsKey, card)
+	if !ok {
+		t.Fatal("second todo reserve failed")
+	}
+	b2.Settle(rB, false)
+	b2.ResolveCard(card)
+	if _, ok := b2.Reserve(now.Add(2*time.Minute), decideKey); !ok {
+		t.Fatal("ResolveCard must still release first active todo key after a denied second reservation on the same card")
+	}
+}
+
 func TestTodoPushBookUnstructuredKeysPassThrough(t *testing.T) {
 	b := &TodoPushBook{}
 	for _, key := range []string{"plain", "todo:todo_1@round", ""} {

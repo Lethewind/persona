@@ -416,24 +416,63 @@ func CompletedSilentSupervisionRound(items []proto.Item) bool {
 	if promotedSupervisionRound(items, uses) {
 		return false
 	}
-	silent := false
-	for _, it := range items {
+	return silentSupervisionFinishIndex(items, uses) >= 0
+}
+
+// silentSupervisionFinishIndex returns the index of the last paired successful
+// supervision_finish(visibility="silent") tool result in items, or -1 if none
+// occurred or if an InterruptedNotice preceded it. An InterruptedNotice or
+// empty-reply/generation error emitted after the silent receipt is trailing
+// noise from a completed silent round rather than an interrupted turn.
+func silentSupervisionFinishIndex(items []proto.Item, uses map[string]proto.Item) int {
+	silentIdx := -1
+	for i, it := range items {
 		if it.Kind == proto.KindNotice && it.Text == InterruptedNotice {
-			return false
+			if silentIdx < 0 {
+				return -1
+			}
+			continue
 		}
 		if it.Kind != proto.KindToolResult || it.IsError || it.ToolUseID == "" {
 			continue
 		}
 		if use, ok := uses[it.ToolUseID]; ok {
 			name, _ := supervisionToolCall(use)
-			silent = silent || silentSupervisionFinish(name, it)
+			if silentSupervisionFinish(name, it) {
+				silentIdx = i
+			}
 		}
 	}
-	return silent
+	return silentIdx
+}
+
+func silentFinishTailNoiseText(text string) bool {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" || trimmed == InterruptedNotice {
+		return true
+	}
+	lower := strings.ToLower(trimmed)
+	lower = strings.TrimSpace(strings.TrimPrefix(lower, "api error:"))
+	if strings.Contains(lower, "response encountered a generation error") {
+		return true
+	}
+	return lower == "no response returned. please try again." ||
+		lower == "no response returned." ||
+		strings.HasPrefix(lower, "the stream was interrupted")
+}
+
+func silentFinishTailNoiseItem(it proto.Item) bool {
+	if it.Kind == proto.KindNotice && it.Task == nil && !it.Wake {
+		return silentFinishTailNoiseText(it.Text)
+	}
+	if it.Role == "assistant" && it.Kind == proto.KindText && !it.Narration {
+		return silentFinishTailNoiseText(it.Text)
+	}
+	return false
 }
 
 func promotedSupervisionRound(items []proto.Item, uses map[string]proto.Item) bool {
-	if supervisionUserAction(items, uses) {
+	if supervisionUserAction(items, uses) || HasOwnerAlertAttempt(items) {
 		return true
 	}
 	for _, it := range items {

@@ -1,4 +1,4 @@
-//go:build codexlive
+//go:build codexlive && (!node_shard || node_codex)
 
 package node
 

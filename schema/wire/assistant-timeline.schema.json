@@ -1,0 +1,170 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "assistant-timeline.schema.json",
+  "title": "Assistant timeline display metadata",
+  "description": "The read-only placement eligibility and stable source anchor the Assistant's history, feed and standalone markers share (#37328, #28869). Producers decide whether one independently displayable entry may move into a background group; clients never infer safety from the class alone.",
+  "x-out": {
+    "go": "server/internal/timelinewire/assistant_timeline_gen.go",
+    "ts": "web/src/lib/assistant-timeline-wire.ts",
+    "swift": "apple/Packages/PersonaWire/Sources/PersonaWire/AssistantTimelineWire.swift",
+    "kotlin": "android/core/contracts/src/main/kotlin/persona/core/contracts/generated/AssistantTimelineWire.kt",
+    "arkts": "harmony/entry/src/main/ets/models/AssistantTimelineWire.ets"
+  },
+  "$defs": {
+    "TimelineEntryID": {
+      "type": "string",
+      "x-id": "TimelineEntryID",
+      "minLength": 1,
+      "description": "A stable timeline entry identifier, namespaced by its source."
+    },
+    "TimelineItemID": {
+      "type": "string",
+      "x-id": "TimelineItemID",
+      "description": "An existing feed, task, report or receipt row identifier."
+    },
+    "TimelineEventID": {
+      "type": "string",
+      "x-id": "TimelineEventID",
+      "description": "A durable source event identifier, such as a mode-change row id."
+    },
+    "TimelineEntryClass": {
+      "type": "string",
+      "x-enum": "closed",
+      "x-unknown": "count",
+      "enum": [
+        "supervision",
+        "conversation_relay",
+        "patrol_followup",
+        "scheduled_task",
+        "settled_dispatch",
+        "settled_approval",
+        "inbox_auto_forward",
+        "extension_info",
+        "task_done_notice",
+        "auto_rollover",
+        "today_briefing",
+        "active_task_card",
+        "answered_receipt",
+        "draft_suggestion",
+        "dynamic_view_report",
+        "compaction_recap",
+        "mode_change",
+        "device_handoff",
+        "protected",
+        "unknown"
+      ],
+      "description": "The one configurable timeline class an entry belongs to. protected is reserved for an entry that must remain outside a background group; unknown is the fail-closed class for an unrecognized or incomplete source."
+    },
+    "TimelineEligibility": {
+      "type": "string",
+      "x-enum": "closed",
+      "x-unknown": "count",
+      "enum": [
+        "movable",
+        "locked_outside"
+      ],
+      "description": "Whether the authoritative source has confirmed that this complete, settled entry may be moved into a background group. locked_outside always wins over a layout preference."
+    },
+    "TimelineLockReason": {
+      "type": "string",
+      "x-enum": "closed",
+      "x-unknown": "count",
+      "enum": [
+        "owner_content",
+        "pending",
+        "failure_or_alert",
+        "unconfirmed",
+        "unknown"
+      ],
+      "description": "Why a locked entry must stay visible outside a background group. Absent for a movable entry."
+    },
+    "TimelineSourceKind": {
+      "type": "string",
+      "x-enum": "closed",
+      "x-unknown": "count",
+      "enum": [
+        "transcript",
+        "feed",
+        "autofresh",
+        "mode_change"
+      ],
+      "description": "Which authoritative read path owns the anchor. The source fields below are interpreted by that path."
+    },
+    "TimelineAnchor": {
+      "type": "object",
+      "description": "A stable ordering and lookup position. Sequence values are logical conversation positions where the source supplies them; item_id, event_id and boundary_ordinal identify feed rows, mode records and paging markers respectively. Producers fill every locator they can prove and never invent one.",
+      "required": [
+        "source_kind"
+      ],
+      "properties": {
+        "source_kind": {
+          "$ref": "#/$defs/TimelineSourceKind"
+        },
+        "seq": {
+          "type": "integer",
+          "x-go-type": "int64",
+          "minimum": 0,
+          "description": "First logical sequence number of this entry or range."
+        },
+        "through_seq": {
+          "type": "integer",
+          "x-go-type": "int64",
+          "minimum": 0,
+          "description": "Last logical sequence number when this entry summarizes a complete round or range."
+        },
+        "at": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Authoritative creation or observation time, when known."
+        },
+        "item_id": {
+          "$ref": "#/$defs/TimelineItemID",
+          "description": "Existing feed item, task, report or receipt identifier."
+        },
+        "boundary_ordinal": {
+          "type": "integer",
+          "x-go-type": "int64",
+          "minimum": 0,
+          "description": "Ordinal of an automatic fresh-session or history boundary."
+        },
+        "event_id": {
+          "$ref": "#/$defs/TimelineEventID",
+          "description": "Stable mode-change or other source event identifier."
+        },
+        "source_rank": {
+          "type": "integer",
+          "description": "Fixed tie-breaker for different source kinds at the same timestamp; stable for a given producer."
+        }
+      }
+    },
+    "TimelineEntryMeta": {
+      "type": "object",
+      "description": "One source entry's unified display metadata. The id is stable across reads, pagination and live increments; it is not a new timeline row and carries no message content.",
+      "required": [
+        "id",
+        "class_id",
+        "eligibility",
+        "anchor"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/TimelineEntryID",
+          "description": "Stable unique identifier within the conversation and source."
+        },
+        "class_id": {
+          "$ref": "#/$defs/TimelineEntryClass"
+        },
+        "eligibility": {
+          "$ref": "#/$defs/TimelineEligibility"
+        },
+        "lock_reason": {
+          "$ref": "#/$defs/TimelineLockReason",
+          "description": "Present only when eligibility is locked_outside."
+        },
+        "anchor": {
+          "$ref": "#/$defs/TimelineAnchor"
+        }
+      }
+    }
+  }
+}

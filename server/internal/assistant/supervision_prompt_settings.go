@@ -54,11 +54,9 @@ func (s *Service) supervisionPromptSetting(key, title, about, effect string, act
 			if s.store() == nil {
 				return nil, errors.New("no database on this hub")
 			}
+			assign := func(v *Settings) error { *field(v) = after; return nil }
 			applyFn := func(ctx context.Context) (string, error) {
-				_, err := s.updateSettingsChecked(ctx, func(v *Settings) error {
-					*field(v) = after
-					return nil
-				}, func(v Settings) error {
+				_, err := s.updateSettingsChecked(ctx, assign, func(v Settings) error {
 					if *field(&v) != before {
 						return approvalops.ErrStale
 					}
@@ -70,6 +68,7 @@ func (s *Service) supervisionPromptSetting(key, title, about, effect string, act
 				return i18n.T(s.lang(ctx), "assistant-settings_tool.supervision_prompt_saved"), nil
 			}
 			return &ownChange{
+				batchProfile:        &reversibleSetting{assign: assign},
 				applyChecksProposal: true,
 				preview:             &settingChangePreview{before: before, after: after},
 				proposalDigest:      settingProposalDigest(key, "set", before, after),

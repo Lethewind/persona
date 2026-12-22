@@ -104,7 +104,7 @@
   "confirm_always_title": "本会话总是允许？",
   "confirm_always_text": "这段会话里同类操作不会再问你。",
   "help_intro": "直接发消息就是和 Persona 说话（文字、图片、文件、转发的聊天记录都行）；回复我的某条消息，就是接着那段对话说。\n\n",
-  "help_main": "- `/main` 回到主对话\n- `/new` 开一段新对话（下一条消息开始）\n- `/list` 最近的对话，点一下切换\n",
+  "help_main": "- `/main` 回到主对话\n- `/new` 开一段新对话（下一条消息开始）\n- `/list` 最近的对话，点一下切换\n- `/new --task <任务内容>` 开始独立任务并使用共享记忆\n",
   "help_agents": "- `/agents` 各台电脑上的 Agent，点一下就在这里和它聊\n- `/start` 在某台电脑上开一个新 Agent\n",
   "help_tasks": "- `/tasks` 在途任务总览：等你拍板的事和全部在途任务（也可发 `/进展`、`/总览`）\n- `/decisions` 按原因分组查看待拍板，安全推荐项可一键确认（也可发 `/拍板`、`/待拍板`）\n",
   "help_workbench": "- `/home` 工作台：一张置顶卡片看全局，按钮直达各处（也可发 `/工作台`）· `/today` 今日概览 · `/inbox` 收件箱（AI 起草、以你的身份回复）\n",
@@ -361,5 +361,6 @@
   "edit_reason_overstepped": "越界代办",
   "edit_reason_other": "其他",
   "edit_reason_invalid": "所选修改原因无效",
-  "edit_reason_requires_edit": "允许时仅在修改正文后才可选择修改原因，请清空该选项或先修改正文"
+  "edit_reason_requires_edit": "允许时仅在修改正文后才可选择修改原因，请清空该选项或先修改正文",
+  "new_task_needs_text": "请发送新任务的首条指令，我会用独立会话执行。"
 }

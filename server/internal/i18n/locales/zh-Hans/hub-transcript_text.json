@@ -112,6 +112,7 @@
   "read_only_claude_bg": "Claude Code 的后台会话：手机上只能看，回复请在电脑上用 claude agents 打开它",
   "read_only_claude_no_inbox": "这个 Claude 没有开放会话之间的消息通道（版本较旧或功能关着）：手机上只能看，回复请在电脑上",
   "read_only_claude_inbox": "这个 Claude 的消息通道 Persona 用不了（版本不认识或缺少钥匙）：手机上只能看，回复请在电脑上",
+  "read_only_claude_unbound": "在 Persona 确认此会话所在的终端窗格之前，你只能查看此会话。",
   "read_only_agy_terminal": "这个 Antigravity 对话正在电脑终端里的 agy 中打开，Persona 连不到它：手机上只能看。回复请在那个终端里。想从这里发过去：在 shell 配置里写上 alias agy=\"$HOME/.persona/bin/persona-node agy\"，再开一个新终端重新启动 agy",
   "attention_claude_computer": "它在等电脑上的一个问题或权限请求：手机上答不了，请到电脑上处理。下次在 tmux 里或从 Persona 启动 Claude，就能在手机上回答",
   "attention_claude_desktop_computer": "它在等 Claude 桌面端的安全复核或仅限电脑确认的请求：Claude Code 仅允许在电脑端批准此类操作，请到电脑上处理",

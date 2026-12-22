@@ -198,6 +198,7 @@ type Deps interface {
 	QueueFind(id string, pred func(Conv) bool) (Conv, bool)
 
 	// Effects and notifications.
+	RelayCanExpandEvent(ctx context.Context, machine, session string) bool
 	BudgetSystemEvent(ctx context.Context, machine, session string, event SystemEventView) (string, error)
 	PublishSessions(machine string)
 	PutConversationCategories(ctx context.Context, machine, sid string, params map[string]any)

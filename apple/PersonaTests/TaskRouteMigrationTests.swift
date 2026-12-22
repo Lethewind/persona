@@ -18,16 +18,23 @@ struct TaskRouteMigrationTests {
         return hub
     }
 
-    @Test func readFallbackOnlyForAMissingRouteOrContract() {
-        #expect(TaskRouteFallback.isUnavailable(APIError(status: 405, message: "method not allowed")))
-        #expect(TaskRouteFallback.isUnavailable(APIError(status: 404, message: "Not Found", fields: ["code": "not_found"])))
-        #expect(TaskRouteFallback.isUnavailable(APIError(status: 404, message: "no route")))
-        #expect(TaskRouteFallback.isUnavailable(APIError(status: 501, message: "not implemented")))
+    @Test func readFallbackOnlyForAPreHandlerMissingRouteOrContract() {
+        #expect(TaskRouteFallback.isUnavailable(APIError(status: 405, message: "Method Not Allowed",
+                                                         fields: ["code": "method_not_allowed", "error": "Method Not Allowed"])))
+        #expect(TaskRouteFallback.isUnavailable(APIError(status: 404, message: "The requested resource was not found.",
+                                                         fields: ["code": "not_found",
+                                                                  "error": "The requested resource was not found."])))
         #expect(TaskRouteFallback.isUnavailable(APIError(status: 409, message: "unavailable",
                                                          fields: ["code": "tasks_contracts_unavailable"])))
+        // Broad statuses and handler wording are not a missing route: no replay.
+        #expect(!TaskRouteFallback.isUnavailable(APIError(status: 405, message: "method not allowed")))
+        #expect(!TaskRouteFallback.isUnavailable(APIError(status: 404, message: "no route")))
+        #expect(!TaskRouteFallback.isUnavailable(APIError(status: 501, message: "not implemented")))
         #expect(!TaskRouteFallback.isUnavailable(APIError(status: 404, message: "gone", fields: ["code": "task_not_found"])))
         #expect(!TaskRouteFallback.isUnavailable(APIError(status: 404, message: "gone", fields: ["code": "todo_not_found"])))
         #expect(!TaskRouteFallback.isUnavailable(APIError(status: 404, message: "gone", fields: ["code": "ask_not_found"])))
+        #expect(!TaskRouteFallback.isUnavailable(APIError(status: 404, message: "space not found",
+                                                          fields: ["code": "not_found", "error": "space not found"])))
         #expect(!TaskRouteFallback.isUnavailable(APIError(status: 409, message: "changed", fields: ["code": "ask_stale"])))
         #expect(!TaskRouteFallback.isUnavailable(APIError(status: 500, message: "boom")))
         #expect(!TaskRouteFallback.isUnavailable(APIError(status: 403, message: "forbidden")))

@@ -101,6 +101,7 @@
   "codex_first_placeholder": "First message to Codex",
   "team": "Team",
   "team_needs_you": "Team: a worker needs you",
+  "terminal_unsupported": "This session doesn’t support terminal access.",
   "terminal_waits_you": "Terminal needs you",
   "more_actions": "More actions",
   "more_actions_needs_you": "More actions: another session needs you",

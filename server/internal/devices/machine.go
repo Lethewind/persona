@@ -122,6 +122,7 @@ type Machine struct {
 	sessionsListed      bool                     // the current connection has really supplied a snapshot, successful empty ones included
 	initialListDone     bool                     // at least one sessions.list RPC succeeded on the current connection
 	sessionsComplete    bool                     // the latest accepted session list itself is complete (combined with initialListDone on read)
+	sessionGeneration   *byte                    // unique identity of the installed node connection, under mu
 	sessionsReady       chan struct{}            // closed once the current connection's first sessions.list has been handled
 	lists               proto.SessionListDecoder // decodes the node's lists, only the sessions whose bytes changed (onEvent)
 	listBase            listBase                 // the node's last list as it wrote it: what its sessions.patch applies to

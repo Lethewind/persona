@@ -305,6 +305,45 @@ func (st *autonomyMemStore) SetSentAsUserOutcome(_ context.Context, id int64, ou
 	return nil
 }
 
+func (st *autonomyMemStore) SetSentAsUserSettlement(_ context.Context, id int64, outcome, messageRef, action string, targetMerge map[string]string) error {
+	st.casMu.Lock()
+	defer st.casMu.Unlock()
+	for i := range st.sentAudit {
+		if st.sentAudit[i].ID == id {
+			var through map[string]any
+			_ = json.Unmarshal(st.sentAudit[i].LetThrough, &through)
+			if through == nil {
+				through = map[string]any{}
+			}
+			through["outcome"] = outcome
+			st.sentAudit[i].LetThrough, _ = json.Marshal(through)
+			st.sentAudit[i].MessageRef = messageRef
+			if action != "" {
+				st.sentAudit[i].Action = action
+			}
+			if len(targetMerge) > 0 {
+				st.sentAudit[i].Target = db.MergeSentAsUserTargetAddOnly(st.sentAudit[i].Target, targetMerge)
+			}
+		}
+	}
+	return nil
+}
+
+func (st *autonomyMemStore) SentAsUsersForArchive(_ context.Context, connector string, since, until time.Time) ([]db.SentAsUser, error) {
+	st.casMu.Lock()
+	defer st.casMu.Unlock()
+	var out []db.SentAsUser
+	for _, row := range st.sentAudit {
+		if connector != "" && row.Connector != connector {
+			continue
+		}
+		if !row.At.Before(since) && row.At.Before(until) {
+			out = append(out, row)
+		}
+	}
+	return out, nil
+}
+
 func (st *autonomyMemStore) Setting(ctx context.Context, key string, dst any) (bool, error) {
 	if st.failSetting.Load() {
 		return false, errors.New("simulated store outage")
@@ -1255,7 +1294,7 @@ func TestAutonomousPR3OutboundExtensionDeviceAndSecurityIsolation(t *testing.T) 
 			{ID: "ix_block_priv", MachineID: "server", SessionID: "main-sess", Kind: proto.IxPermission, ToolName: "mail_send", Private: true, CreatedAt: now, ExpiresAt: now.Add(5 * time.Minute)},
 			{ID: "ix_block_space", MachineID: "server", SessionID: "main-sess", Kind: proto.IxPermission, ToolName: "mail_send", Cwd: "/home/dev/.persona/health", CreatedAt: now, ExpiresAt: now.Add(5 * time.Minute)},
 			{ID: "ix_block_owner_prop", MachineID: "server", SessionID: "main-sess", Kind: proto.IxPermission, ToolName: "confirm_outbound", OwnerProposal: true, CreatedAt: now, ExpiresAt: now.Add(5 * time.Minute)},
-			{ID: "ix_block_oauth", MachineID: "server", SessionID: "main-sess", Kind: proto.IxPermission, ToolName: "mcp__github__create_comment", Summary: "Authorize at https://github.com/login/oauth/authorize?client_id=1", CreatedAt: now, ExpiresAt: now.Add(5 * time.Minute)},
+			{ID: "ix_block_oauth", MachineID: "server", SessionID: "main-sess", Kind: proto.IxPermission, ToolName: "mcp__github__create_comment", ToolInput: json.RawMessage(`{"owner_action":"login"}`), CreatedAt: now, ExpiresAt: now.Add(5 * time.Minute)},
 		} {
 			callCtx, cancel := context.WithCancel(ctx)
 			defer cancel()

@@ -15,6 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 	repository "github.com/nwverse/persona/server/internal/repositorywire"
 	"github.com/nwverse/persona/server/internal/taskworkspace"
+	"github.com/nwverse/persona/server/internal/taskworkspace/local/managedworkspace"
 )
 
 func reclaimLocalFixture(t *testing.T) (*Service, string, taskworkspace.Record, taskworkspace.Request) {
@@ -62,7 +63,10 @@ func TestReclaimLocalRequiresOriginalPrimaryBranch(t *testing.T) {
 			t.Fatalf("expected retention %s, got %+v", reason, got)
 		}
 	}
+	// An unrelated delivery proof cannot rescue a rewound primary branch.
+	workspaceGit(t, repo, "reset", "--hard", "HEAD~1")
 	check("worktree_unmerged")
+	workspaceGit(t, repo, "reset", "--hard", r.ResolvedCommit)
 	workspaceGit(t, repo, "switch", "-c", "other", head)
 	check("upstream_unverified")
 	workspaceGit(t, repo, "switch", "--detach")
@@ -308,5 +312,93 @@ func TestReclaimLocalSourceBoundaries(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestReclaimRetainsLocalBranchAfterSquash(t *testing.T) {
+	for _, feature := range []bool{false, true} {
+		s, repo, ready, req := reclaimLocalFixture(t)
+		r := ready.Repositories[0]
+		branch := r.TaskBranch
+		if feature {
+			branch = "fix/topic"
+			workspaceGit(t, r.Path, "switch", "-c", branch)
+		}
+		if err := os.WriteFile(filepath.Join(r.Path, "file.txt"), []byte("feature"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		workspaceGit(t, r.Path, "commit", "-am", "Feature")
+		head := strings.TrimSpace(workspaceGit(t, r.Path, "rev-parse", "HEAD"))
+		workspaceGit(t, repo, "merge", "--squash", branch)
+		workspaceGit(t, repo, "commit", "-m", "Squashed delivery")
+		r.CurrentHead, r.CurrentBranch = head, "missing"
+		if code := managedworkspace.VerifyLocalHead(t.Context(), &r); code != "upstream_unverified" {
+			t.Fatalf("missing branch: %q", code)
+		}
+		r.CurrentBranch = "other"
+		workspaceGit(t, repo, "branch", r.CurrentBranch, r.ResolvedCommit)
+		if code := managedworkspace.VerifyLocalHead(t.Context(), &r); code != "upstream_unverified" {
+			t.Fatalf("different branch tip: %q", code)
+		}
+		req.Reclaim = &taskworkspace.ReclaimRequest{Attempt: 1, ReconcileLaunches: true}
+		got := reclaimCall(t, s, taskworkspace.ReclaimMethod, req)
+		if got.Error != nil || got.State != "removed" || !StoragePathMissing(r.Path) {
+			t.Fatalf("linked checkout retained: %+v", got)
+		}
+		if tip := strings.TrimSpace(workspaceGit(t, repo, "rev-parse", "refs/heads/"+branch+"^{commit}")); tip != head {
+			t.Fatalf("branch lost its commit: %q", tip)
+		}
+	}
+}
+
+type refreshLeaseHost struct {
+	reclaimHost
+	cached, live, terminal bool
+	scans                  int
+}
+
+func (h *refreshLeaseHost) AgentRunningIn(root string) (string, string, bool) {
+	return "agent", root, h.cached || h.live
+}
+
+func (h *refreshLeaseHost) Refresh(context.Context) error {
+	h.cached = false
+	return nil
+}
+
+func (h *refreshLeaseHost) WorkspaceTerminalIn(string) bool { return h.terminal }
+
+func (h *refreshLeaseHost) ProcessBusy(context.Context, string) (bool, error) {
+	h.scans++
+	return h.scans == 3, nil
+}
+
+func TestReclaimRefreshesCachedOwnerAndRechecksLateProcess(t *testing.T) {
+	s, _, ready, req := reclaimLocalFixture(t)
+	req.UseID = "launch_old"
+	if got := reclaimCall(t, s, "acquire", req); got.Error != nil {
+		t.Fatal(got.Error)
+	}
+	h := &refreshLeaseHost{live: true}
+	s.host = h
+	req.Reclaim = &taskworkspace.ReclaimRequest{ReconcileLaunches: true}
+	retain := func(want string) {
+		t.Helper()
+		req.Reclaim.Attempt++
+		got := reclaimCall(t, s, taskworkspace.ReclaimMethod, req)
+		if got.Error == nil || got.Error.Code != want || len(got.Uses) != 1 || StoragePathMissing(ready.Plan.RootPath) {
+			t.Fatalf("expected %s and retained lease: %+v", want, got)
+		}
+	}
+	retain("worktree_in_use")
+	h.live, h.terminal = false, true
+	retain("worktree_terminal_open")
+	h.terminal = false
+	retain("worktree_busy_process")
+	h.cached = true
+	req.Reclaim.Attempt++
+	got := reclaimCall(t, s, taskworkspace.ReclaimMethod, req)
+	if got.Error != nil || got.State != "removed" || len(got.Uses) != 0 || got.ReconciledAttempt != req.Reclaim.Attempt {
+		t.Fatalf("stale agent or lease pinned checkout: %+v", got)
 	}
 }

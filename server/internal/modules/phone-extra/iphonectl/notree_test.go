@@ -1,6 +1,7 @@
 package iphonectl
 
 import (
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -91,5 +92,22 @@ func TestATreeTheBridgeTurnsOutNotToHave(t *testing.T) {
 	resp, _ := h.do(`{"steps":[{"action":"tap","target":{"x":10,"y":10}}]}`)
 	if !resp.NeedsApproval || !slices.Equal(resp.Approval.Needs, []Sensitivity{Unchecked}) {
 		t.Fatalf("%s", resp.Text)
+	}
+}
+
+func TestNoTreeApprovalRequiresScreenSignature(t *testing.T) {
+	for _, available := range []bool{true, false} {
+		h := noTreeHarness(t)
+		h.f.info.Capabilities["screenshot"] = available
+		if available {
+			h.f.fail("screenshot", errors.New("capture failed"))
+		}
+		resp, r := h.do(`{"steps":[{"action":"tap","target":{"x":100,"y":200}}]}`)
+		if st := r.Steps[0]; st.Waiting || len(st.Needs) != 0 || st.Delivery != DeliveryNotSent {
+			t.Fatalf("unexpected approval state: %+v", st)
+		}
+		if resp.NeedsApproval || resp.ApprovalID != "" || h.f.count("tap") != 0 {
+			t.Fatalf("screenshot available=%v: %+v", available, resp)
+		}
 	}
 }

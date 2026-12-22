@@ -128,7 +128,7 @@ func TestMemoryEntryTrackIsItsConversations(t *testing.T) {
 	for _, tagging := range []bool{true, false} {
 		s.noInfoTag = !tagging
 		info := s.memoryEntryUses(ctx, entries)
-		f := s.assembleForConversation(ctx, "qa-main", assembleRecall)
+		f := s.assembleForConversation(ctx, "qa-main", memoryapp.RoleRecall)
 		if got := strings.Join(entryIDList(assembleEntries(entries, f, info).Entries), ","); got != "" {
 			t.Errorf("tagging %v: recall in main = %s", tagging, got)
 		}

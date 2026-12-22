@@ -9,6 +9,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/deeplink"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
 )
 
@@ -78,5 +79,66 @@ func TestRepairURLFallsBackToAppDeepLink(t *testing.T) {
 	incident := connectorwire.SyncIncident{Category: connectorwire.SyncCategoryLark}
 	if got, want := externalsources.RepairURL(incident, ""), "persona://open/settings?tab=connectors&connector=feishu-bot"; got != want {
 		t.Fatalf("RepairURL = %q, want %q", got, want)
+	}
+}
+
+func TestLarkReconnectCopyDistinguishesPersonalSyncFromBotChat(t *testing.T) {
+	const web = "https://hub.example"
+	const wantURL = web + "/settings?tab=connectors&connector=feishu-bot"
+	reconnectIncident := connectorwire.SyncIncident{
+		Source:   "private-source",
+		Category: connectorwire.SyncCategoryLark,
+		Health:   connectorwire.SyncHealth{State: connectorwire.SyncReconnect, Subject: "private-subject", Code: connectorwire.SyncReadLoginRefused},
+	}
+	behindIncident := connectorwire.SyncIncident{
+		Category: connectorwire.SyncCategoryLark,
+		Health:   connectorwire.SyncHealth{State: connectorwire.SyncPartial},
+	}
+	for _, tc := range []struct {
+		lang               i18n.Lang
+		wantReconnectParts []string
+		wantBehindParts    []string
+		forbidBehind       string
+	}{
+		{
+			lang:               i18n.En,
+			wantReconnectParts: []string{"Personal Lark account sync", "Lark bot chat connection is unaffected", "Re-authorize", wantURL},
+			wantBehindParts:    []string{"Personal Lark account sync is behind", wantURL},
+		},
+		{
+			lang:               i18n.Ja,
+			wantReconnectParts: []string{"個人の Lark アカウント", "Lark ボットのチャット接続には影響しません", "再認可", wantURL},
+			wantBehindParts:    []string{"個人の Lark アカウントの同期が遅れています", wantURL},
+			forbidBehind:       "同期の同期",
+		},
+		{
+			lang:               i18n.ZhHans,
+			wantReconnectParts: []string{"个人飞书账号", "同步授权已失效", "不影响飞书机器人聊天连接", "重新授权", wantURL},
+			wantBehindParts:    []string{"个人飞书账号同步延迟", wantURL},
+			forbidBehind:       "同步同步",
+		},
+	} {
+		t.Run(string(tc.lang), func(t *testing.T) {
+			reconnectCopy := externalsources.Copy(tc.lang, reconnectIncident, web)
+			for _, part := range tc.wantReconnectParts {
+				if !strings.Contains(reconnectCopy, part) {
+					t.Errorf("reconnect copy (%s) missing %q: %q", tc.lang, part, reconnectCopy)
+				}
+			}
+			for _, secret := range []string{"private-source", "private-subject", "login_refused"} {
+				if strings.Contains(reconnectCopy, secret) {
+					t.Errorf("reconnect copy (%s) leaked %q: %q", tc.lang, secret, reconnectCopy)
+				}
+			}
+			behindCopy := externalsources.Copy(tc.lang, behindIncident, web)
+			for _, part := range tc.wantBehindParts {
+				if !strings.Contains(behindCopy, part) {
+					t.Errorf("behind copy (%s) missing %q: %q", tc.lang, part, behindCopy)
+				}
+			}
+			if tc.forbidBehind != "" && strings.Contains(behindCopy, tc.forbidBehind) {
+				t.Errorf("behind copy (%s) contains duplicated phrase %q: %q", tc.lang, tc.forbidBehind, behindCopy)
+			}
+		})
 	}
 }

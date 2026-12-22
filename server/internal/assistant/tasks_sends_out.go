@@ -319,7 +319,7 @@ func (s *Service) sendsSettle(ctx context.Context, key [2]string, id string, don
 	s.tasks.mu.Unlock()
 	s.saveSendsOut(ctx)
 	if followed && (ended || look) {
-		go s.taskTurnSettled(context.WithoutCancel(ctx), mid, sid)
+		s.tasks.turns.judging.Go(context.WithoutCancel(ctx), "", func(ctx context.Context) { s.taskTurnSettled(ctx, mid, sid) })
 	}
 }
 
@@ -509,7 +509,9 @@ func (s *Service) loadSendsOut(ctx context.Context) error {
 // saveSendsOut writes the sends of more that still count as they are now, and forgets the others (sendsPrune, and those
 // past sendKeep). Writes are ordered (sendsSaving), so the latest state is the one kept. Without a store they live in
 // memory only. The error says what is in memory was not kept (only noteAgentSend acts on it); a write that fails is
-// tried again in the background (retrySendsOut) until one goes through. s.tasks.mu must not be held.
+// tried again in the background (retrySendsOut) until one goes through. They are written whole, through the gate of
+// task supervision's writes on the caller's ctx: none once stopped for good, nor tried again. s.tasks.mu must not be
+// held.
 func (s *Service) saveSendsOut(ctx context.Context) error {
 	s.sendsPrune(ctx)
 	s.tasks.sendsSaving.Lock()
@@ -542,14 +544,13 @@ func (s *Service) saveSendsOut(ctx context.Context) error {
 	slices.SortFunc(list, func(a, b sendsOutRecord) int {
 		return strings.Compare(a.Machine+"/"+a.Session, b.Machine+"/"+b.Session)
 	})
-	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	wctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	if err := st.PutSetting(wctx, sendsOutKey, list); err != nil {
+	if err := s.tasks.turns.judging.Write(wctx, func(ctx context.Context) error { return st.PutSetting(ctx, sendsOutKey, list) }); err != nil {
 		s.logf("sends of more for accepted tasks: write: %v", err)
 		s.tasks.sendsDirty = true
 		if !s.tasks.sendsRetrying {
-			s.tasks.sendsRetrying = true
-			go s.retrySendsOut()
+			s.tasks.sendsRetrying = s.tasks.turns.judging.Go(s.runCtx(), "", s.retrySendsOut)
 		}
 		return fmt.Errorf("write the sends: %w", err)
 	}
@@ -561,9 +562,9 @@ func (s *Service) saveSendsOut(ctx context.Context) error {
 // each writes them all as they are in memory), the service stops, or sendsRetries tries failed, waiting longer each
 // time, up to a minute. What the failed write would have changed is kept as before meanwhile: a refused send's note,
 // say, which a manager that restarts would read as a send whose answer is unknown, and reopen its task on the agent's
-// next turn. One of them runs at a time (sendsRetrying).
-func (s *Service) retrySendsOut() {
-	ctx := s.runCtx()
+// next turn. One of them runs at a time (sendsRetrying), counted by the gate of task supervision's writes, on a
+// context that the stop ends.
+func (s *Service) retrySendsOut(ctx context.Context) {
 	wait := s.tasks.sendsRetryAfter
 	for try := 1; ; try++ {
 		timer := time.NewTimer(wait)

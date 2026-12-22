@@ -13,6 +13,9 @@ const RouteConversationBranch = "GET /api/v1/assistant/conversations/{mid}/{sid}
 // The manager asks the computer's node; the hub relays this route like the others.
 const RouteSessionCheckpoints = "GET /api/v1/sessions/{mid}/{sid}/checkpoints"
 
+// RouteSessionContextDetail reads the current segment on demand.
+const RouteSessionContextDetail = "GET /api/v1/sessions/{mid}/{sid}/context-detail"
+
 // Node RPC methods invoked by the Assistant Manager for conversation rewind and history branches (#18238).
 const (
 	DeviceSessionRewind        = "session.rewind"
@@ -42,7 +45,7 @@ type CheckpointsResponse struct {
 }
 
 func init() {
-	Routes = append(Routes, RouteConversationBranch, RouteSessionCheckpoints)
+	Routes = append(Routes, RouteConversationBranch, RouteSessionCheckpoints, RouteSessionContextDetail)
 }
 
 // ConversationBranchResponse is the wire response for GET /api/v1/assistant/conversations/{mid}/{sid}/branches/{branch_id}.

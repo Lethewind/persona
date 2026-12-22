@@ -90,6 +90,76 @@ func TestCASConflictRetrySuccessAfterRealRace(t *testing.T) {
 	}
 }
 
+// unavailableThenRaceStore fails the first Commit before apply with
+// CodeUnavailable, then simulates a concurrent writer advancing the revision
+// on the second Commit so attempt 3 must re-plan a fresh commit.
+type unavailableThenRaceStore struct {
+	*memKBStore
+	mu   sync.Mutex
+	step int
+}
+
+func (s *unavailableThenRaceStore) Commit(ctx context.Context, c kbdoc.Commit) (kbdoc.CommitReceipt, error) {
+	s.mu.Lock()
+	step := s.step
+	s.step++
+	s.mu.Unlock()
+	switch step {
+	case 0:
+		return kbdoc.CommitReceipt{}, &kbdoc.Error{Code: kbdoc.CodeUnavailable, Message: "connection reset"}
+	case 1:
+		snap, err := s.ReadSnapshot(ctx, c.DomainID, kbdoc.DocMeta)
+		if err != nil {
+			return kbdoc.CommitReceipt{}, err
+		}
+		var metaRaw []byte
+		for _, p := range snap.Parts {
+			if p.Kind == kbdoc.DocMeta {
+				metaRaw = p.Content
+			}
+		}
+		if _, err := s.memKBStore.Commit(ctx, kbdoc.Commit{
+			DomainID:     c.DomainID,
+			BaseRevision: snap.Revision,
+			Docs:         []kbdoc.DocPart{{Kind: kbdoc.DocMeta, Content: metaRaw}},
+		}); err != nil {
+			return kbdoc.CommitReceipt{}, err
+		}
+		return kbdoc.CommitReceipt{}, &kbdoc.Error{Code: kbdoc.CodeConflict, Field: "base_revision", Message: "concurrent write won"}
+	default:
+		return s.memKBStore.Commit(ctx, c)
+	}
+}
+
+func TestCommitUnavailableThenCASConflictNotReplayed(t *testing.T) {
+	ctx := context.Background()
+	st := NewMemStore()
+	seedSvc := newTestService(t, st)
+	seedMeeting(t, ctx, seedSvc, testDomain) // rev 1
+
+	svc := newTestService(t, &unavailableThenRaceStore{memKBStore: st})
+	out, err := svc.Rename(ctx, docwriter.RenameRequest{
+		ID:             testDomain,
+		Title:          "Renamed after transient outage and race",
+		IdempotencyKey: "key-unavail-then-cas",
+	})
+	if err != nil {
+		t.Fatalf("Rename after unavailable + CAS race: %v", err)
+	}
+	if !out.Changed {
+		t.Fatal("rename should succeed after re-plan")
+	}
+	if out.Replayed {
+		t.Fatal("fresh commit after CAS re-plan must not report Replayed=true")
+	}
+	if st.revision(did(testDomain)) != 3 {
+		t.Fatalf("record revision = %d, want 3", st.revision(did(testDomain)))
+	}
+	if got := metaOf(t, st, testDomain).Renamed; got != "Renamed after transient outage and race" {
+		t.Fatalf("final rename = %q, want updated title", got)
+	}
+}
+
 func TestCASConflictRetryExhausted(t *testing.T) {
 	ctx := context.Background()
 	st := NewMemStore()

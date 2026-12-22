@@ -1,0 +1,94 @@
+{
+  "method": "connector.older",
+  "params": {
+    "chat": "imessage-e3726f993b78",
+    "id": "imessage",
+    "limit": 200
+  },
+  "mac": true,
+  "result": {
+    "chat": {
+      "id": "imessage-e3726f993b78",
+      "name": "周末徒步",
+      "group": true,
+      "members": [
+        {
+          "handle": "+15550100",
+          "name": "张三"
+        },
+        {
+          "handle": "+15550101",
+          "name": "李四"
+        },
+        {
+          "handle": "alice@example.com",
+          "name": "Alice Example"
+        }
+      ],
+      "services": [
+        "iMessage"
+      ],
+      "last": "2026-10-30T01:30:00Z"
+    },
+    "messages": [
+      {
+        "id": "13",
+        "at": "2026-10-30T01:00:00Z",
+        "kind": "event",
+        "from_me": true,
+        "text": "你把群名改成「周末徒步」",
+        "service": "iMessage"
+      },
+      {
+        "id": "14",
+        "at": "2026-10-30T01:05:00Z",
+        "kind": "message",
+        "sender": {
+          "handle": "+15550101",
+          "name": "李四"
+        },
+        "text": "@张三 明天的示例会议改到十点",
+        "service": "iMessage"
+      },
+      {
+        "id": "15",
+        "at": "2026-10-30T01:10:00Z",
+        "kind": "message",
+        "sender": {
+          "handle": "alice@example.com",
+          "name": "Alice Example"
+        },
+        "text": "示例：带水和零食",
+        "service": "iMessage",
+        "attachments": [
+          {
+            "kind": "file",
+            "name": "路线.pdf",
+            "mime": "application/pdf",
+            "size": 345678
+          }
+        ]
+      },
+      {
+        "id": "16",
+        "at": "2026-10-30T01:20:00Z",
+        "kind": "message",
+        "sender": {
+          "handle": "+15550100",
+          "name": "张三"
+        },
+        "text": "我也去",
+        "service": "iMessage",
+        "unread": true
+      },
+      {
+        "id": "17",
+        "at": "2026-10-30T01:30:00Z",
+        "kind": "event",
+        "from_me": true,
+        "text": "你把+15550102加进了群聊",
+        "service": "iMessage"
+      }
+    ]
+  }
+}

@@ -42,9 +42,10 @@ func PathWrapperOf(shell, runtime proto.Launcher) bool {
 }
 
 // MergeShellLaunchers merges runtime launchers with the login shell's, replacing
-// only discovered CLI fallbacks (or path wrappers). An explicit shell launcher
-// keeps its name so the form lists it once. It returns the merged list and the
-// index of each shell name.
+// only discovered CLI fallbacks (or path wrappers). When a runtime replaces a
+// matching shell launcher of the same agent, it preserves RunHere so terminal
+// panes can still run the local CLI while runtime-only launchers stay RunHere=false.
+// An explicit shell launcher keeps its name so the form lists it once.
 func MergeShellLaunchers(runtime, shell []proto.Launcher) []proto.Launcher {
 	names := map[string]int{}
 	for i, l := range shell {
@@ -54,7 +55,11 @@ func MergeShellLaunchers(runtime, shell []proto.Launcher) []proto.Launcher {
 	for _, l := range runtime {
 		if i, exists := names[l.Name]; exists {
 			if shell[i].RuntimeFallback || PathWrapperOf(shell[i], l) {
-				out[i] = l
+				merged := l
+				if shell[i].RunHere && merged.Agent == shell[i].Agent {
+					merged.RunHere = true
+				}
+				out[i] = merged
 			}
 			continue
 		}

@@ -18,7 +18,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -26,11 +28,13 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/supervise/liveness"
+	"github.com/nwverse/persona/server/internal/sysmon"
 
 	"github.com/nwverse/persona/server/internal/i18n"
 )
@@ -86,7 +90,8 @@ type Spec struct {
 	StartEnv func() []string
 	// CleanEnv: the program gets only the basics of the hub's environment (PassEnv), not all of it: the hub's may
 	// hold its own credentials (a database URL). An installed plugin's is clean; the hub's own and hub.json's are not.
-	CleanEnv bool
+	CleanEnv  bool
+	Resources *extension.Resources // declared sandbox quotas, before enforcement defaults
 	// Wrap, when set, is the command line that really runs Command and Args (a sandbox around it), and more environment
 	// for that one start; asked at each start.
 	Wrap func(command string, args []string) (string, []string, []string, error)
@@ -1533,16 +1538,7 @@ func (p *Proc) spawn(ctx context.Context) (*child, io.Reader, error) {
 	cmd := exec.Command(name, args...)
 	cmd.ExtraFiles = files
 	cmd.Dir = p.spec.Dir
-	base := os.Environ()
-	if p.spec.CleanEnv {
-		base = basics(base)
-	}
-	env := p.spec.Env
-	if p.spec.StartEnv != nil {
-		env = append(slices.Clone(env), p.spec.StartEnv()...)
-	}
-	env = append(slices.Clone(env), wrapEnv...)
-	cmd.Env = identity.Environment(base, env...)
+	cmd.Env = p.spec.launchEnv(os.Environ(), wrapEnv, sysmon.CgroupMemoryLimit)
 	cmd.SysProcAttr = osproc.GroupAttr() // so stopping it takes its children too
 	ch := &child{cmd: cmd, exited: make(chan struct{})}
 	// The log and RPC pipes are ours, not cmd.StderrPipe/StdinPipe/StdoutPipe: Wait closes those once the program
@@ -1785,6 +1781,38 @@ func (p *Proc) run(event, detail string) {
 	if p.spec.Observe != nil {
 		p.spec.Observe.Run(event, detail)
 	}
+}
+
+const (
+	containerMemoryEnv = "PERSONA_CONTAINER_MEMORY_LIMIT_BYTES"
+	extensionMemoryEnv = "PERSONA_EXTENSION_MEMORY_LIMIT_BYTES"
+)
+
+func (s *Spec) launchEnv(base, wrapEnv []string, containerLimit func() int64) []string {
+	if s.CleanEnv {
+		base = basics(base)
+	}
+	updates := slices.Clone(s.Env)
+	if s.StartEnv != nil {
+		updates = append(updates, s.StartEnv()...)
+	}
+	env := identity.Environment(base, append(updates, wrapEnv...)...)
+	// Reserve both names even when a limit is absent. Filter after alias expansion
+	// so inherited or configured legacy keys cannot supply a canonical value.
+	env = slices.DeleteFunc(env, func(entry string) bool {
+		key, _, _ := strings.Cut(entry, "=")
+		name, _ := compat.EnvNames(key)
+		return name == containerMemoryEnv || name == extensionMemoryEnv
+	})
+	if runtime.GOOS == "linux" && (s.Wrap != nil || s.Prepare != nil) {
+		if limit := containerLimit(); limit > 0 {
+			env = append(env, containerMemoryEnv+"="+strconv.FormatInt(limit, 10))
+		}
+		if r := s.Resources; r != nil && r.MemoryMB > 0 {
+			env = append(env, extensionMemoryEnv+"="+strconv.FormatInt(int64(r.MemoryMB)*1024*1024, 10))
+		}
+	}
+	return env
 }
 
 // PassEnv are the variables of the hub's environment a plugin with a clean environment still gets: where things are,

@@ -3,6 +3,7 @@ package stoploss
 import (
 	"context"
 	"encoding/json"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -220,6 +221,58 @@ func TestScheduleInterruptNoLostWakeupAtCompletionBoundary(t *testing.T) {
 		case <-secondDone:
 		case <-time.After(2 * time.Second):
 			t.Fatalf("iter %d: lost wakeup on ScheduleInterrupt at completion boundary (observed=%d, want=%d)", iter, observed.Load(), want.Load())
+		}
+	}
+}
+
+func TestNodeStateConcurrentObserveAndApplyStateLoad(t *testing.T) {
+	for iter := range 8000 {
+		var st NodeState
+		st.Reset()
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			st.ObserveManagerSync(true)
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			st.ApplyStateLoad(nil)
+		}()
+		close(start)
+		wg.Wait()
+		if st.Fence().IsReady() || st.Fence().IsLegacy() {
+			t.Fatalf("iter %d: ApplyStateLoad(nil) prematurely released barrier as legacy while ObserveManagerSync(true) ran concurrently", iter)
+		}
+	}
+}
+
+func TestNodeStateConcurrentResetAndObserveLegacy(t *testing.T) {
+	for iter := range 4000 {
+		var st NodeState
+		st.Reset()
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			st.Reset()
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			st.ObserveManagerSync(false)
+		}()
+		close(start)
+		wg.Wait()
+		// A subsequent ObserveManagerSync(false) on the freshly reset connection must release the barrier.
+		st.ObserveManagerSync(false)
+		if !st.Fence().IsReady() {
+			t.Fatalf("iter %d: concurrent Reset + ObserveManagerSync(false) left new fence permanently stuck unready", iter)
 		}
 	}
 }

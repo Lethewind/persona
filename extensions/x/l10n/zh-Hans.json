@@ -1,0 +1,25 @@
+{
+  "configuration": {
+    "auth_mode": {
+      "title": "鉴权方式",
+      "description": "应用 Bearer Token 用于公开数据；OAuth 2.0 PKCE 用于用户数据及书签；OAuth 1.0a 兼容旧应用。",
+      "choices": {
+        "bearer": "应用 Bearer Token",
+        "oauth2": "OAuth 2.0 PKCE（公开客户端）",
+        "oauth2_confidential": "OAuth 2.0 PKCE（机密客户端）",
+        "oauth1": "OAuth 1.0a 用户密钥"
+      }
+    },
+    "feed_source": {
+      "title": "读取哪些帖子",
+      "description": "读取指定账号的公开帖子。Bearer 模式不会读取用户主页时间线。",
+      "choices": {
+        "accounts": "指定博主公开帖子"
+      }
+    },
+    "handles": {
+      "title": "账号",
+      "description": "用户名可带或不带 @；公开账号查询会缓存。"
+    }
+  }
+}

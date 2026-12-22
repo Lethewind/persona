@@ -461,7 +461,7 @@ func waitReportQueue(t *testing.T, s *Service) {
 		defer s.reports.sending.Unlock()
 		s.reports.mu.Lock()
 		defer s.reports.mu.Unlock()
-		return s.reports.timer == nil && len(s.reports.pending) == 0
+		return !s.reports.timer.Armed() && len(s.reports.pending) == 0
 	})
 }
 
@@ -1201,13 +1201,7 @@ func failedStartReviewService(t *testing.T, withStore bool) (*Service, *fakeHub,
 	s.reports.mu.Lock()
 	s.reports.delay = time.Hour
 	s.reports.mu.Unlock()
-	t.Cleanup(func() {
-		s.reports.mu.Lock()
-		defer s.reports.mu.Unlock()
-		if s.reports.timer != nil {
-			s.reports.timer.Stop()
-		}
-	})
+	t.Cleanup(func() { s.reports.timer.Cancel() })
 	return s, f, st
 }
 

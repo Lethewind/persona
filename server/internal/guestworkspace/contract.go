@@ -149,24 +149,67 @@ func boundedLiteral(value string, max int) bool {
 	return strings.TrimSpace(value) != "" && len(value) <= max && utf8.ValidString(value) && !strings.ContainsFunc(value, unicode.IsControl)
 }
 
-var restricted = lazyre.New(`(?i)-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:sk|rk|pk)-[A-Za-z0-9_-]{16,}\b|\b(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]{20,}\b|\b(?:authorization|access[_-]?token|refresh[_-]?token|client[_-]?secret|password|passwd|cookie)\b[[:space:]]*[:=][[:space:]]*\S+|\bbearer[[:space:]]+[A-Za-z0-9_-]{12,}|\b[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}\b|\b(?:[a-z0-9-]+\.)+(?:internal|intranet|local|localhost)\b`)
+var restricted = lazyre.New(`(?i)-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:sk|rk|pk)-[A-Za-z0-9_-]{16,}\b|\b(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]{20,}\b|\b(?:authorization|access[_-]?token|refresh[_-]?token|client[_-]?secret|password|passwd|cookie)\b(?:\\?['"])?[[:space:]]*[:=][[:space:]]*\S+|\bbearer[[:space:]]+[A-Za-z0-9_-]{12,}|\b[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}\b|\b(?:[a-z0-9-]+\.)+(?:internal|intranet|local|localhost)\b`)
 var ipTokens = lazyre.New(`[0-9a-fA-F.:]{3,}`)
+
+func isASCIIWord(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+}
+
+func isRestrictedAddr(ip netip.Addr) bool {
+	ip = ip.Unmap()
+	return ip.IsValid() && (ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast())
+}
+
+func parseRestrictedIPCandidate(candidate string) bool {
+	candidate = strings.Trim(candidate, ".")
+	if candidate == "" {
+		return false
+	}
+	if ip, err := netip.ParseAddr(candidate); err == nil {
+		return isRestrictedAddr(ip)
+	}
+	if addrPort, err := netip.ParseAddrPort(candidate); err == nil {
+		return isRestrictedAddr(addrPort.Addr())
+	}
+	return false
+}
 
 func Restricted(text string) bool {
 	if restricted.MatchString(text) {
 		return true
 	}
-	for _, token := range ipTokens.FindAllString(text, -1) {
-		token = strings.Trim(token, ".")
-		ip, err := netip.ParseAddr(token)
-		if err != nil {
-			if addrPort, portErr := netip.ParseAddrPort(token); portErr == nil {
-				ip = addrPort.Addr()
+	for _, loc := range ipTokens.FindAllStringIndex(text, -1) {
+		token := text[loc[0]:loc[1]]
+		if loc[0] > 0 && isASCIIWord(text[loc[0]-1]) {
+			if colon := strings.IndexByte(token, ':'); colon >= 0 {
+				token = token[colon+1:]
+			} else {
+				continue
 			}
 		}
-		ip = ip.Unmap()
-		if ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() {
+		if loc[1] < len(text) && isASCIIWord(text[loc[1]]) {
+			if colon := strings.LastIndexByte(token, ':'); colon >= 0 {
+				token = token[:colon]
+			} else {
+				continue
+			}
+		}
+		if strings.HasPrefix(token, ":") && (!strings.HasPrefix(token, "::") || strings.HasPrefix(token, ":::")) {
+			token = token[1:]
+		}
+		if strings.HasSuffix(token, ":") && (!strings.HasSuffix(token, "::") || strings.HasSuffix(token, ":::")) {
+			token = token[:len(token)-1]
+		}
+		if parseRestrictedIPCandidate(token) {
 			return true
+		}
+		if strings.Contains(token, ".") && strings.Contains(token, ":") {
+			for _, seg := range strings.Split(token, ":") {
+				if strings.Contains(seg, ".") && parseRestrictedIPCandidate(seg) {
+					return true
+				}
+			}
 		}
 	}
 	return false

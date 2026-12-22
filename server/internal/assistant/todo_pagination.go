@@ -3,7 +3,6 @@ package assistant
 import (
 	"encoding/json"
 	"net/http"
-	"net/url"
 	"sort"
 	"time"
 
@@ -32,10 +31,7 @@ const (
 )
 
 // todoPageCursor is where the next page starts: the last row's created_at and id, in the list's order.
-type todoPageCursor struct {
-	CreatedAt string `json:"created_at"`
-	ID        string `json:"id"`
-}
+type todoPageCursor = todolist.Cursor
 
 // todoPage is GET /api/v1/todos's answer with ?limit or ?cursor: the page, the list's counts, and how to continue.
 // HasMore is always present in this mode; NextCursor only while HasMore. Oversized marks a page holding one row that
@@ -50,45 +46,11 @@ type todoPage struct {
 }
 
 var (
-	errTodoPageLimit   = todolist.ErrPageLimit
-	errTodoPageCursor  = todolist.ErrPageCursor
-	errTodoClosedLimit = todolist.ErrClosedLimit
+	errTodoPageCursor = todolist.ErrPageCursor
 )
 
-func todoListPageQuery(v url.Values) (int, *todoPageCursor, bool, error) {
-	limit, createdAt, id, paged, err := todolist.ListPageQuery(v)
-	if err != nil || !paged || v == nil || !v.Has("cursor") {
-		return limit, nil, paged, err
-	}
-	return limit, &todoPageCursor{CreatedAt: createdAt, ID: id}, paged, nil
-}
-
-func todoClosedLimitQuery(v url.Values) (int, bool, error) {
-	return todolist.ClosedLimitQuery(v)
-}
-
 func decodeTodoPageCursor(raw string) (todoPageCursor, error) {
-	createdAt, id, err := todolist.DecodePageCursor(raw)
-	return todoPageCursor{CreatedAt: createdAt, ID: id}, err
-}
-
-func encodeTodoPageCursor(row listedTodo) string {
-	return todolist.EncodePageCursor(row.CreatedAt.UTC().Format(time.RFC3339Nano), row.ID)
-}
-
-// todoAfterCursor: row comes after the cursor in the list's order (created_at descending, ties by id ascending).
-func todoAfterCursor(row listedTodo, c todoPageCursor) bool {
-	at, err := time.Parse(time.RFC3339Nano, c.CreatedAt)
-	if err != nil { // decodeTodoPageCursor checked it; a bad cursor never reaches here
-		return false
-	}
-	switch row.CreatedAt.Compare(at) {
-	case -1:
-		return true
-	case 1:
-		return false
-	}
-	return row.ID > c.ID
+	return todolist.DecodePageCursor(raw)
 }
 
 // todoPageOf cuts one page of list, which is already in the list's order. It answers the cursor of the last row while
@@ -98,43 +60,21 @@ func todoAfterCursor(row listedTodo, c todoPageCursor) bool {
 func todoPageOf(list []listedTodo, limit int, after *todoPageCursor, fields string) (page []json.RawMessage, next string, hasMore, oversized bool) {
 	start := 0
 	if after != nil {
-		start = sort.Search(len(list), func(i int) bool { return todoAfterCursor(list[i], *after) })
+		start = sort.Search(len(list), func(i int) bool { return todolist.AfterCursor(list[i].CreatedAt, list[i].ID, *after) })
 	}
-	page = make([]json.RawMessage, 0, min(limit, len(list)-start))
-	used := 0
-	for i := start; i < len(list); i++ {
-		if len(page) == limit {
-			break
-		}
-		var row any
+	encode := func(row listedTodo) ([]byte, error) {
+		var selected any = row
 		switch fields {
 		case todoFieldsList:
-			row = list[i].listRow()
+			selected = row.listRow()
 		case todoFieldsNotes:
-			row = list[i].notesRow()
-		default:
-			row = list[i]
+			selected = row.notesRow()
 		}
-		raw, err := json.Marshal(row)
-		if err != nil { // rows hold only JSON types; keep the page readable if that ever changes
-			break
-		}
-		size := len(raw) + 1 // the comma between rows
-		if len(page) > 0 && used+size > todoPageBudgetBytes {
-			break
-		}
-		page = append(page, raw)
-		used += size
-		if len(page) == 1 && size > todoPageBudgetBytes {
-			oversized = true
-		}
+		return json.Marshal(selected)
 	}
-	if len(page) == 0 { // only a row that would not marshal; nothing to continue from
-		return page, "", false, false
-	}
-	hasMore = start+len(page) < len(list)
+	page, last, hasMore, oversized := todolist.EncodePage(list, limit, start, todoPageBudgetBytes, encode)
 	if hasMore {
-		next = encodeTodoPageCursor(list[start+len(page)-1])
+		next = todolist.EncodePageCursor(list[last].CreatedAt.UTC().Format(time.RFC3339Nano), list[last].ID)
 	}
 	return page, next, hasMore, oversized
 }
@@ -144,35 +84,11 @@ func todoPageOf(list []listedTodo, limit int, after *todoPageCursor, fields stri
 // after the oldest row kept, so the existing pagination reaches every closed row left out. Pagination does not call
 // this: its cursors walk the whole list.
 func boundedTodoList(list []listedTodo, closedLimit int) (rows []listedTodo, next string, hasMore bool) {
-	if len(list) == 0 {
-		return list, "", false
+	rows, boundary, hasMore := todolist.LimitClosed(list, closedLimit, func(row listedTodo) bool { return row.closedForGood() })
+	if hasMore {
+		next = todolist.EncodePageCursor(boundary.CreatedAt.UTC().Format(time.RFC3339Nano), boundary.ID)
 	}
-	keep := make(map[string]bool, len(list))
-	var boundary listedTodo
-	closed := 0
-	for _, row := range list {
-		if !row.closedForGood() {
-			keep[row.ID] = true
-			continue
-		}
-		if closed < closedLimit {
-			keep[row.ID] = true
-			boundary = row
-			closed++
-		} else {
-			hasMore = true
-		}
-	}
-	if !hasMore {
-		return list, "", false
-	}
-	out := make([]listedTodo, 0, len(keep))
-	for _, row := range list {
-		if keep[row.ID] {
-			out = append(out, row)
-		}
-	}
-	return out, encodeTodoPageCursor(boundary), true
+	return rows, next, hasMore
 }
 
 // writeTodoPage answers GET /api/v1/todos's paginated read; p is the projection of the whole visible list, which the

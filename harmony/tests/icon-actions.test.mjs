@@ -63,7 +63,7 @@ test('magnified project and Agent views keep symbols inside their slots and give
  const projects = read('components/ProjectsPage'), agents = read('components/AgentListPage');
  const picker = read('components/AgentStartPicker'), phone = read('design/PhoneStyle');
  const index = read('pages/Index');
- const launch = index.slice(index.indexOf('  @Builder agentOptionRow('), index.indexOf('  private async loadAgentLaunchers'));
+ const launch = index.slice(index.indexOf('  @Builder agentOptionRow('), index.indexOf('  @Builder targetLoading'));
  for (const source of [phone, projects, agents, picker, launch]) {
    assert.doesNotMatch(source, /SymbolGlyph\([^\n]*?\)\s*\.fontSize\(\d+\)/, 'a fixed symbol must use vp independent of system text scaling');
  }
@@ -72,13 +72,13 @@ test('magnified project and Agent views keep symbols inside their slots and give
  assert.match(agents, /Text\(tr\(QUICK_LABELS\[key\]\)\)\.fontSize\(Tokens\.interfaceFontVp\(this\.isCompact \? 13 : this\.compactRoot \? 14 : 15,\s*this\.environment\.fontScale\)\)/);
  assert.match(picker, /TextInput\(\{text:this\.address[^\n]+\.height\(PhoneStyle\.groupedRowHeight\(nativeEnvironment\.fontScale\)\)\.fontSize\(Tokens\.interfaceFontVp\(13,nativeEnvironment\.fontScale\)\)/);
  assert.match(launch, /width\(this\.agentSize\(144,181\.67\)\)\.height\(this\.machineCardHeight\(row\)\)/);
- assert.match(launch, /Wire\.text\(row\.data\(\),'hostname'\) \|\| tr\('online'\)/);
+ assert.match(read('models/ShellAgentLaunch'), /Wire\.text\(row\.data\(\),'hostname'\) \|\| tr\('online'\)/);
  assert.match(projects, /15\*this\.spaceCardScale\(\)\)\.maxFontScale\(Tokens\.interfaceScaleFor\(15\)\)\.fontWeight\(600\)/);
  assert.match(launch, /this\.machineChoice\(m\)[\s\S]{0,160}scrollable\(ScrollDirection\.Horizontal\)/);
  assert.match(projects, /px2vp\(width\) < 320/);
  assert.match(projects, /Text\(this\.displayAgentTitle\(agent\)[^\n]+maxFontScale\(Tokens\.interfaceScaleFor\(15\)\)/);
  assert.match(picker, /Text\(o.title\)\.fontSize\(17\)\.maxFontScale\(Tokens.interfaceScaleFor\(17\)\)/);
- assert.doesNotMatch(launch.match(/TextArea\(\{text:this.newTask[\s\S]*?id\('agent.task'\)/)[0],/maxFontScale/);
+ assert.doesNotMatch(launch.match(/TextArea\(\{text:this.launch.newTask[\s\S]*?id\('agent.task'\)/)[0],/maxFontScale/);
  assert.match(launch, /Text\(tr\('phone_new_chat_title'\)\)\.fontSize\(17\)\.maxFontScale\(Tokens\.chromeFontMaxScale\)\.maxLines\(2\)\.fontWeight\(600\)/);
 });
 

@@ -30,6 +30,8 @@ type quotaRoutingState struct {
 	at      time.Time
 	gen     uint64
 	quality quotaroute.QualityBook
+	// guardrailLevels stores the last observed level by source, pool and guardrail scope.
+	guardrailLevels map[string]string
 }
 
 // quotaRoutingConfig is the setting resolved over its defaults, reused for quotaRoutingConfigTTL. The store is read

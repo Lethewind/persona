@@ -311,6 +311,7 @@
     <string name="inbox_handling_failed">AI couldn’t finish. Take a look</string>
     <string name="inbox_handling_failed_reason">AI couldn’t finish: %1$s</string>
     <string name="inbox_suggestion_reply">Suggested reply</string>
+    <string name="inbox_suggestion_reply_publisher">Suggested by %1$s</string>
     <string name="inbox_suggestion_agent">Suggested agent task</string>
     <string name="inbox_suggestion_conclusion">Conclusion</string>
     <string name="inbox_suggestion_handback">Suggestion</string>

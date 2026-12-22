@@ -150,3 +150,20 @@ test("a deep link during startup cannot open Setup with uninitialized shortcut p
   const startup = section(main, "app.whenReady().then", "if (!mainWindow) await showSetup()");
   assert.match(startup, /entries = new EntryPreferences\(process.platform, store\(\), saved\)/);
 });
+
+test("second-instance guards destroyed mainWindow and raises setupWindow when no hub window is live", async () => {
+  const main = await source("main.ts");
+  const secondInstance = section(main, 'app.on("second-instance"', 'app.on("open-url"');
+  assert.doesNotMatch(secondInstance, /mainWindow\?\.(?:show|focus)\(\)/, "second-instance must not call show/focus on a destroyed mainWindow");
+  assert.match(secondInstance, /if \(mainWindow && !mainWindow\.isDestroyed\(\)\)/, "second-instance must check !mainWindow.isDestroyed() before focusing mainWindow");
+  assert.match(secondInstance, /setupWindow && !setupWindow\.isDestroyed\(\)/, "second-instance must raise setupWindow when onboarding or recovery is open");
+  assert.match(secondInstance, /setupWindow\.show\(\)/, "second-instance must show setupWindow");
+  assert.match(secondInstance, /setupWindow\.focus\(\)/, "second-instance must focus setupWindow");
+});
+
+test("open-url delegates through navigateFromDeepLink so destroyed or missing mainWindow safely queues and raises Setup", async () => {
+  const main = await source("main.ts");
+  const openUrl = section(main, 'app.on("open-url"', "app.whenReady().then");
+  assert.doesNotMatch(openUrl, /if \(mainWindow\)/, "open-url must not gate on unguarded mainWindow or bypass showSetup()");
+  assert.match(openUrl, /navigateFromDeepLink\(raw\)/, "open-url must delegate to navigateFromDeepLink(raw)");
+});

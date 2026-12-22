@@ -77,6 +77,7 @@ func CloneAccount(a *MailAccount) *MailAccount {
 func PublicAccount(a *MailAccount) *MailAccount {
 	cp := *a
 	cp.Password, cp.OAuth = "", nil
+	cp.WebURL = AccountWebURL(&cp)
 	return &cp
 }
 

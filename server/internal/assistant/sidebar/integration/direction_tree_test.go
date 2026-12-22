@@ -86,7 +86,10 @@ type directionTreeNode struct {
 		Planned int `json:"planned"`
 	} `json:"counts"`
 	Tasks []struct {
-		ID string `json:"id"`
+		ID     string `json:"id"`
+		Agents []struct {
+			SessionID string `json:"session_id"`
+		} `json:"agents"`
 	} `json:"tasks"`
 }
 

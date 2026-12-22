@@ -1,0 +1,190 @@
+{
+  "entries": [
+    {
+      "id": "e2b-int-default-global",
+      "text": "always confirm the picnic plan before leaving",
+      "facet": "interaction",
+      "status": "active",
+      "standing": true,
+      "rank": 995
+    },
+    {
+      "id": "e2b-persona-active",
+      "text": "prefers labeled jars on the pantry shelf",
+      "facet": "persona",
+      "status": "active",
+      "standing": true,
+      "rank": 989
+    },
+    {
+      "id": "e2b-ledger-1",
+      "text": "[硬]never water without a full barrel",
+      "facet": "interaction",
+      "status": "active",
+      "standing": true,
+      "rank": 988,
+      "subjects": [
+        "never",
+        "water",
+        "without",
+        "full",
+        "barrel"
+      ]
+    },
+    {
+      "id": "e2b-int-old-global",
+      "text": "sort the seed packets first",
+      "facet": "interaction",
+      "status": "active",
+      "standing": true,
+      "rank": 987,
+      "subjects": [
+        "sort",
+        "seed",
+        "packets",
+        "first"
+      ]
+    },
+    {
+      "id": "e2b-wf-old-null-scope",
+      "text": "archive quarterly design notes in the shared handbook",
+      "facet": "workflow",
+      "status": "active",
+      "standing": true,
+      "rank": 986,
+      "subjects": [
+        "archive",
+        "quarterly",
+        "design",
+        "notes",
+        "shared",
+        "handbook"
+      ]
+    },
+    {
+      "id": "e2b-wf-global-class",
+      "text": "原则：verify builds thoroughly before shipping（如 before shipping run full suite）",
+      "facet": "workflow",
+      "status": "active",
+      "standing": true,
+      "rank": 985,
+      "subjects": [
+        "开工",
+        "task"
+      ]
+    },
+    {
+      "id": "e2b-judg-active",
+      "text": "原则：favor solid data over hasty guesses（如 audit primary data first）",
+      "facet": "judgement",
+      "status": "active",
+      "standing": true,
+      "rank": 984
+    },
+    {
+      "id": "e2b-tools-object",
+      "text": "reach the potting bench through the side alley",
+      "facet": "tools",
+      "status": "active",
+      "rank": 865,
+      "subjects": [
+        "potting-bench",
+        "工具",
+        "tool",
+        "reach",
+        "potting",
+        "bench",
+        "through",
+        "side",
+        "alley"
+      ]
+    },
+    {
+      "id": "e2b-wf-old",
+      "text": "quarterly roadmap reviews include milestone risk tables",
+      "facet": "workflow",
+      "status": "active",
+      "rank": 820,
+      "subjects": [
+        "quarterly",
+        "roadmap",
+        "reviews",
+        "include",
+        "milestone",
+        "risk",
+        "tables"
+      ]
+    },
+    {
+      "id": "e2b-wf-project",
+      "text": "project-beta picnics use the north lawn",
+      "facet": "workflow",
+      "status": "active",
+      "rank": 750,
+      "subjects": [
+        "project-beta",
+        "开工",
+        "task",
+        "scope:project:project-beta"
+      ]
+    },
+    {
+      "id": "e2b-int-project",
+      "text": "rake the leaves in project-alpha before lunch",
+      "facet": "interaction",
+      "status": "active",
+      "rank": 750,
+      "subjects": [
+        "project-alpha",
+        "开工",
+        "task",
+        "scope:project:project-alpha"
+      ]
+    },
+    {
+      "id": "e2b-int-runtime",
+      "text": "use the shelfbot runtime for dispatched shelving tasks",
+      "facet": "interaction",
+      "status": "active",
+      "rank": 750,
+      "subjects": [
+        "shelfbot",
+        "派活",
+        "dispatch"
+      ]
+    },
+    {
+      "id": "e2b-wf-null-scope-no-object",
+      "text": "the picnic checklist packs cups then napkins",
+      "facet": "workflow",
+      "status": "active",
+      "rank": 288
+    },
+    {
+      "id": "e2b-person-card",
+      "text": "Kappa Samplo prefers mail summaries",
+      "facet": "people",
+      "status": "active",
+      "rank": 234,
+      "subjects": [
+        "Kappa Samplo"
+      ]
+    },
+    {
+      "id": "e2b-judg-old",
+      "text": "old September judgement on review speed",
+      "facet": "judgement",
+      "status": "active",
+      "rank": 234
+    },
+    {
+      "id": "e2b-world-fact",
+      "text": "the garden shed belongs to the allotment club",
+      "facet": "world",
+      "status": "active",
+      "rank": 54
+    }
+  ],
+  "tagged": true,
+  "has_more": false
+}

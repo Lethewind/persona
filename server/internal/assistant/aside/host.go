@@ -34,9 +34,10 @@ type Host interface {
 	AsideParent(ctx context.Context, machine, id string) (parent string, aside, known, recorded bool)
 	// DirectionMachine is the computer hosting conversation id, read with the owner's settings at each call.
 	DirectionMachine(ctx context.Context, id string) string
-	// GuestOf says whether machine's conversation session is a guest, and its tools; an error when that cannot be
-	// told.
-	GuestOf(ctx context.Context, machine, session string) (tools []string, guest bool, err error)
+	// GuestOrVisitor says whether machine's conversation id is a guest's, or in a private-chat visitor's tree (their
+	// conversation, one it opened, a side chat of one) or one whose tree cannot be told; an error when the guests
+	// cannot be read.
+	GuestOrVisitor(ctx context.Context, machine, id string) (bool, error)
 	// IsBackground says whether conversation id is the one kept as the background supervisor.
 	IsBackground(ctx context.Context, id string) bool
 	// IsRoom says whether session is a meeting's room on any machine.

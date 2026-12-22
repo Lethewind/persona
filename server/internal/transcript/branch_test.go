@@ -792,3 +792,64 @@ func TestTailSkippedLineDoesNotResetOutcomeEvidence(t *testing.T) {
 			wm.TurnOpen, wm.TurnClosed, wm.TurnSucceeded(), wm.TurnError, wm.TurnErrorResumes)
 	}
 }
+
+func TestManualRootOfStopsOnCyclicParents(t *testing.T) {
+	t.Run("corrupted transcript with cyclic parentUuid under abandoned branch does not hang", func(t *testing.T) {
+		l := &tline{}
+		l.user("u0", "", "start", 1)
+		l.reply("a0", "u0", "ack", 2)
+		l.user("u1", "a0", "old turn", 3)
+		l.reply("a1", "u1", "old reply", 4)
+		// Corrupted cyclic lines, plus a resumed duplicate that attaches c1 beneath a1 while t.up[c1] stays c2.
+		l.reply("c1", "c2", "cycle one", 5)
+		l.reply("c2", "c1", "cycle two", 6)
+		l.reply("c1", "a1", "cycle reattached", 7)
+		// Rewind at a0 hides u1 -> a1 -> c1 -> c2 (not manual roots).
+		l.user("u2", "a0", "new turn", 8)
+		l.reply("a2", "u2", "new reply", 9)
+		// A line hanging off hidden c1 triggers manualRootOf("c1").
+		l.reply("c3", "c1", "trailing", 10)
+
+		f := NewFile(writeLines(t, l))
+		done := make(chan error, 1)
+		go func() {
+			_, _, err := f.RefreshSpan()
+			done <- err
+		}()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatalf("RefreshSpan: %v", err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("RefreshSpan hung in manualRootOf on cyclic parentUuid")
+		}
+		want(t, allItems(f), "start", "ack", "new turn", "new reply")
+	})
+
+	t.Run("direct self-loop, cycle, and lasso with manual root", func(t *testing.T) {
+		tr := &branchTree{
+			hidden: map[string]bool{"self": true, "a": true, "b": true, "lead": true, "m": true},
+			up: map[string]string{
+				"self": "self",
+				"a":    "b",
+				"b":    "a",
+				"lead": "m",
+				"m":    "a",
+			},
+			manual: map[string]bool{"m": true},
+		}
+		done := make(chan [3]string, 1)
+		go func() {
+			done <- [3]string{tr.manualRootOf("self"), tr.manualRootOf("a"), tr.manualRootOf("lead")}
+		}()
+		select {
+		case got := <-done:
+			if got != [3]string{"", "", "m"} {
+				t.Fatalf("manualRootOf = %q, want [\"\" \"\" \"m\"]", got)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("manualRootOf hung on cyclic parent chain")
+		}
+	})
+}

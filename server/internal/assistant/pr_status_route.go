@@ -183,20 +183,6 @@ func extractPREvents(t Todo, cur todoStage, held *TaskReview, status TodoPRStatu
 	return events
 }
 
-func isBotReviewAuthor(login, userType string) bool {
-	return strings.EqualFold(strings.TrimSpace(userType), "Bot") ||
-		strings.HasSuffix(strings.ToLower(strings.TrimSpace(login)), "[bot]")
-}
-
-func reviewAuthorHasWriteAssociation(assoc string) bool {
-	switch strings.ToUpper(strings.TrimSpace(assoc)) {
-	case "OWNER", "MEMBER", "COLLABORATOR":
-		return true
-	default:
-		return false
-	}
-}
-
 // prCoalesceClass maps a routed PR event to the urgency class used by the shared cross-channel window (#34981).
 func prCoalesceClass(ev prRoutedEvent) coalesce.PRClass {
 	switch ev.Kind {

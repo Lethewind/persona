@@ -13,7 +13,7 @@ func TestTheFirstRecordKeepsNothing(t *testing.T) {
 	if got, want := len(r.FeatureSeenStage), len(managerFields())+len(deviceFeatures()); got != want {
 		t.Fatalf("%d stages recorded, want %d", got, want)
 	}
-	if r.FeatureSeenStage["terminal_webgl"] != "stable" || r.FeatureSeenStage["review_report"] != "beta" {
+	if _, removed := r.FeatureSeenStage["terminal_webgl"]; removed || r.FeatureSeenStage["review_report"] != "beta" {
 		t.Fatalf("recorded %v", r.FeatureSeenStage)
 	}
 	if len(r.FeatureKeptPrevious) != 0 {
@@ -23,15 +23,27 @@ func TestTheFirstRecordKeepsNothing(t *testing.T) {
 
 // A replacing feature last seen in beta and stable now keeps its previous behavior on the stable channel, so the
 // manager decides it off and says why; on beta it does not.
+// The feature is any registered stable one (terminal_webgl until it graduated in #36568); while none is, the rule
+// itself stays covered by featurechannel's TestKeepsOnlyAReplacingFeatureThatReachedStableOnStable.
 func TestAFeatureThatReachedStableKeepsThePreviousBehavior(t *testing.T) {
 	before := SeeStages(assistantwire.UILabs{}, Record{})
-	before.FeatureSeenStage["terminal_webgl"] = "beta"
-	after := SeeStages(assistantwire.UILabs{}, before)
-	if !slices.Equal(after.FeatureKeptPrevious, []string{"terminal_webgl"}) || after.FeatureSeenStage["terminal_webgl"] != "stable" {
-		t.Fatalf("kept %v, seen %q", after.FeatureKeptPrevious, after.FeatureSeenStage["terminal_webgl"])
+	feature := ""
+	for _, d := range Channels(assistantwire.UILabs{}, before, false).Features {
+		if d.Stage == "stable" {
+			feature = d.Feature
+			break
+		}
 	}
-	if d := decision(t, Channels(assistantwire.UILabs{}, after, false), "terminal_webgl"); d.Effective || d.Source != "kept_previous" {
-		t.Errorf("terminal_webgl %+v, want off, kept_previous", d)
+	if feature == "" {
+		t.Skip("no feature is at stable in spec/features.yaml; featurechannel's Keeps tests cover the rule")
+	}
+	before.FeatureSeenStage[feature] = "beta"
+	after := SeeStages(assistantwire.UILabs{}, before)
+	if !slices.Equal(after.FeatureKeptPrevious, []string{feature}) || after.FeatureSeenStage[feature] != "stable" {
+		t.Fatalf("kept %v, seen %q", after.FeatureKeptPrevious, after.FeatureSeenStage[feature])
+	}
+	if d := decision(t, Channels(assistantwire.UILabs{}, after, false), feature); d.Effective || d.Source != "kept_previous" {
+		t.Errorf("%s %+v, want off, kept_previous", feature, d)
 	}
 	if again := SeeStages(assistantwire.UILabs{}, after); !slices.Equal(again.FeatureKeptPrevious, after.FeatureKeptPrevious) {
 		t.Errorf("a second start changed what is kept: %v", again.FeatureKeptPrevious)

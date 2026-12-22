@@ -84,6 +84,7 @@ DOMAINS = [
     "unconfirmed_read_mock",  # a read-only command card its computer did not confirm (read_paths_unconfirmed), MOCK_UNCONFIRMED_READ
     "meeting_finishing_mock",  # a meeting's final pass in progress for shots of the minutes line (#13461), MOCK_MEETING_FINISHING
     "recordings_now_mock",  # meetings recorded now (GET /api/v1/recordings?now=1, #21156), MOCK_RECORDING_NOW
+    "meeting_actions_mock",  # MOCK_MEETING_ACTIONS: rules and bot attendance; observe writes before both join domains
     "lark_meeting_join_mock",  # the Feishu meeting bot joins a meeting the owner picks (/api/v1/meetings/lark/…), MOCK_LARK_MEETING_JOIN; before recording_stop_mock, whose stop it hands a recording
     "meetings_mock",  # the assistant joins and books online meetings at any provider (/api/v1/meetings/…), MOCK_MEETINGS
     "recording_stop_mock",  # stopping a meeting from any device (…/stop, #22551) and its reminders (…/keep, #22603), MOCK_STOP_GRACE
@@ -157,6 +158,7 @@ DOMAINS = [
     "row_steps_mock",  # In Progress rows' step counts, checklists, summaries and subtasks (#25668), MOCK_ROW_STEPS
     "card_again_mock",  # a pending card pushed again with a later created_at (#24527), GET /mock/ask-again
     "screen_held_mock",  # Claude Code's held message from another session as a card (#25941), MOCK_SCREEN_HELD
+    "screen_plugin_ask_mock",  # Claude Code's question about turning on a plugin, before and after #38023, MOCK_SCREEN_PLUGIN
     "still_running_mock",  # a closed task's Agent still running something: still_running on close (#25811), MOCK_STILL_RUNNING
     "link_press_mock",  # links to press and hold at the end of the main conversation (#26211), MOCK_LINK_PRESS
     "assistant_archived_mock",  # n archived Persona chats for the drawer's and All Chats' Archived (#25970), MOCK_ASSISTANT_ARCHIVED
@@ -175,8 +177,13 @@ DOMAINS = [
     "sent_ledger_mock",  # the MOCK_AUTO_ALLOW main-chat card (#30587); its MOCK_SENT ledger and auto-allow-rules routes stay wired from mock_hub.py
     "agent_communication_mock",  # default-off Agent outbound communication switch + scoped grant (#31885), MOCK_AGENT_COMMUNICATION
     "telemetry_sdk_mock",  # Sentry SDK envelopes and the telemetry_sdk feature (#35649, #35954), MOCK_TELEMETRY_SDK
+    "model_queue_mock",  # an Antigravity Agent that takes a model picked while it works for after its turn (#38181), MOCK_MODEL_QUEUE
     "math_inline_mock",  # an Agents chat with inline formulas in its reply (#36057), MOCK_MATH_INLINE
     "plan_unverified_mock",  # an unverified plan task and the owner's own confirmation (#35900 follow-up), MOCK_PLAN_UNVERIFIED
+    "approvals_mock",  # card submission counts and a blocked task decision, MOCK_APPROVALS
+    "sharing_mock",  # first-use conversation links and document reviews, MOCK_SHARING
+    "swarm_mock",  # main Assistant and widget worker Live Swarm Board, MOCK_SWARM
+    "big_download_mock",  # downloads of hundreds of MB from disk, Range / If-Range and their faults (#37542), MOCK_BIG_DOWNLOAD
 ]
 
 METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE")

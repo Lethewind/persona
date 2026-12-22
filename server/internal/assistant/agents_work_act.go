@@ -114,7 +114,7 @@ func (s *Service) settleRateLimitStop(ctx context.Context, c proto.Session, e db
 		s.signal(superviseSignal{Todo: t.ID, Kind: sigIdle, Handoff: true, Key: key, Machine: e.MachineID, Session: e.SessionID,
 			Detail: rateLimitRecoveryText(s.lang(ctx))})
 	}
-	s.afterSettle(context.WithoutCancel(ctx), s.taskTurnSettled, e.MachineID, e.SessionID)
+	s.scheduleTaskTurnSettle(context.WithoutCancel(ctx), e.MachineID, e.SessionID) // a settle timer: disarmed by the stop (stopTasks)
 }
 
 func hasOtherTaskAgent(t Todo, machine, sid string) bool {

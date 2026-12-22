@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/db"
 )
@@ -138,8 +139,17 @@ func TestAssetFilename(t *testing.T) {
 		{" /dir/na\"me\n.png ", "", "name.png"},
 		{"..", "", "asset"},
 		{strings.Repeat("a", 121), "", strings.Repeat("a", 120)},
+		{"a" + strings.Repeat("图", 45) + ".png", "", "a" + strings.Repeat("图", 39)},
+		{"x" + strings.Repeat("📷", 35), "", "x" + strings.Repeat("📷", 29)},
 	} {
-		if got := SanitizeAssetFilename(test.name, test.ref); got != test.want {
+		got := SanitizeAssetFilename(test.name, test.ref)
+		if !utf8.ValidString(got) {
+			t.Errorf("%q, %q: produced invalid UTF-8 %x", test.name, test.ref, []byte(got))
+		}
+		if len(got) > 120 {
+			t.Errorf("%q, %q: length %d exceeds 120", test.name, test.ref, len(got))
+		}
+		if got != test.want {
 			t.Errorf("%q, %q: got %q, want %q", test.name, test.ref, got, test.want)
 		}
 	}

@@ -35,8 +35,8 @@ type RoundStore interface {
 // records the starts its links lack in one write: a start is read as its round opens or its link is written, and never
 // again while it stands; one task's Marks go one at a time (marking), so a start is read once. Keep forgets a closed
 // task with its marking lock, so that the task, opened again, is another Mark's: a Mark that read it before that records
-// nothing, and one that waited for the lock takes the new one. It forgets none of a task that a Mark read after Keep
-// asked whether it is open (the task may be open again), unless what that Mark read is a round that opened before, nor
+// nothing, and one that waited for the lock takes the new one. It forgets none of a task that a Mark began to read after
+// Keep asked whether it is open (the task may be open again; no clock tells a reopening from the round before it), nor
 // a link written after it asked. The saving lock is held across its database reads and writes and never while a
 // caller's lock is taken; mu guards what is in memory and is held across nothing. The zero value is ready to use.
 type RoundBases struct {
@@ -51,11 +51,10 @@ type RoundBases struct {
 }
 
 // roundMarking is a task's marking lock, and the read of the task the last Mark that took it began (the reads counted
-// then), with when the round it read opened (zero: not read yet, or not open).
+// then).
 type roundMarking struct {
 	sync.Mutex
-	read  uint64
-	round time.Time
+	read uint64
 }
 
 // roundTask is what RoundBases keeps of a task: when its last judgment closed a round, and its links' starts.
@@ -114,6 +113,23 @@ func CloseRound(closed *map[string]time.Time, todo string, at time.Time) {
 	}
 }
 
+// KeepLater keeps at in times, by task, for todo, unless it keeps a later one there (CloseRound's rule, for any time).
+func KeepLater(times *map[string]time.Time, todo string, at time.Time) { CloseRound(times, todo, at) }
+
+// RoundResumed is when a supervised task's round resumed: resumed (its resumed mark), or, in a first round (first: no
+// review, owner wait or review state yet, so it gets no resumed mark), started (when a hub heard it start, as the turn
+// ledger keeps it) if that was before born, when this service began: one it heard itself has its proofs in memory, and
+// only a start kept by the service before it needs them read again. Zero: neither.
+func RoundResumed(resumed *time.Time, first bool, started, born time.Time) time.Time {
+	switch {
+	case resumed != nil:
+		return *resumed
+	case first && !started.IsZero() && started.Before(born): // zero started: none kept
+		return started
+	}
+	return time.Time{}
+}
+
 // ClosedEarlier reports whether rs names a turn end already recorded in RoundBases when a judgment closed the round at
 // closed, with no newer round opened since (resumed or any timestamp in opens strictly after closed).
 func ClosedEarlier(closed time.Time, resumed bool, opens []*time.Time, rs RoundStart) bool {
@@ -166,14 +182,15 @@ func TaskHasNoOpenRound(found, done, hasSupervision, hasResumed bool, state stri
 type RecoverGate struct {
 	mu      sync.Mutex
 	stopped bool
+	waiting int // Waits under way: none is admitted meanwhile
 	wg      sync.WaitGroup
 }
 
-// Enter admits one recovery goroutine unless Stop has been called.
+// Enter admits one recovery goroutine unless Stop has been called or a Wait is under way.
 func (g *RecoverGate) Enter() bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.stopped {
+	if g.stopped || g.waiting > 0 {
 		return false
 	}
 	g.wg.Add(1)
@@ -190,14 +207,16 @@ func (g *RecoverGate) Stop() {
 	g.mu.Unlock()
 }
 
-// Wait blocks until all admitted goroutines finish when Stop has been called.
+// Wait admits none until the goroutines admitted before it finish, and returns then: the end of a run waits for its
+// recoveries, stopped for good (Stop) or not.
 func (g *RecoverGate) Wait() {
 	g.mu.Lock()
-	stopped := g.stopped
+	g.waiting++
 	g.mu.Unlock()
-	if stopped {
-		g.wg.Wait()
-	}
+	g.wg.Wait()
+	g.mu.Lock()
+	g.waiting--
+	g.mu.Unlock()
 }
 
 // Load reads the starts from st once, and reports whether they are in memory.
@@ -259,7 +278,7 @@ func (b *RoundBases) Mark(ctx context.Context, st RoundStore, todo string, close
 		b.mu.Lock()
 		if b.marking[todo] == m { // else Keep forgot it while this Mark waited, before it read anything: the next one
 			b.reads++
-			one, written, m.read, m.round = m, b.written, b.reads, time.Time{}
+			one, written, m.read = m, b.written, b.reads
 		} else {
 			m.Unlock()
 		}
@@ -270,9 +289,6 @@ func (b *RoundBases) Mark(ctx context.Context, st RoundStore, todo string, close
 	if !ok {
 		return
 	}
-	b.mu.Lock()
-	one.round = opened // what Keep finds this Mark read
-	b.mu.Unlock()
 	b.saving.Lock()
 	b.mu.Lock()
 	if b.marking[todo] != one { // the task closed since it was read (Keep): what this Mark read is of a round that is over
@@ -365,9 +381,9 @@ func (b *RoundBases) Mark(ctx context.Context, st RoundStore, todo string, close
 }
 
 // Keep forgets what it has of each task that open says is no longer open, and writes what an earlier write could not.
-// What it reads open for is forgotten only as it stood then: a Mark of the task that read it since, and read a round
-// that opened since or is not known yet, keeps all of it (the task was opened again: the next Keep asks again), and a
-// link written since stays.
+// What it reads open for is forgotten only as it stood then: a Mark of the task that began to read it since keeps all
+// of it (the task may have been opened again, its reopening stamped before open read it: the next Keep asks again),
+// and a link written since stays. It compares counts, never a clock.
 func (b *RoundBases) Keep(ctx context.Context, st RoundStore, open func(todo string) bool) {
 	b.saving.Lock()
 	defer b.saving.Unlock()
@@ -380,13 +396,13 @@ func (b *RoundBases) Keep(ctx context.Context, st RoundStore, open func(todo str
 	slices.Sort(todos)
 	for _, todo := range slices.Compact(todos) {
 		b.mu.Lock()
-		reads, written, asked := b.reads, b.written, time.Now()
+		reads, written := b.reads, b.written
 		b.mu.Unlock()
 		if open(todo) {
 			continue
 		}
 		b.mu.Lock()
-		if m := b.marking[todo]; m == nil || m.read <= reads || !m.round.IsZero() && m.round.Before(asked) {
+		if m := b.marking[todo]; m == nil || m.read <= reads {
 			if _, kept := b.tasks[todo]; kept {
 				b.dirty = true
 			}
@@ -435,8 +451,8 @@ func (b *RoundBases) loadLocked(ctx context.Context, st RoundStore) bool {
 	return true
 }
 
-// saveLocked writes what is in memory, past the caller's cancellation; b.saving is held, so the last write is of the
-// latest starts. A write that fails leaves b dirty.
+// saveLocked writes what is in memory, on the caller's ctx; b.saving is held, so the last write is of the latest
+// starts. A write that fails, or that ctx ends, leaves b dirty.
 func (b *RoundBases) saveLocked(ctx context.Context, st RoundStore) {
 	b.mu.Lock()
 	doc := make(map[string]roundTask, len(b.tasks))
@@ -446,7 +462,7 @@ func (b *RoundBases) saveLocked(ctx context.Context, st RoundStore) {
 	b.mu.Unlock()
 	var err error
 	if st != nil {
-		wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		wctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		err = st.PutSetting(wctx, RoundBasesKey, doc)
 		cancel()
 	}

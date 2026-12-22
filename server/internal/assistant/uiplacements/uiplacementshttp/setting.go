@@ -234,6 +234,20 @@ func (s Setting) PrepareRestore(ctx context.Context, args json.RawMessage) (*pro
 	return p, nil
 }
 
+// StorageKey identifies the layout row to fence before preparing a batch.
+func (s Setting) StorageKey(ctx context.Context) string {
+	return settingKey(s.hello(ctx).UIPlacementsOwner)
+}
+
+// BackgroundFold includes the linked profile change in the same transaction as the layout.
+func (p *proposal) BackgroundFold() (bool, bool) {
+	target, sync := backgroundCommittedSync(p.undo.Previous, p.stored, presentationPlacementView(), p.backgroundOps)
+	if !sync || p.setting.backgroundActivity == nil {
+		return false, false
+	}
+	return BackgroundActivityFolded(target)
+}
+
 // Stage supplies the exact row precondition and replacement for a guarded batch write.
 func (p *proposal) Stage(ctx context.Context, stage func(string, json.RawMessage, json.RawMessage) error) error {
 	if p.setting.hello(ctx).UIPlacementsOwner != p.owner {

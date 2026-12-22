@@ -51,15 +51,58 @@ func (s *Service) AddArtifact(ctx context.Context, id string, in ArtifactInput) 
 
 	now := s.clock().UTC()
 	putImage := len(in.ImageData) > 0
-	if putImage {
-		sum := sha256.Sum256(in.ImageData)
+
+	// Resolve the book decision before writing the image asset. A full book
+	// must be refused before any asset bytes are written, and an upsert that
+	// already carries an image does not replace it (the legacy merge only
+	// attaches an image when the stored artifact has none). The CAS mutate
+	// re-reads and re-validates under the book revision for concurrent writers.
+	pre, err := s.store.ReadBook(ctx, did, kbdoc.BookArtifacts)
+	if err != nil && !isNotFound(err) {
+		return nil, err
+	}
+	preBook := materialalgo.ArtifactBook{Artifacts: []materialalgo.StoredArtifact{}}
+	if err := decodeBook(pre.Data, &preBook); err != nil {
+		return nil, err
+	}
+	if preBook.Artifacts == nil {
+		preBook.Artifacts = []materialalgo.StoredArtifact{}
+	}
+	normalizeArtifactNext(&preBook)
+	var putAssetOwner materialalgo.ArtifactID
+	var imgSHA256 string
+	putAsset := func(ownerID materialalgo.ArtifactID) error {
+		if putAssetOwner == ownerID {
+			return nil
+		}
+		if imgSHA256 == "" {
+			sum := sha256.Sum256(in.ImageData)
+			imgSHA256 = hex.EncodeToString(sum[:])
+		}
 		if _, err := s.store.PutAsset(ctx, did, kbdoc.AssetPut{
-			ID:     artifactAssetID(in.ID),
+			ID:     artifactAssetID(ownerID),
 			Kind:   kbdoc.AssetImage,
 			MIME:   string(in.Mime),
 			Data:   in.ImageData,
-			SHA256: hex.EncodeToString(sum[:]),
+			SHA256: imgSHA256,
 		}); err != nil {
+			return err
+		}
+		putAssetOwner = ownerID
+		return nil
+	}
+
+	preIdx := materialalgo.FindExistingArtifact(preBook.Artifacts, in)
+	if preIdx < 0 && len(preBook.Artifacts) >= materialalgo.MaxArtifacts {
+		return nil, ErrArtifactsFull
+	}
+	assetNeeded := putImage && (preIdx < 0 || !preBook.Artifacts[preIdx].HasImage)
+	if assetNeeded {
+		ownerID := in.ID
+		if preIdx >= 0 {
+			ownerID = preBook.Artifacts[preIdx].ID
+		}
+		if err := putAsset(ownerID); err != nil {
 			return nil, err
 		}
 	}
@@ -150,6 +193,9 @@ func (s *Service) AddArtifact(ctx context.Context, id string, in ArtifactInput) 
 				changed, material = true, true
 			}
 			if putImage && !cur2.HasImage {
+				if err := putAsset(cur2.ID); err != nil {
+					return nil, false, err
+				}
 				cur2.HasImage = true
 				cur2.Mime = in.Mime
 				cur2.Width = in.Width
@@ -227,6 +273,9 @@ func (s *Service) AddArtifact(ctx context.Context, id string, in ArtifactInput) 
 			a.EndedAt = in.EndedAt.UTC().Truncate(time.Second)
 		}
 		if putImage {
+			if err := putAsset(in.ID); err != nil {
+				return nil, false, err
+			}
 			a.HasImage = true
 			a.Mime = in.Mime
 			a.Width = in.Width
@@ -285,6 +334,11 @@ func (s *Service) UpdateArtifact(ctx context.Context, id string, n int, upd Arti
 	}
 	if len([]rune(reason)) > materialalgo.MaxArtifactReason {
 		return nil, validationError(materialalgo.ErrBadArtifact, "unreadable reason is at most %d characters", materialalgo.MaxArtifactReason)
+	}
+	if _, _, exists, err := s.loadMeta(ctx, did); err != nil {
+		return nil, err
+	} else if !exists {
+		return nil, ErrNotFound
 	}
 
 	out := &ArtifactOutcome{N: n}

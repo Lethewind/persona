@@ -74,7 +74,8 @@ type ttsBridgeConfig struct {
 	onStart         func(gen uint64) // called once right before synthesizing the turn's first speakable piece
 	onFrame         func(gen uint64, pcm []byte)
 	onDone          func(gen uint64, cancelled bool, err error)
-	onError         func(gen uint64, err error) // called when a piece's text is not (fully) spoken
+	onError         func(gen uint64, err error)                      // called when a piece's text is not (fully) spoken
+	onPiece         func(gen uint64, text string, end time.Duration) // a piece spoken whole, its audio ending end into the turn
 	logf            func(format string, args ...any)
 }
 
@@ -94,6 +95,7 @@ type ttsBridge struct {
 	onFrame         func(gen uint64, pcm []byte)
 	onDone          func(gen uint64, cancelled bool, err error)
 	onError         func(gen uint64, err error)
+	onPiece         func(gen uint64, text string, end time.Duration)
 	logf            func(format string, args ...any)
 
 	nextGen      atomic.Uint64 // monotonic turn generation allocator (1, 2, ...)
@@ -168,6 +170,7 @@ func newTTSBridge(cfg ttsBridgeConfig) *ttsBridge {
 		onFrame:         cfg.onFrame,
 		onDone:          cfg.onDone,
 		onError:         cfg.onError,
+		onPiece:         cfg.onPiece,
 		logf:            cfg.logf,
 		wake:            make(chan struct{}, 1),
 	}
@@ -632,7 +635,7 @@ func (b *ttsBridge) runTurn(t *ttsTurn) {
 	started := false
 	pieceNo := 0
 	failedInRow := 0
-	skipped, skippedUnits := 0, 0
+	skipped, skippedUnits, turnBytes := 0, 0, 0
 	var ts ttsTurnStats
 
 	isStale := func() bool {
@@ -892,6 +895,9 @@ func (b *ttsBridge) runTurn(t *ttsTurn) {
 		audio := pcmDuration(outBytes, b.outputRate)
 		if err == nil && !gotAudio && head.piece.units > 0 {
 			err = errTTSNoAudio // an answer with no audio is a failed piece, not a spoken one
+		}
+		if turnBytes += outBytes; err == nil && gotAudio && b.onPiece != nil {
+			b.onPiece(t.gen, head.piece.text, pcmDuration(turnBytes, b.outputRate)) // what of the turn was heard (#33179)
 		}
 		if gotAudio {
 			// Measured for pre-roll only when the piece arrived whole; counted for the log either way.

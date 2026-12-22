@@ -74,6 +74,7 @@ func (p *Proxy) resolveViaDoH(ctx context.Context, host, service string, up *url
 	p.dohMu.Unlock()
 
 	client := p.dohClientFor(up)
+	defer client.CloseIdleConnections()
 	var ips []net.IP
 	var last error
 	for _, kind := range []int{1, 28} { // A, AAAA

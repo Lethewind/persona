@@ -75,6 +75,11 @@ class FakeAudio implements VoiceAudio {
   reply(open: boolean) {
     this.replies.push(open);
   }
+  /** Seconds still to be heard, set by hand (playout reports). */
+  pendingS = 0;
+  pending() {
+    return this.pendingS;
+  }
   clear() {
     this.clears++;
   }
@@ -297,6 +302,67 @@ describe("a voice call", () => {
     clock.advance(2000); // no clear came: not dropped for ever
     last().pcm(120);
     expect(audio.played).toEqual([960, 480, 240, 120]);
+  });
+
+  describe("playout reports (#33179)", () => {
+    const playoutReady = { ...READY, features: [...READY.features, "reply", "playout"] };
+    const reports = (sock: FakeSocket) => sock.texts().filter((f) => f.type === "playout" || f.type === "interrupt");
+    async function playing() {
+      const t = setup();
+      await t.call.begin();
+      t.last().open();
+      t.last().frame(playoutReady);
+      t.last().frame({ type: "reply", state: "start", id: 3 });
+      t.last().pcm(48000); // 1 s at 24 kHz
+      return t;
+    }
+
+    it("reports what the speaker played of the reply while it plays, and once played out", async () => {
+      const { audio, clock, last } = await playing();
+      audio.pendingS = 0.8;
+      clock.advance(500);
+      expect(reports(last())).toEqual([{ type: "playout", reply_id: 3, played_ms: 200 }]);
+      clock.advance(500); // nothing moved: nothing sent
+      expect(reports(last())).toHaveLength(1);
+      audio.pendingS = 0;
+      clock.advance(500);
+      expect(reports(last())).toEqual([
+        { type: "playout", reply_id: 3, played_ms: 200 },
+        { type: "playout", reply_id: 3, played_ms: 1000 },
+      ]);
+      clock.advance(5000); // played out: no more reports
+      expect(reports(last())).toHaveLength(2);
+    });
+
+    it("says what was heard just before an interrupt, and nothing of the cut reply after it", async () => {
+      const { call, audio, clock, last } = await playing();
+      audio.pendingS = 0.75;
+      call.interruptSpeech();
+      expect(reports(last())).toEqual([{ type: "playout", reply_id: 3, played_ms: 250 }, { type: "interrupt" }]);
+      clock.advance(2000);
+      expect(reports(last())).toHaveLength(2);
+    });
+
+    it("says what was heard before applying the extension's clear", async () => {
+      const { audio, last } = await playing();
+      audio.pendingS = 0.4;
+      last().frame({ type: "clear" });
+      expect(reports(last())).toEqual([{ type: "playout", reply_id: 3, played_ms: 600 }]);
+    });
+
+    it("sends none to an extension without the feature, or for a reply without an id", async () => {
+      const { audio, clock, last } = await connected();
+      last().frame({ type: "reply", state: "start", id: 1 });
+      last().pcm(48000);
+      clock.advance(1000);
+      const t = await playing();
+      t.last().frame({ type: "reply", state: "start" });
+      t.last().pcm(48000);
+      t.clock.advance(1000);
+      audio.pendingS = 0;
+      expect(reports(last())).toEqual([]);
+      expect(reports(t.last())).toEqual([]);
+    });
   });
 
   it("keeps captions in the order said, and hears the user while their line is open", async () => {

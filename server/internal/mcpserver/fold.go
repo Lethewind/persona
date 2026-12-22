@@ -217,6 +217,9 @@ func initializeInstructions(ctx context.Context, base, client string) string {
 		return base
 	}
 	base += assistantInstructions(snap.Tools)
+	if codexReadonlyRoutine() {
+		return base + " Use only the listed tools directly. For kb_update, append a project timeline entry with kind, id and log."
+	}
 	if snap.SOTA != nil {
 		base += " Use persona_tools_search to open deferred tools. Call their original names after the tool list refreshes, or use persona_tool_call with the tool name and arguments." + foldCallInstructionExample + prompts.MCPLanguageGuidance(snap.ToolLanguage)
 	} else if snap.Fold != nil {

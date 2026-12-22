@@ -109,10 +109,6 @@ func (s *Service) extensionViewConversations(ctx context.Context, list []proto.S
 	return feedOf(s).ExtensionViewConversations(ctx, list)
 }
 
-// extensionViewHidden says whether live card id is one an extension's token is never shown (feed.ExtensionViewHidden;
-// tasks.go).
-func extensionViewHidden(id string) bool { return feed.ExtensionViewHidden(id) }
-
 // A brief's body as the scope filters it, which feed_scope_test.go builds and reads.
 type (
 	extBriefBody      = feed.ExtBriefBody

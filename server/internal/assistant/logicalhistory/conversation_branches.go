@@ -1192,9 +1192,10 @@ func (c *Component) branchFeedItems(ctx context.Context, conversation string, id
 	return items
 }
 
-// Routes registers GET /api/v1/assistant/conversations/{mid}/{sid}/branches/{branch_id}.
+// Routes registers the read-only session inspection routes.
 func (c *Component) Routes() {
 	c.host.Handle(assistantwire.RouteConversationBranch, c.handleGetConversationBranch)
+	c.host.Handle(assistantwire.RouteSessionContextDetail, c.contextDetail)
 }
 
 func (c *Component) handleGetConversationBranch(w http.ResponseWriter, r *http.Request) {

@@ -601,7 +601,9 @@ func TestAutomaticReversibleSettingRequiresPrivateApprovalForJustMe(t *testing.T
 		t.Fatal("test turn is not marked Just me")
 	}
 	ix := requireReversibleApproval(t, s, "assistant.recent_task_chats", `true`, false)
-	if !ix.Private || len(reversibleRecords(st)) != 0 {
+	if !ix.Private || slices.ContainsFunc(reversibleRecords(st), func(r db.InteractionRecord) bool {
+		return r.Resolution != nil && r.Resolution.AnsweredBy == proto.AnsweredByAssistant
+	}) {
 		t.Fatalf("expected private owner approval without automatic history: %+v", ix)
 	}
 	recs := []db.InteractionRecord{{Interaction: ix}}

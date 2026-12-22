@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
+	"strings"
 	"unicode"
 )
 
@@ -68,6 +70,9 @@ func synthesize(ctx context.Context, client *http.Client, endpoint, key, voice, 
 			msg:     msg,
 		}
 	}
+	if err := checkTTSContentType(resp); err != nil {
+		return err
+	}
 
 	var carry byte
 	hasCarry := false
@@ -107,5 +112,49 @@ func synthesize(ctx context.Context, client *http.Client, endpoint, key, voice, 
 			}
 			return &failure{service: serviceTTS, kind: failNetwork, err: readErr}
 		}
+	}
+}
+
+// checkTTSContentType rejects HTTP 200 responses whose Content-Type cannot be
+// raw PCM audio (such as JSON error envelopes, proxy HTML pages, or compressed
+// audio streams) so they are never forwarded to speakers as static or accepted
+// as a healthy probe.
+func checkTTSContentType(resp *http.Response) error {
+	raw := strings.TrimSpace(resp.Header.Get("Content-Type"))
+	if raw == "" {
+		return nil
+	}
+	mediaType, _, err := mime.ParseMediaType(raw)
+	if err != nil {
+		return &failure{
+			service: serviceTTS,
+			kind:    failFailed,
+			status:  resp.StatusCode,
+			msg:     fmt.Sprintf("unexpected content-type %q", raw),
+		}
+	}
+	switch mediaType {
+	case "audio/pcm", "audio/l16", "audio/raw", "application/octet-stream", "binary/octet-stream":
+		return nil
+	}
+	if mediaType == "application/json" || strings.HasSuffix(mediaType, "+json") ||
+		mediaType == "application/xml" || strings.HasSuffix(mediaType, "+xml") ||
+		strings.HasPrefix(mediaType, "text/") {
+		msg := readErrorMessage(resp.Body)
+		if msg == "" {
+			msg = fmt.Sprintf("unexpected %s response", mediaType)
+		}
+		return &failure{
+			service: serviceTTS,
+			kind:    classifyHTTP(resp.StatusCode, msg),
+			status:  resp.StatusCode,
+			msg:     msg,
+		}
+	}
+	return &failure{
+		service: serviceTTS,
+		kind:    failFailed,
+		status:  resp.StatusCode,
+		msg:     fmt.Sprintf("unexpected audio content-type %q", mediaType),
 	}
 }

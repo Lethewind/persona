@@ -8,6 +8,7 @@ import {HubTransport,EndpointConfig} from '../../../main/ets/platform/HubTranspo
 import {NativeRecording} from '../../../main/ets/platform/NativeRecording';
 import {meetingAudioNetwork} from '../../../main/ets/platform/MeetingAudioNetwork';
 import {MeetingHubAudio,MeetingAudioIO,MeetingAudioPipe} from '../../../main/ets/models/MeetingHubAudio';
+import {AudioInterruptionGuard,AudioRouteCoordinator,VoiceBargeInController} from '../../../main/ets/core/VoiceAudioResilience';
 import {Wire} from '../../../main/ets/models/Wire';
 import {newMeetingJournal} from '../../../main/ets/models/MeetingRoom';
 
@@ -28,8 +29,88 @@ async function upstream(value:string):Promise<void>{
   }finally{request.destroy();}
 }
 
+class TestAudioFeed implements MeetingAudioPipe {
+  message: (body:string)=>void = (_body:string):void=>{};
+  state: (value:string)=>void = (_value:string):void=>{};
+  async connect(message:(body:string)=>void,state?:(value:string)=>void):Promise<void> {
+    this.message=message;
+    if(state)this.state=state;
+    this.state('ready');
+    this.message('{"type":"ready","from":0,"next":0}');
+  }
+  send(_body:string):boolean { return true; }
+  async sendBinaryAsync(_body:ArrayBuffer):Promise<void> {}
+  close():void { this.state('closed'); }
+}
+
 export default function nativeMeetingAudioTests():void {
   describe('NativeMeetingAudio',():void=>{
+    it('rejects_echo_then_ducks_and_cuts_only_one_turn',0,():void=>{
+      const voice=new VoiceBargeInController();
+      voice.setRoute('speaker',false);voice.beginTurn();
+      voice.evaluate({rmsLevel:0.25,playbackRmsLevel:0.22,frameMs:120,speechDetected:true});
+      expect(voice.targetGain).assertEqual(1);
+      voice.setRoute('wired_headset',false);
+      voice.evaluate({rmsLevel:0.25,playbackRmsLevel:0.22,frameMs:60,speechDetected:true});
+      expect(voice.targetGain).assertEqual(0.15);
+      const action=voice.evaluate({rmsLevel:0.25,playbackRmsLevel:0.22,frameMs:60,speechDetected:true});
+      expect(action).assertEqual('interrupt_playback');
+      expect(voice.targetGain).assertEqual(0);
+      expect(voice.evaluate({rmsLevel:0.25,playbackRmsLevel:0.22,frameMs:120,speechDetected:true})).assertEqual('none');
+      voice.beginTurn();expect(voice.targetGain).assertEqual(1);
+    });
+    it('fences_route_recovery_and_never_reopens_a_muted_or_stopped_call',0,():void=>{
+      const routes=new AudioRouteCoordinator();routes.reset('speaker','unknown');
+      routes.observe('bluetooth_sco','bluetooth_sco',0);
+      expect(routes.takeDue(149)===undefined).assertTrue();
+      const plan=routes.takeDue(150);
+      if(!plan)throw new Error('missing_sco_plan');
+      expect(plan.rebuildCapture && plan.rebuildRender).assertTrue();
+      routes.observe('earpiece','unknown',151);
+      expect(routes.complete(plan.generation)).assertFalse();
+      const current=routes.takeDue(301);
+      if(!current)throw new Error('missing_earpiece_plan');
+      expect(current.enforceAec && routes.complete(current.generation)).assertTrue();
+      const focus=new AudioInterruptionGuard();focus.start(true,true,false);
+      focus.handle('duck','share');expect(focus.gain).assertEqual(0.2);
+      focus.handle('unduck','share');expect(focus.gain).assertEqual(1);
+      focus.handle('pause','force');expect(focus.capturing || focus.playing).assertFalse();
+      focus.handle('resume','share');expect(focus.capturing && focus.playing).assertTrue();
+      focus.handle('pause','force');focus.setMuted(true);
+      expect(focus.handle('resume','share')).assertFalse();expect(focus.capturing).assertFalse();
+      focus.handle('stop','force');expect(focus.handle('resume','share')).assertFalse();
+    });
+    it('clears_replaced_feed_and_ignores_late_socket_events',0,async():Promise<void>=>{
+      const audio=new MeetingHubAudio(),pipes:TestAudioFeed[]=[];
+      let clears=0;
+      audio.onRoomCleared=():void=>{clears++;};
+      const io:MeetingAudioIO={current:()=>true,network:()=>'wifi:test',authorize:async():Promise<boolean>=>true,
+        pipe:(_network:string):MeetingAudioPipe=>{const pipe=new TestAudioFeed();pipes.push(pipe);return pipe;},
+        pcm:async(_from:number,n:number):Promise<ArrayBuffer>=>new ArrayBuffer(n*2),
+        live:async(_from:number):Promise<Record<string,Object>>=>Wire.payload([],[]),timeline:()=>Wire.payload([],[])};
+      try{
+        audio.begin(io,'participant');audio.effective(Wire.payload(['transcription'],['hub']));
+        await until(()=>pipes.length===1 && audio.phase==='live','first');
+        pipes[0].message('{"type":"room","can_speak":true}');
+        pipes[0].message('{"type":"line","text":"first","n":0}');
+        pipes[0].message('{"type":"interim","text":"old"}');
+        expect(audio.canSpeak).assertTrue();expect(audio.latestLine).assertEqual('first');expect(audio.caption).assertEqual('old');
+        audio.recheck();
+        expect(audio.canSpeak).assertFalse();expect(audio.latestLine).assertEqual('');expect(audio.caption).assertEqual('');
+        expect(clears).assertEqual(1);
+        await until(()=>pipes.length===2 && audio.phase==='live','replacement');
+        pipes[1].message('{"type":"room","speak_unavailable":"realtime_refused"}');
+        pipes[1].message('{"type":"interim","text":"new"}');
+        pipes[0].message('{"type":"room","can_speak":true}');
+        pipes[0].message('{"type":"interim","text":"late"}');pipes[0].close();
+        expect(audio.caption).assertEqual('');expect(audio.usePhoneLines('participant')).assertTrue();
+        expect(audio.showCaption()).assertFalse();expect(audio.phase).assertEqual('live');expect(audio.canSpeak).assertFalse();
+        expect(audio.speakRefusalReason).assertEqual('realtime_refused');
+        audio.recheck();expect(clears).assertEqual(2);expect(audio.speakRefusalReason).assertEqual('');
+        await until(()=>pipes.length===3 && audio.phase==='live','silent');
+        audio.clear();expect(clears).assertEqual(2);
+      }finally{audio.clear();}
+    });
     it('uses_the_native_authenticated_audio_socket_and_private_PCM_without_opening_a_microphone',0,async ():Promise<void>=>{
       const addr=fixtureArgument('fixtureAddress'),pin=fixtureArgument('fixturePin');
       if(fixtureArgument('meetingAudioFixture')!=='synthetic' || !/^https:\/\/127\.0\.0\.1:\d+$/.test(addr) || pin.length!==43)
@@ -100,7 +181,7 @@ export default function nativeMeetingAudioTests():void {
         await until(()=>!audio.problem && !audio.usePhoneLines('participant'),'provider-back');
         audio.finish(rate*10);body['complete']=true;body['ended_at']=new Date().toISOString();body['duration']=10;body['revision']=2;
         await transport.request(path,'PUT',JSON.stringify(body));await until(()=>audio.phase==='final','final');
-        expect(bytes).assertEqual(tone.byteLength);expect(!!audio.latestLine).assertTrue();
+        expect(bytes).assertEqual(tone.byteLength);expect(audio.latestLine).assertEqual('');
         const live=await get(path+'/live');expect(Wire.text(Wire.object(live,'transcription'),'state')).assertEqual('final');
         audio.clear();audio.begin(io,'participant');audio.withdraw();audio.effective(ack);audio.captured(rate*10);await sleep(100);
         expect(opened).assertEqual(2);expect(bytes).assertEqual(tone.byteLength);

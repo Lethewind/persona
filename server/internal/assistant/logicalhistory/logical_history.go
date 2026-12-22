@@ -1,6 +1,7 @@
 package logicalhistory
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -21,6 +22,74 @@ import (
 	"github.com/nwverse/persona/server/internal/textfmt"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
+
+// ReadConversation reads the authorized conversation's usual window or its persisted history.
+// Put the search notice first in the budgeted header. Keep segment metadata separate from paging.
+func (s *Component) ReadConversation(ctx context.Context, c proto.Session, turns int, includeSegments bool, segment, query string) (items []proto.Item, notice, segments string, err error) {
+	if turns <= 0 {
+		turns = 2
+	}
+	var res struct {
+		Items []proto.Item `json:"items"`
+	}
+	segment, query = strings.TrimSpace(segment), strings.TrimSpace(query)
+	persisted := segment != "" || query != ""
+	if !persisted {
+		if err := s.host.Call(ctx, c.MachineID, assistantwire.DeviceSessionItems, map[string]any{"session_id": c.SessionID, "turns": min(turns, 10), "lazy_images": true}, &res); err != nil {
+			return nil, "", "", err
+		}
+		if !includeSegments {
+			return res.Items, "", "", nil
+		}
+	}
+	var logical *db.LogicalConversation
+	st, ok := s.host.Store().(ports.LogicalConversationStore)
+	if ok {
+		logical, err = s.host.LogicalConversation(ctx, st, c.MachineID, c.SessionID)
+		if err != nil {
+			return nil, "", "", err
+		}
+	}
+	if persisted {
+		res.Items, notice, err = s.persistedItems(ctx, st, c, logical, turns, segment, query)
+		if err != nil || !includeSegments {
+			return res.Items, notice, "", err
+		}
+	}
+	metadata, err := segmentList(c, logical)
+	if err != nil {
+		return nil, "", "", err
+	}
+	return res.Items, notice, "\n\n" + string(metadata), nil
+}
+
+func segmentList(c proto.Session, logical *db.LogicalConversation) ([]byte, error) {
+	type segment struct {
+		Ordinal   int    `json:"ordinal"`
+		State     string `json:"state"`
+		MachineID string `json:"machine_id"`
+		SessionID string `json:"session_id"`
+		Engine    string `json:"engine"`
+		Launcher  string `json:"launcher,omitempty"`
+		Model     string `json:"model,omitempty"`
+	}
+	var list struct {
+		Epoch             int64     `json:"epoch,omitempty"`
+		ClearFloorOrdinal int       `json:"clear_floor_ordinal,omitempty"`
+		Segments          []segment `json:"segments"`
+	}
+	if logical == nil {
+		list.Segments = []segment{{1, "active", c.MachineID, c.SessionID, proto.SessionEngineAgent(c), c.Launcher, c.Model}}
+	} else {
+		list.Epoch, list.ClearFloorOrdinal = logical.Epoch, logical.ClearFloorOrdinal
+		list.Segments = make([]segment, len(logical.Segments))
+		for i, seg := range logical.Segments {
+			list.Segments[i] = segment{seg.Ordinal, seg.State, seg.MachineID, seg.SessionID, seg.Engine, seg.Launcher, seg.Model}
+		}
+		slices.SortFunc(list.Segments, func(a, b segment) int { return cmp.Compare(a.Ordinal, b.Ordinal) })
+	}
+	return json.Marshal(list)
+}
 
 func VisibleSegments(c *db.LogicalConversation) []logwire.Segment {
 	out := make([]logwire.Segment, 0, len(c.Segments))
@@ -300,11 +369,16 @@ func (s *Component) backgroundOpenPlanIDs(ctx context.Context, machine, sid stri
 }
 
 func (s *Component) page(ctx context.Context, st ports.LogicalConversationStore, c *db.LogicalConversation, p durablehistory.Params, handoff bool) (durablehistory.Page, error) {
-	if p.FoldBackground && len(p.PendingToolUseIDs) == 0 {
+	timeline := p.TimelineMeta || p.FoldClasses != ""
+	if timeline {
+		// Negotiated metadata and selected compression use the same additive authoritative union as durable history;
+		// a caller-supplied partial list cannot hide another live card.
+		p.PendingToolUseIDs = append(p.PendingToolUseIDs, s.backgroundPendingIDs(c.MachineID, c.SessionID)...)
+	} else if p.FoldBackground && len(p.PendingToolUseIDs) == 0 {
 		// O(1) live-card boundary from the manager fleet; absent injection keeps transcript-intrinsic boundaries.
 		p.PendingToolUseIDs = s.backgroundPendingIDs(c.MachineID, c.SessionID)
 	}
-	if p.FoldBackground {
+	if p.FoldBackground || timeline {
 		// Union the authoritative open-plan set so a caller-supplied list cannot hide a real awaiting plan; the fold
 		// deduplicates ids.
 		p.ActivePlanIDs = append(p.ActivePlanIDs, s.backgroundOpenPlanIDs(ctx, c.MachineID, c.SessionID)...)
@@ -326,7 +400,7 @@ func (s *Component) page(ctx context.Context, st ports.LogicalConversationStore,
 		}
 	}
 	limit := logicalPageLimit(p)
-	if p.FoldBackground && p.Turns > 0 && p.After == nil && p.Through == nil {
+	if (p.FoldBackground || p.FoldClasses != "") && p.Turns > 0 && p.After == nil && p.Through == nil {
 		// Background compression spends one slot per round, so the cross-segment raw budget matches the shared
 		// bounded scan cap instead of the 2000-row output limit.
 		limit = transcript.BackgroundRawScanLimit
@@ -392,7 +466,7 @@ func (s *Component) page(ctx context.Context, st ports.LogicalConversationStore,
 		}
 		if p.Turns > 0 && !forward {
 			params["turns"] = min(p.Turns, 10)
-			if p.FoldBackground {
+			if p.FoldBackground || p.FoldClasses != "" {
 				// Cross-segment background folding needs the wider raw scan at each physical source; the fold
 				// itself is built only after segments are combined below.
 				params["turn_raw_limit"] = transcript.BackgroundRawScanLimit
@@ -559,16 +633,7 @@ func (s *Component) page(ctx context.Context, st ports.LogicalConversationStore,
 		}
 	}
 	if p.Turns > 0 && !forward {
-		first, seen := len(page.Items), 0
-		for first > 0 && seen < min(p.Turns, 10) {
-			first--
-			if transcript.IsPagePrompt(page.Items[first]) {
-				seen++
-			}
-		}
-		for first > 0 && page.Items[first].Seq == page.Items[first-1].Seq {
-			first--
-		}
+		first := turnStart(page.Items, p.Turns)
 		if first > 0 {
 			trimmedFront = true
 		}
@@ -621,7 +686,7 @@ func (s *Component) page(ctx context.Context, st ports.LogicalConversationStore,
 		page.More = page.MoreAfter
 		page.MoreAfter = false
 	}
-	page.Items = durablehistory.FinalizeItems(page.Items, p)
+	page = durablehistory.FinalizePage(page, p)
 	if err := s.CheckRead(ctx, st, c); err != nil {
 		return page, err
 	}

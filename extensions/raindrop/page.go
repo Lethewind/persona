@@ -1,0 +1,392 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/url"
+	"strconv"
+	"strings"
+
+	"github.com/nwverse/persona/sdk/go/ext"
+	"github.com/nwverse/persona/sdk/go/wire"
+)
+
+type pageState struct {
+	Collection int64    `json:"c,omitempty"`
+	Query      string   `json:"q,omitempty"`
+	Pages      int      `json:"n,omitempty"`
+	Bookmark   int64    `json:"b,omitempty"`
+	Mode       string   `json:"m,omitempty"`
+	DraftID    string   `json:"d,omitempty"`
+	Save       saveArgs `json:"s,omitempty"`
+}
+
+const (
+	maxQueryChars    = 500
+	maxViewBookmarks = 250
+)
+
+func (a *app) readState(r *ext.UIRequest) (pageState, error) {
+	var st pageState
+	if err := r.DecodeState(&st); err != nil || st.Collection < -1 || st.Bookmark < 0 || st.Pages < 0 || st.Pages > 5 || len([]rune(st.Query)) > maxQueryChars {
+		return pageState{}, errors.New("invalid page state")
+	}
+	if st.Mode != "" && st.Mode != "list" && st.Mode != "detail" && st.Mode != "form" && st.Mode != "review" {
+		return pageState{}, errors.New("invalid page state")
+	}
+	return st, nil
+}
+
+func (a *app) render(ctx context.Context, r *ext.UIRequest) (*wire.View, error) {
+	st, err := a.readState(r)
+	if err != nil {
+		return nil, err
+	}
+	if st.Mode == "" {
+		st.Collection = a.defaultID
+	}
+	return a.page(ctx, r, st)
+}
+
+func (a *app) action(ctx context.Context, r *ext.UIRequest) (*wire.ActionResult, error) {
+	st, err := a.readState(r)
+	if err != nil {
+		return nil, err
+	}
+	switch r.Action {
+	case "search":
+		st.Query, st.Pages, st.Bookmark, st.Mode = clipText(strings.TrimSpace(r.Values["q"]), maxQueryChars), 0, 0, "list"
+	case "collection":
+		id, err := strconv.ParseInt(r.Values["collection"], 10, 64)
+		if err != nil || id < -1 {
+			return nil, errors.New("invalid collection")
+		}
+		st.Collection, st.Pages, st.Bookmark, st.Mode = id, 0, 0, "list"
+	case "more":
+		st.Pages = min(st.Pages+1, searchPagesMost-1)
+	case "detail":
+		id, err := strconv.ParseInt(r.Values["id"], 10, 64)
+		if err != nil || id <= 0 {
+			return nil, errors.New("invalid bookmark ID")
+		}
+		st.Bookmark, st.Mode = id, "detail"
+	case "back":
+		st.Bookmark, st.Mode, st.Save = 0, "list", saveArgs{}
+	case "save-form":
+		st.Mode, st.DraftID = "form", randomID()
+	case "review-save":
+		id, err := strconv.ParseInt(r.Values["collection"], 10, 64)
+		if err != nil || id < -1 {
+			return nil, errors.New("choose Unsorted or an existing collection")
+		}
+		args := saveArgs{URL: r.Values["url"], Title: r.Values["title"], Note: r.Values["note"], Tags: splitTags(r.Values["tags"]), CollectionID: id}
+		if err := normalizeSave(&args); err != nil {
+			return nil, err
+		}
+		st.Save, st.Mode = args, "review"
+		if len(ext.EncodeState(st)) > wire.StateMost {
+			return nil, errors.New("bookmark draft exceeds page state limit; use the raindrop_save action")
+		}
+	case "save":
+		return a.saveFromPage(ctx, r, st)
+	default:
+		return nil, fmt.Errorf("unknown page action %q", r.Action)
+	}
+	v, err := a.page(ctx, r, st)
+	return &wire.ActionResult{View: v}, err
+}
+
+func (a *app) page(ctx context.Context, r *ext.UIRequest, st pageState) (*wire.View, error) {
+	switch st.Mode {
+	case "form":
+		return a.saveView(ctx, r, st)
+	case "review":
+		return a.reviewSaveView(ctx, r, st)
+	case "detail":
+		if st.Bookmark <= 0 {
+			return nil, errors.New("invalid bookmark ID")
+		}
+		item, err := a.read(ctx, func() (raindrop, error) { return a.api.bookmark(ctx, st.Bookmark) })
+		if err != nil {
+			return nil, err
+		}
+		return a.detailView(r, st, item), nil
+	case "", "list":
+	default:
+		return nil, errors.New("invalid bookmark view")
+	}
+	if !a.hasToken() {
+		return errorView(textsFor(r.Locale).missingToken), nil
+	}
+	t := textsFor(r.Locale)
+	result, err := a.read(ctx, func() (page, error) { return a.api.search(ctx, st.Collection, st.Query, "-created", 0, st.Pages+1) })
+	if err != nil {
+		return nil, err
+	}
+	v := &wire.View{Title: t.recent, State: ext.EncodeState(st), Search: &wire.Search{Placeholder: t.placeholders.search, Value: clipText(st.Query, maxQueryChars), Action: wire.Action{ID: "search"}}}
+	if cols, err := a.listCollections(ctx); err == nil {
+		choices := []wire.Choice{{Value: "0", Title: t.all}, {Value: "-1", Title: t.unsorted}}
+		seenCol := map[int64]bool{0: true, -1: true}
+		selected := st.Collection <= 0
+		for _, c := range cols {
+			if c.ID <= 0 || seenCol[c.ID] {
+				continue
+			}
+			seenCol[c.ID] = true
+			title := strings.TrimSpace(c.Title)
+			if title == "" {
+				title = "#" + strconv.FormatInt(c.ID, 10)
+			}
+			choice := wire.Choice{Value: strconv.FormatInt(c.ID, 10), Title: clipText(title, 60)}
+			switch {
+			case len(choices) < 20:
+				choices = append(choices, choice)
+			case c.ID == st.Collection:
+				choices[len(choices)-1] = choice
+			}
+			selected = selected || c.ID == st.Collection
+		}
+		if selected {
+			v.Filter = &wire.Filter{Name: "collection", Title: t.collection, Value: strconv.FormatInt(st.Collection, 10), Choices: choices, Action: wire.Action{ID: "collection"}}
+		}
+	}
+	section := wire.Section{Title: fmt.Sprintf(t.results, result.Count), Items: []wire.Component{{
+		Type: wire.ComponentButton, Title: t.save, Action: &wire.Action{ID: "save-form", Push: &wire.Push{State: ext.EncodeState(pageState{Mode: "form", DraftID: randomID()}), Title: t.save}},
+	}}}
+	seenIDs := map[int64]bool{}
+	rendered := 0
+	for _, item := range result.Items {
+		if item.ID <= 0 || seenIDs[item.ID] {
+			continue
+		}
+		seenIDs[item.ID] = true
+		section.Items = append(section.Items, bookmarkRow(item))
+		rendered++
+		if rendered >= maxViewBookmarks {
+			break
+		}
+	}
+	// The page reads st.Pages+1 pages, so Load more is offered only while search can read one more.
+	if len(result.Items) == 50*(st.Pages+1) && len(result.Items) < result.Count && st.Pages+1 < searchPagesMost && rendered < maxViewBookmarks {
+		section.More = &wire.More{Title: t.more, Action: wire.Action{ID: "more"}}
+	}
+	if rendered == 0 {
+		section.Items = append(section.Items, wire.Component{Type: wire.ComponentEmpty, Title: t.none})
+	}
+	v.Sections = []wire.Section{section}
+	return v, nil
+}
+
+func bookmarkTitle(item raindrop) string {
+	for _, candidate := range []string{item.Title, item.Link, item.Domain} {
+		if s := strings.TrimSpace(candidate); s != "" {
+			return s
+		}
+	}
+	return "#" + strconv.FormatInt(item.ID, 10)
+}
+
+func bookmarkRow(item raindrop) wire.Component {
+	subtitle := clipText(item.Domain+" · "+strings.Join(item.Tags, ", ")+"\n"+clipText(item.Excerpt, 180), 2000)
+	return wire.Component{Type: wire.ComponentRow, Key: "bookmark-" + strconv.FormatInt(item.ID, 10), Title: clipText(bookmarkTitle(item), 2000),
+		Subtitle: subtitle, Action: &wire.Action{ID: "detail", Values: map[string]string{"id": strconv.FormatInt(item.ID, 10)}}}
+}
+
+func (a *app) detailView(r *ext.UIRequest, st pageState, item raindrop) *wire.View {
+	t := textsFor(r.Locale)
+	v := &wire.View{Title: clipText(bookmarkTitle(item), 2000), State: ext.EncodeState(st), Sections: []wire.Section{{
+		Title: t.detail, Items: compactComponents(
+			textComponent(item.Domain, wire.TextStyleSecondary),
+			wire.Component{Type: wire.ComponentLink, Title: t.open, URL: item.Link},
+			textComponent(item.Excerpt, ""),
+			wire.Component{Type: wire.ComponentButton, Title: t.back, Action: &wire.Action{ID: "back"}},
+		),
+	}}}
+	var cleanTags []string
+	for _, tag := range item.Tags {
+		if tag = strings.TrimSpace(tag); tag != "" {
+			cleanTags = append(cleanTags, tag)
+		}
+	}
+	if len(cleanTags) > 0 {
+		v.Sections[0].Items = append(v.Sections[0].Items, wire.Component{Type: wire.ComponentText, Text: clipText(strings.Join(cleanTags, ", "), 2000)})
+	}
+	used := len(v.Sections[0].Items)
+	if item.Note != "" {
+		note := capComponents(textComponents(item.Note), maxNoteItems)
+		if len(note) > 0 {
+			used += len(note)
+			v.Sections = append(v.Sections, wire.Section{Title: t.note, Items: note})
+		}
+	}
+	if len(item.Highlights) > 0 {
+		section := wire.Section{Title: t.highlights}
+		for _, h := range item.Highlights {
+			section.Items = append(section.Items, textComponents(h.Text)...)
+			section.Items = append(section.Items, textComponents(h.Note)...)
+		}
+		section.Items = capComponents(section.Items, maxViewItems-used)
+		if len(section.Items) > 0 {
+			v.Sections = append(v.Sections, section)
+		}
+	}
+	return v
+}
+
+func (a *app) saveView(ctx context.Context, r *ext.UIRequest, st pageState) (*wire.View, error) {
+	t := textsFor(r.Locale)
+	cols, err := a.listCollections(ctx)
+	if err != nil {
+		return nil, err
+	}
+	items := []wire.Component{
+		{Type: wire.ComponentField, Kind: "text", Name: "url", Label: "URL", Value: clipText(st.Save.URL, wire.StringMost), Placeholder: t.placeholders.url},
+		{Type: wire.ComponentField, Kind: "text", Name: "title", Label: t.detail, Value: clipText(st.Save.Title, wire.StringMost), Placeholder: t.placeholders.title},
+		{Type: wire.ComponentField, Kind: "text", Name: "tags", Label: t.tags, Value: clipText(strings.Join(st.Save.Tags, ", "), wire.StringMost), Placeholder: t.placeholders.tags},
+		{Type: wire.ComponentField, Kind: "text", Name: "note", Label: t.note, Value: clipText(st.Save.Note, wire.StringMost), Placeholder: t.placeholders.note},
+	}
+	selected := st.Save.CollectionID
+	if selected == 0 {
+		selected = -1
+	}
+	choices := []wire.Choice{{Value: "-1", Title: t.unsorted}}
+	seenCol := map[int64]bool{-1: true}
+	selectedFound := selected == -1
+	for _, c := range cols {
+		if c.ID <= 0 || seenCol[c.ID] {
+			continue
+		}
+		seenCol[c.ID] = true
+		title := strings.TrimSpace(c.Title)
+		if title == "" {
+			title = "#" + strconv.FormatInt(c.ID, 10)
+		}
+		choice := wire.Choice{Value: strconv.FormatInt(c.ID, 10), Title: clipText(title, 80)}
+		switch {
+		case len(choices) < 100:
+			choices = append(choices, choice)
+		case c.ID == selected:
+			choices[len(choices)-1] = choice
+		}
+		if c.ID == selected {
+			selectedFound = true
+		}
+	}
+	if !selectedFound {
+		selected = -1
+	}
+	items = append(items, wire.Component{Type: wire.ComponentField, Kind: "choice", Name: "collection", Label: t.collection, Value: strconv.FormatInt(selected, 10), Choices: choices})
+	items = append(items, wire.Component{Type: wire.ComponentButton, Title: t.review, Action: &wire.Action{ID: "review-save", Submit: true}})
+	return &wire.View{Title: t.save, State: ext.EncodeState(st), Sections: []wire.Section{{Items: items}}}, nil
+}
+
+func (a *app) reviewSaveView(ctx context.Context, r *ext.UIRequest, st pageState) (*wire.View, error) {
+	t := textsFor(r.Locale)
+	cols, err := a.listCollections(ctx)
+	if err != nil {
+		return nil, err
+	}
+	shownURL := clipText(strings.TrimSpace(st.Save.URL), wire.StringMost)
+	if shownURL == "" {
+		shownURL = t.save
+	}
+	items := []wire.Component{
+		{Type: wire.ComponentText, Text: shownURL},
+		{Type: wire.ComponentText, Text: clipText(t.collection+": "+collectionName(strconv.FormatInt(st.Save.CollectionID, 10), cols, t), wire.StringMost)},
+		{Type: wire.ComponentText, Text: clipText(t.tags+": "+strings.Join(st.Save.Tags, ", "), wire.StringMost)},
+	}
+	if st.Save.Title != "" {
+		items = append(items, capComponents(textComponents(st.Save.Title), maxTitleItems)...)
+	}
+	items = append(items, capComponents(textComponents(st.Save.Note), maxViewItems-len(items)-1)...)
+	items = append(items, wire.Component{Type: wire.ComponentButton, Title: t.confirmSave, Action: &wire.Action{ID: "save", Submit: true, Confirm: t.save + "\n" + st.Save.URL}})
+	return &wire.View{Title: t.review, State: ext.EncodeState(st), Sections: []wire.Section{{Items: items}}}, nil
+}
+
+const (
+	// maxViewItems keeps bookmark detail and save-review views within the SDK's 300 component limit.
+	maxViewItems  = 250
+	maxNoteItems  = 80
+	maxTitleItems = 10
+)
+
+func capComponents(items []wire.Component, n int) []wire.Component {
+	if n <= 0 {
+		return nil
+	}
+	if len(items) <= n {
+		return items
+	}
+	items = items[:n]
+	items[n-1].Text = clipText(items[n-1].Text, 1700) + " […]"
+	return items
+}
+
+func textComponent(text, style string) wire.Component {
+	return wire.Component{Type: wire.ComponentText, Text: clipText(text, 2000), Style: style}
+}
+
+func compactComponents(items ...wire.Component) []wire.Component {
+	out := make([]wire.Component, 0, len(items))
+	for _, item := range items {
+		if item.Type == wire.ComponentText && item.Text == "" {
+			continue
+		}
+		if item.Type == wire.ComponentLink && !httpsLink(item.URL) {
+			continue
+		}
+		out = append(out, item)
+	}
+	return out
+}
+
+// httpsLink reports whether a link component can carry raw: the view check refuses the whole view for any other.
+func httpsLink(raw string) bool {
+	u, err := url.Parse(raw)
+	return err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil
+}
+
+func textComponents(text string) []wire.Component {
+	var out []wire.Component
+	for _, part := range strings.Split(text, "\n") {
+		runes := []rune(part)
+		for len(runes) > 0 {
+			n := min(len(runes), 2000)
+			out = append(out, wire.Component{Type: wire.ComponentText, Text: string(runes[:n])})
+			runes = runes[n:]
+		}
+	}
+	return out
+}
+
+func collectionName(id string, cols []collection, t *texts) string {
+	for _, c := range cols {
+		if strconv.FormatInt(c.ID, 10) == id {
+			return c.Title
+		}
+	}
+	return t.unsorted
+}
+
+func collectionLabel(item raindrop, cols []collection, t *texts) string {
+	if item.Collection.ID == -1 {
+		return t.unsorted
+	}
+	for _, c := range cols {
+		if c.ID == item.Collection.ID {
+			return c.Title
+		}
+	}
+	return "Raindrop"
+}
+
+func errorView(text string) *wire.View {
+	return &wire.View{Sections: []wire.Section{{Items: []wire.Component{{Type: wire.ComponentEmpty, Title: text}}}}}
+}
+
+func (a *app) hasToken() bool {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.api != nil && strings.TrimSpace(a.api.token) != ""
+}

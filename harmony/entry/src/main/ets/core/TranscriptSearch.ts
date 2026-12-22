@@ -48,7 +48,8 @@ export function formatOffsetClock(seconds: number): string {
 export function formatRecordingClock(startedAt: string, seconds: number): string {
   const startMs = startedAt ? Date.parse(startedAt) : Number.NaN;
   if (!Number.isFinite(startMs)) return formatOffsetClock(seconds);
-  const d = new Date(startMs + Math.max(0, seconds) * 1000);
+  const safeSeconds = Number.isFinite(seconds) ? Math.max(0, seconds) : 0;
+  const d = new Date(startMs + safeSeconds * 1000);
   return pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + ':' + pad2(d.getSeconds());
 }
 
@@ -186,6 +187,28 @@ export function stepTranscriptMatch(
   return matches[(current + direction + matches.length) % matches.length].id;
 }
 
+function isCombiningCodePoint(cp: number): boolean {
+  return (cp >= 0x0300 && cp <= 0x036f) ||
+    (cp >= 0x0483 && cp <= 0x0489) ||
+    (cp >= 0x0591 && cp <= 0x05c7) ||
+    (cp >= 0x0610 && cp <= 0x065f) ||
+    cp === 0x0670 ||
+    cp === 0x093c ||
+    cp === 0x094d ||
+    (cp >= 0x1ab0 && cp <= 0x1aff) ||
+    (cp >= 0x1dc0 && cp <= 0x1dff) ||
+    (cp >= 0x20d0 && cp <= 0x20ff) ||
+    (cp >= 0x3099 && cp <= 0x309a) ||
+    (cp >= 0xfe20 && cp <= 0xfe2f);
+}
+
+function isPureAscii(text: string): boolean {
+  for (let i = 0; i < text.length; i++) {
+    if (text.charCodeAt(i) > 0x7f) return false;
+  }
+  return true;
+}
+
 export function splitTranscriptMatchParts(text: string, query: string): TranscriptMatchPart[] {
   const needle = foldSearch(query.trim());
   const haystack = foldSearch(text);
@@ -194,8 +217,8 @@ export function splitTranscriptMatchParts(text: string, query: string): Transcri
 
   const parts: TranscriptMatchPart[] = [];
   let prevEnd = 0;
-  // Fall back to direct index mapping when lengths match (NFC-safe for common scripts)
-  if (text.length === haystack.length) {
+  // Direct index mapping is safe only for pure ASCII, where NFC + lowercasing is 1:1.
+  if (isPureAscii(text)) {
     while (next >= 0) {
       if (next > prevEnd) parts.push({ text: text.slice(prevEnd, next), hit: false });
       const end = next + needle.length;
@@ -207,19 +230,44 @@ export function splitTranscriptMatchParts(text: string, query: string): Transcri
     return parts;
   }
 
-  // Character-by-character folded length alignment when NFC/case changes UTF-16 length
+  // Align folded haystack offsets back to original UTF-16 clusters so NFD combining
+  // sequences, Hangul Jamo, and mixed contractions/expansions stay synchronized.
   const starts: number[] = [];
   const ends: number[] = [];
+  let clusterStart = 0;
+  let clusterEnd = 0;
+  let clusterFolded = '';
   for (let i = 0; i < text.length; ) {
     const cp = text.codePointAt(i) ?? 0;
     const step = cp > 0xffff ? 2 : 1;
     const slice = text.slice(i, i + step);
-    const flen = foldSearch(slice).length;
-    for (let k = 0; k < flen; k++) {
-      starts.push(i);
-      ends.push(i + step);
+    const nextFolded = foldSearch(slice);
+    if (clusterEnd === 0) {
+      clusterStart = i;
+      clusterEnd = i + step;
+      clusterFolded = nextFolded;
+    } else {
+      const combinedFolded = foldSearch(text.slice(clusterStart, i + step));
+      if (isCombiningCodePoint(cp) || combinedFolded !== clusterFolded + nextFolded) {
+        clusterEnd = i + step;
+        clusterFolded = combinedFolded;
+      } else {
+        for (let k = 0; k < clusterFolded.length; k++) {
+          starts.push(clusterStart);
+          ends.push(clusterEnd);
+        }
+        clusterStart = i;
+        clusterEnd = i + step;
+        clusterFolded = nextFolded;
+      }
     }
     i += step;
+  }
+  if (clusterEnd > clusterStart) {
+    for (let k = 0; k < clusterFolded.length; k++) {
+      starts.push(clusterStart);
+      ends.push(clusterEnd);
+    }
   }
   while (next >= 0) {
     const start = starts[next] ?? next;

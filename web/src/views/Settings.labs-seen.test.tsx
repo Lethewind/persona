@@ -5,7 +5,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { initI18n, t } from "../i18n";
 import { setToken } from "../lib/api";
 import { readAssistantSnapshot } from "../lib/assistant-snapshot";
-import { TERMINAL_RENDERER_KEY, writeTerminalLocalOutput } from "../lib/labs";
+import { writeTerminalLocalOutput } from "../lib/labs";
 import { LABS_CATALOG, TERMINAL_LOCAL_OUTPUT_LABS_ID } from "../lib/labs-catalog";
 import { loadPages } from "../lib/lazy-page";
 import { MANAGER_HEADER, setRosterDefault } from "../lib/manager-choice";
@@ -35,7 +35,7 @@ const manager = "assistant";
 const happyView: AssistantInfo = {
   manager, machine_id: "example", conversations: [],
   tasks_kernel: false, timeline_highlights: false, collaboration_roles: false, agents_highlights: false, focused_directions: null, task_detail_tabs: null, rpg_role_icons: null, main_context_menu: null, hide_leader_view_bar: null, labs_seen: [],
-  todo_detail_layout: null, verify_drawer: null, review_report: null, sidebar_keep_place: null, code_projects: null,
+  verify_drawer: null, review_report: null, sidebar_keep_place: null, code_projects: null,
   sidebar_derived_click_popover: null,
 };
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
@@ -110,7 +110,6 @@ const writes = () => fetchMock.mock.calls.filter(([, init]) => init?.method === 
 
 describe("the Labs read receipt", () => {
   it("keeps the primary sidebar free of Labs dots, clears the Settings indicator before the hub replies, and preserves the new card badges until leaving", async () => {
-    localStorage.setItem(TERMINAL_RENDERER_KEY, "0");
     let commit!: (result: Response) => void;
     put = () => new Promise((resolve) => { commit = resolve; });
     await render();
@@ -119,7 +118,7 @@ describe("the Labs read receipt", () => {
 
     await act(async () => labs().click());
     const newOnEntry = ["assistant-timeline-highlights", "assistant-agents-highlights", "assistant-collaboration-workspace",
-      "focused_directions", "task_detail_tabs", "rpg_role_icons", "assistant-main-context-menu", "todo-detail-layout", "terminal", TERMINAL_LOCAL_OUTPUT_LABS_ID, "sidebar-keep-place", "code-projects", "verify-drawer", "review-report"];
+      "focused_directions", "task_detail_tabs", "rpg_role_icons", "assistant-main-context-menu", TERMINAL_LOCAL_OUTPUT_LABS_ID, "sidebar-keep-place", "code-projects", "verify-drawer", "review-report"];
     await vi.waitFor(() => expect(newCards().sort()).toEqual([...newOnEntry].sort()));
     await expectNoSettingsIndicator();
     expect(labs().getAttribute("aria-label")).toBeNull();
@@ -138,7 +137,7 @@ describe("the Labs read receipt", () => {
     expect(newCards().sort()).toEqual([...newOnEntry].sort());
     await act(async () => general().click());
     await act(async () => labs().click());
-    await vi.waitFor(() => expect(host.querySelector('[data-configuration="terminal"]')).not.toBeNull());
+    await vi.waitFor(() => expect(host.querySelector(`[data-configuration="${TERMINAL_LOCAL_OUTPUT_LABS_ID}"]`)).not.toBeNull());
     expect(newCards()).toEqual([]);
     expect(writes()).toHaveLength(1);
   });
@@ -150,13 +149,13 @@ describe("the Labs read receipt", () => {
     const assistant = getState().assistant;
     await act(async () => {
       Socket.client.push({ type: "assistant_labs_seen", manager: "other", labs_seen: LABS_CATALOG });
-      Socket.client.push({ type: "assistant_labs_seen", labs_seen: ["terminal"] });
+      Socket.client.push({ type: "assistant_labs_seen", labs_seen: [TERMINAL_LOCAL_OUTPUT_LABS_ID] });
     });
     expect(getState().assistant).toBe(assistant);
     await expectNoSettingsIndicator();
     await act(async () => {
       Socket.client.push({ type: "assistant_labs_seen", labs_seen: LABS_CATALOG });
-      Socket.client.push({ type: "assistant_labs_seen", labs_seen: ["terminal"] });
+      Socket.client.push({ type: "assistant_labs_seen", labs_seen: [TERMINAL_LOCAL_OUTPUT_LABS_ID] });
       await refreshAssistant();
     });
     await expectNoSettingsIndicator();
@@ -166,11 +165,10 @@ describe("the Labs read receipt", () => {
 
   it("keeps older-hub receipts in browser storage across reload without making a server write", async () => {
     view = { manager, machine_id: "example", conversations: [] };
-    localStorage.setItem(TERMINAL_RENDERER_KEY, "0");
     await render();
     await expectNoSettingsIndicator();
     await act(async () => labs().click());
-    await vi.waitFor(() => expect(newCards()).toEqual(["terminal", TERMINAL_LOCAL_OUTPUT_LABS_ID]));
+    await vi.waitFor(() => expect(newCards()).toEqual([TERMINAL_LOCAL_OUTPUT_LABS_ID]));
     await expectNoSettingsIndicator();
     expect(writes()).toHaveLength(0);
     await act(async () => root.unmount());
@@ -180,18 +178,17 @@ describe("the Labs read receipt", () => {
     await render();
     expect(labs().getAttribute("aria-label")).toBeNull();
     await act(async () => labs().click());
-    await vi.waitFor(() => expect(host.querySelector('[data-configuration="terminal"]')).not.toBeNull());
+    await vi.waitFor(() => expect(host.querySelector(`[data-configuration="${TERMINAL_LOCAL_OUTPUT_LABS_ID}"]`)).not.toBeNull());
     expect(newCards()).toEqual([]);
     expect(writes()).toHaveLength(0);
   });
 
   it("can retry a failed receipt by revisiting Labs", async () => {
-    localStorage.setItem(TERMINAL_RENDERER_KEY, "0");
     put = async () => json({ error: "Unavailable" }, 503);
     await render();
     await expectNoSettingsIndicator();
     await act(async () => labs().click());
-    await vi.waitFor(() => expect(newCards()).toContain("terminal"));
+    await vi.waitFor(() => expect(newCards()).toContain(TERMINAL_LOCAL_OUTPUT_LABS_ID));
     await expectNoSettingsIndicator();
     expect(writes()).toHaveLength(1);
     put = async () => json({ ...view, labs_seen: LABS_CATALOG });
@@ -201,15 +198,17 @@ describe("the Labs read receipt", () => {
     await expectNoSettingsIndicator();
   });
 
-  it("keeps the terminal opt-out available without marking default WebGL as new", async () => {
+  it("shows no terminal renderer card since WebGL graduated, and leaves a saved choice where it was (#36568)", async () => {
     view = { manager, machine_id: "example", conversations: [] };
     writeTerminalLocalOutput(true);
+    localStorage.setItem("persona.terminal.webgl", "0");
     await render();
     expect(labs().getAttribute("aria-label")).toBeNull();
     await act(async () => labs().click());
-    await vi.waitFor(() => expect(host.querySelector('[data-configuration="terminal"]')).not.toBeNull());
+    await vi.waitFor(() => expect(host.querySelector(`[data-configuration="${TERMINAL_LOCAL_OUTPUT_LABS_ID}"]`)).not.toBeNull());
+    expect(host.querySelector('[data-configuration="terminal"]')).toBeNull();
     expect(newCards()).toEqual([]);
     expect(writes()).toHaveLength(0);
-    expect(localStorage.getItem(TERMINAL_RENDERER_KEY)).toBeNull();
+    expect(localStorage.getItem("persona.terminal.webgl")).toBe("0");
   });
 });

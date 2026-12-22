@@ -7,15 +7,17 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
-	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/nodeclient"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/sessionexec"
 	"github.com/nwverse/persona/server/internal/transcript"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // noTranscript is file's error for a session id this machine has no transcript for: an unknown id (a stale link, a
@@ -66,6 +68,81 @@ func (n *Node) readReason(id, missing string) string {
 	return proto.NotFoundUnknownSession
 }
 
+// sessionStopCheck runs only on an explicit native session.info probe. A
+// transcript (including a compressed archive) or retained launch identifies
+// the session. Neither its age nor an old stop cause proves current absence.
+func (n *Node) sessionStopCheck(ctx context.Context, id string) (devicewire.SessionStopCheck, error) {
+	out := devicewire.SessionStopCheck{SessionID: wireids.SessionID(id)}
+	if n.state == nil || n.codices == nil || n.hosts == nil {
+		return out, nil
+	}
+	var history *proto.Session
+	var missing bool
+	if !n.execution().ObserveIdle(ctx, id, func(ctx context.Context) bool {
+		if !n.stopInventoryClear(ctx, id) {
+			return false
+		}
+		st, saved := n.state.get(id)
+		path := n.transcriptPath(id)
+		src, registered := n.codexSource(id)
+		if !registered {
+			src = codexSource{home: n.legacyCodexHome(), thread: id}
+		}
+		if !rolloutUUID(src.thread) || src.home == "" || !n.codices.matchesSourceID(id, src) {
+			return false
+		}
+		missing = !saved && !registered && path == ""
+		if path != "" {
+			if rolloutID(path) == "" || rolloutThreadID(src.home, path) != src.thread {
+				return false
+			}
+		} else if _, codex := n.codexArgv(st.Launcher); !missing && (st.StartedAt.IsZero() || !codex) {
+			return false
+		}
+		if n.refreshHostInventory(ctx, true) != nil || !n.codexThreadUnheld(ctx, id, src) {
+			return false
+		}
+		history = nodekit.StoppedHistory(id, path, st.StopCause, st.IsSubagent)
+		now, ok := n.state.get(id)
+		return saved == ok && now.StartedAt.Equal(st.StartedAt) && now.StopCauseAt == st.StopCauseAt && n.stopInventoryClear(ctx, id)
+	}) {
+		return out, nil
+	}
+	if missing {
+		return out, n.readErr(id, noTranscript{id})
+	}
+	out.ConfirmedStopped, out.History = true, history
+	return out, nil
+}
+
+// Recheck after the slow host, process and app-server reads. The displayed
+// session inventory alone omits both archives and some active writers.
+func (n *Node) stopInventoryClear(ctx context.Context, id string) bool {
+	if !n.recordsLoaded() || !n.canPublishSessionList() || n.sessionScope != nil ||
+		n.sessionListIncomplete(nil, false) || n.runtimes.hasPreHelloConn() ||
+		n.isAssistantSession(id) || n.runtimeAssistant(id) || n.desktopSession(id) ||
+		n.restarting(id) || n.uncertainResumes.settling(id, time.Now()) || n.startingSession(id) ||
+		n.freshFork(id) || n.paneFromMetadata(id) != "" || n.resolveAlias(id) != id || n.codexBlocked(id) ||
+		n.runtimes.transcriptOf(id) != "" || n.runtimes.unlistedTranscripts()[id] {
+		return false
+	}
+	if _, _, known := n.runtimes.belongs(id); known {
+		return false
+	}
+	if at, ok := codexResumes.Load(id); ok && time.Since(at.(time.Time)) < codexResumeHold {
+		return false
+	}
+	n.mu.Lock()
+	_, claiming := n.codexClaims[id]
+	n.mu.Unlock()
+	share := n.switches()
+	share.mu.Lock()
+	resuming := share.resumes[id] > 0
+	share.mu.Unlock()
+	probe, err := n.sessionsExists(ctx, devicewire.SessionsExistsParams{SessionID: wireids.SessionID(id)})
+	return !claiming && !resuming && err == nil && !probe.Exists
+}
+
 // knownSession reports whether the node knows session id, which may have no transcript: a headless conversation, an
 // agent that is live, a Codex thread it registered, or a session Persona started (its record, kept 60 days).
 func (n *Node) knownSession(id string) bool {
@@ -106,7 +183,7 @@ func (n *Node) startingSessionAfter(id string, stoppedAt int64) bool {
 	if _, live := n.agent(id); live {
 		return true
 	}
-	if n.starts.get(id) != nil || n.startsBegun.withinAfter(id, n.startWait(), stoppedAt) {
+	if n.starts.get(id) != nil || n.startsBegun.Within(id, time.Now(), n.startWait(), stoppedAt) {
 		return true
 	}
 	st, ok := n.state.get(id)
@@ -121,45 +198,13 @@ func (n *Node) startingSessionAfter(id string, stoppedAt int64) bool {
 // startsBegun is when the latest start of each session that startLog does not hold began: a synchronous start, and a
 // conversation started again once healClaudeRefusalTranscript removed its only, refused, turn with its file. Until its
 // process is listed it has no transcript, and the record's start time can be long past (startingSession).
-type startsBegun struct {
-	mu sync.Mutex
-	m  map[string]time.Time
-}
+type startsBegun struct{ sessionexec.RecentStarts }
 
-// begin notes a start of id now; the func it returns takes the note back (a start that failed) unless another start
-// of id began since. Notes older than keep go.
-func (b *startsBegun) begin(id string, keep time.Duration) (drop func()) {
-	now := time.Now()
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.m == nil {
-		b.m = map[string]time.Time{}
-	}
-	for k, at := range b.m {
-		if now.Sub(at) > keep {
-			delete(b.m, k)
-		}
-	}
-	b.m[id] = now
-	return func() {
-		b.mu.Lock()
-		defer b.mu.Unlock()
-		if b.m[id].Equal(now) {
-			delete(b.m, id)
-		}
-	}
+func (b *startsBegun) begin(id string, keep time.Duration) func() {
+	return b.Begin(id, time.Now(), keep)
 }
-
-// within: a start of id began less than d ago.
 func (b *startsBegun) within(id string, d time.Duration) bool {
-	return b.withinAfter(id, d, 0)
-}
-
-func (b *startsBegun) withinAfter(id string, d time.Duration, stoppedAt int64) bool {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	at, ok := b.m[id]
-	return ok && at.UnixNano() >= stoppedAt && time.Since(at) < d
+	return b.Within(id, time.Now(), d, 0)
 }
 
 // codexLoaded: a ready Codex app-server of this machine has session id's thread loaded (codexOwner), with or without
@@ -380,17 +425,7 @@ func newestFirst(paths []string) []string {
 }
 
 func newestFirstIn(paths []string, pass *codexListPass) []string {
-	if len(paths) < 2 {
-		return paths
-	}
-	mod := map[string]time.Time{}
-	for _, p := range paths {
-		if st, err := pass.stat(p); err == nil {
-			mod[p] = st.ModTime()
-		}
-	}
-	sort.SliceStable(paths, func(i, j int) bool { return mod[paths[i]].After(mod[paths[j]]) })
-	return paths
+	return nodekit.NewestTranscriptFirst(paths, pass.stat)
 }
 
 func validID(id string) bool { return nodeclient.ValidSessionID(id) }

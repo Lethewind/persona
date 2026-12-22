@@ -23,12 +23,14 @@ import (
 // session_work_events; NoTable: a database from before the queue), and the triage's tables (triage_store.go). Its
 // zero value is an empty database.
 type Store struct {
-	mu      sync.Mutex
-	rows    []db.OwnerUtteranceRow
-	next    int64
-	Lines   []db.SearchHitRow
-	Events  []db.WorkEvent
-	NoTable bool
+	mu         sync.Mutex
+	rows       []db.OwnerUtteranceRow
+	next       int64
+	Lines      []db.SearchHitRow
+	ItemsError error
+	ItemReads  int
+	Events     []db.WorkEvent
+	NoTable    bool
 	// Origins are the conversations' origins by session id (settings assistant.origins); Guests the guest
 	// conversations' kinds by session id (settings assistant.guests).
 	Origins map[string]db.ConversationOrigin
@@ -157,6 +159,25 @@ func (s *Store) SearchUserItemsBetween(_ context.Context, from, to time.Time, li
 	for _, l := range s.Lines {
 		if !l.TS.Before(from) && l.TS.Before(to) && len(out) < limit {
 			out = append(out, l)
+		}
+	}
+	return out, nil
+}
+
+// ConversationItemBodies reports every indexed body of item ids the conversation holds. ItemsError simulates a failed read.
+func (s *Store) ConversationItemBodies(_ context.Context, machine, session string, items []string) (map[string][]string, error) {
+	s.ItemReads++
+	if s.ItemsError != nil {
+		return nil, s.ItemsError
+	}
+	wanted := map[string]bool{}
+	for _, item := range items {
+		wanted[item] = true
+	}
+	out := map[string][]string{}
+	for _, l := range s.Lines {
+		if l.MachineID == machine && l.SessionID == session && wanted[l.ItemID] {
+			out[l.ItemID] = append(out[l.ItemID], l.Body)
 		}
 	}
 	return out, nil

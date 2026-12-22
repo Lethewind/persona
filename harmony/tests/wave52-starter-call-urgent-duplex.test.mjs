@@ -18,6 +18,8 @@ import {
   buildOutboundVoiceStartFields,
   buildUrgentCallFeedbackBody,
   classifyUrgentApprovalTier,
+  classifyUrgentCallAnswer,
+  classifyUrgentCallReadBack,
   DEFAULT_REALTIME_FALLBACK_MS,
   isStrictConfirmUtterance,
   isWhitelistedLocalTestCommand,
@@ -424,6 +426,76 @@ test('UrgentCallSession 3-tier spoken approvals: low questions, strict medium lo
   const strictOk = sm.handleOwnerTurn('确认');
   assert.equal(strictOk.kind, 'resolved');
   assert.deepEqual(strictOk.resolution, { allow: true });
+});
+
+test('UrgentCallSession blocks spoken high-risk confirm, negated/curly-apostrophe bypasses, unsafe go test args, and stale options', () => {
+  // 1. High-risk card tapped into read-back must never be confirmed by spoken voice under 3-tier policy.
+  const sm = new UrgentCallStateMachine();
+  sm.startRinging(parseUrgentCallInfo({
+    id: 'call_hi', title: 'Approve deploy', why: 'rule', machine_id: 'm1', conversation_id: 'c1',
+    state: 'ringing', created_at: '2026-12-17T01:00:00Z',
+    context_packet: { call_id: 'call_hi', title: 'Approve deploy', opening_line: 'Deploy ready.' }
+  }));
+  sm.answer(1000);
+  sm.attachCard({ id: 'pl_hi', kind: 'plan', answerableHere: true, question: '', options: [], summary: 'Deploy prod' });
+  assert.equal(sm.offerDecision({ kind: 'allow', value: '' }, true).kind, 'confirm_needed');
+  assert.equal(sm.handleOwnerTurn('yes').kind, 'screen_only');
+  assert.equal(sm.handleOwnerTurn('confirm').kind, 'screen_only');
+  assert.ok(sm.card, 'high-risk card must remain unresolved after spoken confirm attempts');
+  assert.ok(sm.pending, 'tapped high-risk pending decision remains for on-screen confirmation');
+  // Spoken cancel still cancels cleanly
+  assert.equal(sm.handleOwnerTurn('cancel').kind, 'cancelled');
+  assert.equal(sm.pending, undefined);
+  // Explicit on-screen tap resolves cleanly
+  assert.equal(sm.offerDecision({ kind: 'allow', value: '' }, true).kind, 'confirm_needed');
+  const tappedOk = sm.handleReadBack('', true);
+  assert.equal(tappedOk.kind, 'resolved');
+  assert.deepEqual(tappedOk.resolution, { approve: true, mode: 'acceptEdits' });
+
+  // 2. Curly apostrophes and explicit negations must never fall through to allow/confirm.
+  assert.equal(classifyUrgentCallAnswer('don\u2019t approve', [], true).kind, 'deny');
+  assert.equal(classifyUrgentCallAnswer('do not approve', [], true).kind, 'deny');
+  assert.equal(classifyUrgentCallAnswer('do not allow', [], true).kind, 'deny');
+  assert.equal(classifyUrgentCallReadBack('don\u2019t confirm'), 'cancel');
+  assert.equal(classifyUrgentCallReadBack('do not confirm'), 'cancel');
+  assert.equal(classifyUrgentCallReadBack('not confirm'), 'cancel');
+  assert.equal(classifyUrgentCallReadBack('不确认'), 'cancel');
+  assert.equal(classifyUrgentCallAnswer('that\u2019s all', [], false).kind, 'hang_up');
+
+  // 3. Whitelisted local test command must match server strict ASCII allowlist, package paths, and flag bounds.
+  assert.equal(isWhitelistedLocalTestCommand('go test .'), true);
+  assert.equal(isWhitelistedLocalTestCommand('go test ./internal/assistant/... -v -race -count=2 -timeout=1m30s -run TestFoo_Bar'), true);
+  assert.equal(isWhitelistedLocalTestCommand("go test './...'"), false);
+  assert.equal(isWhitelistedLocalTestCommand('go test ./pkg/*'), false);
+  assert.equal(isWhitelistedLocalTestCommand('go test ./{a,b}'), false);
+  assert.equal(isWhitelistedLocalTestCommand('go test (./...)'), false);
+  assert.equal(isWhitelistedLocalTestCommand('go test ./... # ok'), false);
+  assert.equal(isWhitelistedLocalTestCommand('go test github.com/evil/mod'), false);
+  assert.equal(isWhitelistedLocalTestCommand('go test all'), false);
+  assert.equal(isWhitelistedLocalTestCommand('go test std'), false);
+  assert.equal(isWhitelistedLocalTestCommand('go test ./.hidden'), false);
+  assert.equal(isWhitelistedLocalTestCommand('go test ./pkg//sub'), false);
+  assert.equal(isWhitelistedLocalTestCommand('go test -v=true ./...'), false);
+  assert.equal(isWhitelistedLocalTestCommand('go test -count=0 ./...'), false);
+  assert.equal(isWhitelistedLocalTestCommand('go test -count=101 ./...'), false);
+  assert.equal(isWhitelistedLocalTestCommand('go test -timeout=2h ./...'), false);
+  assert.equal(isWhitelistedLocalTestCommand('go test -timeout=invalid ./...'), false);
+  assert.equal(isWhitelistedLocalTestCommand('go test -run -v ./...'), false);
+  assert.equal(isWhitelistedLocalTestCommand('go test -- -v'), false);
+
+  // 4. Updating a question card's options must invalidate any pending decision for the old option list.
+  const smOpt = new UrgentCallStateMachine();
+  smOpt.startRinging(parseUrgentCallInfo({
+    id: 'call_opt', title: 'Choose env', why: 'rule', machine_id: 'm1', conversation_id: 'c1',
+    state: 'ringing', created_at: '2026-12-17T01:00:00Z'
+  }));
+  smOpt.answer(1000);
+  smOpt.attachCard({ id: 'q1', kind: 'question', answerableHere: true, question: 'Target?', options: ['Staging', 'Prod'], summary: '' });
+  assert.equal(smOpt.handleOwnerTurn('Staging').kind, 'confirm_needed');
+  assert.equal(smOpt.phase, 'confirming');
+  smOpt.attachCard({ id: 'q1', kind: 'question', answerableHere: true, question: 'Target?', options: ['Canary', 'Prod'], summary: '' });
+  assert.equal(smOpt.pending, undefined);
+  assert.equal(smOpt.phase, 'listening');
 });
 
 // ---------------------------------------------------------------------------

@@ -350,11 +350,10 @@
         },
         "delivery": {
           "type": "object",
-          "description": "Feishu result thread (ids from context); omit=DM",
+          "description": "Opted-in Feishu group (oc_). Omit thread_id for a new card or reply to an omt_ thread or om_ root.",
           "required": [
             "channel",
-            "chat_id",
-            "thread_id"
+            "chat_id"
           ],
           "properties": {
             "channel": {
@@ -364,12 +363,10 @@
               ]
             },
             "chat_id": {
-              "type": "string",
-              "description": "oc_ chat id"
+              "type": "string"
             },
             "thread_id": {
-              "type": "string",
-              "description": "omt_ thread or om_ root"
+              "type": "string"
             }
           }
         },
@@ -499,11 +496,10 @@
             "object",
             "null"
           ],
-          "description": "Feishu result thread from context (oc_ chat_id; omt_ or om_ root thread_id); omit=DM",
+          "description": "Opted-in Feishu group (oc_). Omit thread_id for a new card or reply to an omt_ thread or om_ root.",
           "required": [
             "channel",
-            "chat_id",
-            "thread_id"
+            "chat_id"
           ],
           "properties": {
             "channel": {
@@ -845,7 +841,7 @@
   },
   {
     "name": "agent_send",
-    "description": "Send the request; busy Agents may queue it. Give task with done_when for new work, or again on your open task (keeps title, updates criteria). For part_of/after use task_plan. Omit task for replies; same-feature follow-ups reuse this Agent. Failed sends create no task. /exit or /quit stops and keeps the tab.\n\ndialog_open: retry with dismiss_notice only when Enter alone closes it; permissions/pickers: tell the user or use interaction_answer.\n\nResume stopped Agents with resume+resume_why (owner/exit stops need the owner; todo_id returns it to its own to-do). For `handoff`, give commit `head` or non-code `artifact_ref` (receiver confirms). Node ack starts result wait.\n\n`wait_seconds` observes ≤50s after dispatch, inline: completed(this input's reply), question(pending interaction_id), timeout/cancelled/unavailable/interrupted/failed, input/session ids. Never answers questions, accepts tasks, resends, cancels. task_review still supervises. Older nodes time out, no wrong reply.\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
+    "description": "Send the request; busy Agents may queue it. Give task with done_when for new work, or again on your open task (keeps title, updates criteria). For part_of/after use task_plan. Omit task for replies; same-feature follow-ups reuse this Agent. Failed sends create no task. /exit or /quit stops and keeps the tab.\n\ndialog_open: retry with dismiss_notice only when Enter alone closes it; permissions/pickers: tell the user or use interaction_answer.\n\nResume stopped Agents with resume+resume_why (owner/exit stops need the owner; todo_id returns it to its own to-do). For `handoff`, give commit `head` or non-code `artifact_ref` (receiver confirms). Node ack starts result wait.\n\n`wait_seconds` observes ≤50s after dispatch, inline: completed(this input's reply), question(pending interaction_id), timeout/cancelled/unavailable/interrupted/failed, input/session ids. Never answers questions, accepts tasks, resends, cancels. task_review still supervises. Older nodes time out, no wrong reply.\n\nFor ordinary non-handoff sends, `reply_wake` selects `immediate` (default), `deferred` (`interval_seconds`, default 600), or `none` (replies stay readable with agent_read; no reply-only wake). `interval_seconds` is deferred-only; `immediate` or `none` with it is refused before sending. Completion, review, failure, blocked, question and decision signals are unchanged.\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
     "input_schema": {
       "type": "object",
       "required": [
@@ -865,6 +861,29 @@
           "type": "integer",
           "minimum": 0,
           "description": "0/omitted: normal receipt"
+        },
+        "reply_wake": {
+          "type": "object",
+          "required": [
+            "mode"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "mode": {
+              "type": "string",
+              "enum": [
+                "immediate",
+                "deferred",
+                "none"
+              ]
+            },
+            "interval_seconds": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 21600,
+              "description": "deferred only; immediate/none: error; default 600"
+            }
+          }
         },
         "machine": {
           "type": "string"
@@ -2084,7 +2103,7 @@
   },
   {
     "name": "message_send",
-    "description": "Send IM (no CLI/ask_user); approval/oc_ bot grant; keep id/key; verify uncertain. Name issues, tickets, clusters, services, tasks, docs, or code changes by verified title/link without repeating linked IDs; render code/DB enums/fields in plain words unless needed for debugging/search. If unnamed, state role + ID once (never invent names); keep exact IDs for search, logs (`LogID`/`trace_id`), or user requests. In cold-start chat (outside an active thread), anchor the topic and name/link remaining items instead of bare ratios; favor one-glance clarity over telegram brevity. In everyday chat, unpack doc/KB/PRD noun compounds into spoken verb phrases and reuse recent chat wording over KB jargon.\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
+    "description": "IM (no CLI/ask_user); approval/oc_ grant; verify uncertain. Name issues, tickets, clusters, services, tasks, docs, or code changes by verified title/link without repeating linked IDs; render code/DB enums/fields in plain words unless needed for debugging/search. If unnamed, state role + ID once (never invent names); keep exact IDs for search, logs (`LogID`/`trace_id`), or user requests. In cold-start chat (outside an active thread), anchor the topic and name/link remaining items instead of bare ratios; favor one-glance clarity over telegram brevity. In everyday chat, unpack doc/KB/PRD noun compounds into spoken verb phrases and reuse recent chat wording over KB jargon.\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
     "input_schema": {
       "type": "object",
       "properties": {
@@ -2093,7 +2112,7 @@
         },
         "target": {
           "type": "string",
-          "description": "oc_/ou_/feedId; resolve."
+          "description": "oc_/ou_/feedId"
         },
         "text": {
           "type": "string",
@@ -2104,7 +2123,7 @@
           "items": {
             "type": "object"
           },
-          "description": "{user_id(ou_/num/all),name}"
+          "description": "{user_id,name}"
         },
         "reply_to": {
           "type": "string"
@@ -2146,6 +2165,9 @@
           "maxLength": 200
         },
         "allow_long": {
+          "type": "boolean"
+        },
+        "allow_truncated_url": {
           "type": "boolean"
         },
         "purpose": {
@@ -3251,7 +3273,7 @@
   },
   {
     "name": "conversation_read",
-    "description": "Read messages (`id` from conversations_list or 8-char prefix; `turns` 2, max 10). If cut, page by `offset`.\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
+    "description": "Read or search.\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
     "input_schema": {
       "type": "object",
       "required": [
@@ -3274,6 +3296,15 @@
         },
         "include_tools": {
           "type": "boolean"
+        },
+        "include_segments": {
+          "type": "boolean"
+        },
+        "segment": {
+          "type": "string"
+        },
+        "query": {
+          "type": "string"
         },
         "max_bytes": {
           "type": "integer"
@@ -3437,39 +3468,42 @@
   },
   {
     "name": "conversation_new",
-    "description": "Open a requested chat; get ID and preset. Reports via conversation_send; failure or silence leaves one notice. Honor read-only refusals.\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
+    "description": "Open requested chat. Return ID/preset. Report via conversation_send, notify once on failure/silence. Honor read-only.\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
     "input_schema": {
       "type": "object",
       "required": [
         "text"
       ],
       "properties": {
+        "task": {
+          "type": "boolean",
+          "description": "Only if requested: bind independent task with shared memory (default false)"
+        },
         "text": {
           "type": "string",
-          "description": "Self-contained first message"
+          "description": "Standalone first message"
         },
         "machine_id": {
-          "type": "string",
-          "description": "Target computer"
+          "type": "string"
         },
         "tags": {
           "type": "array",
           "items": {
             "type": "string"
           },
-          "description": "Only if asked; max 10 tags, 32 chars each"
+          "description": "If asked, max 10 of 32 chars"
         },
         "tier": {
           "type": "string",
-          "description": "Active preset or alias; unknown/incompatible refused"
+          "description": "Active preset/alias"
         },
         "pin": {
           "type": "boolean",
-          "description": "Request direction approval after turn one"
+          "description": "Seek direction approval after turn one"
         },
         "quote": {
           "type": "string",
-          "description": "“latest”, a message ID or the owner’s exact words"
+          "description": "latest, message ID or exact user quote"
         }
       }
     },
@@ -3554,6 +3588,22 @@
               "why"
             ],
             "properties": {
+              "task_type": {
+                "type": "string",
+                "enum": [
+                  "architecture",
+                  "complex_plan",
+                  "plan",
+                  "research",
+                  "development",
+                  "frontend",
+                  "review",
+                  "visual",
+                  "diagnose",
+                  "unknown"
+                ],
+                "description": "Kind."
+              },
               "read_scopes": {
                 "type": "object",
                 "description": "New worker MCP reads only. Use connector:id, ext:id or group:id. No DMs or local scripts.",
@@ -3881,7 +3931,7 @@
                   "research",
                   "coordinate"
                 ],
-                "description": "research to check another PR (no delivery_pr)"
+                "description": "Research only."
               },
               "completion_mode": {
                 "type": "string",
@@ -3935,7 +3985,7 @@
               },
               "continues": {
                 "type": "string",
-                "description": "prior todo+continues_why"
+                "description": "Prior todo"
               },
               "scope_revision": {
                 "type": "string"
@@ -3985,18 +4035,18 @@
               },
               "audience": {
                 "type": "string",
-                "description": "autonomous=caller; human=owner",
                 "enum": [
                   "human",
                   "autonomous"
-                ]
+                ],
+                "description": "Caller/owner."
               },
               "direction_id": {
                 "type": "string"
               },
               "part_of": {
                 "type": "string",
-                "description": "matter root; own acceptance"
+                "description": "Matter root"
               },
               "after": {
                 "type": "array",
@@ -4007,7 +4057,7 @@
               },
               "todo_id": {
                 "type": "string",
-                "description": "own todo, no live Agent"
+                "description": "Own todo"
               },
               "inbox_item": {
                 "type": "string",
@@ -4023,8 +4073,7 @@
                   "standard",
                   "fast",
                   "ultrafast"
-                ],
-                "description": "standard/fast/ultrafast speed"
+                ]
               },
               "effort": {
                 "type": "string"
@@ -5674,7 +5723,7 @@
   },
   {
     "name": "direction_name",
-    "description": "Name a direction (a leader conversation, one of assistant.leaders, current or ended): main conversation only. The name is what the app and the work-log extension show for the direction, so make it short and plain, the way the user calls that line of work (「Persona 产品」「基建」), never a conversation title with a date or kind in it. An empty name takes yours away: the direction then shows its knowledge-base project's name, else its conversation title without the date and kind. Whoever names it last, the user in the app or you, that name shows.\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
+    "description": "Main only: name a current or ended direction for the app and work log. Use the owner’s short name without date or kind. Last edit wins. Clear to show the project name or cleaned chat title.\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
     "input_schema": {
       "type": "object",
       "required": [
@@ -5764,7 +5813,7 @@
   },
   {
     "name": "decisions_query",
-    "description": "channel auto|work|portrait|life|people|all。project は原則 work。scope.personal はプロフィール優先。tag=space:slug\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
+    "description": "channel auto|work|portrait|life|people|all project→work scope.personal→portrait tag=space:slug\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
     "input_schema": {
       "type": "object",
       "properties": {
@@ -6495,6 +6544,19 @@
               }
             }
           }
+        }
+      }
+    },
+    "defer_loading": true
+  },
+  {
+    "name": "direction_get",
+    "description": "Read direction settings, sessions, open tasks, deliveries and routines. Main supplies id. Directions can only read themselves.\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
         }
       }
     },

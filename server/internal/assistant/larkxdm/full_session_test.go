@@ -339,3 +339,176 @@ func TestSessionLiveReusableTable(t *testing.T) {
 		})
 	}
 }
+
+func TestStartSendErrorPreservesExistingFullSessionAndReplyTool(t *testing.T) {
+	ctx := context.Background()
+	s, h, _ := newTestService("auto")
+	delete(s.book.records, "u_guest/oc_dm")
+	seq := 0
+	h.nextSessionID = func() string {
+		seq++
+		return fmt.Sprintf("sess_%d", seq)
+	}
+	h.startReturnID = func(testStartCall) string { return "agy-6cf11b57-e504-4729-86be-bd4fac4abbd1" }
+
+	turn1 := basePhase1Turn()
+	turn1.RequestID = "om_turn1"
+	turn1.FullSession = true
+	if err := s.Start(ctx, turn1); err != nil {
+		t.Fatal(err)
+	}
+	args1, _ := json.Marshal(map[string]string{"request_id": "om_turn1", "text": "Done."})
+	if res := s.ReplyCallBySession(ctx, "agy-6cf11b57-e504-4729-86be-bd4fac4abbd1", ReplyTool, args1); res.IsError {
+		t.Fatalf("turn1 reply failed: %+v", res)
+	}
+
+	// Turn 2 hits a SendOnce timeout (e.g. during pre-input auto-compact) on the live bound session.
+	h.sendErr = context.DeadlineExceeded
+	turn2 := turn1
+	turn2.RequestID = "om_turn2"
+	if err := s.Start(ctx, turn2); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("turn2 err = %v, want DeadlineExceeded", err)
+	}
+	if !s.HasFullSession(ctx, "agy-6cf11b57-e504-4729-86be-bd4fac4abbd1") {
+		t.Fatal("HasFullSession must stay true after a SendOnce error on an existing bound session")
+	}
+
+	// Retrying the same request reuses the existing bound session via SendOnce instead of allocating a fresh ID.
+	h.sendErr = nil
+	if err := s.Start(ctx, turn2); err != nil {
+		t.Fatalf("turn2 retry failed: %v", err)
+	}
+	if len(h.startReqs) != 1 {
+		t.Fatalf("retry must reuse existing session via SendOnce, got startReqs=%d", len(h.startReqs))
+	}
+	if !s.HasFullSession(ctx, "agy-6cf11b57-e504-4729-86be-bd4fac4abbd1") {
+		t.Fatal("existing full session binding must remain intact after retry")
+	}
+	args2, _ := json.Marshal(map[string]string{"request_id": "om_turn2", "text": "Recovered answer."})
+	if res := s.ReplyCallBySession(ctx, "agy-6cf11b57-e504-4729-86be-bd4fac4abbd1", ReplyTool, args2); res.IsError {
+		t.Fatalf("turn2 reply failed after retry: %+v", res)
+	}
+}
+
+func TestReplySucceedsAfterSendOnceTimeoutOnExistingSession(t *testing.T) {
+	ctx := context.Background()
+	s, h, _ := newTestService("auto")
+	delete(s.book.records, "u_guest/oc_dm")
+	h.startReturnID = func(testStartCall) string { return "agy-live-1" }
+
+	turn1 := basePhase1Turn()
+	turn1.RequestID = "om_t1"
+	turn1.FullSession = true
+	if err := s.Start(ctx, turn1); err != nil {
+		t.Fatal(err)
+	}
+	args1, _ := json.Marshal(map[string]string{"request_id": "om_t1", "text": "ok"})
+	if res := s.ReplyCallBySession(ctx, "agy-live-1", ReplyTool, args1); res.IsError {
+		t.Fatalf("turn1 reply failed: %+v", res)
+	}
+
+	// SendOnce times out on the hub, but the node still delivers the prompt to agy-live-1 and no retry arrives.
+	h.sendErr = context.DeadlineExceeded
+	turn2 := turn1
+	turn2.RequestID = "om_t2"
+	if err := s.Start(ctx, turn2); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("turn2 err = %v, want DeadlineExceeded", err)
+	}
+	// Wrong request_id is still rejected.
+	badArgs, _ := json.Marshal(map[string]string{"request_id": "om_t1", "text": "stale"})
+	if res := s.ReplyCallBySession(ctx, "agy-live-1", ReplyTool, badArgs); !res.IsError {
+		t.Fatalf("mismatched request_id must still be rejected: %+v", res)
+	}
+	// Exact matching request_id succeeds and delivers once.
+	args2, _ := json.Marshal(map[string]string{"request_id": "om_t2", "text": "Delivered after slow compact."})
+	if res := s.ReplyCallBySession(ctx, "agy-live-1", ReplyTool, args2); res.IsError {
+		t.Fatalf("matching reply after SendOnce timeout must succeed: %+v", res)
+	}
+	if len(h.sends) != 2 || h.sends[1]["text"] != "Delivered after slow compact." {
+		t.Fatalf("sends = %+v, want 2nd message delivered", h.sends)
+	}
+}
+
+func TestStartSendErrorStillRebindsIfSessionGoneOnRetry(t *testing.T) {
+	ctx := context.Background()
+	s, h, _ := newTestService("auto")
+	delete(s.book.records, "u_guest/oc_dm")
+	seq := 0
+	h.nextSessionID = func() string {
+		seq++
+		return fmt.Sprintf("123e4567-e89b-12d3-a456-42661417400%d", seq)
+	}
+	h.startReturnID = func(req testStartCall) string {
+		if seq == 1 {
+			return "agy-123e4567-e89b-12d3-a456-426614174001"
+		}
+		return req.sessionID
+	}
+
+	turn1 := basePhase1Turn()
+	turn1.RequestID = "om_g1"
+	turn1.FullSession = true
+	if err := s.Start(ctx, turn1); err != nil {
+		t.Fatal(err)
+	}
+	args1, _ := json.Marshal(map[string]string{"request_id": "om_g1", "text": "ok"})
+	if res := s.ReplyCallBySession(ctx, "agy-123e4567-e89b-12d3-a456-426614174001", ReplyTool, args1); res.IsError {
+		t.Fatalf("turn1 reply failed: %+v", res)
+	}
+
+	// SendOnce fails because the bound session actually vanished on the node.
+	h.sendErr = errors.New("session not found")
+	turn2 := turn1
+	turn2.RequestID = "om_g2"
+	if err := s.Start(ctx, turn2); err == nil {
+		t.Fatal("expected SendOnce error")
+	}
+
+	// On retry, SessionReusable reports the old session gone -> fresh UUID is allocated and StartGuest runs.
+	h.sendErr = nil
+	h.sessionReusable = func(_ context.Context, _, session string) bool {
+		return session != "agy-123e4567-e89b-12d3-a456-426614174001"
+	}
+	if err := s.Start(ctx, turn2); err != nil {
+		t.Fatalf("retry after gone session failed: %v", err)
+	}
+	if len(h.startReqs) != 2 || h.startReqs[1].sessionID != "123e4567-e89b-12d3-a456-426614174002" {
+		t.Fatalf("expected fresh UUID start after gone session, got %+v", h.startReqs)
+	}
+	if s.HasFullSession(ctx, "agy-123e4567-e89b-12d3-a456-426614174001") {
+		t.Fatal("gone session must no longer report HasFullSession")
+	}
+	if !s.HasFullSession(ctx, "123e4567-e89b-12d3-a456-426614174002") {
+		t.Fatal("new session must report HasFullSession")
+	}
+}
+
+func TestStartNewSessionErrorClearsMachineBinding(t *testing.T) {
+	ctx := context.Background()
+	s, h, _ := newTestService("auto")
+	delete(s.book.records, "u_guest/oc_dm")
+	seq := 0
+	h.nextSessionID = func() string {
+		seq++
+		return fmt.Sprintf("123e4567-e89b-12d3-a456-42661417410%d", seq)
+	}
+	h.startErr = errors.New("start failed")
+
+	turn := basePhase1Turn()
+	turn.RequestID = "om_new_fail"
+	turn.FullSession = true
+	if err := s.Start(ctx, turn); err == nil {
+		t.Fatal("expected StartGuest error")
+	}
+	if rec := s.book.records["u_p1/oc_p1"]; rec == nil || rec.MachineID != "" {
+		t.Fatalf("failed fresh start must clear MachineID, got %+v", rec)
+	}
+
+	h.startErr = nil
+	if err := s.Start(ctx, turn); err != nil {
+		t.Fatalf("retry after failed fresh start failed: %v", err)
+	}
+	if len(h.startReqs) != 2 || h.startReqs[1].sessionID != "123e4567-e89b-12d3-a456-426614174102" {
+		t.Fatalf("retry after failed fresh start must allocate fresh UUID, got %+v", h.startReqs)
+	}
+}

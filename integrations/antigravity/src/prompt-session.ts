@@ -14,6 +14,7 @@ interface PromptOptions {
 
 interface PromptTransport {
   proc: object;
+  assertWritable?(): void;
   prompt(sessionId: string, blocks: readonly unknown[], options: PromptOptions): Promise<PromptResult>;
 }
 
@@ -110,6 +111,9 @@ export class PromptSession {
         detached: () => request.detached,
         confirmNoActivity: options.confirmNoActivity,
         prepareParams: steer?.beforeSend && (params => {
+          // beforeSend can mark a queued input dispatched. Refuse a write that cannot happen first, so an input that
+          // never reached agy stays sendable instead of in doubt (#38490). Nothing awaits between here and the write.
+          this.acp.assertWritable?.();
           steer.beforeSend?.();
           return params;
         }),

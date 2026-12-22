@@ -184,3 +184,76 @@ func TestReadAloneForPagesTheCacheCannotHold(t *testing.T) {
 	close(r.release)
 	wg.Wait()
 }
+
+func TestReadSurvivesFirstWaiterDeadlineWhileCoWaiterWaits(t *testing.T) {
+	var c Cache
+	k := keyOf("m", "s")
+	session := Session{listed: true, rev: 1}
+	r := newRemote(latestPage("h", false, assistantItem(1, "one")))
+
+	shortCtx, cancelShort := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancelShort()
+	first := readAsync(&c, shortCtx, k, session, Query{}, r)
+	readCtx := <-r.ctxs
+
+	secondCtx, cancelSecond := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancelSecond()
+	second := readAsync(&c, secondCtx, k, session, Query{}, r)
+	waitFor(t, "the second request to join", func() bool { return c.waitersOf(k, Query{}) == 2 })
+
+	if res := <-first; !errors.Is(res.err, context.DeadlineExceeded) {
+		t.Fatalf("first waiter got %v, want context.DeadlineExceeded", res.err)
+	}
+	grace := time.NewTimer(60 * time.Millisecond)
+	defer grace.Stop()
+	select {
+	case <-readCtx.Done():
+		t.Fatalf("shared flight context ended while co-waiter still waits: %v", readCtx.Err())
+	case <-grace.C:
+	}
+	close(r.release)
+	if res := <-second; res.err != nil || len(res.page.items) != 1 {
+		t.Fatalf("co-waiter got err=%v items=%d, want nil and 1 item", res.err, len(res.page.items))
+	}
+	if n := r.calls.Load(); n != 1 {
+		t.Fatalf("remote reads = %d, want 1", n)
+	}
+}
+
+func TestReadStopsWhenSoleWaiterDeadlineExpires(t *testing.T) {
+	var c Cache
+	k := keyOf("m", "s")
+	session := Session{listed: true, rev: 1}
+	r := newRemote(latestPage("h", false, assistantItem(1, "one")))
+
+	shortCtx, cancelShort := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancelShort()
+	first := readAsync(&c, shortCtx, k, session, Query{}, r)
+	readCtx := <-r.ctxs
+
+	if res := <-first; !errors.Is(res.err, context.DeadlineExceeded) {
+		t.Fatalf("sole waiter got %v, want context.DeadlineExceeded", res.err)
+	}
+	<-readCtx.Done()
+}
+
+func TestReadAlreadyDoneContextDoesNotStartFlight(t *testing.T) {
+	var c Cache
+	k := keyOf("m", "s")
+	session := Session{listed: true, rev: 1}
+	r := newRemote(latestPage("h", false, assistantItem(1, "one")))
+
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := c.Read(canceledCtx, k, session, Query{}, r.read); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled Read got %v, want context.Canceled", err)
+	}
+	expiredCtx, cancelExpired := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancelExpired()
+	if _, err := c.Read(expiredCtx, k, session, Query{}, r.read); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expired Read got %v, want context.DeadlineExceeded", err)
+	}
+	if n := r.calls.Load(); n != 0 {
+		t.Fatalf("remote reads = %d, want 0", n)
+	}
+}

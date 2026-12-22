@@ -228,3 +228,45 @@ func TestSessionIDAcrossShapes(t *testing.T) {
 		t.Fatalf("SessionID = %q", ev.SessionID())
 	}
 }
+
+func TestIncrementalTailResumesAfterCleanEOF(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "live-eof.jsonl")
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+
+	r, err := NewReader(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+
+	firstLine := `{"type":"session_meta","payload":{"id":"a"}}` + "\n"
+	if _, err := f.WriteString(firstLine); err != nil {
+		t.Fatal(err)
+	}
+	ev, err := r.Next()
+	if err != nil || ev.Type != TypeSessionMeta {
+		t.Fatalf("first ev=%+v err=%v", ev, err)
+	}
+	if _, err := r.Next(); !errors.Is(err, io.EOF) {
+		t.Fatalf("caught-up Next err = %v, want io.EOF", err)
+	}
+
+	secondLine := `{"type":"event_msg","payload":{"type":"agent_message","message":"after eof"}}` + "\n"
+	if _, err := f.WriteString(secondLine); err != nil {
+		t.Fatal(err)
+	}
+	ev, err = r.Next()
+	if err != nil {
+		t.Fatalf("Next after append past clean EOF: %v", err)
+	}
+	if ev.Message == nil || ev.Message.Message != "after eof" {
+		t.Fatalf("second ev = %+v", ev)
+	}
+	if ev.Offset != int64(len(firstLine)) {
+		t.Fatalf("second ev offset = %d, want %d", ev.Offset, len(firstLine))
+	}
+}

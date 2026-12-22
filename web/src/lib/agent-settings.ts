@@ -243,6 +243,7 @@ export interface MailAccount {
   imap_host?: string;
   status?: string;
   error?: string;
+  web_url?: string;
 }
 
 /** "Connectors"' summary of the accounts: "2 accounts", "2 · with errors", "not added". */

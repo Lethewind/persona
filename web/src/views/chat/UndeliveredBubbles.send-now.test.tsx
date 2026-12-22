@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // A kept message waiting for the current work (#29556): its line says what the conversation is doing and for how long,
-// and Send now beside Delete interrupts the turn after asking, only where the turn can be interrupted and only for a
-// message that waits for that work (not background tasks, a compaction, an away computer or a logical input).
+// and Send now beside Delete interrupts the turn directly without asking, only where the turn can be interrupted and
+// only for a message that waits for that work (not background tasks, a compaction, an away computer or a logical input).
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -11,6 +11,7 @@ import type { UndeliveredMessage } from "../../lib/types";
 const mocks = vi.hoisted(() => ({
   remove: vi.fn<(mid: string, sid: string, m: { id: string }) => Promise<void>>(),
   ask: vi.fn<(request: { title: string; message?: string; confirmLabel: string }) => Promise<boolean>>(),
+  toast: vi.fn<(msg: string, tone?: string) => void>(),
 }));
 vi.mock("../../lib/undelivered-actions", () => ({
   retryUndelivered: vi.fn(),
@@ -20,7 +21,7 @@ vi.mock("../../lib/undelivered-actions", () => ({
 vi.mock("./SegmentView", () => ({
   UserBubble: ({ msg }: { msg: { text: string } }) => <div data-bubble={msg.text} />,
 }));
-vi.mock("../../ui/atoms", () => ({ toast: vi.fn() }));
+vi.mock("../../ui/atoms", () => ({ toast: mocks.toast }));
 vi.mock("../../ui/confirm", () => ({ askConfirm: mocks.ask }));
 
 const { UndeliveredBubble } = await import("./UndeliveredBubbles");
@@ -40,6 +41,7 @@ describe("a kept message waiting for the current work", () => {
     vi.setSystemTime(now);
     mocks.remove.mockReset();
     mocks.ask.mockReset();
+    mocks.toast.mockReset();
     host = document.createElement("div");
     document.body.appendChild(host);
     root = createRoot(host);
@@ -74,27 +76,30 @@ describe("a kept message waiting for the current work", () => {
     expect(line()).toBe(busyLine);
   });
 
-  it("interrupts the turn only once the owner confirms, and asks once however often it is tapped", async () => {
-    const interrupt = vi.fn(async () => {});
-    let answer!: (ok: boolean) => void;
-    mocks.ask.mockImplementation(() => new Promise<boolean>((done) => { answer = done; }));
+  it("interrupts the turn immediately without asking, and runs once however often it is tapped while in flight", async () => {
+    let finish!: () => void;
+    const interrupt = vi.fn(() => new Promise<void>((done) => { finish = done; }));
     act(() => root.render(<UndeliveredBubble mid="m" sid="s" m={kept} work={{ interrupt }} />));
     act(() => { sendNow()!.click(); sendNow()!.click(); });
-    expect(mocks.ask).toHaveBeenCalledTimes(1);
-    expect(mocks.ask).toHaveBeenCalledWith({
-      title: t("chat-undeliveredbubbles.confirm_send_now_title"),
-      message: t("chat-undeliveredbubbles.confirm_send_now_body"),
-      confirmLabel: t("chat-undeliveredbubbles.confirm_send_now_label"),
-    });
-    expect(sendNow()!.disabled).toBe(true);
-    await act(async () => answer(false));
-    expect(interrupt).not.toHaveBeenCalled();
-    expect(sendNow()!.disabled).toBe(false);
-
-    mocks.ask.mockResolvedValue(true);
-    await act(async () => sendNow()!.click());
+    expect(mocks.ask).not.toHaveBeenCalled();
     expect(interrupt).toHaveBeenCalledTimes(1);
     expect(mocks.remove).not.toHaveBeenCalled();
+    expect(sendNow()!.disabled).toBe(true);
+    expect(sendNow()!.getAttribute("aria-busy")).toBe("true");
+    await act(async () => finish());
+    expect(sendNow()!.disabled).toBe(false);
+    expect(sendNow()!.getAttribute("aria-busy")).toBe("false");
+  });
+
+  it("reports an interrupt error and re-enables Send now", async () => {
+    const interrupt = vi.fn(async () => { throw new Error("hub offline"); });
+    act(() => root.render(<UndeliveredBubble mid="m" sid="s" m={kept} work={{ interrupt }} />));
+    await act(async () => { sendNow()!.click(); });
+    expect(mocks.ask).not.toHaveBeenCalled();
+    expect(interrupt).toHaveBeenCalledTimes(1);
+    expect(mocks.toast).toHaveBeenCalledWith(t("chat-undeliveredbubbles.action_failed", { error: "hub offline" }), "error");
+    expect(sendNow()!.disabled).toBe(false);
+    expect(sendNow()!.getAttribute("aria-busy")).toBe("false");
   });
 
   it("offers no Send now where the turn cannot be interrupted, and leaves the line as it is", () => {

@@ -182,6 +182,89 @@ test('4. Local optimistic overlays handle starred refs, positional fingerprints,
   assert.equal(nonOwner[0].marks, undefined);
 });
 
+test('4b. Classifier strips Antigravity timestamp headers, rejects ZH/JA non-owner texts, promotes urgent_call/accepted task_review, and validates unloaded positional proofs', () => {
+  const tsHeader = 'Created At: 2026-12-19T12:00:00Z\nCompleted At: 2026-12-19T12:00:01Z\n';
+
+  // 1a. Timestamp-wrapped {"dismiss":true} must NOT become a decision highlight.
+  const dismissedRes = classifyItemsTimelineHighlights([
+    { id: 'u1#0', seq: 1, role: 'user', kind: 'text', text: 'check deploy' },
+    { id: 'c1#0', seq: 2, role: 'assistant', kind: 'tool_use', tool_use_id: 'tu1', tool_name: 'AskUserQuestion' },
+    { id: 'r1#0', seq: 3, role: 'user', kind: 'tool_result', tool_use_id: 'tu1', text: tsHeader + '{"dismiss":true}' }
+  ]);
+  assert.equal(dismissedRes.length, 1);
+  assert.equal(dismissedRes[0].marks, undefined);
+
+  // 1b. Timestamp-wrapped Output:\nThe user answered: on ask_user MUST produce decision highlight.
+  const answeredRes = classifyItemsTimelineHighlights([
+    { id: 'u2#0', seq: 1, role: 'user', kind: 'text', text: 'check deploy' },
+    { id: 'c2#0', seq: 2, role: 'assistant', kind: 'tool_use', tool_use_id: 'tu2', tool_name: 'mcp__persona__ask_user' },
+    { id: 'r2#0', seq: 3, role: 'user', kind: 'tool_result', tool_use_id: 'tu2', text: tsHeader + 'Output:\nThe user answered: Ship it' }
+  ]);
+  assert.deepEqual(answeredRes[0].marks, ['decision']);
+
+  // 2. ZH/JA assistant-answered and timeout decision receipts must NOT mark decision.
+  const nonOwnerTexts = [
+    '助手按我的规则先替我答了：使用方案 A',
+    'アシスタントが私のルールに従って先に回答しました',
+    '5 分钟内没有人回答，已取消',
+    '5 分以内に誰も回答しませんでした'
+  ];
+  for (let i = 0; i < nonOwnerTexts.length; i++) {
+    const out = classifyItemsTimelineHighlights([
+      { id: 'uz' + i + '#0', seq: 1, role: 'user', kind: 'text', text: 'ask ' + i },
+      { id: 'cz' + i + '#0', seq: 2, role: 'assistant', kind: 'tool_use', tool_use_id: 'tuz' + i, tool_name: 'AskUserQuestion' },
+      { id: 'rz' + i + '#0', seq: 3, role: 'user', kind: 'tool_result', tool_use_id: 'tuz' + i, text: nonOwnerTexts[i] }
+    ]);
+    assert.equal(out[0].marks, undefined, `non-owner text #${i} must not mark decision`);
+  }
+
+  // 3a. Supervision turn with urgent_call + silent finish stays promoted and visible.
+  const urgentPromoted = classifyItemsTimelineHighlights([
+    { id: 'sup1#0', seq: 1, role: 'user', kind: 'text', text: 'supervise', source: { kind: 'supervision' } },
+    { id: 'c_q#0', seq: 2, role: 'assistant', kind: 'tool_use', tool_use_id: 'tq', tool_name: 'AskUserQuestion' },
+    { id: 'r_q#0', seq: 3, role: 'user', kind: 'tool_result', tool_use_id: 'tq', text: 'The user answered: Proceed' },
+    { id: 'c_u#0', seq: 4, role: 'assistant', kind: 'tool_use', tool_use_id: 'tu_call', tool_name: 'mcp__persona__urgent_call' },
+    { id: 'r_u#0', seq: 5, role: 'user', kind: 'tool_result', tool_use_id: 'tu_call', text: '{"ok":true}' },
+    { id: 'c_f#0', seq: 6, role: 'assistant', kind: 'tool_use', tool_use_id: 'tf', tool_name: 'mcp__persona__supervision_finish' },
+    { id: 'r_f#0', seq: 7, role: 'user', kind: 'tool_result', tool_use_id: 'tf', text: tsHeader + '{"visibility":"silent"}' }
+  ]);
+  assert.equal(urgentPromoted.length, 1);
+  assert.deepEqual(urgentPromoted[0].marks, ['decision']);
+
+  // 3b. Supervision turn with non-internal accepted task_review (user_check=true) + silent finish stays promoted.
+  const reviewPromoted = classifyItemsTimelineHighlights([
+    { id: 'sup2#0', seq: 1, role: 'user', kind: 'text', text: 'supervise', source: { kind: 'supervision' } },
+    { id: 'c_q2#0', seq: 2, role: 'assistant', kind: 'tool_use', tool_use_id: 'tq2', tool_name: 'AskUserQuestion' },
+    { id: 'r_q2#0', seq: 3, role: 'user', kind: 'tool_result', tool_use_id: 'tq2', text: 'The user answered: Proceed' },
+    { id: 'c_rv#0', seq: 4, role: 'assistant', kind: 'tool_use', tool_use_id: 'trv', tool_name: 'mcp__persona__task_review', tool_input: { verdict: 'accepted', user_check: true } },
+    { id: 'r_rv#0', seq: 5, role: 'user', kind: 'tool_result', tool_use_id: 'trv', text: tsHeader + '{"background":true}' },
+    { id: 'c_f2#0', seq: 6, role: 'assistant', kind: 'tool_use', tool_use_id: 'tf2', tool_name: 'mcp__persona__supervision_finish' },
+    { id: 'r_f2#0', seq: 7, role: 'user', kind: 'tool_result', tool_use_id: 'tf2', text: '{"visibility":"silent"}' }
+  ]);
+  assert.equal(reviewPromoted.length, 1);
+  assert.deepEqual(reviewPromoted[0].marks, ['decision']);
+
+  // 4. Unloaded positional star proof must require valid 32-hex fingerprint (matching applyStarSeqOverlay).
+  const overlayTurns = [
+    { id: 'u1#0', seq: 1, marks: undefined },
+    { id: 'u2#0', seq: 10, marks: undefined }
+  ];
+  const overlayOut = overlayLocalHighlights(
+    overlayTurns,
+    [],
+    [],
+    'm1',
+    's1',
+    [
+      { itemId: 'line3#0', proof: 'not-valid-hex', seq: 3, pending: 'add' },
+      { itemId: 'line12#0', proof: 'abcdef0123456789abcdef0123456789', seq: 12, pending: 'add' }
+    ],
+    []
+  );
+  assert.equal(overlayOut[0].marks, undefined, 'invalid non-hex positional proof must not mark turn starred');
+  assert.deepEqual(overlayOut[1].marks, ['starred']);
+});
+
 test('5. Category counts, filtering, 4-way geometry, differentiated haptics, and slot allocation', () => {
   const turns = [
     { id: 't0', seq: 1 },
@@ -302,7 +385,7 @@ test('7. Switch-off invariant, 4-Morph & design-system compliance, and 4-locale 
   // Assistant Labs wiring & optimistic locking
   assert.match(clientModelSrc, /@Trace timelineHighlights:\s*boolean\s*=\s*false/);
   assert.match(clientModelSrc, /buildTimelineHighlightsTogglePayload\(value,\s*expected\)/);
-  assert.match(clientModelSrc, /else if \(type === 'timeline_highlights'\)/);
+  assert.match(readText('harmony/entry/src/main/ets/models/ClientConnectionController.ets'), /else if \(type === 'timeline_highlights'\)/);
   assert.match(labsPageSrc, /\.id\('settings\.labs\.timeline_highlights'\)/);
   assert.match(labsPageSrc, /\.id\('settings\.labs\.timeline_highlights\.unsupported'\)/);
 

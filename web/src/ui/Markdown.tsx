@@ -651,6 +651,48 @@ function CodeBlock({ children, lang = "" }: { children: React.ReactNode; lang?: 
 // skipped exchange is placed when the exchange is drawn; the button only shows on hover, so it is there before it is seen.
 // The same report says whether the table overflows its column; a wide one in a chat gets a horizontal scrollbar pinned to
 // the chat's bottom edge while its own is below it (table-scrollbar.ts).
+interface TableCapWrite { pin: () => void; place: () => void }
+/** What each observed element's table reads; one ResizeObserver for every table on the page. Its report reads every
+ *  table it names first, then moves the scrollbars, then writes every cap: a long chat's tables were each read after
+ *  the last one's writes, and each read laid the page out again, two layouts a table when a chat with tables opened. */
+const tableCaps = new Map<Element, Set<() => TableCapWrite | null>>();
+let tableCapObserver: ResizeObserver | null = null;
+function observeTableCap(els: (Element | null)[], read: () => TableCapWrite | null): () => void {
+  tableCapObserver ??= new ResizeObserver((entries) => {
+    const reads = new Set<() => TableCapWrite | null>();
+    for (const e of entries) for (const r of tableCaps.get(e.target) ?? []) reads.add(r);
+    const writes = [...reads].map((r) => r()).filter((w): w is TableCapWrite => w !== null);
+    for (const w of writes) w.pin();
+    for (const w of writes) w.place();
+  });
+  const observer = tableCapObserver;
+  const mine = els.filter((el): el is Element => el !== null);
+  for (const el of mine) {
+    const set = tableCaps.get(el) ?? new Set();
+    if (!set.size) observer.observe(el);
+    set.add(read);
+    tableCaps.set(el, set);
+  }
+  return () => {
+    for (const el of mine) {
+      const set = tableCaps.get(el);
+      set?.delete(read);
+      if (set && !set.size) {
+        tableCaps.delete(el);
+        observer.unobserve(el);
+      }
+    }
+    if (!tableCaps.size && tableCapObserver === observer) {
+      observer.disconnect();
+      tableCapObserver = null;
+    }
+  };
+}
+/** Writes a style only when it changes: an equal write still marks the element for a new style pass. */
+function setStyle(el: HTMLElement, key: "top" | "right" | "height", value: string) {
+  if (el.style[key] !== value) el.style[key] = value;
+}
+
 function TableBlock({ children, ref: _ref, ...rest }: React.ComponentProps<"table">) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const tableRef = useRef<HTMLTableElement>(null);
@@ -663,26 +705,34 @@ function TableBlock({ children, ref: _ref, ...rest }: React.ComponentProps<"tabl
     const cap = capRef.current;
     if (!table || !cap) return;
     const pin = pinTableScrollbar(table);
-    const place = () => {
+    // Every read first, the writes after: the cap's placement, read in the same report as every other table's.
+    const read = (): TableCapWrite | null => {
       const host = cap.parentElement;
-      if (!host) return;
-      pin?.update(table.scrollWidth - table.clientWidth > 1);
+      if (!host) return null;
+      const wide = table.scrollWidth - table.clientWidth > 1;
       const gap = Math.max(0, host.clientWidth - table.offsetWidth);
-      cap.style.top = `${table.offsetTop}px`;
-      cap.style.right = `${gap}px`;
+      const top = table.offsetTop;
       // the header row, its bottom line left showing
       const head = table.rows[0];
-      if (head) cap.style.height = `${Math.max(0, head.offsetHeight - 1)}px`;
+      const height = head ? Math.max(0, head.offsetHeight - 1) : undefined;
+      return {
+        pin: () => pin?.update(wide),
+        place: () => {
+          setStyle(cap, "top", `${top}px`);
+          setStyle(cap, "right", `${gap}px`);
+          if (height !== undefined) setStyle(cap, "height", `${height}px`);
+        },
+      };
     };
     if (typeof ResizeObserver === "undefined") {
-      place();
+      const write = read();
+      write?.pin();
+      write?.place();
       return pin?.stop;
     }
-    const obs = new ResizeObserver(place);
-    obs.observe(table);
-    if (cap.parentElement) obs.observe(cap.parentElement);
+    const stop = observeTableCap([table, cap.parentElement], read);
     return () => {
-      obs.disconnect();
+      stop();
       pin?.stop();
     };
   }, []);

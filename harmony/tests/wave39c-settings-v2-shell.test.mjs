@@ -489,8 +489,10 @@ test('SettingsV2View, SettingsPage, Index, and LabsSettingsPage obey design syst
   assert.match(settingsRootBlock, /onDemo:\s*\(\)\s*=>/);
   assert.match(settingsRootBlock, /onExitDemo:\s*\(\)\s*=>/);
   assert.match(indexSrc, /isSettingsV2CategoryPage\(this\.phoneSettingsPage\)/);
-  assert.match(indexSrc, /!this\.model\.profile\.id && \['notifications', 'translation', 'diagnostics'\]\.includes\(page\)/);
-  assert.match(indexSrc, /if \(page === 'weekly_review'\) \{ this\.phoneSettingsShown = false; this\.spacesShown = false; this\.openWeeklyReviewSheet\(\); return; \}/);
+  const routes = readFileSync(path.join(HARMONY_ROOT, 'entry/src/main/ets/models/ShellRoutes.ets'), 'utf8');
+  assert.match(routes, /!this\.model\.profile\.id && \['notifications', 'translation', 'diagnostics'\]\.includes\(page\)/);
+  assert.match(routes, /if \(page === 'weekly_review'\) \{ this\.phoneSettingsShown = false; this\.spacesShown = false; this\.host\.openWeeklyReview\(\); return; \}/);
+  assert.match(indexSrc, /openWeeklyReview: \(\): void => this\.sheets\.openWeeklyReviewSheet\(\)/);
 
   // Legacy page keys (phone_settings_advanced, settings_v2, weekly_review) remain routable.
   assert.match(indexSrc, /this\.phoneSettingsPage==='phone_settings_advanced'/);

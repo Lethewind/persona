@@ -1,0 +1,905 @@
+{
+  "weekly_patterns": [
+    {
+      "id": "ov:19283bdf2b",
+      "facet": "persona",
+      "kind": "profile_core",
+      "perspective": "temporal",
+      "lifecycle": "core_stable",
+      "text": "The potting shed stores seed trays rather than baking tins",
+      "rule_type": "boundary",
+      "covered_ids": [
+        "xp2"
+      ],
+      "rooted": true,
+      "evidence_ids": [
+        "xp2"
+      ],
+      "scenes_count": 1,
+      "sources_count": 1,
+      "unique_quotes": 1,
+      "active_weeks": [
+        "2026-W46"
+      ],
+      "reason": "boundary",
+      "subjects": [
+        "stores",
+        "seed",
+        "trays",
+        "potting",
+        "shelf"
+      ],
+      "last_evidence": "2026-11-10",
+      "created": "2026-12-06T12:00:00Z",
+      "updated_at": "2026-12-06T12:00:00Z"
+    },
+    {
+      "id": "ov:1ab4a1bbb3",
+      "facet": "interaction",
+      "kind": "contract",
+      "perspective": "cross_source",
+      "lifecycle": "drifting",
+      "text": "State the blast radius before proposing a shared change",
+      "situation": "Proposing a shared change",
+      "choice": "State the blast radius first",
+      "polarity": "check",
+      "evidence_ids": [
+        "xi1",
+        "xi2"
+      ],
+      "counter_ids": [
+        "xo1"
+      ],
+      "scenes_count": 4,
+      "sources_count": 2,
+      "unique_quotes": 2,
+      "active_weeks": [
+        "2026-W46",
+        "2026-W48"
+      ],
+      "counter_ratio": 0.3333333333333333,
+      "reason": "checked",
+      "subjects": [
+        "ProjectAlpha",
+        "ProjectBeta"
+      ],
+      "last_evidence": "2026-11-28",
+      "created": "2026-12-06T12:00:00Z",
+      "updated_at": "2026-12-06T12:00:00Z"
+    },
+    {
+      "id": "ov:6c36a8d8c4",
+      "facet": "judgement",
+      "kind": "ops_runbook",
+      "perspective": "cross_source",
+      "lifecycle": "core_stable",
+      "text": "Writes the rollback path down before changing anything shared",
+      "situation": "About to change a shared system",
+      "choice": "Write the rollback path first",
+      "rejected": "Change first and improvise a rollback",
+      "default_contrast": "Change directly and fix forward",
+      "dimension": "decision",
+      "rooted": true,
+      "evidence_ids": [
+        "xj1",
+        "xj2",
+        "xj3",
+        "xj4"
+      ],
+      "scenes_count": 5,
+      "sources_count": 4,
+      "unique_quotes": 4,
+      "active_weeks": [
+        "2026-W46",
+        "2026-W47",
+        "2026-W48",
+        "2026-W49"
+      ],
+      "reason": "reconciled: reclassify",
+      "subjects": [
+        "ProjectAlpha",
+        "ProjectBeta"
+      ],
+      "last_evidence": "2026-12-01",
+      "created": "2026-12-06T12:00:00Z",
+      "updated_at": "2026-12-06T12:00:00Z"
+    },
+    {
+      "id": "ov:959d227768",
+      "facet": "persona",
+      "kind": "profile_core",
+      "perspective": "temporal",
+      "lifecycle": "core_stable",
+      "text": "Synthetic owner keeps the community orchard across seasons",
+      "rule_type": "identity",
+      "covered_ids": [
+        "xp1"
+      ],
+      "rooted": true,
+      "evidence_ids": [
+        "xp1"
+      ],
+      "scenes_count": 1,
+      "sources_count": 1,
+      "unique_quotes": 1,
+      "active_weeks": [
+        "2026-W46"
+      ],
+      "reason": "identity",
+      "subjects": [
+        "keeps",
+        "community",
+        "orchard"
+      ],
+      "last_evidence": "2026-11-10",
+      "created": "2026-12-06T12:00:00Z",
+      "updated_at": "2026-12-06T12:00:00Z"
+    },
+    {
+      "id": "ov:x-cand-p",
+      "facet": "judgement",
+      "kind": "principle",
+      "perspective": "",
+      "lifecycle": "candidate",
+      "text": "Drafts a plan before acting",
+      "situation": "Any change",
+      "choice": "Draft a plan",
+      "default_contrast": "Act first",
+      "evidence_ids": [
+        "xj2"
+      ],
+      "scenes_count": 0,
+      "sources_count": 0,
+      "created": "2026-11-21T00:00:00Z",
+      "updated_at": ""
+    },
+    {
+      "id": "ov:x-used-c",
+      "facet": "interaction",
+      "kind": "contract",
+      "perspective": "",
+      "lifecycle": "retired",
+      "text": "List affected users before config changes",
+      "situation": "Config change",
+      "choice": "List affected users",
+      "evidence_ids": [
+        "xi2"
+      ],
+      "scenes_count": 0,
+      "sources_count": 0,
+      "reason": "reconciled: tension resolved into ov:x-used-p",
+      "created": "2026-11-20T00:00:00Z",
+      "updated_at": "2026-12-06T12:00:00Z"
+    },
+    {
+      "id": "ov:x-used-p",
+      "facet": "judgement",
+      "kind": "principle",
+      "perspective": "cross_source",
+      "lifecycle": "scoped",
+      "text": "Weighs speed against safety by the stakes of the change",
+      "situation": "Shared change",
+      "choice": "Prefer reversible steps",
+      "poles": [
+        {
+          "when": "Low-stakes internal change",
+          "choice": "Move fast"
+        },
+        {
+          "when": "Shared production change",
+          "choice": "Slow down and stage"
+        }
+      ],
+      "default_contrast": "Accept irreversible steps",
+      "evidence_ids": [
+        "xi2",
+        "xj1",
+        "xj3"
+      ],
+      "scenes_count": 4,
+      "sources_count": 3,
+      "unique_quotes": 3,
+      "active_weeks": [
+        "2026-W46",
+        "2026-W48"
+      ],
+      "reason": "tension",
+      "subjects": [
+        "ProjectBeta",
+        "ProjectAlpha"
+      ],
+      "last_evidence": "2026-11-28",
+      "created": "2026-11-20T00:00:00Z",
+      "updated_at": "2026-12-06T12:00:00Z"
+    }
+  ],
+  "weekly_counts": {
+    "contract_batches": 1,
+    "contract_candidates": 2,
+    "contract_ops_diverted": 0,
+    "contract_universal_candidates": 2,
+    "contracts_new": 1,
+    "contracts_synced": 1,
+    "items_judgement": 4,
+    "items_persona": 2,
+    "items_workflow": 0,
+    "items_world": 0,
+    "lifecycle_core_stable": 3,
+    "lifecycle_drifting": 1,
+    "lifecycle_retired": 1,
+    "lifecycle_scoped": 1,
+    "new": 1,
+    "profile_core_candidates": 2,
+    "profile_core_new": 2,
+    "profile_core_synced": 2,
+    "proposed": 1,
+    "reconcile_reclassified": 1,
+    "reconcile_tensions": 1,
+    "window_days": 28
+  },
+  "weekly_calls": [
+    {
+      "step": "overview_contracts",
+      "system_sha256": "ef8f76ee4d3b3f92",
+      "user_sha256": "90172e33ada3e49e"
+    },
+    {
+      "step": "overview_counter",
+      "system_sha256": "eb3a2f19c33ebde3",
+      "user_sha256": "ab9acc94286d72c0"
+    },
+    {
+      "step": "overview_profile_core",
+      "system_sha256": "f1e30cff77ad52f0",
+      "user_sha256": "576f549fb3eba3f5"
+    },
+    {
+      "step": "overview_reconcile",
+      "system_sha256": "f1bc1d183a6b2402",
+      "user_sha256": "8e94c7c4e515a752"
+    },
+    {
+      "step": "overview_synth",
+      "system_sha256": "b9c9574af9f28c40",
+      "user_sha256": "5058a0804f7f8e1d"
+    }
+  ],
+  "monthly_patterns": [
+    {
+      "id": "ov:x-core",
+      "facet": "judgement",
+      "kind": "principle",
+      "perspective": "cross_source",
+      "lifecycle": "candidate",
+      "text": "Samples before committing",
+      "default_contrast": "Commit directly",
+      "evidence_ids": [
+        "xm3",
+        "xm5"
+      ],
+      "scenes_count": 4,
+      "sources_count": 2,
+      "unique_quotes": 2,
+      "active_weeks": [
+        "2026-W46",
+        "2026-W48"
+      ],
+      "gate": "sources",
+      "reason": "no longer through the gate: sources",
+      "subjects": [
+        "ProjectAlpha",
+        "ProjectGamma"
+      ],
+      "last_evidence": "2026-11-26",
+      "created": "2026-10-01T00:00:00Z",
+      "updated_at": ""
+    },
+    {
+      "id": "ov:x-drift-0",
+      "facet": "judgement",
+      "kind": "principle",
+      "perspective": "cross_source",
+      "lifecycle": "core_stable",
+      "text": "Pilots before rollouts",
+      "default_contrast": "Roll out directly",
+      "evidence_ids": [
+        "xm3",
+        "xm4",
+        "xm5"
+      ],
+      "scenes_count": 6,
+      "sources_count": 3,
+      "unique_quotes": 3,
+      "active_weeks": [
+        "2026-W46",
+        "2026-W47",
+        "2026-W48"
+      ],
+      "subjects": [
+        "ProjectAlpha",
+        "ProjectBeta",
+        "ProjectGamma"
+      ],
+      "last_evidence": "2026-11-26",
+      "created": "2026-10-01T00:00:00Z",
+      "updated_at": "2026-12-06T12:00:00Z"
+    },
+    {
+      "id": "ov:x-drift-1",
+      "facet": "interaction",
+      "kind": "contract",
+      "perspective": "cross_source",
+      "lifecycle": "core_stable",
+      "text": "Summarize risks before edits",
+      "evidence_ids": [
+        "xm1",
+        "xm2"
+      ],
+      "scenes_count": 4,
+      "sources_count": 2,
+      "unique_quotes": 2,
+      "active_weeks": [
+        "2026-W46",
+        "2026-W47"
+      ],
+      "subjects": [
+        "ProjectAlpha",
+        "ProjectBeta"
+      ],
+      "last_evidence": "2026-11-18",
+      "created": "2026-10-01T00:00:00Z",
+      "updated_at": "2026-12-06T12:00:00Z"
+    }
+  ],
+  "monthly_counts": {
+    "lifecycle_candidate": 1,
+    "lifecycle_core_stable": 2,
+    "rescue_items_judgement": 0,
+    "rescue_items_persona": 0,
+    "rescue_items_workflow": 0,
+    "rescue_items_world": 0
+  },
+  "monthly_calls": [
+    {
+      "step": "overview_merge",
+      "system_sha256": "f8a3df05eea94fbb",
+      "user_sha256": "96030c192c08d194"
+    },
+    {
+      "step": "overview_reconcile",
+      "system_sha256": "f1bc1d183a6b2402",
+      "user_sha256": "7bf99e780ba51106"
+    }
+  ],
+  "refresh": [
+    {
+      "step": "first",
+      "changed": false,
+      "patterns": [
+        {
+          "id": "ov:779ab86d5d",
+          "facet": "judgement",
+          "kind": "principle",
+          "perspective": "cross_source",
+          "lifecycle": "core_stable",
+          "text": "tries a small pilot before any rollout",
+          "situation": "rolling out a change",
+          "choice": "pilot first",
+          "rejected": "full rollout",
+          "default_contrast": "roll out once tests pass",
+          "evidence_ids": [
+            "ca",
+            "cb"
+          ],
+          "scenes_count": 5,
+          "sources_count": 4,
+          "unique_quotes": 4,
+          "active_weeks": [
+            "2026-W46",
+            "2026-W47"
+          ],
+          "reason": "none against",
+          "last_evidence": "2026-11-19",
+          "created": "2026-11-23T12:00:00Z",
+          "updated_at": "2026-11-23T12:00:00Z"
+        },
+        {
+          "id": "ov:b172665271",
+          "facet": "judgement",
+          "kind": "principle",
+          "perspective": "temporal",
+          "lifecycle": "candidate",
+          "text": "uses tabs",
+          "situation": "indenting",
+          "choice": "tabs",
+          "default_contrast": "spaces",
+          "evidence_ids": [
+            "cc",
+            "cd"
+          ],
+          "scenes_count": 1,
+          "sources_count": 2,
+          "unique_quotes": 3,
+          "active_weeks": [
+            "2026-W47"
+          ],
+          "gate": "scenes",
+          "reason": "one project",
+          "last_evidence": "2026-11-18",
+          "created": "2026-11-23T12:00:00Z",
+          "updated_at": "2026-11-23T12:00:00Z"
+        },
+        {
+          "id": "ov:b6078b3cfb",
+          "facet": "persona",
+          "kind": "principle",
+          "perspective": "cross_source",
+          "lifecycle": "core_stable",
+          "text": "rests after heavy days",
+          "situation": "after a deploy",
+          "choice": "rest",
+          "default_contrast": "keeps working",
+          "evidence_ids": [
+            "ch"
+          ],
+          "scenes_count": 5,
+          "sources_count": 3,
+          "unique_quotes": 3,
+          "active_weeks": [
+            "2026-W46",
+            "2026-W47"
+          ],
+          "reason": "same",
+          "categories": [
+            "health"
+          ],
+          "last_evidence": "2026-11-18",
+          "created": "2026-11-23T12:00:00Z",
+          "updated_at": "2026-11-23T12:00:00Z"
+        }
+      ],
+      "dead": null
+    },
+    {
+      "step": "again",
+      "changed": false,
+      "patterns": [
+        {
+          "id": "ov:779ab86d5d",
+          "facet": "judgement",
+          "kind": "principle",
+          "perspective": "cross_source",
+          "lifecycle": "core_stable",
+          "text": "tries a small pilot before any rollout",
+          "situation": "rolling out a change",
+          "choice": "pilot first",
+          "rejected": "full rollout",
+          "default_contrast": "roll out once tests pass",
+          "evidence_ids": [
+            "ca",
+            "cb"
+          ],
+          "scenes_count": 5,
+          "sources_count": 4,
+          "unique_quotes": 4,
+          "active_weeks": [
+            "2026-W46",
+            "2026-W47"
+          ],
+          "reason": "none against",
+          "last_evidence": "2026-11-19",
+          "created": "2026-11-23T12:00:00Z",
+          "updated_at": "2026-11-23T12:00:00Z"
+        },
+        {
+          "id": "ov:b172665271",
+          "facet": "judgement",
+          "kind": "principle",
+          "perspective": "temporal",
+          "lifecycle": "candidate",
+          "text": "uses tabs",
+          "situation": "indenting",
+          "choice": "tabs",
+          "default_contrast": "spaces",
+          "evidence_ids": [
+            "cc",
+            "cd"
+          ],
+          "scenes_count": 1,
+          "sources_count": 2,
+          "unique_quotes": 3,
+          "active_weeks": [
+            "2026-W47"
+          ],
+          "gate": "scenes",
+          "reason": "one project",
+          "last_evidence": "2026-11-18",
+          "created": "2026-11-23T12:00:00Z",
+          "updated_at": "2026-11-23T12:00:00Z"
+        },
+        {
+          "id": "ov:b6078b3cfb",
+          "facet": "persona",
+          "kind": "principle",
+          "perspective": "cross_source",
+          "lifecycle": "core_stable",
+          "text": "rests after heavy days",
+          "situation": "after a deploy",
+          "choice": "rest",
+          "default_contrast": "keeps working",
+          "evidence_ids": [
+            "ch"
+          ],
+          "scenes_count": 5,
+          "sources_count": 3,
+          "unique_quotes": 3,
+          "active_weeks": [
+            "2026-W46",
+            "2026-W47"
+          ],
+          "reason": "same",
+          "categories": [
+            "health"
+          ],
+          "last_evidence": "2026-11-18",
+          "created": "2026-11-23T12:00:00Z",
+          "updated_at": "2026-11-23T12:00:00Z"
+        }
+      ],
+      "dead": null
+    },
+    {
+      "step": "mark_wrong",
+      "changed": true,
+      "patterns": [
+        {
+          "id": "ov:779ab86d5d",
+          "facet": "judgement",
+          "kind": "principle",
+          "perspective": "cross_source",
+          "lifecycle": "candidate",
+          "text": "tries a small pilot before any rollout",
+          "situation": "rolling out a change",
+          "choice": "pilot first",
+          "rejected": "full rollout",
+          "default_contrast": "roll out once tests pass",
+          "evidence_ids": [
+            "ca",
+            "cb"
+          ],
+          "scenes_count": 3,
+          "sources_count": 2,
+          "unique_quotes": 2,
+          "active_weeks": [
+            "2026-W46"
+          ],
+          "gate": "sources",
+          "reason": "evidence withdrawn: sources",
+          "last_evidence": "2026-11-11",
+          "withdrawn": "core_stable",
+          "created": "2026-11-23T12:00:00Z",
+          "updated_at": "2026-11-23T12:00:00Z"
+        },
+        {
+          "id": "ov:b172665271",
+          "facet": "judgement",
+          "kind": "principle",
+          "perspective": "temporal",
+          "lifecycle": "candidate",
+          "text": "uses tabs",
+          "situation": "indenting",
+          "choice": "tabs",
+          "default_contrast": "spaces",
+          "evidence_ids": [
+            "cc",
+            "cd"
+          ],
+          "scenes_count": 1,
+          "sources_count": 2,
+          "unique_quotes": 3,
+          "active_weeks": [
+            "2026-W47"
+          ],
+          "gate": "scenes",
+          "reason": "one project",
+          "last_evidence": "2026-11-18",
+          "created": "2026-11-23T12:00:00Z",
+          "updated_at": "2026-11-23T12:00:00Z"
+        },
+        {
+          "id": "ov:b6078b3cfb",
+          "facet": "persona",
+          "kind": "principle",
+          "perspective": "cross_source",
+          "lifecycle": "core_stable",
+          "text": "rests after heavy days",
+          "situation": "after a deploy",
+          "choice": "rest",
+          "default_contrast": "keeps working",
+          "evidence_ids": [
+            "ch"
+          ],
+          "scenes_count": 5,
+          "sources_count": 3,
+          "unique_quotes": 3,
+          "active_weeks": [
+            "2026-W46",
+            "2026-W47"
+          ],
+          "reason": "same",
+          "categories": [
+            "health"
+          ],
+          "last_evidence": "2026-11-18",
+          "created": "2026-11-23T12:00:00Z",
+          "updated_at": "2026-11-23T12:00:00Z"
+        }
+      ],
+      "dead": [
+        "cb"
+      ]
+    },
+    {
+      "step": "mark_right",
+      "changed": true,
+      "patterns": [
+        {
+          "id": "ov:779ab86d5d",
+          "facet": "judgement",
+          "kind": "principle",
+          "perspective": "cross_source",
+          "lifecycle": "core_stable",
+          "text": "tries a small pilot before any rollout",
+          "situation": "rolling out a change",
+          "choice": "pilot first",
+          "rejected": "full rollout",
+          "default_contrast": "roll out once tests pass",
+          "evidence_ids": [
+            "ca",
+            "cb"
+          ],
+          "scenes_count": 5,
+          "sources_count": 4,
+          "unique_quotes": 4,
+          "active_weeks": [
+            "2026-W46",
+            "2026-W47"
+          ],
+          "reason": "evidence restored",
+          "last_evidence": "2026-11-19",
+          "created": "2026-11-23T12:00:00Z",
+          "updated_at": "2026-11-23T12:00:00Z"
+        },
+        {
+          "id": "ov:b172665271",
+          "facet": "judgement",
+          "kind": "principle",
+          "perspective": "temporal",
+          "lifecycle": "candidate",
+          "text": "uses tabs",
+          "situation": "indenting",
+          "choice": "tabs",
+          "default_contrast": "spaces",
+          "evidence_ids": [
+            "cc",
+            "cd"
+          ],
+          "scenes_count": 1,
+          "sources_count": 2,
+          "unique_quotes": 3,
+          "active_weeks": [
+            "2026-W47"
+          ],
+          "gate": "scenes",
+          "reason": "one project",
+          "last_evidence": "2026-11-18",
+          "created": "2026-11-23T12:00:00Z",
+          "updated_at": "2026-11-23T12:00:00Z"
+        },
+        {
+          "id": "ov:b6078b3cfb",
+          "facet": "persona",
+          "kind": "principle",
+          "perspective": "cross_source",
+          "lifecycle": "core_stable",
+          "text": "rests after heavy days",
+          "situation": "after a deploy",
+          "choice": "rest",
+          "default_contrast": "keeps working",
+          "evidence_ids": [
+            "ch"
+          ],
+          "scenes_count": 5,
+          "sources_count": 3,
+          "unique_quotes": 3,
+          "active_weeks": [
+            "2026-W46",
+            "2026-W47"
+          ],
+          "reason": "same",
+          "categories": [
+            "health"
+          ],
+          "last_evidence": "2026-11-18",
+          "created": "2026-11-23T12:00:00Z",
+          "updated_at": "2026-11-23T12:00:00Z"
+        }
+      ],
+      "dead": null
+    },
+    {
+      "step": "merged_away",
+      "changed": true,
+      "patterns": [
+        {
+          "id": "ov:779ab86d5d",
+          "facet": "judgement",
+          "kind": "principle",
+          "perspective": "cross_source",
+          "lifecycle": "core_stable",
+          "text": "tries a small pilot before any rollout",
+          "situation": "rolling out a change",
+          "choice": "pilot first",
+          "rejected": "full rollout",
+          "default_contrast": "roll out once tests pass",
+          "evidence_ids": [
+            "cmerged"
+          ],
+          "scenes_count": 5,
+          "sources_count": 4,
+          "unique_quotes": 4,
+          "active_weeks": [
+            "2026-W46",
+            "2026-W47"
+          ],
+          "reason": "evidence restored",
+          "last_evidence": "2026-11-19",
+          "created": "2026-11-23T12:00:00Z",
+          "updated_at": "2026-11-23T12:00:00Z"
+        },
+        {
+          "id": "ov:b172665271",
+          "facet": "judgement",
+          "kind": "principle",
+          "perspective": "temporal",
+          "lifecycle": "candidate",
+          "text": "uses tabs",
+          "situation": "indenting",
+          "choice": "tabs",
+          "default_contrast": "spaces",
+          "evidence_ids": [
+            "cc",
+            "cd"
+          ],
+          "scenes_count": 1,
+          "sources_count": 2,
+          "unique_quotes": 3,
+          "active_weeks": [
+            "2026-W47"
+          ],
+          "gate": "scenes",
+          "reason": "one project",
+          "last_evidence": "2026-11-18",
+          "created": "2026-11-23T12:00:00Z",
+          "updated_at": "2026-11-23T12:00:00Z"
+        },
+        {
+          "id": "ov:b6078b3cfb",
+          "facet": "persona",
+          "kind": "principle",
+          "perspective": "cross_source",
+          "lifecycle": "core_stable",
+          "text": "rests after heavy days",
+          "situation": "after a deploy",
+          "choice": "rest",
+          "default_contrast": "keeps working",
+          "evidence_ids": [
+            "ch"
+          ],
+          "scenes_count": 5,
+          "sources_count": 3,
+          "unique_quotes": 3,
+          "active_weeks": [
+            "2026-W46",
+            "2026-W47"
+          ],
+          "reason": "same",
+          "categories": [
+            "health"
+          ],
+          "last_evidence": "2026-11-18",
+          "created": "2026-11-23T12:00:00Z",
+          "updated_at": "2026-11-23T12:00:00Z"
+        }
+      ],
+      "dead": [
+        "ca",
+        "cb"
+      ]
+    },
+    {
+      "step": "deleted",
+      "changed": true,
+      "patterns": [
+        {
+          "id": "ov:779ab86d5d",
+          "facet": "judgement",
+          "kind": "principle",
+          "perspective": "temporal",
+          "lifecycle": "retired",
+          "text": "tries a small pilot before any rollout",
+          "situation": "rolling out a change",
+          "choice": "pilot first",
+          "rejected": "full rollout",
+          "default_contrast": "roll out once tests pass",
+          "evidence_ids": [
+            "cmerged"
+          ],
+          "scenes_count": 0,
+          "sources_count": 0,
+          "gate": "no_evidence",
+          "reason": "its evidence is gone",
+          "created": "2026-11-23T12:00:00Z",
+          "updated_at": "2026-11-23T12:00:00Z"
+        },
+        {
+          "id": "ov:b172665271",
+          "facet": "judgement",
+          "kind": "principle",
+          "perspective": "temporal",
+          "lifecycle": "candidate",
+          "text": "uses tabs",
+          "situation": "indenting",
+          "choice": "tabs",
+          "default_contrast": "spaces",
+          "evidence_ids": [
+            "cc",
+            "cd"
+          ],
+          "scenes_count": 1,
+          "sources_count": 2,
+          "unique_quotes": 3,
+          "active_weeks": [
+            "2026-W47"
+          ],
+          "gate": "scenes",
+          "reason": "one project",
+          "last_evidence": "2026-11-18",
+          "created": "2026-11-23T12:00:00Z",
+          "updated_at": "2026-11-23T12:00:00Z"
+        },
+        {
+          "id": "ov:b6078b3cfb",
+          "facet": "persona",
+          "kind": "principle",
+          "perspective": "cross_source",
+          "lifecycle": "core_stable",
+          "text": "rests after heavy days",
+          "situation": "after a deploy",
+          "choice": "rest",
+          "default_contrast": "keeps working",
+          "evidence_ids": [
+            "ch"
+          ],
+          "scenes_count": 5,
+          "sources_count": 3,
+          "unique_quotes": 3,
+          "active_weeks": [
+            "2026-W46",
+            "2026-W47"
+          ],
+          "reason": "same",
+          "categories": [
+            "health"
+          ],
+          "last_evidence": "2026-11-18",
+          "created": "2026-11-23T12:00:00Z",
+          "updated_at": "2026-11-23T12:00:00Z"
+        }
+      ],
+      "dead": [
+        "cmerged"
+      ]
+    }
+  ]
+}

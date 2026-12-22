@@ -464,7 +464,7 @@ func (h larkHost) StartAgent(ctx context.Context, machine string, params map[str
 // startChatAgent starts the coding agent the owner asked for on the Lark bot's /start card.
 func (s *Service) startChatAgent(ctx context.Context, machine string, params map[string]any) (proto.Session, error) {
 	str := func(k string) string { v, _ := params[k].(string); return strings.TrimSpace(v) }
-	resolved, _, err := s.models().ResolveLaunch(ctx, models.LaunchResolveReq{
+	resolved, _, err := s.models().ResolveLaunch(models.WithPersonStart(ctx), models.LaunchResolveReq{
 		Draft: assistantwire.LaunchDraftInput{
 			Machine: machine, Workdir: str("cwd"), Host: str("host"), Preset: str("tier"),
 			Runtime: str("runtime"), Channel: str("channel"), Launcher: str("launcher"),
@@ -517,6 +517,7 @@ func (h larkHost) TodoOfThread(chatID, threadID string) (assistantwire.ChatTodo,
 		return assistantwire.ChatTodo{}, false
 	}
 	out := assistantwire.ChatTodo{ID: t.ID, Title: t.Title, Done: t.DoneAt != nil}
+	_, out.Isolated = taskConversationBinding(t)
 	if t.Thread != nil {
 		out.ThreadTitle = t.Thread.Title
 	}

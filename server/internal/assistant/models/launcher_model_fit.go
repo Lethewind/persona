@@ -2,9 +2,11 @@ package models
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -100,4 +102,25 @@ func (c *Component) ResolveCandidateModel(ctx context.Context, machine, launcher
 		return model, true
 	}
 	return "", false
+}
+
+// ValidateLauncherModel applies the native runtime's declared families to an explicit model. Only a launcher named as
+// its runtime gets this static check; aliases and custom launchers remain fail-open. A catalog entry that explicitly
+// offers the model is stronger evidence than the runtime's native family, matching the start path's compatibility rule.
+func (c *Component) ValidateLauncherModel(ctx context.Context, machine string, b assistantwire.ModelBinding) error {
+	launcher, isLauncher := strings.CutPrefix(b.Provider, "launcher.")
+	family := proto.ModelFamily(proto.ChannelModel{}, b.Model)
+	if !isLauncher || launcher == "" || b.Model == "" || family == "" {
+		return nil
+	}
+	runtime, known := c.RuntimeCaps(ctx)[launcher]
+	if !known || len(runtime.Families) == 0 || slices.Contains(runtime.Families, family) {
+		return nil
+	}
+	if c.LauncherModelSet(ctx, machine, launcher) != nil {
+		if _, offered := c.ResolveCandidateModel(ctx, machine, launcher, b.Model); offered {
+			return nil
+		}
+	}
+	return fmt.Errorf("launcher %q does not support model %q (model family %q); choose a compatible model or leave model empty to use the launcher default", launcher, b.Model, family)
 }

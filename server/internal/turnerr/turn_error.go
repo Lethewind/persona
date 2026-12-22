@@ -18,6 +18,71 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
+// Upstream failure classes surfaced to inbox status and health diagnostics.
+const (
+	UpstreamNone       = ""
+	UpstreamNoAccount  = "no_account"
+	UpstreamOverloaded = "overloaded"
+	UpstreamRateLimit  = "rate_limit"
+)
+
+var upstreamQuotaMarkers = []string{
+	"quota_exhausted",
+	"insufficient_quota",
+	"resource_exhausted",
+	"rate_limit_exceeded",
+}
+
+func hasUpstreamQuotaMarker(text string) bool {
+	low := strings.ToLower(text)
+	for _, m := range upstreamQuotaMarkers {
+		if strings.Contains(low, m) {
+			return true
+		}
+	}
+	return false
+}
+
+// ClassifyUpstreamError classifies a model turn or start failure into a specific
+// upstream root-cause class ("no_account", "overloaded", or "rate_limit"), or ""
+// when the failure is not one of those upstream classes.
+//
+// Precedence: no_account > overloaded > rate_limit, so responses wrapped with 429
+// (such as "Request rejected (429): no eligible upstream account") classify as
+// no_account rather than generic rate-limit throttling. Subscription usage-limit
+// turns without explicit 429 / rate-limit evidence stay excluded.
+func ClassifyUpstreamError(code, kind, text string) string {
+	code = strings.TrimSpace(code)
+	kind = strings.TrimSpace(kind)
+	text = strings.TrimSpace(text)
+	if proto.SilentTurnKind(kind) || kind == proto.TurnErrorUser || kind == proto.TurnErrorUnrecoverable {
+		return UpstreamNone
+	}
+	if modelretry.AccountExhausted(text) {
+		return UpstreamNoAccount
+	}
+	if kind == proto.TurnErrorUsageLimit || assistantwire.UsageLimitText(text) {
+		return UpstreamNone
+	}
+	if modelretry.Overloaded(text) {
+		return UpstreamOverloaded
+	}
+	if modelretry.PermanentClientError(text) {
+		return UpstreamNone
+	}
+	if code == proto.TurnErrorRateLimited || modelretry.RateLimited(text) || hasUpstreamQuotaMarker(text) {
+		return UpstreamRateLimit
+	}
+	return UpstreamNone
+}
+
+// ClassifySessionUpstreamError classifies sess's latest turn error into an upstream
+// root-cause class ("no_account", "overloaded", "rate_limit"), or "".
+func ClassifySessionUpstreamError(sess proto.Session) string {
+	text, kind := LatestTurnError(sess)
+	return ClassifyUpstreamError(sess.TurnErrorCode, kind, text)
+}
+
 // LauncherTurnFailed identifies a stopped worker whose model request failed.
 // Explicit pending interactions still take precedence over an error from the turn.
 func LauncherTurnFailed(sess proto.Session) bool {

@@ -273,7 +273,7 @@ test('ComposerTopStrip, Conversation, MarkdownText, WorkStepsCard, and localized
   assert.ok(syncFeedMatch);
   assert.doesNotMatch(syncFeedMatch[0], /this\.model\.demo/);
   assert.ok(conversation.includes('ComposerTopStrip'));
-  assert.ok(conversation.includes('extractComposerQueue'));
+  assert.ok(read('models/ConversationDecisionDockModel.ets').includes('extractComposerQueue'));
   assert.ok(conversation.includes('this.model.conversations'));
   assert.ok(conversation.includes('this.model.sessions'));
   const convBundle = conversation + '\n' + read('components/ConversationControllers.ets');
@@ -606,4 +606,60 @@ test('DemoRepository new-segment replay preserves nextEpoch, validates machine_i
     }),
     (err) => err.status === 409 && err.code === 'operation_conflict'
   );
+});
+
+test('extractComposerQueue disables queue mutations on read_only/identity_conflict/archived/deleted sessions and preserves surrogate pairs in preview', () => {
+  // 1. read_only: true disables steering/editing/reordering even when capabilities.send or legacy pane flags are present
+  const readOnlyLegacy = extractComposerQueue({
+    queued: ['Queued note'],
+    read_only: true,
+    pane_id: 'pane-1',
+    agent: 'claude'
+  });
+  assert.equal(readOnlyLegacy.steersQueue, false, 'read_only session must not steer queue');
+  assert.equal(readOnlyLegacy.editableQueue, false, 'read_only session must not allow editing queue');
+  assert.equal(readOnlyLegacy.reordersQueue, false, 'read_only session must not allow reordering queue');
+
+  // 2. source_kind === identity_conflict overrides capabilities.send/queue_edit/queue_send_now (Domain.ts parity)
+  const conflict = extractComposerQueue({
+    queued: ['Queued note'],
+    source_kind: 'identity_conflict',
+    capabilities: { send: true, queue_edit: true, queue_send_now: true }
+  });
+  assert.equal(conflict.steersQueue, false);
+  assert.equal(conflict.editableQueue, false);
+  assert.equal(conflict.reordersQueue, false);
+
+  // 3. archived and deleted sessions cannot mutate queue
+  for (const flag of [{ archived: true }, { deleted: true }]) {
+    const state = extractComposerQueue({
+      queued: ['Queued note'],
+      assistant: true,
+      capabilities: { send: true, queue_edit: true, queue_send_now: true },
+      ...flag
+    });
+    assert.equal(state.steersQueue, false);
+    assert.equal(state.editableQueue, false);
+    assert.equal(state.reordersQueue, false);
+  }
+
+  // 4. Explanatory read_only_reason alone (with read_only: false) must NOT disable writable sessions
+  const writableWithNotice = extractComposerQueue({
+    queued: ['Queued note'],
+    source_kind: 'codex_app_server',
+    read_only: false,
+    read_only_reason: 'external_origin_notice',
+    capabilities: { send: true, queue_edit: true, queue_send_now: true }
+  });
+  assert.equal(writableWithNotice.steersQueue, true);
+  assert.equal(writableWithNotice.editableQueue, true);
+  assert.equal(writableWithNotice.reordersQueue, true);
+
+  // 5. Preview truncation must not split a UTF-16 surrogate pair at maxLength - 1 (139)
+  const emojiBoundary = 'a'.repeat(138) + '😀' + 'z';
+  const truncated = extractComposerQueue({ queued: [emojiBoundary] });
+  assert.equal(truncated.preview.endsWith('…'), true);
+  const beforeEllipsis = truncated.preview.charCodeAt(truncated.preview.length - 2);
+  assert.equal(beforeEllipsis >= 0xd800 && beforeEllipsis <= 0xdbff, false, 'preview must not end with an unpaired high surrogate before ellipsis');
+  assert.equal(truncated.preview, 'a'.repeat(138) + '…');
 });

@@ -169,6 +169,106 @@ class WindowsLinkServiceUpgradeTests(unittest.TestCase):
             self.assertEqual(report.final_sha256, old_sha)
             self.assertTrue(report.rollback_error)
 
+    def test_rollback_does_not_accept_failed_candidate_stale_status_as_reconnect(self) -> None:
+        class RealStopController(upg.SimulatedServiceController):
+            """Models WindowsServiceController.stop_task(), which ends the task without rewriting link.status.json."""
+
+            def stop_task(self, task_name: str, timeout_s: float) -> None:
+                self.stop_count += 1
+                self.running = False
+
+            def start_task(self, task_name: str) -> None:
+                super().start_task(task_name)
+                if self.running and self._behavior().get("write_connected_on_start"):
+                    self.status_path.write_text(
+                        json.dumps({
+                            "state": "connected",
+                            "node": "online",
+                            "pid": self.pid,
+                            "updated_at": "2026-12-01T00:01:00Z",
+                        }),
+                        encoding="utf-8",
+                    )
+
+        with tempfile.TemporaryDirectory(prefix="win-link-stale-rb-") as tmp:
+            root = Path(tmp)
+            target = root / "bin" / "persona-link-service.exe"
+            candidate = root / "candidate.exe"
+            backup_dir = root / "backups"
+            status_path = root / "link.status.json"
+            target.parent.mkdir(parents=True)
+            old_bytes = upg.build_synthetic_pe(b"old-never-reconnects", subsystem=upg.PE_SUBSYSTEM_GUI)
+            cand_bytes = upg.build_synthetic_pe(b"cand-no-breakaway", subsystem=upg.PE_SUBSYSTEM_GUI)
+            target.write_bytes(old_bytes)
+            candidate.write_bytes(cand_bytes)
+            status_path.write_text(
+                json.dumps({"state": "connected", "node": "online", "pid": 1000, "updated_at": "2026-12-01T00:00:00Z"}),
+                encoding="utf-8",
+            )
+            old_sha = hashlib.sha256(old_bytes).hexdigest()
+            cand_sha = hashlib.sha256(cand_bytes).hexdigest()
+
+            sim = RealStopController(
+                target,
+                status_path,
+                {
+                    old_sha: {"never_reconnect": True},
+                    cand_sha: {
+                        "job_limit_flags": upg.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+                        "write_connected_on_start": True,
+                    },
+                },
+            )
+            report = upg.perform_upgrade(
+                target,
+                candidate,
+                backup_dir,
+                status_path,
+                sim,
+                allow_c_drive_backup=True,
+                stop_timeout_s=1.0,
+                start_timeout_s=1.0,
+                reconnect_timeout_s=0.5,
+                poll_interval_s=0.1,
+            )
+            self.assertEqual(report.outcome, "rollback_failed")
+            self.assertTrue(report.rollback_performed)
+            self.assertFalse(report.rollback_verified)
+            self.assertEqual(report.final_sha256, old_sha)
+            self.assertIn("reconnect", report.rollback_error.lower())
+
+            # When the restored binary genuinely reconnects with a new PID/timestamp, rollback still succeeds.
+            status_path.write_text(
+                json.dumps({"state": "connected", "node": "online", "pid": 1000, "updated_at": "2026-12-01T00:00:00Z"}),
+                encoding="utf-8",
+            )
+            sim_ok = RealStopController(
+                target,
+                status_path,
+                {
+                    old_sha: {"reconnect_after_polls": 1},
+                    cand_sha: {
+                        "job_limit_flags": upg.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+                        "write_connected_on_start": True,
+                    },
+                },
+            )
+            ok_report = upg.perform_upgrade(
+                target,
+                candidate,
+                root / "backups-ok",
+                status_path,
+                sim_ok,
+                allow_c_drive_backup=True,
+                stop_timeout_s=1.0,
+                start_timeout_s=1.0,
+                reconnect_timeout_s=1.0,
+                poll_interval_s=0.1,
+            )
+            self.assertEqual(ok_report.outcome, "rolled_back")
+            self.assertTrue(ok_report.rollback_verified)
+            self.assertEqual(ok_report.final_sha256, old_sha)
+
     def test_manual_rollback_from_journal_restores_verified_backup(self) -> None:
         with tempfile.TemporaryDirectory(prefix="win-link-journal-") as tmp:
             root = Path(tmp)

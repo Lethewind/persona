@@ -40,7 +40,7 @@ func TestPoolSessionTimeoutsRoleDefaultsAndKillSwitch(t *testing.T) {
 			t.Fatalf("PG timeouts = (idle=%q, lock=%q, statement=%q), want (%q, %q, %q)", gotIdle, gotLock, gotStatement, wantIdle, wantLock, wantStatement)
 		}
 	}
-	check(ctx, "30s", "15s", "30s")
+	check(ctx, "30s", "3s", "30s")
 	check(Background(ctx), "1min", "30s", "5min")
 	check(Control(ctx), "10s", "5s", "10s")
 
@@ -217,5 +217,18 @@ func TestPoolSessionTimeoutsTerminateLeakedTxAndRecover(t *testing.T) {
 	var recovered int
 	if err := d.QueryRow(ctx, `SELECT 42`).Scan(&recovered); err != nil || recovered != 42 {
 		t.Fatalf("pool did not recover after 25P03 termination: got=%d err=%v", recovered, err)
+	}
+}
+
+// TestForegroundDefaultLockTimeoutBelowFiveSeconds ensures the foreground pool's
+// Postgres lock_timeout stays strictly below extmgr's 5s Go RPC deadline so lock
+// contention returns SQLSTATE 55P03 cleanly rather than triggering client asyncClose.
+func TestForegroundDefaultLockTimeoutBelowFiveSeconds(t *testing.T) {
+	fg := defaultPoolSessionTimeouts(PoolForeground)
+	if fg.LockTimeout <= 0 || fg.LockTimeout >= 5*time.Second {
+		t.Fatalf("PoolForeground default LockTimeout = %s, want (0, 5s)", fg.LockTimeout)
+	}
+	if fg.LockTimeout != 3*time.Second {
+		t.Fatalf("PoolForeground default LockTimeout = %s, want 3s", fg.LockTimeout)
 	}
 }

@@ -34,9 +34,9 @@ registerHooks({
       return { url: new URL('./MeetingRoom.ets', context.parentURL).href, shortCircuit: true };
     if ((context.parentURL?.endsWith('/MeetingRoom.ets') || context.parentURL?.endsWith('/KnowledgeRecording.ets')) && specifier === './Wire')
       return { url: new URL('./Wire.ets', context.parentURL).href, shortCircuit: true };
-    if (context.parentURL?.endsWith('/KnowledgeRecording.ets') && specifier === '../platform/NativeRecording')
-      return { url: new URL('../platform/NativeRecording.ets', context.parentURL).href, shortCircuit: true };
-    if ((context.parentURL?.endsWith('/KnowledgeRecording.ets') || context.parentURL?.endsWith('/MeetingHubAudio.ets')) && (specifier === '../core/SupervisionFleet' || specifier === '../core/MeetingGuard'))
+    if (context.parentURL?.endsWith('/KnowledgeRecording.ets') && ['../platform/NativeRecording', '../platform/WidgetRecordingClock'].includes(specifier))
+      return { url: new URL(specifier + '.ets', context.parentURL).href, shortCircuit: true };
+    if ((context.parentURL?.endsWith('/KnowledgeRecording.ets') || context.parentURL?.endsWith('/MeetingHubAudio.ets')) && (specifier === '../core/SupervisionFleet' || specifier === '../core/MeetingGuard' || specifier === '../core/VoiceAudioResilience'))
       return { url: new URL(specifier + '.ts', context.parentURL).href, shortCircuit: true };
     if (context.parentURL?.endsWith('/KnowledgeRecording.ets') && specifier === '../core/MeetingTapes')
       return { url: new URL('../core/MeetingTapes.ts', context.parentURL).href, shortCircuit: true };
@@ -64,6 +64,7 @@ registerHooks({
   }
 });
 
+const { widgetRecordingClock } = await import('../entry/src/main/ets/platform/WidgetRecordingClock.ets');
 const { KnowledgeRecording } = await import('../entry/src/main/ets/models/KnowledgeRecording.ets');
 
 function clone(value) { return structuredClone(value); }
@@ -175,9 +176,12 @@ async function opened(options = {}) {
 
 async function startAndStop(model) {
   assert.equal(await model.start(), true);
-  const id = model.entry.id;
+  const { id, profileId, managerId, startedAt } = model.entry;
   assert.equal(model.captureState, 'recording');
+  assert.equal(widgetRecordingClock.startFor(profileId, managerId), Date.parse(startedAt));
+  assert.equal(widgetRecordingClock.startFor(profileId, 'another-manager'), 0);
   assert.equal(await model.stop(), true);
+  assert.equal(widgetRecordingClock.startFor(profileId, managerId), 0);
   assert.equal(model.captureState, 'stopped');
   return id;
 }

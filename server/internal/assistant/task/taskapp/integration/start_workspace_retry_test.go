@@ -299,6 +299,7 @@ func TestWorkspaceBaseDirOccupancyWarningAndSupervisionDetail(t *testing.T) {
 		Modules: []modapi.Module{},
 		Logf:    t.Logf,
 	})
+	defer s.Close()
 
 	// 1. Dispatch Task A directly in <home>/workspace: verify advisory warning.
 	planOutA, err := runToolJSON(t, s, "conv1", "task_plan", map[string]any{
@@ -577,6 +578,7 @@ func TestFailedStartRetryNeverAttachesClosedTodoSession(t *testing.T) {
 		Modules: []modapi.Module{},
 		Logf:    t.Logf,
 	})
+	defer s.Close()
 
 	// Retry 1: start fails -> must leave 0 agents on Todo B (never attach closedSessID).
 	code, body := resumeHTTPJSON(t, s, http.MethodPost, "/api/v1/todos/"+todoBID+"/retry", map[string]any{})

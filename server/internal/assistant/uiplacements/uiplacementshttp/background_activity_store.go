@@ -38,17 +38,13 @@ func NewStoreBackgroundActivityBridge(store func() Store, afterChange func(conte
 		if store == nil || store() == nil {
 			return errors.New("no settings store for background activity")
 		}
-		if _, err := store().UpdateSetting(ctx, backgroundActivityProfileKey, func(current json.RawMessage) (json.RawMessage, error) {
-			return mergeBackgroundActivityFold(current, folded)
-		}); err != nil {
-			return err
-		}
-		if afterChange != nil {
-			afterChange(ctx)
-		}
-		return nil
+		_, err := store().UpdateSetting(ctx, backgroundActivityProfileKey, func(current json.RawMessage) (json.RawMessage, error) {
+			next, err := mergeBackgroundActivityFold(current, folded)
+			return next, err
+		})
+		return err
 	}
-	return NewBackgroundActivityBridge(read, write)
+	return &BackgroundActivityBridge{read: read, write: write, profileRow: true, afterChange: afterChange}
 }
 
 // mergeBackgroundActivityFold returns the profile JSON with main_background_folded set to folded. A missing, null or

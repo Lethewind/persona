@@ -55,6 +55,9 @@ func (c *Component) Fork(ctx context.Context, machine, session string, in assist
 	if mid == "" || sid == "" {
 		return out, apiErrorf(http.StatusBadRequest, "invalid_request", "machine and session are required")
 	}
+	if _, forkable := c.host.Forks(ctx, mid, sid); !forkable { // the owner's own feature: no private-chat visitor's session
+		return out, apiErrorf(http.StatusConflict, "visitor_session", "this session is a private-chat visitor's (or whose it is cannot be told yet), so it cannot be forked")
+	}
 	if in.Turn < 0 {
 		return out, apiErrorf(http.StatusBadRequest, "invalid_request", "turn must be positive")
 	}

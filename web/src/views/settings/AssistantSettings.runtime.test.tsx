@@ -14,7 +14,14 @@ vi.mock("../../lib/managers", () => ({
 }));
 vi.mock("../assistant/Persona", () => ({ usePersona: () => ({ name: "Persona" }), PersonaAvatar: () => null }));
 vi.mock("./Skills", () => ({ SkillsGroup: () => null }));
-vi.mock("../../lib/store", () => ({ useStore: () => [], refreshAssistant: vi.fn(), onHubEvent: () => () => {} }));
+const machineScope = vi.hoisted(() => ({ machines: [] as { id: string; name: string; online: boolean }[] }));
+vi.mock("../../lib/store", () => ({
+  useStore: (select: (state: Record<string, unknown>) => unknown) => select(new Proxy({}, {
+    get: (_target, key) => key === "machines" ? machineScope.machines : [],
+  })),
+  refreshAssistant: vi.fn(),
+  onHubEvent: () => () => {},
+}));
 import { initI18n } from "../../i18n";
 import { resetManagerChoice, setRosterDefault } from "../../lib/manager-choice";
 import { AssistantSettings } from "./AssistantSettings";
@@ -24,6 +31,8 @@ let root: Root;
 let host: HTMLDivElement;
 /** What `GET /assistant?view=main-runtime` answers: a report, or a failure (an older hub without the view). */
 let execution: (() => Response) | undefined;
+let assistant: { manager: string; notes: string; machine_id: string; main: string; main_machine_id: string };
+let writes: { body: { machine_id?: string }; manager: string }[];
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { "Content-Type": "application/json" } });
 const flush = async () => { for (let i = 0; i < 8; i++) await act(async () => { await Promise.resolve(); }); };
 const place = () => host.querySelector("[data-main-runtime-place]");
@@ -35,10 +44,19 @@ beforeEach(async () => {
   resetManagerChoice(); setRosterDefault("assistant");
   host = document.createElement("div"); document.body.append(host); root = createRoot(host);
   execution = undefined;
-  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+  assistant = { manager: "assistant", notes: "", machine_id: "server", main: "main-1", main_machine_id: "server" };
+  writes = [];
+  machineScope.machines = [];
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input).split("/api/v1")[1];
+    if (url === "/assistant" && init?.method === "PUT") {
+      const body = JSON.parse(String(init.body)) as { machine_id?: string };
+      writes.push({ body, manager: new Headers(init.headers).get("X-Persona-Manager") ?? "" });
+      if (body.machine_id) assistant = { ...assistant, machine_id: body.machine_id, main_machine_id: body.machine_id };
+      return json(assistant);
+    }
     if (url === "/assistant?view=main-runtime") return execution ? execution() : json({ error: "not found" }, 404);
-    if (url === "/assistant") return json({ manager: "assistant", notes: "", machine_id: "server", main: "main-1", main_machine_id: "server" });
+    if (url === "/assistant") return json(assistant);
     if (url === "/assistant/tasks") return json({ tasks: [] });
     if (url === "/assistant/memory?view=cards") return json({ files: [] });
     throw new Error(`Unexpected path: ${url}`);
@@ -81,5 +99,27 @@ describe("Settings › Assistant › Runs on (audit item 80)", () => {
     await render();
     expect(place()).toBeNull();
     expect(tool()).toBeNull();
+  });
+
+  it("changes the default computer through the shared scoped picker", async () => {
+    machineScope.machines = [
+      { id: "server", name: "Home Server", online: true },
+      { id: "laptop", name: "Laptop", online: false },
+    ];
+    await render();
+    const select = host.querySelector<HTMLSelectElement>('[data-settings-row="runs-on-machine"] select')!;
+    expect(select.value).toBe("server");
+    const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!;
+    await act(async () => {
+      setter.call(select, "laptop");
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+      await Promise.resolve();
+    });
+    await flush();
+
+    expect(writes).toEqual([{ body: { machine_id: "laptop" }, manager: "assistant" }]);
+    expect(select.value).toBe("laptop");
+    expect(host.textContent).toContain("Runs on Laptop");
+    expect(host.textContent).toContain("Offline");
   });
 });

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -338,5 +339,114 @@ func TestGuardedPoolRoleSuffixOnConfiguredName(t *testing.T) {
 	}
 	if name != AppManager+"-custom:bg" {
 		t.Fatalf("application_name = %q", name)
+	}
+}
+
+func TestAbnormalCooldownProgression(t *testing.T) {
+	want := []time.Duration{
+		0,
+		100 * time.Millisecond,
+		200 * time.Millisecond,
+		400 * time.Millisecond,
+		800 * time.Millisecond,
+		1600 * time.Millisecond,
+		2000 * time.Millisecond,
+		2000 * time.Millisecond,
+	}
+	for streak, expected := range want {
+		if got := abnormalCooldownFor(streak); got != expected {
+			t.Fatalf("abnormalCooldownFor(%d) = %s, want %s", streak, got, expected)
+		}
+	}
+}
+
+// TestGuardedPoolAbnormalDestroyThrottleBoundsServerBackends verifies that
+// connectPool configures MaxConnIdleTime=5m and that repeated slow queries
+// cancelled by short Go context timeouts do not multiply server-side Postgres
+// backends beyond a tight bound above MaxConns, while normal traffic recovers
+// cleanly once the stall ends.
+func TestGuardedPoolAbnormalDestroyThrottleBoundsServerBackends(t *testing.T) {
+	url := os.Getenv("PERSONA_TEST_DATABASE_URL")
+	if url == "" {
+		t.Skip("PERSONA_TEST_DATABASE_URL not set")
+	}
+	sep := "?"
+	if strings.Contains(url, "?") {
+		sep = "&"
+	}
+	appPrefix := fmt.Sprintf("persona-throttle-%d", time.Now().UnixNano())
+	const maxConns = 3
+	d, err := Attach(t.Context(), url+sep+"application_name="+appPrefix, ManagerSet,
+		WithPoolRole(PoolForeground), WithMaxConns(maxConns),
+		WithRolePool(PoolControl, 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+
+	if got := d.pool.Config().MaxConnIdleTime; got != 5*time.Minute {
+		t.Fatalf("MaxConnIdleTime = %s, want 5m", got)
+	}
+
+	fgApp := appPrefix + ":fg"
+	stopPoll := make(chan struct{})
+	var peakBackends atomic.Int32
+	var pollWG sync.WaitGroup
+	pollWG.Go(func() {
+		ticker := time.NewTicker(20 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			var count int32
+			qctx, qcancel := context.WithTimeout(context.Background(), time.Second)
+			err := d.QueryRow(Control(qctx), `SELECT count(*)::int FROM pg_stat_activity WHERE datname = current_database() AND application_name = $1`, fgApp).Scan(&count)
+			qcancel()
+			if err == nil {
+				for {
+					prev := peakBackends.Load()
+					if count <= prev || peakBackends.CompareAndSwap(prev, count) {
+						break
+					}
+				}
+			}
+			select {
+			case <-stopPoll:
+				return
+			case <-ticker.C:
+			}
+		}
+	})
+
+	// Drive 24 slow-query cancellations with short Go ctx deadlines across 6 concurrent
+	// workers. Without teardown slot cooldown and dial throttling, each wave of asyncClose
+	// would multiply active Postgres backends to several times MaxConns.
+	var burstWG sync.WaitGroup
+	for range 6 {
+		burstWG.Go(func() {
+			for range 4 {
+				qctx, qcancel := context.WithTimeout(t.Context(), 80*time.Millisecond)
+				var ignored any
+				_ = d.QueryRow(qctx, `SELECT pg_sleep(1.5)`).Scan(&ignored)
+				qcancel()
+			}
+		})
+	}
+	burstWG.Wait()
+	close(stopPoll)
+	pollWG.Wait()
+
+	stats := d.PoolStats()
+	if stats.AbnormalDestroyTotal == 0 {
+		t.Fatalf("expected abnormal destroys during short-ctx slow-query burst, got stats=%+v", stats)
+	}
+	if peak := peakBackends.Load(); peak > maxConns+2 {
+		t.Fatalf("peak server backends for %s = %d (maxConns=%d), expected throttling to prevent backend multiplication", fgApp, peak, maxConns)
+	}
+
+	// Normal recovery must succeed cleanly once the burst ends.
+	recoverCtx, recoverCancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer recoverCancel()
+	var answer int
+	if err := d.QueryRow(recoverCtx, `SELECT 42`).Scan(&answer); err != nil || answer != 42 {
+		t.Fatalf("pool failed to recover after abnormal-destroy burst: answer=%d err=%v", answer, err)
 	}
 }

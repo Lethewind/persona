@@ -1048,7 +1048,7 @@ conversation the item was handed to ("Item actions", Hand to AI), rejecting othe
 - A recap-only call with neither `kind` nor `follow` creates no suggestion. When the matter was already waiting on the other side or its Agent is still working, ending the turn with only that update returns `handling.state` to `waiting` or `agent`, respectively.
 - `title` names the matter (one line, clipped to 40 characters) and `summary` says where it stands and who is waited on for what (one line, clipped to 80); either may accompany a suggestion or a recap-only call. A non-blank accepted value sets `title_by=assistant`; blank values leave the item unchanged. Only chat events (a grouped event or a built-in chat) accept `title`, and only when they have no mail, document or company-feed block; a grouped event may still carry its connector block. Connector threads (including PRs / issues and iMessage), mail, documents and company-feed posts keep their own title: the tool ignores `title`, says why, and still writes `summary`.
 - A semantically new submission increments `suggestion.version` and invalidates the old suggestion; an equivalent waiting reply reuses it ("Reply-suggestion recovery" above). Producing a suggestion sets `handling.state = done`. Chain records "Manager suggests a reply / an Agent / advice awaiting your decision" (`handling`, linked to the handling chat); conclusions record `concluded`.
-- A mail reply suggestion keeps its exact reply target internally. Opening mail marks it seen, and a later collection can reduce a thread to an older unread UID. Confirmation checks the bound target under the collection lock and returns `409 mail_reply_target_changed` if the target changed (#5471). The same check refuses a pre-upgrade mail suggestion whose target is unknown. An FYI conclusion remains open when its mail is read elsewhere. The item becomes `read` and only **Got it** files it.
+- A mail reply suggestion keeps its exact reply target internally. Marking a mail seen (explicitly, in another mail client, or via an older Persona client) lets a later collection reduce a thread to an older unread UID. Confirmation checks the bound target under the collection lock and returns `409 mail_reply_target_changed` if the target changed (#5471). The same check refuses a pre-upgrade mail suggestion whose target is unknown. An FYI conclusion remains open when its mail is read elsewhere. The item becomes `read` and only **Got it** files it.
 - A non-mail reply suggestion is bound to the source position and reply destination it answered. The listed suggestion has optional `target_stale: true` when that binding no longer matches the item. It still carries the original text and version for review. The binding itself stays private. Confirmation rechecks it at send time (#19564).
 - Old `inbox_draft` (reply only) remains supported, equivalent to `kind: reply`, for chats started before the tool list changed.
 - `item` (an item id) is needed from a conversation the item was handed to (`assistant/inbox_handoff.go`); from the item's own handling chat it changes nothing. A tool error refuses an unknown item,
@@ -1499,6 +1499,11 @@ serves: everyone reading the Inbox on the Assistant side; it adds no setting and
 - **Undo**: the rows leave at once and the toast's Undo reopens what moved; a failure puts them back ("Mark All as Done").
 - **Look**: the section's own words and a small chevron (iOS `Theme.Icon.pullDown`, the web's `chevron`) at the right of the
   group's title, its target 44 pt tall on iOS; the words stay whole and a long group title gives way.
+- **iOS asks in a dialog (#36577)**: the title holds a plain button, and its two choices come up in the page's dialog, the
+  same kind as Clean up all's confirmation (the action's words as its title, the two choices, Cancel; under the title "You
+  can undo it afterward.", with a filter or a search on what the list shows now first). On an iPhone a list title holding a
+  `Menu` is drawn as floating over the top scroll edge's film, and after its batch the film stayed over the page
+  (docs/lessons/ios.md). The web and Android keep their pull-downs.
 - **Android (#10425)**: every text size uses `JTextButton` and an anchored `JMenu` with `PersonaIcons.expand`. Above 1×,
   `JMenu(multilineActions = true)` keeps the full choice and its scope subtitle readable instead of ellipsizing them.
   Both choices use the existing versioned `markAll` bulk-Done path and `bulkScope`; the FYI section header's separate
@@ -1525,8 +1530,12 @@ serves: everyone reading the Inbox on the Assistant side; it adds no setting and
   a connector's row shows its thread's picture (`connector.avatar_url`; iOS `ChatAvatar`, Android `JAvatar` through `rememberLarkAvatar` at the avatar's actual dp size times display density; #10923, #10932, `docs/protocol/protocol.md` ("Avatars (#10923)")), the initial while it loads, without one or when it fails. Android keeps the item's manager on deferred reads and cache keys, and does not request a loaded picture again on scroll-back;
   with summary, second line ✦ summary, third small "sender: content" (secondary gray, not tertiary); before triage, just "sender: content." Count badge (normally gray fill, primary-color fill for mentions).
   Separator starts at text column (16 + 40 + 12). Lark avatar palette avoids red / orange that imply Needs you. Full left swipe = done. More contains Clean up all (see "Clean up all" above).
-  A list that empties (Clear All, the last row done) is swapped for a new one, unanimated: on an iPhone the top scroll edge's film from
-  a title stuck before the clear stayed over the empty page, and the film belongs to the list (docs/lessons/ios.md).
+  A list that empties (Clear All, the last row done) or that a batch files rows from (a group title's choice, a section's own
+  button, Merge / Add to To-Dos / Mark as Done on a selection, Clean up all; #36577) is swapped for a new one, unanimated: on an
+  iPhone the top scroll edge's film from a title stuck before the batch stayed over the page, rows or not, and the film belongs
+  to the list (docs/lessons/ios.md). The cleared rows leave without sliding out. The new list opens at its top, or, after a
+  group's batch from a scrolled list, with the next group's title at the top (at its top when there is none: the section's
+  last group, or one group left, which shows no titles). Undo only brings rows back and keeps the list.
 - **Waiting Agents also appear under Needs you**: pending questions, plans, permissions, terminal prompts, including assistant `ask_user`, excluding muted Agents, sort first
   (`InboxAgentRow`: rounded square like Machines session rows, request-type icon on light red fill; Agent title, question second line,
   red "Claude is asking / Plan needs approval" + machine third line. No type chip after the title, which gets full width). Tap opens the Agent chat (assistant in Chats tab). Combined only in the App,

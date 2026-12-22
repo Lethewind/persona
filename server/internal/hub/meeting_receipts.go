@@ -11,15 +11,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/db"
 )
 
-// The meeting conversation's sends keep operation receipts (docs/assistant/meeting-minutes.md "Flags and
-// compatibility": "Retries"): Just me and the follow-up derive theirs from the body's id, as Lark sends derive theirs
-// from client_id (reply_receipts.go). The digest covers the recording (the path) and the whole body; the result is
-// the manager's response, which holds no text of the message. A follow-up's call that a restart left unknown runs
-// again (rerunClientOp): its creation record and followup-<id> make nothing twice.
+// Just me and the follow-up derive operation receipts from the body's id; the digest covers the recording path and
+// whole body, and an unknown follow-up is reclaimed after restart (docs/assistant/meeting-minutes.md "Retries").
 
 const (
 	meetingJustMeOp   = "meeting_just_me"
@@ -28,12 +26,11 @@ const (
 
 // meetingReceiptRoutes are the relayed routes with a receipt, and the receipt's kind.
 var meetingReceiptRoutes = map[string]string{
-	"POST /api/v1/recordings/{id}/just-me":  meetingJustMeOp,
-	"POST /api/v1/recordings/{id}/followup": meetingFollowupOp,
+	assistantwire.RecordingJustMeRoute:   meetingJustMeOp,
+	assistantwire.RecordingFollowupRoute: meetingFollowupOp,
 }
 
-// withBodyIDReceipt gives a route whose body names its call by id (a UUID) a receipt in client_ops, under an operation
-// id derived from kind and that id. A body without one goes on as it is (the manager answers it 400).
+// withBodyIDReceipt receipts a body-named UUID call; a body without one passes through for the manager to reject.
 func (h *Hub) withBodyIDReceipt(kind string, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if h.store == nil {
@@ -67,8 +64,7 @@ type clientOpRerunner interface {
 	ReclaimClientOp(ctx context.Context, id string) (bool, error)
 }
 
-// rerunClientOp takes back a follow-up's operation a restart left unknown, so its call runs again (its creation record
-// and followup-<id> make nothing twice); false for any other, or when another call took it first.
+// rerunClientOp reclaims an unknown follow-up after restart; its creation record and followup-<id> prevent duplicates.
 func (h *Hub) rerunClientOp(op *db.ClientOp) bool {
 	if op.Kind != meetingFollowupOp || op.State != "unknown" {
 		return false

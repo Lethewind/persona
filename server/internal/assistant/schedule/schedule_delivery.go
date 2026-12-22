@@ -7,13 +7,17 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/nwverse/persona/server/internal/assistant/scheduledrun"
+	"github.com/nwverse/persona/server/internal/assistant/schedulewatch"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/channel"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/prompts"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// TaskDelivery names an optional channel thread where a scheduled task's finished result is posted
-// instead of the owner's private DM mirror, so replies in that thread continue the task's execution conversation.
+// TaskDelivery sends a scheduled result to a group instead of the owner's DM.
+// Without a thread ID each run starts a new card in the group.
 type TaskDelivery = assistantwire.TaskDelivery
 
 func cloneTaskDelivery(d *TaskDelivery) *TaskDelivery {
@@ -29,7 +33,7 @@ func validDeliveryToken(s string) bool {
 }
 
 // cleanTaskDelivery validates and normalizes an optional delivery anchor.
-// A nil or all-empty anchor clears delivery; otherwise channel must be "feishu" with non-empty chat_id and thread_id.
+// A nil or all-empty anchor clears delivery. A chat ID selects the group and a thread ID selects a topic in it.
 func cleanTaskDelivery(d *TaskDelivery) (*TaskDelivery, error) {
 	if d == nil {
 		return nil, nil
@@ -40,7 +44,7 @@ func cleanTaskDelivery(d *TaskDelivery) (*TaskDelivery, error) {
 	if ch == "" && chat == "" && thread == "" {
 		return nil, nil
 	}
-	if ch != channel.Feishu || !validDeliveryToken(chat) || !validDeliveryToken(thread) {
+	if ch != channel.Feishu || !validDeliveryToken(chat) || thread != "" && !validDeliveryToken(thread) {
 		return nil, i18n.Err("assistant-schedule.bad_delivery")
 	}
 	return &TaskDelivery{
@@ -76,17 +80,33 @@ func deliveryIn(raw map[string]json.RawMessage) (d *TaskDelivery, has bool, err 
 	return deliveryRaw(v)
 }
 
-func IsFeishuThreadDelivery(d *TaskDelivery) bool {
-	return d != nil && d.Channel == channel.Feishu && d.ChatID != "" && d.ThreadID != ""
+// IsFeishuDelivery reports whether the task has an explicit Feishu destination, with or without a thread.
+func IsFeishuDelivery(d *TaskDelivery) bool {
+	return d != nil && d.Channel == channel.Feishu && d.ChatID != ""
+}
+
+// DeliveryTurnFilter keeps app replies and merged owner input in the execution chat.
+// A scheduled run on an older node can have a plain opening prompt without source metadata.
+func DeliveryTurnFilter(d *TaskDelivery) func([]proto.Item) bool {
+	if !IsFeishuDelivery(d) || d.ThreadID != "" {
+		return nil
+	}
+	return func(items []proto.Item) bool {
+		if scheduledrun.HasNonRunUserInput(items, schedulewatch.IsToolResultMedia) || items[0].SupervisionUser {
+			return false
+		}
+		src := prompts.ItemSource(items[0])
+		return src == nil || !src.OwnerQuoted && (src.Kind == proto.SourcePatrol || src.Kind == proto.SourceFollowup)
+	}
 }
 
 // TaskDeliveryForConversation looks up the scheduled task that owns or just ran in machine/session,
-// returning its display label and optional thread delivery anchor.
-// Tasks without a delivery anchor still match only their own RunSessionID/RunMachineID (matching taskOfConversation).
+// returning its display label and optional group delivery.
+// Only delivery to an existing topic can match a source conversation. A group card belongs to a run.
 //
-// The owner's main conversation never receives a thread-delivery anchor: an anchor on a task sourced
+// The owner's main conversation never receives a group destination: an anchor on a task sourced
 // from the main chat must not reroute the main DM/Sync mirror (feishuMirror) or the briefing fallback
-// (briefDeliveryPort.SendFallback) into a group thread, nor bind that thread to the main session.
+// (briefDeliveryPort.SendFallback) into a group, nor bind a topic to the main session.
 // Enforcing this at the lookup source protects every caller. mayBeMainNow only reads host settings and
 // takes no schedule lock, so it runs before LockedSchedule (#25018, follow-up to #17139).
 func (c *Component) TaskDeliveryForConversation(ctx context.Context, machine, session string) (string, *TaskDelivery) {
@@ -107,10 +127,10 @@ func (c *Component) TaskDeliveryForConversation(ctx context.Context, machine, se
 		}
 	}
 	for _, t := range sc.Tasks {
-		if !IsFeishuThreadDelivery(t.Delivery) {
+		if !IsFeishuDelivery(t.Delivery) {
 			continue
 		}
-		if t.SessionID == session && (t.MachineID == "" || t.MachineID == machine) {
+		if t.Delivery.ThreadID != "" && t.SessionID == session && (t.MachineID == "" || t.MachineID == machine) {
 			return t.Label(), cloneTaskDelivery(t.Delivery)
 		}
 		if t.LastSessionID == session {

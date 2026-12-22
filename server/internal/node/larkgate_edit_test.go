@@ -12,9 +12,11 @@ import (
 	"testing"
 	"time"
 
+	larkgate "github.com/nwverse/persona/server/internal/node/larkgate"
+	"mvdan.cc/sh/v3/syntax"
+
 	"github.com/nwverse/persona/server/internal/hooks/hookwire"
 	"github.com/nwverse/persona/server/internal/proto"
-	"mvdan.cc/sh/v3/syntax"
 )
 
 // unwrapEditedHookCommand verifies that wrapped is the exact error-preserving
@@ -603,7 +605,7 @@ func TestLarkEditExecutionWordEscapesAndFailClosedQuoting(t *testing.T) {
 			`$"lark-cli" im +messages-send --text hi`,
 			`lark-c\li\`,
 		} {
-			if !shellCommandUnknown(cmd, false, 0) {
+			if !larkgate.ShellCommandUnknown(cmd, false, 0) {
 				t.Errorf("shellCommandUnknown(%q) = false, want true", cmd)
 			}
 		}

@@ -43,3 +43,24 @@ func TestProjectRoleHeadingMatchesKnowledgeMaps(t *testing.T) {
 		}
 	}
 }
+
+func TestProjectSharedChatScope(t *testing.T) {
+	for _, tc := range []struct{ language, heading, scope, people string }{
+		{"English", "# Related chats", "Ignore other projects", "People"},
+		{"日本語", "# 関連する会話", "別プロジェクトの話は除外", "関係者"},
+		{"", "# 相关会话", "忽略同群其他项目", "相关的人"},
+	} {
+		system := RenderKBProject(KBOwner{Language: tc.language})
+		input := RenderKBProjectInput(KBProjectInput{Language: tc.language, Name: "Atlas", Goal: "Ship maps", Chats: []KBProjectChat{{ID: "shared", Summary: "Atlas ships maps. Beacon tracks orders."}}})
+		for _, part := range []string{tc.heading, tc.scope, tc.people, "summary", "tags", "keywords"} {
+			if !strings.Contains(system, part) {
+				t.Errorf("%q scope missing %q", tc.language, part)
+			}
+		}
+		for _, part := range []string{"Atlas", "Ship maps", tc.heading, "Beacon tracks orders."} {
+			if !strings.Contains(input, part) {
+				t.Errorf("%q input missing %q", tc.language, part)
+			}
+		}
+	}
+}

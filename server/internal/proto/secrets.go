@@ -3,6 +3,7 @@ package proto
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"regexp"
 	"strings"
 	"sync"
@@ -83,6 +84,9 @@ func RedactArgs(input json.RawMessage) string {
 	dec.UseNumber()
 	var v any
 	if dec.Decode(&v) != nil {
+		return ""
+	}
+	if _, err := dec.Token(); err != io.EOF {
 		return ""
 	}
 	b, err := json.Marshal(redact(v))

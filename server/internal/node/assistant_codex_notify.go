@@ -131,6 +131,19 @@ func (c *codexConn) notification(method string, params json.RawMessage) {
 		return // a subagent's thread: its items are in the main rollout's events anyway
 	}
 	switch method {
+	case "turn/plan/updated":
+		c.mu.Lock()
+		applied := ev.ThreadID != "" && ev.ThreadID == c.threadID &&
+			codexChecklistTurn(ev.TurnID, c.turnID, c.endedTurnID) && c.checklist.update(params)
+		c.mu.Unlock()
+		if applied {
+			n.notifyCodex()
+		}
+	case "thread/reverted":
+		c.mu.Lock()
+		c.checklist = codexChecklist{}
+		c.mu.Unlock()
+		n.notifyCodex()
 	case "thread/settings/updated":
 		c.mu.Lock()
 		// An out-of-band policy change invalidates the thread acknowledgement.

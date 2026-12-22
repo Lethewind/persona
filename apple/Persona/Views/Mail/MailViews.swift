@@ -1,7 +1,10 @@
 import AuthenticationServices
+import CryptoKit
+import QuickLook
 import SwiftUI
 import WebKit
 import PersonaWire
+import UIKit
 
 extension APIClient {
     struct AccountsResponse: Decodable { var accounts: [MailAccount] }
@@ -14,6 +17,16 @@ extension APIClient {
     struct FlagsBody: Encodable { var mailbox: String; var seen: Bool?; var flagged: Bool? }
     func mailFlags(account: String, uid: UInt32, _ body: FlagsBody) async throws {
         try await post("/api/v1/mail/messages/\(account)/\(uid)/flags", body: body)
+    }
+    func mailAttachmentData(account: String, uid: UInt32, attachmentID: String, mailbox: String) async throws -> Data {
+        let encodedAccount = account.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? account
+        let encodedID = attachmentID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? attachmentID
+        return try await request(
+            "GET",
+            "/api/v1/mail/messages/\(encodedAccount)/\(uid)/attachments/\(encodedID)",
+            query: ["mailbox": mailbox],
+            timeout: 120
+        )
     }
     struct SendMail: Encodable {
         var accountID: String
@@ -109,94 +122,744 @@ extension APIClient {
 
 }
 
+/// Provider webmail and native Apple Mail deep-link derivation for mail items.
+nonisolated enum MailPlatformLink {
+    private static let messageIDAllowed: CharacterSet = {
+        var set = CharacterSet.alphanumerics
+        set.insert(charactersIn: ".-_~")
+        return set
+    }()
+
+    /// Builds an Apple Mail `message://%3C...%3E` deep link from an RFC 5322 Message-ID.
+    static func appleMailURL(messageID: String?) -> URL? {
+        guard var raw = messageID?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+        if raw.hasPrefix("<"), raw.hasSuffix(">"), raw.count >= 2 {
+            raw = String(raw.dropFirst().dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        guard !raw.isEmpty,
+              !raw.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7f }),
+              let encoded = raw.addingPercentEncoding(withAllowedCharacters: messageIDAllowed)
+        else { return nil }
+        return URL(string: "message://%3C\(encoded)%3E")
+    }
+
+    /// Validated credential-free http(s) URL for the message or its account's webmail.
+    static func webmailURL(message: MailMessage?, account: MailAccount?) -> URL? {
+        if let raw = message?.openURL, let url = safeWebURL(raw) { return url }
+        if let raw = account?.webURL, let url = safeWebURL(raw) { return url }
+        return nil
+    }
+
+    /// Whether `url` points directly to a specific message rather than a webmail home page.
+    static func isExactDeepLink(_ url: URL) -> Bool {
+        url.host?.lowercased() == "mail.google.com" && (url.fragment?.lowercased().contains("rfc822msgid") == true)
+    }
+
+    /// Human-readable provider name for a webmail URL.
+    static func providerName(for url: URL) -> String {
+        switch url.host?.lowercased() ?? "" {
+        case "mail.google.com":
+            return "Gmail"
+        case "mail.qq.com", "exmail.qq.com":
+            return String(localized: "QQ Mail")
+        case "mail.163.com", "mail.126.com", "mail.yeah.net", "vip.163.com", "vip.126.com", "www.188.com":
+            return String(localized: "NetEase Mail")
+        case "outlook.live.com", "outlook.office.com":
+            return "Outlook"
+        case "www.icloud.com", "icloud.com":
+            return "iCloud Mail"
+        case "mail.feishu.cn":
+            return String(localized: "Feishu Mail")
+        case "mail.larkoffice.com":
+            return String(localized: "Lark Mail")
+        case "mail.yahoo.com", "mail.yahoo.co.jp":
+            return "Yahoo Mail"
+        case "app.fastmail.com":
+            return "Fastmail"
+        case "mail.zoho.com", "mail.zoho.com.cn":
+            return "Zoho Mail"
+        case "mail.yandex.com":
+            return "Yandex Mail"
+        default:
+            return String(localized: "Webmail")
+        }
+    }
+
+    static func safeWebURL(_ raw: String) -> URL? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              !trimmed.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7f }),
+              let comps = URLComponents(string: trimmed),
+              let scheme = comps.scheme?.lowercased(),
+              scheme == "https" || scheme == "http",
+              let host = comps.host, !host.isEmpty,
+              comps.user == nil, comps.password == nil
+        else { return nil }
+        return comps.url
+    }
+}
+
+/// Sanitizes untrusted email HTML off the main actor and wraps it with a strict CSP + no-referrer policy.
+nonisolated enum MailHTMLSanitizer {
+    static let csp =
+        "default-src 'none'; img-src https: http: data: cid:; style-src 'unsafe-inline'; font-src https: http: data:; base-uri 'none'; form-action 'none'"
+
+    private static let pairedBannedTags = [
+        "script", "iframe", "frame", "frameset", "object", "embed", "applet",
+        "template", "foreignobject", "xmp", "noembed", "noframes", "plaintext",
+        "animate", "animatemotion", "animatetransform", "set", "discard",
+    ]
+    private static let voidOrControlBannedTags = [
+        "base", "meta", "link", "form", "script", "iframe", "frame", "frameset",
+        "object", "embed", "applet", "template", "foreignobject", "xmp", "noembed", "noframes",
+    ]
+
+    /// Strips active/dangerous tags, inline event handlers, and unsafe URL schemes across fixed-point passes.
+    static func sanitizeFragment(_ raw: String) -> String {
+        var html = raw
+        for _ in 0..<4 {
+            let before = html
+            for tag in pairedBannedTags {
+                html = html.replacingOccurrences(
+                    of: "<\(tag)\\b[^>]*>[\\s\\S]*?</\(tag)\\s*>",
+                    with: "",
+                    options: [.regularExpression, .caseInsensitive]
+                )
+            }
+            for tag in voidOrControlBannedTags {
+                html = html.replacingOccurrences(
+                    of: "</?\(tag)\\b[^>]*>",
+                    with: "",
+                    options: [.regularExpression, .caseInsensitive]
+                )
+            }
+            // Strip inline event handlers (on*=...) and dangerous form/frame attributes.
+            html = html.replacingOccurrences(
+                of: "\\s+(?:on[a-z0-9_-]*|srcdoc|formaction|action|ping|dynsrc|lowsrc)\\s*=\\s*(?:\"[^\"]*\"|'[^']*'|[^\\s>]+)",
+                with: "",
+                options: [.regularExpression, .caseInsensitive]
+            )
+            // Neutralize dangerous schemes inside href / src / xlink:href / poster / background.
+            html = html.replacingOccurrences(
+                of: "(\\s+(?:href|xlink:href|src|poster|background)\\s*=\\s*)(?:\"(?:\\s*(?:javascript|vbscript|file):[^\"]*|\\s*data:(?!image/(?:png|jpe?g|gif|webp|avif|bmp|x-icon|vnd\\.microsoft\\.icon))[^\"]*)\"|'(?:\\s*(?:javascript|vbscript|file):[^']*'|\\s*data:(?!image/(?:png|jpe?g|gif|webp|avif|bmp|x-icon|vnd\\.microsoft\\.icon))[^']*)'|(?:javascript|vbscript|file):[^\\s>]+)",
+                with: "",
+                options: [.regularExpression, .caseInsensitive]
+            )
+            // Remove @import and javascript:/file: CSS url() calls.
+            html = html.replacingOccurrences(
+                of: "@import\\b[^;\"']*(?:\"[^\"]*\"|'[^']*')?[^;]*(?:;|$)",
+                with: "",
+                options: [.regularExpression, .caseInsensitive]
+            )
+            html = html.replacingOccurrences(
+                of: "url\\(\\s*['\"]?\\s*(?:javascript|vbscript|file):[^)]*\\)",
+                with: "none",
+                options: [.regularExpression, .caseInsensitive]
+            )
+            if html == before { break }
+        }
+        return html
+    }
+
+    /// Validates link clicks inside rendered email HTML: credential-free http(s) or strict mailto:.
+    static func safeMailHref(_ url: URL) -> Bool {
+        let raw = url.absoluteString
+        guard !raw.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7f }) else { return false }
+        guard let scheme = url.scheme?.lowercased() else { return false }
+        if scheme == "https" || scheme == "http" {
+            return MailPlatformLink.safeWebURL(raw) != nil
+        }
+        if scheme == "mailto" {
+            guard let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
+                  comps.user == nil, comps.password == nil, comps.host == nil
+            else { return false }
+            let rest = String(raw.dropFirst("mailto:".count))
+            return !rest.isEmpty && !rest.hasPrefix("//")
+        }
+        return false
+    }
+
+    /// Wraps a sanitized HTML body in an isolated document with strict CSP and no-referrer.
+    static func document(from rawHTML: String) -> String {
+        let clean = sanitizeFragment(rawHTML)
+        return """
+        <!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="referrer" content="no-referrer"><meta http-equiv="Content-Security-Policy" content="\(csp)"><style>:root{color-scheme:light}html{background:Canvas;color:CanvasText}body{font:-apple-system-body;margin:0;padding:12px 14px;overflow-wrap:anywhere}img{max-width:100%;height:auto}table{max-width:100%}pre{white-space:pre-wrap}</style></head><body>\(clean)</body></html>
+        """
+    }
+}
+
+/// Reconciles an explicitly selected older UID against thread updates without jumping on new arrivals.
+nonisolated enum MailThreadSelection {
+    static func reconciledPinnedUID(_ pinned: UInt32?, summaryUID: UInt32, effectiveUIDs: [UInt32]) -> UInt32? {
+        guard let pinned, effectiveUIDs.contains(pinned), pinned != summaryUID else { return nil }
+        return pinned
+    }
+}
+
+/// Stable wrapper for rendering mail attachments without relying on `id: \.offset`.
+private struct MailAttachmentItem: Identifiable {
+    let id: String
+    let attachment: MailAttachment
+}
+
 struct MailDetailView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.openURL) private var openURL
     var summary: MailSummary
     var accounts: [MailAccount]
+    var threadUIDs: [UInt32] = []
+    var manager: String? = nil
+    var embedded: Bool = false
+
+    /// Explicit older UID selected via the thread switcher; nil follows `summary.uid` (the newest unread UID).
+    @State private var pinnedOlderUID: UInt32? = nil
+    @State private var scopedAccounts: [MailAccount] = []
     @State private var message: MailMessage?
+    @State private var sanitizedHTML: String?
     @State private var error: String?
+    @State private var markedSeenUIDs: Set<UInt32> = []
+    @State private var markingSeenUID: UInt32? = nil
+    @State private var markSeenError: String?
+    @State private var preferPlainText = false
     @State private var reply: ComposeDraft?
     @State private var askClaude = false
-    @State private var webHeight: CGFloat = 300
+    @State private var webHeight: CGFloat = 240
+    @State private var loadingAttachmentKey: String?
+    @State private var attachmentTask: Task<Void, Never>?
+    @State private var attachmentError: String?
+    @State private var previewAttachmentURL: URL?
+    @State private var copiedSubject = false
     /// Settings › Translation: the mail in the target language (shown instead of the original until Show Original).
     @State private var translation: MailTranslation?
     @State private var showOriginal = false
     @State private var translating = false
     @State private var translateError: String?
     @AppStorage(TranslationPrefs.targetKey) private var target = TranslationPrefs.defaultTarget
+
+    init(summary: MailSummary, accounts: [MailAccount], threadUIDs: [UInt32] = [], manager: String? = nil, embedded: Bool = false) {
+        self.summary = summary
+        self.accounts = accounts
+        self.threadUIDs = threadUIDs
+        self.manager = manager
+        self.embedded = embedded
+    }
+
     private var translated: MailTranslation? { showOriginal ? nil : translation }
+    private var effectiveUIDs: [UInt32] {
+        if threadUIDs.isEmpty { return [summary.uid] }
+        return threadUIDs.contains(summary.uid) ? threadUIDs : [summary.uid]
+    }
+    private var activeUID: UInt32 {
+        if let pinned = pinnedOlderUID, effectiveUIDs.contains(pinned) { return pinned }
+        return summary.uid
+    }
+    private var activeIndex: Int { effectiveUIDs.firstIndex(of: activeUID) ?? max(0, effectiveUIDs.count - 1) }
+    private var usesScopedManager: Bool { manager?.isEmpty == false }
+    private var effectiveAccounts: [MailAccount] { usesScopedManager ? scopedAccounts : accounts }
+    private var account: MailAccount? { effectiveAccounts.first(where: { $0.id == summary.accountID }) }
+    private var isSeen: Bool {
+        if markedSeenUIDs.contains(activeUID) { return true }
+        if let seen = message?.seen { return seen }
+        return activeUID == summary.uid ? summary.seen : true
+    }
+    private var activeSubject: String {
+        if let subject = message?.subject, !subject.isEmpty { return subject }
+        if activeUID == summary.uid, let subject = summary.subject, !subject.isEmpty { return subject }
+        return String(localized: "(No subject)")
+    }
+    private var activeFrom: MailAddress? { message?.from ?? (activeUID == summary.uid ? summary.from : nil) }
+    private var activeDate: Date? { message?.date ?? (activeUID == summary.uid ? summary.date : nil) }
+    private var webmailURL: URL? { MailPlatformLink.webmailURL(message: message, account: account) }
+    private var appleMailURL: URL? {
+        let messageID = message?.messageID ?? (activeUID == summary.uid ? summary.messageID : nil)
+        return MailPlatformLink.appleMailURL(messageID: messageID)
+    }
+    private var hasHTML: Bool { message?.html?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false }
+    private var hasPlainText: Bool { message?.text?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false }
+    private var attachmentItems: [MailAttachmentItem] {
+        (message?.attachments ?? []).enumerated().map { index, item in
+            let stable = item.id?.isEmpty == false ? item.id! : "\(index):\(item.filename ?? ""):\(item.size ?? 0)"
+            return MailAttachmentItem(id: stable, attachment: item)
+        }
+    }
+
+    private var activeSummary: MailSummary {
+        MailSummary(
+            accountID: summary.accountID,
+            mailbox: summary.mailbox,
+            uid: activeUID,
+            messageID: message?.messageID ?? summary.messageID,
+            subject: message?.subject ?? summary.subject,
+            from: activeFrom,
+            date: activeDate,
+            snippet: summary.snippet,
+            seen: isSeen
+        )
+    }
+
+    private func makeReplyDraft() -> ComposeDraft {
+        var draft = ComposeDraft.reply(to: activeSummary, message: message)
+        if let manager, !manager.isEmpty {
+            draft.manager = model.itemManager(manager)
+        }
+        draft.accounts = effectiveAccounts
+        return draft
+    }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: Theme.Space.l) {
-                Text(translated.flatMap { $0.subject.isEmpty ? nil : $0.subject } ?? (summary.subject?.isEmpty == false ? summary.subject! : String(localized: "(No subject)")))
-                    .font(Theme.Font.title)
-                HStack(alignment: .top, spacing: Theme.Space.m) {
-                    Monogram(name: summary.from?.display ?? "", fill: Theme.accent.opacity(0.15), ink: Theme.accent)
-                    VStack(alignment: .leading, spacing: Theme.Space.xxs) {
-                        Text(summary.from?.display ?? "").font(Theme.Font.secondaryStrong)
-                        Text(summary.from?.email ?? "").font(Theme.Font.label).foregroundStyle(.secondary)
-                        if let to = message?.to, !to.isEmpty {
-                            Text("To: \(Self.recipients(to))").font(Theme.Font.label).foregroundStyle(.secondary).lineLimit(2)
-                        }
-                    }
-                    Spacer()
-                    Text(summary.date.map { $0.formatted(date: .abbreviated, time: .shortened) } ?? "").font(Theme.Font.label).foregroundStyle(.secondary)
+        Group {
+            if embedded {
+                contentStack
+            } else {
+                ScrollView {
+                    contentStack
+                        .padding(Theme.Space.xl)
                 }
-                Divider()
-                translationBar
-                if let m = message {
-                    if let t = translated {
-                        Text(t.text).font(Theme.Font.body).lineHeight(.body).textSelection(.enabled).readingContent()
-                        if t.clipped == true {
-                            Text("This email is long, so only the beginning was translated. See the original for the full text.").font(Theme.Font.caption).foregroundStyle(.secondary)
-                        }
-                    } else if let text = m.text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        Text(text).font(Theme.Font.body).lineHeight(.body).textSelection(.enabled).readingContent()
-                    } else if let html = m.html, !html.isEmpty {
-                        HTMLView(html: html, height: $webHeight).frame(height: webHeight)
+                .pageToolbar {
+                    ToolbarItemGroup(placement: .bottomBar) {
+                        Button { askClaude = true } label: { Label("Ask Persona [Mail Views c931e0]", systemImage: Theme.Icon.ai) }
+                        Spacer()
+                        Button {
+                            reply = makeReplyDraft()
+                        } label: { ThemedIcon(Theme.Icon.reply) }
+                            .disabled(message == nil)
                     }
-                    if let atts = m.attachments, !atts.isEmpty {
-                        VStack(alignment: .leading, spacing: Theme.Space.sm) {
-                            ForEach(Array(atts.enumerated()), id: \.offset) { _, a in
-                                Label("\(a.filename ?? String(localized: "Attachment"))  \(Int64(a.size ?? 0).storageText)", systemImage: Theme.Icon.attachment)
-                                    .font(Theme.Font.caption)
+                }
+            }
+        }
+        .quickLookPreview($previewAttachmentURL)
+        .sheet(item: $reply) { d in ComposeView(draft: d, accounts: d.accounts ?? effectiveAccounts) }
+        .sheet(isPresented: $askClaude) {
+            NewChatPrefilled(prompt: String(localized: "Use mail_read to read the email (account_id: \(summary.accountID), mailbox: \(summary.mailbox), uid: \(activeUID), subject: \(activeSubject)), summarize the key points, and draft a suggested reply."))
+        }
+        .onChange(of: "\(summary.accountID)/\(summary.mailbox)/\(manager ?? "")") { _, _ in
+            pinnedOlderUID = nil
+        }
+        .onChange(of: effectiveUIDs) { _, updated in
+            pinnedOlderUID = MailThreadSelection.reconciledPinnedUID(
+                pinnedOlderUID,
+                summaryUID: summary.uid,
+                effectiveUIDs: updated
+            )
+        }
+        .onChange(of: summary.uid) { _, newUID in
+            pinnedOlderUID = MailThreadSelection.reconciledPinnedUID(
+                pinnedOlderUID,
+                summaryUID: newUID,
+                effectiveUIDs: effectiveUIDs
+            )
+        }
+        .onChange(of: target) { _, _ in
+            translating = false
+            translation = nil
+            translateError = nil
+            showOriginal = false
+        }
+        .onDisappear {
+            attachmentTask?.cancel()
+            attachmentTask = nil
+        }
+        .task(id: "\(summary.accountID)/\(summary.mailbox)/\(activeUID)/\(manager ?? "")/\(target)") {
+            await loadMessage()
+        }
+    }
+
+    @ViewBuilder private var contentStack: some View {
+        VStack(alignment: .leading, spacing: Theme.Space.l) {
+            if effectiveUIDs.count > 1 {
+                threadSwitcher
+            }
+            if !embedded {
+                Text(translated.flatMap { $0.subject.isEmpty ? nil : $0.subject } ?? activeSubject)
+                    .font(Theme.Font.title)
+            }
+            HStack(alignment: .top, spacing: Theme.Space.m) {
+                Monogram(name: activeFrom?.display ?? "", fill: Theme.accent.opacity(0.15), ink: Theme.accent)
+                VStack(alignment: .leading, spacing: Theme.Space.xxs) {
+                    Text(activeFrom?.display ?? "").font(Theme.Font.secondaryStrong)
+                    Text(activeFrom?.email ?? "").font(Theme.Font.label).foregroundStyle(.secondary)
+                    if let to = message?.to, !to.isEmpty {
+                        Text("To: \(Self.recipients(to))").font(Theme.Font.label).foregroundStyle(.secondary).lineLimit(2)
+                    }
+                    if let cc = message?.cc, !cc.isEmpty {
+                        Text("Cc: \(Self.recipients(cc))").font(Theme.Font.label).foregroundStyle(.secondary).lineLimit(2)
+                    }
+                }
+                Spacer()
+                Text(activeDate.map { $0.formatted(date: .abbreviated, time: .shortened) } ?? "").font(Theme.Font.label).foregroundStyle(.secondary)
+            }
+            actionStrip
+            if let markSeenError {
+                Label(markSeenError, systemImage: Theme.Icon.error)
+                    .font(Theme.Font.caption)
+                    .foregroundStyle(Theme.danger)
+            }
+            Divider()
+            translationBar
+            if let m = message {
+                if let t = translated {
+                    Text(t.text).font(Theme.Font.body).lineHeight(.body).textSelection(.enabled).readingContent()
+                    if t.clipped == true {
+                        Text("This email is long, so only the beginning was translated. See the original for the full text.").font(Theme.Font.caption).foregroundStyle(.secondary)
+                    }
+                } else if !preferPlainText, let document = sanitizedHTML {
+                    HTMLView(document: document, height: $webHeight)
+                        .frame(height: webHeight)
+                        .clipShape(.rect(cornerRadius: Theme.Radius.card))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: Theme.Radius.card)
+                                .stroke(Theme.Fill.well, lineWidth: 1)
+                        )
+                        .accessibilityIdentifier("mail.htmlBody")
+                } else if let text = m.text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Text(text)
+                        .font(Theme.Font.body)
+                        .lineHeight(.body)
+                        .textSelection(.enabled)
+                        .readingContent()
+                        .accessibilityIdentifier("mail.plainBody")
+                } else {
+                    Text("(No message body)")
+                        .font(Theme.Font.secondary)
+                        .foregroundStyle(.secondary)
+                }
+                if !attachmentItems.isEmpty {
+                    attachmentsSection
+                }
+            } else if let error {
+                Text(error).foregroundStyle(Theme.danger)
+            } else {
+                ProgressView().frame(maxWidth: .infinity).padding(Theme.Space.xxl)
+            }
+        }
+    }
+
+    private var threadSwitcher: some View {
+        HStack(spacing: Theme.Space.s) {
+            Button {
+                if activeIndex > 0 { pinnedOlderUID = effectiveUIDs[activeIndex - 1] }
+            } label: {
+                Label("Older", systemImage: Theme.Icon.back).font(Theme.Font.captionMedium).lineLimit(1)
+            }
+            .buttonStyle(.borderless)
+            .disabled(activeIndex <= 0)
+            .accessibilityIdentifier("mail.thread.prev")
+            Spacer(minLength: Theme.Space.xs)
+            Text("Message \(activeIndex + 1) of \(effectiveUIDs.count)")
+                .font(Theme.Font.captionMedium)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .accessibilityIdentifier("mail.thread.position")
+            Spacer(minLength: Theme.Space.xs)
+            Button {
+                if activeIndex + 1 < effectiveUIDs.count {
+                    let nextUID = effectiveUIDs[activeIndex + 1]
+                    pinnedOlderUID = nextUID == summary.uid ? nil : nextUID
+                }
+            } label: {
+                Label("Newer", systemImage: Theme.Icon.forward).font(Theme.Font.captionMedium).lineLimit(1)
+            }
+            .buttonStyle(.borderless)
+            .disabled(activeIndex + 1 >= effectiveUIDs.count)
+            .accessibilityIdentifier("mail.thread.next")
+        }
+        .padding(.horizontal, Theme.Space.m)
+        .padding(.vertical, Theme.Space.s)
+        .background(Theme.Fill.well, in: .rect(cornerRadius: Theme.Radius.control))
+    }
+
+    private var actionStrip: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: Theme.Space.s) {
+                openPlatformControl
+                if message != nil, !isSeen {
+                    let markingCurrent = markingSeenUID == activeUID
+                    Button {
+                        let targetUID = activeUID
+                        Task { await markAsRead(uid: targetUID) }
+                    } label: {
+                        HStack(spacing: Theme.Space.xs) {
+                            if markingCurrent {
+                                ProgressView().controlSize(.mini)
+                            } else {
+                                ThemedIcon(Theme.Icon.done)
+                            }
+                            Text("Mark as Read").lineLimit(1)
+                        }
+                        .font(Theme.Font.captionMedium)
+                        .padding(.horizontal, Theme.Space.m)
+                        .padding(.vertical, Theme.Space.xs)
+                        .background(Theme.Fill.well, in: .capsule)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(markingCurrent)
+                    .accessibilityIdentifier("mail.markRead")
+                }
+                if translated == nil, hasHTML, hasPlainText {
+                    Button {
+                        withAnimation(Theme.Motion.state) { preferPlainText.toggle() }
+                    } label: {
+                        Label(
+                            preferPlainText ? String(localized: "Rich View") : String(localized: "Plain Text"),
+                            systemImage: preferPlainText ? Theme.Icon.document : Theme.Icon.text
+                        )
+                        .font(Theme.Font.captionMedium)
+                        .lineLimit(1)
+                        .padding(.horizontal, Theme.Space.m)
+                        .padding(.vertical, Theme.Space.xs)
+                        .background(Theme.Fill.well, in: .capsule)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("mail.formatToggle")
+                }
+                if embedded, message != nil {
+                    Button {
+                        reply = makeReplyDraft()
+                    } label: {
+                        Label("Reply", systemImage: Theme.Icon.reply)
+                            .font(Theme.Font.captionMedium)
+                            .lineLimit(1)
+                            .padding(.horizontal, Theme.Space.m)
+                            .padding(.vertical, Theme.Space.xs)
+                            .background(Theme.Fill.well, in: .capsule)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("mail.inlineReply")
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var openPlatformControl: some View {
+        let web = webmailURL
+        let apple = appleMailURL
+        let subjectText = message?.subject?.trimmingCharacters(in: .whitespacesAndNewlines)
+            ?? summary.subject?.trimmingCharacters(in: .whitespacesAndNewlines)
+            ?? ""
+        let needsCopyHelper = web.map { !MailPlatformLink.isExactDeepLink($0) } ?? false
+        if web != nil || apple != nil {
+            Menu {
+                if let web {
+                    let provider = MailPlatformLink.providerName(for: web)
+                    Button {
+                        openURL(web)
+                    } label: {
+                        Label("Open in \(provider)", systemImage: Theme.Icon.openExternal)
+                    }
+                }
+                if let apple {
+                    Button {
+                        openURL(apple)
+                    } label: {
+                        Label("Open in Mail", systemImage: Theme.Icon.mail)
+                    }
+                }
+                if !subjectText.isEmpty, needsCopyHelper || web != nil {
+                    Divider()
+                    Button {
+                        copySubject(subjectText)
+                    } label: {
+                        Label(copiedSubject ? String(localized: "Subject Copied") : String(localized: "Copy Subject"), systemImage: Theme.Icon.copy)
+                    }
+                }
+            } label: {
+                let title: String = {
+                    if let web {
+                        let provider = MailPlatformLink.providerName(for: web)
+                        return String(localized: "Open in \(provider)")
+                    }
+                    return String(localized: "Open in Mail")
+                }()
+                Label(title, systemImage: Theme.Icon.openExternal)
+                    .font(Theme.Font.captionMedium)
+                    .lineLimit(1)
+                    .padding(.horizontal, Theme.Space.m)
+                    .padding(.vertical, Theme.Space.xs)
+                    .foregroundStyle(Theme.accent)
+                    .background(Theme.accent.opacity(0.12), in: .capsule)
+            }
+            .accessibilityIdentifier("mail.openPlatform")
+        }
+    }
+
+    private var attachmentsSection: some View {
+        VStack(alignment: .leading, spacing: Theme.Space.sm) {
+            ForEach(attachmentItems) { item in
+                let a = item.attachment
+                let name = a.filename?.isEmpty == false ? a.filename! : String(localized: "Attachment")
+                let sizeText = Int64(a.size ?? 0).storageText
+                if let attachmentID = a.id, !attachmentID.isEmpty {
+                    Button {
+                        let targetUID = activeUID
+                        attachmentTask?.cancel()
+                        attachmentTask = Task {
+                            await previewAttachment(uid: targetUID, id: attachmentID, filename: name, key: item.id)
+                        }
+                    } label: {
+                        HStack(spacing: Theme.Space.s) {
+                            ThemedIcon(Theme.Icon.attachment)
+                                .foregroundStyle(Theme.accent)
+                            Text(name)
+                                .font(Theme.Font.captionMedium)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            Spacer(minLength: Theme.Space.xs)
+                            if loadingAttachmentKey == item.id {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Text(sizeText)
+                                    .font(Theme.Font.label)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
                             }
                         }
-                        .card(padding: 12)
+                        .contentShape(.rect)
                     }
-                } else if let error {
-                    Text(error).foregroundStyle(Theme.danger)
+                    .buttonStyle(.plain)
+                    .disabled(loadingAttachmentKey != nil)
+                    .accessibilityIdentifier("mail.attachment.\(attachmentID)")
                 } else {
-                    ProgressView().frame(maxWidth: .infinity).padding(40)
+                    Label("\(name)  \(sizeText)", systemImage: Theme.Icon.attachment)
+                        .font(Theme.Font.caption)
                 }
             }
-            .padding(Theme.Space.xl)
-        }
-        .pageToolbar {
-            ToolbarItemGroup(placement: .bottomBar) {
-                Button { askClaude = true } label: { Label("Ask Persona [Mail Views c931e0]", systemImage: Theme.Icon.ai) }
-                Spacer()
-                Button {
-                    reply = ComposeDraft.reply(to: summary, message: message)
-                } label: { ThemedIcon(Theme.Icon.reply) }
-                    .disabled(message == nil)
+            if let attachmentError {
+                Label(attachmentError, systemImage: Theme.Icon.error)
+                    .font(Theme.Font.caption)
+                    .foregroundStyle(Theme.danger)
             }
         }
-        .sheet(item: $reply) { d in ComposeView(draft: d, accounts: accounts) }
-        .sheet(isPresented: $askClaude) {
-            NewChatPrefilled(prompt: String(localized: "Use mail_read to read the email (account_id: \(summary.accountID), mailbox: \(summary.mailbox), uid: \(summary.uid), subject: \(summary.subject ?? "")), summarize the key points, and draft a suggested reply."))
+        .card(padding: Theme.Space.m)
+    }
+
+    private func mailAPI() -> APIClient? {
+        if let manager, !manager.isEmpty {
+            return model.api?.manager(model.itemManager(manager))
         }
-        .task {
-            guard let api = model.api else { return }
-            do {
-                message = try await api.mailMessage(account: summary.accountID, uid: summary.uid, mailbox: summary.mailbox)
-                if let message { await translateIfNeeded(message) }
-                if !summary.seen { try? await api.mailFlags(account: summary.accountID, uid: summary.uid, .init(mailbox: summary.mailbox, seen: true)) }
-            } catch {
-                self.error = error.shown
+        return model.api
+    }
+
+    /// Reads the message strictly via BODY.PEEK without sending `seen: true` flags.
+    private func loadMessage() async {
+        guard let api = mailAPI() else { return }
+        let requestUID = activeUID
+        let requestAccount = summary.accountID
+        let requestMailbox = summary.mailbox
+        let requestSubject = summary.subject ?? ""
+        attachmentTask?.cancel()
+        attachmentTask = nil
+        loadingAttachmentKey = nil
+        previewAttachmentURL = nil
+        message = nil
+        sanitizedHTML = nil
+        error = nil
+        markSeenError = nil
+        attachmentError = nil
+        preferPlainText = false
+        copiedSubject = false
+        webHeight = 240
+        translation = nil
+        translateError = nil
+        translating = false
+        showOriginal = false
+        if usesScopedManager {
+            if let loadedAccounts = try? await api.mailAccounts(), !Task.isCancelled, activeUID == requestUID {
+                scopedAccounts = loadedAccounts
             }
         }
+        do {
+            let fetched = try await api.mailMessage(account: requestAccount, uid: requestUID, mailbox: requestMailbox)
+            guard !Task.isCancelled, activeUID == requestUID else { return }
+            message = fetched
+            if fetched.seen == true {
+                markedSeenUIDs.insert(requestUID)
+            } else if fetched.seen == false {
+                markedSeenUIDs.remove(requestUID)
+            }
+            let rawHTML = fetched.html
+            let rawText = fetched.text
+            let subjectForSample = fetched.subject ?? requestSubject
+            let needsLangSample = TranslationPrefs.translatesMail
+            let prepared = await Task.detached(priority: .userInitiated) { () -> (document: String?, sample: String?) in
+                let doc: String? = if let rawHTML, !rawHTML.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    MailHTMLSanitizer.document(from: rawHTML)
+                } else {
+                    nil
+                }
+                let sample: String? = needsLangSample ? MailText.languageSample(subject: subjectForSample, text: rawText, html: rawHTML) : nil
+                return (doc, sample)
+            }.value
+            guard !Task.isCancelled, activeUID == requestUID else { return }
+            sanitizedHTML = prepared.document
+            if let sample = prepared.sample {
+                await translateIfNeeded(uid: requestUID, sample: sample, api: api)
+            }
+        } catch {
+            guard !Task.isCancelled, activeUID == requestUID else { return }
+            self.error = error.shown
+        }
+    }
+
+    private func markAsRead(uid targetUID: UInt32) async {
+        guard markingSeenUID != targetUID, let api = mailAPI() else { return }
+        markingSeenUID = targetUID
+        if activeUID == targetUID { markSeenError = nil }
+        defer {
+            if markingSeenUID == targetUID { markingSeenUID = nil }
+        }
+        do {
+            try await api.mailFlags(account: summary.accountID, uid: targetUID, .init(mailbox: summary.mailbox, seen: true))
+            markedSeenUIDs.insert(targetUID)
+        } catch {
+            if activeUID == targetUID {
+                markSeenError = error.shown ?? String(localized: "Couldn't mark as read")
+            }
+        }
+    }
+
+    private func previewAttachment(uid targetUID: UInt32, id attachmentID: String, filename: String, key: String) async {
+        guard let api = mailAPI() else { return }
+        let accountID = summary.accountID
+        let mailbox = summary.mailbox
+        loadingAttachmentKey = key
+        attachmentError = nil
+        defer {
+            if loadingAttachmentKey == key { loadingAttachmentKey = nil }
+        }
+        do {
+            let data = try await api.mailAttachmentData(
+                account: accountID,
+                uid: targetUID,
+                attachmentID: attachmentID,
+                mailbox: mailbox
+            )
+            guard !Task.isCancelled, activeUID == targetUID else { return }
+            let cacheSeed = "\(accountID)/\(mailbox)/\(targetUID)/\(attachmentID)"
+            let localURL = try await Task.detached(priority: .userInitiated) {
+                let digest = SHA256.hash(data: Data(cacheSeed.utf8)).map { String(format: "%02x", $0) }.joined()
+                let folder = URL.temporaryDirectory.appending(path: "mail-att-\(digest)", directoryHint: .isDirectory)
+                let cleanName = filename
+                    .replacingOccurrences(of: "/", with: "_")
+                    .replacingOccurrences(of: ":", with: "_")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                let safeName = cleanName.isEmpty || cleanName == "." || cleanName == ".." ? "attachment" : cleanName
+                let file = folder.appending(path: safeName)
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                try data.write(to: file, options: .atomic)
+                return file
+            }.value
+            guard !Task.isCancelled, activeUID == targetUID else { return }
+            previewAttachmentURL = localURL
+        } catch {
+            guard !Task.isCancelled, activeUID == targetUID else { return }
+            attachmentError = error.shown ?? String(localized: "Couldn't open attachment")
+        }
+    }
+
+    private func copySubject(_ subject: String) {
+        UIPasteboard.general.string = subject
+        copiedSubject = true
+        model.toast = Toast(String(localized: "Subject copied"))
     }
 }
 
@@ -231,22 +894,36 @@ extension MailDetailView {
     }
 
     /// Settings › Translation is on for mail and this one is in another language: ask the hub.
-    func translateIfNeeded(_ m: MailMessage) async {
-        guard TranslationPrefs.translatesMail, translation == nil else { return }
-        let body = m.text?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? m.text! : MailText.stripped(m.html ?? "")
-        guard Translator.shared.isForeign((summary.subject ?? "") + "\n" + body, target: target) else { return }
+    func translateIfNeeded(uid requestUID: UInt32, sample: String, api: APIClient) async {
+        let requestTarget = target
+        guard TranslationPrefs.translatesMail, translation == nil, !sample.isEmpty else { return }
+        guard Translator.shared.isForeign(sample, target: requestTarget) else { return }
         translating = true
-        defer { translating = false }
+        defer {
+            if activeUID == requestUID, target == requestTarget {
+                translating = false
+            }
+        }
         do {
-            translation = try await Translator.shared.mail(account: summary.accountID, uid: summary.uid, mailbox: summary.mailbox, to: target)
+            let result = try await Translator.shared.mail(
+                account: summary.accountID,
+                uid: requestUID,
+                mailbox: summary.mailbox,
+                to: requestTarget,
+                api: api,
+                manager: manager
+            )
+            guard !Task.isCancelled, activeUID == requestUID, target == requestTarget else { return }
+            translation = result
             translateError = nil
         } catch {
+            guard !Task.isCancelled, activeUID == requestUID, target == requestTarget else { return }
             translateError = error.shown
         }
     }
 }
 
-/// A mail's HTML as rough text, enough to tell its language.
+/// A mail's HTML as rough text, bounded for off-main-actor language detection.
 nonisolated enum MailText {
     static func stripped(_ html: String) -> String {
         var s = html
@@ -255,6 +932,19 @@ nonisolated enum MailText {
         }
         s = s.replacingOccurrences(of: "<[^>]+>", with: " ", options: .regularExpression)
         return s.replacingOccurrences(of: "&nbsp;", with: " ")
+    }
+
+    /// Bounded sample (at most 1,500 chars) computed off the main actor for language detection.
+    static func languageSample(subject: String, text: String?, html: String?) -> String {
+        let body: String
+        if let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            body = String(text.prefix(1500))
+        } else if let html, !html.isEmpty {
+            body = String(stripped(String(html.prefix(16_000))).prefix(1500))
+        } else {
+            body = ""
+        }
+        return String((subject + "\n" + body).prefix(1500))
     }
 }
 
@@ -274,7 +964,8 @@ struct NewChatPrefilled: View {
 }
 
 struct HTMLView: UIViewRepresentable {
-    var html: String
+    /// Pre-sanitized HTML document (built off the main actor via `MailHTMLSanitizer.document(from:)`).
+    var document: String
     @Binding var height: CGFloat
 
     func makeCoordinator() -> Coordinator { Coordinator(height: $height) }
@@ -294,16 +985,10 @@ struct HTMLView: UIViewRepresentable {
     }
 
     func updateUIView(_ v: WKWebView, context: Context) {
-        let page = """
-        <html><head><meta name="viewport" content="width=device-width, initial-scale=1">
-        <style>body{font:-apple-system-body;margin:0;color:CanvasText;background:transparent;word-wrap:break-word}
-        img{max-width:100%;height:auto} table{max-width:100%}
-        @media (prefers-color-scheme: dark){body{color:#eee} a{color:#7ab}}</style></head><body>\(html)</body></html>
-        """
         context.coordinator.openURL = context.environment.openURL
-        if context.coordinator.loaded != html {
-            context.coordinator.loaded = html
-            v.loadHTMLString(page, baseURL: nil)
+        if context.coordinator.loaded != document {
+            context.coordinator.loaded = document
+            v.loadHTMLString(document, baseURL: nil)
         }
     }
 
@@ -315,17 +1000,35 @@ struct HTMLView: UIViewRepresentable {
         init(height: Binding<CGFloat>) { self.height = height }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-            webView.evaluateJavaScript("document.body.scrollHeight") { value, _ in
-                if let h = value as? CGFloat { Task { @MainActor in self.height.wrappedValue = h + 20 } }
+            webView.evaluateJavaScript("Math.max(document.body ? document.body.scrollHeight : 0, document.documentElement ? document.documentElement.scrollHeight : 0)") { value, _ in
+                guard let number = value as? NSNumber else { return }
+                let raw = CGFloat(number.doubleValue)
+                guard raw.isFinite else { return }
+                let measured = raw + 16
+                let overflows = measured > 20_000
+                let clamped = min(max(measured, 60), 20_000)
+                Task { @MainActor in
+                    webView.scrollView.isScrollEnabled = overflows
+                    if abs(self.height.wrappedValue - clamped) > 2 {
+                        self.height.wrappedValue = clamped
+                    }
+                }
             }
         }
 
         func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
-            if action.navigationType == .linkActivated, let url = action.request.url {
-                if let openURL { openURL(url) } else { await UIApplication.shared.open(url) }
+            if action.navigationType == .linkActivated {
+                if let url = action.request.url, MailHTMLSanitizer.safeMailHref(url) {
+                    if let openURL { openURL(url) } else { await UIApplication.shared.open(url) }
+                }
                 return .cancel
             }
-            return .allow
+            if action.navigationType == .other,
+               action.targetFrame?.isMainFrame == true,
+               action.request.url?.absoluteString == "about:blank" {
+                return .allow
+            }
+            return .cancel
         }
     }
 }

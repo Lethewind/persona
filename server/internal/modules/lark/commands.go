@@ -54,6 +54,15 @@ func parseBotCommand(text string) (cmd, rest string, ok bool) {
 	return strings.ToLower(t[:end]), strings.TrimFunc(t[end:], unicode.IsSpace), true
 }
 
+// newTaskWords recognizes the explicit task option without changing ordinary /new messages.
+func newTaskWords(rest string) (string, bool) {
+	fields := strings.Fields(rest)
+	if len(fields) == 0 || fields[0] != "--task" {
+		return rest, false
+	}
+	return strings.TrimSpace(rest[len("--task"):]), true
+}
+
 // botCommand runs a /command. Not handled, the message goes on with the text returned: as it is for a command it does
 // not know (it may be the agent's own, like /compact), without the command for "/new <message>". root and parent are
 // the message's thread root and the message it replies to: the commands that act on a conversation follow the target
@@ -85,6 +94,14 @@ func (s core) botCommand(ctx context.Context, f FeishuFeatures, messageID, text,
 		if !f.Main {
 			s.botNote(ctx, messageID, i18n.T(l, "assistant-feishu_cards.main_off"))
 			return true, ""
+		}
+		if words, task := newTaskWords(rest); task {
+			if words == "" {
+				s.setBotCurrent(botTarget{Kind: targetPersona, Task: true})
+				s.botNote(ctx, messageID, i18n.T(l, "assistant-feishu_cards.new_task_needs_text"))
+				return true, ""
+			}
+			return false, words
 		}
 		s.setBotCurrent(botTarget{Kind: targetPersona})
 		if rest == "" {

@@ -735,8 +735,12 @@ func TestUpdateUnrecognizedRowBlocksEvenNodeIdleReply(t *testing.T) {
 
 func TestStoppedSessionProjectionDoesNotHideWork(t *testing.T) {
 	s := proto.Session{SessionID: "s", Status: proto.StatusInterrupted, State: proto.StateUnknown}
+	if !uncertainUpdateRow(s) {
+		t.Fatal("an explicitly unknown projection is not evidence of a safe switch")
+	}
+	s.State = proto.StateOffline
 	if uncertainUpdateRow(s) {
-		t.Fatal("a known stopped session is not an unknown native status")
+		t.Fatal("a known stopped session should not block by itself")
 	}
 	s.Queued = []string{"new turn"}
 	if !uncertainUpdateRow(s) {

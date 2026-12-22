@@ -519,7 +519,7 @@ func directionBookHas(t *testing.T, s *Service, machine, session string) bool {
 func TestDirectionFilingAddsNoMCPToolAndSessionsChangeDoesNotFile(t *testing.T) {
 	e := directionFilingEnv(t, nil, taskWorkspaceID)
 	for _, tool := range append(e.s.Tools(context.Background()), e.s.AgentTools()...) {
-		if strings.Contains(tool.Name, "direction") && tool.Name != "direction_name" && tool.Name != "leader_progress" {
+		if strings.Contains(tool.Name, "direction") && tool.Name != "direction_name" && tool.Name != "direction_get" {
 			t.Fatalf("filing gained an MCP tool or prompt: %s", tool.Name)
 		}
 	}

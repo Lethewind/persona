@@ -80,7 +80,7 @@ func newScriptHub(t *testing.T, create func(ctx context.Context, ix proto.Intera
 			h.notified = append(h.notified, p)
 			h.mu.Unlock()
 			return notify()
-		case "direction.create", "direction.progress", "direction.file", assistantwire.MethodDirectionFiling, "conversation.quiet_send":
+		case "direction.create", "direction.progress", "direction.file", assistantwire.MethodDirectionFiling, "conversation.quiet_send", "conversation.daemon_alert":
 			h.mu.Lock()
 			h.directionCalls = append(h.directionCalls, scriptDirectionCall{method: method, params: params})
 			h.mu.Unlock()

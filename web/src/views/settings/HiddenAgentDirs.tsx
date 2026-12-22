@@ -106,7 +106,7 @@ export function HiddenAgentDirs() {
     }
   };
   if (!machines.length) return null;
-  return <Group title={t("hidden-agent-dirs.title")} footer={t("hidden-agent-dirs.footer")}>
+  return <Group title={t("hidden-agent-dirs.title")} anchor="agent-folders" footer={t("hidden-agent-dirs.footer")} collapsible>
     <Row label={t("hidden-agent-dirs.machine")}>
       <select aria-label={t("hidden-agent-dirs.machine")} value={machine} onChange={(e) => setMid(e.target.value)} disabled={busy} className={settingsInputClass}>
         {machines.map((m) => <option key={m.id} value={m.id}>{machineWithHub(m.id, machines)}</option>)}

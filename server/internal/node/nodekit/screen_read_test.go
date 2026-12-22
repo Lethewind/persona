@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/host"
 )
@@ -46,6 +47,15 @@ func TestInertControls(t *testing.T) {
 	} {
 		if got := InertControls(in, "<ESC>"); got != want {
 			t.Errorf("%q: %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestFinishedTerminalGracePeriod(t *testing.T) {
+	for v, want := range map[string]time.Duration{"": DefaultTerminalGrace, "45m": 45 * time.Minute, "off": 0, "0": 0, "nonsense": DefaultTerminalGrace, "-1s": DefaultTerminalGrace} {
+		d, err := TerminalGrace(v)
+		if d != want || (err != nil) != (v == "nonsense" || v == "-1s") {
+			t.Errorf("%q: grace = %s (%v), want %s", v, d, err, want)
 		}
 	}
 }

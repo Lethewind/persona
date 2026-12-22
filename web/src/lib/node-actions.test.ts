@@ -210,6 +210,8 @@ describe("launchableHere", () => {
 
   it("honors an explicit run_here: true even when the family descriptor is present", () => {
     expect(launchableHere({ name: "codex", agent: "codex", run_here: true, driver: codexDriver })).toBe(true);
+    expect(launchableHere({ name: "agy", agent: "agy", source: "agy", run_here: true, driver: BUILTIN_DRIVER_DESCRIPTORS.agy })).toBe(true);
+    expect(launchableHere({ name: "agy@work", agent: "agy", source: "agy_profile", driver: BUILTIN_DRIVER_DESCRIPTORS.agy })).toBe(false);
   });
 
   it("honors an explicit run_here: false over the family descriptor run_here=true", () => {

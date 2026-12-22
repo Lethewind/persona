@@ -39,14 +39,9 @@ func (n *Node) turnContext(id string, c contextAnswer) (block string, commit fun
 		c = n.assistantContext(id)
 	}
 	n.mu.Lock()
-	seen := n.ctxSent[id]
-	full := seen == nil
-	history := seen
-	if full && n.ctxOpenTodoIndex[id] != "" {
-		history = map[string]string{openTodoIndexKey: n.ctxOpenTodoIndex[id]}
-	}
+	seen, openIndex := n.ctxSent[id], n.ctxOpenTodoIndex[id]
 	n.mu.Unlock()
-	block, next := contextDeltaMode(history, full, c.Text)
+	block, next, _ := assistant.DeliveryBlock(seen, openIndex, c.Text)
 	snapshot := block != ""
 	st, _ := n.state.get(id)
 	if c.RecoveryID == "" || st.RecoveryPending != c.RecoveryID {
@@ -86,18 +81,7 @@ func (n *Node) turnContext(id string, c contextAnswer) (block string, commit fun
 			return
 		}
 		n.mu.Lock()
-		if n.ctxSent == nil {
-			n.ctxSent = map[string]map[string]string{}
-		}
-		n.ctxSent[id] = next
-		if index := next[openTodoIndexKey]; index != "" {
-			if n.ctxOpenTodoIndex == nil {
-				n.ctxOpenTodoIndex = map[string]string{}
-			}
-			n.ctxOpenTodoIndex[id] = index
-		} else {
-			delete(n.ctxOpenTodoIndex, id)
-		}
+		n.ctxSent, n.ctxOpenTodoIndex = assistant.CommitDelivery(n.ctxSent, n.ctxOpenTodoIndex, id, next)
 		n.mu.Unlock()
 	}
 }
@@ -280,14 +264,8 @@ var inlineIDs = map[string]func(string) string{
 	assistant.OpenTodoIndexKey: inlineTodo,
 }
 
-var rowIDs = assistant.RowIDMap()
-
 func contextDelta(seen map[string]string, snapshot string) (string, map[string]string) {
 	return assistant.ContextDelta(seen, snapshot)
-}
-
-func contextDeltaMode(seen map[string]string, full bool, snapshot string) (string, map[string]string) {
-	return assistant.ContextDeltaMode(seen, full, snapshot)
 }
 
 const (
@@ -301,6 +279,5 @@ const (
 	japaneseLeaderDecisionsSection = assistant.JapaneseLeaderDecisionsSection
 	quotaSection                   = assistant.QuotaSection
 	listMark                       = assistant.ListMark
-	openTodoIndexKey               = assistant.OpenTodoIndexKey
 	topicTrailerID                 = assistant.TopicTrailerID
 )

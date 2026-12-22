@@ -1,7 +1,7 @@
 import XCTest
 
-/// A group title's Mark All Seen (#10422, docs/assistant/inbox.md "Group titles"): on FYI's group titles a pull-down
-/// files the group's items or the whole section's, in one request with each item's version, and the toast's Undo brings
+/// A group title's Mark All Seen (#10422, docs/assistant/inbox.md "Group titles"): on FYI's group titles it asks in the
+/// page's dialog (#36577) and files the group's items or the whole section's, in one request with each item's version, and the toast's Undo brings
 /// them back. Against scripts/mock/mock_hub.py (PERSONA_MOCK_HUB), which keeps the requests at /mock/inbox_bulk.
 /// `MOCK_INBOX_EXTRA=<n>` on the mock (a dozen more FYI mails) also shows the mail group's title stuck at the top;
 /// `TEST_RUNNER_PERSONA_SHOTS=<dir>` writes the screenshots there.
@@ -76,8 +76,9 @@ final class InboxGroupClearUITests: XCTestCase {
             if app.buttons["inbox.groupClear.group"].firstMatch.waitForExistence(timeout: 5) {
                 sleep(1)
                 shot("inbox group seen sticky menu")
-                // close the menu where nothing is (above the list)
-                app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.08)).tap()
+                // the dialog's Cancel, or where nothing is (above the list) where it draws none
+                let cancel = app.buttons["取消"].firstMatch
+                if cancel.exists { cancel.tap() } else { app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.08)).tap() }
             }
             app.swipeDown(velocity: .slow)
             app.swipeDown(velocity: .slow)
@@ -87,10 +88,11 @@ final class InboxGroupClearUITests: XCTestCase {
         // The group: its items alone, one request with their versions.
         menu.tap()
         let group = app.buttons["inbox.groupClear.group"].firstMatch
-        XCTAssertTrue(group.waitForExistence(timeout: 5), "no group choice in the menu:\n\(app.debugDescription)")
-        XCTAssertTrue(app.buttons["inbox.groupClear.section"].firstMatch.exists, "no whole-section choice in the menu")
+        XCTAssertTrue(group.waitForExistence(timeout: 5), "no group choice in the dialog:\n\(app.debugDescription)")
+        XCTAssertTrue(app.buttons["inbox.groupClear.section"].firstMatch.exists, "no whole-section choice in the dialog")
         XCTAssertTrue(app.buttons["inbox.groupClear.section"].firstMatch.label.contains("知悉即可"), "the section choice does not name FYI")
-        // "Mark all N items in Feishu as seen": the count shown in the group title
+        // "Mark all N items in Feishu as seen": the count shown in the group title; the dialog says Undo follows
+        XCTAssertTrue(app.staticTexts["完成后可以撤销。"].firstMatch.exists, "the dialog does not say it can be undone:\n\(app.debugDescription)")
         let shown = Int(group.label.components(separatedBy: "全部 ").last?.components(separatedBy: " ").first ?? "") ?? -1
         sleep(1)
         shot("inbox group seen menu")
@@ -107,7 +109,7 @@ final class InboxGroupClearUITests: XCTestCase {
         let sent = ids(first.first)
         let keys = Set(sent.compactMap { byID[$0].map(sourceKey) })
         XCTAssertEqual(keys.count, 1, "items of more than one group filed: \(sent)")
-        XCTAssertEqual(sent.count, shown, "not the number the menu said: \(sent)")
+        XCTAssertEqual(sent.count, shown, "not the number the dialog said: \(sent)")
         XCTAssertTrue(sent.isSubset(of: fyiOpen), "an item outside FYI filed: \(sent.subtracting(fyiOpen))")
         XCTAssertTrue((first.first?["items"] as? [[String: Any]] ?? []).allSatisfy { ($0["version"] as? String)?.isEmpty == false },
                       "items sent without their version")
@@ -121,7 +123,7 @@ final class InboxGroupClearUITests: XCTestCase {
         XCTAssertEqual(back.first?["done"] as? Bool, false, "撤销 did not reopen: \(back)")
         XCTAssertEqual(ids(back.first), sent)
 
-        // The whole section, from the same menu: more than the group, all of it FYI.
+        // The whole section, from the same title: more than the group, all of it FYI.
         XCTAssertTrue(menu.waitForExistence(timeout: 5))
         sleep(2) // the undo toast's own time
         menu.tap()

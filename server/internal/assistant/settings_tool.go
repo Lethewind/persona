@@ -2,6 +2,7 @@ package assistant
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,6 +14,8 @@ import (
 	approvalops "github.com/nwverse/persona/server/internal/approval"
 	"github.com/nwverse/persona/server/internal/assistant/autonomy"
 	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
+	"github.com/nwverse/persona/server/internal/assistant/directionwake/daemonalert"
+	dc "github.com/nwverse/persona/server/internal/assistant/dispatch/dispatchcontrol"
 	"github.com/nwverse/persona/server/internal/assistant/instprep"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
@@ -20,6 +23,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/reportline"
 	"github.com/nwverse/persona/server/internal/assistant/settingcard"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
+	"github.com/nwverse/persona/server/internal/assistant/settings/dispatchcatalog"
 	"github.com/nwverse/persona/server/internal/assistant/settings/doneclose"
 	"github.com/nwverse/persona/server/internal/assistant/settings/idlecompact"
 	"github.com/nwverse/persona/server/internal/assistant/spacereview"
@@ -67,9 +71,12 @@ type ownSetting struct {
 
 // ownChange is a change waiting for the phone: what the card says and how it is made (none: nothing to change).
 type ownChange struct {
-	summary  string                   // for the assistant: the change made nothing to do
-	cardText func(l i18n.Lang) string // what the card says, in the user's language
-	apply    func(ctx context.Context) (string, error)
+	// Batch edits only describe changes to a private snapshot. They never call apply.
+	batchProfile *reversibleSetting
+	stage        func(*settings.BatchRows) error
+	summary      string                   // for the assistant: the change made nothing to do
+	cardText     func(l i18n.Lang) string // what the card says, in the user's language
+	apply        func(ctx context.Context) (string, error)
 	// Exact batches advance the captured revision once per preceding modelProfileWrite.
 	// An external write still conflicts.
 	revision          *int64
@@ -287,6 +294,7 @@ func (s *Service) allOwnSettings(ctx context.Context) []ownSetting {
 			set: s.setNotes},
 		s.offByDefaultBoolSetting("assistant.wait_until", "assistant-settings_tool.change_wait_until", getSet,
 			func(v *Settings) **bool { return &v.WaitUntil }),
+		s.offByDefaultBoolSetting(dispatchcatalog.UsageTaskOutcomesKey, "assistant-settings_tool.change_usage_task_outcomes", getSet, func(v *Settings) **bool { return &v.UsageTaskOutcomes }),
 		s.offByDefaultBoolSetting(settings.AgentNotesDispatchKey, "assistant-settings_tool.change_agent_notes_dispatch", getSet,
 			func(v *Settings) **bool { return &v.AgentNotesDispatch }),
 		{Setting: settings.ManagerEntry(settings.AgentNotesDispatchBytesKey, getSet),
@@ -318,6 +326,11 @@ func (s *Service) allOwnSettings(ctx context.Context) []ownSetting {
 		{Setting: settings.ManagerEntry("assistant.main_tasks_quiet", getSet),
 			get: func(ctx context.Context) (string, error) { return fmt.Sprint(s.mainTasksQuiet(ctx)), nil },
 			set: s.setMainTasksQuiet},
+		{Setting: settings.ManagerEntry(daemonalert.SettingKey, getSet),
+			get: func(ctx context.Context) (string, error) {
+				return daemonalert.FormatTargets(s.settings(ctx).DaemonAlertTargets), nil
+			},
+			set: s.setDaemonAlertTargets},
 		{Setting: settings.ManagerEntry("assistant.promise_check", getSet),
 			get: func(ctx context.Context) (string, error) { return fmt.Sprint(s.promiseCheckEnabled(ctx)), nil },
 			set: s.setPromiseCheck},
@@ -403,6 +416,8 @@ func (s *Service) allOwnSettings(ctx context.Context) []ownSetting {
 		{Setting: settings.ManagerEntry(maxReworkRoundsKey, getSet),
 			get: func(ctx context.Context) (string, error) { return fmt.Sprint(s.maxReworkRounds(ctx)), nil },
 			set: s.setMaxReworkRounds},
+		{Setting: dispatchcatalog.ManagerEntry(dispatchcatalog.DispatchSamplesKey, []string{"get"}), get: func(ctx context.Context) (string, error) { return dc.Samples(ctx, s.store()) }},
+		{Setting: dispatchcatalog.ManagerEntry(dispatchcatalog.DispatchModeKey, getSet), get: s.getDispatchMode, set: s.setDispatchMode},
 		{Setting: settings.ManagerEntry(settings.ReworkEscalationKey, getSet),
 			get: s.getReworkEscalation,
 			set: s.setReworkEscalation},
@@ -476,6 +491,7 @@ func (s *Service) allOwnSettings(ctx context.Context) []ownSetting {
 		{Setting: settings.ManagerEntry(settings.DeliveryGateKey, getSet),
 			get: func(ctx context.Context) (string, error) { return s.deliveryGate(ctx), nil },
 			set: s.setDeliveryGate},
+		s.offByDefaultBoolSetting(settings.ExternalDeployVerifiersKey, "assistant-settings_tool.change_external_deploy_verifiers", getSet, func(v *Settings) **bool { return &v.ExternalDeployVerifiers }),
 		{Setting: settings.ManagerEntry(settings.DoneNeedsDeliveryKey, getSet),
 			get: func(ctx context.Context) (string, error) { return fmt.Sprint(s.doneNeedsDelivery(ctx)), nil },
 			set: s.setDoneNeedsDelivery},
@@ -680,7 +696,7 @@ func (s *Service) allOwnSettings(ctx context.Context) []ownSetting {
 	for _, key := range settings.ModuleSettingKeys {
 		own = append(own, bindModuleSetting(s, key))
 	}
-	own = append(own, ownSetting{Setting: settings.ManagerEntry(settings.RecordingDayAudioUploadKey, getSet), get: settings.RecordingDayAudioUploadGet(s.Store), set: settings.RecordingDayAudioUploadSet(s.Store, adaptSettingsChange, s.settingsChanged)})
+	own = append(own, ownSetting{Setting: settings.ManagerEntry(settings.RecordingDayAudioUploadKey, getSet), get: settings.RecordingDayAudioUploadGet(s.Store), set: settings.RecordingDayAudioUploadSet(s.Store, adaptSettingsChange, s.settingsChanged)}, ownSetting{Setting: settings.ManagerEntry(settings.MemoryDreamLeadersKey, getSet), get: settings.MemoryDreamLeadersGet(s.Store), set: settings.MemoryDreamLeadersSet(s.Store, adaptSettingsChange, s.settingsChanged)})
 	own = append(own, s.inboxRunSettings()...)
 	if layout := s.layoutSetting(); layout.Available(ctx) {
 		own = append(own, ownSetting{Setting: settings.ManagerEntry(settings.UIPlacementsKey, []string{"get", "set", "reset"}), get: layout.Get,
@@ -691,6 +707,13 @@ func (s *Service) allOwnSettings(ctx context.Context) []ownSetting {
 				}
 				before, after, undo := edit.Audit()
 				return &ownChange{applyChecksProposal: true, cardText: edit.Card, apply: edit.Apply, proposalDigest: edit.Digest(), layoutRestore: undo,
+					stage: func(b *settings.BatchRows) error {
+						b.AfterCommit(edit.Publish)
+						if folded, sync := edit.BackgroundFold(); sync {
+							settings.BatchFrom[Settings, storedSettings](ctx).Fold(func(v *Settings) error { v.MainBackgroundFolded = &folded; return nil })
+						}
+						return edit.Stage(ctx, b.Replace)
+					},
 					reversible: &reversibleSetting{before: before, after: after, restoreArgs: undo, customSave: edit.Apply}}, nil
 			}})
 	}
@@ -789,7 +812,8 @@ func (s *Service) prepareLabsChange(lab settings.LabChange[Settings]) (*ownChang
 	broadcast := func(ctx context.Context) { broadcastSettingsChanged(ctx, s) }
 	change := &ownChange{decisionClass: proto.DecisionInPerson, applyChecksProposal: true, proposalDigest: lab.Digest(),
 		preview: &settingChangePreview{before: before, after: after}, cardText: lab.CardText,
-		apply: lab.Apply(s.updateApprovedSetting, broadcast, s.settingsChanged),
+		apply:        lab.Apply(s.updateApprovedSetting, broadcast, s.settingsChanged),
+		batchProfile: &reversibleSetting{assign: lab.Assign, applied: lab.Applied(), afterSave: broadcast, menu: lab.Menu()},
 	}
 	if before, after, current, reversible := lab.Reversible(); reversible {
 		change.decisionClass = proto.DecisionOwnerKnows
@@ -812,6 +836,8 @@ func (s *Service) webFontSetting(role string) ownSetting {
 				return &ownChange{summary: after}, nil
 			}
 			return &ownChange{applyChecksProposal: true, apply: apply,
+				stage:        func(b *settings.BatchRows) error { b.Put(key, json.RawMessage(after)); return nil },
+				batchProfile: &reversibleSetting{applied: after},
 				cardText: func(l i18n.Lang) string {
 					return i18n.T(l, "assistant-settings_tool."+settingTitles[key]) + " · " + before + " → " + after
 				},
@@ -881,8 +907,12 @@ func settingCardTitle(o ownSetting, l i18n.Lang) string {
 func (s *Service) batchSettingsHooks(call ToolCall) settings.BatchHooks {
 	return settings.NewBatchHooks(
 		func(ctx context.Context, req settings.BatchRequest) (context.Context, error) {
-			err := s.prefs.profile.PrepareBatchProfile(ctx, req, s.store, withProfileDigest, s.logf, errAssistantSettingsUnread)
-			return models.WithOwnerProfilePlan(ctx), err
+			ctx, err := settings.BeginBatch[Settings, storedSettings](models.WithOwnerProfilePlan(ctx), req, s.store(),
+				models.BatchRows(req), s.layoutSetting().StorageKey, new(map[string]*direction), s.guardBatchWrite)
+			if err != nil {
+				return nil, err
+			}
+			return ctx, s.prefs.profile.PrepareBatchProfile(ctx, req, s.store, withProfileDigest, s.logf, errAssistantSettingsUnread)
 		},
 		func(ctx context.Context, action, key string, value json.RawMessage) error {
 			return s.checkPersonaSettingLocation(ctx, call, personaSettingsInput{Action: action, Key: key, Value: value})
@@ -901,7 +931,36 @@ func (s *Service) batchSettingsHooks(call ToolCall) settings.BatchHooks {
 		s.machineIDs,
 		s.applyTrustBatch,
 		s.prepareManagedSettingForBatch,
-	)
+	).WithAtomicCommit(func(ctx context.Context, trust map[string]bool) (settings.BatchCommit, error) {
+		b := settings.BatchFrom[Settings, storedSettings](ctx)
+		return b.Prepare(trust, func(ctx context.Context) error {
+			_, err := s.updateSettingsSave(ctx, b.Assign, b.Save)
+			return err
+		}, s.settingsChanged)
+	})
+}
+
+// Keep the ordinary writers out of their read-modify-write sections during
+// the comparison. The database checks concurrent writers on other managers.
+func (s *Service) guardBatchWrite(values map[string]any, write func() error) error {
+	unlock := s.models().LockBatchWrites(values)
+	defer unlock()
+	if values[trustSetting] != nil {
+		s.tasks.trustMu.Lock()
+		defer s.tasks.trustMu.Unlock()
+	}
+	if values[directionsKey] != nil {
+		s.directions.mu.Lock()
+		defer s.directions.mu.Unlock()
+	}
+	if err := write(); err != nil {
+		return err
+	}
+	if values[directionsKey] != nil {
+		s.directions.loaded = false
+		s.directions.seats.Invalidate()
+	}
+	return nil
 }
 
 func missingManagedSettingErr(key string) error {
@@ -911,7 +970,7 @@ func missingManagedSettingErr(key string) error {
 	if key == settings.RetiredModelLedBundleKey {
 		return settings.ErrModelLedBundleRetired
 	}
-	if _, ok := directionPromptSettingID(key); ok {
+	if _, ok := settings.DirectionPromptID(key); ok {
 		return errNoDirection
 	}
 	if _, ok := directionAutoReviewPolicySettingID(key); ok {
@@ -946,12 +1005,21 @@ func (s *Service) prepareManagedSettingForBatch(ctx context.Context, action, key
 		return settings.NewPreparedSettingNoop(msg), nil
 	}
 	if ch.modelProfileWrite {
-		if err := advanceOwnerProfilePlan(ctx, ownerBuiltinPreparation{revision: ch.revision, modelProfileWrite: true, profileAfter: ch.profileAfter}); err != nil {
+		ch.stage = s.models().StageProfiles(ctx, ch.profileAfter)
+	}
+	// A custom single-item save can also provide a checked batch assignment.
+	edit := cmp.Or(ch.batchProfile, ch.reversible, &reversibleSetting{})
+	settings.BatchFrom[Settings, storedSettings](ctx).Stage(o.Key, ch.stage, edit.assign, edit.applied, edit.afterSave, edit.menu != nil)
+	if ch.modelProfileWrite {
+		if err := models.AdvanceOwnerProfilePlan(ctx, ch.revision, ch.profileAfter, false); err != nil {
 			return settings.PreparedSetting{}, err
 		}
 	}
 	proposal := ch.card(l)
 	digest := ch.effectiveDigest(o.Key, action, proposal)
+	if ch.revision != nil && ch.modelProfileWrite {
+		digest = settingProposalDigest(o.Key, action, digest, fmt.Sprint(*ch.revision))
+	}
 	sensitive := settings.SensitiveKey(o.Key) || (ch.preview != nil && ch.preview.redacted)
 	title := settingCardTitle(o, l)
 	cardSummary := proposal
@@ -1423,20 +1491,19 @@ func (s *Service) setNotes(ctx context.Context, v json.RawMessage) (*ownChange, 
 		return nil, errors.New("no database on this hub")
 	}
 	shownBefore, shownAfter := settings.ChangedExcerpt(before, text)
+	assign := func(v *Settings) error {
+		current := s.hello(ctx).OwnerNotes
+		if v.Notes != nil {
+			current = *v.Notes
+		}
+		if strings.TrimSpace(current) != before {
+			return fmt.Errorf("%w: assistant.notes changed concurrently", approvalops.ErrStale)
+		}
+		v.Notes = &text
+		return nil
+	}
 	applyFn := func(ctx context.Context) (string, error) {
-		if _, err := s.updateSettingsChecked(ctx, func(v *Settings) error {
-			v.Notes = &text
-			return nil
-		}, func(v Settings) error {
-			current := strings.TrimSpace(s.hello(ctx).OwnerNotes)
-			if v.Notes != nil {
-				current = strings.TrimSpace(*v.Notes)
-			}
-			if current != before {
-				return fmt.Errorf("%w: assistant.notes changed concurrently", approvalops.ErrStale)
-			}
-			return nil
-		}); err != nil {
+		if _, err := s.updateSettings(ctx, assign); err != nil {
 			return "", err
 		}
 		s.settingsChanged(ctx)
@@ -1452,6 +1519,7 @@ func (s *Service) setNotes(ctx context.Context, v json.RawMessage) (*ownChange, 
 		reversible: &reversibleSetting{
 			before:     reversibleSettingJSON(before),
 			after:      reversibleSettingJSON(text),
+			assign:     assign,
 			customSave: applyFn,
 		},
 	}, nil
@@ -1583,6 +1651,31 @@ func (s *Service) setReversibleBoolSetting(ctx context.Context, v json.RawMessag
 	}, nil
 }
 
+func (s *Service) setDaemonAlertTargets(ctx context.Context, raw json.RawMessage) (*ownChange, error) {
+	change, err := daemonalert.PrepareTargetsSetting(raw, s.settings(ctx).DaemonAlertTargets, s.lang(ctx))
+	if err != nil {
+		return nil, err
+	}
+	if change.Unchanged() {
+		return &ownChange{summary: change.Summary()}, nil
+	}
+	if s.store() == nil {
+		return nil, errors.New("no database on this hub")
+	}
+	targets := change.Targets()
+	assign := func(v *Settings) error { v.DaemonAlertTargets = targets; return nil }
+	return &ownChange{
+		cardText: change.CardText,
+		apply: func(ctx context.Context) (string, error) {
+			if _, err := s.updateSettings(ctx, assign); err != nil {
+				return "", err
+			}
+			s.settingsChanged(ctx)
+			return change.Applied(), nil
+		},
+	}, nil
+}
+
 func (s *Service) setMainTasksQuiet(ctx context.Context, v json.RawMessage) (*ownChange, error) {
 	return s.setBoolSetting(ctx, v, s.mainTasksQuiet, "「主对话派的任务只在主对话里通知」没有变化", func(l i18n.Lang, before, after string) string {
 		return i18n.T(l, "assistant-settings_tool.change_main_tasks_quiet", i18n.Args{"before": before, "after": after})
@@ -1633,7 +1726,7 @@ func (s *Service) offByDefaultBoolSetting(key, changeKey string, actions []strin
 		return autonomy.BoolSetting(v.OrchestrationPolicy, key, *field(&v))
 	}
 	return ownSetting{
-		Setting: settings.ManagerEntry(key, actions),
+		Setting: dispatchcatalog.ManagerEntry(key, actions),
 		get:     func(ctx context.Context) (string, error) { return fmt.Sprint(current(ctx)), nil },
 		set: func(ctx context.Context, raw json.RawMessage) (*ownChange, error) {
 			if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
@@ -1855,6 +1948,7 @@ func (s *Service) setRecordingRetention(ctx context.Context, v json.RawMessage, 
 	return &ownChange{cardText: func(l i18n.Lang) string {
 		return i18n.T(l, "assistant-settings_tool."+card, i18n.Args{"before": minutesDaysLabel(l, before), "after": minutesDaysLabel(l, days)})
 	},
+		batchProfile: &reversibleSetting{assign: func(v *Settings) error { save(v, &days); return nil }, afterSave: func(context.Context) { s.knowledge.Wake() }},
 		apply: func(ctx context.Context) (string, error) {
 			if _, err := s.updateSettings(ctx, func(v *Settings) error { save(v, &days); return nil }); err != nil {
 				return "", err
@@ -2378,11 +2472,16 @@ func (s *Service) setChatReplyRelay(ctx context.Context, v json.RawMessage) (*ow
 	if err != nil || ch == nil || ch.apply == nil {
 		return ch, err
 	}
+	ch.reversible.afterSave = func(ctx context.Context) {
+		if !relaypriority.ChatReplyRelayOn(s.settings(ctx).ChatReplyRelay) {
+			s.dropQueuedChatReplies(ctx, "", time.Time{})
+		}
+	}
 	apply := ch.apply
 	ch.apply = func(ctx context.Context) (string, error) {
 		out, err := apply(ctx)
-		if err == nil && !relaypriority.ChatReplyRelayOn(s.settings(ctx).ChatReplyRelay) {
-			s.dropQueuedChatReplies(ctx, "", time.Time{})
+		if err == nil {
+			ch.reversible.afterSave(ctx)
 		}
 		return out, err
 	}
@@ -2696,7 +2795,7 @@ func (s *Service) setLauncher(ctx context.Context, v json.RawMessage) (*ownChang
 		return "New Persona conversations start with " + name + ".", nil
 	}
 	ch := &ownChange{
-		applyChecksProposal: true, revision: &revision, proposalDigest: prep.Digest(),
+		applyChecksProposal: true, revision: &revision, proposalDigest: prep.Digest(), stage: prep.Stage,
 		decisionClass: verdict.DecisionClass(),
 		cardText: func(l i18n.Lang) string {
 			return i18n.T(l, "assistant-settings_tool.change_launcher", i18n.Args{"before": before, "after": name})
@@ -2757,4 +2856,18 @@ func (s *Service) compactSetting(key string, get func(prompts.CompactInstruction
 			sum, card, apply, err := settings.CompactWrite(ctx, s.store(), key, raw, s.lang(ctx), s.settingsChanged)
 			return &ownChange{summary: sum, cardText: card, apply: apply}, err
 		}}
+}
+
+func (s *Service) getDispatchMode(ctx context.Context) (string, error) {
+	return dc.ReadMode(ctx, s.store())
+}
+func (s *Service) setDispatchMode(ctx context.Context, raw json.RawMessage) (*ownChange, error) {
+	mc, err := dc.PrepareModeChange(ctx, s.store(), raw)
+	if err != nil {
+		return nil, err
+	}
+	if mc.Unchanged() {
+		return &ownChange{summary: "Dispatch policy unchanged"}, nil
+	}
+	return &ownChange{cardText: func(l i18n.Lang) string { return dc.ModeChangeCard(l, mc.Before(), mc.After()) }, preview: &settingChangePreview{before: mc.Before(), after: mc.After()}, apply: mc.Apply()}, nil
 }

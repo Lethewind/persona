@@ -23,7 +23,6 @@ import type { UndeliveredMessage } from "../../lib/types";
 import { deliverySummary, keptBubble, secondsLeft } from "../../lib/undelivered";
 import { deleteUndelivered, retryUndelivered, stopBackgroundTasksAndSend } from "../../lib/undelivered-actions";
 import { toast } from "../../ui/atoms";
-import { askConfirm } from "../../ui/confirm";
 import { UserBubble } from "./SegmentView";
 
 /** The clock a countdown draws with: ticks every `every` ms (each second by default) while `on`. */
@@ -132,15 +131,7 @@ export function UndeliveredBubble({ mid, sid, m, compacting, work }: { mid: stri
   const waitsForWork = queued && !m.reason && !m.computer && !backgroundBlocked && !compacting;
   const workNow = useNow(waitsForWork, WAIT_TICK_MS);
   const detail = waitsForWork ? waitDetail(m, work, workNow) : "";
-  const interrupt = waitsForWork ? work?.interrupt : undefined;
-  const sendNow = interrupt && (async () => {
-    const ok = await askConfirm({
-      title: t("chat-undeliveredbubbles.confirm_send_now_title"),
-      message: t("chat-undeliveredbubbles.confirm_send_now_body"),
-      confirmLabel: t("chat-undeliveredbubbles.confirm_send_now_label"),
-    });
-    if (ok) await interrupt();
-  });
+  const sendNow = waitsForWork ? work?.interrupt : undefined;
   return (
     <div data-undelivered={m.id} data-undelivered-state={m.state} data-undelivered-reason={m.reason} data-undelivered-blocker={m.blocker} data-undelivered-queued={queued ? "" : undefined} data-undelivered-held={m.computer ? "" : undefined} className="flex flex-col gap-1.5">
       <UserBubble msg={keptBubble(m)} mid={mid} sid={sid} sendState={queued ? "sending" : "failed"}

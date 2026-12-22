@@ -180,6 +180,16 @@ describe('native conversation service', () => {
     assert.deepEqual(calls.map((c) => [c.method, c.params.cascadeId]), NATIVE_METHODS.map((method) => [method, PROBE_CASCADE]))
   })
 
+  it('passes when trajectory methods answer permission_denied for the probe id', async (t) => {
+    const { port, calls } = await service(t, (req, res) => res.writeHead(403).end(JSON.stringify({
+      code: 'permission_denied',
+      message: 'Your location is not eligible for this service at this time. Detected location: ZZ.',
+    })))
+    const { acp } = client(t, line(port))
+    assert.deepEqual(await probeNative(acp, { waitMs: 0 }), { surface: 'native', state: 'ok', detail: '' })
+    assert.deepEqual(calls.map((c) => [c.method, c.params.cascadeId]), NATIVE_METHODS.map((method) => [method, PROBE_CASCADE]))
+  })
+
   it('names a method agy no longer serves (a plain 404) and fails native requests with the same reason', async (t) => {
     const { port } = await service(t, (req, res) => res.writeHead(404, { 'Content-Type': 'text/plain' }).end('404 page not found\n'))
     const { acp } = client(t, line(port))
@@ -248,6 +258,17 @@ describe('native conversation service', () => {
     assert.equal((await probeNative(acp, { waitMs: 20, pollMs: 5 })).state, 'unverified')
   })
 
+  it('reports native timeout errors as unverified instead of unreachable', async (t) => {
+    const { acp } = client(t, line(54321))
+    acp.nativeRequest = async () => { throw new Error('Antigravity conversation operation timed out') }
+    const result = await probeNative(acp, { waitMs: 0 })
+    assert.equal(result.state, 'unverified')
+    assert.match(result.detail, /^GetCascadeTrajectory: .*timed out/i)
+    const verdict = compatVerdict(VERIFIED_AGY, [result])
+    assert.equal(verdict.ok, true)
+    assert.doesNotMatch(verdict.line, /is not compatible/)
+  })
+
   it('reports an announced port nothing answers on as unreachable', async (t) => {
     const { port } = await service(t, notFound)
     const closed = createServer()
@@ -272,9 +293,11 @@ describe('verdict', () => {
   })
 
   it('notes a version newer than the last smoke-tested one without failing it', () => {
+    assert.equal(VERIFIED_AGY, '1.5.18')
     const verdict = compatVerdict('1.6.0', [ok('native')])
     assert.equal(verdict.ok, true)
     assert.match(verdict.line, new RegExp(`newer than ${VERIFIED_AGY.replaceAll('.', '\\.')}`))
+    assert.doesNotMatch(compatVerdict(VERIFIED_AGY, [ok('native')]).line, /newer/)
     assert.doesNotMatch(compatVerdict('1.5.17', [ok('native')]).line, /newer/)
   })
 

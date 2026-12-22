@@ -1,6 +1,7 @@
 package larkcli
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha1"
 	"encoding/hex"
@@ -802,8 +803,9 @@ func (c *Connector) consumeComment(doc *watchedDocument, comment adapter.Comment
 	// creation time so the newest reply can win the Inbox preview.
 	events = append(events, commentEvent{ID: comment.ID, UserID: comment.UserID, Content: rootContent, At: wireTime(comment.CreateTime, comment.UpdateTime), Mention: rawMentions(rootContent, me), Root: true})
 	for i, reply := range replies {
-		// The first reply on the first page is the root comment body.
-		if i == 0 && (comment.Content == nil || reply.ID == comment.ID || reply.UserID == comment.UserID) {
+		// The first reply on the first page can repeat the root comment body.
+		if i == 0 && (len(comment.Content) == 0 || reply.ID == comment.ID ||
+			(reply.UserID == comment.UserID && bytes.Equal(bytes.TrimSpace(reply.Content), bytes.TrimSpace(comment.Content)))) {
 			continue
 		}
 		id := reply.ID

@@ -106,6 +106,7 @@ internal fun MachinesScreen(
     val healthState = health?.state?.collectAsStateWithLifecycle()?.value ?: MachineHealthState()
     val subscriptionUsage = LocalSidebarUsage.current?.value ?: healthState.usage
     val (hiddenUsage, showUsage) = rememberHiddenUsageProviders()
+    val (usageScale, setUsageScale) = rememberUsagePercentScale()
     var allChecks by rememberSaveable(machineId) { mutableStateOf(false) }
     var allAgents by rememberSaveable(machineId) { mutableStateOf(false) }
     var confirmFix by remember { mutableStateOf(false) }
@@ -266,7 +267,8 @@ internal fun MachinesScreen(
                     navigator.navigate(MachineDetailRoute(id))
                 }
             }
-            usageWindows(subscriptionUsage, java.time.Instant.ofEpochSecond(state.now), hiddenUsage, showUsage)
+            usageWindows(subscriptionUsage, java.time.Instant.ofEpochSecond(state.now), hiddenUsage,
+                scale = usageScale, onScale = setUsageScale, onShow = showUsage)
             if (entries.any { entry ->
                 val cores = (entry.metrics.system ?: entry.machine?.system)?.cores
                 loadPerCore(entry.metrics.current(state.now)?.load, cores) != null

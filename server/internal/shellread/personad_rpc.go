@@ -184,13 +184,33 @@ func envSplitString(args []string) (string, bool) {
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		switch {
-		case arg == "-S" || arg == "--split-string":
+		case arg == "--":
+			return "", false
+		case arg == "--split-string":
 			if i+1 < len(args) {
 				return args[i+1], true
 			}
 			return "", false
 		case strings.HasPrefix(arg, "--split-string="):
 			return strings.TrimPrefix(arg, "--split-string="), true
+		case strings.HasPrefix(arg, "-") && !strings.HasPrefix(arg, "--") && len(arg) > 1:
+			for j := 1; j < len(arg); j++ {
+				switch arg[j] {
+				case 'S':
+					if j+1 < len(arg) {
+						return arg[j+1:], true
+					}
+					if i+1 < len(args) {
+						return args[i+1], true
+					}
+					return "", false
+				case 'u', 'C', 'P':
+					if j+1 == len(arg) {
+						i++
+					}
+					j = len(arg)
+				}
+			}
 		case wrapperOptionTakesValue("env", arg):
 			i++
 		case !strings.HasPrefix(arg, "-") && !envAssignmentPattern.MatchString(arg):
@@ -500,11 +520,20 @@ func wrapperOptionTakesValue(base, arg string) bool {
 		}
 	case "env":
 		switch arg {
-		case "-u", "--unset", "-C", "--chdir":
+		case "-u", "--unset", "-C", "--chdir", "-P":
 			return true
 		}
+	case "exec":
+		return execShortTakesValue(arg)
 	}
 	return false
+}
+
+func execShortTakesValue(arg string) bool {
+	if len(arg) < 2 || arg[0] != '-' || arg[1] == '-' {
+		return false
+	}
+	return arg[len(arg)-1] == 'a' && strings.Trim(arg[1:len(arg)-1], "cl") == ""
 }
 
 // personadArguments skips global flags and their separate values, returning the first
@@ -554,35 +583,63 @@ func personadNodeRawStdio(args []string) bool {
 	return false
 }
 
-// inlineShellScript extracts the script of shell -c/-lc/-ec/-ic and similar short-option
-// combinations. It never treats a script filename as inline code.
-func inlineShellScript(args []string) (string, bool) {
-	for i := 0; i < len(args); i++ {
+// parseShellInvocation parses POSIX/bash/zsh shell options to distinguish inline -c scripts,
+// stdin execution (including -s and option-only invocations), and script filenames.
+func parseShellInvocation(args []string) (script string, hasScript bool, readsStdin bool) {
+	var sawC, sawS bool
+	i := 0
+	for i < len(args) {
 		arg := args[i]
-		if arg == "-o" {
+		if arg == "--" || arg == "-" {
 			i++
+			break
+		}
+		if strings.HasPrefix(arg, "--") {
+			switch arg {
+			case "--rcfile", "--init-file":
+				i += 2
+			default:
+				i++
+			}
 			continue
 		}
-		if strings.HasPrefix(arg, "-") && !strings.HasPrefix(arg, "--") && strings.ContainsRune(arg[1:], 'c') {
-			if at := strings.IndexRune(arg[1:], 'c'); at >= 0 {
-				rest := arg[at+2:]
-				if rest != "" {
-					return rest, true
+		if len(arg) < 2 || (arg[0] != '-' && arg[0] != '+') {
+			break
+		}
+		consumeNext := 0
+		for _, ch := range arg[1:] {
+			switch ch {
+			case 'c':
+				if arg[0] == '-' {
+					sawC = true
 				}
+			case 's':
+				if arg[0] == '-' {
+					sawS = true
+				}
+			case 'o', 'O':
+				consumeNext++
 			}
-			if i+1 < len(args) {
-				return args[i+1], true
-			}
-			return "", false
 		}
-		if arg == "-s" {
-			return "", false
-		}
-		if !strings.HasPrefix(arg, "-") {
-			return "", false // a script filename, not text we should inspect
-		}
+		i += 1 + consumeNext
 	}
-	return "", false
+	if sawC {
+		if i < len(args) {
+			return args[i], true, false
+		}
+		return "", false, false
+	}
+	if sawS || i >= len(args) {
+		return "", false, true
+	}
+	return "", false, false
+}
+
+// inlineShellScript extracts the script of shell -c/-lc/-ec/-ce/-ic and similar option
+// combinations. It never treats a script filename as inline code.
+func inlineShellScript(args []string) (string, bool) {
+	script, hasScript, _ := parseShellInvocation(args)
+	return script, hasScript
 }
 
 func shellReadsStdin(call *syntax.CallExpr) bool {
@@ -593,43 +650,165 @@ func shellReadsStdin(call *syntax.CallExpr) bool {
 	for _, arg := range call.Args[1:] {
 		args = append(args, wordText(arg))
 	}
-	if _, inline := inlineShellScript(args); inline {
-		return false
-	}
-	for _, arg := range args {
-		if arg == "-s" {
-			return true
-		}
-		if !strings.HasPrefix(arg, "-") && arg != "-" {
-			return false // script file
-		}
-	}
-	return true
+	_, _, readsStdin := parseShellInvocation(args)
+	return readsStdin
 }
 
 func interpreterCode(exe string, args []string) (string, bool) {
-	var inline map[string]bool
 	switch exe {
 	case "python", "python3":
-		inline = map[string]bool{"-c": true}
+		return pythonInlineCode(args)
 	case "perl":
-		inline = map[string]bool{"-e": true, "-E": true}
+		return perlInlineCode(args)
 	case "ruby":
-		inline = map[string]bool{"-e": true}
+		return rubyInlineCode(args)
 	case "node", "nodejs":
-		inline = map[string]bool{"-e": true, "--eval": true, "-p": true, "--print": true}
+		return nodeInlineCode(args)
 	default:
 		return "", false
 	}
+}
+
+func pythonInlineCode(args []string) (string, bool) {
 	for i := 0; i < len(args); i++ {
-		if inline[args[i]] && i+1 < len(args) {
-			return args[i+1], true
+		arg := args[i]
+		if arg == "--" || arg == "-" || !strings.HasPrefix(arg, "-") {
+			return "", false
 		}
-		if !strings.HasPrefix(args[i], "-") {
-			return "", false // a script file, not inline code
+		if strings.HasPrefix(arg, "--") {
+			if arg == "--check-hash-based-pycs" {
+				i++
+			}
+			continue
+		}
+		for j := 1; j < len(arg); j++ {
+			switch arg[j] {
+			case 'c':
+				if j+1 < len(arg) {
+					return arg[j+1:], true
+				}
+				if i+1 < len(args) {
+					return args[i+1], true
+				}
+				return "", false
+			case 'm':
+				return "", false
+			case 'W', 'X':
+				if j+1 == len(arg) {
+					i++
+				}
+				j = len(arg)
+			}
 		}
 	}
 	return "", false
+}
+
+func perlInlineCode(args []string) (string, bool) {
+	var scripts []string
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" || arg == "-" || !strings.HasPrefix(arg, "-") {
+			break
+		}
+		if strings.HasPrefix(arg, "--") {
+			continue
+		}
+		for j := 1; j < len(arg); j++ {
+			switch arg[j] {
+			case 'e', 'E':
+				if j+1 < len(arg) {
+					scripts = append(scripts, arg[j+1:])
+				} else if i+1 < len(args) {
+					i++
+					scripts = append(scripts, args[i])
+				}
+				j = len(arg)
+			case 'I':
+				if j+1 == len(arg) {
+					i++
+				}
+				j = len(arg)
+			case 'M', 'm', 'F', 'd', 'D', 'i', 'x', '0', 'C', 'V':
+				j = len(arg)
+			}
+		}
+	}
+	if len(scripts) == 0 {
+		return "", false
+	}
+	return strings.Join(scripts, "\n"), true
+}
+
+func rubyInlineCode(args []string) (string, bool) {
+	var scripts []string
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" || arg == "-" || !strings.HasPrefix(arg, "-") {
+			break
+		}
+		if strings.HasPrefix(arg, "--") {
+			switch arg {
+			case "--encoding", "--external-encoding", "--internal-encoding":
+				i++
+			}
+			continue
+		}
+		for j := 1; j < len(arg); j++ {
+			switch arg[j] {
+			case 'e':
+				if j+1 < len(arg) {
+					scripts = append(scripts, arg[j+1:])
+				} else if i+1 < len(args) {
+					i++
+					scripts = append(scripts, args[i])
+				}
+				j = len(arg)
+			case 'I', 'r', 'C', 'E':
+				if j+1 == len(arg) {
+					i++
+				}
+				j = len(arg)
+			case 'F', 'i', 'K', 'W', 'T', 'x', '0':
+				j = len(arg)
+			}
+		}
+	}
+	if len(scripts) == 0 {
+		return "", false
+	}
+	return strings.Join(scripts, "\n"), true
+}
+
+func nodeInlineCode(args []string) (string, bool) {
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" || arg == "-" || !strings.HasPrefix(arg, "-") {
+			return "", false
+		}
+		switch {
+		case arg == "-e" || arg == "--eval" || arg == "-p" || arg == "--print" || arg == "-pe":
+			if i+1 < len(args) {
+				return args[i+1], true
+			}
+			return "", false
+		case strings.HasPrefix(arg, "--eval="):
+			return strings.TrimPrefix(arg, "--eval="), true
+		case nodeOptionTakesValue(arg):
+			i++
+		}
+	}
+	return "", false
+}
+
+func nodeOptionTakesValue(arg string) bool {
+	switch arg {
+	case "-r", "--require", "--import", "-C", "--conditions", "--env-file",
+		"--env-file-if-exists", "--loader", "--experimental-loader",
+		"--input-type", "--title", "--redirect-warnings", "--watch-path":
+		return true
+	}
+	return false
 }
 
 func interpreterRPCScript(script string) bool {

@@ -250,11 +250,13 @@ test('NativeHarmonyShare preserves providers across suspend() -> resume() and cl
     SharableErrorCode: { NO_CONTENT_ERROR: 1 }
   };
   const prevCanIUse = globalThis.canIUse;
-  globalThis.canIUse = (cap) => cap === 'SystemCapability.Collaboration.HarmonyShare';
+  globalThis.canIUse = (cap) => cap === 'SystemCapability.Collaboration.HarmonyShare' ||
+    cap === 'SystemCapability.Collaboration.SystemShare';
 
   registerHooks({
     resolve(specifier, context, next) {
       if (context.parentURL?.endsWith('/NativeHarmonyShare.ets')) {
+        if (specifier === './ShareFileAccess') return { url: 'share-file-stub:local', shortCircuit: true };
         if (specifier === '../core/HarmonySharePayload') {
           return { url: new URL(specifier + '.ts', context.parentURL).href, shortCircuit: true };
         }
@@ -263,6 +265,7 @@ test('NativeHarmonyShare preserves providers across suspend() -> resume() and cl
       return next(specifier, context);
     },
     load(url, context, next) {
+      if (url === 'share-file-stub:local') return { format: 'module', shortCircuit: true, source: 'export const validHandoffFiles = () => false;' };
       if (url === 'harmony-share-test:@kit.ShareKit') {
         return {
           format: 'module',

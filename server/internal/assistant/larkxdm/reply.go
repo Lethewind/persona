@@ -75,7 +75,7 @@ func (s *Service) ReplyCall(ctx context.Context, k, session, name string, args j
 		b.mu.Unlock()
 		return proto.TextResult("already sent; end the turn", false)
 	}
-	if rec.State != stateAsked {
+	if rec.State != stateAsked && !(rec.State == "failed" && rec.Reason == "start_or_send_failed") {
 		b.mu.Unlock()
 		return proto.TextResult("this request is not accepting a reply", true)
 	}

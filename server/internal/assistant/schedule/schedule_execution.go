@@ -388,7 +388,7 @@ func (c *Component) patchTaskExecution(ctx context.Context, t *Task, raw map[str
 			return nil, nil
 		}
 		t.StartGrant = nil // a conversation-backed task cannot use a schedule start grant
-		return &models.ModelRecord{Revision: old.Revision + 1, Binding: b}, nil
+		return &models.ModelRecord{Revision: old.Revision + 1, Binding: b, Fallbacks: old.Fallbacks}, nil
 	}
 	p := models.TaskModelPurpose(t.ID, c.TaskMachine(ctx, *t))
 	base, _, err := c.host.Models().ModelBaseline(ctx, p)
@@ -459,7 +459,7 @@ func (c *Component) patchTaskExecution(ctx context.Context, t *Task, raw map[str
 			t.StartGrant = nil
 		}
 	}
-	return &models.ModelRecord{Revision: old.Revision + 1, Binding: b}, nil
+	return &models.ModelRecord{Revision: old.Revision + 1, Binding: b, Fallbacks: old.Fallbacks}, nil
 }
 
 func (c *Component) validateTaskExecutionModel(ctx context.Context, p models.ModelPurpose, b assistantwire.ModelBinding, catalogKnown bool) error {

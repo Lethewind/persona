@@ -19,7 +19,7 @@ const effortPrompt = `{"messages":[{"role":"user","content":"hello"}],`
 func TestModelCandidateEffortValidation(t *testing.T) {
 	s, _, defaults := extensionModelService(t, "unexpected")
 	asked := candidateGateways(t, s, map[string]string{"a": "unexpected"})
-	for _, fields := range []string{
+	invalid := []string{
 		`"models":["a"],"candidates":[{"model":"a"}]`,
 		`"models":[],"candidates":[{"model":"a"}]`,
 		`"models":null,"candidates":[{"model":"a"}]`,
@@ -32,15 +32,12 @@ func TestModelCandidateEffortValidation(t *testing.T) {
 		`"candidates":[{"model":"a"},{"effort":"max"}]`,
 		`"candidates":[{"model":"a","extra":"x"}]`,
 		`"candidates":[{"model":"a","Effort":"high"}]`,
-		`"candidates":[{"model":"a","effort":false}]`,
-		`"candidates":[{"model":"a","effort":null}]`,
-		`"candidates":[{"model":"a","effort":""}]`,
-		`"candidates":[{"model":"a","effort":"LOW"}]`,
-		`"candidates":[{"model":"a","effort":" low"}]`,
-		`"candidates":[{"model":"a","effort":"none"}]`,
-		`"candidates":[{"model":"a","effort":"disabled"}]`,
 		`"candidates":[{"model":"a"},{"model":"b"},{"model":"c"},{"model":"d"},{"model":"e"},{"model":"f"},{"model":"g"},{"model":"h"},{"model":"i"}]`,
-	} {
+	}
+	for _, value := range []string{"false", "null", `""`, `"LOW"`, `" low"`, `"none"`, `"disabled"`} {
+		invalid = append(invalid, `"candidates":[{"model":"a","effort":`+value+`}]`)
+	}
+	for _, fields := range invalid {
 		_, err := completeAs(s, "kb-curator", effortPrompt+fields+"}")
 		if rpcCode(err) != "invalid_params" || !strings.Contains(err.Error(), "candidates") {
 			t.Errorf("%s: %v", fields, err)
@@ -86,22 +83,23 @@ func effortGateway(t *testing.T, s *Component, api string, models ...proto.Provi
 			return
 		}
 		calls <- body.Model + ":" + body.Thinking.Type + body.Output.Effort + body.Chat + body.Reasoning.Effort
-		switch body.Model {
-		case "fail":
-			w.WriteHeader(http.StatusBadRequest)
-			_, _ = w.Write([]byte(`{"error":{"message":"synthetic failure"}}`))
-			return
-		case "retry":
-			if body.Thinking.Type != "" {
-				w.WriteHeader(http.StatusBadRequest)
-				_, _ = w.Write([]byte(`{"error":{"message":"Unsupported parameter: 'thinking'"}}`))
-				return
-			}
-		}
-		switch api {
-		case "chat":
+		switch {
+		case body.Model == "busy" || body.Model == "busy-on-retry" && body.Output.Effort == "low":
+			w.Header().Set("Retry-After", "60")
+			http.Error(w, `{"error":{"type":"rate_limit_error","message":"busy"}}`, http.StatusTooManyRequests)
+		case body.Model == "exhausted" || body.Model == "also-empty" || body.Model == "busy-on-retry":
+			_, _ = w.Write([]byte(map[string]string{
+				"chat":      `data: {"choices":[{"delta":{},"finish_reason":"length"}]}` + "\n\ndata: [DONE]\n\n",
+				"responses": `data: {"type":"response.incomplete","response":{"incomplete_details":{"reason":"max_output_tokens"}}}` + "\n\n",
+				"messages":  `{"stop_reason":"max_tokens","content":[{"type":"thinking","thinking":"partial"}],"usage":{"output_tokens":100}}`,
+			}[api]))
+		case body.Model == "fail":
+			http.Error(w, `{"error":{"message":"synthetic failure"}}`, http.StatusBadRequest)
+		case body.Model == "retry" && body.Thinking.Type != "":
+			http.Error(w, `{"error":{"message":"Unsupported parameter: 'thinking'"}}`, http.StatusBadRequest)
+		case api == "chat":
 			_, _ = w.Write([]byte("data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"))
-		case "responses":
+		case api == "responses":
 			_, _ = w.Write([]byte("data: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n\ndata: {\"type\":\"response.completed\"}\n\n"))
 		default:
 			text := "ok"
@@ -112,11 +110,7 @@ func effortGateway(t *testing.T, s *Component, api string, models ...proto.Provi
 		}
 	}))
 	t.Cleanup(srv.Close)
-	key, err := s.SealKey("synthetic-key")
-	if err != nil {
-		t.Fatal(err)
-	}
-	putLaunchers(t, s, StoredLauncher{KeySealed: key, ManagedLauncher: proto.ManagedLauncher{
+	putLaunchers(t, s, StoredLauncher{KeySealed: mustSeal(t, s, "synthetic-key"), ManagedLauncher: proto.ManagedLauncher{
 		Name: "fixture", Kind: "api", API: api, BaseURL: srv.URL, Model: "default", Effort: "medium", Models: models,
 	}})
 	return func() []string {
@@ -134,19 +128,67 @@ func TestModelCandidateEffortRequestScope(t *testing.T) {
 		resolved         string
 		disable, observe bool
 	}{
-		{"off", "off", true, true},
-		{"off", "low", true, true},
-		{"off", "", false, true},
-		{"high", "high", false, true},
-		{"", "off", false, false},
+		{"off", "off", true, true}, {"off", "low", true, true}, {"off", "", false, true},
+		{"high", "high", false, true}, {"", "off", false, false},
 	} {
 		cand := modelCandidate{requestedEffort: tc.requested}
-		cand.config.ReasoningEffort = tc.resolved
+		cand.config.Model, cand.config.ReasoningEffort = "fixture", tc.resolved
 		var effective assistantwire.ModelEffort
 		req := cand.request(&effective)
+		if tc.requested == "off" && req.TryLowEffort(cand.config) {
+			t.Fatalf("off resolved to %q must not enable a low effort retry", tc.resolved)
+		}
 		if req.DisableThinking != tc.disable || (req.OnEffort != nil) != tc.observe {
 			t.Errorf("requested %q resolved %q: disable %v, observe %v", tc.requested, tc.resolved, req.DisableThinking, req.OnEffort != nil)
 		}
+	}
+}
+
+func TestFallbackSchemaRetryUsesExecutingTarget(t *testing.T) {
+	for _, tc := range []struct {
+		first, from, to string
+		want            []string
+	}{
+		{"busy", "high", "off", []string{"busy:high", "exhausted:disabled"}},
+		{"busy-on-retry", "high", "off", []string{"busy-on-retry:high", "busy-on-retry:low", "exhausted:disabled"}},
+		{"busy", "low", "high", []string{"busy:low", "exhausted:high", "exhausted:low"}},
+	} {
+		s, _, _ := extensionModelService(t, "unused")
+		calls := effortGateway(t, s, "messages", proto.ProviderModel{ID: tc.first}, proto.ProviderModel{ID: "exhausted"})
+		chain := StoredLauncher{ManagedLauncher: proto.ManagedLauncher{Name: "chain", Kind: proto.KindFallback, Fallbacks: []proto.FallbackTarget{
+			{Provider: "launcher.fixture", Model: tc.first, Effort: tc.from},
+			{Provider: "launcher.fixture", Model: "exhausted", Effort: tc.to},
+		}}}
+		putLaunchers(t, s, append(s.StoredLaunchers(t.Context()), chain)...)
+		if err := s.SaveModelRecord(t.Context(), "kb", 0, assistantwire.ModelBinding{Provider: "launcher.chain"}); err != nil {
+			t.Fatal(err)
+		}
+		_, err := completeAs(s, "kb-curator", effortPrompt+`"json_schema":{"type":"object"}}`)
+		if got := calls(); rpcCode(err) != assistantwire.CodeInvalidOutput || !slices.Equal(got, tc.want) {
+			t.Fatalf("calls %v, want %v, error %v", got, tc.want, err)
+		}
+	}
+}
+
+func TestEmptyTruncationCandidateFailover(t *testing.T) {
+	s, _, _ := extensionModelService(t, "unused")
+	calls := effortGateway(t, s, "messages", proto.ProviderModel{ID: "exhausted"}, proto.ProviderModel{ID: "also-empty"}, proto.ProviderModel{ID: "json"})
+	const start = effortPrompt + `"json_schema":{"type":"object"},"candidates":[{"model":"exhausted","effort":"high"},`
+	out, err := completeAs(s, "kb-curator", start+`{"model":"json","effort":"high"}]}`)
+	if got := calls(); err != nil || out.Candidate != "json" || string(out.JSON) != `{"ok":true}` || out.Usage.Requests != 3 ||
+		!slices.Equal(attemptCodes(out.Attempts), []string{"exhausted=invalid_output"}) || out.Attempts[0].Effort != "low" || out.Attempts[0].Usage.Requests != 2 ||
+		!slices.Equal(got, []string{"exhausted:high", "exhausted:low", "json:high"}) {
+		t.Fatalf("failover: %v, %+v, %v", got, out, err)
+	}
+	_, err = completeAs(s, "kb-curator", start+`{"model":"also-empty","effort":"low"}]}`)
+	var failure *rpc.Error
+	var data assistantwire.ModelCandidatesFailed
+	if got := calls(); !errors.As(err, &failure) || failure.Code != assistantwire.CodeModelCandidatesFailed || json.Unmarshal(failure.Data, &data) != nil ||
+		data.Usage.Requests != 3 || data.Usage.OutputTokens != 300 ||
+		!slices.Equal(attemptCodes(data.Attempts), []string{"exhausted=invalid_output", "also-empty=invalid_output"}) ||
+		data.Attempts[0].Usage.Requests != 2 || data.Attempts[1].Usage.Requests != 1 ||
+		!slices.Equal(got, []string{"exhausted:high", "exhausted:low", "also-empty:low"}) {
+		t.Fatalf("aggregate: %v, %+v, %v", got, data, err)
 	}
 }
 
@@ -173,7 +215,8 @@ func TestModelCandidateEffortCapabilities(t *testing.T) {
 		t.Run(api, func(t *testing.T) {
 			s, _, _ := extensionModelService(t, "unused")
 			calls := effortGateway(t, s, api, proto.ProviderModel{ID: "plain"}, proto.ProviderModel{ID: "fixed", NoEffort: true},
-				proto.ProviderModel{ID: "limited", AllEfforts: []string{"high", "low"}}, proto.ProviderModel{ID: "retry"})
+				proto.ProviderModel{ID: "limited", AllEfforts: []string{"high", "low"}}, proto.ProviderModel{ID: "retry"},
+				proto.ProviderModel{ID: "exhausted", AllEfforts: []string{"high", "low"}})
 			check := func(model, level, want string, sent ...string) {
 				t.Helper()
 				res, err := completeAs(s, "kb-curator", effortPrompt+`"candidates":[{"model":"`+model+`","effort":"`+level+`"}]}`)
@@ -188,13 +231,21 @@ func TestModelCandidateEffortCapabilities(t *testing.T) {
 			if api == "messages" {
 				check("plain", "off", "off", "plain:disabled")
 				check("plain", "minimal", "", "plain:")
-				check("limited", "off", "low", "limited:low")
+				check("limited", "off", "off", "limited:disabled")
 				check("retry", "off", "", "retry:disabled", "retry:")
 				check("retry", "off", "", "retry:")
 			} else {
 				check("plain", "off", "off", "plain:none")
 				check("plain", "minimal", "minimal", "plain:minimal")
 				check("limited", "off", "", "limited:")
+				_, err := completeAs(s, "kb-curator", effortPrompt+`"json_schema":{"type":"object"},"candidates":[{"model":"exhausted","effort":"off"}]}`)
+				wantCode, hint := assistantwire.CodeInvalidOutput, "max_tokens"
+				if api == "responses" {
+					wantCode, hint = assistantwire.CodeModelFailed, "response.incomplete"
+				}
+				if got := calls(); rpcCode(err) != wantCode || !strings.Contains(err.Error(), hint) || !slices.Equal(got, []string{"exhausted:"}) {
+					t.Fatalf("filtered off: %v, %v", got, err)
+				}
 			}
 		})
 	}

@@ -27,9 +27,9 @@ func TestSessionItemsForwardsOnlyTheGivenPaging(t *testing.T) {
 		{"before_seq=&turns=2&lazy_images=1", map[string]any{"session_id": "s1", "turns": 2.0, "lazy_images": true}},
 		{"", map[string]any{"session_id": "s1"}},
 		{"user_inputs=1", map[string]any{"session_id": "s1", "user_inputs": true}},
-		{"user_inputs=0", map[string]any{"session_id": "s1"}},
-		{"before_seq=40&limit=50", map[string]any{"session_id": "s1", "before_seq": 40.0, "limit": 50.0}},
-		{"before_seq=0", map[string]any{"session_id": "s1", "before_seq": 0.0}},
+		{"user_inputs=0&timeline_meta=0&fold_classes=", map[string]any{"session_id": "s1"}},
+		{"before_seq=40&limit=50&fold_classes=patrol_followup,mode_change", map[string]any{"session_id": "s1", "before_seq": 40.0, "limit": 50.0, "fold_classes": "patrol_followup,mode_change"}},
+		{"before_seq=0&timeline_meta=1", map[string]any{"session_id": "s1", "before_seq": 0.0, "timeline_meta": true}},
 	} {
 		var got map[string]any
 		m := wireNode(t, func(p json.RawMessage) any {

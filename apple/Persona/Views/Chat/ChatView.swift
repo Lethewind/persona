@@ -8706,7 +8706,7 @@ struct Composer: View, Equatable {
                 ComposerShellHost(draft: draftState, selectionBox: selectionBox, writeDraft: { applyTypedDraft($0) },
                                   placeholder: showQueueHint ? String(localized: "Add a note (queued)")
                                       : (suggestion ?? (shellChat ? String(localized: "Ask \(model.assistantShownName)") : placeholder ?? String(localized: "Message Claude"))),
-                                  showsFieldHoldPrompt: !showQueueHint && suggestion == nil && (shellChat || placeholder == nil),
+                                  showsFieldHoldPrompt: !showQueueHint && suggestion == nil,
                                   focused: {
                                       #if os(iOS)
                                       $shellFocused
@@ -8799,7 +8799,13 @@ struct Composer: View, Equatable {
                                assistantPick: openAssistantModel,
                                pickModel: { id in
                                    let currentSession = model.session(key)
-                                   switch PromptItems.modelPick(id, running: currentSession?.shownModel, list: runningModels) {
+                                   let pick = PromptItems.modelPick(id, running: currentSession?.shownModel, list: runningModels)
+                                   // while it works, on a node that keeps the pick for after the turn (#38346)
+                                   if pick != .typeID, let queued = SessionModes.queuedPick(currentSession, model: id, effort: SessionModes.keptEffort(current: currentSession?.effort, targetID: id, list: runningModels), list: runningModels) {
+                                       Task { await model.applyQueuedPick(key, queued) }
+                                       return
+                                   }
+                                   switch pick {
                                    case .typeID: typingModel = true // #1644: through …/modes
                                    case .keep: break
                                    // a session whose node takes the model (#6294): through …/modes, never as a message

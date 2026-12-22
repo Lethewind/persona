@@ -568,8 +568,13 @@ func MapHistory(Steps []AgyStep, fallback time.Time, receipts map[string]bool) A
 	var pendingNoticeKey string
 	var pendingNotice *promptnotice.Notice
 	var lastSeq int
+	var silentFinish silentFinishTracker
 	flushPendingNotice := func(Seq int) {
 		if pendingNotice == nil {
+			return
+		}
+		if silentFinish.suppressFailure(promptnotice.FailureError, pendingNotice.Text()) {
+			pendingNotice = nil
 			return
 		}
 		if base, ok := history.stepHashes[Seq]; ok {
@@ -652,6 +657,7 @@ func MapHistory(Steps []AgyStep, fallback time.Time, receipts map[string]bool) A
 				steered := step.steered && !compact
 				if !steered {
 					flushPendingNotice(lastSeq)
+					silentFinish.reset()
 				}
 				delivered, notified = "", false
 				if compact {
@@ -699,6 +705,10 @@ func MapHistory(Steps []AgyStep, fallback time.Time, receipts map[string]bool) A
 			}
 		case "PLANNER_RESPONSE":
 			if failure := promptnotice.PlannerFailure(step.status, step.error, step.content); failure.Kind() != "" {
+				silentFinish.clearPending()
+				if silentFinish.suppressFailure(failure.Kind(), failure.Text()) {
+					break
+				}
 				if failure.Kind() == promptnotice.FailureError {
 					text := failure.Text()
 					if !strings.HasPrefix(text, "API Error:") {
@@ -708,6 +718,7 @@ func MapHistory(Steps []AgyStep, fallback time.Time, receipts map[string]bool) A
 				}
 				break
 			}
+			silentFinish.observePlanner(step)
 			stepModel := step.NormalizedModel()
 			stepUsage, HasUsage := history.usage.ObservePlanner(step)
 			firstIdx := len(history.items)
@@ -747,6 +758,7 @@ func MapHistory(Steps []AgyStep, fallback time.Time, receipts map[string]bool) A
 				history.items[firstIdx].Usage = []proto.TokenUsage{stepUsage}
 			}
 		case "GENERIC":
+			silentFinish.observeGeneric(step)
 			text := agyToolOutput(step.content)
 			if step.error != "" {
 				text = step.error
@@ -762,6 +774,7 @@ func MapHistory(Steps []AgyStep, fallback time.Time, receipts map[string]bool) A
 			}
 			addMedia("assistant", callID, "", nil)
 		case "ERROR_MESSAGE":
+			silentFinish.clearPending()
 			if isAgyInterruptedStep(step) {
 				break
 			}
@@ -771,6 +784,9 @@ func MapHistory(Steps []AgyStep, fallback time.Time, receipts map[string]bool) A
 			}
 			if text == "" {
 				text = "Error"
+			}
+			if silentFinish.suppressFailure(promptnotice.FailureError, text) {
+				break
 			}
 			if !strings.HasPrefix(text, "API Error:") {
 				text = "API Error: " + text

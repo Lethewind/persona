@@ -1,0 +1,359 @@
+{
+  "manifest_version": 1,
+  "id": "cloud-hosts",
+  "name": "Cloud Hosts",
+  "version": "0.2.0",
+  "icon": "assets/icon.png",
+  "description": "Puts your rented servers and serverless containers on the computers' page: lists the instances and services of your AWS (EC2, Lightsail, App Runner), Google Cloud (Compute Engine, Cloud Run), Oracle Cloud, Fly.io Machines, Render and common VPS panels (Pterodactyl / Pelican, SolusVM, Virtualizor, Proxmox VE, Hetzner Cloud, DigitalOcean, Vultr) and servers without an API, shows whether each is running, starts, stops, restarts or redeploys them, reads their addresses back, takes snapshots and opens their console. Credentials are kept in the hub's sealed secrets and never leave this extension.",
+  "publisher": "nwverse",
+  "homepage": "https://github.com/nwverse/persona-extensions/blob/main/docs/extensions/cloud-hosts.md",
+  "tags": ["cloud", "servers", "serverless", "containers", "VPS", "AWS", "GCP", "OCI"],
+  "engines": {"persona": ">=202611270000", "extension_protocol": 1},
+  "activation_events": ["on_startup"],
+  "runtime": {
+    "command": {
+      "linux-amd64": "bin/cloud-hosts-linux-amd64",
+      "linux-arm64": "bin/cloud-hosts-linux-arm64",
+      "darwin-arm64": "bin/cloud-hosts-darwin-arm64",
+      "darwin-amd64": "bin/cloud-hosts-darwin-amd64"
+    }
+  },
+  "contributes": {
+    "cloud_hosts": [
+      {"id": "aws-ec2", "name": "Amazon EC2", "vendor": "aws"},
+      {"id": "aws-lightsail", "name": "Amazon Lightsail", "vendor": "aws"},
+      {
+        "id": "aws-app-runner",
+        "name": "AWS App Runner",
+        "vendor": "aws",
+        "custom_actions": [
+          {
+            "id": "redeploy",
+            "title": "Start deployment",
+            "safety": "confirm",
+            "confirm": "Start a new deployment for this AWS App Runner service?"
+          }
+        ]
+      },
+      {"id": "gcp", "name": "Google Compute Engine", "vendor": "gcp"},
+      {
+        "id": "gcp-cloud-run",
+        "name": "Google Cloud Run",
+        "vendor": "gcp",
+        "custom_actions": [
+          {
+            "id": "scale_zero",
+            "title": "Scale to zero",
+            "safety": "confirm",
+            "confirm": "Set this Cloud Run service's minimum instances to 0 so it can scale down when idle?"
+          },
+          {
+            "id": "scale_warm",
+            "title": "Keep 1 warm instance",
+            "safety": "confirm",
+            "confirm": "Set this Cloud Run service's minimum instances to 1 to keep a warm instance running?"
+          },
+          {
+            "id": "run_job",
+            "title": "Run job",
+            "safety": "confirm",
+            "confirm": "Start a new execution of this Cloud Run job?"
+          }
+        ]
+      },
+      {
+        "id": "oci",
+        "name": "Oracle Cloud Infrastructure",
+        "vendor": "oci",
+        "custom_actions": [
+          {"id": "keepalive", "title": "Keep-alive check", "safety": "read"}
+        ]
+      },
+      {"id": "pterodactyl", "name": "Pterodactyl / Pelican Panel", "vendor": "pterodactyl"},
+      {"id": "solusvm", "name": "SolusVM", "vendor": "solusvm"},
+      {"id": "solusvm2", "name": "SolusVM 2", "vendor": "solusvm"},
+      {"id": "virtualizor", "name": "Virtualizor", "vendor": "virtualizor"},
+      {"id": "proxmox", "name": "Proxmox VE", "vendor": "proxmox"},
+      {"id": "hetzner", "name": "Hetzner Cloud", "vendor": "hetzner"},
+      {"id": "digitalocean", "name": "DigitalOcean", "vendor": "digitalocean"},
+      {"id": "vultr", "name": "Vultr", "vendor": "vultr"},
+      {
+        "id": "fly-machines",
+        "name": "Fly.io Machines",
+        "vendor": "fly",
+        "custom_actions": [
+          {
+            "id": "suspend",
+            "title": "Suspend",
+            "safety": "confirm",
+            "confirm": "Suspend this Fly.io machine, preserving its memory state?"
+          }
+        ]
+      },
+      {
+        "id": "render",
+        "name": "Render",
+        "vendor": "render",
+        "custom_actions": [
+          {
+            "id": "trigger_deploy",
+            "title": "Trigger deploy",
+            "safety": "confirm",
+            "confirm": "Trigger a new deployment for this Render service?"
+          }
+        ]
+      },
+      {
+        "id": "custom",
+        "name": "Custom hosts",
+        "vendor": "custom",
+        "custom_actions": [
+          {
+            "id": "renew",
+            "title": "Renew",
+            "safety": "confirm",
+            "confirm": "Mark this server as renewed for another term? If you set a renewal webhook for it, that webhook is called."
+          },
+          {"id": "probe", "title": "Check reachability", "safety": "read"}
+        ]
+      }
+    ]
+  },
+  "configuration": {
+    "type": "object",
+    "properties": {
+      "aws_regions": {
+        "type": "array",
+        "title": "AWS regions (EC2)",
+        "description": "The regions to look for EC2 instances in, such as us-east-1. Every profile of the AWS credentials secret is read in each of them.",
+        "items": {"type": "string", "pattern": "^[a-z]{2}(-[a-z]+)+-[0-9]+$", "maxLength": 32},
+        "default": ["us-east-1"],
+        "maxItems": 16,
+        "uniqueItems": true
+      },
+      "aws_lightsail_regions": {
+        "type": "array",
+        "title": "AWS regions (Lightsail)",
+        "description": "The regions to look for Lightsail instances in. Leave empty when you do not use Lightsail.",
+        "items": {"type": "string", "pattern": "^[a-z]{2}(-[a-z]+)+-[0-9]+$", "maxLength": 32},
+        "maxItems": 16,
+        "uniqueItems": true
+      },
+      "aws_apprunner_regions": {
+        "type": "array",
+        "title": "AWS regions (App Runner)",
+        "description": "The regions to look for AWS App Runner services in. Leave empty when you do not use App Runner.",
+        "items": {"type": "string", "pattern": "^[a-z]{2}(-[a-z]+)+-[0-9]+$", "maxLength": 32},
+        "maxItems": 16,
+        "uniqueItems": true
+      },
+      "gcp_projects": {
+        "type": "array",
+        "title": "Google Cloud projects",
+        "description": "More project ids to read with the first service account key of the secret. Leave empty to read only each key's own project.",
+        "items": {"type": "string", "pattern": "^([a-z0-9][a-z0-9.-]{0,62}:)?[a-z][a-z0-9-]{4,28}[a-z0-9]$"},
+        "maxItems": 16,
+        "uniqueItems": true
+      },
+      "gcp_cloud_run_regions": {
+        "type": "array",
+        "title": "Google Cloud Run regions",
+        "description": "The regions to look for Cloud Run services and jobs in, such as us-central1 (use \"-\" for all regions). Leave empty when you do not use Cloud Run.",
+        "items": {"type": "string", "pattern": "^(-|[a-z]+-[a-z]+[0-9]+)$", "maxLength": 32},
+        "maxItems": 16,
+        "uniqueItems": true
+      },
+      "oci_compartments": {
+        "type": "array",
+        "title": "Oracle Cloud compartments",
+        "description": "The OCIDs of the compartments to list instances in. Leave empty to list the tenancy's root compartment.",
+        "items": {"type": "string", "pattern": "^ocid1\\.(compartment|tenancy)\\.", "maxLength": 255},
+        "maxItems": 16,
+        "uniqueItems": true
+      },
+      "pterodactyl_url": {
+        "type": "string",
+        "format": "uri",
+        "title": "Pterodactyl / Pelican panel address",
+        "description": "The address of the panel, such as https://panel.example.com."
+      },
+      "solusvm_url": {
+        "type": "string",
+        "format": "uri",
+        "title": "SolusVM panel address",
+        "description": "The address of a SolusVM 1 panel (its client API), such as https://vps.example.com:5656."
+      },
+      "solusvm_tls_fingerprint": {
+        "type": "string",
+        "title": "SolusVM certificate fingerprint",
+        "description": "Only for a panel with a self-signed certificate: the SHA-256 fingerprint of that certificate. The connection is then accepted for this certificate only.",
+        "maxLength": 128
+      },
+      "solusvm2_url": {
+        "type": "string",
+        "format": "uri",
+        "title": "SolusVM 2 panel address",
+        "description": "The address of a SolusVM 2 panel, such as https://vps.example.com."
+      },
+      "virtualizor_url": {
+        "type": "string",
+        "format": "uri",
+        "title": "Virtualizor panel address",
+        "description": "The address of the Virtualizor end-user panel, with its port, such as https://vps.example.com:4083."
+      },
+      "virtualizor_tls_fingerprint": {
+        "type": "string",
+        "title": "Virtualizor certificate fingerprint",
+        "description": "Only for a panel with a self-signed certificate: the SHA-256 fingerprint of that certificate.",
+        "maxLength": 128
+      },
+      "proxmox_url": {
+        "type": "string",
+        "format": "uri",
+        "title": "Proxmox VE address",
+        "description": "The address of a Proxmox VE node or cluster, with its port, such as https://pve.example.com:8006."
+      },
+      "proxmox_tls_fingerprint": {
+        "type": "string",
+        "title": "Proxmox VE certificate fingerprint",
+        "description": "Only for a node with a self-signed certificate: the SHA-256 fingerprint of that certificate (pvenode cert info shows it).",
+        "maxLength": 128
+      },
+      "fly_apps": {
+        "type": "array",
+        "title": "Fly.io apps",
+        "description": "Optional list of Fly.io app names whose machines to list. Leave empty to discover apps from your Fly.io organizations.",
+        "items": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,62}$", "maxLength": 63},
+        "maxItems": 32,
+        "uniqueItems": true
+      },
+      "fly_orgs": {
+        "type": "array",
+        "title": "Fly.io organizations",
+        "description": "Optional list of Fly.io organization slugs to discover apps in when no app names are set (defaults to personal).",
+        "items": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$", "maxLength": 63},
+        "maxItems": 16,
+        "uniqueItems": true
+      },
+      "custom_webhook_url": {
+        "type": "string",
+        "format": "uri",
+        "title": "Custom hosts: webhook address",
+        "description": "The address your own webhooks live at, such as https://hooks.example.com. A custom host's start, stop and renew paths are added to it."
+      },
+      "custom_hosts": {
+        "type": "array",
+        "title": "Custom hosts",
+        "description": "One server without an API per line, as key=value pairs separated by semicolons: name=free-vps; address=203.0.113.10; probe=tcp:22; start=/free-vps/start; stop=/free-vps/stop; console=https://panel.example.com/vps/1; expires=2027-01-31; term_days=30. See the extension's guide for every key.",
+        "items": {"type": "string", "maxLength": 2000},
+        "maxItems": 64,
+        "uniqueItems": true
+      }
+    }
+  },
+  "secrets": [
+    {
+      "name": "aws_credentials",
+      "title": "AWS credentials",
+      "description": "The text of an AWS credentials file: a [default] profile (and more, each its own account) with aws_access_key_id and aws_secret_access_key. Use an IAM user limited to the EC2, Lightsail and App Runner actions this extension needs."
+    },
+    {
+      "name": "gcp_service_account",
+      "title": "Google Cloud service account key",
+      "description": "The JSON key file of a service account with the Compute Instance Admin and/or Cloud Run Admin roles. Paste several keys one after another for several projects."
+    },
+    {
+      "name": "oci_config",
+      "title": "Oracle Cloud API configuration",
+      "description": "The text of an OCI configuration file: a [DEFAULT] profile with user, fingerprint, tenancy and region."
+    },
+    {
+      "name": "oci_private_key",
+      "title": "Oracle Cloud API private key",
+      "description": "The PEM private key of the API signing key named by the fingerprint above (unencrypted)."
+    },
+    {
+      "name": "pterodactyl_api_key",
+      "title": "Pterodactyl / Pelican API key",
+      "description": "A client API key from the panel's Account > API Credentials. For several logins, one name=key per line.",
+      "hint": "last4"
+    },
+    {
+      "name": "solusvm_credentials",
+      "title": "SolusVM API key and hash",
+      "description": "From the panel's API page, as key:hash. SolusVM 1 has one pair per server: for several servers, one label=key:hash per line."
+    },
+    {
+      "name": "solusvm2_api_token",
+      "title": "SolusVM 2 API token",
+      "description": "An API token from the SolusVM 2 user area. For several accounts, one name=token per line.",
+      "hint": "last4"
+    },
+    {
+      "name": "virtualizor_credentials",
+      "title": "Virtualizor API key and password",
+      "description": "From the end-user panel's API Credentials, as key:password. For several accounts, one name=key:password per line."
+    },
+    {
+      "name": "proxmox_api_token",
+      "title": "Proxmox VE API token",
+      "description": "An API token as Proxmox shows it once: user@realm!tokenid=secret. Give it only the VM.Audit, VM.PowerMgmt and VM.Snapshot privileges, and VM.GuestAgent.Audit (VM.Monitor before Proxmox VE 9) so the addresses of virtual machines can be read. For several tokens, one name=user@realm!tokenid=secret per line."
+    },
+    {
+      "name": "hetzner_api_token",
+      "title": "Hetzner Cloud API token",
+      "description": "A read and write API token of a Hetzner Cloud project. For several projects, one name=token per line.",
+      "hint": "last4"
+    },
+    {
+      "name": "digitalocean_api_token",
+      "title": "DigitalOcean API token",
+      "description": "A personal access token with the droplet and snapshot scopes. For several accounts, one name=token per line.",
+      "hint": "last4"
+    },
+    {
+      "name": "vultr_api_key",
+      "title": "Vultr API key",
+      "description": "The API key from the Vultr account settings. For several accounts, one name=key per line.",
+      "hint": "last4"
+    },
+    {
+      "name": "fly_api_token",
+      "title": "Fly.io API token",
+      "description": "A Fly.io personal, org or deploy API token for the Machines API. For several accounts, one name=token per line.",
+      "hint": "last4"
+    },
+    {
+      "name": "render_api_key",
+      "title": "Render API key",
+      "description": "A Render API key from Account Settings > API Keys. For several accounts, one name=key per line.",
+      "hint": "last4"
+    },
+    {
+      "name": "custom_webhook_token",
+      "title": "Custom hosts: webhook token",
+      "description": "Optional. At least 8 characters, sent as a Bearer token with every webhook call of the custom hosts.",
+      "hint": "last4"
+    }
+  ],
+  "permissions": {
+    "network": [
+      "*.amazonaws.com",
+      "compute.googleapis.com",
+      "run.googleapis.com",
+      "oauth2.googleapis.com",
+      "*.oraclecloud.com",
+      "api.hetzner.cloud",
+      "api.digitalocean.com",
+      "api.vultr.com",
+      "api.machines.dev",
+      "api.render.com",
+      "config:pterodactyl_url",
+      "config:solusvm_url",
+      "config:solusvm2_url",
+      "config:virtualizor_url",
+      "config:proxmox_url",
+      "config:custom_webhook_url"
+    ]
+  }
+}

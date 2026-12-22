@@ -258,8 +258,8 @@ func ViewSession(s *proto.Session, row agentview.Row, muted bool) outcome.Of[age
 		Build()
 }
 
-// viewHost is where the hub says the session's turn stands: its state, and its status for one the hub does not place
-// (an interrupted one); a state from a newer peer is unknown.
+// An interrupted session has no live process. Preserve its restart reason
+// on both the old unknown projection and the explicit offline projection.
 func viewHost(s *proto.Session) agentview.Host {
 	switch s.State {
 	case proto.StateNeedsYou:
@@ -271,7 +271,9 @@ func viewHost(s *proto.Session) agentview.Host {
 	case proto.StateIdle:
 		return agentview.HostSeen()
 	case proto.StateOffline:
-		return agentview.HostOffline()
+		if s.Status != proto.StatusInterrupted {
+			return agentview.HostOffline()
+		}
 	}
 	if s.Status == proto.StatusInterrupted {
 		return agentview.HostInterrupted()

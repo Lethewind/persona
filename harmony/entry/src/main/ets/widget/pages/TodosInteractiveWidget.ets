@@ -1,3 +1,4 @@
+import { widgetRouteParams } from '../../core/CardRoutes';
 import { Tokens } from '../../design/Tokens';
 
 interface CardTodoRow {
@@ -72,17 +73,10 @@ struct TodosInteractiveWidget {
   }
 
   private openNextMeeting(): void {
-    const params: Record<string, Object> = {};
-    params['personaWidgetDest'] = 'meetings';
-    if (this.nextMeetingId) {
-      params['meetingId'] = this.nextMeetingId;
-      if (this.profileId) params['profile'] = this.profileId;
-      if (this.managerId) params['manager'] = this.managerId;
-    }
     postCardAction(this, {
       action: 'router',
       abilityName: 'EntryAbility',
-      params: params
+      params: widgetRouteParams('TodosInteractiveWidget', 'meetings', this.profileId, this.managerId, this.nextMeetingId)
     });
   }
 
@@ -101,10 +95,7 @@ struct TodosInteractiveWidget {
     postCardAction(this, {
       action: 'router',
       abilityName: 'EntryAbility',
-      params: {
-        personaWidgetDest: 'todos',
-        personaTodoId: todoId
-      }
+      params: widgetRouteParams('TodosInteractiveWidget', 'todos', this.profileId, this.managerId, todoId)
     });
   }
 
@@ -116,9 +107,7 @@ struct TodosInteractiveWidget {
     postCardAction(this, {
       action: 'router',
       abilityName: 'EntryAbility',
-      params: {
-        personaWidgetDest: 'todos'
-      }
+      params: widgetRouteParams('TodosInteractiveWidget', 'todos', this.profileId, this.managerId)
     });
   }
 

@@ -125,7 +125,8 @@ interface NewTabChoice {
   panel: Panel;
   label: string;
   icon: IconName;
-  detail?: string;
+  /** A Persona chat's page of its followed Agent: that Agent's name, written once over its pages. */
+  agent?: string;
 }
 
 const sameAgent = (a: { mid?: string; sid?: string }, b?: { mid?: string; sid?: string }) => Boolean(b && a.mid && a.mid === b.mid && a.sid === b.sid);
@@ -286,11 +287,11 @@ export function useWorkspaceRow(panel: Panel | null, narrow: boolean, sidebarExp
   const followed = subject && (agents.find((a) => sameAgent(a, subject)) ?? agents.find((a) => a.todo.id === subject.todo));
   // the New tab's pages (#35847): what the conversation can open now, each tab's own page in the row's order (one there
   // while it is hidden too, as a Persona chat's terminal is until it waits), then an Agent chat's review and preview. A
-  // Persona chat's pages but Tasks are the followed Agent's, which they name
+  // Persona chat's pages but Tasks are the followed Agent's, named once over them
   const pages: NewTabChoice[] = (persona ? PERSONA_TABS : AGENT_TABS).flatMap((id) => {
     const p = own[id];
-    const detail = persona && id !== "tasks" ? followed?.label : undefined;
-    return p ? [{ id, tab: id, panel: p, label: words[id][0], icon: words[id][1], ...(detail ? { detail } : {}) }] : [];
+    const agent = persona && id !== "tasks" ? followed?.label : undefined;
+    return p ? [{ id, tab: id, panel: p, label: words[id][0], icon: words[id][1], ...(agent ? { agent } : {}) }] : [];
   });
   if (!persona && session?.cwd) {
     const at = { mid: session.machine_id, sid: session.session_id, cwd: session.cwd };

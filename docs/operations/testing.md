@@ -429,9 +429,9 @@ elsewhere (the gate runs web on a second slot when one is free).
   every package whose tests import any of those (`go list` in `server/`, under a second). check-fast's plan adds the
   packages whose tests read a changed fixture, schema, doc or client source, and the repo-wide guard tests. They run
   against a disposable Postgres the way a server shard does (`scripts/ci/server-shards.py affected`, the partitioned
-  packages in their partitions), with `go vet` for Linux and Windows. A change in an assistant component package
-  reaches `internal/assistant` this way, so this gate runs the root package's tests that check-fast's assistant
-  component rule leaves out ("Fast local checks" below, #22548).
+  packages in their partitions), with `go vet` for Linux and Windows. A change in an assistant or node component
+  package reaches its root this way, so this gate runs the root package's tests that check-fast's component rules
+  leave out ("Fast local checks" below, #22548 and #33387).
 - **Everything else** is check-fast's own plan for the same diff (`scripts/test/check-fast.sh --base <ref> --no-server-go`):
   the privacy scan, the scripts suites a path selects, the web tests `vitest related` picks, site, sdk/ts, integrations,
   the ratchets.
@@ -773,6 +773,38 @@ linked into every shard. The declarations move rather than copy (an AST diff of 
 None of the W10-1e4 helpers is Unix-only, so the Windows cross-compiles of the empty, session and launcher
 shards pass without adding anything to `testkit_node_shard_unix_test.go`.
 
+W10-1e5 adds the `codex` cluster for the `codex*_test.go` prefix: 134 files / 40,616 lines at the W10-1e5
+merge base, of which 129 carry the `node_codex` clause (36,814 lines in the tagged files after the shared
+declarations below move out). Five stay untagged. Three are left byte-for-byte untouched for in-flight changes
+that edit them (#36489: `codex_desktop_test.go`, `codex_desktop_windows_test.go`; #36051:
+`codex_global_state_sqlite_test.go`). `codex_start_test.go` stays universal because it defines
+`TestCodexStartHelper`, the `-test.run=^TestCodexStartHelper$` child entry reached from the launcher
+(`engine_switch_test.go`), runtime (`model_source_codex_test.go`) and untagged Windows
+(`readonly_launch_windows_test.go`) tests plus its own re-exec parents. `codex_start_effort_cli_test.go` stays
+universal as a pinned hand-written fake-tool fixture: it defines the cross-cluster `writeExecutable` writer
+(used by the assistant, larkgate, launcher, managed and usage-windows clusters) whose `strings.HasPrefix(body,
+"#!")` detection token is one of the six `#!` scripts the baseline pins to that exact file name, so the writer
+and its token cannot move into the zero-`#!` universal testkit. The other cross-cluster codex-app fixture,
+`codexAppNode`, is consumed by the untagged `desktop_start_test.go`, so it moves whole into
+`testkit_node_shard_test.go`; its one inline `#!/bin/sh` CLI stub now goes through the sanctioned
+`writeExecutable` writer instead of a hand-written `os.WriteFile`, which routes the literal through
+`fakeexe.Write` and lowers the `codexapp_new_test.go` baseline from 4 to 3 (the ratchet only goes down). At the
+W10-1e5 merge base the prior eleven clusters cover 592/1,362 files (179,467 lines, 44.1% of test lines); after
+this wave the twelve clusters cover 721/1,363 files (216,281 lines, 53.1% of test lines).
+
+The codex wave adds 102 top-level declaration nodes (functions, methods, types and grouped constants; 121
+named symbols once grouped blocks are expanded) to the universal `testkit_node_shard_test.go`, which grows from
+8,033 to 9,276 lines, including the `remoteFixture` remote-server harness with its methods, the codex app/bus and
+catalog fixtures, and the rollout/seed helpers the other clusters and the empty shard link. The Unix-only
+`listenFakeCodexBus`/`noFakeCodexBus` pair (32 lines with imports) joins
+`testkit_node_shard_unix_test.go` (`!windows`, 112 to 144 lines), and the Windows-only live-console rig
+(`liveConsole` with `openLiveArgv` and its `screen`/`keys`/`wait`/`alive`/`close` methods, plus `envBlock` and
+`liveKeys`) moves to a new `testkit_node_shard_windows_test.go` (`//go:build windows`, 171 lines) so the
+Windows build never sees the Unix bus twins and vice versa. As in the earlier waves, the declarations move, not
+copy; an AST reconciliation of every `Test*`/`Benchmark*`/`Fuzz*` function against the merge base reports the
+same 7,220 functions with zero added, missing or body-modified. Both the empty and the codex shard cross-compile
+for `GOOS=windows GOARCH=amd64 CGO_ENABLED=0`.
+
 Four pure platform-variant helper files, `herdrcorefake_{other,windows}_test.go` and
 `claudepeer_fake_{other,windows}_test.go`, keep their native `!windows` / `_windows` platform constraint and no
 shard clause: they define the platform-specific `listenHCTest` / `listenFakeInbox` socket implementations that
@@ -794,7 +826,7 @@ isolation and child-mode handling; `hostorca_test.go` therefore carries no shard
 shard. The same rule applies to package-level `init()` defaults that must hold in every binary: the no-real-herdr
 `launchHerdr` stub and `herdr.ReportSeq` default (formerly `herdrstart_test.go`) and the no-probe
 `claudeStartAuthOf` unknown-answer stub (formerly `claude_start_signin_test.go`) live in the untagged
-`testkit_node_shard_test.go`, which every shard compiles. W10-1e2 moves two more package-level hooks
+testkit (now `testkit_shard_boot_test.go`), which every shard compiles. W10-1e2 moves two more package-level hooks
 there: the `codex.exe` child-process dispatcher from `modelrun_native_windows_test.go` (a no-op unless
 the test binary is renamed `codex.exe`) and the Windows-only `makePrivateDir = EnsurePrivateDir` wiring
 from `runtimepipe_windows_test.go`, expressed through the cross-platform `prepareNodeSocketDir` helper so
@@ -824,21 +856,28 @@ go test -tags node_shard,node_extgate -run 'TestGateProxy' ./internal/node
 go test -tags node_shard,node_assistant -run 'Test(Assistant|Guest)' ./internal/node
 go test -tags node_shard,node_session -run 'Test(Session|Sessions|Task|Inbox)' ./internal/node
 go test -tags node_shard,node_launcher -run 'Test(Launcher|Launchers|UsageWindows|Engine)' ./internal/node
+go test -tags node_shard,node_codex -run 'TestCodex' ./internal/node
 ```
 
 Every shard is compile-checked together with the empty shard (`-tags node_shard`) and the default build:
 
 ```sh
-for s in node_cursoracp node_t3codebridge node_agy node_claude node_larkgate node_host node_runtime node_extgate node_assistant node_session node_launcher; do
+for s in node_cursoracp node_t3codebridge node_agy node_claude node_larkgate node_host node_runtime node_extgate node_assistant node_session node_launcher node_codex; do
   go test -tags "node_shard,$s" -c -o /dev/null ./internal/node
 done
 ```
 
 Helpers shared by a cluster and an untagged test (the fake cursor ACP server and its trace/queue/peer helpers;
 the herdr/orca and Claude peer fakes and their closures; the agy clock/scale fixtures; the larkgate policy
-helpers) live in the single untagged `testkit_node_shard_test.go`, which every shard compiles and which must hold
-no Test, Benchmark, Fuzz or Example function. W10-1e2 adds the runtime dial and call helpers and the extgate/gate
-proxy fixtures to the same file: the `fakeRuntime` dial/tap family (`dialRuntime`, `dialRuntimeAt`, `runtimeOn`,
+helpers) live in untagged `testkit_shard_<domain>_test.go` files, which every shard compiles and which must hold
+no Test, Benchmark, Fuzz or Example function. Phase 0 (#33387) split the former 9,276-line
+`testkit_node_shard_test.go` mechanically into domain-owned files (`cursor`, `herdr`, `orca`, `host`, `agy`,
+`claude`, `desktop`, `inbox`, `policy`, `assistant`, `launcher`, `runtime`, `workspace`, `history`, `codex`,
+`codexapp`, `remote`, `node`, `misc`, and `boot` for the process-wide `init` hooks and package variables); the
+largest is 1,006 lines and the old filename is only a pointer comment. New shared helpers belong in the real
+consuming domain's file or a secondary domain's `//persona:layer testkit` subpackage, not in a new catch-all
+monolith. W10-1e2 adds the runtime dial and call helpers and the extgate/gate
+proxy fixtures to their owning domain files: the `fakeRuntime` dial/tap family (`dialRuntime`, `dialRuntimeAt`, `runtimeOn`,
 `dshHello`, `nodeCall`/`nodeCallRaw`/`nodeCallWithoutAttestation`, `listed`) and the test runtime host/listener
 rigs, the `fakeAPI`/`ledgerNode` gate fixtures, the `worktreeFixture`
 repository helpers and the cross-cluster model-run helpers (`runModelWithNode`, `mustAgyWarmRun`,
@@ -854,9 +893,11 @@ not copied, so no symbol is duplicated;
 `TestNodeShardRefs` is the authoritative work list for that move. `TestNodeShardTags` and `TestNodeShardRefs`
 (`server/internal/archguard/node_shard_test.go`, `node_shard_refs_test.go`), with planted self-tests, enforce the
 clause form/cluster list, the helper-only testkit, the source-level cross-shard reference rule and the ban on
-`TestMain`/`init` in shard-tagged files. The root-package
-size ratchet does not count the gofmt-mandated shard header/blank separator or a helper-only `testkit_*` file. The
-tags are temporary, like the assistant ones.
+`TestMain`/`init` in shard-tagged files. The root-package size ratchet does not count the gofmt-mandated shard
+header/blank separator in the historical totals. It also excludes a helper-only `testkit_*_test.go` file from
+`test_files`/`test_lines`, but records those files' raw total independently as `testkit_lines` in
+`node_root.txt` and `hub_root.txt`, so the exemption can no longer hide unbounded fixture growth. The tags are
+temporary, like the assistant ones.
 
 #### Re-exec -test.run child helpers must be untagged
 
@@ -872,10 +913,109 @@ untagged cursor launcher check). W10-1e4 hits the same rule for two session-clus
 from the universal `idleTerminalTestProcess` helper) and `TestAgyInboxWorkerHelper` in
 `inbox_agy_attestation_test.go` (reached via `-test.run=^TestAgyInboxWorkerHelper$` from the universal
 `spawnTestWorkerChild` helper and from parent tests in the same file). Both files therefore keep no shard clause
-and carry a one-line `Universal re-exec child entry ...` comment above `package node`. `TestNodeShardTags` scans every string literal for `-test.run=^?Test...` and
+and carry a one-line `Universal re-exec child entry ...` comment above `package node`. W10-1e5 hits the same rule
+for the codex cluster: `TestCodexStartHelper` in `codex_start_test.go` is reached by `-test.run=^TestCodexStartHelper$`
+from codex parents in the same universal file, from the launcher `engine_switch_test.go` and the runtime
+`model_source_codex_test.go`, and from the untagged Windows `readonly_launch_windows_test.go`, so
+`codex_start_test.go` keeps no shard clause and stays linked into every shard binary. `TestNodeShardTags` scans every string literal for `-test.run=^?Test...` and
 reports when an untagged or different-cluster caller points at a shard-tagged entry; `TestNodeShardReexecRunPlanted`
 and the `TestNodeShardTagsPlanted` re-exec cases pin the red (cross-shard/testkit reference) and green (universal
 helper) shapes (Refs #33387).
+
+#### Feedback-time baseline and the migration gate (#33387)
+
+`node_shard` is a transitional facility, not the default direction for every slow node test. Mechanical addition
+of clusters is paused: propose another cluster only when a same-host measurement shows at least a **20%** reduction
+in the target feedback command's wall time (compile or focused test), and prefer extracting a single-domain package
+that compiles without constructing `*Node` first. The measurements below show why. A first shard-variant build
+avoids much of the default test-file compilation, but a warm `go test -c` still spends about eight seconds linking
+each of these binaries, so tagging alone does not shorten the warm edit-test loop.
+
+Conditions: AMD EPYC 9Y24 (32 logical CPUs), 123 GiB RAM, Linux 6.8, Go 1.27.3, `GOMAXPROCS=8`,
+`GOMEMLIMIT=12GiB`, `nice -n 10`, the machine's inherited `GOFLAGS=-p=4`, and GNU `time -v`. This was a shared
+development host with light other activity; the numbers are single-run indications, not controlled benchmarks.
+"First" means a new empty `GOCACHE`: the leaf ran first, then default and the shard variants, so shared
+dependencies were already partly built. "Warm" repeats the same command with that cache. Roots use
+`go test -c -o /dev/null`; the leaf uses `go test -count=1 -run '^$' ./internal/agentexec/codex/codexhistory`.
+Entries are wall seconds and GNU time Maximum RSS in MiB.
+
+| Target | First normal compile s / MiB | Warm normal compile s / MiB | First race build s / MiB | Focused `-race` go test s / MiB |
+| --- | ---: | ---: | ---: | ---: |
+| `codexhistory` leaf | 23.54 / 331 | 0.64 / 301 | 51.75 / 1725 (full package race run) | 1.86 / 335 |
+| node default root | 173.69 / 6689 | 8.36 / 3219 | 261.53 / 6086 | 9.89 / 3034 |
+| node empty shard | 32.46 / 4515 | 7.91 / 3108 | 78.04 / 4212 | 9.12 / 2875 |
+| `node_codex` | 34.60 / 4773 | 8.41 / 3101 | 77.26 / 4445 | 9.48 / 2898 |
+| `node_assistant` | 36.02 / 5019 | 7.88 / 3127 | 74.12 / 4649 | 21.69 / 2905 |
+
+The race column is `go test -race -c -o /dev/null` for the roots; for the leaf it is the first
+`go test -race -count=1 ./internal/agentexec/codex/codexhistory`, including its initial race dependency build and
+all 13 tests. Focused runs use `-race -count=1 -run '^TestOpaqueTranscriptCacheOracleEqualMtimeTieBreak$'` for the
+leaf, `^TestShellFirstWord$` for default and the empty shard, `^TestCodexCatalogLogNamesOnlyThePath$` for
+`node_codex`, and `^TestAssistantBypassShellNames$` for `node_assistant`. Their wall time includes the cached go
+build/link and the test process, not the test body alone.
+
+Every A/B test-migration slice must explicitly list:
+
+1. the original scenario: file, test and user-visible behavior;
+2. the production entry point exercised after the move, never a copied parallel production state machine;
+3. the assertion mapping from old to new, including negative and error paths;
+4. platform coverage: Linux, macOS and Windows where applicable, build constraints, and universal `-test.run`
+   re-exec child entries.
+
+A semantic migration also supplies one directed counterexample or mutation self-proof: temporarily break the
+targeted production condition (or restore the old bug), show that the migrated test fails for that reason, then
+revert the mutation. Function-name totals, tag coverage and root line counts are supporting inventory checks, not
+acceptance by themselves. A pure move uses a stronger and cheaper check: AST declaration bodies and the
+package-wide `Test`/`Benchmark`/`Fuzz`/`Example` multiset (names and body hashes) match the base exactly. This
+Phase 0 split moved all 679 testkit declarations and preserved all 7,218 matching test functions unchanged.
+
+### Node test placement and fixture layering (#33387)
+
+Prefer unit tests beside the domain code they exercise. A test that needs a shared production fixture moves with its
+consumer into a second-level domain package, `server/internal/node/<domain>/<pkg>test`, declaring
+`//persona:layer testkit`, or into `server/internal/testkit/*`. Do not add another first-level `internal/node/*test`
+package containing production Go: `codexapptest` is the only registered historical exception and that list may only
+shrink. `TestNodeTestLayerGuard` and its planted cases enforce this.
+
+A first-level directory containing only `*_test.go` is a black-box test cluster, not a production package. Such
+directories, for example `internal/node/agytranscripttest`, and zero-production
+`internal/node/integration/<cluster>` suites stay outside the package admission inventory and do not consume the 45
+canonical domain-group ceiling. Keep those clusters free of non-test `.go` files; reusable production helpers belong
+in a domain testkit package instead.
+
+The node root's white-box export surface is bounded: `export_test.go` and `export_*_test.go` under
+`server/internal/node` may total at most 150 lines across all such files (`TestNodeExportTestLineLimit`). When a
+cross-package test needs internal diagnostic state, prefer a production read-only snapshot and RPC type in
+`internal/nodeproto` over widening that export surface. The `agytranscripttest` harness is the local lifecycle
+pattern: each fixture gets a throw-away `HOME` and a controlled `PATH`, and cleanup cancels the RPC context, closes both
+pipe ends and waits for the node and manager Serve goroutines before the environment is restored.
+
+### Shard tags for the hub root package's tests (#34788)
+
+The `server/internal/hub` root package uses the same opt-in mechanism for its first three clusters. At the first
+cut, 46 `push*_test.go` files carry `hub_push`, 36 update files (34 `selfupdate*` files plus
+`update_failure_delivery_test.go` and `hello_shutdown_test.go`, whose controlled-shutdown test uses the update
+recovery fixture) carry `hub_update`, and nine artifact files (`artifacts*` and
+`config_artifacts_test.go`) carry `hub_artifacts`. A tagged file starts with `!hub_shard || hub_<cluster>` or keeps
+its existing platform constraint as `<constraint> && (!hub_shard || hub_<cluster>)`. The default build still compiles
+every test; `-tags hub_shard` compiles only the untagged universal tests, and `-tags hub_shard,hub_<cluster>` adds
+one cluster.
+
+Shared fixtures move (not copied) into the untagged, helper-only `hub_shard_helpers_test.go`. Its name deliberately
+does not start with `testkit_`: the hub's `testkit_lines` budget is already at its 191-line cap, so this pure move
+stays in the ordinary `test_lines` total where those declarations were counted before; deleting the emptied
+`push_helpers_test.go` offsets the added file in `test_files`. The Hub shard guard still requires this file to be
+untagged and helper-only. `push_relay_test.go` and `push_mac_test.go` stay untagged because their shared wait helpers
+contain `time.Sleep` calls pinned to those file names by `scripts/ci/sleep_baseline.json`, and
+`selfupdate_cutover_reference_test.go` stays untagged because `TestMain` calls `runCutoverFixture`.
+Helpers that import `internal/upgrade` stay in a `selfupdate_*` update file: the upgrade-import guard does not
+exempt the shared helper file, and an untagged caller of such a helper (such as `hello_shutdown_test.go`) joins
+`hub_update`.
+`TestHubShardTags` and `TestHubShardRefs` (`server/internal/archguard/hub_shard_test.go`,
+`hub_shard_refs_test.go`), including planted red/green cases, enforce the clause form and cluster list, the
+helper-only shared file, process-wide hooks, exported methods on shared types, `-test.run=` child entries and
+cross-shard symbol references. CI does not run the three shards separately yet; the default suite remains the
+authoritative full run while the clusters and universal-test share are being measured.
 
 ## Go build cache across worktrees
 
@@ -1192,6 +1332,7 @@ Path mapping (a new mapping is a rule in check-fast's per-path table, `scripts/c
 | `sdk/go/**` | `go test ./...` in sdk/go module |
 | `server/internal/foo/**`, `server/cmd/bar/**`, `server/plugins/baz/**`, `server/scripts/tool/**` | Affected packages, e.g. `go test ./internal/foo/...`, through `scripts/test/go_test_partitioned.py` (#12765): `./internal/assistant/...` runs `internal/assistant` in its partitions beside its subpackages, inside the same 300 s, since its serial run alone takes longer; `internal/node/...` and every other group run exactly as given (`internal/node`'s `TestMain` splits itself). Unmappable server changes fall back to `go build ./...` |
 | `server/internal/assistant/<component>/**`, and no other `server/` or `sdk/go/` path (no path in the root package `server/internal/assistant` itself) | The assistant component rule (#22548), in place of `./internal/assistant/...`: `go test` on the subtree of each changed component package and of each package under `internal/assistant` whose tests link one: it imports one directly or through other packages of the server module, inside `internal/assistant` or not (`kblark`'s tests reach `assistant/kernel` through `internal/modules/all`), never through the root package, which imports them all. The importers are found at run time with one `git grep` of the module's import path over `server/`, `//` comment lines, `testdata/`, `.*` and `_*` left out; a package only a `_test.go` imports it from runs, but its own importers are not followed. A component directory the diff deleted or moved away is not tested (its importers are). Then `go build ./internal/assistant` (about 12 s and 4 GiB against about 50 s and 17 GiB to compile the root package's test binary; a build failure fails check-fast). The root package's tests, the named guard and contract tests the repo-wide guard job runs there included, are left to `scripts/ci/affected.sh` (local/dedicated-runner affected verification, whose Go packages are every importer of a changed package, the root package among them; "Affected checks" above), the hosted cross-cutting guard delta lane in `PR Fast Guards` (for the shard-tagged prompt size, budget and golden guards), and CI on `main`; packages outside `internal/assistant` that import the component are not run here, as before. The whole subtree runs as before when any changed path counts for the root package (a file directly in `server/internal/assistant/`, its `testdata/`, or a directory without Go files there, such as one the root package embeds), when the diff also changes a `server/` or `sdk/go/` path outside `internal/assistant` (the root package's guard and contract tests check such a change; its own rows apply too), when a root package test reads a changed input (the `spec/fixtures/**` row below), when `server/go.mod` names no module, or with `CHECK_FAST_ASSISTANT_ROOT_TESTS=1` or `--assistant-root-tests`. An `INFO  assistant:` line names the rule that applied. Changed inputs outside `server/` and `sdk/go/` keep their own rows |
+| `server/internal/node/<component>/**`, and no other `server/` or `sdk/go/` path (no path in the root package `server/internal/node` itself) | The node component rule (#33387), using the assistant rule's package and importer graph: in place of `./internal/node/...`, `go test` each changed component's subtree and each package under `internal/node` whose tests link it, following non-test importers through packages outside the root but not testing those outside packages, then `go build ./internal/node`. The repo-wide guards and `go vet` still run. A root-package path (including `testdata/` and a directory without Go files), another `server/` or `sdk/go/` path, or a root test reading a changed input keeps the whole subtree; the root package's tests are otherwise left to affected verification and CI. An `INFO  node:` line names the decision |
 | `server/**`, `sdk/go/**` | In addition to other checks in this table, the server's repo-wide guards (`job_go_guards` in `scripts/test/check-fast.sh`): `go test` on `internal/lazyre`, `internal/archguard`, `internal/tzguard`, `plugins`, `internal/i18n` and `internal/prompts`, and named tests of `internal/hub`, `internal/assistant` (left out under the assistant component rule above), `internal/update`, `cmd/persona-hub`, `cmd/persona-manager` and `cmd/persona-node`: the hub's and the assistant's architecture guards, `TestOneBuild`, each program's link guard, and the cross-package contract tests (the prompt and MCP tool goldens `TestGolden.*`, `TestNoWholeListMCPToolGoldens`, `TestWireSamples`, `TestRouteScopes`, `TestEveryExtensionRouteIsBounded`, the prompt and instruction size budgets, and the model purpose and repository guidance contracts; the start path contract is an `internal/archguard` test since #28601, so it runs with that package). They read other packages' source, `go list` output, the migrations or `sdk/go`, or pin what other packages render, so they fail on code outside their own package (#1936); a change otherwise tests only its own group's subtree, and the Go breakages that reached `main` past a correct check-fast run were, besides gofmt and Windows vet (the next two rows), failures of tests like these outside the touched group (#12842, #10615). All run with `-count=1`. The list is curated: not every `*guard*_test.go` is repo-wide. `scripts/test/test_check_fast_guards.py` fails when an entry of `GO_GUARD_TESTS` names no `func Test…` of the listed packages, since `go test -run` silently matches nothing after a rename. `--all` runs them within `go test ./...` |
 | `server/**`, `sdk/go/**` (vet) | Also `go vet` in a job of its own (`job_go_vet`, #12894): `go vet -ldflags= ./...` over the whole server module, then `GOOS=windows GOARCH=amd64 go vet -ldflags=` on each changed package group (`./internal/foo/...`), or on `./...` for a change outside every group (`server/go.mod`, a file directly in `server/plugins/`, `sdk/go/**`, which the server module imports). CI's server lane vets the module for both (`scripts/ci/server.sh`: "Server vet", "Windows node build and vet"), and Windows vet failures were among the breakages check-fast missed (#10615). The Windows step runs also when the first one failed, and its rerun line keeps its environment (`env GOOS=windows GOARCH=amd64 go vet …`). A group with no package that builds for Windows (every file of `server/scripts/fleetsoak` is `//go:build unix`, `server/cmd/password-wasm` is `js && wasm`), or whose directory is gone, is left out of the Windows step: given only such groups `go vet` says `no packages to vet` and exits 1, where CI's `./...` passes over them. It is left out only when `GOOS=windows go list` says its pattern matched no packages; any other answer, an error included, keeps it in. The PASS line names it (`PASS     server go vet (52s; windows vet left out ./scripts/fleetsoak/...: no package there builds for windows)`), and with no group left the Windows step does not run. Being a separate job, a vet that runs past its timeout on a cold build cache is a `TIMEOUT` of this job alone: in the guard job it would have made that job a `TIMEOUT` and hidden a contract test's `FAIL`. `--all` vets the whole module on both platforms |
 | `server/**/*.go`, `sdk/go/**/*.go` | `python3 scripts/ci/gofmt.py` on the changed `.go` files that still exist (`job_go_fmt`, #12894): the trees CI's Go formatting step covers, `testdata/` included; other `.go` files (`web/e2e/`, `sdk/templates/go/`) are not checked, as in CI. It takes no go slot, since gofmt compiles nothing, so it reports in seconds while the go slots are busy; without `gofmt` on `PATH` it is a `SKIP` line. `--all` checks both trees whole, as CI does |
@@ -1841,6 +1982,7 @@ xcrun simctl launch --terminate-running-process $SIM <bundle id> \
   another test opens computer-only card, downloading first. `TEST_RUNNER_PERSONA_VIDEO_SEND_HUB`, style via `TEST_RUNNER_PERSONA_UI_STYLE=beautiful`,
   `TEST_RUNNER_PERSONA_SHOTS=<directory>`; `MOCK_UPLOAD_KBPS=640` makes progress visible. `VideoAttachTests` synthesizes one-second video, checks passthrough, H.264 MP4 conversion preserving duration, rejection when too large.
   Final video-fix verification (2026-11-03): 544 iOS unit tests + 4 targeted file/video UI cases per style passed; foreground chat-file video open, close/reopen across four actual light/dark × style combinations, screenshots inspected. Synthetic 4,116,551-byte video fully downloaded, playback advanced, seek to 8 seconds and cleanup passed. Full server suite passed against isolated real Postgres; iOS (including watch/extension dependencies) and Mac built with Xcode 27.1. Exact Xcode 26.0, devices, original user video unverified—not evidence of release or fixing original case. Initial unsigned keychain failure, hidden-shell assistant executing `openFile` breaking old file UI (recorded in #412), merged fixtures displacing file block, and appearance labels disagreeing with screenshots remain invalid/failed records; assertions weren't weakened.
+- Large downloads (#37542, docs/apple/ios.md "Large downloads"): `MOCK_BIG_DOWNLOAD=<video>,<another video>` (or `gen:<MB>` for two made-up files of random bytes) puts nine video cards in the widget chat and the file in `~/Movies`, streamed from disk with Range and If-Range as the hub's `ServeContent` answers. `GET /mock/bigdl?rate=<bytes/s>&cut=<bytes>&change=1&down=<s>&reset=1` slows the next answers, cuts the next one, changes the file, or drops answers on the way and refuses connections for a while (a hub restarting); it answers with every answer sent so far. `BigDownloadUITests` (`TEST_RUNNER_PERSONA_MOCK_HUB`) runs a normal download, a cut, a hub restart, a long outage, the app in the background, a killed app, a slow network and a changed file, each printing a `BIGDL` line.
 - Avatars (`docs/apple/persona.md`): `MOCK_PERSONAS=demo` uses `scripts/assets/make_persona.py demo` to draw original demo avatar "Mint" on startup;
   `MOCK_PERSONAS=<directory>` lists its packs (other avatars, packs not committed). `PersonaPickerTests` needs `MOCK_PERSONAS=demo,builtin` for custom Mint and Milk Frog alongside Mochi; it checks selection across relaunch. Run in light and dark with `TEST_RUNNER_PERSONA_LOOK_APPEARANCE=light|dark` and the matching simulator appearance; `TEST_RUNNER_PERSONA_LOOK_SHOTS=<directory>` saves captures.
   `LookPickerTests` (independent avatar/theme/style choices) needs directory mock containing a colored pack id `doudou`;

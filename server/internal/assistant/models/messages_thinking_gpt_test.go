@@ -114,8 +114,8 @@ func TestMessagesEffortUsesDeclaredModelCapabilities(t *testing.T) {
 		wantThinking     string
 		wantOutputEffort string
 	}{
-		{name: "gpt-6-astra off picks lowest effort", model: "gpt-6-astra", effort: "off", wantResolved: "low", wantOutputEffort: "low"},
-		{name: "gpt-mid-only off picks medium", model: "gpt-mid-only", effort: "off", wantResolved: "medium", wantOutputEffort: "medium"},
+		{name: "gpt-6-astra off keeps thinking.disabled despite declared levels", model: "gpt-6-astra", effort: "off", wantResolved: "off", wantThinking: "disabled"},
+		{name: "gpt-mid-only off keeps thinking.disabled", model: "gpt-mid-only", effort: "off", wantResolved: "off", wantThinking: "disabled"},
 		{name: "gpt-mid-only excludes unsupported low", model: "gpt-mid-only", effort: "low", wantResolved: ""},
 		{name: "gpt-no-effort suppresses high", model: "gpt-no-effort", effort: "high", wantResolved: ""},
 		{name: "gpt-no-effort suppresses off", model: "gpt-no-effort", effort: "off", wantResolved: ""},

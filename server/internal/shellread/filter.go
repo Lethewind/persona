@@ -2,18 +2,225 @@ package shellread
 
 import (
 	"strings"
+	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/lazyre"
 )
 
-const (
-	awkSafeCond   = `(?:(?:NR|NF) *(?:==|!=|<=|>=|<|>) *[0-9]+|NF)`
-	awkSafePat    = awkSafeCond + `(?: *(?:&&|\|\||,) *` + awkSafeCond + `)?`
-	awkSafeField  = `(?:\$(?:[0-9]+|NF|\( *NF *- *[0-9]+ *\))|NR|NF)`
-	awkSafeAction = `\{ *print(?: +` + awkSafeField + `(?: *, *` + awkSafeField + `)*)? *;? *\}`
-)
+const maxAwkProgramBytes = 4096
 
-var awkSafePrintRe = lazyre.New(`^ *(?:` + awkSafePat + `(?: *` + awkSafeAction + `)?|` + awkSafeAction + `) *$`)
+// isSafeAwkProgram validates a read-only awk program: it allows everyday
+// inspection patterns (/regex/, BEGIN/END, printf/print, variables, arrays,
+// accumulation, arithmetic, comparisons, and control flow) while blocking
+// shell execution (`system`), arbitrary file/command reads (`getline`),
+// environment leakage (`ENVIRON`), gawk directives (`@load`/`@include`),
+// pipe/coprocess calls (`close`, `|`, `|&`), and output redirection (`>`, `>>`).
+func isSafeAwkProgram(prog string) bool {
+	prog = strings.TrimSpace(prog)
+	if prog == "" || len(prog) > maxAwkProgramBytes || !utf8.ValidString(prog) {
+		return false
+	}
+	if strings.ContainsRune(prog, 0) {
+		return false
+	}
+	var stack []byte
+	parenDepth := 0
+	inPrint := false
+	printParenDepth := 0
+	// regexAllowed is true when `/` begins a regex literal rather than division.
+	regexAllowed := true
+	hasToken := false
+
+	for i := 0; i < len(prog); {
+		b := prog[i]
+		if b == ' ' || b == '\t' || b == '\r' {
+			i++
+			continue
+		}
+		if b == '\n' {
+			if inPrint && parenDepth == printParenDepth {
+				inPrint = false
+			}
+			regexAllowed = true
+			i++
+			continue
+		}
+		if b == '#' {
+			for i < len(prog) && prog[i] != '\n' {
+				i++
+			}
+			continue
+		}
+		if b < 0x20 || b == 0x7f {
+			return false
+		}
+		hasToken = true
+		switch {
+		case b == '"':
+			i++
+			closed := false
+			for i < len(prog) {
+				if prog[i] == '\\' {
+					if i+1 >= len(prog) {
+						return false
+					}
+					i += 2
+					continue
+				}
+				if prog[i] == '"' {
+					i++
+					closed = true
+					break
+				}
+				i++
+			}
+			if !closed {
+				return false
+			}
+			regexAllowed = false
+		case b == '/' && regexAllowed:
+			i++
+			closed := false
+			inClass := false
+			for i < len(prog) {
+				c := prog[i]
+				if c == '\\' {
+					if i+1 >= len(prog) {
+						return false
+					}
+					i += 2
+					continue
+				}
+				if c == '[' && !inClass {
+					inClass = true
+					i++
+					continue
+				}
+				if c == ']' && inClass {
+					inClass = false
+					i++
+					continue
+				}
+				if c == '/' && !inClass {
+					i++
+					closed = true
+					break
+				}
+				if c == '\n' {
+					return false
+				}
+				i++
+			}
+			if !closed {
+				return false
+			}
+			regexAllowed = false
+		case b == '@' || b == '`':
+			return false
+		case b == '|':
+			if i+1 < len(prog) && prog[i+1] == '|' {
+				i += 2
+				regexAllowed = true
+				continue
+			}
+			// Reject single `|` (pipe to command) and `|&` (coprocess).
+			return false
+		case b == '>':
+			if i+1 < len(prog) && prog[i+1] == '>' {
+				return false // reject `>>` append redirection
+			}
+			if i+1 < len(prog) && prog[i+1] == '=' {
+				i += 2
+				regexAllowed = true
+				continue
+			}
+			// Inside a print/printf statement at top-level paren depth, `>` is output redirection.
+			if inPrint && parenDepth == printParenDepth {
+				return false
+			}
+			i++
+			regexAllowed = true
+		case b == ';' || b == '}':
+			if b == '}' {
+				if len(stack) == 0 || stack[len(stack)-1] != '{' {
+					return false
+				}
+				stack = stack[:len(stack)-1]
+			}
+			if inPrint && parenDepth == printParenDepth {
+				inPrint = false
+			}
+			i++
+			regexAllowed = true
+		case b == '{':
+			stack = append(stack, '{')
+			i++
+			regexAllowed = true
+		case b == '(':
+			stack = append(stack, '(')
+			parenDepth++
+			i++
+			regexAllowed = true
+		case b == ')':
+			if len(stack) == 0 || stack[len(stack)-1] != '(' {
+				return false
+			}
+			stack = stack[:len(stack)-1]
+			parenDepth--
+			i++
+			regexAllowed = false
+		case b == '[':
+			stack = append(stack, '[')
+			i++
+			regexAllowed = true
+		case b == ']':
+			if len(stack) == 0 || stack[len(stack)-1] != '[' {
+				return false
+			}
+			stack = stack[:len(stack)-1]
+			i++
+			regexAllowed = false
+		case isJqIdentStart(b):
+			start := i
+			for i < len(prog) && isJqIdentPart(prog[i]) {
+				i++
+			}
+			ident := prog[start:i]
+			switch ident {
+			case "system", "getline", "ENVIRON", "close":
+				return false
+			case "print", "printf":
+				inPrint = true
+				printParenDepth = parenDepth
+				regexAllowed = true
+			case "return", "if", "else", "while", "for", "do", "in", "delete":
+				if inPrint && parenDepth == printParenDepth {
+					inPrint = false
+				}
+				regexAllowed = true
+			default:
+				regexAllowed = false
+			}
+		case b >= '0' && b <= '9':
+			for i < len(prog) && ((prog[i] >= '0' && prog[i] <= '9') || prog[i] == '.') {
+				i++
+			}
+			regexAllowed = false
+		case b == '$':
+			i++
+			regexAllowed = false
+		default:
+			if (b == '+' && i+1 < len(prog) && prog[i+1] == '+') || (b == '-' && i+1 < len(prog) && prog[i+1] == '-') {
+				i += 2
+				regexAllowed = false
+				continue
+			}
+			i++
+			regexAllowed = true
+		}
+	}
+	return hasToken && len(stack) == 0
+}
 
 // StreamFilter accepts only projections over stdin. No file operands, programs,
 // module imports, environment lookups or options taking external inputs.
@@ -432,7 +639,7 @@ func awkReadArgs(args []string, allowFiles bool) bool {
 		afterEnd = true
 		args = args[1:]
 	}
-	if len(args) == 0 || !awkSafePrintRe.MatchString(args[0]) {
+	if len(args) == 0 || (!afterEnd && strings.HasPrefix(args[0], "-")) || !isSafeAwkProgram(args[0]) {
 		return false
 	}
 	files := args[1:]

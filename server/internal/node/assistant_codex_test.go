@@ -187,6 +187,40 @@ func newFakeCodex(t *testing.T, n *Node, cwd string) (*assistantProc, *codexConn
 	return p, c, f
 }
 
+func TestAssistantCodexLiveChecklist(t *testing.T) {
+	n := codexTestNode(t)
+	p, conn, _ := newFakeCodex(t, n, t.TempDir())
+	p.id = testThread
+	conn.mu.Lock()
+	conn.threadID, conn.turnID = testThread, "turn-1"
+	conn.mu.Unlock()
+	n.processes.Register(testThread, "", p)
+	n.state.put(testThread, sessionState{Launcher: "codex", Cwd: p.cwd, OriginKnown: true})
+
+	notify := func(thread, plan string) {
+		conn.notification("turn/plan/updated", json.RawMessage(fmt.Sprintf(`{"threadId":%q,"turnId":"turn-1","plan":%s}`, thread, plan)))
+	}
+	row := func() proto.Session {
+		t.Helper()
+		for _, session := range n.assistantSessions() {
+			if session.SessionID == testThread {
+				return session
+			}
+		}
+		t.Fatal("headless Codex session missing from snapshot")
+		return proto.Session{}
+	}
+	notify(testThread, `[{"step":"Inspect parser","status":"completed"},{"step":"Run tests","status":"inProgress"}]`)
+	notify("other-thread", `[]`)
+	if plan := row().Plan; plan == nil || plan.Done != 1 || plan.Total != 2 || plan.Current != "Run tests" {
+		t.Fatalf("headless live checklist = %+v", plan)
+	}
+	notify(testThread, `[]`)
+	if plan := row().Plan; plan != nil {
+		t.Fatalf("headless clear left a checklist: %+v", plan)
+	}
+}
+
 func TestCodexInterruptReportsBackgroundCleanupFailure(t *testing.T) {
 	n := assistantNode(t)
 	p, conn, server := newFakeCodex(t, n, t.TempDir())

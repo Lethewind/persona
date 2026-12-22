@@ -185,6 +185,14 @@ func (e *Engine) refreshProject(ctx context.Context, p *Project) error {
 // serially in their own lane, so the longer background budget is cheap; set it back to 3*time.Minute to roll back.
 const projectRefreshTimeout = 6 * time.Minute
 
+// Allow 20% for Markdown on top of the prompt's 1500/2500 character targets.
+func projectSummaryLimit(kind string) int {
+	if kind == "long" {
+		return 2500 * 12 / 10
+	}
+	return 1500 * 12 / 10
+}
+
 // refreshProjectCall rewrites p's summary; called: the model was asked (not for a project gone meanwhile).
 func (e *Engine) refreshProjectCall(ctx context.Context, p *Project) (called bool, err error) {
 	e.Store.lockArchive()
@@ -201,10 +209,16 @@ func (e *Engine) refreshProjectCall(ctx context.Context, p *Project) (called boo
 	owner := e.knowledgeOwner()
 	in := e.projectInput(p)
 	in.Language = owner.Language
+	in.systemPrompt = prompts.RenderKBProject(owner)
+	if canReuseProject(p, in) {
+		in.reuseSummary = true
+		return false, e.commitProject(p, in, projectDigest{})
+	}
+	prepared := projectPromptView(in.KBProjectInput)
 	var d projectDigest
 	cctx, cancel := context.WithTimeout(ctx, projectRefreshTimeout)
 	defer cancel()
-	if err := jsonMaxNoThinking(cctx, e.modelFor("kb.project"), prompts.RenderKBProject(owner), prompts.RenderKBProjectInput(in.KBProjectInput), 8000, &d); err != nil {
+	if err := jsonMaxNoThinking(cctx, e.modelFor("kb.project"), in.systemPrompt, prompts.RenderKBProjectInput(prepared), 8000, &d); err != nil {
 		return true, err
 	}
 	return true, e.commitProject(p, in, d)
@@ -213,6 +227,7 @@ func (e *Engine) refreshProjectCall(ctx context.Context, p *Project) (called boo
 func (e *Engine) projectInput(p *Project) projectInput {
 	tags := e.TopTags(40)
 	in, _ := e.projectEvidence(p, e.Store.projectTimeline(p, false))
+	in.Goal = p.Goal
 	in.Tags = tags
 	in.Summary = e.Store.Summary(KindProject, p.Slug)
 	return in

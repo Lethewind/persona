@@ -1,0 +1,160 @@
+{
+  "manifest_version": 1,
+  "id": "weather",
+  "name": "天气",
+  "version": "0.3.4",
+  "icon": "assets/icon.png",
+  "description": "天气（Open-Meteo，免费、不用 key）：当前天气、未来 24 小时气温、7 天预报和空气质量；欧洲花粉季可看桤木、桦木、禾草、艾蒿、橄榄、豚草的小时浓度和空气质量趋势。设了多个城市可切换。助手可查当前天气、预报、空气质量和花粉。只读公开数据，不用账号。",
+  "publisher": "nwverse",
+  "tags": [
+    "天气",
+    "预报",
+    "空气质量",
+    "花粉"
+  ],
+  "engines": {
+    "plugin_protocol": 1
+  },
+  "runtime": {
+    "command": {
+      "linux-amd64": "bin/weather-linux-amd64",
+      "linux-arm64": "bin/weather-linux-arm64",
+      "darwin-arm64": "bin/weather-darwin-arm64",
+      "darwin-amd64": "bin/weather-darwin-amd64"
+    }
+  },
+  "contributes": {
+    "connectors": [
+      {
+        "id": "weather",
+        "name": "天气",
+        "capabilities": [
+          "status",
+          "tools"
+        ],
+        "hosts": [
+          "api.open-meteo.com",
+          "air-quality-api.open-meteo.com",
+          "geocoding-api.open-meteo.com"
+        ]
+      }
+    ],
+    "ui": [
+      {
+        "id": "weather",
+        "title": "天气",
+        "placement": "nav_page",
+        "icon": "gauge"
+      },
+      {
+        "id": "page",
+        "title": "天气",
+        "placement": "plugin_page"
+      },
+      {
+        "id": "studio",
+        "title": "天气工作台",
+        "placement": "extension_page",
+        "fallback_ui": "page",
+        "web_bundle": {
+          "tier": "privileged",
+          "entry": "index.html",
+          "allowed_queries": [
+            "snapshot"
+          ],
+          "allowed_actions": [
+            "refresh"
+          ],
+          "files": [
+            {
+              "path": "app.js",
+              "sha256": "afe21555631f4839515df39a1757e8240424b4551acd69dc8db6d12566b15f97",
+              "bytes": 24932
+            },
+            {
+              "path": "bridge.js",
+              "sha256": "6567ea29b348b429b30e6afdc56923948adf0a0ec4a9d17117301a4149917129",
+              "bytes": 4117
+            },
+            {
+              "path": "charts.js",
+              "sha256": "099d8ca8594a0f65e54800e1c1174a04c666d179202021faad9e0695f6fcfca8",
+              "bytes": 8868
+            },
+            {
+              "path": "icons.js",
+              "sha256": "237e271584ff1bdb7d9b289baac4cd95ac8882c68606bee9eeccc4daf2339b5e",
+              "bytes": 10035
+            },
+            {
+              "path": "index.html",
+              "sha256": "cf05328b11218d8806dbbeeaa7f221786b60663074cbea049bf3ece50879197e",
+              "bytes": 479
+            },
+            {
+              "path": "styles.css",
+              "sha256": "a98780b8940cb7bcb237ef788453db7389963678565275fd33ebc8b7ef4bf590",
+              "bytes": 22089
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "configuration": {
+    "type": "object",
+    "properties": {
+      "cities": {
+        "type": "array",
+        "title": "城市",
+        "description": "要看天气的城市，第一个是默认。每项写一个城市名（如 上海、Tokyo），按 Open-Meteo 的地名搜索取第一个结果；重名的在名字后写上「纬度,经度」，如「Springfield 39.80,-89.64」。默认是上海。",
+        "default": [
+          "上海"
+        ],
+        "maxItems": 8,
+        "items": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        }
+      },
+      "temperature_unit": {
+        "type": "string",
+        "title": "温度单位",
+        "default": "celsius",
+        "oneOf": [
+          {
+            "const": "celsius",
+            "title": "摄氏度（℃）"
+          },
+          {
+            "const": "fahrenheit",
+            "title": "华氏度（℉）"
+          }
+        ]
+      },
+      "wind_unit": {
+        "type": "string",
+        "title": "风速单位",
+        "default": "kmh",
+        "oneOf": [
+          {
+            "const": "kmh",
+            "title": "千米/时（km/h）"
+          },
+          {
+            "const": "ms",
+            "title": "米/秒（m/s）"
+          }
+        ]
+      }
+    }
+  },
+  "permissions": {
+    "network": [
+      "api.open-meteo.com",
+      "air-quality-api.open-meteo.com",
+      "geocoding-api.open-meteo.com"
+    ]
+  }
+}

@@ -6,9 +6,11 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/rolepipeline"
+	"github.com/nwverse/persona/server/internal/assistant/task/permconfirm"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -1366,6 +1368,8 @@ func TestParallelVerifyReworkHandsOffFromRecordedSingleAgent(t *testing.T) {
 	s := newServiceOn(t, f, newPipelineTestStore())
 	enablePipeline(t, s, nil)
 	todo, now := roleTestTodo(t, s, "Upgrade to pipeline", "server", "writer", "claude", "/code/app"), time.Now()
+	todo.Agents = append([]TodoAgent{{MachineID: "server", SessionID: "older", Agent: "claude", Cwd: "/obsolete", LinkedAt: now.Add(-time.Hour)}}, todo.Agents...)
+	putTodo(s, todo)
 	_, err := s.createRolePipeline(t.Context(), todo, assistantwire.RolePipelineStartRequest{Stages: []assistantwire.RolePipelineStage{{Role: "@dev", Kind: assistantwire.RoleStageCustom, Prompt: "fix it", Contract: assistantwire.RolePipelineStageContract{Commit: true}}, {Role: "@review", Kind: assistantwire.RoleStageReview, ParallelRoles: []assistantwire.CollaborationRoleSlug{"@review", "@codeinsight"}, Prompt: "verify"}}}, now)
 	require(t, err == nil, "create pipeline: %v", err)
 	ss, ok := rolepipeline.StageSessionFor(mustRolePipeline(t, s, todo.ID), 0)
@@ -1374,7 +1378,10 @@ func TestParallelVerifyReworkHandsOffFromRecordedSingleAgent(t *testing.T) {
 	_, _, err = s.applyRolePipelineReceipt(t.Context(), todo.ID, assistantwire.RolePipelineReceipt{StageIndex: 0, Kind: assistantwire.RoleReceiptDone, Head: head}, 0, now)
 	require(t, err == nil, "stage 0 receipt: %v", err)
 	s.dispatchRoleStage(t.Context(), todoNow(s, todo.ID), mustRolePipeline(t, s, todo.ID))
-	waitFor(t, "both seats running", func() bool { return seatsRunning(t, s, todo.ID) })
+	waitFor(t, "both seats running and previous writers released", func() bool {
+		_, active := rolePipelineAgent(todoNow(s, todo.ID))
+		return !active && seatsRunning(t, s, todo.ID)
+	})
 	for _, seat := range mustRolePipeline(t, s, todo.ID).Stages[1].VerifySeats {
 		verdict, findings := assistantwire.RoleVerdictPass, []string(nil)
 		if seat.Role == "@review" {
@@ -1565,4 +1572,160 @@ func roleStartReply(a map[string]any, sess *proto.Session) *proto.StartInstead {
 		sess.Agent = "codex"
 	}
 	return nil
+}
+
+func roleExecutionService(t *testing.T, mode string) (*Service, *fakeHub) {
+	t.Helper()
+	s, f := newQuietServiceOn(t, managerDB(t))
+	f.mu.Lock()
+	f.launcherList = []proto.Launcher{{Name: "claude", Agent: "claude"}}
+	f.startReply = func(args map[string]any, sess *proto.Session) *proto.StartInstead {
+		sess.PermissionMode, _ = args["permission_mode"].(string)
+		sess.Launcher, _ = args["launcher"].(string)
+		return nil
+	}
+	f.mu.Unlock()
+	enablePipeline(t, s, map[string]assistantwire.ModelTier{"dev": {Launcher: "claude", DisplayName: "Developer", PermissionMode: mode}})
+	return s, f
+}
+
+func TestRoleExecutionPermissionHandoffPostgres(t *testing.T) {
+	ctx := t.Context()
+	s, f := roleExecutionService(t, "acceptEdits")
+	plan := &TaskPlan{ID: "plan_execution", Conversation: "conv1", State: planOpen, Tasks: []PlanTask{{
+		Title: "Repair retry", Prompt: "Fix the retry and check the commit.", Machine: "box", Cwd: "/code/app", Tier: "dev", Permission: "acceptEdits",
+		RolePipeline: &assistantwire.RolePipelinePlanSpec{Enabled: true, Stages: []assistantwire.RolePipelineStage{
+			{Role: "@dev", Prompt: "Fix retries."}, {Role: "@review", Prompt: "Check the commit."},
+		}},
+	}}}
+	require(t, s.savePlan(ctx, plan) == nil, "save plan")
+	endpoint := "/api/v1/task-plans/" + plan.ID + "/permission-"
+	body := map[string]any{"tasks": []PlanTask{{Permission: proto.ModeBypass}}}
+	post := func(op string) []byte {
+		t.Helper()
+		rec := pipelinePost(t, s, endpoint+op, string(mustJSON(body)), "owner")
+		require(t, rec.Code == http.StatusOK, "%s = %d: %s", op, rec.Code, rec.Body)
+		return rec.Body.Bytes()
+	}
+	var review assistantwire.PlanPermissionReview
+	err := json.Unmarshal(post("preview"), &review)
+	require(t, err == nil && len(review.Permissions) == 1 && review.Permissions[0].Effective == proto.ModeBypass && review.Permissions[0].Reason == "" && review.Permissions[0].Source == "once", "preview %v: %+v", err, review)
+	body["permissions"] = review.Permissions
+	post("start")
+	waitFor(t, "first worker", func() bool { return len(onlyTodo(s).Agents) == 1 })
+	todo := onlyTodo(s)
+	cwd := review.Permissions[0].Workspace
+	p := mustRolePipeline(t, s, todo.ID)
+	starts := startsOf(f)
+	require(t, len(starts) == 1 && starts[0]["permission_mode"] == proto.ModeBypass && starts[0]["cwd"] == cwd, "initial launch %+v", starts)
+	require(t, len(p.StageSessions) == 1 && p.StageSessions[0].Cwd == cwd && p.StageSessions[0].Worktree, "initial stage %+v", p.StageSessions)
+	// Simulate a successful replacement with a stage ledger still pointing at the old worker.
+	p.StageSessions[0].SessionID, p.StageSessions[0].Cwd = "obsolete", "/wt/obsolete"
+	p, err = s.saveRolePipeline(ctx, p, p.Revision, time.Now())
+	require(t, err == nil, "%v", err)
+	s.dispatchRoleStage(ctx, todo, p)
+	check := func(index int, readonly bool) {
+		t.Helper()
+		waitFor(t, "stage binding", func() bool {
+			v := mustRolePipeline(t, s, todo.ID)
+			a, ok := rolePipelineAgent(todoNow(s, todo.ID))
+			return ok && v.Delivery == nil && len(v.StageSessions) > index && string(v.StageSessions[index].SessionID) == a.SessionID
+		})
+		ss := mustRolePipeline(t, s, todo.ID).StageSessions[index]
+		r, ok := s.resolvedLaunchFor(ctx, string(ss.MachineID), string(ss.SessionID))
+		starts := startsOf(f)
+		last := starts[len(starts)-1]
+		require(t, ok && ss.Cwd == cwd && last["cwd"] == cwd && ss.ReadOnly == readonly, "stage %d: %+v, launch %+v", index, ss, r)
+		if readonly {
+			require(t, r.Capability == "readonly" && last["enforce_readonly"] == true, "review %+v", r)
+		} else {
+			require(t, r.Capability == "full" && last["permission_mode"] == proto.ModeBypass && last["enforce_readonly"] != true, "writer %+v", r)
+		}
+	}
+	check(1, false)
+	head := strings.Repeat("a", 40)
+	for i, receipt := range []assistantwire.RolePipelineReceipt{
+		{StageIndex: 0, Kind: assistantwire.RoleReceiptDone, Head: head},
+		{StageIndex: 1, Kind: assistantwire.RoleReceiptDone, Head: head, Verdict: assistantwire.RoleVerdictChanges, Findings: []string{"Retry still stalls."}},
+	} {
+		p, _, err = s.applyRolePipelineReceipt(ctx, todo.ID, receipt, 0, time.Now())
+		require(t, err == nil, "%v", err)
+		s.dispatchRoleStage(ctx, todoNow(s, todo.ID), p)
+		check(i+2, i == 0)
+	}
+
+	// A reused topic has no plan ID. The started plan still owns the approved mode.
+	current := todoNow(s, todo.ID)
+	current.PlanID = ""
+	writer, ok := rolePipelineAgent(current)
+	require(t, ok, "missing rework writer")
+	stopped := proto.Session{
+		MachineID: writer.MachineID, SessionID: writer.SessionID, Cwd: writer.Cwd, Agent: writer.Agent, Launcher: "claude",
+		PermissionMode: proto.ModeBypass, Status: proto.StatusOffline, State: proto.StateOffline, ReadOnlyReason: "stopped",
+	}
+	before := len(startsOf(f))
+	successor, err := s.startTaskSuccessor(ctx, current, stopped, "Continue fixing retries.")
+	require(t, err == nil, "successor: %v", err)
+	check(4, false)
+	active, ok := rolePipelineAgent(todoNow(s, todo.ID))
+	require(t, ok && active.SessionID == successor.SessionID && len(startsOf(f)) == before+1, "successor replaced: %+v", active)
+
+	// A contradictory node receipt must not replace the active writer.
+	f.mu.Lock()
+	f.startReply = func(_ map[string]any, sess *proto.Session) *proto.StartInstead {
+		sess.Launcher, sess.PermissionMode = "claude", "acceptEdits"
+		return nil
+	}
+	f.mu.Unlock()
+	stopped.SessionID = successor.SessionID
+	current = todoNow(s, todo.ID)
+	current.PlanID = ""
+	_, err = s.startTaskSuccessor(ctx, current, stopped, "Check the fix.")
+	require(t, errors.Is(err, permconfirm.ErrExecutionPermissionChanged), "accepted native downgrade: %v", err)
+	f.mu.Lock()
+	interrupted := false
+	for _, call := range f.calls {
+		if call.Method == deviceSessionInterrupt {
+			var args proto.Session
+			interrupted = json.Unmarshal(call.Params, &args) == nil && args.SessionID != "" && args.SessionID != successor.SessionID
+		}
+	}
+	f.mu.Unlock()
+	active, ok = rolePipelineAgent(todoNow(s, todo.ID))
+	require(t, interrupted && ok && active.SessionID == successor.SessionID && len(startsOf(f)) == before+2, "mismatched worker published or retried: %+v", active)
+
+	// The same approval cannot follow a later binding to an unrelated directory.
+	nStarts, nSends := len(startsOf(f)), len(sentToAgent(f))
+	mustDo(t, s.linkTodoAgent(ctx, todo.ID, "box", "unconfirmed", todo.Title, "/other/app", "claude"))
+	p = mustRolePipeline(t, s, todo.ID)
+	require(t, p.State == assistantwire.RolePipelineNeedsUser && p.Delivery == nil, "drifted pipeline: %+v", p)
+	require(t, len(startsOf(f)) == nStarts && len(sentToAgent(f)) == nSends, "unconfirmed checkout received work")
+}
+
+func TestRoleExecutionReplacementPostgres(t *testing.T) {
+	ctx := t.Context()
+	s, f := roleExecutionService(t, "")
+	todo, err := s.createTodo(ctx, "Repair retry", "", "conv1", "plan_retry")
+	require(t, err == nil, "%v", err)
+	require(t, s.savePlan(ctx, &TaskPlan{ID: todo.PlanID, Conversation: "prior-owner", State: planStarted, Tasks: []PlanTask{{
+		ReservedTodoID: todo.ID, Permission: "acceptEdits",
+	}}}) == nil, "save reserved task")
+	_, err = s.createRolePipelineDocument(ctx, todo, assistantwire.RolePipelineStartRequest{Stages: []assistantwire.RolePipelineStage{{Role: "@dev", Prompt: "Fix retries."}}}, time.Now())
+	require(t, err == nil, "%v", err)
+	s.bindTestRoleStage(ctx, todo.ID, 0, "box", "obsolete", "claude", "", "/wt/obsolete", false, true, time.Now())
+
+	// A transferred reservation without a grant permits an independently authorized direct replacement.
+	_, err = s.runTool(ctx, "server", "conv1", "agent_start", mustJSON(map[string]any{
+		"todo_id": todo.ID, "machine": "box", "cwd": "/code/app", "tier": "dev",
+		"permission_mode": proto.ModeBypass, "prompt": "Repair the retry.",
+	}))
+	require(t, err == nil, "agent_start: %v", err)
+	waitFor(t, "replacement binding", func() bool {
+		p := mustRolePipeline(t, s, todo.ID)
+		return p.Delivery == nil && len(p.StageSessions) > 1
+	})
+	ss := mustRolePipeline(t, s, todo.ID).StageSessions[1]
+	starts := startsOf(f)
+	active, ok := rolePipelineAgent(todoNow(s, todo.ID))
+	require(t, ok && string(ss.SessionID) == active.SessionID && ss.Cwd == "/code/app" && len(starts) == 1 && starts[0]["permission_mode"] == proto.ModeBypass, "replacement %+v; starts %+v", ss, starts)
 }

@@ -38,13 +38,17 @@ func Install(ctx context.Context, params json.RawMessage, method string) (proto.
 	if backend == "lcu" && method == "grant" {
 		return proto.Computer{}, fmt.Errorf("LCU 用 ChatGPT 应用自己的权限，第一次使用时在这台 Mac 上允许，不用单独授权")
 	}
-	run := installCua
-	if method == "grant" {
-		run = grantCua
-	} else if backend == "lcu" {
-		run = installLCU
+	var err error
+	switch {
+	case method == "grant":
+		err = startJob(method, grantCua)
+	case backend == "lcu":
+		// LCU uses the ChatGPT app's permissions. Only Cua Driver needs a follow-up grant.
+		err = cuaJob.Start(method, installLCU, nil)
+	default:
+		err = startJob(method, installCua)
 	}
-	if err := startJob(method, run); err != nil { // background jobs; their state comes back with status
+	if err != nil {
 		return proto.Computer{}, err
 	}
 	return computerStatusFor(ctx, backend), nil

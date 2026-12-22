@@ -485,7 +485,11 @@ func (c *Component) putModelProfileSettings(ctx context.Context, values map[stri
 	if tx, ok := st.(interface {
 		PutSettings(context.Context, map[string]any) error
 	}); ok {
-		return tx.PutSettings(ctx, values)
+		if err := tx.PutSettings(ctx, values); err != nil {
+			return err
+		}
+		c.onSettingsWritten(values)
+		return nil
 	}
 	return ErrModelProfileAtomicStore
 }

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/codex/codexhooks"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/machineops/doctor"
 	"github.com/nwverse/persona/server/internal/nodeclient"
@@ -69,7 +70,7 @@ func (n *Node) codexHooksCheckIn(ctx context.Context, lang i18n.Lang) (DoctorChe
 		} else if entries != nil {
 			home := remote.spec.Home
 			issues, _ := codexHookHomes.probe(home, time.Now().Add(codexHomeScanWait), func() []string {
-				return codexHooksTrustIssues(entries, home, lang, installed[home])
+				return codexhooks.TrustIssues(entries, home, lang, installed[home])
 			})
 			c.Items = append(c.Items, issues...)
 		}

@@ -43,6 +43,7 @@ func (s *Service) TurnUnsent(machine, session string, at time.Time) {
 	if s.turns == nil {
 		return
 	}
+	s.rekeyTurnsLocked()
 	key := s.machineKey(machine, session)
 	rec := s.turns[key]
 	if rec == nil || rec.Started || !rec.SentAt.Equal(at) {

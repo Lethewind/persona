@@ -32,6 +32,8 @@ struct PersonaLinkApp: App {
         }
         .windowResizability(.contentSize)
         .defaultLaunchBehavior(.suppressed)
+        // Without this, SwiftUI opens this window for any `persona://` URL; AppDelegate routes them all.
+        .handlesExternalEvents(matching: Set<String>())
     }
 }
 

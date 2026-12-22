@@ -83,43 +83,20 @@ func TestReportedDeploymentWaitUsesServingCommitObserver(t *testing.T) {
 	}
 }
 
-func TestReportedDeploymentWaitRequiresUnambiguousBinding(t *testing.T) {
+func TestReportedDeploymentWaitStructuredTarget(t *testing.T) {
 	commit := strings.Repeat("a", 40)
-	valid := "Wait for local_hub deployment of nwverse/persona to contain commit " + commit
-	for _, tc := range []struct {
-		name, text string
-		want       bool
-	}{
-		{"explicit local commit", valid, true},
-		{"short commit", strings.Replace(valid, commit, commit[:8], 1), false},
-		{"different repository", strings.Replace(valid, "nwverse/persona", "example/other", 1), false},
-		{"different environment", strings.Replace(valid, "local_hub", "remote_hub", 1), false},
-		{"ambiguous commits", valid + " or " + strings.Repeat("b", 40), false},
-		{"ambiguous repositories", valid + " and example/other", false},
-		{"own unfinished work", "Wait while I will deploy local_hub nwverse/persona to contain commit " + commit, false},
-		{"owner approval", "Wait for user approval before local_hub deployment of nwverse/persona can contain commit " + commit, false},
-		{"not a wait", "The local_hub deployment of nwverse/persona contains commit " + commit, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			d := reportedDeploymentWait(tc.text)
-			if (d != nil) != tc.want {
-				t.Fatalf("binding=%+v want=%t", d, tc.want)
-			}
-			if tc.want {
-				w := &assistantwire.TaskWaitState{WaitingOn: assistantwire.WaitExternal,
-					Target: assistantwire.TaskWaitTarget{Ref: commit}, Reason: tc.text}
-				if runtimeDeploymentWait(w) == nil {
-					t.Fatal("structured wait lost the deployment binding")
-				}
-				w.Target.Ref = strings.Repeat("b", 40)
-				if runtimeDeploymentWait(w) != nil {
-					t.Fatal("a mismatched structured target was bound")
-				}
-				p, ok := closeoutPark(automaticCloseout(tc.text, "", nil), nil, time.Now(), time.UTC)
-				if !ok || p.Evidence.Deploy == nil || p.Evidence.Deploy.Commit != commit {
-					t.Fatalf("closeout did not reuse the same event binding: %+v %t", p, ok)
-				}
-			}
-		})
+	reason := "Wait for local_hub deployment of nwverse/persona to contain commit " + commit
+	w := &assistantwire.TaskWaitState{WaitingOn: assistantwire.WaitExternal,
+		Target: assistantwire.TaskWaitTarget{Ref: commit}, Reason: reason}
+	if runtimeDeploymentWait(w) == nil {
+		t.Fatal("structured wait lost the deployment binding")
+	}
+	w.Target.Ref = strings.Repeat("b", 40)
+	if runtimeDeploymentWait(w) != nil {
+		t.Fatal("a mismatched structured target was bound")
+	}
+	p, ok := closeoutPark(automaticCloseout(reason, "", nil), nil, time.Now(), time.UTC)
+	if !ok || p.Evidence.Deploy == nil || p.Evidence.Deploy.Commit != commit {
+		t.Fatalf("closeout did not reuse the same event binding: %+v %t", p, ok)
 	}
 }

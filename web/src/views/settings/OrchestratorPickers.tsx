@@ -21,6 +21,7 @@ export function OrchestratorPickers({
   models,
   value,
   defaults,
+  headless,
   disabled,
   compact,
   onChange,
@@ -28,6 +29,7 @@ export function OrchestratorPickers({
   models: readonly AgentModel[];
   value?: OrchestratorConfig;
   defaults?: OrchestratorConfig;
+  headless?: boolean;
   disabled?: boolean;
   compact?: boolean;
   onChange: (next: OrchestratorConfig | undefined) => void;
@@ -84,7 +86,9 @@ export function OrchestratorPickers({
       />
       {!compact && (
         <span className="text-submeta leading-snug text-ink-3">
-          {t("settings-modelconfiguration.orchestrator_hint")}
+          {headless
+            ? t("settings-modelconfiguration.orchestrator_chat_hint")
+            : t("settings-modelconfiguration.orchestrator_hint")}
         </span>
       )}
     </div>

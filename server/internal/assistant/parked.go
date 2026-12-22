@@ -120,11 +120,11 @@ const parkElse = "A task that waits for nothing is not parked: decide it yoursel
 // readPark checks the external wait and its source-backed evidence before any review is written. The error names
 // everything missing at once.
 func readPark(reason, until, waitingOn string, evidence *ParkEvidence, now time.Time) (Parked, error) {
-	return readParkInput(reason, until, waitingOn, evidence, now, false)
+	return readParkInput(reason, until, waitingOn, evidence, now, false, parkDeploymentAdmission{})
 }
 
 // Only task_review verifies an owner decision after parsing a long date.
-func readParkInput(reason, until, waitingOn string, evidence *ParkEvidence, now time.Time, review bool) (Parked, error) {
+func readParkInput(reason, until, waitingOn string, evidence *ParkEvidence, now time.Time, review bool, deployAdmission parkDeploymentAdmission) (Parked, error) {
 	p := Parked{Reason: clip(oneLine(reason), 200), WaitingOn: strings.TrimSpace(waitingOn)}
 	var missing []string
 	if p.Reason == "" {
@@ -136,7 +136,7 @@ func readParkInput(reason, until, waitingOn string, evidence *ParkEvidence, now 
 	if p.WaitingOn == parkOwnerPriority {
 		missing = append(missing, "owner_priority is an owner decision: use needs_user with why_owner, reason, recommend, options and cost_of_waiting")
 	}
-	e, fields := readParkEvidence(evidence, p.WaitingOn, until, now)
+	e, fields := readParkEvidence(evidence, p.WaitingOn, until, now, deployAdmission)
 	missing = append(missing, fields...)
 	if e != nil && (e.Kind == "external_event" || e.Kind == "merge_review") && e.Deploy == nil && e.InteractionID == "" &&
 		githubParkPRURL(e.URL) == "" && githubIssueURL(e.URL) == "" && strings.TrimSpace(until) == "" {

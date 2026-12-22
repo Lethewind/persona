@@ -246,16 +246,14 @@ func IsGuestCwd(cwd, machineHome, machineDataDir string) bool {
 			return true
 		}
 	}
-	for p := clean; ; {
-		if filepath.Base(p) == "guest" && compat.IsStateDir(filepath.Base(filepath.Dir(p))) {
+	// One pass over the path components: walking parents with filepath.Dir re-cleans the whole path at each level.
+	parts := strings.Split(clean, "/")
+	for i := 1; i < len(parts); i++ {
+		if parts[i] == "guest" && compat.IsStateDir(parts[i-1]) {
 			return true
 		}
-		parent := filepath.Dir(p)
-		if parent == p {
-			return false
-		}
-		p = parent
 	}
+	return false
 }
 
 // AllowsStartedCustomCwd reports whether a headless conversation explicitly started by manager on a machine

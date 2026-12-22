@@ -180,6 +180,24 @@ func TestClaudeLiveTextInEachLanguage(t *testing.T) {
 	}
 }
 
+func TestUnboundClaudeReadOnlyReason(t *testing.T) {
+	const original = "This session is read-only until Persona can confirm its terminal pane."
+	if proto.ReadOnlyClaudeUnbound != original {
+		t.Fatal("older nodes still send the original English reason")
+	}
+	seen := map[string]bool{}
+	for _, lang := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {
+		s := proto.Session{SourceKind: proto.SourceClaudeTerminal, Status: proto.StatusWorking, ReadOnlyReason: original}
+		LocalizeSession(lang, &s)
+		got := s.ReadOnlyReason
+		want := tt(lang, "read_only_claude_unbound")
+		if got != want || got == "" || seen[got] || (lang == i18n.En && got != original) {
+			t.Errorf("%s: got %q, want a distinct translation %q", lang, got, want)
+		}
+		seen[got] = true
+	}
+}
+
 func TestCodexHistoryReadOnlyReasonsLocalizeInEachLanguage(t *testing.T) {
 	cases := []struct {
 		key  string

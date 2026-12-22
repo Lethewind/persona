@@ -1,0 +1,70 @@
+{
+  "_comment": "Synthetic call timelines for the latency and route definitions of docs/assistant/voice.md 4.21 (#38006). Times are milliseconds from the call's start; events carry no words, arguments or ids.",
+  "calls": [
+    {
+      "name": "pause answered, barge-in cleared, a hub tool and a handover",
+      "events": [
+        {"at": 0, "kind": "voice"},
+        {"at": 20, "kind": "voice"},
+        {"at": 40, "kind": "silence"},
+        {"at": 820, "kind": "audio_out"},
+        {"at": 840, "kind": "audio_out"},
+        {"at": 900, "kind": "voice", "playing": true},
+        {"at": 1300, "kind": "silence", "playing": true},
+        {"at": 2000, "kind": "voice", "playing": true},
+        {"at": 2020, "kind": "voice", "playing": true},
+        {"at": 2350, "kind": "clear"},
+        {"at": 2400, "kind": "clear"},
+        {"at": 3000, "kind": "voice"},
+        {"at": 3100, "kind": "tool_call"},
+        {"at": 3300, "kind": "tool_result", "code": "failed"},
+        {"at": 3400, "kind": "tool_call"},
+        {"at": 3500, "kind": "tool_result"},
+        {"at": 3600, "kind": "undeclared_call"},
+        {"at": 3700, "kind": "handover"},
+        {"at": 9000, "kind": "agent_answer"},
+        {"at": 9000, "kind": "run_end", "state": "done"}
+      ],
+      "want": {
+        "pause_to_first_audio": [800],
+        "barge_in_to_clear": [350],
+        "tool_round_trip": [200, 100],
+        "first_useful_result": [500],
+        "routes": 4,
+        "routes_ok": 2
+      }
+    },
+    {
+      "name": "late audio, an unconfirmed stretch and a refused handover",
+      "events": [
+        {"at": 0, "kind": "voice"},
+        {"at": 31000, "kind": "audio_out"},
+        {"at": 31100, "kind": "voice", "playing": true},
+        {"at": 34000, "kind": "clear"},
+        {"at": 35000, "kind": "voice"},
+        {"at": 35100, "kind": "handover"},
+        {"at": 35400, "kind": "run_end", "state": "refused"},
+        {"at": 36000, "kind": "voice"},
+        {"at": 36100, "kind": "handover"},
+        {"at": 38100, "kind": "agent_answer"},
+        {"at": 38100, "kind": "run_end", "state": "done"}
+      ],
+      "want": {
+        "pause_to_first_audio": [],
+        "barge_in_to_clear": [],
+        "tool_round_trip": [],
+        "first_useful_result": [2100],
+        "routes": 2,
+        "routes_ok": 1
+      }
+    }
+  ],
+  "aggregate": {
+    "pause_to_first_audio": {"samples": 1, "p50_ms": 800, "p95_ms": 800},
+    "barge_in_to_clear": {"samples": 1, "p50_ms": 350, "p95_ms": 350},
+    "tool_round_trip": {"samples": 2, "p50_ms": 100, "p95_ms": 200},
+    "first_useful_result": {"samples": 2, "p50_ms": 500, "p95_ms": 2100},
+    "routes": 6,
+    "routes_ok": 3
+  }
+}

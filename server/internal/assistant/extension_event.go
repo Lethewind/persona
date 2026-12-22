@@ -1,6 +1,7 @@
 package assistant
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"strconv"
@@ -10,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/assistant/bgjob"
+	"github.com/nwverse/persona/server/internal/assistant/directionwake/daemonalert"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/lazyre"
@@ -185,31 +187,51 @@ func (s *Service) extensionEvent(ctx context.Context, req assistantwire.Extensio
 		Text: prompts.RenderExtensionEvent(prompts.ExtensionEvent{ID: req.Extension, Severity: ev.Severity, Name: name, Key: ev.Key,
 			Title: ev.Title, Body: body, ActionHint: ev.ActionHint, State: string(ev.State)}),
 	}
-	idle := ok && c.Status != proto.StatusWorking && !c.Starting
+	goneCode := assistantwire.CodeNoMainConversation
+	if targeted {
+		goneCode = assistantwire.CodeConversationNotFound
+	}
+	delivery, err := s.deliverObservedEvent(ctx, machine, to, c, ok, msg, observedEventOptions{
+		method: assistantwire.MethodAssistantEvent, logFrom: "extension " + req.Extension, goneCode: goneCode,
+		targeted: targeted, replace: ev.replace, queueMost: extEventQueueMost, countFrom: req.Extension,
+	})
+	return assistantwire.AssistantEventResult{Delivery: delivery}, err
+}
+
+// observedEventOptions adapts the shared direct-or-queued delivery path to extensions and local daemon alerts.
+// countFrom limits the queue count to one sender for extensions; empty counts every sender of msg.Tool (daemon alerts).
+type observedEventOptions struct {
+	method    string
+	logFrom   string
+	goneCode  string
+	targeted  bool
+	replace   bool
+	queueMost int
+	countFrom string
+}
+
+// deliverObservedEvent sends an already rendered observed event now when the target is idle and its queue is empty,
+// otherwise persists it in relayState.Queue with replacement and the caller's queue cap. It never starts a turn or a
+// conversation by itself; the existing drain path wakes an active conversation after a queue admission.
+func (s *Service) deliverObservedEvent(ctx context.Context, machine, to string, c proto.Session, found bool, msg relayMsg, opts observedEventOptions) (string, error) {
+	idle := found && c.Status != proto.StatusWorking && !c.Starting
 	directFailed, directErr := false, error(nil)
 	if idle && s.queuedFor(to) == 0 {
 		dctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 		err := s.tryDirectRelay(dctx, machine, to, &msg)
 		cancel()
 		if err == nil {
-			return assistantwire.AssistantEventResult{Delivery: assistantwire.EventDelivered}, nil
+			return assistantwire.EventDelivered, nil
 		}
 		if s.refusedDirect(ctx, machine, to, msg, err) {
-			return assistantwire.AssistantEventResult{}, err
+			return "", err
 		}
 		if relayFailureOf(err) == relayFailedGone {
-			s.logf("extension %s: event %q: %v; dropped", req.Extension, ev.Key, err)
-			goneCode := assistantwire.CodeNoMainConversation
-			if targeted {
-				goneCode = assistantwire.CodeConversationNotFound
-			}
-			return assistantwire.AssistantEventResult{}, &rpc.Error{
-				Code:    goneCode,
-				Message: assistantwire.MethodAssistantEvent + ": " + err.Error(),
-			}
+			s.logf("%s: event %q: %v; dropped", opts.logFrom, msg.Key, err)
+			return "", &rpc.Error{Code: cmp.Or(opts.goneCode, assistantwire.CodeConversationNotFound), Message: opts.method + ": " + err.Error()}
 		}
 		directFailed, directErr = true, err
-		s.logf("extension %s: event %q: %v; queued", req.Extension, ev.Key, err)
+		s.logf("%s: event %q: %v; queued", opts.logFrom, msg.Key, err)
 	}
 	bg := backgroundRunning(c)
 	if directFailed {
@@ -222,15 +244,15 @@ func (s *Service) extensionEvent(ctx context.Context, req assistantwire.Extensio
 			bg = false
 		}
 	}
-	delivery, shouldDrain, err := s.queueExtensionEvent(machine, to, targeted, msg, ev.replace, directFailed, directErr, bg)
+	delivery, shouldDrain, err := s.queueObservedEvent(machine, to, msg, directFailed, directErr, bg, opts)
 	if err != nil {
-		return assistantwire.AssistantEventResult{}, err
+		return "", err
 	}
 	s.publish(ctx) // shown waiting above the composer
 	if shouldDrain && idle {
 		s.drainRelays(machine, []proto.Session{c})
 	}
-	return assistantwire.AssistantEventResult{Delivery: delivery}, nil
+	return delivery, nil
 }
 
 // queueExtensionEvent queues msg behind conversation to's turn: in the place of the same extension's queued event with
@@ -239,42 +261,46 @@ func (s *Service) extensionEvent(ctx context.Context, req assistantwire.Extensio
 // the head of a non-draining queue, failure backoff (failedAt, stuck, roleChange) and drainAfterLocked are applied
 // atomically under b.mu before s.publish runs; if another message is already ahead at q[0], shouldDrain requests a
 // drain so a healthy head is not stalled.
-func (s *Service) queueExtensionEvent(machine, to string, targeted bool, msg relayMsg, replace, directFailed bool, directErr error, background bool) (delivery string, shouldDrain bool, err error) {
+// queueObservedEvent is that admission path generalized for daemon alerts; opts sets its method, cap and count scope.
+func (s *Service) queueObservedEvent(machine, to string, msg relayMsg, directFailed bool, directErr error, background bool, opts observedEventOptions) (delivery string, shouldDrain bool, err error) {
 	book := &s.extEvents
 	book.mu.Lock()
 	defer book.mu.Unlock()
-
 	b := &s.relays
 	b.mu.Lock()
 	if !s.relayLocked(context.Background()) {
 		b.mu.Unlock()
-		return "", false, &rpc.Error{Code: assistantwire.CodeAssistantOffline, Message: assistantwire.MethodAssistantEvent + ": the relay queue could not be read, try again"}
+		return "", false, &rpc.Error{Code: assistantwire.CodeAssistantOffline, Message: opts.method + ": the relay queue could not be read, try again"}
 	}
 
 	var queuedCopy relayMsg
-	if replace {
-		q := b.st.Queue[to]
-		for i := range q {
-			if q[i].Tool == extensionEventTool && q[i].From == msg.From && q[i].Key == msg.Key && q[i].TriedAt.IsZero() && (i > 0 || !b.draining[to]) {
-				q[i] = msg
-				s.saveRelayBestEffortLocked()
-				queuedCopy = q[i]
-				delivery = assistantwire.EventReplaced
-				break
-			}
+	q := b.st.Queue[to]
+	entries := make([]assistantwire.DaemonAlertQueueEntry, 0, len(q))
+	for i := range q {
+		if q[i].Tool != msg.Tool || (opts.countFrom != "" && q[i].From != opts.countFrom) {
+			continue
 		}
+		entries = append(entries, assistantwire.DaemonAlertQueueEntry{
+			Index: i, Source: q[i].From, Key: q[i].Key, Tried: !q[i].TriedAt.IsZero(),
+			Head: i == 0, Draining: b.draining[to],
+		})
 	}
-	if delivery == "" {
-		if queuedEventsLocked(b.st.Queue[to], msg.From) >= extEventQueueMost {
-			b.mu.Unlock()
-			targetLabel := "the main conversation"
-			if targeted {
-				targetLabel = "conversation " + to
-			}
-			return "", false, &rpc.Error{Code: assistantwire.CodeQueueFull, Message: assistantwire.MethodAssistantEvent + ": " + msg.From + " already has " + strconv.Itoa(extEventQueueMost) + " events waiting for " + targetLabel}
+	decision := daemonalert.EvaluateQueue(entries, msg.From, msg.Key, opts.queueMost, opts.replace)
+	if decision.ReplaceIndex >= 0 {
+		msg = msg.queuedAs(q[decision.ReplaceIndex])
+		q[decision.ReplaceIndex] = msg
+		s.saveRelayBestEffortLocked()
+		queuedCopy = q[decision.ReplaceIndex]
+		delivery = assistantwire.EventReplaced
+	} else if decision.Full {
+		b.mu.Unlock()
+		return "", false, &rpc.Error{
+			Code:    assistantwire.CodeQueueFull,
+			Message: daemonalert.QueueFullMessage(opts.method, msg.From, to, opts.countFrom, opts.targeted, opts.queueMost),
 		}
-		msg.QueuedAt, msg.Depth = time.Now().UTC(), len(b.st.Queue[to])+1
-		b.st.Queue[to] = append(b.st.Queue[to], msg)
+	} else {
+		msg.QueuedAt, msg.Depth = time.Now().UTC(), len(q)+1
+		b.st.Queue[to] = append(q, msg)
 		s.saveRelayBestEffortLocked()
 		queuedCopy = msg
 		delivery = assistantwire.EventQueued
@@ -322,16 +348,6 @@ func (s *Service) queueExtensionEvent(machine, to string, targeted bool, msg rel
 	return delivery, shouldDrain, nil
 }
 
-func queuedEventsLocked(q []relayMsg, id string) int {
-	n := 0
-	for _, m := range q {
-		if m.Tool == extensionEventTool && m.From == id {
-			n++
-		}
-	}
-	return n
-}
-
 // queuedEvents is how many events of extension id wait in conversation to's queue.
 func (s *Service) queuedEvents(to, id string) int {
 	b := &s.relays
@@ -340,5 +356,11 @@ func (s *Service) queuedEvents(to, id string) int {
 	if !s.relayLocked(context.Background()) {
 		return 0
 	}
-	return queuedEventsLocked(b.st.Queue[to], id)
+	n := 0
+	for _, m := range b.st.Queue[to] {
+		if m.Tool == extensionEventTool && m.From == id {
+			n++
+		}
+	}
+	return n
 }

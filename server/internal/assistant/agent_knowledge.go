@@ -41,7 +41,7 @@ func (s *Service) agentKnowledgeDestination(ctx context.Context, machine string)
 }
 
 func (s *Service) withAgentNotes(ctx context.Context, m Device, cwd, todoID string, named []string, prompt string) string {
-	if todo, _ := s.todoNow(todoID); s.agentKnowledgeDestination(ctx, m.ID) { // its project's note counts as named
+	if todo, _ := s.todoNow(todoID); s.agentKnowledgeDestination(ctx, m.ID) && s.visitorTodo(ctx, todoID) == "" { // its project's note counts as named; a visitor's Agent gets none
 		return s.knowledge.AppendAgentNotes(ctx, m, cwd, todo.Project, named, s.settings(ctx).NotesBudget(), repoLookup, prompt)
 	}
 	return prompt

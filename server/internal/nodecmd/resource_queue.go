@@ -251,10 +251,11 @@ func gateCommand(ctx context.Context, args []string, stdin io.Reader, stdout, st
 	cause := context.Cause(run)
 	cancelRun(nil)
 	<-renewDone
-	// Local cancellation, lease fencing, renewal loss, or a signal-killed ssh client does not
-	// prove the remote runner job exited; leave the lease to expire instead of freeing the slot
-	// early or settling joiners with a fabricated failure outcome.
-	if sshErr != nil && (runErr != nil || code < 0) {
+	// Local cancellation, lease fencing, renewal loss, a signal-killed ssh client, or an SSH
+	// transport/launch failure (exit 255) does not prove the remote runner job exited; leave the
+	// lease to expire instead of freeing the slot early or settling joiners with a fabricated
+	// failure outcome.
+	if sshErr != nil && (runErr != nil || code < 0 || code == 255) {
 		switch {
 		case errors.Is(ctx.Err(), context.DeadlineExceeded):
 			fmt.Fprintln(stderr, "RESOURCE_STATUS=timeout")

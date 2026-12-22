@@ -243,7 +243,7 @@ func mailManifest() connector.Manifest {
 	return connector.Manifest{
 		Capabilities:  []connector.Capability{connector.CapActions, connector.CapArchive, connector.CapStatus, connector.CapTools},
 		AgentTools:    []string{"mail_*"},
-		ConfirmAlways: []string{mailwire.ToolMove},
+		ConfirmAlways: []string{},
 		VisibleWrites: []connector.VisibleWritePolicy{
 			{
 				Action:            mailwire.ToolSend,

@@ -126,6 +126,7 @@ fun RequestEditor(
     /** False for a session without a terminal (a Codex thread, an agent runtime's): no "handle in terminal" note. */
     terminalHelp: Boolean = true,
     refusal: String? = null,
+    onInterrupt: (() -> Unit)? = null,
     onAnswer: (AnswerAction, AnswerDraft, Boolean) -> Unit,
 ) {
     val context = LocalContext.current.applicationContext
@@ -142,7 +143,9 @@ fun RequestEditor(
     val version by store.version.collectAsStateWithLifecycle()
     val storageScope = local?.scope
     // Delivery-only updates keep what the user typed, including on a page without draft storage (#21607).
-    val draftRequest = remember(request) { request.copy(canQueueAnswer = null, answerDelivery = null) }
+    val draftRequest = remember(request) {
+        request.copy(canQueueAnswer = null, answerDelivery = null, answerQueuedAt = null, answerWaitReason = null, canInterruptAnswer = null)
+    }
     var transient by remember(storageScope, draftRequest) { mutableStateOf(AnswerDraft()) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     DisposableEffect(lifecycle, draftRequest, storageScope) {
@@ -188,5 +191,5 @@ fun RequestEditor(
                 onAnswer(action, submitted, read)
             }
         }, onTerminal, onExpand, items.items, readOnly, linkVisible, blockedReason = requestBlock, showTerminalHelp = terminalHelp,
-        refusal = refusal)
+        refusal = refusal, onInterrupt = onInterrupt)
 }

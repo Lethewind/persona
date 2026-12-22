@@ -20,6 +20,7 @@ type deliveryFixture struct {
 	call            func(string, any, any) error
 	links, releases int
 	linkErr         error
+	recoveryErr     error
 	off             bool
 }
 
@@ -30,6 +31,9 @@ func (h *deliveryFixture) Save(_ context.Context, p *assistantwire.RolePipeline,
 }
 func (h *deliveryFixture) Call(_ context.Context, _, method string, params, out any) error {
 	return h.call(method, params, out)
+}
+func (h *deliveryFixture) CheckRecovered(context.Context, assistantwire.RolePipelineStageSession) error {
+	return h.recoveryErr
 }
 func (h *deliveryFixture) Link(context.Context, assistantwire.RolePipelineStageSession) error {
 	h.links++
@@ -316,5 +320,26 @@ func TestStageWithdrawalSettlesBlockedTask(t *testing.T) {
 	got, _ := h.load()
 	if got.State != assistantwire.RolePipelineCompleted || got.Delivery != nil || h.links != 0 || h.releases != 1 {
 		t.Fatalf("late receipt reopened accepted task: %+v", got)
+	}
+}
+
+func TestStageRecoveryRejectsMismatchedReceipt(t *testing.T) {
+	ctx, now := t.Context(), time.Now()
+	p := testPipeline(t, 2)
+	h := &deliveryFixture{testCASStore: newTestCASStore(p), recoveryErr: errors.New("permission changed")}
+	h.call = func(method string, params, out any) error {
+		*out.(*proto.StartStatus) = proto.StartStatus{State: proto.StartStatusStarted, SessionID: "unexpected"}
+		return nil
+	}
+	claimed, err := ClaimDelivery(ctx, h, p, assistantwire.RolePipelineStageSession{MachineID: "box", Cwd: "/work"}, "prior", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = ReconcileDelivery(ctx, h, claimed, now); err != nil {
+		t.Fatal(err)
+	}
+	got, err := h.load()
+	if err != nil || got.Delivery != nil || got.State != assistantwire.RolePipelineNeedsUser || h.links != 0 || h.releases != 0 {
+		t.Fatalf("contradictory receipt: %+v, %v", got, err)
 	}
 }

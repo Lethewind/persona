@@ -283,8 +283,12 @@ func (n *Driver) EnqueueCodexDesktop(ctx context.Context, cli string, src Source
 	// refer to a submission that Codex already persisted but has not yet consumed.
 	pending, err := SubmissionPending(ctx, s.call, src.thread, id)
 	if err != nil {
-		// Listing is read-only: no message was submitted even if its response was lost.
 		s.close()
+		if errors.Is(err, ErrQueuePaginationIncomplete) {
+			// Incomplete pagination cannot rule out an existing submission; never fall back to blind CLI enqueue.
+			return uncertain(err)
+		}
+		// Listing is read-only: no message was submitted even if its response was lost.
 		return n.fallbackCodexDesktopQueue(ctx, cli, src, input, err, false)
 	}
 	if err := OpenCodexQueueThread(ctx, cli, src); err != nil && !pending {

@@ -396,7 +396,7 @@ func TestStaleScheduledFollowupSuppression(t *testing.T) {
 func TestStaleTodoOwnerEscalationAtConfiguredThreshold(t *testing.T) {
 	ctx := context.Background()
 	st := &memStore{}
-	s, _ := newQuietServiceOn(t, st)
+	s, f := newQuietServiceOn(t, st)
 	now := time.Now().UTC()
 	supervisor := "conv1"
 	one, two := 1, 2
@@ -418,11 +418,11 @@ func TestStaleTodoOwnerEscalationAtConfiguredThreshold(t *testing.T) {
 	if _, err := st.Setting(ctx, staleOwnerEscalationsKey, &seen); err != nil || seen[task.ID] == "" {
 		t.Fatalf("owner escalation receipt missing: %v, %+v", err, seen)
 	}
-	if len(s.notifs.items) == 0 {
-		t.Fatal("owner escalation recorded no notification")
+	if pushes := f.pushed(); len(s.notifs.items) != 1 || len(pushes) != 1 || pushes[0].Asked || pushes[0].RelatedKey != "stale-todo:"+task.ID {
+		t.Fatalf("wanted one routine push and one record, got %+v, %+v", pushes, s.notifs.items)
 	}
 
-	// A repeated scan must not change the acknowledged phase or add another notice.
+	// A repeated scan must not repeat the notice.
 	before := len(s.notifs.items)
 	s.sweepStaleTodos(ctx, now.Add(6*time.Minute))
 	var again map[string]string

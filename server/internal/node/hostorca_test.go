@@ -197,8 +197,7 @@ func nodeTestMain(m *testing.M) int {
 	// Nor the user's Codex catalog: a model recovery on a Codex list runs no `codex debug models` (a test that wants
 	// windows gives its own, assistant_fallback_window.go).
 	codexDebugModels = func(context.Context, *Node, string) ([]byte, error) { return nil, errors.New("no codex in tests") }
-	// Subscription usage tests provide their own CLI / app-server instead of polling a real account.
-	codexUsageCLI = func() (string, error) { return "", errors.New("no codex in tests") }
+	// Codex app-server usage probes are opt-in per Node (WithCodexUsageCLI); zero and New fixtures stay disconnected.
 	claudeUsageCommand = func(context.Context, string, []string, []string, bool) (*exec.Cmd, error) {
 		return nil, errors.New("no claude in tests")
 	}

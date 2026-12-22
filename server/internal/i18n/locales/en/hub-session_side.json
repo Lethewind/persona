@@ -1,3 +1,4 @@
 {
-  "node_outdated": "Persona on this computer is too old for side chats. Update it"
+  "node_outdated": "Persona on this computer is too old for side chats. Update it",
+  "visitor_session": "This session is a private-chat visitor's, or whose it is cannot be told yet, so its conversation cannot be carried into a new one."
 }

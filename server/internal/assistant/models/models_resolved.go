@@ -672,6 +672,20 @@ func (c *Component) resolveBindingFacts(
 		out.OriginLabel = nativeDefaultOrigin(l, effective.Provider, providerName)
 	}
 
+	if fromProvider {
+		for _, st := range stored {
+			if st.Name != launcherName {
+				continue
+			}
+			if unlistedModel, unlisted := UnlistedGatewayModel(st, model); unlisted {
+				out.Warning = i18n.T(l, "assistant-model_profiles.err_tier_model_not_listed", i18n.Args{
+					"launcher": i18n.Verbatim(providerName), "model": i18n.Verbatim(unlistedModel),
+				})
+			}
+			break
+		}
+	}
+
 	if local != nil && local.Warning != "" {
 		needsModel := override.Model == "" && local.IgnoredModel != ""
 		needsEffort := override.Effort == "" && local.IgnoredModel == ""

@@ -73,13 +73,17 @@ const {
 const {
   buildProjectActivityBars,
   buildRecentHourlyActivity,
+  buildTokenHeatmap,
+  evaluateResourcesTodaySummary,
   formatAgentDisplayName,
   formatLauncherDisplayName,
+  heatLevels,
   parseUsageHoursResponse,
   parseUsageProjectDetailResponse,
   rankAgentShares,
   rankMachineShares,
-  rankUsagePlaces
+  rankUsagePlaces,
+  todayTokensFromUsageDays
 } = await import('../entry/src/main/ets/core/TokenUsage.ts');
 
 const {
@@ -105,6 +109,7 @@ const {
   exportTranscriptText,
   filterTranscriptBookmarks,
   findTranscriptMatches,
+  formatRecordingClock,
   splitTranscriptMatchParts,
   stepTranscriptMatch
 } = await import('../entry/src/main/ets/core/TranscriptSearch.ts');
@@ -263,6 +268,79 @@ test('TokenUsage parses and ranks hourly activity, machine/agent shares, and ful
   assert.equal(weekBars.bars.length, 7);
 });
 
+test('TokenUsage preserves rolling-window chronology, duplicate day sums, heatmap anchoring, and finite guards', () => {
+  const zeroTok = (total) => ({
+    in: total,
+    cacheWrite: 0,
+    cacheRead: 0,
+    out: 0,
+    req: total > 0 ? 1 : 0,
+    total
+  });
+
+  // 1. Midnight-spanning 24h rolling window + repeated DST fall-back hour must stay in ascending `t` order with unique IDs.
+  const detail = {
+    zone: 'America/New_York',
+    stored: true,
+    project: { key: 'p1', name: 'Demo', share: 1, tokens: zeroTok(1000) },
+    ranges: [],
+    days: [],
+    hours: [
+      { t: 1762056000, hour: 0, tokens: zeroTok(100) },
+      { t: 1762048800, hour: 22, tokens: zeroTok(50) },
+      { t: 1762052400, hour: 23, tokens: zeroTok(75) },
+      { t: 1762059600, hour: 1, tokens: zeroTok(200) },
+      { t: 1762063200, hour: 1, tokens: zeroTok(400) }
+    ]
+  };
+  const bars = buildProjectActivityBars(detail, 'today');
+  assert.deepEqual(
+    bars.bars.map((b) => b.shortLabel),
+    ['22:00', '23:00', '00:00', '01:00', '01:00']
+  );
+  assert.equal(new Set(bars.bars.map((b) => b.id)).size, 5);
+  assert.equal(bars.bars.filter((b) => b.isPeak).length, 1);
+  assert.equal(bars.bars[4].isPeak, true);
+
+  // 2. Duplicate entries for today's date must be summed rather than returning only the last entry.
+  const dupToday = todayTokensFromUsageDays(
+    {
+      usage: {
+        zone: 'UTC',
+        stored: true,
+        days: [
+          { date: '2026-06-15', in: 100, cache_write: 0, cache_read: 0, out: 50, req: 1 },
+          { date: '2026-06-15', in: 200, cache_write: 0, cache_read: 0, out: 50, req: 1 }
+        ]
+      }
+    },
+    Date.UTC(2026, 5, 15, 12, 0, 0)
+  );
+  assert.equal(dupToday, 400);
+
+  // 3. Heatmap must anchor to the latest valid UTC day even when days are unsorted or end with a malformed date.
+  const unsortedDays = [
+    { date: '2026-06-16', tokens: zeroTok(500) },
+    { date: '2026-06-15', tokens: zeroTok(200) },
+    { date: 'not-a-date', tokens: zeroTok(999) }
+  ];
+  const grid = buildTokenHeatmap(unsortedDays, 2);
+  assert.equal(grid.weeks, 2);
+  assert.ok(grid.todayCell);
+  assert.equal(grid.columns[grid.todayCell.column][grid.todayCell.row].date, '2026-06-16');
+  assert.equal(grid.columns[grid.todayCell.column][grid.todayCell.row].tokens.total, 500);
+
+  // 4. Non-finite heatmap week counts, heat levels, and machine fallbacks must not loop or emit NaN/Infinity.
+  assert.deepEqual(heatLevels([10, 20, 30, Number.POSITIVE_INFINITY, Number.NaN], 4), [2, 3, 4, 0, 0]);
+  assert.deepEqual(heatLevels([10, 20], Number.NaN), [0, 0]);
+  const infSummary = evaluateResourcesTodaySummary(null, null, Number.POSITIVE_INFINITY);
+  assert.equal(infSummary.todayTokens, 0);
+  assert.equal(infSummary.source, 'none');
+  const infGrid = buildTokenHeatmap(unsortedDays, Number.POSITIVE_INFINITY);
+  assert.equal(infGrid.weeks, 0);
+  assert.equal(infGrid.columns.length, 0);
+});
+
 test('NextSuggestions enforces risky direct-send gating and DemoRepository /api/v1/assistant toggle', async () => {
   assert.equal(parseAssistantNextSuggestions({ main: 'm1' }), null);
   assert.equal(parseAssistantNextSuggestions({ next_suggestions: true }), true);
@@ -412,6 +490,35 @@ test('TranscriptSearch (#16509) handles search, cycling, bookmarks, expiration, 
   assert.match(clientSrc, /isRecordingModuleAllowed\(\):\s*boolean\s*\{\s*return isRecordingModuleAllowed\(this\.features,\s*this\.rememberedHubModules\);\s*\}/);
 });
 
+test('TranscriptSearch aligns NFD, Hangul Jamo, and mixed-length Unicode highlights and clamps non-finite clock seconds', () => {
+  // NFD decomposed accents contract under NFC; subsequent matches must not shift left
+  assert.deepEqual(splitTranscriptMatchParts('cafe\u0301 latte', 'latte'), [
+    { text: 'cafe\u0301 ', hit: false },
+    { text: 'latte', hit: true }
+  ]);
+  // Matching an NFD accented word must keep the combining accent inside the hit
+  assert.deepEqual(splitTranscriptMatchParts('cafe\u0301 latte', 'caf\u00e9'), [
+    { text: 'cafe\u0301', hit: true },
+    { text: ' latte', hit: false }
+  ]);
+  // Korean Hangul Jamo NFD (3 code units -> 1 NFC syllable)
+  assert.deepEqual(splitTranscriptMatchParts('\u1100\u1161\u11a8 notes', 'notes'), [
+    { text: '\u1100\u1161\u11a8 ', hit: false },
+    { text: 'notes', hit: true }
+  ]);
+  // Offsetting NFD contraction (e+\u0301 -> \u00e9, -1) and case-fold expansion (\u0130 -> i\u0307, +1)
+  // keep text.length === haystack.length while shifting middle offsets
+  assert.deepEqual(splitTranscriptMatchParts('e\u0301 abc \u0130', 'abc'), [
+    { text: 'e\u0301 ', hit: false },
+    { text: 'abc', hit: true },
+    { text: ' \u0130', hit: false }
+  ]);
+  // Non-finite seconds must clamp to 0 instead of producing NaN:NaN:NaN
+  const zeroClock = formatRecordingClock('2026-11-27T08:00:00Z', 0);
+  assert.equal(formatRecordingClock('2026-11-27T08:00:00Z', Number.NaN), zeroClock);
+  assert.equal(formatRecordingClock('2026-11-27T08:00:00Z', Number.POSITIVE_INFINITY), zeroClock);
+});
+
 test('UI wiring, >=44vp touch targets, zero hex literals, and trilingual string keys are complete', () => {
   const todoPage = readEts('components/TodoWorkspacePage.ets');
   assert.match(todoPage, /TodoStagePill\(/);
@@ -438,7 +545,7 @@ test('UI wiring, >=44vp touch targets, zero hex literals, and trilingual string 
   assert.match(adminPage, /this\.workspace\.setNextSuggestions\(this\.workspace\.capture\('\/api\/v1\/assistant'\), on\)/);
   assert.match(adminPage, /if \(on !== Wire\.bool\(this\.workspace\.assistantData, 'next_suggestions'\)\)/);
 
-  const cards = readEts('components/AssistantCards.ets');
+  const cards = readEts('components/AssistantPlanCard.ets');
   const decisionForm = readEts('components/InteractionDecisionForm.ets');
   assert.match(cards, /RuleSuggestionBar\(/);
   assert.match(decisionForm, /RuleSuggestionBar\(/);

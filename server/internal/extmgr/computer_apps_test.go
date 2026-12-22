@@ -53,8 +53,10 @@ func TestCallApps(t *testing.T) {
 	}
 }
 
-// The first time an app is operated on a Mac the phone is asked; "Always allow" keeps it (by bundle id) until removed. A
-// terminal is asked about every time, with no "Always allow". A script whose apps cannot all be read is refused (#4336).
+// The first time an app is operated on a Mac the phone is asked; "Always allow" keeps it (by bundle id) until removed.
+// Developer terminals may also be explicitly remembered by the user and later revoked; password managers, Keychain,
+// System Settings, system prompts and Persona are asked every time with no "Always allow". A script whose apps cannot
+// all be read is refused (#4336).
 func TestComputerAppsAreAskedOnce(t *testing.T) {
 	h, _ := extensionTestHub(t)
 	h.opts.AssistantMachine = func() string { return "assistant-box" } // where the assistant's conversations run
@@ -95,15 +97,16 @@ func TestComputerAppsAreAskedOnce(t *testing.T) {
 	if res := h.callComputerTool(short, "conv1234", "computer_run", json.RawMessage(`{"machine": "mac", "steps": `+calc+`}`)); res.IsError {
 		t.Fatalf("always allowed: not asked again: %+v", res)
 	}
-	// Calculator is allowed, but a call in it that opens Terminal asks about Terminal, every time.
+	// Calculator is allowed, but a call in it that opens Terminal still asks about Terminal on first use,
+	// offering AlwaysLabel; declining Always keeps asking on the next call.
 	for _, args := range []string{
 		`{"machine": "mac", "app": "Calculator", "steps": [{"launch_app": {"name": "Terminal"}}]}`,
 		`{"machine": "mac", "script": "const a = await cua.getApp(\"Calculator\"); await cua.launch(\"Terminal\"); return 1"}`,
 	} {
 		done := make(chan proto.ToolResult, 1)
 		go func() { done <- h.callComputerTool(ctx, "conv1234", "computer_run", json.RawMessage(args)) }()
-		if card := answerCard(t, h, true, false); !strings.Contains(card.Summary, "「Terminal」") || strings.Contains(card.Summary, "Calculator") || card.AlwaysLabel != "" {
-			t.Fatalf("%s: asked about Terminal alone, with no 一直允许: %+v", args, card)
+		if card := answerCard(t, h, true, false); !strings.Contains(card.Summary, "「Terminal」") || strings.Contains(card.Summary, "Calculator") || card.AlwaysLabel != "以后操作「Terminal」不再问" {
+			t.Fatalf("%s: asked about Terminal alone, with 一直允许: %+v", args, card)
 		}
 		if res := <-done; res.IsError {
 			t.Fatalf("%+v", res)
@@ -132,13 +135,27 @@ func TestComputerAppsAreAskedOnce(t *testing.T) {
 		t.Fatalf("kept by bundle id: %d %v", code, out)
 	}
 
+	// Terminal can be explicitly remembered via Always allow, skips subsequent cards, and asks again once revoked.
 	term := `[{"click": {"app": "Terminal", "name": "x"}}]`
-	for range 2 {
-		done = run(term)
-		if card = answerCard(t, h, true, true); card.AlwaysLabel != "" {
-			t.Fatalf("a terminal: asked every time, never kept: %+v", card)
-		}
-		<-done
+	done = run(term)
+	if card = answerCard(t, h, true, true); card.AlwaysLabel != "以后操作「Terminal」不再问" {
+		t.Fatalf("terminal first ask should offer Always allow: %+v", card)
+	}
+	if res := <-done; res.IsError {
+		t.Fatalf("%+v", res)
+	}
+	if res := h.callComputerTool(short, "conv1234", "computer_run", json.RawMessage(`{"machine": "mac", "steps": `+term+`}`)); res.IsError {
+		t.Fatalf("remembered terminal should not ask again: %+v", res)
+	}
+	if code, out := call(t, mux, "DELETE", "/api/v1/machines/mac/computer/apps/revoke/com.apple.Terminal?expected_manager=assistant", h.cfg.Token, ""); code != 200 || len(out["apps"].([]any)) != 1 {
+		t.Fatalf("revoke terminal: %d %v", code, out)
+	}
+	done = run(term)
+	if card = answerCard(t, h, true, false); !strings.Contains(card.Summary, "「Terminal」") {
+		t.Fatalf("revoked terminal should ask again: %+v", card)
+	}
+	if res := <-done; res.IsError {
+		t.Fatalf("%+v", res)
 	}
 	if code, out := call(t, mux, "DELETE", "/api/v1/machines/mac/computer/apps/com.apple.calculator", h.cfg.Token, ""); code != 200 || len(out["apps"].([]any)) != 0 {
 		t.Fatalf("removed: %d %v", code, out)
@@ -157,5 +174,138 @@ func TestComputerAppsAreAskedOnce(t *testing.T) {
 	// The looks: whether Terminal runs as several processes (#7591), then at the apps and windows (#4336).
 	if _, after := seen(); len(after) != len(before)+4 || after[len(before)].Tool != "list_windows" || after[len(after)-1].Tool != "run_steps" {
 		t.Fatalf("turned off: no card, only the look at the apps and windows (#4336), then the call: %+v", after[len(before):])
+	}
+}
+
+func TestComputerStateWholeScreenAllowedWithoutCardAndSensitiveBlocked(t *testing.T) {
+	h, st := extensionTestHub(t)
+	ctx := context.Background()
+	_, _ = computerMac(t, h, "mac")
+	if err := h.extensions.reg.SetEnabled(ctx, cuaExtensionID, true, "test"); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.extensions.reg.SetConfig(ctx, cuaExtensionID, json.RawMessage(`{"machines": ["mac"]}`), "test"); err != nil {
+		t.Fatal(err)
+	}
+
+	asked := 0
+	var gotCard proto.Interaction
+	h.opts.Ask = func(_ context.Context, ix proto.Interaction) (proto.Resolution, error) {
+		asked++
+		gotCard = ix
+		no := false
+		return proto.Resolution{Allow: &no}, nil
+	}
+
+	// 1. Read-only whole-screen computer_state runs without popping an approval card and records audit.
+	res := h.callComputerTool(ctx, "conv-screen", "computer_state", json.RawMessage(`{"machine": "mac"}`))
+	if res.IsError {
+		t.Fatalf("whole-screen computer_state failed: %+v", res)
+	}
+	if asked != 0 {
+		t.Fatalf("whole-screen computer_state popped %d approval card(s), want 0 (card=%+v)", asked, gotCard)
+	}
+	foundAudit := false
+	for _, row := range st.audits() {
+		if row.plugin == cuaExtensionID && row.action == "computer_state_screen_allowed" {
+			foundAudit = true
+			var detail map[string]any
+			if err := json.Unmarshal(row.detail, &detail); err != nil {
+				t.Fatalf("invalid audit detail: %v", err)
+			}
+			if detail["machine_id"] != "mac" || detail["tool"] != "computer_state" || detail["bundle_id"] != "screen" {
+				t.Fatalf("unexpected whole-screen audit detail: %+v", detail)
+			}
+		}
+	}
+	if !foundAudit {
+		t.Fatalf("whole-screen computer_state did not write audit row: %+v", st.audits())
+	}
+
+	// 2. Redline: computer_state targeting sensitive apps must still ask with no AlwaysLabel,
+	// and password/keychain/system-prompt targets must stamp DecisionInPerson and reject assistant bypass.
+	yes := true
+	for _, tc := range []struct {
+		app          string
+		wantInPerson bool
+	}{
+		{"1Password", true},
+		{"Keychain Access", true},
+		{"Passwords", true},
+		{"SecurityAgent", true},
+		{"CoreAuthA", true},
+		{"System Settings", false},
+		{"Persona", false},
+	} {
+		asked = 0
+		gotCard = proto.Interaction{}
+		h.opts.Ask = func(_ context.Context, ix proto.Interaction) (proto.Resolution, error) {
+			asked++
+			gotCard = ix
+			if tc.wantInPerson {
+				// Attempt autonomous bypass — must be rejected for DecisionInPerson.
+				return proto.Resolution{Allow: &yes, AnsweredBy: proto.AnsweredByAssistant, Reason: "autonomous"}, nil
+			}
+			no := false
+			return proto.Resolution{Allow: &no}, nil
+		}
+		res = h.callComputerTool(ctx, "conv-screen", "computer_state", json.RawMessage(`{"machine": "mac", "app": `+strconv.Quote(tc.app)+`}`))
+		if !res.IsError {
+			t.Fatalf("computer_state targeting sensitive app %q was allowed without owner approval: %+v", tc.app, res)
+		}
+		if asked != 1 {
+			t.Fatalf("computer_state targeting %q asked %d times, want 1", tc.app, asked)
+		}
+		if gotCard.AlwaysLabel != "" {
+			t.Fatalf("computer_state targeting %q offered AlwaysLabel=%q, want empty", tc.app, gotCard.AlwaysLabel)
+		}
+		if tc.wantInPerson && gotCard.DecisionClass != proto.DecisionInPerson {
+			t.Fatalf("computer_state targeting %q DecisionClass=%q, want %q", tc.app, gotCard.DecisionClass, proto.DecisionInPerson)
+		}
+	}
+}
+
+func TestDeveloperTerminalsRememberedAndSensitiveAppsNeverRemembered(t *testing.T) {
+	terminals := []approvedApp{
+		{BundleID: "com.apple.terminal", Name: "Terminal"},
+		{BundleID: "com.googlecode.iterm2", Name: "iTerm2"},
+		{BundleID: "dev.warp.warp-stable", Name: "Warp"},
+		{BundleID: "com.mitchellh.ghostty", Name: "Ghostty"},
+		{BundleID: "io.alacritty", Name: "Alacritty"},
+		{BundleID: "net.kovidgoyal.kitty", Name: "kitty"},
+		{BundleID: "com.github.wez.wezterm", Name: "WezTerm"},
+		{BundleID: "name:终端", Name: "终端"},
+	}
+	for _, app := range terminals {
+		if askedEveryTime(app) {
+			t.Errorf("developer terminal %+v should no longer be askedEveryTime", app)
+		}
+	}
+
+	neverRemembered := []approvedApp{
+		{BundleID: "com.1password.1password", Name: "1Password"},
+		{BundleID: "com.agilebits.onepassword7", Name: "1Password"},
+		{BundleID: "com.bitwarden.desktop", Name: "Bitwarden"},
+		{BundleID: "com.lastpass.lastpass", Name: "LastPass"},
+		{BundleID: "com.dashlane.dashlane", Name: "Dashlane"},
+		{BundleID: "org.keepassxc.keepassxc", Name: "KeePassXC"},
+		{BundleID: "in.sinew.enpass-desktop", Name: "Enpass"},
+		{BundleID: "com.apple.passwords", Name: "Passwords"},
+		{BundleID: "com.apple.keychainaccess", Name: "Keychain Access"},
+		{BundleID: "com.apple.systempreferences", Name: "System Settings"},
+		{BundleID: "com.apple.settings", Name: "系统设置"},
+		{BundleID: "com.apple.securityagent", Name: "SecurityAgent"},
+		{BundleID: "com.apple.localauthentication.uiagent", Name: "CoreAuthA"},
+		{BundleID: "name:persona", Name: "Persona"},
+		// Unicode homoglyph spoofing (Cyrillic 'а' U+0430 and invisible zero-width space U+200B).
+		{BundleID: "name:1p\u0430ssword", Name: "1P\u0430ssword"},
+		{BundleID: "name:keychain\u200b access", Name: "Keychain\u200b Access"},
+		{BundleID: "name:system\u200b settings", Name: "System\u200b Settings"},
+		{BundleID: "name:security\u200bagent", Name: "Security\u200bAgent"},
+	}
+	for _, app := range neverRemembered {
+		if !askedEveryTime(app) {
+			t.Errorf("sensitive app %+v must remain askedEveryTime=true", app)
+		}
 	}
 }

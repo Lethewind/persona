@@ -24,6 +24,10 @@ func TestExplicitSessionsListResponseCannotOverwriteNewerNotification(t *testing
 		}
 		return explicitListWithStatus(proto.StatusWorking), nil
 	})
+	// Steady-state relist. The first completion is tested separately.
+	m.mu.Lock()
+	m.initialListDone = true
+	m.mu.Unlock()
 	forwarded := recordSessionEventStatuses(d)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -471,6 +475,10 @@ func TestRelistResponseCannotOverwriteNewerNotification(t *testing.T) {
 		}
 		return explicitListWithStatus(proto.StatusWorking), nil
 	})
+	// Steady-state relist. The first completion is tested separately.
+	m.mu.Lock()
+	m.initialListDone = true
+	m.mu.Unlock()
 	forwarded := recordSessionEventStatuses(d)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -514,6 +522,10 @@ func TestReconfigureClaudeDirsResponseCannotOverwriteNewerNotification(t *testin
 		}
 		return explicitListWithStatus(proto.StatusWorking), nil
 	})
+	// Steady-state relist. The first completion is tested separately.
+	m.mu.Lock()
+	m.initialListDone = true
+	m.mu.Unlock()
 	forwarded := recordSessionEventStatuses(d)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -731,5 +743,56 @@ func recordSessionEventStatuses(d *Devices) func() []string {
 		mu.Lock()
 		defer mu.Unlock()
 		return slices.Clone(statuses)
+	}
+}
+
+func TestFirstListCallerForwardsCurrentEarlyEventOnce(t *testing.T) {
+	for _, forward := range []bool{true, false} {
+		t.Run(map[bool]string{true: "relist", false: "idle probe"}[forward], func(t *testing.T) {
+			d, m := explicitSessionsListMachine(t, func(*rpc.Peer) (any, error) { return nil, nil })
+			statuses := recordSessionEventStatuses(d)
+			m.mu.Lock()
+			first := m.beginSessionSnapshotLocked(m.peer)
+			late := m.beginSessionSnapshotLocked(m.peer)
+			m.mu.Unlock()
+			early := []proto.Session{{SessionID: "s", Status: proto.StatusDone}}
+			m.setSessionsEvent(early, true)
+			if _, complete := m.sessionListSnapshot(time.Now()); complete {
+				t.Fatal("early event passed before first successful RPC")
+			}
+			for _, attempt := range []*sessionSnapshot{first, late} {
+				got, accepted := m.acceptSessionsListWithCompleteness(attempt, []proto.Session{{SessionID: "old", Status: proto.StatusWorking}}, true, forward)
+				if accepted || len(got) != 1 || got[0].SessionID != "s" {
+					t.Fatal("a stale response replaced the accepted event")
+				}
+			}
+			if got := statuses(); !slices.Equal(got, []string{proto.StatusDone}) {
+				t.Fatalf("first completion forwarded %v, want current Done once", got)
+			}
+		})
+	}
+}
+
+func TestFirstFencedListAfterNonforwardingProbe(t *testing.T) {
+	d, m := explicitSessionsListMachine(t, func(*rpc.Peer) (any, error) { return nil, nil })
+	statuses := recordSessionEventStatuses(d)
+	m.mu.Lock()
+	handshake := m.beginSessionSnapshotLocked(m.peer)
+	late := m.beginSessionSnapshotLocked(m.peer)
+	m.mu.Unlock()
+	m.setSessionsEvent([]proto.Session{{SessionID: "s", Status: proto.StatusWorking}}, true)
+	m.mu.Lock()
+	probe := m.beginSessionSnapshotLocked(m.peer)
+	m.mu.Unlock()
+	if _, accepted := m.acceptSessionsListWithCompleteness(probe, []proto.Session{{SessionID: "s", Status: proto.StatusDone}}, true, false); !accepted || len(statuses()) != 0 {
+		t.Fatal("idle probe did not install its list silently")
+	}
+	for _, attempt := range []*sessionSnapshot{handshake, late} {
+		if _, accepted := m.acceptSessionsListWithCompleteness(attempt, []proto.Session{{SessionID: "stale", Status: proto.StatusWorking}}, true, true); accepted {
+			t.Fatal("accepted a fenced response")
+		}
+	}
+	if got := statuses(); !slices.Equal(got, []string{proto.StatusDone}) {
+		t.Fatalf("forwarded %v, want the probe's latest status exactly once", got)
 	}
 }

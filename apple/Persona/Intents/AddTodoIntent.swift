@@ -58,6 +58,7 @@ nonisolated enum AddTodoFlow {
 nonisolated enum TodoIntentText {
     static let askTitle = String(localized: "What's the to-do?")
     static let oldHub = String(localized: "This hub doesn't support to-dos yet. Update the hub first.")
+    static let moduleOff = String(localized: "Personal To-dos is turned off on this server.")
 
     /// Trimmed text, or nil when nothing is left.
     static func cleaned(_ text: String?) -> String? {
@@ -70,6 +71,7 @@ nonisolated enum TodoIntentText {
     }
 
     static func failure(_ error: Error) -> String {
+        if TaskRouteFallback.isPersonalTodosModuleOff(error) { return moduleOff }
         if TodosLogic.isOldHub(error) { return oldHub }
         return IntentFailure.sentence(for: error, host: IntentSupport.host())
     }

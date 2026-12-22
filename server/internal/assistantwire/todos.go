@@ -1,6 +1,7 @@
 package assistantwire
 
 import (
+	"encoding/json"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/buswire"
@@ -19,6 +20,76 @@ const (
 	TodoFieldsNotes       = "notes"
 	CodeInvalidTodoFields = "invalid_todo_fields"
 )
+
+// TaskResultID identifies one judged result across delivery attempts.
+type TaskResultID string
+
+// DeferredTaskAction belongs to the judgment for one stopped stretch of one run.
+// Legacy reporting tasks have only a pending auto-close. For supervised tasks the
+// result can be released without authorizing any close or retirement.
+type DeferredTaskAction struct {
+	DeferUntil time.Time       `json:"defer_until,omitzero"`
+	Parent     string          `json:"parent,omitempty"`
+	Close      bool            `json:"close,omitempty"`
+	ResultID   TaskResultID    `json:"result_id,omitempty"`
+	Released   bool            `json:"released,omitempty"`
+	Round      int             `json:"round,omitempty"`
+	Attempt    uint64          `json:"attempt,omitempty"`
+	Outcome    TaskResultState `json:"outcome,omitempty"`
+	// A refused ordinary review reuses the existing result release protocol.
+	// Bind it to the pending round so an old retry can never reopen another one.
+	ReviewSince          time.Time `json:"review_since,omitzero"`
+	OrchestratorConflict bool      `json:"orchestrator_conflict,omitempty"`
+}
+
+// TaskResultState describes the task result delivery lifecycle.
+type TaskResultState string
+
+const (
+	TaskResultPending     TaskResultState = ""
+	TaskResultWaiting     TaskResultState = "waiting"
+	TaskResultSending     TaskResultState = "sending"
+	TaskResultDelivered   TaskResultState = "delivered"
+	TaskResultRetryable   TaskResultState = "retryable"
+	TaskResultUnconfirmed TaskResultState = "unconfirmed"
+	TaskResultUnknown     TaskResultState = "unknown"
+)
+
+// UnmarshalJSON confines an unrecognized state to its own record. A missing
+// field still has the pending zero value used by older task ledgers.
+func (s *TaskResultState) UnmarshalJSON(data []byte) error {
+	var raw *string
+	*s = TaskResultUnknown
+	if err := json.Unmarshal(data, &raw); err == nil && raw != nil {
+		switch value := TaskResultState(*raw); value {
+		case TaskResultWaiting, TaskResultSending, TaskResultDelivered, TaskResultRetryable, TaskResultUnconfirmed:
+			*s = value
+		}
+	}
+	return nil
+}
+
+// IsOutcome reports whether a state may be written by a delivery attempt.
+func (s TaskResultState) IsOutcome() bool {
+	return s == TaskResultDelivered || s == TaskResultRetryable || s == TaskResultUnconfirmed
+}
+
+// StoredOutcome excludes presentation-only states from the turn ledger.
+func (s TaskResultState) StoredOutcome() TaskResultState {
+	if s == TaskResultPending || s.IsOutcome() {
+		return s
+	}
+	return TaskResultUnknown
+}
+
+// TaskResultReport describes the result of a supervised Agent turn for the task owner.
+type TaskResultReport struct {
+	ID           TaskResultID    `json:"id"`
+	State        TaskResultState `json:"state"`
+	CanSend      bool            `json:"can_send,omitempty"`
+	Reason       string          `json:"reason,omitempty"`
+	Conversation string          `json:"conversation,omitempty"`
+}
 
 // todoRoutes are the to-dos' relayed routes listed since the central Routes literal (bus.go) closed; the hub relays
 // them like Routes.
@@ -104,14 +175,15 @@ type TodoHandoffResult struct {
 // title, the link's comes from it (its first line past a context block). Started: the hub started the session for this
 // link (not a resume), so it has no turn before it and where its round starts is not read (roundbind.RoundBases.Linked).
 type TodoLinkParams struct {
-	TodoID    string `json:"todo_id"`
-	MachineID string `json:"machine_id"`
-	SessionID string `json:"session_id"`
-	Title     string `json:"title,omitempty"`
-	Cwd       string `json:"cwd,omitempty"`
-	Agent     string `json:"agent,omitempty"`
-	Prompt    string `json:"prompt,omitempty"`
-	Started   bool   `json:"started,omitempty"`
+	TodoID    string   `json:"todo_id"`
+	MachineID string   `json:"machine_id"`
+	SessionID string   `json:"session_id"`
+	Title     string   `json:"title,omitempty"`
+	Cwd       string   `json:"cwd,omitempty"`
+	Agent     string   `json:"agent,omitempty"`
+	Prompt    string   `json:"prompt,omitempty"`
+	Started   bool     `json:"started,omitempty"`
+	Start     StartKey `json:"start,omitempty"`
 }
 
 // TodoLinkResult is assistant.todo_link's answer: the todo's title (the session the start answers names it).

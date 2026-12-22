@@ -1,7 +1,7 @@
 import type { TaskStartRecovery } from './TaskStartRecovery';
 import { ClientModel } from './ClientModel';
 import { HubRepository, segment } from './HubRepository';
-import { taskAckRow } from './TaskRouteCompat';
+import { taskAckRow, domainDetailRow, domainListRows, taskRowToWide } from './TaskRouteCompat';
 import { HttpFailure } from '../platform/HubTransport';
 import { todoDetailPatchAccepted } from './PhoneTodoDetailEditor';
 import { ResourceRow, Wire } from './Wire';
@@ -208,16 +208,19 @@ function itemWrite(owner: TodoDetachedOwner, method: 'POST' | 'PATCH' | 'DELETE'
     return method === 'POST' ? buildPersonalTodoItemsRequest(owner.managerId, method, body)
       : buildPersonalTodoItemRequest(owner.managerId, id, method, body);
   }
-  // All non-personal item writes stay on the wide /todos prefix. The /tasks/{id} twins share
-  // the handler but answer with the narrow assistantwire.TaskWritten / TaskWriteOK envelope,
-  // which omits due_at/due_date/remind_at/priority/project (and agents/spaces). reschedule()
-  // and updateInlineDetail() validate those fields against the acknowledgement, so routing
-  // them to /tasks reports server-accepted writes as request_updated / todo_detail_unsupported.
-  // DELETE's {ok:true} ack is likewise narrower than the wide todo reply. Move these to /tasks
-  // only after TaskWritten carries the wide fields (or the caller re-reads the wide row).
-  // POST create stays on /todos as well: POST /tasks forces item_type=task and its {task} ack
-  // drops the wide create classification. The repository's strict route-signature retry still
-  // covers N-1 Hubs for callers that use the canonical /tasks sub-resource routes.
+  if (owner.source === 'core_tasks') {
+    // H1 (#34745): Core tasks address the canonical /tasks domain. Create posts to the
+    // collection (the source is already classified Core task); edit/complete/delete address the
+    // item. The repository's strict pre-handler fallback retries the wide /todos twin once on an
+    // N-1 Hub. Write acknowledgement is validated against the tasks_write_ack_v2 receipt (see
+    // itemWriteData / validateCoreTaskAck).
+    return {
+      path: '/api/v1/tasks' + (id ? '/' + pathPart(id) : '') + managerQuery(owner.managerId),
+      method, body
+    };
+  }
+  // legacy source: the manager/hub does not advertise the Core contract, so the wide /todos
+  // prefix remains the direct primary path (no /tasks probe on an old Hub).
   return { path: '/api/v1/todos' + (id ? '/' + pathPart(id) : '') + managerQuery(owner.managerId), method, body };
 }
 
@@ -1398,6 +1401,11 @@ export class TodoWorkspace {
       let live: Record<string, Object> | undefined;
       if (owner.source === 'personal_todos') {
         live = await this.readPersonalItem(owner, todo.id);
+      } else if (owner.source === 'core_tasks') {
+        // Core detail carries the rich row (due scalars, ask, agents) under {task}; the strict
+        // transport fallback may answer the legacy wide {todo} on an N-1 Hub.
+        const detail = await owner.repo.call('/api/v1/tasks/' + pathPart(todo.id) + managerQuery(owner.managerId));
+        live = domainDetailRow(detail) || Wire.object(detail, 'todo');
       } else {
         const list = await owner.repo.call('/api/v1/todos'+managerQuery(owner.managerId));
         live = Wire.rows(list,'todos').find((row:Record<string,Object>) =>
@@ -1419,7 +1427,14 @@ export class TodoWorkspace {
         if (current() && (this.writeState==='unknown' || this.writeState==='pending')) await this.refresh();
         return false;
       }
-      const updated=this.itemWriteData(result, owner, todo.id);
+      let updated: Record<string, Object>;
+      if (owner.source === 'core_tasks') {
+        const confirmed = await this.confirmCoreTaskWrite(owner, todo.id, patchBody, result);
+        if (!confirmed || !current()) { this.error='request_updated'; return false; }
+        updated = confirmed;
+      } else {
+        updated = this.itemWriteData(result, owner, todo.id);
+      }
       if (Wire.text(updated,'id')!==todo.id || Wire.text(updated,'manager',owner.managerId)!==owner.managerId) { this.error='request_updated'; return false; }
       const accepted=this.upsert(updated,owner.managerId);
       if (!sameTodoDue(due,{at:accepted.dueAt,day:accepted.dueDate})) { this.error='request_updated'; return false; }
@@ -1677,6 +1692,17 @@ export class TodoWorkspace {
         const personalItems = await this.readPersonalItems(owner, revision);
         if (!personalItems || !this.ownsListRequest(owner, revision)) return;
         items = personalItems;
+      } else if (owner.source === 'core_tasks') {
+        // H1 domain cutover: Core tasks read the canonical /tasks collection. Sparse summaries
+        // are folded to the wide vocabulary; the board projection is loaded independently via
+        // refreshBoard() from the task-workspace board endpoint rather than the legacy inline board.
+        const result = await owner.repo.call('/api/v1/tasks' + managerQuery(owner.managerId));
+        if (!this.ownsListRequest(owner, revision)) return;
+        items = domainListRows(result).map((item: Record<string, Object>) =>
+          new TodoWorkspaceItem(taskRowToWide(item), owner.managerId));
+        this.hubCounts = owner.client.features.includes('todo_view') ? TodoHubCounts.read(result) : undefined;
+        this.boardProjection = undefined;
+        this.boardDue = undefined;
       } else {
         const result = await owner.repo.call('/api/v1/todos' + managerQuery(owner.managerId));
         if (!this.ownsListRequest(owner, revision)) return;
@@ -1741,6 +1767,35 @@ export class TodoWorkspace {
   private async readPersonalItem(owner: TodoOwnerSnapshot, id: string): Promise<Record<string, Object>> {
     const result = await owner.repo.callPersonalTodo(buildPersonalTodoItemRequest(owner.managerId, id));
     return personalTodoData(parsePersonalTodoItemResponse(result, id));
+  }
+
+  /** Canonical Core Task detail ({task} rich row); the strict fallback may answer legacy {todo}. */
+  private async readCoreItem(owner: TodoOwnerSnapshot, id: string): Promise<Record<string, Object>> {
+    const result = await owner.repo.call('/api/v1/tasks/' + pathPart(id) + managerQuery(owner.managerId));
+    return domainDetailRow(result) || Wire.object(result, 'todo');
+  }
+
+  /**
+   * Validate a Core write against the tasks_write_ack_v2 receipt first. The v2 TaskWritten carries
+   * due_at/priority/project/cancelled_at; the day-only due_date and remind_at fields are not part
+   * of the receipt, and an older manager's receipt lacks the v2 scalars. In those cases re-read the
+   * rich canonical detail and validate against it (server-first reconciliation). Returns the row
+   * to upsert, or undefined when the server did not accept the requested fields.
+   */
+  private async confirmCoreTaskWrite(owner: TodoOwnerSnapshot, id: string, body: Record<string, Object>,
+    result: Record<string, Object>): Promise<Record<string, Object> | undefined> {
+    const ack = this.itemWriteData(result, owner, id);
+    if (Wire.text(ack, 'id') === id && todoDetailPatchAccepted(body, ack)) return ack;
+    try {
+      const detail = await this.readCoreItem(owner, id);
+      if (Wire.text(detail, 'id') !== id) return undefined;
+      if (!todoDetailPatchAccepted(body, detail)) return undefined;
+      return detail;
+    } catch (_) {
+      // A confirmation read failure must not turn an accepted write into a false failure; the
+      // normal list refresh reconciles the row. Return the ack when identity is valid.
+      return Wire.text(ack, 'id') === id ? ack : undefined;
+    }
   }
 
   private async resumeInitialDetail(owner: TodoOwnerSnapshot, revision: number, items: TodoWorkspaceItem[]): Promise<void> {
@@ -2122,12 +2177,21 @@ export class TodoWorkspace {
     const result=await this.write(itemWrite(owner, 'PATCH', todo.id, body),todo,false,():boolean => this.detailEditable());
     if (!this.owns(owner)) return false;
     if (!result) { if (this.error==='permission_denied') this.detailReadOnly=true; return false; }
-    const data=this.itemWriteData(result, owner, todo.id);
+    let data: Record<string, Object>;
+    if (owner.source === 'core_tasks') {
+      // Core TaskWritten is narrow for non-v2 managers; confirm the field set via the rich
+      // detail read before accepting the inline edit.
+      const confirmed = await this.confirmCoreTaskWrite(owner, todo.id, body, result);
+      if (!confirmed) { this.error='todo_detail_unsupported'; return false; }
+      data = confirmed;
+    } else {
+      data = this.itemWriteData(result, owner, todo.id);
+    }
     if (Wire.text(data,'id')!==todo.id || Wire.text(data,'manager',owner.managerId)!==owner.managerId) { this.error='request_updated'; return false; }
     const updated=this.upsert(data,owner.managerId);
     this.recordOutOfScopeIfNeeded(updated);
     if (!this.editorOpen && this.titleDraft===todo.title) this.titleDraft=updated.title;
-    if (!todoDetailPatchAccepted(body,data)) { this.error='todo_detail_unsupported'; return false; }
+    if (owner.source !== 'core_tasks' && !todoDetailPatchAccepted(body,data)) { this.error='todo_detail_unsupported'; return false; }
     return true;
   }
 

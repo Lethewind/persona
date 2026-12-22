@@ -507,6 +507,8 @@ class HubChatRepository(
             val entry = existing(session.key)
             return delegate.fork(session, entry?.lock?.withLock { entry.realtime.canonicalId(atItemId) } ?: atItemId)
         }
+        override suspend fun privateOutbox(session: Session, command: OutboxCommand) =
+            delegate.privateOutbox(session, command)
         override suspend fun rewind(session: Session, target: RewindTarget, restore: RewindRestore) = delegate.rewind(session, target, restore)
         override suspend fun sendEditedMessage(
             session: Session,

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/i18n"
+	larkgate "github.com/nwverse/persona/server/internal/node/larkgate"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -209,7 +210,7 @@ esac
 				t.Fatalf("context = %+v, want %+v", got, tt.want)
 			}
 			if tt.want.ReplyText != "" {
-				summary, ok := larkMessageSummary(nil, tt.call, got, i18n.En)
+				summary, ok := larkgate.LarkMessageSummary(nil, tt.call, got, i18n.En)
 				if !ok || !strings.Contains(summary, "Reply in “Release Room”") || !strings.Contains(summary, wantReply.ReplyText) {
 					t.Fatalf("summary: %q", summary)
 				}

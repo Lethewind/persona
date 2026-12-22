@@ -25,6 +25,9 @@ import (
 
 type visionTestHostStub struct{ Host }
 
+// PhysicalDeviceLayer is absent from this lightweight test host.
+func (visionTestHostStub) PhysicalDeviceLayer() DeviceLayer { return nil }
+
 type visionTestHost struct {
 	visionTestHostStub
 	*platformtest.FakeBase

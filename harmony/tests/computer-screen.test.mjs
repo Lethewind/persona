@@ -215,3 +215,41 @@ test('scroll speed scales an unaccelerated two-finger drag, a pinch is ignored, 
  wheel.begin();wheel.move(-20,-1800,1.6);wheel.release(-1800,1.6);
  assert.ok(wheel.frame(1/60)<0);assert.ok(wheel.busy);wheel.stop();assert.equal(wheel.busy,false);
 });
+
+test('RFBClient gates input until live, makes pre-start close idempotent, and collapses CRLF in typeText', async () => {
+  // 1. Pre-live handshake must reject pointer, wheel, key, typeText, and clipboard input
+  const preLive = clientHarness(true);
+  assert.equal(preLive.client.pointer(1, 0, 1), false, 'pointer must be rejected before live');
+  assert.equal(preLive.client.wheel(1, 0, 1), false, 'wheel must be rejected before live');
+  assert.equal(preLive.client.key(0x41, true), false, 'key must be rejected before live');
+  assert.equal(preLive.client.pressKey(0x41), false, 'pressKey must be rejected before live');
+  assert.equal(preLive.client.typeText('A'), false, 'typeText must be rejected before live');
+  assert.equal(preLive.client.sendClientCutText('hi'), false, 'sendClientCutText must be rejected before live');
+  assert.equal(preLive.transport.sent.length, 0, 'no RFB input packets may be written mid-handshake');
+
+  // Once handshake completes, typeText collapses CRLF into a single Return keystroke
+  preLive.client.receive(serverHandshake(640, 480));
+  await waitFor(() => preLive.state.some(([phase]) => phase === 'live'));
+  assert.equal(preLive.client.typeText('a\r\nb'), true);
+  // 3 logical keys ('a', Return, 'b') * 2 events (down+up) * 8 bytes = 48 bytes (not 64 bytes)
+  assert.equal(preLive.transport.sent.at(-1).length, 48, 'CRLF must emit a single Return keystroke');
+  preLive.client.close();
+  await preLive.work;
+
+  // 2. close() before start() closes zrle, is idempotent, and prevents a later start() from reviving the client
+  const preCloseTransport = new ScriptedTransport();
+  let zrleClosed = 0;
+  const states = [];
+  const preCloseClient = new RFBClient(
+    preCloseTransport,
+    async () => undefined,
+    () => true,
+    { async inflate() { return new Uint8Array(0); }, close() { zrleClosed++; } }
+  );
+  preCloseClient.onState = (phase, code) => states.push([phase, code]);
+  preCloseClient.close();
+  preCloseClient.close();
+  await preCloseClient.start();
+  assert.equal(zrleClosed, 1, 'pre-start close() must close inflater once');
+  assert.deepEqual(states, [['closed', '']], 'pre-start close() must be idempotent and block later start()');
+});

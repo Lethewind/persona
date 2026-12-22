@@ -1,27 +1,38 @@
-test "open to-dos are listed and ones with done_at hidden" {
+test "open to-dos from both domains are listed and hidden rows stay out" {
     handle("appear")
     advance(20)
     expect(element("todo-t1").exists && !element("todo-t2").exists)
+    expect(element("todo-p1").exists)
+    expect(!element("todo-p2").exists)
+    expect(count(state("todos")) == 3)
     tap("show-done")
     expect(element("todo-t2").exists)
 }
 
-test "adding a to-do posts its title" {
+test "adding a to-do posts a personal item title" {
     handle("appear")
     advance(20)
     type("new", "Book flights")
     tap("add")
     advance(20)
-    expectCall("hub.post", args: ["/api/v1/todos", ["title": "Book flights"]], count: 1)
+    expectCall("hub.post", args: ["/api/v1/modules/personal-todos/items", ["title": "Book flights"]], count: 1)
     expect(state("draft") == "")
 }
 
-test "completing a to-do patches done" {
+test "completing a task patches its domain route with the row manager" {
     handle("appear")
     advance(20)
     tap("done-t1")
     advance(20)
-    expectCall("hub.patch", args: ["/api/v1/todos/t1", ["done": true]], count: 1)
+    expectCall("hub.patch", args: ["/api/v1/tasks/t1", ["done": true], "work"], count: 1)
+}
+
+test "completing a personal item patches the personal items route" {
+    handle("appear")
+    advance(20)
+    tap("done-p1")
+    advance(20)
+    expectCall("hub.patch", args: ["/api/v1/modules/personal-todos/items/p1", ["done": true], ""], count: 1)
 }
 
 test "tapping a to-do opens its page on the web" {

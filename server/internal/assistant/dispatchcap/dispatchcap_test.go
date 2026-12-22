@@ -95,6 +95,29 @@ func TestEchoLaunchPermission(t *testing.T) {
 	}
 }
 
+// A named full is Allow all on every runtime, Codex's too, whose own default is not Allow all: left to the defaults, a
+// capability=full task on Codex used to settle the hub's default mode instead. An explicit caller mode, read-only and
+// a read-only launch keep theirs.
+func TestNamedFullSettlesAllowAll(t *testing.T) {
+	for _, runtime := range []string{"codex", "claude", "agy", "cursor"} {
+		r := assistantwire.ResolvedLaunchWire{Capability: "full", Runtime: runtime, LegacyMode: proto.ModeBypass}
+		if got := TaskWorkspaceMode(" Full ", r, nil, false); got != proto.ModeBypass {
+			t.Errorf("%s: capability=full settled %q", runtime, got)
+		}
+	}
+	r := assistantwire.ResolvedLaunchWire{Capability: "full", Runtime: "codex"}
+	caller := proto.ModeDefault
+	if got := TaskWorkspaceMode("full", r, &caller, false); got != "" {
+		t.Errorf("explicit caller mode overridden with %q", got)
+	}
+	if got := TaskWorkspaceMode("full", r, nil, true); got != "" {
+		t.Errorf("read-only overridden with %q", got)
+	}
+	if got := TaskWorkspaceMode("full", assistantwire.ResolvedLaunchWire{Capability: "readonly"}, nil, false); got != "" {
+		t.Errorf("read-only launch overridden with %q", got)
+	}
+}
+
 func TestWorkspaceSettlement(t *testing.T) {
 	r := assistantwire.ResolvedLaunchWire{Capability: "workspace", Runtime: "claude", LegacyMode: "acceptEdits"}
 	for _, source := range []string{"explicit", "preset", "space_default"} {
@@ -173,5 +196,18 @@ func TestOnlyNativePermissionClaims(t *testing.T) {
 	}
 	if _, _, read := NativeClaims(proto.Interaction{Kind: proto.IxPermission, ToolName: "Read", ReadPathsVerified: true}); read {
 		t.Fatal("trusted a read proof on a tool other than Bash")
+	}
+}
+
+// A named workspace settles accept-edits on Antigravity, as on Claude Code: it is the workspace mode both starts pass
+// explicitly (agy --mode accept-edits). Its default is agy's local settings, which the card cannot confirm.
+func TestWorkspaceSettlesAcceptEditsOnAgy(t *testing.T) {
+	for _, runtime := range []string{"agy", "claude"} {
+		if got := TaskWorkspaceMode("workspace", assistantwire.ResolvedLaunchWire{Capability: "workspace", Runtime: runtime, LegacyMode: proto.ModeDefault}, nil, false); got != "acceptEdits" {
+			t.Errorf("%s: capability=workspace settled %q, want acceptEdits", runtime, got)
+		}
+	}
+	if got := TaskWorkspaceMode("workspace", assistantwire.ResolvedLaunchWire{Capability: "workspace", Runtime: "codex", LegacyMode: proto.ModeDefault}, nil, false); got != proto.ModeDefault {
+		t.Errorf("codex: capability=workspace settled %q, want default", got)
 	}
 }

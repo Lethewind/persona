@@ -249,3 +249,24 @@ func FromHerdrCreated(session string, c *herdr.Created) *host.Created {
 	}
 	return out
 }
+
+// ReclaimedPaneGone checks the original server directly. A cached layout
+// or a snapshot missing a list cannot retire a saved binding.
+func (h *Host) ReclaimedPaneGone(ctx context.Context, pane string) bool {
+	target, err := h.Target(ctx, pane)
+	if err != nil {
+		return false
+	}
+	snap, err := target.Client().Snapshot(ctx)
+	if err != nil || snap.InventoryIncomplete || snap.Panes == nil || snap.Agents == nil {
+		return false
+	}
+	for _, rows := range [][]herdr.Agent{snap.Panes, snap.Agents} {
+		for _, a := range rows {
+			if a.PaneID == "" || a.PaneID == target.PaneID() {
+				return false
+			}
+		}
+	}
+	return ctx.Err() == nil
+}

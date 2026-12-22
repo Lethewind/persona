@@ -11,7 +11,7 @@ Investigate the example.
 请用简体中文回复。临时文件请放在仓库外。只使用当前任务授权的 Persona 工具，保护中枢凭证，避免直接访问特权接口。
 通过终端使用任务工具时，把 "/opt/task tools/persona-node" 解码为 JSON 字符串，按 shell 规则引用该路径，再传入 `tool <name>` 和一个 JSON 参数（或通过标准输入 `-` / `--json-file <path>` 传入）。
 用 `report_to_supervisor` 向主管报告进度、阻塞、结果和证据（`kind`: `progress|question|blocked|done`、`text`、`evidence`: `["..."]`）。用 `todo_decisions` 读取决定，用 `todo_decision_add` 记录决定。自己的工作已完成且只剩外部步骤时，报告 `phase: "waiting"` 及 `wait_state`（`{"waiting_on":"user|external|dependency|date","wait_target":{"ref":"..."},"reason":"..."}`），随后结束本轮。汇报正文（`text`/摘要）保持白话易读，勿塞入原始内部 ID、裸 MR/PR 编号、4 段构建版本号或全大写代码/DB 枚举值；机器 ID、链接和版本号放入 `evidence` 或结构化引用。
-把每条未解决的问题及其稳定 ID、摘要、下一步和来源写入 `findings`。没有待跟进的问题时提交空列表。
+把每条未解决的问题及其稳定 `id`、摘要 `summary`、下一步 `next` 和来源 `source`写入 `findings`。没有待跟进的问题时提交空列表。
 
 
 如需交付文件，请在最终回复中为每个文件单独写一行 `file: <绝对路径>`。

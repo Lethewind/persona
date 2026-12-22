@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from "vitest";
-import { bisectAttributes, bisectOrder, bisectSheets, browserBrand, pageSheets, sheetSource } from "./sheet-bisect";
+import { bisectAttributes, bisectHasRules, bisectOrder, bisectSheets, browserBrand, hasRunAttributes, ownNode, pageForeign, pageSheets, sheetSource } from "./sheet-bisect";
 
 const ORIGIN = "https://hub.example.com";
 
@@ -112,5 +112,66 @@ describe("the style sheet bisect (a temporary diagnostic)", () => {
       browser: "chrome", browser_major: 143, run: 1, elements: 1989, base_style_us: 900, base_layout_us: 800, sheets: 3, measured: 1, left: 1, spent_us: 4000,
       "sheet.0.src": "tasks-core", "sheet.0.kind": "link", "sheet.0.rules": 137, "sheet.0.has_rules": 5, "sheet.0.style_us": 200, "sheet.0.layout_us": 300,
     });
+  });
+
+  it("tells the app's own <style> elements from anything else, and counts what else is on the page", () => {
+    const own = Object.assign(document.createElement("style"), { id: "persona-accent" });
+    const relayout = document.createElement("style");
+    relayout.dataset.relayout = "";
+    const injected = document.createElement("style");
+    document.head.append(own, relayout, injected);
+    const link = document.createElement("link");
+    link.rel = "x-test";
+    link.href = "chrome-extension://abcdefghijklmnop/content.css";
+    expect([ownNode(own, ORIGIN), ownNode(relayout, ORIGIN), ownNode(injected, ORIGIN), ownNode(link, ORIGIN)]).toEqual([true, true, false, false]);
+
+    document.body.innerHTML = '<div id="root"><main><p>words</p></main></div>';
+    const portal = document.createElement("div");
+    portal.append(Object.assign(document.createElement("div"), { __reactFiber$test: {} }));
+    const extension = document.createElement("div");
+    extension.innerHTML = "<span></span><span></span>";
+    extension.attachShadow({ mode: "open" });
+    document.body.append(portal, extension);
+    expect(pageForeign(document, ORIGIN)).toMatchObject({ outside_root: 5, outside_root_unmanaged: 3, shadow_roots: 1, foreign_style_nodes: 1 });
+  });
+
+  it("turns the :has() rules off all at once, then one by one while there is time, and puts every selector back", () => {
+    const sheet = style(".a:has(> .b) { color: red } @media (min-width: 1px) { .c:has(.d) { color: blue } } .e { color: green }");
+    const rules = [sheet.cssRules[0], (sheet.cssRules[1] as CSSMediaRule).cssRules[0]] as CSSStyleRule[];
+    const before = rules.map((r) => r.selectorText);
+    // every rule off at once takes three quarters off both times: they are worth taking one by one
+    let t = 0, off = 0;
+    const seenOff: string[] = [];
+    const clock = () => {
+      seenOff.push(rules.map((r) => r.selectorText).join("|"));
+      off = rules.filter((r) => r.selectorText === "persona-probe-off").length;
+      return (t += off === rules.length ? 0.5 : 2);
+    };
+    const run = bisectHasRules(document, clock, rules, 0);
+    expect(run.all_off).toBeDefined();
+    expect(run.all_off!.style_us).toBeLessThan(run.base_style_us);
+    expect(run.measured.map((m) => m.n)).toEqual([0, 1]);
+    expect(run.next).toBe(2);
+    expect(rules.map((r) => r.selectorText)).toEqual(before);
+    expect(seenOff.some((x) => x === "persona-probe-off|persona-probe-off")).toBe(true);
+    expect(JSON.stringify(hasRunAttributes(run, {}, { run: 1 }))).not.toMatch(/\.a|:has|\.c/);
+
+    // turning them all off changes nothing worth a third: done after the first run
+    let u = 0;
+    const flat = bisectHasRules(document, () => (u += 0.5), rules, 0);
+    expect(flat.measured).toEqual([]);
+    expect(flat.next).toBe(2);
+    expect(rules.map((r) => r.selectorText)).toEqual(before);
+  });
+
+  it("goes on from where the last rule run stopped, within its budget", () => {
+    const sheet = style(".a:has(.x) { color: red } .b:has(.x) { color: red } .c:has(.x) { color: red }");
+    const rules = Array.from(sheet.cssRules) as CSSStyleRule[];
+    let t = 0;
+    const run = bisectHasRules(document, () => (t += 10), rules, 1, 150);
+    expect(run.all_off).toBeUndefined();
+    expect(run.measured.map((m) => m.n)).toEqual([1]);
+    expect(run.next).toBe(2);
+    expect(hasRunAttributes(run, { browser: "edge", browser_major: 159 }, { run: 2 })).toMatchObject({ browser: "edge", run: 2, rules: 3, measured: 1, next: 2, "rule.0.n": 1 });
   });
 });

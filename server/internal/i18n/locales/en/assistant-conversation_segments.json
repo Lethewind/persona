@@ -11,6 +11,7 @@
   "segment_interaction_pending": "Answer the pending question or approval before clearing this conversation.",
   "segment_background_work": "Clearing cannot safely continue while background work is running or its status is unknown.",
   "segment_interrupt_unconfirmed": "The turn’s interruption could not be confirmed. Refresh the conversation to check its state.",
+  "agy_turn_running": "Antigravity is replying, so the model and thinking effort can’t change right now. Change them after this reply finishes.",
   "busy": "This conversation is busy. Try again when its current work is finished.",
   "needs_you": "Answer the pending question or approval before starting a new segment.",
   "pending_switch": "This conversation is already moving to another connection. Wait for that switch to finish, then try again.",

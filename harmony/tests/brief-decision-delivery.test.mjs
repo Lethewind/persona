@@ -238,7 +238,7 @@ test('a foreign-owned decision uses its own manager for the write and authoritat
   await s.act(); assert.equal(s.outcome(), 'recorded_pending');
   s.state.foreignTodo = {...todo, ask: blockedAsk}; await s.feed.refresh();
   assert.equal(s.outcome(), 'recorded_blocked');
-  const post = s.posts()[0], reads = s.calls.filter(c => c.method === 'GET' && c.url.pathname === `/api/v1/todos/${task}`);
+  const post = s.posts()[0], reads = s.calls.filter(c => c.method === 'GET' && (c.url.pathname === `/api/v1/todos/${task}` || c.url.pathname === `/api/v1/tasks/${task}`));
   assert.ok(reads.length > 0);
   for (const call of [post, ...reads]) {
     assert.equal(call.headers['X-Persona-Manager'], 'other'); assert.equal(call.url.searchParams.get('manager'), 'other');

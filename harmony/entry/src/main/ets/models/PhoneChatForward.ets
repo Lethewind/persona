@@ -340,24 +340,46 @@ export class PhoneChatForward {
     if(ready.images.length)return '';
     return withSourceContext(note,JSON.stringify(Wire.payload(['contexts'],[ready.refs])),owner.features).trimEnd();
   }
-  /** Only run after the user confirms the normal New Agent form and its start has returned a real session. */
-  async afterNew(owner:ClientModel,row:ResourceRow,note:string):Promise<void> {
-    const ready=this.newFor(owner),source=this.source;
-    if(!ready || !source)return;
-    if(!ready.images.length){this.clearNew();return;}
-    const group=owner.profile.id,scope=owner.scope(),gen=owner.connectionGeneration();
-    const valid=():boolean=>owner.owns(gen,scope) && owner.profile.id===group && this.newFor(owner)===ready;
-    try{
-      await source.receiveForward(row,ready.refs,ready.images,ready.transfer,valid);
-      if(!valid())return;
-      await owner.select(row);
-      if(!valid() || owner.selected.id!==row.id || owner.selected.machine!==row.machine)return;
-      if(note)owner.updateDraft(owner.draft?owner.draft+'\n\n'+note:note);
-      await owner.persistDraft();
-      // A rejected/unknown first send remains in the normal outbox or editable target draft.
+  // An accepted launch may outlive its form. Deliver to that row without selecting
+  // it, reading another form's forward tray or replacing the current chat draft.
+  private async deliverDetached(owner: ClientModel, row: ResourceRow, ready: CompletedForward, note: string,
+    valid: () => boolean): Promise<void> {
+    if (!valid()) throw new Error('request_updated');
+    const text = note.trim() ? note : tr(ready.refs.length > 1 ? 'chat_forward_several_note' : 'chat_forward_single_note');
+    const images = ready.images.map((image: DraftForwardImage): Object => Wire.payload(['mime', 'data'], [image.mime, image.data]));
+    let prompt: string, operation: string;
+    try {
+      prompt = withSourceContext(text, JSON.stringify(Wire.payload(['contexts'], [ready.refs])), owner.features);
+      operation = util.generateRandomUUID();
+    } catch (_) { throw new Error('failed'); }
+    await owner.repo().send(row, prompt, operation, '', images, valid, owner.imageLimits(row).requestBytes);
+  }
+
+  /** An accepted launch owns its first message even after the user leaves the form. */
+  async afterNew(owner: ClientModel, row: ResourceRow, ready: CompletedForward, note: string,
+    ownsConnection: () => boolean, wanted: () => boolean): Promise<void> {
+    const valid = (): boolean => ownsConnection() && owner.canForwardTo(row, true, true);
+    const visible = (): boolean => valid() && wanted() && this.newDraft === ready;
+    try {
+      if (!ready.images.length) return; // Text-only forwards were submitted inline.
+      if (!ownsConnection()) return;
+      if (!visible()) {
+        await this.deliverDetached(owner, row, ready, note, valid);
+        return;
+      }
+      const acknowledge = await owner.receiveForward(row, ready.refs, ready.images, ready.transfer, valid, true);
+      if (visible()) await owner.select(row, true, visible);
+      if (!visible() || owner.selected.id !== row.id || owner.selected.machine !== row.machine) {
+        await this.deliverDetached(owner, row, ready, note, valid);
+        await acknowledge?.();
+        return;
+      }
+      if (note) owner.updateDraft(owner.draft ? owner.draft + '\n\n' + note : note);
+      // send captures the selected row and persists its draft before dispatch.
       await owner.send(valid);
-    }catch(e){if(valid())owner.reportError(e as Error);}
-    finally{if(this.newDraft===ready)this.clearNew();}
+    } finally {
+      if (this.newDraft === ready) this.clearNew();
+    }
   }
   clearNew():void {this.newDraft=undefined;}
 }

@@ -1,0 +1,800 @@
+{
+  "manifest_version": 1,
+  "id": "enkeep-memory",
+  "name": "enkeep 记忆",
+  "version": "0.7.62",
+  "icon": "assets/icon.png",
+  "description": "从你在 Persona 里的对话、Agent 会话、卡片问答和消息来源里，整理你和 AI 怎么打交道、AI 怎么用工具、你的默认判断和做事方式、你的人和事、你自己，以及和你有来往的人；每条都带出处，你可以改、删、点对错。",
+  "publisher": "nwverse",
+  "tags": [
+    "knowledge base",
+    "assistant",
+    "memory"
+  ],
+  "engines": {
+    "persona": ">=202612020820",
+    "extension_protocol": 1
+  },
+  "runtime": {
+    "command": {
+      "linux-amd64": "bin/enkeep-memory-linux-amd64",
+      "linux-arm64": "bin/enkeep-memory-linux-arm64",
+      "darwin-amd64": "bin/enkeep-memory-darwin-amd64",
+      "darwin-arm64": "bin/enkeep-memory-darwin-arm64"
+    },
+    "args": [
+      "serve"
+    ]
+  },
+  "activation_events": [
+    "on_startup"
+  ],
+  "contributes": {
+    "ui": [
+      {
+        "id": "enkeep-memory",
+        "title": "enkeep 记忆",
+        "placement": "nav_page",
+        "icon": "list"
+      },
+      {
+        "id": "enkeep-memory-today",
+        "title": "enkeep 记忆",
+        "placement": "overview_card",
+        "opens": "enkeep-memory"
+      },
+      {
+        "id": "enkeep-memory-health",
+        "title": "记忆体检",
+        "placement": "extension_page"
+      }
+    ],
+    "skills": [
+      {
+        "id": "enkeep-memory",
+        "dir": "skills/enkeep-memory"
+      },
+      {
+        "id": "learned",
+        "source": "data",
+        "dir": "assistant/skills"
+      }
+    ],
+    "events": [
+      {
+        "id": "enkeep-memory-kb",
+        "subscribe": [
+          "kb.changed",
+          "kb.forgotten",
+          "assistant.entries.changed"
+        ]
+      }
+    ],
+    "prompts": [
+      {
+        "id": "instructions",
+        "kind": "instructions",
+        "source": "data",
+        "file": "assistant/instructions.md"
+      },
+      {
+        "id": "projects",
+        "kind": "project_context",
+        "dir": "agent/projects"
+      },
+      {
+        "id": "inbox",
+        "kind": "inbox_context",
+        "file": "inbox/context.md",
+        "never_quote": "inbox/never_quote.txt"
+      }
+    ],
+    "memory_sources": [
+      {
+        "id": "memory",
+        "name": "enkeep 记忆",
+        "methods": [
+          "tension_brief",
+          "ledger_feedback"
+        ]
+      }
+    ],
+    "connectors": [
+      {
+        "id": "enkeep",
+        "name": "enkeep 记忆",
+        "capabilities": [
+          "status",
+          "tools",
+          "actions"
+        ],
+        "agent_tools": [
+          "enkeep_rerun_status",
+          "enkeep_resettle_preview",
+          "enkeep_seed_status",
+          "enkeep_seed_preview",
+          "enkeep_overview_status",
+          "enkeep_rule_list",
+          "enkeep_rulebook_render",
+          "enkeep_tension_brief",
+          "enkeep_rerun",
+          "enkeep_resettle",
+          "enkeep_seed_import",
+          "enkeep_mark_wrong",
+          "enkeep_overview_run",
+          "enkeep_people_manage"
+        ],
+        "write_policies": [
+          {
+            "action": "enkeep_rule_upsert",
+            "reversible": true,
+            "resource_arg": "rulebook",
+            "ledger": "rulebook"
+          },
+          {
+            "action": "enkeep_rule_import",
+            "reversible": true,
+            "resource_arg": "rulebook",
+            "ledger": "rulebook"
+          },
+          {
+            "action": "enkeep_rule_retire",
+            "reversible": true,
+            "resource_arg": "rulebook",
+            "ledger": "rulebook"
+          }
+        ]
+      }
+    ]
+  },
+  "configuration": {
+    "type": "object",
+    "properties": {
+      "mode": {
+        "type": "string",
+        "title": "合入方式",
+        "description": "auto：前 shadow_days 天只提议（影子期），之后进待确认；shadow：一直只提议；review：从第一天起就进待确认",
+        "default": "auto",
+        "enum": [
+          "auto",
+          "shadow",
+          "review"
+        ]
+      },
+      "shadow_days": {
+        "type": "integer",
+        "title": "影子期天数",
+        "default": 14,
+        "minimum": 0,
+        "maximum": 90
+      },
+      "timezone": {
+        "type": "string",
+        "title": "时区",
+        "description": "空着就用 hub 的时区",
+        "default": ""
+      },
+      "language": {
+        "type": "string",
+        "title": "摘要语言",
+        "description": "空着就用 hub 的语言",
+        "default": ""
+      },
+      "daily_at": {
+        "type": "string",
+        "title": "日级时间",
+        "description": "每天这个时间整理前一天；留空表示关闭自动日级整理",
+        "default": "03:30",
+        "pattern": "^$|^[0-2][0-9]:[0-5][0-9]$"
+      },
+      "weekly_at": {
+        "type": "string",
+        "title": "周级时间（周一）",
+        "description": "每周一这个时间整理上一周；留空表示关闭自动周级整理",
+        "default": "05:30",
+        "pattern": "^$|^[0-2][0-9]:[0-5][0-9]$"
+      },
+      "pause_background": {
+        "type": "boolean",
+        "title": "暂停后台定时整理",
+        "description": "开启后暂停全部自动后台整理任务（运行中任务会在当前安全批次落盘断点后优雅暂停）；在线记忆读取、页面浏览、手动操作与按需工具仍完全可用",
+        "default": false
+      },
+      "daily_tier": {
+        "type": "string",
+        "title": "日级模型档",
+        "default": "small",
+        "enum": [
+          "small",
+          "medium"
+        ]
+      },
+      "weekly_tier": {
+        "type": "string",
+        "title": "周级模型档",
+        "default": "medium",
+        "enum": [
+          "small",
+          "medium"
+        ]
+      },
+      "activity_days": {
+        "type": "integer",
+        "title": "群活跃天数",
+        "description": "群里这么多天内你没发言、也没人提到你，就不整天读（分档时：只记人和项目）",
+        "default": 3,
+        "minimum": 1,
+        "maximum": 30
+      },
+      "tiers": {
+        "type": "boolean",
+        "title": "按来源分档",
+        "description": "私聊和 Persona 对话什么都抽；你参与的群只抽和你有关的事实和决定；你不说话、免打扰或折叠的群只记人和项目；纯推送、报警和大群闲聊整群跳过",
+        "default": true
+      },
+      "engaged_days": {
+        "type": "integer",
+        "title": "参与群的天数",
+        "description": "这么多天内你在群里发过言，这个群算你参与的群",
+        "default": 30,
+        "minimum": 1,
+        "maximum": 90
+      },
+      "noise_members": {
+        "type": "integer",
+        "title": "大群人数",
+        "description": "你不说话的群人数到这么多、又没人提到你，当作噪声整群跳过",
+        "default": 200,
+        "minimum": 20,
+        "maximum": 10000
+      },
+      "mention_window": {
+        "type": "integer",
+        "title": "提到你时读前后几条",
+        "default": 15,
+        "minimum": 3,
+        "maximum": 100
+      },
+      "admit_all_below": {
+        "type": "integer",
+        "title": "小数据量全读",
+        "description": "一天可读的内容低于这么多（约 token）时全部读（屏蔽的、群发邮件、纯噪声的群除外）",
+        "default": 20000,
+        "minimum": 0,
+        "maximum": 1000000
+      },
+      "ai_min_relevance": {
+        "type": "integer",
+        "title": "沉默群交给模型判断的相关性下限",
+        "default": 60,
+        "minimum": 0,
+        "maximum": 100
+      },
+      "pin_chats": {
+        "type": "array",
+        "title": "总是读的会话",
+        "description": "会话 id 或名字",
+        "items": {
+          "type": "string"
+        }
+      },
+      "block_chats": {
+        "type": "array",
+        "title": "从不读的会话",
+        "description": "会话 id 或名字",
+        "items": {
+          "type": "string"
+        }
+      },
+      "block_senders": {
+        "type": "array",
+        "title": "从不读的发送者",
+        "description": "名字或地址",
+        "items": {
+          "type": "string"
+        }
+      },
+      "bulk_domains": {
+        "type": "array",
+        "title": "群发邮件域名",
+        "description": "这些域名发来的邮件直接丢掉（内置了常见的）",
+        "items": {
+          "type": "string"
+        }
+      },
+      "privacy_keywords": {
+        "type": "array",
+        "title": "不读名单",
+        "description": "含这些词的消息不读、不发给模型（敏感类别现在都收集并打标签，按场景用；真不想让它读的，写在这里）",
+        "items": {
+          "type": "string"
+        }
+      },
+      "owner_aliases": {
+        "type": "array",
+        "title": "我的其他写法",
+        "description": "英文名、拼音、常用昵称；补充助手设置里的别名",
+        "items": {
+          "type": "string"
+        }
+      },
+      "graph": {
+        "type": "boolean",
+        "title": "实体关系图谱",
+        "default": true
+      },
+      "custom_types": {
+        "type": "array",
+        "title": "自定义实体类型",
+        "description": "写法：名字: 说明",
+        "items": {
+          "type": "string"
+        }
+      },
+      "custom_predicates": {
+        "type": "array",
+        "title": "自定义关系",
+        "description": "写法：名字: 主语类型|… -> 宾语类型|…: 说明",
+        "items": {
+          "type": "string"
+        }
+      },
+      "auto_apply_kinds": {
+        "type": "array",
+        "title": "可以自动合入的提议类型",
+        "description": "默认开启重点人物页四分区安全自动写回（person_card，带 WAL 事务、回读核验、1 键撤销与连续 2 次撤销自动熔断）；其余类型需影子期后判过 10 条以上且准确率达标才自动合入；高风险提议从不自动合入",
+        "items": {
+          "type": "string",
+          "enum": [
+            "person_card",
+            "pin_fact",
+            "pin_practice",
+            "pin_knowledge",
+            "mail_downgrade",
+            "remove_alias",
+            "remove_members"
+          ]
+        },
+        "default": [
+          "person_card"
+        ]
+      },
+      "focus_people_limit": {
+        "type": "integer",
+        "title": "重点人物画像上限",
+        "description": "按近 60 天互动分自动选入重点人物（Focus Roster）的人数上限；手动加入的人物不受此上限影响",
+        "default": 25,
+        "minimum": 5,
+        "maximum": 100
+      },
+      "people_portrait_dual_channel": {
+        "type": "boolean",
+        "title": "人物画像双通道私密出口",
+        "description": "开启后，在客观事实通道之外额外导出带关系敏感标签（relationships）的人物综合画像供私有对话召回；关闭则仅导出客观事实与承诺",
+        "default": true
+      },
+      "standing_auto_promote": {
+        "type": "string",
+        "title": "常驻自动晋升",
+        "description": "shadow（默认，影子模式）：账本规则自动晋升常驻、再犯自动升 [硬]、7 天热槽新规则三路都只记入影子晋升清单，不生效；active：通过全部安全闸的规则按分层晋升门槛自动生效。环境变量 ENKEEP_STANDING_AUTO_PROMOTE 优先",
+        "default": "shadow",
+        "enum": [
+          "shadow",
+          "active"
+        ]
+      },
+      "auto_apply_min_precision": {
+        "type": "number",
+        "title": "自动合入的准确率下限",
+        "default": 0.95,
+        "minimum": 0.5,
+        "maximum": 1
+      },
+      "proposal_expiry_days": {
+        "type": "integer",
+        "title": "提议过期天数",
+        "description": "展示以后这么多天没处理就过期，什么都不改",
+        "default": 14,
+        "minimum": 1,
+        "maximum": 90
+      },
+      "backfill_days": {
+        "type": "integer",
+        "title": "一次性回读历史天数",
+        "description": "装上后按日期从早到晚回读这么多天的历史，读完之前不往助手那里写；0 表示不回读",
+        "default": 90,
+        "minimum": 0,
+        "maximum": 365
+      },
+      "rerun_range": {
+        "type": "string",
+        "title": "按当前提示词重跑的日期范围",
+        "description": "形如 2026-11-04..2026-11-10：这些天按当前版本的日级提示词重新抽取，每天只重跑一次；旧条目保留，不再产出的也不删。空着就不重跑",
+        "default": "",
+        "pattern": "^([0-9]{4}-[0-9]{2}-[0-9]{2}\\.\\.[0-9]{4}-[0-9]{2}-[0-9]{2})?$"
+      },
+      "stale_days": {
+        "type": "integer",
+        "title": "多少天没人提就算过时",
+        "default": 30,
+        "minimum": 7,
+        "maximum": 365
+      },
+      "resident_bytes": {
+        "type": "integer",
+        "title": "常驻记忆字节数",
+        "description": "扩展自己编常驻记忆的字节预算（legacy 最高 16384，applicability 最高 32768）。applicability 下向平台声明的 standing_bytes 固定为 32768，两者之差（32768 - resident_bytes）留作平台渲染出处尾巴的余量。请先在平台设置里把常驻记忆档位升到对应上限，再调大本项并切换 standing_profile；回滚回 legacy 时请同时把本项恢复为原值 / Extension standing-memory compile budget in bytes (up to 16384 for legacy; up to 32768 for applicability). Under applicability, standing_bytes declared to the hub remains fixed at 32768 so (32768 - resident_bytes) reserves headroom for hub-rendered citation tails. Raise the hub standing-memory ceiling before increasing this value or switching standing_profile, and restore this value when rolling back to legacy.",
+        "default": 1400,
+        "minimum": 800,
+        "maximum": 32768
+      },
+      "standing_profile": {
+        "type": "string",
+        "title": "常驻核档位",
+        "description": "legacy（默认）：沿用现有分带常驻选择、预算（上限 16384）与输出，生产默认路径与旧版逐字节一致；从 applicability 回滚时请同时把 standing_profile 改回 legacy 并把 resident_bytes 改回原值（若只改回 legacy 而保留 resident_bytes=32768，会被钳制到 16384）。applicability：按适用范围三样与完整条件挑选常驻条目，走统一拼行、绝不截断条件句，向平台固定声明 standing_bytes=32768（resident_bytes 控制扩展自己编多大，差值留给平台渲染出处尾巴）；超出上限时按证据三档让出，让出的条目保留在按名字召回中；切入前请先在平台把常驻档位升至 32768。nucleus4k：紧凑零丢失常驻小核（向平台固定声明 standing_bytes=4096，按四段预算分配核心身份/硬红线与热槽/用户主权核心与短载体回落/通用元原则并预留平台包装余量），迁出的有效条目全部保留在动态召回池并输出扩展结构化 wire 元数据。core15（已废弃，仅为兼容保留）：旧版固定小档。运行时可用环境变量 ENKEEP_STANDING_PROFILE 覆盖 / Standing profile: legacy (default, byte-identical production legacy band allocator up to standing_bytes=16384) | applicability (standing_bytes=32768 applicability-ordered standing set) | nucleus4k (compact zero-loss segmented standing nucleus declaring standing_bytes=4096, retaining all migrated active entries in dynamic recall and emitting extended structured wire metadata) | core15 (deprecated, retained for compatibility). ENKEEP_STANDING_PROFILE overrides this setting.",
+        "default": "legacy",
+        "enum": [
+          "legacy",
+          "core15",
+          "applicability",
+          "nucleus4k"
+        ]
+      },
+      "settle_v2": {
+        "type": "string",
+        "title": "新结算器开关",
+        "description": "off（默认）：完全沿用现有频次晋升与结算，条目状态与所有出口行为逐字节不变，回滚只需保持 off。shadow：旧结算器照常运行、常规条目与出口完全不变；同时只读运行确定性纯函数结算器（核心槽保险丝、通道分级、双键墓碑、有效时间），每个日跑产出结构化新旧对照（run 遥测 + 状态目录 settle-v2-shadow.json 按槽位的新旧取值摘要（取值截断显示，不含引文和证据原文）），供影子期逐条核查 disputed 与翻转。on：state/event/plan 类核心槽条目改由新结算器确定当前值与关闭区间（经 COW 写入 ValidTo/Status，不再走频次晋升），同一核心槽已有确定性当前值后，过渡 seed 条目自动置关闭时间并退出常驻（记录保留不删除）；rule/trait 规矩与特质仍走原晋升通道。enkeep_mark_wrong 标错与页面标对/取消标错在任何档位都向状态目录 corrections.jsonl 追加双键墓碑/撤销事件，重跑来源日旧值不复活；shadow/on 下事实类纠正还会触发纠正快通道并写入 correct 事件。环境变量 ENKEEP_SETTLE_V2=off|shadow|on 优先于本设置（离线/影子评测用），未知值回落 off。 / Deterministic settler switch: off (default, zero behavior change) | shadow (read-only old-vs-new comparison report) | on (state/event/plan core slots adjudicated by the pure settler; rules and traits keep the legacy promotion). The append-only corrections.jsonl double-key tombstone log is written by mark-wrong and page verdict changes in every mode.",
+        "default": "off",
+        "enum": [
+          "off",
+          "shadow",
+          "on"
+        ]
+      },
+      "applicability_merge": {
+        "type": "string",
+        "title": "规矩适用范围合并与周期旁路开关",
+        "description": "off（默认）：范围/杠杆合并、周跑月跑、通用门、退场、账本压缩句与画像守卫来源与改动前逐字节一致，回滚只需切回 off（旁路记录保留不删）。shadow：实际生效仍为旧逻辑、出口完全不变，只读比对新旧规则：不含原文的差异摘要逐行追加到状态目录 applicability-merge-shadow-curate.jsonl、applicability-merge-shadow-ledger.jsonl、applicability-merge-shadow-overview.jsonl 与 applicability-merge-shadow-portrait.jsonl；不改条目、事件日志、账本和补丁。on 暂未开放；配置或环境变量里写 on 按 shadow 处理。环境变量 ENKEEP_APPLICABILITY_MERGE=off|shadow 优先于本设置。 / Evidence-based applicability merge switch: off (default, byte-identical legacy behavior; rollback keeps sidecars) | shadow (legacy stays in effect and the exits are unchanged; read-only old-vs-new comparisons append ID-, scope-, label- and count-only snapshots (no entry text) to applicability-merge-shadow-curate.jsonl, applicability-merge-shadow-ledger.jsonl, applicability-merge-shadow-overview.jsonl, and applicability-merge-shadow-portrait.jsonl; entries, the event log, the ledger, and patches are not changed). on is not open yet: written in the configuration or ENKEEP_APPLICABILITY_MERGE, it runs as shadow. ENKEEP_APPLICABILITY_MERGE=off|shadow overrides this setting.",
+        "default": "off",
+        "enum": [
+          "off",
+          "shadow"
+        ]
+      },
+      "claims_read": {
+        "type": "string",
+        "title": "按组读取适用范围",
+        "description": "off（默认）：沿用原来的适用范围读取方式，所有输出完全不变，切回即可恢复。shadow：常规输出与自我卡冻结键完全不变，只在后台按每轮一次索引比对按组读取与旧读法的差异并记录计数与编号（不含记忆正文）。on：所有出口（记忆条目、静态导出文件、人物卡、总账、总览、画像）、退场、槽位结算和晋升判定改按分组适用范围读取，并生效适用范围纠正日志；建议与 wire_applicability 同时开启，未开启或平台不支持时带本人部分排除的条目将从记忆条目和人物卡整条省略并记审计编号，纠正日志不可读时自动安全回退为 off。环境变量 ENKEEP_CLAIMS_READ=off|shadow|on 优先于本设置。 / Per-group applicability reading (transitional): off (default, byte-identical legacy behavior) | shadow (exits and self-card freeze keys unchanged; records count- and ID-only comparison telemetry without entry text) | on (reads persisted per-group applicability and corrections across all exits, static files, person cards, retirement, slot settlement, and promotion; recommended with wire_applicability—when wire triples are unavailable, entries carrying user-grade partial exclusions are omitted from memory.entries and person cards and counted by ID in audit, and an unreadable correction log falls back fail-closed to off). ENKEEP_CLAIMS_READ overrides this setting.",
+        "default": "off",
+        "enum": [
+          "off",
+          "shadow",
+          "on"
+        ]
+      },
+      "overview_principle_v2": {
+        "type": "string",
+        "title": "概览原则与硬规矩分轨影子评估",
+        "description": "off（默认）：周度与月度概览提示词、结构校验与产出与改动前逐字节一致。shadow：正式概览状态与会话收到的内容完全不变；仅在最小化副本上试跑分轨原则与契约提示词、三道防退化护栏、子情境门槛、7 项机械检查诊断计数与留出只读读数（留出不作为放行条件），将不含正文与原话的纯编号/计数/读数摘要追加到 overview-principle-v2-shadow.jsonl，并将含成员原话编号与反例原话编号的本机复核记录写入 overview-principle-v2-review.jsonl（仅本机、不发往平台或出口）。其他值（含 on）按配置错误处理，回退为 off 并记录报错。环境变量 ENKEEP_OVERVIEW_PRINCIPLE_V2=off|shadow 优先于本设置。 / Dual-lane overview principle and contract synthesis shadow switch: off (default, byte-identical baseline prompts, schemas, and outputs) | shadow (live overview state and delivered session content stay unchanged; runs transitional v2 prompts, three principle guards, sub-situation gate, seven deterministic diagnostic checks, and read-only holdout readings on a minimal scratch clone—holdout is observational only and not a release gate—appending content-free ID/count/reading summaries to overview-principle-v2-shadow.jsonl and local review items with member/counter quote IDs to overview-principle-v2-review.jsonl). Any other value (including on) is treated as a config error, falls back to off, and is reported. ENKEEP_OVERVIEW_PRINCIPLE_V2=off|shadow overrides this setting.",
+        "default": "off",
+        "enum": [
+          "off",
+          "shadow"
+        ]
+      },
+      "selfcard_atlas": {
+        "type": "boolean",
+        "title": "自我卡与无值记忆地图",
+        "description": "false（默认）：记忆出口保持现有常驻选择与输出，行为零变化，回滚只需保持关闭。true：首块改为冻结三段——自我卡严格由结算器核心槽表中标记投射的当前槽值投影生成（≤12 行、≤1200 B，一槽一行，每行带口径限定语与通道+生效年月来源标签，disputed 与未确认转写候选不出现，出生年只渲染锚点不随年改写）；无值记忆地图作为低 rank 常驻条目（≤4 KB：按年时间线骨架含年份/原件量/记录量/事件句柄且敏感类别只露占位、头部实体与别名目录、项目名与状态计数、≤10 行规矩簇目录只放簇名与条数、2 行取数指引），地图任何行不含任何核心槽当前值（子串级过滤与出口审计双保险）；常驻集每天至多发布一次并随日跑更新，同一自然日无核心槽 C0/C1 纠正时复用冻结快照、不因次要条目波动重发，核心槽收到确认/纠正立即破冰重发。出口审计 CLI（enkeep-memory exit-gate）对常驻总字节 ≤8192、常驻规矩 ≤15、地图槽值外溢 0、自我卡口径与来源标签缺漏 0 四项做确定性硬核查并输出结构化结果与非零退出码。建议在 standing_profile=core15 与 settle_v2=on 稳定后再开启。环境变量 ENKEEP_SELFCARD_ATLAS=1|0 优先于本设置（离线评测用）。 / Self-card and value-free atlas consumption switch (default false, zero behavior change): when on, the standing first block is the frozen self-card projected from settle core-slot currents, the value-free memory atlas (zero slot-value substrings), and the <=15-rule core nucleus; the resident snapshot freezes once per day and breaks immediately on C0/C1 core corrections; the exit-gate CLI enforces the four deterministic hard checks.",
+        "default": false
+      },
+      "wire_applicability": {
+        "type": "boolean",
+        "title": "交给平台的记忆附带适用范围",
+        "description": "false（默认）：交给平台的每条记忆不附带适用范围字段，行为与之前完全一致，关闭即回退。true：仅在平台握手声明支持 memory_applicability 能力时，才为交给平台的记忆附带适用范围（在哪、谁在做、什么时候适用；仅在平台声明支持 memory_applicability_reincluded 时附带 reincluded），在线边界将左闭右开截止日减一天转为平台含当日口径；标明不发或本人排除超过 32 条的条目整条不发并记编号审计，其余越界维度降级为未说明并按原因计数。环境变量 ENKEEP_WIRE_APPLICABILITY=1|0 优先于本设置。 / Attach optional applicability blocks (where, who, when) to memory entries delivered to the hub: false (default, byte-identical legacy output; turning off rolls back immediately) | true (emits blocks only when the hub advertises capability memory_applicability, enables where.reincluded only with memory_applicability_reincluded, converts exclusive end dates to inclusive hub dates at the wire boundary, omits entries marked no-send or with >32 user exclusions while recording omitted IDs, and degrades other out-of-bounds dimensions to unstated with per-reason counts). ENKEEP_WIRE_APPLICABILITY=1|0 overrides this setting.",
+        "default": false
+      },
+      "stance_layer": {
+        "type": "string",
+        "title": "判断与立场独立层",
+        "description": "off（默认）：不抽取、不加载独立立场存储（stances-state.json），记忆出口逐字节不变。shadow：日跑按非 GPT 路由增量抽取领域原则与议题立场并写入独立的 stances-state.json（不污染常驻核与 interaction_rule），但暂不并入记忆出口。on：启用增量抽取并将活跃与未核实降级条目通过不可变快照并入动态召回池（standing=false、rank 860..940，绝不占常驻预算），支持按 layers/domain/projects/query 过滤。环境变量 ENKEEP_STANCE_LAYER=off|shadow|on 优先于本设置。 / Isolated judgement-and-stance memory layer: off (default, zero extraction and byte-identical serving) | shadow (incremental daily extraction writes to isolated stances-state.json via non-GPT routes without exposing entries in memory.entries) | on (projects active and tentative_unverified stances via immutable Publish() snapshots into the non-standing dynamic recall pool at rank 860..940 with full layers/domain/projects/query filtering). ENKEEP_STANCE_LAYER=off|shadow|on overrides this setting.",
+        "default": "off",
+        "enum": [
+          "off",
+          "shadow",
+          "on"
+        ]
+      },
+      "stance_v2_mode": {
+        "type": "string",
+        "title": "隐性表态交锋对与保守演化影子轨",
+        "description": "off：关闭隐性表态交锋对抽取与保守三态演化，零磁盘写入、零影响记忆出口。shadow（默认）：日跑后置无锁旁路按非 GPT 路由抽取 Stimulus-Response 交锋对与保守三态立场，独立落盘到 stance-shadow-v2/（独立文件锁，绝不读写 state.json、stances-state.json 或失效 memory.entries 缓存）。on：启用独立保守演化轨供下游只读查询。环境变量 ENKEEP_STANCE_V2_MODE=off|shadow|on 优先于本设置。 / Isolated exchange-pair extraction and conservative three-state stance evolution track: off (disabled, zero I/O) | shadow (default, post-commit daily pass writes only to isolated stance-shadow-v2/ via non-GPT routes without touching state.json, stances-state.json, or memory.entries caches) | on (enables the isolated track for downstream read-only consumers). ENKEEP_STANCE_V2_MODE=off|shadow|on overrides this setting.",
+        "default": "shadow",
+        "enum": [
+          "off",
+          "shadow",
+          "on"
+        ]
+      },
+      "fast_minutes": {
+        "type": "integer",
+        "title": "纠正快通道间隔（分钟）",
+        "description": "每隔这么久看一眼今天和助手的对话，用户纠正了助手就马上整理进记忆；0 关闭",
+        "default": 10,
+        "minimum": 0,
+        "maximum": 120
+      },
+      "model_route": {
+        "type": "string",
+        "title": "模型路线",
+        "description": "chain：把首选模型和按这次调用长短选的备用模型一起交给 hub 按顺序试，前一个发生非拒答候选级失败（报错、超时、返回空、格式不合规、暂停、提供方未提供）才换下一个；遇到内容政策拒答（含透传 stop_reason:refusal）立即终止，不续链重试；hub 不支持或未配置候选模型时按 purpose 走。purpose：和以前一样，全部用 hub 模型设置里本插件用途的模型",
+        "default": "chain",
+        "enum": [
+          "chain",
+          "purpose"
+        ]
+      },
+      "model_primary": {
+        "type": "array",
+        "title": "首选模型",
+        "description": "按顺序先试的模型（模型 id，填连接上快而便宜的模型）；空着就直接按长短用备用模型",
+        "items": {
+          "type": "string"
+        },
+        "default": []
+      },
+      "model_long": {
+        "type": "string",
+        "title": "长调用的备用模型",
+        "description": "首选模型都没答出来、这次调用估算超过分界时用",
+        "default": ""
+      },
+      "model_short": {
+        "type": "string",
+        "title": "短调用的备用模型",
+        "description": "首选模型都没答出来、这次调用估算不超过分界时用",
+        "default": ""
+      },
+      "model_fallback": {
+        "type": "array",
+        "title": "后备模型 / Fallback models",
+        "description": "排在 model_long / model_short 之后的后备模型候选 ID 列表（最多 8 个，所有使用扩展主路由链的步骤共用；自带候选链的 Overview 周/月总结以及配置了专用 history_lane.model 的历史通道不追加此列表）。按 Hub 候选链规则，仅当前面的候选因非拒答候选级失败未能答出（报错、返回空、超时、格式不合规、暂停、提供方未提供）时，才会按顺序继续尝试此列表；若任一候选返回内容政策拒答（含透传 stop_reason:refusal），则立即终止并返回拒答，不继续尝试后续候选，也不等待重发。留空（默认）时发给 Hub 的候选列表与改前逐字节不变。公开包不内置任何具体部署模型 ID，由运维按 Hub 已配置提供方提供的模型 ID 填入。字符限字母数字与 ._:/+-，每项最长 200；修改后下一次调用生效，无需重启扩展（在途调用沿用启动时快照，但压闸 model_paused 重试会读取新路由；未设专用模型时历史通道下次获取调用器时同步更新）。 / Ordered fallback model ids tried after model_long/model_short (max 8; shared by routed steps using the extension chain — Overview passes with caller-supplied chains and History Lane with a dedicated history_lane.model do not append this list). Per Hub candidate-chain semantics, tried only on non-refusal candidate-level failures (upstream/network error, empty reply, timeout, schema mismatch, model_paused, or model not offered); any content-policy refusal (including passthrough stop_reason:refusal) terminates the call immediately without continuing the chain or retrying. Empty by default (candidate list sent to Hub is byte-for-byte unchanged). No deployment-specific model id is shipped. Takes effect on the next call without restarting (in-flight calls keep their snapshot except model_paused retries; History Lane picks up updates when history_lane.model is empty).",
+        "items": {
+          "type": "string",
+          "maxLength": 200,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,198}[A-Za-z0-9]$|^[A-Za-z0-9]$"
+        },
+        "maxItems": 8,
+        "default": []
+      },
+      "model_long_above": {
+        "type": "integer",
+        "title": "长短分界",
+        "description": "估算 = 输入（系统提示、正文、答案格式；英文每 4 字节算 1、其他每字算 1）+ 本次给答案留的长度（max_tokens）。超过它算长调用",
+        "default": 16000,
+        "minimum": 1000,
+        "maximum": 1000000
+      },
+      "model_timeout": {
+        "type": "integer",
+        "title": "每个候选模型的超时（秒）",
+        "description": "链上每个模型一次尝试（含格式不对时的第二次）最多等这么久，超时就换下一个；整次调用最长 600 秒",
+        "default": 180,
+        "minimum": 10,
+        "maximum": 300
+      },
+      "model_effort": {
+        "type": "string",
+        "title": "主路由推理深度 / Main route reasoning effort",
+        "description": "主路由模型调用的可选推理深度提示：留空（默认）不覆盖 Hub/模型默认设置；可选 off、low、medium、high、xhigh、max。仅当 Hub 支持 model_candidate_effort 时按候选下发，单次调用显式指定的 effort 优先；修改后下一次调用生效。 / Optional reasoning effort hint for routed main-pipeline calls: empty (default) keeps Hub/provider defaults; accepts off, low, medium, high, xhigh, or max. Sent per candidate when the Hub advertises model_candidate_effort; explicit per-request effort takes precedence.",
+        "default": "",
+        "enum": [
+          "",
+          "off",
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ]
+      },
+      "history_lane": {
+        "type": "object",
+        "title": "历史回补通道（History Lane）/ History backfill lane",
+        "description": "把知识库中较早的历史聊天（如导入的聊天记录）在低峰窗口定期自动消化进记忆的通道。0.7.5 起执行器已接入常规生命周期：默认 enabled=false、mode=shadow，升级后零执行、零后台开销；开启后严格联动低峰窗口、夜预算、日跑让路、实时 VmRSS 内存让出（0.7.57 起默认 0 表示按运行时内存上限与容器 cgroup 限额自适应计算安全让出线，也可用 memory_yield_mib 显式配置 128..1024 且在容器内仍受 cgroup 安全顶保护；采样当前驻留 VmRSS 而非终身峰值 VmHWM，超线时先做带 30 秒冷却的 GC 与归还内存复测）与四级事件优先级。shadow 只落原始应答与 extract-done 标记、不写状态、不 Ack 队列；pilot/active 才经安全持久化写入带 era=history 隔离的条目。通道使用独立模型链与独立限流器，不与在线日跑共享。群聊是否进入知识库由上游知识库的选择/归档开关统一决定，这里不另设群聊白名单。 / Digests older KB chats in low-peak windows. Dark by default (enabled=false, mode=shadow); the executor, independent model chain and private limiter are wired in 0.7.5. The memory guard samples live VmRSS instead of lifetime VmHWM and runs one throttled GC + FreeOSMemory recheck before yielding; since 0.7.57, memory_yield_mib defaults to 0 (adaptive from the runtime memory limit and container cgroup ceiling) or accepts an explicit 128..1024 MiB threshold capped safely below the container ceiling.",
+        "default": {
+          "enabled": false,
+          "mode": "shadow",
+          "shadow": true,
+          "sources": [],
+          "history_horizon": "",
+          "windows": [
+            "00:30-02:45",
+            "13:00-17:00"
+          ],
+          "model": "",
+          "effort": "low",
+          "max_tokens": 16384,
+          "max_concurrency": 2,
+          "max_rpm": 8,
+          "memory_yield_mib": 0,
+          "max_calls_per_night": 800,
+          "max_bytes_per_night": 31457280,
+          "max_days_per_night": 60,
+          "pilot_months": [],
+          "pilot_chats": []
+        },
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "title": "启用历史回补通道 / Enable history lane",
+            "description": "默认关闭：升级后行为与之前完全一致，不打开 history 侧车、不启动任何后台轮次。开启且 mode 非 off 后，通道才会在配置的低峰窗口工作。 / Default off: zero execution and zero sidecar writes until enabled.",
+            "default": false
+          },
+          "mode": {
+            "type": "string",
+            "title": "通道运行模式 / Lane mode",
+            "description": "off：完全不执行；shadow（默认）：调用模型抽取、归档原始应答并写 extract-done 标记，但不写记忆状态、不 Ack 队列，用于影子模式观察；pilot：仅处理试点范围并写入状态、Ack 队列；active：处理整个队列（受每轮单位预算与全部让路条件约束）。未知值按 shadow 处理。 / off|shadow (extract+archive only)|pilot (commit pilot scope)|active (full queue).",
+            "default": "shadow",
+            "enum": [
+              "off",
+              "shadow",
+              "pilot",
+              "active"
+            ]
+          },
+          "shadow": {
+            "type": "boolean",
+            "title": "影子观察标记（旧字段）/ Legacy shadow flag",
+            "description": "旧版兼容观察字段，发现报告仍携带该标记；执行模式以 mode 为准。默认 true。 / Legacy compatibility flag carried in discovery reports; execution mode is governed by mode.",
+            "default": true
+          },
+          "model": {
+            "type": "string",
+            "title": "历史通道专用模型 ID / Lane model id",
+            "description": "历史通道专用模型候选 ID（Hub model.complete 的 models 链只走这一个模型，覆盖在线主路由的 Sonnet/Haiku 链；在线日跑不受影响）。留空表示继承主路由模型链。公开包不内置具体模型 ID，历史通道专用模型由部署配置填写。字符限字母数字与 ._:/+-，最长 200。 / Dedicated model id for the lane; empty inherits the main route. No deployment-specific id is shipped.",
+            "default": "",
+            "maxLength": 200,
+            "pattern": "^$|^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,198}[A-Za-z0-9]$|^[A-Za-z0-9]$"
+          },
+          "effort": {
+            "type": "string",
+            "title": "推理深度 / Reasoning effort",
+            "description": "历史通道模型调用的推理深度提示：空串=Hub/模型通道默认；low（默认）、medium、high。当前 model.complete wire 尚无逐调用 effort 字段，该值随请求校验与记录，Hub 侧通道 effort 配置生效。 / Effort hint (default low); carried on the extension request until the wire supports it.",
+            "default": "low",
+            "enum": [
+              "",
+              "low",
+              "medium",
+              "high"
+            ]
+          },
+          "max_tokens": {
+            "type": "integer",
+            "title": "单次回答输出上限 / Max output tokens",
+            "description": "历史通道单次回答的输出 token 上限，默认 16384。表单接受 4096..32768；归一化时低于 8192 的正值会提升到 8192 的安全下限，高于 32768 钳到 32768；0/缺省取 16384。 / Per-call output ceiling; default 16384; accepted 4096..32768 with an 8192 safety floor after normalization.",
+            "default": 16384,
+            "minimum": 4096,
+            "maximum": 32768
+          },
+          "sources": {
+            "type": "array",
+            "title": "参与历史通道的知识库来源",
+            "description": "来源 id 列表（如 lark、openwechat）；留空或填 * 表示覆盖全部 chats 来源。群聊筛选不在此配置，统一由上游知识库选择规则决定",
+            "items": {
+              "type": "string"
+            },
+            "default": []
+          },
+          "history_horizon": {
+            "type": "string",
+            "title": "历史纪元分界日",
+            "description": "形如 2025-01-01：早于该日期的证据标记为历史纪元，只作过往佐证、不直接晋升当前规则；留空表示不设分界。请按自己的实时数据起点填写",
+            "default": "",
+            "pattern": "^$|^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+          },
+          "windows": {
+            "type": "array",
+            "title": "低峰执行窗口",
+            "description": "本地时间窗口，形如 HH:MM-HH:MM（结束晚于开始）；通道只在窗口内启动。默认 00:30-02:45（避开 03:30 日级整理）与 13:00-17:00；最多 8 个；留空列表表示不自动执行",
+            "items": {
+              "type": "string",
+              "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]-([01][0-9]|2[0-3]):[0-5][0-9]$"
+            },
+            "default": [
+              "00:30-02:45",
+              "13:00-17:00"
+            ],
+            "maxItems": 8
+          },
+          "max_concurrency": {
+            "type": "integer",
+            "title": "历史通道子并发上限 / Lane concurrency",
+            "description": "历史通道私有限流器的并发上限，默认 2；钳制在 1..8。通道使用独立 model.Limiter，不与在线日跑共享 4/20 全局限流；可按负载分档调整，最高 8。 / Private lane limiter concurrency; default 2, clamped 1..8.",
+            "default": 2,
+            "minimum": 1,
+            "maximum": 8
+          },
+          "max_rpm": {
+            "type": "integer",
+            "title": "历史通道每分钟调用上限 / Lane RPM",
+            "description": "历史通道私有限流器的每分钟调用数上限，默认 8；钳制在 1..60。可按负载分档调整，最高 60；默认保守值不变。 / Private lane limiter calls-per-minute; default 8, clamped 1..60.",
+            "default": 8,
+            "minimum": 1,
+            "maximum": 60
+          },
+          "memory_yield_mib": {
+            "type": "integer",
+            "title": "历史通道内存让出阈值 / Lane memory yield threshold",
+            "description": "历史通道在每轮开跑前与每个单元前采样进程当前实时驻留内存（Linux 读 /proc/self/status 的 VmRSS，会随重任务结束回落；不再使用只升不降的终身峰值 VmHWM）。读到超过该阈值时，先执行一次带 30 秒冷却的 runtime.GC 与归还 OS 内存（FreeOSMemory）并复测一次 VmRSS，仍超线才让出本轮、把单元留待后续轮次。0（默认）表示按运行时内存上限（ENKEEP_MEMORY_LIMIT_MIB / GOMEMLIMIT）与容器 cgroup 限额自适应计算安全让出线；也可显式配置 128..1024 MiB（在容器内仍受 cgroup 安全顶保护），其余非零值拒绝。history-status 输出配置值与实际生效值（effective_memory_yield_mib），轮次日志输出实际生效值。 / Live-RSS yield line in MiB. 0 (default) computes an adaptive safe threshold from the runtime memory limit (ENKEEP_MEMORY_LIMIT_MIB / GOMEMLIMIT) and container cgroup ceiling; explicit values in 128..1024 are honored up to the container safety ceiling, and other non-zero values are rejected. The guard samples current VmRSS rather than lifetime VmHWM and runs one 30-second-throttled GC + FreeOSMemory recheck before yielding; history-status reports both memory_yield_mib and effective_memory_yield_mib.",
+            "default": 0,
+            "minimum": 0,
+            "maximum": 1024
+          },
+          "max_calls_per_night": {
+            "type": "integer",
+            "title": "每晚模型调用预算",
+            "description": "每个夜间窗口最多发起的模型调用数，默认 800；0 表示不限；钳制在 0..10000",
+            "default": 800,
+            "minimum": 0,
+            "maximum": 10000
+          },
+          "max_bytes_per_night": {
+            "type": "integer",
+            "title": "每晚读入知识库文本字节预算",
+            "description": "每个夜间窗口最多读入的 KB 文本字节数，默认 31457280（30 MiB）；0 表示不限；钳制在 0..1073741824（1 GiB）",
+            "default": 31457280,
+            "minimum": 0,
+            "maximum": 1073741824
+          },
+          "max_days_per_night": {
+            "type": "integer",
+            "title": "每晚处理日期预算",
+            "description": "每个夜间窗口最多处理的（会话，日期）天数，默认 60；0 表示不限；钳制在 0..1000",
+            "default": 60,
+            "minimum": 0,
+            "maximum": 1000
+          },
+          "pilot_months": {
+            "type": "array",
+            "title": "试点月份 / Pilot months",
+            "description": "mode=pilot 时仅处理这些 YYYY-MM 月份（严格匹配，最多 24 个，自动去重）；与 pilot_chats 至少填写一项。空范围的 pilot 会被配置校验与运行时双重拒绝，防止把全量历史写入状态。 / Pilot-only YYYY-MM months (max 24, deduped); at least one of pilot_months/pilot_chats is required for mode=pilot.",
+            "items": {
+              "type": "string",
+              "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])$"
+            },
+            "default": [],
+            "maxItems": 24
+          },
+          "pilot_chats": {
+            "type": "array",
+            "title": "试点会话 / Pilot chats",
+            "description": "mode=pilot 时仅处理这些知识库会话 id（精确匹配，每项最长 128，最多 64 个，自动去重）；与 pilot_months 至少填写一项。状态输出只报告数量，不回显会话名。 / Pilot-only KB chat ids (max 64, deduped); at least one pilot scope is required for mode=pilot.",
+            "items": {
+              "type": "string",
+              "maxLength": 128
+            },
+            "default": [],
+            "maxItems": 64
+          }
+        }
+      }
+    }
+  },
+  "permissions": {
+    "hub": [
+      "kb.read",
+      "kb.write",
+      "models",
+      "assistant.read",
+      "agents.read",
+      "todos.read",
+      "notify",
+      "assistant.ask",
+      "assistant.memory.read",
+      "assistant.entries.read",
+      "assistant.entries.write",
+      "sent.read"
+    ]
+  }
+}

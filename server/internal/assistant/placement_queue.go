@@ -579,10 +579,10 @@ func (s *Service) recommendPlanMachine(ctx context.Context, pt PlanTask, pl *pla
 	suitable := func(checkPresence bool) func(Device) bool {
 		return func(d Device) bool {
 			eligible, structural := s.devicePassesPlacementHardConstraints(pctx, pt, d, false, checkPresence, pl)
-			if structural && !s.isHubDevice(pctx, d) {
-				nonHubEligible = true
+			if structural {
+				pl.considered, nonHubEligible = append(pl.considered, d.ID), nonHubEligible || !s.isHubDevice(pctx, d)
 			}
-			return eligible
+			return eligible && (pl.startable == nil || pl.startable(d.ID))
 		}
 	}
 	alt, ok := s.recommendMachine(pctx, "", suitable(true))
@@ -603,8 +603,11 @@ func (s *Service) recommendPlanMachine(ctx context.Context, pt PlanTask, pl *pla
 				if !s.isHubDevice(hubCtx, d) {
 					return false
 				}
-				eligible, _ := s.devicePassesPlacementHardConstraints(hubCtx, pt, d, true, checkPresence, hubPl)
-				return eligible
+				eligible, structural := s.devicePassesPlacementHardConstraints(hubCtx, pt, d, true, checkPresence, hubPl)
+				if structural {
+					pl.considered = append(pl.considered, d.ID)
+				}
+				return eligible && (pl.startable == nil || pl.startable(d.ID))
 			})
 			return hubPl, hubAlt, hubOK
 		}

@@ -94,30 +94,35 @@ type Window struct {
 
 // Snapshot is a checked quota document with the time its numbers were sampled.
 type Snapshot struct {
-	sampledAt  time.Time
-	ttl        time.Duration
-	pools      []Pool
-	guardrails []Guardrail
+	sampledAt       time.Time
+	ttl             time.Duration
+	pools           []Pool
+	guardrails      []Guardrail
+	modelGuardrails []Guardrail
 }
 
 // Pools are the document's pools, in its order.
 func (s Snapshot) Pools() []Pool { return s.pools }
 
-// Guardrails are the document's top-level guardrails, in its order. The returned slice and its readings are copies.
+// Guardrails returns copies of the provider-wide rules in document order.
 func (s Snapshot) Guardrails() []Guardrail { return cloneGuardrails(s.guardrails) }
 
-// ProviderGuardrail is the first top-level guardrail for provider, in document order.
+// ModelGuardrails returns copies of the model-specific rules in document order.
+func (s Snapshot) ModelGuardrails() []Guardrail { return cloneGuardrails(s.modelGuardrails) }
+
+// ProviderGuardrail returns the first provider-wide guardrail in document order.
 func (s Snapshot) ProviderGuardrail(provider string) (Guardrail, bool) {
 	return matchingProviderGuardrail(s.guardrails, provider)
 }
 
-// PoolGuardrail is the pool's own guardrail when it has one, otherwise the first top-level guardrail for the pool's
-// provider.
+// PoolGuardrail looks up the pool's guardrail without a specific model.
 func (s Snapshot) PoolGuardrail(p Pool) (Guardrail, bool) {
-	if g, ok := p.Guardrail(); ok {
-		return g, true
-	}
-	return s.ProviderGuardrail(p.Provider())
+	return s.PoolGuardrailForModel(p, "")
+}
+
+// PoolGuardrailForModel prefers the attached rule, then the first model match, then the provider rule.
+func (s Snapshot) PoolGuardrailForModel(p Pool, model string) (Guardrail, bool) {
+	return Query{docGuardrails: s.guardrails, modelGuardrails: s.modelGuardrails, model: model}.poolGuardrail(p)
 }
 
 // ID is the pool's id in its document (DerivedPoolID for a derived pool).

@@ -409,6 +409,32 @@ struct TurnUsageTests {
         #expect(book.priceOf(sonnetID)?.input == 4)
     }
 
+    /// A chat page made again while its prices are out (#36584): it gets the hub's same book, asks nothing more, and
+    /// the first page's task going away does not cancel the ask.
+    @Test func aChatPageMadeAgainTakesTheHubsPricesInFlight() async throws {
+        let gate = Gate()
+        let asked = Asked()
+        let group = "test-\(UUID().uuidString)"
+        ReplyPriceBooks.use(group, ask: { ids in
+            await asked.add(ids)
+            await gate.wait()
+            return [self.opusID: ModelPrice(input: 4, output: 20)]
+        })
+        let first = ReplyPriceBooks.book(group)
+        first.request([opusID])
+        let page = Task { try await first.drain() }
+        while await asked.calls.isEmpty { await Task.yield() }
+        page.cancel()
+        let again = ReplyPriceBooks.book(group)
+        #expect(again === first)
+        again.request([opusID])
+        async let second: Void = again.drain()
+        await gate.open()
+        try await second
+        #expect(await asked.calls == [[opusID]])
+        #expect(again.priceOf(opusID)?.input == 4)
+    }
+
     /// URLSession reports a replaced task as URLError.cancelled. That is not a failure, so a retry inside a minute asks again.
     @Test func aCancelledURLSessionAskIsAskedAgain() async throws {
         let calls = Failed()

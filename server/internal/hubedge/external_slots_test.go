@@ -4,6 +4,7 @@ package hubedge
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -90,8 +91,8 @@ func startMockExternalSlot(t *testing.T, control, addr, name, version string, bu
 		cancel()
 		t.Fatalf("Register(%s): %v", name, err)
 	}
-	slot.SetIdle(func() bool { return true })
-	slot.SetReleaseCheck(func() bool { return true })
+	slot.SetIdle(func() error { return nil })
+	slot.SetReleaseCheck(func() error { return nil })
 	slot.Hello(version, build)
 
 	var srv *http.Server
@@ -228,6 +229,123 @@ func TestExternalSlotsBlueGreenHandoverZeroDrop(t *testing.T) {
 	}
 	if got := httpGetBody(t, te.addr); got != "green:v2" {
 		t.Fatalf("post-cutover request = %q, want green:v2", got)
+	}
+}
+
+func TestExternalSlotsHoldIdlePolicy(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		kind       string
+		idleErr    error
+		releaseErr error
+		wantErr    string
+		wantCheck  string
+	}{
+		{
+			name:    "explicit deploy skips busy session",
+			kind:    KindDeploy,
+			idleErr: errors.New("conversation_turn"),
+		},
+		{
+			name:       "explicit deploy skips offline device proof",
+			kind:       KindDeploy,
+			releaseErr: errors.New("device \"node\": device_offline"),
+		},
+		{
+			name:       "explicit deploy skips unavailable roster",
+			kind:       KindDeploy,
+			releaseErr: errors.New("device_roster_unavailable"),
+		},
+		{
+			name:      "planned update keeps the session gate",
+			kind:      KindUpdate,
+			idleErr:   errors.New("conversation_turn"),
+			wantErr:   "conversation_turn",
+			wantCheck: "session",
+		},
+		{
+			name:       "planned update keeps the roster and native gate",
+			kind:       KindUpdate,
+			releaseErr: errors.New("device_roster_unavailable"),
+			wantErr:    "device_roster_unavailable",
+			wantCheck:  "release",
+		},
+		{
+			name:      "legacy request without kind stays conservative",
+			idleErr:   errors.New("conversation_turn"),
+			wantErr:   "conversation_turn",
+			wantCheck: "session",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			te := startExternalEdge(t)
+			slot, _ := startMockExternalSlot(t, te.control, te.addr, "blue", "v1", 1, false, "")
+			waitStatus(t, te.control, func(st Msg) bool {
+				return st.Slot == "blue" && !st.Held
+			}, "blue active")
+
+			checks := make(chan string, 2)
+			slot.SetIdle(func() error {
+				checks <- "session"
+				return tc.idleErr
+			})
+			slot.SetReleaseCheck(func() error {
+				checks <- "release"
+				return tc.releaseErr
+			})
+
+			_, err := command(te.control, Msg{T: MsgHold, Kind: tc.kind}, 5*time.Second, nil)
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("explicit deploy hold: %v", err)
+				}
+				st, err := Status(te.control)
+				if err != nil || !st.Held || st.Slot != "blue" {
+					t.Fatalf("status after deploy hold = %+v, %v; want blue held", st, err)
+				}
+				select {
+				case check := <-checks:
+					t.Fatalf("explicit deploy hold ran the %s idle check", check)
+				case <-time.After(100 * time.Millisecond):
+				}
+
+				// Holding and rolling back with Unhold preserve normal routing.
+				if _, err := Unhold(te.control); err != nil {
+					t.Fatalf("Unhold after deploy hold: %v", err)
+				}
+				if got := httpGetBody(t, te.addr); got != "blue:v1" {
+					t.Fatalf("request after unhold = %q, want blue:v1", got)
+				}
+				return
+			}
+
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("hold error = %v, want a refusal containing %q", err, tc.wantErr)
+			}
+			timer := time.NewTimer(2 * time.Second)
+			defer timer.Stop()
+			for {
+				select {
+				case check := <-checks:
+					if check == tc.wantCheck {
+						goto checked
+					}
+				case <-timer.C:
+					t.Fatalf("hold did not run the %s idle check", tc.wantCheck)
+				}
+			}
+		checked:
+			st, err := Status(te.control)
+			if err != nil {
+				t.Fatalf("status after refused hold: %v", err)
+			}
+			if st.Held {
+				t.Fatal("a refused hold left the edge holding traffic")
+			}
+			if got := httpGetBody(t, te.addr); got != "blue:v1" {
+				t.Fatalf("request after refused hold = %q, want blue:v1", got)
+			}
+		})
 	}
 }
 

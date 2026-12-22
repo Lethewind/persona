@@ -267,6 +267,9 @@ func (n *Node) runAgentInPane(ctx context.Context, pane, launcher string) (*prot
 	if _, err := terminalLauncher(launcher, ""); err != nil { // an app's launcher (claudedesktop_new.go)
 		return nil, err
 	}
+	if strings.HasPrefix(launcher, agyProfilePrefix) {
+		return nil, errors.New("agy-profile: managed Antigravity profiles run through the companion, not directly in a terminal pane")
+	}
 	p, err := n.listedPane(ctx, pane)
 	if err != nil {
 		return nil, err

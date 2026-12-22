@@ -1,13 +1,20 @@
 package mail
 
 import (
+	"bufio"
 	"bytes"
+	"context"
+	"fmt"
 	"io"
 	"mime"
+	"net"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
+	"github.com/emersion/go-imap/v2/imapclient"
 	gomail "github.com/emersion/go-message/mail"
 )
 
@@ -276,4 +283,98 @@ func TestRenderMessageThreadingEdgeCases(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestSentMailboxSkipsUnselectableMailboxes(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		listLines []string
+		want      string
+	}{
+		{
+			name: "skips noselect special-use sent for selectable special-use sent",
+			listLines: []string{
+				`* LIST (\Noselect \Sent) "/" "Sent"`,
+				`* LIST (\Sent) "/" "Sent/Mail"`,
+			},
+			want: "Sent/Mail",
+		},
+		{
+			name: "skips nonexistent and noselect role-matched sent folders",
+			listLines: []string{
+				`* LIST (\NonExistent) "/" "Sent"`,
+				`* LIST (\Noselect) "/" "Sent Messages"`,
+				`* LIST () "/" "Sent Items"`,
+			},
+			want: "Sent Items",
+		},
+		{
+			name: "returns empty when only unselectable sent exists",
+			listLines: []string{
+				`* LIST (\Noselect \Sent) "/" "Sent"`,
+				`* LIST () "/" "INBOX"`,
+			},
+			want: "",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			a := &MailAccount{ID: "sent-test", Username: "u", Password: "p", IMAPHost: "example.test", IMAPPort: 143, IMAPSecurity: "none"}
+			var wg sync.WaitGroup
+			dial := func(context.Context, string) (net.Conn, error) {
+				client, peer := net.Pipe()
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					defer peer.Close()
+					fmt.Fprint(peer, "* OK [CAPABILITY IMAP4rev1] ready\r\n")
+					scanner := bufio.NewScanner(peer)
+					for scanner.Scan() {
+						fields := strings.Fields(scanner.Text())
+						if len(fields) < 2 {
+							continue
+						}
+						switch fields[1] {
+						case "CAPABILITY":
+							fmt.Fprint(peer, "* CAPABILITY IMAP4rev1\r\n")
+						case "LOGIN":
+						case "LIST":
+							for _, line := range tc.listLines {
+								fmt.Fprintf(peer, "%s\r\n", line)
+							}
+						case "LOGOUT":
+							fmt.Fprint(peer, "* BYE closing\r\n")
+							fmt.Fprintf(peer, "%s OK bye\r\n", fields[0])
+							return
+						default:
+							t.Errorf("unexpected IMAP command %q", fields[1])
+							return
+						}
+						fmt.Fprintf(peer, "%s OK done\r\n", fields[0])
+					}
+				}()
+				return client, nil
+			}
+			host := newReaderHost(t, a)
+			host.dial = func(ctx context.Context, a *MailAccount) (*imapclient.Client, error) {
+				return DialIMAP(ctx, a, dial, func() (string, error) { return "", nil }, nil)
+			}
+			s := NewIMAP(host, IMAPLimits{MaxAge: time.Hour, IdleTimeout: 10 * time.Minute, ProbeAfter: time.Minute, ProbeWait: 100 * time.Millisecond})
+			defer func() {
+				if host.cached.client != nil {
+					host.cached.client.Close()
+				}
+				wg.Wait()
+			}()
+
+			got, err := s.SentMailbox(ctx, a)
+			if err != nil {
+				t.Fatalf("SentMailbox: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("SentMailbox = %q, want %q", got, tc.want)
+			}
+		})
+	}
 }

@@ -11,7 +11,7 @@ import {
 } from "../../lib/connectors";
 import { shortTime, withToken, type InboxItem } from "../../lib/inbox";
 import { connectorReference, itemPath, itemRequest } from "../../lib/inbox-more";
-import { tightCJK } from "../../lib/inbox-page";
+import { tightCJK } from "../../lib/format";
 import { atNewest } from "../../lib/lark-history";
 import { defaultManager, ItemManager, useItemManager, withManager } from "../../lib/manager-choice";
 import { openLink } from "../../lib/links";

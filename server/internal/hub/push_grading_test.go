@@ -1,212 +1,34 @@
+//go:build !hub_shard || hub_push
+
 package hub
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/apns"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connectorwire"
-	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
-
-// gradingStore is the in-memory settings store plus the device-table methods newPusher and setPrefs touch, and the
-// delivered-push table (pushSentStore) kept as a slice with the same rules as internal/db/push_sent.go.
-type gradingStore struct {
-	settingsStore
-	sentMu   sync.Mutex
-	sentRows []db.PushSent
-	// sentAdds counts AddPushSent calls and sentAddBytes the JSON size of the rows they carried: what one push writes.
-	sentAdds     int
-	sentAddBytes int
-	// landThenFail makes that many AddPushSent calls keep their rows and still return an error, as a write the
-	// database committed reports a timeout or a dropped connection.
-	landThenFail int
-}
-
-func newGradingStore() *gradingStore {
-	return &gradingStore{settingsStore: settingsStore{vals: map[string][]byte{}}}
-}
-
-func (s *gradingStore) AddPushSent(_ context.Context, entries []db.PushSent) error {
-	b, err := json.Marshal(entries)
-	if err != nil {
-		return err
-	}
-	s.sentMu.Lock()
-	defer s.sentMu.Unlock()
-	s.addRowsLocked(entries)
-	s.sentAdds++
-	s.sentAddBytes += len(b)
-	if s.landThenFail > 0 {
-		s.landThenFail--
-		return errors.New("timeout after commit")
-	}
-	return nil
-}
-
-// addRowsLocked appends the entries whose ID is not there yet, as the table's UNIQUE push_id with ON CONFLICT DO
-// NOTHING does, and returns how many it added. sentMu is held.
-func (s *gradingStore) addRowsLocked(entries []db.PushSent) int {
-	have := map[string]bool{}
-	for _, e := range s.sentRows {
-		have[e.ID] = true
-	}
-	added := 0
-	for _, e := range entries {
-		if e.ID == "" {
-			panic("push sent entry without an id")
-		}
-		if !have[e.ID] {
-			have[e.ID] = true
-			s.sentRows = append(s.sentRows, e)
-			added++
-		}
-	}
-	return added
-}
-
-func (s *gradingStore) UpdatePushSentOutcome(_ context.Context, out db.PushSentOutcome) error {
-	if out.PushID == "" {
-		return errors.New("push sent outcome has no push id")
-	}
-	s.sentMu.Lock()
-	defer s.sentMu.Unlock()
-	for i := range s.sentRows {
-		if s.sentRows[i].ID == out.PushID {
-			s.sentRows[i].Outcome = out.Outcome
-			s.sentRows[i].AcceptedCount = out.AcceptedCount
-			s.sentRows[i].RefusedCount = out.RefusedCount
-			s.sentRows[i].UnknownCount = out.UnknownCount
-			s.sentRows[i].LastErrorSummary = out.LastErrorSummary
-			break
-		}
-	}
-	return nil
-}
-
-func (s *gradingStore) PushSentAfter(_ context.Context, after time.Time, limit int) ([]db.PushSent, error) {
-	s.sentMu.Lock()
-	defer s.sentMu.Unlock()
-	out := []db.PushSent{}
-	for i := len(s.sentRows) - 1; i >= 0 && len(out) < limit; i-- {
-		if s.sentRows[i].At.After(after) {
-			out = append(out, s.sentRows[i])
-		}
-	}
-	slices.Reverse(out)
-	return out, nil
-}
-
-func (s *gradingStore) PrunePushSent(_ context.Context, before time.Time, keep int) (int64, error) {
-	s.sentMu.Lock()
-	defer s.sentMu.Unlock()
-	first := max(len(s.sentRows)-keep, 0)
-	kept := []db.PushSent{}
-	for i, e := range s.sentRows {
-		if i >= first && e.At.After(before) {
-			kept = append(kept, e)
-		}
-	}
-	gone := len(s.sentRows) - len(kept)
-	s.sentRows = kept
-	return int64(gone), nil
-}
-
-func (s *gradingStore) AdoptPushSentSetting(_ context.Context, key string, after time.Time, keep int) (int, bool, error) {
-	s.mu.Lock()
-	raw, ok := s.vals[key] // left where it is, like the database's row
-	s.mu.Unlock()
-	var entries []db.PushSent
-	if ok {
-		if err := json.Unmarshal(raw, &entries); err != nil {
-			return 0, false, err
-		}
-	}
-	s.sentMu.Lock()
-	defer s.sentMu.Unlock()
-	missing, behind := db.MergePushSentSetting(entries, s.sentRows, after, keep)
-	return s.addRowsLocked(missing), behind, nil
-}
-
-// sentTable is a copy of the delivered-push rows.
-func (s *gradingStore) sentTable() []db.PushSent {
-	s.sentMu.Lock()
-	defer s.sentMu.Unlock()
-	return slices.Clone(s.sentRows)
-}
-
-func (s *gradingStore) ReconcilePushDevices(context.Context, time.Time, time.Duration) (ret []db.PushDeviceRetirement, err error) {
-	return nil, nil
-}
-func (s *gradingStore) Devices(context.Context) ([]db.Device, error)  { return nil, nil }
-func (s *gradingStore) UpsertDevice(context.Context, db.Device) error { return nil }
-func (s *gradingStore) DeleteDeviceIfCurrent(context.Context, db.Device) (bool, error) {
-	return true, nil
-}
-func (s *gradingStore) SetDevicePrefs(context.Context, string, string, json.RawMessage) error {
-	return nil
-}
 
 // The device-focused test stores embed the Store interface without implementing its settings methods; newPusher now
 // reads the ln-mode state at startup, so give them no-op settings rows (they never test settings).
 func (s *forgetStore) Setting(context.Context, string, any) (bool, error) { return false, nil }
 func (s *forgetStore) PutSetting(context.Context, string, any) error      { return nil }
-func (s *deviceRows) Setting(context.Context, string, any) (bool, error)  { return false, nil }
-func (s *deviceRows) PutSetting(context.Context, string, any) error       { return nil }
+
 func (s *stuckPrefsStore) Setting(context.Context, string, any) (bool, error) {
 	return false, nil
 }
 func (s *stuckPrefsStore) PutSetting(context.Context, string, any) error { return nil }
 
-// gradingHub is a pusher with one directly-pushed device and an in-memory settings store, so the ln mode switch and the
-// held-push list persist like hub_settings. The pusher is built with no store (device registration needs no
-// database in tests); the settings store is attached before the ln-mode state loads.
-func gradingHub(t *testing.T) (*Hub, *fakeAPNs) {
-	t.Helper()
-	f := &fakeAPNs{gone: map[string]bool{}}
-	srv := httptest.NewServer(f)
-	t.Cleanup(srv.Close)
-	store := newGradingStore()
-	p := newPusher(t.TempDir(), nil, t.Logf)
-	t.Cleanup(p.sends.Wait) // before srv.Close (cleanups run last first): a post still on its way logs to this test
-	p.store = store
-	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	p.direct = apns.NewWithKey(apnsConfig{KeyID: "K", TeamID: "T", Topic: "app.example"}, key)
-	p.direct.Base = srv.URL
-	p.register(Device{DeviceID: "phone", Name: "phone", APNSToken: "tok-phone", Topic: "app.example"})
-	if err := p.setPrefs("phone", NotifyPrefs{Input: true, Done: DoneAlways}); err != nil {
-		t.Fatal(err)
-	}
-	h := &Hub{push: p}
-	h.push.quiesce = &h.quiesce
-	setGradingClock(h, time.Date(2026, 11, 14, 10, 0, 0, 0, time.UTC))
-	return h, f
-}
-
-// setGradingClock points the pusher's clock at a fixed time behind an atomic: the background refresh reads it while the
-// test moves it.
-func setGradingClock(h *Hub, at time.Time) {
-	var clock atomic.Int64
-	clock.Store(at.UnixNano())
-	h.push.now = func() time.Time { return time.Unix(0, clock.Load()).UTC() }
-	gradingClocks.Store(h.push, &clock)
-}
-
-var gradingClocks sync.Map // *Pusher → *atomic.Int64
+// *Pusher → *atomic.Int64
 
 // restartPusher is h's hub started again on store at h's moment: a new Pusher that reads h's clock and gets the store
 // only then, so its startup load (the grading switch, the held pushes, the delivered pushes) runs on the fixture's
@@ -220,30 +42,6 @@ func restartPusher(t *testing.T, h *Hub, store Store) *Pusher {
 	p.store = store
 	p.loadPushGradingState()
 	return p
-}
-
-// moveGradingClock sets the clock setGradingClock made.
-func moveGradingClock(h *Hub, at time.Time) {
-	c, _ := gradingClocks.Load(h.push)
-	c.(*atomic.Int64).Store(at.UnixNano())
-}
-
-// gradingAttempts counts APNs alert attempts (Live Activity pushes use a different type).
-func gradingAttempts(h *Hub) *int {
-	n := 0
-	h.push.traffic = func(key trafficKey, _ int64, _ time.Duration) {
-		if key.route == "apns" && key.action == "attempt" {
-			n++
-		}
-	}
-	return &n
-}
-
-func gradingNotification(level, key, title string) assistantwire.Notification {
-	return assistantwire.Notification{
-		ID: "ntf_" + randomHex(8), Kind: assistantwire.NotifyPush, Subtitle: "Persona",
-		Title: title, Body: "body of " + title, Level: level, RelatedKey: key,
-	}
 }
 
 // The briefing's notify_user and its finished push (NotifyDone, no level) pass grading; other pushes are held as before.
@@ -286,30 +84,6 @@ func TestPushGradingScheduledBriefingDelivery(t *testing.T) {
 			}
 		})
 	}
-}
-
-// disablePushGradingForTest explicitly turns push grading off for unit tests that exercise
-// non-graded push delivery (e.g. NotifyDone, P1 health reminders, or default-level POST /api/v1/notify)
-// on hubs with or without a backing store.
-func disablePushGradingForTest(t *testing.T, p *Pusher) {
-	t.Helper()
-	if p == nil {
-		return
-	}
-	if p.store != nil {
-		if err := p.setPushGrading(context.Background(), false); err != nil {
-			t.Fatal(err)
-		}
-		return
-	}
-	v := false
-	p.gradingMu.Lock()
-	p.gradingCached = &v
-	p.gradingExplicit = true
-	p.gradingCachedAt = p.now()
-	p.gradingVersion++
-	p.gradingMu.Unlock()
-	p.effectiveCache().invalidate()
 }
 
 // With the switch off every push goes out, whatever level it carries: existing behavior is unchanged.
@@ -665,27 +439,6 @@ func TestPushGradingDedupIsAtomic(t *testing.T) {
 	wg.Wait()
 	if p0.Load() != 16 || low.Load() != 0 {
 		t.Fatalf("%d P0 and %d P2 passed, want 16 and 0", p0.Load(), low.Load())
-	}
-}
-
-// Review fix: a background refresh that read the old value before a PUT does not undo the PUT.
-func TestPushGradingStaleRefreshDoesNotUndoSet(t *testing.T) {
-	h, _ := gradingHub(t)
-	p := h.push
-	p.gradingMu.Lock()
-	started := p.gradingVersion // a refresh starts and reads "off"
-	p.gradingRefreshing = true
-	p.gradingMu.Unlock()
-	if err := p.setPushGrading(context.Background(), true); err != nil {
-		t.Fatal(err)
-	}
-	st := p.store.(*gradingStore)
-	st.mu.Lock()
-	st.vals[gradingSwitchSettingKey] = []byte("false") // what the slow read saw
-	st.mu.Unlock()
-	p.refreshPushGrading(started)
-	if !p.pushGradingOn() {
-		t.Fatal("a stale refresh turned the switch back off")
 	}
 }
 

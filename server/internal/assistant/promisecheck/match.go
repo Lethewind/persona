@@ -22,7 +22,30 @@ var casualPromisePattern = lazyre.New(`(?:等会儿|稍后|回头|晚点|一会�
 // “我15点再看一下” and “15点我再看一下”; a day may precede the clock.
 var clockReviewPromisePattern = lazyre.New(`(?:我(?:会|再)?(?:今天|明天|今晚|后天)?(?:在)?[0-9零一二三四五六七八九十两]{1,3}点(?:半)?(?:左右)?[，, ]*再?|[0-9零一二三四五六七八九十两]{1,3}点(?:半)?(?:左右)?[，, ]*我(?:会|再))(?:看(?:一下|看)?|复查|查一次|检查|确认)[^。！？!?\n]*`) // i18n-ignore: matching source prose
 
-var reportedSpeechPattern = lazyre.New(`^[\s*#\-•]*(?:[0-9]+[.、][\s]*)?(?:用户|对方|别人|他人|他|她|他们|她们|原话|引用|示例|例子)[^。！？!?\n]{0,24}?(?:[：:]|说|表示|提到|问)`) // i18n-ignore: attribution markers in source prose
+// A clock deadline needs both a speaker and a concrete action, in either time order.
+const deliveryTime = `(?:最晚|在)?\s*(?:今天|今晚|明早|明天|后天)?(?:早上|上午|中午|下午|晚上)?\s*\b(?:[01]?\d|2[0-3])[:：][0-5]\d\s*` // i18n-ignore: clock deadlines
+const deliveryOwner = `我(?:们)?\s*`                                                                             // i18n-ignore: first-person commitments
+const deliveryModal = `(?:[会将来再]\s*)`                                                                          // i18n-ignore: future intent
+const deliveryVerb = `(?:接进|接入|上线|补齐|交付|修完|核查|复查|查一次|看一下|发出|提交|检查|确认)`                                         // i18n-ignore: delivery actions
+
+// A bare timestamp can be a history entry. Require a deadline or a future auxiliary.
+const byClock = deliveryTime + `前[，, ]*` // i18n-ignore: deadline suffix
+const atClock = deliveryTime + `[，, ]*`  // i18n-ignore: optional clause separator
+
+// Capture the speaker and clock so only auxiliaries before the action signal intent.
+var deliveryPromisePattern = lazyre.New(`(` +
+	deliveryOwner + deliveryModal + `?` + byClock + deliveryModal + `?|` +
+	byClock + deliveryOwner + deliveryModal + `?|` +
+	deliveryOwner + deliveryModal + atClock + deliveryModal + `?|` +
+	`(?:` + deliveryOwner + atClock + `|` + atClock + deliveryOwner + `)` + deliveryModal +
+	`)(?:把[^，,；;。！？!?\n不未已]{0,60})?` + deliveryVerb + `[^，,；;：:（(）)—。！？!?\n]*`) // i18n-ignore: promised delivery
+
+var deliveryResult = lazyre.New(`(?:已(?:经)?|未|不)(?:完成|` + deliveryVerb + `)|` + deliveryVerb + `(?:过了?|了)`) // i18n-ignore: completed or denied delivery
+
+// A standalone frequency separated by a comma belongs to the following action.
+var cadenceLead = lazyre.New(`(?:^|[，,；;])\s*(?:每天|每日|天天|每周|每星期|每小时|每月|定期)\s*[，,]\s*$`) // i18n-ignore: frequency prefix
+
+var reportedSpeechPattern = lazyre.New(`^[\s*#\-•]*(?:[0-9]+[.、][\s]*)?(?:用户|主管|对方|别人|他人|他|她|他们|她们|原话|引用|示例|例子)[^。！？!?\n]{0,24}?(?:[：:]|说|表示|提到|问|转述)`) // i18n-ignore: attribution markers in source prose
 
 // Time-prefixed owner updates and concrete later arrangements also commit to future work.
 var deferredPromisePattern = lazyre.New(`(?:白天|明早|之后)[，, ]*(?:(?:我把|我来)[^。！？!?\n]{0,120}(?:发给你|告诉你)[^。！？!?\n]*|(?:我)?再安排[^。！？!?\n]{1,120})`) // i18n-ignore: matching source prose
@@ -30,7 +53,8 @@ var deferredPromisePattern = lazyre.New(`(?:白天|明早|之后)[，, ]*(?:(?:�
 // A specific day/deadline plus a review verb. Today still needs a clock time.
 var timedReviewPromisePattern = lazyre.New(`(?:最晚)?(?:明天(?:早上|上午|中午|下午|晚上)?(?:[0-9零一二三四五六七八九十两]{1,3}点(?:半)?)?|今天(?:早上|上午|中午|下午|晚上)?[0-9零一二三四五六七八九十两]{1,3}点(?:半)?)[，, ]*我(?:会|再)(?:复查|查一次|看一下)[^。！？!?\n]*`) // i18n-ignore: matching source prose
 
-var conditionalPromisePattern = lazyre.New(`(?i)如果|假如|要是|倘若|万一|只要|除非|前提|若|\b(?:if|unless|provided)\b`) // i18n-ignore: conditional source prose
+// A deadline immediately followed by the submission verb is not a condition.
+var conditionalPromisePattern = lazyre.New(`(?i)如果|假如|要是|倘若|万一|只要|除非|前提(?:[^交]|$)|若|\b(?:if|unless|provided)\b`) // i18n-ignore: conditional source prose
 
 // Periods inside file names, versions and decimal numbers are data.
 var sentenceEnd = lazyre.New(`[。！!]|\.(?:\s|$)`) // i18n-ignore: sentence punctuation
@@ -48,7 +72,7 @@ func untrackedPromises(reply string) []string {
 			continue
 		}
 		line = promiseUnquoted(line)
-		if reportedSpeechPattern.MatchString(line) {
+		if reportedSpeechPattern.MatchString(line) || reportedPlan.MatchString(line) {
 			continue
 		}
 		for _, sentence := range sentenceEnd.Split(line, -1) {
@@ -57,40 +81,80 @@ func untrackedPromises(reply string) []string {
 			if conditionalPromisePattern.MatchString(lower) || strings.ContainsAny(sentence, "?？") || promiseNegated(lower) { // i18n-ignore: conditional/question punctuation in source prose
 				continue
 			}
-			match := promisePattern.FindString(sentence)
-			if (cadence(sentence) != "" || strings.Contains(sentence, "します")) && ownedFollowUp(sentence) { // i18n-ignore: Japanese affirmative
-				match = sentence
-			}
-			if match == "" {
-				match = casualPromisePattern.FindString(sentence)
-			}
-			if match == "" {
-				match = clockReviewPromisePattern.FindString(sentence)
-			}
-			if match == "" {
-				match = timedReviewPromisePattern.FindString(sentence)
-			}
-			if match == "" {
-				match = deferredPromisePattern.FindString(sentence)
-			}
-			if match != "" {
+			for _, match := range sentencePromises(sentence) {
+				if match == "" {
+					continue
+				}
 				// Preserve the deferred-promise negation/result-state guard for any pattern on the sentence.
 				for _, word := range []string{"不会发给你", "不发给你", "未发给你", "不会告诉你", "不告诉你", "未告诉你", "发给你了", "告诉你了", "安排好了"} { // i18n-ignore: source prose indicating no future commitment
-					if strings.Contains(sentence, word) {
+					if strings.Contains(match, word) {
 						match = ""
 						break
 					}
 				}
-			}
-			if match != "" {
 				key := strings.ToLower(strings.Join(strings.Fields(match), " "))
-				if !slices.Contains(found, key) {
+				if key != "" && !slices.Contains(found, key) {
 					found = append(found, key)
 				}
 			}
 		}
 	}
 	return found
+}
+
+// Keep adjacent reports and requests out of the delivery decision.
+// Check the remaining prose independently, including its own cadence clock.
+func sentencePromises(sentence string) []string {
+	var matches []string
+	start := 0
+	for _, span := range deliveryPromisePattern.FindAllStringSubmatchIndex(sentence, -1) {
+		before, match := sentence[start:span[0]], sentence[span[0]:span[1]]
+		start = span[1]
+		if split := strings.LastIndexAny(before, "，,；;"); split >= 0 { // i18n-ignore: clause punctuation
+			if lead := cadenceLead.FindStringIndex(before); lead != nil {
+				split = lead[0]
+			}
+			matches = append(matches, ordinaryPromise(before[:split]))
+			before = before[split:]
+		}
+		prefix := strings.TrimSpace(before)
+		if userChecklist.MatchString(prefix) || strings.HasSuffix(prefix, "帮") || strings.HasSuffix(prefix, "替") || deliveryResult.MatchString(match) { // i18n-ignore: delegated work
+			continue
+		}
+		if strings.HasSuffix(strings.TrimSpace(match), "了") && !strings.ContainsAny(sentence[span[2]:span[3]], "会将") { // i18n-ignore: completed verb and object
+			continue
+		}
+		clause := strings.TrimSpace(strings.TrimLeft(before, "，,；; ") + match)                   // i18n-ignore: clause punctuation
+		if (cadence(clause) != "" || strings.Contains(clause, "します")) && ownedFollowUp(clause) { // i18n-ignore: Japanese affirmative
+			match = clause
+		}
+		matches = append(matches, match)
+	}
+	tail := strings.TrimLeft(sentence[start:], "，,；; ") // i18n-ignore: clause punctuation
+	if tail != "" {
+		matches = append(matches, ordinaryPromise(tail))
+	}
+	return matches
+}
+
+func ordinaryPromise(sentence string) string {
+	match := promisePattern.FindString(sentence)
+	if (cadence(sentence) != "" || strings.Contains(sentence, "します")) && ownedFollowUp(sentence) { // i18n-ignore: Japanese affirmative
+		match = sentence
+	}
+	if match == "" {
+		match = casualPromisePattern.FindString(sentence)
+	}
+	if match == "" {
+		match = clockReviewPromisePattern.FindString(sentence)
+	}
+	if match == "" {
+		match = timedReviewPromisePattern.FindString(sentence)
+	}
+	if match == "" {
+		match = deferredPromisePattern.FindString(sentence)
+	}
+	return match
 }
 
 // promiseNegated rejects an explicit refusal of the follow-up itself without treating a later “but I won't merge”

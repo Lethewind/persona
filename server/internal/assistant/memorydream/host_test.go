@@ -26,9 +26,12 @@ import (
 // conversations, knowledge base, models or Inbox behind it, and every source blocked.
 type fakeHost struct {
 	*platformtest.FakeBase
-	binding Binding
-	store   platform.Store
-	allowKB bool
+	binding       Binding
+	store         platform.Store
+	allowKB       bool
+	rowSpace      string
+	rowSpaceKnown bool
+	idle          bool
 }
 
 var errNoFake = errors.New("memorydream test: not faked")
@@ -46,7 +49,9 @@ func (fakeHost) ConversationAvailable(context.Context, string, string) error { r
 
 func (fakeHost) ConversationIDAvailable(context.Context, string) error { return errNoFake }
 
-func (fakeHost) ConversationRowSpace(context.Context, proto.Session) (string, bool) { return "", false }
+func (h fakeHost) ConversationRowSpace(context.Context, proto.Session) (string, bool) {
+	return h.rowSpace, h.rowSpaceKnown
+}
 
 func (fakeHost) HasBotInboxItem(context.Context, ownerstyle.Target, []*kb.Chat, map[string]bool) bool {
 	return true
@@ -96,7 +101,12 @@ func (fakeHost) ReadNotedSpaces(context.Context, []string) (map[string]string, e
 
 func (fakeHost) SameMachine(a, b string) bool { return a == b }
 
-func (fakeHost) SessionBusy(context.Context, string, string) bool { return true }
+func (h fakeHost) SessionBusy(context.Context, string, string) bool {
+	if h.idle {
+		return false
+	}
+	return true
+}
 
 func (fakeHost) ShadowedAssistant(context.Context, string, string) bool { return true }
 

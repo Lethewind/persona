@@ -12,16 +12,8 @@ import (
 )
 
 func (s *Service) reviewerHiddenFor(machine string) map[string]bool {
-	var hidden map[string]bool
-	for k := range s.reviewerSessions() {
-		if k[0] == machine {
-			if hidden == nil {
-				hidden = map[string]bool{}
-			}
-			hidden[k[1]] = true
-		}
-	}
-	return hidden
+	rev, keys := s.sessionReviewComp().ReviewerKeys(context.Background())
+	return s.todos.indexCache.ReviewersForMachine(s.todos.gen.Load(), rev, machine, keys, s.withTodoIndexSnapshot)
 }
 
 // foldSeedMachine builds lightweight fold entries for another machine that has not yet entered foldMeta (for instance
@@ -46,75 +38,8 @@ func (s *Service) foldSeedMachine(machine string, opts ...inventoryOption) []fle
 	return fleetinventory.Entries(rows, s.reviewerHiddenFor(machine))
 }
 
-// updateCrossEdgesLocked updates crossParents[machine] and its reverse index crossChildren, returning the sets
-// of newly added and previously linked (detached) parent machines. Caller holds s.fleet.foldMu.
 func (s *Service) updateCrossEdgesLocked(machine string, nextParents map[string]bool) (added, detached []string) {
-	f := &s.fleet
-	old := f.crossParents[machine]
-	if len(old) > 0 {
-		for pm := range old {
-			if !nextParents[pm] {
-				detached = append(detached, pm)
-				if ch := f.crossChildren[pm]; ch != nil {
-					delete(ch, machine)
-					if len(ch) == 0 {
-						delete(f.crossChildren, pm)
-					}
-				}
-			}
-		}
-	}
-	if len(nextParents) == 0 {
-		delete(f.crossParents, machine)
-	} else {
-		if f.crossParents == nil {
-			f.crossParents = map[string]map[string]bool{}
-		}
-		if f.crossChildren == nil {
-			f.crossChildren = map[string]map[string]bool{}
-		}
-		cp := make(map[string]bool, len(nextParents))
-		for pm := range nextParents {
-			if !old[pm] {
-				added = append(added, pm)
-			}
-			cp[pm] = true
-			if f.crossChildren[pm] == nil {
-				f.crossChildren[pm] = map[string]bool{}
-			}
-			f.crossChildren[pm][machine] = true
-		}
-		f.crossParents[machine] = cp
-	}
-	return added, detached
-}
-
-// crossComponentLocked returns the connected component of cross-machine-linked machines reachable from seeds.
-// Caller holds s.fleet.foldMu.
-func (s *Service) crossComponentLocked(seeds ...string) map[string]bool {
-	f := &s.fleet
-	seen := make(map[string]bool, len(seeds))
-	queue := make([]string, 0, len(seeds))
-	add := func(m string) {
-		if m != "" && !seen[m] {
-			seen[m] = true
-			queue = append(queue, m)
-		}
-	}
-	for _, m := range seeds {
-		add(m)
-	}
-	for len(queue) > 0 {
-		cur := queue[0]
-		queue = queue[1:]
-		for pm := range f.crossParents[cur] {
-			add(pm)
-		}
-		for cm := range f.crossChildren[cur] {
-			add(cm)
-		}
-	}
-	return seen
+	return fleetinventory.UpdateCrossEdges(&s.fleet.crossParents, &s.fleet.crossChildren, machine, nextParents)
 }
 
 // dropRemovedFoldMachinesLocked removes machines confirmed absent from foldMeta/folds and returns
@@ -132,35 +57,7 @@ func (s *Service) dropRemovedFoldMachinesLocked() []string {
 		})
 	}
 	f := &s.fleet
-	var affected []string
-	for m := range f.foldMeta {
-		if keep(m) {
-			continue
-		}
-		delete(f.foldMeta, m)
-		delete(f.folds, m)
-		for pm := range f.crossParents[m] {
-			if ch := f.crossChildren[pm]; ch != nil {
-				delete(ch, m)
-				if len(ch) == 0 {
-					delete(f.crossChildren, pm)
-				}
-			}
-			affected = append(affected, pm)
-		}
-		delete(f.crossParents, m)
-		for cm := range f.crossChildren[m] {
-			if ps := f.crossParents[cm]; ps != nil {
-				delete(ps, m)
-				if len(ps) == 0 {
-					delete(f.crossParents, cm)
-				}
-			}
-			affected = append(affected, cm)
-		}
-		delete(f.crossChildren, m)
-	}
-	return affected
+	return fleetinventory.DropRemovedFoldMachines(keep, f.foldMeta, f.folds, f.crossParents, f.crossChildren)
 }
 
 // pruneRemovedFoldMachines drops any removed machine's cached cross-machine fold entries and republishes any
@@ -179,7 +76,7 @@ func (s *Service) pruneRemovedFoldMachines() {
 		s.fleet.foldMu.Unlock()
 		return
 	}
-	comp := s.crossComponentLocked(affected...)
+	comp := fleetinventory.CrossComponent(s.fleet.crossParents, s.fleet.crossChildren, affected...)
 	sub := make(map[string][]fleetinventory.Entry, len(comp))
 	for m := range comp {
 		if rows, ok := s.fleet.foldMeta[m]; ok {
@@ -333,7 +230,7 @@ func (s *Service) foldInventoryWithRetained(machine string, list []proto.Session
 	seeds = append(seeds, machine)
 	seeds = append(seeds, detachedParents...)
 	seeds = append(seeds, removedAffected...)
-	comp := s.crossComponentLocked(seeds...)
+	comp := fleetinventory.CrossComponent(s.fleet.crossParents, s.fleet.crossChildren, seeds...)
 
 	sub := make(map[string][]fleetinventory.Entry, len(comp))
 	for m := range comp {

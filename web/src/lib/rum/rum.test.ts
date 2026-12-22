@@ -6,12 +6,13 @@ import type { LongFrameEntry } from "./frames";
 import { FLUSH_MS } from "./sender";
 import type { SendReply, WebSpan } from "./sender";
 import { BISECT_RUNS } from "./sheet-bisect";
-import { NAME_WINDOW_MS, PROBE_MS, startRum, SWITCH_MAX_MS, TYPING_PAUSE_MS, type RumDeps } from "./rum";
+import { CLOCK_DRIFT_MS, NAME_WINDOW_MS, PROBE_MS, startRum, SWITCH_MAX_MS, TYPING_PAUSE_MS, type RumDeps } from "./rum";
 
 type HubMsg = Record<string, unknown>;
 
 function harness(opts: { ratio?: number; reply?: SendReply; build?: string; sdk?: boolean; sdkSpan?: RumDeps["sdkSpan"]; idle?: boolean; link?: RumDeps["link"]; status?: (url: string) => number } = {}) {
   let t = 1_000;
+  let slept = 0; // how far the wall clock got ahead of the page's
   let ids = 0;
   const timers: { at: number; id: number; fn: () => void }[] = [];
   let frames: ((at: number) => void)[] = [];
@@ -97,6 +98,7 @@ function harness(opts: { ratio?: number; reply?: SendReply; build?: string; sdk?
     href: () => location.href,
     now: () => t,
     timeOrigin: 1_700_000_000_000,
+    wall: () => 1_700_000_000_000 + t + slept,
     random: () => 0.5,
     frame: (fn) => frames.push(fn),
     setTimer,
@@ -124,6 +126,7 @@ function harness(opts: { ratio?: number; reply?: SendReply; build?: string; sdk?
     context: () => context?.() ?? null,
     longFrame: (e: LongFrameEntry) => longFrames?.([e]),
     now: () => t,
+    sleep: (ms: number) => (slept += ms),
     spans: () => sent.flat(),
     sentBatches: sent,
     press: async (target: Element) => {
@@ -236,6 +239,27 @@ describe("the page's operations", () => {
     const switches = h.spans().filter((s) => s.name === "chat.switch");
     expect(switches.map((s) => s.status)).toEqual(["cancelled", "ok"]);
     expect(switches[0]!.duration).toBeLessThan(SWITCH_MAX_MS);
+  });
+
+  it("place its spans by the wall clock once the computer slept, so the manager still takes them", async () => {
+    const el = page(`<aside data-sidebar-root><button aria-expanded="false" id="group">Group</button></aside><main><p id="text">Words</p></main>`);
+    const h = harness();
+    const expand = async () => {
+      await h.press(el("group"));
+      await h.advance(NAME_WINDOW_MS + 200);
+      await h.press(el("text"));
+      await h.advance(FLUSH_MS);
+      return h.spans().filter((s) => s.kind === "op").at(-1)!;
+    };
+    await h.advance(0);
+    const before = await expand();
+    expect(before.start).toBeGreaterThan(1_700_000_000_000 + h.now() - 60_000);
+    h.sleep(CLOCK_DRIFT_MS - 1); // the clocks drift a little: nothing moves
+    h.sleep(20 * 60_000 - (CLOCK_DRIFT_MS - 1)); // twenty minutes asleep, the page's clock still
+    const after = await expand();
+    expect(after).not.toBe(before);
+    expect(after.start).toBeGreaterThan(1_700_000_000_000 + 20 * 60_000 + h.now() - 60_000);
+    expect(after.start).toBeLessThan(1_700_000_000_000 + 20 * 60_000 + h.now());
   });
 
   it("name an input nothing else names by its region and action", async () => {
@@ -423,25 +447,50 @@ describe("the layout probe", () => {
     page(`<main><p>words</p></main>`);
     const addSheet = () => document.head.append(Object.assign(document.createElement("style"), { textContent: ".x { color: red }" }));
     addSheet();
-    const runs: { name: string; attrs: Record<string, string | number> }[] = [];
-    const h = harness({ idle: true, sdk: true, sdkSpan: (name, attrs) => runs.push({ name, attrs }) });
+    const all: { name: string; attrs: Record<string, string | number> }[] = [];
+    const runs = () => all.filter((r) => r.name === "layout.sheets");
+    const h = harness({ idle: true, sdk: true, sdkSpan: (name, attrs) => all.push({ name, attrs }) });
     await h.advance(PROBE_MS + FLUSH_MS);
-    expect(runs).toHaveLength(1);
-    expect(runs[0]).toMatchObject({ name: "layout.sheets", attrs: { run: 1, measured: 1, left: 0, "sheet.0.src": "other", "sheet.0.kind": "style" } });
-    expect(JSON.stringify(runs)).not.toContain("words");
+    expect(runs()).toHaveLength(1);
+    expect(runs()[0]).toMatchObject({ name: "layout.sheets", attrs: { run: 1, measured: 1, left: 0, "sheet.0.src": "other", "sheet.0.kind": "style" } });
+    expect(JSON.stringify(all)).not.toContain("words");
     await h.advance(PROBE_MS);
-    expect(runs).toHaveLength(1); // the same sheets: nothing to run again
+    expect(runs()).toHaveLength(1); // the same sheets: nothing to run again
     for (let i = 0; i < BISECT_RUNS + 2; i++) {
       addSheet();
       await h.advance(PROBE_MS);
     }
-    expect(runs.map((r) => r.attrs.run)).toEqual(Array.from({ length: BISECT_RUNS }, (_, i) => i + 1));
-    expect(runs.slice(1).every((r) => r.attrs.measured === 1)).toBe(true); // only the sheet new since the last run
+    expect(runs().map((r) => r.attrs.run)).toEqual(Array.from({ length: BISECT_RUNS }, (_, i) => i + 1));
+    expect(runs().slice(1).every((r) => r.attrs.measured === 1)).toBe(true); // only the sheet new since the last run
+    // no entry sheet on this page: no :has() rule run
+    expect(all.filter((r) => r.name === "layout.has_rules")).toEqual([]);
 
     const off: unknown[] = [];
     const without = harness({ idle: true, sdk: false, sdkSpan: (...a) => off.push(a) });
     await without.advance(2 * PROBE_MS + FLUSH_MS);
     expect(off).toEqual([]);
     document.head.innerHTML = "";
+  });
+
+  it("sends what else is on the page through the SDK, again only when something else adds to it", async () => {
+    page(`<main><p>words</p></main>`);
+    const all: { name: string; attrs: Record<string, string | number> }[] = [];
+    const pages = () => all.filter((r) => r.name === "layout.page").map((r) => r.attrs);
+    const h = harness({ idle: true, sdk: true, sdkSpan: (name, attrs) => all.push({ name, attrs }) });
+    await h.advance(PROBE_MS + FLUSH_MS);
+    expect(pages()).toHaveLength(1);
+    expect(pages()[0]).toMatchObject({ shadow_roots: 0, foreign_style_nodes: 0 });
+    for (const key of ["outside_root", "outside_root_unmanaged", "shadow_roots", "foreign_sheets", "foreign_style_nodes", "foreign_link_nodes", "elements"]) {
+      expect(typeof pages()[0][key], key).toBe("number");
+    }
+    await h.advance(PROBE_MS);
+    expect(pages()).toHaveLength(1);
+    const injected = document.createElement("div");
+    injected.attachShadow({ mode: "open" });
+    document.body.append(injected);
+    await h.advance(PROBE_MS);
+    expect(pages()).toHaveLength(2);
+    expect(pages()[1]).toMatchObject({ shadow_roots: 1 });
+    injected.remove();
   });
 });

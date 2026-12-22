@@ -120,16 +120,7 @@ func isLineResetHotkey(keys []string) bool {
 	return slices.Equal(n, []string{"C", "CTRL"}) || slices.Equal(n, []string{"CTRL", "U"})
 }
 
-// checkConfusableAppSpoof refuses Unicode-obfuscated app/window names that impersonate System Settings, macOS prompts,
-// password managers, Keychain, or terminals.
-func checkPasteTaint(where string, st *safetySessionState, targetApp, freshClip string, now time.Time) Verdict {
-	clip := st.clipboard
-	if freshClip != "" && !clip.isSensitive {
-		clip = analyzeClipboardContent(freshClip, "", "", now)
-	}
-	if !clip.observed || now.Sub(clip.updatedAt) > defaultSafetySessionTTL {
-		return Verdict{}
-	}
+func checkClipboardVerdict(where string, clip clipboardTaintState, targetApp string) Verdict {
 	// Sink A: Sensitive clipboard -> external app / browser / chat / mail (or unknown destination).
 	if clip.isSensitive && (isExternalSinkApp(targetApp) || targetApp == "") {
 		return Verdict{
@@ -153,6 +144,25 @@ func checkPasteTaint(where string, st *safetySessionState, targetApp, freshClip 
 				Rule: "input_guard_clipboard_destructive_cmd",
 				App:  targetApp,
 			}
+		}
+	}
+	return Verdict{}
+}
+
+func checkPasteTaint(where string, st *safetySessionState, targetApp, freshClip string, now time.Time) Verdict {
+	trackedActive := st.clipboard.observed && now.Sub(st.clipboard.updatedAt) <= defaultSafetySessionTTL
+	if trackedActive {
+		if v := checkClipboardVerdict(where, st.clipboard, targetApp); v.Why != "" {
+			return v
+		}
+	}
+	if freshClip != "" {
+		fresh := analyzeClipboardContent(freshClip, "", "", now)
+		if trackedActive && st.clipboard.taintSource == "untrusted_external" {
+			fresh.taintSource = "untrusted_external"
+		}
+		if v := checkClipboardVerdict(where, fresh, targetApp); v.Why != "" {
+			return v
 		}
 	}
 	return Verdict{}

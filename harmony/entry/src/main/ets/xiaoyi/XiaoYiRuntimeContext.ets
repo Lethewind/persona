@@ -30,7 +30,7 @@ export class XiaoYiRuntimeContext {
     return new HeadlessHubService(ctx);
   }
 
-  static formatError(error: Error): string {
+  static formatError(error: Error | HeadlessHubFailure): string {
     const code = error instanceof HeadlessHubFailure ? error.code : (error.message || 'xiaoyi_failed');
     const host = error instanceof HeadlessHubFailure ? error.host : '';
     const target = error instanceof HeadlessHubFailure ? error.target : '';
@@ -51,7 +51,8 @@ function fallbackErrorText(key: string): string {
     case 'xiaoyi_auth_expired': return 'The pairing has expired. Open Persona to pair again.';
     case 'xiaoyi_already_handled': return 'This request was already handled.';
     case 'xiaoyi_ssh_open_app': return 'This Hub connects over an SSH tunnel. Open Persona to run this action.';
-    case 'xiaoyi_unlock_required': return 'Unlock your phone before approving requests.';
+    case 'xiaoyi_unlock_required': return 'Unlock your phone to continue.';
+    case 'xiaoyi_ambiguous': return 'More than one match. Choose the one you want in Persona.';
     case 'xiaoyi_offline': return 'Cannot reach the Hub right now. Check your network connection.';
     case 'xiaoyi_machine_offline': return '{target} is offline. Check that your computer is awake and Persona Link is running.';
     case 'xiaoyi_machine_not_found': return 'Could not find a computer named {target}.';

@@ -632,6 +632,7 @@ export function SettingsV2Shell({ onToggleSidebar }: { onToggleSidebar: () => vo
       manager={manager}
       linkedManager={isCurrentRoute ? linkedManager : undefined}
       search={isCurrentRoute ? loc.search : ""}
+      revealAdvanced={modifiedOnly && (modifiedSet?.has(cat) ?? false)}
       phone={phone}
       integration={isCurrentRoute ? integration : undefined}
       integrationsSplit={isCurrentRoute ? integrationsSplit : false}

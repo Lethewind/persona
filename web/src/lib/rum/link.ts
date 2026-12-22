@@ -1,11 +1,13 @@
 // The page's link (docs/web/web.md "Telemetry"): what the browser says of its connection, and what happened on it, for
-// lib/rum/rum.ts. Its own spans, kind `net`, each in a trace of its own and sampled at the server's ratio:
+// lib/rum/rum.ts. Its own spans, kind `net`, each in a trace of its own; all of them, not sampled (they are few and
+// counted), unless the server said it takes none (#38414):
 //
 //  - net.change: the connection's type, effective type or Save-Data changed (navigator.connection's change event);
 //  - net.offline: from the browser's `offline` to its `online`;
 //  - ws.drop: from the app's socket going down (lib/store.ts onAppSocket) to its next hello, with the attempts it took,
-//    why it went (the server restarting, the browser offline, the page hidden, or other) and how long of it the page
-//    was hidden or offline;
+//    why it went (the server restarting, the browser offline, the page hidden, or other), the socket's close code, and
+//    how long of it the page was hidden, offline or frozen and the computer asleep (lib/rum/page-life.ts); a drop still
+//    open when the page goes away (pagehide) is sent then, `cancelled`;
 //  - http.retry: a request sent again after it failed (lib/api.ts resends a GET after a network failure or a 502, 503 or
 //    504, and lib/ops.ts a write with the same X-Persona-Op-Id), from its first try to its last answer, with its tries
 //    and the last status.
@@ -13,9 +15,10 @@
 // `snapshot()` is the connection now, which every operation and page view carries. Chrome and Edge have
 // navigator.connection (`type` only on Android); Safari and Firefox only navigator.onLine, so their spans say only
 // net.state. A span covers at most NET_MAX_MS, the end of a longer drop or offline stretch (the manager takes no span that
-// started more than ten minutes before it arrives); `down_ms` is its whole length. A drop or an offline stretch the page
-// closes during is not sent. Nothing here names a host, an address or a request's ids. Never throws.
+// started more than ten minutes before it arrives); `down_ms` is its whole length. An offline stretch the page closes
+// during is not sent. Nothing here names a host, an address or a request's ids. Never throws.
 
+import type { PageLife } from "./page-life";
 import type { WebSpan } from "./sender";
 import { newSpanId, newTraceId } from "./trace";
 
@@ -64,16 +67,17 @@ export interface LinkDeps {
   now(): number;
   /** A time from now() in Unix milliseconds. */
   epoch(t: number): number;
-  random(): number;
-  /** The share of traces sent; 0 while it is not known. */
-  ratio(): number;
+  /** Whether the server may take spans: false once it said it takes none. */
+  takes(): boolean;
+  /** When the page was hidden or frozen and the computer asleep (lib/rum/page-life.ts). */
+  life?: PageLife | null;
   emit(span: WebSpan): void;
   setTimer(fn: () => void, ms: number): unknown;
   clearTimer(t: unknown): void;
   /** An event worth a breadcrumb for error reports. */
   crumb?(name: string, status: string): void;
-  /** The app's socket: called with true at each hello, false when it went down. */
-  onAppSocket?(fn: (live: boolean) => void): () => void;
+  /** The app's socket: called with true at each hello, false (with the close event's code) when it went down. */
+  onAppSocket?(fn: (live: boolean, code?: number) => void): () => void;
   /** Whether the app's socket is live now. */
   socketLive?(): boolean;
   /** Called whenever the app's state changes (lib/store.ts subscribe). */
@@ -109,6 +113,7 @@ interface Drop extends Stretch {
   attempts: number;
   lastTry: number | undefined;
   restart: boolean;
+  code: number | undefined;
   offlineAtStart: boolean;
   hiddenAtStart: boolean;
 }
@@ -146,8 +151,7 @@ export function startLink(deps: LinkDeps): Link {
     } catch {
       // a breadcrumb is never worth an error
     }
-    const ratio = deps.ratio();
-    if (!(ratio > 0) || deps.random() >= ratio) return;
+    if (!deps.takes()) return;
     const whole = Math.max(0, end - start);
     const covered = Math.min(whole, NET_MAX_MS);
     deps.emit({
@@ -180,11 +184,15 @@ export function startLink(deps: LinkDeps): Link {
     s.hiddenSince = s.offlineSince = null;
   }
 
-  const lengths = (s: Stretch, at: number): Attrs => ({
-    hidden_ms: Math.round(Math.min(s.hidden, DAY_MS)),
-    offline_ms: Math.round(Math.min(s.offline, DAY_MS)),
-    down_ms: Math.round(Math.min(at - s.at, DAY_MS)),
-  });
+  const lengths = (s: Stretch, at: number): Attrs => {
+    const away = deps.life?.away(s.at, at);
+    return {
+      hidden_ms: Math.round(Math.min(s.hidden, DAY_MS)),
+      offline_ms: Math.round(Math.min(s.offline, DAY_MS)),
+      down_ms: Math.round(Math.min(at - s.at, DAY_MS)),
+      ...(away && { frozen_ms: away.frozen_ms, slept_ms: away.slept_ms }),
+    };
+  };
 
   // ── offline stretches ──────────────────────────────────
 
@@ -245,24 +253,33 @@ export function startLink(deps: LinkDeps): Link {
   let drop: Drop | null = null;
   if (deps.onAppSocket) {
     stops.push(
-      deps.onAppSocket((up) => {
+      deps.onAppSocket((up, code) => {
         if (stopped) return;
         const at = deps.now();
         if (up) {
           live = true;
-          const d = drop;
-          drop = null;
-          if (!d) return;
-          close(d, at);
-          const cause = d.restart ? "restart" : d.offlineAtStart || d.offline > 0 ? "offline" : d.hiddenAtStart ? "hidden" : "other";
-          send("ws.drop", d.at, at, "ok", { ...d.snapshot, attempts: Math.max(1, d.attempts), cause, ...lengths(d, at) });
+          endDrop("ok", at);
         } else if (live) {
           live = false;
           const s = open(at);
-          drop = { ...s, attempts: 0, lastTry: deps.link?.().nextTry, restart: Boolean(deps.link?.().restarting), offlineAtStart: s.offlineSince !== null, hiddenAtStart: s.hiddenSince !== null };
+          drop = { ...s, attempts: 0, lastTry: deps.link?.().nextTry, restart: Boolean(deps.link?.().restarting), code, offlineAtStart: s.offlineSince !== null, hiddenAtStart: s.hiddenSince !== null };
         }
       }),
     );
+  }
+  // a drop the page goes away during: sent now (lib/rum/rum.ts flushes the queue with keepalive on pagehide after this)
+  listen(win, "pagehide", () => endDrop("cancelled", deps.now()));
+
+  function endDrop(status: Status, at: number) {
+    const d = drop;
+    drop = null;
+    if (!d) return;
+    close(d, at);
+    const cause = d.restart ? "restart" : d.offlineAtStart || d.offline > 0 ? "offline" : d.hiddenAtStart ? "hidden" : "other";
+    const attrs: Attrs = { ...d.snapshot, attempts: Math.max(1, d.attempts), cause, ...lengths(d, at) };
+    // a close event's code (1000-4999); none when the app closed the socket itself
+    if (d.code !== undefined && Number.isInteger(d.code) && d.code >= 1000 && d.code <= 4999) attrs.close_code = d.code;
+    send("ws.drop", d.at, at, status, attrs);
   }
   if (deps.subscribe && deps.link) {
     const link = deps.link;

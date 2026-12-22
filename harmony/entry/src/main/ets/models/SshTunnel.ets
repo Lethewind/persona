@@ -102,7 +102,7 @@ export class SshTunnel {
   private dnsWaiters: Set<() => void> = new Set();
   private directRecheck: number = -1;
   private directCheck: (() => Promise<string>) | undefined;
-  private directRestore: (() => void) | undefined;
+  private directRestore: (() => boolean) | undefined;
   private directProbing: boolean = false;
 
   initialize(_context: common.UIAbilityContext): void { if (!this.vault) this.vault = new SshCredentialVault(); }
@@ -137,7 +137,7 @@ export class SshTunnel {
       this.phase = 'direct'; this.error = '';
     }
   }
-  watchDirect(check: () => Promise<string>, restore: () => void): void {
+  watchDirect(check: () => Promise<string>, restore: () => boolean): void {
     const lease = this.lease;
     if (this.configuration.routePolicy !== 'fallback' || !lease?.isCurrent()) return;
     this.directCheck = check;
@@ -158,18 +158,16 @@ export class SshTunnel {
     }
     return this.runDirectProbe(lease, check, restore);
   }
-  private async runDirectProbe(lease: SshProxyLease, check: () => Promise<string>, restore: () => void): Promise<boolean> {
+  private async runDirectProbe(lease: SshProxyLease, check: () => Promise<string>, restore: () => boolean): Promise<boolean> {
     if (!lease.isCurrent() || this.directProbing) return false;
     this.directProbing = true;
     let restored = false;
     try {
       await check();
-      if (lease.isCurrent()) {
-        restored = true;
-        restore();
-        return true;
-      }
-      return false;
+      // A path change can retire the result between check and restore. Keep
+      // polling the retained lease unless the controller accepted the switch.
+      restored = lease.isCurrent() && restore();
+      return restored;
     } catch (_) {
       return false;
     } finally {

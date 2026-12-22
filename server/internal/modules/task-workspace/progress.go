@@ -51,14 +51,14 @@ func progressAwayAfter(stored json.RawMessage) time.Duration {
 
 // parseProgressAway reads a proposed number of hours: 0 (off) or from half an hour to a day.
 func parseProgressAway(raw json.RawMessage) (float64, error) {
-	var hours float64
-	if err := json.Unmarshal(raw, &hours); err != nil || math.IsNaN(hours) {
+	var hours *float64
+	if err := json.Unmarshal(raw, &hours); err != nil || hours == nil || math.IsNaN(*hours) || math.IsInf(*hours, 0) {
 		return 0, errors.New("a number of hours: 0 (off), or 0.5 to 24")
 	}
-	if hours != 0 && (hours < 0.5 || hours > progressAwayMost) {
-		return 0, fmt.Errorf("%v hours: use 0 (off), or 0.5 to 24", hours)
+	if *hours != 0 && (*hours < 0.5 || *hours > progressAwayMost) {
+		return 0, fmt.Errorf("%v hours: use 0 (off), or 0.5 to 24", *hours)
 	}
-	return hours, nil
+	return *hours, nil
 }
 
 // progressAwaySetting is the setting as the core shows and changes it.

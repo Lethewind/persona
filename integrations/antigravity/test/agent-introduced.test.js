@@ -151,7 +151,8 @@ test("agy built-in subagents in assistant dir emit is_subagent+parent_session_id
   )`);
   const ins = db.prepare("INSERT INTO conversation_summaries VALUES (?,?,?,?,?,?,?,?,?,?,?)");
   ins.run(parentId, "CASCADE_RUN_STATUS_IDLE", 0, 0, 2, "Guide", asstUri, iso, "", 0, "");
-  ins.run(subImgId, "CASCADE_RUN_STATUS_IDLE", 0, 0, 2, "", asstUri, iso, parentId, 1, "image-generator");
+  // An idle summary can still carry a working flag after its native worker exits.
+  ins.run(subImgId, "CASCADE_RUN_STATUS_IDLE", 1, 0, 2, "", asstUri, iso, parentId, 1, "image-generator");
   ins.run(oldSubImgId, "CASCADE_RUN_STATUS_IDLE", 0, 0, 2, "", asstUri, oldIso, parentId, 1, "image-generator");
   ins.run(legacyAsstId, "CASCADE_RUN_STATUS_IDLE", 0, 0, 2, "Legacy chat", asstUri, oldIso, "", 0, "");
   ins.run(codingParentId, "CASCADE_RUN_STATUS_IDLE", 0, 0, 2, "Fix bug", repoUri, iso, "", 0, "");
@@ -168,15 +169,20 @@ test("agy built-in subagents in assistant dir emit is_subagent+parent_session_id
   db.close();
 
   const node = await startFakeNode(t);
+  const logsOut = [];
+  const assertNoStackOverflow = () => assert.doesNotMatch(logsOut.join("\n"), /Maximum call stack size exceeded/);
   const runtime = createAgyRuntime({
-    home, agyDir, socketPath: node.path, log: () => {},
+    home, agyDir, socketPath: node.path, log: (line) => logsOut.push(line),
     runtime: "agy2", launcher: "agy2", prefix: "agy2-", listDays: 7,
   });
   t.after(async () => { await runtime.stop(); });
   runtime.start();
   await node.ready;
   // 8 rows expected: oldSubImgId (30d old, not pinned) is pruned; legacyAsstId (30d old, pinned as assistant) stays.
-  await waitUntil("sessions published", () => (node.last("runtime.sessions")?.sessions?.length ?? 0) === 8);
+  await waitUntil("sessions published", () => {
+    assertNoStackOverflow();
+    return node.last("runtime.sessions")?.sessions?.length === 8;
+  });
 
   const liveById = Object.fromEntries(node.last("runtime.sessions").sessions.map((r) => [r.session_id, r]));
 
@@ -229,6 +235,7 @@ test("agy built-in subagents in assistant dir emit is_subagent+parent_session_id
     until: new Date(now.getTime() + 60_000).toISOString(),
     limit: 50,
   });
+  assertNoStackOverflow();
   const histById = Object.fromEntries(hist.rows.map((r) => [r.session_id, r]));
   assert.equal(histById["agy2-" + parentId]?.assistant, true);
   assert.equal(histById["agy2-" + legacyAsstId]?.assistant, true);

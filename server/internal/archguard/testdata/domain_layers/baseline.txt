@@ -156,7 +156,6 @@ internal/kb app-exported-record TreeError #13784 #13891 #13914 #14029 #14104 #14
 internal/kb app-exported-record TreeMove #13784 #13891 #13914 #14029 #14104 #14362 #14934
 internal/kb app-named-primitive 1
 internal/lark app-exported-record 2
-internal/larkgate app-exported-record 7
 internal/lcuconfirm app-named-primitive 1
 internal/link app-exported-record 18
 internal/link app-named-primitive 1
@@ -192,6 +191,7 @@ internal/netshape app-exported-record 1
 internal/netshape app-named-primitive 1
 internal/node app-exported-record 12
 internal/node app-named-primitive 6
+internal/node/larkgate app-exported-record 7
 internal/node/netdiag app-exported-record 2
 internal/node/workspace app-exported-record 1
 internal/node/workspace/gitops app-exported-record 11

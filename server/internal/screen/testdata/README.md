@@ -4,6 +4,7 @@
 `.txt` 是同一屏的纯文本。Claude Code 改界面时加一份新版本的，老版本的留着。
 
 - `claude-2.1.312-*`：本仓库在一个临时目录里起的 claude 上录的（路径换成了 `/private/tmp/project`）；`-suggestion-171` 是一轮结束后输入框里的灰色建议（`-suggestion-typed-171` 是在它上面打了字）。
+- `claude-2.1.353-plugin-ask-63.txt`: Claude Code's question about a plugin installed while the session was open, on the picker AskUserQuestion uses with no free-text field (#38023). Retyped from a phone screenshot of a 63-column pane; the screenshot does not show the version (2.1.353 was current), the other plugin's name is a placeholder and the conversation row above is made up.
 - `claude-2.1.337-held-message-120.txt`, `claude-2.1.337-held-message-cursor-deliver-120.txt`: Claude Code's "Held message from another session" (#25941), assembled from the 2.1.337 bundle's strings and its dialog layout (no live dialog was left to capture); the message is made up. Replace them with a real capture.
 - `claude-2.1.309-auto-mode-notice-120.txt`：auto mode 计费变更的提示框（「Enter to continue · Esc to cancel」，#2553）。当时的窗格已经被按掉，没能录下；照 2.1.309 二进制里的原文和 Claude 对话框的版式拼的，网关链接换成了 example.com。录到真屏后替换。
 - `claude-2.1.318-help-*-120`：本仓库在一个临时目录（`/tmp/project`）里起的 claude 2.1.318 上录的：一条会折行的消息（或带输出的 `/effort medium`）之后打开 `/help`（#4159）。

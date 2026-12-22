@@ -199,19 +199,26 @@ const AGY_LAZY_TOOLS = agyMajor * 1e6 + agyMinor * 1e3 + agyPatch >= 1005026;
 const receipt = process.argv[2] === "--receipt" ? process.argv[3] : undefined;
 // Pin this launch's inode before discovery. A later resume can unlink and reuse the
 // name without receiving this proxy's late list replies or exit notification.
-let receiptFd;
+let receiptFd, receiptPoll;
 if (receipt) {
-  // Neither step is caught. When the receipt is missing, or goes before the watch begins, agy started this proxy for a
-  // load the companion already gave up on after its ACP timeout, and removed the receipt. agy would reuse such a proxy
-  // for every later preload of the session, and none could be confirmed (#34063). The throw ends this process before
-  // its server starts, as a retired proxy ends, and agy starts a fresh one on the next preload.
+  // A missing receipt means the companion already gave up on this load. Fail before starting the server so agy
+  // cannot cache a proxy that will never confirm discovery (#34063).
   const path = isAbsolute(receipt) ? receipt : join(process.env.PERSONA_AGY_RECEIPT_DIR, receipt);
   receiptFd = openSync(path, constants.O_WRONLY | constants.O_APPEND | constants.O_NOFOLLOW);
   // agy reuses live proxies with identical configurations. Retire this one on
   // invalidation so the next preload performs discovery again.
-  watch(path, () => {
+  const retireIfUnlinked = () => {
     if (!fstatSync(receiptFd).nlink) shutdown();
-  }).on("error", () => shutdown());
+  };
+  try {
+    watch(path, retireIfUnlinked).on("error", () => shutdown());
+  } catch (err) {
+    if (!["EMFILE", "ENFILE", "ENOSPC"].includes(err.code)) throw err;
+    if (!fstatSync(receiptFd).nlink) throw err;
+    // Watch capacity is shared across processes. The open inode can still confirm discovery and detect retirement.
+    process.stderr.write(`persona mcp proxy: receipt watch capacity exhausted (${err.code})\n`);
+    receiptPoll = setInterval(retireIfUnlinked, 250).unref();
+  }
 }
 const offset = receipt ? 4 : 2;
 const AGENT_MODE = process.argv[offset] === "--agent";
@@ -235,6 +242,7 @@ let killTimer;
 function shutdown(signal = "SIGTERM", code = 0) {
   if (closing) return;
   closing = true;
+  clearInterval(receiptPoll);
   exitCode = code;
   process.stdin.pause();
   child.stdin.end();

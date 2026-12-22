@@ -98,7 +98,7 @@ func MatchesHost(saved, configured string) bool {
 // credential or device-code form follow a redirect across origins.
 func CheckRedirect(req *http.Request, via []*http.Request) error {
 	// A 307 or 308 must never repeat a write, even on the same origin.
-	if len(via) >= 10 || via[0].Method == http.MethodPost {
+	if len(via) >= 10 || via[0].Method == http.MethodPost || (req.Method != http.MethodGet && req.Method != http.MethodHead) {
 		return http.ErrUseLastResponse
 	}
 	first := via[0]

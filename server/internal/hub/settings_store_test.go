@@ -10,14 +10,13 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 )
 
-// sharedStore is what a test hands both the hub and the assistant it runs in-process: the hub's store and the
-// assistant's in one (as the database they share).
+// sharedStore models the database shared by a test hub and its in-process assistant.
 type sharedStore interface {
 	Store
 	assistant.Store
 }
 
-// settingsStore keeps settings in memory like the settings table.
+// settingsStore keeps settings in memory and returns empty task lists for snapshots.
 type settingsStore struct {
 	sharedStore
 	mu   sync.Mutex
@@ -59,3 +58,4 @@ func (s *settingsStore) ListAllTodoSpaces(context.Context) ([]db.TodoSpaceRow, e
 func (s *settingsStore) ListAllTodoAgents(context.Context) ([]db.TodoAgentRow, error) {
 	return nil, nil
 }
+func (s *settingsStore) TaskPlans(context.Context, string) ([]db.TaskPlanRow, error) { return nil, nil }

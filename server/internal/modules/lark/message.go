@@ -155,7 +155,14 @@ func (s core) feishuMessage(ev botcard.MessageEvent, st FeishuStatus, action str
 		if cmd == "/new" || cmd == "/新对话" { // i18n-ignore: command alias typed by the user
 			// The first message explicitly starts a conversation, even when replying to an old card.
 			// Keep the reply metadata for quoted context, but do not answer or route by that card.
-			target = botTarget{Kind: targetPersona}
+			_, original, _ := parseBotCommand(botcard.ParseContent(msg.MessageType, msg.Content, msg.Mentions).Text)
+			_, task := newTaskWords(original)
+			target = botTarget{Kind: targetPersona, Task: task}
+			if task {
+				target.TaskText = content.Text
+				// An independent task does not inherit an implicit quote from an older card.
+				ev.Message.RootID, ev.Message.ParentID = "", ""
+			}
 		}
 	}
 	if target.Kind == "" {
@@ -346,6 +353,9 @@ func (s core) sendResolved(ctx context.Context, ev *botcard.MessageEvent, conten
 		}
 	}
 	if err := s.retryInbound(ctx, "start_run", botcard.IsInboundNotDelivered, func() error {
+		if t.Task {
+			t.TaskText = in.Text
+		}
 		return s.h.StartRun(ctx, rt, t, msg.MessageID, text, images, botProbe(in.Text, in), reaction, ext, start)
 	}); err != nil {
 		return err

@@ -157,6 +157,8 @@ export interface PanelState {
   busy?: string;
   /** A warning line on top of the list (a pending switch's consequence). */
   note?: string;
+  /** A plain line on top of the list that stops no pick (a model waiting for the turn to end, #38181). */
+  hint?: string;
   /** The choice is for an Agent that hasn't started yet (New Agent): no Recommended group, as Cindy's new task has none;
    *  the model picked stays in its provider's group. */
   starting?: boolean;
@@ -438,6 +440,23 @@ function chosenLevel(provider: PanelProvider, levels: PanelModel[], state: Pick<
   return picked && !picked.unavailable ? picked : defaultLevel(levels);
 }
 
+/** The setup that waits on the provider that runs (a model picked while the Agent works, #38181). A switch to another
+ *  provider is drawn on its own. */
+function waitingOn(p: PanelProvider, state: Pick<PanelState, "current" | "pending">): PanelConfig | undefined {
+  const w = state.pending;
+  return w && w.provider === p.id && state.current?.provider === p.id ? w : undefined;
+}
+
+/** The level of `row` that waits (the effort column's clock): a folded row's level whose own ID waits, or the effort
+ *  picked with the model that waits. */
+export function waitingLevel(row: Pick<PanelRow, "provider" | "model"> | undefined, state: Pick<PanelState, "current" | "pending">): string | undefined {
+  const w = row && waitingOn(row.provider, state);
+  if (!row || !w) return undefined;
+  const level = row.model.variants?.levels.find((l) => isCurrentModel(l, w.model));
+  if (level) return level.effort;
+  return isCurrentModel(row.model, w.model) ? w.effort || undefined : undefined;
+}
+
 /** A provider's model rows (the search applied): one row per model, a model's levels folded into one (#12315). A
  *  folded row's pick sends its level's own ID and no effort beside it (the ID is the level, as an Agent's pick of one
  *  already does, lib/session-panel.ts pickPlan); the model that runs now keeps what runs. */
@@ -446,7 +465,9 @@ function modelRows(p: PanelProvider, models: PanelModel[], state: PanelState, ov
     if (levels.length === 1) {
       const m = levels[0];
       const override = overrides[overrideKey(p.id, m.id)];
-      return { key: `model:${p.id}\n${m.id}`, kind: "model" as const, provider: p, model: m, setup: rowSetup(p, m, state, override), current: runsNow(p, m, state.current), customized: Boolean(override) };
+      const current = runsNow(p, m, state.current);
+      const waits = !current && isCurrentModel(m, waitingOn(p, state)?.model);
+      return { key: `model:${p.id}\n${m.id}`, kind: "model" as const, provider: p, model: m, setup: rowSetup(p, m, state, override), current, customized: Boolean(override), ...(waits ? { waiting: true } : {}) };
     }
     const base = variantBase(levels[0])!;
     const override = overrides[overrideKey(p.id, base)];
@@ -454,7 +475,8 @@ function modelRows(p: PanelProvider, models: PanelModel[], state: PanelState, ov
     const model = foldVariants(levels, chosen);
     const current = levels.some((m) => runsNow(p, m, state.current));
     const setup = rowSetup(p, { ...chosen, efforts: [] }, state, override);
-    return { key: `model:${p.id}\n${base}`, kind: "model" as const, provider: p, model, setup, current, customized: Boolean(override) };
+    const waits = !current && levels.some((m) => isCurrentModel(m, waitingOn(p, state)?.model));
+    return { key: `model:${p.id}\n${base}`, kind: "model" as const, provider: p, model, setup, current, customized: Boolean(override), ...(waits ? { waiting: true } : {}) };
   });
 }
 
@@ -496,6 +518,9 @@ export interface PanelRow {
   starredUid?: string;
   /** It runs now: the selected fill. */
   current: boolean;
+  /** It waits to run: the setup picked while the Agent works, on the provider that runs (#38181). A clock beside it; the
+   *  row that runs keeps its tick. */
+  waiting?: boolean;
   /** A model row with an override of its own. */
   customized: boolean;
   /** A preset row's preset (its name is the row's name). */

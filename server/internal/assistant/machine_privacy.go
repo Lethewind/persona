@@ -16,10 +16,6 @@ func (s *Service) sameMachine(a, b string) bool {
 	return a == b
 }
 
-func (s *Service) beginAssistantStart(machine string) func() {
-	return s.beginAssistantStartSpace(machine, "", "")
-}
-
 func (s *Service) beginAssistantStartSpace(machine, space, sessionID string) func() {
 	if s.devs != nil {
 		machine = s.devs.Canonical(machine)
@@ -60,7 +56,7 @@ func (s *Service) assistantCaller(ctx context.Context, machine, session string) 
 	cfg := s.settings(ctx)
 	allowed := s.sameMachine(machine, cfg.MachineID) ||
 		s.sameMachine(machine, s.hello(ctx).Models.InboxAgentMachine) ||
-		s.assistantStarting(machine)
+		s.startingAssistants.Active(s.canonical(machine))
 	startedHere := s.startedAssistantOn(ctx, machine, session)
 	if startedHere {
 		allowed = true

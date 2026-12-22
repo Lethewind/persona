@@ -9,8 +9,9 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-func TestDeliveryGateNeedsOwnerEvenWithoutDecisionClass(t *testing.T) {
+func TestDeliveryGateAllowedWithoutDecisionInPersonAndBlockedWithRedlines(t *testing.T) {
 	caller := EvaluateCaller(NewCallerContext(settings.OrchestrationAutonomous, "srv", "main").WithRoles(true, false, false, false))
+	guided := EvaluateCaller(NewCallerContext(settings.OrchestrationGuided, "srv", "main").WithRoles(true, false, false, false))
 	for _, key := range []string{"assistant.delivery_gate", "assistant.done_needs_delivery", " ASSISTANT.DELIVERY_GATE "} {
 		for _, action := range []string{"get", "list", "set", "restore", "reset", ""} {
 			item := fmt.Sprintf(`{"key":%q,"action":%q}`, key, action)
@@ -21,9 +22,17 @@ func TestDeliveryGateNeedsOwnerEvenWithoutDecisionClass(t *testing.T) {
 					"hub":      EvaluateHubCard(caller, card, false, privacy(false)),
 					"agent":    EvaluateAgentCard(caller, card, false, privacy(false)),
 				} {
-					if want := action == "get" || action == "list"; decision.Allowed() != want {
-						t.Errorf("%s %s: allowed=%t (%s), want %t", gate, payload, decision.Allowed(), decision.Reason(), want)
+					if !decision.Allowed() {
+						t.Errorf("%s %s: allowed=%t (%s), want true", gate, payload, decision.Allowed(), decision.Reason())
 					}
+				}
+				inPerson := card
+				inPerson.DecisionClass = proto.DecisionInPerson
+				if decision := EvaluatePreparedCard(caller, inPerson, privacy(false), defaultRoutineCommandRisk); decision.Allowed() || decision.Reason() != "physical_secret_or_form" {
+					t.Errorf("in-person %s: allowed=%t (%s), want physical_secret_or_form", payload, decision.Allowed(), decision.Reason())
+				}
+				if decision := EvaluatePreparedCard(guided, card, unasked(t), defaultRoutineCommandRisk); decision.Allowed() {
+					t.Errorf("guided %s: unexpectedly allowed (%s)", payload, decision.Reason())
 				}
 			}
 		}

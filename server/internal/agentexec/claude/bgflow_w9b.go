@@ -147,10 +147,19 @@ type BgHost interface {
 // a message is never typed into that list.
 type BgFlow struct {
 	h BgHost
+	// appSpare: the session is one the desktop app owns, so the app's own warm claude for it counts as its claude
+	// (ForDesktopSession).
+	appSpare bool
 }
 
 // NewBgFlow builds the orchestrator over a node host adapter.
 func NewBgFlow(h BgHost) *BgFlow { return &BgFlow{h: h} }
+
+// ForDesktopSession is the flow for a session the desktop app owns (its index or Persona's launcher names it). The app
+// warms the claude of a session nothing has been typed in yet and keeps it marked spare until its first turn (#37657):
+// for such a session OutsideClaude also finds that claude, so the app's send path can reach its inbox. Listing
+// (OutsideSource) is unchanged, so unrelated warm spares stay off the list.
+func (f *BgFlow) ForDesktopSession() *BgFlow { return &BgFlow{h: f.h, appSpare: true} }
 
 // BgProc is the execution-package view of a live Claude process that runs
 // outside Persona's panes. It is built by the node adapter from its process

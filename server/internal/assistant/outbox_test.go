@@ -134,6 +134,9 @@ func TestTheOutboxToAnOlderHub(t *testing.T) {
 	b := startOutboxManager(t, h, out)
 	waitForCondition(t, 5*time.Second, "the manager to start", func() bool { return b.service() != nil })
 	s := b.service()
+	s.notifs.mu.Lock()
+	s.notifs.items = []assistantwire.NotificationRecord{{ID: "ntf_1", Title: "Queued notice", Held: true, HeldReason: "quiet"}}
+	s.notifs.mu.Unlock()
 	ix := proto.Interaction{ID: "ix_question", CreatedAt: time.Now(), ContextView: []byte(`{"fallback":"One region"}`)}
 	s.fleet.mu.Lock()
 	s.ixMapLocked()[ix.ID] = &pending{ix: ix}
@@ -153,6 +156,11 @@ func TestTheOutboxToAnOlderHub(t *testing.T) {
 	h.up.Store(true)
 	h.waitFor(t, []string{"reply ntf_1", "broadcast assistant_feed"})
 	waitForCondition(t, 5*time.Second, "the legacy hub to drain the outbox", func() bool { return out.len() == 0 })
+	s.notifs.mu.Lock()
+	defer s.notifs.mu.Unlock()
+	if len(s.notifs.items) != 1 || !s.notifs.items[0].Held || s.notifs.items[0].HeldReason != "quiet" {
+		t.Fatalf("bare acknowledgment changed the ledger: %+v", s.notifs.items)
+	}
 }
 
 func TestTheOutboxDropsStaleItemsAndRetries(t *testing.T) {

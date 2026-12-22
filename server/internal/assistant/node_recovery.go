@@ -95,6 +95,9 @@ func (s *Service) noteNodeOnline(machine string, now time.Time) {
 }
 
 func (s *Service) noteNodeOffline(machine string, now time.Time) {
+	if s.writerLease.InPlannedHandover() {
+		return
+	}
 	id := s.canonical(machine)
 	if id == "" {
 		return

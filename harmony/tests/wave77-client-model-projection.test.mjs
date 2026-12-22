@@ -1202,7 +1202,7 @@ test('P2-R9-01: PhoneBackgroundActivity.readTasks uses fenced ClientModel.refres
       todos: () => todosP,
       call: async () => ({ items: [], older_cursor: '' })
     };
-    m1.repo = () => repo;
+    m1.repository = repo;
     m1.mainActivityRow = () => convRow;
     m1.readActivityTranscript = (_row, publish) => ({
       open: async () => {
@@ -1256,7 +1256,7 @@ test('P2-R9-01: PhoneBackgroundActivity.readTasks uses fenced ClientModel.refres
       { id: 'r3', role: 'user', kind: 'tool_result', tool_use_id: 'tu-p2', text: '{"plan_id":"p2","state":"done"}' }
     ];
     let emitTranscript;
-    m2.repo = () => ({
+    Object.assign(m2.repository, {
       todos: async () => [makeOpenTodo('t-p2', 'p2', 'conversation-42')],
       call: async () => ({ items: [], older_cursor: '' })
     });
@@ -1288,7 +1288,7 @@ test('P2-R9-01: PhoneBackgroundActivity.readTasks uses fenced ClientModel.refres
   try {
     let resolveStale;
     let callIdx = 0;
-    m3.repo = () => ({
+    Object.assign(m3.repository, {
       todos: () => {
         callIdx++;
         if (callIdx === 1) return new Promise((r) => { resolveStale = r; });
@@ -1355,7 +1355,7 @@ test('P2-R10-01: listResources(todo) shares todoRead.change fence with refreshTo
 
     let resolveGetA;
     let calls = 0;
-    m1.repo = () => ({
+    Object.assign(m1.repository, {
       todos: () => {
         calls++;
         if (calls === 1) return new Promise((r) => { resolveGetA = r; });
@@ -1408,7 +1408,7 @@ test('P2-R10-01: listResources(todo) shares todoRead.change fence with refreshTo
 
     let resolveGetA;
     let calls = 0;
-    m2.repo = () => ({
+    Object.assign(m2.repository, {
       todos: () => {
         calls++;
         if (calls === 1) return new Promise((r) => { resolveGetA = r; });
@@ -1470,7 +1470,7 @@ test('P2-R11-01: deleteResource(todo) bumps todoRead.change so post-delete refre
     let resolvePreDelete;
     let todosCalls = 0;
     let removed = false;
-    model.repo = () => ({
+    Object.assign(model.repository, {
       remove: async (row) => {
         assert.equal(row.id, 't-p1');
         removed = true;
@@ -1550,7 +1550,7 @@ test('P2-R12-01: concurrent WS todo invalidation keeps resourceRows atomically s
 
     let resolveGet1;
     let todosCalls = 0;
-    m1.repo = () => ({
+    Object.assign(m1.repository, {
       remove: async () => {},
       todos: () => {
         todosCalls++;
@@ -1593,7 +1593,7 @@ test('P2-R12-01: concurrent WS todo invalidation keeps resourceRows atomically s
     const knowledgeK1 = ResourceRow.from({ id: 'k-1', manager: 'mgr-a', title: 'Doc 1' }, 'knowledge');
     knowledgeK1.manager = 'mgr-a';
     let resolveTodo;
-    m2.repo = () => ({
+    Object.assign(m2.repository, {
       todos: () => new Promise((r) => { resolveTodo = r; }),
       knowledge: async () => [knowledgeK1]
     });
@@ -1632,7 +1632,7 @@ test('P2-R13-01 & P2-R13-02: searchKnowledge busy handoff and originListSeq muta
   try {
     let resolveList;
     const kRow = makeRow('k-search', 'knowledge', { title: 'Found' });
-    ma.repo = () => ({
+    Object.assign(ma.repository, {
       todos: () => new Promise((r) => { resolveList = r; }),
       knowledge: async () => [kRow]
     });
@@ -1655,7 +1655,7 @@ test('P2-R13-01 & P2-R13-02: searchKnowledge busy handoff and originListSeq muta
     let resolveList;
     let resolveSearch;
     const kRow = makeRow('k-late', 'knowledge', { title: 'Late' });
-    mb.repo = () => ({
+    Object.assign(mb.repository, {
       todos: () => new Promise((r) => { resolveList = r; }),
       knowledge: () => new Promise((r) => { resolveSearch = r; })
     });
@@ -1676,7 +1676,7 @@ test('P2-R13-01 & P2-R13-02: searchKnowledge busy handoff and originListSeq muta
   const mc = createModel('hub-1', 'mgr-a', async () => ({}));
   try {
     let resolveList;
-    mc.repo = () => ({
+    Object.assign(mc.repository, {
       todos: () => new Promise((r) => { resolveList = r; }),
       knowledge: async () => { throw new Error('search_boom'); }
     });
@@ -1695,7 +1695,7 @@ test('P2-R13-01 & P2-R13-02: searchKnowledge busy handoff and originListSeq muta
   const md = createModel('hub-1', 'mgr-a', async () => ({}));
   try {
     md.busy = true;
-    md.repo = () => ({ knowledge: async () => [] });
+    Object.assign(md.repository, { knowledge: async () => [] });
     await md.searchKnowledge('q');
     assert.equal(md.busy, true, 'P2-R13-01(D): unrelated busy must stay true');
   } finally {
@@ -1733,7 +1733,7 @@ test('P2-R13-01 & P2-R13-02: searchKnowledge busy handoff and originListSeq muta
     page.reprojectTranscript(planRound, false);
 
     let resolveRemove;
-    mDel.repo = () => ({
+    Object.assign(mDel.repository, {
       remove: () => new Promise((r) => { resolveRemove = r; }),
       knowledge: async () => [k1],
       todos: async () => []
@@ -1763,7 +1763,7 @@ test('P2-R13-01 & P2-R13-02: searchKnowledge busy handoff and originListSeq muta
     mPut.todos = [todoP1];
     mPut.resourceRows = [todoP1];
     let resolveSave;
-    mPut.repo = () => ({
+    Object.assign(mPut.repository, {
       save: () => new Promise((r) => { resolveSave = r; }),
       inbox: async () => [in1],
       todos: async () => [todoUpdated]
@@ -1793,7 +1793,7 @@ test('P2-R14-01 & P2-R14-02: reset releases resourceListBusy and superseded muta
   const mReset = createModel('hub-1', 'mgr-a', async () => ({}));
   try {
     let resolveList;
-    mReset.repo = () => ({ todos: () => new Promise((r) => { resolveList = r; }) });
+    Object.assign(mReset.repository, { todos: () => new Promise((r) => { resolveList = r; }) });
     const listTask = mReset.listResources('todo');
     assert.equal(mReset.busy, true);
     mReset.useDemo();
@@ -1824,7 +1824,7 @@ test('P2-R14-01 & P2-R14-02: reset releases resourceListBusy and superseded muta
     mDelErr.resourceRows = [todoP1];
     let resolveRemove;
     let todosCalls = 0;
-    mDelErr.repo = () => ({
+    Object.assign(mDelErr.repository, {
       remove: () => new Promise((r) => { resolveRemove = r; }),
       knowledge: async () => [k1],
       todos: async () => {
@@ -1857,7 +1857,7 @@ test('P2-R14-01 & P2-R14-02: reset releases resourceListBusy and superseded muta
     mPutErr.todos = [todoP1];
     mPutErr.resourceRows = [todoP1];
     let resolveSave;
-    mPutErr.repo = () => ({
+    Object.assign(mPutErr.repository, {
       save: () => new Promise((r) => { resolveSave = r; }),
       inbox: async () => [in1],
       todos: async () => { throw new Error('transient_todos_err'); }
@@ -1888,7 +1888,7 @@ test('P2-R15-01: unified post-mutation reconciliation covers same-kind races, se
     mBefore.knowledge = [k1];
     let resolveRemove;
     let deleted = false;
-    mBefore.repo = () => ({
+    Object.assign(mBefore.repository, {
       remove: () => new Promise((r) => { resolveRemove = () => { deleted = true; r(undefined); }; }),
       knowledge: async () => (deleted ? [] : [k1])
     });
@@ -1911,7 +1911,7 @@ test('P2-R15-01: unified post-mutation reconciliation covers same-kind races, se
     let resolveRemove;
     let resolveStaleGet;
     let getCalls = 0;
-    mAfter.repo = () => ({
+    Object.assign(mAfter.repository, {
       remove: () => new Promise((r) => { resolveRemove = r; }),
       knowledge: () => {
         getCalls++;
@@ -1940,7 +1940,7 @@ test('P2-R15-01: unified post-mutation reconciliation covers same-kind races, se
     mInboxPut.resourceRows = [oldIn];
     let resolveSave;
     let saved = false;
-    mInboxPut.repo = () => ({
+    Object.assign(mInboxPut.repository, {
       save: () => new Promise((r) => { resolveSave = () => { saved = true; r(undefined); }; }),
       inbox: async () => (saved ? [newIn] : [oldIn])
     });
@@ -1961,7 +1961,7 @@ test('P2-R15-01: unified post-mutation reconciliation covers same-kind races, se
     mKnowPut.resourceRows = [oldK];
     let resolveSave;
     let saved = false;
-    mKnowPut.repo = () => ({
+    Object.assign(mKnowPut.repository, {
       saveKnowledge: () => new Promise((r) => { resolveSave = () => { saved = true; r(undefined); }; }),
       knowledge: async () => (saved ? [newK] : [oldK])
     });
@@ -1981,7 +1981,7 @@ test('P2-R15-01: unified post-mutation reconciliation covers same-kind races, se
     const seenQueries = [];
     let resolveRemove;
     let deleted = false;
-    mSearch.repo = () => ({
+    Object.assign(mSearch.repository, {
       remove: () => new Promise((r) => { resolveRemove = () => { deleted = true; r(undefined); }; }),
       knowledge: async (_kind, query) => {
         seenQueries.push(query);
@@ -2006,7 +2006,7 @@ test('P2-R15-01: unified post-mutation reconciliation covers same-kind races, se
     const in1 = makeRow('in-1', 'inbox', { title: 'Inbox 1' });
     let resolveRemove;
     let knowCalls = 0;
-    mCross.repo = () => ({
+    Object.assign(mCross.repository, {
       remove: () => new Promise((r) => { resolveRemove = r; }),
       inbox: async () => [in1],
       knowledge: async () => { knowCalls++; return []; }
@@ -2026,7 +2026,7 @@ test('P2-R15-01: unified post-mutation reconciliation covers same-kind races, se
   try {
     const k1 = makeRow('k-1', 'knowledge', { title: 'Doc 1' });
     let knowCalls = 0;
-    mErrKnow.repo = () => ({
+    Object.assign(mErrKnow.repository, {
       remove: async () => {},
       knowledge: async () => { knowCalls++; throw new Error('know_get_down'); }
     });
@@ -2039,7 +2039,7 @@ test('P2-R15-01: unified post-mutation reconciliation covers same-kind races, se
   try {
     const in1 = makeRow('in-1', 'inbox', { title: 'Inbox 1' });
     let inboxCalls = 0;
-    mErrInbox.repo = () => ({
+    Object.assign(mErrInbox.repository, {
       save: async () => {},
       inbox: async () => { inboxCalls++; throw new Error('inbox_get_down'); }
     });
@@ -2064,7 +2064,7 @@ test('P2-R16-01: filtered knowledge edit refreshes selected via fenced unfiltere
   try {
     let saved = false;
     const seenSearchQueries = [];
-    m1.repo = () => ({
+    Object.assign(m1.repository, {
       save: async () => { saved = true; },
       remove: async () => {},
       knowledge: async (_kind, query) => {
@@ -2099,7 +2099,7 @@ test('P2-R16-01: filtered knowledge edit refreshes selected via fenced unfiltere
     let saved = false;
     let resolveStaleUnfiltered;
     let unfilteredCalls = 0;
-    m2.repo = () => ({
+    Object.assign(m2.repository, {
       save: async () => { saved = true; },
       knowledge: (_kind, query) => {
         if (query) return Promise.resolve(saved ? [] : [oldK]);
@@ -2149,7 +2149,7 @@ test('P2-R17-01, P2-R17-02, P2-R17-03: saveKnowledge cross-view refresh, superse
     const in1 = makeIn('in-1', 'Inbox 1');
     let saved = false;
     let resolveSave;
-    mCrossSave.repo = () => ({
+    Object.assign(mCrossSave.repository, {
       saveKnowledge: () => new Promise((r) => { resolveSave = () => { saved = true; r(undefined); }; }),
       knowledge: async () => (saved ? [newK] : [oldK]),
       inbox: async () => [in1]
@@ -2174,7 +2174,7 @@ test('P2-R17-01, P2-R17-02, P2-R17-03: saveKnowledge cross-view refresh, superse
     const oldK = makeK('k-1', 'Doc', 'a');
     const newK = makeK('k-1', 'Doc', 'b');
     let saved = false;
-    mSameSave.repo = () => ({
+    Object.assign(mSameSave.repository, {
       saveKnowledge: async () => { saved = true; },
       knowledge: async () => (saved ? [newK] : [oldK])
     });
@@ -2196,7 +2196,7 @@ test('P2-R17-01, P2-R17-02, P2-R17-03: saveKnowledge cross-view refresh, superse
     let saved = false;
     let resolveHeldCache;
     let unfilteredCalls = 0;
-    mSup.repo = () => ({
+    Object.assign(mSup.repository, {
       save: async () => { saved = true; },
       knowledge: (_kind, query) => {
         if (query) return Promise.resolve(saved ? [] : [oldK]);
@@ -2232,7 +2232,7 @@ test('P2-R17-01, P2-R17-02, P2-R17-03: saveKnowledge cross-view refresh, superse
     let resolveHeldBg;
     let unfilteredCalls = 0;
     const seenSearch = [];
-    mDelCache.repo = () => ({
+    Object.assign(mDelCache.repository, {
       save: async () => {},
       remove: async () => { deleted = true; },
       knowledge: (_kind, query) => {
@@ -2286,7 +2286,7 @@ test('P2-R18-01 & P2-R18-02: clearing search updates unfiltered cache/selected a
     let saved = false;
     let resolveFiltered;
     let filteredCalls = 0;
-    mClear.repo = () => ({
+    Object.assign(mClear.repository, {
       save: async () => { saved = true; },
       knowledge: (_kind, query) => {
         if (query && query.trim()) {
@@ -2327,7 +2327,7 @@ test('P2-R18-01 & P2-R18-02: clearing search updates unfiltered cache/selected a
     let resolveA;
     let resolveB;
     let unfilteredCalls = 0;
-    mThree.repo = () => ({
+    Object.assign(mThree.repository, {
       save: async () => { saved = true; },
       inbox: async () => [in1],
       knowledge: (_kind, query) => {
@@ -2383,7 +2383,7 @@ test('P2-R19-01 & P2-R19-02: filtered search never writes archive and filtered d
       origIndex(rows, kind);
     };
     let resolveFiltered;
-    mArch.repo = () => ({
+    Object.assign(mArch.repository, {
       knowledge: (_kind, query) => {
         if (query && query.trim()) return new Promise((r) => { resolveFiltered = r; });
         return Promise.resolve([newK]);
@@ -2391,7 +2391,7 @@ test('P2-R19-01 & P2-R19-02: filtered search never writes archive and filtered d
     });
     mArch.selected = oldK;
     const searchTask = mArch.searchKnowledge('Old');
-    await mArch.refreshUnfilteredKnowledgeCache(mArch.generation, mArch.scope(), mArch.target(), mArch.knowledgeKind);
+    await mArch.resources.refreshUnfilteredKnowledgeCache(mArch.generation, mArch.scope(), mArch.target(), mArch.knowledgeKind);
     assert.deepEqual(archiveCalls, [['New']], 'P2-R19-01: unfiltered refresh writes [New] to archive');
     resolveFiltered([oldK]);
     await searchTask;
@@ -2416,7 +2416,7 @@ test('P2-R19-01 & P2-R19-02: filtered search never writes archive and filtered d
     let setupDone = false;
     const archiveCalls = [];
     const seenSearch = [];
-    mReplace.repo = () => ({
+    Object.assign(mReplace.repository, {
       save: async () => { savedA = true; },
       remove: async () => { deletedB = true; },
       knowledge: (_kind, query) => {
@@ -2481,7 +2481,7 @@ test('P2-R20-01: acknowledged delete prunes active foreground resourceRows even 
     const seenQueries = [];
     let filteredCalls = 0;
     let resolvePreDelete;
-    mFilt.repo = () => ({
+    Object.assign(mFilt.repository, {
       remove: async () => {},
       knowledge: (_kind, query) => {
         if (query && query.trim()) {
@@ -2526,7 +2526,7 @@ test('P2-R20-01: acknowledged delete prunes active foreground resourceRows even 
     const bRow = makeRow('k-b', 'knowledge', 'B');
     const archiveCalls = [];
     let failGet = false;
-    mUnfilt.repo = () => ({
+    Object.assign(mUnfilt.repository, {
       remove: async () => {},
       knowledge: async () => {
         if (failGet) throw new Error('unfiltered_get_down');
@@ -2557,7 +2557,7 @@ test('P2-R20-01: acknowledged delete prunes active foreground resourceRows even 
     const in1 = makeRow('k-b', 'inbox', 'Inbox Same ID');
     let resolveRemove;
     let knowCalls = 0;
-    mCross.repo = () => ({
+    Object.assign(mCross.repository, {
       remove: () => new Promise((r) => { resolveRemove = r; }),
       inbox: async () => [in1],
       knowledge: async () => {
@@ -2588,7 +2588,7 @@ test('P2-R20-01: acknowledged delete prunes active foreground resourceRows even 
     const in1 = makeRow('in-1', 'inbox', 'In 1');
     const in2 = makeRow('in-2', 'inbox', 'In 2');
     let failGet = false;
-    mInbox.repo = () => ({
+    Object.assign(mInbox.repository, {
       remove: async () => {},
       inbox: async () => {
         if (failGet) throw new Error('inbox_get_down');
@@ -2609,7 +2609,7 @@ test('P2-R20-01: acknowledged delete prunes active foreground resourceRows even 
     const t1 = makeRow('t-1', 'todo', 'Todo 1');
     const t2 = makeRow('t-2', 'todo', 'Todo 2');
     let failGet = false;
-    mTodo.repo = () => ({
+    Object.assign(mTodo.repository, {
       remove: async () => {},
       todos: async () => {
         if (failGet) throw new Error('todos_get_down');
@@ -2641,7 +2641,7 @@ test('P2-R21-01: acknowledged delete prunes committed resourceRows across reject
     const archiveCalls = [];
     let resolveRemove;
     let knowCalls = 0;
-    mRejInbox.repo = () => ({
+    Object.assign(mRejInbox.repository, {
       remove: () => new Promise((r) => { resolveRemove = r; }),
       inbox: async () => { throw new Error('inbox_get_down'); },
       knowledge: async () => {
@@ -2676,7 +2676,7 @@ test('P2-R21-01: acknowledged delete prunes committed resourceRows across reject
     const aRow = makeRow('k-a', 'knowledge', 'A');
     const bRow = makeRow('k-b', 'knowledge', 'B');
     let rejectInbox;
-    mPendInbox.repo = () => ({
+    Object.assign(mPendInbox.repository, {
       remove: async () => {},
       inbox: () => new Promise((_r, rej) => { rejectInbox = rej; }),
       knowledge: async () => [aRow, bRow]
@@ -2700,7 +2700,7 @@ test('P2-R21-01: acknowledged delete prunes committed resourceRows across reject
     const in2 = makeRow('in-2', 'inbox', 'In 2');
     let removed = false;
     let resolveRemove;
-    mInboxRev.repo = () => ({
+    Object.assign(mInboxRev.repository, {
       remove: () => new Promise((r) => { resolveRemove = () => { removed = true; r(undefined); }; }),
       inbox: async () => (removed ? [in1] : [in1, in2]),
       knowledge: async () => { throw new Error('know_search_down'); }
@@ -2723,7 +2723,7 @@ test('P2-R21-01: acknowledged delete prunes committed resourceRows across reject
     const t2 = makeRow('t-2', 'todo', 'Todo 2');
     let removed = false;
     let resolveRemove;
-    mTodoRev.repo = () => ({
+    Object.assign(mTodoRev.repository, {
       remove: () => new Promise((r) => { resolveRemove = () => { removed = true; r(undefined); }; }),
       todos: async () => (removed ? [t1] : [t1, t2]),
       knowledge: async () => { throw new Error('know_search_down'); }
@@ -2756,7 +2756,7 @@ test('P2-R22-01: acknowledged saves reconcile committed foreground resourceRows 
     let saved = false;
     let resolveSave;
     const archiveCalls = [];
-    m1.repo = () => ({
+    Object.assign(m1.repository, {
       save: () => new Promise((r) => { resolveSave = () => { saved = true; r(undefined); }; }),
       inbox: async () => { throw new Error('inbox_get_down'); },
       knowledge: async () => (saved ? [aNew, bRow] : [aOld, bRow])
@@ -2790,7 +2790,7 @@ test('P2-R22-01: acknowledged saves reconcile committed foreground resourceRows 
     const in1 = makeRow('in-1', 'inbox', 'Inbox 1');
     let saved = false;
     let resolveInbox;
-    m2a.repo = () => ({
+    Object.assign(m2a.repository, {
       save: async () => { saved = true; },
       inbox: () => new Promise((r) => { resolveInbox = r; }),
       knowledge: async () => (saved ? [aNew, bRow] : [aOld, bRow])
@@ -2817,7 +2817,7 @@ test('P2-R22-01: acknowledged saves reconcile committed foreground resourceRows 
     const bRow = makeRow('k-b', 'knowledge', 'B');
     let saved = false;
     let rejectInbox;
-    m2b.repo = () => ({
+    Object.assign(m2b.repository, {
       save: async () => { saved = true; },
       inbox: () => new Promise((_r, rej) => { rejectInbox = rej; }),
       knowledge: async () => (saved ? [aNew, bRow] : [aOld, bRow])
@@ -2842,7 +2842,7 @@ test('P2-R22-01: acknowledged saves reconcile committed foreground resourceRows 
     const t2 = makeRow('t-2', 'todo', 'T2');
     let saved = false;
     let resolveSave;
-    m3a.repo = () => ({
+    Object.assign(m3a.repository, {
       save: () => new Promise((r) => { resolveSave = () => { saved = true; r(undefined); }; }),
       todos: async () => (saved ? [t1New, t2] : [t1Old, t2]),
       knowledge: async () => { throw new Error('know_get_down'); }
@@ -2869,7 +2869,7 @@ test('P2-R22-01: acknowledged saves reconcile committed foreground resourceRows 
     const k1 = makeRow('k-1', 'knowledge', 'K1');
     let saved = false;
     let resolveKnow;
-    m3b.repo = () => ({
+    Object.assign(m3b.repository, {
       save: async () => { saved = true; },
       todos: async () => (saved ? [t1New, t2] : [t1Old, t2]),
       knowledge: () => new Promise((r) => { resolveKnow = r; })
@@ -2897,7 +2897,7 @@ test('P2-R22-01: acknowledged saves reconcile committed foreground resourceRows 
     const in2 = makeRow('in-2', 'inbox', 'In2');
     let saved = false;
     let resolveSave;
-    m4a.repo = () => ({
+    Object.assign(m4a.repository, {
       save: () => new Promise((r) => { resolveSave = () => { saved = true; r(undefined); }; }),
       inbox: async () => (saved ? [in1New, in2] : [in1Old, in2]),
       knowledge: async () => { throw new Error('know_get_down'); }
@@ -2924,7 +2924,7 @@ test('P2-R22-01: acknowledged saves reconcile committed foreground resourceRows 
     const k1 = makeRow('in-1', 'knowledge', 'Knowledge Same ID');
     let saved = false;
     let resolveSave;
-    m4b.repo = () => ({
+    Object.assign(m4b.repository, {
       save: () => new Promise((r) => { resolveSave = () => { saved = true; r(undefined); }; }),
       inbox: async () => (saved ? [in1New, in2] : [in1Old, in2]),
       knowledge: async () => [k1]
@@ -2951,7 +2951,7 @@ test('P2-R22-01: acknowledged saves reconcile committed foreground resourceRows 
     const bRow = makeRow('k-b', 'knowledge', 'B');
     let saved = false;
     let resolveSave;
-    m5.repo = () => ({
+    Object.assign(m5.repository, {
       save: () => new Promise((r) => { resolveSave = () => { saved = true; r(undefined); }; }),
       inbox: async () => { throw new Error('inbox_get_down'); },
       knowledge: async (_kind, query) => {
@@ -2991,7 +2991,7 @@ test('P2-R23-01, P2-R23-02, P2-R23-03: filtered knowledge query revalidation, po
     let saved = false;
     let resolveSave;
     const seenQueries = [];
-    mRen.repo = () => ({
+    Object.assign(mRen.repository, {
       save: () => new Promise((r) => { resolveSave = () => { saved = true; r(undefined); }; }),
       inbox: async () => { throw new Error('inbox_get_down'); },
       knowledge: async (_kind, query) => {
@@ -3030,7 +3030,7 @@ test('P2-R23-01, P2-R23-02, P2-R23-03: filtered knowledge query revalidation, po
     let resolveInbox;
     let resolveReval;
     let searchCalls = 0;
-    mEp1.repo = () => ({
+    Object.assign(mEp1.repository, {
       save: async () => { saved = true; },
       inbox: () => new Promise((r) => { resolveInbox = r; }),
       knowledge: (_kind, query) => {
@@ -3071,7 +3071,7 @@ test('P2-R23-01, P2-R23-02, P2-R23-03: filtered knowledge query revalidation, po
     const in1 = makeRow('in-1', 'inbox', 'Inbox 1');
     let saved = false;
     let resolveInbox;
-    mEp2.repo = () => ({
+    Object.assign(mEp2.repository, {
       save: async () => { saved = true; },
       inbox: () => new Promise((r) => { resolveInbox = r; }),
       knowledge: async (_kind, query) => {
@@ -3101,7 +3101,7 @@ test('P2-R23-01, P2-R23-02, P2-R23-03: filtered knowledge query revalidation, po
     let deleted = false;
     let resolveHeldReval;
     let searchCalls = 0;
-    mDelReval.repo = () => ({
+    Object.assign(mDelReval.repository, {
       save: async () => { saved = true; },
       remove: async () => { deleted = true; },
       inbox: async () => { throw new Error('inbox_get_down'); },
@@ -3142,7 +3142,7 @@ test('P2-R23-01, P2-R23-02, P2-R23-03: filtered knowledge query revalidation, po
     const in2 = makeRow('in-2', 'inbox', 'In2');
     let inboxCalls = 0;
     let resolvePostSave;
-    mInSup.repo = () => ({
+    Object.assign(mInSup.repository, {
       save: async () => {},
       knowledge: async () => { throw new Error('know_get_down'); },
       inbox: () => {
@@ -3176,7 +3176,7 @@ test('P2-R23-01, P2-R23-02, P2-R23-03: filtered knowledge query revalidation, po
     const k1 = makeRow('k-1', 'knowledge', 'K1');
     let inboxCalls = 0;
     let resolvePostSave;
-    mInOk.repo = () => ({
+    Object.assign(mInOk.repository, {
       save: async () => {},
       knowledge: async () => [k1],
       inbox: () => {
@@ -3207,7 +3207,7 @@ test('P2-R23-01, P2-R23-02, P2-R23-03: filtered knowledge query revalidation, po
     const inNew = makeRow('in-1', 'inbox', 'In1-new');
     let inboxCalls = 0;
     let resolveStale;
-    mFence.repo = () => ({
+    Object.assign(mFence.repository, {
       inbox: () => {
         inboxCalls++;
         if (inboxCalls === 1) return new Promise((r) => { resolveStale = r; });
@@ -3247,7 +3247,7 @@ test('P2-R24-01 & P2-R24-02: superseded inbox save + WS invalidation syncs selec
     let inboxCalls = 0;
     let resolveA;
     let resolveB;
-    mCombOk.repo = () => ({
+    Object.assign(mCombOk.repository, {
       save: async () => {},
       knowledge: async () => [k1],
       inbox: () => {
@@ -3289,7 +3289,7 @@ test('P2-R24-01 & P2-R24-02: superseded inbox save + WS invalidation syncs selec
     let inboxCalls = 0;
     let resolveA;
     let resolveB;
-    mCombRej.repo = () => ({
+    Object.assign(mCombRej.repository, {
       save: async () => {},
       knowledge: async () => { throw new Error('know_get_down'); },
       inbox: () => {
@@ -3326,7 +3326,7 @@ test('P2-R24-01 & P2-R24-02: superseded inbox save + WS invalidation syncs selec
     const in2 = makeRow('in-2', 'inbox', 'In2');
     let inboxCalls = 0;
     let resolveA;
-    mAutoB.repo = () => ({
+    Object.assign(mAutoB.repository, {
       save: async () => {},
       knowledge: async () => { throw new Error('know_get_down'); },
       inbox: () => {
@@ -3360,7 +3360,7 @@ test('P2-R24-01 & P2-R24-02: superseded inbox save + WS invalidation syncs selec
     const in2 = makeRow('in-2', 'inbox', 'In2');
     let inboxCalls = 0;
     let resolvePreGet;
-    mRep1.repo = () => ({
+    Object.assign(mRep1.repository, {
       reply: async () => in1Rep,
       inbox: () => {
         inboxCalls++;
@@ -3394,7 +3394,7 @@ test('P2-R24-01 & P2-R24-02: superseded inbox save + WS invalidation syncs selec
     const k1 = makeRow('k-1', 'knowledge', 'K1');
     let inboxCalls = 0;
     let resolvePreGet;
-    mRep2.repo = () => ({
+    Object.assign(mRep2.repository, {
       reply: async () => in1Rep,
       knowledge: async () => [k1],
       inbox: () => {
@@ -3427,7 +3427,7 @@ test('P2-R24-01 & P2-R24-02: superseded inbox save + WS invalidation syncs selec
     const in2 = makeRow('in-2', 'inbox', 'In2');
     let inboxCalls = 0;
     let resolvePreGet;
-    mProc1.repo = () => ({
+    Object.assign(mProc1.repository, {
       processInbox: async () => in1Done,
       inbox: () => {
         inboxCalls++;
@@ -3461,7 +3461,7 @@ test('P2-R24-01 & P2-R24-02: superseded inbox save + WS invalidation syncs selec
     const k1 = makeRow('k-1', 'knowledge', 'K1');
     let inboxCalls = 0;
     let resolvePreGet;
-    mProc2.repo = () => ({
+    Object.assign(mProc2.repository, {
       processInbox: async () => in1Done,
       knowledge: async () => [k1],
       inbox: () => {
@@ -3504,7 +3504,7 @@ test('P2-R25-01 & P2-R25-02: obsolete pending replacement GET triggers current-g
     let inboxCalls = 0;
     let resolveA;
     let resolveB;
-    mInOk.repo = () => ({
+    Object.assign(mInOk.repository, {
       save: async () => {},
       knowledge: async () => [k1],
       inbox: () => {
@@ -3548,7 +3548,7 @@ test('P2-R25-01 & P2-R25-02: obsolete pending replacement GET triggers current-g
     let inboxCalls = 0;
     let resolveA;
     let resolveB;
-    mInRej.repo = () => ({
+    Object.assign(mInRej.repository, {
       save: async () => {},
       knowledge: async () => { throw new Error('know_get_down'); },
       inbox: () => {
@@ -3591,7 +3591,7 @@ test('P2-R25-01 & P2-R25-02: obsolete pending replacement GET triggers current-g
     let todosCalls = 0;
     let resolveA;
     let resolveB;
-    mTodo.repo = () => ({
+    Object.assign(mTodo.repository, {
       save: async () => {},
       knowledge: async () => [k1],
       todos: () => {
@@ -3635,7 +3635,7 @@ test('P2-R25-01 & P2-R25-02: obsolete pending replacement GET triggers current-g
     let replyCalls = 0;
     let inboxCalls = 0;
     let resolvePostGet;
-    mRepRes.repo = () => ({
+    Object.assign(mRepRes.repository, {
       reply: async () => { replyCalls++; return in1Rep; },
       inbox: () => {
         inboxCalls++;
@@ -3667,7 +3667,7 @@ test('P2-R25-01 & P2-R25-02: obsolete pending replacement GET triggers current-g
     let replyCalls = 0;
     let inboxCalls = 0;
     let rejectPostGet;
-    mRepRej.repo = () => ({
+    Object.assign(mRepRej.repository, {
       reply: async () => { replyCalls++; return in1Rep; },
       inbox: () => {
         inboxCalls++;
@@ -3714,7 +3714,7 @@ test('P2-R26-01: failed search clearing triggers fenced replacement unfiltered k
     let unfilteredCalls = 0;
     let resolveFilteredA;
     const archiveCalls = [];
-    m1.repo = () => ({
+    Object.assign(m1.repository, {
       save: async () => { saveCalls++; saved = true; },
       knowledge: (_kind, query) => {
         if (query && query.trim()) {
@@ -3763,7 +3763,7 @@ test('P2-R26-01: failed search clearing triggers fenced replacement unfiltered k
     let resolveFilteredA;
     let resolveClearB;
     const archiveCalls = [];
-    m2.repo = () => ({
+    Object.assign(m2.repository, {
       save: async () => {},
       knowledge: (_kind, query) => {
         if (query && query.trim()) {
@@ -3814,7 +3814,7 @@ test('P2-R26-01: failed search clearing triggers fenced replacement unfiltered k
     let unfilteredCalls = 0;
     let resolveFilteredA;
     const archiveCalls = [];
-    m3.repo = () => ({
+    Object.assign(m3.repository, {
       save: async () => { saved = true; },
       inbox: async () => [in1],
       knowledge: (_kind, query) => {
@@ -3880,7 +3880,7 @@ test('P2-R27-01: late rejection of delegated unfiltered knowledge read triggers 
     let resolveFilteredA;
     let rejectClearB;
     const archiveCalls = [];
-    m1.repo = () => ({
+    Object.assign(m1.repository, {
       save: async () => { saveCalls++; saved = true; },
       knowledge: (_kind, query) => {
         if (query && query.trim()) {
@@ -3934,7 +3934,7 @@ test('P2-R27-01: late rejection of delegated unfiltered knowledge read triggers 
     let resolveFilteredA;
     let rejectClearB;
     const archiveCalls = [];
-    m2.repo = () => ({
+    Object.assign(m2.repository, {
       save: async () => {},
       inbox: async () => [in1],
       knowledge: (_kind, query) => {
@@ -3986,7 +3986,7 @@ test('P2-R27-01: late rejection of delegated unfiltered knowledge read triggers 
     let unfilteredCalls = 0;
     let resolveFilteredA;
     let rejectClearB;
-    m3a.repo = () => ({
+    Object.assign(m3a.repository, {
       save: async () => {},
       knowledge: (_kind, query) => {
         if (query && query.trim()) {
@@ -4023,7 +4023,7 @@ test('P2-R27-01: late rejection of delegated unfiltered knowledge read triggers 
     let unfilteredCalls = 0;
     let resolveFilteredA;
     let rejectClearB;
-    m3b.repo = () => ({
+    Object.assign(m3b.repository, {
       save: async () => {},
       knowledge: (_kind, query) => {
         if (query && query.trim()) {
@@ -4066,7 +4066,7 @@ test('P2-R27-01: late rejection of delegated unfiltered knowledge read triggers 
     let resolveDelFiltered;
     let rejectClearB;
     const archiveCalls = [];
-    m4.repo = () => ({
+    Object.assign(m4.repository, {
       save: async () => {},
       remove: async () => {},
       knowledge: (_kind, query) => {
@@ -4138,7 +4138,7 @@ test('P2-R28-01: delegated recovery works from initial knowledgeCacheSeq === 0 a
     let resolveFilteredA;
     let rejectClearB;
     const archiveCalls = [];
-    m.repo = () => ({
+    Object.assign(m.repository, {
       save: async () => { saveCalls++; },
       knowledge: (_kind, query) => {
         if (query && query.trim()) {
@@ -4200,7 +4200,7 @@ test('P2-R29-01: mid-refresh supersession triggers one bounded recovery in both 
     let resolveBgB;
     let rejectClearC;
     const archiveCalls = [];
-    mOrd1.repo = () => ({
+    Object.assign(mOrd1.repository, {
       save: async () => { saveCalls++; saved = true; },
       knowledge: (_kind, query) => {
         if (query && query.trim()) return Promise.resolve(saved ? [] : [oldK]);
@@ -4252,7 +4252,7 @@ test('P2-R29-01: mid-refresh supersession triggers one bounded recovery in both 
     let resolveBgB;
     let rejectClearC;
     const archiveCalls = [];
-    mOrd2a.repo = () => ({
+    Object.assign(mOrd2a.repository, {
       save: async () => { saveCalls++; saved = true; },
       knowledge: (_kind, query) => {
         if (query && query.trim()) return Promise.resolve(saved ? [] : [oldK]);
@@ -4298,7 +4298,7 @@ test('P2-R29-01: mid-refresh supersession triggers one bounded recovery in both 
     let unfilteredCalls = 0;
     let resolveBgB;
     let rejectClearC;
-    mOrd2b.repo = () => ({
+    Object.assign(mOrd2b.repository, {
       save: async () => { saved = true; },
       knowledge: (_kind, query) => {
         if (query && query.trim()) return Promise.resolve(saved ? [] : [oldK]);
@@ -4329,7 +4329,7 @@ test('P2-R29-01: mid-refresh supersession triggers one bounded recovery in both 
     const oldK = makeK('k-1', 'Old');
     let saved = false;
     let unfilteredCalls = 0;
-    mDirect.repo = () => ({
+    Object.assign(mDirect.repository, {
       save: async () => { saved = true; },
       knowledge: (_kind, query) => {
         if (query && query.trim()) return Promise.resolve(saved ? [] : [oldK]);
@@ -4359,7 +4359,7 @@ test('P2-R29-01: mid-refresh supersession triggers one bounded recovery in both 
     let resolveDelBgB;
     let rejectClearC;
     const archiveCalls = [];
-    mDel.repo = () => ({
+    Object.assign(mDel.repository, {
       save: async () => { savedA = true; },
       remove: async () => {},
       knowledge: (_kind, query) => {
@@ -4431,7 +4431,7 @@ test('P2-R30-01: failed superseding same-query filtered search triggers bounded 
     let filteredCalls = 0;
     let resolveA;
     const archiveCalls = [];
-    m1.repo = () => ({
+    Object.assign(m1.repository, {
       save: async () => { saveCalls++; saved = true; },
       knowledge: (_kind, query) => {
         if (query && query.trim()) {
@@ -4480,7 +4480,7 @@ test('P2-R30-01: failed superseding same-query filtered search triggers bounded 
     let resolveA;
     let rejectB;
     const archiveCalls = [];
-    m2a.repo = () => ({
+    Object.assign(m2a.repository, {
       save: async () => { saveCalls++; saved = true; },
       knowledge: (_kind, query) => {
         if (query && query.trim()) {
@@ -4528,7 +4528,7 @@ test('P2-R30-01: failed superseding same-query filtered search triggers bounded 
     let filteredCalls = 0;
     let resolveA;
     let rejectB;
-    m2b.repo = () => ({
+    Object.assign(m2b.repository, {
       save: async () => {},
       knowledge: (_kind, query) => {
         if (query && query.trim()) {
@@ -4566,7 +4566,7 @@ test('P2-R30-01: failed superseding same-query filtered search triggers bounded 
     let resolveA;
     let rejectB;
     const archiveCalls = [];
-    m3.repo = () => ({
+    Object.assign(m3.repository, {
       save: async () => { saved = true; },
       inbox: async () => [in1],
       knowledge: (_kind, query) => {
@@ -4614,7 +4614,7 @@ test('P2-R30-01: failed superseding same-query filtered search triggers bounded 
     let saved = false;
     let filteredCalls = 0;
     const archiveCalls = [];
-    m4.repo = () => ({
+    Object.assign(m4.repository, {
       save: async () => { saved = true; },
       knowledge: (_kind, query) => {
         if (query && query.trim()) {
@@ -4666,7 +4666,7 @@ test('P2-R31-01: delegated filtered GET discarded after failed or pending cross-
     let resolveA;
     let resolveB;
     const archiveCalls = [];
-    m1.repo = () => ({
+    Object.assign(m1.repository, {
       save: async () => { saveCalls++; saved = true; },
       inbox: () => Promise.reject(new Error('inbox_down')),
       knowledge: (_kind, query) => {
@@ -4721,7 +4721,7 @@ test('P2-R31-01: delegated filtered GET discarded after failed or pending cross-
     let resolveB;
     let rejectInbox;
     const archiveCalls = [];
-    m2.repo = () => ({
+    Object.assign(m2.repository, {
       save: async () => { saved = true; },
       inbox: () => new Promise((_r, rej) => { rejectInbox = rej; }),
       knowledge: (_kind, query) => {
@@ -4777,7 +4777,7 @@ test('P2-R31-01: delegated filtered GET discarded after failed or pending cross-
     let resolveA;
     let resolveB;
     let resolveInbox;
-    m3a.repo = () => ({
+    Object.assign(m3a.repository, {
       save: async () => { saved = true; },
       inbox: () => new Promise((r) => { resolveInbox = r; }),
       knowledge: (_kind, query) => {
@@ -4828,7 +4828,7 @@ test('P2-R31-01: delegated filtered GET discarded after failed or pending cross-
     let resolveB;
     let resolveC;
     let resolveInbox;
-    m3b.repo = () => ({
+    Object.assign(m3b.repository, {
       save: async () => { saved = true; },
       inbox: () => new Promise((r) => { resolveInbox = r; }),
       knowledge: (_kind, query) => {
@@ -4881,7 +4881,7 @@ test('P2-R31-01: delegated filtered GET discarded after failed or pending cross-
     let resolveA;
     let resolveB;
     const archiveCalls = [];
-    m4.repo = () => ({
+    Object.assign(m4.repository, {
       save: async () => { saved = true; },
       inbox: () => Promise.reject(new Error('inbox_down')),
       knowledge: (_kind, query) => {
@@ -4942,7 +4942,7 @@ test('P2-R32-01: overlapping knowledge saves fence stale filtered/unfiltered rev
     let rejectGetB;
     let resolveSave2Unfiltered;
     const archiveCalls = [];
-    m1a.repo = () => ({
+    Object.assign(m1a.repository, {
       save: async () => { saveCalls++; },
       inbox: () => Promise.reject(new Error('inbox_down')),
       knowledge: (_kind, query) => {
@@ -5009,7 +5009,7 @@ test('P2-R32-01: overlapping knowledge saves fence stale filtered/unfiltered rev
     let resolveGetB;
     let resolveSave2Unfiltered;
     const archiveCalls = [];
-    m1b.repo = () => ({
+    Object.assign(m1b.repository, {
       save: async () => { saveCalls++; },
       inbox: () => Promise.reject(new Error('inbox_down')),
       knowledge: (_kind, query) => {
@@ -5073,7 +5073,7 @@ test('P2-R32-01: overlapping knowledge saves fence stale filtered/unfiltered rev
     let rejectGetB;
     let resolveSave2Unfiltered;
     const archiveCalls = [];
-    m2.repo = () => ({
+    Object.assign(m2.repository, {
       save: async () => {},
       inbox: () => Promise.reject(new Error('inbox_down')),
       knowledge: (_kind, query) => {
@@ -5138,7 +5138,7 @@ test('P2-R32-01: overlapping knowledge saves fence stale filtered/unfiltered rev
     let resolveU1;
     let rejectU2;
     const archiveCalls = [];
-    m3.repo = () => ({
+    Object.assign(m3.repository, {
       save: async () => {},
       knowledge: (_kind, query) => {
         if (query && query.trim()) {
@@ -5203,7 +5203,7 @@ test('P2-R32-01: overlapping knowledge saves fence stale filtered/unfiltered rev
     let resolveGetA;
     let resolveGetB;
     const archiveCalls = [];
-    m4.repo = () => ({
+    Object.assign(m4.repository, {
       save: async () => { saved = true; },
       remove: async () => { deleted = true; },
       inbox: () => Promise.reject(new Error('inbox_down')),
@@ -5266,7 +5266,7 @@ test('P2-R33-01: same-query cross-knowledge-kind navigation does not suppress co
     let resolveSave;
     let projectsFilteredCalls = 0;
     let notesFilteredCalls = 0;
-    m1.repo = () => ({
+    Object.assign(m1.repository, {
       save: () => new Promise((r) => { resolveSave = r; }),
       knowledge: (kKind, query) => {
         if (query && query.trim()) {
@@ -5311,7 +5311,7 @@ test('P2-R33-01: same-query cross-knowledge-kind navigation does not suppress co
     let resolveSave;
     let projectsFilteredCalls = 0;
     let notesFilteredCalls = 0;
-    m2a.repo = () => ({
+    Object.assign(m2a.repository, {
       save: () => new Promise((r) => { resolveSave = r; }),
       knowledge: (kKind, query) => {
         if (query && query.trim()) {
@@ -5357,7 +5357,7 @@ test('P2-R33-01: same-query cross-knowledge-kind navigation does not suppress co
     let resolveNotesNav;
     let projectsFilteredCalls = 0;
     let notesFilteredCalls = 0;
-    m2b.repo = () => ({
+    Object.assign(m2b.repository, {
       save: () => new Promise((r) => { resolveSave = r; }),
       knowledge: (kKind, query) => {
         if (query && query.trim()) {
@@ -5410,7 +5410,7 @@ test('P2-R33-01: same-query cross-knowledge-kind navigation does not suppress co
     let projectsFilteredCalls = 0;
     let notesFilteredCalls = 0;
     let resolveGetA;
-    m3.repo = () => ({
+    Object.assign(m3.repository, {
       save: async () => {},
       remove: async () => {},
       inbox: () => Promise.reject(new Error('inbox_down')),
@@ -5462,7 +5462,7 @@ test('P2-R33-01: same-query cross-knowledge-kind navigation does not suppress co
     let resolveHeldProjFiltered;
     let projUnfilteredCalls = 0;
     const archiveCalls = [];
-    m4.repo = () => ({
+    Object.assign(m4.repository, {
       save: async () => { saved = true; },
       knowledge: (kKind, query) => {
         if (query && query.trim()) {
@@ -5521,7 +5521,7 @@ test('P2-R34-01 & P2-R34-02: cross-kind unfiltered committed view revalidates on
     let saved = false;
     let resolveSave;
     let projectsUnfilteredCalls = 0;
-    m1.repo = () => ({
+    Object.assign(m1.repository, {
       save: () => new Promise((r) => { resolveSave = () => { saved = true; r(); }; }),
       knowledge: (kKind, query) => {
         if (query && query.trim()) return Promise.reject(new Error('notes_search_down'));
@@ -5563,7 +5563,7 @@ test('P2-R34-01 & P2-R34-02: cross-kind unfiltered committed view revalidates on
     let resolveProjectsReval;
     let projectsUnfilteredCalls = 0;
     let notesFilteredCalls = 0;
-    m2.repo = () => ({
+    Object.assign(m2.repository, {
       save: () => new Promise((r) => { resolveSave = r; }),
       knowledge: (kKind, query) => {
         if (query && query.trim()) {
@@ -5611,7 +5611,7 @@ test('P2-R34-01 & P2-R34-02: cross-kind unfiltered committed view revalidates on
     const projectOld = makeK('k-p1', 'Project Old', 'projects');
     const noteOld = makeK('k-n1', 'Note Old', 'notes');
     let projectsUnfilteredCalls = 0;
-    m3.repo = () => ({
+    Object.assign(m3.repository, {
       save: async () => {},
       knowledge: (kKind, query) => {
         if (query && query.trim()) return Promise.reject(new Error('notes_search_down'));
@@ -5641,7 +5641,7 @@ test('P2-R34-01 & P2-R34-02: cross-kind unfiltered committed view revalidates on
     const noteB = makeK('k-n1', 'Note B', 'notes');
     let resolveRemove;
     const archiveSubmissions = [];
-    m4.repo = () => ({
+    Object.assign(m4.repository, {
       remove: () => new Promise((r) => { resolveRemove = r; }),
       knowledge: (kKind, query) => {
         if (query && query.trim()) return Promise.resolve([noteB]);
@@ -5689,7 +5689,7 @@ test('P2-R34-01 & P2-R34-02: cross-kind unfiltered committed view revalidates on
     const projectA = makeK('k-a', 'Project A', 'projects');
     const projectB = makeK('k-b', 'Project B', 'projects');
     const archiveSubmissions = [];
-    mInit.repo = () => ({
+    Object.assign(mInit.repository, {
       remove: async () => {},
       knowledge: async () => []
     });
@@ -5732,7 +5732,7 @@ test('P2-R35-01: unrelated cross-kind save or delete does not cancel held unfilt
     let resolveProjectSave;
     let resolveProjectsReval;
     let projectsUnfilteredCalls = 0;
-    m1.repo = () => ({
+    Object.assign(m1.repository, {
       save: (row) => {
         saveCalls++;
         if (row.path === 'projects') return new Promise((r) => { resolveProjectSave = r; });
@@ -5790,7 +5790,7 @@ test('P2-R35-01: unrelated cross-kind save or delete does not cancel held unfilt
     let resolveProjectSave;
     let resolveProjectsReval;
     let projectsUnfilteredCalls = 0;
-    m2.repo = () => ({
+    Object.assign(m2.repository, {
       save: () => { saveCalls++; return new Promise((r) => { resolveProjectSave = r; }); },
       remove: async () => { removeCalls++; },
       knowledge: (kKind, query) => {
@@ -5845,7 +5845,7 @@ test('P2-R35-01: unrelated cross-kind save or delete does not cancel held unfilt
     let resolveProjectsReval;
     let projectsUnfilteredCalls = 0;
     let notesSearchCalls = 0;
-    m3.repo = () => ({
+    Object.assign(m3.repository, {
       save: (row) => {
         if (row.path === 'projects') return new Promise((r) => { resolveProjectSave = r; });
         noteSaved = true;
@@ -5914,7 +5914,7 @@ test('P2-R36-01: newer unfiltered cache snapshot fences older committed-view rev
     let resolveGetB;
     let projectsUnfilteredCalls = 0;
     const archiveSubmissions = [];
-    m1.repo = () => ({
+    Object.assign(m1.repository, {
       save: () => new Promise((r) => { resolveProjectSave = r; }),
       inbox: () => Promise.reject(new Error('inbox_down')),
       knowledge: (kKind, query) => {
@@ -5983,7 +5983,7 @@ test('P2-R36-01: newer unfiltered cache snapshot fences older committed-view rev
     let resolveNotesList;
     let projectsUnfilteredCalls = 0;
     let notesUnfilteredCalls = 0;
-    m2.repo = () => ({
+    Object.assign(m2.repository, {
       save: () => new Promise((r) => { resolveProjectSave = r; }),
       inbox: () => Promise.reject(new Error('inbox_down')),
       knowledge: (kKind, query) => {
@@ -6039,7 +6039,7 @@ test('P2-R36-01: newer unfiltered cache snapshot fences older committed-view rev
     let resolveUnfilteredB;
     let filteredCalls = 0;
     let unfilteredCalls = 0;
-    m3.repo = () => ({
+    Object.assign(m3.repository, {
       save: async () => { saved = true; },
       inbox: () => Promise.reject(new Error('inbox_down')),
       knowledge: (_kKind, query) => {
@@ -6109,7 +6109,7 @@ test('P2-R37-01: knowledge-kind switch back during post-save cache refresh perfo
     let projectsUnfilteredCalls = 0;
     let notesUnfilteredCalls = 0;
     const archiveSubmissions = [];
-    m1.repo = () => ({
+    Object.assign(m1.repository, {
       save: () => {
         saveCalls++;
         return new Promise((r) => { resolveSave = () => { saved = true; r(); }; });
@@ -6170,7 +6170,7 @@ test('P2-R37-01: knowledge-kind switch back during post-save cache refresh perfo
     let resolveSave;
     let resolveNotesCache;
     let projectsUnfilteredCalls = 0;
-    m2.repo = () => ({
+    Object.assign(m2.repository, {
       save: () => { saveCalls++; return new Promise((r) => { resolveSave = r; }); },
       knowledge: (kKind, query) => {
         if (query && query.trim()) return Promise.reject(new Error('search_down'));
@@ -6217,7 +6217,7 @@ test('P2-R37-01: knowledge-kind switch back during post-save cache refresh perfo
     let resolveNotesCache;
     let resolveProjectsReplacement;
     let projectsUnfilteredCalls = 0;
-    m3.repo = () => ({
+    Object.assign(m3.repository, {
       save: () => new Promise((r) => { resolveSave = r; }),
       inbox: async () => [in1],
       knowledge: (kKind, query) => {
@@ -6291,7 +6291,7 @@ test('P2-R38-01: superseding read for abandoned knowledge kind settling first st
     let projectsUnfilteredCalls = 0;
     let notesUnfilteredCalls = 0;
     const archiveSubmissions = [];
-    m1.repo = () => ({
+    Object.assign(m1.repository, {
       save: () => { saveCalls++; return new Promise((r) => { resolveSave = () => { saved = true; r(); }; }); },
       knowledge: (kKind, query) => {
         if (query && query.trim()) return Promise.reject(new Error('search_down'));
@@ -6357,7 +6357,7 @@ test('P2-R38-01: superseding read for abandoned knowledge kind settling first st
     let resolveGetB;
     let projectsUnfilteredCalls = 0;
     let notesUnfilteredCalls = 0;
-    m2.repo = () => ({
+    Object.assign(m2.repository, {
       save: () => { saveCalls++; return new Promise((r) => { resolveSave = r; }); },
       knowledge: (kKind, query) => {
         if (query && query.trim()) return Promise.reject(new Error('search_down'));
@@ -6411,7 +6411,7 @@ test('P2-R38-01: superseding read for abandoned knowledge kind settling first st
     let projectsUnfilteredCalls = 0;
     let notesUnfilteredCalls = 0;
     const archiveSubmissions = [];
-    m3.repo = () => ({
+    Object.assign(m3.repository, {
       save: () => new Promise((r) => { resolveSave = () => { saved = true; r(); }; }),
       knowledge: (kKind, query) => {
         if (query && query.trim()) return Promise.reject(new Error('search_down'));
@@ -6477,7 +6477,7 @@ test('P2-R38-01: superseding read for abandoned knowledge kind settling first st
     let resolveProjectsRecovery;
     let projectsUnfilteredCalls = 0;
     let notesUnfilteredCalls = 0;
-    m4.repo = () => ({
+    Object.assign(m4.repository, {
       save: () => new Promise((r) => { resolveSave = r; }),
       inbox: async () => [in1],
       knowledge: (kKind, query) => {
@@ -6557,7 +6557,7 @@ test('P2-R39-01: kind switch during in-flight delegated recovery performs bounde
     let projectsUnfilteredCalls = 0;
     let notesUnfilteredCalls = 0;
     const archiveSubmissions = [];
-    m1.repo = () => ({
+    Object.assign(m1.repository, {
       save: () => { saveCalls++; return new Promise((r) => { resolveSave = () => { saved = true; r(); }; }); },
       knowledge: (kKind, query) => {
         if (query && query.trim()) return Promise.reject(new Error('search_down'));
@@ -6627,7 +6627,7 @@ test('P2-R39-01: kind switch during in-flight delegated recovery performs bounde
     let resolveGetC;
     let projectsUnfilteredCalls = 0;
     let notesUnfilteredCalls = 0;
-    m2.repo = () => ({
+    Object.assign(m2.repository, {
       save: () => { saveCalls++; return new Promise((r) => { resolveSave = r; }); },
       knowledge: (kKind, query) => {
         if (query && query.trim()) return Promise.reject(new Error('search_down'));
@@ -6686,7 +6686,7 @@ test('P2-R39-01: kind switch during in-flight delegated recovery performs bounde
     let resolveGetD;
     let projectsUnfilteredCalls = 0;
     let notesUnfilteredCalls = 0;
-    m3.repo = () => ({
+    Object.assign(m3.repository, {
       save: () => new Promise((r) => { resolveSave = r; }),
       inbox: async () => [in1],
       knowledge: (kKind, query) => {
@@ -6753,7 +6753,7 @@ test('P2-R39-01: kind switch during in-flight delegated recovery performs bounde
     let resolveGetC;
     let projectsUnfilteredCalls = 0;
     let notesUnfilteredCalls = 0;
-    m4a.repo = () => ({
+    Object.assign(m4a.repository, {
       save: (_row, title) => {
         if (title === 'Final') { savedFinal = true; return Promise.resolve(); }
         return new Promise((r) => { resolveSave1 = r; });
@@ -6813,7 +6813,7 @@ test('P2-R39-01: kind switch during in-flight delegated recovery performs bounde
     let resolveGetC;
     let projectsUnfilteredCalls = 0;
     let notesUnfilteredCalls = 0;
-    m4b.repo = () => ({
+    Object.assign(m4b.repository, {
       save: () => new Promise((r) => { resolveSave = r; }),
       knowledge: (kKind, query) => {
         if (query && query.trim()) return Promise.reject(new Error('search_down'));

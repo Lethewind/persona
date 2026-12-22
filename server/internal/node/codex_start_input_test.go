@@ -1,3 +1,5 @@
+//go:build !node_shard || node_codex
+
 package node
 
 import (
@@ -12,8 +14,6 @@ import (
 
 	"github.com/nwverse/persona/server/internal/host"
 )
-
-const cxUpdate0169 = "  Update available · 0.169.0 → 0.170.0\n\n› 1. Update now\n  2. Skip\n  3. Skip until next version\n\n  enter continue · esc skip\n"
 
 func TestCodexUpdateOfferUsesEscapeOnly(t *testing.T) {
 	for _, offer := range []string{cxUpdateOffer, cxUpdate0169, strings.Replace(cxUpdate0169, "› 1.", "  1.", 1)} {

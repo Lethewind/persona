@@ -843,10 +843,9 @@ func setDirectionSetting(s *Service, session, value string) chan directionSettin
 	return done
 }
 
-func answerDirectionSettingCard(t *testing.T, s *Service, id string, allow bool) {
+func answerDirectionSettingCard(t *testing.T, s *Service, id string, allow bool, want ...string) {
 	t.Helper()
-	raw, _ := json.Marshal(proto.Resolution{Allow: &allow})
-	if _, err := s.Action(context.Background(), Action{Op: "answer", InteractionID: id, Answer: raw}); err != nil {
+	if _, err := s.Action(context.Background(), Action{Op: "answer", InteractionID: id, Answer: standingJSON(t, proto.Resolution{Allow: &allow})}); !answerEnded(err, strings.Join(want, "")) {
 		t.Fatal(err)
 	}
 }
@@ -4294,4 +4293,39 @@ func useAdmissionSettings[T AdmissionSettings | string](t *testing.T, s *Service
 		}
 	}
 	s.admission.cached, s.admission.at = &cfg, time.Now()
+}
+
+func armStopAnswer(e *todoEnv, err error) {
+	e.t.Helper()
+	e.f.answerNode(deviceSessionStop, func(string, json.RawMessage) (any, error) {
+		return map[string]any{"stopped": false}, err
+	})
+}
+
+// stopCallIDs reads every session.stop target from the fake's recorded calls (custom node answers do
+// not populate f.stopped).
+func stopCallIDs(e *todoEnv) []string {
+	e.t.Helper()
+	e.f.mu.Lock()
+	defer e.f.mu.Unlock()
+	var ids []string
+	for _, c := range e.f.calls {
+		if c.Method != deviceSessionStop {
+			continue
+		}
+		var p struct {
+			SessionID string `json:"session_id"`
+		}
+		_ = json.Unmarshal(c.Params, &p)
+		ids = append(ids, p.SessionID)
+	}
+	return ids
+}
+
+func assertOneStopFor(t *testing.T, e *todoEnv, wantID string) {
+	t.Helper()
+	ids := stopCallIDs(e)
+	if len(ids) != 1 || ids[0] != wantID {
+		t.Fatalf("session.stop targets = %v, want exactly [%s]", ids, wantID)
+	}
 }

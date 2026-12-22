@@ -213,9 +213,11 @@ test('Point A & i18n: decision_scope_commands warns about later change/delete co
 
   // Verify UI wiring in Conversation, ConversationWork, and BeautifulUI.
   const convSrc = readFileSync(new URL('components/Conversation.ets', etsRoot), 'utf8');
+  const rowSrc = readFileSync(new URL('components/ConversationMessageRow.ets', etsRoot), 'utf8');
   const workSrc = readFileSync(new URL('components/ConversationWork.ets', etsRoot), 'utf8');
   const buiSrc = readFileSync(new URL('components/BeautifulUI.ets', etsRoot), 'utf8');
-  assert.match(convSrc, /awaitingStepIds/);
+  assert.match(convSrc, /ConversationMessageRow\(\{/);
+  assert.match(rowSrc, /awaitingStepIds:.*awaitingApprovalStepIds\(/);
   assert.match(workSrc, /awaitingApproval/);
   assert.match(workSrc, /work_awaiting_approval/);
   assert.match(buiSrc, /awaitingStepIds/);

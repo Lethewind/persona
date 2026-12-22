@@ -18,8 +18,9 @@ vi.hoisted(() => {
 });
 import { connect, reset } from "../lib/store";
 import type { Session } from "../lib/types";
+import { Icon } from "../ui/icons";
 import { SESSION_LIST_STYLE } from "../ui/list-metrics";
-import { Sidebar } from "./shell/navigation/Sidebar";
+import { Sidebar, SidebarRail } from "./shell/navigation/Sidebar";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 class FakeSocket {
@@ -42,7 +43,7 @@ const json = (body: unknown) => Promise.resolve(new Response(JSON.stringify(body
 let host: HTMLDivElement, root: Root;
 const flush = async () => { for (let i = 0; i < 10; i++) await act(async () => { await Promise.resolve(); }); };
 
-async function render(features: string[]) {
+async function render(features: string[], onNewAgent: () => void = () => {}) {
   vi.stubGlobal("fetch", vi.fn((input: string) => {
     const url = new URL(input, "http://hub.example.com");
     const q = url.searchParams;
@@ -64,7 +65,7 @@ async function render(features: string[]) {
     socket.push({ type: "hello", features });
   });
   await flush();
-  act(() => root.render(<Sidebar route={{ name: "home" }} onSearch={() => {}} onNewAgent={() => {}} />));
+  act(() => root.render(<Sidebar route={{ name: "home" }} onSearch={() => {}} onNewAgent={onNewAgent} />));
   await flush();
 }
 
@@ -188,6 +189,66 @@ describe("the headings' icon buttons on a touch screen (#11511)", () => {
     expect(classes(search)).toContain("touch-hit");
     expect(search.title).toBe(`${t("sidebar.search_sessions")} ⌘K`);
     expect(host.querySelector("aside kbd")).toBeNull();
+  });
+
+  it("draw the exact same + glyph on Persona chats and Agents add buttons while preserving each entry's label, behavior, and folded rail distinction", async () => {
+    const svgSignature = (svg: SVGSVGElement | null | undefined) => ({
+      markup: svg?.innerHTML,
+      width: svg?.getAttribute("width"),
+      height: svg?.getAttribute("height"),
+      strokeWidth: svg?.getAttribute("stroke-width"),
+    });
+    const refBox = document.createElement("div");
+    const refRoot = createRoot(refBox);
+    act(() => refRoot.render(<><Icon name="plus" size={12} stroke={2} /><Icon name="compose" size={15} stroke={1.8} /><Icon name="plus" size={15} stroke={1.8} /></>));
+    const [expectedPlus, expectedRailCompose, expectedRailPlus] = [...refBox.querySelectorAll("svg")].map(svgSignature);
+    act(() => refRoot.unmount());
+
+    for (const features of [[], ["sessions_list", "sessions_lookup", "sessions_todo", "sessions_agents_only"]]) {
+      const onNewAgent = vi.fn();
+      await render(features, onNewAgent);
+
+      const newChat = host.querySelector<HTMLAnchorElement>(`a[aria-label="${t("sidebar.new_chat")}"]`)!;
+      const newAgent = host.querySelector<HTMLButtonElement>(`[data-sidebar-agents] button[aria-label="${t("sidebar.new_agent")}"]`)!;
+      expect(newChat).not.toBeNull();
+      expect(newAgent).not.toBeNull();
+
+      // Both titled section add buttons reuse SectionAdd's default "+" glyph with matching size and stroke width.
+      expect(svgSignature(newChat.querySelector("svg"))).toEqual(expectedPlus);
+      expect(svgSignature(newAgent.querySelector("svg"))).toEqual(expectedPlus);
+      expect(svgSignature(newChat.querySelector("svg"))).toEqual(svgSignature(newAgent.querySelector("svg")));
+
+      // Labels, semantics, and behaviors remain distinct and intact.
+      expect(newChat.tagName).toBe("A");
+      expect(newChat.getAttribute("href")).toBe("/persona/new");
+      expect(newChat.getAttribute("title")).toBe(t("sidebar.new_chat"));
+      expect(newAgent.tagName).toBe("BUTTON");
+      expect(newAgent.getAttribute("title")).toBe(t("sidebar.new_agent"));
+
+      // Clicking Agents' "+" opens its menu and triggers onNewAgent from the menu item.
+      act(() => newAgent.click());
+      const menuItem = [...document.querySelectorAll<HTMLElement>('[role="menu"] [role="menuitem"]')]
+        .find((el) => el.textContent?.includes(t("sidebar.new_agent")));
+      expect(menuItem).toBeDefined();
+      act(() => menuItem!.click());
+      expect(onNewAgent).toHaveBeenCalledTimes(1);
+
+      // Folding Persona chats keeps its "+" visible outside the folded body.
+      await foldAll(["Persona 对话"], true);
+      expect(host.querySelector(`a[aria-label="${t("sidebar.new_chat")}"]`)?.closest("[inert]")).toBeNull();
+
+      act(() => root.unmount());
+      root = createRoot(host);
+    }
+
+    // The collapsed icon-only SidebarRail has no section titles, so New chat keeps compose and New agent keeps plus.
+    act(() => root.render(<SidebarRail route={{ name: "home" }} onSearch={() => {}} onNewAgent={() => {}} />));
+    await flush();
+    const railNewChat = host.querySelector<HTMLAnchorElement>(`a[aria-label="${t("sidebar.new_chat")}"]`)!;
+    const railNewAgent = host.querySelector<HTMLButtonElement>(`button[aria-label="${t("sidebar.new_agent")}"]`)!;
+    expect(svgSignature(railNewChat.querySelector("svg"))).toEqual(expectedRailCompose);
+    expect(svgSignature(railNewAgent.querySelector("svg"))).toEqual(expectedRailPlus);
+    expect(svgSignature(railNewChat.querySelector("svg")).markup).not.toBe(svgSignature(railNewAgent.querySelector("svg")).markup);
   });
 });
 

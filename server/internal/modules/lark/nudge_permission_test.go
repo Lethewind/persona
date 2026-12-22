@@ -622,3 +622,152 @@ func TestOutboundPermissionOrdinaryAndDeadlineNudgesAllSettle(t *testing.T) {
 		}
 	}
 }
+
+func TestNudgeCardSkipsMismatchedOccurrence(t *testing.T) {
+	created := time.Date(2027, time.January, 2, 10, 0, 0, 0, time.UTC)
+
+	t.Run("outbound_permission_different_created_at", func(t *testing.T) {
+		oldIx := proto.Interaction{
+			ID:           "ix_reused_perm",
+			MachineID:    "server",
+			SessionID:    "conv-old",
+			Kind:         proto.IxPermission,
+			ToolName:     "message_send",
+			OutwardWrite: true,
+			Summary:      "Send this message?\nChannel: feishu\nChat: Old Group (oc_old)\nSender: Bot\n\nMessage text:\nOld draft.",
+			EditableText: "Old draft.",
+			CreatedAt:    created,
+		}
+		newIx := oldIx
+		newIx.SessionID = "conv-new"
+		newIx.CreatedAt = created.Add(5 * time.Minute)
+		newIx.Summary = "Send this message?\nChannel: feishu\nChat: Executive (oc_exec)\nSender: Bot\n\nMessage text:\nNew occurrence draft."
+		newIx.EditableText = "New occurrence draft."
+
+		view := assistantwire.AskView{
+			Task:      "New session patrol",
+			Tool:      "Send message",
+			OpenLabel: "Open Persona",
+			OpenURL:   "https://hub.example/persona/conv-new",
+		}
+		s, _, now, posts, _ := setupOutboundNudgeTest(t, newIx, view)
+		ctx := context.Background()
+		s.chat().book(ctx, func(b chatBook) {
+			b.KeepCard(oldIx.ID, &botCard{
+				MessageID: "om_old_perm",
+				ChatID:    "oc_old_group",
+				Ix:        oldIx,
+				At:        *now,
+			})
+		})
+
+		*now = now.Add(61 * time.Minute)
+		s.layer.NudgeTick(ctx)
+
+		if len(*posts) != 0 {
+			t.Fatalf("posted %d nudge cards for mismatched occurrence, want 0; posts=%v", len(*posts), *posts)
+		}
+		var kept botCard
+		s.chat().book(ctx, func(b chatBook) {
+			kept, _ = b.Card(oldIx.ID)
+		})
+		if !kept.NudgedAt.IsZero() || kept.Tries != 0 || kept.NudgeMessageID != "" {
+			t.Errorf("stale ledger entry was mutated by newer occurrence: %+v", kept)
+		}
+	})
+
+	t.Run("question_ordinary_and_deadline_different_created_at", func(t *testing.T) {
+		oldIx := proto.Interaction{
+			ID:        "ix_reused_q",
+			MachineID: "server",
+			SessionID: "conv-old",
+			Kind:      proto.IxQuestion,
+			Questions: []proto.Question{{Question: "Old question?"}},
+			CreatedAt: created,
+			ExpiresAt: created.Add(15 * time.Minute),
+		}
+		newIx := proto.Interaction{
+			ID:        "ix_reused_q",
+			MachineID: "server",
+			SessionID: "conv-new",
+			Kind:      proto.IxQuestion,
+			Questions: []proto.Question{{Question: "New occurrence question?"}},
+			CreatedAt: created.Add(5 * time.Minute),
+			ExpiresAt: created.Add(90 * time.Minute),
+		}
+
+		s, f, now, posts, _ := setupOutboundNudgeTest(t, newIx, assistantwire.AskView{Task: "New session"})
+		ctx := context.Background()
+		var texts []map[string]any
+		f.answerApp(AppFeishu, FeishuText, func(raw json.RawMessage) (any, error) {
+			var m map[string]any
+			_ = json.Unmarshal(raw, &m)
+			texts = append(texts, m)
+			return map[string]any{}, nil
+		})
+		s.chat().book(ctx, func(b chatBook) {
+			b.KeepCard(oldIx.ID, &botCard{
+				MessageID: "om_old_q",
+				ChatID:    "oc_old_group",
+				Ix:        oldIx,
+				At:        *now,
+			})
+		})
+
+		*now = now.Add(61 * time.Minute)
+		s.layer.NudgeTick(ctx)
+
+		if len(texts) != 0 || len(*posts) != 0 {
+			t.Fatalf("sent %d text nudges and %d card nudges for mismatched occurrence, want 0; texts=%v", len(texts), len(*posts), texts)
+		}
+		var kept botCard
+		s.chat().book(ctx, func(b chatBook) {
+			kept, _ = b.Card(oldIx.ID)
+		})
+		if !kept.NudgedAt.IsZero() || !kept.DeadlineNudge.NudgedAt.IsZero() || kept.Tries != 0 || kept.DeadlineNudge.Tries != 0 {
+			t.Errorf("stale ledger entry was mutated by newer occurrence: %+v", kept)
+		}
+	})
+
+	t.Run("same_created_at_different_session", func(t *testing.T) {
+		oldIx := proto.Interaction{
+			ID:           "ix_reused_sess",
+			MachineID:    "server",
+			SessionID:    "conv-old",
+			Kind:         proto.IxPermission,
+			ToolName:     "message_send",
+			OutwardWrite: true,
+			Summary:      "Send this message?\nChannel: feishu\nChat: Old (oc_old)\nSender: Bot\n\nMessage text:\nOld.",
+			EditableText: "Old.",
+			CreatedAt:    created,
+		}
+		newIx := oldIx
+		newIx.SessionID = "conv-new"
+		newIx.EditableText = "Different session."
+
+		s, _, now, posts, _ := setupOutboundNudgeTest(t, newIx, assistantwire.AskView{Task: "Different session", Tool: "Send message"})
+		ctx := context.Background()
+		s.chat().book(ctx, func(b chatBook) {
+			b.KeepCard(oldIx.ID, &botCard{
+				MessageID: "om_old_sess",
+				ChatID:    "oc_old_group",
+				Ix:        oldIx,
+				At:        *now,
+			})
+		})
+
+		*now = now.Add(61 * time.Minute)
+		s.layer.NudgeTick(ctx)
+
+		if len(*posts) != 0 {
+			t.Fatalf("posted %d nudge cards across sessions with same ID, want 0; posts=%v", len(*posts), *posts)
+		}
+		var kept botCard
+		s.chat().book(ctx, func(b chatBook) {
+			kept, _ = b.Card(oldIx.ID)
+		})
+		if !kept.NudgedAt.IsZero() || kept.Tries != 0 || kept.NudgeMessageID != "" {
+			t.Errorf("stale ledger entry was mutated by different session occurrence: %+v", kept)
+		}
+	})
+}

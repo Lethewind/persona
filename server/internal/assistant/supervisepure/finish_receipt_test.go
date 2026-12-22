@@ -22,7 +22,7 @@ func TestFinishReceiptSilentCarriesClosingHint(t *testing.T) {
 	if !strings.Contains(hint, "one short closing sentence") || !strings.Contains(hint, "empty") {
 		t.Fatalf("silent receipt hint must require a non-empty closing sentence: %q", hint)
 	}
-	if !strings.Contains(hint, "same language as the summary") {
+	if !strings.Contains(hint, "same language") {
 		t.Fatalf("hint must pin the closing sentence to the summary/conversation language: %q", hint)
 	}
 	if !strings.Contains(hint, "folded") || !strings.Contains(hint, "not pushed") {

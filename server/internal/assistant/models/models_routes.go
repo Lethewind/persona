@@ -57,8 +57,11 @@ func (c *Component) describeModelPurpose(ctx context.Context, p ModelPurpose, pr
 		p.Disabled = c.PurposeDisabled(ctx, id)
 	}
 	p.InheritedFrom = inheritedLabel(c.RequestCtxLang(ctx), p, resolution, providers)
-	if isExtensionPurpose(p.ID) && !readOnly {
+	if modelCandidatePurpose(p) && !readOnly {
 		p.Candidates = c.purposeCandidates(ctx, p.ID, r.Candidates, p.Effective)
+	}
+	if launcherFallbackPurpose(p) && !readOnly {
+		p.Fallbacks = c.visibleLauncherFallbacks(ctx, r.FallbackList())
 	}
 	if p.Kind == "api" && p.ID != PurposeReviewPlan {
 		p.MachineID = c.host.Settings(ctx).machineID // where a launcher picked for it runs (models_run.go)
@@ -195,12 +198,57 @@ func (c *Component) describeModelPurpose(ctx context.Context, p ModelPurpose, pr
 				break
 			}
 		}
-	} else if p.Kind == "launcher" && p.MachineID != "" {
-		if d, ok := c.host.Device(ctx, p.MachineID); ok {
-			if !d.Online {
-				p.Status = Mc(l, "status_machine_offline")
-			} else if d.Version != "" && !d.ModelConfiguration {
-				p.Status = Mc(l, "status_node_outdated")
+	} else if p.Kind == "launcher" {
+		if p.MachineID != "" {
+			if d, ok := c.host.Device(ctx, p.MachineID); ok {
+				if !d.Online {
+					p.Status = Mc(l, "status_machine_offline")
+				} else if d.Version != "" && !d.ModelConfiguration {
+					p.Status = Mc(l, "status_node_outdated")
+				}
+			}
+		}
+		backupChain := c.launcherFallbackChain(ctx, p, r)
+		var excludedModels []string
+		for _, fb := range backupChain {
+			if fb.Provider == p.Effective.Provider && fb.Model != "" {
+				excludedModels = append(excludedModels, fb.Model)
+			}
+		}
+		for _, fb := range r.FallbackList() {
+			if fb.Provider == p.Effective.Provider && fb.Model != "" && !slices.Contains(excludedModels, fb.Model) {
+				excludedModels = append(excludedModels, fb.Model)
+			}
+		}
+		circuit := c.purposeHealth.LauncherPurposeSnapshot(p.ID, p.Effective.Provider, p.Effective.Model, excludedModels...)
+		if circuit == nil && resolution.effective.Model == "" && p.Effective.Model != "" {
+			circuit = c.purposeHealth.LauncherPurposeSnapshot(p.ID, p.Effective.Provider, "", excludedModels...)
+		}
+		if circuit != nil {
+			p.Circuit = circuit
+			if p.Status == ModelUnverified && len(backupChain) > 0 {
+				switch circuit.State {
+				case assistantwire.PurposeCircuitHalfOpen:
+					p.Status = Mc(l, "status_circuit_half_open", i18n.Args{
+						"failures": circuit.WindowFailures, "calls": circuit.WindowCalls,
+					})
+				case assistantwire.PurposeCircuitOpen:
+					untilText := "-"
+					if !circuit.OpenUntil.IsZero() {
+						untilText = circuit.OpenUntil.In(c.host.Location(ctx)).Format("15:04")
+					}
+					if circuit.ActiveFallback != "" {
+						p.Status = Mc(l, "status_circuit_open_fallback", i18n.Args{
+							"failures": circuit.WindowFailures, "calls": circuit.WindowCalls,
+							"fallback": circuit.ActiveFallback, "until": untilText,
+						})
+					} else {
+						p.Status = Mc(l, "status_circuit_open", i18n.Args{
+							"failures": circuit.WindowFailures, "calls": circuit.WindowCalls,
+							"until": untilText,
+						})
+					}
+				}
 			}
 		}
 	}
@@ -378,6 +426,7 @@ func (c *Component) larkAgentIncompatibleStatus(ctx context.Context, l i18n.Lang
 }
 
 func (c *Component) ModelConfigRoutes() {
+	c.host.Handle("GET /api/v1/model-config/catalog", c.serveExtensionModelCatalog)
 	c.host.Handle("GET /api/v1/model-config", func(w http.ResponseWriter, r *http.Request) {
 		// Every purpose shares the provider list, settings reads and device inventory.
 		ctx := c.host.WithRequestDeviceMemo(r.Context())
@@ -461,7 +510,7 @@ func (c *Component) ModelConfigRoutes() {
 	// Both verbs keep sparse updates and the same revision-checked write path.
 	update := func(w http.ResponseWriter, r *http.Request) {
 		var in ModelPatch
-		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192))
 		dec.DisallowUnknownFields()
 		if err := dec.Decode(&in); err != nil {
 			apierr.Write(w, 400, err)
@@ -482,6 +531,12 @@ func (c *Component) ModelConfigRoutes() {
 		}()
 		c.models.Mu.Lock()
 		defer c.models.Mu.Unlock()
+		freshCtx, err := c.withFreshManagedSnapshot(ctx)
+		if err != nil {
+			apierr.Write(w, http.StatusInternalServerError, err)
+			return
+		}
+		ctx = freshCtx
 		providers := c.ModelProviders(ctx)
 		p, err := c.ModelPurpose(ctx, id, providers)
 		if err != nil {
@@ -530,6 +585,10 @@ func (c *Component) ModelConfigRoutes() {
 				return
 			}
 		}
+		if in.Fallbacks != nil && !launcherFallbackPurpose(p) {
+			apierr.Write(w, 400, i18n.Err("assistant-models.err_field_invalid"))
+			return
+		}
 		var disable *bool
 		if in.Disabled != nil {
 			var v bool
@@ -554,11 +613,26 @@ func (c *Component) ModelConfigRoutes() {
 		}
 		// A request that only switches the use off or on saves the record as it is, unchecked: a connection removed since
 		// the record was saved must not keep the owner from switching it off.
-		switchOnly := disable != nil && b == p.Override && in.Candidates == nil && poolPatch == nil
-		if !switchOnly && c.refuseModelEdit(ctx, w, p, in, b, providers) {
-			return
+		switchOnly := disable != nil && b == p.Override && in.Candidates == nil && in.Fallbacks == nil && poolPatch == nil
+		var effective assistantwire.ModelBinding
+		if !switchOnly {
+			var refused bool
+			effective, refused = c.refuseModelEdit(ctx, w, p, in, b, providers)
+			if refused {
+				return
+			}
 		}
-		if err = c.writeModelRecordSwitch(ctx, id, p.Revision, b, candidates, in.Candidates != nil, poolPatch, disable); err != nil {
+		var fallbacks []assistantwire.PurposeFallbackBinding
+		setFallbacks := in.Fallbacks != nil
+		if in.Fallbacks != nil {
+			if fallbacks, err = c.patchLauncherFallbacks(ctx, p, effective, providers, in.Fallbacks); err != nil {
+				apierr.Write(w, 400, err)
+				return
+			}
+		} else if !switchOnly && launcherFallbackPurpose(p) {
+			fallbacks, setFallbacks = c.reconcileSparseLauncherFallbacks(ctx, id, effective, providers)
+		}
+		if err = c.writeModelRecordSwitch(ctx, id, p.Revision, b, candidates, in.Candidates != nil, fallbacks, setFallbacks, poolPatch, disable); err != nil {
 			status := 500
 			if errors.Is(err, ErrModelConflict) {
 				status = 409
@@ -587,12 +661,12 @@ func (c *Component) ModelConfigRoutes() {
 }
 
 // refuseModelEdit checks edit b of purpose p (the request in) before it is saved and writes the refusal; false when
-// b may be saved. The caller holds models.Mu.
-func (c *Component) refuseModelEdit(ctx context.Context, w http.ResponseWriter, p ModelPurpose, in ModelPatch, b assistantwire.ModelBinding, providers []ModelProvider) bool {
+// b may be saved, returning the post-edit effective binding. The caller holds models.Mu.
+func (c *Component) refuseModelEdit(ctx context.Context, w http.ResponseWriter, p ModelPurpose, in ModelPatch, b assistantwire.ModelBinding, providers []ModelProvider) (assistantwire.ModelBinding, bool) {
 	if p.Kind == "launcher" { // passed to an agent as --model: a model id (#1644)
 		if err := CheckModelID(b.Model); err != nil {
 			apierr.Write(w, 400, err)
-			return true
+			return assistantwire.ModelBinding{}, true
 		}
 	}
 	effective, err := c.ResolveModelEdit(ctx, p, b)
@@ -604,17 +678,17 @@ func (c *Component) refuseModelEdit(ctx context.Context, w http.ResponseWriter, 
 			}
 			apierr.Write(w, status, err)
 		}
-		return true
+		return assistantwire.ModelBinding{}, true
 	}
 	if in.Effort != nil && string(in.Effort) != "null" && p.Kind == "api" {
 		config, e := c.ApiConfig(ctx, effective)
 		if e != nil {
 			apierr.Write(w, 400, e)
-			return true
+			return assistantwire.ModelBinding{}, true
 		}
 		if !MessagesAPI(config.API) && config.API != "responses" && config.API != "chat" {
 			apierr.Write(w, 400, i18n.Err("assistant-models.err_api_effort"))
-			return true
+			return assistantwire.ModelBinding{}, true
 		}
 	}
 	clearsOverride := len(modelOverrideFields(p.Override)) != 0 && len(modelOverrideFields(b)) == 0
@@ -622,13 +696,17 @@ func (c *Component) refuseModelEdit(ctx context.Context, w http.ResponseWriter, 
 	case clearsOverride:
 		if err = c.validateClearedOverride(ctx, p, b, effective, providers); err != nil {
 			apierr.Write(w, http.StatusBadRequest, err)
-			return true
+			return assistantwire.ModelBinding{}, true
 		}
 	case b != (assistantwire.ModelBinding{}):
 		if err = c.ValidateModel(ctx, p, effective, providers); err != nil {
+			if errors.Is(err, errOrchestratorOverride) {
+				apierr.WriteCode(w, http.StatusBadRequest, proto.CodeOrchestratorOverrideUnsupported, err)
+				return assistantwire.ModelBinding{}, true
+			}
 			apierr.Write(w, 400, err)
-			return true
+			return assistantwire.ModelBinding{}, true
 		}
 	}
-	return false
+	return effective, false
 }

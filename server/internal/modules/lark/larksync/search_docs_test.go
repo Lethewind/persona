@@ -1642,3 +1642,132 @@ func TestDocSearchIncrementalPageCapMarksPartialAndResumes(t *testing.T) {
 		}
 	})
 }
+
+func TestMinuteSearchIncrementalMidPageBudgetDoesNotPinCursor(t *testing.T) {
+	t.Run("mid-page-0 budget exhaustion leaves cursor unpinned so next run advances end_time", func(t *testing.T) {
+		clk := &fakeClock{t: testNow}
+		f := newFakeOpen(t, clk)
+		emptyDocs(f)
+		prevSince := testNow.Add(-10 * time.Hour)
+		var endTimes []string
+		f.handle(minuteSearchPath, func(w http.ResponseWriter, r *http.Request) {
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if filter, ok := body["filter"].(map[string]any); ok {
+				if ct, ok := filter["create_time"].(map[string]any); ok {
+					if endStr, ok := ct["end_time"].(string); ok {
+						endTimes = append(endTimes, endStr)
+					}
+				}
+			}
+			writeData(w, map[string]any{"items": []any{
+				map[string]any{"token": "obcnB10000000000", "meta_data": map[string]any{"app_link": "https://tenant.feishu.cn/minutes/obcnB10000000000"}},
+				map[string]any{"token": "obcnB20000000000", "meta_data": map[string]any{"app_link": "https://tenant.feishu.cn/minutes/obcnB20000000000"}},
+			}})
+		})
+		for _, tok := range []string{"obcnB10000000000", "obcnB20000000000"} {
+			tok := tok
+			f.handle("/open-apis/minutes/v1/minutes/"+tok, func(w http.ResponseWriter, _ *http.Request) {
+				writeData(w, map[string]any{"minute": map[string]any{
+					"title": "Meeting " + tok, "create_time": fmt.Sprintf("%d", testNow.Add(-time.Hour).UnixMilli()),
+					"url": "https://tenant.feishu.cn/minutes/" + tok,
+				}})
+			})
+		}
+		f.handle("/open-apis/minutes/v1/minutes/obcnB10000000000/transcript", func(w http.ResponseWriter, _ *http.Request) {
+			clk.advance(2 * time.Minute) // exhaust budget mid-page-0 after first hit
+			_, _ = w.Write([]byte("Speaker 1: first minute\n"))
+		})
+		f.handle("/open-apis/minutes/v1/minutes/obcnB20000000000/transcript", func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte("Speaker 2: second minute\n"))
+		})
+
+		s := newTestSyncer(t, clk)
+		b := binding(f, "primary~a1", larksyncwire.TierDocs)
+		b.Budget = time.Minute
+		idx := newMemIndex()
+		cursors := map[string]string{
+			larksyncwire.ResDrive:              secs(testNow),
+			larksyncwire.ResDrive + fullSuffix: "1",
+			larksyncwire.ResDocSearch:          fmt.Sprintf(`{"v":2,"done":true,"since":%d,"newest":%d}`, testNow.Unix(), testNow.Unix()),
+			larksyncwire.ResMinuteSearch:       fmt.Sprintf(`{"v":2,"done":true,"since":%d}`, prevSince.Unix()),
+		}
+
+		res1, err := s.Run(t.Context(), b, staticToken("tok"), cursors, idx)
+		if err != nil || len(res1.Errors) != 0 {
+			t.Fatalf("run 1: err=%v errors=%+v", err, res1.Errors)
+		}
+		if !res1.Partial {
+			t.Fatal("run 1 exhausting budget mid-page-0 was not marked partial")
+		}
+		if _, ok := docByKey(res1.Docs, larksyncwire.KeyMinute+"obcnB10000000000"); !ok {
+			t.Fatal("obcnB10000000000 read before budget ran out was dropped")
+		}
+		if _, ok := docByKey(res1.Docs, larksyncwire.KeyMinute+"obcnB20000000000"); ok {
+			t.Fatal("obcnB20000000000 should not have been read after budget expired")
+		}
+		if raw, moved := res1.Cursors[larksyncwire.ResMinuteSearch]; moved {
+			t.Fatalf("minutes_search cursor was pinned on mid-page-0 budget exhaustion: %s", raw)
+		}
+
+		// Merge moved cursors and run again 3 hours later: the window end must advance to the new run start.
+		nextCursors := map[string]string{}
+		for k, v := range cursors {
+			nextCursors[k] = v
+		}
+		for k, v := range res1.Cursors {
+			nextCursors[k] = v
+		}
+		clk.t = testNow.Add(3 * time.Hour)
+		laterStart := clk.t
+		endTimes = nil
+		b.Budget = 0
+		res2, err := s.Run(t.Context(), b, staticToken("tok"), nextCursors, idx)
+		if err != nil || len(res2.Errors) != 0 || res2.Partial {
+			t.Fatalf("run 2: err=%v errors=%+v partial=%v", err, res2.Errors, res2.Partial)
+		}
+		if len(endTimes) == 0 {
+			t.Fatal("run 2 made no minute search requests")
+		}
+		wantEnd := laterStart.UTC().Format(time.RFC3339)
+		if endTimes[0] != wantEnd {
+			t.Fatalf("run 2 end_time = %q, want %q (not pinned to aborted run)", endTimes[0], wantEnd)
+		}
+		var prog minuteSearchProgress
+		if err := json.Unmarshal([]byte(res2.Cursors[larksyncwire.ResMinuteSearch]), &prog); err != nil || !prog.Done || prog.Since != laterStart.Unix() {
+			t.Fatalf("run 2 cursor = %q (%+v), want done with since=%d", res2.Cursors[larksyncwire.ResMinuteSearch], prog, laterStart.Unix())
+		}
+	})
+
+	t.Run("clock behind Since clamps Started to winStart", func(t *testing.T) {
+		clk := &fakeClock{t: testNow}
+		f := newFakeOpen(t, clk)
+		emptyDocs(f)
+		f.handle(minuteSearchPath, func(w http.ResponseWriter, _ *http.Request) {
+			writeData(w, map[string]any{"items": []any{}})
+		})
+
+		futureSince := testNow.Add(48 * time.Hour)
+		wantMinSince := futureSince.Add(-minuteSearchOverlap).Unix()
+		s := newTestSyncer(t, clk)
+		b := binding(f, "primary~a1", larksyncwire.TierDocs)
+		cursors := map[string]string{
+			larksyncwire.ResDrive:              secs(testNow),
+			larksyncwire.ResDrive + fullSuffix: "1",
+			larksyncwire.ResDocSearch:          fmt.Sprintf(`{"v":2,"done":true,"since":%d,"newest":%d}`, testNow.Unix(), testNow.Unix()),
+			larksyncwire.ResMinuteSearch:       fmt.Sprintf(`{"v":2,"done":true,"since":%d}`, futureSince.Unix()),
+		}
+
+		res, err := s.Run(t.Context(), b, staticToken("tok"), cursors, newMemIndex())
+		if err != nil || len(res.Errors) != 0 {
+			t.Fatalf("run: err=%v errors=%+v", err, res.Errors)
+		}
+		var prog minuteSearchProgress
+		if err := json.Unmarshal([]byte(res.Cursors[larksyncwire.ResMinuteSearch]), &prog); err != nil {
+			t.Fatalf("decode cursor %q: %v", res.Cursors[larksyncwire.ResMinuteSearch], err)
+		}
+		if prog.Since != wantMinSince {
+			t.Fatalf("prog.Since = %d, want clamped %d (not moved back to %d)", prog.Since, wantMinSince, testNow.Unix())
+		}
+	})
+}

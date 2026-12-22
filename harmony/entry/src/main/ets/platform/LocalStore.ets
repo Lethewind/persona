@@ -15,9 +15,13 @@ export class LocalStore {
   private static retired: Map<string, Set<string>> = new Map();
   private static writes: Map<string, Promise<void>> = new Map();
   private static epochs: Map<string, Map<string, number>> = new Map();
+  private static pendingPurges: Map<string, Set<string>> = new Map();
+  private static openStores: Map<string, Set<LocalStore>> = new Map();
   private store: relationalStore.RdbStore | undefined;
   private readonly name: string;
-  constructor(name: string = 'persona.db') {
+  private readonly persist: boolean;
+  constructor(name: string = 'persona.db', persist: boolean = true) {
+    this.persist = persist;
     if (!/^[a-zA-Z0-9_-]+\.db$/.test(name) || name.length > 96) throw new Error('invalid_store_name');
     this.name = name;
   }
@@ -38,9 +42,44 @@ export class LocalStore {
   }
   revision(key: string): number { return this.keyEpoch(key); }
   accepts(key: string, revision: number): boolean { return revision === this.keyEpoch(key) && !this.retiredKey(key); }
+  private activeRdbStore(): relationalStore.RdbStore | undefined {
+    if (this.store) return this.store;
+    const open = LocalStore.openStores.get(this.name);
+    if (!open) return undefined;
+    for (const inst of open) {
+      if (inst.store) return inst.store;
+    }
+    return undefined;
+  }
+  private async deleteHubRows(store: relationalStore.RdbStore, hub: string): Promise<void> {
+    const result = await store.querySql('SELECT key FROM client_state');
+    const keys: string[] = [];
+    try { while (result.goToNextRow()) { const key = result.getString(0); if (isHubStateKey(key, hub)) keys.push(key); } } finally { result.close(); }
+    for (const key of keys) await store.executeSql('DELETE FROM client_state WHERE key = ?', [key]);
+  }
   async open(context: common.Context): Promise<void> {
-    this.store = await relationalStore.getRdbStore(context, { name: this.name, securityLevel: relationalStore.SecurityLevel.S3 });
-    await this.store.executeSql('CREATE TABLE IF NOT EXISTS client_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
+    try {
+      const opened = await relationalStore.getRdbStore(context, {
+        name: this.name, securityLevel: relationalStore.SecurityLevel.S3, persist: this.persist
+      });
+      await opened.executeSql('CREATE TABLE IF NOT EXISTS client_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
+      await this.queue(async () => {
+        while (true) {
+          const pending = LocalStore.pendingPurges.get(this.name);
+          if (!pending || pending.size === 0) break;
+          const batch = Array.from(pending);
+          for (const hub of batch) {
+            await this.deleteHubRows(opened, hub);
+            pending.delete(hub);
+          }
+          if (pending.size === 0) LocalStore.pendingPurges.delete(this.name);
+        }
+        this.store = opened;
+        let active = LocalStore.openStores.get(this.name);
+        if (!active) { active = new Set(); LocalStore.openStores.set(this.name, active); }
+        active.add(this);
+      });
+    } catch (error) { throw error as Error; }
   }
   async get(key: string): Promise<string> {
     if (!this.store || this.retiredKey(key)) return '';
@@ -127,7 +166,12 @@ export class LocalStore {
       await this.store.querySql('SELECT key FROM client_state WHERE substr(key,1,length(?)) = ? AND instr(value,?) > 0',
         [prefix,prefix,valueContains]);
     const keys: string[] = [];
-    try { while (result.goToNextRow()) keys.push(result.getString(0)); } finally { result.close(); }
+    try {
+      while (result.goToNextRow()) {
+        const key = result.getString(0);
+        if (!this.retiredKey(key)) keys.push(key);
+      }
+    } finally { result.close(); }
     return keys;
   }
   async purgeHub(hub: string): Promise<void> {
@@ -139,14 +183,38 @@ export class LocalStore {
     let epochs = LocalStore.epochs.get(this.name);
     if (!epochs) { epochs = new Map(); LocalStore.epochs.set(this.name, epochs); }
     epochs.set(hub, (epochs.get(hub) || 0) + 1);
-    if (!this.store) return;
-    const store = this.store;
+    const store = this.activeRdbStore();
+    if (!store) {
+      let pending = LocalStore.pendingPurges.get(this.name);
+      if (!pending) { pending = new Set(); LocalStore.pendingPurges.set(this.name, pending); }
+      pending.add(hub);
+      return;
+    }
     await this.queue(async () => {
-      const result = await store.querySql('SELECT key FROM client_state');
-      const keys: string[] = [];
-      try { while (result.goToNextRow()) { const key = result.getString(0); if (isHubStateKey(key, hub)) keys.push(key); } } finally { result.close(); }
-      for (const key of keys) await store.executeSql('DELETE FROM client_state WHERE key = ?', [key]);
+      await this.deleteHubRows(store, hub);
+      const pending = LocalStore.pendingPurges.get(this.name);
+      if (pending) {
+        pending.delete(hub);
+        if (pending.size === 0) LocalStore.pendingPurges.delete(this.name);
+      }
     });
   }
-  async close(): Promise<void> { await this.pendingWrites(); if (this.store) { await this.store.close(); this.store = undefined; } }
+  async close(): Promise<void> {
+    await this.pendingWrites();
+    const store = this.store;
+    this.store = undefined;
+    const active = LocalStore.openStores.get(this.name);
+    if (active) {
+      active.delete(this);
+      if (active.size === 0) LocalStore.openStores.delete(this.name);
+    }
+    if (!this.persist) {
+      LocalStore.writes.delete(this.name);
+      LocalStore.epochs.delete(this.name);
+      LocalStore.retired.delete(this.name);
+      LocalStore.pendingPurges.delete(this.name);
+    }
+    try { if (store) await store.close(); }
+    catch (error) { throw error as Error; }
+  }
 }

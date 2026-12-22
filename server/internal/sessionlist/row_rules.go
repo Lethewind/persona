@@ -134,6 +134,7 @@ func IndexedFold(mid string, row *proto.Session, root, rootMachine, todo string,
 		Root: root, RootMachine: rootMachine, State: row.FoldedState(), Todo: todo,
 		BackgroundUnread:    row.BackgroundUnread(),
 		BackgroundUnreadSet: row.State == proto.StateUnread && row.Hierarchy != nil && row.Hierarchy.BackgroundUnread != proto.BoolUnset,
+		ListedInAgents:      row.IsListedInAgents(),
 		BackgroundWaiting:   row.BackgroundWaiting && kids.Working == 0 && kids.NeedsYou == 0,
 	}
 	if kids.Total > 0 && localKids.Total < kids.Total {

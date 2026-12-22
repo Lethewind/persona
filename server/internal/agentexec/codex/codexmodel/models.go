@@ -1,7 +1,6 @@
 package codexmodel
 
 import (
-	"bufio"
 	"cmp"
 	"encoding/json"
 	"fmt"
@@ -133,34 +132,16 @@ func ReadConfigTopLevelAll(home string) (model, rawModel, effort, catalog string
 	if home == "" {
 		return "", "", "", ""
 	}
-	f, err := os.Open(filepath.Join(home, "config.toml"))
+	b, err := os.ReadFile(filepath.Join(home, "config.toml"))
 	if err != nil {
 		return "", "", "", ""
 	}
-	defer f.Close()
-	sc := bufio.NewScanner(f)
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		if strings.HasPrefix(line, "[") {
-			break // only top-level keys before the first table header
-		}
-		k, v, ok := strings.Cut(line, "=")
+	for _, entry := range TomlTopLevelEntries(strings.TrimPrefix(string(b), "\ufeff")) {
+		v, ok := entry.Value().(string)
 		if !ok {
 			continue
 		}
-		k = strings.TrimSpace(k)
-		if idx := strings.IndexByte(v, '#'); idx >= 0 {
-			// Strip trailing comment outside quotes when simple.
-			if strings.Count(v[:idx], `"`)%2 == 0 && strings.Count(v[:idx], `'`)%2 == 0 {
-				v = v[:idx]
-			}
-		}
-		v = strings.TrimSpace(v)
-		v = strings.Trim(v, `"'`)
-		switch k {
+		switch entry.Key() {
 		case "model":
 			rawModel = v
 			if proto.ValidModelID(v) {

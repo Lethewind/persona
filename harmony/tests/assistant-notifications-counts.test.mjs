@@ -1212,7 +1212,7 @@ test('Localization, QuickCommandPalette, Settings search, UI wiring, and wire-sc
   assert.doesNotMatch(indexSrc, /shell\.rail\.notifications/);
   assert.match(indexSrc, /openInboxHistory/);
   assert.match(indexSrc, /shell\.menu\.notifications/);
-  assert.match(indexSrc, /action:open_notifications/);
+  assert.match(readEts('models/ShellNavigationCommands.ets'), /'action:open_notifications': host\.openInboxHistory\(\)/);
 
   const inboxSrc = readEts('components/InboxWorkspacePage.ets');
   assert.match(inboxSrc, /AssistantNotificationsPage/);

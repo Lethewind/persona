@@ -164,6 +164,7 @@ func fleetSetting(key string) bool {
 		"assistant.sidebar_derived_nav",
 		"assistant.kb_topics",
 		"assistant.memory_dreaming",
+		"assistant.memory_dreaming_leaders",
 		"assistant.memory_extension_standing_bytes",
 		"assistant.auto_supervision_mode",
 		"assistant.auto_supervision_messages",

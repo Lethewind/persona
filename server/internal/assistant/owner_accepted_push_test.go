@@ -5,45 +5,45 @@ import (
 	"time"
 )
 
-// Work the owner asked for themselves pushes its acceptance to their phone once; one an outside supervisor started in
-// their name, and one the owner is to check themselves ("Please verify"), do not.
 func TestOwnerAcceptedPush(t *testing.T) {
-	owner := func(text string) *BriefRequest { return &BriefRequest{Text: text, At: time.Now()} }
+	owner := func(text string) *BriefRequest { return &BriefRequest{Text: text, At: time.Now().UTC()} }
 	for _, tc := range []struct {
-		name, by  string
-		req       *BriefRequest
-		userCheck bool
-		want      int
+		name, by        string
+		req             *BriefRequest
+		userCheck, held bool
+		want            int
 	}{
-		{"owner asked", briefByOwner, owner("修一下登录崩溃"), false, 1},
-		{"outside supervision", briefByOwner, owner("<外部督办> 请汇报进度"), false, 0},
-		{"assistant started", briefByAssistant, nil, false, 0},
-		{"user_check", briefByOwner, owner("修一下登录崩溃"), true, 0},
+		{"owner asked", briefByOwner, owner("Fix the login crash"), false, false, 1},
+		{"held", briefByOwner, owner("Fix the login crash"), false, true, 1},
+		{"outside supervision", briefByOwner, owner("<外部督办> 请汇报进度"), false, false, 0},
+		{"assistant started", briefByAssistant, nil, false, false, 0},
+		{"user check", briefByOwner, owner("Fix the login crash"), true, false, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s, f, todo := newSupervisedService(t)
+			s, f, todo, _, _ := conclusionService(t, true)
+			pushQuietFor(t, s, false)
+			f.mu.Lock()
+			f.notifyResult = NotifyResult{OK: true, Held: tc.held}
+			f.mu.Unlock()
 			s.tbriefs.mu.Lock()
 			tb := s.tbriefs.briefs[s.tbriefs.links[todo.ID].Brief]
-			if tb == nil {
-				s.tbriefs.mu.Unlock()
-				t.Fatal("the task has no brief")
-			}
 			tb.rec.StartedBy, tb.rec.Request = tc.by, tc.req
 			s.tbriefs.mu.Unlock()
-			before := len(f.pushed())
-			reviewTask(t, s, todo.ID, map[string]any{"verdict": "accepted", "note": "PR 已合并\n第二行", "user_check": tc.userCheck})
-			got := f.pushed()[before:]
-			var asked []Notification
-			for _, n := range got {
-				if n.Asked && n.Title == todo.Title {
-					asked = append(asked, n)
+			reviewTask(t, s, todo.ID, map[string]any{"verdict": "accepted", "note": "Merged\nDetails", "user_check": tc.userCheck})
+			count := 0
+			for _, n := range f.pushed() {
+				if n.Title == todo.Title {
+					count++
+					if n.Asked || n.RelatedKey != "owner-accepted:"+todo.ID || n.Body != "Merged" || n.SessionID != "conv1" {
+						t.Fatalf("unexpected push: %+v", n)
+					}
 				}
 			}
-			if len(asked) != tc.want {
-				t.Fatalf("pushes = %+v, want %d asked", got, tc.want)
+			if count != tc.want {
+				t.Fatalf("acceptance pushes = %d, want %d", count, tc.want)
 			}
-			if tc.want == 1 && (asked[0].Body != "PR 已合并" || asked[0].SessionID != "conv1") {
-				t.Fatalf("push = %+v", asked[0])
+			if a := askOf(s, todo.ID); tc.held && (a == nil || !a.Conclusion || !a.NoCard) {
+				t.Fatalf("held conclusion must be cardless: %+v", a)
 			}
 		})
 	}

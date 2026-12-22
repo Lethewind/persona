@@ -782,10 +782,6 @@ func shouldTriggerDriftCheck(t Todo, brief *TaskBrief, g superviseSignal, now ti
 		if v.Round >= 1 || g.Minutes >= driftCheckStalledMinMinutes {
 			return true, "stalled"
 		}
-	case sigIdle:
-		if v.Round >= 1 {
-			return true, "repeated_incomplete_stop"
-		}
 	}
 
 	if nonCode && g.Kind == sigReview && v.Round >= 1 {

@@ -78,8 +78,10 @@ func BuildPlanReview[T any](
 		out.review.Permissions[i] = preview
 	}
 	out.review.ReadyCount, out.review.BlockedCount = BlockDependents(out.review.Permissions, afters, partOfs, reservedIDs, reuseIDs)
-	for i := range out.review.Permissions { // the server says which rows the owner may start on their own confirmation
-		out.review.Permissions[i].OwnerConfirmable = OwnerConfirmable(out.review.Permissions[i])
+	for i := range out.review.Permissions { // the server says why a row is unverified and which the owner may confirm
+		p := &out.review.Permissions[i]
+		p.UnverifiedCause = unverifiedCause(*p)
+		p.OwnerConfirmable = OwnerConfirmable(*p)
 	}
 	return out, nil
 }

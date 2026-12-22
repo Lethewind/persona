@@ -9,7 +9,7 @@ function mockHub(handler) {
     let body = '';
     req.on('data', chunk => { body += chunk; });
     req.on('end', () => {
-      requests.push({ method: req.method, url: req.url, body });
+      requests.push({ method: req.method, url: req.url, body, headers: req.headers });
       handler(req, res, body);
     });
   });
@@ -34,10 +34,10 @@ test('isLegacyTodoRouteAbsent accepts only verifiable pre-handler absence', () =
   assert.equal(isLegacyTodoRouteAbsent({ status: 409, code: 'todo_close_active' }), false);
 });
 
-test('addTodo posts /tasks first and decodes the task envelope', async () => {
+test('addTodo posts the personal-todos module first and decodes the item envelope (H1)', async () => {
   const hub = mockHub((req, res) => {
-    if (req.url === '/api/v1/tasks' && req.method === 'POST') {
-      res.end(JSON.stringify({ task: { id: 't-1', title: 'Write report' } }));
+    if (req.url === '/api/v1/modules/personal-todos/items' && req.method === 'POST') {
+      res.end(JSON.stringify({ item: { id: 'p-1', title: 'Write report' } }));
     } else {
       res.statusCode = 404; res.end('{}');
     }
@@ -48,14 +48,14 @@ test('addTodo posts /tasks first and decodes the task envelope', async () => {
     const text = await client.addTodo('Write report');
     assert.equal(text, 'To-do saved: Write report');
     assert.equal(hub.requests.length, 1);
-    assert.equal(hub.requests[0].url, '/api/v1/tasks');
+    assert.equal(hub.requests[0].url, '/api/v1/modules/personal-todos/items');
     assert.ok(hub.requests[0].body.includes('Write report'));
   } finally { await hub.close(); }
 });
 
-test('addTodo retries /todos once on a generic /tasks route absence (N-1 hub)', async () => {
+test('addTodo retries /todos once on a generic personal-module route absence (N-1 hub)', async () => {
   const hub = mockHub((req, res) => {
-    if (req.url === '/api/v1/tasks') {
+    if (req.url === '/api/v1/modules/personal-todos/items') {
       res.statusCode = 404;
       res.end(JSON.stringify({ code: 'not_found', error: 'Not Found' }));
       return;
@@ -70,7 +70,8 @@ test('addTodo retries /todos once on a generic /tasks route absence (N-1 hub)', 
   try {
     const client = new PersonaHubClient({ hubUrl: url, hubToken: 't' });
     assert.equal(await client.addTodo('Legacy'), 'To-do saved: Legacy');
-    assert.deepEqual(hub.requests.map(r => r.url), ['/api/v1/tasks', '/api/v1/todos']);
+    assert.deepEqual(hub.requests.map(r => r.url), ['/api/v1/modules/personal-todos/items', '/api/v1/todos']);
+    assert.equal(hub.requests[0].headers['x-persona-op-id'], hub.requests[1].headers['x-persona-op-id']);
   } finally { await hub.close(); }
 });
 
@@ -84,7 +85,7 @@ test('addTodo never replays a write after a handler business 404', async () => {
     const client = new PersonaHubClient({ hubUrl: url, hubToken: 't' });
     await assert.rejects(client.addTodo('Dup?'), /Hub HTTP 404/);
     assert.equal(hub.requests.length, 1);
-    assert.equal(hub.requests[0].url, '/api/v1/tasks');
+    assert.equal(hub.requests[0].url, '/api/v1/modules/personal-todos/items');
   } finally { await hub.close(); }
 });
 
@@ -115,7 +116,7 @@ test('isLegacyTodoRouteAbsent applies the strict 405 router signature across lan
   );
 });
 
-test('addTodo retries /todos/accept-verifications-style 405 wildcard signature once', async () => {
+test('addTodo retries /todos on the strict 405 wildcard signature from the module route once', async () => {
   const cases = [
     { status: 405, body: 'Method Not Allowed\n' },
     { status: 405, body: JSON.stringify({ code: 'method_not_allowed', error: 'This operation is not supported.' }) },
@@ -124,7 +125,7 @@ test('addTodo retries /todos/accept-verifications-style 405 wildcard signature o
   ];
   for (const first of cases) {
     const hub = mockHub((req, res) => {
-      if (req.url === '/api/v1/tasks' && req.method === 'POST') {
+      if (req.url === '/api/v1/modules/personal-todos/items' && req.method === 'POST') {
         res.statusCode = first.status; res.end(first.body); return;
       }
       if (req.url === '/api/v1/todos' && req.method === 'POST') {
@@ -136,7 +137,7 @@ test('addTodo retries /todos/accept-verifications-style 405 wildcard signature o
     try {
       const client = new PersonaHubClient({ hubUrl: url, hubToken: 't' });
       assert.equal(await client.addTodo('Fallback'), 'To-do saved: Fallback');
-      assert.deepEqual(hub.requests.map(r => r.url), ['/api/v1/tasks', '/api/v1/todos']);
+      assert.deepEqual(hub.requests.map(r => r.url), ['/api/v1/modules/personal-todos/items', '/api/v1/todos']);
     } finally { await hub.close(); }
   }
 });

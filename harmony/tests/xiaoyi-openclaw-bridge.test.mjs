@@ -805,3 +805,78 @@ test('runPreflightCheck validates Hub + live WS stay-open handshake, catches pos
     await badAuthHub.close();
   }
 });
+
+test('PersonaHubClient.sendAgentTask skips archived/non-sendable sessions and falls back across online machines when machineName is omitted', async () => {
+  const posted = [];
+  const fetchImpl = async (url, init = {}) => {
+    const path = new URL(url).pathname;
+    if (path === '/api/v1/machines') {
+      return Response.json({
+        machines: [
+          { id: 'm-idle', name: 'IdleLaptop', online: true, trust: 'trusted' },
+          { id: 'm-work', name: 'DevBox', online: true, trust: 'trusted' }
+        ]
+      });
+    }
+    if (path === '/api/v1/sessions') {
+      return Response.json({
+        sessions: [
+          {
+            id: 's-archived',
+            machine_id: 'm-idle',
+            title: 'OldArchived',
+            status: 'idle',
+            archived: true,
+            updated_at: '2026-12-21T12:00:00Z'
+          },
+          {
+            id: 's-nosend',
+            machine_id: 'm-idle',
+            title: 'NoSendFlag',
+            status: 'idle',
+            capabilities: { send: false },
+            updated_at: '2026-12-21T11:55:00Z'
+          },
+          {
+            id: 's-ro-reason',
+            machine_id: 'm-work',
+            title: 'LockedSession',
+            status: 'idle',
+            read_only_reason: 'another_owner',
+            updated_at: '2026-12-21T11:50:00Z'
+          },
+          {
+            id: 's-live',
+            machine_id: 'm-work',
+            title: 'ActiveCoder',
+            status: 'idle',
+            updated_at: '2026-12-21T11:00:00Z'
+          }
+        ]
+      });
+    }
+    if (init.method === 'POST' && path.endsWith('/messages')) {
+      posted.push({ path, body: JSON.parse(init.body) });
+      return Response.json({ ok: true });
+    }
+    return new Response('not found', { status: 404 });
+  };
+
+  const client = new PersonaHubClient(
+    { hubUrl: 'https://hub.example.test', hubToken: 'tok' },
+    fetchImpl
+  );
+
+  // Without explicit machineName: skips non-sendable/archived sessions on m-idle and m-work and picks DevBox/s-live.
+  const receipt = await client.sendAgentTask('run unit tests');
+  assert.equal(receipt, 'Sent to ActiveCoder (DevBox).');
+  assert.equal(posted.length, 1);
+  assert.equal(posted[0].path, '/api/v1/sessions/m-work/s-live/messages');
+  assert.equal(posted[0].body.text, 'run unit tests');
+
+  // With explicit machineName targeting the idle machine: must NOT silently switch to DevBox.
+  await assert.rejects(
+    () => client.sendAgentTask('run unit tests', 'IdleLaptop'),
+    /No active session found on IdleLaptop/
+  );
+});

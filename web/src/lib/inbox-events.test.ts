@@ -13,7 +13,7 @@ import { badgeCount, reloadInbox, resetInboxForTests, uncertainReplyKey, type In
 import { getInbox, handOffToMain, replaceItem, suggestionAct } from "./inbox-more";
 import { sections, TIERS } from "./inbox-list";
 import {
-  actedText, activeMentions, actOnSuggestion, canExpand, chainRows, chainTap, chainTime, firstLine, handlingWord, hasEvent, isContinueAgentSuggestion, itemAtUid, preparing, statusOf, suggestionButtons, suggestionTitle, type InboxSuggestion,
+  actedText, activeMentions, actOnSuggestion, canExpand, chainRows, chainTap, chainTime, firstLine, handlingWord, hasEvent, isContinueAgentSuggestion, itemAtUid, preparing, replyPublisher, statusOf, suggestionButtons, suggestionTitle, type InboxSuggestion,
 } from "./inbox-events";
 
 const fixture = JSON.parse(readFileSync(join(__dirname, "../../../scripts/mock/inbox_events.json"), "utf8")) as { items: InboxItem[] };
@@ -96,6 +96,22 @@ describe("收件箱事件：建议的按钮", () => {
     expect(suggestionButtons({ ...reply.suggestion!, actions: ["confirm", "reject", "instruct"] })).toEqual({ confirm: "发送", edit: false });
     expect(suggestionButtons({ ...conclusion.suggestion!, actions: ["confirm", "edit", "reject", "instruct"] })).toEqual({ confirm: "知道了", edit: true });
     expect(suggestionButtons({ ...reply.suggestion!, kind: "future", actions: ["confirm", "reject", "instruct"] })).toEqual({ confirm: "确认", edit: false });
+  });
+});
+
+describe("reply publisher", () => {
+  const suggestion = { version: 1, kind: "reply", text: "Sounds good.", published_by_extension: "  calendar-tools " };
+
+  it("prefers the localized name and falls back to the trimmed extension ID", () => {
+    expect(replyPublisher({ ...suggestion, published_by_extension_name: "  Calendar Tools " })).toBe("Calendar Tools");
+    expect(replyPublisher({ ...suggestion, published_by_extension_name: "  " })).toBe("calendar-tools");
+    expect(replyPublisher(suggestion)).toBe("calendar-tools");
+  });
+
+  it("leaves assistant replies and other kinds unattributed", () => {
+    expect(replyPublisher(reply.suggestion!)).toBeUndefined();
+    expect(replyPublisher({ ...suggestion, published_by_extension: " ", published_by_extension_name: " " })).toBeUndefined();
+    expect(replyPublisher({ ...suggestion, kind: "conclusion" })).toBeUndefined();
   });
 });
 

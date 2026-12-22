@@ -91,10 +91,17 @@ func TestAgyAfterUseQueuesEachProfileOnce(t *testing.T) {
 	}
 	clock.set(start)
 	n.noteAgyProfileUse("agy@home")
-	st := &n.usageWin
-	if len(st.agyAfterUse) != 2 || st.agyAfterUse["agy@work"] != start.Add(agyUsageAfterUseDelay) || st.agyAfterUse["agy@home"] != start.Add(agyUsageAfterUseDelay) {
-		t.Fatalf("queue = %v", st.agyAfterUse)
+	q := n.usageWin.afterUseQueue()
+	if got := q.QueuedCount(); got != 2 {
+		t.Fatalf("queue count = %d, want 2", got)
 	}
+	if due, ok := q.QueuedDueAt("agy@work"); !ok || !due.Equal(start.Add(agyUsageAfterUseDelay)) {
+		t.Fatalf("agy@work due = %v ok=%v, want %v", due, ok, start.Add(agyUsageAfterUseDelay))
+	}
+	if due, ok := q.QueuedDueAt("agy@home"); !ok || !due.Equal(start.Add(agyUsageAfterUseDelay)) {
+		t.Fatalf("agy@home due = %v ok=%v, want %v", due, ok, start.Add(agyUsageAfterUseDelay))
+	}
+	st := &n.usageWin
 	if launcher, wait, ok := st.takeAgyAfterUse(start); launcher != "" || wait != agyUsageAfterUseDelay || !ok {
 		t.Fatalf("before the delay: %q %v %t", launcher, wait, ok)
 	}
@@ -111,8 +118,8 @@ func TestAgyAfterUseQueuesEachProfileOnce(t *testing.T) {
 	}
 	n.setUsageWindows(false)
 	n.noteAgyProfileUse("agy@work")
-	if len(st.agyAfterUse) != 0 {
-		t.Fatalf("queued while usage windows are off: %v", st.agyAfterUse)
+	if got := n.usageWin.afterUseQueue().QueuedCount(); got != 0 {
+		t.Fatalf("queued while usage windows are off: %d", got)
 	}
 }
 
@@ -191,10 +198,7 @@ func TestAgyAfterUseFollowsProfileTurnEnds(t *testing.T) {
 	queued := func() []string {
 		n.usageWin.mu.Lock()
 		defer n.usageWin.mu.Unlock()
-		var out []string
-		for launcher := range n.usageWin.agyAfterUse {
-			out = append(out, launcher)
-		}
+		out := n.usageWin.afterUseQueue().QueuedLaunchers()
 		slices.Sort(out)
 		return out
 	}
@@ -248,7 +252,7 @@ func TestAgyAfterUseRunsOneReadPerUseBurst(t *testing.T) {
 		cancel()
 		<-done
 		n.usageWin.mu.Lock()
-		queued := len(n.usageWin.agyAfterUse)
+		queued := n.usageWin.afterUseQueue().QueuedCount()
 		n.usageWin.mu.Unlock()
 		if got := probe.count(); got != 1 || queued != 0 {
 			t.Fatalf("verdict: %d reads and %d still queued, want 1 and 0", got, queued)
@@ -267,10 +271,11 @@ func TestAgyAfterUseIsQueuedWhereProfilesAreUsed(t *testing.T) {
 	_, _ = n.RunAgyModel(t.Context(), proto.ModelRunParams{Launcher: "agy@missing", Prompt: "hi"}, false, context.DeadlineExceeded)
 	n.usageWin.mu.Lock()
 	defer n.usageWin.mu.Unlock()
-	if _, ok := n.usageWin.agyAfterUse["agy@work"]; !ok {
-		t.Errorf("a profile turn that ended queued no read: %v", n.usageWin.agyAfterUse)
+	q := n.usageWin.afterUseQueue()
+	if _, ok := q.QueuedDueAt("agy@work"); !ok {
+		t.Errorf("a profile turn that ended queued no read: %v", q.QueuedLaunchers())
 	}
-	if _, ok := n.usageWin.agyAfterUse["agy@missing"]; !ok {
-		t.Errorf("a profile model request queued no read: %v", n.usageWin.agyAfterUse)
+	if _, ok := q.QueuedDueAt("agy@missing"); !ok {
+		t.Errorf("a profile model request queued no read: %v", q.QueuedLaunchers())
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/nwverse/persona/server/internal/assistant/agentwait"
 	"github.com/nwverse/persona/server/internal/proto"
 	"strings"
 	"testing"
@@ -37,7 +38,7 @@ func TestAgentWaitFinalRecheckCatchesReplyArrivingAtDeadline(t *testing.T) {
 		f.sessions["box"][0].UpdatedAt = now.Add(time.Second)
 		return map[string]any{"items": inlineItems("mine", now)}, nil
 	})
-	got := s.waitAgentReply(context.Background(), "Sent.", "mine", wait, fixedWaitTarget("box", "s1"))
+	got := s.waitAgentReply(context.Background(), "Sent.", "mine", wait, agentwait.FixedTarget("box", "s1"))
 	if !strings.Contains(got, "sample checked") || strings.Contains(got, `"state":"timeout"`) {
 		t.Fatalf("final recheck must return the arrived reply, got: %s", got)
 	}
@@ -52,7 +53,7 @@ func TestAgentWaitFinalRecheckStillTimesOutWithoutReply(t *testing.T) {
 	now := time.Now()
 	f.sessions["box"] = []proto.Session{{SessionID: "s1", Status: proto.StatusWorking, UpdatedAt: now}}
 	f.items = inlineItems("mine", now)[:2]
-	got := s.waitAgentReply(context.Background(), "Sent.", "mine", 20*time.Millisecond, fixedWaitTarget("box", "s1"))
+	got := s.waitAgentReply(context.Background(), "Sent.", "mine", 20*time.Millisecond, agentwait.FixedTarget("box", "s1"))
 	if !strings.Contains(got, `"state":"timeout"`) || strings.Contains(got, "sample checked") {
 		t.Fatalf("a never-completing reply must still time out, got: %s", got)
 	}
@@ -67,7 +68,7 @@ func TestAgentWaitQuestion(t *testing.T) {
 		t.Fatal("interactions.list must never be forwarded to a node")
 		return nil, nil
 	}}
-	got := s.waitAgentReply(context.Background(), "Sent.", "mine", time.Second, fixedWaitTarget("box", "s1"))
+	got := s.waitAgentReply(context.Background(), "Sent.", "mine", time.Second, agentwait.FixedTarget("box", "s1"))
 	if !strings.Contains(got, `"state":"question"`) || !strings.Contains(got, `"interaction_id":"question1"`) || !strings.Contains(got, "Sample A or B?") {
 		t.Fatal(got)
 	}
@@ -91,7 +92,7 @@ func TestAgentWaitTimeoutCancellationAndUnavailable(t *testing.T) {
 				// The failed read decides at once; a deadline that could pass before the first read would make it a timeout.
 				f.itemsFail, wait = 1, time.Minute
 			}
-			got := s.waitAgentReply(ctx, "Queued receipt.", "mine", wait, fixedWaitTarget("box", "s1"))
+			got := s.waitAgentReply(ctx, "Queued receipt.", "mine", wait, agentwait.FixedTarget("box", "s1"))
 			if !strings.HasPrefix(got, "Queued receipt.") || !strings.Contains(got, `"state":"`+state+`"`) || strings.Contains(got, "old answer") {
 				t.Fatal(got)
 			}
@@ -115,7 +116,7 @@ func TestAgentWaitKeepsAReplyReadAtTheDeadline(t *testing.T) {
 		}
 		return map[string]any{"items": inlineItems("mine", now)}, nil
 	})
-	got := s.waitAgentReply(context.Background(), "Sent.", "mine", wait, fixedWaitTarget("box", "s1"))
+	got := s.waitAgentReply(context.Background(), "Sent.", "mine", wait, agentwait.FixedTarget("box", "s1"))
 	if !strings.Contains(got, "sample checked") || strings.Contains(got, `"state":"timeout"`) {
 		t.Fatal(got)
 	}
@@ -266,7 +267,7 @@ func TestAgentWaitRejectsOldAndLaterQuestions(t *testing.T) {
 				t.Fatal("interactions.list must never be forwarded to a node")
 				return nil, nil
 			}}
-			got := s.waitAgentReply(context.Background(), "Sent.", "mine", 2*time.Millisecond, fixedWaitTarget("box", "s1"))
+			got := s.waitAgentReply(context.Background(), "Sent.", "mine", 2*time.Millisecond, agentwait.FixedTarget("box", "s1"))
 			if !strings.Contains(got, `"state":"timeout"`) || strings.Contains(got, "Question?") {
 				t.Fatal(got)
 			}
@@ -285,7 +286,6 @@ func TestLocalFleetDeviceCallInteractionsListByMachine(t *testing.T) {
 	} {
 		putPending(ft.s, &pending{ix: ix, done: make(chan proto.Resolution, 1)})
 	}
-
 	readIDs := func(device string) []string {
 		t.Helper()
 		raw, handled, err := ft.s.localFleetDeviceCall(context.Background(), DeviceCall{Device: device, Method: DeviceInteractionsList})
@@ -338,7 +338,7 @@ func TestAgentWaitQuestionUsesFleetLocalHandler(t *testing.T) {
 		},
 		done: make(chan proto.Resolution, 1),
 	})
-	got := ft.s.waitAgentReply(context.Background(), "Sent.", "mine", 50*time.Millisecond, fixedWaitTarget("mac", "s1"))
+	got := ft.s.waitAgentReply(context.Background(), "Sent.", "mine", 50*time.Millisecond, agentwait.FixedTarget("mac", "s1"))
 	if !strings.Contains(got, `"state":"question"`) || !strings.Contains(got, `"interaction_id":"ix-live-q"`) || !strings.Contains(got, "Proceed with option A?") {
 		t.Fatalf("waitAgentReply through fleet local handler = %s", got)
 	}

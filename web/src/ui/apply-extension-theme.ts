@@ -57,6 +57,7 @@ export function applyExtensionTheme(current: ExtensionTheme): () => void {
   apply();
   // Terminals can read the theme's colors for a different scheme than the page's.
   const scoped = document.createElement("style");
+  scoped.dataset.extensionThemeScoped = ""; // the app's own (lib/rum/sheet-bisect.ts tells it from what else is on the page)
   scoped.textContent = scopedThemeCSS(tokens);
   document.head.appendChild(scoped);
   setExtensionThemeActive(true);

@@ -3,6 +3,7 @@
 package assistant
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -878,58 +879,37 @@ func TestOutboundMessageSendLearnsBotStandingRuleAndBlocksUserIdentity(t *testin
 		const target = "oc_example_eng_group"
 		ctx := context.Background()
 
-		approveSend := func(key string) proto.Interaction {
-			t.Helper()
-			done := make(chan error, 1)
-			go func() {
-				_, err := h.Service.toolMessageSend(ctx, "server", "s1", standingJSON(t, map[string]string{
-					"channel": "larkcli", "target": target, "text": "Routine status update.", "idempotency_key": key,
-				}))
-				done <- err
-			}()
-			card, ok := awaitCard(h.Service)
-			if !ok || card.ToolName != "message_send" {
-				t.Fatalf("missing message_send card for %s", key)
+		// Only the fourth manual approval should offer a standing rule.
+		for i := 1; i <= 4; i++ {
+			text := "Routine status update."
+			if i == 4 {
+				text = "Fourth update."
 			}
-			allow := true
-			if _, err := h.Service.Action(ctx, Action{Op: "answer", InteractionID: card.ID, Answer: standingJSON(t, proto.Resolution{Allow: &allow})}); err != nil {
-				t.Fatal(err)
+			raw := standingJSON(t, map[string]string{
+				"channel": "larkcli", "target": target, "text": text, "idempotency_key": fmt.Sprintf("bot-learn-%d", i),
+			})
+			card, done := startMessageSendCard(t, h.Service, "server", "s1", string(raw))
+			if card.ToolName != "message_send" {
+				t.Fatalf("missing message_send card for %d", i)
 			}
-			if err := <-done; err != nil {
-				t.Fatalf("send %s failed: %v", key, err)
-			}
-			return card
-		}
-
-		for i := 1; i <= 3; i++ {
-			card := approveSend(fmt.Sprintf("bot-learn-%d", i))
-			if card.Suggestion != nil {
+			if i < 4 && card.Suggestion != nil {
 				t.Fatalf("card %d carried premature suggestion: %+v", i, card.Suggestion)
 			}
-		}
-
-		// Fourth send card carries the standing-authorization rule suggestion.
-		fourthDone := make(chan error, 1)
-		go func() {
-			_, err := h.Service.toolMessageSend(ctx, "server", "s1", standingJSON(t, map[string]string{
-				"channel": "larkcli", "target": target, "text": "Fourth update.", "idempotency_key": "bot-learn-4",
-			}))
-			fourthDone <- err
-		}()
-		fourthCard, ok := awaitCard(h.Service)
-		if !ok || fourthCard.Suggestion == nil || fourthCard.Suggestion.Kind != ruleKindStanding ||
-			fourthCard.Suggestion.Scope.Directory != target || fourthCard.Suggestion.Scope.Action != "send" {
-			t.Fatalf("fourth card missing expected bot send suggestion: ok=%v card=%+v", ok, fourthCard)
-		}
-		if w := ruleRequest(h.Service, roleFull, "/api/v1/assistant/rule-suggestions/"+fourthCard.Suggestion.ID+"/always"); w.Code != 200 {
-			t.Fatalf("always failed: %d %s", w.Code, w.Body)
-		}
-		allow := true
-		if _, err := h.Service.Action(ctx, Action{Op: "answer", InteractionID: fourthCard.ID, Answer: standingJSON(t, proto.Resolution{Allow: &allow})}); err != nil {
-			t.Fatal(err)
-		}
-		if err := <-fourthDone; err != nil {
-			t.Fatalf("fourth send failed: %v", err)
+			if i == 4 {
+				rule := card.Suggestion
+				if rule == nil || rule.Kind != ruleKindStanding || rule.Scope.Directory != target || rule.Scope.Action != "send" {
+					t.Fatalf("fourth card missing expected bot send suggestion: %+v", card)
+				}
+				if w := ruleRequest(h.Service, roleFull, "/api/v1/assistant/rule-suggestions/"+rule.ID+"/always"); w.Code != 200 {
+					t.Fatalf("always failed: %d %s", w.Code, w.Body)
+				}
+			}
+			if _, err := h.Service.Action(ctx, Action{Op: "answer", InteractionID: card.ID, Answer: json.RawMessage(`{"allow":true}`)}); err != nil {
+				t.Fatal(err)
+			}
+			if r := <-done; r.err != nil {
+				t.Fatalf("send %d failed: %v", i, r.err)
+			}
 		}
 
 		// Fifth send succeeds automatically without popping a card.
@@ -955,26 +935,21 @@ func TestOutboundMessageSendLearnsBotStandingRuleAndBlocksUserIdentity(t *testin
 		ctx := context.Background()
 
 		for i := 1; i <= 4; i++ {
-			done := make(chan error, 1)
-			go func(idx int) {
-				_, err := h.Service.toolMessageSend(ctx, "server", "s1", standingJSON(t, map[string]string{
-					"channel": "larkcli", "target": target, "text": "Personal identity message.", "idempotency_key": fmt.Sprintf("user-send-%d", idx),
-				}))
-				done <- err
-			}(i)
-			card, ok := awaitCard(h.Service)
-			if !ok || card.ToolName != "message_send" {
+			raw := standingJSON(t, map[string]string{
+				"channel": "larkcli", "target": target, "text": "Personal identity message.", "idempotency_key": fmt.Sprintf("user-send-%d", i),
+			})
+			card, done := startMessageSendCard(t, h.Service, "server", "s1", string(raw))
+			if card.ToolName != "message_send" {
 				t.Fatalf("missing card on user send %d", i)
 			}
 			if card.Suggestion != nil {
 				t.Fatalf("user-identity send %d must NEVER carry a rule suggestion: %+v", i, card.Suggestion)
 			}
-			allow := true
-			if _, err := h.Service.Action(ctx, Action{Op: "answer", InteractionID: card.ID, Answer: standingJSON(t, proto.Resolution{Allow: &allow})}); err != nil {
+			if _, err := h.Service.Action(ctx, Action{Op: "answer", InteractionID: card.ID, Answer: json.RawMessage(`{"allow":true}`)}); err != nil {
 				t.Fatal(err)
 			}
-			if err := <-done; err != nil {
-				t.Fatalf("user send %d failed: %v", i, err)
+			if r := <-done; r.err != nil {
+				t.Fatalf("user send %d failed: %v", i, r.err)
 			}
 		}
 		st.evMu.Lock()
@@ -1267,26 +1242,15 @@ func newVerifiedBotReplyConnector(chatFn func(ctx context.Context, identity, mes
 				} else if req.Target == "oc_example_bot_dm" {
 					scope = connector.OutboundChatScopeBotDM
 				}
+				option := func(key, label string, identity connectorwire.OutboundIdentity) connector.OutboundOption {
+					return connector.OutboundOption{OptionKey: key, Label: label, Identity: identity, ChatScope: scope,
+						ResolvedTarget: req.Target, ResolvedName: "Example Group"}
+				}
 				return connector.OutboundPrepareResult{
-					Supported:    true,
-					ReplyPreview: "Example Peer: Parent update",
+					Supported: true, ReplyPreview: "Example Peer: Parent update",
 					Options: []connector.OutboundOption{
-						{
-							OptionKey:      "bot",
-							Label:          "Bot (lark-cli)",
-							Identity:       connector.OutboundIdentityBot,
-							ChatScope:      scope,
-							ResolvedTarget: req.Target,
-							ResolvedName:   "Example Group",
-						},
-						{
-							OptionKey:      "user",
-							Label:          "Me (lark-cli)",
-							Identity:       connector.OutboundIdentityUser,
-							ChatScope:      scope,
-							ResolvedTarget: req.Target,
-							ResolvedName:   "Example Group",
-						},
+						option("bot", "Bot (lark-cli)", connector.OutboundIdentityBot),
+						option("user", "Me (lark-cli)", connector.OutboundIdentityUser),
 					},
 				}, nil
 			},
@@ -1400,158 +1364,57 @@ func TestOutboundStandingBotGroupReplyVerificationAndFailClosed(t *testing.T) {
 		}
 	})
 
-	t.Run("cross-chat reply_to bypass attempt falls back to manual approval card", func(t *testing.T) {
-		for _, tc := range []struct {
-			name        string
-			replyChatID string
-			inThread    bool
-		}{
-			{"other unauthorized group quote", "oc_example_other_group", false},
-			{"other unauthorized group thread", "oc_example_other_group", true},
-			{"direct message oc_ chat", "oc_example_owner_dm", false},
-			{"direct message ou_ target", "ou_example_alice", true},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				h, st, _, _ := outboundTestHub(t)
-				putMessageGrant(t, st, "assistant_message")
-				botConn := newVerifiedBotReplyConnector(func(_ context.Context, _, _ string) (string, bool, error) {
-					return tc.replyChatID, true, nil
-				})
-				h.in.conns = []connector.Connector{botConn}
-
-				done := make(chan error, 1)
-				go func() {
-					_, err := h.Service.toolMessageSend(context.Background(), "server", "s1", standingJSON(t, map[string]any{
-						"channel":         "larkcli",
-						"target":          "oc_example_group",
-						"text":            "Cross-chat spoof attempt.",
-						"reply_to":        "om_example_foreign_1",
-						"reply_in_thread": tc.inThread,
-						"idempotency_key": "xchat-" + tc.name,
-					}))
-					done <- err
-				}()
-				card, ok := awaitCard(h.Service)
-				if sent := len(botConn.sentList()); !ok || card.ToolName != "message_send" || sent != 0 {
-					t.Fatalf("%s: one pending message_send card=%v (tool %q), messages sent=%d; want the card and nothing sent", tc.name, ok, card.ToolName, sent)
-				}
-				if card.Suggestion != nil {
-					t.Fatalf("%s unexpectedly attached rule suggestion: %+v", tc.name, card.Suggestion)
-				}
-				if len(botConn.sentList()) != 0 || len(st.audit) != 0 {
-					t.Fatalf("%s sent without owner approval: sends=%d audit=%d", tc.name, len(botConn.sentList()), len(st.audit))
-				}
-				no := false
-				if _, err := h.Service.Action(context.Background(), Action{
-					Op: "answer", InteractionID: card.ID, Answer: standingJSON(t, proto.Resolution{Allow: &no}),
-				}); err != nil {
-					t.Fatal(err)
-				}
-				if err := <-done; err == nil {
-					t.Fatalf("%s: declined send returned nil error", tc.name)
-				}
-				if len(botConn.sentList()) != 0 {
-					t.Fatalf("%s dispatched after decline", tc.name)
-				}
-			})
-		}
-	})
-
-	t.Run("fail-closed when reply_to chat lookup errors, times out, returns empty, unfound, or connector lacks lookup capability", func(t *testing.T) {
+	t.Run("unverified reply_to falls back to manual approval", func(t *testing.T) {
 		prevTimeout := outboundReplyChatTimeout
 		outboundReplyChatTimeout = 60 * time.Millisecond
 		t.Cleanup(func() { outboundReplyChatTimeout = prevTimeout })
 
-		cases := []struct {
-			name  string
-			conns func() []connector.Connector
+		for _, tc := range []struct {
+			name, chat                        string
+			quote, missing, timeout, noReader bool
+			err                               error
 		}{
-			{
-				name: "lookup returns API error",
-				conns: func() []connector.Connector {
-					return []connector.Connector{newVerifiedBotReplyConnector(func(context.Context, string, string) (string, bool, error) {
-						return "", false, errors.New("lark-cli message lookup failed")
-					})}
-				},
-			},
-			{
-				name: "lookup times out",
-				conns: func() []connector.Connector {
-					return []connector.Connector{newVerifiedBotReplyConnector(func(ctx context.Context, _, _ string) (string, bool, error) {
-						<-ctx.Done()
-						return "", false, ctx.Err()
-					})}
-				},
-			},
-			{
-				name: "lookup returns not found",
-				conns: func() []connector.Connector {
-					return []connector.Connector{newVerifiedBotReplyConnector(func(context.Context, string, string) (string, bool, error) {
-						return "", false, nil
-					})}
-				},
-			},
-			{
-				name: "lookup returns empty chat_id with found true",
-				conns: func() []connector.Connector {
-					return []connector.Connector{newVerifiedBotReplyConnector(func(context.Context, string, string) (string, bool, error) {
-						return "", true, nil
-					})}
-				},
-			},
-			{
-				name: "lookup returns malformed non-oc chat_id",
-				conns: func() []connector.Connector {
-					return []connector.Connector{newVerifiedBotReplyConnector(func(context.Context, string, string) (string, bool, error) {
-						return "oc_example_group:thread:omt_1", true, nil
-					})}
-				},
-			},
-			{
-				name: "connector lacks MessageChatReader capability",
-				conns: func() []connector.Connector {
-					return []connector.Connector{newVerifiedBotReplyConnector(nil).stubSenderConnector}
-				},
-			},
-		}
-
-		for _, tc := range cases {
+			{name: "other unauthorized group quote", chat: "oc_example_other_group", quote: true},
+			{name: "other unauthorized group thread", chat: "oc_example_other_group"},
+			{name: "direct message oc_ chat", chat: "oc_example_owner_dm", quote: true},
+			{name: "direct message ou_ target", chat: "ou_example_alice"},
+			{name: "lookup returns API error", err: errors.New("lark-cli message lookup failed")},
+			{name: "lookup times out", timeout: true},
+			{name: "lookup returns not found", missing: true},
+			{name: "lookup returns empty chat_id with found true"},
+			{name: "lookup returns malformed non-oc chat_id", chat: "oc_example_group:thread:omt_1"},
+			{name: "connector lacks MessageChatReader capability", noReader: true},
+		} {
 			t.Run(tc.name, func(t *testing.T) {
 				h, st, _, _ := outboundTestHub(t)
 				putMessageGrant(t, st, "assistant_message")
-				conns := tc.conns()
-				h.in.conns = conns
-
-				done := make(chan error, 1)
-				go func() {
-					_, err := h.Service.toolMessageSend(context.Background(), "server", "s1", standingJSON(t, map[string]any{
-						"channel":         "larkcli",
-						"target":          "oc_example_group",
-						"text":            "Must fail closed.",
-						"reply_to":        "om_example_parent_1",
-						"reply_in_thread": true,
-						"idempotency_key": "fc-" + tc.name,
-					}))
-					done <- err
-				}()
-				card, ok := awaitCard(h.Service)
-				if !ok || card.ToolName != "message_send" {
-					t.Fatalf("%s: one pending message_send card=%v (tool %q); want the card", tc.name, ok, card.ToolName)
+				bot := newVerifiedBotReplyConnector(func(ctx context.Context, _, _ string) (string, bool, error) {
+					if tc.timeout {
+						<-ctx.Done()
+						return "", false, ctx.Err()
+					}
+					return tc.chat, !tc.missing && tc.err == nil, tc.err
+				})
+				h.in.conns = []connector.Connector{bot}
+				if tc.noReader {
+					h.in.conns[0] = bot.stubSenderConnector
 				}
-				if !strings.Contains(card.Summary, "om_example_parent_1") {
-					t.Fatalf("%s dropped reply_to on fallback card:\n%s", tc.name, card.Summary)
+				raw := standingJSON(t, map[string]any{
+					"channel": "larkcli", "target": "oc_example_group", "text": "Must fail closed.",
+					"reply_to": "om_example_parent_1", "reply_in_thread": !tc.quote, "idempotency_key": "fc-" + tc.name,
+				})
+				card, done := startMessageSendCard(t, h.Service, "server", "s1", string(raw))
+				if card.ToolName != "message_send" || !strings.Contains(card.Summary, "om_example_parent_1") || card.Suggestion != nil {
+					t.Fatalf("missing original reply or unexpected rule: %+v", card)
 				}
-				if len(st.audit) != 0 {
-					t.Fatalf("%s wrote audit before owner decision: %+v", tc.name, st.audit)
+				if len(bot.sentList()) != 0 || len(st.audit) != 0 {
+					t.Fatalf("dispatched before decision: sends=%d audit=%d", len(bot.sentList()), len(st.audit))
 				}
-				no := false
-				if _, err := h.Service.Action(context.Background(), Action{
-					Op: "answer", InteractionID: card.ID, Answer: standingJSON(t, proto.Resolution{Allow: &no}),
-				}); err != nil {
+				if _, err := h.Service.Action(t.Context(), Action{Op: "answer", InteractionID: card.ID, Answer: json.RawMessage(`{"allow":false}`)}); err != nil {
 					t.Fatal(err)
 				}
-				if err := <-done; err == nil {
-					t.Fatalf("%s: declined send returned nil error", tc.name)
+				if res := <-done; res.err == nil || len(bot.sentList()) != 0 {
+					t.Fatalf("declined send: %+v, sends=%d", res, len(bot.sentList()))
 				}
 			})
 		}
@@ -1637,93 +1500,36 @@ func TestOutboundStandingBotGroupReplyVerificationAndFailClosed(t *testing.T) {
 			t.Fatal("empty reply_to with reply_in_thread escaped validation")
 		}
 
-		// Restricted cases MUST pop a manual card (never auto-send).
+		// All these sends need an owner decision, including both kinds of oc_ DM.
 		mustStayManual := []struct {
-			name        string
-			identity    string
-			clearGrants bool
-			wantPrivate bool
-			payload     map[string]any
+			name, channel, target, reply, text, key         string
+			user, thread, account, wantPrivate, clearGrants bool
 		}{
-			{
-				name:     "user identity never uses standing grant",
-				identity: "user",
-				payload: map[string]any{
-					"channel": "larkcli", "target": "oc_example_group", "text": "User reply",
-					"reply_to": "om_example_parent_1", "reply_in_thread": true, "idempotency_key": "iso-user",
-				},
-			},
-			{
-				name:     "non-larkcli channel lark never uses standing grant",
-				identity: "bot",
-				payload: map[string]any{
-					"channel": "lark", "target": "oc_example_group", "text": "Channel lark reply",
-					"reply_to": "om_example_parent_1", "idempotency_key": "iso-ch-lark",
-				},
-			},
-			{
-				name:     "DM ou_ target never uses standing grant",
-				identity: "bot",
-				payload: map[string]any{
-					"channel": "lark", "target": "ou_example_alice", "text": "DM reply",
-					"reply_to": "7499991", "idempotency_key": "iso-ou-dm",
-				},
-			},
-			{
-				name:     "non-oc numeric feedId never uses standing grant",
-				identity: "bot",
-				payload: map[string]any{
-					"channel": "lark", "target": "741234567890", "text": "Feed reply",
-					"reply_to": "7499991", "idempotency_key": "iso-feed",
-				},
-			},
-			{
-				name:     "oc_ owner_dm never uses wildcard standing grant",
-				identity: "bot",
-				payload: map[string]any{
-					"channel": "larkcli", "target": "oc_example_owner_dm", "text": "Owner DM reply",
-					"reply_to": "om_example_owner_dm", "idempotency_key": "iso-oc-odm",
-				},
-			},
-			{
-				name:     "oc_ bot_dm never uses wildcard standing grant",
-				identity: "bot",
-				payload: map[string]any{
-					"channel": "larkcli", "target": "oc_example_bot_dm", "text": "Bot DM reply",
-					"reply_to": "om_example_bot_dm", "idempotency_key": "iso-oc-bdm",
-				},
-			},
-			{
-				name:     "source_account never uses standing grant",
-				identity: "bot",
-				payload: map[string]any{
-					"channel": "larkcli", "target": "oc_example_group", "text": "Account reply",
-					"reply_to": "om_example_parent_1", "source_account": "1", "idempotency_key": "iso-acct",
-				},
-			},
-			{
-				name:        "privacy screening forces manual Private card",
-				identity:    "bot",
-				wantPrivate: true,
-				payload: map[string]any{
-					"channel": "larkcli", "target": "oc_example_group", "text": "Here is api_key=sk-proj-1234567890abcdef1234",
-					"reply_to": "om_example_parent_1", "reply_in_thread": true, "idempotency_key": "iso-priv",
-				},
-			},
-			{
-				name:        "missing messageGrant forces manual card without Always-allow suggestion",
-				identity:    "bot",
-				clearGrants: true,
-				payload: map[string]any{
-					"channel": "larkcli", "target": "oc_example_group", "text": "No grant reply",
-					"reply_to": "om_example_parent_1", "idempotency_key": "iso-nogrant",
-				},
-			},
+			{name: "user identity never uses standing grant", user: true, thread: true, text: "User reply", key: "iso-user"},
+			{name: "non-larkcli channel lark never uses standing grant", channel: "lark", text: "Channel lark reply", key: "iso-ch-lark"},
+			{name: "DM ou_ target never uses standing grant", channel: "lark", target: "ou_example_alice", reply: "7499991", text: "DM reply", key: "iso-ou-dm"},
+			{name: "non-oc numeric feedId never uses standing grant", channel: "lark", target: "741234567890", reply: "7499991", text: "Feed reply", key: "iso-feed"},
+			{name: "oc_ owner_dm never uses wildcard standing grant", target: "oc_example_owner_dm", reply: "om_example_owner_dm", text: "Owner DM reply", key: "iso-oc-odm"},
+			{name: "oc_ bot_dm never uses wildcard standing grant", target: "oc_example_bot_dm", reply: "om_example_bot_dm", text: "Bot DM reply", key: "iso-oc-bdm"},
+			{name: "source_account never uses standing grant", account: true, text: "Account reply", key: "iso-acct"},
+			{name: "privacy screening forces manual Private card", thread: true, wantPrivate: true, text: "Here is api_key=sk-proj-1234567890abcdef1234", key: "iso-priv"},
+			{name: "missing messageGrant forces manual card without Always-allow suggestion", clearGrants: true, text: "No grant reply", key: "iso-nogrant"},
 		}
-
 		for _, tc := range mustStayManual {
 			t.Run(tc.name, func(t *testing.T) {
-				if err := st.PutSetting(context.Background(), outboundIdentityKey, tc.identity); err != nil {
+				identity := "bot"
+				if tc.user {
+					identity = "user"
+				}
+				payload := map[string]any{"channel": cmp.Or(tc.channel, "larkcli"), "target": cmp.Or(tc.target, "oc_example_group"), "text": tc.text,
+					"reply_to": cmp.Or(tc.reply, "om_example_parent_1"), "idempotency_key": tc.key}
+				if tc.thread {
+					payload["reply_in_thread"] = true
+				}
+				if tc.account {
+					payload["source_account"] = "1"
+				}
+				if err := st.PutSetting(context.Background(), outboundIdentityKey, identity); err != nil {
 					t.Fatal(err)
 				}
 				if tc.clearGrants {
@@ -1732,14 +1538,9 @@ func TestOutboundStandingBotGroupReplyVerificationAndFailClosed(t *testing.T) {
 					}
 				}
 				beforeSends := len(botConn.sentList()) + len(extPlug.sentList())
-				done := make(chan error, 1)
-				go func() {
-					_, err := h.Service.toolMessageSend(context.Background(), "server", "s1", standingJSON(t, tc.payload))
-					done <- err
-				}()
-				card, ok := awaitCard(h.Service)
-				if sent := len(botConn.sentList()) + len(extPlug.sentList()) - beforeSends; !ok || card.ToolName != "message_send" || sent != 0 {
-					t.Fatalf("%s: one pending message_send card=%v (tool %q), messages sent=%d; want the card and nothing sent", tc.name, ok, card.ToolName, sent)
+				card, done := startMessageSendCard(t, h.Service, "server", "s1", string(standingJSON(t, payload)))
+				if card.ToolName != "message_send" {
+					t.Fatalf("unexpected card: %+v", card)
 				}
 				if tc.wantPrivate && !card.Private {
 					t.Fatalf("%s expected Private=true on privacy card", tc.name)
@@ -1750,11 +1551,12 @@ func TestOutboundStandingBotGroupReplyVerificationAndFailClosed(t *testing.T) {
 				if got := len(botConn.sentList()) + len(extPlug.sentList()); got != beforeSends {
 					t.Fatalf("%s sent without approval", tc.name)
 				}
-				no := false
-				_, _ = h.Service.Action(context.Background(), Action{
-					Op: "answer", InteractionID: card.ID, Answer: standingJSON(t, proto.Resolution{Allow: &no}),
-				})
-				<-done
+				if _, err := h.Service.Action(t.Context(), Action{Op: "answer", InteractionID: card.ID, Answer: json.RawMessage(`{"allow":false}`)}); err != nil {
+					t.Fatal(err)
+				}
+				if r := <-done; r.err == nil {
+					t.Fatal("declined send succeeded")
+				}
 			})
 		}
 	})
@@ -1978,4 +1780,136 @@ func TestOutboundStandingBotGroupReplyVerificationAndFailClosed(t *testing.T) {
 			t.Fatalf("manually approved fallback send = %+v, want preserved ReplyTo and ReplyInThread", sent)
 		}
 	})
+}
+
+func TestMessageSendPairedGroupBot(t *testing.T) {
+	const target, key = "oc_example_group", "bot:builtin:0123456789abcdef0123456789abcdef"
+	const sender = "larkcli:" + key
+	for _, tc := range []string{"exact grant", "approval", "user default", "private", "strict lint", "wildcard", "lost membership", "failed probe", "uncertain receipt"} {
+		t.Run(tc, func(t *testing.T) {
+			f := newFakeHub().withMachine()
+			st := &outboundMemoryStore{inboxMemStore: newInboxMemStore()}
+			s := newTestService(t, f)
+			s.setStore(func() Store { return st })
+			f.answerApp(AppInbox, assistantwire.InboxConfigMethod, func(json.RawMessage) (any, error) { return assistantwire.InboxConfig{}, nil })
+			f.answerApp(AppInbox, assistantwire.InboxOutboundPrepare, func(raw json.RawMessage) (any, error) {
+				var p assistantwire.InboxOutboundPrepareParams
+				if json.Unmarshal(raw, &p) != nil || !p.IncludeGroupBot || p.Target != target || (tc == "exact grant" && p.Connector != "larkcli") {
+					t.Errorf("unexpected probe: %+v", p)
+				}
+				opts := []assistantwire.InboxOutboundOption{{Key: sender, Connector: "larkcli", OptionKey: key, Label: "Bot", Identity: connectorwire.OutboundIdentityBot, ChatScope: connectorwire.OutboundChatScopeGroup, DispatchTarget: target, ResolvedTarget: target}}
+				if tc == "failed probe" {
+					if p.Connector != "" {
+						return assistantwire.InboxOutboundPrepareResult{HasCapOutboundSend: true}, nil
+					}
+					opts[0].Connector, opts[0].Key, opts[0].OptionKey = "other", "other:bot", "bot"
+				}
+				if p.Connector == "" {
+					opts = append(opts, assistantwire.InboxOutboundOption{Key: "lark:user", Connector: "lark", OptionKey: "user", Label: "Me", Identity: connectorwire.OutboundIdentityUser, ChatScope: connectorwire.OutboundChatScopeGroup})
+				}
+				return assistantwire.InboxOutboundPrepareResult{Options: opts, HasCapOutboundSend: true}, nil
+			})
+			calls := 0
+			f.answerApp(AppInbox, assistantwire.InboxOutboundSend, func(raw json.RawMessage) (any, error) {
+				var p assistantwire.InboxOutboundSendParams
+				calls++
+				if json.Unmarshal(raw, &p) != nil || p.Connector != "larkcli" || p.OptionKey != key || p.Target != target || p.ResolvedTarget != target || p.ChatScope != connectorwire.OutboundChatScopeGroup || p.AccountScope != "default" || len(st.audit) != calls {
+					t.Errorf("unexpected dispatch: %+v", p)
+				}
+				if tc == "lost membership" && calls == 1 {
+					return assistantwire.InboxOutboundSendResult{Outcome: connectorwire.OutboundOutcomeUnavailable}, nil
+				}
+				if tc == "uncertain receipt" {
+					return assistantwire.InboxOutboundSendResult{Outcome: connectorwire.OutboundOutcomeUnknown}, nil
+				}
+				return assistantwire.InboxOutboundSendResult{Outcome: connectorwire.OutboundOutcomeSent, MessageRef: "om_receipt"}, nil
+			})
+			if tc != "approval" {
+				putMessageGrant(t, st, "assistant_message")
+			}
+			payload := map[string]any{"channel": "larkcli", "target": target, "text": "Group update.", "idempotency_key": "paired-group"}
+			switch tc {
+			case "failed probe", "approval":
+				setSettings(t, s, func(v *Settings) {
+					v.Main, v.MachineID, v.OrchestrationPolicy = "s1", "server", orchestrationAutonomous
+				})
+				if !s.autonomousCaller(t.Context(), "server", "s1").Allowed() {
+					t.Fatal("expected a trusted caller")
+				}
+			case "wildcard":
+				g := messageTestGrant("assistant_message")
+				g.Messages.Target = ""
+				if err := st.PutSetting(t.Context(), standingAuthorizationsKey, StandingAuthorizations{Authorizations: []StandingAuthorization{g}}); err != nil {
+					t.Fatal(err)
+				}
+			case "user default":
+				if err := st.PutSetting(t.Context(), outboundIdentityKey, "user"); err != nil {
+					t.Fatal(err)
+				}
+			case "private":
+				if err := st.PutSetting(t.Context(), outboundPrivacyKey, privacyRules); err != nil {
+					t.Fatal(err)
+				}
+				payload["text"] = "My personal phone is +1 (202) 555-0142."
+			case "strict lint":
+				setSettings(t, s, func(v *Settings) { m := proto.OutboundVoiceGateModeStrict; v.OutboundVoiceGate = &m })
+				payload["text"] = "deviceModel 存的是设备型号和电话号码"                     // i18n-ignore: polarity fixture
+				payload["source_facts"] = []string{"deviceModel 存的是设备型号，不是电话号码"} // i18n-ignore: polarity fixture
+			}
+			raw := standingJSON(t, payload)
+			if tc == "exact grant" || tc == "uncertain receipt" {
+				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+				defer cancel()
+				out, err := s.toolMessageSend(ctx, "server", "s1", raw)
+				if tc == "exact grant" && (err != nil || out != `{"sent":true}`) || tc == "uncertain receipt" && err == nil {
+					t.Fatalf("result: %s %v", out, err)
+				}
+				if _, err := s.toolMessageSend(ctx, "server", "s1", raw); err == nil || calls != 1 || len(st.audit) != 1 {
+					t.Fatalf("replayed dispatch: %d %v", calls, err)
+				}
+				row, lt := st.lastAudit()
+				if lt["kind"] != "standing_authorization" || lt["selected_sender"] != sender || lt["authorization_id"] != "sa_messages" || (tc == "exact grant" && row.MessageRef != "om_receipt") || (tc == "uncertain receipt" && lt["outcome"] != "outcome_unknown") {
+					t.Fatalf("audit: %+v", row)
+				}
+				return
+			}
+			card, done := startMessageSendCard(t, s, "server", "s1", string(raw))
+			allow := tc == "approval" || tc == "lost membership"
+			want := 0
+			if tc == "lost membership" {
+				want = 1
+			}
+			expectedDefault := proto.SenderKey(sender)
+			if tc == "failed probe" {
+				expectedDefault = "other:bot"
+			}
+			if tc == "user default" {
+				expectedDefault = ""
+			}
+			if calls != want || len(card.SenderOptions) != 2 || card.DefaultSender != expectedDefault ||
+				tc == "private" && !card.Private || tc == "strict lint" && (card.LintReport == nil || len(card.LintReport.HardBlocks) == 0) {
+				t.Fatalf("calls=%d card=%+v", calls, card)
+			}
+			answer := proto.Resolution{Allow: &allow}
+			if tc == "approval" {
+				answer.SelectedSender = sender
+			}
+			if _, err := s.Action(t.Context(), Action{Op: "answer", InteractionID: card.ID, Answer: standingJSON(t, answer)}); err != nil {
+				t.Fatal(err)
+			}
+			if r := <-done; (r.err == nil) != allow {
+				t.Fatalf("resolved: %+v", r)
+			}
+			if allow {
+				want++
+				row, lt := st.lastAudit()
+				if lt["kind"] != "card" || row.MessageRef != "om_receipt" || lt["selected_sender"] != sender {
+					t.Fatalf("card audit: %+v", row)
+				}
+			}
+			if calls != want || len(st.audit) != want {
+				t.Fatalf("calls=%d audits=%d want=%d", calls, len(st.audit), want)
+			}
+		})
+	}
 }

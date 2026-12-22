@@ -2,6 +2,8 @@ package schedule
 
 import (
 	"context"
+	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -41,6 +43,18 @@ func TestTaskTakenOverLetsGoOfTheOwnersConversations(t *testing.T) {
 		t.Fatalf("a noted task's own change let go of its conversations: %+v", again)
 	}
 
+	// A private-DM visitor's change notes the task theirs too, even one another conversation not the owner's took over
+	// before; the visitor's own later change keeps its conversations.
+	dm := requestrole.WithVisitor(notOwner, "full")
+	theirs := visitors
+	if theirs.markNotOwner(dm); !theirs.Visitor || theirs.DMVisitor != "full" || theirs.SessionID != "" {
+		t.Fatalf("a visitor's change of a task did not note it theirs: %+v", theirs)
+	}
+	theirs.SessionID = "visitor-chat"
+	if theirs.markNotOwner(requestrole.WithVisitor(notOwner, "other")); theirs.SessionID != "visitor-chat" || theirs.DMVisitor != "full" || again.DMVisitor != "" {
+		t.Fatalf("a visitor's task let go of its conversation, or another's was noted a visitor's: %+v", theirs)
+	}
+
 	// A run recorded while the edit was checked: the owner's edit takes its conversation, the take-over does not.
 	current := owners
 	current.RunSessionID, current.LastRun = "owner-run-2", time.Now().UTC()
@@ -65,5 +79,29 @@ func TestTaskTakenOverLetsGoOfTheOwnersConversations(t *testing.T) {
 	s.AdoptConversation(taken.ID, true, "server", "visitor-new", "claude")
 	if got, _ := taskByID(s, taken.ID); got.RunSessionID != "visitor-new" {
 		t.Fatalf("a noted task's run was not adopted: %+v", got)
+	}
+}
+
+// A private-DM visitor's follow-up never wakes on, fills or posts to the owner's chats or Inbox, however its arguments
+// are written (json reads their names whatever their case): the tool refuses what it read, and schedules nothing.
+func TestVisitorFollowUpReachesNothingOfTheOwners(t *testing.T) {
+	f := newFakeHubST()
+	f.settings = &settingsL4{Timezone: "Asia/Shanghai"}
+	h := newStorelessSK(t, f)
+	visitor := requestrole.WithVisitor(requestrole.WithNotOwner(context.Background(), true), "full")
+	for _, extra := range []string{`"wake_on":{"source":"lark","chat":"oc_ceo"}`, `"Wake_On":{"source":"lark","chat":"oc_ceo"}`,
+		`"INBOX":"every"`, `"Inbox_Source":"ceo"`, `"inbox_FOLDER":"work"`, `"Delivery":{"channel":"feishu","chat_id":"oc_ceo","thread_id":"omt_1"}`} {
+		args := json.RawMessage(`{"at":"1h","prompt":"watch","title":"watch",` + extra + `}`)
+		refusal := func() (err error) {
+			defer func() { _ = recover() }() // gone on to schedule it, where this test's host has no answer: not refused
+			_, err = h.ToolScheduleFollowup(visitor, "server", "visitor-chat", args)
+			return err
+		}()
+		if refusal == nil || !strings.Contains(refusal.Error(), "visitor") {
+			t.Errorf("a visitor's follow-up with %s was not refused: %v", extra, refusal)
+		}
+	}
+	if tasks := h.TasksView(context.Background(), func(t Task) bool { return t.Title == "watch" }); len(tasks) != 0 {
+		t.Fatalf("a visitor's refused follow-up was scheduled: %+v", tasks)
 	}
 }

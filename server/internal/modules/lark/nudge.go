@@ -217,7 +217,7 @@ func (s core) nudgeCard(ctx context.Context, id, owner string, kind nudgeKind) {
 	b := s.fbot()
 	b.mu.Lock()
 	c, ok := b.cards[id] // read again: it may have been answered while the hub was asked
-	if !ok || c.MessageID == "" || cardProgress(c, kind).Settled() {
+	if !ok || c.MessageID == "" || differentBotCardOccurrence(c.Ix, ix) || cardProgress(c, kind).Settled() {
 		b.mu.Unlock()
 		return
 	}
@@ -252,7 +252,7 @@ func (s core) nudgeCard(ctx context.Context, id, owner string, kind nudgeKind) {
 			ended := s.interactionEnded(ix)
 			kept := false
 			b.mu.Lock()
-			if cur, still := b.cards[id]; still && cur.MessageID == c.MessageID && !ended {
+			if cur, still := b.cards[id]; still && cur.MessageID == c.MessageID && !differentBotCardOccurrence(cur.Ix, ix) && !ended {
 				p := cardProgress(cur, kind)
 				p.MessageID = assistantwire.ChatMessageID(mid)
 				setCardProgress(&cur, kind, p)
@@ -274,7 +274,7 @@ func (s core) nudgeCard(ctx context.Context, id, owner string, kind nudgeKind) {
 	// sweep tries again under the same key, so one that did go out lands once, up to nudgeMaxTries and nudgeRetryWindow.
 	giveUp := chatRefused(err) || botcard.MessageGone(err) || p.Tries >= nudgeMaxTries
 	b.mu.Lock()
-	if cur, still := b.cards[id]; still && cur.MessageID == c.MessageID {
+	if cur, still := b.cards[id]; still && cur.MessageID == c.MessageID && !differentBotCardOccurrence(cur.Ix, ix) {
 		p := cardProgress(cur, kind)
 		p.NudgedAt = time.Time{}
 		if giveUp {

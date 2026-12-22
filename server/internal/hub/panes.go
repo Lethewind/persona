@@ -175,7 +175,7 @@ func (h *Hub) nodeAction(a nodeAction) http.HandlerFunc {
 				params["preview_device"] = p.ID
 			}
 		}
-		out, ok := h.callNode(w, r, m, a.method, params, a.timeout, "", nil)
+		out, ok := h.carry(w, r, m, a.method, params, a.timeout, "", a.method == "panes.agent") // an agent run here: a start (session_side.go)
 		if !ok {
 			return
 		}

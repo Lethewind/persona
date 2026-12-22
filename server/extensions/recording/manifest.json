@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "recording",
   "name": "Recording",
-  "description": "Recording domain standard extension. Wave B ships the domain-neutral kbport and sessionport contracts and the pure recording algorithm packages; the Core binds them through kbdocadapt and meetingsessionapp.PortAdapter. The runtime writers, write-path cutover and audio WebSocket still run in the bundled recording module and move into this extension in the Wave C cutover. Bundled and off by default until then.",
+  "description": "Recording HTTP API, capture live transcription, durable document writers and recovery background work. Bundled and off by default while the host module retains the legacy implementation.",
   "version": "0.1.0",
   "engines": {
     "extension_protocol": 1
@@ -22,6 +22,40 @@
     "hub": ["kb.read"]
   },
   "contributes": {
+    "api": [
+      {
+        "id": "recording",
+        "prefix": "recordings",
+        "routes": [
+          "PUT /{id}",
+          "DELETE /{id}",
+          "GET /",
+          "POST /{id}/minutes",
+          "POST /{id}/minutes/todos",
+          "PUT /{id}/title",
+          "POST /{id}/segments",
+          "POST /{id}/live",
+          "GET /{id}/live",
+          "POST /{id}/ask",
+          "PUT /{id}/private",
+          "POST /{id}/just-me",
+          "POST /{id}/followup",
+          "POST /{id}/handoff",
+          "POST /{id}/photos",
+          "DELETE /{id}/photos/{n}",
+          "PUT /{id}/audio",
+          "PUT /day-audio-upload",
+          "POST /{id}/audio/complete",
+          "POST /{id}/speakers",
+          "PUT /{id}/speakers/turns",
+          "POST /{id}/stop",
+          "POST /{id}/keep",
+          "PUT /{id}/attendance",
+          "GET /{id}/audio"
+        ],
+        "events": ["meeting_live"]
+      }
+    ],
     "events": [
       {
         "id": "recording",

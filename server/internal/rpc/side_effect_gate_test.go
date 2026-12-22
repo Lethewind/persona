@@ -3,6 +3,7 @@ package rpc
 import (
 	"context"
 	"errors"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -331,6 +332,90 @@ func TestSideEffectGateEnforcedHoldPreservedAcrossFenceInObserveMode(t *testing.
 		}
 		if g.BypassCount() != 1 || g.Snapshot().Inflight() != 0 {
 			t.Fatalf("bypass=%d inflight=%d, want 1/0", g.BypassCount(), g.Snapshot().Inflight())
+		}
+	})
+}
+
+func TestSideEffectGateSetModeObserveWakesPassiveHoldWaiters(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		enter func(*SideEffectGate)
+	}{
+		{name: "Freeze", enter: func(g *SideEffectGate) { g.Freeze("passive_freeze") }},
+		{name: "EnterProbation", enter: func(g *SideEffectGate) { g.EnterProbation("passive_probation") }},
+		{name: "Revalidate", enter: func(g *SideEffectGate) { g.Revalidate("passive_revalidate") }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewSideEffectGateWithMode(GateModeEnforce)
+			g.SetLogf(func(string, ...any) {})
+			tc.enter(g)
+			// Clear the pre-allocated waitCh so observing waitCh != nil proves Acquire
+			// already entered admit()'s blocking branch and captured that channel.
+			g.mu.Lock()
+			g.waitCh = nil
+			g.mu.Unlock()
+
+			ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+			defer cancel()
+			done := make(chan error, 1)
+			go func() {
+				rel, err := g.Acquire(ctx, "devices")
+				if err == nil {
+					rel()
+				}
+				done <- err
+			}()
+
+			for {
+				g.mu.Lock()
+				waiting := g.waitCh != nil
+				g.mu.Unlock()
+				if waiting {
+					break
+				}
+				if ctx.Err() != nil {
+					t.Fatalf("Acquire never entered wait path under %s", tc.name)
+				}
+				runtime.Gosched()
+			}
+			select {
+			case err := <-done:
+				t.Fatalf("Acquire returned before SetMode(GateModeObserve): %v", err)
+			default:
+			}
+
+			g.SetMode(GateModeObserve)
+
+			if err := <-done; err != nil {
+				t.Fatalf("Acquire blocked on %s did not unblock after SetMode(GateModeObserve): %v", tc.name, err)
+			}
+			if g.BypassCount() != 1 {
+				t.Fatalf("BypassCount = %d, want 1", g.BypassCount())
+			}
+		})
+	}
+
+	t.Run("enforced hold stays blocked after SetMode(GateModeObserve)", func(t *testing.T) {
+		g := NewSideEffectGateWithMode(GateModeEnforce)
+		g.SetLogf(func(string, ...any) {})
+		g.FreezeEnforced("handover_drain")
+
+		ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+		defer cancel()
+		if err := g.Pass(ctx); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("Pass before SetMode = %v, want DeadlineExceeded", err)
+		}
+
+		ctx2, cancel2 := context.WithTimeout(t.Context(), 50*time.Millisecond)
+		defer cancel2()
+		done := make(chan error, 1)
+		go func() { done <- g.Pass(ctx2) }()
+		g.SetMode(GateModeObserve)
+		if err := <-done; !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("enforced hold Pass after SetMode(GateModeObserve) = %v, want DeadlineExceeded", err)
+		}
+		if g.BypassCount() != 0 {
+			t.Fatalf("enforced hold must not bypass: BypassCount = %d", g.BypassCount())
 		}
 	})
 }

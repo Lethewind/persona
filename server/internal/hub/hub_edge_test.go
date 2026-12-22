@@ -278,11 +278,11 @@ func TestUpdateHandoverBusyRespectsLimitsAndUpdateNow(t *testing.T) {
 		requireNoError(t, resultError(h.upd.check(ctx)))
 		requireNoError(t, h.upd.begin(ctx, false))
 		waitForUpdate(t, h.upd, "waiting_idle", func() bool { return h.upd.view().State == "waiting_idle" })
-		if h.upd.canHandoverIdle() {
+		if h.upd.canHandoverIdle() == nil {
 			t.Fatal("canHandoverIdle should be false while a session is working and now is false")
 		}
 		requireNoError(t, h.upd.begin(ctx, true))
-		if !h.upd.canHandoverIdle() {
+		if h.upd.canHandoverIdle() != nil {
 			t.Fatal("canHandoverIdle should be true once Update now is requested")
 		}
 		receiveWithin(t, second, 5*time.Second, "Update now did not retry handover")

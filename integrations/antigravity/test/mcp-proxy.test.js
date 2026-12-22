@@ -23,7 +23,7 @@ function storedVersion(marker) {
 }
 
 /** The proxy in front of the fake server, with a call(method, params) that resolves to the response. */
-function proxied(t, tools, { proxy = PROXY, proxyArgs = [] } = {}) {
+function proxied(t, tools, { proxy = PROXY, proxyArgs = [], nodeArgs = [] } = {}) {
   const args = []
   if (tools) {
     const dir = mkdtempSync(join(tmpdir(), 'persona-mcp-proxy-'))
@@ -31,7 +31,9 @@ function proxied(t, tools, { proxy = PROXY, proxyArgs = [] } = {}) {
     args.push(join(dir, 'tools.json'))
     writeFileSync(args[0], JSON.stringify(tools))
   }
-  const proc = spawn(process.execPath, [proxy, ...proxyArgs, process.execPath, FAKE, ...args], { stdio: ['pipe', 'pipe', 'inherit'] })
+  const proc = spawn(process.execPath, [...nodeArgs, proxy, ...proxyArgs, process.execPath, FAKE, ...args], {
+    stdio: ['pipe', 'pipe', 'inherit'],
+  })
   t.after(() => proc.kill())
   const waiting = new Map()
   createInterface({ input: proc.stdout }).on('line', (line) => {
@@ -96,6 +98,36 @@ describe('MCP proxy (#7333)', { timeout: 15_000 }, () => {
     rmSync(receipt)
     writeFileSync(receipt, 'replacement\n')
     await exited
+    assert.equal(readFileSync(receipt, 'utf8'), 'replacement\n')
+  })
+
+  it('discovers tools and retires the proxy when file watcher capacity is exhausted', async (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'persona-mcp-receipt-'))
+    t.after(() => rmSync(dir, { recursive: true, force: true }))
+    const receipt = join(dir, 'receipt')
+    writeFileSync(receipt, '')
+    // Fail only the proxy's watch call. Exhausting the host limit would disrupt unrelated tests and processes.
+    const noWatchCapacity = `
+      import fs from 'node:fs'
+      import { syncBuiltinESMExports } from 'node:module'
+      fs.watch = () => { throw Object.assign(new Error('no watch instances available'), { code: 'EMFILE' }) }
+      syncBuiltinESMExports()
+    `
+    const { call, proc } = proxied(t, null, {
+      proxyArgs: ['--receipt', receipt],
+      nodeArgs: ['--import', 'data:text/javascript,' + encodeURIComponent(noWatchCapacity)],
+    })
+    const exited = once(proc, 'exit')
+    const listed = await Promise.race([
+      call('tools/list', {}),
+      exited.then(([code, signal]) => assert.fail(`proxy exited before listing tools (${code ?? signal})`)),
+    ])
+    assert.ok(listed.result.tools.length > 0)
+    assert.equal(readFileSync(receipt, 'utf8'), proc.pid + '\n')
+
+    rmSync(receipt)
+    writeFileSync(receipt, 'replacement\n')
+    assert.deepEqual(await exited, [0, null])
     assert.equal(readFileSync(receipt, 'utf8'), 'replacement\n')
   })
 

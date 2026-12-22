@@ -58,6 +58,19 @@ func TestReclaimProblemAllowsSeededCacheDirsAndBlocksEnv(t *testing.T) {
 		t.Fatalf("expected seeded cache dirs to allow reclaim, got %q", got)
 	}
 
+	for _, name := range []string{".env.local", "private.KEY", "private.pem"} {
+		file := filepath.Join(wt, "web", "node_modules", name)
+		if err := os.WriteFile(file, []byte("keep"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if got := ReclaimProblem(t.Context(), wt, common); got != "worktree_ignored_files" {
+			t.Fatalf("seeded cache hid %s: %q", name, got)
+		}
+		if err := os.Remove(file); err != nil {
+			t.Fatal(err)
+		}
+	}
+
 	// Unmarked nested target/ must still block reclaim.
 	_ = os.Remove(filepath.Join(wt, "native", "app-core", "target", seededCacheMarkerFile))
 	if got := ReclaimProblem(t.Context(), wt, common); got != "worktree_ignored_files" {

@@ -1,8 +1,9 @@
+//go:build !hub_shard || hub_push
+
 package hub
 
 import (
 	"context"
-	"encoding/json"
 	"testing"
 	"time"
 
@@ -182,29 +183,6 @@ func TestPushGradingNotifyUserDowngradeLeavesOtherKindsAlone(t *testing.T) {
 	if reason != interceptReasonP2 {
 		t.Fatalf("held reason = %q, want %q (a finished turn stays P2)", reason, interceptReasonP2)
 	}
-}
-
-// gradingNotifyBusCall runs the real notify.request bus handler (the one an assistant process reaches over the wire) and
-// returns its decoded answer, so the {ok, held, reason} JSON contract is covered end to end rather than mocked.
-func gradingNotifyBusCall(t *testing.T, h *Hub, n assistantwire.Notification) map[string]any {
-	t.Helper()
-	raw, err := json.Marshal(assistantwire.NotifyRequest{Notification: n})
-	if err != nil {
-		t.Fatal(err)
-	}
-	out, err := busMethods[assistantwire.MethodNotify](h, context.Background(), nil, raw)
-	if err != nil {
-		t.Fatalf("notify.request: %v", err)
-	}
-	reply, err := json.Marshal(out)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var res map[string]any
-	if err := json.Unmarshal(reply, &res); err != nil {
-		t.Fatal(err)
-	}
-	return res
 }
 
 // The whole wire path: a non-main conversation's default notify_user (no level named, exactly what the tool sends)

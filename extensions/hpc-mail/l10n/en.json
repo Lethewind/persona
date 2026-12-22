@@ -1,0 +1,57 @@
+{
+  "name": "HPC Mail",
+  "description": "Read-only HPC Mail integration using an encrypted hpcm_ API key (requires mail.read, plus mailbox.read when include_shared is false to verify mailbox ownership; only mail.read is needed when include_shared is enabled): incrementally syncs new mail into Persona Inbox via /v1/messages/wait long-polling and cursor compensation, enforces account and address isolation, provides list/search/body/on-demand attachment tools, and protects verification codes, keys, and personal data.",
+  "tags": ["Email", "HPC Mail", "Inbox", "Read-only"],
+  "configuration": {
+    "triage_rules": {
+      "title": "Triage rules",
+      "description": "Describe in your own words how HPC Mail items are sorted into Needs you, FYI, or Noise. Leave blank to use the global Inbox triage rules. Write \\n for line breaks."
+    },
+    "base_url": {
+      "title": "HPC Mail site URL",
+      "description": "HTTPS origin of your HPC Mail instance (for example https://hpc.email). Do not include credentials, query strings, or fragments. Save this site URL first, verify the domain and that the extension is running, then save api_key separately. Remove old api_key before changing base_url."
+    },
+    "allowed_addresses": {
+      "title": "Isolated recipient addresses",
+      "description": "When set, only these full recipient addresses are synced and queried (up to 20). When include_shared is false, mailbox.read is still required to verify mailbox ownership."
+    },
+    "allowed_domains": {
+      "title": "Isolated domains",
+      "description": "When set, only mailboxes under these domains are synced and queried (up to 20). Combined by intersection if addresses are also listed."
+    },
+    "include_shared": {
+      "title": "Include shared read-only mailboxes",
+      "description": "Off by default for strict account/address isolation. Turn on to allow reading shared mailboxes granted to your account."
+    },
+    "initial_sync_strategy": {
+      "title": "Initial sync strategy",
+      "description": "How the first connection initializes the sync cursor without flooding Inbox with old history.",
+      "choices": {
+        "latest_only": "Record latest cursor only (no history backfill, recommended)",
+        "recent_window": "Bounded backfill from the last 24 hours"
+      }
+    },
+    "initial_backfill_limit": {
+      "title": "Initial backfill limit",
+      "description": "Maximum number of recent inbound messages (1–50) to pull on first connection when using the 24-hour backfill strategy."
+    },
+    "wait_timeout_seconds": {
+      "title": "Long-poll wait timeout (seconds)",
+      "description": "Wait duration per /v1/messages/wait long-poll request (5–50 seconds, default 25)."
+    },
+    "max_attachment_bytes": {
+      "title": "Max attachment download size (bytes)",
+      "description": "Maximum decoded bytes allowed when downloading an attachment on demand (default 10 MiB, max 25 MiB)."
+    },
+    "redact_sensitive_fields": {
+      "title": "Mask verification codes and links by default",
+      "description": "When on, list/search/Inbox outputs mask verification codes and verification link query tokens unless explicitly requested on single-message read."
+    }
+  },
+  "secrets": {
+    "api_key": {
+      "title": "HPC Mail API Key",
+      "description": "Optional at first-save time so base_url can be saved first. Read-only hpcm_ API key created in HPC Mail (requires mail.read, plus mailbox.read whenever include_shared is false). Save base_url and confirm the extension is running before saving api_key (key verification uses saved base_url and ignores unsaved drafts; initial setup may skip pre-save check). Remove old api_key before changing sites."
+    }
+  }
+}

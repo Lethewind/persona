@@ -90,14 +90,17 @@ type handoverPart struct {
 }
 
 type handoverGen struct {
-	Format       int                     `json:"format"`
-	Generation   int64                   `json:"generation"`
-	FromEpoch    int64                   `json:"from_epoch,omitempty"`
-	FromBuild    string                  `json:"from_build,omitempty"`
-	CreatedAt    time.Time               `json:"created_at"`
-	Confirmed    bool                    `json:"confirmed,omitempty"`
-	Digest       string                  `json:"digest"`
-	Participants map[string]handoverPart `json:"participants,omitempty"`
+	Format         int                     `json:"format"`
+	Generation     int64                   `json:"generation"`
+	FromEpoch      int64                   `json:"from_epoch,omitempty"`
+	FromBuild      string                  `json:"from_build,omitempty"`
+	CreatedAt      time.Time               `json:"created_at"`
+	Confirmed      bool                    `json:"confirmed,omitempty"`
+	RolledBack     bool                    `json:"rolled_back,omitempty"`
+	SuccessorToken string                  `json:"successor_token,omitempty"`
+	TakeBackToken  string                  `json:"takeback_token,omitempty"`
+	Digest         string                  `json:"digest"`
+	Participants   map[string]handoverPart `json:"participants,omitempty"`
 }
 
 type handoverEnvelope struct {
@@ -201,6 +204,12 @@ func isJSONCorruptErr(err error) bool {
 // latest verified previous generation in assistant.handover, enforces HandoverMaxEnvelopeBytes, and writes
 // the updated envelope to store (self-healing corrupt JSON while returning store transport errors).
 func (r *HandoverRegistry) CaptureAndSave(ctx context.Context, store HandoverStore, fromEpoch int64, fromBuild string, logf func(string, ...any)) (int64, error) {
+	return r.CaptureAndSaveWithTokens(ctx, store, fromEpoch, fromBuild, "", "", logf)
+}
+
+// CaptureAndSaveWithTokens captures all registered participants together with optional one-time
+// handover successor and takeback tokens for hot-handover adoption and automatic rollback.
+func (r *HandoverRegistry) CaptureAndSaveWithTokens(ctx context.Context, store HandoverStore, fromEpoch int64, fromBuild, successorToken, takebackToken string, logf func(string, ...any)) (int64, error) {
 	if r == nil || store == nil {
 		return 0, nil
 	}
@@ -236,9 +245,15 @@ func (r *HandoverRegistry) CaptureAndSave(ctx context.Context, store HandoverSto
 			}
 			switch {
 			case verifyHandoverGen(prevEnv.Current):
-				prevGen = prevEnv.Current
+				cp := *prevEnv.Current
+				cp.SuccessorToken = ""
+				cp.TakeBackToken = ""
+				prevGen = &cp
 			case verifyHandoverGen(prevEnv.Previous):
-				prevGen = prevEnv.Previous
+				cp := *prevEnv.Previous
+				cp.SuccessorToken = ""
+				cp.TakeBackToken = ""
+				prevGen = &cp
 			}
 		}
 	}
@@ -257,13 +272,20 @@ func (r *HandoverRegistry) CaptureAndSave(ctx context.Context, store HandoverSto
 		}
 		parts[p.Name()] = handoverPart{Version: ver, Payload: bytes.Clone(payload)}
 	}
+	succTok := strings.TrimSpace(successorToken)
+	tbTok := strings.TrimSpace(takebackToken)
+	if len(errs) > 0 && (succTok != "" || tbTok != "") {
+		return 0, errors.Join(errs...)
+	}
 	cur := &handoverGen{
-		Format:       HandoverFormatVersion,
-		Generation:   nextGen,
-		FromEpoch:    fromEpoch,
-		FromBuild:    fromBuild,
-		CreatedAt:    time.Now().UTC(),
-		Participants: parts,
+		Format:         HandoverFormatVersion,
+		Generation:     nextGen,
+		FromEpoch:      fromEpoch,
+		FromBuild:      fromBuild,
+		CreatedAt:      time.Now().UTC(),
+		SuccessorToken: succTok,
+		TakeBackToken:  tbTok,
+		Participants:   parts,
 	}
 	cur.Digest = computeHandoverDigest(cur)
 	nextEnv := handoverEnvelope{Current: cur, Previous: prevGen}
@@ -290,7 +312,8 @@ func (r *HandoverRegistry) CaptureAndSave(ctx context.Context, store HandoverSto
 
 // RestoreLatest reads assistant.handover from store, verifies SHA-256 (falling back to Previous if Current
 // fails verification), skips already-confirmed or expired (> HandoverMaxAge) generations, and restores every
-// registered participant present while ignoring unknown entries.
+// registered participant present while ignoring unknown entries. If any registered participant's Restore returns
+// an error, RestoreLatest returns (0, err) so callers never treat a partial restore as a completed generation.
 func (r *HandoverRegistry) RestoreLatest(ctx context.Context, store HandoverStore, logf func(string, ...any)) (int64, error) {
 	if r == nil || store == nil {
 		return 0, nil
@@ -329,8 +352,8 @@ func (r *HandoverRegistry) RestoreLatest(ctx context.Context, store HandoverStor
 	default:
 		return 0, ErrHandoverCorrupt
 	}
-	if chosen.Confirmed {
-		logf("handover snapshot generation %d already confirmed; skipping replay", chosen.Generation)
+	if chosen.Confirmed || chosen.RolledBack {
+		logf("handover snapshot generation %d already settled (confirmed=%v rolled_back=%v); skipping replay", chosen.Generation, chosen.Confirmed, chosen.RolledBack)
 		return 0, nil
 	}
 	if chosen.CreatedAt.IsZero() || time.Since(chosen.CreatedAt) > HandoverMaxAge {
@@ -352,10 +375,13 @@ func (r *HandoverRegistry) RestoreLatest(ctx context.Context, store HandoverStor
 			errs = append(errs, fmt.Errorf("%s: %w", name, perr))
 		}
 	}
-	return chosen.Generation, errors.Join(errs...)
+	if len(errs) > 0 {
+		return 0, errors.Join(errs...)
+	}
+	return chosen.Generation, nil
 }
 
-// ConfirmGeneration marks generation gen confirmed and drops the retained previous generation.
+// ConfirmGeneration marks generation gen confirmed, clears one-time handover tokens, and drops the retained previous generation.
 func (r *HandoverRegistry) ConfirmGeneration(ctx context.Context, store HandoverStore, gen int64) error {
 	if r == nil || store == nil || gen <= 0 {
 		return nil
@@ -368,12 +394,84 @@ func (r *HandoverRegistry) ConfirmGeneration(ctx context.Context, store Handover
 	switch {
 	case env.Current != nil && env.Current.Generation == gen:
 		env.Current.Confirmed = true
+		env.Current.SuccessorToken = ""
+		env.Current.TakeBackToken = ""
 		env.Previous = nil
 	case env.Previous != nil && env.Previous.Generation == gen:
 		env.Previous.Confirmed = true
+		env.Previous.SuccessorToken = ""
+		env.Previous.TakeBackToken = ""
 		env.Current = env.Previous
 		env.Previous = nil
 	default:
+		return nil
+	}
+	return store.PutSetting(ctx, HandoverSettingKey, env)
+}
+
+// ReadHandoverTokens reads the one-time successor and takeback tokens from a verified generation
+// (or Current when gen <= 0).
+func (r *HandoverRegistry) ReadHandoverTokens(ctx context.Context, store HandoverStore, gen int64) (successorToken, takebackToken string, fromEpoch int64, rolledBack, confirmed, found bool, err error) {
+	if store == nil {
+		return "", "", 0, false, false, false, nil
+	}
+	var raw json.RawMessage
+	ok, err := store.Setting(ctx, HandoverSettingKey, &raw)
+	if err != nil {
+		if isJSONCorruptErr(err) {
+			return "", "", 0, false, false, false, fmt.Errorf("%w: %v", ErrHandoverCorrupt, err)
+		}
+		return "", "", 0, false, false, false, err
+	}
+	if !ok || len(bytes.TrimSpace(raw)) == 0 {
+		return "", "", 0, false, false, false, nil
+	}
+	var env handoverEnvelope
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return "", "", 0, false, false, false, ErrHandoverCorrupt
+	}
+	var target *handoverGen
+	switch {
+	case gen <= 0:
+		if verifyHandoverGen(env.Current) {
+			target = env.Current
+		}
+	case env.Current != nil && env.Current.Generation == gen && verifyHandoverGen(env.Current):
+		target = env.Current
+	case env.Previous != nil && env.Previous.Generation == gen && verifyHandoverGen(env.Previous):
+		target = env.Previous
+	}
+	if target == nil {
+		return "", "", 0, false, false, false, nil
+	}
+	return target.SuccessorToken, target.TakeBackToken, target.FromEpoch, target.RolledBack, target.Confirmed, true, nil
+}
+
+// MarkRolledBack marks generation gen rolled back and wipes one-time handover/takeback tokens so
+// neither a stale child nor a future crash restart can replay or re-adopt it.
+func (r *HandoverRegistry) MarkRolledBack(ctx context.Context, store HandoverStore, gen int64) error {
+	if store == nil || gen <= 0 {
+		return nil
+	}
+	var env handoverEnvelope
+	found, err := store.Setting(ctx, HandoverSettingKey, &env)
+	if err != nil || !found {
+		return err
+	}
+	updated := false
+	if env.Current != nil && env.Current.Generation == gen {
+		env.Current.RolledBack = true
+		env.Current.SuccessorToken = ""
+		env.Current.TakeBackToken = ""
+		updated = true
+	}
+	if env.Previous != nil && env.Previous.Generation == gen {
+		env.Previous.RolledBack = true
+		env.Previous.SuccessorToken = ""
+		env.Previous.TakeBackToken = ""
+		updated = true
+	}
+	if !updated {
 		return nil
 	}
 	return store.PutSetting(ctx, HandoverSettingKey, env)
@@ -716,6 +814,50 @@ func PackPairTimes(src map[[2]string][]time.Time, cut time.Time, limit, maxPer i
 		}
 	}
 	return CapMap(out, limit)
+}
+
+// PruneNestedTimeMap prunes inner time maps to >= cut (capped at innerLimit) and caps outer keys to outerLimit.
+func PruneNestedTimeMap(src map[string]map[string]time.Time, cut time.Time, innerLimit, outerLimit int) map[string]map[string]time.Time {
+	if len(src) == 0 {
+		return nil
+	}
+	out := map[string]map[string]time.Time{}
+	for k, m := range src {
+		if p := PruneTimeMap(m, cut, innerLimit); len(p) > 0 {
+			out[k] = p
+		}
+	}
+	return CapMap(out, outerLimit)
+}
+
+// CapNestedMap copies and caps nested maps to innerLimit entries per inner map and outerLimit outer keys.
+func CapNestedMap[V any](src map[string]map[string]V, innerLimit, outerLimit int) map[string]map[string]V {
+	if len(src) == 0 {
+		return nil
+	}
+	out := map[string]map[string]V{}
+	for k, m := range src {
+		if p := CapMap(m, innerLimit); len(p) > 0 {
+			out[k] = p
+		}
+	}
+	return CapMap(out, outerLimit)
+}
+
+// UnpackNestedTimeMap restores PruneNestedTimeMap output into *dst while pruning timestamps older than cut.
+func UnpackNestedTimeMap(dst *map[string]map[string]time.Time, src map[string]map[string]time.Time, cut time.Time, innerLimit int) {
+	for k, m := range src {
+		if p := PruneTimeMap(m, cut, innerLimit); len(p) > 0 {
+			SetMapEntry(dst, k, p)
+		}
+	}
+}
+
+// CloneNestedMap copies nested maps from src into *dst.
+func CloneNestedMap[V any](dst *map[string]map[string]V, src map[string]map[string]V) {
+	for k, m := range src {
+		SetMapEntry(dst, k, maps.Clone(m))
+	}
 }
 
 // DeleteOlderThan removes entries from m whose elapsed age since now is >= ttl.

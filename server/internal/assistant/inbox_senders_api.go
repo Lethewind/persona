@@ -35,10 +35,6 @@ const (
 
 var (
 	errInboxInvalidSender = i18n.Err("assistant-outbound.invalid_sender_selection")
-
-	// inboxRawAtTagRe rejects any raw <at ...> or </at> XML markup in user-supplied
-	// or inbox reply text on outbound-selected sends (outboundtext.RawAtTagRe).
-	inboxRawAtTagRe = outboundtext.RawAtTagRe
 )
 
 // ownFullDevice: r was relayed from one of the user's own registered full devices (requestrole.OwnFullDevice).
@@ -284,8 +280,6 @@ func (s *Service) resolveSelectedInboxSender(ctx context.Context, spec inboxOutb
 	expected, _ := ctx.Value(inboxExpectedSenderKey{}).(string)
 	return inboxreconcile.SelectInboxOutboundOption(opts, selected, expected, errInboxInvalidSender, errInboxSenderChanged)
 }
-
-type validatedInboxMention = outboundtext.ValidatedInboxMention
 
 func inboxMentionsForPrepareDetail(text string, mentions []InboxMention) ([]connectorwire.OutboundMention, []string) {
 	return outboundtext.InboxMentionsForPrepareDetail(text, mentions)

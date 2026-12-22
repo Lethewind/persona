@@ -388,3 +388,92 @@ func TestReplayAfterLostReceiptWrite(test *testing.T) {
 		test.Fatal("status failure was treated as a missed call")
 	}
 }
+
+func TestDetailAndPickRespectAvailabilityTimezone(test *testing.T) {
+	fixture := testService(test, friday)
+	ctx := test.Context()
+	must(test, fixture.saveReview(ctx, storedReview{reviewData: sampleReview()}))
+
+	shanghai, err := time.LoadLocation("Asia/Shanghai")
+	must(test, err)
+	quietHours := &wire.AppointmentQuietHours{StartMinute: 22 * 60, EndMinute: 11 * 60}
+	available := wire.AppointmentAvailability{
+		Timezone:   "Asia/Shanghai",
+		QuietHours: quietHours,
+		Booking:    wire.AppointmentBooking{State: wire.AppointmentStateAbsent},
+	}
+	answer(fixture.host, "appointments.availability", func(wire.AppointmentQuery) (wire.AppointmentAvailability, error) {
+		return available, nil
+	})
+	var bookedAt time.Time
+	answer(fixture.host, "appointments.book", func(request wire.AppointmentBookParams) (wire.AppointmentBooking, error) {
+		bookedAt = request.DueAt
+		available.Booking = appointment(request.DueAt).Booking
+		return available.Booking, nil
+	})
+
+	detail, err := fixture.detail(ctx, weekID("2026-W49"))
+	must(test, err)
+	if detail.Meeting == nil || len(detail.Meeting.Slots) == 0 {
+		test.Fatalf("expected offered slots, got %+v", detail.Meeting)
+	}
+	if detail.Meeting.Slots[0] != "2026-12-05T14:00:00+08:00" {
+		test.Fatalf("first slot = %q, want 2026-12-05T14:00:00+08:00 (all slots: %v)", detail.Meeting.Slots[0], detail.Meeting.Slots)
+	}
+	for _, raw := range detail.Meeting.Slots {
+		parsed, parseErr := time.Parse(time.RFC3339, raw)
+		must(test, parseErr)
+		if !strings.HasSuffix(raw, "+08:00") {
+			test.Errorf("slot %q not stamped in Asia/Shanghai", raw)
+		}
+		if quiet(parsed.In(shanghai), quietHours) {
+			test.Errorf("offered slot %q falls inside Asia/Shanghai quiet hours", raw)
+		}
+	}
+
+	// 2026-12-05T14:00:00Z is 22:00 in Asia/Shanghai (quiet hours) and must be rejected by pick().
+	if _, err := fixture.pick(ctx, weekID("2026-W49"), reviewMeetingPick{
+		Choice: reviewMeetingChoiceSlot,
+		At:     "2026-12-05T14:00:00Z",
+	}); !errors.Is(err, errSlotGone) {
+		test.Fatalf("pick during Asia/Shanghai quiet hours err = %v, want errSlotGone", err)
+	}
+	if !bookedAt.IsZero() {
+		test.Fatalf("quiet-hours slot was booked at %v", bookedAt)
+	}
+
+	// Picking a valid Asia/Shanghai slot succeeds and stamps Meeting.At in Asia/Shanghai.
+	picked, err := fixture.pick(ctx, weekID("2026-W49"), reviewMeetingPick{
+		Choice: reviewMeetingChoiceSlot,
+		At:     detail.Meeting.Slots[0],
+	})
+	must(test, err)
+	if picked.Meeting == nil || picked.Meeting.At != "2026-12-05T14:00:00+08:00" {
+		test.Fatalf("picked meeting = %+v, want At=2026-12-05T14:00:00+08:00", picked.Meeting)
+	}
+}
+
+func TestDetailMatchesDoneCallClockAcrossZones(test *testing.T) {
+	fixture := testService(test, friday)
+	ctx := test.Context()
+	review := sampleReview()
+	review.Meeting = &reviewMeeting{State: reviewMeetingStateBooked, Minutes: 30, At: "2026-12-04T17:00:00Z"}
+	must(test, fixture.saveReview(ctx, storedReview{reviewData: review}))
+	must(test, fixture.save(ctx, meetingKey, meetingRecord{
+		Week:  review.ID,
+		At:    "2026-12-05T01:00:00+08:00",
+		State: reviewMeetingCallEnded,
+	}, ""))
+	answer(fixture.host, "appointments.availability", func(wire.AppointmentQuery) (wire.AppointmentAvailability, error) {
+		return wire.AppointmentAvailability{
+			Timezone: "Asia/Shanghai",
+			Booking:  wire.AppointmentBooking{State: wire.AppointmentStateDone},
+		}, nil
+	})
+
+	detail, err := fixture.detail(ctx, review.ID)
+	must(test, err)
+	if detail.Meeting == nil || detail.Meeting.Call != reviewMeetingCallEnded {
+		test.Fatalf("completed meeting call state = %+v, want %q", detail.Meeting, reviewMeetingCallEnded)
+	}
+}

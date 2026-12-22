@@ -11,11 +11,11 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/localpath"
+	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/sessionexec/assistant"
 )
@@ -28,10 +28,7 @@ import (
 // for it and gives it no live snapshot; the tools it has are kept in its sessionState.Guest.
 
 // Guest tool bounds and admission rules live in the node-free
-// sessionexec/assistant core (W9-D5); these root identifiers keep the white-box
-// tests and call sites unchanged.
-const maxGuestTools = assistant.GuestMaxTools
-
+// sessionexec/assistant core (W9-D5).
 const maxMeetingGuestTools = assistant.GuestMaxMeetingTools
 
 // meetingGuestDefaultBuiltinTools is the default read-only web search built-in exposed to Claude Code meeting
@@ -45,7 +42,7 @@ const (
 var guestToolName = assistant.GuestToolNamePattern
 
 // checkGuestToolsForKind validates tools against kind's tool-count limit (maxMeetingGuestTools for meeting
-// rooms, maxGuestTools for all other guest kinds) and checks that every entry is a plain identifier
+// rooms, the ordinary guest limit for all other guest kinds) and checks that every entry is a plain identifier
 // (they go into --allowedTools).
 func checkGuestToolsForKind(kind string, tools []string) error {
 	return assistant.CheckGuestToolsForKind(kind, tools)
@@ -70,23 +67,15 @@ type guestRuntimePolicy struct {
 }
 
 // guestMeeting is the kind of a meeting's room conversation (docs/assistant/meeting-minutes.md "The room
-// conversation"): its own directory below guestMeetingDir, and, as every guest, nothing of the owner's Claude Code
-// setup in any of its processes (guestSettingArgs).
+// conversation"): its own directory below the guest-meeting state directory, and, as every guest, nothing of the
+// owner's Claude Code setup in any of its processes (guestSettingArgs).
 const guestMeeting = assistant.GuestMeeting
-
-// guestDefault is the canonical runtime guest_policy.kind for non-room guests (extension, group, and handoff
-// conversations) whose wire guest.kind is omitted (""). Runtimes advertising caps.guest_isolation require a non-empty
-// token kind on guest_policy and echo it back in session.attest_guest.
-const guestDefault = assistant.GuestDefault
 
 // guestRuntimeKind returns the non-empty kind sent in guest_policy and registered with beginGuestStart.
 // Call validateGuestRuntimePolicy before defaulting so meeting-room kind mismatches still fail closed.
 func guestRuntimeKind(kind string) string {
 	return assistant.GuestRuntimeKind(kind)
 }
-
-// guestMeetingDir is where the rooms' directories are, one per meeting, relative to the home as the hub names them.
-var guestMeetingDir = compat.StateDir + "/guest-meeting"
 
 type guestKey struct{}
 
@@ -160,10 +149,10 @@ func (n *Node) knowsConversation(id string) bool {
 // errGuestAgent refuses a guest conversation anything but Claude Code on the CLI.
 var errGuestAgent = errors.New("a guest conversation runs on Claude Code only (its built-in tools can be taken away there)")
 
-// assistantGuestPrepare makes a guest conversation's directory and writes only its instructions there. A meeting's room
-// (kind meeting) gets a directory of its own below guestMeetingDir; the answer then says the node starts rooms
-// ("kind", "start_ids": a start under a given session id), which a hub needs before it opens one: an older node
-// answers neither.
+// assistantGuestPrepare makes a guest conversation's directory and writes only its instructions there. A meeting's
+// room (kind meeting) gets a directory of its own below the guest-meeting state directory; the answer then says the
+// node starts rooms ("kind", "start_ids": a start under a given session id), which a hub needs before it opens one:
+// an older node answers neither.
 func (n *Node) assistantGuestPrepare(params json.RawMessage) (any, error) {
 	var a struct {
 		Dir      string `json:"dir"`
@@ -209,7 +198,7 @@ func (n *Node) assistantGuestPrepare(params json.RawMessage) (any, error) {
 	return map[string]any{"cwd": dir}, nil
 }
 
-// meetingRoomDir: rel names one room's directory, guestMeetingDir/<recording id> (in either spelling of the state
+// meetingRoomDir: rel names one room's directory, guest-meeting/<recording id> (in either spelling of the state
 // directory). The pure rule lives in sessionexec/assistant.
 func meetingRoomDir(rel string) bool {
 	return assistant.MeetingRoomDir(rel)
@@ -885,15 +874,6 @@ func (n *Node) guestTranscriptPathIn(src string, pass *codexListPass) (guest, me
 	return guestTranscriptPath(src, guestPathCaseFold(), func() ownPersona { return pass.ownPersona(n) })
 }
 
-// Both state directory spellings produce lowercase ASCII markers. The markers
-// themselves are computed by the sessionexec/assistant core.
-var guestProjectSuffixes = sync.OnceValue(func() [2]struct{ exact, nested string } {
-	// Keep the root identifier for any root-only reader; the classifier uses
-	// the leaf's own once-value.
-	current, former := "--persona-guest", formerProjectPrefix()+"-guest"
-	return [2]struct{ exact, nested string }{{current, current + "-"}, {former, former + "-"}}
-})
-
 // guestTranscriptPath uses the supplied fold mode and asks for the matching project names only after the generic
 // meeting check. A state root can itself contain a guest marker, so owned meetings take priority over guest suffixes.
 func guestTranscriptPath(src string, fold bool, own func() ownPersona) (guest, meeting bool) {
@@ -1096,7 +1076,7 @@ func (n *Node) findGuestRoomSession(roomID string) string {
 // explicitly requests web_read=true; ordinary guests always keep --tools empty, and local shell, file, edit,
 // agent, and skill tools always remain stripped.
 func (n *Node) guestMCPAndTools(id, kind string, tools []string, webRead bool, legacyMCP bool) []string {
-	env := assistantMCPEnv(id, n.dir)
+	env := nodekit.AssistantMCPEnv(id, n.dir)
 	env["PERSONA_GUEST"] = "1"
 	mcp, _ := json.Marshal(map[string]any{"mcpServers": compat.MCPRegistrationServers(map[string]any{"persona": map[string]any{"command": n.bin, "args": []string{"mcp"}, "env": env}}, legacyMCP)})
 	allowed := compat.MCPAllowedToolNames(tools, legacyMCP)

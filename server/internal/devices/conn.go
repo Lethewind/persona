@@ -369,6 +369,7 @@ func (m *Machine) establishViaOnce(ctx context.Context, p *nodePath, via string,
 			Replay:           replay,
 			ManagerEpoch:     mgrEpoch,
 			ManagerScope:     mgrScope,
+			Probation:        m.d.opts.IsProbation != nil && m.d.opts.IsProbation(),
 		})
 		if err != nil {
 			m.d.putBackReplay(m.cfg.ID, replay) // the node may never have seen it: the next connection asks again
@@ -467,6 +468,7 @@ func (m *Machine) serve(ctx context.Context, c *nodeConn) error {
 	launchersReady, listed, now := make(chan struct{}), make(chan struct{}), time.Now().UTC()
 	m.mu.Lock()
 	m.peer, m.info, m.online, m.err, m.lastSeen, m.connectedAt = c.peer, c.info, true, "", now, now
+	m.sessionGeneration = new(byte)
 	m.launchersReady, m.sessionsListed, m.initialListDone, m.sessionsComplete, m.sessionsReady = launchersReady, false, false, false, listed
 	m.sessionsUnforwarded = false
 	m.reloadUntil, m.herdrAsked, m.via, m.path = time.Time{}, time.Time{}, via, ""

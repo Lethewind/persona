@@ -19,23 +19,8 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// Subscription rate-limit windows of the agents on this machine (#2432, docs/server/usage-windows.md): how much of an
-// account's 5-hour and weekly allowance is used. Persona never reads login credentials:
-//
-//   - Codex app-server can return the limits together with the account ID. The node sends only a digest of that ID.
-//     When the app-server cannot supply windows, read the newest rollout's token_count event without an account ID.
-//   - Claude Code: in Persona's own Claude assistant conversations, stream-json emits a rate_limit_event after each
-//     reply (usagewindows_claudestream.go, #12855) with no extra process; in addition, a bounded background poll
-//     (usagewindows_claude.go, #12412) invokes the built-in `claude` launcher through the login shell via stream-json
-//     `get_usage` (falling back to `-p /usage` when unsupported or when `get_usage` returns no windows) without
-//     touching credentials or making a model request. An opt-in status line drop (<node dir>/usage/claude*.json)
-//     keeps working and wins when fresh.
-//   - Antigravity: the runtime reports usage, and a bounded poll reads the same native quota service from each
-//     discovered wrapper launcher. The signed-in account key distinguishes multiple accounts on one computer. A managed
-//     profile is read again shortly after it was used (usagewindows_agy_afteruse.go).
-//
-// The node polls every usageWindowsEvery, keeps the last sample of every source (a source that goes quiet keeps its
-// number for three days), and answers usage.windows from that. hub.json machines[].usage_windows false turns it off.
+// Subscription rate-limit windows for this machine's agents (#2432). Collection, merging and privacy rules live in
+// docs/server/usage-windows.md; the node polls on a timer and answers usage.windows from its last samples.
 
 const (
 	usageWindowsEvery = 5 * time.Minute
@@ -60,9 +45,16 @@ type usageWindowsState struct {
 	builtinAgyInferred bool                              // current built-in runtime:agy entry came from local-status backfill (legacy companion)
 	claudeProbes       map[string]claudeUsageProbe       // by realPath(configDir): last probe time and next reset
 	agyProbes          map[string]agyUsageProbe          // by launcher name
-	agyAfterUse        map[string]time.Time              // profile launchers queued for an after-use read, by when it falls due (usagewindows_agy_afteruse.go)
-	agyAfterUseWake    chan struct{}                     // tells runAgyAfterUse that agyAfterUse changed
-	agyWorking         map[string]agyWorkingSession      // profile sessions seen working, by session id
+	afterUseOnce       sync.Once
+	afterUse           *orchestrator.AfterUseQueue  // profile after-use queue + due wake state (usagewindows_agy_afteruse.go)
+	agyWorking         map[string]agyWorkingSession // profile sessions seen working, by session id
+	codexCLI           func() (string, error)       // nil disables external Codex app-server probes; immutable after New
+	now                func() time.Time             // nil uses time.Now; immutable after New
+}
+
+// WithUsageWindowClock replaces the clock used by one refresh's scans and stored sample time.
+func WithUsageWindowClock(now func() time.Time) NodeOption {
+	return func(n *Node) { n.usageWin.now = now }
 }
 
 // setUsageWindows is the hub's word (node.configure usage_windows): whether the node reads the windows at all. Off
@@ -76,12 +68,16 @@ func (n *Node) setUsageWindows(on bool) {
 	defer st.disk.Unlock()
 	st.mu.Lock()
 	st.off = !on
+	q := st.afterUseQueue()
+	q.SetOff(!on)
 	if !on {
 		if st.cancel != nil {
 			st.cancel()
 		}
 		st.at, st.accounts, st.claudeProbes = time.Time{}, nil, nil
-		st.agyProbes, st.agyAfterUse, st.agyWorking = nil, nil, nil
+		st.agyProbes = nil
+		q.Reset()
+		st.agyWorking = nil
 		st.dirty, st.scanRestored, st.builtinAgyInferred = false, false, false
 	}
 	st.mu.Unlock()
@@ -110,18 +106,15 @@ func (n *Node) runUsageWindows(ctx context.Context) {
 // refreshUsageWindows keeps CLI / app-server calls outside the lock, so an RPC can still read local files or return the
 // last sample while the CLIs check accounts. Disabling polling also cancels and discards an in-flight round.
 func (n *Node) refreshUsageWindows(ctx context.Context) {
-	n.refreshUsageWindowsMode(ctx, usageRefreshScheduled)
+	n.refreshUsageWindowsMode(ctx, orchestrator.Scheduled)
 }
 
-type usageRefreshMode = orchestrator.RefreshMode
-
-var (
-	usageRefreshScheduled = orchestrator.Scheduled
-	usageRefreshManual    = orchestrator.Manual
-)
-
-func (n *Node) refreshUsageWindowsMode(ctx context.Context, mode usageRefreshMode) {
-	n.restoreUsageWindows(time.Now())
+func (n *Node) refreshUsageWindowsMode(ctx context.Context, mode orchestrator.RefreshMode) {
+	now := n.usageWin.now
+	if now == nil {
+		now = time.Now
+	}
+	n.restoreUsageWindows(now())
 	st := &n.usageWin
 	st.round.Lock()
 	defer st.round.Unlock()
@@ -140,16 +133,16 @@ func (n *Node) refreshUsageWindowsMode(ctx context.Context, mode usageRefreshMod
 
 	homes := n.usageWindowCodexHomes()
 	claudeDirs := n.usageWindowClaudeDirs()
-	found := n.collectUsageWindowsWithClaudeDirs(time.Now(), homes, claudeDirs)
-	maps.Copy(found, n.collectLocalUsageFiles(ctx, time.Now()))
-	collectCodexAppUsage(ctx, homes, found)
+	found := n.collectUsageWindowsWithClaudeDirs(now(), homes, claudeDirs)
+	maps.Copy(found, n.collectLocalUsageFiles(ctx, now()))
+	collectCodexAppUsage(ctx, n.usageWin.codexCLI, homes, found)
 	probeUpdates := n.collectClaudeCLIUsage(ctx, claudeDirs, prevClaudeProbes, found)
-	agyUpdates := n.collectAgyWrapperUsage(ctx, prevAgyProbes, prevAccounts, found, mode)
+	agyUpdates := n.collectAgyWrapperUsage(ctx, prevAgyProbes, prevAccounts, found, mode == orchestrator.Manual)
 
 	st.mu.Lock()
 	st.cancel = nil
 	if ctx.Err() == nil {
-		now := time.Now()
+		at := now()
 		if len(probeUpdates) > 0 {
 			if st.claudeProbes == nil {
 				st.claudeProbes = map[string]claudeUsageProbe{}
@@ -164,7 +157,7 @@ func (n *Node) refreshUsageWindowsMode(ctx context.Context, mode usageRefreshMod
 			}
 			maps.Copy(st.agyProbes, agyUpdates)
 		}
-		st.setAccounts(mergeUsage(st.accounts, found, now), now)
+		st.setAccounts(mergeUsage(st.accounts, found, at), at)
 		st.scanRestored = false
 		st.scanGen++
 	}

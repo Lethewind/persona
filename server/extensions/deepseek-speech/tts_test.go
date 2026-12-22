@@ -158,3 +158,85 @@ func TestSpeechSetupAndErrors(t *testing.T) {
 		t.Fatalf("long text err=%v, want failed", err)
 	}
 }
+
+func TestSpeakAndProbeRejectNonPCMTTSContentTypes(t *testing.T) {
+	origTTS := deepSeekTTSURL
+	t.Cleanup(func() { deepSeekTTSURL = origTTS })
+
+	rejectCases := []struct {
+		name        string
+		contentType string
+		body        string
+		wantStatus  int
+		wantCode    string
+	}{
+		{
+			name:        "http 200 json auth error",
+			contentType: "application/json; charset=utf-8",
+			body:        `{"error":{"message":"Invalid API key"}}`,
+			wantStatus:  http.StatusBadGateway,
+			wantCode:    "upstream_forbidden",
+		},
+		{
+			name:        "http 200 html proxy page",
+			contentType: "text/html; charset=utf-8",
+			body:        `<!doctype html><html><body>Sign in required</body></html>`,
+			wantStatus:  http.StatusBadGateway,
+			wantCode:    "upstream_failed",
+		},
+		{
+			name:        "http 200 compressed mp3 audio",
+			contentType: "audio/mpeg",
+			body:        "ID3\x04\x00\x00\x00\x00\x00\x00fake-mp3-frames",
+			wantStatus:  http.StatusBadGateway,
+			wantCode:    "upstream_failed",
+		},
+	}
+
+	for _, tc := range rejectCases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", tc.contentType)
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+			deepSeekTTSURL = srv.URL + "/v1/tools/tts"
+
+			pl := newPlugin(settingsForm{}, "sk-test-key", "en", nil)
+			rec := httptest.NewRecorder()
+			pl.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/speech/deepseek/speak", bytes.NewBufferString(`{"text":"Hello"}`)))
+			var errBody map[string]string
+			_ = json.Unmarshal(rec.Body.Bytes(), &errBody)
+			if rec.Code != tc.wantStatus || errBody["code"] != tc.wantCode {
+				t.Fatalf("speak got (%d, %q) body=%q, want (%d, %q)", rec.Code, errBody["code"], rec.Body.String(), tc.wantStatus, tc.wantCode)
+			}
+
+			res := pl.checkSettings(t.Context(), settingsForm{}, "sk-test-key", srv.Client())
+			if res.Ok {
+				t.Fatalf("checkSettings reported Ok=true for %s response", tc.contentType)
+			}
+		})
+	}
+
+	t.Run("octet-stream raw pcm remains accepted", func(t *testing.T) {
+		pcm := []byte{1, 2, 3, 4, 5, 6}
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/octet-stream")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(pcm)
+		}))
+		defer srv.Close()
+		deepSeekTTSURL = srv.URL + "/v1/tools/tts"
+
+		pl := newPlugin(settingsForm{}, "sk-test-key", "en", nil)
+		rec := httptest.NewRecorder()
+		pl.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/speech/deepseek/speak", bytes.NewBufferString(`{"text":"Hello"}`)))
+		if rec.Code != http.StatusOK || !bytes.Equal(rec.Body.Bytes(), pcm) {
+			t.Fatalf("octet-stream speak got (%d, %x), want (200, %x)", rec.Code, rec.Body.Bytes(), pcm)
+		}
+		if res := pl.checkSettings(t.Context(), settingsForm{}, "sk-test-key", srv.Client()); !res.Ok {
+			t.Fatalf("checkSettings failed on octet-stream PCM: %+v", res)
+		}
+	})
+}

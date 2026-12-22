@@ -512,3 +512,118 @@ func TestConcurrentDoubleClickSuccessReturnsIdempotent200(t *testing.T) {
 		t.Fatalf("cardanswer.Record count = %d, want 1", got)
 	}
 }
+
+func (e *stale410Env) pendingMenuFor(t *testing.T, ctx context.Context, session, args string) (proto.Interaction, <-chan proto.ToolResult) {
+	t.Helper()
+	done := make(chan proto.ToolResult, 1)
+	go func() { done <- callSettingsTool(ctx, e.svc, session, json.RawMessage(args)) }()
+	timer := time.NewTimer(5 * time.Second)
+	defer timer.Stop()
+	select {
+	case card := <-e.cards:
+		return card, done
+	case got := <-done:
+		t.Fatalf("expected approval card for %s, got %s", session, labResultText(got))
+	case <-timer.C:
+		t.Fatalf("timed out waiting for approval card for %s", session)
+	}
+	return proto.Interaction{}, nil
+}
+
+func TestOneShotPreparedApprovalRefusesStaleAndExpiredAllow(t *testing.T) {
+	t.Run("stale_allow_matches_online_410", func(t *testing.T) {
+		runStaleCase := func(t *testing.T, session string, wantClarify bool) (int, map[string]any) {
+			t.Helper()
+			st := newStale410Store(t)
+			env := newStale410BusEnv(t, st)
+			card, done := env.pendingMenuFor(t, t.Context(), session, menuSet)
+			if card.CanClarify != wantClarify {
+				t.Fatalf("session %q card.CanClarify = %v, want %v", session, card.CanClarify, wantClarify)
+			}
+			// Mutate profile while the card is pending so Apply fails with ErrStale.
+			g.Put(t, st, settings.ProfileKey, assistant.Settings{PinnedDirectionsMigrated: true, UILabs: w.UILabs{MainContextMenu: w.LabOff}})
+
+			code, body := env.httpResolve(t, card.ID, "en", `{"allow":true}`)
+			assertGone410Body(t, session+" stale allow", code, body, "approval_stale", "stale", "Not applied (request is no longer current)")
+
+			toolRes := <-done
+			if !strings.Contains(labResultText(toolRes), "fresh approval") {
+				t.Fatalf("%s tool result = %s", session, labResultText(toolRes))
+			}
+			if got := st.answererCount(); got != 0 {
+				t.Fatalf("%s cardanswer.Record = %d, want 0", session, got)
+			}
+			code2, body2 := env.httpResolve(t, card.ID, "en", `{"allow":true}`)
+			assertGone410Body(t, session+" repeat stale allow", code2, body2, "approval_stale", "stale", "Not applied (request is no longer current)")
+			return code, body
+		}
+
+		onlineCode, onlineBody := runStaleCase(t, "conv1", true)
+		offlineCode, offlineBody := runStaleCase(t, "offline-conv", false)
+		if offlineCode != onlineCode || offlineBody["code"] != onlineBody["code"] || offlineBody["reason"] != onlineBody["reason"] ||
+			offlineBody["status"] != onlineBody["status"] || offlineBody["error"] != onlineBody["error"] {
+			t.Fatalf("one-shot stale response (%d, %v) differs from online (%d, %v)", offlineCode, offlineBody, onlineCode, onlineBody)
+		}
+	})
+
+	t.Run("caller_gone_matches_online_410", func(t *testing.T) {
+		st := newStale410Store(t)
+		env := newStale410BusEnv(t, st)
+		callerCtx, cancelCaller := context.WithCancel(t.Context())
+		card, done := env.pendingMenuFor(t, callerCtx, "offline-conv", menuSet)
+		if card.CanClarify {
+			t.Fatal("offline session card must use one-shot non-clarifiable path")
+		}
+		cancelCaller()
+		<-done
+
+		code, body := env.httpResolve(t, card.ID, "en", `{"allow":true}`)
+		assertGone410Body(t, "offline caller_gone", code, body, "approval_cancelled", "caller_gone", "Not applied (caller stopped waiting)")
+	})
+
+	t.Run("deny_and_unexpired_allow_unchanged", func(t *testing.T) {
+		for _, tc := range []struct {
+			name        string
+			session     string
+			wantClarify bool
+		}{
+			{name: "offline_oneshot", session: "offline-conv", wantClarify: false},
+			{name: "online", session: "conv1", wantClarify: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				// Deny leaves the setting unchanged and returns 200.
+				stDeny := newStale410Store(t)
+				envDeny := newStale410BusEnv(t, stDeny)
+				denyCard, denyDone := envDeny.pendingMenuFor(t, t.Context(), tc.session, menuSet)
+				if denyCard.CanClarify != tc.wantClarify {
+					t.Fatalf("CanClarify = %v, want %v", denyCard.CanClarify, tc.wantClarify)
+				}
+				code, body := envDeny.httpResolve(t, denyCard.ID, "en", `{"allow":false}`)
+				if code != http.StatusOK || body["ok"] != true {
+					t.Fatalf("deny = (%d, %v), want 200 ok", code, body)
+				}
+				if res := <-denyDone; res.IsError || !strings.Contains(labResultText(res), "declined") {
+					t.Fatalf("deny tool result = %+v", res)
+				}
+
+				// Unexpired Allow applies the setting and returns 200.
+				stAllow := newStale410Store(t)
+				envAllow := newStale410BusEnv(t, stAllow)
+				allowCard, allowDone := envAllow.pendingMenuFor(t, t.Context(), tc.session, menuSet)
+				if allowCard.CanClarify != tc.wantClarify {
+					t.Fatalf("CanClarify = %v, want %v", allowCard.CanClarify, tc.wantClarify)
+				}
+				code, body = envAllow.httpResolve(t, allowCard.ID, "en", `{"allow":true}`)
+				if code != http.StatusOK || body["ok"] != true {
+					t.Fatalf("unexpired allow = (%d, %v), want 200 ok", code, body)
+				}
+				if res := <-allowDone; res.IsError || !strings.Contains(labResultText(res), "Saved "+menuKey) {
+					t.Fatalf("unexpired allow tool result = %+v", res)
+				}
+				if got := stAllow.answererCount(); got != 1 {
+					t.Fatalf("cardanswer.Record = %d, want 1", got)
+				}
+			})
+		}
+	})
+}

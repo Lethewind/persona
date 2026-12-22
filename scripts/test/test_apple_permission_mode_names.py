@@ -25,6 +25,7 @@ class PermissionModeNamesTest(unittest.TestCase):
         planned = task_views.split("static func permissionLabel", 1)[1].split("\n    }", 1)[0]
 
         exact = {mode: [] for mode in MODES}
+        ask_values = {}
         picker_keys = {}
         for mode in MODES:
             match = re.search(
@@ -46,14 +47,36 @@ class PermissionModeNamesTest(unittest.TestCase):
             if answered_keys[mode] not in exact[mode]:
                 exact[mode].append(answered_keys[mode])
 
-        # Planned tasks have standalone labels too, not approval-action phrases.
+        # Planned tasks have standalone labels too, not approval-action phrases. A label may be written in place or
+        # taken from AgentPermissionCopy.modeTitle (#35900), whose key is resolved from its own switch.
+        copy = (ROOT / "apple/Persona/Views/Assistant/Tasks/ExecutionPermissionViews.swift").read_text(encoding="utf-8")
+        titles = copy.split("static func modeTitle", 1)[1].split("\n    }", 1)[0]
+
+        def copy_key(mode):
+            match = re.search(rf'case\s+"{re.escape(mode)}":\s*String\(localized:\s*"([^"]+)"', titles)
+            self.assertIsNotNone(match, f"AgentPermissionCopy.modeTitle has no localized title for {mode}")
+            return match.group(1)
+
         for mode in MODES:
-            pattern = (r'default:\s*String\(localized:\s*"([^"]+)"' if mode == "default"
-                       else rf'case\s+"{re.escape(mode)}":\s*String\(localized:\s*"([^"]+)"')
+            if mode == "default":
+                # An unset mode falls back to the shared Default permissions name, as web's perm_default does.
+                pattern = r'default:\s*fallbackToDefault\s*\?\s*String\(localized:\s*"([^"]+)"'
+            else:
+                pattern = rf'case\s+"{re.escape(mode)}":\s*(?:String\(localized:\s*"([^"]+)"|AgentPermissionCopy\.modeTitle\("{re.escape(mode)}"\))'
             match = re.search(pattern, planned)
             self.assertIsNotNone(match, f"PlanTaskRow.permissionLabel has no localized title for {mode}")
-            if match.group(1) not in exact[mode]:
-                exact[mode].append(match.group(1))
+            key = match.group(1) or copy_key(mode)
+            if key not in exact[mode]:
+                exact[mode].append(key)
+
+        # A task set to the default mode reads "Ask per request" (#35900, #36434), the name web's plan card takes from
+        # settings-agent-permissions.mode_ask; it is not the shared Default permissions name.
+        self.assertRegex(planned, r'default:\s*fallbackToDefault\s*\?.*:\s*AgentPermissionCopy\.modeTitle\("default"\)',
+                         "PlanTaskRow.permissionLabel names a set default mode with AgentPermissionCopy.modeTitle")
+        ask_key = copy_key("default")
+        for language in LANGS:
+            web = json.loads((ROOT / f"web/src/i18n/locales/{language}/settings-agent-permissions.json").read_text(encoding="utf-8"))
+            ask_values[language] = web["mode_ask"]
 
         contains = {
             "bypassPermissions": [
@@ -72,6 +95,9 @@ class PermissionModeNamesTest(unittest.TestCase):
             self.assertIn(language, localizations, f"{key}: missing {language}")
             return localizations[language]["stringUnit"]["value"]
 
+        for language in LANGS:
+            with self.subTest(label="plan default mode", key=ask_key, language=language):
+                self.assertEqual(ask_values[language], value(ask_key, language))
         for mode in MODES:
             for key in exact[mode]:
                 for language in LANGS:

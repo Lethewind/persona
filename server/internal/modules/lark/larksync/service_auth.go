@@ -471,7 +471,7 @@ func (s *Service) adoptAs(ctx context.Context, botID, pending, tier string, app 
 		b.AccessTokenEnc, b.RefreshTokenEnc = access, refresh
 		b.TokenExpiresAt, b.RefreshExpiresAt = tok.ExpiresAt, tok.RefreshExpiresAt
 		b.AuthorizedAt, b.GrantedScopes = now, slices.Clone(tok.Scopes)
-		b.Health, b.LastError, b.Failures, b.RemindedDays, b.SkippedScopes = larksyncwire.HealthOK, "", 0, nil, nil
+		b.Health, b.LastError, b.AuthFailedAt, b.Failures, b.RemindedDays, b.SkippedScopes = larksyncwire.HealthOK, "", time.Time{}, 0, nil, nil
 		// A new grant ends the prior authentication incident. Its first successful read is still due.
 		b.FullSync = b.FullSync.AfterReconnect()
 		b.IncrementalSync = b.IncrementalSync.AfterReconnect()

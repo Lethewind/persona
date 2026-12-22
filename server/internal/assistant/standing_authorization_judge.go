@@ -19,8 +19,6 @@ type standingCardAssessment struct {
 	Reason     string            `json:"reason"`
 }
 
-func standingCardText(ix proto.Interaction) string { return cardpolicy.StandingCardText(ix) }
-
 func assessStandingWith(ctx context.Context, m jsonModel, ix proto.Interaction, task string, directory ...string) (standingCardAssessment, error) {
 	if !standingCardCandidate(ix) {
 		return standingCardAssessment{}, nil
@@ -37,7 +35,7 @@ func assessStandingWith(ctx context.Context, m jsonModel, ix proto.Interaction, 
 		Answers    map[string]json.RawMessage `json:"answers"`
 		Reason     string                     `json:"reason"`
 	}
-	if err := m.JSON(ctx, prompts.RenderStandingActions(), prompts.RenderStandingActionsInput(prompts.StandingActionsInput{Task: task, Card: standingCardText(ix), Directory: cwd}), &out); err != nil {
+	if err := m.JSON(ctx, prompts.RenderStandingActions(), prompts.RenderStandingActionsInput(prompts.StandingActionsInput{Task: task, Card: cardpolicy.StandingCardText(ix), Directory: cwd}), &out); err != nil {
 		return standingCardAssessment{}, err
 	}
 	a := standingCardAssessment{WithinTask: out.WithinTask, Complete: out.Complete, Proceed: out.Proceed, Actions: out.Actions, Reason: out.Reason}

@@ -24,6 +24,7 @@ import { ConfigurationManager } from "./ConfigurationManager";
 import { AgentAutoNaming, supportsAgentAutoNaming, type AgentAutoNamingState } from "./AgentAutoNaming";
 import { AutoCompactSettings, type AutoCompactProfile } from "./AutoCompactSettings";
 import { AutoFreshSegmentControl } from "./AutoFreshSegmentControl";
+import { AssistantMachineControl, useAssistantMachine, useAssistantMachines } from "./AssistantMachine";
 import type { AutoFreshSegmentSettings, GitHubAuthStatus, TodosV2AttentionPrefs } from "../../lib/types";
 import { DeliveryGateAuthStatus } from "../../ui/DeliveryGateAuthStatus";
 import { aboutMeSaves } from "./about-me-saves";
@@ -297,7 +298,7 @@ function AssistantSettingsForManager({ manager, owner, bare, revealAnchor }: { m
   const persona = usePersona();
   const defaultId = useKnownDefault();
   const hasInboxSources = useInboxSourcesShown() === true;
-  const machines = useStore((s) => s.machines);
+  const machines = useAssistantMachines(manager);
   const readOnlySession = useStore((s) => s.readOnlySession);
   const [info, setInfo] = useState<AssistantState | null>(null);
   const githubAuthStatus = useDeliveryGateAuthStatus(manager, info, scopedApi);
@@ -989,6 +990,7 @@ function AssistantSettingsForManager({ manager, owner, bare, revealAnchor }: { m
   };
   useEffect(load, []);
 
+  const machineSave = useAssistantMachine({ manager, info, setInfo, scopedApi, setError, onSaved: load });
   const machine = machines.find((m) => m.id === info?.machine_id);
   const machineName = machine?.name || info?.machine_id || "";
   // a report routed through another node than the main chat's is not this main chat's (MainRuntimeBadge's rule)
@@ -1718,8 +1720,20 @@ function AssistantSettingsForManager({ manager, owner, bare, revealAnchor }: { m
         title={t("settings-assistantsettings.runs_on_title")}
         footer={machineName ? t("settings-assistantsettings.runs_on_footer", { machine: machineName }) : t("settings-assistantsettings.runs_on_none")}
       >
-        <Row label={t("settings-assistantsettings.machine")} anchor="runs-on-machine">
-          <span className="max-w-[220px] truncate">{machineName || t("settings-assistantsettings.machine_none")}</span>
+        <Row
+          label={t("settings-assistantsettings.machine")}
+          anchor="runs-on-machine"
+          hint={machines.length > 0 ? t("settings-assistantsettings.machine_hint") : undefined}
+          wrapHint
+          stackOnNarrow={machines.length > 0}
+        >
+          <AssistantMachineControl
+            manager={manager}
+            info={info}
+            machines={machines}
+            saving={machineSave.saving}
+            onChange={(nextId) => void machineSave.save(nextId)}
+          />
         </Row>
         {runtime.place && (
           <Row label={t("settings-assistantsettings.main_place")}>

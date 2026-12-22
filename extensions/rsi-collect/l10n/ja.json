@@ -1,0 +1,40 @@
+{
+  "configuration": {
+    "domain": {
+      "title": "アーカイブドメイン",
+      "description": "各アーカイブに記録するラベル。"
+    },
+    "target": {
+      "title": "アーカイブ先",
+      "description": "ローカルディレクトリまたは信頼できるアップロードコマンドを指定します。"
+    },
+    "chat_ids": {
+      "title": "許可するグループチャット",
+      "description": "アーカイブするグループの正確な ID を入力します。"
+    },
+    "schedule": {
+      "title": "アーカイブの頻度",
+      "description": "毎時、毎日、毎週、手動から選びます。スケジュールは UTC です。"
+    },
+    "lookback_days": {
+      "title": "対象日数",
+      "description": "指定日数以内に更新された記録を収集します。"
+    },
+    "case_store_dir": {
+      "title": "ケースの保存先",
+      "description": "ケースのログがある任意のローカルディレクトリ。"
+    },
+    "botmux_trace_root": {
+      "title": "BotMux トレースディレクトリ",
+      "description": "ローカルの BotMux トレースがある任意のルートディレクトリ。"
+    },
+    "enable_larkx": {
+      "title": "larkx のチャット履歴を含める",
+      "description": "ローカルの larkx キャッシュから最近のメッセージを読み取ります。"
+    },
+    "larkx_db_path": {
+      "title": "larkx キャッシュのパス",
+      "description": "larkx キャッシュデータベースのローカルパス。"
+    }
+  }
+}

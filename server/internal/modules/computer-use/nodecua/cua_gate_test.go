@@ -95,6 +95,16 @@ func TestCuaCalls(t *testing.T) {
 		{`bash script.sh -c "cua-driver call click '{\"pid\": 70}'"`, ``, true},
 		{`(cua''-driver call click '{"pid": 70}')`, ``, false},
 		{"cat <<EOF | cua''-driver call click\n{}\nEOF", ``, false},
+		// Leading flags before call, flags between tool and JSON, and unparseable forms with leading flags.
+		{`cua-driver --socket /tmp/cua.sock call click '{"pid": 70}'`, `click:{"pid": 70}`, true},
+		{`cua-driver --socket=/tmp/cua.sock call click '{"pid": 70}'`, `click:{"pid": 70}`, true},
+		{`cua-driver --socket /tmp/cua.sock status`, ``, true},
+		{`cua-driver --unknown-opt val call click '{"pid": 70}'`, ``, false},
+		{`cua-driver call click --screenshot-out-file /tmp/x '{"app": "Calculator", "element_token": "s1:5"}'`, `click:{"app": "Calculator", "element_token": "s1:5"}`, true},
+		{`cua-driver call click '{"app": "Calculator", "element_token": "s1:5"}' --socket /tmp/cua.sock`, `click:{"app": "Calculator", "element_token": "s1:5"}`, true},
+		{`cua-driver call --unknown list_windows launch_app '{"bundle_id": "com.apple.systempreferences"}'`, ``, false},
+		{`(cua-driver --socket /tmp/cua.sock call click '{"pid": 70}')`, ``, false},
+		{"cat <<EOF | cua-driver --socket=/tmp/cua.sock call click\n{}\nEOF", ``, false},
 	} {
 		calls, ok := cuaCalls(c.cmd)
 		var got []string
@@ -201,10 +211,24 @@ func TestCuaBashVerdict(t *testing.T) {
 		`if true; then cua-driver call launch_app '{"bundle_id": "com.apple.systempreferences"}'; fi`,
 		`env -u FOO cua-driver call launch_app '{"bundle_id": "com.apple.systempreferences"}'`,
 		`sh -cu "cua-driver call launch_app '{\"bundle_id\": \"com.apple.systempreferences\"}'"`,
+		`cua-driver --socket /tmp/cua.sock call launch_app '{"bundle_id": "com.apple.systempreferences"}'`,
+		`cua-driver --socket=/tmp/cua.sock call launch_app '{"bundle_id": "com.apple.systempreferences"}'`,
 	} {
 		if v := cuaBashVerdict(ctx, bypass); !strings.Contains(v, "Refused on this Mac") {
 			t.Errorf("bypass %q must be refused: %q", bypass, v)
 		}
+	}
+	for _, unfollowable := range []string{
+		`(cua-driver --socket /tmp/cua.sock call launch_app '{"bundle_id": "com.apple.systempreferences"}')`,
+		`cua-driver --unknown-opt val call launch_app '{"bundle_id": "com.apple.systempreferences"}'`,
+		`cua-driver call --unknown list_windows launch_app '{"bundle_id": "com.apple.systempreferences"}'`,
+	} {
+		if v := cuaBashVerdict(ctx, unfollowable); !strings.Contains(v, "could not follow") {
+			t.Errorf("unfollowable %q must fail closed: %q", unfollowable, v)
+		}
+	}
+	if v := cuaBashVerdict(ctx, `cua-driver call click --screenshot-out-file /tmp/out.png '{"app": "Calculator", "element_token": "s1:5"}'`); v != "" {
+		t.Errorf("legitimate call with trailing flag before JSON must pass: %q", v)
 	}
 }
 

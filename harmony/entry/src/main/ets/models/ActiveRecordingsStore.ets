@@ -30,6 +30,7 @@ export class ActiveRecordingsStore {
   private readSeq: number = 0;
   private inFlight: boolean = false;
   private inFlightTask: Promise<void> | undefined = undefined;
+  private pendingReload: boolean = false;
   private pollTimer: number = -1;
   private recheckTimer: number = -1;
   private stopObservingEvents: (() => void) | undefined = undefined;
@@ -66,6 +67,7 @@ export class ActiveRecordingsStore {
       this.boundConnected = connected;
       this.inFlight = false;
       this.inFlightTask = undefined;
+      this.pendingReload = false;
       this.recordings = [];
       this.stoppingIds = [];
       this.lastError = '';
@@ -104,38 +106,69 @@ export class ActiveRecordingsStore {
     return this.stoppingIds.includes(id.trim().toLowerCase());
   }
 
+  private identityChanged(model: ClientModel): boolean {
+    return (
+      model !== this.boundModel ||
+      model.scope() !== this.boundScope ||
+      model.profile.id !== this.boundHub ||
+      model.connectionGeneration() !== this.boundGeneration ||
+      model.demo !== this.boundDemo
+    );
+  }
+
+  private configureIfNeeded(model: ClientModel): void {
+    if (this.identityChanged(model)) {
+      this.configure(model);
+    }
+  }
+
   async refresh(model: ClientModel = this.boundModel!): Promise<void> {
     if (!model || !model.profile.id || (!model.connected && !model.demo)) return;
-    if (model !== this.boundModel) this.configure(model);
+    if (this.identityChanged(model)) {
+      this.configure(model);
+      if (this.inFlightTask) {
+        await this.inFlightTask;
+      }
+      return;
+    }
     if (this.inFlightTask) {
+      this.pendingReload = true;
       await this.inFlightTask;
       return;
     }
     const epoch = this.scopeEpoch;
-    const seq = ++this.readSeq;
     const generation = model.connectionGeneration();
     const scope = model.scope();
     this.inFlight = true;
     const task = (async (): Promise<void> => {
       try {
-        const res = await model.repo().call(
-          '/api/v1/recordings?now=1',
-          'GET',
-          {},
-          '',
-          () => model.owns(generation, scope) && epoch === this.scopeEpoch
-        );
-        if (epoch !== this.scopeEpoch || seq !== this.readSeq || !model.owns(generation, scope)) return;
-        const next = parseActiveRecordingsNow(res);
-        this.recordings = next;
-        const activeSet = new Set<string>(next.map((item: ActiveHubRecording) => item.id));
-        this.stoppingIds = this.stoppingIds.filter((id: string) => activeSet.has(id));
-      } catch (_) {
-        // Older hubs without ?now=1 return 404/405 or omit `now`; keep current list empty without failing UI.
+        while (epoch === this.scopeEpoch && model.owns(generation, scope)) {
+          this.pendingReload = false;
+          const seq = ++this.readSeq;
+          try {
+            const res = await model.repo().call(
+              '/api/v1/recordings?now=1',
+              'GET',
+              {},
+              '',
+              () => model.owns(generation, scope) && epoch === this.scopeEpoch
+            );
+            if (epoch === this.scopeEpoch && seq === this.readSeq && model.owns(generation, scope)) {
+              const next = parseActiveRecordingsNow(res);
+              this.recordings = next;
+              const activeSet = new Set<string>(next.map((item: ActiveHubRecording) => item.id));
+              this.stoppingIds = this.stoppingIds.filter((id: string) => activeSet.has(id));
+            }
+          } catch (_) {
+            // Older hubs without ?now=1 return 404/405 or omit `now`; keep current list empty without failing UI.
+          }
+          if (!this.pendingReload || epoch !== this.scopeEpoch) break;
+        }
       } finally {
         if (epoch === this.scopeEpoch) {
           this.inFlight = false;
           this.inFlightTask = undefined;
+          this.pendingReload = false;
         }
       }
     })();
@@ -150,7 +183,7 @@ export class ActiveRecordingsStore {
   ): Promise<'stopping' | 'ended' | ''> {
     const id = recordingId.trim().toLowerCase();
     if (!id || !model || !model.profile.id || (!model.connected && !model.demo)) return '';
-    if (model !== this.boundModel) this.configure(model);
+    this.configureIfNeeded(model);
     if (this.isStopping(id)) return 'stopping';
 
     const epoch = this.scopeEpoch;
@@ -182,6 +215,7 @@ export class ActiveRecordingsStore {
       if (epoch !== this.scopeEpoch || !model.owns(generation, scope)) return '';
       const state = parseRecordingStopState(res);
       if (state === 'ended') {
+        this.readSeq++;
         this.recordings = this.recordings.filter((item: ActiveHubRecording) => item.id !== id);
         this.stoppingIds = this.stoppingIds.filter((item: string) => item !== id);
         void this.refresh(model);
@@ -289,6 +323,7 @@ export class ActiveRecordingsStore {
     this.boundConnected = model ? model.connected : false;
     this.inFlight = false;
     this.inFlightTask = undefined;
+    this.pendingReload = false;
     this.recordings = [];
     this.stoppingIds = [];
     this.lastError = '';

@@ -16,6 +16,8 @@ export const settingsFieldClass = `min-w-0 max-w-full ${FIELD} pointer-coarse:mi
 
 /** Settings v2 renders every row description in full. Other callers opt in with wrapHint. */
 export const CompactRowHints = createContext(true);
+/** The current category is selected by Modified only, so its changed controls must not stay behind a fold. */
+export const SettingsAdvancedReveal = createContext(false);
 
 export function Group({
   title,
@@ -26,6 +28,7 @@ export function Group({
   anchor,
   toc = true,
   collapsible = false,
+  reveal = false,
 }: {
   title?: React.ReactNode;
   /** Optional override label registered in SettingsToc when autoGroupToc is active (defaults to rendered title text). */
@@ -38,6 +41,8 @@ export function Group({
   toc?: boolean;
   /** Fold this low-frequency group behind its existing title. Search and hash links reveal it automatically. */
   collapsible?: boolean;
+  /** Reveal on mount and on a false-to-true signal, without undoing a later manual fold. */
+  reveal?: boolean;
 }) {
   const fallbackId = useId();
   const panelId = useId();
@@ -45,6 +50,7 @@ export function Group({
   const bodyRef = useRef<HTMLDivElement>(null);
   const titleRef = useRef<HTMLHeadingElement>(null);
   const [open, setOpen] = useState(false);
+  const revealModified = useContext(SettingsAdvancedReveal);
   const revealedHash = useRef("");
   const hasTocTitle = title != null || Boolean(tocTitle?.trim());
   const { mode, autoGroupToc } = useTocItem(
@@ -55,6 +61,10 @@ export function Group({
     title,
     tocTitle,
   );
+
+  useLayoutEffect(() => {
+    if (collapsible && revealModified) setOpen(true);
+  }, [collapsible, revealModified]);
 
   // Run after every route render, not only when a React dependency changes: the hash is external state.
   // Remember the revealed target so closing a group by hand does not immediately reopen it.
@@ -88,6 +98,27 @@ export function Group({
     const reveal = () => setOpen(true);
     section.addEventListener(SETTINGS_TOC_REVEAL_EVENT, reveal);
     return () => section.removeEventListener(SETTINGS_TOC_REVEAL_EVENT, reveal);
+  }, [collapsible]);
+
+  useLayoutEffect(() => {
+    if (collapsible && reveal) setOpen(true);
+  }, [collapsible, reveal]);
+
+  useEffect(() => {
+    const body = bodyRef.current;
+    if (!collapsible || !body) return;
+    const hasAlert = () => Array.from(body.querySelectorAll('[role="alert"]'))
+      .some((element) => Boolean(element.textContent?.trim()));
+    let hadAlert = hasAlert();
+    if (hadAlert) setOpen(true);
+    if (typeof MutationObserver === "undefined") return;
+    const observer = new MutationObserver(() => {
+      const nextHasAlert = hasAlert();
+      if (!hadAlert && nextHasAlert) setOpen(true);
+      hadAlert = nextHasAlert;
+    });
+    observer.observe(body, { childList: true, subtree: true, characterData: true, attributes: true });
+    return () => observer.disconnect();
   }, [collapsible]);
 
   const card = (
@@ -242,7 +273,7 @@ const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]):not([t
  *  `muted` softens the label. The control still owns its disabled state.
  *  `anchor` is the row's `data-settings-row`, where a settings search result scrolls to. */
 export function Row({
-  label, hint, children, onClick, mono, icon, wrapHint, wrapValue, stackOnNarrow, wrapLabel, anchor, indented, muted, hintId,
+  label, hint, children, onClick, mono, icon, wrapHint, wrapValue, stackOnNarrow, wrapLabel, anchor, indented, muted, hintId, "data-ui-placement": dataUiPlacement,
 }: {
   label: React.ReactNode;
   hint?: React.ReactNode;
@@ -258,6 +289,8 @@ export function Row({
   indented?: boolean;
   muted?: boolean;
   hintId?: string;
+  /** Stable UI-placement identity for governed optional rows; forwarded to the root element. */
+  "data-ui-placement"?: string;
 }) {
   const compactHints = useContext(CompactRowHints);
   const wraps = wrapHint || !compactHints;
@@ -284,19 +317,20 @@ export function Row({
       {onClick && <Icon name="chevronRight" size={12} stroke={2} className="shrink-0 text-ink-3" />}
     </>
   );
+  const placementProps = dataUiPlacement ? { "data-ui-placement": dataUiPlacement } : {};
   return onClick ? (
-    <button type="button" onClick={onClick} data-row="" data-settings-row={anchor} className="flex w-full items-center gap-3 whitespace-nowrap px-4 py-2.5 text-left transition-colors hover:bg-hover pointer-coarse:min-h-11">
+    <button type="button" onClick={onClick} data-row="" data-settings-row={anchor} {...placementProps} className="flex w-full items-center gap-3 whitespace-nowrap px-4 py-2.5 text-left transition-colors hover:bg-hover pointer-coarse:min-h-11">
       {body}
     </button>
   ) : (
-    <div data-row="" data-settings-row={anchor} className={cx("flex gap-3 px-4 py-2.5", stackOnNarrow ? "flex-col items-stretch sm:flex-row sm:items-center" : "items-center", indented && "pl-7")}>{body}</div>
+    <div data-row="" data-settings-row={anchor} {...placementProps} className={cx("flex gap-3 px-4 py-2.5", stackOnNarrow ? "flex-col items-stretch sm:flex-row sm:items-center" : "items-center", indented && "pl-7")}>{body}</div>
   );
 }
 
 /** A group's content that could not be read: what went wrong, and a button to read it again. */
 export function RowFailed({ text, retry, onRetry }: { text: React.ReactNode; retry: string; onRetry: () => void }) {
   return (
-    <div className="flex items-center gap-3 px-4 py-3">
+    <div role="alert" className="flex items-center gap-3 px-4 py-3">
       <p className="min-w-0 flex-1 text-[12.5px] text-red">{text}</p>
       <Button tone="secondary" icon="retry" onClick={onRetry}>
         {retry}

@@ -160,3 +160,19 @@ func TestDecodeTaskListArgsFoldsStatusIntoFilter(t *testing.T) {
 		t.Fatalf("filter refusal: %v", err)
 	}
 }
+
+func TestAgentReadAliases(t *testing.T) {
+	var in struct {
+		Session string `json:"session_id"`
+		Turns   int    `json:"turns"`
+	}
+	if err := DecodeAgentReadArgs(json.RawMessage(`{"id":"agent-project","tail":4}`), &in); err != nil || in.Session != "agent-project" || in.Turns != 4 {
+		t.Fatalf("agent_read %+v: %v", in, err)
+	}
+	for key, value := range map[string]any{"session_id": "other", "turns": 2, "typo": true} {
+		raw, _ := json.Marshal(map[string]any{"id": "agent-project", "tail": 4, key: value})
+		if err := DecodeAgentReadArgs(raw, &in); err == nil || !strings.Contains(err.Error(), key) || !strings.Contains(err.Error(), "session_id*") {
+			t.Fatalf("%s: %v", key, err)
+		}
+	}
+}

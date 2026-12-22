@@ -1,0 +1,4 @@
+{
+  "name": "Office Files",
+  "description": "Writes Word, PowerPoint and Excel files from Markdown, JSON and CSV, and shows what an Office file holds. For the assistant and the Agents on your computers; no Office, Python or Node needed."
+}

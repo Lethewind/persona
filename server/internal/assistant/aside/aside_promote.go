@@ -21,6 +21,9 @@ func (c *Component) asidePromoteRoute() {
 		if _, _, known, _ := c.host.AsideParent(ctx, machine, id); !known {
 			apierr.Write(w, http.StatusConflict, errors.New("side question origin is unavailable"))
 			return
+		} else if visitor, err := c.host.GuestOrVisitor(ctx, machine, id); visitor || err != nil { // a visitor's side chat (or whose cannot be told) stays one
+			apierr.WriteCode(w, http.StatusConflict, "aside_unsupported", errors.New("a side question of a private-chat visitor's conversation cannot become an ordinary conversation"))
+			return
 		}
 		var result map[string]string
 		if err := c.host.Call(ctx, machine, "assistant.aside_promote", map[string]string{"session_id": id}, &result); err != nil {

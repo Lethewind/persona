@@ -11,7 +11,9 @@ Use kind "blocked" and explain why if you cannot do the work. Never invent evide
 {{end}}{{if .Notes}}Task context: {{.Notes}}
 {{end}}{{if .ReadOnly}}Read only. Do not edit files or commit.
 {{end}}{{if and .Head .Verdict}}Inspect exactly {{.Head}}. If unavailable, report blocked.
-{{end}}{{if .Rework}}This is rework round {{.Round}}. The review's findings: {{.Findings}}
+{{end}}{{if .Rework}}This is rework round {{.Round}}. The review's findings:
+{{.Findings}}
+Verify each item against the latest code, audit any sibling enum/branch variants and cross-layer boundaries sharing this flow, and add a combined boundary regression test covering the full failure sequence before reporting done.
 {{if and .Head (not .Verdict)}}The previous commit: {{.Head}}
 {{end -}}
 {{end}}{{if .Commit}}When done, report the full commit SHA (40 or 64 hex characters) in report_to_supervisor's head field; without it this stage does not pass.

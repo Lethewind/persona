@@ -19,6 +19,25 @@ class ChatRepositoriesTest {
     @get:Rule val shadowParity = ShadowParityRule()
     @get:Rule val temporary = TemporaryFolder()
 
+    @Test fun privateOutboxForwardsThroughTrackerOnce() = runTest {
+        val calls = mutableListOf<Pair<Session, OutboxCommand>>()
+        val delegate = object : ChatActions {
+            override suspend fun isMuted(session: Session) = false
+            override suspend fun execute(session: Session, action: ChatAction) = ChatActionResult.Done
+            override suspend fun verify(session: Session, action: ChatAction) = ChatActionResult.Done
+            override suspend fun privateOutbox(session: Session, command: OutboxCommand): OutboxView {
+                calls.add(session to command)
+                return OutboxView(session.sessionId, "3", true, emptyList())
+            }
+        }
+        val session = Session("pc", "thread")
+        val cmd = OutboxCommand("hold", "2", "stable", "text")
+        val repo = HubChatRepository(FakeChatTransport(), FakeConnection(), FakeItemsCache(CachedChat()),
+            FakeSessions(), backgroundScope)
+        assertEquals("3", repo.trackActions(delegate).privateOutbox(session, cmd).revision)
+        assertEquals(listOf(session to cmd), calls)
+    }
+
     @Test fun restoredHistoryRetainsItsOldestBoundaryBeforeTheLatestItemsAreVerified() = runTest {
         for (more in listOf(null, true, false)) {
             val cache = FakeItemsCache(CachedChat(listOf(item(3)), "h", 3, more))

@@ -128,8 +128,12 @@ function parseProfile(p) {
   if (auth !== 'bearer' && auth !== 'x-api-key') throw new ConfigError('auth: "bearer" or "x-api-key"')
   const headers = { ...flavor.headers(p) }
   for (const [k, v] of Object.entries(p.headers ?? {})) {
-    if (!HEADER.test(k) || typeof v !== 'string' || /[\r\n]/.test(v)) throw new ConfigError(`headers.${k}: not a valid header`)
+    if (!HEADER.test(k) || typeof v !== 'string' || /[\r\n\0]/.test(v)) throw new ConfigError(`headers.${k}: not a valid header`)
     if (SECRET_HEADER.test(k)) throw new ConfigError(`headers.${k}: credentials go in api_key or model_headers, never in headers`)
+    const lower = k.toLowerCase()
+    for (const existing of Object.keys(headers)) {
+      if (existing.toLowerCase() === lower) delete headers[existing]
+    }
     headers[k] = v
   }
   const modelHeaderPrefix = p.model_header_prefix === undefined ? flavor.modelHeaderPrefix : p.model_header_prefix

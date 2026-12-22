@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import { startFakeNode, until } from '../../runtime-sdk/testing/fake-node.js'
-import { rememberObservedWake, readTranscript, stepsToItems } from '../lib/map.js'
+import { rememberObservedWake, readTranscript, stepsToItems, stepsToItemsAsync } from '../lib/map.js'
 import { createAgyRuntime } from '../lib/runtime.js'
 
 const RAW = '33333333-4444-4555-8666-777777777777'
@@ -742,9 +742,11 @@ test('cold history cannot retain a page mapped before the native cut check finis
     steps, nativeSteps: steps.map(toNative), runtimeOptions: { cutWaitMs: 0 },
   })
   const immediate = globalThis.setImmediate
+  // stepsToItemsAsync as lib/map.js names it once built (src/map.js is minified): its frame, in that file
+  const mappingFrame = new RegExp(`at (?:async )?${stepsToItemsAsync.name} \\(.*/lib/map\\.js:`)
   let paused = false
   globalThis.setImmediate = (callback, ...args) => {
-    if (!paused && new Error().stack.includes('stepsToItemsAsync')) {
+    if (!paused && mappingFrame.test(new Error().stack)) {
       paused = true
       return immediate(async () => {
         await until('native cut check verifies the exported reply', () =>

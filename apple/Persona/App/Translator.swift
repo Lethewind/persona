@@ -205,13 +205,14 @@ final class Translator {
         Task { try? await api.setTranslatePrefs(device: PushRegistrar.deviceID, mine) }
     }
 
-    /// A mail's translation, asked once per message and target.
-    func mail(account: String, uid: UInt32, mailbox: String, to target: String) async throws -> MailTranslation {
-        let k = [account, mailbox, String(uid), target].joined(separator: "\u{0}")
-        if let m = mails[k] { return m }
-        guard let api = AppModel.shared.api else { throw URLError(.notConnectedToInternet) }
-        let m = try await api.translateMail(account: account, uid: uid, mailbox: mailbox, to: target)
-        mails[k] = m
+    /// A mail's translation, asked once per hub, manager, message and target.
+    func mail(account: String, uid: UInt32, mailbox: String, to target: String, api: APIClient? = nil, manager: String? = nil) async throws -> MailTranslation {
+        guard let client = api ?? AppModel.shared.api else { throw URLError(.notConnectedToInternet) }
+        let scope = [client.group, client.config.url.absoluteString, client.managerID ?? manager ?? "", account, mailbox, String(uid), target]
+            .joined(separator: "\u{0}")
+        if let m = mails[scope] { return m }
+        let m = try await client.translateMail(account: account, uid: uid, mailbox: mailbox, to: target)
+        mails[scope] = m
         return m
     }
 }

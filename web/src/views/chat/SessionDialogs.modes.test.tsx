@@ -71,3 +71,33 @@ it("toasts next-start confirmation and reconciles session when node answers appl
   expect(updated?.bypass_pending).toBeUndefined();
   expect(toast).toHaveBeenCalledWith("Saved. Takes effect on next start.");
 });
+
+// A model picked while the Agent works waits for its turn (#38181): drawn as pending_model, the model it runs kept.
+it("draws a queued model as pending, keeps it when queued, drops it on cancel, and puts it back when refused", async () => {
+  const sent: unknown[] = [];
+  const answers = [{ ok: true, queued: true }, { ok: true, cancelled: true }];
+  vi.stubGlobal("fetch", vi.fn(async (_url: string, init?: RequestInit) => {
+    sent.push(JSON.parse(String(init?.body)));
+    const answer = answers.shift();
+    return answer
+      ? new Response(JSON.stringify(answer), { status: 200, headers: { "Content-Type": "application/json" } })
+      : new Response(JSON.stringify({ code: "busy", error: "Antigravity session is busy" }), { status: 409, headers: { "Content-Type": "application/json" } });
+  }));
+  upsertSession({ machine_id: "m", session_id: "s", title: "Probe", status: "working", model: "old-model" } as Session);
+  const latest = () => getSession("m", "s")!;
+  await expect(applyModes(latest, { model: "new-model", effort: "high", queue: true })).resolves.toBe(true);
+  expect(latest()).toMatchObject({ model: "old-model", pending_model: { model: "new-model", effort: "high" } });
+  await expect(applyModes(latest, { cancel_queued_model: true })).resolves.toBe(true);
+  expect(latest().pending_model).toBeUndefined();
+  await expect(applyModes(latest, { model: "new-model", queue: true })).resolves.toBe(false);
+  expect(latest().pending_model).toBeUndefined();
+  expect(sent).toEqual([{ model: "new-model", effort: "high", queue: true }, { cancel_queued_model: true }, { model: "new-model", queue: true }]);
+});
+
+it("draws a queued pick the session took at once (no queued in the answer) as its model", async () => {
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "Content-Type": "application/json" } })));
+  upsertSession({ machine_id: "m", session_id: "s", title: "Probe", status: "working", model: "old-model" } as Session);
+  await expect(applyModes(() => getSession("m", "s")!, { model: "new-model", queue: true })).resolves.toBe(true);
+  expect(getSession("m", "s")).toMatchObject({ model: "new-model" });
+  expect(getSession("m", "s")?.pending_model).toBeUndefined();
+});

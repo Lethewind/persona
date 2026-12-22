@@ -1,6 +1,7 @@
 package proto
 
 import (
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -49,7 +50,7 @@ func SenderWindows(words string) ([]string, time.Duration) {
 	mid := (n - SenderWindowRunes) / 2
 	out := []string{string(squashed[:SenderWindowRunes])}
 	for _, w := range []string{string(squashed[mid : mid+SenderWindowRunes]), string(squashed[n-SenderWindowRunes:])} {
-		if w != out[len(out)-1] {
+		if !slices.Contains(out, w) {
 			out = append(out, w)
 		}
 	}

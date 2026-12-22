@@ -44,6 +44,20 @@ func OperationScopes(operations []assistantwire.UIPlacementOp) []assistantwire.U
 			}
 			continue
 		}
+		if op.Op == assistantwire.UIPlacementOpAdoptTimelineBaseline {
+			// The recommendation baseline can name every inherited layer; invalidate all shared projections.
+			add("global")
+			add("compact")
+			add("regular")
+			continue
+		}
+		switch op.Op {
+		case assistantwire.UIPlacementOpSetTimelinePosition,
+			assistantwire.UIPlacementOpSetTimelineScene,
+			assistantwire.UIPlacementOpClearTimelineOverride:
+			add(op.Scope)
+			continue
+		}
 		if op.Target != nil {
 			add(op.Target.Scope)
 		}
@@ -51,10 +65,11 @@ func OperationScopes(operations []assistantwire.UIPlacementOp) []assistantwire.U
 	return scopes
 }
 
-// hasGroupedAdoption reports whether the batch carries an explicit adopt_recommendation operation.
+// hasGroupedAdoption reports whether the batch carries an explicit recommendation or timeline baseline adoption.
 func hasGroupedAdoption(operations []assistantwire.UIPlacementOp) bool {
 	return slices.ContainsFunc(operations, func(op assistantwire.UIPlacementOp) bool {
-		return op.Op == assistantwire.UIPlacementOpAdoptRecommendation
+		return op.Op == assistantwire.UIPlacementOpAdoptRecommendation ||
+			op.Op == assistantwire.UIPlacementOpAdoptTimelineBaseline
 	})
 }
 
@@ -147,10 +162,13 @@ func patchProtectedUndo(current Record, row settingshape.Preserving[storedLayout
 	if restoredRow.Value().Owner.Value() != currentRow.Owner.Value() {
 		return conflict(), nil
 	}
+	receipt := &assistantwire.UIPlacementReceipt{Layout: restoredRow.Value().receipt(current.EntryPresentation)}
+	projectTimelineMembership(&receipt.Layout, current.IncludeTimeline)
 	return Record{
 		EntryPresentation: current.EntryPresentation,
 		Stored:            restored,
-		Receipt:           &assistantwire.UIPlacementReceipt{Layout: restoredRow.Value().receipt(current.EntryPresentation)},
+		Receipt:           receipt,
 		Scopes:            slices.Clone(marker.Scopes),
+		TimelineOnly:      marker.TimelineOnly,
 	}, nil
 }

@@ -611,7 +611,7 @@ func TestModelProbeReportsRuntimeEffortEncodingWhileKeepingDiagnosticOff(t *test
 		model               string
 		wantRuntimeEncoding string
 	}{
-		{"gpt-6-astra", "output_config.effort=low"},
+		{"gpt-6-astra", "thinking.type=disabled"},
 		{"gpt-no-effort", "omitted"},
 		{"acme/chat-off", "thinking.type=disabled"},
 		{"gpt-unlisted", "thinking.type=disabled"},

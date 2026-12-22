@@ -1,0 +1,112 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["skip"],
+  "properties": {
+    "skip": {
+      "type": "boolean"
+    },
+    "skip_reason": {
+      "type": "string"
+    },
+    "frame": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "domain",
+        "actors",
+        "tension_a",
+        "tension_b",
+        "binding_constraint",
+        "move",
+        "because",
+        "would_flip_if",
+        "soft",
+        "compact_summary"
+      ],
+      "properties": {
+        "domain": {
+          "type": "string",
+          "enum": ["work", "life"]
+        },
+        "actors": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 6,
+          "items": {
+            "type": "string",
+            "minLength": 2
+          }
+        },
+        "tension_a": {
+          "type": "string",
+          "minLength": 3
+        },
+        "tension_b": {
+          "type": "string",
+          "minLength": 3
+        },
+        "binding_constraint": {
+          "type": "string",
+          "minLength": 4
+        },
+        "move": {
+          "type": "string",
+          "minLength": 3
+        },
+        "because": {
+          "type": "string",
+          "minLength": 12
+        },
+        "would_flip_if": {
+          "type": "string",
+          "minLength": 4
+        },
+        "outcome": {
+          "type": "string",
+          "enum": ["unknown", "held", "regretted"]
+        },
+        "soft": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "reversibility",
+            "incentive_mismatch",
+            "proxy_metric_risk",
+            "time_horizon"
+          ],
+          "properties": {
+            "reversibility": {
+              "type": "string",
+              "enum": ["reversible", "costly", "irreversible", "unknown"]
+            },
+            "incentive_mismatch": {
+              "type": "string",
+              "enum": ["yes", "no", "unknown"]
+            },
+            "proxy_metric_risk": {
+              "type": "string",
+              "enum": ["yes", "no", "unknown"]
+            },
+            "time_horizon": {
+              "type": "string",
+              "enum": ["short", "medium", "long", "unknown"]
+            },
+            "tension_terms": {
+              "type": "array",
+              "maxItems": 8,
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "compact_summary": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 120
+        }
+      }
+    }
+  }
+}

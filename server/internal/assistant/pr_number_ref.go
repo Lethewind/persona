@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/repository"
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistant/turnread"
 	"github.com/nwverse/persona/server/internal/closeout"
 	"github.com/nwverse/persona/server/internal/lazyre"
@@ -332,7 +333,7 @@ func (s *Service) attributedTaskTurn(ctx context.Context, t Todo, a TodoAgent) (
 	}
 	from, source := taskTurnSource(t, items)
 	ask, _ := turnread.Exchange(items)
-	if source != "" || from == "" && ask != "" && !sameRequest(ask, t.Notes) {
+	if source != "" || from == "" && ask != "" && !taskapp.SameTaskRequest(ask, t.Notes) {
 		return items, replyAt, clipped, false
 	}
 	return items, replyAt, clipped, true

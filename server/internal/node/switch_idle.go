@@ -68,12 +68,13 @@ func (n *Node) verifySwitchIdle(ctx context.Context) bool {
 		return false
 	}
 	gen := n.outsideListGen.Load()
-	if err := n.refreshHostInventory(ctx, true); err != nil && !errors.Is(err, errNoHost) {
+	hostsCurrent := func() bool { return len(n.hosts.All()) == 0 }
+	if err := n.refreshHostInventoryWithFailures(ctx, true, nil, &hostsCurrent); err != nil && !errors.Is(err, errNoHost) {
 		return false
 	}
 	pass := newCodexListPass()
 	rows := n.sessionListIn(ctx, false, pass)
-	if ctx.Err() != nil || n.sessionListIncomplete(pass, false) || len(pass.refreshingHomes) > 0 || len(pass.unavailable) > 0 ||
+	if ctx.Err() != nil || !hostsCurrent() || n.sessionListIncomplete(pass, false) || len(pass.refreshingHomes) > 0 || len(pass.unavailable) > 0 ||
 		slices.ContainsFunc(rows, proto.BlocksPlannedSwitch) {
 		return false
 	}
@@ -126,5 +127,5 @@ func (n *Node) verifySwitchIdle(ctx context.Context) bool {
 	r.mu.Lock()
 	same = same && maps.Equal(servers, r.remotes) && slices.Equal(cfg.Homes, r.config.Homes) && slices.Equal(cfg.Servers, r.config.Servers)
 	r.mu.Unlock()
-	return same && ctx.Err() == nil && n.outsideListGen.Load() == gen && !n.sessionListIncomplete(pass, false) && n.switchSourcesQuiet()
+	return same && ctx.Err() == nil && n.outsideListGen.Load() == gen && !n.sessionListIncomplete(pass, false) && n.switchSourcesQuiet() && hostsCurrent()
 }

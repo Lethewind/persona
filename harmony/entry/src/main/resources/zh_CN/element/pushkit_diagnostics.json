@@ -6,7 +6,7 @@
     { "name": "pushkit_diag_status_token_ready", "value": "令牌已就绪（本地）" },
     { "name": "pushkit_diag_status_unavailable", "value": "不可用" },
     { "name": "pushkit_diag_status_idle", "value": "空闲" },
-    { "name": "pushkit_diag_token_preview", "value": "令牌：{masked} · 指纹 {fingerprint} · {length} 字符 · {messages} 条消息" },
+    { "name": "pushkit_diag_token_preview", "value": "令牌：{masked} · {length} 字符 · {messages} 条消息" },
     { "name": "pushkit_diag_no_token", "value": "暂无本地 PushKit 令牌。点击“检查令牌”可在端侧按需读取状态。" },
     { "name": "pushkit_diag_privacy_note", "value": "仅保留在端侧——不会自动上传至 Hub，也不会写入日志。" },
     { "name": "pushkit_diag_inspect_button", "value": "检查令牌" },

@@ -38,7 +38,7 @@ class CountDeltaTests(unittest.TestCase):
             dict(Action="output", Test=test, OutputType="error-continue", Output="        Verify: go test\n"),
             dict(Action="fail", Test=test), dict(Action="fail"),
         ]
-        with patch.object(delta.subprocess, "run") as run:
+        with patch.object(delta, "run_command") as run:
             run.return_value.returncode = 1
             run.return_value.stdout = "\n".join(json.dumps(dict(event, Package="archguard")) for event in events)
             errors, _ = delta.failures(Path.cwd(), "base")["archguard", test]

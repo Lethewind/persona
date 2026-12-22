@@ -34,11 +34,12 @@ var (
 )
 
 type rawDocument struct {
-	Schema     string            `json:"schema"`
-	SampledAt  *time.Time        `json:"sampled_at"`
-	TTLSeconds *float64          `json:"ttl_seconds"`
-	Pools      []json.RawMessage `json:"pools"`
-	Guardrails []json.RawMessage `json:"guardrails"`
+	Schema          string            `json:"schema"`
+	SampledAt       *time.Time        `json:"sampled_at"`
+	TTLSeconds      *float64          `json:"ttl_seconds"`
+	Pools           []json.RawMessage `json:"pools"`
+	Guardrails      []json.RawMessage `json:"guardrails"`
+	ModelGuardrails []json.RawMessage `json:"model_guardrails"`
 }
 
 type rawPool struct {
@@ -85,6 +86,7 @@ type rawWindow struct {
 type rawGuardrail struct {
 	ID                  string            `json:"id"`
 	Provider            string            `json:"provider"`
+	Models              json.RawMessage   `json:"models"`
 	Mode                string            `json:"mode"`
 	Level               string            `json:"level"`
 	PausedWorkloads     []json.RawMessage `json:"paused_workloads"`
@@ -145,17 +147,25 @@ func Parse(raw []byte, readAt time.Time) (Snapshot, bool) {
 			snap.pools = append(snap.pools, p)
 		}
 	}
-	seenGuardrails := map[string]bool{}
-	for _, item := range doc.Guardrails {
-		if len(snap.guardrails) >= GuardrailsMost {
+	snap.guardrails = parseGuardrails(doc.Guardrails, false)
+	snap.modelGuardrails = parseGuardrails(doc.ModelGuardrails, true)
+	return snap, true
+}
+
+// Each document list has its own ID namespace and limit.
+func parseGuardrails(items []json.RawMessage, requireModels bool) []Guardrail {
+	var out []Guardrail
+	seen := map[string]bool{}
+	for _, item := range items {
+		if len(out) >= GuardrailsMost {
 			break
 		}
-		if g, ok := parseDocumentGuardrail(item); ok && !seenGuardrails[g.id] {
-			seenGuardrails[g.id] = true
-			snap.guardrails = append(snap.guardrails, g)
+		if g, ok := parseGuardrail(item, "", requireModels); ok && !seen[g.id] {
+			seen[g.id] = true
+			out = append(out, g)
 		}
 	}
-	return snap, true
+	return out
 }
 
 func parsePool(item json.RawMessage) (Pool, bool) {
@@ -204,7 +214,7 @@ func parsePool(item json.RawMessage) (Pool, bool) {
 			p.accountBuckets = append(p.accountBuckets, b)
 		}
 	}
-	if g, ok := parsePoolGuardrail(in.Guardrail, in.Provider); ok {
+	if g, ok := parseGuardrail(in.Guardrail, in.Provider, false); ok {
 		p.guardrail, p.hasGuardrail = g, true
 	}
 	return p, true
@@ -244,18 +254,8 @@ func parseAccountBucket(item json.RawMessage) (AccountBucket, bool) {
 	return b, true
 }
 
-// parseDocumentGuardrail parses a top-level guardrail, which carries its own id and provider.
-func parseDocumentGuardrail(item json.RawMessage) (Guardrail, bool) {
-	return parseGuardrail(item, "", true)
-}
-
-// parsePoolGuardrail parses a pool's nested guardrail. It may omit id and provider because the pool supplies the
-// provider; when either is present it must still be valid.
-func parsePoolGuardrail(item json.RawMessage, provider string) (Guardrail, bool) {
-	return parseGuardrail(item, provider, false)
-}
-
-func parseGuardrail(item json.RawMessage, inheritedProvider string, document bool) (Guardrail, bool) {
+// Only an attached guardrail can omit its ID and inherit its pool's provider.
+func parseGuardrail(item json.RawMessage, inheritedProvider string, requireModels bool) (Guardrail, bool) {
 	item = bytes.TrimSpace(item)
 	if len(item) == 0 || item[0] != '{' {
 		return Guardrail{}, false
@@ -264,7 +264,8 @@ func parseGuardrail(item json.RawMessage, inheritedProvider string, document boo
 	if json.Unmarshal(item, &in) != nil {
 		return Guardrail{}, false
 	}
-	if document && !idPattern.MatchString(in.ID) || in.ID != "" && !idPattern.MatchString(in.ID) {
+	attached := inheritedProvider != ""
+	if (!attached || in.ID != "") && !idPattern.MatchString(in.ID) {
 		return Guardrail{}, false
 	}
 	provider := in.Provider
@@ -276,6 +277,18 @@ func parseGuardrail(item json.RawMessage, inheritedProvider string, document boo
 	}
 	if in.Mode != GuardrailModeSoftTiered && in.Mode != GuardrailModeHardPool {
 		return Guardrail{}, false
+	}
+	var models []string
+	if requireModels {
+		var items []json.RawMessage
+		if json.Unmarshal(in.Models, &items) != nil {
+			return Guardrail{}, false
+		}
+		models = names(items, PoolModelsMost)
+		// A malformed scope must never widen a document rule to the whole provider.
+		if len(models) == 0 {
+			return Guardrail{}, false
+		}
 	}
 	if !plainName(in.Reason, true) {
 		return Guardrail{}, false
@@ -317,7 +330,7 @@ func parseGuardrail(item json.RawMessage, inheritedProvider string, document boo
 		return Guardrail{}, false
 	}
 	return Guardrail{
-		id: in.ID, provider: provider, mode: in.Mode, level: normalizeGuardrailLevel(in.Level),
+		id: in.ID, provider: provider, attached: attached, models: models, mode: in.Mode, level: normalizeGuardrailLevel(in.Level),
 		paused: parsePausedWorkloads(in.PausedWorkloads), warning: in.Warning, window: window,
 		observed: observed, maxObserved: maxObserved, threshold: threshold,
 		active: active, schedulable: schedulable, parked: parked, excluded: excluded, unobserved: unobserved,

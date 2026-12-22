@@ -143,6 +143,7 @@ func TestErrorClassification(t *testing.T) {
 		wantPred func(*Error) bool
 	}{
 		{"unauthorized", 401, "unauthorized", kindUnauthorized, (*Error).Unauthorized},
+		{"read only", 403, "kb_read_only", kindReadOnly, (*Error).ReadOnly},
 		{"final", 409, "final", kindFinal, (*Error).Final},
 		{"expired", 409, "expired", kindExpired, (*Error).Expired},
 		{"deleted", 410, "deleted", kindDeleted, (*Error).Deleted},
@@ -175,6 +176,9 @@ func TestErrorClassification(t *testing.T) {
 			if tc.wantKind == kindPersistence && !ae.Retryable() {
 				t.Fatal("persistence failure should be retryable")
 			}
+			if tc.wantKind == kindReadOnly && ae.Retryable() {
+				t.Fatal("read-only failure must not be retryable")
+			}
 		})
 	}
 }
@@ -200,5 +204,106 @@ func TestEnvHelpers(t *testing.T) {
 	}
 	if _, err := New(os.Getenv("PATH"), ""); err != ErrConfigMissing {
 		t.Fatalf("empty token via os env: %v", err)
+	}
+}
+
+func TestClientEscapesRecordingIDInQuery(t *testing.T) {
+	type seenQuery struct {
+		id       string
+		from     string
+		maxBytes string
+	}
+	seen := map[string]seenQuery{}
+	record := func(r *http.Request) {
+		q := r.URL.Query()
+		seen[r.URL.Path] = seenQuery{
+			id:       q.Get("id"),
+			from:     q.Get("from"),
+			maxBytes: q.Get("max_bytes"),
+		}
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc(PathAppend, func(w http.ResponseWriter, r *http.Request) {
+		record(r)
+		_, _ = io.Copy(io.Discard, r.Body)
+		_ = json.NewEncoder(w).Encode(stateWire{ConfirmedTo: 18})
+	})
+	mux.HandleFunc(PathSync, func(w http.ResponseWriter, r *http.Request) {
+		record(r)
+		_ = json.NewEncoder(w).Encode(stateWire{ConfirmedTo: 18})
+	})
+	mux.HandleFunc(PathPutRange, func(w http.ResponseWriter, r *http.Request) {
+		record(r)
+		_, _ = io.Copy(io.Discard, r.Body)
+		_ = json.NewEncoder(w).Encode(stateWire{ConfirmedTo: 24})
+	})
+	mux.HandleFunc(PathRead, func(w http.ResponseWriter, r *http.Request) {
+		record(r)
+		w.Header().Set("X-Audio-From", "16")
+		w.Header().Set("X-Audio-Next", "18")
+		w.Header().Set("X-Audio-EOF", "false")
+		_, _ = w.Write([]byte{1, 0, 2, 0})
+	})
+	mux.HandleFunc(PathState, func(w http.ResponseWriter, r *http.Request) {
+		record(r)
+		_ = json.NewEncoder(w).Encode(stateWire{ConfirmedTo: 18})
+	})
+	mux.HandleFunc(PathFinal, func(w http.ResponseWriter, r *http.Request) {
+		record(r)
+		_ = json.NewEncoder(w).Encode(map[string]bool{"ok": true})
+	})
+	mux.HandleFunc(PathDelete, func(w http.ResponseWriter, r *http.Request) {
+		record(r)
+		_ = json.NewEncoder(w).Encode(map[string]bool{"ok": true})
+	})
+
+	c := newUnixTestServer(t, mux)
+	ctx := context.Background()
+	const trickyID = "rec-1&from=9999&max_bytes=2#frag+a%20b"
+
+	if _, err := c.Append(ctx, trickyID, 16, []byte{1, 0, 2, 0}); err != nil {
+		t.Fatalf("Append: %v", err)
+	}
+	if _, err := c.Sync(ctx, trickyID); err != nil {
+		t.Fatalf("Sync: %v", err)
+	}
+	if _, err := c.PutRange(ctx, trickyID, 20, []byte{3, 0, 4, 0}); err != nil {
+		t.Fatalf("PutRange: %v", err)
+	}
+	if _, err := c.ReadRange(ctx, trickyID, 16, 4096); err != nil {
+		t.Fatalf("ReadRange: %v", err)
+	}
+	if _, err := c.State(ctx, trickyID); err != nil {
+		t.Fatalf("State: %v", err)
+	}
+	if err := c.MarkFinal(ctx, trickyID); err != nil {
+		t.Fatalf("MarkFinal: %v", err)
+	}
+	if err := c.Delete(ctx, trickyID); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+
+	want := map[string]seenQuery{
+		PathAppend:   {id: trickyID, from: "16"},
+		PathSync:     {id: trickyID},
+		PathPutRange: {id: trickyID, from: "20"},
+		PathRead:     {id: trickyID, from: "16", maxBytes: "4096"},
+		PathState:    {id: trickyID},
+		PathFinal:    {id: trickyID},
+		PathDelete:   {id: trickyID},
+	}
+	for path, w := range want {
+		got := seen[path]
+		if got != w {
+			t.Errorf("%s query = %+v, want %+v", path, got, w)
+		}
+	}
+
+	const spacedID = "rec with space"
+	if _, err := c.State(ctx, spacedID); err != nil {
+		t.Fatalf("State spaced ID: %v", err)
+	}
+	if got := seen[PathState].id; got != spacedID {
+		t.Errorf("%s spaced id = %q, want %q", PathState, got, spacedID)
 	}
 }

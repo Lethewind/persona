@@ -148,7 +148,9 @@ func TestCodexRunnerHandoverAcrossNodes(t *testing.T) {
 	fhA.mu.Unlock()
 	t.Cleanup(func() { a.gates().close() })
 
-	p, err := a.spawnAssistantAppServer("codex", "", t.TempDir(), "codex", false, false, "", modelExecution{StartupContext: ctx})
+	execution := modelExecution{StartupContext: ctx, Strict: true}
+	execution.Source.Role, execution.Source.Routine = "routine", "job"
+	p, err := a.spawnAssistantAppServer("codex", "", t.TempDir(), "codex", false, false, "readonly", execution)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -257,6 +259,9 @@ func TestCodexRunnerHandoverAcrossNodes(t *testing.T) {
 	})
 	if got := q.snapshot(0, nil).ParentTextAt; got.IsZero() || !got.Equal(h.Proc.ParentTextAt) {
 		t.Fatalf("adopted parent text time %v, handed over %v", got, h.Proc.ParentTextAt)
+	}
+	if q.codexRoutine != "job" || !q.needsRestartFor("workspace") || q.needsRestartFor("readonly") {
+		t.Fatal("lost read-only routine scope during Codex handover")
 	}
 	if q.startupCatalog() != "launch" || q.id != codexHandoverTestThread || q.cx.key != key || q.runner.conv != key {
 		t.Fatalf("restored session %q key %q runner %q", q.id, q.cx.key, q.runner.conv)

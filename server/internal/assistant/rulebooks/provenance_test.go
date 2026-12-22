@@ -174,6 +174,14 @@ func (s *rbLedgerProvStore) ListArtifactProvenanceHistory(_ context.Context, id 
 func (s *rbLedgerProvStore) CreateArtifactProvenanceStaged(_ context.Context, in db.ArtifactProvenanceStageCreate) (assistantwire.ArtifactProvenanceStaged, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if in.LineageID != "" {
+		for _, existing := range s.staged {
+			if existing.ArtifactID == in.ArtifactID && existing.Status == assistantwire.ProvenanceStagePending &&
+				existing.LineageID == in.LineageID && existing.BaseVersion == in.BaseVersion {
+				return existing, nil
+			}
+		}
+	}
 	s.seq++
 	id := assistantwire.ProvenanceStageID(fmt.Sprintf("stg_rb_%d", s.seq))
 	st := assistantwire.ArtifactProvenanceStaged{
@@ -188,6 +196,7 @@ func (s *rbLedgerProvStore) CreateArtifactProvenanceStaged(_ context.Context, in
 		ProposedDigest:  db.ArtifactContentDigest(in.ProposedContent),
 		ProposedContent: in.ProposedContent,
 		Author:          in.Author,
+		LineageID:       in.LineageID,
 		Status:          assistantwire.ProvenanceStagePending,
 		CreatedAt:       time.Now().UTC(),
 	}
@@ -352,7 +361,7 @@ func TestRulebookRealLedgerStagingApprovalAndViewLoopRollback(t *testing.T) {
 	}
 	h := &rbProvHost{FakeBase: base, store: platStore, books: []assistantwire.RulebookConfig{cfg}}
 	c := New(h)
-	provSvc := provenance.New(provenance.NewHost(h, rbNoopRoutes{}, nil, nil, c.RestoreSnapshot, nil))
+	provSvc := provenance.New(provenance.NewHost(h, rbNoopRoutes{}, nil, nil, nil, c.RestoreSnapshot, nil))
 
 	ownerCtx := assistantwire.WithEntriesWriter(t.Context(), "ext-ui", true)
 	agentCtx := assistantwire.WithEntriesWriter(t.Context(), "ext-bot", false)
@@ -494,21 +503,270 @@ func TestRulebookRealLedgerStagingApprovalAndViewLoopRollback(t *testing.T) {
 		t.Fatalf("unknown slug RestoreSnapshot: err=%v, want ErrNotFound", err)
 	}
 
-	// 7. Offline materialized node returns apierr.ErrOffline so rollback does not append a bogus PG version!
+	// 7. Offline materialized node: Rollback AND ApproveStaged commit PG entries, record provenance,
+	// succeed (200), clear views.sent[slug] + queue pending, and ViewLoop catches up once online!
 	h.mu.Lock()
 	h.nodeErr = apierr.ErrOffline
+	matCountBeforeOffline := len(h.materialized)
 	h.mu.Unlock()
-	if _, err := provSvc.Rollback(t.Context(), rbID, assistantwire.ProvenanceRollbackRequest{
+
+	rbOff, err := provSvc.Rollback(t.Context(), rbID, assistantwire.ProvenanceRollbackRequest{
 		ExpectedVersion: 6,
 		TargetVersion:   1,
-	}); !errors.Is(err, apierr.ErrOffline) {
-		t.Fatalf("offline rollback: err=%v, want apierr.ErrOffline", err)
+		Note:            "offline rollback to v1",
+	})
+	if err != nil || rbOff.Version.Version != 7 || rbOff.Version.RestoredFromVersion != 1 {
+		t.Fatalf("offline rulebook rollback must succeed after PG commit: resp=%+v err=%v", rbOff, err)
 	}
-	latestAfterOffline, err := pStore.LatestArtifactProvenanceVersion(t.Context(), rbID)
-	if err != nil || latestAfterOffline.Version != 6 {
-		t.Fatalf("offline rollback must not append PG version: latest=%+v err=%v", latestAfterOffline, err)
+	if active := activeTexts(t, c, "team-rules"); !slices.Equal(active, []string{"Be concise."}) {
+		t.Fatalf("ledger after offline rollback = %v, want [Be concise.]", active)
+	}
+	c.views.mu.Lock()
+	_, sentPresent := c.views.sent["team-rules"]
+	_, pendingPresent := c.views.pending["box-1"]["team-rules"]
+	c.views.mu.Unlock()
+	if sentPresent || !pendingPresent {
+		t.Fatalf("offline rollback must clear views.sent and queue pending: sentPresent=%v pendingPresent=%v", sentPresent, pendingPresent)
+	}
+
+	// Bring node back online -> next ViewLoop tick (force=false) materializes the rolled-back v1!
+	h.mu.Lock()
+	h.nodeErr = nil
+	h.mu.Unlock()
+	c.checkRulebookViews(t.Context())
+	h.mu.Lock()
+	matCountAfterCatchup := len(h.materialized)
+	catchupMat := h.materialized[matCountAfterCatchup-1]
+	h.mu.Unlock()
+	if matCountAfterCatchup != matCountBeforeOffline+1 || !strings.Contains(catchupMat.ActiveMarkdown, "Be concise.") || strings.Contains(catchupMat.ActiveMarkdown, "Always run tests.") {
+		t.Fatalf("ViewLoop catch-up after offline rollback failed: count=%d->%d md=%q", matCountBeforeOffline, matCountAfterCatchup, catchupMat.ActiveMarkdown)
+	}
+
+	// Same offline honesty check for ApproveStaged (with proto.CodeNoMachine error too!).
+	_, err = writeRule(agentCtx, "k5", "Offline approved rule.", "agent-offline-approve", "main")
+	if !errors.As(err, &re) || re.Code != "provenance_staged" {
+		t.Fatalf("expected provenance_staged for offline approve test, got %v", err)
+	}
+	pendingForOffApp, err := pStore.ListArtifactProvenanceStaged(t.Context(), assistantwire.ProvenanceStagePending, 10)
+	if err != nil || len(pendingForOffApp) != 1 {
+		t.Fatalf("pending staged = %+v err=%v", pendingForOffApp, err)
+	}
+	h.mu.Lock()
+	h.nodeErr = &rpc.Error{Code: proto.CodeNoMachine, Message: "no machine"}
+	matBeforeOffApp := len(h.materialized)
+	h.mu.Unlock()
+	appOff, err := provSvc.ApproveStaged(t.Context(), pendingForOffApp[0].StageID, assistantwire.ProvenanceStageDecisionRequest{DecidedBy: "owner"})
+	if err != nil || appOff.Applied == nil || appOff.Applied.Version != 8 {
+		t.Fatalf("offline rulebook ApproveStaged must succeed after PG commit: resp=%+v err=%v", appOff, err)
+	}
+	if active := activeTexts(t, c, "team-rules"); !slices.Contains(active, "Offline approved rule.") {
+		t.Fatalf("ledger after offline approve missing rule: %v", active)
+	}
+	h.mu.Lock()
+	h.nodeErr = nil
+	h.mu.Unlock()
+	c.checkRulebookViews(t.Context())
+	h.mu.Lock()
+	matAfterOffApp := len(h.materialized)
+	appCatchupMat := h.materialized[matAfterOffApp-1]
+	h.mu.Unlock()
+	if matAfterOffApp != matBeforeOffApp+1 || !strings.Contains(appCatchupMat.ActiveMarkdown, "Offline approved rule.") {
+		t.Fatalf("ViewLoop catch-up after offline approve failed: count=%d->%d md=%q", matBeforeOffApp, matAfterOffApp, appCatchupMat.ActiveMarkdown)
 	}
 	_ = resA
+}
+
+func TestRulebookEnforceIdempotentPendingStageReuse(t *testing.T) {
+	base := platformtest.NewBase(t)
+	platStore, pStore := openRulebookProvStore(t, base)
+	cfg := assistantwire.RulebookConfig{
+		Slug:  "idem-rules",
+		Title: "Idempotent Rules",
+		Writers: assistantwire.RulebookWriters{
+			AppUI: true,
+			Roles: []string{"main"},
+		},
+	}
+	h := &rbProvHost{FakeBase: base, store: platStore, books: []assistantwire.RulebookConfig{cfg}}
+	c := New(h)
+
+	ownerCtx := assistantwire.WithEntriesWriter(t.Context(), "ext-ui", true)
+	agentCtx := assistantwire.WithEntriesWriter(t.Context(), "ext-bot", false)
+
+	// Owner seeds 2 rules (owner-pinned v2).
+	w1, err := c.writeRulebookEntry(ownerCtx, assistantwire.EntriesWriteParams{
+		IdempotencyKey: "seed-1",
+		Entry:          proto.AssistantEntry{Type: "rule", Text: "Rule one.", Rule: &proto.AssistantEntryRule{Rulebook: "idem-rules", Key: "r1"}},
+	}, time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	w2, err := c.writeRulebookEntry(ownerCtx, assistantwire.EntriesWriteParams{
+		IdempotencyKey: "seed-2",
+		Entry:          proto.AssistantEntry{Type: "rule", Text: "Rule two.", Rule: &proto.AssistantEntryRule{Rulebook: "idem-rules", Key: "r2"}},
+	}, time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Enforce mode: retrying the SAME nonempty idempotency_key for write returns the EXACT SAME StageID and leaves 1 pending row.
+	t.Setenv(provenance.EnvGuardMode, "enforce")
+	var re1, re2 *rpc.Error
+	_, err1 := c.writeRulebookEntry(agentCtx, assistantwire.EntriesWriteParams{
+		CallerSession:  "main",
+		IdempotencyKey: "agent-write-retry",
+		Entry:          proto.AssistantEntry{Type: "rule", Text: "Agent rule.", Rule: &proto.AssistantEntryRule{Rulebook: "idem-rules", Key: "r3"}},
+	}, time.Now().UTC())
+	_, err2 := c.writeRulebookEntry(agentCtx, assistantwire.EntriesWriteParams{
+		CallerSession:  "main",
+		IdempotencyKey: "agent-write-retry",
+		Entry:          proto.AssistantEntry{Type: "rule", Text: "Agent rule.", Rule: &proto.AssistantEntryRule{Rulebook: "idem-rules", Key: "r3"}},
+	}, time.Now().UTC())
+	if !errors.As(err1, &re1) || !errors.As(err2, &re2) || re1.Code != "provenance_staged" || re2.Code != "provenance_staged" {
+		t.Fatalf("expected provenance_staged on both retries: err1=%v err2=%v", err1, err2)
+	}
+	if re1.Message != re2.Message {
+		t.Fatalf("idempotent write retry created different stage: first=%q second=%q", re1.Message, re2.Message)
+	}
+	pendingWrite, err := pStore.ListArtifactProvenanceStaged(t.Context(), assistantwire.ProvenanceStagePending, 20)
+	if err != nil || len(pendingWrite) != 1 {
+		t.Fatalf("expected strictly 1 pending staged row after write retry, got %d (%+v) err=%v", len(pendingWrite), pendingWrite, err)
+	}
+
+	// Enforce mode: retrying the SAME nonempty idempotency_key for withdraw returns the EXACT SAME StageID and adds only 1 row!
+	var wr1, wr2 *rpc.Error
+	_, wErr1 := c.withdrawRulebookEntry(agentCtx, assistantwire.EntriesWithdrawParams{
+		ID:             w1.ID,
+		Status:         assistantwire.EntryWithdrawSuperseded,
+		Reason:         "stale rule",
+		IdempotencyKey: "agent-withdraw-retry",
+		CallerSession:  "main",
+	})
+	_, wErr2 := c.withdrawRulebookEntry(agentCtx, assistantwire.EntriesWithdrawParams{
+		ID:             w1.ID,
+		Status:         assistantwire.EntryWithdrawSuperseded,
+		Reason:         "stale rule",
+		IdempotencyKey: "agent-withdraw-retry",
+		CallerSession:  "main",
+	})
+	if !errors.As(wErr1, &wr1) || !errors.As(wErr2, &wr2) || wr1.Code != "provenance_staged" || wr2.Code != "provenance_staged" {
+		t.Fatalf("expected provenance_staged on withdraw retries: err1=%v err2=%v", wErr1, wErr2)
+	}
+	if wr1.Message != wr2.Message {
+		t.Fatalf("idempotent withdraw retry created different stage: first=%q second=%q", wr1.Message, wr2.Message)
+	}
+	pendingAfterWithdraw, err := pStore.ListArtifactProvenanceStaged(t.Context(), assistantwire.ProvenanceStagePending, 20)
+	if err != nil || len(pendingAfterWithdraw) != 2 {
+		t.Fatalf("expected strictly 2 pending rows (1 write + 1 withdraw), got %d err=%v", len(pendingAfterWithdraw), err)
+	}
+
+	// Reusing the SAME withdraw idempotency_key against a DIFFERENT target entry returns Conflict!
+	var conflictErr *rpc.Error
+	_, cErr := c.withdrawRulebookEntry(agentCtx, assistantwire.EntriesWithdrawParams{
+		ID:             w2.ID,
+		Status:         assistantwire.EntryWithdrawSuperseded,
+		Reason:         "wrong target",
+		IdempotencyKey: "agent-withdraw-retry",
+		CallerSession:  "main",
+	})
+	if !errors.As(cErr, &conflictErr) || conflictErr.Code != assistantwire.CodeConflict {
+		t.Fatalf("reused withdraw idempotency_key on different target: err=%v, want conflict", cErr)
+	}
+}
+
+func TestRulebookApproveCrossRulebookIdempotencyConflict(t *testing.T) {
+	base := platformtest.NewBase(t)
+	platStore, pStore := openRulebookProvStore(t, base)
+	books := []assistantwire.RulebookConfig{
+		{Slug: "rb-a", Title: "Rulebook A", Writers: assistantwire.RulebookWriters{AppUI: true, Roles: []string{"main"}}},
+		{Slug: "rb-b", Title: "Rulebook B", Writers: assistantwire.RulebookWriters{AppUI: true, Roles: []string{"main"}}},
+	}
+	h := &rbProvHost{FakeBase: base, store: platStore, books: books}
+	c := New(h)
+	provSvc := provenance.New(provenance.NewHost(h, rbNoopRoutes{}, nil, nil, nil, c.RestoreSnapshot, nil))
+
+	ownerCtx := assistantwire.WithEntriesWriter(t.Context(), "ext-ui", true)
+	agentCtx := assistantwire.WithEntriesWriter(t.Context(), "ext-bot", false)
+
+	// Owner pins both rb-a and rb-b (v1 each).
+	for _, slug := range []string{"rb-a", "rb-b"} {
+		if _, err := c.writeRulebookEntry(ownerCtx, assistantwire.EntriesWriteParams{
+			IdempotencyKey: "seed-" + slug,
+			Entry:          proto.AssistantEntry{Type: "rule", Text: "Owner pin " + slug, Rule: &proto.AssistantEntryRule{Rulebook: slug, Key: "k0"}},
+		}, time.Now().UTC()); err != nil {
+			t.Fatalf("seed %s: %v", slug, err)
+		}
+	}
+
+	// Enforce mode: agent stages the SAME idempotency_key across BOTH rb-a and rb-b!
+	t.Setenv(provenance.EnvGuardMode, "enforce")
+	for _, slug := range []string{"rb-a", "rb-b"} {
+		_, err := c.writeRulebookEntry(agentCtx, assistantwire.EntriesWriteParams{
+			CallerSession:  "main",
+			IdempotencyKey: "shared-cross-rb-key",
+			Entry:          proto.AssistantEntry{Type: "rule", Text: "Cross write " + slug, Rule: &proto.AssistantEntryRule{Rulebook: slug, Key: "k1"}},
+		}, time.Now().UTC())
+		var re *rpc.Error
+		if !errors.As(err, &re) || re.Code != "provenance_staged" {
+			t.Fatalf("stage %s: err=%v, want provenance_staged", slug, err)
+		}
+	}
+
+	pending, err := pStore.ListArtifactProvenanceStaged(t.Context(), assistantwire.ProvenanceStagePending, 10)
+	if err != nil || len(pending) != 2 {
+		t.Fatalf("expected 2 pending stages, got %+v err=%v", pending, err)
+	}
+	var stageA, stageB assistantwire.ProvenanceStageID
+	for _, st := range pending {
+		if st.Name == "rb-a" {
+			stageA = st.StageID
+		} else if st.Name == "rb-b" {
+			stageB = st.StageID
+		}
+	}
+	if stageA == "" || stageB == "" {
+		t.Fatalf("missing stages: A=%q B=%q", stageA, stageB)
+	}
+
+	// Approving rb-a succeeds (commits shared entry ID to rb-a).
+	if _, err := provSvc.ApproveStaged(t.Context(), stageA, assistantwire.ProvenanceStageDecisionRequest{DecidedBy: "owner"}); err != nil {
+		t.Fatalf("approve rb-a: %v", err)
+	}
+	// Approving rb-b with the same deduplicated entry ID belonging to rb-a MUST return ErrConflict!
+	if _, err := provSvc.ApproveStaged(t.Context(), stageB, assistantwire.ProvenanceStageDecisionRequest{DecidedBy: "owner"}); !errors.Is(err, provenance.ErrConflict) {
+		t.Fatalf("approve cross-rulebook duplicate stageB: err=%v, want provenance.ErrConflict", err)
+	}
+	stB, err := pStore.GetArtifactProvenanceStaged(t.Context(), stageB)
+	if err != nil || stB.Status != assistantwire.ProvenanceStagePending {
+		t.Fatalf("conflicted stageB must stay pending: %+v err=%v", stB, err)
+	}
+	vB, err := pStore.LatestArtifactProvenanceVersion(t.Context(), rulebookArtifactID("rb-b"))
+	if err != nil || vB.Version != 1 {
+		t.Fatalf("conflicted rb-b must remain at v1: %+v err=%v", vB, err)
+	}
+
+	// If c.Entries fails inside materializeRulebookNow (e.g. canceled context against real PG), views.sent[slug] is cleared.
+	if os.Getenv("PERSONA_TEST_DATABASE_URL") != "" {
+		matCfg := books[0]
+		matCfg.Materialize = assistantwire.RulebookMaterialize{Enabled: true, MachineID: "box-1", TargetSlug: "rb-a-view"}
+		c.views.mu.Lock()
+		if c.views.sent == nil {
+			c.views.sent = map[string]string{}
+		}
+		c.views.sent["rb-a"] = "stale-digest"
+		c.views.mu.Unlock()
+		canceledCtx, cancel := context.WithCancel(t.Context())
+		cancel()
+		if err := c.materializeRulebookNow(canceledCtx, matCfg, "rollback"); err == nil {
+			t.Fatal("expected canceled materializeRulebookNow to fail on c.Entries")
+		}
+		c.views.mu.Lock()
+		_, stillSent := c.views.sent["rb-a"]
+		c.views.mu.Unlock()
+		if stillSent {
+			t.Fatal("failed c.Entries in materializeRulebookNow must clear stale views.sent[slug]")
+		}
+	}
 }
 
 func activeTexts(t *testing.T, c *Component, slug string) []string {

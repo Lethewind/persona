@@ -97,15 +97,57 @@ func scrubSecrets(s string) string {
 			continue
 		}
 
-		// 2. Scan an identifier/token run for inline key=val / key: val or known secret token prefixes / JWT.
+		// 2. Scan an identifier/token run for inline key=val / key:val / "key": val or known secret token prefixes / JWT.
 		if !isTokenSep(s[i]) {
 			tokEnd := i
 			for tokEnd < len(s) && !isTokenSep(s[tokEnd]) {
 				tokEnd++
 			}
 			tok := s[i:tokEnd]
+
+			// Check quoted key followed by ':' (e.g. JSON {"token":"secret"} or {'api_key': 'secret'}).
+			if i > 0 && (s[i-1] == '"' || s[i-1] == '\'') && tokEnd < len(s) && s[tokEnd] == s[i-1] && isSensitiveKey(tok) {
+				k := tokEnd + 1
+				for k < len(s) && (s[k] == ' ' || s[k] == '\t') {
+					k++
+				}
+				if k < len(s) && s[k] == ':' {
+					b.WriteString(tok)
+					b.WriteString(s[tokEnd : k+1])
+					i = redactFollowingValue(&b, s, k+1)
+					continue
+				}
+			}
+
+			eq := strings.IndexByte(tok, '=')
+			// Check inline key:value or key: value when ':' precedes '=' (so base64 padding in token:YWJjZA==
+			// does not leak the value prefix before '=').
+			if col := strings.IndexByte(tok, ':'); col > 0 && (eq < 0 || col < eq) && !strings.HasPrefix(tok[col:], "://") {
+				key, val := tok[:col], tok[col+1:]
+				if isSensitiveKey(key) {
+					b.WriteString(tok[:col+1])
+					if val != "" {
+						valEnd := tokEnd
+						if strings.EqualFold(val, "bearer") || strings.EqualFold(val, "basic") {
+							valEnd = extendSchemeValueEnd(s, tokEnd)
+						}
+						b.WriteString(redactedVal)
+						i = valEnd
+						continue
+					}
+					i = redactFollowingValue(&b, s, tokEnd)
+					continue
+				}
+				if val != "" && looksLikeSecretToken(val) {
+					b.WriteString(tok[:col+1])
+					b.WriteString(redactedVal)
+					i = tokEnd
+					continue
+				}
+			}
+
 			// Check inline key=value (sensitive key OR secret-shaped value).
-			if eq := strings.IndexByte(tok, '='); eq > 0 {
+			if eq > 0 {
 				if isSensitiveKey(tok[:eq]) {
 					b.WriteString(tok[:eq+1])
 					valStart := i + eq + 1
@@ -121,35 +163,7 @@ func scrubSecrets(s string) string {
 					continue
 				}
 			}
-			// Check inline key: value (including two-token "Authorization: Bearer <token>").
-			if strings.HasSuffix(tok, ":") && len(tok) > 1 && isSensitiveKey(tok[:len(tok)-1]) {
-				b.WriteString(tok)
-				j := tokEnd
-				for j < len(s) && s[j] == ' ' {
-					b.WriteByte(' ')
-					j++
-				}
-				if j < len(s) {
-					valEnd := scanInlineValEnd(s, j, j)
-					if valEnd > j {
-						word := s[j:valEnd]
-						if strings.EqualFold(word, "bearer") || strings.EqualFold(word, "basic") {
-							k := valEnd
-							for k < len(s) && s[k] == ' ' {
-								k++
-							}
-							if nextEnd := scanInlineValEnd(s, k, k); nextEnd > k {
-								valEnd = nextEnd
-							}
-						}
-						b.WriteString(redactedVal)
-						i = valEnd
-						continue
-					}
-				}
-				i = j
-				continue
-			}
+
 			if looksLikeSecretToken(tok) {
 				b.WriteString(redactedVal)
 				i = tokEnd
@@ -166,13 +180,44 @@ func scrubSecrets(s string) string {
 	return b.String()
 }
 
+func redactFollowingValue(b *strings.Builder, s string, start int) int {
+	j := start
+	for j < len(s) && (s[j] == ' ' || s[j] == '\t') {
+		b.WriteByte(s[j])
+		j++
+	}
+	if j < len(s) {
+		valEnd := scanInlineValEnd(s, j, j)
+		if valEnd > j {
+			word := s[j:valEnd]
+			if strings.EqualFold(word, "bearer") || strings.EqualFold(word, "basic") {
+				valEnd = extendSchemeValueEnd(s, valEnd)
+			}
+			b.WriteString(redactedVal)
+			return valEnd
+		}
+	}
+	return j
+}
+
+func extendSchemeValueEnd(s string, afterScheme int) int {
+	k := afterScheme
+	for k < len(s) && (s[k] == ' ' || s[k] == '\t') {
+		k++
+	}
+	if nextEnd := scanInlineValEnd(s, k, k); nextEnd > k {
+		return nextEnd
+	}
+	return afterScheme
+}
+
 func hasFoldPrefix(s, prefix string) bool {
 	return len(s) >= len(prefix) && strings.EqualFold(s[:len(prefix)], prefix)
 }
 
 func isTokenSep(c byte) bool {
 	switch c {
-	case ' ', '\t', '"', '\'', ',', ';', '(', ')', '[', ']', '{', '}':
+	case ' ', '\t', '"', '\'', ',', ';', '&', '?', '(', ')', '[', ']', '{', '}':
 		return true
 	}
 	return false

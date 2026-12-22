@@ -106,7 +106,7 @@ func (s *Service) recheckInboxTask(ctx context.Context, id string) (inboxTaskLin
 			return out, http.StatusOK, nil
 		}
 		var err error
-		chosen, conf, _, err = s.judgeInboxAssociation(ctx, &snapshot, tasks, false)
+		chosen, conf, _, err = s.judgeInboxAssociation(ctx, &snapshot, tasks, false, "link_manual")
 		if err != nil {
 			return out, http.StatusBadGateway, err
 		}

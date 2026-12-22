@@ -76,8 +76,7 @@ func (s *Service) completePRStatusClaim(ctx context.Context, key string) error {
 		return err
 	}
 	var retired json.RawMessage
-	_, err := claims.TakeSetting(ctx, key, &retired)
-	return err
+	return s.tasks.turns.judging.Write(ctx, func(ctx context.Context) error { _, err := claims.TakeSetting(ctx, key, &retired); return err })
 }
 
 func (s *Service) replayPRStatusClaims(ctx context.Context) error {

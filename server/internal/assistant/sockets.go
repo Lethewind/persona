@@ -12,14 +12,25 @@ import (
 
 // socketRoutes are the assistant's WebSocket routes (assistantwire.SocketRoutes), served by ServeSocket: the A2A
 // sockets, and the recording module's audio socket while the module is loaded (recording.go).
+func guardAudioSocket(next func(*Service, http.ResponseWriter, *http.Request)) func(*Service, http.ResponseWriter, *http.Request) {
+	return func(s *Service, w http.ResponseWriter, r *http.Request) {
+		release, ok := s.writerLease.EnterAudioStream()
+		if !ok {
+			w.Header().Set("Retry-After", "5")
+			http.Error(w, "manager handover in progress", http.StatusServiceUnavailable)
+			return
+		}
+		defer release()
+		next(s, w, r)
+	}
+}
+
 var socketRoutes = []struct {
 	pattern string
 	serve   func(s *Service, w http.ResponseWriter, r *http.Request)
 }{
-	{"GET /api/v1/recordings/{id}/audio", (*Service).recordingAudioSocket},
-	{assistantwire.DictationSocket, func(s *Service, w http.ResponseWriter, r *http.Request) {
-		s.dictationSocket().Serve(w, r)
-	}},
+	{"GET /api/v1/recordings/{id}/audio", guardAudioSocket((*Service).recordingAudioSocket)},
+	{assistantwire.DictationSocket, guardAudioSocket(func(s *Service, w http.ResponseWriter, r *http.Request) { s.dictationSocket().Serve(w, r) })},
 	{assistantwire.A2ARPC, (*Service).a2aRPC},
 	{assistantwire.A2ACard, (*Service).a2aCard},
 }

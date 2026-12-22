@@ -21,36 +21,11 @@ type ownerBuiltinPreparation struct {
 	clearsProfiles    bool
 }
 
-// advanceOwnerProfilePlan applies one prepared catalog write only to the
-// batch's private planning snapshot. The database remains untouched until each
-// approved direct call passes its exact revision and display checks.
 func advanceOwnerProfilePlan(ctx context.Context, prepared ownerBuiltinPreparation) error {
 	if !prepared.modelProfileWrite && !prepared.clearsProfiles {
 		return nil
 	}
-	plan := models.OwnerProfilePlanFrom(ctx)
-	if plan == nil || !plan.Loaded || prepared.revision == nil || (!prepared.clearsProfiles && len(prepared.profileAfter) == 0) {
-		return errors.New("a model-profile batch write did not produce its complete planned after-image")
-	}
-	if prepared.clearsProfiles {
-		plan.Profiles = models.ModelProfiles{Revision: *prepared.revision + 1}
-		return nil
-	}
-	for id, after := range prepared.profileAfter {
-		i := -1
-		for j := range plan.Profiles.Profiles {
-			if plan.Profiles.Profiles[j].ID == id {
-				i = j
-				break
-			}
-		}
-		if i < 0 {
-			return fmt.Errorf("planned model profile %s disappeared", id)
-		}
-		plan.Profiles.Profiles[i] = models.CloneModelProfile(after)
-	}
-	plan.Profiles.Revision = *prepared.revision + 1
-	return nil
+	return models.AdvanceOwnerProfilePlan(ctx, prepared.revision, prepared.profileAfter, prepared.clearsProfiles)
 }
 
 // prepareOwnerBuiltin reuses the managed setter or profile dry-run. It performs

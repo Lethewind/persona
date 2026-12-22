@@ -1,15 +1,38 @@
 import { findLeadingContextBlocks } from "./compatibility";
+import { injectedOf } from "./injected";
 import { tagAttrs } from "./turns";
-import type { Item } from "./types";
+import type { ContextMCPServer, ContextRuleSource, Item } from "./types";
 import type { ContextBreakdownCategory, SessionContextBreakdown } from "./session-insights";
 
-export const INSPECTOR_BUCKETS = ["system_and_rules", "tools_and_mcp", "persona_context", "turns_and_outputs"] as const;
-const SPLIT_BUCKETS = ["system_and_rules", "tools_and_mcp", "persona_context", "conversation", "tool_outputs"] as const;
+export const INSPECTOR_BUCKETS = ["system_and_rules", "skills", "tools_and_mcp", "injections", "turns_and_outputs"] as const;
+const SPLIT_BUCKETS = ["system_and_rules", "skills", "tools_and_mcp", "injections", "conversation", "tool_outputs"] as const;
 export type InspectorBucketKey = typeof INSPECTOR_BUCKETS[number] | typeof SPLIT_BUCKETS[number];
 export const PREVIEW_LIMIT = 6000;
 export const SEGMENT_LIMIT = 80;
 const CONTEXT_SCAN_LIMIT = 64_000;
+export interface ContextDocument extends ContextRuleSource {
+  id: string;
+  scope: "global" | "assistant" | "workspace" | "supervision" | "user" | "builtin";
+  name?: string;
+  description?: string;
+  preview: string;
+  truncated: boolean;
+}
+export interface ContextServer extends ContextMCPServer {
+  eager_tool_names?: string[];
+  lazy_tool_names?: string[];
+}
+export interface ContextDetail {
+  rules?: ContextDocument[];
+  skills?: ContextDocument[];
+  memory_index?: ContextDocument;
+  mcp_servers?: ContextServer[];
+  truncated?: boolean;
+}
+
 export interface ContextSegment {
+  document?: ContextDocument;
+  server?: ContextServer;
   bucket?: InspectorBucketKey;
   id: string;
   label?: string;
@@ -26,7 +49,12 @@ export interface InspectorBreakdown extends Omit<SessionContextBreakdown, "segme
   segments: InspectorCategory[];
   topConsumer: InspectorCategory | null;
 }
-export interface InspectorBucket { unavailable?: boolean; key: InspectorBucketKey; segments: ContextSegment[]; tokens: number }
+export interface InspectorBucket {
+  unavailable?: boolean;
+  key: InspectorBucketKey;
+  segments: ContextSegment[];
+  tokens: number;
+}
 
 /** Stop traversing before serializing: slicing JSON.stringify afterwards still visits huge inputs. */
 export function payloadPreview(value: unknown): { text: string; truncated: boolean } {
@@ -65,6 +93,8 @@ export function payloadPreview(value: unknown): { text: string; truncated: boole
 }
 
 export function segmentPreview(segment: ContextSegment): { text: string; truncated: boolean } {
+  if (segment.document) return { text: segment.document.preview, truncated: segment.document.truncated };
+  if (segment.flag === "INJ") return { text: segment.parts[0]?.text ?? "", truncated: Boolean(segment.truncated) };
   let text = "", truncated = Boolean(segment.truncated);
   for (const part of segment.parts) {
     const preview = payloadPreview(part.input ?? part.text ?? "");
@@ -78,7 +108,7 @@ export function segmentPreview(segment: ContextSegment): { text: string; truncat
 }
 
 /** Presentation only: loaded transcript weights are not runtime token or prompt-cache telemetry. */
-export function buildContextInspector(items: readonly Item[], reported?: SessionContextBreakdown | null, window?: number, split = false) {
+export function buildContextInspector(items: readonly Item[], reported?: SessionContextBreakdown | null, window?: number, split = false, detail?: ContextDetail) {
   const buckets: InspectorBucket[] = (split ? SPLIT_BUCKETS : INSPECTOR_BUCKETS).map(key => ({ key, segments: [], tokens: 0 }));
   const bucket = (key: InspectorBucketKey) => buckets.find(b => b.key === key)!;
   const weights = new Map<InspectorBucketKey, number>();
@@ -132,24 +162,12 @@ export function buildContextInspector(items: readonly Item[], reported?: Session
       if (item.tool_use_id) tools.set(item.tool_use_id, segment);
       if (item.tool_name && names.size < SEGMENT_LIMIT) names.add(item.tool_name.slice(0, 160));
     }
-    if (item.injected || item.compact || item.kind === "recap") {
-      segment.kind = item.compact || item.kind === "recap" ? "recovery" : "context";
-      segment.flag = "INJ";
-      segment.label = item.injected?.title?.slice(0, 160);
-      if (!item.text && item.injected) {
-        const text = [item.injected.line, item.injected.detail].filter(Boolean).join("\n");
-        segment.parts = [{ text }];
-        segment.weight = text.length / 4;
-      }
-      add("persona_context", segment);
-      continue;
-    }
     if (item.role === "user" && item.kind === "text" && item.text) {
       const { blocks, end } = findLeadingContextBlocks(item.text.slice(0, CONTEXT_SCAN_LIMIT));
       limited ||= item.text.length > CONTEXT_SCAN_LIMIT;
       for (const [i, block] of blocks.entries()) {
         const attrs = tagAttrs(block.attrs);
-        add("persona_context", {
+        add("injections", {
           id: item.id + "-context-" + i, kind: attrs.kind === "compaction-recovery" ? "recovery" : "context", flag: "INJ",
           label: attrs.title?.slice(0, 160), itemId: item.id, weight: (block.end - block.start) / 4, tokens: 0,
           parts: [{ text: item.text.slice(block.start, block.end) }],
@@ -158,11 +176,51 @@ export function buildContextInspector(items: readonly Item[], reported?: Session
       segment.parts[0] = { text: item.text.slice(end) };
       segment.weight = (item.text.length - end) / 4;
     }
+    const injected = item.injected ?? (item.text && item.text.length > CONTEXT_SCAN_LIMIT ? null : injectedOf(item));
+    if (injected || item.compact || item.kind === "recap" || item.source?.kind === "supervision") {
+      segment.kind = item.compact || item.kind === "recap" ? "recovery" : "context";
+      segment.flag = "INJ";
+      segment.label = (injected?.title || item.source?.title)?.slice(0, 160);
+      if (!segment.parts[0]?.text && injected) {
+        const text = [injected.line, injected.detail].filter(Boolean).join("\n");
+        segment.parts = [{ text }];
+        segment.weight = text.length / 4;
+      }
+      if (segment.weight || !item.text) add("injections", segment);
+      continue;
+    }
     const key = split && item.kind === "tool_result" ? "tool_outputs"
       : item.role === "system" ? "system_and_rules" : split ? "conversation" : "turns_and_outputs";
     if (segment.weight > 0 || item.kind === "tool_use") add(key, segment);
     if (segment.weight > 0 && key !== "system_and_rules") rank(segment);
   }
+  const documents = (docs: readonly (ContextRuleSource | ContextDocument)[]): ContextSegment[] =>
+    docs.map((entry, index) => {
+      const doc = "id" in entry ? entry : undefined;
+      return { id: doc?.id ?? "rule-" + index, label: doc?.name ?? entry.label, document: doc,
+        kind: "system", flag: "R--", weight: entry.estimated_tokens, tokens: entry.estimated_tokens, parts: [] };
+    });
+  const sources = reported?.ruleSources ?? [];
+  const listing = sources.filter(r => r.label === "skills");
+  const rules = sources.filter(r => r.label !== "skills");
+  const skills = documents(detail?.skills?.length ? detail.skills : listing);
+  skills.sort((a, b) => (a.document?.scope ?? "").localeCompare(b.document?.scope ?? ""));
+  const skillEstimate = listing.length ? listing.reduce((n, s) => n + s.estimated_tokens, 0) : skills.reduce((n, s) => n + s.tokens, 0);
+  const memory = detail?.memory_index;
+  if (memory) add("injections", { ...documents([memory])[0], kind: "context", flag: "INJ" });
+  const servers = new Map<string, ContextServer>((reported?.mcpServers ?? []).map(m => [m.name, m]));
+  for (const m of detail?.mcp_servers ?? []) {
+    const summary = servers.get(m.name);
+    if (!summary || summary.configured_only || !m.configured_only) servers.set(m.name, m);
+  }
+  const inventory: Partial<Record<InspectorBucketKey, ContextSegment[]>> = {
+    system_and_rules: documents(detail?.rules?.length ? detail.rules : rules),
+    skills,
+    tools_and_mcp: Array.from(servers.values(), server => ({
+      id: "mcp-" + server.name, kind: "tools", flag: "estimated", server, label: server.name,
+      weight: server.estimated_tokens, tokens: server.estimated_tokens, parts: [],
+    })),
+  };
   // Missing protocol fields are unknown. Keep that distinct from a measured zero,
   // including when recorded event labels happen to be visible in the transcript.
   const raw = (key: string) => reported?.segments.find(s => s.key === key)?.tokens;
@@ -171,34 +229,44 @@ export function buildContextInspector(items: readonly Item[], reported?: Session
   const outputs = raw("tool_outputs");
   const history = (conversation ?? 0) + (outputs ?? 0);
   const prose = weight(split ? "conversation" : "turns_and_outputs");
-  const injected = weight("persona_context");
-  const persona = injected && conversation !== undefined
-    ? Math.min(conversation, Math.round((split ? conversation : history) * injected / (injected + prose)))
+  const injected = Math.max(0, weight("injections") - (memory?.estimated_tokens ?? 0));
+  const injectionTokens = (injected || memory) && conversation !== undefined
+    ? Math.min(conversation, (memory?.estimated_tokens ?? 0) + (injected ? Math.round((split ? conversation : history) * injected / (injected + prose)) : 0))
     : undefined;
+  const system = raw("system_and_rules");
+  const skillTokens = skills.length && system !== undefined ? Math.min(system, skillEstimate) : undefined;
   const counts: Record<InspectorBucketKey, number | undefined> = {
-    system_and_rules: raw("system_and_rules"),
+    system_and_rules: system === undefined ? undefined : system - (skillTokens ?? 0),
+    skills: skillTokens,
     tools_and_mcp: raw("tools_and_mcp"),
-    persona_context: persona,
-    conversation: conversation === undefined ? undefined : conversation - (persona ?? 0),
+    injections: injectionTokens,
+    conversation: conversation === undefined ? undefined : conversation - (injectionTokens ?? 0),
     tool_outputs: outputs,
-    turns_and_outputs: conversation === undefined && outputs === undefined ? undefined : history - (persona ?? 0),
+    turns_and_outputs: conversation === undefined && outputs === undefined ? undefined : history - (injectionTokens ?? 0),
   };
   for (const b of buckets) {
-    const count = reported ? counts[b.key] : weight(b.key) ? Math.ceil(weight(b.key)) : undefined;
+    const entries = inventory[b.key] ?? [];
+    const cost = entries.reduce((sum, e) => sum + e.tokens, 0);
+    const count = reported ? counts[b.key] : weight(b.key) || cost ? Math.ceil(weight(b.key)) + cost : undefined;
     b.unavailable = count === undefined;
     b.tokens = count ?? 0;
     const visible = weights.get(b.key) ?? 0;
+    let remaining = b.tokens;
     if (b.key === "system_and_rules" || b.key === "tools_and_mcp") {
-      b.segments.unshift({ id: b.key + "-runtime", kind: "runtime", flag: "estimated", weight: Math.max(0, b.tokens - visible), tokens: 0, parts: [] });
+      remaining = Math.max(0, b.tokens - cost);
+      if (!entries.length || remaining > visible || b.unavailable) {
+        b.segments.unshift({ id: b.key + "-runtime", kind: "runtime", flag: "estimated", weight: Math.max(0, remaining - visible), tokens: 0, parts: [] });
+      }
     }
     const totalWeight = b.segments.reduce((n, s) => n + s.weight, 0);
     let cumulative = 0, allocated = 0;
     for (const s of b.segments) {
       cumulative += s.weight;
-      const next = totalWeight ? Math.round(b.tokens * cumulative / totalWeight) : 0;
+      const next = totalWeight ? Math.round(remaining * cumulative / totalWeight) : 0;
       s.tokens = next - allocated;
       allocated = next;
     }
+    b.segments.unshift(...entries);
     if (b.key === "tools_and_mcp" && names.size) b.segments.push({ id: "observed-tools", kind: "tools", flag: "estimated", weight: 0, tokens: 0, parts: [{ text: [...names].join("\n") }] });
   }
   for (const s of top) {
@@ -217,5 +285,5 @@ export function buildContextInspector(items: readonly Item[], reported?: Session
     autoCompactThreshold: reported?.autoCompactThreshold ?? null, autoCompactShare: reported?.autoCompactShare ?? null,
     topConsumer: categories.reduce<InspectorCategory | null>((best, s) => s.tokens > (best?.tokens ?? 0) ? s : best, null),
   };
-  return { buckets, breakdown, top, limited };
+  return { buckets, breakdown, top, limited: limited || Boolean(detail?.truncated) };
 }

@@ -1,0 +1,108 @@
+{
+  "patterns": [
+    {
+      "id": "ov:x-drift-2",
+      "facet": "interaction",
+      "kind": "contract",
+      "perspective": "temporal",
+      "lifecycle": "retired",
+      "text": "Summarize open risks first",
+      "evidence_ids": [
+        "xd1"
+      ],
+      "scenes_count": 1,
+      "sources_count": 1,
+      "unique_quotes": 1,
+      "active_weeks": [
+        "2026-W46"
+      ],
+      "gate": "sources",
+      "reason": "drifting 2 months running",
+      "subjects": [
+        "ProjectAlpha",
+        "scope:project:projectalpha"
+      ],
+      "last_evidence": "2026-11-10",
+      "drift_months": 2,
+      "created": "2026-09-01T00:00:00Z",
+      "updated_at": ""
+    },
+    {
+      "id": "ov:x-drift-3",
+      "facet": "judgement",
+      "kind": "principle",
+      "perspective": "temporal",
+      "lifecycle": "drifting",
+      "text": "Trials on one host first",
+      "default_contrast": "Change every host",
+      "evidence_ids": [
+        "xd2"
+      ],
+      "scenes_count": 1,
+      "sources_count": 1,
+      "unique_quotes": 1,
+      "active_weeks": [
+        "2026-W47"
+      ],
+      "gate": "scenes",
+      "subjects": [
+        "ProjectBeta",
+        "scope:project:projectbeta"
+      ],
+      "last_evidence": "2026-11-18",
+      "drift_months": 1,
+      "created": "2026-09-01T00:00:00Z",
+      "updated_at": ""
+    },
+    {
+      "id": "ov:x-era",
+      "facet": "interaction",
+      "kind": "contract",
+      "perspective": "cross_source",
+      "lifecycle": "era_closed",
+      "text": "Ask for the ticket before work",
+      "situation": "Starting work",
+      "choice": "Ask for the ticket",
+      "evidence_ids": [
+        "xq1",
+        "xq2",
+        "xq3"
+      ],
+      "scenes_count": 5,
+      "sources_count": 3,
+      "unique_quotes": 3,
+      "active_weeks": [
+        "2026-W27",
+        "2026-W28",
+        "2026-W29"
+      ],
+      "reason": "its projects have been quiet for 90 days",
+      "subjects": [
+        "ProjectDelta",
+        "ProjectEpsilon"
+      ],
+      "last_evidence": "2026-07-15",
+      "created": "2026-07-20T00:00:00Z",
+      "updated_at": "2026-12-06T12:00:00Z"
+    }
+  ],
+  "counts": {
+    "lifecycle_era_closed": 1,
+    "lifecycle_retired": 1,
+    "rescue_items_judgement": 0,
+    "rescue_items_persona": 0,
+    "rescue_items_workflow": 0,
+    "rescue_items_world": 0
+  },
+  "changed": [
+    "ov:x-drift-2",
+    "ov:x-era"
+  ],
+  "calls": [
+    {
+      "step": "overview_merge",
+      "system_sha256": "f8a3df05eea94fbb",
+      "user_sha256": "c7ed370b961c5d9e"
+    }
+  ]
+}

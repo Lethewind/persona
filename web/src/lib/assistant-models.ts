@@ -12,6 +12,7 @@ import { explicitLauncherModel } from "./compatibility";
 import { conversationKey, NEW_CONVERSATION, pickedExecutionRoute, pickedEffort, pickedLauncher, pickedModel, pickedServiceTier, type AssistantLauncher } from "./assistant-chat";
 import { effortOfModel, LAUNCHER_DEFAULT_MODEL_ID } from "./launcher-model-reads";
 import type { LauncherDefault, UnavailableLauncher } from "./launcher-models";
+import { modelDisplayName } from "./model-display";
 import { resolveAgyEffortVariant } from "./model-variant-groups";
 import { providerTitle } from "./provider-titles";
 import { AUTO_EFFORT, currentModelRow, defaultRunsName, pillModel, sessionModelHost, type AssistantLaunchers, type ModelList, type PillView } from "./session-models";
@@ -309,7 +310,7 @@ export function assistantPillView(c: AssistantChat, setup: AssistantSetup, info:
   );
   // The pill names the model asked for, never what a gateway echoed answering it (#26534): a pick, the default's model,
   // else the model the conversation was started or switched with (`requested_model`, "" for its launcher's default
-  // entry, which the list names). The echo only where nothing says what was asked (an older node), and then by name.
+  // entry, which the list names). Use the transcript only for older nodes or an unresolved default.
   // The setup itself (what the panel ticks and a pick sends) stays as assistantSetup says.
   const s = c.session;
   const rawAsked = s?.requested_model;
@@ -331,8 +332,14 @@ export function assistantPillView(c: AssistantChat, setup: AssistantSetup, info:
   // no model named (a default that names none, a pick of the default entry): the model that entry runs, never its
   // "Default (recommended)"
   const runs = !activeModel && row?.id === LAUNCHER_DEFAULT_MODEL_ID && defaultRunsName(e.list, id);
+  // An empty request follows the launcher default. Only the matching session can fill in an unknown default.
+  const fallback = !id && !row && asked === "" && setup.source !== "pick" && matchesSession
+    ? explicitLauncherModel(s?.model?.trim()) : undefined;
+  const running = fallback && fallback !== LAUNCHER_DEFAULT_MODEL_ID && modelDisplayName(fallback) ? fallback : undefined;
+  const shownRow = running ? currentModelRow(models, running) : row;
+  const shownModel = activeModel || running;
   const out: PillView = {
-    ...(runs ? { model: runs } : pillModel(row, activeModel, id)),
+    ...(runs ? { model: runs } : pillModel(shownRow, shownModel, id || running)),
     engine,
     provider: providerTitle(launcher ?? unavailable ?? { name: providerBare }),
     loading: e.list === undefined && Boolean(e.loading),
@@ -340,7 +347,7 @@ export function assistantPillView(c: AssistantChat, setup: AssistantSetup, info:
   };
   if (c.session?.agent_label && matchesSession && engine === agentId(sessionEng)) out.engineLabel = c.session.agent_label;
   // a suffixed id says its effort itself (the runtime is passed none of its own): that is what the next message runs at
-  if (setup.effort && setup.effort !== AUTO_EFFORT && !effortOfModel(row, activeModel)) out.effort = setup.effort;
+  if (setup.effort && setup.effort !== AUTO_EFFORT && !effortOfModel(shownRow, shownModel)) out.effort = setup.effort;
   if (setup.speed && (c.session || startSpeedTier(row, setup.speed))) out.speed = setup.speed;
   return out;
 }

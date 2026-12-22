@@ -16,6 +16,7 @@
 package appserver
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 )
@@ -109,21 +110,25 @@ func (id ID) Valid() bool { return len(id.raw) > 0 }
 // Raw returns the encoded id.
 func (id ID) Raw() json.RawMessage { return id.raw }
 
-// String returns a debug/key string: "n:1" for numbers, the quoted JSON
-// string for strings, and the raw JSON otherwise.
+// String returns a debug/key string: "n:1" for numbers, "s:<val>" for strings,
+// and "j:<raw>" otherwise.
 func (id ID) String() string {
-	if len(id.raw) == 0 {
+	raw := bytes.TrimSpace(id.raw)
+	if len(raw) == 0 {
 		return ""
 	}
-	var n json.Number
-	if err := json.Unmarshal(id.raw, &n); err == nil {
-		return "n:" + n.String()
+	if raw[0] == '"' {
+		var s string
+		if err := json.Unmarshal(raw, &s); err == nil {
+			return "s:" + s
+		}
+	} else if raw[0] == '-' || (raw[0] >= '0' && raw[0] <= '9') {
+		var n json.Number
+		if err := json.Unmarshal(raw, &n); err == nil {
+			return "n:" + n.String()
+		}
 	}
-	var s string
-	if err := json.Unmarshal(id.raw, &s); err == nil {
-		return "s:" + s
-	}
-	return "j:" + string(id.raw)
+	return "j:" + string(raw)
 }
 
 // MarshalJSON implements json.Marshaler.

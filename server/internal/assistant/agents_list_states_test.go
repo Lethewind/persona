@@ -42,9 +42,8 @@ func TestAgentsListUserNeedsYou(t *testing.T) {
 				}
 				return result.Content[0].Text
 			}
-			all := list(`{"state":"needs_you"}`)
-			if strings.Count(all, "session_id=") != 11 || strings.Count(all, "interaction_id=card-held-") != 10 || list(`{}`) != all {
-				t.Fatalf("default and needs_you must keep all waits and held cards:\n%s", all)
+			if all := list(`{"state":"needs_you"}`); strings.Count(all, "session_id=") != 11 || strings.Count(all, "interaction_id=card-held-") != 10 || list(`{}`) != all || strings.Count(all, "    等你：") != 0 || strings.Count(all, "    由督办审核中（非等你）：") != 10 || strings.Count(all, "[需要你]") != 1 || strings.Count(all, "[工作中（督办审核中）]") != 10 {
+				t.Fatalf("default and needs_you must keep waits and distinguish held cards:\n%s", all)
 			}
 			user := list(`{"state":"user_needs_you","limit":1}`)
 			if strings.Count(user, "session_id=") != 1 || !strings.Contains(user, "session_id=terminal ") || strings.Contains(user, "held-") {
@@ -80,37 +79,37 @@ func TestAgentsListUserNeedsYouViewsAndMixedCards(t *testing.T) {
 		!strings.Contains(got, "session_id=mixed ") || strings.Count(got, "interaction_id=") != 1 || !strings.Contains(got, "interaction_id=open)") {
 		t.Fatalf("expected the counted view and the mixed session's open card only:\n%s", got)
 	}
+	active := service.describeAgents(t.Context(), "active", "", "")
+	if !strings.Contains(active, "[工作中（督办审核中）] . · machine=box session_id=held") || !strings.Contains(active, "[工作中（督办审核中）] . · machine=box session_id=routed") || !strings.Contains(active, "    由督办审核中（非等你）： (interaction_id=delegated)") || !strings.Contains(active, "    由督办审核中（非等你）：计划待审批： (interaction_id=supervised)") || !strings.Contains(active, "    等你： (interaction_id=open)") {
+		t.Fatalf("unexpected active held/mixed labels:\n%s", active)
+	}
 }
 
 func TestAgentsListDoneAndMutedUseTheSnapshotCategories(t *testing.T) {
 	f := newFakeHub()
 	now := time.Now()
 	f.setSessions("box",
-		proto.Session{SessionID: "done-recent", Title: "最近完成", State: proto.StateIdle, UpdatedAt: now.Add(-time.Hour),
-			Work: &proto.WorkState{Phase: proto.WorkDone, Line: "修复并验证完成"}},
-		proto.Session{SessionID: "done-old", Title: "一天前完成", State: proto.StateIdle, UpdatedAt: now.Add(-25 * time.Hour),
-			Work: &proto.WorkState{Phase: proto.WorkDone, Line: "旧结论"}},
-		proto.Session{SessionID: "done-muted", Title: "屏蔽的完成", State: proto.StateIdle, UpdatedAt: now,
-			Work: &proto.WorkState{Phase: proto.WorkDone, Line: "屏蔽的结论"}},
+		proto.Session{SessionID: "done-recent", Title: "最近完成", State: proto.StateIdle, UpdatedAt: now.Add(-time.Hour), Work: &proto.WorkState{Phase: proto.WorkDone, Line: "修复并验证完成"}},
+		proto.Session{SessionID: "done-old", Title: "一天前完成", State: proto.StateIdle, UpdatedAt: now.Add(-25 * time.Hour), Work: &proto.WorkState{Phase: proto.WorkDone, Line: "旧结论"}},
+		proto.Session{SessionID: "done-muted", Title: "屏蔽的完成", State: proto.StateIdle, UpdatedAt: now, Work: &proto.WorkState{Phase: proto.WorkDone, Line: "屏蔽的结论"}},
 		proto.Session{SessionID: "muted-need", Title: "屏蔽的提问", State: proto.StateNeedsYou, UpdatedAt: now},
 		proto.Session{SessionID: "muted-idle", Title: "屏蔽的普通空闲", State: proto.StateIdle, UpdatedAt: now},
 		proto.Session{SessionID: "plain-idle", Title: "普通空闲", State: proto.StateIdle, UpdatedAt: now},
-		proto.Session{SessionID: "still-working", Title: "还在工作", State: proto.StateWorking, UpdatedAt: now,
-			Work: &proto.WorkState{Phase: proto.WorkWorking}})
+		proto.Session{SessionID: "still-working", Title: "还在工作", State: proto.StateWorking, UpdatedAt: now, Work: &proto.WorkState{Phase: proto.WorkWorking}})
 	f.muted = map[string][]string{"box": {"done-muted", "muted-need", "muted-idle"}}
 	s := newStorelessService(t, f)
 
 	done := s.describeAgents(context.Background(), "done", "", "")
-	if !strings.Contains(done, "session_id=done-recent") || !strings.Contains(done, "work=done") ||
-		!strings.Contains(done, "修复并验证完成") {
-		t.Fatalf("the recent completion and its conclusion are not queryable:\n%s", done)
+	for _, want := range []string{"session_id=done-recent", "work=done", "修复并验证完成"} {
+		if !strings.Contains(done, want) {
+			t.Errorf("state=done lacks %q:\n%s", want, done)
+		}
 	}
 	for _, unwanted := range []string{"done-old", "done-muted", "muted-need", "muted-idle", "plain-idle", "still-working"} {
 		if strings.Contains(done, unwanted) {
 			t.Errorf("state=done included %s:\n%s", unwanted, done)
 		}
 	}
-
 	muted := s.describeAgents(context.Background(), "muted", "", "")
 	for _, want := range []string{"session_id=done-muted", "session_id=muted-need", " · muted", "屏蔽的结论"} {
 		if !strings.Contains(muted, want) {
@@ -130,8 +129,7 @@ func TestAgentsListUnreadTellsTheConclusion(t *testing.T) {
 	f := newFakeHub()
 	now := time.Now()
 	f.setSessions("box",
-		proto.Session{SessionID: "unread-half", Title: "差线上验证", State: proto.StateUnread, UpdatedAt: now.Add(-time.Hour),
-			Work: &proto.WorkState{Line: "没做完：还差线上验证"}, LastText: "先停在这里"},
+		proto.Session{SessionID: "unread-half", Title: "差线上验证", State: proto.StateUnread, UpdatedAt: now.Add(-time.Hour), Work: &proto.WorkState{Line: "没做完：还差线上验证"}, LastText: "先停在这里"},
 		proto.Session{SessionID: "unread-plain", Title: "没有结论", State: proto.StateUnread, UpdatedAt: now, LastText: "写好了"},
 		proto.Session{SessionID: "plain-idle", Title: "普通空闲", State: proto.StateIdle, UpdatedAt: now})
 	s := newStorelessService(t, f)

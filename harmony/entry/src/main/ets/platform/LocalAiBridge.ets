@@ -159,27 +159,64 @@ export class LocalAiBridge {
   private prefs: preferences.Preferences | undefined;
   private manifestByHub: Map<string, VisualIndexedImageEntry[]> = new Map();
   private retiredHubs: Set<string> = new Set();
+  private hubPurgeEpochs: Map<string, number> = new Map();
   private writeQueue: Promise<void> = Promise.resolve();
   private localChatInitialized: boolean = false;
   private visionInitialized: boolean = false;
+  private releaseEpoch: number = 0;
+  private localChatInitPending: Promise<boolean> | undefined = undefined;
+  private visionInitPending: Promise<boolean> | undefined = undefined;
   private nextQuestionIdValue: number = 1;
   private lastError: string = '';
 
   async initialize(context: common.Context): Promise<void> {
     this.context = context;
+    let retiredEntries: VisualIndexedImageEntry[] = [];
     await this.queueWork(async (): Promise<void> => {
       if (this.prefs) return;
       try {
         const store = await preferences.getPreferences(context, VISION_PREFS_NAME);
         this.prefs = store;
-        await this.loadManifestsFromPrefs(store);
+        retiredEntries = await this.loadManifestsFromPrefs(store);
       } catch (err) {
         this.lastError = errorSummary(err as Object);
       }
     });
+    if (retiredEntries.length > 0) {
+      await this.deleteVisionEntries(retiredEntries);
+    }
   }
 
-  private async loadManifestsFromPrefs(store: preferences.Preferences): Promise<void> {
+  private parseManifestEntries(raw: Object, hubId: string): VisualIndexedImageEntry[] {
+    if (typeof raw !== 'string' || !raw) return [];
+    const parsed = JSON.parse(raw) as Object;
+    if (!Array.isArray(parsed)) return [];
+    const entries: VisualIndexedImageEntry[] = [];
+    for (let j = 0; j < parsed.length; j++) {
+      const rec = parsed[j] as Record<string, Object>;
+      const imagePath = typeof rec['imagePath'] === 'string' ? rec['imagePath'] as string : '';
+      const scope = typeof rec['scope'] === 'string' ? rec['scope'] as string : '';
+      const recHub = typeof rec['hubId'] === 'string' ? rec['hubId'] as string : hubId;
+      const managerId = typeof rec['managerId'] === 'string' ? rec['managerId'] as string : '';
+      if (!imagePath || !scope || recHub !== hubId) continue;
+      entries.push({
+        imagePath,
+        scope,
+        hubId: recHub,
+        managerId,
+        sessionId: typeof rec['sessionId'] === 'string' ? rec['sessionId'] as string : '',
+        machineId: typeof rec['machineId'] === 'string' ? rec['machineId'] as string : '',
+        itemId: typeof rec['itemId'] === 'string' ? rec['itemId'] as string : '',
+        title: typeof rec['title'] === 'string' ? rec['title'] as string : '',
+        caption: typeof rec['caption'] === 'string' ? rec['caption'] as string : '',
+        updatedAt: typeof rec['updatedAt'] === 'number' ? rec['updatedAt'] as number : 0
+      });
+    }
+    return entries;
+  }
+
+  private async loadManifestsFromPrefs(store: preferences.Preferences): Promise<VisualIndexedImageEntry[]> {
+    const retiredEntries: VisualIndexedImageEntry[] = [];
     try {
       const allObj = store.getAllSync() as Record<string, Object>;
       const keys = Object.keys(allObj);
@@ -188,39 +225,27 @@ export class LocalAiBridge {
         const key = keys[i];
         if (!key.startsWith(VISION_HUB_KEY_PREFIX)) continue;
         const hubId = decodeURIComponent(key.slice(VISION_HUB_KEY_PREFIX.length));
-        if (this.retiredHubs.has(hubId)) {
+        const entries = this.parseManifestEntries(allObj[key], hubId);
+        if (this.retiredHubs.has(hubId) || this.hubEpoch(hubId) > 0) {
+          const liveEntries = this.manifestByHub.get(hubId) || [];
+          for (let j = 0; j < entries.length; j++) {
+            const candidate = entries[j];
+            const stillLive = liveEntries.some(
+              (live: VisualIndexedImageEntry) => live.imagePath === candidate.imagePath && live.scope === candidate.scope
+            );
+            if (!stillLive) retiredEntries.push(candidate);
+          }
           try {
-            store.deleteSync(key);
+            if (liveEntries.length === 0) {
+              store.deleteSync(key);
+            } else {
+              store.putSync(key, JSON.stringify(liveEntries));
+            }
             pruned = true;
           } catch (_) {}
           continue;
         }
-        const raw = allObj[key];
-        if (typeof raw !== 'string' || !raw) continue;
-        const parsed = JSON.parse(raw) as Object;
-        if (!Array.isArray(parsed)) continue;
-        const entries: VisualIndexedImageEntry[] = [];
-        for (let j = 0; j < parsed.length; j++) {
-          const rec = parsed[j] as Record<string, Object>;
-          const imagePath = typeof rec['imagePath'] === 'string' ? rec['imagePath'] as string : '';
-          const scope = typeof rec['scope'] === 'string' ? rec['scope'] as string : '';
-          const recHub = typeof rec['hubId'] === 'string' ? rec['hubId'] as string : hubId;
-          const managerId = typeof rec['managerId'] === 'string' ? rec['managerId'] as string : '';
-          if (!imagePath || !scope || recHub !== hubId) continue;
-          entries.push({
-            imagePath,
-            scope,
-            hubId: recHub,
-            managerId,
-            sessionId: typeof rec['sessionId'] === 'string' ? rec['sessionId'] as string : '',
-            machineId: typeof rec['machineId'] === 'string' ? rec['machineId'] as string : '',
-            itemId: typeof rec['itemId'] === 'string' ? rec['itemId'] as string : '',
-            title: typeof rec['title'] === 'string' ? rec['title'] as string : '',
-            caption: typeof rec['caption'] === 'string' ? rec['caption'] as string : '',
-            updatedAt: typeof rec['updatedAt'] === 'number' ? rec['updatedAt'] as number : 0
-          });
-        }
-        if (entries.length > 0) {
+        if (entries.length > 0 && !this.manifestByHub.has(hubId)) {
           this.manifestByHub.set(hubId, entries);
         }
       }
@@ -230,6 +255,15 @@ export class LocalAiBridge {
     } catch (_) {
       // Ignore corrupt manifest cache rather than blocking app boot.
     }
+    return retiredEntries;
+  }
+
+  private hubEpoch(hubId: string): number {
+    return this.hubPurgeEpochs.get(hubId) || 0;
+  }
+
+  private isHubCurrent(hubId: string, epoch: number): boolean {
+    return !this.retiredHubs.has(hubId) && this.hubEpoch(hubId) === epoch;
   }
 
   allowHub(hubId: string): void {
@@ -434,14 +468,27 @@ export class LocalAiBridge {
   private async ensureLocalChatModelReady(): Promise<boolean> {
     if (!this.isLocalChatModelSupported()) return false;
     if (this.localChatInitialized) return true;
+    if (this.localChatInitPending) return await this.localChatInitPending;
+    const epoch = this.releaseEpoch;
+    const task = (async (): Promise<boolean> => {
+      try {
+        const ok = await withTimeout(this.callChatInit(), LOCAL_AI_TIMEOUT_MS, 'local_chat_init_timeout');
+        if (this.releaseEpoch !== epoch) return false;
+        this.localChatInitialized = !!ok;
+        return this.localChatInitialized;
+      } catch (err) {
+        if (this.releaseEpoch === epoch) {
+          this.lastError = errorSummary(err as Object);
+          this.localChatInitialized = false;
+        }
+        return false;
+      }
+    })();
+    this.localChatInitPending = task;
     try {
-      const ok = await withTimeout(this.callChatInit(), LOCAL_AI_TIMEOUT_MS, 'local_chat_init_timeout');
-      this.localChatInitialized = !!ok;
-      return this.localChatInitialized;
-    } catch (err) {
-      this.lastError = errorSummary(err as Object);
-      this.localChatInitialized = false;
-      return false;
+      return await task;
+    } finally {
+      if (this.localChatInitPending === task) this.localChatInitPending = undefined;
     }
   }
 
@@ -616,14 +663,32 @@ export class LocalAiBridge {
   private async ensureVisionReady(): Promise<boolean> {
     if (!this.isVisionSearchSupported()) return false;
     if (this.visionInitialized) return true;
+    if (this.visionInitPending) return await this.visionInitPending;
+    const epoch = this.releaseEpoch;
+    const task = (async (): Promise<boolean> => {
+      try {
+        const ok = await withTimeout(this.callVisionInit(), LOCAL_AI_TIMEOUT_MS, 'vision_init_timeout');
+        if (this.releaseEpoch !== epoch) {
+          if (ok && this.isVisionSearchSupported()) {
+            try { await this.callVisionRelease(); } catch (_) {}
+          }
+          return false;
+        }
+        this.visionInitialized = !!ok;
+        return this.visionInitialized;
+      } catch (err) {
+        if (this.releaseEpoch === epoch) {
+          this.lastError = errorSummary(err as Object);
+          this.visionInitialized = false;
+        }
+        return false;
+      }
+    })();
+    this.visionInitPending = task;
     try {
-      const ok = await withTimeout(this.callVisionInit(), LOCAL_AI_TIMEOUT_MS, 'vision_init_timeout');
-      this.visionInitialized = !!ok;
-      return this.visionInitialized;
-    } catch (err) {
-      this.lastError = errorSummary(err as Object);
-      this.visionInitialized = false;
-      return false;
+      return await task;
+    } finally {
+      if (this.visionInitPending === task) this.visionInitPending = undefined;
     }
   }
 
@@ -641,12 +706,30 @@ export class LocalAiBridge {
     } catch (_) {}
   }
 
+  private async deleteVisionEntries(entries: readonly VisualIndexedImageEntry[]): Promise<void> {
+    if (entries.length === 0 || !this.isVisionSearchSupported()) {
+      return;
+    }
+    const ready = await this.ensureVisionReady();
+    if (!ready) return;
+    for (let i = 0; i < entries.length; i++) {
+      const entry = entries[i];
+      if (!entry.imagePath || entry.imagePath.length > MAX_VISION_IMAGE_PATH_LEN || !entry.scope) continue;
+      try {
+        await this.callVisionDelete(entry.imagePath, entry.scope);
+      } catch (err) {
+        this.lastError = errorSummary(err as Object);
+      }
+    }
+  }
+
   async indexImage(hubId: string, managerId: string, input: IndexVisualImageInput): Promise<boolean> {
     const cleanHub = (hubId || '').trim();
     const cleanMgr = (managerId || '').trim();
     const imagePath = (input.imagePath || '').trim();
     if (!cleanHub || !imagePath || this.retiredHubs.has(cleanHub)) return false;
 
+    const epoch = this.hubEpoch(cleanHub);
     const scope = toAlphanumericVisionScope(cleanHub, cleanMgr);
     const entry: VisualIndexedImageEntry = {
       imagePath,
@@ -663,7 +746,7 @@ export class LocalAiBridge {
 
     const evicted: VisualIndexedImageEntry[] = [];
     await this.queueWork(async (): Promise<void> => {
-      if (this.retiredHubs.has(cleanHub)) return;
+      if (!this.isHubCurrent(cleanHub, epoch)) return;
       const existing = (this.manifestByHub.get(cleanHub) || []).filter((item: VisualIndexedImageEntry) => item.imagePath !== imagePath);
       existing.push(entry);
       existing.sort((a: VisualIndexedImageEntry, b: VisualIndexedImageEntry) => a.updatedAt - b.updatedAt);
@@ -675,13 +758,13 @@ export class LocalAiBridge {
       await this.persistHubManifest(cleanHub);
     });
 
-    if (this.retiredHubs.has(cleanHub)) return false;
+    if (!this.isHubCurrent(cleanHub, epoch)) return false;
 
-    let visionIndexed = false;
     // `@hms.ai.vision.textSearchImage.insertImage` rejects paths > 128 chars with error 1013100001
     // (long cache paths such as TranscriptImage thumbnails still work via manifest metadata search).
     if (this.isVisionSearchSupported() && imagePath.length >= 1 && imagePath.length <= MAX_VISION_IMAGE_PATH_LEN) {
       const ready = await this.ensureVisionReady();
+      if (!this.isHubCurrent(cleanHub, epoch)) return false;
       if (ready) {
         for (let i = 0; i < evicted.length; i++) {
           const old = evicted[i];
@@ -691,20 +774,32 @@ export class LocalAiBridge {
             } catch (_) {}
           }
         }
+        if (!this.isHubCurrent(cleanHub, epoch)) return false;
         try {
-          visionIndexed = await withTimeout(
+          await withTimeout(
             this.callVisionInsert(imagePath, scope),
             LOCAL_AI_TIMEOUT_MS,
             'vision_insert_timeout'
           );
         } catch (err) {
           this.lastError = errorSummary(err as Object);
-          visionIndexed = false;
+        }
+        if (!this.isHubCurrent(cleanHub, epoch)) {
+          const live = this.manifestByHub.get(cleanHub) || [];
+          const reindexed = live.some(
+            (item: VisualIndexedImageEntry) => item.imagePath === imagePath && item.scope === scope
+          );
+          if (!reindexed) {
+            try {
+              await this.callVisionDelete(imagePath, scope);
+            } catch (_) {}
+          }
+          return false;
         }
       }
     }
 
-    return visionIndexed || !this.retiredHubs.has(cleanHub);
+    return this.isHubCurrent(cleanHub, epoch);
   }
 
   async searchImages(
@@ -718,6 +813,10 @@ export class LocalAiBridge {
     const normalized = normalizeVisualQuery(query);
     if (!cleanHub || !normalized || this.retiredHubs.has(cleanHub)) return [];
 
+    const epoch = this.hubEpoch(cleanHub);
+    await this.writeQueue;
+    if (!this.isHubCurrent(cleanHub, epoch)) return [];
+
     const scope = toAlphanumericVisionScope(cleanHub, cleanMgr);
     const manifestEntries = (this.manifestByHub.get(cleanHub) || []).slice();
     let visionHits: VisualVisionRawHit[] = [];
@@ -725,7 +824,7 @@ export class LocalAiBridge {
     if (this.isVisionSearchSupported()) {
       try {
         const ready = await this.ensureVisionReady();
-        if (ready && !this.retiredHubs.has(cleanHub)) {
+        if (ready && this.isHubCurrent(cleanHub, epoch)) {
           const topKey = Math.min(100, Math.max(1, Math.floor(limit)));
           const rawHits = await withTimeout(
             this.callVisionSearch(normalized, scope, topKey),
@@ -741,7 +840,7 @@ export class LocalAiBridge {
       }
     }
 
-    if (this.retiredHubs.has(cleanHub)) return [];
+    if (!this.isHubCurrent(cleanHub, epoch)) return [];
 
     return rankVisualSearchHits({
       query: normalized,
@@ -762,6 +861,7 @@ export class LocalAiBridge {
     const cleanHub = (hubId || '').trim();
     if (!cleanHub) return;
     this.retiredHubs.add(cleanHub);
+    this.hubPurgeEpochs.set(cleanHub, this.hubEpoch(cleanHub) + 1);
 
     let entriesToDelete: VisualIndexedImageEntry[] = [];
     await this.queueWork(async (): Promise<void> => {
@@ -770,25 +870,13 @@ export class LocalAiBridge {
       await this.persistHubManifest(cleanHub);
     });
 
-    if (entriesToDelete.length === 0 || !this.isVisionSearchSupported()) {
-      return;
-    }
-
-    const ready = await this.ensureVisionReady();
-    if (!ready) return;
-
-    for (let i = 0; i < entriesToDelete.length; i++) {
-      const entry = entriesToDelete[i];
-      if (!entry.imagePath || entry.imagePath.length > MAX_VISION_IMAGE_PATH_LEN || !entry.scope) continue;
-      try {
-        await this.callVisionDelete(entry.imagePath, entry.scope);
-      } catch (err) {
-        this.lastError = errorSummary(err as Object);
-      }
-    }
+    await this.deleteVisionEntries(entriesToDelete);
   }
 
   async release(): Promise<void> {
+    this.releaseEpoch += 1;
+    this.visionInitPending = undefined;
+    this.localChatInitPending = undefined;
     await this.writeQueue;
     if (this.visionInitialized && this.isVisionSearchSupported()) {
       try {

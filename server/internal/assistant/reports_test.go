@@ -334,7 +334,7 @@ func failingPosts(f *fakeHub, fails int) (posts func() []string, reportAttempts 
 func reportsState(s *Service) (n int, timer bool) {
 	s.reports.mu.Lock()
 	defer s.reports.mu.Unlock()
-	return len(s.reports.pending), s.reports.timer != nil
+	return len(s.reports.pending), s.reports.timer.Armed()
 }
 
 // reportBubble runs fn in a synctest bubble on a service like reportService's (a paired bot, execution steps on, reports

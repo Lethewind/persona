@@ -1,6 +1,6 @@
 {
   "name": "conversation_read",
-  "description": "Read messages (`id` from conversations_list or 8-char prefix; `turns` 2, max 10). If cut, page by `offset`.",
+  "description": "Read or search.",
   "input_schema": {
     "type": "object",
     "required": [
@@ -23,6 +23,15 @@
       },
       "include_tools": {
         "type": "boolean"
+      },
+      "include_segments": {
+        "type": "boolean"
+      },
+      "segment": {
+        "type": "string"
+      },
+      "query": {
+        "type": "string"
       },
       "max_bytes": {
         "type": "integer"

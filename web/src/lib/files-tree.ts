@@ -148,6 +148,35 @@ export function sameTreePath(a?: string, b?: string): boolean {
   return a === b || treePathKey(a) === treePathKey(b);
 }
 
+/** Every canonical ancestor-directory key of a canonical path key (the key itself is a normalized `/` path). */
+function ancestorKeysOfKey(key: string): string[] {
+  const parts = key.split("/").filter(Boolean);
+  if (parts.length <= 1) return [];
+  const absolute = key.startsWith("/");
+  const keys: string[] = [];
+  let cur = absolute ? "/" : "";
+  for (const part of parts.slice(0, -1)) {
+    cur = cur === "/" ? `/${part}` : `${cur}/${part}`;
+    keys.push(treePathKey(cur));
+  }
+  return keys;
+}
+
+/**
+ * Keep only rows reachable from files in `touched` (canonical path keys): touched file rows and the ancestor folders
+ * that contain them. Non-entry rows (loading/error/empty/more) are kept so folder state still renders. Pure/tested.
+ */
+export function pruneRowsToTouched(rows: readonly TreeRow[], touched: ReadonlySet<string>): TreeRow[] {
+  if (!touched.size) return [];
+  const keepDirs = new Set<string>();
+  for (const key of touched) for (const ancestor of ancestorKeysOfKey(key)) keepDirs.add(ancestor);
+  return rows.filter((r) => {
+    if (r.kind !== "entry") return true;
+    const key = treePathKey(r.path);
+    return r.entry.dir ? keepDirs.has(key) : touched.has(key);
+  });
+}
+
 /** `open` plus `more`, without repeats (matched by canonical tree path key), order kept. */
 export function withExpanded(open: string[], more: string[]): string[] {
   const keys = new Set(open.map(treePathKey));

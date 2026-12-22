@@ -1,0 +1,25 @@
+{
+  "map_prompt_sha256": "3ba03d0587973f367acad9a9c9633464a88dfb8f0b4f6921fb645e6445653443",
+  "map_prompt_bytes": 5046,
+  "offline_rules": [],
+  "model_rules": [
+    {
+      "id": "lr-cond-1",
+      "kind": "rule",
+      "scope": "project:ProjectAlpha",
+      "status": "active",
+      "text": "When modifying shared config files in ProjectAlpha, present a rollback plan first.",
+      "compact_text": "Present a rollback plan first.",
+      "exception": "Emergency security patches may apply first and report after."
+    },
+    {
+      "id": "lr-cond-2",
+      "kind": "rule",
+      "scope": "global",
+      "status": "active",
+      "text": "In the shared garden when a neighbor asks for seedlings, hand them over at the gate with labels rather than leaving them on the porch.",
+      "compact_text": "In the shared garden, hand seedlings over at the gate with labels (except \u003e2 kg…",
+      "exception": "Trays heavier than 2 kg may be left on the cart beside the shed."
+    }
+  ]
+}

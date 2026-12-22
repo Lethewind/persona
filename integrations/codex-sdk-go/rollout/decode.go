@@ -71,6 +71,20 @@ func decodePayload(ev *Event, raw json.RawMessage) error {
 			return err
 		}
 		ev.UsageRecord = &u
+	case TypeHistoryMutation:
+		var hm HistoryMutation
+		if err := json.Unmarshal(raw, &hm); err != nil {
+			return err
+		}
+		for i := range hm.DisplayCompletions {
+			if hm.DisplayCompletions[i].TurnID == "" {
+				hm.DisplayCompletions[i].TurnID = hm.TurnID
+			}
+			if hm.DisplayCompletions[i].Item != nil {
+				hydrateItem(hm.DisplayCompletions[i].Item)
+			}
+		}
+		ev.HistoryMutation = &hm
 	case TypeResponseItem:
 		var it Item
 		if err := json.Unmarshal(raw, &it); err != nil {
@@ -107,8 +121,8 @@ func decodePayload(ev *Event, raw json.RawMessage) error {
 	return nil
 }
 
-// hydrateItem fills convenience slices from shapes that carry structured
-// blocks (reasoning "summary" array) in addition to the legacy summary_text.
+// hydrateItem fills convenience slices and text fields from structured shapes
+// (reasoning "summary" arrays and tool output payloads).
 func hydrateItem(it *Item) {
 	if len(it.SummaryText) == 0 {
 		for _, s := range it.Summary {
@@ -116,6 +130,12 @@ func hydrateItem(it *Item) {
 				it.SummaryText = append(it.SummaryText, s.Text)
 			}
 		}
+	}
+	if it.Text == "" && len(it.Output) > 0 {
+		it.Text = extractOutputText(it.Output)
+	}
+	if !it.IsError && len(it.Output) > 0 && outputIndicatesError(it.Output) {
+		it.IsError = true
 	}
 }
 

@@ -111,6 +111,20 @@ function stopLoginForUpgrade(messageKey) {
   return clearPendingPairing();
 }
 
+function endChallengeWithError(messageKey) {
+  // Advance flowSeq synchronously so any in-flight poll or confirmation from
+  // this challenge cannot reopen confirmForm, overwrite the error, or re-poll.
+  flowSeq++;
+  stopPolling();
+  activeChallenge = null;
+  qrBox.hidden = true;
+  qrWebAuthBtn.hidden = true;
+  confirmForm.hidden = true;
+  qrStatus.textContent = "";
+  showQrError(msg(messageKey));
+  return clearPendingPairing();
+}
+
 function showView(name) {
   if (name !== "connected") {
     destinationPicker?.dispose();
@@ -362,21 +376,11 @@ async function pollOnce(seq) {
       return;
     }
     if (res.state === "denied") {
-      await clearPendingPairing();
-      qrBox.hidden = true;
-      qrWebAuthBtn.hidden = true;
-      confirmForm.hidden = true;
-      qrStatus.textContent = "";
-      showQrError(msg("popupQrDenied"));
+      await endChallengeWithError("popupQrDenied");
       return;
     }
     if (res.state === "voided") {
-      await clearPendingPairing();
-      qrBox.hidden = true;
-      qrWebAuthBtn.hidden = true;
-      confirmForm.hidden = true;
-      qrStatus.textContent = "";
-      showQrError(msg("popupQrVoided"));
+      await endChallengeWithError("popupQrVoided");
       return;
     }
     schedulePoll(seq);
@@ -384,12 +388,7 @@ async function pollOnce(seq) {
     if (seq !== flowSeq) return;
     if (err.upgradeMessageKey) return stopLoginForUpgrade(err.upgradeMessageKey);
     if (err instanceof HubRequestError && err.status === 410) {
-      await clearPendingPairing();
-      qrBox.hidden = true;
-      qrWebAuthBtn.hidden = true;
-      confirmForm.hidden = true;
-      qrStatus.textContent = "";
-      showQrError(msg("popupQrExpired"));
+      await endChallengeWithError("popupQrExpired");
       return;
     }
     // Transient network hiccup: keep polling until expiry or user cancels.
@@ -520,19 +519,11 @@ confirmForm.addEventListener("submit", async (e) => {
     confirmBtn.disabled = false;
     confirmBtn.textContent = msg("popupQrConfirm");
     if (err instanceof HubRequestError && err.state === "voided") {
-      stopPolling();
-      await clearPendingPairing();
-      confirmForm.hidden = true;
-      qrWebAuthBtn.hidden = true;
-      showQrError(msg("popupQrVoided"));
+      await endChallengeWithError("popupQrVoided");
       return;
     }
     if (err instanceof HubRequestError && err.status === 410) {
-      stopPolling();
-      await clearPendingPairing();
-      confirmForm.hidden = true;
-      qrWebAuthBtn.hidden = true;
-      showQrError(msg("popupQrExpired"));
+      await endChallengeWithError("popupQrExpired");
       return;
     }
     showQrError(err?.message || "Confirmation failed");
@@ -661,11 +652,13 @@ if (pickElementRetry) {
 }
 
 let urlRulesSaveTimer = null;
+let urlRulesSavedTimer = null;
 function flashUrlRulesSaved() {
   if (!urlRulesSaved) return;
   urlRulesSaved.hidden = false;
-  clearTimeout(urlRulesSaveTimer);
-  urlRulesSaveTimer = setTimeout(() => {
+  clearTimeout(urlRulesSavedTimer);
+  urlRulesSavedTimer = setTimeout(() => {
+    urlRulesSavedTimer = null;
     urlRulesSaved.hidden = true;
   }, 1400);
 }
@@ -679,6 +672,7 @@ urlRulesList.addEventListener("input", () => {
   renderRuleChips(urlRulesList.value);
   clearTimeout(urlRulesSaveTimer);
   urlRulesSaveTimer = setTimeout(async () => {
+    urlRulesSaveTimer = null;
     await saveUrlRules({ rulesText: urlRulesList.value });
     flashUrlRulesSaved();
   }, 350);

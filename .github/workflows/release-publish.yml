@@ -17,11 +17,15 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-publication-${{ github.event.workflow_run.head_sha || inputs.pr || github.sha }}
+  # Serialize manual retries with main publications across different merge commits.
+  group: release-publication-${{ (github.event_name == 'workflow_dispatch' || github.event.workflow_run.event == 'push') && 'stable' || github.run_id }}
   cancel-in-progress: false
 
 jobs:
   source:
+    permissions:
+      contents: read
+      pull-requests: read
     name: Check that the verified main merge is an administrator release PR
     # GitHub has no workflow-level `if`; skip the lookup itself for failed source workflows. Ordinary main pushes
     # intentionally produce a successful no-release run, so the source lookup below resolves to no publication jobs.
@@ -30,7 +34,6 @@ jobs:
     timeout-minutes: 10
     outputs:
       pr: ${{ steps.pr.outputs.number }}
-      title: ${{ steps.pr.outputs.title }}
     steps:
       - name: Resolve the source PR without requesting release signing approval
         id: pr
@@ -53,15 +56,12 @@ jobs:
               print('No unique administrator release PR for this verified main commit; not publishing')
               raise SystemExit(0)
           Path('release/merged-pr.json').write_text(json.dumps(candidates[0]))
-          pr=json.loads(Path('release/merged-pr.json').read_text())
-          Path('release/merged-pr.json').write_text(json.dumps(pr))
           PY
           else
             gh pr view "$PR_NUMBER" --repo "$REPOSITORY" --json number,title,state,isDraft,baseRefName,headRefOid,headRepository,author,mergedBy,mergeCommit > release/merged-pr.json
           fi
           if [[ -s release/merged-pr.json ]] && python3 -c 'import json; d=json.load(open("release/merged-pr.json")); assert d["title"].startswith("release:")' 2>/dev/null; then
             python3 -c 'import json; d=json.load(open("release/merged-pr.json")); print("number=%s"%d["number"])' >> "$GITHUB_OUTPUT"
-            python3 -c 'import json; d=json.load(open("release/merged-pr.json")); print("title=%s"%d["title"])' >> "$GITHUB_OUTPUT"
           fi
 
   authorize:
@@ -70,96 +70,53 @@ jobs:
     if: needs.source.outputs.pr != '' && (github.event_name == 'workflow_dispatch' || (
       github.event.workflow_run.conclusion == 'success' &&
       github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
       github.event.workflow_run.actor.login == 'chyroc')) &&
+      github.ref == 'refs/heads/main' &&
       github.actor == 'chyroc' &&
       github.triggering_actor == 'chyroc'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
-      contents: write
-      packages: write
+      contents: read
+      actions: read
+      checks: read
+      pull-requests: read
     environment: persona-release
     outputs:
       channel: ${{ steps.source.outputs.channel }}
       pr: ${{ needs.source.outputs.pr }}
-      title: ${{ needs.source.outputs.title }}
       version: ${{ steps.source.outputs.version }}
       commit: ${{ steps.source.outputs.commit }}
       merge_commit: ${{ steps.source.outputs.merge_commit }}
+      run_id: ${{ steps.source.outputs.run_id }}
+      plan_sha256: ${{ steps.source.outputs.plan_sha256 }}
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          ref: ${{ github.sha }}
           fetch-depth: 0
           filter: blob:none # Authorization verifies ancestry before tagging.
           persist-credentials: false
-      - name: Read the merged release PR metadata
-        id: pr
+      - name: Resolve the actual merge and its successful release-pr run
+        id: source
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPOSITORY: ${{ github.repository }}
-          PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr || 0 }}
-          HEAD_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+          PR_NUMBER: ${{ needs.source.outputs.pr }}
+          RUN_ID: ${{ github.event.workflow_run.id || 0 }}
         run: |
           set -euo pipefail
           mkdir -p release
-          if [[ "$PR_NUMBER" = 0 ]]; then
-            gh api "repos/$REPOSITORY/commits/$HEAD_SHA/pulls" > release/merged-pr-list.json
-            python3 - <<'PY'
-          import json,os
-          from pathlib import Path
-          commit=os.environ['HEAD_SHA']
-          candidates=[p for p in json.loads(Path('release/merged-pr-list.json').read_text()) if p.get('state')=='closed' and (p.get('merge_commit_sha') or p.get('mergeCommit',{}).get('oid'))==commit and p.get('title','').startswith('release:') and p.get('user',{}).get('login')=='chyroc']
-          if len(candidates)!=1:
-              raise SystemExit('No unique administrator release PR for this verified main commit; not publishing')
-          Path('release/merged-pr.json').write_text(json.dumps(candidates[0]))
-          pr=json.loads(Path('release/merged-pr.json').read_text())
-          pr['state']='MERGED'
-          pr['isDraft']=pr.get('draft',False)
-          pr['baseRefName']=pr.get('base',{}).get('ref','main')
-          pr['headRepository']={'nameWithOwner':pr.get('head',{}).get('repo',{}).get('full_name','')}
-          pr['author']=pr.get('user',{})
-          pr['mergedBy']=pr.get('merged_by',{})
-          pr['mergeCommit']={'oid':pr.get('merge_commit_sha')}
-          Path('release/merged-pr.json').write_text(json.dumps(pr))
-          PY
-          else
-            gh pr view "$PR_NUMBER" --repo "$REPOSITORY" --json state,isDraft,baseRefName,headRefOid,headRepository,author,mergedBy,mergeCommit,title > release/merged-pr.json
-          fi
-          printf 'number=%s\n' "$(python3 -c 'import json; print(json.load(open("release/merged-pr.json"))["number"])' 2>/dev/null || printf '%s' "$PR_NUMBER")" >> "$GITHUB_OUTPUT"
-      - name: Resolve the exact merged commit, pinned target and channel
-        id: source
+          gh pr view "$PR_NUMBER" --repo "$REPOSITORY" --json number,title,state,isDraft,baseRefName,headRefOid,headRepository,author,mergedBy,mergeCommit > release/merged-pr.json
+          python3 scripts/operations/release_merge_gate.py authorize --pr-json release/merged-pr.json --repository "$REPOSITORY" --run-id "$RUN_ID" >> "$GITHUB_OUTPUT"
+      - name: Verify current main retains this exact source
         env:
-          REPOSITORY: ${{ github.repository }}
-          PR_NUMBER: ${{ steps.pr.outputs.number || inputs.pr }}
-        run: |
-          set -euo pipefail
-          MERGE_COMMIT="$(python3 -c 'import json; print(json.load(open("release/merged-pr.json"))["mergeCommit"]["oid"])')"
-          TITLE="$(python3 -c 'import json; print(json.load(open("release/merged-pr.json"))["title"])')"
-          case "$MERGE_COMMIT" in (*[!0-9a-f]*|'') exit 1;; esac
-          title="$TITLE"
-          if [[ "$title" == *-beta.* ]]; then channel=beta; else channel=release; fi
-          version="$(python3 -c 'import json,os,re; title=os.environ["TITLE"]; print(re.fullmatch(r"release: v?([0-9]+\.[0-9]+\.[0-9]+(?:-beta\.[0-9]+)?)",title).group(1))' )"
-          TARGET_COMMIT="$(python3 scripts/operations/release_pr.py --repository "$REPOSITORY" --channel "$channel" resolve-target --dir .github/release-prs --version "$version" --merge-commit "$MERGE_COMMIT")"
-          {
-            printf 'channel=%s\n' "$channel"
-            printf 'version=%s\n' "$version"
-            printf 'commit=%s\n' "$TARGET_COMMIT"
-            printf 'merge_commit=%s\n' "$MERGE_COMMIT"
-          } >> "$GITHUB_OUTPUT"
-      - name: Verify the merged PR and current main retain this exact source
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          REPOSITORY: ${{ github.repository }}
-          PR_NUMBER: ${{ steps.pr.outputs.number || inputs.pr }}
-          CHANNEL: ${{ steps.source.outputs.channel }}
           COMMIT: ${{ steps.source.outputs.commit }}
           MERGE_COMMIT: ${{ steps.source.outputs.merge_commit }}
-          ACTOR: ${{ github.event.workflow_run.actor.login || github.actor }}
         run: |
           set -euo pipefail
-          version="$(python3 scripts/operations/release_pr.py --repository "$REPOSITORY" --channel "$CHANNEL" verify-merged-pr --pr-json release/merged-pr.json --commit "$MERGE_COMMIT" --actor "$ACTOR")"
-          test "$version" = "${{ steps.source.outputs.version }}"
           # Ordinary PRs may merge during the exact-source post-merge build. Keep this verified pinned source as the tag
           # source, and require both the merged release PR commit and its pinned target to be retained by main.
           git fetch --no-tags origin main
@@ -169,18 +126,21 @@ jobs:
       - name: Download the release PR's exact verified artifacts
         uses: actions/download-artifact@v4
         with:
-          name: release-pr-verified-${{ steps.pr.outputs.number || inputs.pr }}-${{ steps.source.outputs.commit }}
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.source.outputs.run_id }}
+          name: release-pr-verified-${{ needs.source.outputs.pr }}-${{ steps.source.outputs.merge_commit }}
           path: release
       - name: Verify plan identity and exact artifact bytes
         env:
+          PLAN_SHA: ${{ steps.source.outputs.plan_sha256 }}
           REPOSITORY: ${{ github.repository }}
           CHANNEL: ${{ steps.source.outputs.channel }}
           COMMIT: ${{ steps.source.outputs.commit }}
           MERGE_COMMIT: ${{ steps.source.outputs.merge_commit }}
-          PR_NUMBER: ${{ steps.pr.outputs.number || inputs.pr }}
+          PR_NUMBER: ${{ needs.source.outputs.pr }}
         run: |
           set -euo pipefail
-          python3 scripts/operations/release_pr.py --repository "$REPOSITORY" --channel "$CHANNEL" verify-artifacts --plan release/plan.json --commit "$COMMIT" --merge-commit "$MERGE_COMMIT"
+          python3 scripts/operations/release_pr.py --repository "$REPOSITORY" --channel "$CHANNEL" verify-artifacts --plan release/plan.json --commit "$COMMIT" --merge-commit "$MERGE_COMMIT" --plan-sha256 "$PLAN_SHA"
           python3 - <<'PY'
           import json,os
           from pathlib import Path
@@ -199,40 +159,11 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.RELEASE_PR_TOKEN }}
           REPOSITORY: ${{ github.repository }}
-          TAG: v${{ steps.source.outputs.version }}
-          COMMIT: ${{ steps.source.outputs.commit }}
+          CHANNEL: ${{ steps.source.outputs.channel }}
         run: |
           set -euo pipefail
           test -n "$GH_TOKEN" || { echo 'persona-release is missing RELEASE_PR_TOKEN; refusing an unauthorized tag actor' >&2; exit 1; }
-          existing="$(git ls-remote --tags "https://github.com/$REPOSITORY.git" "refs/tags/$TAG" "refs/tags/$TAG^{}")"
-          if [[ -n "$existing" ]]; then
-            printf '%s\n' "$existing" | grep -F "$COMMIT" >/dev/null || {
-              echo "$TAG already identifies another source; refusing to move or replace it" >&2
-              exit 1
-            }
-          else
-            git tag -a "$TAG" -m "Persona $TAG" "$COMMIT"
-            git -c http.https://github.com/.extraheader="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)" push "https://github.com/$REPOSITORY.git" "refs/tags/$TAG"
-          fi
-          test "$(git rev-parse "$TAG^{commit}")" = "$COMMIT"
-      - name: Mark the Release as owned by this verified release PR
-        env:
-          GH_TOKEN: ${{ secrets.RELEASE_PR_TOKEN }}
-          REPOSITORY: ${{ github.repository }}
-          TAG: v${{ steps.source.outputs.version }}
-          PR_NUMBER: ${{ steps.pr.outputs.number }}
-        run: |
-          set -euo pipefail
-          for attempt in $(seq 1 90); do
-            if body="$(gh release view "$TAG" --repo "$REPOSITORY" --json body --jq .body 2>/dev/null)"; then
-              if [[ "$body" != release-pr:* ]]; then
-                gh release edit "$TAG" --repo "$REPOSITORY" --notes "release-pr: $PR_NUMBER"
-              fi
-              exit 0
-            fi
-            test "$attempt" -lt 90 || { echo 'Release was not created by the tag workflow in time' >&2; exit 1; }
-            sleep 20
-          done
+          python3 scripts/operations/release_pr.py --repository "$REPOSITORY" --channel "$CHANNEL" tag --plan release/plan.json
 
   darwin-sign-gate:
     name: Darwin CLI signing gate
@@ -281,28 +212,34 @@ jobs:
     if: needs.darwin-sign-gate.outputs.enabled == 'true'
     runs-on: macos-latest
     timeout-minutes: 90
+    outputs:
+      plan_sha256: ${{ steps.rebuild.outputs.plan_sha256 }}
     environment: persona-desktop-release
     permissions:
       contents: read
+      actions: read
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.authorize.outputs.commit }}
+          ref: ${{ needs.authorize.outputs.merge_commit }}
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
-          name: release-pr-verified-${{ needs.authorize.outputs.pr || inputs.pr }}-${{ needs.authorize.outputs.commit }}
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.authorize.outputs.run_id }}
+          name: release-pr-verified-${{ needs.authorize.outputs.pr }}-${{ needs.authorize.outputs.merge_commit }}
           path: release
       - name: Verify pre-sign release plan and artifacts
         env:
+          PLAN_SHA: ${{ needs.authorize.outputs.plan_sha256 }}
           REPOSITORY: ${{ github.repository }}
           CHANNEL: ${{ needs.authorize.outputs.channel }}
           COMMIT: ${{ needs.authorize.outputs.commit }}
           MERGE_COMMIT: ${{ needs.authorize.outputs.merge_commit }}
         run: |
           set -euo pipefail
-          python3 scripts/operations/release_pr.py --repository "$REPOSITORY" --channel "$CHANNEL" verify-artifacts --plan release/plan.json --commit "$COMMIT" --merge-commit "$MERGE_COMMIT"
+          python3 scripts/operations/release_pr.py --repository "$REPOSITORY" --channel "$CHANNEL" verify-artifacts --plan release/plan.json --commit "$COMMIT" --merge-commit "$MERGE_COMMIT" --plan-sha256 "$PLAN_SHA"
       - name: Install the existing signing certificate
         env:
           MAC_CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
@@ -361,6 +298,7 @@ jobs:
         if: always()
         run: rm -f "${RUNNER_TEMP}/persona-cli-release.keychain" "${RUNNER_TEMP}/persona-cli-signing-identity"
       - name: Rebuild manifest, verify, and rebind release plan
+        id: rebuild
         env:
           REPOSITORY: ${{ github.repository }}
           VERSION: ${{ needs.authorize.outputs.version }}
@@ -373,17 +311,16 @@ jobs:
           host="$staging/personad-darwin-$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')"
           build="$(python3 -c 'import json; print(json.load(open("release/plan.json"))["build"])')"
           (cd release/downloads && shasum -a 256 -- *.gz > SHA256SUMS)
-          "$host" release manifest --dir release/downloads --version "$VERSION" --build "$build" --commit "$COMMIT" --channel "$CHANNEL" --out release/downloads/latest.json
-          "$host" release verify --dir release/downloads --manifest release/downloads/latest.json
+          notes="$(python3 -c 'import json; print(json.load(open("release/plan.json"))["changelog"])')"
+          "$host" release manifest --plan release/plan.json --notes "$notes" --dir release/downloads --version "$VERSION" --build "$build" --commit "$COMMIT" --channel "$CHANNEL" --out release/downloads/latest.json
+          "$host" release verify --plan release/plan.json --dir release/downloads --manifest release/downloads/latest.json
           python3 scripts/operations/release_pr.py --repository "$REPOSITORY" --channel "$CHANNEL" rebind-signed-darwin --plan release/plan.json --downloads release/downloads --commit "$COMMIT" --merge-commit "$MERGE_COMMIT"
+          echo "plan_sha256=$(shasum -a 256 release/plan.json | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
           rm -rf "$staging"
       - uses: actions/upload-artifact@v4
         with:
-          name: release-pr-signed-${{ needs.authorize.outputs.pr || inputs.pr }}-${{ needs.authorize.outputs.commit }}
-          path: |
-            release/plan.json
-            release/store-verified.json
-            release/downloads/
+          name: release-pr-signed-${{ needs.authorize.outputs.pr }}-${{ needs.authorize.outputs.merge_commit }}
+          path: release/
           if-no-files-found: error
           retention-days: 7
 
@@ -392,26 +329,30 @@ jobs:
     needs: [source, authorize, darwin-sign-gate, darwin-sign]
     if: ${{ !cancelled() && needs.authorize.result == 'success' && needs.darwin-sign-gate.result == 'success' && (needs.darwin-sign.result == 'success' || (needs.darwin-sign.result == 'skipped' && needs.darwin-sign-gate.outputs.enabled == 'false')) }}
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 240
     permissions:
       contents: write
+      actions: read
+      packages: write
     environment: persona-release
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.authorize.outputs.commit }}
+          ref: ${{ needs.authorize.outputs.merge_commit }}
           persist-credentials: false
       - name: Download signed release PR artifacts
         if: needs.darwin-sign-gate.outputs.enabled == 'true'
         uses: actions/download-artifact@v4
         with:
-          name: release-pr-signed-${{ needs.authorize.outputs.pr || inputs.pr }}-${{ needs.authorize.outputs.commit }}
+          name: release-pr-signed-${{ needs.authorize.outputs.pr }}-${{ needs.authorize.outputs.merge_commit }}
           path: release
       - name: Download verified release PR artifacts
         if: needs.darwin-sign-gate.outputs.enabled != 'true'
         uses: actions/download-artifact@v4
         with:
-          name: release-pr-verified-${{ needs.authorize.outputs.pr || inputs.pr }}-${{ needs.authorize.outputs.commit }}
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.authorize.outputs.run_id }}
+          name: release-pr-verified-${{ needs.authorize.outputs.pr }}-${{ needs.authorize.outputs.merge_commit }}
           path: release
       - name: Wait for the tag-triggered container and Release workflow
         env:
@@ -421,15 +362,20 @@ jobs:
           COMMIT: ${{ needs.authorize.outputs.commit }}
         run: |
           set -euo pipefail
-          for attempt in $(seq 1 90); do
-            status="$(gh run list --repo "$REPOSITORY" --workflow release.yml --event push --branch "$TAG" --limit 1 --json status,conclusion,headSha --jq '.[0] | [.status,.conclusion,.headSha] | @tsv')"
-            read -r state conclusion sha <<< "$status"
+          for attempt in $(seq 1 540); do
+            status="$(gh run list --repo "$REPOSITORY" --workflow release.yml --event push --branch "$TAG" --limit 1 --json status,conclusion,headSha --jq '.[0] // empty | [.status,.conclusion,.headSha] | join("|")')"
+            if [[ -z "$status" ]]; then
+              test "$attempt" -lt 540
+              sleep 20
+              continue
+            fi
+            IFS='|' read -r state conclusion sha <<< "$status"
             test "$sha" = "$COMMIT"
             if [[ "$state" = completed ]]; then
               test "$conclusion" = success
               break
             fi
-            test "$attempt" -lt 90 || { echo 'tag release workflow did not finish in time' >&2; exit 1; }
+            test "$attempt" -lt 540 || { echo 'tag release workflow did not finish in time' >&2; exit 1; }
             sleep 20
           done
       - name: Verify the Release, tag source and manifest before any upload
@@ -440,18 +386,20 @@ jobs:
           COMMIT: ${{ needs.authorize.outputs.commit }}
           MERGE_COMMIT: ${{ needs.authorize.outputs.merge_commit }}
           CHANNEL: ${{ needs.authorize.outputs.channel }}
+          PLAN_SHA: ${{ needs.darwin-sign.outputs.plan_sha256 || needs.authorize.outputs.plan_sha256 }}
           DARWIN_SIGN_ENABLED: ${{ needs.darwin-sign-gate.outputs.enabled }}
           PYTHONPATH: scripts/operations
         run: |
           set -euo pipefail
-          python3 scripts/operations/release_pr.py --repository "$REPOSITORY" --channel "$CHANNEL" verify-artifacts --plan release/plan.json --commit "$COMMIT" --merge-commit "$MERGE_COMMIT"
-          gh release view "$TAG" --repo "$REPOSITORY" --json tagName,isDraft,isPrerelease,targetCommitish > release/release.json
+          python3 scripts/operations/release_pr.py --repository "$REPOSITORY" --channel "$CHANNEL" verify-artifacts --plan release/plan.json --commit "$COMMIT" --merge-commit "$MERGE_COMMIT" --plan-sha256 "$PLAN_SHA"
+          gh release view "$TAG" --repo "$REPOSITORY" --json tagName,isDraft,isPrerelease,body > release/release.json
           python3 - <<'PY'
-          import hashlib,json,os,subprocess
+          import hashlib,json,os
           from pathlib import Path
           release=json.loads(Path('release/release.json').read_text())
           assert release['tagName']==os.environ['TAG'] and not release['isDraft']
-          assert release['targetCommitish']==os.environ['COMMIT']
+          import release_pr
+          assert release_pr.tag_commit(os.environ['REPOSITORY'],os.environ['TAG'])==os.environ['COMMIT']
           assert release['isPrerelease']==(os.environ['TAG'].find('-beta.')>=0)
           manifest=json.loads(Path('release/downloads/latest.json').read_text())
           assert manifest['version']==os.environ['TAG'][1:]
@@ -459,6 +407,7 @@ jobs:
           plan=json.loads(Path('release/plan.json').read_text())
           if os.environ.get('DARWIN_SIGN_ENABLED') == 'true':
               assert plan.get('darwin_cli_signed') is True
+          release_pr.release_body(release['body'],manifest.get('notes',''),plan['pr'])
           assert manifest['build']==plan['build']
           assert manifest.get('channel','release')==plan['channel']
           by_name={item['name']:item['sha256'] for item in plan['artifacts']}
@@ -546,13 +495,24 @@ jobs:
             cmp "$path" "release/independent/$name"
             printf 'independent_download_verified %s %s\n' "$name" "$(shasum -a 256 "release/independent/$name" | awk '{print $1}')"
           done
+      - name: Publish the verified notes and read back the immutable manifest and PR ownership
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPOSITORY: ${{ github.repository }}
+          CHANNEL: ${{ needs.authorize.outputs.channel }}
+        run: python3 scripts/operations/release_pr.py --repository "$REPOSITORY" --channel "$CHANNEL" finalize-body --plan release/plan.json
       - name: Advance only the verified stable Latest pointer
         if: needs.authorize.outputs.channel == 'release'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPOSITORY: ${{ github.repository }}
           TAG: v${{ needs.authorize.outputs.version }}
-        run: python3 scripts/operations/stable_release.py --repository "$REPOSITORY" --tag "$TAG" --manifest release/downloads/latest.json
+        run: |
+          set -euo pipefail
+          python3 scripts/operations/stable_release.py --repository "$REPOSITORY" --tag "$TAG" --manifest release/downloads/latest.json --plan release/plan.json
+          image="ghcr.io/$(printf '%s' "$REPOSITORY" | tr '[:upper:]' '[:lower:]')"
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker buildx imagetools create --tag "$image:latest" "$image:${TAG#v}"
       - name: Advance only the authenticated beta pointer
         if: needs.authorize.outputs.channel == 'beta'
         env:

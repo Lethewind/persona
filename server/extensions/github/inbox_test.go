@@ -2,6 +2,9 @@ package github
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
+	"strings"
 	"testing"
 	"time"
 )
@@ -47,6 +50,73 @@ func TestApplyNotificationsPrunesExpiredCIState(t *testing.T) {
 	}
 	if _, ok := inbox.ci[freshThread]; !ok {
 		t.Errorf("fresh CI thread removed from st.ci")
+	}
+}
+
+func TestFollowUpCISkipsConcurrentlyPrunedOrCompletedItems(t *testing.T) {
+	var inbox Inbox
+	now := time.Now().UTC()
+	threadA := CIThread("example-org/example-repo", "a-branch")
+	threadB := CIThread("example-org/example-repo", "b-branch")
+	threadC := CIThread("example-org/example-repo", "c-branch")
+
+	inbox.mu.Lock()
+	inbox.things = map[string]*InboxThing{
+		threadA: {Thread: threadA, At: now.Add(-time.Hour)},
+		threadB: {Thread: threadB, At: now.Add(-ForgetAfter - time.Hour)},
+		threadC: {Thread: threadC, At: now.Add(-time.Hour)},
+	}
+	inbox.marks = map[string]*readMark{
+		threadA: {notified: now.Add(-time.Hour)},
+		threadB: {notified: now.Add(-ForgetAfter - time.Hour)},
+		threadC: {notified: now.Add(-time.Hour)},
+	}
+	inbox.ci = map[string]*ciMeta{
+		threadA: {repo: "example-org/example-repo", branch: "a-branch"},
+		threadB: {repo: "example-org/example-repo", branch: "b-branch"},
+		threadC: {repo: "example-org/example-repo", branch: "c-branch"},
+	}
+	inbox.mu.Unlock()
+
+	var p *Poller
+	var pruned bool
+	req := func(ctx context.Context, method, path string, _ http.Header, out any) (int, http.Header, error) {
+		if strings.Contains(path, "b-branch") || strings.Contains(path, "c-branch") {
+			t.Fatalf("unexpected follow-up request for pruned/completed branch: %s %s", method, path)
+		}
+		if !pruned {
+			pruned = true
+			// Concurrently prune expired threadB and mark threadC done under the same epoch.
+			p.ApplyNotifications(ctx, nil, true, now)
+			inbox.mu.Lock()
+			if tc := inbox.things[threadC]; tc != nil {
+				tc.Done = "read"
+			}
+			inbox.mu.Unlock()
+		}
+		if strings.Contains(path, "/actions/runs") {
+			raw := `{"workflow_runs":[{"name":"ci","status":"completed","conclusion":"success","updated_at":"` + now.Format(time.RFC3339) + `"}]}`
+			return http.StatusOK, nil, json.Unmarshal([]byte(raw), out)
+		}
+		t.Fatalf("unexpected request: %s %s", method, path)
+		return http.StatusNotFound, nil, nil
+	}
+	p = inbox.Poller(req, Rules{}, InboxIO{
+		Account:   func(context.Context) string { return "me" },
+		RatesLow:  func() bool { return false },
+		CIRecheck: time.Minute,
+	})
+
+	if !p.FollowUpCI(context.Background()) {
+		t.Fatal("expected FollowUpCI to mark a-branch done")
+	}
+	inbox.mu.Lock()
+	defer inbox.mu.Unlock()
+	if got := inbox.things[threadA]; got == nil || got.Done != "read" {
+		t.Fatalf("threadA = %+v, want Done=read", got)
+	}
+	if _, ok := inbox.ci[threadB]; ok {
+		t.Fatal("threadB should remain pruned from st.ci")
 	}
 }
 

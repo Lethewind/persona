@@ -1,0 +1,9 @@
+{
+  "invalid_input": "To start a task, provide its first instruction in an owner-owned conversation.",
+  "missing_execution": "The task could not obtain a conversation identity. Retry this task.",
+  "different_binding": "This task already has a different conversation. Continue in that conversation.",
+  "ambiguous_binding": "This conversation is linked to more than one task. Open the task to continue.",
+  "full_role_required": "Only the owner can create an independent task conversation.",
+  "start_location": "Task {task} could not start in conversation {session}",
+  "resume_location": "Task {task} was created in conversation {session}, but its first delivery could not be confirmed. Open this task or reply to its original request to continue."
+}

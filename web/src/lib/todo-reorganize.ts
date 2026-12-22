@@ -1,10 +1,8 @@
-import { api } from "./api";
 import { directionTitle, leaderDirections, type DirectionTree } from "./direction-tree";
-import { currentHeaders } from "./manager-choice";
 import type { Todo } from "./todos";
 import type { Session } from "./types";
 
-/** Maximum number of to-do IDs accepted by POST /api/v1/todos/reorganize. */
+/** Maximum number of task ids accepted by one reorganize request. */
 export const MAX_REORGANIZE_IDS = 100;
 
 /**
@@ -35,7 +33,8 @@ export interface ReorganizeDraft {
   activeDirectionIds?: ReadonlySet<string>;
 }
 
-/** Wire request body for `POST /api/v1/todos/reorganize` (#14704). */
+/** Wire request body for a task reorganize call (#14704). The HTTP transport is owned by the
+ *  workspace module client; this headless core file keeps only the pure payload rules. */
 export interface TodoReorganizeRequest {
   ids: string[];
   part_of?: string;
@@ -44,9 +43,21 @@ export interface TodoReorganizeRequest {
   transfer_supervision: boolean;
 }
 
-/** Wire response body for `POST /api/v1/todos/reorganize` (#14704). */
+/**
+ * One reorganized row's narrowed receipt: only these four fields are consumed by the UI, so callers must not read the
+ * rest of a full task from it. The reorganize reply happens to carry full task rows, but this type is
+ * the narrowed common contract the UI consumes.
+ */
+export interface ReorganizedTaskSummary {
+  id: string;
+  title: string;
+  part_of: string;
+  direction_id: string;
+}
+
+/** Wire response body for a reorganize call. */
 export interface TodoReorganizeResponse {
-  updated: Todo[];
+  updated: ReorganizedTaskSummary[];
   transferred_ids?: string[];
 }
 
@@ -65,7 +76,7 @@ export function canTransferSupervision(
 }
 
 /**
- * Builds a validated `POST /api/v1/todos/reorganize` payload from the UI draft.
+ * Builds a validated reorganize payload from the UI draft.
  * Returns `null` if no valid IDs are selected, too many IDs are selected, neither
  * `part_of` nor `direction_id` is being changed, or a `set` target has an empty ID.
  */
@@ -166,15 +177,4 @@ export function reorganizeDirectionOptions(
   }
 
   return out;
-}
-
-/**
- * Calls `POST /api/v1/todos/reorganize` with multi-manager headers.
- */
-export async function reorganizeTodos(req: TodoReorganizeRequest): Promise<TodoReorganizeResponse> {
-  return api<TodoReorganizeResponse>("/todos/reorganize", {
-    method: "POST",
-    headers: currentHeaders(),
-    json: req,
-  });
 }

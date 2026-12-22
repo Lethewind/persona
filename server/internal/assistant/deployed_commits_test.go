@@ -159,7 +159,7 @@ func TestCloseoutReportsLocalDeploymentAndUpstreamMergeIndependently(t *testing.
 			if forge.calls != 1 || forge.compareCalls != 0 || !s.deploy.githubDown.IsZero() {
 				t.Fatalf("the closeout only needs the PR merge read: %d PR reads, %d compares, pause %v", forge.calls, forge.compareCalls, s.deploy.githubDown)
 			}
-			if err := s.verifyDeliveryPR(t.Context(), "task", pr, deliveryGateLive, ""); (err == nil) != (tc.merged == proto.CloseoutYes) {
+			if err := s.verifyDeliveryPR(t.Context(), "task", pr, deliveryGateLive, "", false); (err == nil) != (tc.merged == proto.CloseoutYes) {
 				t.Fatalf("live acceptance with upstream merge %q: %v", tc.merged, err)
 			}
 			line := prompts.RenderSupervise(prompts.Supervise{Entries: []prompts.SuperviseEntry{{Closeout: &prompts.SuperviseCloseout{

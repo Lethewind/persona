@@ -112,18 +112,54 @@ func (e *engine) photoAdd(id string, u PhotoUpload, queue bool, now time.Time) (
 	case len(b.Photos) >= MaxPhotos:
 		return Photo{}, false, ErrPhotosFull
 	}
-	p := storedPhoto{N: b.Next, ID: u.ID, At: photoAt(r, u.At, now), Mime: u.Mime, Width: u.Width, Height: u.Height,
-		Text: strings.TrimSpace(u.Text), Caption: strings.TrimSpace(u.Caption), Queued: queue,
-		AddedAt: now.UTC().Truncate(time.Second), Digest: u.Digest}
-	b.Photos = append(b.Photos, p)
-	b.Next++
-	b.Rev++
 	zone := st.Zone()
+	var (
+		p       storedPhoto
+		created bool
+	)
 	st.recFilesMu.Lock()
-	err = st.putPhotoLocked(id, p, u.Data, &b, r.StartedAt, zone)
+	err = func() error {
+		if !st.photosHereLocked(id) {
+			return ErrNotFound
+		}
+		// Apply the addition to a book read under the write lock, not the pre-lock
+		// snapshot above: a concurrent CAS UpdateBook must not be overwritten or
+		// collide on photo number N.
+		cur, err := st.readPhotosBookLocked(id)
+		if err != nil {
+			return err
+		}
+		if i := slices.IndexFunc(cur.Photos, func(existing storedPhoto) bool { return existing.ID == u.ID }); i >= 0 {
+			if cur.Photos[i].Digest != u.Digest {
+				return ErrOpIDReused
+			}
+			p = cur.Photos[i]
+			return nil
+		}
+		switch {
+		case slices.ContainsFunc(cur.Deleted, func(d PhotoRef) bool { return d.ID == u.ID }):
+			return ErrPhotoDeleted
+		case len(cur.Photos) >= MaxPhotos:
+			return ErrPhotosFull
+		}
+		p = storedPhoto{N: cur.Next, ID: u.ID, At: photoAt(r, u.At, now), Mime: u.Mime, Width: u.Width, Height: u.Height,
+			Text: strings.TrimSpace(u.Text), Caption: strings.TrimSpace(u.Caption), Queued: queue,
+			AddedAt: now.UTC().Truncate(time.Second), Digest: u.Digest}
+		cur.Photos = append(cur.Photos, p)
+		cur.Next++
+		cur.Rev++
+		if err := st.putPhotoLocked(id, p, u.Data, &cur, r.StartedAt, zone); err != nil {
+			return err
+		}
+		created = true
+		return nil
+	}()
 	st.recFilesMu.Unlock()
 	if err != nil {
 		return Photo{}, false, err
+	}
+	if !created {
+		return p.Photo(st.citedPhotos(id)), false, nil
 	}
 	if err := e.photosRemakeMinutes(r); err != nil {
 		e.logf("recording %s: minutes after a photo: %v", id, err)
@@ -455,7 +491,15 @@ func (e *engine) photoUpdateLocked(id string, fn func(b *photoBook, r *Recording
 	if st.ReadOnly() {
 		return false, ErrReadOnly
 	}
-	b, err := st.readPhotos(id)
+	zone := st.Zone()
+	st.recFilesMu.Lock()
+	defer st.recFilesMu.Unlock()
+	if !st.photosHereLocked(id) {
+		return false, ErrNotFound
+	}
+	// Hold the files write lock across the read-modify-write so a concurrent
+	// KBDoc.UpdateBook commit cannot be overwritten by a pre-lock snapshot.
+	b, err := st.readPhotosBookLocked(id)
 	if err != nil {
 		return false, err
 	}
@@ -465,12 +509,6 @@ func (e *engine) photoUpdateLocked(id string, fn func(b *photoBook, r *Recording
 	}
 	if rev {
 		b.Rev++
-	}
-	zone := st.Zone()
-	st.recFilesMu.Lock()
-	defer st.recFilesMu.Unlock()
-	if !st.photosHereLocked(id) {
-		return false, ErrNotFound
 	}
 	return rev, st.putPhotosLocked(id, &b, r.StartedAt, zone)
 }

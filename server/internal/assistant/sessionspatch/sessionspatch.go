@@ -21,12 +21,16 @@ import (
 // History keeps each machine's last list as seen by the hub, with one encoding buffer shared by all machines.
 // Its zero value is ready to use. The caller serializes access through delivery.
 type History struct {
-	sent map[string]sentList
-	enc  bytes.Buffer
+	sent     map[string]sentList
+	archived map[string]archivedSent
+	sources  map[string]source
+	enc      bytes.Buffer
 }
 
 // Reset forgets all the lists on a new connection and retains the encoding buffer.
-func (h *History) Reset() { h.sent = nil }
+func (h *History) Reset() {
+	h.sent, h.sources, h.archived = nil, nil, nil
+}
 
 // Forget drops one machine's list so the next publication starts with a whole list.
 func (h *History) Forget(machine string) { delete(h.sent, machine) }

@@ -61,7 +61,10 @@ class FeatureChannelsMock(unittest.TestCase):
     def test_the_channel_turns_on_its_stages(self):
         self.assertEqual(fc.fields()["feature_channel"], "stable")
         self.assertEqual(decided("verify_drawer"), {"id": "verify_drawer", "stage": "beta", "effective": False, "source": "channel", "cost": "none"})
-        self.assertTrue(decided("terminal_webgl")["effective"])
+        fc.STATE["stages"]["graph_narrow"] = "stable"  # no registered feature is stable now (#36568)
+        self.assertTrue(decided("graph_narrow")["effective"])
+        fc.STATE["stages"].clear()
+        self.assertNotIn("terminal_webgl", [f["id"] for f in fc.fields()["features"]])
         self.assertIn("verify_drawer", fc.fields()["feature_channel_changes"]["beta"]["on"])
         self.assertIn("visual_answers_lane2b", fc.fields()["feature_channel_changes"]["dev"]["on"])
         self.assertEqual(decided("timeline_highlights")["cost"], "model")

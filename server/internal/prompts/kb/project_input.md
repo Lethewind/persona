@@ -1,4 +1,5 @@
-{{if eq .Language "English"}}Project: {{.Name}} ({{.Kind}})
+{{if eq .Language "English"}}Project: {{.Name}} ({{.Kind}}){{with .Goal}}
+Goal: {{.}}{{end}}
 Aliases:{{with .Aliases}} {{join . "、"}}{{end}}
 Existing tags:{{with .Tags}} {{join . "、"}}{{end}}
 
@@ -30,7 +31,8 @@ Existing tags:{{with .Tags}} {{join . "、"}}{{end}}
 {{range .}}
 - {{.At}} · {{.Author}} · Comments {{.Comments}}{{with .Note}} · {{.}}{{end}}
   {{.Text}}
-{{end}}{{end}}{{else if eq .Language "日本語"}}プロジェクト：{{.Name}}（{{.Kind}}）
+{{end}}{{end}}{{else if eq .Language "日本語"}}プロジェクト：{{.Name}}（{{.Kind}}）{{with .Goal}}
+目標：{{.}}{{end}}
 別名：{{join .Aliases "、"}}
 既存のタグ：{{join .Tags "、"}}
 
@@ -62,7 +64,8 @@ Existing tags:{{with .Tags}} {{join . "、"}}{{end}}
 {{range .}}
 - {{.At}} · {{.Author}} · コメント {{.Comments}}{{with .Note}} · {{.}}{{end}}
   {{.Text}}
-{{end}}{{end}}{{else}}项目：{{.Name}}（{{.Kind}}）
+{{end}}{{end}}{{else}}项目：{{.Name}}（{{.Kind}}）{{with .Goal}}
+目标：{{.}}{{end}}
 别称：{{join .Aliases "、"}}
 已有标签：{{join .Tags "、"}}
 

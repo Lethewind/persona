@@ -15,6 +15,8 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/herdr"
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/node/nodekit"
+	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
@@ -45,33 +47,14 @@ import (
 // terminals until the user closes them, as before #10111.
 const agentTerminalGraceEnv = "PERSONA_AGENT_TERMINAL_GRACE"
 
-// defaultAgentTerminalGrace is the grace period when agentTerminalGraceEnv is not set.
-const defaultAgentTerminalGrace = 30 * time.Minute
-
 // agentTerminalGrace is the grace period: 0 when finished terminals are kept. A var for tests.
 var agentTerminalGrace = func() time.Duration {
 	v := strings.TrimSpace(os.Getenv(agentTerminalGraceEnv))
-	switch strings.ToLower(v) {
-	case "":
-		return defaultAgentTerminalGrace
-	case "0", "off", "false", "never", "no":
-		return 0
-	}
-	d, err := time.ParseDuration(v)
-	if err != nil || d < 0 {
-		log.Printf("%s=%q is not a duration: using %s", agentTerminalGraceEnv, v, defaultAgentTerminalGrace)
-		return defaultAgentTerminalGrace
+	d, err := nodekit.TerminalGrace(v)
+	if err != nil {
+		log.Printf("%s=%q is not a duration: using %s", agentTerminalGraceEnv, v, d)
 	}
 	return d
-}
-
-// finishedCloseTick is how often the node looks; a short grace period is looked at four times within it.
-func finishedCloseTick(grace time.Duration) time.Duration {
-	tick := time.Minute
-	if q := grace / 4; q < tick {
-		tick = max(q, 5*time.Second)
-	}
-	return tick
 }
 
 // finishedClock is when a finished Agent's terminal was first seen at rest with the screen it still shows.
@@ -121,7 +104,7 @@ func (n *Node) closeFinishedLoop(ctx context.Context) {
 	if grace <= 0 || n.sessionScope != nil {
 		return
 	}
-	t := time.NewTicker(finishedCloseTick(grace))
+	t := time.NewTicker(nodekit.FinishedCloseTick(grace))
 	defer t.Stop()
 	for {
 		select {
@@ -372,27 +355,6 @@ func (n *Node) worktreeShellLocked(p host.Agent, marks bool, inUse map[string]bo
 	return n.agentRoots[p.PaneID]
 }
 
-// readFinishedScreen hashes the visible screen of ref, falling back to bounded bottom slices when herdr's socket
-// truncates a full-screen read over 8 KB (herdr.ErrTruncated).
-func readFinishedScreen(ctx context.Context, h host.Host, ref host.PaneRef) ([32]byte, bool) {
-	text, err := h.Read(ctx, ref, host.ReadOpts{Source: "visible"})
-	if err == nil {
-		return sha256.Sum256([]byte(text)), true
-	}
-	if errors.Is(err, herdr.ErrTruncated) {
-		for _, lines := range []int{40, 30, 24, 16, 12} {
-			text, err = h.Read(ctx, ref, host.ReadOpts{Source: "visible", Lines: lines})
-			if err == nil {
-				return sha256.Sum256([]byte(fmt.Sprintf("lines=%d\x00%s", lines, text))), true
-			}
-			if !errors.Is(err, herdr.ErrTruncated) {
-				break
-			}
-		}
-	}
-	return [32]byte{}, false
-}
-
 // finishedAtRest says whether c's pane holds only its shell, and hashes its screen; restBusy when a non-shell program
 // or background job runs (restarts the clock), restUnknown on a transient read or RPC error (never closes, keeps an
 // existing clock intact). An engine that can prove its shell at rest (restingShell: herdr, Orca) is asked that; else
@@ -434,7 +396,7 @@ func (n *Node) finishedAtRest(ctx context.Context, c finishedPane) (screen [32]b
 	default:
 		return screen, restBusy
 	}
-	hash, ok := readFinishedScreen(ctx, c.h, ref)
+	hash, ok := nodekit.ReadFinishedScreen(ctx, c.h, ref, herdr.ErrTruncated)
 	if !ok {
 		return screen, restUnknown
 	}
@@ -523,11 +485,40 @@ func (n *Node) closeFinishedPane(ctx context.Context, c finishedPane, screen [32
 		log.Printf("finished terminal %s (session %s): close failed, trying again later: %v", p.PaneID, c.id, err)
 		return false
 	}
+	// Only retire a binding from this node's lifetime. An older shell may
+	// belong to a real restart interruption. The saved tail predates Close.
+	if h, ok := c.h.(*herdrHost); ok && validID(c.id) && st.Pane == p.PaneID && !n.bootAt.IsZero() &&
+		st.StartedAt.After(n.bootAt) && st.StopCause == proto.StopUnknown && st.OrcaTerminal == nil &&
+		!n.startingSession(c.id) && h.ReclaimedPaneGone(ctx, p.PaneID) && n.confirmHerdrPaneGone(ctx, c.id, p.PaneID) == nil && !n.startingSession(c.id) {
+		n.state.persistMu.Lock()
+		n.mu.Lock()
+		saved, persist, _ := n.state.updateRecordLocked(c.id, nil, func(v *sessionState) bool {
+			owner := n.panes[p.PaneID]
+			if _, live := n.agents[c.id]; live || ctx.Err() != nil || !n.hostCurrent(c.h) || (owner != "" && owner != c.id) ||
+				v.Pane != st.Pane || v.OrcaTerminal != nil || v.Incarnation != st.Incarnation || v.CreationID != st.CreationID ||
+				!v.StartedAt.Equal(st.StartedAt) || v.RanAt != st.RanAt || v.StopCause != st.StopCause || v.StopCauseAt != st.StopCauseAt {
+				return false
+			}
+			v.Pane, v.ReclaimedHerdr, v.PersonaTab = "", true, false
+			if owner == c.id {
+				delete(n.panes, p.PaneID)
+				n.revokePaneReportsLocked(p.PaneID)
+			}
+			return true
+		})
+		n.mu.Unlock()
+		if persist != nil {
+			persist(c.id, saved)
+		}
+		n.state.persistMu.Unlock()
+	}
 	n.mu.Lock()
-	delete(n.finishedSince, p.PaneID)
-	delete(n.agentTerms, p.PaneID)
-	delete(n.agentRoots, p.PaneID)
-	delete(n.herdrTabMarks, p.PaneID)
+	if owner := n.panes[p.PaneID]; owner == "" || owner == c.id {
+		delete(n.finishedSince, p.PaneID)
+		delete(n.agentTerms, p.PaneID)
+		delete(n.agentRoots, p.PaneID)
+		delete(n.herdrTabMarks, p.PaneID)
+	}
 	n.mu.Unlock()
 	log.Printf("finished terminal %s (session %s): closed after its grace period", p.PaneID, c.id)
 	return true

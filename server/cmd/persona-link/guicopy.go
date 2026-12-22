@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+
+	"github.com/nwverse/persona/server/internal/nodeupdate"
 )
 
 // guiCopy writes a copy of the Windows program at src to dst that runs without a console window: the same bytes with
@@ -25,7 +27,7 @@ func guiCopy(src, dst string) error {
 	if err := os.WriteFile(tmp, b, 0o755); err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, dst); err != nil {
+	if err := nodeupdate.ReplaceProgram(tmp, dst); err != nil {
 		os.Remove(tmp)
 		return err
 	}

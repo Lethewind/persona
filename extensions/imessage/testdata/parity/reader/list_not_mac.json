@@ -1,0 +1,8 @@
+{
+  "method": "connector.list",
+  "params": {},
+  "mac": false,
+  "result": {
+    "connectors": []
+  }
+}

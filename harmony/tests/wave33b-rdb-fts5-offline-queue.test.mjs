@@ -365,6 +365,38 @@ test('OfflineArchiveSearch: scope isolation, FTS5 query building, LIKE escaping,
   assert.equal(ranked[0].refId, 'c2');
   assert.ok(ranked[0].ranges.length >= 1);
   assert.ok(ranked[1].snippet.includes('deploy'));
+
+  // Surrogate pairs must never be split in half when slicing snippets
+  const hasLoneSurrogate = (s) => {
+    for (let i = 0; i < s.length; i++) {
+      const c = s.charCodeAt(i);
+      if (c >= 0xd800 && c <= 0xdbff) {
+        const next = i + 1 < s.length ? s.charCodeAt(i + 1) : 0;
+        if (next < 0xdc00 || next > 0xdfff) return true;
+        i++;
+      } else if (c >= 0xdc00 && c <= 0xdfff) {
+        return true;
+      }
+    }
+    return false;
+  };
+  const emojiText = 'a' + '😀'.repeat(30) + ' needle ' + '🚀'.repeat(30);
+  const emojiSnippet = archiveSearchCore.extractArchiveSnippet(emojiText, ['needle'], 40);
+  assert.equal(hasLoneSurrogate(emojiSnippet.snippet), false, 'snippet must not split UTF-16 surrogate pairs');
+  assert.ok(emojiSnippet.snippet.includes('needle'));
+
+  // Highlight ranges must align to original UTF-16 indices even when toLowerCase() expands length (e.g. Turkish İ U+0130)
+  const dottedText = 'İİİ deploy İ';
+  const dottedRanges = archiveSearchCore.archiveHitSearchRanges(dottedText, ['deploy']);
+  assert.deepEqual(dottedRanges, [[4, 10]]);
+  assert.equal(dottedText.slice(dottedRanges[0][0], dottedRanges[0][1]), 'deploy');
+
+  // rankArchiveHits must not collide distinct chatKey/refId pairs that contain '|'
+  const pipeRanked = archiveSearchCore.rankArchiveHits([
+    { scope: s1, kind: 'message', refId: 'c', chatKey: 'a|b', title: 'Alpha', body: 'deploy one', timestamp: 1000 },
+    { scope: s1, kind: 'message', refId: 'b|c', chatKey: 'a', title: 'Beta', body: 'deploy two', timestamp: 2000 }
+  ], 'deploy', 10, 3000);
+  assert.equal(pipeRanked.length, 2);
 });
 
 test('IndexedArchiveStore: real SQLite WAL + FTS5 search, scope isolation, purgeHub, clearOnDemo, and retention cap', async () => {
@@ -1002,4 +1034,61 @@ test('ArkUI V2 & 4-locale offline_fts5_queue.json parity check (string.json unto
   for (const loc of locales.slice(1)) {
     assert.deepEqual(keySets.get(loc), baseKeys, `locale key mismatch for ${loc}`);
   }
+});
+
+test('OfflineOutboxQueue cleans up inFlightIds on storage failure/forgetHub/clearScope, preserves unknown state on late failed_pre_dispatch, and counts unpaired surrogates accurately', async () => {
+  const scope = JSON.stringify(['hubInFlight', 'mgr1']);
+  const target = JSON.stringify([scope, 'conversation', 'mac1', 'chat1']);
+  const chatKey = outboxCore.offlineOutboxChatKey(scope, target);
+
+  // 1. Storage failure during markSending must not leave stale inFlightIds preventing fail-closed normalization
+  const map = new Map();
+  let failNextPut = false;
+  const flakyStorage = {
+    async get(k) { return map.get(k) || ''; },
+    async put(k, v) {
+      if (failNextPut && k === chatKey) {
+        failNextPut = false;
+        // Simulate partial/ambiguous persistence where row is written as sending right before write error surfaces
+        map.set(k, v);
+        throw new Error('disk_io_error');
+      }
+      map.set(k, v);
+    },
+    async remove(k) { map.delete(k); }
+  };
+  const q1 = new outboxCore.OfflineOutboxQueue(flakyStorage);
+  await q1.stage(scope, target, 'op-fail', 'Hello', false, 1000);
+  failNextPut = true;
+  await assert.rejects(() => q1.markSending(scope, target, 'op-fail', 1001), /disk_io_error/);
+  const recovered = await q1.loadChat(scope, target, 1002);
+  assert.equal(recovered.items[0].status, 'paused', 'failed markSending must not keep inFlightIds alive across loadChat');
+  assert.equal(recovered.items[0].receiptState, 'unknown');
+  assert.equal(recovered.items[0].dispatchedBefore, true);
+
+  // 2. Late failed_pre_dispatch must NEVER downgrade an already-unknown/dispatched item back to retryable
+  const afterLatePreDispatch = await q1.settleDispatchResult(scope, target, 'op-fail', 'failed_pre_dispatch', 'late_err', 1003);
+  assert.equal(afterLatePreDispatch.items[0].status, 'paused', 'unknown item must stay paused on late failed_pre_dispatch');
+  assert.equal(afterLatePreDispatch.items[0].receiptState, 'unknown', 'unknown receiptState must never be downgraded to failed');
+  assert.equal(afterLatePreDispatch.items[0].dispatchedBefore, true, 'dispatchedBefore must stay true');
+
+  // 3. forgetHub + retired settleDispatchResult + allowScope must not retain stale inFlightIds
+  await q1.stage(scope, target, 'op-forget', 'Pending send', false, 1010);
+  await q1.markSending(scope, target, 'op-forget', 1011);
+  q1.forgetHub('hubInFlight');
+  await assert.rejects(() => q1.settleDispatchResult(scope, target, 'op-forget', 'sent', '', 1012), /scope_retired/);
+  q1.allowScope(scope);
+  const afterRepaired = await q1.loadChat(scope, target, 1013);
+  const forgottenItem = afterRepaired.items.find((it) => it.id === 'op-forget');
+  assert.equal(forgottenItem.status, 'paused', 'forgetHub must clear inFlightIds so persisted sending row normalizes fail-closed');
+  assert.equal(forgottenItem.receiptState, 'unknown');
+
+  // 4. UTF-8 byte cap must not undercount characters following an unpaired high surrogate
+  // 20_000 pairs of ('\ud800' + '中') = 20_000 * (3 + 3) = 120_000 UTF-8 bytes > 100_000 limit
+  // (Buggy code counts 20_000 * 4 = 80_000 bytes and erroneously accepts it!)
+  const unpairedOverflow = '\ud800中'.repeat(20_000);
+  await assert.rejects(
+    () => q1.stage(scope, target, 'op-surrogate', unpairedOverflow, false, 1020),
+    /chat_attachment_text_too_large/
+  );
 });

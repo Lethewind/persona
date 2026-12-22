@@ -18,19 +18,19 @@ func TestInboxPostRebaseCoversUnexportedFields(t *testing.T) {
 			unexported = append(unexported, f.Name)
 		}
 	}
-	if want := []string{"externalMoves", "externalChecking", "lastText", "lastTextOf", "lastMentioned", "replyClassifySerial", "receivedInCollection"}; !slices.Equal(unexported, want) {
+	if want := []string{"externalMoves", "externalChecking", "lastText", "lastTextOf", "lastMentioned", "replyClassifySerial", "receivedInCollection", "timing"}; !slices.Equal(unexported, want) {
 		t.Fatalf("InboxItem's unexported fields are %v; rebaseInboxBookkeeping (inbox_post.go) handles %v: rebase the new one there", unexported, want)
 	}
 }
 
 func TestRebaseInboxBookkeepingKeepsConcurrentChanges(t *testing.T) {
 	before := InboxItem{replyClassifySerial: 3, receivedInCollection: false}
-	// changed on the live row while the post was saving: the live row's newer values stay
 	live := InboxItem{replyClassifySerial: 3, receivedInCollection: true} // what the post's apply gave it
-	latest := InboxItem{replyClassifySerial: 4, receivedInCollection: false}
+	latest := InboxItem{replyClassifySerial: 4}
+	latest.timing.Queue("current", true)
 	rebaseInboxBookkeeping(&live, &before, &latest)
-	if live.replyClassifySerial != 4 {
-		t.Fatalf("a classification started while the post was saving lost its serial: %d", live.replyClassifySerial)
+	if live.replyClassifySerial != 4 || live.timing != latest.timing {
+		t.Fatal("the concurrent classification or its draft timing was lost")
 	}
 	if !live.receivedInCollection {
 		t.Fatal("unchanged meanwhile: the post's own received mark should stay")

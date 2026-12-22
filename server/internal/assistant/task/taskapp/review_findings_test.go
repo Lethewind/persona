@@ -1,6 +1,7 @@
 package taskapp
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -326,5 +327,18 @@ func TestOwnerFindingDrop(t *testing.T) {
 	}
 	if !OwnerFindingDrop(bulk, "dec_1", "logs", bulk.CreatedAt) {
 		t.Error("a decision written in the report's microsecond was refused")
+	}
+}
+
+func TestReportFindingNextAliases(t *testing.T) {
+	for _, name := range []string{"next", "next_step", "next_action"} {
+		raw := json.RawMessage(`{"id":"logs","summary":"Missing log","source":"test","` + name + `":"Inspect logs"}`)
+		_, _, next, _, err := DecodeReportedFinding(raw, map[string]bool{})
+		if err != nil || next != "Inspect logs" {
+			t.Fatalf("%s: %q %v", name, next, err)
+		}
+	}
+	if _, _, _, _, err := DecodeReportedFinding(json.RawMessage(`{"next":"Inspect logs","next_step":"Other"}`), map[string]bool{}); err == nil || !strings.Contains(err.Error(), "findings[].next") {
+		t.Fatalf("conflict: %v", err)
 	}
 }

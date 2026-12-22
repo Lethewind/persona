@@ -53,8 +53,7 @@ codex_start_effort_cli_test.go 6
 codex_start_test.go 9
 codex_terminal_modes_test.go 1
 codex_win_extended_path_test.go 1
-codexapp_new_test.go 4
-command_gate_rules_test.go 3
+codexapp_new_test.go 3
 convert_test.go 1
 cursorhooks_test.go 3
 deadproxy_test.go 4

@@ -23,6 +23,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/timelinewire"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
 
@@ -87,6 +88,7 @@ type Page struct {
 	strictRead, partial, fallback, stale bool
 	nextBeforeSeq                        int
 	committedToSeq                       *int
+	timelineEntries                      []timelinewire.TimelineEntryMeta
 	span                                 Span
 }
 
@@ -138,21 +140,22 @@ func (p Page) CommittedToSeq() *int { return cloneInt(p.committedToSeq) }
 // UnmarshalJSON reads the hub/node items wire shape.
 func (p *Page) UnmarshalJSON(raw []byte) error {
 	var w struct {
-		Items          []proto.Item          `json:"items"`
-		TailBranches   []proto.BranchSummary `json:"tail_branches,omitempty"`
-		HasMore        bool                  `json:"has_more"`
-		NextBeforeSeq  int                   `json:"next_before_seq,omitempty"`
-		MoreAfter      bool                  `json:"more_after,omitempty"`
-		More           bool                  `json:"more,omitempty"`
-		StrictRead     bool                  `json:"strict_read,omitempty"`
-		Partial        bool                  `json:"partial,omitempty"`
-		Fallback       bool                  `json:"fallback,omitempty"`
-		Stale          bool                  `json:"stale,omitempty"`
-		CommittedToSeq *int                  `json:"committed_to_seq,omitempty"`
-		History        string                `json:"history,omitempty"`
-		FromSeq        *int                  `json:"from_seq,omitempty"`
-		ToSeq          *int                  `json:"to_seq,omitempty"`
-		ClearFloorSeq  *int                  `json:"clear_floor_seq,omitempty"`
+		Items           []proto.Item                     `json:"items"`
+		TailBranches    []proto.BranchSummary            `json:"tail_branches,omitempty"`
+		HasMore         bool                             `json:"has_more"`
+		NextBeforeSeq   int                              `json:"next_before_seq,omitempty"`
+		MoreAfter       bool                             `json:"more_after,omitempty"`
+		More            bool                             `json:"more,omitempty"`
+		StrictRead      bool                             `json:"strict_read,omitempty"`
+		Partial         bool                             `json:"partial,omitempty"`
+		Fallback        bool                             `json:"fallback,omitempty"`
+		Stale           bool                             `json:"stale,omitempty"`
+		CommittedToSeq  *int                             `json:"committed_to_seq,omitempty"`
+		History         string                           `json:"history,omitempty"`
+		FromSeq         *int                             `json:"from_seq,omitempty"`
+		ToSeq           *int                             `json:"to_seq,omitempty"`
+		ClearFloorSeq   *int                             `json:"clear_floor_seq,omitempty"`
+		TimelineEntries []timelinewire.TimelineEntryMeta `json:"timeline_entries,omitempty"`
 	}
 	if err := json.Unmarshal(raw, &w); err != nil {
 		return err
@@ -160,8 +163,9 @@ func (p *Page) UnmarshalJSON(raw []byte) error {
 	*p = Page{
 		items: w.Items, tailBranches: w.TailBranches, hasMore: w.HasMore, moreAfter: w.MoreAfter,
 		more: w.More, strictRead: w.StrictRead, partial: w.Partial, fallback: w.Fallback, stale: w.Stale, nextBeforeSeq: w.NextBeforeSeq,
-		committedToSeq: w.CommittedToSeq,
-		span:           Span{history: w.History, fromSeq: w.FromSeq, toSeq: w.ToSeq, clearFloorSeq: w.ClearFloorSeq},
+		committedToSeq:  w.CommittedToSeq,
+		timelineEntries: w.TimelineEntries,
+		span:            Span{history: w.History, fromSeq: w.FromSeq, toSeq: w.ToSeq, clearFloorSeq: w.ClearFloorSeq},
 	}
 	return nil
 }
@@ -172,26 +176,27 @@ func (p Page) MarshalJSON() ([]byte, error) {
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
 	if err := enc.Encode(struct {
-		Items          []proto.Item          `json:"items"`
-		TailBranches   []proto.BranchSummary `json:"tail_branches,omitempty"`
-		HasMore        bool                  `json:"has_more"`
-		NextBeforeSeq  int                   `json:"next_before_seq,omitempty"`
-		MoreAfter      bool                  `json:"more_after,omitempty"`
-		More           bool                  `json:"more,omitempty"`
-		StrictRead     bool                  `json:"strict_read,omitempty"`
-		Partial        bool                  `json:"partial,omitempty"`
-		Fallback       bool                  `json:"fallback,omitempty"`
-		Stale          bool                  `json:"stale,omitempty"`
-		CommittedToSeq *int                  `json:"committed_to_seq,omitempty"`
-		History        string                `json:"history,omitempty"`
-		FromSeq        *int                  `json:"from_seq,omitempty"`
-		ToSeq          *int                  `json:"to_seq,omitempty"`
-		ClearFloorSeq  *int                  `json:"clear_floor_seq,omitempty"`
+		Items           []proto.Item                     `json:"items"`
+		TailBranches    []proto.BranchSummary            `json:"tail_branches,omitempty"`
+		HasMore         bool                             `json:"has_more"`
+		NextBeforeSeq   int                              `json:"next_before_seq,omitempty"`
+		MoreAfter       bool                             `json:"more_after,omitempty"`
+		More            bool                             `json:"more,omitempty"`
+		StrictRead      bool                             `json:"strict_read,omitempty"`
+		Partial         bool                             `json:"partial,omitempty"`
+		Fallback        bool                             `json:"fallback,omitempty"`
+		Stale           bool                             `json:"stale,omitempty"`
+		CommittedToSeq  *int                             `json:"committed_to_seq,omitempty"`
+		History         string                           `json:"history,omitempty"`
+		FromSeq         *int                             `json:"from_seq,omitempty"`
+		ToSeq           *int                             `json:"to_seq,omitempty"`
+		ClearFloorSeq   *int                             `json:"clear_floor_seq,omitempty"`
+		TimelineEntries []timelinewire.TimelineEntryMeta `json:"timeline_entries,omitempty"`
 	}{
 		Items: p.items, TailBranches: p.tailBranches, HasMore: p.hasMore, MoreAfter: p.moreAfter,
 		More: p.more, StrictRead: p.strictRead, Partial: p.partial, Fallback: p.fallback, Stale: p.stale, NextBeforeSeq: p.nextBeforeSeq,
 		CommittedToSeq: p.committedToSeq, History: p.span.history, FromSeq: p.span.fromSeq, ToSeq: p.span.toSeq,
-		ClearFloorSeq: p.span.clearFloorSeq,
+		ClearFloorSeq: p.span.clearFloorSeq, TimelineEntries: p.timelineEntries,
 	}); err != nil {
 		return nil, err
 	}
@@ -211,6 +216,8 @@ type Query struct {
 	limit              int
 	foldWork           bool
 	foldBackground     bool
+	timelineMeta       bool
+	foldClasses        string
 	lazyImages         bool
 }
 
@@ -228,6 +235,8 @@ func QueryFrom(q url.Values) Query {
 		limit:              atoi(q.Get("limit")),
 		foldWork:           q.Get("fold_work") == "1",
 		foldBackground:     q.Get("fold_background") == "1",
+		timelineMeta:       q.Get(timelinewire.MetaQuery) == "1",
+		foldClasses:        q.Get(timelinewire.FoldClassesQuery),
 		lazyImages:         q.Get("lazy_images") == "1",
 	}
 }
@@ -236,7 +245,7 @@ func QueryFrom(q url.Values) Query {
 // turns-only, latest-page projection with its own compressed shape, so it is cached under its own foldBackground
 // identity but never mixed with raw or fold_work entries.
 func (q Query) cacheable() bool {
-	return !q.strict && !q.userInputs && !q.includeBeforeClear && !q.foldRange
+	return !q.strict && !q.userInputs && !q.includeBeforeClear && !q.foldRange && !q.timelineMeta && q.foldClasses == ""
 }
 
 // Kind names which read q is, the way telemetry sends it as persona.items.read (navigation reads, which never reach the
@@ -251,6 +260,8 @@ func (q Query) Kind() string {
 		return "before_clear"
 	case q.foldRange:
 		return "fold_range"
+	case q.timelineMeta || q.foldClasses != "":
+		return "timeline"
 	case q.foldBackground:
 		return "fold_background"
 	case q.after:
@@ -906,6 +917,9 @@ func (c *Cache) commit(key Key, session Session, q Query, p Page, ticket *Ticket
 	if q.beforeSeq > 0 {
 		return true
 	}
+	if q.foldBackground && !q.backgroundFoldQuery() {
+		return false
+	}
 	c.storeLatestLocked(key, session, q, p, items, to, clear)
 	return true
 }
@@ -1509,8 +1523,11 @@ func servePageLocked(e *entry, q Query) (Page, bool) {
 		hasMore := e.older || e.coveredFrom > 0
 		return entryPage(e, pageItems, hasMore, e.coveredTo), true
 	}
+	if q.foldBackground {
+		return Page{}, false
+	}
 	if q.foldWork {
-		if !e.folded || q.beforeSeq > 0 {
+		if !e.folded || e.foldBackground || q.beforeSeq > 0 {
 			return Page{}, false
 		}
 		if q.turns > 0 {

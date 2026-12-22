@@ -66,7 +66,7 @@ describe("role pipeline migration", () => {
 });
 
 describe("decision history migration", () => {
-  it("uses the /tasks decisions twins and keeps trace on /todos", async () => {
+  it("uses the /tasks decisions twins and no longer carries the dead /todos trace export", async () => {
     const history = await import("../features/tasks/todo-history");
     apiMock.mockResolvedValue({ decisions: [{ id: "d1" }] });
     await history.fetchTodoDecisions("t 1");
@@ -79,9 +79,10 @@ describe("decision history migration", () => {
     await history.setDecisionSupersedes("t1", "d2", "d1");
     expect(apiMock).toHaveBeenLastCalledWith("/tasks/t1/decisions/d2", expect.objectContaining({ method: "PATCH" }));
 
-    apiMock.mockResolvedValue({ events: [], count: 0 });
-    await history.fetchTodoCausalTrace("t1");
-    expect(apiMock).toHaveBeenLastCalledWith("/todos/t1/trace", expect.anything());
+    // The old zero-caller `fetchTodoCausalTrace` (/todos/{id}/trace) export was removed; the live trace
+    // client is the task-workspace module's fetchWorkspaceTaskTrace.
+    expect((history as Record<string, unknown>).fetchTodoCausalTrace).toBeUndefined();
+    expect(apiMock).not.toHaveBeenCalledWith(expect.stringContaining("/trace"), expect.anything());
   });
 });
 

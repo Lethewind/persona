@@ -91,6 +91,39 @@ class InboxEventFieldsTest {
         assertEquals("connector:reviews", wire.chain.single().via)
     }
 
+    @Test fun decodesReplyExtensionAttribution() {
+        val item = JsonCodec.parseToJsonElement("""{
+            "suggestion":{"version":1,"kind":"reply","text":"OK",
+            "published_by_extension":" notes ","published_by_extension_name":" Notes Plus\n"}
+        }""").jsonObject
+        val decoded = JsonCodec.decodeFromJsonElement<InboxSuggestion>(item.getValue("suggestion"))
+        assertEquals(" notes ", decoded.publishedByExtension)
+        assertEquals(" Notes Plus\n", decoded.publishedByExtensionName)
+        assertEquals("Notes Plus", decoded.replyPublisher)
+        assertEquals(decoded, inboxEventFields(item).suggestion)
+
+        val old = JsonCodec.decodeFromJsonElement<InboxSuggestion>(JsonCodec.parseToJsonElement(
+            """{"version":1,"kind":"reply","text":"OK"}"""))
+        assertEquals(InboxSuggestion(version = 1, kind = "reply", text = "OK"), old)
+        assertNull(old.replyPublisher)
+    }
+
+    @Test fun replyPublisherPrefersTheLocalizedNameThenTheId() {
+        val suggestion = InboxSuggestion(kind = "reply", text = "OK",
+            publishedByExtension = " notes ", publishedByExtensionName = " Notes Plus\n")
+        assertEquals("Notes Plus", suggestion.replyPublisher)
+        assertEquals("notes", suggestion.copy(publishedByExtensionName = " \n").replyPublisher)
+        assertEquals("notes", suggestion.copy(publishedByExtensionName = null).replyPublisher)
+    }
+
+    @Test fun replyPublisherOmitsBlankValuesAndOtherKinds() {
+        val suggestion = InboxSuggestion(kind = "reply", text = "OK",
+            publishedByExtension = "notes", publishedByExtensionName = "Notes Plus")
+        assertNull(suggestion.copy(publishedByExtension = "\t", publishedByExtensionName = " ").replyPublisher)
+        assertNull(suggestion.copy(publishedByExtension = null, publishedByExtensionName = null).replyPublisher)
+        assertNull(suggestion.copy(kind = "conclusion").replyPublisher)
+    }
+
     @Test fun anOlderHubsItemHasNone() {
         val old = JsonCodec.parseToJsonElement("""{"id":"lark:x:1","tier":"action","agent":{"state":"drafted","draft":"好"}}""").jsonObject
         assertEquals(InboxEventFields.None, inboxEventFields(old))

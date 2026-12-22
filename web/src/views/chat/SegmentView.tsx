@@ -587,15 +587,26 @@ export const SegmentView = memo(function SegmentView({
   }, [mid, sid, scope, expandFold, subagents, tasks, live, turnDone, seg.id, workflowCalls, trace, lineStyle, rolesOn, manager, plan, seg.cut, liveLabel]);
   const identity = segmentIdentity(seg);
   const resolvedLineId = lineId ?? identity;
-  const workOpen = useWorkGroupExpansion(live || seg.cut ? `${scope}${turnWorkId(identity)}` : undefined, live);
+  const workIdentity = processBlocks.combineThinkingAndWork ? identity : `${identity}:work`;
+  const workOpen = useWorkGroupExpansion(live || seg.cut ? `${scope}${turnWorkId(workIdentity)}` : undefined, live);
   const wasLive = useRef(live);
   if (live) wasLive.current = true;
   const workAnswer = useRef<HTMLDivElement>(null);
   const replyAnswer = useRef<HTMLDivElement>(null);
   const last = steps.findLast((s) => s.kind !== "thinking" || Boolean(s.item.text?.trim()));
+  const lastText = steps.findLast((s): s is Extract<Step, { kind: "text" }> => s.kind === "text" && Boolean(s.item.text?.trim()));
+  const streamingDuplicatesLastText =
+    incomingStreaming !== undefined &&
+    Boolean(incomingStreaming.trim()) &&
+    lastText !== undefined &&
+    lastText.item.text?.trim() === incomingStreaming.trim();
   // A finished segment that already holds its persisted non-narration final reply must never let a
   // stale streaming/ended preview retire that final answer into the collapsed work group.
-  const streaming = !live && last?.kind === "text" && !last.item.narration ? undefined : incomingStreaming;
+  // Likewise, a stale live preview that matches the latest persisted narration step must not render
+  // a second copy below the expanded work timeline.
+  const streaming = (!live && last?.kind === "text" && !last.item.narration) || streamingDuplicatesLastText
+    ? undefined
+    : incomingStreaming;
   const newWords = streaming !== undefined && (last?.kind !== "text" || last.item.text?.trimEnd() !== streaming.trimEnd());
   const nodes = useMemo(
     () => workBlocks(steps, { live, turnStart, streaming: newWords, identity, interrupted: seg.cut, collaborationRoles, isOpen: (g) => workOpen ?? inOpenedFold(scope, g.seq) }),

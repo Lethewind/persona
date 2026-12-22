@@ -51,6 +51,14 @@ type Peers struct {
 	host       atomic.Pointer[generation]
 	report     func(error)
 	runDevices func(context.Context) error
+	startGate  <-chan struct{}
+}
+
+// SetStartGate delays launching devices and extension hosts until ready closes (Stage-B post-Confirm).
+func (peers *Peers) SetStartGate(ready <-chan struct{}) {
+	if peers != nil {
+		peers.startGate = ready
+	}
 }
 
 type generation struct {
@@ -91,17 +99,32 @@ func (peers *Peers) Run(ctx context.Context, stop context.CancelFunc, assistant 
 		cancel()
 		joined.Wait()
 	}()
-	joined.Go(func() { _ = peers.runDevices(lifetime) })
-	if current := peers.host.Load(); current != nil {
-		joined.Go(func() {
-			defer peers.contain()
-			defer peers.host.CompareAndSwap(current, nil)
-			err := current.run(lifetime)
-			if lifetime.Err() == nil {
-				if err == nil {
-					err = errors.New("extension host exited unexpectedly")
+	startPeers := func() {
+		joined.Go(func() { _ = peers.runDevices(lifetime) })
+		if current := peers.host.Load(); current != nil {
+			joined.Go(func() {
+				defer peers.contain()
+				defer peers.host.CompareAndSwap(current, nil)
+				err := current.run(lifetime)
+				if lifetime.Err() == nil {
+					if err == nil {
+						err = errors.New("extension host exited unexpectedly")
+					}
+					peers.report(err)
 				}
-				peers.report(err)
+			})
+		}
+	}
+	if peers.startGate == nil {
+		startPeers()
+	} else {
+		joined.Go(func() {
+			select {
+			case <-peers.startGate:
+				if lifetime.Err() == nil {
+					startPeers()
+				}
+			case <-lifetime.Done():
 			}
 		})
 	}

@@ -178,3 +178,38 @@ func TestMatchWindow(t *testing.T) {
 		t.Errorf("the window %v to %v (%v)", from, to, ok)
 	}
 }
+
+// DayStart returns the real first instant of the day and of the next day where the clocks jump forward at midnight
+// (America/Havana 2025-03-09 00:00 -> 01:00, Asia/Beirut 2024-03-31 00:00 -> 01:00).
+func TestDayStartAcrossMidnightGap(t *testing.T) {
+	havana, err := time.LoadLocation("America/Havana")
+	if err != nil {
+		t.Skip("no zone data:", err)
+	}
+	beirut, err := time.LoadLocation("Asia/Beirut")
+	if err != nil {
+		t.Skip("no zone data:", err)
+	}
+	for _, c := range []struct {
+		name, day, start, next string
+		zone                   *time.Location
+	}{
+		{"Havana before the gap", "2025-03-08", "2025-03-08T00:00:00-05:00", "2025-03-09T01:00:00-04:00", havana},
+		{"Havana the gap day", "2025-03-09", "2025-03-09T01:00:00-04:00", "2025-03-10T00:00:00-04:00", havana},
+		{"Beirut the gap day", "2024-03-31", "2024-03-31T01:00:00+03:00", "2024-04-01T00:00:00+03:00", beirut},
+	} {
+		start, next, ok := DayStart(c.day, c.zone)
+		if !ok {
+			t.Fatalf("%s: DayStart(%q) not ok", c.name, c.day)
+		}
+		if start.Format(time.RFC3339) != c.start {
+			t.Errorf("%s: start %v, want %s", c.name, start, c.start)
+		}
+		if next.Format(time.RFC3339) != c.next {
+			t.Errorf("%s: next %v, want %s", c.name, next, c.next)
+		}
+	}
+	if _, _, ok := DayStart("not-a-day", havana); ok {
+		t.Error("DayStart accepted an unreadable day")
+	}
+}

@@ -1,6 +1,7 @@
 package host
 
 import (
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -94,4 +95,30 @@ func ParsePane(pane string) PaneRef {
 func (r *Registry) Pane(pane string) (Host, PaneRef) {
 	ref := r.Ref(pane)
 	return r.Get(ref.Kind), ref
+}
+
+// SameHost compares registrations by identity. An uncomparable host cannot
+// establish that a snapshot still belongs to the registered instance.
+func SameHost(a, b Host) bool {
+	return a != nil && b != nil && reflect.ValueOf(a).Comparable() && reflect.ValueOf(b).Comparable() && a == b
+}
+
+// SameInventory requires the complete set of hosts and the original sequence
+// of every observation. The caller holds the node's discovery lock.
+func (r *Registry) SameInventory(targets []Host, sequences []uint64, current map[string]uint64) bool {
+	all := r.All()
+	if len(all) != len(targets) || len(sequences) != len(targets) {
+		return false
+	}
+	for i, h := range targets {
+		if h == nil || current[h.Kind()] != sequences[i] || !slices.ContainsFunc(all, func(a Host) bool { return SameHost(a, h) }) {
+			return false
+		}
+		for _, earlier := range targets[:i] {
+			if earlier.Kind() == h.Kind() {
+				return false
+			}
+		}
+	}
+	return true
 }

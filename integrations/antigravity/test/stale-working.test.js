@@ -34,6 +34,15 @@ const nativeRecord = (step) => ({
 
 const cancelledInputNative = nativeRecord({ step_index: 4, type: 'USER_INPUT', content: 'Interrupt me', status: 'DONE', created_at: at })
 
+// A model change while Antigravity is busy waits for it to rest instead of being refused (#38181): the probe that a
+// conversation still counts as busy. The probe's pick is dropped again so it never applies later.
+async function assertModesHeld(node, calls, message = 'session.modes must wait while the conversation is busy') {
+  const reply = await node.peer.call('session.modes', { session_id: SESSION, model: 'held-probe-model' })
+  assert.equal(reply.queued, true, message)
+  assert.ok(!calls().some((c) => c.method === 'session/set_model' && c.params?.modelId === 'held-probe-model'), message)
+  assert.equal((await node.peer.call('session.modes', { session_id: SESSION, cancel_queued_model: true })).cancelled, true, message)
+}
+
 async function setupSession(t, {
   extraNativeSteps = [],
   promptPlan = [{ holdForCancel: true, export: true, stopReason: 'cancelled' }],
@@ -156,10 +165,11 @@ test('session.modes respects withoutStaleWorking and still blocks on genuine new
   assert.ok(calls().some((c) => c.method === 'session/set_model' && c.params?.modelId === 'test-model'))
 
   setSummary('CASCADE_RUN_STATUS_RUNNING', stepCount + 1)
-  await assert.rejects(
-    node.peer.call('session.modes', { session_id: SESSION, model: 'test-model' }),
-    /Antigravity session is busy/,
-  )
+  // A reasoning-effort change is a model change on Antigravity (each effort is a variant). During a reply it waits for
+  // the reply to end instead of being refused (#38181, pending-model.test.js); picking the running model changes nothing.
+  assert.deepEqual(await node.peer.call('session.modes', { session_id: SESSION, model: 'test-model' }), { ok: true })
+  assert.deepEqual(await node.peer.call('session.modes', { session_id: SESSION, model: 'other-model' }), { ok: true, queued: true })
+  assert.equal(calls().filter((c) => c.method === 'session/set_model').length, 1)
 })
 
 test('session.fork respects withoutStaleWorking and still blocks on genuine new native steps', async (t) => {
@@ -201,7 +211,7 @@ test('session.send supervision policy changes respect withoutStaleWorking and st
 })
 
 test('session.rewind succeeds under stale CASCADE_RUN_STATUS_RUNNING, survives async SQLite lag, and re-anchors staleWorkingAt to target.index', async (t) => {
-  const { node, home, setSummary, row, stepCount } = await setupSession(t, {
+  const { node, calls, home, setSummary, row, stepCount } = await setupSession(t, {
     snapshotExtra: { holdAfterRevertOnce: true },
   })
 
@@ -237,10 +247,7 @@ test('session.rewind succeeds under stale CASCADE_RUN_STATUS_RUNNING, survives a
   setSummary('CASCADE_RUN_STATUS_RUNNING', 3)
   await node.peer.call('session.rename', { session_id: SESSION, title: 'Refresh after rewind' })
   await until('new native turn at lower step_count is reported working', () => row()?.title === 'Refresh after rewind' && row()?.status === 'working', SLOW)
-  await assert.rejects(
-    node.peer.call('session.modes', { session_id: SESSION, model: 'test-model' }),
-    /Antigravity session is busy/,
-  )
+  await assertModesHeld(node, calls)
   await assert.rejects(
     node.peer.call('session.rewind', {
       session_id: SESSION,
@@ -350,10 +357,7 @@ test('persisted stale-working mark survives companion restart, unlocks modes and
 
   // Genuine external progress (step_count advancing past the persisted mark) unmasks and blocks again.
   fx.setSummary('CASCADE_RUN_STATUS_RUNNING', fx.stepCount + 1)
-  await assert.rejects(
-    fx.node.peer.call('session.modes', { session_id: SESSION, model: 'test-model' }),
-    /Antigravity session is busy/,
-  )
+  await assertModesHeld(fx.node, fx.calls)
   assert.equal(readFileSync(join(fx.brainDir, STALE_WORKING), 'utf8').trim(), '', 'unmask clears persisted stale mark')
 
   // Re-mark via idle interrupt, restart again, and verify send with restart_worker recovers cleanly.
@@ -392,10 +396,7 @@ test('normal turn completion while DB stays RUNNING persists stale mark across r
 
   // If external work advances step_count past the persisted mark, modes must reject as busy.
   fx.setSummary('CASCADE_RUN_STATUS_RUNNING', 7)
-  await assert.rejects(
-    fx.node.peer.call('session.modes', { session_id: SESSION, model: 'test-model' }),
-    /Antigravity session is busy/,
-  )
+  await assertModesHeld(fx.node, fx.calls)
 
   // Re-mark via idle interrupt, restart again, and verify follow-up send succeeds.
   assert.equal((await fx.node.peer.call('session.interrupt', { session_id: SESSION }))?.settled, true)
@@ -418,10 +419,7 @@ test('dead crashed turn owner immediately unlocks stuck RUNNING on restart while
   // While child agy (999992) is still alive, the runtime must keep protecting the active external turn.
   await fx.restart({ isPidDead: (pid) => pid === 999991 })
   assert.equal(fx.row()?.status, 'working', 'live child agy process must stay working')
-  await assert.rejects(
-    fx.node.peer.call('session.modes', { session_id: SESSION, model: 'test-model' }),
-    /Antigravity session is busy/,
-  )
+  await assertModesHeld(fx.node, fx.calls)
   await assert.rejects(
     fx.node.peer.call('session.send', { session_id: SESSION, text: 'Blocked', restart_worker: true }),
     /Antigravity session is busy/,
@@ -471,10 +469,7 @@ test('abandoned quiet RUNNING without markers unlocks modes, send_now, and cold-
   writeFileSync(taskLog, 'still running\n')
   await fx.restart()
   assert.equal(fx.row()?.status, 'working', 'fresh task log keeps quiet RUNNING protected')
-  await assert.rejects(
-    fx.node.peer.call('session.modes', { session_id: SESSION, model: 'test-model' }),
-    /Antigravity session is busy/,
-  )
+  await assertModesHeld(fx.node, fx.calls)
   await assert.rejects(
     fx.node.peer.call('session.queue.send_now', { session_id: SESSION }),
     /Antigravity session is busy/,
@@ -531,10 +526,7 @@ test('abandoned unowned native RUNNING skips cold-start gate and allows modes wh
     runtimeOpts: { coldStartGateMs: 500 },
   })
   // Fresh external RUNNING must block session.modes.
-  await assert.rejects(
-    fx.node.peer.call('session.modes', { session_id: SESSION, model: 'test-model' }),
-    /Antigravity session is busy/,
-  )
+  await assertModesHeld(fx.node, fx.calls)
 
   // Age both the transcript and summary past the quiet threshold without any Persona ownership markers.
   const staleAt = new Date(Date.now() - 25 * 60_000)
@@ -617,11 +609,7 @@ test('live crashed turn owner stays busy across quiet files past staleNativeWork
       fx.logs.some((line) => line.includes('"source":"external_native_working"')),
       `${label}: coldStartBusy must report external_native_working`,
     )
-    await assert.rejects(
-      fx.node.peer.call('session.modes', { session_id: SESSION, model: 'test-model' }),
-      /Antigravity session is busy/,
-      `${label}: session.modes must stay blocked`,
-    )
+    await assertModesHeld(fx.node, fx.calls, `${label}: session.modes must stay blocked`)
     await assert.rejects(
       fx.node.peer.call('session.queue.send_now', { session_id: SESSION }),
       /Antigravity session is busy/,
@@ -678,4 +666,75 @@ test('live crashed turn owner stays busy across quiet files past staleNativeWork
   await fx.node.peer.call('session.queue.send_now', { session_id: SESSION })
   await until('queued message delivers after dead owner recovery', () =>
     fx.runtime.idle() && fx.row()?.last_text === 'Recovered after both pids died.', SLOW)
+})
+
+test('unexpected agy acp exit (code=2) guards against late SQLite RUNNING flush while genuine new external steps still unmask', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'agy-crash-stale-'))
+  const config = join(home, 'config')
+  const logs = join(config, 'brain', RAW, '.system_generated/logs')
+  mkdirSync(logs, { recursive: true })
+  writeFileSync(join(logs, 'transcript_full.jsonl'), baseRecords.map((r) => JSON.stringify(r)).join('\n') + '\n')
+  const db = new DatabaseSync(join(config, 'conversation_summaries.db'))
+  db.exec('CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, status TEXT, not_fully_idle INTEGER, killed INTEGER, step_count INTEGER, title TEXT, workspace_uris TEXT, last_modified_time TEXT)')
+  const setSummary = (status, count, modifiedAt = new Date().toISOString()) => {
+    db.prepare('INSERT OR REPLACE INTO conversation_summaries VALUES (?, ?, 0, 0, ?, ?, ?, ?)')
+      .run(RAW, status, count, 'Crash stale example', JSON.stringify([`file://${home}`]), modifiedAt)
+  }
+  // Start IDLE at step_count=4 so finishNative is NOT nativeWorking when agy acp crashes.
+  setSummary('CASCADE_RUN_STATUS_IDLE', 4)
+
+  const crashFake = join(home, 'fake-crash-acp.mjs')
+  writeFileSync(crashFake, `
+import { createInterface } from 'node:readline'
+if (process.argv.includes('models')) { console.log('test-model\\tTest Model'); process.exit(0) }
+const send = (v) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...v }) + '\\n')
+createInterface({ input: process.stdin }).on('line', (line) => {
+  const req = JSON.parse(line)
+  if (req.method === 'initialize') return send({ id: req.id, result: { agentInfo: { version: '1.6.0' }, agentCapabilities: { sessionCapabilities: {} } } })
+  if (req.method === 'session/resume' || req.method === 'session/new') {
+    return send({ id: req.id, result: { sessionId: req.params?.sessionId || '${RAW}', modes: { currentModeId: 'default', availableModes: [{ id: 'default', name: 'Default' }] }, models: { currentModelId: 'test-model', availableModels: [{ modelId: 'test-model', name: 'Test Model' }] } } })
+  }
+  if (req.method === 'session/prompt') process.exit(2)
+  if (req.id !== undefined) send({ id: req.id, result: {} })
+})
+`)
+  const binary = join(home, 'agy')
+  writeFileSync(binary, `#!/bin/sh\nexec '${process.execPath}' '${crashFake}' "$@"\n`)
+  chmodSync(binary, 0o700)
+
+  const node = await startFakeNode(t)
+  const runtime = createAgyRuntime({ home, agyDir: config, agyBin: binary, socketPath: node.path, log: () => {} })
+  runtime.start()
+  t.after(async () => { await runtime.stop(); db.close(); rmSync(home, { recursive: true, force: true }) })
+  await node.ready
+  const row = () => node.last('runtime.sessions')?.sessions.find((s) => s.session_id === SESSION)
+  await until('initial inventory', () => row()?.status === 'done', SLOW)
+
+  await node.peer.call('session.send', { session_id: SESSION, text: 'Trigger crash' })
+  await until('crash settled with turn_error', () => runtime.idle() && row()?.turn_error === 'agy acp exited (2)', SLOW)
+  assert.notEqual(row()?.status, 'working')
+  assert.equal(row()?.turn_error_kind, 'transient')
+  assert.equal(readFileSync(join(config, 'brain', RAW, STALE_WORKING), 'utf8').trim(), '4')
+
+  // Simulate a post-crash SQLite WAL flush bumping step_count (4 -> 5) with RUNNING status.
+  setSummary('CASCADE_RUN_STATUS_RUNNING', 5)
+  await node.peer.call('session.rename', { session_id: SESSION, title: 'After post-crash flush' })
+  await until('post-crash flush stays non-working', () => row()?.title === 'After post-crash flush' && row()?.status !== 'working', SLOW)
+  assert.equal(readFileSync(join(config, 'brain', RAW, STALE_WORKING), 'utf8').trim(), '5')
+
+  // A subsequent genuinely new external process writing further steps (5 -> 6) still unmasks working.
+  setSummary('CASCADE_RUN_STATUS_RUNNING', 6)
+  await node.peer.call('session.rename', { session_id: SESSION, title: 'Desktop took over' })
+  await until('genuine new external steps unmask working', () => row()?.title === 'Desktop took over' && row()?.status === 'working', SLOW)
+})
+
+test('same-process dead childPid owner record immediately unlocks stuck RUNNING without quiet wait', async (t) => {
+  const fx = await setupSession(t, {
+    triggerStale: 'none',
+    summaryStatus: 'CASCADE_RUN_STATUS_RUNNING',
+  })
+  writeFileSync(join(fx.brainDir, STALE_WORKING), `p:${process.pid}:999992\n`)
+  await fx.restart({ isPidDead: (pid) => pid === 999992 })
+  assert.notEqual(fx.row()?.status, 'working', 'same-process dead childPid must immediately clear working')
+  await fx.node.peer.call('session.modes', { session_id: SESSION, model: 'test-model' })
 })

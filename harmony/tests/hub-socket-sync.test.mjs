@@ -79,6 +79,104 @@ test('an incompatible protocol still delivers the diagnostic hello', () => {
   assert.deepEqual(messages, [hello]);
 });
 
+test('a known old build or a definite protocol mismatch still delivers a build-floor diagnostic', () => {
+  for (const [build, hello] of [['9', rejectionHello], ['0', { ...rejectionHello, min_client_protocol: 3 }]]) {
+    const stream = endpoint('/api/v1/ws', 'expected');
+    stream.clientMetadata = () => ({ build });
+    const messages = [];
+    stream.messageCallback = text => messages.push(JSON.parse(text));
+    receive(stream, Buffer.concat([upgrade, frame(Buffer.from(JSON.stringify(hello)))]));
+    assert.deepEqual(messages, [hello]);
+  }
+});
+
+test('an unidentified diagnostic hello latches rejection-only mode and never delivers application events', () => {
+  const ordinaryEvent = { type: 'sessions', sessions: [{ session_id: 's1' }] };
+  const compatError = { type: 'error', code: 'app_too_old', error: 'Update the app.' };
+  const nonCompatError = { type: 'error', code: 'internal_error', error: 'Unexpected.' };
+
+  // Zero-build diagnostic hello followed in the same receive buffer by an ordinary event.
+  {
+    const stream = endpoint('/api/v1/ws', 'expected');
+    stream.clientMetadata = () => ({ build: '0' });
+    const messages = [], failures = [];
+    stream.messageCallback = text => messages.push(JSON.parse(text));
+    stream.stateCallback = (state, cause) => failures.push([state, cause.message]);
+    receive(stream, Buffer.concat([
+      upgrade,
+      frame(Buffer.from(JSON.stringify(rejectionHello))),
+      frame(Buffer.from(JSON.stringify(ordinaryEvent)))
+    ]));
+    assert.deepEqual(failures, [['offline', 'hub_identity_mismatch']]);
+    assert.deepEqual(messages, []);
+  }
+
+  // Zero-build diagnostic hello followed by a non-compatibility error frame.
+  {
+    const stream = endpoint('/api/v1/ws', 'expected');
+    stream.clientMetadata = () => ({ build: '0' });
+    const messages = [], failures = [];
+    stream.messageCallback = text => messages.push(JSON.parse(text));
+    stream.stateCallback = (state, cause) => failures.push([state, cause.message]);
+    receive(stream, Buffer.concat([
+      upgrade,
+      frame(Buffer.from(JSON.stringify(rejectionHello))),
+      frame(Buffer.from(JSON.stringify(nonCompatError)))
+    ]));
+    assert.deepEqual(failures, [['offline', 'hub_identity_mismatch']]);
+    assert.deepEqual(messages, []);
+  }
+
+  // Zero-build diagnostic hello followed by a valid compat error and then a smuggled ordinary event.
+  {
+    const stream = endpoint('/api/v1/ws', 'expected');
+    stream.clientMetadata = () => ({ build: '0' });
+    const messages = [], failures = [];
+    stream.messageCallback = text => messages.push(JSON.parse(text));
+    stream.stateCallback = (state, cause) => failures.push([state, cause.message]);
+    receive(stream, Buffer.concat([
+      upgrade,
+      frame(Buffer.from(JSON.stringify(rejectionHello))),
+      frame(Buffer.from(JSON.stringify(compatError))),
+      frame(Buffer.from(JSON.stringify(ordinaryEvent)))
+    ]));
+    assert.deepEqual(failures, [['offline', 'hub_identity_mismatch']]);
+    assert.deepEqual(messages, [compatError]);
+  }
+
+  // Zero-build diagnostic hello followed by a binary frame.
+  {
+    const stream = endpoint('/api/v1/ws', 'expected');
+    stream.clientMetadata = () => ({ build: '0' });
+    const binary = [], failures = [];
+    stream.binaryCallback = bytes => binary.push(bytes.byteLength);
+    stream.stateCallback = (state, cause) => failures.push([state, cause.message]);
+    receive(stream, Buffer.concat([
+      upgrade,
+      frame(Buffer.from(JSON.stringify(rejectionHello))),
+      frame(Buffer.from([1, 2, 3, 4]), 2)
+    ]));
+    assert.deepEqual(failures, [['offline', 'hub_identity_mismatch']]);
+    assert.deepEqual(binary, []);
+  }
+
+  // Definite protocol mismatch diagnostic hello followed by an ordinary event still blocks the event.
+  {
+    const stream = endpoint('/api/v1/ws', 'expected');
+    const hello = { ...rejectionHello, min_app_build: 0, min_client_protocol: 3 };
+    const messages = [], failures = [];
+    stream.messageCallback = text => messages.push(JSON.parse(text));
+    stream.stateCallback = (state, cause) => failures.push([state, cause.message]);
+    receive(stream, Buffer.concat([
+      upgrade,
+      frame(Buffer.from(JSON.stringify(hello))),
+      frame(Buffer.from(JSON.stringify(ordinaryEvent)))
+    ]));
+    assert.deepEqual(failures, [['offline', 'hub_identity_mismatch']]);
+    assert.deepEqual(messages, [hello]);
+  }
+});
+
 test('only a diagnostic rejection may omit the expected Hub identity', () => {
   for (const hello of [
     { ...rejectionHello, features: [], min_client_protocol: 3 },

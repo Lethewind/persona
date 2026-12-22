@@ -107,6 +107,7 @@ func TestConfirmedTaskHandoffsWakeOnlyMatchingOrigin(t *testing.T) {
 		t.Fatal(err)
 	}
 	later := time.Now().Add(61 * time.Minute)
+	quietDigest(s) // the watch's own wakes stay pending while it looks for unattended matters (sweepMatters), as at any pace
 	s.superviseWatch(ctx, later)
 	for _, id := range []string{a.ID, b.ID} {
 		current := todoNow(s, id)
@@ -118,8 +119,9 @@ func TestConfirmedTaskHandoffsWakeOnlyMatchingOrigin(t *testing.T) {
 		if sigs := pendingKinds(s, id); len(sigs) != 0 {
 			t.Fatalf("%s stopped while waiting: %v", current.Title, sigs)
 		}
-		t.Logf("%s after 61 minutes: %s, %s", current.Title, view.Section, current.Supervision.Parked.Reason)
 	}
+	setSuperviseTimings(s, shortSuperviseTimings) // and go out now, at the test's usual pace
+	releaseDigest(s)
 	if ra["id"] == "" || rb["id"] == "" || ra["id"] == rb["id"] {
 		t.Fatalf("the two sends need different receipt IDs: %v, %v", ra, rb)
 	}
@@ -132,10 +134,7 @@ func TestConfirmedTaskHandoffsWakeOnlyMatchingOrigin(t *testing.T) {
 		{"todo_id", b.ID, "receiver"},
 		{"head", head, "origin-b"},
 	} {
-		copyReceipt := make(map[string]string, len(ra))
-		for key, value := range ra {
-			copyReceipt[key] = value
-		}
+		copyReceipt := maps.Clone(ra)
 		copyReceipt[bad.key] = bad.value
 		if got, err := reportHandoffTest(s, bad.session, "done", copyReceipt); err == nil {
 			t.Fatalf("unmatched receipt accepted: %s (%s)", bad.key, got)
@@ -184,7 +183,6 @@ func TestConfirmedTaskHandoffsWakeOnlyMatchingOrigin(t *testing.T) {
 	if st := todoNow(restarted, b.ID).Supervision.State; st != reviewParked {
 		t.Fatalf("waiting sibling after restart = %s", st)
 	}
-	t.Log("one matching receipt: A=pending_review B=parked; duplicate after Postgres reload: 0 new wakes")
 }
 
 // A non-code stage gates on a verifiable artifact instead of a commit head, while a head-only gate keeps working.

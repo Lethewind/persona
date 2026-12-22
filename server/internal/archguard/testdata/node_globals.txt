@@ -1,0 +1,3 @@
+# Node root-package structural budgets. Lower only; see node_globals_ratchet_test.go for the exact AST rules.
+node_fields 362
+mutable_globals 1197

@@ -340,10 +340,25 @@ export function normalizeModels(rawList, defaultModel = '') {
     const rawItemId = typeof m.id === 'string' ? m.id.trim() : ''
     let providerID = typeof m.providerID === 'string' ? m.providerID.trim() : ''
     let rawId = rawModelId || rawItemId
-    if (!providerID && rawItemId && !rawId.includes('/')) {
-      const split = splitModelId(rawItemId)
-      if (split.providerID) providerID = split.providerID
-    } else if (providerID && rawId.startsWith(`${providerID}/`)) {
+    if (!providerID) {
+      const splitFromItem = splitModelId(rawItemId)
+      const splitFromModel = splitModelId(rawModelId)
+      if (rawModelId && rawItemId && splitFromModel.providerID &&
+          (rawModelId === `${splitFromModel.providerID}/${rawItemId}` || rawModelId === `${splitFromModel.providerID}:${rawItemId}`)) {
+        providerID = splitFromModel.providerID
+        rawId = rawItemId
+      } else if (splitFromItem.providerID && splitFromItem.modelID) {
+        providerID = splitFromItem.providerID
+        rawId = rawModelId
+          ? (rawModelId.startsWith(`${providerID}/`) || rawModelId.startsWith(`${providerID}:`)
+            ? rawModelId.slice(providerID.length + 1)
+            : rawModelId)
+          : splitFromItem.modelID
+      } else if (splitFromModel.providerID && splitFromModel.modelID) {
+        providerID = splitFromModel.providerID
+        rawId = splitFromModel.modelID
+      }
+    } else if (rawId.startsWith(`${providerID}/`) || rawId.startsWith(`${providerID}:`)) {
       rawId = rawId.slice(providerID.length + 1)
     }
     const qualified = typeof m.qualifiedId === 'string' && m.qualifiedId.trim()

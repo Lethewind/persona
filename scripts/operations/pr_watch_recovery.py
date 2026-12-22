@@ -45,18 +45,22 @@ def reclaim_worktrees(checkout, state_file, protected=(), older_than=86400, stat
         keep = {Path(path).resolve(strict=False) for path in protected}
         candidates = []
         for name, lease in leases.items():
-            if name.endswith("-base-check"):
+            is_orphan_companion = name.endswith("-base-check")
+            if is_orphan_companion and name[:-len("-base-check")] in leases:
                 continue
             try:
                 path = owned_path(state_file, name)
-                companion = Path(str(path) + "-base-check")
-                companion_lease = leases.get(str(companion))
+                companion = None if is_orphan_companion else Path(str(path) + "-base-check")
+                companion_lease = None if companion is None else leases.get(str(companion))
+                parent_worktree = Path(str(path)[:-len("-base-check")]) if is_orphan_companion else None
                 age_leases = (lease,) if companion_lease is None else (lease, companion_lease)
                 expired = all(time.time() - float(item.get("heartbeat", 0)) >= older_than
                               for item in age_leases)
             except (WatchError, TypeError, ValueError, OSError):
                 continue
-            if (path in keep or companion in keep or lease.get("active")
+            if (path in keep or (companion is not None and companion in keep)
+                    or (parent_worktree is not None and parent_worktree in keep)
+                    or lease.get("active")
                     or companion_lease is not None and companion_lease.get("active")
                     or repo is not None and (lease.get("repository") != repo or companion_lease is not None and companion_lease.get("repository") not in (None, repo))
                     or not expired):
@@ -66,39 +70,43 @@ def reclaim_worktrees(checkout, state_file, protected=(), older_than=86400, stat
             return 0
         removed = 0
         for path in candidates:
-            companion = Path(str(path) + "-base-check")
+            is_orphan_companion = path.name.endswith("-base-check")
+            companion = None if is_orphan_companion else Path(str(path) + "-base-check")
+            parent_worktree = Path(str(path)[:-len("-base-check")]) if is_orphan_companion else None
             lease = leases.get(str(path), {})
-            companion_lease = leases.get(str(companion))
+            companion_lease = None if companion is None else leases.get(str(companion))
             try:
                 age_leases = (lease,) if companion_lease is None else (lease, companion_lease)
                 expired = all(time.time() - float(item.get("heartbeat", 0)) >= older_than
                               for item in age_leases)
             except (TypeError, ValueError, OSError):
                 continue
-            if (path in keep or companion in keep or lease.get("active")
+            if (path in keep or (companion is not None and companion in keep)
+                    or (parent_worktree is not None and parent_worktree in keep)
+                    or lease.get("active")
                     or companion_lease is not None and companion_lease.get("active")
                     or repo is not None and (lease.get("repository") != repo or companion_lease is not None and companion_lease.get("repository") not in (None, repo))
                     or not expired):
                 continue
             try:
-                existed = path.exists() or companion.exists()
-                if companion.exists():
+                existed = path.exists() or (companion is not None and companion.exists())
+                if companion is not None and companion.exists():
                     remove_worktree(checkout, state_file, companion)
                 if path.exists():
                     remove_worktree(checkout, state_file, path)
-                if not path.exists() and not companion.exists():
+                if not path.exists() and (companion is None or not companion.exists()):
                     leases.pop(str(path), None)
-                    leases.pop(str(companion), None)
+                    if companion is not None:
+                        leases.pop(str(companion), None)
                     if existed:
                         removed += 1
-                    if state is not None:
-                        try:
-                            atomic_leases(state_file, current)
-                        except OSError:
-                            # The confirmed removal still freed storage. Keep
-                            # the in-memory lease cleanup for the next write;
-                            # a metadata outage must not undo that recovery.
-                            pass
+                    try:
+                        atomic_leases(state_file, current)
+                    except OSError:
+                        # The confirmed removal still freed storage. Keep
+                        # the in-memory lease cleanup for the next write;
+                        # a metadata outage must not undo that recovery.
+                        pass
             except (WatchError, OSError):
                 continue
         run(["git", "worktree", "prune", "--expire", "now"], cwd=checkout, timeout=90)

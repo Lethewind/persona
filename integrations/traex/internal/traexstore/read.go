@@ -70,10 +70,17 @@ func extractSummary(path string) (rolloutSummary, error) {
 		if ev == nil {
 			continue
 		}
-		if ev.Session != nil && sum.CWD == "" {
-			sum.CWD = ev.Session.Cwd
-			if !ev.Session.Timestamp.IsZero() {
-				sum.StartedAt = ev.Session.Timestamp.UTC()
+		if ev.Session != nil {
+			if sum.CWD == "" && ev.Session.Cwd != "" {
+				sum.CWD = ev.Session.Cwd
+			}
+			if sum.StartedAt.IsZero() {
+				switch {
+				case !ev.Session.Timestamp.IsZero():
+					sum.StartedAt = ev.Session.Timestamp.UTC()
+				case !ev.Timestamp.IsZero():
+					sum.StartedAt = ev.Timestamp.UTC()
+				}
 			}
 		}
 		if text := assistantPreview(ev); strings.TrimSpace(text) != "" {
@@ -85,13 +92,73 @@ func extractSummary(path string) (rolloutSummary, error) {
 
 // assistantPreview returns the last assistant text carried by one event.
 func assistantPreview(ev *rollout.Event) string {
-	if ev.Item != nil && (ev.Item.Role == "assistant" || ev.PayloadType == rollout.PayloadAgentMessage) {
-		if t := ev.Item.TextContent(); strings.TrimSpace(t) != "" {
+	if ev.PayloadType == rollout.PayloadItemStarted {
+		return ""
+	}
+	if ev.Item != nil {
+		if t := itemAssistantPreview(ev.Item, ev.PayloadType); t != "" {
 			return t
 		}
 	}
-	if ev.Message != nil && ev.Message.Type == rollout.PayloadAgentMessage && ev.Message.Message != "" {
-		return ev.Message.Message
+	if ev.HistoryMutation != nil {
+		last := ""
+		for _, dc := range ev.HistoryMutation.DisplayCompletions {
+			if t := itemAssistantPreview(dc.Item, ""); t != "" {
+				last = t
+			}
+		}
+		if last != "" {
+			return last
+		}
+	}
+	if ev.Message != nil {
+		switch ev.Message.Type {
+		case rollout.PayloadAgentMessage, rollout.PayloadTaskComplete:
+			if strings.TrimSpace(ev.Message.Message) != "" {
+				return ev.Message.Message
+			}
+			if strings.TrimSpace(ev.Message.LastAgentMessage) != "" {
+				return ev.Message.LastAgentMessage
+			}
+		}
 	}
 	return ""
+}
+
+func itemAssistantPreview(it *rollout.Item, payloadType string) string {
+	if it == nil || it.Status == "in_progress" || it.Status == "inProgress" {
+		return ""
+	}
+	switch it.Type {
+	case "AgentMessage", "agentMessage", rollout.PayloadAgentMessage:
+		if t := previewItemText(it); strings.TrimSpace(t) != "" {
+			return t
+		}
+	case rollout.PayloadMessage, "":
+		if it.Role == "assistant" || payloadType == rollout.PayloadAgentMessage {
+			if t := previewItemText(it); strings.TrimSpace(t) != "" {
+				return t
+			}
+		}
+	}
+	return ""
+}
+
+func previewItemText(it *rollout.Item) string {
+	if it == nil {
+		return ""
+	}
+	if it.Text != "" {
+		return it.Text
+	}
+	var parts []string
+	for _, c := range it.Content {
+		switch strings.ToLower(c.Type) {
+		case "text", "input_text", "output_text":
+			if c.Text != "" {
+				parts = append(parts, c.Text)
+			}
+		}
+	}
+	return strings.Join(parts, "\n")
 }

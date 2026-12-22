@@ -42,6 +42,7 @@ export function createMcpProxy({ tools, call, log = () => {} }) {
     }
     let size = 0
     const chunks = []
+    let reqId
     try {
       for await (const chunk of req) {
         size += chunk.length
@@ -56,7 +57,17 @@ export function createMcpProxy({ tools, call, log = () => {} }) {
         res.writeHead(404).end()
         return
       }
-      const msg = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+      let msg
+      try {
+        msg = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+      } catch {
+        res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+          jsonrpc: '2.0',
+          id: null,
+          error: { code: -32700, message: 'Parse error' },
+        }))
+        return
+      }
       if (!msg || typeof msg !== 'object' || Array.isArray(msg)) {
         res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
           jsonrpc: '2.0',
@@ -69,6 +80,7 @@ export function createMcpProxy({ tools, call, log = () => {} }) {
         res.writeHead(202).end()
         return
       }
+      reqId = msg.id
       let result
       if (msg.method === 'initialize') {
         result = {
@@ -116,7 +128,15 @@ export function createMcpProxy({ tools, call, log = () => {} }) {
     } catch (err) {
       log(`persona: opencode mcp request failed: ${err?.message ?? err}`)
       if (!res.headersSent) {
-        res.writeHead(500, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: 'Persona tool request failed' }))
+        if (reqId !== undefined) {
+          res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+            jsonrpc: '2.0',
+            id: reqId,
+            error: { code: -32603, message: 'Persona tool request failed' },
+          }))
+        } else {
+          res.writeHead(500, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: 'Persona tool request failed' }))
+        }
       } else {
         res.end()
       }

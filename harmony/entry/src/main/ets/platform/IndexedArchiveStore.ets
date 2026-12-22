@@ -92,6 +92,7 @@ export class IndexedArchiveStore {
   private fts5Probed: boolean = false;
   private retiredHubs: Set<string> = new Set();
   private hubEpochs: Map<string, number> = new Map();
+  private pendingPurges: Set<string> = new Set();
   private openPromise: Promise<void> | undefined;
 
   constructor(name: string = ARCHIVE_DB_NAME) {
@@ -215,13 +216,15 @@ export class IndexedArchiveStore {
       'CREATE INDEX IF NOT EXISTS idx_archive_know_scope_time ON archive_knowledge(scope, updated_at)'
     );
 
-    await this.loadPersistedEpochs(db);
+    const persistedEpochs = await this.loadPersistedEpochs(db);
     this.fts5Enabled = await this.probeFts5(db);
     this.fts5Probed = true;
+    await this.flushPendingPurges(db, persistedEpochs);
     this.store = db;
   }
 
-  private async loadPersistedEpochs(db: ArchiveRdbLike): Promise<void> {
+  private async loadPersistedEpochs(db: ArchiveRdbLike): Promise<Map<string, number>> {
+    const persisted = new Map<string, number>();
     const rs = await db.querySql(
       'SELECT k, v FROM archive_meta WHERE substr(k, 1, length(?)) = ?',
       [ARCHIVE_EPOCH_META_PREFIX, ARCHIVE_EPOCH_META_PREFIX]
@@ -232,12 +235,34 @@ export class IndexedArchiveStore {
         const val = Number(rs.getString(1));
         const hubId = key.slice(ARCHIVE_EPOCH_META_PREFIX.length);
         if (hubId && Number.isInteger(val) && val >= 0) {
+          persisted.set(hubId, val);
           const prev = this.hubEpochs.get(hubId) || 0;
           if (val > prev) this.hubEpochs.set(hubId, val);
         }
       }
     } finally {
       rs.close();
+    }
+    return persisted;
+  }
+
+  private async flushPendingPurges(db: ArchiveRdbLike, persistedEpochs: Map<string, number>): Promise<void> {
+    while (this.pendingPurges.size > 0) {
+      const batch = Array.from(this.pendingPurges.values());
+      for (let i = 0; i < batch.length; i++) {
+        const hubId = batch[i];
+        this.pendingPurges.delete(hubId);
+        const persisted = persistedEpochs.get(hubId) || 0;
+        const nextEpoch = Math.max(persisted + 1, this.hubEpoch(hubId));
+        this.hubEpochs.set(hubId, nextEpoch);
+        try {
+          await this.deleteHubRows(db, hubId, nextEpoch);
+          persistedEpochs.set(hubId, nextEpoch);
+        } catch (err) {
+          this.pendingPurges.add(hubId);
+          throw err as Error;
+        }
+      }
     }
   }
 
@@ -774,45 +799,60 @@ export class IndexedArchiveStore {
     return candidates;
   }
 
+  private async deleteHubRows(db: ArchiveRdbLike, hubId: string, epoch: number): Promise<void> {
+    const prefix = archiveScopeHubPrefix(hubId);
+    await this.runTransaction(db, async (): Promise<void> => {
+      await db.executeSql(
+        'INSERT OR REPLACE INTO archive_meta(k, v) VALUES (?, ?)',
+        [ARCHIVE_EPOCH_META_PREFIX + hubId, String(epoch)]
+      );
+      await db.executeSql(
+        'DELETE FROM archive_conversations WHERE substr(scope, 1, length(?)) = ?',
+        [prefix, prefix]
+      );
+      await db.executeSql(
+        'DELETE FROM archive_messages WHERE substr(scope, 1, length(?)) = ?',
+        [prefix, prefix]
+      );
+      await db.executeSql(
+        'DELETE FROM archive_knowledge WHERE substr(scope, 1, length(?)) = ?',
+        [prefix, prefix]
+      );
+      try {
+        await db.executeSql(
+          'DELETE FROM archive_fts WHERE substr(scope, 1, length(?)) = ?',
+          [prefix, prefix]
+        );
+      } catch (_) {
+        this.fts5Enabled = false;
+      }
+    });
+  }
+
   async purgeHub(hubId: string): Promise<void> {
     const clean = (hubId || '').trim();
     if (!clean) return;
     this.retiredHubs.add(clean);
     const nextEpoch = this.hubEpoch(clean) + 1;
     this.hubEpochs.set(clean, nextEpoch);
+    this.pendingPurges.add(clean);
+    if (!this.store && this.openPromise) {
+      try {
+        await this.openPromise;
+      } catch (_) {}
+    }
     if (!this.store) return;
 
     const db = this.store;
-    const prefix = archiveScopeHubPrefix(clean);
     await this.queue(async (): Promise<void> => {
-      await this.runTransaction(db, async (): Promise<void> => {
-        await db.executeSql(
-          'INSERT OR REPLACE INTO archive_meta(k, v) VALUES (?, ?)',
-          [ARCHIVE_EPOCH_META_PREFIX + clean, String(nextEpoch)]
-        );
-        await db.executeSql(
-          'DELETE FROM archive_conversations WHERE substr(scope, 1, length(?)) = ?',
-          [prefix, prefix]
-        );
-        await db.executeSql(
-          'DELETE FROM archive_messages WHERE substr(scope, 1, length(?)) = ?',
-          [prefix, prefix]
-        );
-        await db.executeSql(
-          'DELETE FROM archive_knowledge WHERE substr(scope, 1, length(?)) = ?',
-          [prefix, prefix]
-        );
-        if (this.fts5Enabled) {
-          try {
-            await db.executeSql(
-              'DELETE FROM archive_fts WHERE substr(scope, 1, length(?)) = ?',
-              [prefix, prefix]
-            );
-          } catch (_) {
-            this.fts5Enabled = false;
-          }
-        }
-      });
+      if (this.store !== db || !this.pendingPurges.has(clean)) return;
+      this.pendingPurges.delete(clean);
+      try {
+        await this.deleteHubRows(db, clean, this.hubEpoch(clean));
+      } catch (err) {
+        this.pendingPurges.add(clean);
+        throw err as Error;
+      }
     });
   }
 

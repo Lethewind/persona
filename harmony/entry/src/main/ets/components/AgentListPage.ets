@@ -52,7 +52,7 @@ import {
   worktreeCleanupOffered,
   worktreeErrorKey
 } from '../core/AgentWorktree';
-import { AgentRepositoryRows } from './AgentRepositoryRows';
+import { AgentRepositoryReclaimRows, AgentRepositoryRows } from './AgentRepositoryRows';
 import { AgentTaskGrouping, agentTaskSectionsFor } from '../models/AgentTaskGrouping';
 import { AgentTaskSection } from '../models/AgentTaskSections';
 import { AgentTaskGroupRows } from './AgentTaskGroupRows';
@@ -3615,6 +3615,7 @@ export struct AgentListPage {
             pinnedRowActions:(row:ResourceRow)=>{this.pinnedAgentRowActions(row);}, rowActions:(row:ResourceRow,spaceName:string)=>{this.sessionMenu(row,spaceName);},
             onOpen:(row:ResourceRow)=>this.openRow(row),onRoute:(kind:string,key:string)=>this.onRepositoryOpen(kind,key),
             onChanged:(tree:ProjectWorktree,change:WorktreeChange)=>this.onRepositoryChanged(tree,change)})
+          AgentRepositoryReclaimRows({model:this.model,workspace:this.workspace,catalog:this.projectCatalog})
         } else if (this.workspace.groupingMode === 'todo' || this.workspace.groupingMode === 'direction') {
           if (this.activeStartDefaultsSummary()) {
             ListItem() {

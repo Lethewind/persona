@@ -114,6 +114,9 @@ func (c *Component) taskModel(ctx context.Context, taskID string, launcher, mode
 	}
 	effective := models.MergeModel(base, b)
 	if b != (assistantwire.ModelBinding{}) {
+		if err := m.ValidateLauncherModel(ctx, p.MachineID, effective); err != nil {
+			return assistantwire.ModelBinding{}, err
+		}
 		if err := m.ValidateModel(ctx, p, effective, providers); err != nil {
 			return assistantwire.ModelBinding{}, err
 		}
@@ -168,6 +171,25 @@ func (c *Component) SetTaskModel(ctx context.Context, taskID string, launcher, m
 func (c *Component) validateTaskModel(ctx context.Context, taskID string, launcher, model, effort *string) error {
 	_, err := c.taskModel(ctx, taskID, launcher, model, effort, false)
 	return err
+}
+
+// validateDraftTaskModel checks a new task's explicit model against its launcher before the task is first saved.
+// The existing SetTaskModel call remains the full validation and persistence point.
+func (c *Component) validateDraftTaskModel(ctx context.Context, machine string, launcher, model *string) error {
+	if model == nil || *model == "" {
+		return nil
+	}
+	b := assistantwire.ModelBinding{Model: *model}
+	if launcher != nil && *launcher != "" {
+		b.Provider = models.LauncherProvider(*launcher)
+	} else {
+		base, err := c.TaskModelBaseline(ctx, machine)
+		if err != nil {
+			return err
+		}
+		b.Provider = base.Provider
+	}
+	return c.host.Models().ValidateLauncherModel(ctx, machine, b)
 }
 
 // forgetTaskModel makes a deleted task's override inert, so a later task that happened to get the same id does not

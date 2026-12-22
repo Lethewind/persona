@@ -18,6 +18,8 @@
 
 export const TODO_PREFIX: string = '/api/v1/todos';
 export const TASK_PREFIX: string = '/api/v1/tasks';
+/** Personal To-dos module collection (#34745): the owner-only reminder domain. */
+export const PERSONAL_ITEMS_PREFIX: string = '/api/v1/modules/personal-todos/items';
 
 /**
  * Route-level machine codes that mean no handler is registered at this pattern.
@@ -195,9 +197,27 @@ export function legacyPathForTaskPath(taskPath: string, method: string = 'GET'):
   const split = splitPath(taskPath);
   const pathname = split.pathname;
   const query = split.query;
+  // Personal To-dos module writes/reads share the legacy wide item handler's identity for the
+  // same ledger row; an N-1 Hub without the module route answers pre-handler absence, so the
+  // identical request may retry once at the legacy collection. Business refusals never reach this.
+  if (pathname === PERSONAL_ITEMS_PREFIX) {
+    return TODO_PREFIX + query;
+  }
+  if (pathname.startsWith(PERSONAL_ITEMS_PREFIX + '/')) {
+    const id = pathname.slice(PERSONAL_ITEMS_PREFIX.length + 1).split('/')[0];
+    if (id) return TODO_PREFIX + '/' + id + query;
+  }
+  // task-workspace module aliases (Wave 0 S3) reverse to their legacy /todos twins.
+  const workspaceLegacy = legacyTodoPathForWorkspaceModule(pathname, query);
+  if (workspaceLegacy) return workspaceLegacy;
   if (!pathname.startsWith(TASK_PREFIX)) return undefined;
   const tail = pathname.slice(TASK_PREFIX.length);
-  if (tail === '') return undefined; // the wide collection stays on /todos until the PR-2 fields land
+  if (tail === '') {
+    // H1 (#34745): the directory/list primary moved to the sparse /tasks collection. An N-1 Hub
+    // without the Core list route answers pre-handler absence, so the identical GET may retry the
+    // wide /todos ledger once. Only the read maps here; collection POST create keeps its own rules.
+    return verb === 'GET' || verb === 'HEAD' ? TODO_PREFIX + query : undefined;
+  }
   const segments = tail.split('/').filter((segment: string): boolean => segment.length > 0);
   if (segments.length === 0) return undefined;
 
@@ -235,6 +255,30 @@ export function legacyPathForTaskPath(taskPath: string, method: string = 'GET'):
     legacyTail = '/' + segments[0] + '/handoff';
   }
   return TODO_PREFIX + legacyTail + query;
+}
+
+const TASK_WORKSPACE_PREFIX: string = '/api/v1/modules/task-workspace';
+
+/**
+ * Reverse the Wave 0 S3 task-workspace module aliases onto their legacy `/todos` patterns for
+ * the strict N-1 route-absence retry. Returns undefined for module routes with no legacy twin
+ * (the board/reorganize module-native routes are not in the S3 alias table).
+ */
+function legacyTodoPathForWorkspaceModule(pathname: string, query: string): string | undefined {
+  if (pathname === TASK_WORKSPACE_PREFIX + '/places') return TODO_PREFIX + '/places' + query;
+  let m = pathname.match(/^\/api\/v1\/modules\/task-workspace\/tasks\/([^/]+)\/repositories$/);
+  if (m) return TODO_PREFIX + '/' + m[1] + '/repositories' + query;
+  m = pathname.match(/^\/api\/v1\/modules\/task-workspace\/tasks\/([^/]+)\/repositories\/([^/]+)\/links$/);
+  if (m) return TODO_PREFIX + '/' + m[1] + '/repositories/' + m[2] + '/links' + query;
+  m = pathname.match(/^\/api\/v1\/modules\/task-workspace\/tasks\/([^/]+)\/workspace-rules$/);
+  if (m) return TODO_PREFIX + '/' + m[1] + '/workspace-rules' + query;
+  m = pathname.match(/^\/api\/v1\/modules\/task-workspace\/tasks\/([^/]+)\/workspace-naming\/plans\/([^/]+)$/);
+  if (m) return TODO_PREFIX + '/' + m[1] + '/workspace-naming/plans/' + m[2] + query;
+  m = pathname.match(/^\/api\/v1\/modules\/task-workspace\/tasks\/([^/]+)\/workspace-naming\/plans$/);
+  if (m) return TODO_PREFIX + '/' + m[1] + '/workspace-naming/plans' + query;
+  m = pathname.match(/^\/api\/v1\/modules\/task-workspace\/tasks\/([^/]+)\/workspace-naming\/preview$/);
+  if (m) return TODO_PREFIX + '/' + m[1] + '/workspace-naming/preview' + query;
+  return undefined;
 }
 
 function hasLegacyTwinTail(rest: string[]): boolean {
@@ -306,6 +350,8 @@ export function taskPathForTodoPath(legacyPath: string): string | undefined {
  */
 export function canonicalMutationPath(path: string, method: string = '', scopeManager: string = ''): string {
   if (!path) return path;
+  // Personal module writes are already canonical; only the scope-manager query fold applies.
+  if (isPersonalItemsPath(path)) return normalizeScopeManagerQuery(path, scopeManager);
   const canonicalTwin = taskPathForTodoPath(path);
   if (canonicalTwin) return normalizeScopeManagerQuery(canonicalTwin, scopeManager);
   const split = splitPath(path);
@@ -327,6 +373,43 @@ export function canonicalMutationPath(path: string, method: string = '', scopeMa
     }
   }
   return normalizeScopeManagerQuery(canonicalPath, scopeManager);
+}
+
+/**
+ * Domain-independent identity of one item-level write intent. The same ledger row is addressable
+ * as `/api/v1/todos/{id}`, `/api/v1/tasks/{id}` and, for owner personal items,
+ * `/api/v1/modules/personal-todos/items/{id}` (the personal module reuses the legacy todo id).
+ * Sub-resource actions keep their tail (accept/retry/seen/…) so distinct intents on one item
+ * never collapse. Collection creates have no item id and fall back to the full canonical path.
+ */
+export function mutationItemKey(path: string, scopeManager: string = ''): string {
+  const canonical = canonicalMutationPath(path, '', scopeManager);
+  const split = splitPath(canonical);
+  const p = split.pathname;
+  // Keep any non-scope query (for example ?manager=other) so genuine cross-manager writes stay
+  // distinct; the scope-manager query was already folded away by canonicalMutationPath.
+  const query = split.query || '';
+  let id = '';
+  let tail = '';
+  let m = p.match(/^\/api\/v1\/(?:todos|tasks)\/([^/]+)(?:\/(.+))?$/);
+  if (m) { id = m[1]; tail = m[2] || ''; }
+  else {
+    m = p.match(/^\/api\/v1\/modules\/personal-todos\/items\/([^/]+)(?:\/(.+))?$/);
+    if (m) { id = m[1]; tail = m[2] || ''; }
+    else return canonical;
+  }
+  // Canonicalize the one singular/plural handoff twin pair for intent comparison.
+  if (tail === 'handoffs') tail = 'handoff';
+  return id ? 'item:' + id + (tail ? '/' + tail : '') + query : canonical;
+}
+
+/**
+ * Write-intent dedup key including the HTTP verb. Admission requires the same verb and item
+ * identity so a PATCH and a DELETE on one item stay distinct while an old `/todos` journal
+ * record and a new `/tasks` or personal-module request for the same write compare equal.
+ */
+export function mutationIntentKey(path: string, method: string = '', scopeManager: string = ''): string {
+  return (method || '').toUpperCase() + ' ' + mutationItemKey(path, scopeManager);
 }
 
 /**
@@ -366,4 +449,57 @@ export function taskAckRow(result: Record<string, Object> | undefined | null): R
   const task = asRecord(result['task']);
   if (task) return task;
   return asRecord(result['todo']);
+}
+
+/**
+ * Decode a collection page from the canonical Core `/tasks` list (`{tasks:[…]}`), the personal
+ * module (`{items:[…]}`) or the legacy wide `/todos` list (`{todos:[…]}`). The order is the
+ * canonical-domain first; a legacy fallback answer decodes identically so one reader can serve
+ * both a canonical and a strict-absence fallback response.
+ */
+export function domainListRows(result: Record<string, Object> | undefined | null): Record<string, Object>[] {
+  if (!result || typeof result !== 'object') return [];
+  for (const key of ['tasks', 'items', 'todos']) {
+    const rows = result[key];
+    if (Array.isArray(rows)) return rows as Record<string, Object>[];
+  }
+  return [];
+}
+
+/**
+ * Decode one detail row from `{task}` (Core), `{item}` (personal module) or `{todo}` (legacy).
+ * Key presence is checked explicitly because {@link asRecord} of a missing key is undefined and
+ * `Wire.object(missingKey)` is an empty object that is still truthy.
+ */
+export function domainDetailRow(result: Record<string, Object> | undefined | null): Record<string, Object> | undefined {
+  if (!result || typeof result !== 'object') return undefined;
+  for (const key of ['task', 'item', 'todo']) {
+    const row = asRecord(result[key]);
+    if (row) return row;
+  }
+  return undefined;
+}
+
+/**
+ * Fold a sparse Core Task summary/detail row onto the wide to-do vocabulary the Harmony models
+ * and trays historically read. The Core contract owns `phase` (closed set) while the wide row
+ * carries free-form `status`; when `status` is absent the phase supplies the lifecycle state so
+ * existing status buckets keep working. Rich fields already present (detail rows carry origin,
+ * ask, agents, plan_id, start_error, …) pass through untouched.
+ */
+export function taskRowToWide(row: Record<string, Object>): Record<string, Object> {
+  const out: Record<string, Object> = {};
+  for (const key of Object.keys(row)) out[key] = row[key];
+  if (!cleanText(out['status'])) {
+    const phase = cleanText(out['phase']).toLowerCase();
+    if (phase) out['status'] = phase;
+  }
+  if (!cleanText(out['item_type'])) out['item_type'] = 'task';
+  return out;
+}
+
+/** Whether a path is the personal To-dos module collection or one of its item routes. */
+export function isPersonalItemsPath(path: string): boolean {
+  const split = splitPath(path);
+  return split.pathname === PERSONAL_ITEMS_PREFIX || split.pathname.startsWith(PERSONAL_ITEMS_PREFIX + '/');
 }

@@ -1,7 +1,7 @@
 import { InsightIntentEntry, InsightIntentEntryExecutor, insightIntent } from '@kit.AbilityKit';
 import { tr } from '../../design/Strings';
-import { XiaoYiRuntimeContext } from '../XiaoYiRuntimeContext';
-import { PersonaActionResultEntity, errorIntentResult, okIntentResult } from './PersonaIntentEntities';
+import { HeadlessHubService } from '../HeadlessHubService';
+import { PersonaActionResultEntity, okIntentResult, runPersonaIntent } from './PersonaIntentEntities';
 
 @InsightIntentEntry({
   intentName: 'SendAgentTask',
@@ -9,7 +9,7 @@ import { PersonaActionResultEntity, errorIntentResult, okIntentResult } from './
   intentVersion: '1.0.0',
   displayName: 'Send Task to Agent',
   displayDescription: 'Send a prompt to an active Agent session on one of your computers',
-  llmDescription: 'Dispatch a task prompt to a live Agent session on a chosen or remembered computer, or start a new session with its remembered setup.',
+  llmDescription: 'Dispatch a task prompt to a live Agent session on a uniquely identified computer, or start a new session with its remembered setup.',
   keywords: ['Send Agent task', 'Ask Claude', '交给Agent', '让Agent去做', 'エージェントに依頼'],
   abilityName: 'EntryAbility',
   executeMode: [insightIntent.ExecuteMode.UI_ABILITY_BACKGROUND],
@@ -27,6 +27,7 @@ import { PersonaActionResultEntity, errorIntentResult, okIntentResult } from './
     type: 'object',
     properties: {
       entityId: { type: 'string' },
+      choices: { type: 'array', items: { type: 'string' } },
       summary: { type: 'string' },
       status: { type: 'string' },
       deepLinkUri: { type: 'string' },
@@ -42,8 +43,7 @@ export default class SendAgentTaskIntent extends InsightIntentEntryExecutor<Pers
   newSession: boolean = false;
 
   async onExecute(): Promise<insightIntent.IntentResult<PersonaActionResultEntity>> {
-    const hub = XiaoYiRuntimeContext.openHub();
-    try {
+    return runPersonaIntent('SendAgentTask', 'persona://open?dest=agents', async (hub: HeadlessHubService) => {
       const sent = await hub.sendAgentTask(this.prompt, this.machineName, this.sessionName, this.newSession);
       const label = tr('xiaoyi_task_sent_summary')
         .replace('{session}', sent.sessionTitle)
@@ -56,10 +56,6 @@ export default class SendAgentTaskIntent extends InsightIntentEntryExecutor<Pers
         sent.machineId,
         sent.sessionId
       );
-    } catch (error) {
-      return errorIntentResult('task:error', error as Error, 'persona://open?dest=agents');
-    } finally {
-      await hub.close();
-    }
+    });
   }
 }

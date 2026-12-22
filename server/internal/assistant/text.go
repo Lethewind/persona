@@ -29,9 +29,7 @@ var (
 var cmpOr = textfmt.CmpOr
 
 const (
-	defaultTranscriptBytes = textfmt.DefaultTranscriptBytes
-	minTranscriptBytes     = textfmt.MinTranscriptBytes
-	maxTranscriptBytes     = textfmt.MaxTranscriptBytes
+	maxTranscriptBytes = textfmt.MaxTranscriptBytes
 )
 
 type transcriptReadOptions struct {

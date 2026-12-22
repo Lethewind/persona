@@ -227,23 +227,21 @@ func TestNotifyUserHeldNoticeTellsModelHonestly(t *testing.T) {
 	}
 }
 
-// A push that actually went out answers as before, with no briefing wording.
-func TestNotifyUserDeliveredAnswersSent(t *testing.T) {
-	f := newFakeHub().withMachine()
-	f.ownModels = true
-	s := newTestService(t, f)
-
-	out, err := runTool(s, "main-conv", "notify_user", map[string]any{
-		"title": "Done", "body": "PR merged", "push_level": "P0",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := i18n.T(s.lang(t.Context()), "assistant-notify.dispatched_notice"); out != want {
-		t.Fatalf("answer = %q, want dispatched answer %q", out, want)
-	}
-	if len(f.pushes) != 1 || f.pushes[0].Level != assistantwire.LevelP0 {
-		t.Fatalf("pushed = %+v, want the one explicit P0 push", f.pushes)
+func TestNotifyUserAccountsForPush(t *testing.T) {
+	for _, failure := range []error{nil, errors.New("push refused")} {
+		f := newFakeHub().withMachine()
+		f.ownModels, f.refuseNotify = true, failure
+		s := newTestService(t, f)
+		out, err := runTool(s, "main-conv", "notify_user", map[string]any{"title": "Done", "body": "PR merged", "push_level": "P0"})
+		if (err != nil) != (failure != nil) {
+			t.Fatalf("answer = %q, err = %v; refusal = %v", out, err, failure)
+		}
+		if failure == nil && (out != i18n.T(s.lang(t.Context()), "assistant-notify.dispatched_notice") || len(f.pushed()) != 1 || f.pushed()[0].Level != assistantwire.LevelP0) {
+			t.Fatalf("urgent push changed: answer = %q, pushes = %+v", out, f.pushed())
+		}
+		if recs := getTestNotifications(t, s); len(recs) != 1 || recs[0].DeliveryFailed != (failure != nil) {
+			t.Fatalf("notification ledger = %+v, refusal = %v", recs, failure)
+		}
 	}
 }
 

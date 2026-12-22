@@ -1,0 +1,110 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["mappings", "merges", "compacts"],
+  "properties": {
+    "mappings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["entry_id", "action"],
+        "properties": {
+          "entry_id": { "type": "string" },
+          "action": { "type": "string", "enum": ["attach", "new", "skip"] },
+          "rule_id": { "type": "string" },
+          "rel": { "type": "string", "enum": ["", "reinforce", "violation", "counter"] },
+          "kind": { "type": "string", "enum": ["", "rule", "guardrail", "cognitive_pattern"] },
+          "scope": { "type": "string" },
+          "polarity": { "type": "string", "enum": ["", "act", "check", "communicate", "route"] },
+          "text": { "type": "string" },
+          "compact_text": { "type": "string" },
+          "exception": { "type": "string" },
+          "situation": { "type": "string" },
+          "scenario_tags": {
+            "type": "array",
+            "maxItems": 2,
+            "items": {
+              "type": "string",
+              "enum": ["dispatch", "report", "ask_user", "task_start", "verify_gate", "code_review", "schedule", "config_ops", "credentials", "external_comm", "debug_rootcause", "doc_format", "decision_tradeoff", "project_local"]
+            }
+          },
+          "counter_action": { "type": "string" },
+          "memory_class": { "type": "string", "enum": ["", "universal_contract", "workflow_policy", "env_procedure", "ephemeral"] },
+          "permission_polarity": { "type": "string", "enum": ["", "grant_or_relax", "restrict_or_verify", "neutral"] },
+          "is_adhoc_shell": { "type": "boolean" },
+          "poles": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["when", "choice"],
+              "properties": {
+                "when": { "type": "string" },
+                "choice": { "type": "string" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "merges": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["keep_id", "drop_ids", "reason"],
+        "properties": {
+          "keep_id": { "type": "string" },
+          "drop_ids": { "type": "array", "items": { "type": "string" } },
+          "text": { "type": "string" },
+          "compact_text": { "type": "string" },
+          "exception": { "type": "string" },
+          "situation": { "type": "string" },
+          "scenario_tags": {
+            "type": "array",
+            "maxItems": 2,
+            "items": {
+              "type": "string",
+              "enum": ["dispatch", "report", "ask_user", "task_start", "verify_gate", "code_review", "schedule", "config_ops", "credentials", "external_comm", "debug_rootcause", "doc_format", "decision_tradeoff", "project_local"]
+            }
+          },
+          "poles": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["when", "choice"],
+              "properties": {
+                "when": { "type": "string" },
+                "choice": { "type": "string" }
+              }
+            }
+          },
+          "reason": { "type": "string" }
+        }
+      }
+    },
+    "compacts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["rule_id", "compact_text"],
+        "properties": {
+          "rule_id": { "type": "string" },
+          "compact_text": { "type": "string" },
+          "situation": { "type": "string" },
+          "scenario_tags": {
+            "type": "array",
+            "maxItems": 2,
+            "items": {
+              "type": "string",
+              "enum": ["dispatch", "report", "ask_user", "task_start", "verify_gate", "code_review", "schedule", "config_ops", "credentials", "external_comm", "debug_rootcause", "doc_format", "decision_tradeoff", "project_local"]
+            }
+          }
+        }
+      }
+    }
+  }
+}

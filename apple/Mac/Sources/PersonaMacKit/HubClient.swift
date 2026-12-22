@@ -10,6 +10,8 @@ public enum HubError: Error, Equatable, Sendable {
     case unauthorized
     case http(status: Int, code: String?, message: String?)
     case badResponse
+    /// The hub reported its module system without `module.personal-todos`: the personal module is switched off.
+    case personalTodosModuleOff
 
     /// A short stable code the screens map to localized text (`Error.<code>` in the strings).
     public var code: String {
@@ -20,6 +22,7 @@ public enum HubError: Error, Equatable, Sendable {
         case .unauthorized: return "unauthorized"
         case let .http(_, code, _): return code ?? "http"
         case .badResponse: return "bad_response"
+        case .personalTodosModuleOff: return HubTodoRoutePolicy.personalTodosDisabledCode
         }
     }
 
@@ -87,6 +90,12 @@ public final class HubClient {
     public let identity: HubClientIdentity
     /// Invoked whenever a Hub HTTP call returns 409 `app_too_old` or `hub_too_old`.
     public var onIncompatibility: ((HubIncompatibility) -> Void)?
+    /// Capabilities from the authenticated `hello`; absent features mean an older Hub's legacy routes.
+    public private(set) var taskRouteFeatures = HubTaskRouteFeatures()
+    /// Managers named by the last hello/roster are not needed here; each call may name its own `X-Persona-Manager`.
+    public func noteHello(features: [String]) {
+        taskRouteFeatures = HubTaskRouteFeatures(features: features)
+    }
 
     public init(
         base: URL,
@@ -139,12 +148,15 @@ public final class HubClient {
         return url
     }
 
-    public func request(_ method: HubMethod, _ path: String, body: Data? = nil) throws -> URLRequest {
+    public func request(_ method: HubMethod, _ path: String, body: Data? = nil, manager: String? = nil) throws -> URLRequest {
         var req = URLRequest(url: try url(for: path))
         req.httpMethod = method.rawValue
         req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         req.setValue(language, forHTTPHeaderField: "Accept-Language")
+        if let manager, !manager.isEmpty {
+            req.setValue(manager, forHTTPHeaderField: "X-Persona-Manager")
+        }
         identity.applyHeaders(to: &req)
         if let body {
             req.httpBody = body
@@ -153,9 +165,27 @@ public final class HubClient {
         return req
     }
 
-    /// The answer's JSON, or an empty object for a 204.
-    public func call(_ method: HubMethod, _ path: String, body: Data? = nil) async throws -> Data {
-        try await call(try request(method, path, body: body))
+    /// The answer's JSON, or an empty object for a 204. Canonical task and personal-todos paths are resolved here:
+    /// capability chooses the route before sending, and only a provable pre-handler refusal tries the legacy twin.
+    public func call(_ method: HubMethod, _ path: String, body: Data? = nil, manager: String? = nil) async throws -> Data {
+        switch HubTodoRoutePolicy.resolve(method, path: path, features: taskRouteFeatures) {
+        case let .reply(data):
+            return data
+        case let .failure(error):
+            throw error
+        case let .plan(plan):
+            do {
+                let data = try await call(try request(method, plan.path, body: body, manager: manager))
+                return HubTodoRoutePolicy.convert(data, shape: plan.responseShape)
+            } catch let error as HubError {
+                guard let fallbackPath = plan.fallbackPath, HubTodoRoutePolicy.allowsTwinRetry(error) else {
+                    throw error
+                }
+                let data = try await call(try request(method, fallbackPath, body: body, manager: manager))
+                let converted = HubTodoRoutePolicy.convert(data, shape: plan.fallbackResponseShape)
+                return converted
+            }
+        }
     }
 
     private func call(_ request: URLRequest) async throws -> Data {
@@ -167,7 +197,10 @@ public final class HubClient {
             throw HubError.unauthorized
         default:
             let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-            let error = HubError.http(status: http.statusCode, code: object?["code"] as? String, message: object?["error"] as? String)
+            let rawText = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let plainText = (object == nil && rawText?.isEmpty == false) ? rawText : nil
+            let error = HubError.http(status: http.statusCode, code: object?["code"] as? String,
+                                      message: (object?["error"] as? String) ?? plainText)
             if let incompatibility = error.incompatibility {
                 onIncompatibility?(incompatibility)
             }
@@ -175,7 +208,7 @@ public final class HubClient {
         }
     }
 
-    public func get(_ path: String) async throws -> Data { try await call(.get, path) }
+    public func get(_ path: String, manager: String? = nil) async throws -> Data { try await call(.get, path, manager: manager) }
 
     public func sidebarOmissions() async throws -> [String] {
         let data = try await get("/api/v1/navigation")
@@ -202,8 +235,8 @@ public final class HubClient {
         return try JSON.decoder.decode(SavedPromptPlacement.Library.self, from: data).prompts
     }
 
-    public func post(_ path: String, json: [String: Any]) async throws -> Data {
-        try await call(.post, path, body: try JSONSerialization.data(withJSONObject: json))
+    public func post(_ path: String, json: [String: Any], manager: String? = nil) async throws -> Data {
+        try await call(.post, path, body: try JSONSerialization.data(withJSONObject: json), manager: manager)
     }
 
     /// The event socket's address: `ws(s)://…/api/v1/ws?features=…&client_protocol=…&min_hub_protocol=…&app_build=…`.

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/coder/websocket"
 
@@ -132,4 +133,111 @@ func TestDayAudioPut(t *testing.T) {
 	if got["held"] == nil || got["gaps"] != nil {
 		t.Fatalf("day response: %v", got)
 	}
+}
+
+func TestAudioSocketStopsAckGoroutineBeforeEndAndClose(t *testing.T) {
+	t.Run("end stops periodic ack before audioEnd and finishLive", func(t *testing.T) {
+		h := newHubFixture(t)
+		recTimings(h.s, map[string]time.Duration{"audioAckEvery": 40 * time.Millisecond}, nil)
+
+		endGate := make(chan struct{})
+		closeGate := func() {
+			select {
+			case <-endGate:
+			default:
+				close(endGate)
+			}
+		}
+		t.Cleanup(closeGate)
+		h.tr.set(func(f *fakeTranscriber) {
+			f.live = jobScript{
+				lines:   []fakeLine{{start: 0.05, end: 0.15, text: "Final line"}},
+				held:    true,
+				endGate: endGate,
+			}
+		})
+		h.hubUpload(meetingRec, 1, nil)
+		p, _ := h.open(meetingRec, 0, nil)
+
+		// Send an initial chunk and wait for the periodic ack so the next ack tick is a full interval away.
+		p.audio(0.1)
+		p.wait("ack", 1)
+
+		// Write another chunk (setting wrote=true, held=0.2s) and immediately send end at 2.0s.
+		p.audio(0.1)
+		p.send(map[string]any{"type": "end", "at": 2.0})
+
+		// Wait until audioEnd has sent its final ack and entered finishLive (job received TFEnd).
+		waitFor(t, "live job reached TFEnd", func() bool {
+			jobs := h.tr.jobsOf("live")
+			if len(jobs) == 0 {
+				return false
+			}
+			_, _, _, ended := jobs[0].snapshot()
+			return ended
+		})
+		waitFor(t, "final end ack received", func() bool {
+			for _, f := range p.of("ack") {
+				if at, _ := f["at"].(float64); at == 2.0 {
+					return true
+				}
+			}
+			return false
+		})
+
+		// Hold finishLive across several audioAckEvery intervals; no stale periodic ack may arrive after end.
+		hold := time.NewTimer(160 * time.Millisecond)
+		defer hold.Stop()
+		<-hold.C
+
+		closeGate()
+		p.wait("line", 1)
+		p.waitClosed()
+
+		if errs := p.of("error"); len(errs) != 0 {
+			t.Fatalf("unexpected error frames during clean end: %v", errs)
+		}
+		acks := p.of("ack")
+		seenEndAck := false
+		for _, f := range acks {
+			at, _ := f["at"].(float64)
+			if seenEndAck {
+				t.Fatalf("stale periodic ack %v arrived after final end ack (all acks: %v)", f, acks)
+			}
+			if at == 2.0 {
+				seenEndAck = true
+			}
+		}
+		if !seenEndAck {
+			t.Fatalf("missing final end ack at 2.0 in %v", acks)
+		}
+	})
+
+	t.Run("bad frame exit waits for ack goroutine before closing AudioWriter", func(t *testing.T) {
+		h := newHubFixture(t)
+		recTimings(h.s, map[string]time.Duration{"audioAckEvery": time.Millisecond}, nil)
+		h.hubUpload(meetingOther, 1, nil)
+
+		chunk := make([]byte, recordingwire.AudioRate/50*2) // 20 ms
+		for range 15 {
+			p, _ := h.open(meetingOther, 0, nil)
+			if err := p.c.Write(context.Background(), websocket.MessageBinary, chunk); err != nil {
+				t.Fatalf("write binary: %v", err)
+			}
+			// Trigger an immediate bad_frame exit while the 1ms ack ticker is armed with wrote=true.
+			if err := p.c.Write(context.Background(), websocket.MessageText, []byte("{not-json")); err != nil {
+				t.Fatalf("write bad frame: %v", err)
+			}
+			errFrame := p.wait("error", 1)
+			p.waitClosed()
+			for _, f := range p.of("error") {
+				if f["code"] == codeHubFailed {
+					t.Fatalf("ack goroutine raced aw.Close and sent spurious hub_failed: %v", p.of("error"))
+				}
+			}
+			if errFrame["code"] != codeBadFrame {
+				t.Fatalf("error frame = %v, want %s", errFrame, codeBadFrame)
+			}
+		}
+	})
 }

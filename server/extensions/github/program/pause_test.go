@@ -7,9 +7,12 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	gh "github.com/nwverse/persona/server/extensions/github"
 )
 
 // healthyGitHub answers /user with a nearly full primary quota (4900 of 5000 left).
@@ -246,4 +249,164 @@ func TestPauseBackoffGrowsWhileTheLimitComesBack(t *testing.T) {
 	if want := []time.Duration{time.Minute, 2 * time.Minute, 4 * time.Minute, 8 * time.Minute}; !slices.Equal(got, want) {
 		t.Fatalf("pauses %v, want %v: the limit came back right after every pause", got, want)
 	}
+}
+
+func TestRateLimitStateClearsOnAccountSwitchAndIgnoresStaleResponses(t *testing.T) {
+	poison := func(c *connector) {
+		reset := strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10)
+		coreHdr := http.Header{}
+		coreHdr.Set("X-RateLimit-Limit", "5000")
+		coreHdr.Set("X-RateLimit-Remaining", "0")
+		coreHdr.Set("X-RateLimit-Reset", reset)
+		coreHdr.Set("X-RateLimit-Resource", "core")
+		c.noteRate(coreHdr)
+
+		searchHdr := http.Header{}
+		searchHdr.Set("X-RateLimit-Limit", "30")
+		searchHdr.Set("X-RateLimit-Remaining", "0")
+		searchHdr.Set("X-RateLimit-Reset", reset)
+		searchHdr.Set("X-RateLimit-Resource", "search")
+		c.noteRate(searchHdr)
+
+		c.notePause(retryAfter("3600"), secondaryLimit)
+		c.mu.Lock()
+		c.pauseStep = 16 * time.Minute
+		c.mu.Unlock()
+		if !c.ratesLow() || !c.searchQuotaLow() || c.pauseLeft() == 0 {
+			t.Fatal("failed to poison rate-limit state")
+		}
+	}
+
+	assertClear := func(t *testing.T, label string, c *connector) {
+		t.Helper()
+		c.mu.Lock()
+		step := c.pauseStep
+		c.mu.Unlock()
+		if c.ratesLow() || c.searchQuotaLow() || c.pauseLeft() > 0 || step != 0 {
+			t.Fatalf("%s retained stale rate-limit state: ratesLow=%v searchLow=%v pauseLeft=%v pauseStep=%v",
+				label, c.ratesLow(), c.searchQuotaLow(), c.pauseLeft(), step)
+		}
+	}
+
+	resolve := func(t *testing.T, c *connector) {
+		t.Helper()
+		if _, err := gh.Resolve(t.Context(), false, gh.Ask, c.tokenNow, c.identify); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("setAuth and logout clear rate-limit state", func(t *testing.T) {
+		f := newTwoAccounts(t)
+		c, h := f.session(t, nil, tokenA)
+		resolve(t, c)
+		poison(c)
+
+		if err := h.Call("connector.auth.set", map[string]any{"contribution": id, "source": "device"}, nil); err != nil {
+			t.Fatal(err)
+		}
+		assertClear(t, "auth.set", c)
+
+		poison(c)
+		if err := h.Call("connector.logout", map[string]any{"contribution": id}, nil); err != nil {
+			t.Fatal(err)
+		}
+		assertClear(t, "logout", c)
+	})
+
+	t.Run("machines.online and identify account switch clear rate-limit state", func(t *testing.T) {
+		f := newTwoAccounts(t)
+		c, h := f.session(t, nil, tokenA)
+		resolve(t, c)
+		poison(c)
+
+		if err := h.Call("connector.machines.online", map[string]any{"contribution": id, "machine": "first"}, nil); err != nil {
+			t.Fatal(err)
+		}
+		assertClear(t, "machines.online", c)
+
+		// Also verify identify() switching logins clears rate state even without machines.online.
+		resolve(t, c)
+		poison(c)
+		c.mu.Lock()
+		c.acct.Replace(tokenB)
+		a := c.acct
+		c.mu.Unlock()
+		if _, err := c.identify(context.Background(), a); err != nil {
+			t.Fatal(err)
+		}
+		assertClear(t, "identify switch", c)
+	})
+
+	t.Run("late rate-limited response from replaced generation does not poison new account", func(t *testing.T) {
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			tok := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+			if r.URL.Path == "/user" {
+				w.Header().Set("X-RateLimit-Limit", "5000")
+				w.Header().Set("X-RateLimit-Remaining", "4900")
+				if tok == tokenA {
+					_, _ = w.Write([]byte(`{"login":"alice-a"}`))
+				} else {
+					_, _ = w.Write([]byte(`{"login":"bob-b"}`))
+				}
+				return
+			}
+			if tok == tokenA {
+				close(entered)
+				<-release
+				w.Header().Set("X-RateLimit-Limit", "5000")
+				w.Header().Set("X-RateLimit-Remaining", "0")
+				w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10))
+				w.Header().Set("Retry-After", "3600")
+				w.WriteHeader(http.StatusTooManyRequests)
+				_, _ = w.Write([]byte(`{"message":"You have exceeded a secondary rate limit."}`))
+				return
+			}
+			w.Header().Set("X-RateLimit-Limit", "5000")
+			w.Header().Set("X-RateLimit-Remaining", "4900")
+			_, _ = w.Write([]byte(`[]`))
+		}))
+		t.Cleanup(srv.Close)
+
+		f := newTwoAccounts(t)
+		c, h := f.session(t, nil, tokenA)
+		c.api = srv.URL
+		resolve(t, c)
+
+		reqDone := make(chan error, 1)
+		go func() {
+			var out []any
+			_, _, err := c.read(context.Background(), http.MethodGet, "/notifications", nil, &out)
+			reqDone <- err
+		}()
+
+		select {
+		case <-entered:
+		case <-time.After(5 * time.Second):
+			t.Fatal("in-flight account A request did not reach server")
+		}
+
+		// Switch connector to account B while account A's request is still in flight.
+		if err := h.Call("connector.auth.set", map[string]any{"contribution": id, "source": "device"}, nil); err != nil {
+			t.Fatal(err)
+		}
+		c.mu.Lock()
+		c.acct.Replace(tokenB)
+		b := c.acct
+		c.mu.Unlock()
+		if _, err := c.identify(context.Background(), b); err != nil {
+			t.Fatal(err)
+		}
+
+		// Release account A's 429 + exhausted-quota response; account B must remain completely unaffected.
+		close(release)
+		select {
+		case <-reqDone:
+		case <-time.After(5 * time.Second):
+			t.Fatal("in-flight account A request did not finish")
+		}
+
+		assertClear(t, "stale account A 429 response", c)
+	})
 }

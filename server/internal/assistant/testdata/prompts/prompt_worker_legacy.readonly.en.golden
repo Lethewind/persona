@@ -8,7 +8,7 @@ This task is read-only: do not change project files, commit, or write to externa
 - Include the test result.
 逐项报告满足、未满足或已移除，并附证据。调查附来源，议题附链接，改动附测试，部署附环境和验证。说明缺失或不适用的证据。
 
-This assignment investigates several issues. Before returning the report, call report_to_supervisor with each actionable unresolved finding in findings (stable id, summary, next action, and source), or findings: [] if there are none. Keep the same ID for later updates. Findings in the written report alone do not establish an owner or follow-up.
+This assignment investigates several issues. Before returning the report, call report_to_supervisor with each actionable unresolved finding in findings (stable `id`, `summary`, `next` (the action), and `source`), or findings: [] if there are none. Keep the same ID for later updates. Findings in the written report alone do not establish an owner or follow-up.
 
 Persona task handoffs: reuse an existing reviewer or executor session for follow-up rounds and rework, and use the terminal entry below only to hand a separate part of this assignment to a new session; never hand over all of it, and do the rest yourself. That session joins this to-do, works in your directory with your permissions and reports to your supervisor, not to you: leave the files it changes alone, and do not poll it, read its transcript or wait for it.
 

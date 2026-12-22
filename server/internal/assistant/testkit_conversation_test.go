@@ -22,6 +22,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/convswitch"
 	"github.com/nwverse/persona/server/internal/assistant/knowledge"
 	"github.com/nwverse/persona/server/internal/assistant/livesnapshot"
+	"github.com/nwverse/persona/server/internal/assistant/livesnapshot/snapshottest"
 	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
@@ -81,49 +82,7 @@ var scopeSnapshot = livesnapshot.Scope
 
 func fitSnapshot(s prompts.Snapshot) string { return livesnapshot.Fit(s, snapshotBudget) }
 
-// bigSnapshot fills every section the snapshot can carry, in Chinese as the real one is (a character is three bytes,
-// the budget counts characters), with lines as long as the sources let them be (#3203).
-func bigSnapshot(now time.Time) prompts.Snapshot {
-	line := strings.Repeat("构建在等评审结论", 20) // 160 characters, the agents' line limit
-	agents := func(n int, machine string) []prompts.SnapshotAgent {
-		out := make([]prompts.SnapshotAgent, n)
-		for i := range out {
-			out[i] = prompts.SnapshotAgent{Label: "assistant › 整理发布说明", Machine: machine, Session: "01a1c3f3", Line: line,
-				Link: "http://hub.example:18660/s/hub-1/01a1c3f3", Plan: &prompts.SnapshotAgentPlan{Done: 2, Total: 5, Current: "跑全量测试"}}
-		}
-		return out
-	}
-	tasks := make([]prompts.SnapshotTask, 12)
-	for i := range tasks {
-		tasks[i] = prompts.SnapshotTask{ID: "todo_1", Title: "落一份很长的报告", State: "在做", Last: line[:80*3], Doing: line[:80*3]}
-	}
-	unaccepted := make([]prompts.SnapshotAccept, 8)
-	for i := range unaccepted {
-		unaccepted[i] = prompts.SnapshotAccept{Title: "上线了", Verdict: line[:120*3], Changed: line[:60*3], Since: now}
-	}
-	followups := make([]prompts.SnapshotFollowup, 8)
-	for i := range followups {
-		followups[i] = prompts.SnapshotFollowup{At: now.Add(time.Hour), Label: "看一眼构建结果"}
-	}
-	return prompts.Snapshot{
-		Now: now, Zone: "Asia/Shanghai",
-		Machines: []prompts.SnapshotMachine{{Name: "the hub machine", ID: "hub-1", Online: true}},
-		Needs:    agents(6, "hub-1"), Unread: agents(6, "build-1"), Awaiting: agents(4, "build-1"),
-		Waiting: agents(6, "build-2"), Done: agents(20, "build-3"), Muted: agents(4, "build-4"),
-		Working:  agents(12, "hub-1"),
-		Chats:    &prompts.SnapshotChats{AtMe: []prompts.SnapshotChat{{Name: "发布群", Unread: 3, Preview: line[:40*3]}}, Other: []prompts.SnapshotChat{{Name: "运维群", Unread: 9}}},
-		Calendar: &prompts.SnapshotCalendar{Events: []prompts.SnapshotEvent{{Start: now, End: now.Add(time.Hour), Title: "周会"}}},
-		KB:       strings.Repeat("知识库条目很长很长。\n", 30), Tasks: tasks, Unaccepted: unaccepted, UnacceptedTotal: 12,
-		Approvals: []prompts.SnapshotApproval{{ID: "todo_2", Title: "合并", Stage: "CI 绿", Gate: "等你点头"}},
-		Plans:     []prompts.SnapshotPlan{{At: now, Titles: []string{"a", "b"}, Tasks: 2}},
-		Asked:     []prompts.SnapshotAsked{{TodoID: "todo_3", Question: "先发哪个？", At: now}},
-		Followups: followups, FollowupsTotal: 11, FollowingEnabled: true,
-		Following: []prompts.SnapshotFollowing{{Title: "跟进的报价", Where: "项目群", Who: "评审", Next: "再问一次", CheckAt: now}}, FollowingTotal: 1,
-		Routines: []prompts.SnapshotRoutine{{Label: "早报", Rule: "每天 09:00"}}, RoutinesTotal: 1,
-		Missed: []prompts.SnapshotMiss{{At: now, Label: "清单", Why: line[:60*3]}}, MissedTotal: 1,
-		Notified: []prompts.SnapshotNotified{{At: now, Level: "P1", Title: "构建完成了"}, {At: now, Level: "P0", Title: "发布卡住了", Held: true}}, NotifiedTotal: 2,
-	}
-}
+var bigSnapshot = snapshottest.BigSnapshot
 
 var fitNow = time.Date(2026, 11, 10, 9, 30, 0, 0, time.UTC)
 
@@ -1221,57 +1180,12 @@ func conversationSwitchTestPreparationFor(t *testing.T, r *conversationSwitchTes
 	return found[0]
 }
 
-// guestExt is the extensions' tools for the guest tests: a connector's two (lark_agent_reply, lark_chats) and Cua's.
-// mail.attachment requests it is asked are kept in attachments.
-type guestExt struct {
-	called, sent []string
-	attachments  []proto.MailAttachmentRequest
-}
+// guestExt is the extensions' tools for the guest tests: a connector's two (lark_agent_reply, lark_chats) and Cua's (platformtest.GuestExt).
+type guestExt = platformtest.GuestExt
 
-func (e *guestExt) AgentTools(context.Context, bool) (agents, assistantOnly []proto.Tool) {
-	return nil, []proto.Tool{{Name: "computer_run"}, {Name: "lark_chats"}, {Name: "lark_agent_reply"}}
-}
-
-func (e *guestExt) CallTool(_ context.Context, _, _, name string, _ json.RawMessage, _ bool) (proto.ToolResult, bool) {
-	if name == "lark_chats" || name == "lark_agent_reply" || name == "computer_run" {
-		e.called = append(e.called, name)
-		return proto.TextResult("ok "+name, false), true
-	}
-	return proto.ToolResult{}, false
-}
-
-func (e *guestExt) ConnectorTool(name string) bool {
-	return name == "lark_chats" || name == "lark_agent_reply"
-}
-
-func (e *guestExt) ToolAccess(name string) (known, readOnly bool) {
-	switch name {
-	case "lark_chats":
-		return true, true
-	case "lark_agent_reply", "computer_run":
-		return true, false
-	}
-	return false, false
-}
-
-func (e *guestExt) AssistantSummary(context.Context, string, string) (string, bool) { return "", false }
-
-func (e *guestExt) AssistantLark(context.Context) (proto.AssistantLark, error) {
-	return proto.AssistantLark{}, nil
-}
-
-func (e *guestExt) AnswerComputerElicit(context.Context, string, json.RawMessage) (map[string]any, error) {
-	return nil, nil
-}
-
-func (e *guestExt) RecordNodeSent(_ context.Context, machine string, params json.RawMessage) (any, error) {
-	e.sent = append(e.sent, machine+" "+string(params))
-	return struct{}{}, nil
-}
-
-func (e *guestExt) MailAttachment(_ context.Context, req proto.MailAttachmentRequest) (proto.MailAttachment, error) {
-	e.attachments = append(e.attachments, req)
-	return proto.MailAttachment{Filename: "statement.pdf", Mime: "application/pdf", Size: 4, Data: []byte("%PDF")}, nil
+// callAssistantMCP is conversation session's mcp.call of name with args on machine.
+func callAssistantMCP(t *testing.T, ctx context.Context, s *Service, machine, session, name, args string) proto.ToolResult {
+	return platformtest.MCPCall(t, ctx, s.NodeRequest, machine, session, name, args, true)
 }
 
 // settingsToolAs is persona_settings as conversation session on the server calls it: its text, and whether it refused.
@@ -2127,8 +2041,8 @@ func triesOf(f *fakeHub, ids *[]string) []string {
 }
 
 func (s *Service) deliverRelay(ctx context.Context, machine, to string, msg relayMsg) error {
-	if s.holdMainBackground(ctx, to, msg) {
-		return nil
+	if held, err := s.holdMainBackground(ctx, to, msg); held {
+		return err
 	}
 	res, round, err := s.sendRelay(ctx, machine, to, msg)
 	if err != nil || res.Queued {

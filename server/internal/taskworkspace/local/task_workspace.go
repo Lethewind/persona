@@ -650,7 +650,9 @@ func (e *Executor) InspectWorkspaceOccupancy(ctx context.Context) *taskworkspace
 func (e *Executor) inspectOccupancy(ctx context.Context, reconcile bool) *taskworkspace.Problem {
 	j := &e.journal
 	root := j.Plan.RootPath
-	if id, cwd, ok := e.n.host.AgentRunningIn(root); ok {
+	// A closed task can still have a cached agent row. Refresh before
+	// deciding whether it owns the checkout during reconciliation.
+	if id, cwd, ok := e.n.host.AgentRunningIn(root); ok && !reconcile {
 		return taskworkspace.FailureReason("worktree_in_use", "inspect", j.OperationID, "", root,
 			fmt.Errorf("agent %s is still running in %s", id, cwd))
 	}

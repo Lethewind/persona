@@ -836,7 +836,7 @@ func TestMainBackgroundHoldsTurnExemptsTodoDeliveryOutbox(t *testing.T) {
 		t.Fatalf("post-ack replay produced duplicate: later=%d notices=%d pending=%v", len(laterFor(s, "conv1")), len(f.notices()), pendingKinds(s, todo.ID))
 	}
 	direct := relayMsg{From: "supervise", Tool: superviseTool, Text: "outbox-owned direct", TodoDeliveryID: "delivery-direct", At: time.Now().UTC()}
-	if s.holdMainBackground(ctx, "conv1", direct) || len(laterFor(s, "conv1")) != 0 {
+	if held, err := s.holdMainBackground(ctx, "conv1", direct); held || err != nil || len(laterFor(s, "conv1")) != 0 {
 		t.Fatalf("holdMainBackground unexpectedly held TodoDeliveryID message (later=%d)", len(laterFor(s, "conv1")))
 	}
 }

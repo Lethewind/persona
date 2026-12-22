@@ -252,7 +252,7 @@ describe("Sidebar Recent keeps the open conversation in view", () => {
     expect(writes).toEqual([]);
   });
 
-  it("leaves the main chat, compose, pinned directions, pinned tags, and the top five in their existing places", async () => {
+  it("leaves the main chat, new chat, pinned directions, pinned tags, and the top five in their existing places", async () => {
     overflow();
     await renderSidebar();
     for (const sid of ["main", "lead-1", "tagged", top[4]!]) {

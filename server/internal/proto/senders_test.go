@@ -2,6 +2,7 @@ package proto
 
 import (
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -45,5 +46,25 @@ func TestLineSenderQueryFor(t *testing.T) {
 	}
 	if q, ok := ShortSenderQueryFor("k", at, "s1", "", "再表达一次呢"); ok {
 		t.Errorf("a six-rune line has a short query: %+v", q)
+	}
+}
+
+func TestSenderWindowsDeduplicatesNonAdjacentWindows(t *testing.T) {
+	pad := strings.Repeat("a", SenderWindowRunes)
+	words := pad + "X" + pad // 49 runes: first == last == pad, mid contains X
+	got, lookback := SenderWindows(words)
+	if lookback != SenderLookback {
+		t.Fatalf("lookback = %v, want %v", lookback, SenderLookback)
+	}
+	wantMid := string([]rune(words)[(len(words)-SenderWindowRunes)/2 : (len(words)-SenderWindowRunes)/2+SenderWindowRunes])
+	want := []string{pad, wantMid}
+	if !slices.Equal(got, want) {
+		t.Fatalf("SenderWindows(%q) = %q, want %q", words, got, want)
+	}
+
+	// All identical windows collapse to one.
+	allSame, _ := SenderWindows(strings.Repeat("b", 60))
+	if wantOne := []string{strings.Repeat("b", SenderWindowRunes)}; !slices.Equal(allSame, wantOne) {
+		t.Fatalf("SenderWindows(all same) = %q, want %q", allSame, wantOne)
 	}
 }

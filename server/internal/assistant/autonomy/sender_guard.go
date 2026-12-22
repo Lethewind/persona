@@ -49,6 +49,9 @@ func senderOptionsAllowAutonomous(options []proto.SenderOption, defaultSender pr
 	if matched.Disabled {
 		return "outbound_sender_unavailable"
 	}
+	if proto.IsBotInviteSenderKey(matched.Key) {
+		return "outbound_bot_invite_owner_approval_required"
+	}
 	if matched.Identity != proto.OutboundIdentityBot {
 		return "outbound_user_identity_owner_approval_required"
 	}
@@ -171,10 +174,11 @@ func gatedCommandToolInputConfirmsNonIMCLI(raw json.RawMessage) bool {
 
 // isGatedCommandUserMessageSend reports whether ix is a node command-gate card that could send
 // an outward personal message, comment, reply, reaction, or chat share as the owner. Explicit
-// bot-actor CLI sends carry OutwardWrite=false. For any OutwardWrite=true command-gate card, fail
-// closed unless GatedCommand statically proves a non-script, non-truncated, non-preview/non-editable
-// standalone lark-cli write in an allowed non-IM domain whose CLI route is not an outbound emit
-// under larkfamily.IsSendKey and ToolInput (when present) corroborates that single clean invocation.
+// bot-actor CLI sends and verified read-only cards carry OutwardWrite=false. For any
+// OutwardWrite=true command-gate card, fail closed unless GatedCommand statically proves a
+// non-script, non-truncated, non-preview/non-editable standalone lark-cli read or write in an
+// allowed non-IM domain whose CLI route is not an outbound emit under larkfamily.IsSendKey and
+// ToolInput (when present) corroborates that single clean invocation.
 func isGatedCommandUserMessageSend(ix proto.Interaction) bool {
 	if ix.GatedCommand == nil || !ix.OutwardWrite {
 		return false
@@ -182,7 +186,7 @@ func isGatedCommandUserMessageSend(ix proto.Interaction) bool {
 	if ix.MessagePreview != nil || strings.TrimSpace(ix.EditableText) != "" || larkfamily.CardHasSendKey(ix.AlwaysKeys) {
 		return true
 	}
-	if ix.GatedCommand.Risk != proto.GatedCommandWrite ||
+	if (ix.GatedCommand.Risk != proto.GatedCommandWrite && ix.GatedCommand.Risk != proto.GatedCommandRead) ||
 		ix.GatedCommand.Script ||
 		len(ix.GatedCommand.References) == 0 ||
 		len(ix.GatedCommand.References) >= 3 {

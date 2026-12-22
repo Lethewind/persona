@@ -461,6 +461,8 @@ export interface PillSetup {
   model?: string;
   effort?: string;
   speed?: string;
+  /** A pending setup that waits for the session's turn to end (pending_model, #38181), not for its next message. */
+  queued?: boolean;
 }
 
 /** What the pill says: the engine, the launcher and the model the session runs (its list's name for it once read), the
@@ -490,6 +492,17 @@ export function pendingEngine(s: Session): string {
  *  the engine it leaves: the one picked, else the model's own default. null: none waits. */
 export function pendingView(s: Session, listOf: (launcher: string) => ModelList): PillSetup | null {
   const ps = s.pending_switch;
+  const queued = s.pending_model;
+  if (queued && !queued.error && !ps?.launcher) {
+    const own = sessionLauncher(s);
+    // the model's name and the effort its id carries (an Antigravity variant), as the pill draws the one it runs
+    const shown = pillModel(currentModelRow(listOf(own).list?.models ?? [], queued.model), queued.model);
+    const out: PillSetup = { engine: sessionEngine(s), provider: own, model: shown.model, queued: true };
+    if (s.agent_label) out.engineLabel = s.agent_label; // named as the pill names the one it runs ("Antigravity", not "agy")
+    const effort = queued.effort || shown.effort;
+    if (effort && effort !== AUTO_EFFORT) out.effort = effort;
+    return out;
+  }
   if (!ps?.launcher || ps.launcher === sessionLauncher(s)) return null;
   const list = listOf(ps.launcher).list;
   const models = list?.models ?? [];

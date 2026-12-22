@@ -1,0 +1,45 @@
+{
+  "name": "Volcengine 動画",
+  "description": "火山方舟（Volcengine Ark）のキーで、アシスタントに Seedance 動画を作らせます。作りたい内容を伝えると、確認カードを見せてから課金対象のタスクを送信し、完成した動画のリンクを返します。待機中・生成中・完了・失敗のタスクは「Volcengine 動画」ページに並び、いつでも再確認できます。キーは hub のデータベースに暗号化して保存され、キーの確認はモデル一覧を読むだけで生成枠を消費しません。",
+  "configuration": {
+    "model": {
+      "title": "既定のモデル",
+      "description": "アシスタントが指定しないときに使う Seedance モデル。2.5 は最も長い動画を作れ、1.0 Pro Fast は最も古く安価です。"
+    },
+    "resolution": {
+      "title": "解像度",
+      "description": "モデルによって作れる解像度が違います。2.0 と 2.5 Flash は 720p までです。"
+    },
+    "ratio": {
+      "title": "画面比",
+      "description": "adaptive は参照画像の形に合わせます。ほかは固定の画面比です。"
+    },
+    "duration": {
+      "title": "長さ（秒）",
+      "description": "範囲はモデルが決めます。1.0 は 2〜12 秒、2.0 は 4〜15 秒、2.5 は 4〜30 秒です。"
+    },
+    "generate_audio": {
+      "title": "同期音声を生成",
+      "description": "2.x モデルはセリフ・効果音・環境音も一緒に生成できます。1.0 には音声がありません。オフなら音声なしです。"
+    },
+    "service_url": {
+      "title": "サービス URL",
+      "description": "通常は空欄（https://ark.cn-beijing.volces.com）。ローカルテストのときだけ http://127.0.0.1 のようなループバックを指定します。"
+    },
+    "wait_seconds": {
+      "title": "応答まで待つ秒数",
+      "description": "生成呼び出しがタスクを待つ時間です。まだ実行中ならタスク ID を返し、あとで volcvideo_check_task で確認します。0 なら送信だけして待ちません。"
+    }
+  },
+  "ui": {
+    "status": "状態と履歴"
+  },
+  "mcp_tools": {
+    "volcvideo_generate_video": {
+      "description": "火山方舟 Seedance でプロンプトから動画を生成します。課金対象のタスクを作るので、先に確認カードをユーザーに見せてください。完成していれば動画リンク、実行中ならタスク ID を返します。タスク ID は volcvideo_check_task で確認できます。"
+    },
+    "volcvideo_check_task": {
+      "description": "火山方舟の動画タスクを確認します。待機中・生成中・完了（動画リンク付き）・失敗（理由付き）のいずれかを返します。volcvideo_generate_video が返したタスク ID をそのまま渡してください。"
+    }
+  }
+}

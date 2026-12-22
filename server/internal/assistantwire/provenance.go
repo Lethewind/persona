@@ -1,6 +1,8 @@
 package assistantwire
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"strings"
 	"time"
 
@@ -134,6 +136,127 @@ func BuildProvenanceArtifactID(kind ArtifactKind, scope, name string) Provenance
 func encodeProvenanceSegment(s string) string {
 	r := strings.NewReplacer("~", "~t", "/", "~s", ":", "~c", " ", "~_", "?", "~q", "#", "~h", "%", "~p")
 	return r.Replace(s)
+}
+
+func encodeScopeValue(s string) string {
+	r := strings.NewReplacer("~", "~t", ",", "~m", "=", "~e", "/", "~s", ":", "~c", " ", "~_", "?", "~q", "#", "~h", "%", "~p")
+	return r.Replace(s)
+}
+
+func decodeScopeValue(s string) string {
+	if !strings.ContainsRune(s, '~') {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		if s[i] == '~' && i+1 < len(s) {
+			switch s[i+1] {
+			case 't':
+				b.WriteByte('~')
+			case 'm':
+				b.WriteByte(',')
+			case 'e':
+				b.WriteByte('=')
+			case 's':
+				b.WriteByte('/')
+			case 'c':
+				b.WriteByte(':')
+			case '_':
+				b.WriteByte(' ')
+			case 'q':
+				b.WriteByte('?')
+			case 'h':
+				b.WriteByte('#')
+			case 'p':
+				b.WriteByte('%')
+			default:
+				b.WriteByte(s[i])
+				continue
+			}
+			i++
+			continue
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
+}
+
+func shortScopeHash(s string, nBytes int) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:nBytes])
+}
+
+// MachineArtifactScope builds a canonical, compact, URL-safe scope string for machine-local
+// artifacts (memory_file and shared_skill). When cwd is non-empty, a short SHA-256 suffix
+// distinguishes distinct directories on the same machine while keeping scope and artifact_id
+// compact and well under 256 bytes. Global artifacts such as rulebooks keep scope "" ("default").
+func MachineArtifactScope(machineID wireids.MachineID, cwd, space string) string {
+	m := strings.TrimSpace(string(machineID))
+	c := strings.TrimSpace(cwd)
+	sp := strings.TrimSpace(space)
+	if m == "" {
+		if c == "" {
+			if sp == "" {
+				return "default"
+			}
+			if sp == "default" || strings.HasPrefix(sp, "machine=") || strings.HasPrefix(sp, "space=") || strings.HasPrefix(sp, "cwd=") {
+				return "space=" + encodeScopeValue(sp)
+			}
+			return sp
+		}
+		if sp == "" {
+			return "cwd=" + shortScopeHash(c, 6)
+		}
+		return "space=" + encodeScopeValue(sp) + ",cwd=" + shortScopeHash(c, 6)
+	}
+	encM := encodeScopeValue(m)
+	if len(encodeProvenanceSegment(encM)) > 48 {
+		encM = "~x" + shortScopeHash(m, 16)
+	}
+	var b strings.Builder
+	b.WriteString("machine=")
+	b.WriteString(encM)
+	if sp != "" {
+		b.WriteString(",space=")
+		b.WriteString(encodeScopeValue(sp))
+	}
+	if c != "" {
+		b.WriteString(",cwd=")
+		b.WriteString(shortScopeHash(c, 6))
+	}
+	return b.String()
+}
+
+// ParseMachineArtifactScope decodes a scope built by MachineArtifactScope (or a legacy plain space scope).
+// For machine-scoped scopes whose machine segment was hash-compacted (encoded segment > 48 bytes),
+// machineScoped is true and machineID is empty so callers fall back to the version's stored MachineID column.
+func ParseMachineArtifactScope(scope string) (machineID wireids.MachineID, space, cwdHash string, machineScoped bool) {
+	s := strings.TrimSpace(scope)
+	if s == "" || s == "default" {
+		return "", "", "", false
+	}
+	if !strings.HasPrefix(s, "machine=") && !strings.HasPrefix(s, "space=") && !strings.HasPrefix(s, "cwd=") {
+		return "", s, "", false
+	}
+	for part := range strings.SplitSeq(s, ",") {
+		k, v, ok := strings.Cut(part, "=")
+		if !ok {
+			continue
+		}
+		switch k {
+		case "machine":
+			machineScoped = true
+			if !strings.HasPrefix(v, "~x") {
+				machineID = wireids.MachineID(decodeScopeValue(v))
+			}
+		case "space":
+			space = decodeScopeValue(v)
+		case "cwd":
+			cwdHash = v
+		}
+	}
+	return machineID, space, cwdHash, machineScoped
 }
 
 // ArtifactProvenanceVersion is one immutable append-only snapshot of a tracked artifact.

@@ -1,0 +1,8 @@
+{
+ "source": "mail",
+ "kind": "mail",
+ "name": "Quasar Mockel <quasar@example.org>",
+ "mine": true,
+ "relevance": 60,
+ "id": "mail-mine"
+}

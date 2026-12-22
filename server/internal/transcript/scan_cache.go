@@ -277,23 +277,25 @@ func scanBlocksRange(fh *os.File, s *scanState, from, size int64) (int64, error)
 				i += j + 1
 			}
 		}
-		if claude { // a Codex rollout's plan is not Meta.trackPlan's (codex_plan.go)
-			for _, m := range seedPlanMarkers {
-				for i := 0; ; {
-					j := bytes.Index(data[i:], m)
-					if j < 0 || int64(i+j) >= own {
-						break
-					}
-					at := i + j
-					i = at + 1
-					if m[0] != '_' && at > 0 && data[at-1] != '"' {
-						continue // a tool's name is quoted: this is a word in some text
-					}
-					if bytes.Equal(m, seedTaskTool) && !slices.ContainsFunc(seedTaskTools, func(rest []byte) bool { return bytes.HasPrefix(data[at+len(m):], rest) }) {
-						continue // another name starting with "Task"
-					}
-					hits = append(hits, scanHit{off: off + int64(at), plan: true})
+		planMarkers := seedPlanMarkers
+		if !claude {
+			planMarkers = seedCodexPlanMarkers
+		}
+		for _, m := range planMarkers {
+			for i := 0; ; {
+				j := bytes.Index(data[i:], m)
+				if j < 0 || int64(i+j) >= own {
+					break
 				}
+				at := i + j
+				i = at + 1
+				if claude && m[0] != '_' && at > 0 && data[at-1] != '"' {
+					continue // a tool's name is quoted: this is a word in some text
+				}
+				if bytes.Equal(m, seedTaskTool) && !slices.ContainsFunc(seedTaskTools, func(rest []byte) bool { return bytes.HasPrefix(data[at+len(m):], rest) }) {
+					continue // another name starting with "Task"
+				}
+				hits = append(hits, scanHit{off: off + int64(at), plan: true})
 			}
 		}
 		sort.SliceStable(hits, func(i, j int) bool { return hits[i].off < hits[j].off })
@@ -366,7 +368,7 @@ func diskStore() *diskindex.Store {
 	return s
 }
 
-const scanIndexRecordVersion = 1
+const scanIndexRecordVersion = 2
 
 // saveScanIndexDisk persists a scanIndex under the path's record key. Failures
 // are ignored: the next scan simply starts cold.

@@ -20,12 +20,44 @@ state otherDrafts = []
 state savedPromptChoices = []
 state error = ""
 state sending = false
+state collaborationRoles = false
+state todos = []
+state pipelineOpen = false
+state selectedPipelineId = ""
+state swapRoles = []
+state swapping = false
+
+// Role-orchestration pipeline helpers (Labs: collaboration_roles).
+func isMainChat() = selected.is_main == true || (selected.session_id != "" && selected.session_id == first(chats)?.session_id)
+func pipeActive(t) = t.role_pipeline != nil && t.role_pipeline?.state != "completed" && t.role_pipeline?.state != "cancelled"
+func pipeMatchesManager(t) = (t.manager ?? "") == "" || (selected.manager ?? "") == "" || t.manager == selected.manager
+func pipeMatchesChat(t) = isMainChat() || t.effective_direction_id == selected.session_id || t.direction_id == selected.session_id || t.supervision?.supervisor == selected.session_id || t.origin == selected.session_id
+func scopedPipes() = collaborationRoles ? filter(todos, t => pipeActive(t) && pipeMatchesManager(t) && pipeMatchesChat(t)) : []
+func urgentPipes() = filter(scopedPipes(), t => t.role_pipeline?.state == "needs_user")
+func reworkPipes() = filter(scopedPipes(), t => t.role_pipeline?.state == "rework")
+func runningPipes() = filter(scopedPipes(), t => t.role_pipeline?.state == "running")
+func readyPipes() = filter(scopedPipes(), t => t.role_pipeline?.state == "ready")
+func reviewPipes() = filter(scopedPipes(), t => t.role_pipeline?.state == "pending_review")
+func firstPipe() = first(urgentPipes()) ?? first(reworkPipes()) ?? first(runningPipes()) ?? first(readyPipes()) ?? first(reviewPipes()) ?? first(scopedPipes())
+func activeSinglePipe() = count(scopedPipes()) == 1 ? firstPipe() : first(filter(scopedPipes(), t => t.id == selectedPipelineId))
+func stageKindLabel(kind) = kind == "investigate" ? l10n("Pipeline.Kind.investigate") : kind == "design" ? l10n("Pipeline.Kind.design") : kind == "implement" ? l10n("Pipeline.Kind.implement") : kind == "verify" ? l10n("Pipeline.Kind.verify") : kind == "review" ? l10n("Pipeline.Kind.review") : kind == "custom" ? l10n("Pipeline.Kind.custom") : l10n("Pipeline.Stage")
+func pipeStateLabel(st) = st == "needs_user" ? l10n("Pipeline.NeedsYou") : st == "rework" ? l10n("Pipeline.Rework") : st == "running" ? l10n("Pipeline.Running") : st == "ready" ? l10n("Pipeline.Queued") : st == "pending_review" ? l10n("Pipeline.PendingReview") : st == "completed" ? l10n("Pipeline.Completed") : l10n("Pipeline.Stage")
+func pipeStateTone(st) = st == "needs_user" ? "red" : st == "rework" ? "orange" : (st == "completed" || st == "pending_review") ? "green" : st == "ready" ? "secondary" : "accent"
+func seatStateLabel(st) = st == "passed" ? l10n("Pipeline.Seat.passed") : st == "changes" ? l10n("Pipeline.Seat.changes") : st == "failed" ? l10n("Pipeline.Seat.failed") : st == "running" ? l10n("Pipeline.Seat.running") : l10n("Pipeline.Seat.pending")
+func seatStateTone(st) = st == "passed" ? "green" : st == "changes" ? "orange" : st == "failed" ? "red" : st == "running" ? "accent" : "secondary"
+func currentStageOf(rp) = first(filter(rp.stages ?? [], s => s.current == true)) ?? first(slice(rp.stages ?? [], rp.current ?? 0, (rp.current ?? 0) + 1))
+func pipeStepText(rp) = "\((rp.current ?? 0) + 1)/\(rp.total ?? count(rp.stages ?? []))"
+func pipeCapsuleText() = count(scopedPipes()) == 1 ? pipeSingleCapsule(firstPipe().role_pipeline) : count(urgentPipes()) > 0 ? l10n("Pipeline.CountNeedsYou", count(scopedPipes()), count(urgentPipes())) : count(reworkPipes()) > 0 ? l10n("Pipeline.CountRework", count(scopedPipes()), count(reworkPipes())) : l10n("Pipeline.Count", count(scopedPipes()))
+func pipeSingleCapsule(rp) = rp.state == "completed" ? "\(l10n("Pipeline.Completed")) · \(rp.total ?? 1)/\(rp.total ?? 1)" : rp.state == "pending_review" ? "\(l10n("Pipeline.PendingReview")) · \(rp.total ?? 1)/\(rp.total ?? 1)" : rp.state == "needs_user" ? "\(l10n("Pipeline.NeedsYou")) · \(stageKindLabel(currentStageOf(rp)?.kind ?? "")) \(pipeStepText(rp))" : rp.state == "rework" ? "\(l10n("Pipeline.Rework")) · \(stageKindLabel(currentStageOf(rp)?.kind ?? "")) \(pipeStepText(rp))" : rp.state == "ready" ? "\(l10n("Pipeline.Queued")) · \(pipeStepText(rp))" : "\(stageKindLabel(currentStageOf(rp)?.kind ?? "")) \(pipeStepText(rp))"
+func roleTag(slug) = slug == "" ? "" : "@\(replace(slug, "@", ""))"
+func currentRoleOf(rp) = currentStageOf(rp)?.role ?? ""
 
 // The chat's transcript is the session's items (proto.Item), as the web's assistant chat reads it: the words of the
 // user and of the assistant are its text items; thoughts, tool calls and notices are not bubbles.
 func itemText(item) = item.text ?? ""
 func mine(item) = item.role == "user"
 func bubble(item) = item.kind == "text" && (item.role == "user" || item.role == "assistant") && trim(item.text ?? "") != ""
+func chatStateLabel(state) = state == "needs_you" ? l10n("State.NeedsYou") : state == "working" ? l10n("State.Working") : state == "unread" ? l10n("State.Unread") : state == "offline" ? l10n("State.Offline") : state == "idle" ? l10n("State.Idle") : (state ?? "")
 
 func itemsPath() = "/api/v1/sessions/\(seg(selected.machine_id))/\(seg(selected.session_id))/items?turns=2&limit=80&lazy_images=1&fold_work=1"
 func draftKey(chat) = "\(seg(chat.manager))/\(seg(chat.machine_id))/\(seg(chat.session_id))"
@@ -41,6 +73,8 @@ on selectChat(chat) {
         savedPromptChoices = []
     }
     selected = chat
+    pipelineOpen = false
+    selectedPipelineId = ""
     app.selectPromptConversation(chat.machine_id, chat.session_id, chat.manager ?? "")
     emit("loadItems")
 }
@@ -59,8 +93,75 @@ on appear() {
             chats.append(requestedChat)
             emit("selectChat", requestedChat)
         }
+        emit("loadPipelines")
     } catch err {
         error = str(err)
+    }
+}
+
+on loadPipelines() {
+    try {
+        let cfg = await hub.get("/api/v1/assistant")
+        let enabled = cfg?.collaboration_roles == true
+        collaborationRoles = enabled
+        if enabled {
+            let list = await hub.get("/api/v1/todos")
+            todos = list?.todos ?? []
+        } else {
+            todos = []
+            pipelineOpen = false
+            selectedPipelineId = ""
+        }
+    } catch _ {
+        collaborationRoles = false
+        todos = []
+    }
+}
+
+on togglePipelineDock() {
+    pipelineOpen = !pipelineOpen
+    if pipelineOpen && count(scopedPipes()) == 1 {
+        selectedPipelineId = firstPipe().id
+    }
+    if pipelineOpen && count(swapRoles) == 0 {
+        emit("loadSwapRoles")
+    }
+}
+
+on collapsePipelineDock() {
+    pipelineOpen = false
+}
+
+on openPipelineDetails(id) {
+    app.openWeb("/todos/\(seg(id))")
+}
+
+on selectPipeline(id) {
+    selectedPipelineId = id
+    if id != "" && count(swapRoles) == 0 { emit("loadSwapRoles") }
+}
+
+on loadSwapRoles() {
+    if collaborationRoles {
+        try {
+            let r = await hub.get("/api/v1/assistant/collaboration-roles")
+            swapRoles = r?.roles ?? []
+        } catch _ {
+            swapRoles = []
+        }
+    }
+}
+
+exclusive on swapPipelineRole(todoId, role) {
+    if todoId != "" && role != "" {
+        swapping = true
+        try {
+            let r = await hub.post("/api/v1/tasks/\(seg(todoId))/pipeline/hot-swap", ["role": roleTag(role)])
+            emit("loadPipelines")
+        } catch err {
+            error = str(err)
+        }
+        swapping = false
     }
 }
 
@@ -80,6 +181,7 @@ on loadItems() {
 
 on hubEvent(type, event) {
     if type == "items" && event.machine_id == selected.machine_id && event.session_id == selected.session_id { emit("loadItems") }
+    if collaborationRoles && (type == "todos" || type == "todo" || type == "todo_changed") { emit("loadPipelines") }
 }
 
 on fillSavedPrompt(choice) {
@@ -124,7 +226,7 @@ HStack(spacing: 0) {
         ScrollView {
             List(spacing: 0) {
                 for c in chats key draftKey(c) {
-                    Row(title: c.title ?? l10n("Persona.Untitled"), subtitle: c.state ?? "")
+                    Row(title: c.title ?? l10n("Persona.Untitled"), subtitle: chatStateLabel(c.state))
                         .background(c.session_id == selected.session_id ? .accent : .clear, opacity: 0.12)
                         .onTap { emit("selectChat", c) }.id("chat-\(c.session_id)")
                 }
@@ -146,6 +248,20 @@ HStack(spacing: 0) {
             }.padding(v: 10)
         }.grow().id("feed")
         if count(items) == 0 && error == "" { EmptyState(text: l10n("Persona.Empty")).id("empty") }
+        RolePipelineDock(
+            collaborationRoles: collaborationRoles,
+            pipes: scopedPipes(),
+            urgentPipes: urgentPipes(),
+            reworkPipes: reworkPipes(),
+            runningPipes: runningPipes(),
+            readyPipes: readyPipes(),
+            reviewPipes: reviewPipes(),
+            singlePipe: activeSinglePipe(),
+            pipelineOpen: pipelineOpen,
+            swapRoles: swapRoles,
+            swapping: swapping,
+            capsuleText: pipeCapsuleText()
+        )
         SavedPromptStrip(choices: savedPromptChoices, draft: draft)
         HStack(spacing: 8, alignment: .bottom) {
             TextField(l10n("Persona.Composer"), text: $draft).onTap { emit("send") }.lineLimit(6)

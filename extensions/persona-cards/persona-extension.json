@@ -1,0 +1,193 @@
+{
+  "manifest_version": 1,
+  "id": "persona-cards",
+  "name": "人设",
+  "version": "0.1.2",
+  "replaces": "persona",
+  "publisher": "nwverse",
+  "icon": "assets/icon.png",
+  "description": "从你的历史里起草语气卡：「对我」写 Persona 跟你说话的规矩（来自你对它的纠正、抱怨、表扬和明确要求）；「我的语气」分两张，熟人一张（私聊、常说话的小群，随口一点）、正式一张（大群和对外，更严谨），各自只从对应场合你亲手打的话里学，判不出场合的算正式，排除 AI 代写、粘贴和语音转写的行。每条规则带 1–2 条引文、日期和出处，只取风格，不取事实、人名、项目和数字；三张卡合计最多问你 3 个冲突或缺口问题。每张卡 5 条试写预览，在干净的上下文里生成，「我的语气」两档用同样的题各出一份，可选按档的「哪条是你写的」盲测。保存、改绑定、回滚都要你在手机确认卡上点允许才生效；之后每周只给增量提案，从不静默改。没有历史时用采访起草。页面只读：当前的卡、绑定和版本。",
+  "homepage": "https://github.com/nwverse/persona-extensions/tree/main/extensions/persona-cards",
+  "tags": ["人设", "语气", "风格", "助手"],
+  "engines": {"extension_protocol": 1},
+  "runtime": {
+    "command": {
+      "linux-amd64": "bin/persona-cards-linux-amd64",
+      "linux-arm64": "bin/persona-cards-linux-arm64",
+      "darwin-arm64": "bin/persona-cards-darwin-arm64",
+      "darwin-amd64": "bin/persona-cards-darwin-amd64"
+    }
+  },
+  "activation_events": ["on_startup"],
+  "contributes": {
+    "skills": [{"id": "persona", "dir": "skills/persona"}],
+    "mcp_tools": [
+      {
+        "id": "personacards_get",
+        "description": "读人设：已保存的语气卡（每张的版本、规则和示例）、绑定（每条附 JSON）、待主人确认的保存、草稿（「对我」「我的语气·熟人」「我的语气·正式」，每条规则的引文、日期、出处和场合，观察中和要问的问题）、待确认的每周提案和最近的版本。revision 读一个旧版本；templates 列出 3 个起步模板。",
+        "access": "read",
+        "input_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "revision": {"type": "integer", "minimum": 1, "description": "Read this earlier revision instead of the current one."},
+            "templates": {"type": "boolean", "description": "Also list the three starter templates (rules and examples) for the interview."}
+          }
+        }
+      },
+      {
+        "id": "personacards_scan",
+        "description": "从主人的历史起草三张卡：「对我」读主人在 Persona 对话里说过的纠正、抱怨、表扬和明确的风格要求；「我的语气·熟人」和「我的语气·正式」读主人亲手发给别人的消息，按 hub 判定的场合分开学（熟人：私聊和常说话的小群；正式：大群和对外；判不出来的算正式），引文只来自对应场合。排除 AI 代写、粘贴和语音转写的行，只取风格，不取事实、人名、项目和数字，按天计数。整理在后台跑，几分钟内完成：start 开始（已经在跑就接着等），status 等结果；结果和 personacards_get 的草稿一样。只读，不改任何设置。",
+        "access": "read",
+        "input_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "action": {"type": "string", "description": "start (default) or status."},
+            "months": {"type": "integer", "minimum": 1, "maximum": 6, "description": "How many months of history to read; the setting by default (3)."},
+            "cards": {"type": "array", "items": {"type": "string"}, "description": "Which drafts: to_owner (对我), as_owner (both outward cards), as_owner_casual or as_owner_formal. All three by default."}
+          }
+        }
+      },
+      {
+        "id": "personacards_preview",
+        "description": "试写预览：用卡（草稿、已保存的卡，或者 rules/examples 给的改动）在干净的上下文里各答 5 道试题，每道单独生成、不带对话历史。「对我」用 5 道对主人的题（早报一段、坏消息、要确认的操作、闲聊、英文问题）；「我的语气」用 5 道对外的题（回同事私聊、群里同步进度、婉拒、英文技术同步、/agent 回复），card 写 as_owner 时熟人和正式两档用同样的题各出一份。compare 加上不带卡的回答对照。blind 按档各开一个「哪条是你写的」盲测（主人在这类场合留出的真话混进这一档的卡生成的）；blind_check 交主人的选择、给答案。",
+        "access": "read",
+        "input_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "card": {"type": "string", "description": "to_owner, as_owner (both outward cards, one preview each), as_owner_casual, as_owner_formal (the draft, else the saved card), or a saved card id."},
+            "rules": {"type": "string", "maxLength": 2000, "description": "Card rules to try instead of the card's own, for a plain-language edit before saving; names one card (not as_owner)."},
+            "examples": {"type": "array", "maxItems": 12, "items": {"type": "object", "additionalProperties": false, "properties": {"lang": {"type": "string"}, "text": {"type": "string"}}, "required": ["lang", "text"]}, "description": "Examples to try instead of the card's own: lang is en, zh-Hans or ja."},
+            "compare": {"type": "boolean", "description": "Also answer each prompt without any card, side by side."},
+            "blind": {"type": "boolean", "description": "Start a blind test instead (outward cards only), one per setting: held-out real lines from that setting mixed with lines its card writes."},
+            "count": {"type": "integer", "minimum": 2, "maximum": 10, "description": "Blind test: how many real lines (and as many generated); 5 by default."},
+            "blind_check": {"type": "object", "additionalProperties": false, "properties": {"test": {"type": "string"}, "picks": {"type": "array", "items": {"type": "integer"}}}, "required": ["test", "picks"], "description": "The owner's picks (item numbers they think they wrote) for a blind test."}
+          }
+        }
+      },
+      {
+        "id": "personacards_save",
+        "description": "保存卡和绑定：只是发起，主人手机上会弹出确认卡，主人点允许才生效（不点或拒绝什么都不变，24 小时后作废）。drafts 保存草稿（to_owner、as_owner 即熟人和正式两张、as_owner_casual、as_owner_formal）；cards 改已保存的卡（id 加新的 rules、examples 或 name）；bindings 整组替换绑定（不给就不变；第一次保存不给时按默认：对我 → 主人，我的语气·熟人 → 熟人场合，我的语气·正式 → 大群和对外，Agent 不用卡，一次确认）；retire 停用卡；rollback_to 回到一个旧版本（单独发）。reason 写给主人看的一句话。",
+        "access": "read",
+        "input_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "drafts": {"type": "array", "items": {"type": "string"}, "description": "Drafts to save: to_owner, as_owner (both outward cards), as_owner_casual and/or as_owner_formal."},
+            "cards": {
+              "type": "array",
+              "maxItems": 16,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "id": {"type": "string", "description": "A saved card's id, or to_owner / as_owner_casual / as_owner_formal for the draft."},
+                  "name": {"type": "string", "maxLength": 80},
+                  "rules": {"type": "string", "maxLength": 2000},
+                  "examples": {"type": "array", "maxItems": 12, "items": {"type": "object", "additionalProperties": false, "properties": {"lang": {"type": "string"}, "text": {"type": "string"}}, "required": ["lang", "text"]}}
+                },
+                "required": ["id"]
+              }
+            },
+            "bindings": {
+              "type": "array",
+              "maxItems": 200,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "surface": {"type": "string"},
+                  "audience": {"type": "string"},
+                  "channel": {"type": "string"},
+                  "setting": {"type": "string"},
+                  "conversation": {"type": "string"},
+                  "contact": {"type": "string"},
+                  "card": {"type": "string", "description": "A card id, to_owner / as_owner_casual / as_owner_formal once saved, or empty for an explicit no card."}
+                }
+              }
+            },
+            "retire": {"type": "array", "maxItems": 16, "items": {"type": "string"}},
+            "rollback_to": {"type": "integer", "minimum": 1},
+            "conversation": {"type": "string", "description": "The one conversation the change is about, when it is about one."},
+            "reason": {"type": "string", "minLength": 1, "maxLength": 500}
+          },
+          "required": ["reason"]
+        }
+      },
+      {
+        "id": "personacards_proposals",
+        "description": "每周增量提案：新证据里出现、卡上还没有的规则（「我的语气」两张卡各自只看对应场合的新消息）。list 列出待确认的（每条带引文、日期和出处）；accept 采纳几条（可给 scope 只在某个场景），会发起保存、主人手机确认后生效；decline 不采纳，30 天内不再提同一条（新的明确要求除外）；refresh 现在就读一次新历史。从不静默改卡。",
+        "access": "read",
+        "input_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "action": {"type": "string", "description": "list (default), accept, decline or refresh."},
+            "ids": {"type": "array", "items": {"type": "string"}, "description": "The proposals to accept or decline."},
+            "scope": {"type": "string", "maxLength": 40, "description": "accept only: narrow the rule to a place, in the owner's words (for example: only on the phone)."}
+          }
+        }
+      }
+    ],
+    "schedules": [{"id": "weekly", "title": "每周整理新证据，给出人设提案", "cron": "17 9 * * 1", "durable": true}],
+    "ui": [{"id": "cards", "title": "人设", "placement": "extension_page"}]
+  },
+  "configuration": {
+    "type": "object",
+    "properties": {
+      "months": {
+        "type": "integer",
+        "title": "第一次读多久的历史（月）",
+        "default": 3,
+        "minimum": 1,
+        "maximum": 6,
+        "description": "Persona 对话的保留期可能更短，读不到的就没有。"
+      },
+      "read_chats": {
+        "type": "boolean",
+        "title": "读我发给别人的消息（起草「我的语气」两张卡）",
+        "default": true,
+        "description": "读知识库聊天存档里你亲手发的行，按场合分给熟人卡和正式卡；Persona 代发的行一律跳过。关掉就只起草「对我」。"
+      },
+      "internal_sources": {
+        "type": "array",
+        "title": "内部的消息来源",
+        "items": {"type": "string"},
+        "description": "这些来源的聊天对象都是公司内部的同事，比如 lark、wechat、mail。只有它们的私聊和小群可能算熟人场合，用来学「我的语气·熟人」；没写的来源，判不出是不是内部的，一律按正式算。"
+      },
+      "max_chats": {
+        "type": "integer",
+        "title": "最多读几个聊天",
+        "default": 40,
+        "minimum": 5,
+        "maximum": 200,
+        "description": "取时间窗内知识库排序靠前的聊天（先按重要度、相关度，最近活跃只在并列时作次序），跳过不是私聊或群聊的条目；读得越多越慢、花的模型额度越多。"
+      },
+      "max_batches": {
+        "type": "integer",
+        "title": "第一次整理最多分几批（每批 40 条）",
+        "default": 30,
+        "minimum": 1,
+        "maximum": 100,
+        "description": "模型调用没有上限，这里替你限量。每周的增量最多用它的三分之一。"
+      },
+      "cheap_models": {
+        "type": "array",
+        "title": "筛选用的模型（可选）",
+        "items": {"type": "string"},
+        "description": "逐条分类用的便宜模型，按顺序试；留空用这个扩展在「模型配置」里的模型。"
+      },
+      "strong_models": {
+        "type": "array",
+        "title": "归纳和试写用的模型（可选）",
+        "items": {"type": "string"},
+        "description": "归纳规则、写示例和预览用的模型，按顺序试；留空用这个扩展在「模型配置」里的模型。"
+      }
+    }
+  },
+  "permissions": {
+    "hub": ["assistant.read", "kb.read", "sent.read", "assistant.memory.read", "models", "style.read", "style.write"]
+  }
+}

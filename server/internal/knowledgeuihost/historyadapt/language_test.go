@@ -14,7 +14,7 @@ func TestHistoryReasonsHaveWords(t *testing.T) {
 	for _, code := range []string{"very_slow_twice", "pause_too_long", "source_stop", "write_failed", "state_unreadable",
 		"state_save_failed", "anchors_unreadable", "anchors_save_failed", "plan_save_failed", "call_timeout", "call_connection_closed",
 		"call_no_code", "call_unknown_code", "not_ready_after_call", "stop_file", "asked", "source_pace", "transient", "slow",
-		"very_slow", "very_slow_list", "slow_repeated", "plan_changed", "not_approved", "no_plan", "plan_gone",
+		"slow_deferred_chat", "very_slow", "very_slow_list", "slow_repeated", "plan_changed", "not_approved", "no_plan", "plan_gone",
 		"plan_unreadable", "disabled", "not_listed", "error"} {
 		for _, l := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {
 			r := driver.NewReason(code, "method", "history", "code", "x", "ms", "1", "limit", "1", "minutes", "1", "hours", "2", "class", "error",

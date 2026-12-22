@@ -1,6 +1,7 @@
 package proto
 
 import (
+	"bytes"
 	"encoding/json"
 	"slices"
 	"strings"
@@ -340,13 +341,21 @@ type ChannelEndpoint struct {
 
 // UnmarshalJSON reads an endpoint given as its protocol alone, as channels saved before endpoints had fields were.
 func (e *ChannelEndpoint) UnmarshalJSON(b []byte) error {
+	if bytes.Equal(bytes.TrimSpace(b), []byte("null")) {
+		return nil
+	}
 	var p WireProtocol
 	if err := json.Unmarshal(b, &p); err == nil {
 		*e = ChannelEndpoint{Protocol: p}
 		return nil
 	}
+	cp := *e
 	type plain ChannelEndpoint
-	return json.Unmarshal(b, (*plain)(e))
+	if err := json.Unmarshal(b, (*plain)(&cp)); err != nil {
+		return err
+	}
+	*e = cp
+	return nil
 }
 
 // EndpointProtocols are the protocols of endpoints, in order.

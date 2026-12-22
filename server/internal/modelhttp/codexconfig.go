@@ -117,6 +117,8 @@ func CodexConfig(argv, env []string, cwd, home string) (map[string]any, error) {
 	if !filepath.IsAbs(codexHome) {
 		return nil, errors.New("relative provider configuration home")
 	}
+	codexHome = filepath.Clean(codexHome)
+	codexHomeInfo, _ := os.Stat(codexHome)
 	if err := read("/etc/codex/config.toml"); err != nil {
 		return nil, err
 	}
@@ -124,8 +126,15 @@ func CodexConfig(argv, env []string, cwd, home string) (map[string]any, error) {
 		return nil, err
 	}
 	for dir := filepath.Clean(cwd); ; dir = filepath.Dir(dir) {
-		if filepath.Join(dir, ".codex") != codexHome {
-			raw, err := os.ReadFile(filepath.Join(dir, ".codex", "config.toml"))
+		candidate := filepath.Join(dir, ".codex")
+		sameAsHome := candidate == codexHome
+		if !sameAsHome && codexHomeInfo != nil {
+			if info, err := os.Stat(candidate); err == nil && os.SameFile(info, codexHomeInfo) {
+				sameAsHome = true
+			}
+		}
+		if !sameAsHome {
+			raw, err := os.ReadFile(filepath.Join(candidate, "config.toml"))
 			if err != nil && !os.IsNotExist(err) {
 				return nil, err
 			}
@@ -163,6 +172,8 @@ func CodexConfig(argv, env []string, cwd, home string) (map[string]any, error) {
 			profileFlag = argv[i]
 		case strings.HasPrefix(arg, "--profile="):
 			profileFlag = strings.TrimPrefix(arg, "--profile=")
+		case CodexValueFlags[arg] && i+1 < len(argv):
+			i++
 		case strings.HasPrefix(arg, "-c") && arg != "-c", strings.HasPrefix(arg, "-p") && arg != "-p":
 			return nil, errors.New("compact provider options are runtime-owned")
 		}
@@ -210,35 +221,7 @@ func MergeCodexConfig(dst, src map[string]any) {
 
 // SetCodexOverride applies one dotted -c override to config.
 func SetCodexOverride(config map[string]any, raw string) error {
-	key, value, ok := strings.Cut(raw, "=")
-	if !ok {
-		return errors.New("invalid model provider override")
-	}
-	var path map[string]any
-	if toml.Unmarshal([]byte(key+"=0"), &path) != nil {
-		return errors.New("invalid model provider override")
-	}
-	var wrapped struct{ Value any }
-	if toml.Unmarshal([]byte("Value="+value), &wrapped) != nil {
-		wrapped.Value = value // Codex accepts unquoted strings in -c values.
-	}
-	current := config
-	for {
-		for name, entry := range path {
-			if nested, ok := entry.(map[string]any); ok {
-				next, _ := current[name].(map[string]any)
-				if next == nil {
-					next = map[string]any{}
-					current[name] = next
-				}
-				current, path = next, nested
-			} else {
-				current[name] = wrapped.Value
-				return nil
-			}
-			break
-		}
-	}
+	return SetDottedOverride(CodexConfigTree(config), raw)
 }
 
 // codexProviderView is the typed projection of the selected Codex provider a

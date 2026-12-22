@@ -1,7 +1,12 @@
+// @vitest-environment jsdom
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
 import { beforeEach, describe, expect, it } from "vitest";
 import { chatLines } from "../../../lib/turns";
-import { forgetExpanded, openExpanded, openFoldRange } from "../expanded";
+import { forgetExpanded, openExpanded, openFoldRange, useLiveOverride } from "../expanded";
 import { segmentFoldState } from "./fold-state";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 beforeEach(() => forgetExpanded());
 
@@ -48,5 +53,25 @@ describe("segment fold state", () => {
     expect(segmentFoldState("mac/s1:", seg, lineId)).toBe(first);
     openExpanded(["mac/s1:g:a2#0"]);
     expect(segmentFoldState("mac/s1:", seg, lineId)).not.toBe(first);
+  });
+
+  it("tracks live work-group expansion overrides so collapsed and expanded live rows use distinct height cache keys", () => {
+    const { seg, lineId } = fixture();
+    const key = `mac/s1:work-turn-${lineId}`;
+    let setOpen!: (next: boolean) => void;
+    function Probe() {
+      const [, set] = useLiveOverride(key, true);
+      setOpen = set;
+      return null;
+    }
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    act(() => root.render(createElement(Probe)));
+    expect(segmentFoldState("mac/s1:", seg, lineId)).toBe("");
+    act(() => setOpen(true));
+    expect(segmentFoldState("mac/s1:", seg, lineId)).toBe(key);
+    act(() => setOpen(false));
+    expect(segmentFoldState("mac/s1:", seg, lineId)).toBe("");
+    act(() => root.unmount());
   });
 });

@@ -88,7 +88,7 @@ func (e *edge) serveControl(c net.Conn) {
 		}
 		registered = true // the external slot now owns the socket
 	case MsgHold, MsgUnhold:
-		req := holdReq{hold: m.T == MsgHold, done: make(chan error, 1)}
+		req := holdReq{hold: m.T == MsgHold, kind: m.Kind, done: make(chan error, 1)}
 		select {
 		case e.holds <- req:
 			err = <-req.done

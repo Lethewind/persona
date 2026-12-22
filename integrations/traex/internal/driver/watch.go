@@ -2,6 +2,7 @@ package driver
 
 import (
 	"context"
+	"os"
 	"time"
 
 	runtimesdk "github.com/nwverse/persona/integrations/runtime-sdk-go"
@@ -49,9 +50,10 @@ func (d *Driver) rescan(ctx context.Context) {
 
 // seedStateFromDisk initializes one state's sequence book and byte cursor from
 // the canonical rollout projection. It is idempotent per state. The book is
-// seeded with the canonical keys/seqs so live events and disk tails share one
-// monotonic authority; the cursor starts at the last complete newline so the
-// existing transcript is not re-pushed (it is available via session.items).
+// seeded with every projected item (not capped to a backward page) so live
+// events and disk tails share one monotonic authority; the cursor starts at
+// the last complete newline so the existing transcript is not re-pushed (it is
+// available via session.items).
 func (d *Driver) seedStateFromDisk(st *sessionState, canonicalID string) error {
 	d.mu.Lock()
 	if st.cursorSeeded {
@@ -60,12 +62,13 @@ func (d *Driver) seedStateFromDisk(st *sessionState, canonicalID string) error {
 	}
 	d.mu.Unlock()
 
-	offset, count, err := d.store.CurrentCursor(canonicalID)
+	path, err := d.store.PathFor(canonicalID)
 	if err != nil {
 		return err
 	}
-	page, _, err := d.store.ReadPage(canonicalID, traexstore.PageParams{Limit: traexstore.MaxItems})
-	if err != nil {
+	history := traexstore.HistoryToken(path)
+	items, offset, partial, err := d.store.Tail(canonicalID, 0, 1)
+	if err != nil && !partial {
 		return err
 	}
 
@@ -77,8 +80,9 @@ func (d *Driver) seedStateFromDisk(st *sessionState, canonicalID string) error {
 	if st.book == nil {
 		st.book = newSeqBook()
 	}
-	st.book.seedDisk(page.Items)
-	st.book.adoptCount(count)
+	st.book.seedDisk(items)
+	st.book.adoptCount(int64(len(items)))
+	st.book.setHistory(history)
 	st.cursor = offset
 	st.cursorSeeded = true
 	st.diskKnown = true
@@ -150,21 +154,65 @@ func (d *Driver) syncDisk(st *sessionState, sid, canonical string) {
 	offset := st.cursor
 	d.mu.Unlock()
 
+	// Detect source-generation rewrites (truncation, compaction, atomic replace,
+	// or in-place prefix rewrite) via HistoryToken or a shrunken file size.
+	// On rewrite, reseed st.book from offset 0 for the new generation and emit
+	// the protocol history + from_seq:0 reset so live pushes stay aligned with
+	// Store.ReadPage and after_seq queries.
+	var curHistory string
+	rewritten := false
+	if path, err := d.store.PathFor(canonical); err == nil {
+		curHistory = traexstore.HistoryToken(path)
+		prevHistory := st.book.historyToken()
+		if prevHistory != "" && curHistory != "" && curHistory != prevHistory {
+			rewritten = true
+		} else if offset > 0 {
+			if fi, err := os.Stat(path); err == nil && fi.Size() < offset {
+				rewritten = true
+			}
+		}
+	}
+
+	if rewritten {
+		items, next, partial, err := d.store.Tail(canonical, 0, 1)
+		if err != nil && !partial {
+			return
+		}
+		if st.book == nil {
+			d.mu.Lock()
+			if st.book == nil {
+				st.book = newSeqBook()
+			}
+			d.mu.Unlock()
+		}
+		st.book.resetDisk(items, curHistory)
+		d.mu.Lock()
+		if cur := d.sessions[sid]; cur == st {
+			cur.cursor = next
+			cur.log = append(cur.log[:0], items...)
+		}
+		d.mu.Unlock()
+		d.pushRewriteReset(sid, curHistory, items)
+		return
+	}
+
 	items, next, partial, err := d.store.Tail(canonical, offset, 0)
 	if err != nil && !partial {
 		return
 	}
-	if partial {
-		// The trailing fragment is incomplete; keep the cursor at the last
-		// complete offset and retry on the next tick.
-		return
-	}
+	// When partial is true, Tail already parked next at the last complete
+	// newline boundary before the trailing fragment. Advance the cursor to
+	// next and emit any complete items preceding it; only the trailing
+	// fragment waits for the next tick.
 
 	d.mu.Lock()
-	if cur := d.sessions[sid]; cur != nil {
+	if cur := d.sessions[sid]; cur == st {
 		cur.cursor = next
 	}
 	d.mu.Unlock()
+	if curHistory != "" {
+		st.book.setHistory(curHistory)
+	}
 
 	if len(items) == 0 {
 		return
@@ -188,8 +236,48 @@ func (d *Driver) syncDisk(st *sessionState, sid, canonical string) {
 	_ = d.rt.PushSessionItems(runtimesdk.SessionItemsEvent{
 		SessionID: sid,
 		Items:     batch,
+		History:   curHistory,
 		ToSeq:     batch[len(batch)-1].Seq,
 	})
+}
+
+// pushRewriteReset emits the full rewritten generation starting at from_seq:0
+// with the new history token, chunked to MaxForwardLimit while preserving
+// shared-seq groups so each frame carries a complete contiguous range.
+func (d *Driver) pushRewriteReset(sid, history string, items []runtimesdk.SessionItem) {
+	if len(items) == 0 {
+		_ = d.rt.PushSessionItems(runtimesdk.SessionItemsEvent{
+			SessionID: sid,
+			Items:     []runtimesdk.SessionItem{},
+			History:   history,
+			FromSeq:   runtimesdk.Ptr(0),
+			ToSeq:     0,
+		})
+		return
+	}
+	from := 0
+	for start := 0; start < len(items); {
+		end := start + traexstore.MaxForwardLimit
+		if end > len(items) {
+			end = len(items)
+		}
+		for end < len(items) && items[end].Seq == items[end-1].Seq {
+			end++
+		}
+		chunk := items[start:end]
+		toSeq := chunk[len(chunk)-1].Seq
+		moreAfter := end < len(items)
+		_ = d.rt.PushSessionItems(runtimesdk.SessionItemsEvent{
+			SessionID: sid,
+			Items:     chunk,
+			History:   history,
+			FromSeq:   runtimesdk.Ptr(from),
+			ToSeq:     toSeq,
+			MoreAfter: moreAfter,
+		})
+		from = int(toSeq)
+		start = end
+	}
 }
 
 func formatTime(t time.Time) string {

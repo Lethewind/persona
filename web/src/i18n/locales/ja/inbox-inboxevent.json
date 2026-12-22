@@ -1,5 +1,6 @@
 {
   "draft_outdated": "返信の下書きが古くなりました",
+  "reply_publisher": "拡張機能：{name}",
   "reply_target_changed": "会話に新しいメッセージが届きました。送信する前に内容を確認し、下書きを作り直してください。",
   "review_new_messages": "新着メッセージを確認",
   "redraft": "下書きを作り直す",

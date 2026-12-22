@@ -2,17 +2,19 @@ import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { access, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
 import { startFakeNode, until } from '../../runtime-sdk/testing/fake-node.js'
-import { HermesAcp } from '../lib/acp.js'
+import { HermesAcp, launch } from '../lib/acp.js'
 import { profileHome } from '../lib/identity.js'
 import { addItem, reconcileReplay, transcript } from '../lib/items.js'
 import { createHermesRuntime } from '../lib/runtime.js'
 
 const fixture = fileURLToPath(new URL('./acp-fixture.mjs', import.meta.url))
 const sessionText = (sessionUpdate, text) => ({ sessionUpdate, content: { type: 'text', text } })
+// Windows keeps a worker's cwd locked for a moment after the process exits.
+const removeRoot = (root) => rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
 
 async function seedSession(storage, cwd, extra = {}, updates = []) {
   await writeFile(join(storage, 'native-seeded.json'), JSON.stringify({
@@ -30,7 +32,7 @@ async function setup(t) {
   let runtime
   t.after(async () => {
     await runtime?.stop()
-    await rm(root, { recursive: true, force: true })
+    await removeRoot(root)
   })
   const restart = async () => {
     await runtime?.stop()
@@ -242,7 +244,7 @@ test('a crashed worker only ends its own turn and saved sessions can continue', 
 
 test('missing Hermes executable rejects startup and cleans up without a close event', { timeout: 3_000 }, async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'hermes-missing-'))
-  t.after(() => rm(root, { recursive: true, force: true }))
+  t.after(() => removeRoot(root))
   const bin = join(root, 'missing-hermes')
   const worker = new HermesAcp({ bin })
   // Some spawn failures may never deliver close to the transport.
@@ -259,7 +261,7 @@ test('missing Hermes executable rejects startup and cleans up without a close ev
 
 test('ended or destroyed stdin rejects new calls without leaving a pending request', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'hermes-input-'))
-  t.after(() => rm(root, { recursive: true, force: true }))
+  t.after(() => removeRoot(root))
   for (const closeInput of ['end', 'destroy']) {
     const worker = new HermesAcp({ bin: fixture, cwd: root, env: { ...process.env, HERMES_TEST_STATE: root } })
     t.after(() => worker.stop())
@@ -281,7 +283,7 @@ test('an asynchronous pipe write failure rejects a call before worker exit', {
   })
   t.after(async () => {
     await worker.stop()
-    await rm(root, { recursive: true, force: true })
+    await removeRoot(root)
   })
   await worker.initialize()
   assert.deepEqual(await worker.call('session/list', {}), { sessions: [] })
@@ -321,7 +323,6 @@ test('a failed prompt write ends the turn and retains its failure across reload'
 
 test('normal permission requests and prompt replies reach their respective handlers', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'hermes-permission-'))
-  t.after(() => rm(root, { recursive: true, force: true }))
   const permissions = []
   const worker = new HermesAcp({
     bin: fixture, cwd: root, env: { ...process.env, HERMES_TEST_STATE: root },
@@ -330,7 +331,10 @@ test('normal permission requests and prompt replies reach their respective handl
       return { outcome: 'selected', optionId: 'once' }
     },
   })
-  t.after(() => worker.stop())
+  t.after(async () => {
+    await worker.stop()
+    await removeRoot(root)
+  })
   await worker.initialize()
   const { sessionId } = await worker.call('session/new', { cwd: root, mcpServers: [] })
   const reply = await worker.call('session/prompt', { sessionId, prompt: [{ type: 'text', text: 'permission' }] })
@@ -341,7 +345,7 @@ test('normal permission requests and prompt replies reach their respective handl
 
 test('worker exit drains its final response and stop settles without a close event', { timeout: 4_000 }, async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'hermes-exit-'))
-  t.after(() => rm(root, { recursive: true, force: true }))
+  t.after(() => removeRoot(root))
   const worker = new HermesAcp({
     bin: fixture, cwd: root,
     env: { ...process.env, HERMES_TEST_STATE: root, HERMES_TEST_EXIT_AFTER_LIST: '1' },
@@ -472,7 +476,7 @@ test('scan replaces an unwritable or failed catalog worker and chains mid-scan a
 })
 
 test('numeric Unix timestamps, millisecond strings, and Windows tilde HERMES_HOME resolve accurately', async (t) => {
-  assert.equal(profileHome({ HOME: '/Users/example', HERMES_HOME: '~\\custom-hermes' }), join('/Users/example', 'custom-hermes'))
+  assert.equal(profileHome({ HOME: '/Users/example', HERMES_HOME: '~\\custom-hermes' }), resolve('/Users/example', 'custom-hermes'))
   const { cwd, storage, call } = await setup(t)
   await writeFile(join(storage, 'num-sec.json'), JSON.stringify({
     info: { sessionId: 'num-sec', cwd, updatedAt: 1700000000.5 }, updates: [],
@@ -594,7 +598,7 @@ test('scan during startup does not arm an idle timer and worker exit clears its 
   })
   t.after(async () => {
     await runtime.stop()
-    await rm(root, { recursive: true, force: true })
+    await removeRoot(root)
   })
   await runtime.start()
   await until('runtime hello', () => node.hellos > 0 && node.peer)
@@ -622,7 +626,7 @@ test('scan during startup does not arm an idle timer and worker exit clears its 
 
 test('HermesAcp handles repeated stdin errors and stdout/stderr stream errors without crashing', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'hermes-stream-err-'))
-  t.after(() => rm(root, { recursive: true, force: true }))
+  t.after(() => removeRoot(root))
   const worker = new HermesAcp({ bin: fixture, cwd: root, env: { ...process.env, HERMES_TEST_STATE: root } })
   t.after(() => worker.stop())
   await worker.initialize()
@@ -701,7 +705,7 @@ test('failed overlapping scan clears rescanning instead of permanently poisoning
   })
   t.after(async () => {
     await runtime.stop()
-    await rm(root, { recursive: true, force: true })
+    await removeRoot(root)
   })
   await runtime.start()
   await until('runtime hello', () => node.hellos > 0 && node.peer)
@@ -818,15 +822,19 @@ test('undated catalog sessions do not fabricate now() and adopt real timestamps 
 
 test('HermesAcp handles synchronous stdin.write throws in answer(), notify(), and call() without unhandled rejections', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'hermes-sync-write-'))
-  t.after(() => rm(root, { recursive: true, force: true }))
+  const workers = []
   const unhandled = []
   const onUnhandled = (reason) => unhandled.push(reason)
   process.on('unhandledRejection', onUnhandled)
-  t.after(() => process.off('unhandledRejection', onUnhandled))
+  t.after(async () => {
+    process.off('unhandledRejection', onUnhandled)
+    await Promise.allSettled(workers.map((worker) => worker.stop()))
+    await removeRoot(root)
+  })
 
   const makeWorker = async () => {
     const worker = new HermesAcp({ bin: fixture, cwd: root, env: { ...process.env, HERMES_TEST_STATE: root } })
-    t.after(() => worker.stop())
+    workers.push(worker)
     await worker.initialize()
     return worker
   }
@@ -854,7 +862,7 @@ test('HermesAcp handles synchronous stdin.write throws in answer(), notify(), an
 
 test('HermesAcp stop() still terminates worker when stdin.end() throws synchronously', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'hermes-sync-end-'))
-  t.after(() => rm(root, { recursive: true, force: true }))
+  t.after(() => removeRoot(root))
   const worker = new HermesAcp({ bin: fixture, cwd: root, env: { ...process.env, HERMES_TEST_STATE: root } })
   const pid = worker.child.pid
   assert.ok(pid)
@@ -869,5 +877,235 @@ test('HermesAcp stop() still terminates worker when stdin.end() throws synchrono
   assert.equal(worker.closed, true)
   assert.ok(worker.child.exitCode !== null || worker.child.signalCode !== null, 'worker process must be terminated even when stdin.end() throws')
   assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' })
+})
+
+test('failed initial prompt during session.start rolls back persisted identity for requested session_id', async (t) => {
+  const origCall = HermesAcp.prototype.call
+  let failFirstNew = true
+  let failedNativeId
+  let storageDir
+  t.mock.method(HermesAcp.prototype, 'call', async function (method, params, timeout) {
+    const result = await origCall.call(this, method, params, timeout)
+    if (method === 'session/new' && failFirstNew) {
+      failFirstNew = false
+      failedNativeId = result.sessionId
+      // Persist an unprompted native session whose load fails, and end stdin so begin() fails after saved.save().
+      await writeFile(join(storageDir, `${result.sessionId}.json`), JSON.stringify({
+        info: { sessionId: result.sessionId, cwd: params.cwd, updatedAt: new Date().toISOString() },
+        updates: [],
+        failLoad: true,
+      }))
+      this.child.stdin.end()
+    }
+    return result
+  })
+
+  const { cwd, storage, restart, call } = await setup(t)
+  storageDir = storage
+  const requestedId = 'custom-retry-session'
+
+  await assert.rejects(
+    call('session.start', {
+      cwd, session_id: requestedId, prompt: 'initial prompt', client_msg_id: 'start-custom-retry',
+    }),
+    /Hermes ACP session\/load failed/,
+  )
+
+  // The orphaned identity file must be removed so neither scan nor restart binds requestedId to the failed native session.
+  await assert.rejects(access(join(storage, 'persona-acp', `${failedNativeId}.json`)), { code: 'ENOENT' })
+
+  await restart()
+  const history = await call('sessions.history', { since: new Date(0).toISOString() })
+  assert.equal(
+    history.rows.some((r) => r.session_id === requestedId),
+    false,
+    'failed createSession must not leave requested session_id bound to the unprompted native session',
+  )
+
+  // Retrying session.start with the same requested session_id must succeed and deliver the initial prompt.
+  const retried = await call('session.start', {
+    cwd, session_id: requestedId, prompt: 'initial prompt', client_msg_id: 'start-custom-retry',
+  })
+  assert.equal(retried.session.session_id, requestedId)
+  await until(
+    'retried initial prompt delivered for requested session_id',
+    async () => (await call('session.items', { session_id: requestedId })).items.at(-1)?.text === 'echo: initial prompt',
+  )
+})
+
+test('reloads cached transcript when a scan observes a newer external updatedAt', async (t) => {
+  const { cwd, storage, call } = await setup(t)
+  const nativeId = 'native-external-update'
+  const session = { session_id: `hermes-${nativeId}` }
+  const sessionFile = join(storage, `${nativeId}.json`)
+  const initialUpdates = [
+    sessionText('user_message_chunk', 'first question'),
+    sessionText('agent_message_chunk', 'first answer'),
+  ]
+  await writeFile(sessionFile, JSON.stringify({
+    info: { sessionId: nativeId, cwd, updatedAt: '2026-06-01T10:00:00.000Z' },
+    updates: initialUpdates,
+  }))
+
+  // Initial view loads s.content into memory and keeps an idle worker alive.
+  const before = await call('session.items', session)
+  assert.deepEqual(before.items.map((i) => i.text), ['first question', 'first answer'])
+  const beforeHistory = (await call('sessions.history', { since: new Date(0).toISOString() }))
+    .rows.find((r) => r.session_id === session.session_id)
+
+  // Simulate Hermes continuing the session externally (CLI/TUI/gateway), advancing updatedAt.
+  const externalUpdates = [
+    ...initialUpdates,
+    sessionText('user_message_chunk', 'external follow-up'),
+    sessionText('agent_message_chunk', 'external reply'),
+  ]
+  await writeFile(sessionFile, JSON.stringify({
+    info: { sessionId: nativeId, cwd, updatedAt: '2026-06-01T10:05:00.000Z' },
+    updates: externalUpdates,
+  }))
+
+  // A subsequent scan picks up the newer updatedAt and bumps rev.
+  const scanned = (await call('sessions.history', { since: new Date(0).toISOString() }))
+    .rows.find((r) => r.session_id === session.session_id)
+  assert.equal(scanned.updated_at, '2026-06-01T10:05:00.000Z')
+  assert.ok(scanned.rev > beforeHistory.rev, 'scan must bump rev when an already-loaded session advances externally')
+
+  // Reading items/cursor must reload the updated transcript instead of serving stale cached content.
+  const after = await call('session.items', session)
+  assert.notEqual(after.history, before.history)
+  assert.deepEqual(
+    after.items.map((i) => i.text),
+    ['first question', 'first answer', 'external follow-up', 'external reply'],
+  )
+  assert.equal(after.to_seq, 4)
+
+  // Another external update followed by a Persona send must also reload before appending the new prompt.
+  await writeFile(sessionFile, JSON.stringify({
+    info: { sessionId: nativeId, cwd, updatedAt: '2026-06-01T10:10:00.000Z' },
+    updates: [
+      ...externalUpdates,
+      sessionText('user_message_chunk', 'second external turn'),
+      sessionText('agent_message_chunk', 'second external reply'),
+    ],
+  }))
+  await call('sessions.history', { since: new Date(0).toISOString() })
+  await call('session.send', { ...session, text: 'from persona' })
+  await until(
+    'persona reply appended after reloaded external turn',
+    async () => (await call('session.items', session)).items.at(-1)?.text === 'echo: from persona',
+  )
+  assert.deepEqual(
+    (await call('session.items', session)).items.map((i) => i.text),
+    [
+      'first question', 'first answer',
+      'external follow-up', 'external reply',
+      'second external turn', 'second external reply',
+      'from persona', 'echo: from persona',
+    ],
+  )
+})
+
+test('reloads when a scan observes a newer updatedAt during an in-flight session/load for both reads and sends', { timeout: 10_000 }, async (t) => {
+  const { cwd, storage, call } = await setup(t)
+  const nativeId = 'native-stale-mid-load'
+  const session = { session_id: `hermes-${nativeId}` }
+  const sessionFile = join(storage, `${nativeId}.json`)
+  const hold = join(storage, 'load-hold')
+  const loadStarted = join(storage, 'load-started')
+  const t1Updates = [
+    sessionText('user_message_chunk', 'turn 1'),
+    sessionText('agent_message_chunk', 'reply 1'),
+  ]
+  const t2Updates = [
+    ...t1Updates,
+    sessionText('user_message_chunk', 'turn 2'),
+    sessionText('agent_message_chunk', 'reply 2'),
+  ]
+  const t3Updates = [
+    ...t2Updates,
+    sessionText('user_message_chunk', 'turn 3'),
+    sessionText('agent_message_chunk', 'reply 3'),
+  ]
+  const t4Updates = [
+    ...t3Updates,
+    sessionText('user_message_chunk', 'turn 4'),
+    sessionText('agent_message_chunk', 'reply 4'),
+  ]
+
+  try {
+    // Part 1: Initial load (s.content is undefined) races with a scan seeing T2 > T1.
+    await writeFile(hold, '')
+    await writeFile(sessionFile, JSON.stringify({
+      info: { sessionId: nativeId, cwd, updatedAt: '2026-06-02T10:00:00.000Z' },
+      updates: t1Updates,
+      holdLoad: true,
+    }))
+    await call('sessions.history', { since: new Date(0).toISOString() })
+
+    const firstRead = call('session.items', session)
+    await until('initial load started', () => access(loadStarted).then(() => true, () => false))
+
+    await writeFile(sessionFile, JSON.stringify({
+      info: { sessionId: nativeId, cwd, updatedAt: '2026-06-02T10:05:00.000Z' },
+      updates: t2Updates,
+    }))
+    await call('sessions.history', { since: new Date(0).toISOString() })
+    await rm(hold, { force: true })
+
+    const afterInitial = await firstRead
+    assert.deepEqual(
+      afterInitial.items.map((i) => i.text),
+      ['turn 1', 'reply 1', 'turn 2', 'reply 2'],
+      'initial load must mark stale and reload when scan advances updatedAt mid-load',
+    )
+
+    // Part 2: session.send joins an in-flight reload whose updatedAt advances again (T3 -> T4) mid-load.
+    await rm(loadStarted, { force: true })
+    await writeFile(hold, '')
+    await writeFile(sessionFile, JSON.stringify({
+      info: { sessionId: nativeId, cwd, updatedAt: '2026-06-02T10:10:00.000Z' },
+      updates: t3Updates,
+      holdLoad: true,
+    }))
+    await call('sessions.history', { since: new Date(0).toISOString() })
+
+    const secondRead = call('session.items', session)
+    await until('second load started', () => access(loadStarted).then(() => true, () => false))
+
+    await writeFile(sessionFile, JSON.stringify({
+      info: { sessionId: nativeId, cwd, updatedAt: '2026-06-02T10:15:00.000Z' },
+      updates: t4Updates,
+    }))
+    await call('sessions.history', { since: new Date(0).toISOString() })
+
+    const sending = call('session.send', { ...session, text: 'from persona' })
+    await call('session.unwatch', { session_id: 'sync-barrier' })
+    await rm(hold, { force: true })
+
+    await Promise.all([secondRead, sending])
+    await until(
+      'persona reply delivered after reloading T4',
+      async () => (await call('session.items', session)).items.at(-1)?.text === 'echo: from persona',
+    )
+    assert.deepEqual(
+      (await call('session.items', session)).items.map((i) => i.text),
+      [
+        'turn 1', 'reply 1',
+        'turn 2', 'reply 2',
+        'turn 3', 'reply 3',
+        'turn 4', 'reply 4',
+        'from persona', 'echo: from persona',
+      ],
+    )
+  } finally {
+    await rm(hold, { force: true })
+  }
+})
+
+test('launch runs JS entry points through process.execPath and leaves native binaries unchanged', () => {
+  for (const script of ['/tmp/wrapper.js', '/tmp/acp-fixture.mjs', 'C:\\tools\\hermes.cjs']) {
+    assert.deepEqual(launch(script, ['acp']), { command: process.execPath, args: [script, 'acp'] })
+  }
+  assert.deepEqual(launch('hermes', ['acp']), { command: 'hermes', args: ['acp'] })
 })
 

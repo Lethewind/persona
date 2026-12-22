@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -203,5 +204,57 @@ func TestReaderRevocationBeforeHistoryCacheWrite(t *testing.T) {
 	r.SetZone(func() *time.Location { r.SetAI(false); r.SetAI(true); return time.UTC })
 	if text := r.context(t.Context(), "imessage-000000000001", "19"); text != "" || len(r.contexts) != 0 {
 		t.Fatal("a transcript from a retired read survived re-authorization")
+	}
+}
+
+func TestManagerMachinesOnlineStartsWatchAfterOfflineStatus(t *testing.T) {
+	prog := ManagerProgram()
+	h := exttest.Start(t, prog.Manifest, exttest.Serve(t, prog), json.RawMessage(`{"machines":["mac"]}`))
+	h.Answer("machines.status", func(raw json.RawMessage) (any, error) {
+		return wire.MachinesStatusResult{MachineID: "mac", Name: "Example Mac", Exists: true, Online: true, NodeOnline: true}, nil
+	})
+	var online atomic.Bool
+	last := time.Now().UTC().Format(time.RFC3339)
+	h.Answer("nodes.call", func(raw json.RawMessage) (any, error) {
+		var q struct {
+			Machine, Method string
+		}
+		if json.Unmarshal(raw, &q) != nil || q.Machine != "mac" {
+			t.Errorf("wrong machine: %s", raw)
+		}
+		if !online.Load() {
+			return nil, &ext.Error{Code: "offline", Message: "offline"}
+		}
+		switch q.Method {
+		case "connector.list":
+			return json.RawMessage(`{"connectors":[{"id":"imessage","status":"ok","via":"ssh"}]}`), nil
+		case "connector.chats":
+			return json.RawMessage(`{"chats":[{"id":"imessage-0123456789ab","name":"Chat","last":"` + last + `","preview":"hello"}]}`), nil
+		}
+		t.Errorf("unexpected read: %s", raw)
+		return nil, errors.New("unknown read")
+	})
+
+	p := wire.ConnectorParams{Contribution: ID}
+	var st wire.ConnectorStatus
+	if err := h.Call("connector.status", p, &st); err != nil {
+		t.Fatalf("initial status: %v", err)
+	}
+	if st.State != wire.ConnectorStateError {
+		t.Fatalf("initial status state = %q, want %q", st.State, wire.ConnectorStateError)
+	}
+
+	online.Store(true)
+	if err := h.Call("connector.machines.online", wire.ConnectorMachineParams{Contribution: ID, Machine: "mac"}, nil); err != nil {
+		t.Fatalf("machines.online: %v", err)
+	}
+	waitInboxEvent(t, h)
+
+	var inbox wire.ConnectorCollectResult
+	if err := h.Call("connector.inbox.collect", p, &inbox); err != nil {
+		t.Fatalf("inbox.collect: %v", err)
+	}
+	if len(inbox.Things) != 1 || inbox.Things[0].Thread != "imessage-0123456789ab" {
+		t.Fatalf("inbox after reconnect: %+v", inbox)
 	}
 }

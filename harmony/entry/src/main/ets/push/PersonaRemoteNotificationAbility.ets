@@ -3,7 +3,7 @@ import { RemoteNotificationExtensionAbility } from '@kit.PushKit';
 import type { pushCommon } from '@kit.PushKit';
 import { parsePushPayload } from '../platform/NativePushKit';
 import { MEETING_GUARD_CATEGORY } from '../core/MeetingGuard';
-import { sanitizePushDisplayText, sanitizePushLink } from '../core/PushNotificationPolicy';
+import { PushDedupeCache, sanitizePushDisplayText, sanitizePushLink } from '../core/PushNotificationPolicy';
 
 /**
  * Lightweight child-process extension for Push Kit remote notifications.
@@ -11,6 +11,8 @@ import { sanitizePushDisplayText, sanitizePushLink } from '../core/PushNotificat
  * finishes well within 10s and never calls notification, widget, window, or live-view APIs.
  */
 export default class PersonaRemoteNotificationAbility extends RemoteNotificationExtensionAbility {
+  private readonly delivered: PushDedupeCache = new PushDedupeCache();
+
   private readLocalizedString(name: string, fallback: string): string {
     try {
       const ctx = this.context as Object as common.Context | undefined;
@@ -26,7 +28,8 @@ export default class PersonaRemoteNotificationAbility extends RemoteNotification
     const parsed = parsePushPayload('DEFAULT', remoteNotificationInfo);
     // Oversized payloads and silent invalidations must never render a visible lock-screen notification.
     // PushKit delivers true background syncs through the BACKGROUND channel lifecycle.
-    if (parsed.oversized === true || parsed.actionKind === 'silent_invalidate' || parsed.silent === true) {
+    if (parsed.oversized === true || parsed.actionKind === 'silent_invalidate' || parsed.silent === true ||
+      (parsed.dedupeKey && this.delivered.isDuplicateAndRecord(parsed.dedupeKey))) {
       return {} as pushCommon.RemoteNotificationContent;
     }
     const fallbackTitle = this.readLocalizedString('push_remote_notification_title', 'Persona');
@@ -66,6 +69,6 @@ export default class PersonaRemoteNotificationAbility extends RemoteNotification
   }
 
   onDestroy(): void {
-    // No persistent resources held in the lightweight child process.
+    this.delivered.clear();
   }
 }

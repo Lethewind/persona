@@ -10,4 +10,4 @@
 - iPhone：App 不在前台，phone_* 工具会先尝试在后台唤醒 App，失败就请用户打开 App；要手机确认的写操作可以带 queue_if_offline 先排队（phone_write_queue_list 查看）
 - 已安排的跟进：没有
 - 每天的定时任务：早报（工作日 09:00）
-活跃事项 0，无载体 0，交接超时 0，后台作业 0（告警 0）
+Open matters 0, unassigned 0, overdue handoffs 0, background jobs 0 (alerts 0)

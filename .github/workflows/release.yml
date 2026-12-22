@@ -14,6 +14,11 @@ concurrency:
   cancel-in-progress: true
 jobs:
   authorize:
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      release_pr_number: ${{ steps.owner.outputs.number }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -26,6 +31,23 @@ jobs:
             echo "Only chyroc can publish container images and GitHub Releases." >&2
             exit 1
           fi
+      - uses: actions/checkout@v4
+        if: github.event_name == 'push'
+        with:
+          persist-credentials: false
+      - name: Resolve the unique merged owner before publishing the tag
+        if: github.event_name == 'push'
+        id: owner
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          COMMIT: ${{ github.sha }}
+          RELEASE_CHANNEL: ${{ contains(github.ref_name, '-beta.') && 'beta' || 'release' }}
+        run: |
+          set -euo pipefail
+          number="$(python3 scripts/operations/release_pr.py --repository "$GH_REPO" --channel "$RELEASE_CHANNEL" find-release-pr --tag "$RELEASE_TAG" --commit "$COMMIT")"
+          printf 'number=%s\n' "$number" >> "$GITHUB_OUTPUT"
   smoke:
     needs: authorize
     runs-on: ubuntu-latest
@@ -100,7 +122,6 @@ jobs:
           flavor: latest=false
           tags: |
             type=match,pattern=v(.*),group=1
-            type=raw,value=latest,enable=${{ github.ref_type == 'tag' && !contains(github.ref_name, '-') }}
             type=raw,value=edge,enable=${{ github.event_name == 'workflow_dispatch' }}
             type=sha,enable=${{ github.event_name == 'workflow_dispatch' }}
       - uses: docker/build-push-action@v6
@@ -125,10 +146,9 @@ jobs:
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ github.ref_name }}
           COMMIT: ${{ github.sha }}
-          RELEASE_CHANNEL: ${{ contains(github.ref_name, '-beta.') && 'beta' || 'release' }}
+          release_pr_number: ${{ needs.authorize.outputs.release_pr_number }}
         run: |
           set -euo pipefail
-          release_pr_number="$(python3 scripts/operations/release_pr.py --repository "$GH_REPO" --channel "$RELEASE_CHANNEL" find-release-pr --tag "$RELEASE_TAG" --commit "$COMMIT")"
           args=(--latest=false --verify-tag --title "$RELEASE_TAG")
           if [[ -n "$release_pr_number" ]]; then
             args+=(--notes "release-pr: $release_pr_number")
@@ -140,7 +160,17 @@ jobs:
           if [[ "$RELEASE_TAG" == *-* ]]; then
             args+=(--prerelease)
           fi
-          gh release create "$RELEASE_TAG" "${args[@]}"
+          if ! gh release view "$RELEASE_TAG" --repo "$GH_REPO" --json tagName >/dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" "${args[@]}"
+          fi
+          PYTHONPATH=scripts/operations python3 - "$release_pr_number" <<'PY'
+          import os, sys
+          from release_pr import read_body, release_body, tag_commit
+          repo, tag = os.environ["GH_REPO"], os.environ["RELEASE_TAG"]
+          if tag_commit(repo, tag) != os.environ["COMMIT"]:
+              raise SystemExit("Release tag source changed")
+          release_body(read_body(repo, tag), "", int(sys.argv[1] or 0))
+          PY
   darwin-cli-sign:
     name: Sign Darwin command-line programs
     needs: [authorize, desktop-gate, publish]
@@ -154,20 +184,13 @@ jobs:
       - name: Check whether release-publish owns this tag's verified artifacts
         id: owner
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_TAG: ${{ github.ref_name }}
           PUBLISH_RELEASE_PR: ${{ needs.publish.outputs.release_pr }}
         run: |
           set -euo pipefail
-          owned=false
-          if [[ "${PUBLISH_RELEASE_PR:-false}" == "true" ]]; then
-            echo 'This Release belongs to a verified release PR; release-publish owns its exact artifacts.'
-            owned=true
-          elif gh release view "$RELEASE_TAG" --json body --jq .body | grep -Eq '^release-pr: [0-9]+$'; then
-            echo 'This Release belongs to a verified release PR; release-publish owns its exact artifacts.'
-            owned=true
-          fi
-          printf 'release_pr=%s\n' "$owned" >> "$GITHUB_OUTPUT"
+          # Publication has already validated the unique owner and the existing body.
+          # Only release-publish owns its exact artifacts when this flag is true.
+          test "$PUBLISH_RELEASE_PR" = true || test "$PUBLISH_RELEASE_PR" = false
+          printf 'release_pr=%s\n' "$PUBLISH_RELEASE_PR" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
         if: steps.owner.outputs.release_pr == 'false'
         with:
@@ -180,12 +203,13 @@ jobs:
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ github.ref_name }}
           COMMIT: ${{ github.sha }}
-        run: python3 scripts/release/resume_github_release.py prepare --repository "$GH_REPO" --tag "$RELEASE_TAG" --commit "$COMMIT" --resume "$RUNNER_TEMP/release-resume.json" --output "$GITHUB_OUTPUT"
+        run: python3 scripts/release/resume_github_release.py prepare --repository "$GH_REPO" --tag "$RELEASE_TAG" --commit "$COMMIT" --resume "$RUNNER_TEMP/release-resume.json" --plan "$RUNNER_TEMP/plan.json" --output "$GITHUB_OUTPUT"
       - name: Build release command-line programs
         if: steps.owner.outputs.release_pr == 'false' && steps.resume.outputs.coordinated == 'false'
         env:
           VERSION: ${{ needs.desktop-gate.outputs.version }}
           PERSONA_RELEASE_BUILD: ${{ steps.resume.outputs.number }}
+          PERSONA_RELEASE_PLAN: ${{ runner.temp }}/plan.json
           NO_DEPLOY: '1'
           RELEASE_CHANNEL: ${{ contains(github.ref_name, '-') && 'beta' || 'release' }}
         run: scripts/release/publish.sh
@@ -245,13 +269,14 @@ jobs:
             done
           done
           (cd build-publish/bin && shasum -a 256 -- *.gz > ci-SHA256SUMS && printf '%s\n' "$VERSION" > VERSION)
-          python3 scripts/release/resume_github_release.py restore --repository "$GH_REPO" --tag "$RELEASE_TAG" --commit "$COMMIT" --directory build-publish --resume "$RUNNER_TEMP/release-resume.json"
+          python3 scripts/release/resume_github_release.py restore --repository "$GH_REPO" --tag "$RELEASE_TAG" --commit "$COMMIT" --directory build-publish --resume "$RUNNER_TEMP/release-resume.json" --plan "$RUNNER_TEMP/plan.json"
           if [ "$has_manifest" != True ]; then
-            "$host" release manifest --dir build-publish/bin --version "$VERSION" --build "$build" --commit "$COMMIT" --channel "$RELEASE_CHANNEL" --out build-publish/bin/ci-latest.json
+            notes="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["changelog"])' "$RUNNER_TEMP/plan.json")"
+            "$host" release manifest --plan "$RUNNER_TEMP/plan.json" --notes "$notes" --dir build-publish/bin --version "$VERSION" --build "$build" --commit "$COMMIT" --channel "$RELEASE_CHANNEL" --out build-publish/bin/ci-latest.json
           elif [ ! -f build-publish/bin/ci-latest.json ]; then
-            cp build-publish/bin/latest.json build-publish/bin/ci-latest.json
+            echo "The previously verified signed manifest disappeared" >&2; exit 1
           fi
-          "$host" release verify --dir build-publish/bin --manifest build-publish/bin/ci-latest.json
+          "$host" release verify --plan "$RUNNER_TEMP/plan.json" --dir build-publish/bin --manifest build-publish/bin/ci-latest.json
       - name: Upload signed Darwin downloads
         if: steps.owner.outputs.release_pr == 'false' && steps.resume.outputs.coordinated == 'false'
         env:

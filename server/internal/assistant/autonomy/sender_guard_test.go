@@ -12,6 +12,7 @@ import (
 func TestMessageSendSenderAllowsAutonomous(t *testing.T) {
 	botEnabled := proto.SenderOption{Key: "larkcli:bot", Label: "Bot", Connector: "larkcli", Identity: proto.OutboundIdentityBot}
 	botDisabled := proto.SenderOption{Key: "larkcli:bot", Label: "Bot", Connector: "larkcli", Identity: proto.OutboundIdentityBot, Disabled: true}
+	botInviteEnabled := proto.SenderOption{Key: "larkcli:bot_invite", Label: "Invite bot & send as bot", Connector: "larkcli", Identity: proto.OutboundIdentityBot}
 	userEnabled := proto.SenderOption{Key: "plugone:user", Label: "Me", Connector: "plugone", Identity: proto.OutboundIdentityUser}
 	larkUserEnabled := proto.SenderOption{Key: "larkcli:user", Label: "Me", Connector: "larkcli", Identity: proto.OutboundIdentityUser}
 	unknownIdentity := proto.SenderOption{Key: "custom:sender", Label: "Custom", Connector: "custom", Identity: ""}
@@ -142,6 +143,27 @@ func TestMessageSendSenderAllowsAutonomous(t *testing.T) {
 			defaultSender: "larkcli:bot",
 			want:          false,
 		},
+		{
+			name:          "enabled_bot_invite_default_denied",
+			identity:      "bot",
+			options:       []proto.SenderOption{botDisabled, botInviteEnabled},
+			defaultSender: "larkcli:bot_invite",
+			want:          false,
+		},
+		{
+			name:          "disabled_bot_with_enabled_bot_invite_denied",
+			identity:      "bot",
+			options:       []proto.SenderOption{botDisabled, botInviteEnabled, larkUserEnabled},
+			defaultSender: "larkcli:bot",
+			want:          false,
+		},
+		{
+			name:          "bot_invite_identity_denied",
+			identity:      "bot_invite",
+			options:       []proto.SenderOption{botInviteEnabled},
+			defaultSender: "larkcli:bot_invite",
+			want:          false,
+		},
 	}
 
 	for _, tc := range cases {
@@ -160,6 +182,7 @@ func TestAllCardGatesEnforceOutboundSenderGuard(t *testing.T) {
 
 	botEnabled := proto.SenderOption{Key: "larkcli:bot", Label: "Bot", Connector: "larkcli", Identity: proto.OutboundIdentityBot}
 	botDisabled := proto.SenderOption{Key: "larkcli:bot", Label: "Bot", Connector: "larkcli", Identity: proto.OutboundIdentityBot, Disabled: true}
+	botInviteEnabled := proto.SenderOption{Key: "larkcli:bot_invite", Label: "Invite bot & send as bot", Connector: "larkcli", Identity: proto.OutboundIdentityBot}
 	userEnabled := proto.SenderOption{Key: "plugone:user", Label: "Me", Connector: "plugone", Identity: proto.OutboundIdentityUser}
 	unknownOpt := proto.SenderOption{Key: "custom:x", Label: "Custom", Connector: "custom"}
 
@@ -334,6 +357,24 @@ func TestAllCardGatesEnforceOutboundSenderGuard(t *testing.T) {
 			ix: proto.Interaction{
 				Kind: proto.IxPermission, ToolName: "message_send", OutwardWrite: true,
 				SenderOptions: []proto.SenderOption{botDisabled, botEnabled},
+				DefaultSender: "larkcli:bot",
+			},
+			wantReason: "outbound_sender_unavailable",
+		},
+		{
+			name: "message_send_enabled_bot_invite_default_denied",
+			ix: proto.Interaction{
+				Kind: proto.IxPermission, ToolName: "message_send", OutwardWrite: true,
+				SenderOptions: []proto.SenderOption{botDisabled, botInviteEnabled},
+				DefaultSender: "larkcli:bot_invite",
+			},
+			wantReason: "outbound_bot_invite_owner_approval_required",
+		},
+		{
+			name: "message_send_disabled_bot_with_enabled_bot_invite_denied",
+			ix: proto.Interaction{
+				Kind: proto.IxPermission, ToolName: "message_send", OutwardWrite: true,
+				SenderOptions: []proto.SenderOption{botDisabled, botInviteEnabled, userEnabled},
 				DefaultSender: "larkcli:bot",
 			},
 			wantReason: "outbound_sender_unavailable",
@@ -738,6 +779,21 @@ func TestEvaluateAgentCardGatedCommandUserMessageSendGuard(t *testing.T) {
 				GatedCommand: &proto.GatedCommandSummary{Risk: proto.GatedCommandWrite, References: []string{"lark-cli docs +update"}},
 			},
 		},
+		{
+			name: "read_risk_outward_write_with_im_send_tool_input_still_blocked",
+			ix: proto.Interaction{
+				Kind: proto.IxPermission, ToolName: "Sheets CLI", OutwardWrite: true,
+				GatedCommand: &proto.GatedCommandSummary{Risk: proto.GatedCommandRead, References: []string{"lark-cli sheets +cells-get"}},
+				ToolInput:    json.RawMessage(`{"command":"lark-cli im +messages-send --chat-id oc_1 --text hi"}`),
+			},
+		},
+		{
+			name: "read_risk_outward_write_script_still_blocked",
+			ix: proto.Interaction{
+				Kind: proto.IxPermission, ToolName: "Sheets CLI", OutwardWrite: true,
+				GatedCommand: &proto.GatedCommandSummary{Risk: proto.GatedCommandRead, Script: true, References: []string{"lark-cli sheets +cells-get"}},
+			},
+		},
 	}
 	for _, tc := range blocked {
 		t.Run("block_"+tc.name, func(t *testing.T) {
@@ -809,6 +865,26 @@ func TestEvaluateAgentCardGatedCommandUserMessageSendGuard(t *testing.T) {
 				ToolName:     "mcp__feishu__send_message",
 				OutwardWrite: true,
 				ToolInput:    json.RawMessage(`{"chat_id":"oc_team","text":"hello"}`),
+			},
+		},
+		{
+			name: "gated_command_verified_readonly_non_im_not_outward_write",
+			ix: proto.Interaction{
+				Kind:         proto.IxPermission,
+				ToolName:     "Sheets CLI",
+				OutwardWrite: false,
+				GatedCommand: &proto.GatedCommandSummary{Risk: proto.GatedCommandRead, References: []string{"lark-cli sheets +cells-get"}},
+				ToolInput:    json.RawMessage(`{"command":"lark-cli sheets +cells-get --spreadsheet-token sht1 --range A1:B5"}`),
+			},
+		},
+		{
+			name: "gated_command_verified_readonly_non_im_clean_invocation",
+			ix: proto.Interaction{
+				Kind:         proto.IxPermission,
+				ToolName:     "Sheets CLI",
+				OutwardWrite: true,
+				GatedCommand: &proto.GatedCommandSummary{Risk: proto.GatedCommandRead, References: []string{"lark-cli sheets +cells-get"}},
+				ToolInput:    json.RawMessage(`{"command":"lark-cli sheets +cells-get --spreadsheet-token sht1 --range A1:B5"}`),
 			},
 		},
 		{

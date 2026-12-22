@@ -10,6 +10,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/askround"
 	"github.com/nwverse/persona/server/internal/assistant/decisionbrief"
+	"github.com/nwverse/persona/server/internal/assistant/ownerwait"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/wireids"
@@ -19,14 +20,14 @@ func Check(ctx context.Context, args json.RawMessage, a Call, report *Report, re
 	// When argument parsing already rejects the call, merge the independent decision-brief findings into the same
 	// report so the model gets every missing/conflicting item in one retry. A single finding stays its original error.
 	if report.Len() > 0 {
-		return Combine(report, decisionbrief.ForAsk(ctx).CheckAskUserFindings(args, a.DecisionScope, a.OwnerAction))
+		return Combine(report, checkAskBriefFindings(ctx, args, a))
 	}
 	// A syntactically complete call keeps the #30819 order: the task-acceptance redirect runs before the brief gate,
 	// so an acceptance ask is redirected to task_review with its skeleton instead of being told to add brief fields.
 	if err := redirect(); err != nil {
 		return err
 	}
-	briefErrs := decisionbrief.ForAsk(ctx).CheckAskUserFindings(args, a.DecisionScope, a.OwnerAction)
+	briefErrs := checkAskBriefFindings(ctx, args, a)
 	if len(briefErrs) > 0 {
 		// The brief gate is the only failure left: attach the mode's required-combination list so one retry is enough,
 		// while preserving every brief leaf for stale-schema classification.
@@ -35,17 +36,44 @@ func Check(ctx context.Context, args json.RawMessage, a Call, report *Report, re
 	return nil
 }
 
-// StoredInput removes previews already carried by the interaction and fixes relative deadlines.
+// Routine owner decisions may omit brief fields. Validate any supplied context and recommendations.
+func checkAskBriefFindings(ctx context.Context, args json.RawMessage, a Call) []error {
+	if !decisionbrief.AskUserRequired(a.DecisionScope, a.OwnerAction) {
+		return nil
+	}
+	if a.WhyOwner == ownerwait.WhyIrreversible {
+		return decisionbrief.ForAsk(ctx).CheckAskUserFindings(args, a.DecisionScope, a.OwnerAction)
+	}
+	return decisionbrief.ForAsk(ctx).CheckRoutineAskFindings(args)
+}
+
+// StoredInput removes previews already carried by the interaction, syncs normalized decision scope/reason, and fixes relative deadlines.
 func StoredInput(args json.RawMessage, a Call, deadline Deadline, now time.Time, wait time.Duration) (json.RawMessage, time.Time, error) {
 	expires := now.Add(wait)
-	if len(a.ContextView) > 0 || a.HasPreview || !deadline.At.IsZero() {
+	var rawMeta struct {
+		DecisionScope string `json:"decision_scope"`
+		WhyOwner      string `json:"why_owner"`
+	}
+	_ = json.Unmarshal(args, &rawMeta)
+	syncScope := a.DecisionScope != "" && rawMeta.DecisionScope != a.DecisionScope
+	syncWhy := a.WhyOwner != "" && rawMeta.WhyOwner != a.WhyOwner
+	if len(a.ContextView) > 0 || a.HasPreview || !deadline.At.IsZero() || syncScope || syncWhy {
 		var m map[string]json.RawMessage
 		if err := json.Unmarshal(args, &m); err != nil {
 			return nil, time.Time{}, fmt.Errorf("arguments: %v", err)
 		}
 		maps.DeleteFunc(m, func(key string, _ json.RawMessage) bool {
-			return strings.EqualFold(key, "context_view") || a.HasPreview && strings.EqualFold(key, "questions")
+			return strings.EqualFold(key, "context_view") ||
+				a.HasPreview && strings.EqualFold(key, "questions") ||
+				syncScope && strings.EqualFold(key, "decision_scope") ||
+				syncWhy && strings.EqualFold(key, "why_owner")
 		})
+		if syncScope {
+			m["decision_scope"], _ = json.Marshal(a.DecisionScope)
+		}
+		if syncWhy {
+			m["why_owner"], _ = json.Marshal(a.WhyOwner)
+		}
 		if a.HasPreview {
 			// The display preview lives in ix.Questions. Keep the rest of the arguments, including recommendations.
 			var raw struct {

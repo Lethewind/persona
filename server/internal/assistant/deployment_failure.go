@@ -10,7 +10,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistant/deploymentwake"
+	"github.com/nwverse/persona/server/internal/assistant/deployverify/deploymentwake"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/prompts"
 )

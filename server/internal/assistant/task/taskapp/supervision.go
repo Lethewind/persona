@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
 	"github.com/nwverse/persona/server/internal/assistant/usagelimit"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/textfmt"
@@ -435,6 +436,21 @@ func TaskHealthByAgents(
 	return "", 0, false
 }
 
+// PendingOwnerQuestion also finds questions opened after a judge-held wait. Registration
+// preserves the existing wait, so it has no interaction ID for these questions.
+func PendingOwnerQuestion(todoID string, pending []proto.Interaction) bool {
+	return slices.ContainsFunc(pending, func(ix proto.Interaction) bool {
+		return string(ix.TodoID) == todoID && ix.ToolName == "ask_user" && cardpolicy.QuestionOwnerSource(ix) != ""
+	})
+}
+
+// DoneSupersedesOwnerWait requires a new assignment to the reporting worker and a confirmed
+// supervisor follow-up between the judge's wait and the report. A bound question needs its own answer.
+func DoneSupersedesOwnerWait(state, interactionID string, waitAt, assignedAt time.Time, followedUpAt *time.Time, reportedAt time.Time) bool {
+	return (state == "" || state == reviewReworkState) && interactionID == "" && !waitAt.IsZero() &&
+		assignedAt.After(waitAt) && followedUpAt != nil && !followedUpAt.Before(assignedAt) && reportedAt.After(*followedUpAt)
+}
+
 // OwnerWaitError refuses accepting task id while its latest stretch of work stopped on a decision only the owner can
 // make (OwnerWait, #1277): closing it would drop the decision, the way a task whose drafts wait for the owner to pick one
 // was once accepted as done.
@@ -446,9 +462,11 @@ func OwnerWaitError(id string, reason string) error {
 	return fmt.Errorf("task %s stopped on a decision its agent says only the owner can make%s: accepting it would close "+
 		"the task and lose that decision. If it is the owner's (goals, what only they know, speaking as them, spending, "+
 		"an irreversible step they have not agreed to, an action only they can do), review it needs_user as a decision "+
-		"they can answer (why_owner, reason, recommend, options, cost_of_waiting); otherwise decide it yourself, or if "+
-		"the owner already decided, send the answer to its agent with agent_send and review the work it does next; or "+
-		"cancelled when it is no longer wanted", id, why)
+		"they can answer (why_owner, reason, recommend, options, cost_of_waiting). If you can decide or the owner "+
+		"already decided, send the answer with agent_send and review the resulting work. If the wait is resolved "+
+		"or no longer needs owner input, verify the work is complete, then use task_review with verdict=accepted "+
+		"and withdraw_needs_user=true to silently withdraw the wait and close the task. Explain why in note. "+
+		"Use cancelled if the task is no longer wanted.", id, why)
 }
 
 // ReworkCapError refuses a rework past its cap (either the strict stalled/low-ROI cap or the overall

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/deliveryverify"
 	"github.com/nwverse/persona/server/internal/assistant/prfacts"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
@@ -294,6 +295,7 @@ func prFacts(t Todo, url string) *TodoPRStatus {
 // snapshot, and failures leave the last observation to expire rather than invent success.
 // A review request on another host is polled through its code host (code_host.go) for any facts the host supplies.
 func (s *Service) sweepPRStatuses(ctx context.Context, now time.Time) {
+	s.resetFailedPRSeenOnAuthRecovery(ctx)
 	f, github := s.forge().(prStatusForge)
 	if s.ensureTodosLoaded(ctx) != nil {
 		return
@@ -404,6 +406,11 @@ func (s *Service) sweepPRStatuses(ctx context.Context, now time.Time) {
 			if err := s.applyPRStatus(ctx, t, status); err != nil {
 				s.logf("task %s: keep PR status: %v", t.ID, err)
 				continue
+			}
+			if deliveryverify.HasPRReadFailure(todoDeliveryVerification(t)) {
+				if cur, ok := s.todoNow(t.ID); ok && cur.DoneAt == nil && cur.Supervision != nil {
+					reviewDeliveryEvidence(ctx, s, cur, true)
+				}
 			}
 			if feedback.pullPath != "" {
 				if err := s.routePRFeedback(ctx, t.ID, status, g, feedback); err != nil {
@@ -591,7 +598,7 @@ func (s *Service) applyExternalParkOnlyPRStatus(ctx context.Context, current Tod
 	if st == nil {
 		return s.applyPRStatusClaim(ctx, claim)
 	}
-	if err := st.PutSetting(ctx, claim.key(), claim); err != nil {
+	if err := s.tasks.turns.judging.Gated(st).PutSetting(ctx, claim.key(), claim); err != nil {
 		return err
 	}
 	return s.completePRStatusClaim(ctx, claim.key())

@@ -11,7 +11,7 @@ Report the outcome and evidence for each criterion.
 Reply in English. Keep temporary files outside the checkout. Use only Persona tools scoped to this assignment. Keep hub credentials private and avoid direct access to privileged APIs.
 For scoped tools, decode the executable "/opt/task tools/persona-node" as a JSON string, quote it for the shell, and pass `tool <name>` with one JSON argument (or `-` on stdin / `--json-file <path>`).
 Use `report_to_supervisor` with `kind` (`progress|question|blocked|done`), `text` and `evidence` (`["..."]`) for progress, blockers and results. Read decisions with `todo_decisions` and record them with `todo_decision_add`. Once your work is ready and only an external step remains, report `phase: "waiting"` and `wait_state` (`{"waiting_on":"user|external|dependency|date","wait_target":{"ref":"..."},"reason":"..."}`), then end the turn. Keep human-facing outcome prose (`text` / summary) plain and free of raw internal IDs, bare MR/PR numbers, 4-part build versions, or ALL-CAPS code/DB enum tokens; put machine IDs, links, and versions in `evidence` (or structured refs).
-Report each unresolved finding with a stable ID, summary, next action and source in `findings`, or send an empty list.
+Report each unresolved finding with a stable `id`, `summary`, `next` (the action) and `source` in `findings`, or send an empty list.
 
 
 For each deliverable file, give its own `file: <absolute path>` line in your final reply.

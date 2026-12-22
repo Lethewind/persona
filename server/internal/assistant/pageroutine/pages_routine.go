@@ -48,15 +48,31 @@ func (c *Component) Begin(ctx context.Context, machine, routine, originRef, requ
 	if routine == "" || originRef != routine {
 		return ""
 	}
-	t, ok := c.host.Schedule().PeekTask(ctx, routine)
+	tasks, runs, _, err := c.host.Schedule().PeekSchedule(ctx)
+	if err != nil {
+		return ""
+	}
+	var t schedule.Task
+	ok := false
+	for _, cand := range tasks {
+		if cand.ID == routine {
+			t, ok = cand, true
+			break
+		}
+	}
 	if !ok || t.PageID == "" {
 		return ""
 	}
 	machine = c.host.CanonicalMachine(machine)
 	now := time.Now().UTC()
 	startedAt := now
-	if !t.LastRun.IsZero() && !t.LastRun.After(now) && now.Sub(t.LastRun) < pageRoutinePendingStartLifetime {
+	_, _, _, latestDurableAt, hasDurable := schedule.LatestPageRoutineRun(runs, false, t, c.host.SameMachine)
+	if !t.LastRun.IsZero() && !t.LastRun.After(now) && now.Sub(t.LastRun) < pageRoutinePendingStartLifetime &&
+		(!hasDurable || latestDurableAt.Before(t.LastRun)) {
 		startedAt = t.LastRun
+	}
+	if hasDurable && startedAt.Equal(latestDurableAt) {
+		startedAt = latestDurableAt.Add(time.Nanosecond)
 	}
 	runID := schedule.TaskMessageSource(t).ScheduleRunID
 	id := c.host.PageRoutineRuntime().Starts().Begin(machine, t.ID, t.PageID, runID, requestedSession, startedAt, now)
@@ -686,12 +702,14 @@ func (c *Component) pageRoutineCallerOf(ctx context.Context, machine, session, i
 	if !found || cur.PageID != routinePage {
 		return deny("routine_unbound", errors.New("no_grant: this routine is no longer bound to this page"))
 	}
-	runMachine, runSession, runID, startedAt, hasRun := schedule.LatestPageRoutineRun(runs, sending[cur.ID], cur, c.host.SameMachine)
+	runMachine, runSession, runID, startedAt, hasRun := schedule.LatestPageRoutineRun(runs, sending[cur.ID] && !hasPending, cur, c.host.SameMachine)
 	now := time.Now()
 	durableCurrent := hasRun && runSession == session && (runMachine == "" || c.host.SameMachine(runMachine, machine)) &&
 		!startedAt.IsZero() && now.Sub(startedAt) <= pageRoutineRunWindow
 	newestPending := c.newestPending(id)
-	if hasPending && pending.RunID() != "" && runID != "" && pending.RunID() != runID {
+	if hasPending && hasRun && !startedAt.IsZero() &&
+		((!startedAt.Before(pending.StartedAt()) && pending.RunID() != "" && runID != "" && pending.RunID() != runID) ||
+			(startedAt.After(pending.StartedAt()) && !durableCurrent)) {
 		return deny("not_current_run", errors.New("not_current_run: only the routine's latest run within 2 hours of starting may update this page"))
 	}
 	if hasPending && newestPending != nil && newestPending.ID() == pending.ID() && durableCurrent && !startedAt.Before(pending.StartedAt()) &&

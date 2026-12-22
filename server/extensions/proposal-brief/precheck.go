@@ -1399,6 +1399,10 @@ func findDecisionsMissingRationale(norm string) []string {
 		// Check list items (bullet or numbered) both inside decision sections and outside with sign-off cues.
 		if indent, body, isBullet := parseListItem(line); isBullet {
 			blockLines := []string{body}
+			seenAttrs := map[string]bool{}
+			if cat, ok := decisionAttributeCategory(body); ok {
+				seenAttrs[cat] = true
+			}
 			j := i + 1
 			for j < len(lines) {
 				next := lines[j]
@@ -1425,11 +1429,15 @@ func findDecisionsMissingRationale(norm string) []string {
 				}
 				if nextIndent, nextBody, nextBullet := parseListItem(next); nextBullet {
 					// Group consecutive sibling structured decision attribute bullets
-					// (Options / Recommendation / Rationale / Cost / Risk) under the same decision item.
-					if nextIndent == indent && isDecisionAttributeBullet(nextBody) {
-						blockLines = append(blockLines, nextBody)
-						j++
-						continue
+					// (Options / Recommendation / Rationale / Cost / Risk) under the same decision item,
+					// but start a new decision item when a sibling repeats a category already seen in this block.
+					if nextIndent == indent {
+						if cat, ok := decisionAttributeCategory(nextBody); ok && !seenAttrs[cat] {
+							seenAttrs[cat] = true
+							blockLines = append(blockLines, nextBody)
+							j++
+							continue
+						}
 					}
 					break
 				}
@@ -1472,34 +1480,44 @@ func isDecisionHeading(title string) bool {
 	return false
 }
 
-func isDecisionAttributeBullet(body string) bool {
+func decisionAttributeCategory(body string) (string, bool) {
 	trimmed := strings.TrimSpace(body)
 	if trimmed == "" {
-		return false
+		return "", false
 	}
 	colonIdx := strings.IndexAny(trimmed, ":：")
 	if colonIdx <= 0 || colonIdx > 48 {
-		return false
+		return "", false
 	}
 	label := strings.TrimSpace(strings.Trim(trimmed[:colonIdx], "*_` \t"))
 	if label == "" {
-		return false
+		return "", false
 	}
-	low := asciiLower(label)
-	switch low {
-	case "option", "options", "alternative", "alternatives",
-		"recommendation", "recommended", "recommend",
-		"rationale", "reason", "reasons", "trade-off", "tradeoff", "trade off",
-		"why", "risk", "risks", "cost", "cost of wrong choice", "consequence", "impact",
-		"owner", "deadline", "status", "decision",
-		"选项", "選項", "备选", "備選", "方案",
-		"建议", "建議", "推荐", "推薦", "建议与理由", "建議與理由",
-		"理由", "依据", "依據", "原因", "权衡", "權衡", "取舍",
-		"风险", "風險", "代价", "代價", "错选代价", "錯選代價", "后果", "後果", "影响", "影響",
-		"负责人", "負責人", "截止时间", "截止時間", "结论", "結論":
-		return true
+	switch asciiLower(label) {
+	case "option", "options", "alternative", "alternatives", "选项", "選項", "备选", "備選", "方案":
+		return "options", true
+	case "recommendation", "recommended", "recommend", "建议", "建議", "推荐", "推薦", "建议与理由", "建議與理由":
+		return "recommendation", true
+	case "rationale", "reason", "reasons", "why", "理由", "依据", "依據", "原因":
+		return "rationale", true
+	case "trade-off", "tradeoff", "trade off", "权衡", "權衡", "取舍":
+		return "tradeoff", true
+	case "risk", "risks", "风险", "風險":
+		return "risk", true
+	case "cost", "cost of wrong choice", "代价", "代價", "错选代价", "錯選代價":
+		return "cost", true
+	case "consequence", "impact", "后果", "後果", "影响", "影響":
+		return "consequence", true
+	case "owner", "负责人", "負責人":
+		return "owner", true
+	case "deadline", "截止时间", "截止時間":
+		return "deadline", true
+	case "status":
+		return "status", true
+	case "decision", "结论", "結論":
+		return "decision", true
 	}
-	return false
+	return "", false
 }
 
 func isPastTenseCompletedSignoff(text string) bool {

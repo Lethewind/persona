@@ -1,0 +1,89 @@
+{
+  "manifest_version": 1,
+  "id": "persona-alipan",
+  "name": "Persona 阿里云盘",
+  "version": "0.3.1",
+  "icon": "assets/icon.png",
+  "description": "用阿里云盘官方网页协议直连：扫码登录、列目录、建目录、递归分片上传（含秒传）、创建私密永久分享与提取码、分享列表。运行时不依赖 aliyunpan CLI，也不经过任何第三方令牌中转；无删除/移动/覆盖工具。",
+  "publisher": "nwverse",
+  "homepage": "https://github.com/nwverse/persona-extensions/tree/main/extensions/persona-alipan",
+  "tags": [
+    "阿里云盘",
+    "Alipan",
+    "网盘",
+    "文件上传",
+    "自托管"
+  ],
+  "engines": {
+    "persona": ">=202612070714",
+    "extension_protocol": 1
+  },
+  "runtime": {
+    "command": {
+      "linux-arm64": "bin/persona-alipan-linux-arm64",
+      "linux-amd64": "bin/persona-alipan-linux-amd64",
+      "darwin-arm64": "bin/persona-alipan-darwin-arm64",
+      "darwin-amd64": "bin/persona-alipan-darwin-amd64"
+    }
+  },
+  "contributes": {
+    "connectors": [
+      {
+        "id": "personaalipan",
+        "name": "Persona 阿里云盘",
+        "capabilities": [
+          "status",
+          "tools",
+          "actions"
+        ],
+        "hosts": [],
+        "agent_tools": [
+          "personaalipan_*"
+        ]
+      }
+    ],
+    "skills": [
+      {
+        "id": "persona-alipan",
+        "dir": "skills/persona-alipan"
+      }
+    ]
+  },
+  "configuration": {
+    "type": "object",
+    "properties": {
+      "require_confirmation": {
+        "type": "boolean",
+        "title": "写操作需要确认卡",
+        "description": "开启后，建目录、上传、创建分享执行前弹确认卡；关闭后直接执行（审计仍记录，提取码不进审计）。",
+        "default": true
+      }
+    }
+  },
+  "secrets": [
+    {
+      "name": "alipan_app_id",
+      "title": "阿里云盘开放平台 AppId",
+      "description": "在阿里云盘开放平台（open.alipan.com）创建应用后获得的 AppId（client_id）。用于正式 OAuth 授权与 openFile/createShare 私密永久分享；不填则只可用网页协议的登录/文件/上传，分享创建会被服务端版本门拦截。",
+      "required": false
+    },
+    {
+      "name": "alipan_app_secret",
+      "title": "阿里云盘开放平台 AppSecret",
+      "description": "应用密钥（client_secret）。部分应用类型的 OAuth 令牌交换需要；PKCE 扫码授权若平台只要求 AppId 可留空。仅保存在 hub 加密 secret 中，不会写入日志或审计。",
+      "required": false
+    }
+  ],
+  "permissions": {
+    "network": [
+      "passport.aliyundrive.com",
+      "auth.aliyundrive.com",
+      "api.aliyundrive.com",
+      "openapi.alipan.com",
+      "user.aliyundrive.com",
+      "www.aliyundrive.com",
+      "www.alipan.com",
+      "*.aliyundrive.net"
+    ]
+  }
+}

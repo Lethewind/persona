@@ -837,3 +837,43 @@ func TestManagerWriterLeasePass2ConfirmSealDoubleBumpAndDeletePut(t *testing.T) 
 		t.Fatalf("explicit existing_n2 rev = %d, want 9 (ok=%v err=%v)", rev, ok, err)
 	}
 }
+
+func TestRenewManagerWriterLeasePreservesProbationTTL(t *testing.T) {
+	p1 := open(t)
+	p2 := connectTestDB(t)
+	ctx := t.Context()
+
+	l1, err := p1.AcquireManagerWriterLease(ctx, "mgr-ttl-1", 15*time.Second)
+	if err != nil || l1 == nil {
+		t.Fatal(err)
+	}
+	if err := p1.HandoverManagerWriterLease(ctx, l1, "succ-ttl", "tb-ttl", 30*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	l2, err := p2.AdoptManagerWriterLease(ctx, "mgr-ttl-2", "succ-ttl", 25*time.Second)
+	if err != nil || l2 == nil || !l2.Probation {
+		t.Fatalf("adopt: %+v %v", l2, err)
+	}
+	p2.SetWriterLease(l2)
+
+	// A shorter regular renewal during probation MUST NOT shrink Postgres expires_at.
+	probe := *l2
+	if err := p2.RenewManagerWriterLease(ctx, &probe, 5*time.Second); err != nil {
+		t.Fatalf("probation RenewManagerWriterLease(5s): %v", err)
+	}
+	if rem := time.Until(probe.ExpiresAt); rem < 20*time.Second {
+		t.Fatalf("probation RenewManagerWriterLease(5s) shrank Postgres expires_at: remaining=%s, want >= 20s", rem)
+	}
+
+	// After Confirm clears probation, normal renewals use the requested TTL normally.
+	if err := p2.ConfirmManagerWriterLease(ctx, l2, nil); err != nil {
+		t.Fatalf("ConfirmManagerWriterLease: %v", err)
+	}
+	confirmed := *l2
+	if err := p2.RenewManagerWriterLease(ctx, &confirmed, 5*time.Second); err != nil {
+		t.Fatalf("post-confirm RenewManagerWriterLease(5s): %v", err)
+	}
+	if rem := time.Until(confirmed.ExpiresAt); rem <= 0 || rem > 10*time.Second {
+		t.Fatalf("post-confirm RenewManagerWriterLease(5s) remaining=%s, want within (0, 10s]", rem)
+	}
+}

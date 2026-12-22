@@ -1,13 +1,12 @@
 // "Terminal settings" (iOS TerminalSettingsView, the parts a browser needs): long rows fold or scroll while watching, the key bar,
 // the font size (pinching on iOS; ⌘+ / ⌘− stay the browser's zoom), light / dark apart from the page's (iOS's terminal
-// colors), the cursor (shape, blinking) and the saved commands. Kept in this browser. The renderer is chosen in Settings › Labs
-// (lib/labs.ts); this menu only says what draws this terminal and opens Labs over the page (never away from it).
+// colors), the cursor (shape, blinking) and the saved commands. Kept in this browser. Every terminal draws with WebGL and falls
+// back to the standard renderer when it cannot (the Labs choice graduated in #36568); this menu only says what draws it.
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { cx, EASE } from "../../../ui/atoms";
 import { Icon, type IconName } from "../../../ui/icons";
 import { Switch } from "../../assistant/parts";
-import { lazyDialog } from "../../LazyOverlay";
 import { CURSOR_STYLES } from "../../../lib/terminal-details";
 import { APPEARANCES, setTerminalAppearance, useTerminalAppearance, type TerminalAppearance } from "../../../lib/terminal-appearance";
 import { MOUSE_MODES } from "../../../lib/terminal-mouse";
@@ -16,7 +15,6 @@ import type { TerminalRendererState } from "./webgl-manager";
 import { t } from "../../../i18n";
 
 // Keep the configuration form out of the terminal bundle until someone opens Labs.
-export const TerminalLabsDialog = lazyDialog(() => import("../../settings/Labs").then((m) => m.LabsDialog));
 
 const ROW = "flex min-h-10 items-center gap-2.5 px-3";
 // An option row's label and its hint under it, as every row writes them.
@@ -70,7 +68,6 @@ export function TerminalOptions({
   keyBar,
   onKeyBar,
   onEditShortcuts,
-  onOpenLabs,
   onClose,
 }: {
   anchor: HTMLElement;
@@ -79,8 +76,6 @@ export function TerminalOptions({
   keyBar: boolean;
   onKeyBar: (on: boolean) => void;
   onEditShortcuts: () => void;
-  /** Labs over the page (the panel's LabsDialog), as Edit shortcuts opens its editor: the menu closes first. */
-  onOpenLabs: () => void;
   onClose: () => void;
 }) {
   // typing, xterm draws the screen (also one read by screen, #19343): Wrap waits for Watch
@@ -185,13 +180,7 @@ export function TerminalOptions({
         </div>
         <Switch checked={v.cursorBlink} onChange={(on) => feed.setCursorBlink(on)} label={t("session-terminal-terminaloptions.cursor_blink")} />
       </div>
-      <RendererRow
-        v={v}
-        onOpenLabs={() => {
-          onClose();
-          onOpenLabs();
-        }}
-      />
+      <RendererRow v={v} />
       <div className="mx-3 my-1 border-t border-line" />
       <button
         type="button"
@@ -208,8 +197,8 @@ export function TerminalOptions({
   );
 }
 
-/** What draws this terminal now. Labs opens over the page so the terminal and chat draft stay mounted. */
-export function RendererRow({ v, onOpenLabs }: { v: TerminalRendererState; onOpenLabs: () => void }) {
+/** What draws this terminal now: WebGL, or the standard renderer it fell back to. */
+export function RendererRow({ v }: { v: TerminalRendererState }) {
   const now = v.rendererFellBack
     ? t("session-terminal-terminaloptions.renderer_fell_back")
     : v.renderer === "webgl"
@@ -224,15 +213,6 @@ export function RendererRow({ v, onOpenLabs }: { v: TerminalRendererState; onOpe
           {now}
         </div>
       </div>
-      <button
-        type="button"
-        aria-haspopup="dialog"
-        onClick={onOpenLabs}
-        className="flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-control px-2 text-label font-medium text-accent-ink hover:bg-hover"
-      >
-        {t("session-terminal-terminaloptions.renderer_open_labs")}
-        <Icon name="chevronRight" size={11} stroke={2} />
-      </button>
     </div>
   );
 }

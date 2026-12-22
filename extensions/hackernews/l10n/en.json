@@ -1,0 +1,31 @@
+{
+  "name": "Hacker News",
+  "description": "Browse Hacker News stories across Top, New, Best, Ask HN, and Show HN in a dedicated page, read post text and top-level comments in the app (fetched through the hub, no phone proxy needed), and let the assistant list and read stories with tools. Read-only public content, no account required.",
+  "configuration": {
+    "list": {
+      "title": "Default list",
+      "choices": {
+        "top": "Top",
+        "new": "New",
+        "best": "Best",
+        "ask": "Ask HN",
+        "show": "Show HN"
+      }
+    },
+    "keywords": {
+      "title": "Keywords",
+      "description": "Only show stories whose title or domain contains at least one of these terms (case-insensitive). Leave empty for no limit."
+    },
+    "exclude_keywords": {
+      "title": "Blocked keywords",
+      "description": "Hide stories whose title or domain contains any of these terms."
+    },
+    "min_score": {
+      "title": "Minimum score",
+      "description": "Hide stories with fewer points than this threshold; 0 means no limit."
+    }
+  },
+  "ui": {
+    "hackernews": "Hacker News"
+  }
+}

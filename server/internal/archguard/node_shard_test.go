@@ -20,14 +20,17 @@ import (
 // "Shard tags for the node root package's tests": a test file of one cluster starts with
 // `//go:build !node_shard || node_<cluster>`, so a default build compiles every file and
 // `-tags node_shard,node_<cluster>` compiles the untagged files and that cluster's tests only. Helpers that tests
-// outside a cluster also use live in testkit_node_shard_test.go, which every shard compiles: it carries no shard tag
-// and holds no Test, Benchmark, Fuzz or Example function. Drop a cluster here only together with its tags.
+// outside a cluster also use live in the untagged testkit_shard_<domain>_test.go owned by their real consuming
+// domain (or a //persona:layer testkit subpackage for a secondary domain), which every shard compiles and which
+// holds no Test, Benchmark, Fuzz or Example function. testkit_node_shard_test.go is only a pointer entry and holds
+// no helpers. Drop a cluster here only together with its tags.
 var nodeShardClusters = []string{
 	"cursoracp", "t3codebridge", // W10-1e0 pilot
 	"agy", "claude", "larkgate", "host", // W10-1e1 re-integrated C-class clusters
 	"runtime", "extgate", // W10-1e2 re-integrated C-class clusters
 	"assistant",           // W10-1e3 assistant*/guest* cluster
 	"session", "launcher", // W10-1e4 session*/sessions*/task*/inbox* and launcher*/launchers*/usagewindows*/engine* clusters
+	"codex", // W10-1e5 codex* cluster
 }
 
 var (
@@ -130,7 +133,8 @@ func nodeShardProblems(files map[string]string) []string {
 		// cluster-tagged file is absent from every other shard, so those shards skip HOME isolation, child-mode
 		// dispatch and the safe default hooks (the W10-1e1 process-hook P1). TestMain belongs in a shard-untagged
 		// harness file (it cannot move to testkit: TestMain matches the test-function rule and would end the testkit
-		// size exemption); small init stubs move into testkit_node_shard_test.go, which every shard compiles.
+		// size exemption); small init stubs move into their consuming domain's untagged
+		// testkit_shard_<domain>_test.go (or a secondary domain's testkit subpackage), which every shard compiles.
 		if shardTagged[name] {
 			for _, d := range f.Decls {
 				fd, ok := d.(*ast.FuncDecl)
@@ -143,8 +147,10 @@ func nodeShardProblems(files map[string]string) []string {
 						"its node_<cluster> clause omits it from every other shard binary, so those shards skip HOME isolation and child-mode dispatch. "+
 						"Remove the shard clause to make the harness file universal (do not move TestMain into testkit, which must stay helper-only)")
 				case "init":
-					out = append(out, "internal/node/"+name+": func init is process-wide; move the hook into untagged testkit_node_shard_test.go "+
-						"or make this file universal. A cluster-tagged init is absent from every other shard, so its global default is missing there")
+					out = append(out, "internal/node/"+name+": func init is process-wide; move the hook into the untagged "+
+						"testkit_shard_<domain>_test.go owned by its real consuming domain (or a //persona:layer testkit "+
+						"subpackage for a secondary domain), or make this file universal. A cluster-tagged init is absent "+
+						"from every other shard, so its global default is missing there")
 				}
 			}
 		}
@@ -177,7 +183,9 @@ func nodeShardProblems(files map[string]string) []string {
 			}
 			out = append(out, "internal/node/"+name+": exported method "+recv+"."+fd.Name.Name+" on a type no "+cluster+
 				" test file declares: other shards compile "+recv+" without it and a run-time type assertion takes another "+
-				"branch there; move the method to testkit_node_shard_test.go")
+				"branch there; move the method into the untagged testkit_shard_<domain>_test.go owned by its real consuming "+
+				"domain (or a //persona:layer testkit subpackage for a secondary domain); do not add cross-domain tools "+
+				"to one giant fixture file")
 		}
 	}
 	// A re-exec harness launches the current test binary with `-test.run=^TestFoo$` so TestFoo runs as a fake child
@@ -250,7 +258,7 @@ func TestNodeShardTagsPlanted(t *testing.T) {
 		"weather_test.go":            "//go:build !node_shard || node_weather\n\npackage node\n",
 		"backwards_test.go":          "//go:build node_cursoracp || !node_shard\n\npackage node\n",
 		"two_test.go":                "//go:build !node_shard || node_cursoracp || node_t3codebridge\n\npackage node\n",
-		"testkit_node_shard_test.go": cursor,
+		"testkit_shard_misc_test.go": cursor,
 		"testkit_withtest_test.go":   "package node\n\nfunc TestHidden(t *testing.T) {}\n\nfunc BenchmarkHidden(b *testing.B) {}\n",
 		"fake_test.go":               "package node\n\ntype memStore struct{}\n",
 		"cursor_env_test.go":         cursor + "\ntype cursorEnv struct{}\n\nfunc (e *cursorEnv) Open() {}\n",
@@ -281,7 +289,7 @@ func TestNodeShardTagsPlanted(t *testing.T) {
 		"hook_init_test.go: func init is process-wide",
 		"hook_main_test.go: func TestMain is process-wide",
 		"service.go: shard tags are for test files only",
-		"testkit_node_shard_test.go: a node testkit file carries no shard tag",
+		"testkit_shard_misc_test.go: a node testkit file carries no shard tag",
 		"testkit_withtest_test.go: TestHidden in a testkit file",
 		"testkit_withtest_test.go: BenchmarkHidden in a testkit file",
 		"t3_store_test.go: exported method memStore.PlacementAudit on a type no t3codebridge test file declares",
@@ -295,6 +303,24 @@ func TestNodeShardTagsPlanted(t *testing.T) {
 	for _, w := range want {
 		if !slices.ContainsFunc(got, func(g string) bool { return strings.HasPrefix(g, "internal/node/"+w) }) {
 			t.Errorf("missing problem %q in:\n%s", w, strings.Join(got, "\n"))
+		}
+	}
+	// The process-hook and exported-method diagnostics must name the current home for shared fixtures, not the
+	// retired monolithic testkit file.
+	for _, g := range got {
+		var wantGuidance string
+		switch {
+		case strings.HasPrefix(g, "internal/node/hook_init_test.go:"):
+			wantGuidance = "func init is process-wide; move the hook into the untagged testkit_shard_<domain>_test.go " +
+				"owned by its real consuming domain (or a //persona:layer testkit subpackage for a secondary domain)"
+		case strings.Contains(g, "memStore.PlacementAudit"):
+			wantGuidance = "move the method into the untagged testkit_shard_<domain>_test.go owned by its real consuming " +
+				"domain (or a //persona:layer testkit subpackage for a secondary domain)"
+		default:
+			continue
+		}
+		if !strings.Contains(g, wantGuidance) || strings.Contains(g, "testkit_node_shard_test.go") {
+			t.Errorf("diagnostic must point at the consuming domain's testkit: %s", g)
 		}
 	}
 	// The green planted case: an untagged caller re-executing an untagged helper is universal and must be allowed.

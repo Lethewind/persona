@@ -270,25 +270,17 @@ const (
 	cardLedgerKey     = "assistant.card_ledger"
 	cardLedgerToldKey = "assistant.card_ledger_told"
 	cardLedgerDays    = 8
-	heldNotifyTTL     = 5 * time.Minute
 )
 
 // cardCount is one source's push/held count for one owner in a day; the pure tally/report live in cardpolicy.
 type cardCount = cardpolicy.LedgerCount
 
-// heldNotify remembers a held NotifyRequest result keyed by notification ID for callers (such as recordingHost)
-type heldNotify struct {
-	reason string
-	at     time.Time
-}
-
 // cardLedger is the counts by the owner's local day (2006-01-02). Without a database they are kept in memory only and
 type cardLedger struct {
-	mu      sync.Mutex
-	loaded  bool
-	days    map[string][]cardCount
-	told    string // the last day told to the main conversation (reportCardLedger)
-	heldIDs map[string]heldNotify
+	mu     sync.Mutex
+	loaded bool
+	days   map[string][]cardCount
+	told   string // the last day told to the main conversation (reportCardLedger)
 }
 
 // noteCard records push n going to the owner: its source (source, else the one on ctx, else untagged), the kind the
@@ -338,46 +330,6 @@ func (s *Service) noteCardHeld(ctx context.Context, source, owner, reason string
 		s.logf("assistant: card held by push grading: kind %d, source %s, owner %q, reason %q", cat, source, owner, reason)
 	}
 	s.countCard(ctx, time.Now().In(s.location(ctx)), cardCount{Source: source, Category: cat, Owner: owner, Held: 1})
-}
-
-// rememberNotifyHeld caches whether notification id was held by the hub so a follow-up NoteCard call can record
-func (s *Service) rememberNotifyHeld(id string, res NotifyResult) {
-	if id == "" {
-		return
-	}
-	b := &s.cards
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if !res.Held {
-		delete(b.heldIDs, id)
-		return
-	}
-	now := time.Now()
-	if b.heldIDs == nil {
-		b.heldIDs = map[string]heldNotify{}
-	}
-	for k, v := range b.heldIDs {
-		if now.Sub(v.at) > heldNotifyTTL {
-			delete(b.heldIDs, k)
-		}
-	}
-	b.heldIDs[id] = heldNotify{reason: res.Reason, at: now}
-}
-
-// consumeNotifyHeld pops the held state previously recorded by rememberNotifyHeld for notification id.
-func (s *Service) consumeNotifyHeld(id string) NotifyResult {
-	if id == "" {
-		return NotifyResult{}
-	}
-	b := &s.cards
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	h, ok := b.heldIDs[id]
-	if !ok {
-		return NotifyResult{}
-	}
-	delete(b.heldIDs, id)
-	return NotifyResult{Held: true, Reason: h.reason}
 }
 
 // countCard adds c to the day of at, drops the days past cardLedgerDays and saves.

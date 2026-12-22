@@ -3,7 +3,9 @@ package driver
 import (
 	"encoding/base64"
 	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/nwverse/persona/integrations/codex-sdk-go/appserver"
@@ -122,5 +124,69 @@ func TestBuildTurnInputOrder(t *testing.T) {
 	in = buildTurnInput("look", []appserver.InputItem{img})
 	if len(in) != 2 || in[0].Type != "text" || in[1].Type != "localImage" {
 		t.Fatalf("text+image input = %+v", in)
+	}
+}
+
+func TestMaterializeImagesAfterCloseDoesNotLeakDir(t *testing.T) {
+	d, err := New(Config{Home: t.TempDir()})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if err := d.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	items, err := d.materializeImages([]runtimesdk.SendImage{
+		{Mime: "image/png", Data: png1x1, Name: "late.png"},
+	})
+	if len(items) > 0 && items[0].Path != "" {
+		dir := filepath.Dir(items[0].Path)
+		t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	}
+	if err == nil {
+		t.Fatalf("materializeImages after Close succeeded and leaked temp image dir: %+v", items)
+	}
+}
+
+func TestMaterializeImagesConcurrentWithCloseHasNoRaceAndNoLeak(t *testing.T) {
+	for i := 0; i < 32; i++ {
+		d, err := New(Config{Home: t.TempDir()})
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+
+		start := make(chan struct{})
+		var (
+			wg        sync.WaitGroup
+			items     []appserver.InputItem
+			matErr    error
+			leakedDir string
+		)
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			items, matErr = d.materializeImages([]runtimesdk.SendImage{
+				{Mime: "image/png", Data: png1x1, Name: "race.png"},
+			})
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			_ = d.Close()
+		}()
+		close(start)
+		wg.Wait()
+
+		if matErr == nil && len(items) > 0 && items[0].Path != "" {
+			dir := filepath.Dir(items[0].Path)
+			if _, statErr := os.Stat(dir); statErr == nil {
+				leakedDir = dir
+			}
+		}
+		if leakedDir != "" {
+			_ = os.RemoveAll(leakedDir)
+			t.Fatalf("iteration %d: materializeImages left temp dir %q on disk after Close", i, leakedDir)
+		}
 	}
 }

@@ -1,6 +1,6 @@
 import { InsightIntentEntry, InsightIntentEntryExecutor, insightIntent } from '@kit.AbilityKit';
-import { XiaoYiRuntimeContext } from '../XiaoYiRuntimeContext';
-import { PersonaActionResultEntity, errorIntentResult, okIntentResult } from './PersonaIntentEntities';
+import { HeadlessHubService } from '../HeadlessHubService';
+import { PersonaActionResultEntity, okIntentResult, runPersonaIntent } from './PersonaIntentEntities';
 
 @InsightIntentEntry({
   intentName: 'CheckNextMeeting',
@@ -20,6 +20,7 @@ import { PersonaActionResultEntity, errorIntentResult, okIntentResult } from './
     type: 'object',
     properties: {
       entityId: { type: 'string' },
+      choices: { type: 'array', items: { type: 'string' } },
       summary: { type: 'string' },
       status: { type: 'string' },
       deepLinkUri: { type: 'string' }
@@ -28,9 +29,9 @@ import { PersonaActionResultEntity, errorIntentResult, okIntentResult } from './
 })
 export default class CheckNextMeetingIntent extends InsightIntentEntryExecutor<PersonaActionResultEntity> {
   async onExecute(): Promise<insightIntent.IntentResult<PersonaActionResultEntity>> {
-    const hub = XiaoYiRuntimeContext.openHub();
-    try {
-      const result = await hub.checkNextMeeting();
+    return runPersonaIntent('CheckNextMeeting', 'persona://open?dest=recording', async (hub: HeadlessHubService, locked: boolean) => {
+      const result = await hub.checkNextMeeting(locked);
+      if (!result.profileId) return okIntentResult('redacted', result.summary.spokenText, 'redacted');
       const entityId = result.summary.redacted
         ? 'meeting:redacted'
         : (result.summary.nextMeeting?.id ? 'meeting:' + result.summary.nextMeeting.id : 'meeting:none');
@@ -40,11 +41,6 @@ export default class CheckNextMeetingIntent extends InsightIntentEntryExecutor<P
         result.summary.redacted ? 'redacted' : 'ok',
         result.deepLinkUri
       );
-    } catch (error) {
-      const errUri = await hub.scopedErrorDeepLink('recording');
-      return errorIntentResult('meeting:error', error as Error, errUri);
-    } finally {
-      await hub.close();
-    }
+    });
   }
 }

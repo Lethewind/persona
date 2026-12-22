@@ -1,0 +1,29 @@
+{
+  "manifest_version": 1,
+  "id": "spaces",
+  "name": "空间",
+  "version": "0.4.2",
+  "icon": "assets/icon.png",
+  "description": "自己搭几个小本子，把想记的事分门别类记下来：读书清单、订阅和续费日期、家里的东西放在哪……选个模板就能用，也可以让助手帮你记。",
+  "publisher": "nwverse",
+  "homepage": "https://github.com/nwverse/persona-extensions/blob/main/docs/extensions/spaces.md",
+  "tags": ["空间", "清单", "读书", "订阅", "项目"],
+  "engines": {"extension_protocol": 1},
+  "runtime": {"command": {
+    "linux-amd64": "bin/spaces-linux-amd64",
+    "linux-arm64": "bin/spaces-linux-arm64",
+    "darwin-amd64": "bin/spaces-darwin-amd64",
+    "darwin-arm64": "bin/spaces-darwin-arm64"
+  }},
+  "contributes": {
+    "ui": [
+      {"id": "spaces", "title": "空间", "placement": "nav_page", "icon": "doc"},
+      {"id": "spaces-card", "title": "空间 · 概况", "placement": "overview_card", "opens": "spaces"}
+    ],
+    "skills": [{"id": "spaces", "dir": "skills/spaces"}],
+    "mcp_servers": [{
+      "id": "spaces", "command": "spaces", "env": "PERSONA_SPACES_BIN",
+      "args": ["mcp"], "requires": ["mcp"], "allow": ["schema", "query"]
+    }]
+  }
+}

@@ -15,6 +15,9 @@ import (
 // ChatTarget is where a message of the chat goes: the main conversation (whichever it is when the message is sent),
 // another Persona conversation, or a coding agent.
 type ChatTarget struct {
+	// Task explicitly starts a managed task before its execution session is bound.
+	TaskText  string `json:"task_text,omitempty"`
+	Task      bool   `json:"task,omitempty"`
 	Kind      string `json:"kind"` // ChatMain | ChatPersona | ChatAgent
 	MachineID string `json:"machine_id,omitempty"`
 	SessionID string `json:"session_id,omitempty"`
@@ -146,6 +149,7 @@ type ChatBook interface {
 
 // ChatTodo is a to-do bound to a topic of the chat, as the topic's messages are taken for it.
 type ChatTodo struct {
+	Isolated    bool // an explicit task conversation must not fall back to the main conversation
 	ID          string
 	Title       string
 	ThreadTitle string // the topic's title as the to-do keeps it

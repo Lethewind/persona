@@ -435,6 +435,7 @@ type StartEnded struct {
 	Code      string            `json:"code,omitempty"`
 	Data      json.RawMessage   `json:"data,omitempty"`
 	Started   *StartedSession   `json:"started,omitempty"`
+	Start     StartKey          `json:"start,omitempty"`
 }
 
 // AgentStartResultID identifies one node dispatch, including a refusal with no session.

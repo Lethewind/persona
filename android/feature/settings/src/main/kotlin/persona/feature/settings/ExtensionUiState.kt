@@ -1089,6 +1089,10 @@ internal class ExtensionViewModel(
     /** The view is on screen ([shown]); an `ui.invalidate` while it is not marks it [stale], drawn when it comes back. */
     private var shown = false
     private var stale = false
+    /** Invalidations during a load share one follow-up when that load ends. */
+    private var refreshPending = false
+    /** Identifies the invalidations a request has consumed when it completes. */
+    private var invalidationVersion = 0L
     /** Answers to the search box come back in order; an older one that arrives late is dropped. */
     private var asked = 0
 
@@ -1189,20 +1193,39 @@ internal class ExtensionViewModel(
 
     private suspend fun loadSnapshot(resetThrough: ExtensionViewState?) {
         if (state.value.loading) return
-        mutable.update { it.copy(loading = true) }
-        try {
-            val view = pageRequest { api.renderUi(extension, ui, context, currentState()) }
-            // drawn again for the same page: the diffs loaded since stay (UI version 5)
-            mutable.update {
-                it.withSnapshot(view, resetThrough).copy(error = null, failure = null, unsupported = false, unsupportedMessage = null)
+        var reset = resetThrough
+        while (true) {
+            val version = invalidationVersion
+            mutable.update { it.copy(loading = true) }
+            try {
+                val view = pageRequest { api.renderUi(extension, ui, context, currentState()) }
+                // drawn again for the same page: the diffs loaded since stay (UI version 5)
+                mutable.update {
+                    it.withSnapshot(view, reset).copy(error = null, failure = null, unsupported = false, unsupportedMessage = null)
+                }
+            } catch (cancelled: CancellationException) {
+                if (refreshPending) {
+                    stale = true
+                    refreshPending = false
+                }
+                throw cancelled
             }
-        } catch (cancelled: CancellationException) { throw cancelled }
-        catch (error: ExtensionUiUnsupported) {
-            mutable.update { it.withUnsupported(error) }
+            catch (error: ExtensionUiUnsupported) {
+                mutable.update { it.withUnsupported(error) }
+            }
+            catch (_: ExtensionUiNotFound) { mutable.update { it.copy(unsupported = true, unsupportedMessage = null, error = null, failure = null) } }
+            catch (error: Exception) { mutable.update { it.copy(error = ExtensionFailure(R.string.settings_ext_load_failed, failureReasonText(error)), failure = error) } }
+            finally { mutable.update { it.copy(loading = false, drawnAt = now()) } }
+            if (invalidationVersion == version) refreshPending = false
+            if (!refreshPending) return
+            if (!shown) {
+                stale = true
+                return
+            }
+            stale = false
+            // An invalidation redraw keeps everything typed so far, including edits made during the last request.
+            reset = null
         }
-        catch (_: ExtensionUiNotFound) { mutable.update { it.copy(unsupported = true, unsupportedMessage = null, error = null, failure = null) } }
-        catch (error: Exception) { mutable.update { it.copy(error = ExtensionFailure(R.string.settings_ext_load_failed, failureReasonText(error)), failure = error) } }
-        finally { mutable.update { it.copy(loading = false, drawnAt = now()) } }
     }
 
     /**
@@ -1210,7 +1233,12 @@ internal class ExtensionViewModel(
      * comes back.
      */
     suspend fun invalidate() {
-        if (shown) load(keepTyped = true) else stale = true
+        if (!shown) stale = true
+        else if (state.value.loading) {
+            refreshPending = true
+            invalidationVersion++
+        }
+        else load(keepTyped = true)
     }
 
     /**
@@ -1219,9 +1247,15 @@ internal class ExtensionViewModel(
      */
     suspend fun shown(on: Boolean) {
         shown = on
-        if (on && stale && state.value.view != null) {
-            stale = false
-            load(keepTyped = true)
+        if (on && stale) {
+            if (state.value.loading) {
+                refreshPending = true
+                invalidationVersion++
+            }
+            else {
+                stale = false
+                load(keepTyped = true)
+            }
         }
     }
 
@@ -1234,6 +1268,12 @@ internal class ExtensionViewModel(
      */
     suspend fun keepFresh() {
         state.map(ExtensionViewText::refreshAt).distinctUntilChanged().collectLatest { at ->
+            // The response that moved refreshAt may have cancelled its own invalidation follow-up. This new round is
+            // active again, so retry it before a null refreshAt can park a visible page. Hidden or loading pages wait.
+            if (stale && shown && !state.value.loading) {
+                stale = false
+                load(keepTyped = true)
+            }
             at ?: return@collectLatest
             delay((at - now()).coerceAtLeast(0))
             load(keepTyped = true)

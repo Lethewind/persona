@@ -1,0 +1,125 @@
+{
+  "manifest_version": 1,
+  "id": "search-as-code",
+  "name": "AI 聊天记录搜索",
+  "version": "0.5.2",
+  "icon": "assets/icon.png",
+  "description": "在你以前和 Claude Code、Codex、Cursor、Antigravity、Gemini CLI 的聊天记录里找东西，比如「上次那个 429 报错是怎么修好的？」：找出当时的聊天，标明是哪个项目、哪台电脑上的。可以同时搜你的几台电脑（不在线的电脑搜之前同步过来的精简副本），也可以连你指定的代码文件夹一起搜；用 disklessly 移到云端的聊天照样能搜到，并能一键恢复到原来的位置。可以在页面上直接输入几个词搜，也可以让 Persona 助手帮你搜：它读其他电脑或其他项目的聊天记录前会先问你。常用的搜索可以存起来，点一下就搜。可选「按意思搜」：Persona 所在的电脑统一给所有电脑的聊天建一份语义索引，换个说法、用中文问英文聊天也能找到。",
+  "publisher": "nwverse",
+  "homepage": "https://github.com/nwverse/persona-extensions/blob/main/docs/extensions/search-as-code.md",
+  "tags": ["搜索", "聊天记录", "Claude Code", "Codex", "Cursor", "Antigravity"],
+  "engines": {"persona": ">=202611092100", "extension_protocol": 1},
+  "runtime": {
+    "command": {
+      "linux-amd64": "bin/search-as-code-linux-amd64",
+      "linux-arm64": "bin/search-as-code-linux-arm64",
+      "darwin-amd64": "bin/search-as-code-darwin-amd64",
+      "darwin-arm64": "bin/search-as-code-darwin-arm64"
+    },
+    "http": true
+  },
+  "node": {
+    "command": {
+      "linux-amd64": "bin/search-as-code-linux-amd64",
+      "linux-arm64": "bin/search-as-code-linux-arm64",
+      "darwin-amd64": "bin/search-as-code-darwin-amd64",
+      "darwin-arm64": "bin/search-as-code-darwin-arm64"
+    },
+    "args": ["node"],
+    "machines": "machines",
+    "keep_running": "lease",
+    "permissions": {"files": true}
+  },
+  "contributes": {
+    "ui": [
+      {"id": "search-as-code", "title": "AI 聊天记录搜索", "placement": "nav_page", "icon": "search"},
+      {"id": "search-as-code-card", "title": "AI 聊天记录搜索 · 概况", "placement": "overview_card", "opens": "search-as-code"}
+    ],
+    "skills": [
+      {"id": "search-as-code", "dir": "skills/search-as-code"}
+    ],
+    "assistant": [
+      {"id": "sessions", "skills": ["skills/sac-remote"], "gate": "assistant/gate.json"}
+    ],
+    "mcp_servers": [
+      {
+        "id": "search-as-code",
+        "command": "search-as-code",
+        "env": "PERSONA_SEARCH_AS_CODE_BIN",
+        "args": ["mcp"],
+        "requires": ["mcp"],
+        "allow": ["sac_recipes_list"]
+      }
+    ]
+  },
+  "permissions": {
+    "hub": ["machines.read", "extensions.call:search-as-code"]
+  },
+  "configuration": {
+    "type": "object",
+    "properties": {
+      "machines": {
+        "type": "array",
+        "title": "要搜哪些电脑",
+        "description": "选中的电脑会装上这个扩展的小程序：搜索时在那台电脑上直接查它的聊天记录，只把找到的片段传回来；它还会定时把一份精简副本（只有你和助手说的话，每条截短）同步过来，那台电脑不在线时也能搜。一台都不选时，只搜运行 Persona 的这台电脑。",
+        "items": {"type": "string", "format": "machine", "x-os": ["darwin", "linux"]},
+        "default": [],
+        "x-confirm": "选上后，这个扩展的一个小程序会在这台电脑上运行，用的是你自己的账号权限（没有沙箱隔开，你能读的文件它都能读）。它做的事：读 Claude Code（~/.claude/projects）、Codex（~/.codex/sessions）、Cursor（编辑器的 state.vscdb、~/.cursor）、Antigravity（~/.gemini/antigravity）和 Gemini CLI（~/.gemini/tmp）的聊天记录、disklessly 留下的云端聊天索引，以及你在「其他聊天记录文件夹」里填的文件夹。它是只读的：不会改、不会删任何聊天记录，也不在这台电脑上写文件；只有你点「恢复」把移到云端的聊天放回原处时，才会在这里运行 disklessly 把那个文件写回去。它不连外网，只通过 Persona 自己的连接，把这些传给运行 Persona 的电脑：每次搜索找到的片段和项目名（不是整段聊天），还有每 15 分钟同步一次的精简副本（只有你和助手说的话，每条最多 400 个字，那边最多留最新的 1000 段聊天）。助手第一次读其他电脑或其他项目的聊天前会先问你。"
+      },
+      "session_dirs": {
+        "type": "string",
+        "title": "其他聊天记录文件夹（一般不用填）",
+        "description": "默认已经会搜 Claude Code（~/.claude/projects）、Codex（~/.codex/sessions）、Cursor、Antigravity 和 Gemini CLI 的聊天记录。记录还放在别的文件夹时才填，多个用逗号或分号隔开。",
+        "default": ""
+      },
+      "cold_text_dirs": {
+        "type": "string",
+        "title": "云端聊天的索引文件夹（一般不用填）",
+        "description": "用 disklessly 把聊天移到云端后，它会在本机留一份只有文字的索引，默认位置已经会自动找。只有你把它放到了别处才需要填，多个用逗号或分号隔开。默认位置：~/.local/share/disklessly/sessions/text 或 ~/Library/Application Support/Disklessly/sessions/text（设了 DISKLESSLY_STATE_DIR 时在它下面）。",
+        "default": ""
+      },
+      "repo_dirs": {
+        "type": "string",
+        "title": "也能搜的代码文件夹",
+        "description": "想连代码和文档一起搜时，填文件夹路径（例如 ~/code/my-app），多个用逗号或分号隔开。搜索时在词后面加 file:* 就会一起搜这些文件夹（只搜 Go 文件就写 file:*.go）。不填就只搜聊天记录。",
+        "default": ""
+      },
+      "semantic": {
+        "type": "string",
+        "title": "按意思搜（语义索引）",
+        "description": "打开后，运行 Persona 的电脑会给所有电脑的聊天（只有你和助手说的话）建一份语义索引，搜索时把「意思相近」的聊天和按词找到的一起排序（按词占 60%，按意思占 40%）。「内置」不联网也不用装模型，但只能容忍拼写和词形的差别；「用模型」更聪明，能用中文问到英文聊天，需要在运行 Persona 的电脑上有一个 embedding 服务（比如 Ollama）。",
+        "default": "off",
+        "oneOf": [
+          {"const": "off", "title": "不用（只按词搜）"},
+          {"const": "hash", "title": "内置（不联网，只认字面）"},
+          {"const": "endpoint", "title": "用模型（填下面两项）"}
+        ]
+      },
+      "embedding_url": {
+        "type": "string",
+        "title": "embedding 服务地址（用模型时填）",
+        "description": "OpenAI 兼容的地址，例如 Ollama 的 http://127.0.0.1:11434/v1。聊天片段会发给这个地址，请用运行 Persona 的这台电脑或你自己的服务。需要密钥时，在运行 Persona 的电脑上设环境变量 PERSONA_SEARCH_AS_CODE_EMBED_KEY，不要填在这里。",
+        "default": ""
+      },
+      "embedding_model": {
+        "type": "string",
+        "title": "embedding 模型（用模型时填）",
+        "description": "例如 bge-m3（中英都懂）或 nomic-embed-text。换模型后会重新建索引。",
+        "default": ""
+      },
+      "default_scope": {
+        "type": "string",
+        "title": "默认搜哪些内容",
+        "description": "打开页面时默认搜的内容，页面上随时可以换。一般选「只看对话」：只搜你和助手说的话，不会被命令和工具输出淹没。",
+        "default": "conversation",
+        "oneOf": [
+          {"const": "conversation", "title": "只看对话（推荐）"},
+          {"const": "all", "title": "全部（含命令和工具输出）"},
+          {"const": "user", "title": "只看我说的"},
+          {"const": "assistant", "title": "只看助手说的"},
+          {"const": "errors", "title": "只看报错"}
+        ]
+      }
+    }
+  }
+}

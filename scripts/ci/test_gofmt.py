@@ -53,7 +53,7 @@ class PathTests(GoFmtTestCase):
             calls.append(argv)
             return subprocess.CompletedProcess(argv, 0, "", "")
 
-        with mock.patch.object(gofmt.subprocess, "run", run):
+        with mock.patch.object(gofmt, "run_command", run):
             self.assertEqual(0, gofmt.main(names))
         self.assertEqual([100, 100, 50], [len(argv) - 2 for argv in calls])
         self.assertEqual(sorted(names), [name for argv in calls for name in argv[2:]])

@@ -145,26 +145,62 @@ func TestCheckIdleIgnoresStaleSeqAndHandlesConfirmed(t *testing.T) {
 	}
 }
 
+func TestExplicitDeployIgnoresIdleBlockers(t *testing.T) {
+	for _, mode := range []string{"active session", "offline device"} {
+		t.Run(mode, func(t *testing.T) {
+			if mode == "offline device" {
+				t.Setenv("HUBEDGE_TEST_OFFLINE_DEVICE", "1")
+			}
+			te := startEdge(t, "v1", nil)
+			reason := "device_offline"
+			if mode == "active session" {
+				if got := getBody(t, te.url+"/busy?on=1"); got != "busy=true" {
+					t.Fatalf("mark slot busy = %q", got)
+				}
+				reason = "conversation_turn"
+			}
+			request := Msg{T: MsgSwitch, Binary: te.binary("v2"), Kind: KindUpdate, Idle: true}
+			if got, err := command(te.control, request, 5*time.Second, nil); got.Version != "v1" ||
+				err == nil || !strings.Contains(err.Error(), reason) {
+				t.Fatalf("planned update = %+v, %v; expected v1 serving and reason %q", got, err, reason)
+			}
+			if mode == "active session" {
+				// A client from before this fix still sends Idle with KindDeploy.
+				request.Kind = KindDeploy
+				_, err := command(te.control, request, 5*time.Second, nil)
+				requireNoError(t, err)
+			} else {
+				_, err := SwitchDeploy(te.control, request.Binary, "", false, 5*time.Second, nil)
+				requireNoError(t, err)
+			}
+			te.waitFor("v2")
+		})
+	}
+}
+
 func TestSlotNeedsBothLocalAndNativeReleaseChecks(t *testing.T) {
 	s := &Slot{}
-	if s.idleForRelease() {
+	if s.idleForRelease() == nil {
 		t.Fatal("no idle authority")
 	}
-	s.SetIdle(func() bool { return true })
-	if s.idleForRelease() {
+	s.SetIdle(func() error { return nil })
+	if s.idleForRelease() == nil {
 		t.Fatal("missing native check allowed release")
 	}
-	s.SetReleaseCheck(func() bool { return false })
-	if s.idleForRelease() {
-		t.Fatal("cached idle overruled a busy native task")
+	nativeErr := errors.New("native task is active")
+	s.SetReleaseCheck(func() error { return nativeErr })
+	if err := s.idleForRelease(); !errors.Is(err, nativeErr) {
+		t.Fatalf("native denial = %v, want %v", err, nativeErr)
 	}
-	s.SetReleaseCheck(func() bool { return true })
-	if !s.idleForRelease() {
-		t.Fatal("positive proof not honored")
+	s.SetReleaseCheck(func() error { return nil })
+	if err := s.idleForRelease(); err != nil {
+		t.Fatalf("positive proof denied: %v", err)
 	}
-	s.SetIdle(func() bool { return false })
-	if s.idleForRelease() {
-		t.Fatal("native idle overruled a busy local task")
+	localErr := errors.New("local task is active")
+	s.SetIdle(func() error { return localErr })
+	s.SetReleaseCheck(func() error { t.Fatal("ran the native check while the local task was active"); return nil })
+	if err := s.idleForRelease(); !errors.Is(err, localErr) {
+		t.Fatalf("session denial = %v, want %v", err, localErr)
 	}
 }
 

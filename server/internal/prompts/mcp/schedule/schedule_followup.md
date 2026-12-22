@@ -1,11 +1,11 @@
-{{if .Sota}}Schedule one taskless wake; matching replies wake early. On tasks prefer model-free hub watches. Discover schedule_routine for repeats/overrides.
+{{if .Sota}}One wake (RFC3339/1h). Group wake_on needs from. Prefer task watches. Repeat via schedule_routine. Omit thread_id for a new card in an opted-in Feishu group (oc_).
 
 ```json
 {
   "type": "object",
   "required": ["at", "prompt"],
   "properties": {
-    "at": {"type": "string", "description": "RFC3339 or 30m/2h/1d."},
+    "at": {"type": "string"},
     "prompt": {"type": "string"},
     "title": {"type": "string"},
     "wake_on": {
@@ -15,11 +15,12 @@
         "source": {"type": "string", "enum": ["lark", "larkx", "larkcli", "whatsapp"]},
         "chat": {"type": "string"},
         "thread": {"type": "string"},
-        "from": {"type": "array", "items": {"type": "string"}, "description": "Senders; required for groups."}
+        "from": {"type": "array", "items": {"type": "string"}}
       }
     },
-    "push": {"type": "string", "enum": ["every", "asked"], "description": "Defaults to every."},
-    "user_requested": {"type": "boolean", "description": "User asked this turn (verified)."}
+    "push": {"type": "string", "enum": ["every", "asked"]},
+    "delivery": {{template "shared/schedule_delivery_schema" "compact"}},
+    "user_requested": {"type": "boolean"}
   },
   "additionalProperties": false
 }
@@ -99,16 +100,7 @@ Link with `todo_id` (omit=keep, ""=clear); recurring runs track its progress and
       "type": "string",
       "description": "folder (\"\"=default; omit=keep)"
     },
-    "delivery": {
-      "type": "object",
-      "description": "Feishu result thread (ids from context); omit=DM",
-      "required": ["channel", "chat_id", "thread_id"],
-      "properties": {
-        "channel": { "type": "string", "enum": ["feishu"] },
-        "chat_id": { "type": "string", "description": "oc_ chat id" },
-        "thread_id": { "type": "string", "description": "omt_ thread or om_ root" }
-      }
-    },
+    "delivery": {{template "shared/schedule_delivery_schema" "followup"}},
     "until": {
       "type": ["string", "null"],
       "description": "RFC3339 or 30m/2h/1d; null clears"

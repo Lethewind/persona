@@ -5,6 +5,7 @@ import { splitBackgroundActivity } from "./quiet-activity";
 import { backgroundFoldCategory, foldsMainChatBackground } from "./main-chat-fold";
 import { hasOwnerRequestContext } from "./message-source";
 import type { FeedItem } from "./feed";
+import type { Todo } from "./todos";
 import type { Item, MessageSource } from "./types";
 
 // The hub's own ask-later texts, read at test time as views/chat/supervision-prompt.test.ts reads its goldens: an
@@ -21,6 +22,7 @@ const expiredAfterUserSpoke = hubGolden("ask_later.expired_after_user_wrote");
 // synthetic provenance, synthetic words, no real machine or person's name.
 
 const at = (seconds: number) => new Date(Date.parse("2026-11-01T10:00:00Z") + seconds * 1000).toISOString();
+const doneTodo = (id: string): Todo => ({ id, title: id, created_at: at(0), updated_at: at(0), done_at: at(1) });
 let id = 0;
 const item = (seq: number, role: Item["role"], kind: Item["kind"], extra: Partial<Item> = {}): Item => ({
   id: `x${++id}#0`, seq, ts: at(seq), role, kind, ...extra,
@@ -495,8 +497,8 @@ describe("chatLines full-caliber folding", () => {
       const lines = chatLines([...build(), next(9)], routine);
       expect(kinds(lines), name).toEqual(["supervision", "segment"]);
       expect(category(lines), name).toBe(name === "patrol" ? "patrol" : name === "notice" ? "notice" : name);
-      const feed: FeedItem[] = [{ id: "f", kind: "task", conversation: "main", at: at(1.5) }];
-      const split = splitBackgroundActivity(lines, feed);
+      const feed: FeedItem[] = [{ id: "f", kind: "task", conversation: "main", at: at(1.5), ref: "todo-done" }];
+      const split = splitBackgroundActivity(lines, feed, undefined, { todos: [doneTodo("todo-done")] });
       expect(split.activity, name).toHaveLength(1);
       expect(split.activity[0].feed, name).toEqual(feed);
       expect(split.timeline.map((l) => l.kind), name).toEqual(["segment"]);
@@ -587,13 +589,13 @@ describe("quiet-activity with full-caliber rounds", () => {
     const lines = chatLines(items, routine);
     const feed: FeedItem[] = [
       { id: "before", kind: "task", conversation: "main", at: at(0) },
-      { id: "relay-task", kind: "task", conversation: "main", at: at(1.5) },
+      { id: "relay-task", kind: "task", conversation: "main", at: at(1.5), ref: "todo-relay" },
       { id: "relay-routed", kind: "routed", conversation: "main", at: at(1.6) },
       { id: "sched-answered", kind: "answered", conversation: "main", at: at(8.5) },
       { id: "plan", kind: "plan", conversation: "main", at: at(1.5) },
       { id: "after", kind: "task", conversation: "main", at: at(16) },
     ];
-    const split = splitBackgroundActivity(lines, feed);
+    const split = splitBackgroundActivity(lines, feed, undefined, { todos: [doneTodo("todo-relay")] });
     expect(split.activity).toHaveLength(2);
     expect(split.activity.flatMap((entry) => entry.feed.map((f) => f.id))).toEqual(["relay-task", "relay-routed", "sched-answered"]);
     expect(split.timelineFeed.map((f) => f.id)).toEqual(["before", "plan", "after"]);
@@ -873,7 +875,7 @@ describe("shared main-chat-background fixture parity (#24004)", () => {
     expect(projected.inlineBackgroundFold).toBe(false);
 
     const feed: FeedItem[] = [
-      { id: "f-patrol", conversation: "main-1", kind: "task", at: at(2), body: { title: "Patrol task" } },
+      { id: "f-patrol", conversation: "main-1", kind: "routed", at: at(2), body: { from: "assistant", title: "Patrol task" } },
       { id: "f-owner", conversation: "main-1", kind: "task", at: at(10), body: { title: "Release checklist" } },
     ];
     const split = splitBackgroundActivity(projected.lines, feed);

@@ -89,6 +89,7 @@ type KBProjectInput struct {
 	Owner      string
 	Pinned     string
 	Name, Kind string
+	Goal       string
 	Aliases    []string
 	Tags       []string
 	Summary    string

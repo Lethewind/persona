@@ -1,0 +1,13 @@
+{
+ "name": "Psi Synthex",
+ "aliases": [
+  "Psi",
+  "普赛"
+ ],
+ "handles": [
+  {
+   "kind": "email",
+   "value": "psi@example.com"
+  }
+ ]
+}

@@ -10,6 +10,10 @@ state placements = ["status": "loading", "visibility": "pinned", "hasOverride": 
 state secondaryLayout = []
 state openLayoutRegion = ""
 state savedPromptLayout = ["status": "loading", "assistant": "", "generation": 0, "prompts": []]
+state recommendation = ["available": false, "summary": "", "reviewing": false, "regions": [], "selected": 0,
+                        "reassurance": "", "customSettings": "", "applyTitle": "", "title": "", "status": "",
+                        "busy": false, "undoAvailable": false, "undoTitle": "", "undoHint": "", "undoButton": "",
+                        "undoBusy": false, "undoDisabled": true]
 let placementChoices = ["pinned", "more", "hidden"]
 let dictationKeys = ["rightOption", "rightCommand", "function"]
 let dictationLanguages = ["auto", "en-US", "zh-CN", "ja-JP"]
@@ -59,6 +63,14 @@ func savedPromptStatus() = savedPromptLayout.status == "ready" ? savedPromptLayo
 exclusive on editSavedPrompt(id, choice, generation) {
     let result = await app.editSavedPromptPlacement(id, choice, generation)
 }
+
+exclusive on expand() { app.openRecommendationReview() }
+exclusive on close() { app.closeRecommendationReview() }
+exclusive on approve(id) { app.approveRecommendationChange(id) }
+exclusive on cancel(id) { app.cancelRecommendationChange(id) }
+exclusive on dismiss() { app.ignoreRecommendation() }
+exclusive on confirm() { let applied = await app.applyRecommendationSelection() }
+exclusive on restore() { let result = await app.undoProtectedChange() }
 
 exclusive on signOut() {
     try {
@@ -169,6 +181,33 @@ ZStack {
                     }.padding(h: 14, bottom: 10)
                 }
                 SectionTitle(text: l10n("Layout.Title"))
+                if recommendation.available == true || recommendation.undoAvailable == true || (recommendation.status ?? "") != "" {
+                    Card {
+                        if recommendation.available == true {
+                            HStack(spacing: 10) {
+                                VStack(spacing: 2, alignment: .leading) {
+                                    Text(l10n("Layout.Recommendation.Title")).font(.body).bold()
+                                    Text(recommendation.summary ?? "").font(.caption).color(.secondary)
+                                }.grow()
+                                Button(l10n("Layout.Recommendation.Review")) { emit("expand") }.id("recommendation-review")
+                                Button(l10n("Layout.Recommendation.Ignore")) { emit("dismiss") }.id("recommendation-ignore")
+                            }.padding(h: 14, v: 10)
+                        }
+                        if recommendation.undoAvailable == true {
+                            HStack(spacing: 10) {
+                                VStack(spacing: 2, alignment: .leading) {
+                                    Text(recommendation.undoTitle ?? "").font(.body)
+                                    Text(recommendation.undoHint ?? "").font(.caption).color(.secondary)
+                                }.grow()
+                                Button(recommendation.undoButton ?? "") { emit("restore") }
+                                    .disabled(recommendation.undoBusy == true || recommendation.undoDisabled == true).id("protected-undo")
+                            }.padding(h: 14, v: 10)
+                        }
+                        if (recommendation.status ?? "") != "" {
+                            Row(title: l10n(recommendation.status ?? "")).id("recommendation-status")
+                        }
+                    }
+                }
                 Card {
                     Row(title: l10n("Layout.Header"))
 
@@ -334,5 +373,69 @@ ZStack {
                 }
             }.padding(20).frame(width: 360).background(.card).cornerRadius(12)
         }.aboveNatives().id("sign-out-dialog")
+    }
+    if recommendation.reviewing == true {
+        ZStack {
+            Rect().fill(.overlay).fillWidth().fillHeight().onTap { emit("close") }
+            VStack(spacing: 12, alignment: .leading) {
+                Text(recommendation.title ?? "").font(.headline).id("recommendation-sheet-title")
+                Text(recommendation.reassurance ?? "").font(.caption).color(.secondary)
+                if (recommendation.status ?? "") != "" {
+                    Text(l10n(recommendation.status ?? "")).font(.caption).color(.orange).id("recommendation-dialog-status")
+                }
+                ScrollView {
+                    VStack(spacing: 10, alignment: .leading) {
+                        for region in recommendation.regions key region.id {
+                            Text(region.title ?? "").font(.caption).bold().color(.secondary)
+                            for change in region.changes key change.id {
+                                if change.selected == true {
+                                    HStack(spacing: 8) {
+                                        Text("✓").font(.body).bold().color(.accent)
+                                        VStack(spacing: 2, alignment: .leading) {
+                                            HStack(spacing: 6) {
+                                                Text(change.title ?? "").font(.body).lineLimit(1)
+                                                if change.custom == true {
+                                                    Pill(text: change.customLabel ?? "", tone: "orange")
+                                                }
+                                            }
+                                            Text(change.diff ?? "").font(.caption).color(.secondary)
+                                        }.grow()
+                                    }.padding(h: 8, v: 6).background(.surface).cornerRadius(8).fillWidth()
+                                        .onTap { emit("cancel", change.id) }
+                                        .accessibilityLabel(change.title ?? "")
+                                        .accessibilityValue(change.diff ?? "")
+                                        .id("recommendation-change-\(change.id)")
+                                } else {
+                                    HStack(spacing: 8) {
+                                        Text("○").font(.body).bold().color(.secondary)
+                                        VStack(spacing: 2, alignment: .leading) {
+                                            HStack(spacing: 6) {
+                                                Text(change.title ?? "").font(.body).lineLimit(1)
+                                                if change.custom == true {
+                                                    Pill(text: change.customLabel ?? "", tone: "orange")
+                                                }
+                                            }
+                                            Text(change.diff ?? "").font(.caption).color(.secondary)
+                                        }.grow()
+                                    }.padding(h: 8, v: 6).background(.surface).cornerRadius(8).fillWidth()
+                                        .onTap { emit("approve", change.id) }
+                                        .accessibilityLabel(change.title ?? "")
+                                        .accessibilityValue(change.diff ?? "")
+                                        .id("recommendation-change-\(change.id)")
+                                }
+                            }
+                        }
+                    }.padding(8)
+                }.frame(height: 260).id("recommendation-changes")
+                HStack(spacing: 8) {
+                    Spacer()
+                    Button(l10n("Common.Cancel")) { emit("close") }.id("cancel-recommendation")
+                    Button(recommendation.applyTitle ?? "") { emit("confirm") }
+                        .background(.accent).color(.white)
+                        .disabled((recommendation.selected ?? 0) == 0 || recommendation.busy == true)
+                        .id("apply-recommendation")
+                }
+            }.padding(20).frame(width: 520).background(.card).cornerRadius(12)
+        }.aboveNatives().id("recommendation-dialog")
     }
 }

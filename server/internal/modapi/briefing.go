@@ -478,6 +478,7 @@ type BriefTaskInfo struct {
 	ID            string
 	Label         string
 	FallbackLabel string // safe label for a model-failure fallback
+	HasDelivery   bool   // An unresolved explicit destination cannot fall back to a private mirror.
 	Facts         bool
 	Report        bool
 	SessionID     string

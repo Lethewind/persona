@@ -821,6 +821,7 @@ func (c *Component) pickMachine(ctx context.Context, has []string, want string) 
 // launcher (pickMachine), and the answer says which. Other providers have no list to ask for: a plugin's comes with
 // it, an API connection has none.
 func (c *Component) providerModels(w http.ResponseWriter, r *http.Request) {
+	extension := r.Header.Get(assistantwire.RoleHeader) == roleExtension
 	ctx, cancel := context.WithTimeout(r.Context(), 70*time.Second)
 	defer cancel()
 	// pickMachine chooses the node to query from a live inventory. WithRequestDeviceMemo also enables WithSettingsMemo.
@@ -869,14 +870,26 @@ func (c *Component) providerModels(w http.ResponseWriter, r *http.Request) {
 			has = append(has, d.ID)
 		}
 	}
-	machine, ok := c.pickMachine(ctx, has, r.URL.Query().Get("machine"))
+	wantMachine := r.URL.Query().Get("machine")
+	if extension {
+		wantMachine = "" // The extension gets the default online reader, never a machine of its choosing.
+	}
+	machine, ok := c.pickMachine(ctx, has, wantMachine)
 	if !ok {
 		apierr.Write(w, http.StatusServiceUnavailable, i18n.Err("assistant-models_launchers.err_all_offline"))
 		return
 	}
 	res, err := c.AskLauncherModels(ctx, machine, name, r.URL.Query().Get("refresh") == "1")
 	if err != nil {
+		if extension {
+			writeExtensionModelCatalogError(w, http.StatusBadGateway)
+			return
+		}
 		writeLauncherModelsErr(w, err)
+		return
+	}
+	if extension {
+		apierr.WriteJSON(w, providerModelsForExtension(res))
 		return
 	}
 	apierr.WriteJSON(w, struct {

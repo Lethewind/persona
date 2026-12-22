@@ -9,11 +9,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -555,6 +557,38 @@ func TestSwitchShareKeepsTheRecordOfTheSessionAnEngineSwitchStarts(t *testing.T)
 	}
 }
 
+// A switch under way is listed as one until it ends, however long before its message it was picked: its row and the
+// session's own still show it past switchMaxAge while the other engine starts, or while the thread of a Codex it started
+// is looked for late (watchLateCodex; a row of its own when nothing else lists the session), and neither a launcher of
+// the same engine picked since nor a later look that ended hides it. The thread's record and the stretch's own (an
+// Antigravity pane's conversation, as carryOutEngine names it) are kept for the next connection's Node (#33523).
+func TestASwitchUnderWayIsListedPastItsAge(t *testing.T) {
+	ps := proto.PendingSwitch{Launcher: "cx", Agent: "codex", At: time.Now().Add(-switchMaxAge - time.Second)}
+	for _, late := range []bool{false, true} {
+		n, _ := testNode(t)
+		row, leg := proto.Session{SessionID: sidA, Starting: !late, SessionPending: &proto.SessionPending{PendingSwitch: &ps}}, "agy-c1"
+		if late {
+			defer n.switches().looking(row, leg)()
+			n.switches().looking(row, sidA)()
+			n.state.put(sidA, sessionState{Launcher: "claude", PendingSwitch: &proto.PendingSwitch{Launcher: "claude-b", At: time.Now()}})
+		} else if n.putPendingSwitch(sidA, &ps); n.switches().begin(sidA, row) {
+			defer n.switches().end(sidA)
+			n.switches().carrying(sidA, leg)
+		}
+		listed := slices.DeleteFunc(n.sessionList(t.Context(), false), func(s proto.Session) bool { return s.SessionID != sidA })
+		for _, s := range append(listed, proto.Session{SessionID: sidA}) {
+			if n.decorate(&s); len(listed) != 1 || s.PendingSwitchValue() == nil || s.PendingSwitchValue().Agent != "codex" {
+				t.Errorf("a switch under way (late %v) past switchMaxAge is not listed (%d rows): %+v", late, len(listed), s.SessionPending)
+			}
+		}
+		for id, v := range map[string]sessionState{switchedThread: {EngineHistory: []proto.EngineLeg{{SessionID: leg, Agent: "agy"}}}, leg: {}} {
+			if !n.switches().keep(n, id, v) {
+				t.Errorf("the record of %s, of a switch (late %v), is not kept", id, late)
+			}
+		}
+	}
+}
+
 // The model a launcher names for itself goes into the handoff block for the apps to show: the list's placeholder for a
 // launcher that names none is not a model, so the block names none then.
 func TestLauncherDefaultModelSkipsThePlaceholder(t *testing.T) {
@@ -648,6 +682,10 @@ func TestEngineSwitchStopsWhenTheStartMayHaveTheMessage(t *testing.T) {
 	if st, _ := n.state.get(sidA); bound == sidA || st.Pane == "w1:p1" || !guarded {
 		t.Fatalf("the pane is still the old session's (bound %q, record %q) or open to a guess (%v)", bound, st.Pane, guarded)
 	}
+	row := proto.Session{SessionID: sidA} // listed as switching while the thread is looked for: it may yet make a session (#33523)
+	if n.decorate(&row); row.PendingSwitchValue() == nil {
+		t.Error("the switch whose thread is looked for late is not listed")
+	}
 	// The thread comes up after all.
 	got := files()
 	if len(got) != 1 {
@@ -662,6 +700,7 @@ func TestEngineSwitchStopsWhenTheStartMayHaveTheMessage(t *testing.T) {
 	if st, _ := n.state.get(sidA); st.EngineHistory != nil {
 		t.Errorf("the old session still carries the history: %+v", st)
 	}
+	waitWithin(t, 15*time.Second, "the late look to end", func() bool { return n.switches().lateOf(sidA) == nil })
 }
 
 // The same for a claude the switch's first prompt was typed to without herdr saying it went (another error than one of
@@ -1275,4 +1314,72 @@ func TestEngineSwitchToCodexAcceptsMinimalAndUltraEffort(t *testing.T) {
 			t.Fatalf("switch to Claude accepted Codex-only effort %q", level)
 		}
 	}
+}
+
+func TestEngineSwitchToClaudePreservesBypassAndClampsReadonly(t *testing.T) {
+	t.Run("non_readonly_codex_bypass_to_claude_resumed", func(t *testing.T) {
+		useSignedInClaudeProbe(t)
+		n, f, _, cwd, _ := codexSwitchNode(t)
+		n.state.update(sidB, func(v *sessionState) bool {
+			v.AppMode = proto.ModeBypass
+			v.DispatchReadonly = false
+			return true
+		})
+		f.reset()
+		n.state.setPendingSwitch(sidB, &proto.PendingSwitch{Launcher: "claude", Agent: "claude", At: time.Now()})
+		quitsOn(f, "w1:p1", sidB, nil, shellPane("w1:p1", "w1:t1", "w1", cwd, sidB))
+		claudeComesUp(t, f, cwd, func(string) bool { return true })
+		if err := tellTo(t, n, sidB, "continue with bypass"); err != nil {
+			t.Fatalf("send: %v\n%s", err, strings.Join(f.trace(), "\n"))
+		}
+		starts := typedStarts(f, "w1:p1")
+		if len(starts) != 1 || !strings.Contains(starts[0], "--permission-mode "+proto.ModeBypass) {
+			t.Fatalf("Claude resume did not preserve bypassPermissions: %q", starts)
+		}
+		if st, _ := n.state.get(sidA); st.AppMode != proto.ModeBypass || st.DispatchReadonly {
+			t.Fatalf("resumed Claude state = %+v, want AppMode=%q DispatchReadonly=false", st, proto.ModeBypass)
+		}
+	})
+
+	t.Run("readonly_codex_never_escalates_to_claude_bypass", func(t *testing.T) {
+		useSignedInClaudeProbe(t)
+		n, f, _, cwd, _ := codexSwitchNode(t)
+		if err := os.WriteFile(filepath.Join(n.dir, "claude-settings.json"), []byte("{}\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		n.state.update(sidB, func(v *sessionState) bool {
+			v.AppMode = proto.ModeBypass
+			v.DispatchReadonly = true
+			return true
+		})
+		f.reset()
+		n.state.setPendingSwitch(sidB, &proto.PendingSwitch{Launcher: "claude", Agent: "claude", At: time.Now()})
+		quitsOn(f, "w1:p1", sidB, nil, shellPane("w1:p1", "w1:t1", "w1", cwd, sidB))
+		claudeComesUp(t, f, cwd, func(string) bool { return true })
+		if err := tellTo(t, n, sidB, "audit only"); err != nil {
+			t.Fatalf("send: %v\n%s", err, strings.Join(f.trace(), "\n"))
+		}
+		starts := typedStarts(f, "w1:p1")
+		if len(starts) != 1 || strings.Contains(starts[0], proto.ModeBypass) || !strings.Contains(starts[0], "--permission-mode "+proto.ModeDefault) {
+			t.Fatalf("redline: read-only switch escalated or dropped default mode: %q", starts)
+		}
+		if st, _ := n.state.get(sidA); st.AppMode != proto.ModePlan || !st.DispatchReadonly {
+			t.Fatalf("redline: read-only Claude state = %+v, want AppMode=%q DispatchReadonly=true", st, proto.ModePlan)
+		}
+	})
+
+	t.Run("engine_switched_to_codex_keeps_bypass_app_mode", func(t *testing.T) {
+		n, _, _, cwd, _ := codexSwitchNode(t)
+		const freshCodex = "01a19a00-0000-7000-8000-00000000c0df"
+		c := &engineCarry{
+			id:   sidA,
+			ps:   proto.PendingSwitch{Launcher: "cx", Agent: "codex"},
+			plan: &enginePlan{from: "claude", to: "codex", cwd: cwd, a: host.Agent{PaneID: "w1:p1", Cwd: cwd}},
+			mode: proto.ModeBypass,
+		}
+		n.engineSwitchedTo(context.Background(), c, freshCodex, false)
+		if st, _ := n.state.get(freshCodex); st.AppMode != proto.ModeBypass {
+			t.Fatalf("codex state after bypass switch = %+v, want AppMode=%q", st, proto.ModeBypass)
+		}
+	})
 }

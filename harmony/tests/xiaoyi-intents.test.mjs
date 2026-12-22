@@ -61,7 +61,7 @@ test('ApproveFirstPending intent enforces fail-closed lock-screen gating through
 
 test('StartPersonaRecording, AssistantSkill, and Index deep-link enforce fail-closed recording-module guard (#15985)', () => {
   const startRecSrc = readFileSync(resolve(MAIN_DIR, 'ets/xiaoyi/intents/StartPersonaRecordingIntent.ets'), 'utf8');
-  assert.ok(startRecSrc.includes('assertRecordingModuleAllowed()'));
+  assert.ok(startRecSrc.includes('assertRecordingModuleAllowed(route.profile)'));
   assert.ok(startRecSrc.includes('xiaoyi_recording_module_off'));
 
   const indexSrc = readFileSync(resolve(MAIN_DIR, 'ets/pages/Index.ets'), 'utf8') + '\n' +

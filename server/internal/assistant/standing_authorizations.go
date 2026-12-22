@@ -17,6 +17,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/agentcomm"
 	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
+	"github.com/nwverse/persona/server/internal/assistant/task/permconfirm"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -554,11 +555,20 @@ func (s *Service) buildStandingHoldTask(ctx context.Context, conversation string
 	return holdConv, holdTask
 }
 
-func (s *Service) createStandingHoldPlan(ctx context.Context, planID, conversation string, i int, t PlanTask, hold *standingLaunchHoldError, release func()) {
+// createStandingHoldPlan holds t's launch for the owner on a card; false, with *err the refusal, when no card could start it.
+func (s *Service) createStandingHoldPlan(ctx context.Context, planID, conversation string, i int, t PlanTask, hold *standingLaunchHoldError, release func(), err *error) bool {
 	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), taskFailTimeout)
 	defer cancel()
 	holdID := cardpolicy.StandingHoldPlanID(planID, i, t.TodoID)
 	holdConv, holdTask := s.buildStandingHoldTask(wctx, conversation, t, hold.target, hold.scopes, hold.releasedWorktree, hold.sourceCwd)
+	if *err = s.refuseUnstartableCard(wctx, &TaskPlan{Tasks: []PlanTask{holdTask}}, permconfirm.OutcomeStartFailed); *err != nil {
+		_ = s.patchPlanTask(wctx, planID, i, func(pt *PlanTask) { // its launch is let go, and a released worktree's directory restored
+			if pt.StartOpID, pt.LaunchClaimID = "", ""; hold.releasedWorktree && hold.sourceCwd != "" {
+				pt.Cwd, pt.WorkspaceResolved = hold.sourceCwd, nil
+			}
+		})
+		return false // the start fails with it, as any other start failure
+	}
 	if planID != "" {
 		if err := s.patchPlanTask(wctx, planID, i, func(pt *PlanTask) {
 			if pt.TodoID == t.TodoID || pt.TodoID == "" {
@@ -579,6 +589,7 @@ func (s *Service) createStandingHoldPlan(ctx context.Context, planID, conversati
 		release()
 	}
 	s.saveStandingHoldPlanIfAbsent(wctx, holdID, holdConv, holdTask)
+	return true
 }
 
 func (s *Service) saveStandingHoldPlanIfAbsent(ctx context.Context, holdID, conv string, holdTask PlanTask) {
@@ -628,5 +639,11 @@ func (s *Service) ensureStandingHoldPlan(ctx context.Context, p *TaskPlan, i int
 		return
 	}
 	holdConv, holdTask := s.buildStandingHoldTask(ctx, p.Conversation, pt, firstNonEmpty(taskRunDir(pt), pt.Cwd), pt.StandingConfirmedScopes, false, "")
+	if err := s.refuseUnstartableCard(ctx, &TaskPlan{Tasks: []PlanTask{holdTask}}, permconfirm.OutcomeStartFailed); err != nil { // no card nobody can start
+		_, ferr := s.failStartAttempt(ctx, p.ID, i, pt, err.Error())
+		s.logf("task %s: standing hold refused: %v (failing it: %v)", pt.TodoID, err, ferr)
+		_ = s.patchPlanTask(ctx, p.ID, i, func(t *PlanTask) { t.Error, t.StandingHoldPlanID = err.Error(), "" })
+		return
+	}
 	s.saveStandingHoldPlanIfAbsent(ctx, pt.StandingHoldPlanID, holdConv, holdTask)
 }

@@ -88,6 +88,21 @@ describe("the setup a Persona chat's next message runs on", () => {
     expect(assistantPickOf({ provider: "relay", model: "gemini-4-neon", effort: "xhigh" }, gw.list, state.current)).toBeNull();
   });
 
+  it("uses the running variant only when the requested default has no known model", () => {
+    const agy: AssistantLaunchers = { launchers: [{ name: "agy", agent: "agy", source: "agy" }], unavailable: [] };
+    const model = "gemini-4-neon-high";
+    const c = chat({ session: session({ agent: "agy", launcher: "agy", requested_model: "", model, effort: "high" }) });
+    const setup = assistantSetup(c, agy);
+    expect(assistantPillView(c, setup, agy, {})).toMatchObject({ model: "Gemini 4 Neon High", effort: "high" });
+    const row = { id: "gemini-4-neon", name: "Gemini 4 Neon", aliases: [model], effort_models: { high: model } };
+    expect(assistantPillView(c, setup, agy, { list: { agent: "agy", models: [row] } })).toMatchObject({
+      model: "Gemini 4 Neon", effort: "high",
+    });
+    const other = { id: "gemini-4-carbon", name: "Gemini 4 Carbon", default: true };
+    expect(assistantPillView(c, setup, agy, { list: { agent: "agy", models: [row, other] } }).model).toBe("Gemini 4 Carbon");
+    expect(assistantPillView(c, { provider: "agy", source: "pick" }, agy, {}).model).toBeUndefined();
+  });
+
   it("the main chat's pill names the model asked for (the launcher's own), not the one its transcript says answered (#26534)", () => {
     const gw: AssistantLaunchers = { ...info, launchers: [...info.launchers, { name: "gate", source: "persona", model: "claude-opus-5-5" }] };
     const onGate = (x: Partial<Session>) => chat({ isMain: true, def: { provider: "gate", model: "claude-opus-5-5", effort: "high", model_source: "launcher" }, session: session({ launcher: "gate", ...x }) });

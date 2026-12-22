@@ -292,7 +292,7 @@ func runResident(ctx context.Context, b Build, supervised, macService bool) erro
 	configureResidentRuntimeHost(runtimeHost, handoverPipe)
 	runtimeHost.EnableAutoCompanions()
 	err = node.AttachWithTransport(ctx, func() (*node.Node, error) {
-		n, err := node.New(b.Version, bindMachineProbes, bindTelemetryRelay, bindStopLoss)
+		n, err := node.New(b.Version, node.WithCodexUsageCLI(node.SystemCodexUsageCLI), bindMachineProbes, bindTelemetryRelay, bindStopLoss)
 		if err == nil {
 			n.SetUpdater(updater)
 			n.SetResidentReload(reload)

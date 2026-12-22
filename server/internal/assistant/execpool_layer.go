@@ -236,7 +236,11 @@ func (s *Service) withPoolLimit(ctx context.Context, lim admissionLimits, poolID
 	if !ok || capVal <= 0 {
 		return lim
 	}
-	lim.Groups = append(slices.Clone(lim.Groups), admissionline.PoolGroupCap(name, launchers, machines, scoped, capVal))
+	// The cap leaves out work another pool started on the same launchers (pool_owners.go): bring back the ownership a
+	// restart lost before admission reads it under its lock.
+	s.refreshPoolOwners(ctx)
+	group := admissionline.PoolGroupCap(name, launchers, machines, scoped, capVal).OwnedBy(s.canonicalPoolID(ctx, poolID))
+	lim.Groups = append(slices.Clone(lim.Groups), group)
 	return lim
 }
 
@@ -316,6 +320,17 @@ func (h execPoolHost) HeadroomChecker(ctx context.Context) func(machine, launche
 }
 
 func (h execPoolHost) GroupClaims(group string) int { return h.s.groupClaims(group) }
+
+// PoolOwner returns the lookup of the pool that started a session ("" none), after rebuilding what a restart lost.
+func (h execPoolHost) PoolOwner(ctx context.Context) func(machineID, sessionID string) string {
+	h.s.refreshPoolOwners(ctx)
+	return h.s.sessionPool
+}
+
+// NotePoolSession records that a session started through a pool (an HTTP start's reservation) runs for that pool.
+func (h execPoolHost) NotePoolSession(ctx context.Context, machineID, sessionID, poolID string) {
+	h.s.notePoolSession(ctx, machineID, sessionID, poolID)
+}
 
 func (h execPoolHost) TryClaimGroup(group string, active, capVal int) (func(), int, bool) {
 	return h.s.tryClaimGroup(group, active, capVal)

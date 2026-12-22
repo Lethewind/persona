@@ -1,0 +1,106 @@
+{
+  "manifest_version": 1,
+  "id": "rsi-collect",
+  "name": "RSI Collect",
+  "version": "0.1.0",
+  "description": "Archive troubleshooting logs from selected group chats after redacting credentials.",
+  "icon": "assets/icon.svg",
+  "publisher": "nwverse",
+  "tags": [
+    "Troubleshooting",
+    "Archives"
+  ],
+  "engines": {
+    "plugin_protocol": 1
+  },
+  "runtime": {
+    "command": "bin/rsi-collect"
+  },
+  "activation_events": [
+    "on_startup"
+  ],
+  "contributes": {
+    "connectors": [
+      {
+        "id": "rsicollect",
+        "name": "RSI Collect",
+        "capabilities": [
+          "status",
+          "tools",
+          "actions"
+        ]
+      }
+    ]
+  },
+  "configuration": {
+    "type": "object",
+    "properties": {
+      "domain": {
+        "type": "string",
+        "default": "default",
+        "title": "Archive domain",
+        "description": "Label to include in each archive."
+      },
+      "target": {
+        "type": "string",
+        "default": "",
+        "title": "Archive destination",
+        "description": "Set a local directory or a trusted upload command."
+      },
+      "chat_ids": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "uniqueItems": true,
+        "default": [],
+        "title": "Allowed group chats",
+        "description": "Enter the exact IDs of the groups to archive."
+      },
+      "schedule": {
+        "type": "string",
+        "enum": [
+          "hourly",
+          "daily",
+          "weekly",
+          "manual"
+        ],
+        "default": "daily",
+        "title": "Archive schedule",
+        "description": "Choose hourly, daily, weekly, or manual. Scheduled times use UTC."
+      },
+      "lookback_days": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 365,
+        "default": 14,
+        "title": "Days to include",
+        "description": "Collect records updated in this many days."
+      },
+      "case_store_dir": {
+        "type": "string",
+        "default": "",
+        "title": "Case store directory",
+        "description": "Optional local directory containing case logs."
+      },
+      "botmux_trace_root": {
+        "type": "string",
+        "default": "",
+        "title": "BotMux trace directory",
+        "description": "Optional root directory for local BotMux traces."
+      },
+      "enable_larkx": {
+        "type": "boolean",
+        "default": false,
+        "title": "Include larkx chat history",
+        "description": "Read recent messages from the local larkx cache."
+      },
+      "larkx_db_path": {
+        "type": "string",
+        "default": "~/.persona/extensions/data/larkx/larkx.db",
+        "title": "larkx cache path",
+        "description": "Local path to the larkx cache database."
+      }
+    }
+  }
+}

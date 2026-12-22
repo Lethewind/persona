@@ -107,7 +107,7 @@ func TestBoundToAnAgent(t *testing.T) {
 		{"role": "assistant", "text": "登录页的测试挂了两个"}, {"role": "tool", "text": "ignored"}}}))
 	ready := a.until(ofType("ready"))
 	target, _ := ready["target"].(map[string]any)
-	if ready["protocol"] != float64(2) || fmt.Sprint(ready["features"]) != "[target runs asks resume suspend speak speech_gate meeting meeting_duplex hold dictation reply call]" || target["kind"] != "agent" ||
+	if ready["protocol"] != float64(2) || fmt.Sprint(ready["features"]) != "[target runs asks resume suspend speak speech_gate meeting meeting_duplex hold dictation reply call playout]" || target["kind"] != "agent" ||
 		target["agent_label"] != "Claude Code" || target["title"] != "修登录页的测试" || target["machine_name"] != "工作站" || target["session_id"] != "a1" {
 		t.Fatalf("ready: %v", ready)
 	}
@@ -179,6 +179,10 @@ func TestBindingRefusals(t *testing.T) {
 	hub.sessions["ro1"] = &fakeSession{id: "ro1", status: "idle", look: func(s *proto.Session) {
 		s.SourceKind, s.Capabilities, s.ReadOnlyReason = "codex_history", &proto.SessionCapabilities{Read: true}, "只能同步历史"
 	}}
+	hub.sessions["unbound"] = &fakeSession{id: "unbound", status: proto.StatusWorking, look: func(s *proto.Session) {
+		s.Agent, s.SourceKind = "claude", proto.SourceClaudeTerminal
+		s.Capabilities, s.ReadOnlyReason = &proto.SessionCapabilities{Read: true}, "Unconfirmed terminal pane"
+	}}
 	up := boundUpstream(t, false)
 	pl := testPlugin(t, liveProvider(up), hub.server(t))
 	for _, c := range []struct {
@@ -189,6 +193,7 @@ func TestBindingRefusals(t *testing.T) {
 	}{
 		{"gone", boundStart("nope", nil), nil, codeTargetGone},
 		{"read only", boundStart("ro1", nil), nil, codeTargetReadOnly},
+		{"busy Claude without a confirmed pane", boundStart("unbound", nil), nil, codeTargetReadOnly},
 		{"another extension", boundStart("a1", nil), http.Header{"X-Persona-Role": {"extension"}}, codeTargetForbidden},
 	} {
 		var headers []http.Header

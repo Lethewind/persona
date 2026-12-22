@@ -22,6 +22,7 @@
   "segment_fresh": "New session · Started fresh",
   "segment_done": "New session started",
   "segment_busy": "Wait for the current activity to finish.",
+  "segment_active_ready": "This is already a new session. Send a message to start it.",
   "segment_unavailable": "You can’t start a new session in this chat right now.",
   "compact": "Compact context",
   "new_main_ellipsis": "Replace main chat…",

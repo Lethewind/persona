@@ -1,0 +1,9 @@
+{
+  "invalid_input": "请在自己的对话中提供新任务的首条指令。",
+  "missing_execution": "任务未能取得会话标识，请重试此任务。",
+  "different_binding": "此任务已绑定其他会话，请在原会话中继续。",
+  "ambiguous_binding": "此会话关联了多个任务，请打开具体任务后继续。",
+  "full_role_required": "只有所有者可以创建独立任务会话。",
+  "start_location": "任务 {task} 在会话 {session} 中未能启动",
+  "resume_location": "任务 {task} 已创建在会话 {session} 中，但首条指令的送达尚未确认。打开此任务或回复原始任务消息以继续。"
+}

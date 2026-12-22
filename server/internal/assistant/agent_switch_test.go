@@ -91,7 +91,7 @@ func TestAgentSwitchRefusals(t *testing.T) {
 	stopped.SessionID, stopped.Status = "s2abcdef01", proto.StatusOffline
 	codex := idle
 	codex.SessionID, codex.Agent = "s3abcdef01", "codex"
-	asst := proto.Session{SessionID: "s4abcdef01", MachineID: "mac", Cwd: stateDirOn("/home/u", "", identity.AssistantDirName("")), Status: proto.StatusIdle}
+	asst := proto.Session{SessionID: "s4abcdef01", MachineID: "mac", Cwd: identity.StateDirOn("/home/u", "", identity.AssistantDirName("")), Status: proto.StatusIdle}
 	ft.sessions("mac", idle, stopped, codex, asst)
 	for name, args := range map[string]map[string]any{
 		"no text":          {"session_id": "s1abcdef", "launcher": "work"},

@@ -73,10 +73,10 @@ nonisolated enum RemindersImport {
 
     static var isEnabled: Bool { UserDefaults.standard.bool(forKey: enabledKey) }
 
-    /// Sends one batch through the personal-todos module route (#34278); a Hub without it takes the legacy reminders
-    /// route.
+    /// Sends one batch through the personal-todos module route (#34278); a Hub without the module system takes the
+    /// legacy route, while an explicitly switched-off module refuses without falling back.
     static func send(_ batch: Batch, api: APIClient) async throws {
-        _ = try await TaskRouteFallback.write(canonical: api.personalTodosModule) {
+        _ = try await TaskRouteFallback.personalWrite(api: api) {
             try await api.post("/api/v1/modules/personal-todos/import/reminders", body: batch)
         } legacy: {
             try await api.post("/api/v1/todos/import/reminders", body: batch)

@@ -81,7 +81,13 @@ export function createCursorRuntime({
 
   async function poll() {
     try {
-      const [storeChanged, coreChanged] = await Promise.all([store.refresh(), refreshCoreSessions()])
+      const [storeChanged, coreChanged] = await Promise.all([
+        store.refresh().catch(err => {
+          log(`Cursor CLI inventory: ${err.code ?? err.name}`)
+          return false
+        }),
+        refreshCoreSessions(),
+      ])
       if (storeChanged || coreChanged) rt.sessionsChanged()
       for (const [id, watch] of watched) {
         try {
@@ -89,7 +95,11 @@ export function createCursorRuntime({
           const now = await store.read(id)
           if (watched.get(id) !== watch || stopped) continue
           watch.snapshot = now
-          if (!before || before.rev === now.rev) continue
+          if (!before) {
+            if (now.toSeq > 0) rt.append(id, { toSeq: now.toSeq, history: now.history, reset: true })
+            continue
+          }
+          if (before.rev === now.rev) continue
           if (before.history === now.history) {
             rt.append(id, {
               items: now.items.filter(item => item.seq > before.toSeq).map(light),
@@ -100,8 +110,9 @@ export function createCursorRuntime({
             rt.append(id, { toSeq: now.toSeq, history: now.history })
           }
         } catch (err) {
-          if (err.code === 'not_found' || err.code === 'ENOENT') watched.delete(id)
-          else log(`Cursor CLI snapshot: ${err.code ?? err.name}`)
+          if (err.code !== 'not_found' && err.code !== 'ENOENT') {
+            log(`Cursor CLI snapshot: ${err.code ?? err.name}`)
+          }
         }
       }
     } catch (err) {

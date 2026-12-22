@@ -67,7 +67,15 @@ export async function upsertScopedAssetSecret(prefix: string, id: string, secret
     entry.set(asset.Tag.SYNC_TYPE, asset.SyncType.NEVER);
     try {
       await asset.add(entry);
-    } catch (_) {
+    } catch (addError) {
+      if (assetErrorCode(addError as Error) === 24000003) {
+        try {
+          await asset.update(query, values);
+          return;
+        } catch (_) {
+          throw new Error('storage_unavailable');
+        }
+      }
       throw new Error('storage_unavailable');
     }
   }

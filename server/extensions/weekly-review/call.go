@@ -129,9 +129,7 @@ func (svc *service) meetingClock(ctx context.Context) error {
 	due, now := booking.DueAt, svc.now()
 	clock = clock.forBooking(id, stamp(due, svc.loc))
 	if clock.Manual != "" {
-		if err := svc.callNow(ctx, record.reviewData, available, clock, rev); !errors.Is(err, errPending) {
-			return err
-		}
+		return svc.callNow(ctx, record.reviewData, available, clock, rev)
 	}
 	if clock.on() {
 		return svc.follow(ctx, record.reviewData, booking, clock, rev)

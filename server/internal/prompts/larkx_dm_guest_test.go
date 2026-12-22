@@ -62,14 +62,15 @@ func TestLarkxDMGuestTurnWorkspaceSection(t *testing.T) {
 // The visitor answer never promises the owner's follow-up, and an empty request asks for the question instead of
 // restating the reference material.
 func TestLarkxDMGuestTurnNoOwnerPromise(t *testing.T) {
-	for lang, neutral := range map[string]string{
-		"English": "This is beyond what I can answer for them; please contact them directly.",
-		"日本語":     "これは代理で答えられる範囲を超えています。ご本人に直接ご連絡ください。",
-		"简体中文":    "这超出我能代答的范围，请直接联系本人。", // i18n-ignore: the prompt's fixed Chinese wording
+	const neutral = "This is beyond what I can answer for them; please contact them directly."
+	for lang, wantDefault := range map[string]string{
+		"English": "default English",
+		"日本語":     "default Japanese",
+		"简体中文":    "default Simplified Chinese",
 	} {
 		full := RenderLarkxDMGuestTurn(LarkxDMGuestTurn{Language: lang, Max: 100, RequestID: "r", Question: "q?"})
-		if !strings.Contains(full, neutral) {
-			t.Errorf("%s: neutral refusal missing", lang)
+		if !strings.Contains(full, neutral) || !strings.Contains(full, wantDefault) {
+			t.Errorf("%s: neutral refusal or output-language default missing:\n%s", lang, full)
 		}
 		if strings.Contains(full, "(none)") {
 			t.Errorf("%s: a real question rendered as empty", lang)
@@ -202,11 +203,11 @@ func TestLarkxDMEmptyInstructionAppliesOnContinuingAndCustom(t *testing.T) {
 		want []string
 	}{
 		{"guest continuing empty en", RenderLarkxDMGuestTurn(LarkxDMGuestTurn{Language: "English", Max: 100, RequestID: "r", Continuing: true, Empty: true}),
-			[]string{"Continuing this visitor conversation", "The visitor asked nothing: ask in one short sentence", "reveal no material"}},
+			[]string{"Continuing this visitor conversation", "The visitor asked nothing: ask in one short sentence what they want (default English); reveal no material."}},
 		{"guest continuing empty ja", RenderLarkxDMGuestTurn(LarkxDMGuestTurn{Language: "日本語", Max: 100, RequestID: "r", Continuing: true, Empty: true}),
-			[]string{"Continuing this visitor conversation", "質問がないので、知りたいことを一文で尋ね、資料は明かさないでください"}},
+			[]string{"Continuing this visitor conversation", "The visitor asked nothing: ask in one short sentence what they want (default Japanese); reveal no material."}},
 		{"guest continuing empty zh", RenderLarkxDMGuestTurn(LarkxDMGuestTurn{Language: "简体中文", Max: 100, RequestID: "r", Continuing: true, Empty: true}),
-			[]string{"Continuing this visitor conversation", "访客没有提问：用一句话问想了解什么，不透露资料"}},
+			[]string{"Continuing this visitor conversation", "The visitor asked nothing: ask in one short sentence what they want (default Simplified Chinese); reveal no material."}},
 		{"guest custom empty", RenderLarkxDMGuestTurn(LarkxDMGuestTurn{Language: "English", Max: 100, RequestID: "r", CustomPrompt: "CUSTOM-CORE", Empty: true}),
 			[]string{"CUSTOM-CORE", "The visitor asked nothing: ask in one short sentence"}},
 		{"full continuing empty", RenderLarkxDMFullTurn(LarkxDMFullTurn{Language: "English", Max: 100, RequestID: "r", Continuing: true, Empty: true}),

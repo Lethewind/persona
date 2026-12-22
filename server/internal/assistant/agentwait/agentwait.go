@@ -24,6 +24,11 @@ import (
 // tool deadline. Expiring this budget never cancels, resends or reviews the dispatched task.
 const MaxWait = 50 * time.Second
 
+// FixedTarget returns a wait target that always resolves to one machine and session.
+func FixedTarget(machine, session string) Target {
+	return func(context.Context) (string, string, error) { return machine, session, nil }
+}
+
 // WaitDuration parses the wait_seconds argument and clamps it to [0, MaxWait], multiplying
 // after the clamp to avoid integer overflow on untrusted input.
 func WaitDuration(args json.RawMessage) (time.Duration, error) {

@@ -82,11 +82,37 @@ it("is stuck while the mark at its top is above the chat's view, and lets code h
   expect(group().style.getPropertyValue("--sticky-top")).toBe("31px");
   report(false);
   expect(group().hasAttribute("data-stuck")).toBe(false);
+});
+
+it("keeps a folded stuck header pinned and stuck until its fold run ends", async () => {
+  draw(outer());
+  await open();
+  Object.defineProperty(head(), "offsetHeight", { configurable: true, value: 24 });
   report(true);
+  vi.useFakeTimers();
   act(() => head().click());
+  expect(group().hasAttribute("data-pin")).toBe(true);
+  expect(group().hasAttribute("data-stuck")).toBe(true);
+  expect(group().style.getPropertyValue("--sticky-top")).toBe("31px");
+  expect(observers.some((o) => o.targets.length > 0)).toBe(true);
+  act(() => { vi.advanceTimersByTime(450); });
+  expect(group().hasAttribute("data-pin")).toBe(false);
   expect(group().hasAttribute("data-stuck")).toBe(false);
   expect(group().style.getPropertyValue("--sticky-top")).toBe("");
   expect(observers.every((o) => o.targets.length === 0)).toBe(true);
+});
+
+it("a naturally placed folded header is never marked stuck", async () => {
+  draw(outer());
+  await open();
+  report(false);
+  vi.useFakeTimers();
+  act(() => head().click());
+  expect(group().hasAttribute("data-pin")).toBe(true);
+  expect(group().hasAttribute("data-stuck")).toBe(false);
+  act(() => { vi.advanceTimersByTime(450); });
+  expect(group().hasAttribute("data-pin")).toBe(false);
+  expect(group().hasAttribute("data-stuck")).toBe(false);
 });
 
 it("a click on Collapse at the end of the stuck header folds the summary", async () => {

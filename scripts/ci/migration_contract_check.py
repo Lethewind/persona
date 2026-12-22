@@ -133,10 +133,39 @@ def _bare(name):
     return _ident(name.split(".")[-1])
 
 
+def _block_comment_end(text, start):
+    """Return the index just past the nested PostgreSQL /* ... */ block comment starting at start."""
+    depth, i, n = 1, start + 2, len(text)
+    while i < n and depth:
+        if text.startswith("/*", i):
+            depth += 1
+            i += 2
+        elif text.startswith("*/", i):
+            depth -= 1
+            i += 2
+        else:
+            i += 1
+    return i
+
+
+def _is_escape_string(text, start):
+    """Whether the single quote at start opens a PostgreSQL E'...' / e'...' escape string."""
+    return (
+        start > 0
+        and text[start - 1] in ("E", "e")
+        and (start == 1 or not (text[start - 2].isalnum() or text[start - 2] in ("_", "$")))
+    )
+
+
 def _quote_end(text, start, quote):
+    escape = quote == "'" and _is_escape_string(text, start)
     i, n = start + 1, len(text)
     while i < n:
-        if text[i] == quote:
+        c = text[i]
+        if escape and c == "\\":
+            i += 2
+            continue
+        if c == quote:
             if i + 1 < n and text[i + 1] == quote:
                 i += 2
                 continue
@@ -151,7 +180,7 @@ def _dollar_tag(text, start):
 
 
 def strip_comments(text):
-    """Strip SQL -- and /* */ comments while preserving single/double quotes and dollar-quoted literals."""
+    """Strip SQL -- and nested /* */ comments while preserving quotes and dollar-quoted literals."""
     out, i, n = [], 0, len(text)
     while i < n:
         c = text[i]
@@ -159,8 +188,7 @@ def strip_comments(text):
             end = text.find("\n", i)
             i = n if end < 0 else end
         elif text.startswith("/*", i):
-            end = text.find("*/", i + 2)
-            i = n if end < 0 else end + 2
+            i = _block_comment_end(text, i)
             out.append(" ")
         elif c in ("'", '"'):
             end = _quote_end(text, i, c)
@@ -183,15 +211,32 @@ def strip_comments(text):
 
 
 def blank_quotes(text):
-    """Replace single-quoted string literals with spaces of equal length."""
+    """Replace single-quoted and dollar-quoted string literals with spaces of equal length."""
     out, i, n = [], 0, len(text)
     while i < n:
-        if text[i] == "'":
+        c = text[i]
+        if c == '"':
+            end = _quote_end(text, i, '"')
+            out.append(text[i:end])
+            i = end
+        elif c == "'":
             end = _quote_end(text, i, "'")
+            if _is_escape_string(text, i) and out:
+                out[-1] = " "
             out.append(" " * (end - i))
             i = end
+        elif c == "$":
+            tag = _dollar_tag(text, i)
+            if tag:
+                end = text.find(tag, i + len(tag))
+                end = n if end < 0 else end + len(tag)
+                out.append(" " * (end - i))
+                i = end
+            else:
+                out.append(c)
+                i += 1
         else:
-            out.append(text[i])
+            out.append(c)
             i += 1
     return "".join(out)
 
@@ -207,8 +252,7 @@ def split_statements(text):
             current.append(text[i:end])
             i = end
         elif text.startswith("/*", i):
-            end = text.find("*/", i + 2)
-            end = n if end < 0 else end + 2
+            end = _block_comment_end(text, i)
             current.append(text[i:end])
             i = end
         elif c in ("'", '"'):
@@ -250,6 +294,14 @@ def split_top(text):
             current.append(text[i:end])
             i = end
             continue
+        if c == "$":
+            tag = _dollar_tag(text, i)
+            if tag:
+                end = text.find(tag, i + len(tag))
+                end = n if end < 0 else end + len(tag)
+                current.append(text[i:end])
+                i = end
+                continue
         if c == "(":
             depth += 1
         elif c == ")":
@@ -275,6 +327,12 @@ def matching_paren(text, start):
         if c in ("'", '"'):
             i = _quote_end(text, i, c)
             continue
+        if c == "$":
+            tag = _dollar_tag(text, i)
+            if tag:
+                end = text.find(tag, i + len(tag))
+                i = n if end < 0 else end + len(tag)
+                continue
         if c == "(":
             depth += 1
         elif c == ")":

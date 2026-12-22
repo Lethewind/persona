@@ -8,12 +8,12 @@ import (
 )
 
 type destination struct {
-	category, repair, path string
+	category, repair, reconnect, path string
 }
 
 func destinationFor(incident connectorwire.SyncIncident) destination {
 	d := destination{category: "source-sync.connector", repair: "source-sync.inbox_settings",
-		path: deeplink.Settings("sources", "")}
+		reconnect: "source-sync.reconnect", path: deeplink.Settings("sources", "")}
 	switch incident.Category {
 	case connectorwire.SyncCategoryMail:
 		d.category = "source-sync.mail"
@@ -22,7 +22,7 @@ func destinationFor(incident connectorwire.SyncIncident) destination {
 			d.path = deeplink.Settings("connectors", "mail")
 		}
 	case connectorwire.SyncCategoryLark:
-		d.category, d.repair = "source-sync.lark", "source-sync.lark_settings"
+		d.category, d.repair, d.reconnect = "source-sync.lark", "source-sync.lark_settings", "source-sync.lark_reconnect"
 		d.path = deeplink.Settings("connectors", "feishu-bot")
 	case connectorwire.SyncCategorySubscription:
 		d.category = "source-sync.subscription"
@@ -51,7 +51,7 @@ func Copy(lang i18n.Lang, incident connectorwire.SyncIncident, web string) strin
 	d := destinationFor(incident)
 	key := "source-sync.behind"
 	if incident.Health.State == connectorwire.SyncReconnect {
-		key = "source-sync.reconnect"
+		key = d.reconnect
 	}
 	entry := deeplink.Web(web, d.path)
 	if entry == "" {

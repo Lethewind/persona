@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/dbpools/pooltest"
+	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
 	"github.com/nwverse/persona/server/internal/assistant/searchindex"
 	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -49,6 +50,9 @@ func (s poolSearchStore) SearchAssistantItems(ctx context.Context, machines, ses
 
 func backgroundSearchService(t *testing.T, st Store, index searchindex.IndexStore) *Service {
 	t.Helper()
+	if st == nil {
+		st = &platformtest.MemStore{}
+	}
 	f := newFakeHub().withMachine()
 	f.setSessions("server", proto.Session{MachineID: "server", SessionID: "chat", Assistant: true, Rev: 1, Status: proto.StatusIdle, UpdatedAt: time.Now()})
 	s := newServiceOn(t, f, st)

@@ -1,6 +1,7 @@
 package extmgr
 
 import (
+	"errors"
 	"slices"
 	"testing"
 
@@ -50,10 +51,22 @@ func TestWaveC1bRecordingHandoffSealed(t *testing.T) {
 	if installed.Record.Enabled {
 		t.Fatal("recording built-in must start disabled")
 	}
+	if err := registry.CheckEnable(t.Context(), recordingExtensionID, true); !errors.Is(err, errRecordingCandidateOff) {
+		t.Fatalf("enabling the candidate = %v, want the C5b hard-off reason", err)
+	}
 	if registry.CanHandoffBuiltin("recording") {
 		t.Error("CanHandoffBuiltin(recording) must be false while the old recordinghost writer is the only live writer")
 	}
 	if registry.AutoBuiltinHandoffOptedIn("recording") {
 		t.Error("AutoBuiltinHandoffOptedIn(recording) must be false")
+	}
+}
+
+func TestRecordingRuntimeIgnoresEnabledStoredRow(t *testing.T) {
+	if recordingRuntimeEnabled(recordingExtensionID, true) {
+		t.Fatal("an enabled stored recording row must not enable the candidate before explicit cutover")
+	}
+	if !recordingRuntimeEnabled("mail", true) || recordingRuntimeEnabled("mail", false) {
+		t.Fatal("the recording-only seal changed another extension's enabled state")
 	}
 }

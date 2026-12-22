@@ -166,8 +166,9 @@ func (h asideHost) AsideParent(ctx context.Context, machine, id string) (string,
 func (h asideHost) DirectionMachine(ctx context.Context, id string) string {
 	return h.s.directionMachine(ctx, h.s.settings(ctx), id)
 }
-func (h asideHost) GuestOf(ctx context.Context, machine, session string) ([]string, bool, error) {
-	return h.s.guestOf(ctx, machine, session)
+func (h asideHost) GuestOrVisitor(ctx context.Context, machine, id string) (bool, error) {
+	_, guest, err := h.s.guestOf(ctx, machine, id)
+	return guest || h.s.visitor(ctx, machine, id) != "", err
 }
 func (h asideHost) IsBackground(ctx context.Context, id string) bool {
 	return h.s.isBackground(ctx, id)

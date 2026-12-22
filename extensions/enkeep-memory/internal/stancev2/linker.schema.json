@@ -1,0 +1,25 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["relation"],
+  "properties": {
+    "relation": {
+      "type": "string",
+      "enum": [
+        "new",
+        "corroborate",
+        "refine",
+        "coexist_conditional",
+        "contested",
+        "explicit_supersede",
+        "unlinked"
+      ]
+    },
+    "target_position_id": {
+      "type": "string"
+    },
+    "reason": {
+      "type": "string"
+    }
+  }
+}

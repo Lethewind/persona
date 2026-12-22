@@ -3,7 +3,7 @@ package node
 import (
 	"context"
 
-	larkgate "github.com/nwverse/persona/server/internal/larkgate"
+	larkgate "github.com/nwverse/persona/server/internal/node/larkgate"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 

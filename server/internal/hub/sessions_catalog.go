@@ -102,12 +102,6 @@ func (h *Hub) sessionCatalogOf(ctx context.Context, index *sessionlist.Index, op
 	return out, nil
 }
 
-// repositoryOriginAsk adapts the Hub call to the OriginBook's asker signature.
-func (h *Hub) repositoryOriginAsk(ctx context.Context, p sessionlist.Place) (string, int) {
-	_ = ctx
-	return h.repositoryOrigin(p)
-}
-
 // spaceAttrs is the root machine-session scan that feeds the pure folder tally in sessioncache. It walks the
 // machines in the hub's current fleet and each machine's listed then archived rows.
 func (h *Hub) spaceAttrs(machines map[string]bool, counted map[sessionlist.Place]sessionlist.PlaceCount) map[sessionlist.Place]spaceAttr {

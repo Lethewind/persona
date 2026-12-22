@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"math"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -764,8 +765,10 @@ func hasDisallowedInvisibleOrControl(draft, candidate string) bool {
 func validateSlotAndLinkRetention(prep PreparedMessage, candidate string) []Diagnostic {
 	draft := prep.NormalizedDraft()
 	var diags []Diagnostic
+	knownSlots := make(map[string]struct{}, len(prep.Slots()))
 	for _, slot := range prep.Slots() {
 		tok := slot.Placeholder()
+		knownSlots[tok] = struct{}{}
 		draftCount := strings.Count(draft, tok)
 		candCount := strings.Count(candidate, tok)
 		if draftCount == 0 {
@@ -785,12 +788,91 @@ func validateSlotAndLinkRetention(prep PreparedMessage, candidate string) []Diag
 			diags = append(diags, NewDiagnostic(DiagUnauthorizedSlot, slot.ID(), "authorized slot repeated abnormally in composed output"))
 		}
 	}
-	for _, rawURL := range extractDraftHTTPURLs(draft) {
-		if !strings.Contains(candidate, rawURL) {
-			diags = append(diags, NewDiagnostic(DiagUnresolvedReference, "link", "authorized draft URL dropped from composed output"))
+	candTokens, candDanglingOpen, candDanglingClose := scanSlotDelimiters(candidate)
+	draftTokens, draftDanglingOpen, draftDanglingClose := scanSlotDelimiters(draft)
+	for tok, candCount := range candTokens {
+		if _, declared := knownSlots[tok]; declared {
+			continue
+		}
+		if candCount > draftTokens[tok] {
+			id := strings.TrimSuffix(strings.TrimPrefix(tok, SlotOpenDelim), SlotCloseDelim)
+			diags = append(diags, NewDiagnostic(DiagUnauthorizedSlot, id, "undeclared placeholder emitted by composed output"))
+		}
+	}
+	if candDanglingOpen > draftDanglingOpen || candDanglingClose > draftDanglingClose {
+		diags = append(diags, NewDiagnostic(DiagUnauthorizedSlot, "delimiter", "unmatched slot delimiter emitted by composed output"))
+	}
+	draftURLs := extractDraftHTTPURLs(draft)
+	candURLs := extractDraftHTTPURLs(candidate)
+	if len(draftURLs) > 0 || len(candURLs) > 0 {
+		candURLSet := make(map[string]struct{}, len(candURLs))
+		for _, u := range candURLs {
+			if key := normalizeDraftURLKey(u); key != "" {
+				candURLSet[key] = struct{}{}
+			}
+		}
+		draftURLSet := make(map[string]struct{}, len(draftURLs))
+		for _, u := range draftURLs {
+			key := normalizeDraftURLKey(u)
+			if key == "" {
+				continue
+			}
+			if _, seen := draftURLSet[key]; seen {
+				continue
+			}
+			draftURLSet[key] = struct{}{}
+			if _, ok := candURLSet[key]; !ok {
+				diags = append(diags, NewDiagnostic(DiagUnresolvedReference, "link", "authorized draft URL dropped from composed output"))
+			}
+		}
+		seenUnauthorized := make(map[string]struct{})
+		for _, u := range candURLs {
+			key := normalizeDraftURLKey(u)
+			if key == "" {
+				continue
+			}
+			if _, ok := draftURLSet[key]; !ok {
+				if _, dup := seenUnauthorized[key]; !dup {
+					seenUnauthorized[key] = struct{}{}
+					diags = append(diags, NewDiagnostic(DiagUnauthorizedSlot, "link", "unauthorized URL emitted by composed output"))
+				}
+			}
 		}
 	}
 	return diags
+}
+
+func scanSlotDelimiters(s string) (tokens map[string]int, danglingOpen, danglingClose int) {
+	if !strings.Contains(s, SlotOpenDelim) && !strings.Contains(s, SlotCloseDelim) {
+		return nil, 0, 0
+	}
+	for i := 0; i < len(s); {
+		if strings.HasPrefix(s[i:], SlotOpenDelim) {
+			after := i + len(SlotOpenDelim)
+			nextOpen := strings.Index(s[after:], SlotOpenDelim)
+			nextClose := strings.Index(s[after:], SlotCloseDelim)
+			if nextClose >= 0 && (nextOpen < 0 || nextClose < nextOpen) {
+				if tokens == nil {
+					tokens = make(map[string]int, 4)
+				}
+				end := after + nextClose + len(SlotCloseDelim)
+				tokens[s[i:end]]++
+				i = end
+				continue
+			}
+			danglingOpen++
+			i = after
+			continue
+		}
+		if strings.HasPrefix(s[i:], SlotCloseDelim) {
+			danglingClose++
+			i += len(SlotCloseDelim)
+			continue
+		}
+		_, size := utf8.DecodeRuneInString(s[i:])
+		i += size
+	}
+	return tokens, danglingOpen, danglingClose
 }
 
 func extractDraftHTTPURLs(s string) []string {
@@ -801,26 +883,80 @@ func extractDraftHTTPURLs(s string) []string {
 		if (i == 0 || !isASCIILetter(s[i-1])) &&
 			((n-i >= 8 && strings.EqualFold(s[i:i+8], "https://")) ||
 				(n-i >= 7 && strings.EqualFold(s[i:i+7], "http://"))) {
-			start := i
-			for i < n {
-				r, size := utf8.DecodeRuneInString(s[i:])
-				if isURLTerminatorRune(r) {
-					break
-				}
-				i += size
-			}
-			u := strings.TrimRight(s[start:i], ".,;:!?)")
+			end := scanDraftURLTokenEnd(s, i)
+			u := strings.TrimRight(s[i:end], ".,;:!?")
 			if u != "" {
 				if _, dup := seen[u]; !dup {
 					seen[u] = struct{}{}
 					urls = append(urls, u)
 				}
 			}
+			i = end
 			continue
 		}
 		i++
 	}
 	return urls
+}
+
+func scanDraftURLTokenEnd(s string, start int) int {
+	i := start
+	parenDepth := 0
+	for i < len(s) {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if unicode.IsSpace(r) || unicode.IsControl(r) || isCJKRune(r) {
+			break
+		}
+		if r >= utf8.RuneSelf && (unicode.IsPunct(r) || unicode.IsSymbol(r)) {
+			break
+		}
+		switch r {
+		case '<', '>', '"', '\'', '`', '[', ']', '{', '}':
+			return i
+		case '(':
+			parenDepth++
+		case ')':
+			if parenDepth == 0 {
+				return i
+			}
+			parenDepth--
+		}
+		i += size
+	}
+	return i
+}
+
+func isCJKRune(r rune) bool {
+	return unicode.Is(unicode.Han, r) ||
+		unicode.Is(unicode.Hiragana, r) ||
+		unicode.Is(unicode.Katakana, r) ||
+		unicode.Is(unicode.Hangul, r)
+}
+
+var markdownURLCanonicalizer = strings.NewReplacer(
+	"(", "%28",
+	")", "%29",
+	`\`, "%5C",
+	"%5c", "%5C",
+)
+
+// normalizeDraftURLKey canonicalizes equivalent http(s) URL spellings to match
+// Core's visiblewrite authorization: lowercase scheme/host, trim trailing
+// slashes, and fold Markdown-escaped parens/backslashes while preserving path
+// and query case.
+func normalizeDraftURLKey(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	canonical := markdownURLCanonicalizer.Replace(trimmed)
+	parsed, err := url.Parse(canonical)
+	if err == nil && parsed.Scheme != "" && parsed.Host != "" {
+		parsed.Scheme = strings.ToLower(parsed.Scheme)
+		parsed.Host = strings.ToLower(parsed.Host)
+		return strings.TrimRight(parsed.String(), "/")
+	}
+	return strings.TrimRight(canonical, "/")
 }
 
 func effectiveAudienceRegister(m Message, pack ContextPack) AudienceRegister {

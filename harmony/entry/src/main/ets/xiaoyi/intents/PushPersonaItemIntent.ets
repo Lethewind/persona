@@ -1,7 +1,7 @@
 import { InsightIntentEntry, InsightIntentEntryExecutor, insightIntent } from '@kit.AbilityKit';
 import { tr } from '../../design/Strings';
-import { XiaoYiRuntimeContext } from '../XiaoYiRuntimeContext';
-import { PersonaActionResultEntity, errorIntentResult, okIntentResult } from './PersonaIntentEntities';
+import { HeadlessHubService } from '../HeadlessHubService';
+import { PersonaActionResultEntity, okIntentResult, runPersonaIntent } from './PersonaIntentEntities';
 
 @InsightIntentEntry({
   intentName: 'PushPersonaItem',
@@ -26,6 +26,7 @@ import { PersonaActionResultEntity, errorIntentResult, okIntentResult } from './
     type: 'object',
     properties: {
       entityId: { type: 'string' },
+      choices: { type: 'array', items: { type: 'string' } },
       summary: { type: 'string' },
       status: { type: 'string' },
       deepLinkUri: { type: 'string' }
@@ -39,8 +40,7 @@ export default class PushPersonaItemIntent extends InsightIntentEntryExecutor<Pe
   link: string = '';
 
   async onExecute(): Promise<insightIntent.IntentResult<PersonaActionResultEntity>> {
-    const hub = XiaoYiRuntimeContext.openHub();
-    try {
+    return runPersonaIntent('PushPersonaItem', 'persona://open?dest=inbox', async (hub: HeadlessHubService) => {
       const pushed = await hub.pushSubscriptionItem(this.title, this.body, this.app, this.link);
       const key = pushed.status === 'queued'
         ? 'xiaoyi_push_queued_summary'
@@ -55,12 +55,8 @@ export default class PushPersonaItemIntent extends InsightIntentEntryExecutor<Pe
         'push:' + pushed.status,
         msg === key ? fallback : msg,
         pushed.status === 'queued' ? 'queued' : 'ok',
-        'persona://open?dest=inbox'
+        pushed.deepLinkUri
       );
-    } catch (error) {
-      return errorIntentResult('push:error', error as Error, 'persona://open?dest=inbox');
-    } finally {
-      await hub.close();
-    }
+    });
   }
 }

@@ -757,9 +757,11 @@ items:
           Core Tasks includes `CoreTaskIdle` and localized idle reasons, "Waiting on you for" and "Decisions made",
           Agent handoff, read-only criterion expiry and observations, progress `entry_count`, and `directDetailOnly` routing.
           Task dependencies show linked task titles and follow the single-home routing rule (#26775).
+          Wave 87 covered the board, detail, diff and workspace reclaim, with four ArkUI fixes for link navigation, stale details, sheet reopening and missing reclaim rows.
+          `ohosTest` against live `mock_hub.py` on the API 26 Mate 90 Pro emulator (#37450) passed 1/1 (`VISUAL_PASS`).
     exit_bar: Server and Web pass the GA fixtures for fresh installs, unseeded upgrades and mixed Manager versions. Legacy API clients remain supported through Phase 5.
     evidence:
-      issues: [19908, 23118, 23382, 24893, 25201, 26775, 27128, 27129, 27130, 27236, 31885, 32390]
+      issues: [19908, 23118, 23382, 24893, 25201, 26775, 27128, 27129, 27130, 27236, 31885, 32390, 37450]
       paths:
         - server/internal/assistant/profile.go
         - server/internal/assistant/modules_task_workspace.go
@@ -796,6 +798,9 @@ items:
         - harmony/entry/src/main/ets/models/TodoWorkspace.ets
         - harmony/entry/src/main/ets/components/CoreTasksView.ets
         - harmony/entry/src/main/ets/components/TodoWorkspacePage.ets
+        - harmony/entry/src/main/ets/components/AgentRepositoryRows.ets
+        - harmony/entry/src/ohosTest/ets/test/CoreTasksBoardReviewE2E.test.ets
+        - harmony/tests/wave87-core-tasks-board-review-reclaim-e2e.test.mjs
         - docs/assistant/todos.md
 
   - id: todos-v2
@@ -1492,6 +1497,41 @@ items:
         - harmony/tests/reply-translation-protocol.test.mjs
         - spec/fixtures/reply-language/cases.json
 
+  - id: voice-playout-reports
+    title: Voice calls report what the speaker actually played
+    priority: P2
+    kind: feature
+    client_changes:
+      - When `ready.features` lists `playout`, send `{"type":"playout","reply_id":N,"played_ms":M}` for the reply whose `reply{start}` carried `id` N (audio received since then, less what is held, queued or still on its way to the speaker), about every 500 ms while it plays, once when it played out, and just before `interrupt` or applying `clear`.
+      - Send none on a call with the avatar, a meeting call, or for a reply without an id.
+    impact: Without it, the extension times the model's speech from the bytes it sent, so what it says by itself can talk over a reply still in the app's jitter buffer, and it cannot tell how much of a cut reply was heard.
+    rollout: Additive protocol 2 feature; an app that sends nothing, or an extension that does not list it, keeps the byte estimate.
+    clients:
+      server:
+        status: shipped
+        note: "Built-in voice module: `pacing.report` in `gate.go` moves the play end to the reported position, at most 4 s past the byte estimate; `reply` frames carry `id`; a cut reply records what was heard (#38071)."
+      web:
+        status: shipped
+        note: "`PlayoutTracker` in `modules/voice/playout.ts`, `BrowserVoiceAudio.pending`, reported from `conversation.ts` (#38071)."
+      ios:
+        status: shipped
+        note: "`VoicePlayoutReport` and `PhoneVoiceAudio.pending`, reported from `VoiceConversation` (#38071)."
+      android:
+        status: shipped
+        note: "`VoicePlayoutReport` and `AndroidVoiceAudio.pending`, reported from `VoiceSession` (#38071)."
+      harmony:
+        status: gap
+        note: Sends no reports yet; the extension keeps its byte estimate for it.
+    exit_bar: Every client that plays the voice reports playout, verified on a device against the extension's log.
+    evidence:
+      issues: [33179, 38071]
+      paths:
+        - server/internal/modules/voice/gate.go
+        - server/internal/modules/voice/playout_test.go
+        - web/src/modules/voice/playout.ts
+        - apple/Persona/Voice/VoicePlayout.swift
+        - android/module/voice/src/main/kotlin/persona/module/voice/VoiceProtocol.kt
+
   - id: main-accept-all-verifications
     title: Accept all for verification-only tasks in the main conversation
     priority: P2
@@ -1957,11 +1997,11 @@ items:
         status: gap
         note: "Tracked in #26575."
       harmony:
-        status: experiment
-        note: "Shared model names, picked and answering models, switch and fallback attribution, effort, context usage and session details (#26576)."
+        status: shipped
+        note: "The composer names the pick and each reply names the answering model, including switches and fallbacks (#26576, #31228). Node tests cover attribution. The emulator suite verified catalog discovery, handoff confirmation and refusal, then a successful pick. `ohosTest` against live `mock_hub.py` on the API 26 Mate 90 Pro emulator (#37339) passed 2/2 (`VISUAL_PASS`)."
     exit_bar: Every client passes the shared model-names fixture, names the picked model on its composer, labels each reply with the model that answered (loud when it differs from the pick), and draws a switch as a marker on the next reply.
     evidence:
-      issues: [26534, 26575, 26576, 31884]
+      issues: [26534, 26575, 26576, 31884, 31228, 37339]
       paths:
         - apple/Shared/ModelNames.swift
         - apple/Persona/Views/Chat/SessionModes.swift
@@ -1976,6 +2016,11 @@ items:
         - harmony/entry/src/main/ets/core/ReplyModels.ts
         - harmony/entry/src/main/ets/components/ReplyModelLabel.ets
         - harmony/entry/src/main/ets/components/AssistantModelSheet.ets
+        - harmony/entry/src/main/ets/components/ComposerModelLabel.ets
+        - harmony/entry/src/main/ets/models/AssistantModelSwitch.ets
+        - harmony/entry/src/main/ets/models/ManagementModel.ets
+        - harmony/entry/src/ohosTest/ets/test/ModelCatalogSwitchAllE2E.test.ets
+        - harmony/tests/wave85-model-catalog-override-switchall-e2e.test.mjs
         - harmony/tests/reply-model.test.mjs
         - spec/fixtures/model-names/names.json
         - server/internal/modelname/modelname.go
@@ -2008,14 +2053,21 @@ items:
         status: shipped
         note: Generated contract and compatibility fixtures for the existing decoder and Settings grouping.
       harmony:
-        status: n/a
-        note: This change introduces no Harmony client reader for the opt-in catalog.
+        status: gap
+        note: "ModelSwitchAll.ts and PhoneAgentSettingsPage.ets read top-level ModelInheritanceCatalog metadata (layout_version, overrides_revision, switch_all, counts) with live Mate 90 Pro verification (#37339, ModelCatalogSwitchAllE2E.test.ets); per-purpose ModelPurposeInheritance reset previews and catalogs.json fixture coverage remain open."
     exit_bar: The shared fixture reads through the legacy selectors and the generated types preserve verified, incompatible and unknown reset targets.
     evidence:
-      issues: [29747, 29753]
+      issues: [29747, 29753, 35412, 37339]
       paths:
         - schema/wire/model-inheritance.schema.json
         - spec/fixtures/model-inheritance/catalogs.json
+        - harmony/entry/src/main/ets/core/ModelSwitchAll.ts
+        - harmony/entry/src/main/ets/models/ModelSwitchAllModel.ets
+        - harmony/entry/src/main/ets/models/ManagementModel.ets
+        - harmony/entry/src/main/ets/components/SettingsPage.ets
+        - harmony/entry/src/main/ets/components/AssistantModelSheet.ets
+        - harmony/entry/src/ohosTest/ets/test/ModelCatalogSwitchAllE2E.test.ets
+        - harmony/tests/wave61-models-switch-all-quota.test.mjs
         - docs/assistant/model-config.md
   - id: model-override-reset-restore
     title: Atomic model override reset and undo
@@ -2041,14 +2093,19 @@ items:
         status: shipped
         note: Generated Kotlin contract for the new commands.
       harmony:
-        status: n/a
-        note: No Harmony reader uses this catalog yet.
+        status: gap
+        note: "PhoneAgentSettingsPage.ets clears single purpose overrides via PATCH and uses POST /api/v1/model-config/overrides/restore for Switch-All Undo with live Mate 90 Pro verification (#37339, ModelCatalogSwitchAllE2E.test.ets); atomic POST /api/v1/model-config/overrides/reset with expected_revision and ModelOverrideReset* result views remain open."
     exit_bar: A real Postgres run covers an interrupted transaction, concurrent revisions, compatibility skips and a Manager-bound undo.
     evidence:
-      issues: [29747, 29754, 29755]
+      issues: [29747, 29754, 29755, 35412, 37339]
       paths:
         - schema/wire/model-inheritance.schema.json
         - spec/fixtures/model-inheritance/commands.json
+        - harmony/entry/src/main/ets/models/ManagementModel.ets
+        - harmony/entry/src/main/ets/models/ModelSwitchAllModel.ets
+        - harmony/entry/src/main/ets/components/PhoneAgentSettingsPage.ets
+        - harmony/entry/src/main/ets/components/AssistantModelSheet.ets
+        - harmony/entry/src/ohosTest/ets/test/ModelCatalogSwitchAllE2E.test.ets
         - docs/assistant/model-config.md
   - id: model-switch-all
     title: Switch all models, defaults only, with one Undo
@@ -2081,14 +2138,20 @@ items:
         status: shipped
         note: Settings › Model configuration has a Switch all models page (single-source or balanced-pool mode with 2-3 sources when advertised, model, thinking level, options off by default including tiers_mode under Agent presets in single-source mode, preview, apply) and Undo on its result; a 409 reloads the catalog, and an expired or outdated receipt is said and takes Undo away. Sources say their health and quota, the preview folds out the conversations that will follow with pick source and time, and the cross-agent switch sits under the options.
       harmony:
-        status: n/a
-        note: No Harmony reader uses the model catalog yet.
+        status: gap
+        note: "ModelSwitchAll.ts and PhoneAgentSettingsPage.ets run Switch-All preview, bulk apply, pinned-skip count reporting, and Undo/restore with live Mate 90 Pro verification (#37339, ModelCatalogSwitchAllE2E.test.ets); replaceBalancedTiers UI toggle, follow_defaults_across_agents, and folded per-conversation preview rows remain open."
     exit_bar: A real Postgres run covers a preview, an apply with overrides, scheduled tasks and presets, an Undo, a stale revision and follow_defaults staying off by default.
     evidence:
-      issues: [30020, 29747, 29754]
+      issues: [30020, 29747, 29754, 35412, 37339]
       paths:
         - schema/wire/model-switch-all.schema.json
         - spec/fixtures/model-switch-all/commands.json
+        - harmony/entry/src/main/ets/core/ModelSwitchAll.ts
+        - harmony/entry/src/main/ets/models/ModelSwitchAllModel.ets
+        - harmony/entry/src/main/ets/components/PhoneAgentSettingsPage.ets
+        - harmony/entry/src/main/ets/models/ManagementModel.ets
+        - harmony/entry/src/main/ets/components/AssistantModelSheet.ets
+        - harmony/entry/src/ohosTest/ets/test/ModelCatalogSwitchAllE2E.test.ets
         - docs/assistant/model-config.md
   - id: model-pick-pin
     title: Pin a conversation's model so Switch all models leaves it alone
@@ -2115,14 +2178,22 @@ items:
         status: shipped
         note: "`android/feature/chat/.../ChatModelPill.kt` (pin switch) and `android/feature/settings/.../ModelSwitchAllPage.kt` (direction pins, pinned counts, will-skip line, pinned skips in the preview)."
       harmony:
-        status: n/a
-        note: No Harmony reader uses the model catalog yet.
+        status: gap
+        note: "AssistantModelSwitch.ets holds setPickPinned/canPinCurrentPick and AssistantModelSheet.ets renders a read-only pinned badge with live Mate 90 Pro Switch-All pinned-skip verification (#37339, ModelCatalogSwitchAllE2E.test.ets); interactive conversation pin switch (core/composer.pin-conversation-model), pre-preview will-skip line, and separated pinned_* applied skips remain open."
     exit_bar: A real Postgres run pins a conversation and a lead, previews and applies follow_defaults with both skipped, keeps their picks, undoes, and unpins.
     evidence:
-      issues: [30020]
+      issues: [30020, 35412, 37339]
       paths:
         - schema/wire/model-switch-all.schema.json
         - server/internal/assistant/models/model_pick_pins.go
+        - harmony/entry/src/main/ets/models/ManagementModel.ets
+        - harmony/entry/src/main/ets/models/AssistantModelSwitch.ets
+        - harmony/entry/src/main/ets/components/AssistantModelSheet.ets
+        - harmony/entry/src/main/ets/models/ModelSwitchAllModel.ets
+        - harmony/entry/src/main/ets/components/PhoneAgentSettingsPage.ets
+        - harmony/entry/src/main/ets/core/ModelSwitchAll.ts
+        - harmony/entry/src/ohosTest/ets/test/ModelCatalogSwitchAllE2E.test.ets
+        - harmony/tests/wave61-models-switch-all-quota.test.mjs
         - docs/assistant/model-config.md
   - id: share-first-use-and-one-dialog
     title: First share on a single-owner hub, one Share entry, and the prerequisite-first Share dialog
@@ -2149,11 +2220,11 @@ items:
         status: shipped
         note: "`AgentShareSheet`, `AgentShareModel`, `SharePreviewMarkdown`, `ChatChrome`, `AssistantMenu`, `AgentsScreen`, and Settings › Hub › Sharing links (`SharingSiteSettingsScreen`) (#26554, #31548). Share defaults to the Persona title menu's first item and the `⋯` / More menu (`core/conversation.share` default `more`) unless explicitly pinned in Interface Layout; developer items fold into one Developer submenu."
       harmony:
-        status: experiment
-        note: "One sheet checks links, catalog and sharing address on open. Settings and the sheet offer address setup. Both Persona conversations and Agent sessions default `core/conversation.share` to More (`⋯`) unless explicitly pinned (#30772, #31232). See #26769 for default and private sharing addresses."
+        status: shipped
+        note: "One sheet checks links, catalog, and sharing address on open, and Settings and the sheet offer address setup. The Share action defaults to More in both Persona and Agent chats unless pinned; verified live on Mate 90 Pro (#37862, ShareHubAddressStarterCallE2E.test.ets)."
     exit_bar: Every client opens one Share sheet from the conversation menu that lists missing prerequisites with their fixes, sets the sharing address, shows links with Stop sharing, and previews Markdown losslessly.
     evidence:
-      issues: [26515, 26554, 26555, 26838, 30772, 31232]
+      issues: [26515, 26554, 26555, 26838, 30772, 31232, 31003, 37862]
       paths:
         - server/internal/hub/publicshare/sharing_site.go
         - server/internal/db/owner_subjects.go
@@ -2166,6 +2237,8 @@ items:
         - harmony/entry/src/main/ets/components/AgentSharingSheet.ets
         - harmony/entry/src/main/ets/components/SharingAddress.ets
         - harmony/entry/src/main/ets/core/AgentSharing.ts
+        - harmony/entry/src/ohosTest/ets/test/ShareHubAddressStarterCallE2E.test.ets
+        - harmony/tests/wave88-share-default-hub-direct-call-e2e.test.mjs
         - harmony/tests/share-opening.test.mjs
   - id: share-default-hub-address
     title: Default conversation sharing to the hub's own public address
@@ -2192,11 +2265,11 @@ items:
         status: shipped
         note: "Accepts same-origin HTTP(S) share links, reads `default_origin`/`private_network`/`source`, guides private-network hubs with one-click Use this address and `site_private_address` mapping in `AgentShareSheet`, and presents optional separate sharing address with one-click Use hub address revert in Settings › Hub › Sharing links (#26768)."
       harmony:
-        status: experiment
-        note: "Same-origin links work for both chat types. Share and Settings show the public address, distinguish private networks from an unavailable viewer, and offer an eligible current address or a return to the Hub default (#26769)."
+        status: shipped
+        note: "Share and Settings offer the Hub default or a separate sharing address and distinguish private networks from an unavailable viewer (#26769, #31043). The suite rechecked a private site and created a same-origin link without saving an override. `ohosTest` against live `mock_hub.py` on the API 26 Mate 90 Pro emulator (#37862) passed 1/1 (`VISUAL_PASS`)."
     exit_bar: Every client accepts same-origin share links, shares out of the box when the hub has a public address, treats a separate sharing address as optional, and explains private-network hubs with a one-click fix where available.
     evidence:
-      issues: [26752, 26768, 26769, 26838]
+      issues: [26752, 26768, 26769, 26838, 31043, 37862]
       paths:
         - server/internal/hub/publicshare/sharing_site.go
         - server/internal/hub/publicshare/sharing_http.go
@@ -2212,6 +2285,8 @@ items:
         - harmony/entry/src/main/ets/core/AgentSharing.ts
         - harmony/entry/src/main/ets/components/AgentSharingSheet.ets
         - harmony/entry/src/main/ets/components/SharingAddress.ets
+        - harmony/entry/src/main/ets/pages/Index.ets
+        - harmony/entry/src/ohosTest/ets/test/ShareHubAddressStarterCallE2E.test.ets
         - harmony/tests/share-opening.test.mjs
   - id: question-option-previews
     title: Question option previews from Claude Code's AskUserQuestion
@@ -2356,11 +2431,11 @@ items:
         status: gap
         note: No role row or switch on a meeting-bot recording yet (#28521).
       harmony:
-        status: experiment
-        note: "Recording facts show the meeting bot's role. MeetingAttendance follows room changes, switches while speaking is available, and rolls back refusals (#28522)."
+        status: shipped
+        note: "The recording shows the live bot role and offers a switch when the Hub allows speaking (#28522, #31144, #31174). The suite changed `attendance` from listener to participant, then verified rollback and an error when the Hub refused the reverse switch. `ohosTest` against live `mock_hub.py` on the API 26 Mate 90 Pro emulator (#37919) passed 2/2 (`VISUAL_PASS`)."
     exit_bar: Every client that opens a meeting-bot recording shows Persona's role and offers the switch exactly while the meeting runs and the hub reports `can_speak`.
     evidence:
-      issues: [27480, 28480, 28521, 28522]
+      issues: [27480, 28480, 28521, 28522, 31144, 31174, 37919]
       paths:
         - server/internal/modules/recording/meeting_conversation.go
         - web/src/modules/recording/RecordingConversation.tsx
@@ -2369,6 +2444,8 @@ items:
         - harmony/entry/src/main/ets/models/MeetingAttendance.ets
         - harmony/entry/src/main/ets/components/MeetingAttendanceRow.ets
         - harmony/entry/src/main/ets/components/KnowledgeWorkspacePage.ets
+        - harmony/entry/src/ohosTest/ets/test/MeetingsAutoJoinBotE2E.test.ets
+        - harmony/tests/wave86-meetings-autojoin-bot-switch-e2e.test.mjs
         - harmony/tests/meeting-attendance.test.mjs
   - id: cursor-agent-acp-runtime
     title: First-class Cursor CLI runtime via cursor-agent ACP
@@ -2436,7 +2513,6 @@ items:
     evidence:
       issues: [30002]
       paths:
-        - server/internal/assistant/acceptlanding/guard.go
         - server/internal/assistant/profile.go
         - server/internal/assistant/settings_tool.go
         - server/internal/assistant/settings/catalog.go
@@ -2519,11 +2595,11 @@ items:
         status: gap
         note: "ComposerMentions still needs a separate direction choice and context identity (#29051)."
       harmony:
-        status: experiment
-        note: "Assistant mentions reuse the current directory, preserve separate Agent references and open readable history targets (#29051)."
+        status: shipped
+        note: "Assistant keeps direction context separate from Agent references and opens history targets (#29051, #31098). The suite selected an @mention, checked the context chip and sent the direction reference without changing the recipient, then verified the history echo. `ohosTest` against live `mock_hub.py` on the API 26 Mate 90 Pro emulator (#36764) passed 1/1 (`VISUAL_PASS`)."
     exit_bar: All chat clients can reference another direction with an optional image while keeping the current chat as the recipient.
     evidence:
-      issues: [29051, 29064, 29161]
+      issues: [29051, 29064, 29161, 31098, 36764]
       paths:
         - web/src/views/chat/AssistantComposerPanel.tsx
         - web/src/views/chat/MentionDirections.test.tsx
@@ -2532,6 +2608,10 @@ items:
         - harmony/entry/src/main/ets/core/MentionMenu.ts
         - harmony/entry/src/main/ets/models/MentionMenuModel.ets
         - harmony/entry/src/main/ets/components/MentionReferences.ets
+        - harmony/entry/src/main/ets/components/Conversation.ets
+        - harmony/entry/src/main/ets/components/MentionMenuOverlay.ets
+        - harmony/entry/src/ohosTest/ets/test/ChatQueueSteerE2E.test.ets
+        - harmony/tests/wave83-chat-queue-steer-markdown-e2e.test.mjs
         - harmony/tests/direction-mentions.test.mjs
   - id: assistant-conversation-pins
     title: Pin Assistant chats independently of direction supervision
@@ -2594,10 +2674,10 @@ items:
         note: "NewChatPage has no call button and voice speaks protocol 1 (#31272, #31058)."
       harmony:
         status: experiment
-        note: "Call-first starter dialer starts voice calls from the new-conversation screen and preserves slow handoffs over 20s via StarterCallCoordinator and ConversationVoiceHost (#31273, #34101); awaiting live hub audio acceptance."
+        note: "Call-first starter dialer starts voice calls from the new-conversation screen, preserves slow handoffs over 20s, hardens first-time mic permission reconnect in DeviceFeatures.ets/EntryAbility.ets, and passes Node WS + live Mate 90 Pro start-routing E2E (#37862, ShareHubAddressStarterCallE2E.test.ets); live on-device connected voice audio verification remains open."
     exit_bar: Every client calls from the new-conversation screen and the call connects in a listed conversation, also when its start takes over 20 seconds.
     evidence:
-      issues: [31254, 31271, 31272, 31273]
+      issues: [31254, 31271, 31272, 31273, 34101, 37862]
       paths:
         - server/internal/assistant/start_voice_test.go
         - server/internal/modules/voice/empty_target_test.go
@@ -2608,6 +2688,10 @@ items:
         - docs/assistant/voice.md
         - harmony/entry/src/main/ets/core/StarterCallCoordinator.ts
         - harmony/entry/src/main/ets/components/ConversationVoiceHost.ets
+        - harmony/entry/src/main/ets/models/DeviceFeatures.ets
+        - harmony/entry/src/main/ets/entryability/EntryAbility.ets
+        - harmony/entry/src/ohosTest/ets/test/ShareHubAddressStarterCallE2E.test.ets
+        - harmony/tests/wave88-share-default-hub-direct-call-e2e.test.mjs
   - id: lark-bot-token-source
     title: Lark bot tokens from an extension instead of the App Secret
     priority: P2
@@ -2667,10 +2751,10 @@ items:
         note: "Not started (#33038)."
       harmony:
         status: experiment
-        note: "Generated MeetingsWire.ets from meetings.schema.json with interactive provider-neutral upcoming meetings, join/wait/cancel, single/series booking, skip/cancel, overlap notice, calendar grant, and load-more flows mounted in audited standalone Recordings (KnowledgeWorkspacePage, #33039); gated on hub meetings_join with silent hide on forbidden/meetings_off (server placements module/recording/online-meetings are web-host-only today, so Harmony Labs/placement binding follows once harmony hosts are added, and action=provider_settings renders localized Persona guidance text while Harmony lacks a native provider-settings destination route); 4 locales."
+        note: "Recordings supports one-off and series bookings, joining, skipping and cancellation when `meetings_join` is available (#33039, #35367). The placement is web-only. Harmony hides unavailable meetings and shows guidance rather than a native provider settings page. The suite booked one occurrence, cancelled it and verified the empty list. `ohosTest` against live `mock_hub.py` on the API 26 Mate 90 Pro emulator (#37919) passed 2/2 (`VISUAL_PASS`)."
     exit_bar: Every client offers upcoming meetings, joining now, booking one meeting or a series, and the bookings list against the generic API.
     evidence:
-      issues: [33037, 33038, 33039]
+      issues: [33037, 33038, 33039, 35367, 37919]
       paths:
         - schema/wire/meetings.schema.json
         - server/internal/meetings/bookings.go
@@ -2680,6 +2764,8 @@ items:
         - harmony/entry/src/main/ets/core/MeetingsBooking.ts
         - harmony/entry/src/main/ets/models/MeetingsBookingModel.ets
         - harmony/entry/src/main/ets/components/KnowledgeWorkspacePage.ets
+        - harmony/entry/src/main/ets/components/MeetingsBookingSection.ets
+        - harmony/entry/src/ohosTest/ets/test/MeetingsAutoJoinBotE2E.test.ets
   - id: meetings-auto-join-rules
     title: Owner rules that make the assistant join meetings automatically
     priority: P2
@@ -2704,10 +2790,10 @@ items:
         note: "Not started (#34164)."
       harmony:
         status: experiment
-        note: "Auto-join rules (organizer, title keywords, accepted), exclusions (exclude keywords, skip private, skip unanswered), fail-closed known-kind PUT replacement refusing edits when a newer hub advertises rule kinds unknown to this client (keeping the provider readable with a localized update prompt), rollback on failure, authoritative GET baseline validation, coming-up rule bookings with Skip, silent hide on 403/404/405/410/501 or forbidden/meetings_off across GET and PUT, and 4-locale strings mounted in audited standalone Recordings (KnowledgeWorkspacePage, #34165; server placements module/lark/meeting-auto-join are web-host-only today)."
+        note: "Recordings supports organizer, title and acceptance rules, exclusions and skipping a match (#34165, #35367). The placement is web-only. Harmony hides unavailable rules, disables edits for unknown rule kinds and rolls back failed saves. The suite enabled the organizer rule, checked the PUT payload and read the saved rule back. `ohosTest` against live `mock_hub.py` on the API 26 Mate 90 Pro emulator (#37919) passed 2/2 (`VISUAL_PASS`)."
     exit_bar: Every client sets the rules and skips a match against the generic API.
     evidence:
-      issues: [34154, 34164, 34165]
+      issues: [34154, 34164, 34165, 35367, 37919]
       paths:
         - schema/wire/meetings.schema.json
         - server/internal/meetings/rules.go
@@ -2715,6 +2801,7 @@ items:
         - harmony/entry/src/main/ets/core/MeetingsAutoJoinRules.ts
         - harmony/entry/src/main/ets/models/MeetingsAutoJoinRulesModel.ets
         - harmony/entry/src/main/ets/components/KnowledgeWorkspacePage.ets
+        - harmony/entry/src/ohosTest/ets/test/MeetingsAutoJoinBotE2E.test.ets
   - id: lark-meeting-join
     title: Send the Feishu meeting bot into a meeting the owner picks
     priority: P2
@@ -2739,10 +2826,10 @@ items:
         note: "No Feishu meeting choice yet (#32151)."
       harmony:
         status: experiment
-        note: "Feishu meeting join by number or calendar event with capability gating and state tracking landed in LarkMeetingJoin, LarkMeetingJoinModel, and SettingsPage (#32152, #34056); awaiting live meeting verification."
+        note: "Harmony supports joining by number or calendar event when available (#32152, #34056). The suite joined a simulated Feishu calendar event through the meetings API, checked `joined` and opened the recording. This does not verify a real provider call. `ohosTest` against live `mock_hub.py` on the API 26 Mate 90 Pro emulator (#37919) passed 2/2 (`VISUAL_PASS`)."
     exit_bar: Every client with a Meetings page sends the bot into a picked meeting by number or calendar event, shows each state, and never sends it unasked.
     evidence:
-      issues: [32149, 32151, 32152]
+      issues: [32149, 32151, 32152, 34056, 37919]
       paths:
         - server/internal/modules/lark/meetingbot/meeting_join.go
         - server/internal/extmgr/bots_meeting_join.go
@@ -2753,6 +2840,9 @@ items:
         - docs/protocol/protocol.md
         - harmony/entry/src/main/ets/core/LarkMeetingJoin.ts
         - harmony/entry/src/main/ets/models/LarkMeetingJoinModel.ets
+        - harmony/entry/src/main/ets/components/SettingsPage.ets
+        - harmony/entry/src/main/ets/models/MeetingsBookingModel.ets
+        - harmony/entry/src/ohosTest/ets/test/MeetingsAutoJoinBotE2E.test.ets
 
   - id: live-swarm-board
     title: Read-only Live Swarm Board for Antigravity Swarms
@@ -2778,10 +2868,10 @@ items:
         note: "Native Compose Live Swarm Board sheet, multi-hub GroupTranslation routing, and top-bar entry across :feature:chat and :feature:assistant; en, zh, and ja resources (#34448)."
       harmony:
         status: gap
-        note: "SwarmBoard domain contract, SwarmBoardModel incremental-fetch model (identity/zero-cursor reset & generation fencing), read-only SwarmBoardPanel, and 4-locale strings landed; Conversation/Assistant mount awaits Core UI Governance slot registration."
+        note: "SwarmBoard.ts, SwarmBoardModel.ets, SwarmBoardPanel.ets, and FoldInspectorPanel.ets render and incrementally poll the Live Swarm Board in the wide foldable Pulse inspector with live Mate X7 and Mate 90 Pro fallback E2E (#35713, #37980, FoldableSwarmMatrixE2E.test.ets); compact phone top-bar Swarm entry and jump-to-worker session navigation remain open."
     exit_bar: Every client supporting Coding Agent sessions and Assistant conversations exposes the read-only Live Swarm Board with consistent member states and incremental message sync.
     evidence:
-      issues: [34448]
+      issues: [34448, 35367, 35713, 37980]
       paths:
         - server/internal/proto/swarm.go
         - server/internal/node/agyswarm/swarm.go
@@ -2793,6 +2883,10 @@ items:
         - harmony/entry/src/main/ets/core/SwarmBoard.ts
         - harmony/entry/src/main/ets/models/SwarmBoardModel.ets
         - harmony/entry/src/main/ets/components/SwarmBoardPanel.ets
+        - harmony/entry/src/main/ets/core/SwarmFoldInspector.ts
+        - harmony/entry/src/main/ets/components/FoldInspectorPanel.ets
+        - harmony/entry/src/ohosTest/ets/test/FoldableSwarmMatrixE2E.test.ets
+        - harmony/tests/wave66-swarm-fold-inspector.test.mjs
         - android/feature/chat/src/main/kotlin/persona/feature/chat/SwarmBoardSheet.kt
   - id: long-picture-slices
     title: Long screenshots sent as ordered slices
@@ -2890,14 +2984,55 @@ items:
         status: gap
         note: Only the generated wire type has `ownerConfirmable`; the plan card still shows the row as blocked (#36342).
       harmony:
-        status: gap
-        note: Only the generated wire type has `ownerConfirmable`; the plan card still shows the row as blocked (#36342).
+        status: shipped
+        note: Owners can confirm unverified tasks on the plan card (#36417) or pinned tray (#36437). `ohosTest` against live `mock_hub.py` on the API 26 Mate 90 Pro emulator (#36719) passed 1/1 per mode (`VISUAL_PASS`). Light/EN card confirmation and Dark/ZH tray Confirm → Undo → Confirm → Start sent `confirm_unverified`, verified at `/mock/plan-unverified/starts`. Plain rows showed no confirmation button. The rerun confirmed `perm_all_blocked` wraps without clipping (#37893).
     exit_bar: Every client that shows plan cards offers the confirmation on an `owner_confirmable` row and sends `confirm_unverified`.
     evidence:
-      issues: [36342]
+      issues: [36342, 36417, 36437, 36719, 37893]
       paths:
         - server/internal/assistant/task/permconfirm/owner_confirm.go
         - schema/wire/plan-permissions.schema.json
         - web/src/views/assistant/PlanPermissionPreview.tsx
         - web/src/views/assistant/AssistantPlanCard.tsx
         - apple/Persona/Views/Assistant/Tasks/TaskViews.swift
+        - harmony/entry/src/main/ets/components/AssistantPlanCard.ets
+        - harmony/entry/src/main/ets/components/AssistantCards.ets
+        - harmony/entry/src/main/ets/components/TaskTrayStartActions.ets
+        - harmony/entry/src/ohosTest/ets/test/PlanOwnerConfirmE2E.test.ets
+        - harmony/tests/wave82-plan-owner-confirm-e2e.test.mjs
+        - harmony/tests/wave91-assistant-plan-card-extract.test.mjs
+  - id: queued-model-change
+    title: A model picked while an Agent works waits for its turn
+    priority: P2
+    kind: feature
+    client_changes:
+      - "On a session with `capabilities.model_queue`, keep the model picker open while the Agent works or asks, and send a pick as `{model, effort?, queue: true}`; picking the model it runs sends `{cancel_queued_model: true}`."
+      - "Show `pending_model` (the pick that waits, or its error) until the session's row drops it."
+    impact: A model picked during a reply is no longer refused; it applies once the turn is over.
+    rollout: Gated on `capabilities.model_queue` from the node (Claude Code terminals; Antigravity conversations from #38181 and #38354). Without it a client keeps the picker closed while the Agent works.
+    clients:
+      server:
+        status: shipped
+        note: "The node forwards `model_queue`, `queue` and `cancel_queued_model` for runtime sessions (#38354); the Antigravity runtime keeps the pick for the next turn (#38181, #38360)."
+      web:
+        status: shipped
+        note: "`session-panel.ts` `pickPlan` queues a pick while the Agent works; the pill and the model panel draw `pending_model` (#38280)."
+      ios:
+        status: shipped
+        note: "`SessionModes.queuedPick` queues a model picked while the Agent works (an Antigravity effort as its variant); the mode menus show the pick that waits or failed, with Keep Current Model (#38346)."
+      android:
+        status: gap
+        note: Does not read `capabilities.model_queue` or `pending_model`.
+      harmony:
+        status: gap
+        note: Does not read `capabilities.model_queue` or `pending_model`.
+    exit_bar: Every client sends a model picked while the Agent works as a queued change and shows the pick that waits.
+    evidence:
+      issues: [38181, 38215, 38280, 38346, 38360, 38384]
+      paths:
+        - integrations/antigravity/src/pending-model.ts
+        - server/internal/node/runtimes_events.go
+        - web/src/lib/session-panel.ts
+        - web/src/lib/session-models.ts
+        - apple/Persona/Views/Chat/SessionModes.swift
+        - apple/Persona/App/AppModel+QueuedModel.swift

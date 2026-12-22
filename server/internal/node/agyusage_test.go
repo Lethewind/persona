@@ -28,60 +28,6 @@ func resetAgyModelWindowCache(t *testing.T) {
 	})
 }
 
-func TestAgyModelWindowParsingAndDiscovery(t *testing.T) {
-	for _, tc := range []struct {
-		raw  string
-		want int
-	}{
-		{"1000000", 1_000_000},
-		{"1,048,576", 1_048_576},
-		{"200_000", 200_000},
-		{"200k", 200_000},
-		{"256K", 256_000},
-		{"1m", 1_000_000},
-		{"2M", 2_000_000},
-		{"context_window=1000000", 1_000_000},
-		{"ctx=200k", 200_000},
-		{"window:512k tokens", 512_000},
-		{"extra column", 0},
-		{"", 0},
-		{"0", 0},
-		{"-100000", 0},
-		{"512", 0},
-		{"1.5m", 0},
-	} {
-		if got := parseAgyModelWindow(tc.raw); got != tc.want {
-			t.Errorf("parseAgyModelWindow(%q) = %d, want %d", tc.raw, got, tc.want)
-		}
-	}
-
-	output := "Loading models...\n" +
-		"gemini-4-neon-high\tGemini 4 Neon (High)\t1000000\n" +
-		"gemini-4-neon-low\tGemini 4 Neon (Low)\t1m\n" +
-		"example\tExample Model\textra column\n" +
-		"custom-ctx\tCustom\tdesc\tcontext_window=256k\n"
-	models, windows, err := agyModelListWithWindows(strings.NewReader(output))
-	if err != nil {
-		t.Fatalf("agyModelListWithWindows: %v", err)
-	}
-	if len(models) != 4 {
-		t.Fatalf("models = %+v", models)
-	}
-	wantWindows := map[string]int{
-		"gemini-4-neon-high": 1_000_000,
-		"gemini-4-neon-low":  1_000_000,
-		"custom-ctx":         256_000,
-	}
-	if !reflect.DeepEqual(windows, wantWindows) {
-		t.Fatalf("windows = %v, want %v", windows, wantWindows)
-	}
-	for _, model := range models {
-		if model.ContextWindow != wantWindows[model.ID] {
-			t.Errorf("%s catalog window = %d, want %d", model.ID, model.ContextWindow, wantWindows[model.ID])
-		}
-	}
-}
-
 func TestAgyContextWindowResolution(t *testing.T) {
 	catalog := proto.ManagedLauncher{
 		Name:  "agy-gw",

@@ -388,3 +388,57 @@ describe("a launcher of the other engine", () => {
     expect(pickPlan(runtimeAgy, { provider: "claude", model: "opus" }, rawAgy, engine)).toBeNull();
   });
 });
+
+describe("a model picked while the Agent works (capabilities.model_queue, #38181)", () => {
+  const caps = { read: true, send: true, model: true, model_queue: true };
+  const working = (x: Partial<Session> = {}) => session({ status: "working", state: "working", capabilities: caps, ...x });
+  it("waits for the turn to end: one queued request, and the panel takes picks", () => {
+    expect(pickPlan(working(), { provider: "claude", model: "haiku", effort: "low" }, raw)).toEqual([{ model: "haiku", effort: "low", queue: true }]);
+    expect(sessionPanel(working(), launchers, listOf).state.busy).toBeUndefined();
+    expect(sessionPanel(session({ status: "working", state: "working" }), launchers, listOf).state.busy).toBe(t("composer.busy"));
+  });
+  it("the model it runs drops the one that waits; the one that waits, again, changes nothing", () => {
+    const s = working({ pending_model: { model: "haiku", effort: "low" } });
+    expect(pickPlan(s, { provider: "claude", model: "opus", effort: "high" }, raw)).toEqual([{ cancel_queued_model: true }]);
+    expect(pickPlan(s, { provider: "claude", model: "haiku", effort: "low" }, raw)).toEqual([]);
+  });
+  it("draws the pick that waits with its words, or that it failed", () => {
+    const { state } = sessionPanel(working({ pending_model: { model: "haiku", effort: "low" } }), launchers, listOf);
+    expect(state.pending).toMatchObject({ provider: "claude", model: "haiku", effort: "low" });
+    expect(state.hint).toBe(t("chat-modelpanel.queued_note"));
+    expect(state.note).toBeUndefined();
+    const failed = sessionPanel(working({ pending_model: { model: "haiku", error: "refused" } }), launchers, listOf).state;
+    expect(failed.pending).toBeFalsy();
+    expect(failed.note).toBe(t("chat-modelpanel.queued_failed", { model: "Haiku 5.5", current: "Opus 5.5" }));
+    // an Antigravity variant: the model's name and the effort its id carries, as the pill says them
+    const levels = ["low", "high", "xhigh"];
+    const agyList = { list: { agent: "agy", models: [
+      { id: "gemini-4-neon-high", name: "Gemini 4 Neon (High)", efforts: levels, default_effort: "high", default: true },
+      { id: "gemini-4-neon-xhigh", name: "Gemini 4 Neon (XHigh)", efforts: levels, default_effort: "xhigh" },
+    ] } } as ModelList;
+    const agy = working({ agent: "agy", launcher: "agy", model: "gemini-4-neon-high", pending_model: { model: "gemini-4-neon-xhigh", error: "refused" } });
+    expect(sessionPanel(agy, launchers, (n) => (n === "agy" ? agyList : listOf(n))).state.note)
+      .toBe(t("chat-modelpanel.queued_failed", { model: "Gemini 4 Neon XHigh", current: "Gemini 4 Neon High" }));
+  });
+  it("the pill draws the pick that waits for the turn, not for the next message", () => {
+    expect(pendingView(working({ pending_model: { model: "haiku", effort: "low" } }), listOf)).toMatchObject({ provider: "claude", model: "Haiku 5.5", effort: "low", queued: true });
+    expect(pendingView(working({ pending_model: { model: "haiku", error: "refused" } }), listOf)).toBeNull();
+    // a runtime's own name for its engine, as the running setup's pill has it
+    expect(pendingView(working({ agent_label: "Antigravity", pending_model: { model: "haiku" } }), listOf)).toMatchObject({ engineLabel: "Antigravity", queued: true });
+  });
+  it("drops a launcher switch that waits, then queues the model (#38384)", () => {
+    const s = working({ pending_switch: { launcher: "work", model: "glm-5.3", at: "2026-12-22T00:00:00Z" } });
+    expect(pickPlan(s, { provider: "claude", model: "haiku" }, raw)).toEqual([{ launcher: "claude", from: "claude" }, { model: "haiku", queue: true }]);
+  });
+  it("the model it runs drops a pick that waits or failed, then takes the effort and speed picked with it (#38384)", () => {
+    const tiers = { service_tier: "default", service_tiers: [{ id: "priority", name: "Fast" }] };
+    expect(pickPlan(working({ pending_model: { model: "haiku" }, ...tiers }), { provider: "claude", model: "opus", effort: "low", speed: "fast" }, raw))
+      .toEqual([{ cancel_queued_model: true }, { effort: "low" }, { service_tier: "priority" }]);
+    expect(pickPlan(working({ pending_model: { model: "haiku", error: "refused" } }), { provider: "claude", model: "opus" }, raw)).toEqual([{ cancel_queued_model: true }]);
+    expect(pickPlan(working(), { provider: "claude", model: "opus", effort: "low" }, raw)).toEqual([{ effort: "low" }]);
+    expect(pickPlan(working(), { provider: "claude", model: "opus" }, raw)).toEqual([]);
+  });
+  it("at rest, picks apply at once as before", () => {
+    expect(pickPlan(session({ capabilities: caps }), { provider: "claude", model: "haiku" }, raw)).toEqual([{ model: "haiku" }]);
+  });
+});

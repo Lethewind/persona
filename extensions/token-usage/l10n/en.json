@@ -1,0 +1,8 @@
+{
+  "name": "Token Usage",
+  "description": "Aggregates token usage across all your computers and keeps 400 days of history: totals and period-over-period comparisons for today, 7 days, and 30 days, daily trends, rankings by model, computer, and launcher, filterable details with copyable CSV text, and daily or weekly budgets per model or overall. Alerts once when usage crosses 80% or 100% of a budget, or when a model spikes in the current hour.",
+  "ui": {
+    "token-usage": "Token Usage",
+    "token-usage-card": "Token Usage · Overview"
+  }
+}

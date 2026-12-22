@@ -188,8 +188,14 @@ describe("Assistant Needs you / In progress trays", () => {
     expect(card()?.textContent).toContain(t("assistant-tasks.result_retryable"));
     expect(trays()).toContain(t("assistant-tasks.result_retryable"));
     expect(hasButton(card(), t("assistant-tasks.retry"))).toBe(true);
-    await act(async () => { putTodo({ ...todo, result_report: { id: retry.id, state: "unconfirmed" } }); });
+    const reason = "The reviewing chat needs a different model.";
+    await act(async () => { putTodo({ ...todo, result_report: { ...retry, reason } }); });
+    expect(card()?.textContent).toContain(reason);
+    expect(trays()).toContain(reason);
+    expect(hasButton(card(), t("assistant-tasks.retry"))).toBe(true);
+    await act(async () => { putTodo({ ...todo, result_report: { id: retry.id, state: "unconfirmed", reason } }); });
     expect(card()?.textContent).toContain(t("assistant-tasks.result_unconfirmed"));
+    expect(trays()).not.toContain(reason);
     expect(hasButton(card(), t("assistant-tasks.retry"))).toBe(false);
   });
 

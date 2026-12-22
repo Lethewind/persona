@@ -33,6 +33,9 @@ type launcherInventoryHost struct {
 	mux    *http.ServeMux
 }
 
+// PhysicalDeviceLayer is absent from this lightweight test host.
+func (launcherInventoryHost) PhysicalDeviceLayer() DeviceLayer { return nil }
+
 func newLauncherInventoryHost() *launcherInventoryHost {
 	now := time.Now()
 	return &launcherInventoryHost{

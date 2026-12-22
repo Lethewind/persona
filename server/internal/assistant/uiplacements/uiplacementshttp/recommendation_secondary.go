@@ -80,6 +80,9 @@ func globalSecondaryPageBuckets() []assistantwire.UIPlacementBucket {
 				web("core/schedules.remove-watch", pinned),
 				web("core/schedules.refresh-subscriptions", pinned),
 				web("core/schedules.filter-sources", pinned),
+				// The Automation settings row owning the task-outcomes switch is a new
+				// optional Core entry, hidden until the owner pins it in the layout editor.
+				web("core/schedules.usage-task-outcomes", hidden),
 			},
 		},
 		{
@@ -157,6 +160,16 @@ func globalSecondaryPageBuckets() []assistantwire.UIPlacementBucket {
 			Scope: "global", RegionID: "core/media.online-meetings",
 			Entries: []assistantwire.UIPlacementEntry{
 				web("module/recording/online-meetings", hidden),
+			},
+		},
+		{
+			// Health's starter on the Web (#36574, Settings › Labs › Health conversations and dashboard): its prompts with the
+			// report upload, and Retry when the earlier health chats could not be read. Shown wherever the trial is on, which
+			// is off by default.
+			Scope: "global", RegionID: "core/media.health-starter",
+			Entries: []assistantwire.UIPlacementEntry{
+				web("module/health/starter-prompts", pinned),
+				web("module/health/starter-retry", pinned),
 			},
 		},
 		{

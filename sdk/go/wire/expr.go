@@ -657,7 +657,7 @@ func evalCall(arr []any, model map[string]any, item any, depth int, budget *int)
 	case ExprOpGet:
 		var cur any = model
 		if len(vals) == 1 && vals[0] == "$item" {
-			return item, nil
+			return normalizeExprNumber(item), nil
 		}
 		start := 0
 		if len(vals) > 0 {
@@ -682,23 +682,23 @@ func evalCall(arr []any, model map[string]any, item any, depth int, budget *int)
 					}
 					cur = m[part]
 				}
-			case float64:
-				arrVal, ok := cur.([]any)
-				idx := int(math.Trunc(s))
-				if !ok || idx < 0 || idx >= len(arrVal) {
+			default:
+				idxNum, ok := toNumber(seg)
+				if !ok {
 					return nil, nil
 				}
-				cur = arrVal[idx]
-			default:
-				return nil, nil
+				arrVal, ok := cur.([]any)
+				if !ok {
+					return nil, nil
+				}
+				t := math.Trunc(idxNum)
+				if t < 0 || t >= float64(len(arrVal)) {
+					return nil, nil
+				}
+				cur = arrVal[int(t)]
 			}
 		}
-		if num, ok := cur.(json.Number); ok {
-			if f, err := strconv.ParseFloat(num.String(), 64); err == nil {
-				return finiteOrNil(f), nil
-			}
-		}
-		return cur, nil
+		return normalizeExprNumber(cur), nil
 	case ExprOpLen:
 		if len(vals) < 1 {
 			return float64(0), nil
@@ -721,9 +721,9 @@ func evalCall(arr []any, model map[string]any, item any, depth int, budget *int)
 		if !ok {
 			return nil, nil
 		}
-		idx := int(math.Trunc(idxNum))
-		if list, ok := vals[0].([]any); ok && idx >= 0 && idx < len(list) {
-			return list[idx], nil
+		t := math.Trunc(idxNum)
+		if list, ok := vals[0].([]any); ok && t >= 0 && t < float64(len(list)) {
+			return normalizeExprNumber(list[int(t)]), nil
 		}
 		return nil, nil
 	case ExprOpLookup:
@@ -736,12 +736,7 @@ func evalCall(arr []any, model map[string]any, item any, depth int, budget *int)
 		}
 		if tbl, ok := vals[1].(map[string]any); ok {
 			if v, exists := tbl[key]; exists {
-				if num, ok := v.(json.Number); ok {
-					if f, err := strconv.ParseFloat(num.String(), 64); err == nil {
-						return finiteOrNil(f), nil
-					}
-				}
-				return v, nil
+				return normalizeExprNumber(v), nil
 			}
 			if len(vals) >= 3 {
 				return vals[2], nil
@@ -754,14 +749,26 @@ func evalCall(arr []any, model map[string]any, item any, depth int, budget *int)
 	}
 }
 
+func normalizeExprNumber(v any) any {
+	if num, ok := v.(json.Number); ok {
+		f, ok := toNumber(num)
+		if !ok {
+			return nil
+		}
+		return f
+	}
+	return v
+}
+
 func truthy(v any) bool {
 	switch x := v.(type) {
 	case nil:
 		return false
 	case bool:
 		return x
-	case float64:
-		return x != 0 && !math.IsNaN(x)
+	case float64, int, int64, json.Number:
+		n, ok := toNumber(x)
+		return ok && n != 0
 	case string:
 		return x != ""
 	case []any:

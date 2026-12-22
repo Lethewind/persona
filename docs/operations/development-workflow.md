@@ -53,6 +53,9 @@ People and Agents follow the same steps, each with their own GitHub account. Tem
 <!-- moved-from: CLAUDE.md "Build and verify" -->
 ## Build and verify
 
+- Verification scope: run the checks for what you changed once, and the affected-area entries once at the end; do not
+  re-run passing checks or benchmark unless asked. Hard-to-reproduce bugs and risky migrations are exempt and may be
+  checked as much as needed.
 - Portable CI: `scripts/ci/server.sh`, `scripts/ci/web.sh`, `scripts/ci/android.sh`, `scripts/ci/apple.sh`, `scripts/ci/scripts.sh`;
   runtime/SDK checks: `scripts/ci/runtimes.sh`. Same scripts locally and on hosted runners, no private config or signing secrets.
   Dependencies, optional path filters, coverage and cost: `docs/operations/testing.md` ("Hosted CI"). Manual dispatch defaults to all

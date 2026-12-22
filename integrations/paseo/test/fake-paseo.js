@@ -2,16 +2,20 @@
 // shapes Paseo 0.14 / 0.15 use (packages/protocol messages.ts), and helpers to make things happen in it.
 
 import { createHash, randomUUID } from 'node:crypto'
+import { realpathSync } from 'node:fs'
 import { createServer } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { WsConnection } from '../../runtime-sdk/lib/listen.js'
 
 const GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
+const TMP = realpathSync(tmpdir())
 
 /** An agent snapshot with what the bridge reads; fields override. */
 export function agentSnapshot(fields = {}) {
   const now = new Date().toISOString()
   return {
-    id: randomUUID(), provider: 'claude', cwd: '/tmp', workspaceId: 'wks_1', model: null, thinkingOptionId: null,
+    id: randomUUID(), provider: 'claude', cwd: TMP, workspaceId: 'wks_1', model: null, thinkingOptionId: null,
     effectiveThinkingOptionId: null, createdAt: now, updatedAt: now, lastUserMessageAt: null, status: 'idle', activeTurn: null,
     capabilities: {}, currentModeId: null, availableModes: [], pendingPermissions: [], persistence: null, runtimeInfo: null,
     title: null, labels: {}, archivedAt: null, ...fields,
@@ -30,7 +34,7 @@ export function autoAcceptFeature(value = false) {
  */
 export function workspaceDescriptor(fields = {}) {
   const now = new Date().toISOString()
-  const dir = fields.workspaceDirectory ?? '/tmp'
+  const dir = fields.workspaceDirectory ?? TMP
   const kind = fields.workspaceKind ?? 'local_checkout'
   const git = kind !== 'directory'
   return {
@@ -81,7 +85,7 @@ export async function startFakePaseo(t, o = {}) {
     entries: o.entries ?? [],
     agents: new Map((o.agents ?? []).map((e) => [e.agent.id, { agent: e.agent, project: e.project ?? null }])),
     workspaces: new Map((o.workspaces ?? []).map((d) => [d.id, d])), // id → descriptor (archived ones leave)
-    worktreesRoot: o.worktreesRoot ?? '/tmp/paseo-worktrees', // where workspace.create puts a worktree
+    worktreesRoot: o.worktreesRoot ?? join(TMP, 'paseo-worktrees'), // where workspace.create puts a worktree
     projects: new Set(o.projects ?? []), // project ids with no workspace (a rename finds them)
     renamed: [], // ['workspace' | 'project', id, the title or custom name set]
     archivedWorkspaces: [], // ids archive_workspace_request archived
@@ -220,7 +224,7 @@ export async function startFakePaseo(t, o = {}) {
         }
         const branch = s.action === 'checkout' ? s.refName : (s.branchName ?? s.worktreeSlug ?? 'generated-name')
         const slug = (s.worktreeSlug ?? branch).toLowerCase().replace(/[^a-z0-9]+/g, '-')
-        const dir = `${f.worktreesRoot}/${slug}`
+        const dir = join(f.worktreesRoot, slug)
         const d = workspaceDescriptor({ workspaceDirectory: dir, projectRootPath: s.cwd, workspaceKind: 'worktree', name: branch, worktreeSlug: slug, project: undefined,
           gitRuntime: { currentBranch: branch, isPaseoOwnedWorktree: true, isDirty: false } })
         delete d.project

@@ -351,3 +351,81 @@ func TestCodexAssistantPendingFirstTurnCannotResumeWithoutRollout(t *testing.T) 
 		t.Fatal("unverified cold resume sent native traffic")
 	}
 }
+
+func TestCodexSessionSendPropagatesEffort(t *testing.T) {
+	harness := newCatalogHarness(t, "starting", false)
+	var reply struct {
+		SessionID string `json:"session_id"`
+	}
+	if err := harness.call("assistant.send", map[string]any{
+		"cwd":               harness.cwd,
+		"launcher":          "codex",
+		"effort":            "low",
+		"model_fingerprint": "fp-low",
+		"proc_fingerprint":  "pfp-codex",
+		"text":              "",
+	}, &reply); err != nil || reply.SessionID == "" {
+		t.Fatalf("start codex with low effort: id=%q err=%v", reply.SessionID, err)
+	}
+	id := reply.SessionID
+	harness.persist()
+
+	waitIdle := func() proto.Session {
+		t.Helper()
+		var got proto.Session
+		waitFor(t, func() bool {
+			var list struct {
+				Sessions []proto.Session `json:"sessions"`
+			}
+			if err := harness.call("sessions.list", nil, &list); err != nil {
+				return false
+			}
+			for _, sess := range list.Sessions {
+				if sess.SessionID == id {
+					got = sess
+					return sess.Status == proto.StatusIdle || sess.Status == proto.StatusDone
+				}
+			}
+			return false
+		})
+		return got
+	}
+
+	// Send via session.send with an updated effort and model_fingerprint (the inbox retry/resume path).
+	if err := harness.call("session.send", map[string]any{
+		"session_id":        id,
+		"launcher":          "codex",
+		"effort":            "high",
+		"model_fingerprint": "fp-high",
+		"proc_fingerprint":  "pfp-codex",
+		"text":              "retry with high effort",
+	}, nil); err != nil {
+		t.Fatalf("session.send high effort: %v", err)
+	}
+	sess := waitIdle()
+	var frame struct {
+		Params struct {
+			Effort string `json:"effort"`
+		} `json:"params"`
+	}
+	data, err := os.ReadFile(filepath.Join(harness.trace, "turn-start"))
+	if err != nil || json.Unmarshal(data, &frame) != nil || frame.Params.Effort != "high" {
+		t.Fatalf("session.send did not deliver updated effort=high to turn/start: data=%s err=%v", data, err)
+	}
+	if sess.Effort != "high" {
+		t.Fatalf("session.send did not persist updated effort on session row: got %q, want %q", sess.Effort, "high")
+	}
+
+	// Subsequent bare session.send must keep the persisted effort=high without oscillating.
+	if err := harness.call("session.send", map[string]any{
+		"session_id": id,
+		"text":       "bare followup",
+	}, nil); err != nil {
+		t.Fatalf("bare followup session.send: %v", err)
+	}
+	waitIdle()
+	data, err = os.ReadFile(filepath.Join(harness.trace, "turn-start"))
+	if err != nil || json.Unmarshal(data, &frame) != nil || frame.Params.Effort != "high" {
+		t.Fatalf("bare followup did not retain persisted effort=high: data=%s err=%v", data, err)
+	}
+}

@@ -1,0 +1,12 @@
+#!/usr/bin/env python3
+# The extension's program: the hub starts it and speaks the extension protocol on stdin and stdout.
+# The program is in ../src and uses the standard library only, so it answers the handshake right away.
+import os
+import sys
+
+sys.dont_write_bytecode = True  # the installed package stays as it was unpacked
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src"))
+
+from traelite_persona.main import main  # noqa: E402
+
+main()

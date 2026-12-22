@@ -16,9 +16,7 @@ import (
 
 const (
 	a2aComputerOfflineWaitingReason  = relaypriority.ComputerOfflineWaitingReason
-	a2aNonAssistantOfflineReason     = relaypriority.NonAssistantOfflineReason
 	a2aAssistantStoppedWaitingReason = relaypriority.AssistantStoppedWaitingReason
-	a2aSessionStoppedWaitingReason   = relaypriority.SessionStoppedWaitingReason
 	a2aOwnerTurnWaitingReason        = relaypriority.OwnerTurnWaitingReason
 	a2aWakingWaitingReason           = relaypriority.WakingWaitingReason
 	a2aWakeCoalescedWaitingReason    = relaypriority.WakeCoalescedWaitingReason

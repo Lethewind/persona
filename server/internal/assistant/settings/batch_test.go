@@ -234,7 +234,9 @@ func TestPrepareAndApplyBatchUnitConflictsAndStale(t *testing.T) {
 	state := map[string]string{"a": "v1", "b": "v1"}
 	var applyLog []string
 
+	writeErr := errors.New("write disk full")
 	makeHooks := func(failKey string) BatchHooks {
+		staged := map[string]string{}
 		return NewBatchHooks(
 			nil,
 			nil,
@@ -249,16 +251,24 @@ func TestPrepareAndApplyBatchUnitConflictsAndStale(t *testing.T) {
 					return NewPreparedSettingNoop(key + " is unchanged"), nil
 				}
 				entry := NewBatchCardEntry(key, key, action, key+": "+before+" -> "+next, value, nil, false, ProposalDigest(key, action, before, next))
+				staged[key] = next
 				return NewPreparedSetting(entry, proto.DecisionDirection, false, func(context.Context) (string, error) {
-					if key == failKey {
-						return "", errors.New("write disk full")
-					}
-					state[key] = next
-					applyLog = append(applyLog, key+"="+next)
-					return key + " updated", nil
+					t.Fatal("batch invoked a single-item writer")
+					return "", nil
 				}), nil
 			},
-		)
+		).WithAtomicCommit(func(context.Context, map[string]bool) (BatchCommit, error) {
+			return func(context.Context) (map[string]string, error) {
+				if _, fail := staged[failKey]; fail {
+					return nil, writeErr
+				}
+				maps.Copy(state, staged)
+				for _, key := range slices.Sorted(maps.Keys(staged)) {
+					applyLog = append(applyLog, key+"="+staged[key])
+				}
+				return staged, nil
+			}, nil
+		})
 	}
 
 	// Coupled alias conflict rejected.
@@ -299,13 +309,13 @@ func TestPrepareAndApplyBatchUnitConflictsAndStale(t *testing.T) {
 		t.Fatalf("stale batch applied partial state: log=%v state=%v", applyLog, state)
 	}
 
-	// Restore "b" and verify partial mid-write failure reports stopping position cleanly.
+	// A failed commit leaves both values and the write log unchanged.
 	state["b"] = "v1"
-	if _, err := ApplyBatch(ctx, req, i18n.En, makeHooks("b"), plan, plan.Summary(), plan.Digest()); err == nil || !strings.Contains(err.Error(), "applied 1 of 2 changes before b failed") {
-		t.Fatalf("expected explicit partial failure error, got %v", err)
+	if _, err := ApplyBatch(ctx, req, i18n.En, makeHooks("b"), plan, plan.Summary(), plan.Digest()); !errors.Is(err, writeErr) {
+		t.Fatalf("expected commit failure, got %v", err)
 	}
-	if !slices.Equal(applyLog, []string{"a=v2"}) {
-		t.Fatalf("unexpected applyLog = %v", applyLog)
+	if len(applyLog) != 0 || state["a"] != "v1" || state["b"] != "v1" {
+		t.Fatalf("failed commit changed state: log=%v state=%v", applyLog, state)
 	}
 
 	// Durable execution (prepared == nil) re-prepares from scratch, verifies summary+digest, and applies all items.

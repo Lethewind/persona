@@ -174,7 +174,7 @@ func TestAcceptanceStatusErrorIsNotNoCard(t *testing.T) {
 		s, f, posts, id := cardlessService(t, botNotSetUp)
 		f.answerApp(AppFeishu, FeishuStatusGet, func(json.RawMessage) (any, error) { return nil, errors.New("manager away") })
 		s.larkModule().ForgetStatus()
-		s.askAcceptance(onlyTodo(s), "box", "s1", deployedReply)
+		s.askAcceptance(context.Background(), onlyTodo(s), "box", "s1", deployedReply)
 		waiting(t, s, id, posts)
 		f.answerApp(AppFeishu, FeishuStatusGet, func(json.RawMessage) (any, error) { return botReady, nil })
 		s.larkModule().ForgetStatus()

@@ -5512,37 +5512,50 @@ test('desktop close R9 hardening: F1-F6, Carbon S1a P1-1/P2-1, and N4 A->B->A se
   profiles[dirB].steps = [doneSteps(3)[0], doneSteps(3)[1], waitCmd(2, 'echo f3')]
   const askBeforeF3 = node.asked.length
   await runtime.listNow()
-  await waitUntil('F3 card', () => node.asked.length > askBeforeF3)
-  const f3Card = node.asked.at(-1)
-  const cancelsBeforeF3 = calls.filter(c => c.method === 'CancelCascadeInvocation').length
-  // 7a. Running transition during 2nd step fetch (when both summaries omit waitingSteps):
-  let stepFetches = 0
-  onCall = async (_h, m) => {
-    if (m === 'GetCascadeTrajectorySteps') {
-      stepFetches++
-      if (stepFetches === 2) { profiles[dirB].convState = 'RUN_STATE_RUNNING'; profiles[dirB].trajStatus = 'CASCADE_RUN_STATUS_RUNNING' }
-    }
+  // Resolving the previous card schedules a background list. Its step
+  // and trajectory reads must not count as the close request's own pair.
+  // Hold only background inventory calls while exercising the close paths.
+  let releasePoll
+  const heldPoll = new Promise(resolve => { releasePoll = resolve })
+  onConv = async (_h, method) => {
+    if (method === 'ListConversations') await heldPoll
   }
-  await assert.rejects(node.peer.call('session.close', { session_id: sessionId, force: true, expected_rev: 3, interaction_id: f3Card.id }), err => err?.code === 'agent_busy')
-  assert.equal(stepFetches, 2)
-  onCall = null
-  profiles[dirB].convState = 'RUN_STATE_IDLE'; profiles[dirB].trajStatus = 'CASCADE_RUN_STATUS_WAITING_FOR_USER'
-  // 7b. Sparse 1-step page returning only index 2 out of stepCount 3:
-  profiles[dirB].steps = [waitCmd(2, 'echo f3')]
-  await assert.rejects(node.peer.call('session.close', { session_id: sessionId, force: true, expected_rev: 3, interaction_id: f3Card.id }), err => err?.code === 'agent_busy')
-  profiles[dirB].steps = [doneSteps(3)[0], doneSteps(3)[1], waitCmd(2, 'echo f3')]
-  // 7c. Extra first-summary wait disappearing before second summary:
-  let trajReads = 0
-  onCall = async (_h, m) => {
-    if (m === 'GetAllCascadeTrajectories') {
-      trajReads++
-      const ws = trajReads === 1 ? [waitCmd(1, 'echo extra'), waitCmd(2, 'echo f3')] : [waitCmd(2, 'echo f3')]
-      return { trajectorySummaries: { [id]: { trajectoryId: 'traj-r9', stepCount: 3, lastModifiedTime: nowIso, createdTime: nowIso, status: 'CASCADE_RUN_STATUS_WAITING_FOR_USER', waitingSteps: ws } } }
+  try {
+    await waitUntil('F3 card', () => node.asked.length > askBeforeF3)
+    const f3Card = node.asked.at(-1)
+    const cancelsBeforeF3 = calls.filter(c => c.method === 'CancelCascadeInvocation').length
+    // 7a. Running transition during 2nd step fetch (when both summaries omit waitingSteps):
+    let stepFetches = 0
+    onCall = async (_h, m) => {
+      if (m === 'GetCascadeTrajectorySteps') {
+        stepFetches++
+        if (stepFetches === 2) { profiles[dirB].convState = 'RUN_STATE_RUNNING'; profiles[dirB].trajStatus = 'CASCADE_RUN_STATUS_RUNNING' }
+      }
     }
+    await assert.rejects(node.peer.call('session.close', { session_id: sessionId, force: true, expected_rev: 3, interaction_id: f3Card.id }), err => err?.code === 'agent_busy')
+    assert.equal(stepFetches, 2)
+    onCall = null
+    profiles[dirB].convState = 'RUN_STATE_IDLE'; profiles[dirB].trajStatus = 'CASCADE_RUN_STATUS_WAITING_FOR_USER'
+    // 7b. Sparse 1-step page returning only index 2 out of stepCount 3:
+    profiles[dirB].steps = [waitCmd(2, 'echo f3')]
+    await assert.rejects(node.peer.call('session.close', { session_id: sessionId, force: true, expected_rev: 3, interaction_id: f3Card.id }), err => err?.code === 'agent_busy')
+    profiles[dirB].steps = [doneSteps(3)[0], doneSteps(3)[1], waitCmd(2, 'echo f3')]
+    // 7c. Extra first-summary wait disappearing before second summary:
+    let trajReads = 0
+    onCall = async (_h, m) => {
+      if (m === 'GetAllCascadeTrajectories') {
+        trajReads++
+        const ws = trajReads === 1 ? [waitCmd(1, 'echo extra'), waitCmd(2, 'echo f3')] : [waitCmd(2, 'echo f3')]
+        return { trajectorySummaries: { [id]: { trajectoryId: 'traj-r9', stepCount: 3, lastModifiedTime: nowIso, createdTime: nowIso, status: 'CASCADE_RUN_STATUS_WAITING_FOR_USER', waitingSteps: ws } } }
+      }
+    }
+    await assert.rejects(node.peer.call('session.close', { session_id: sessionId, force: true, expected_rev: 3, interaction_id: f3Card.id }), err => err?.code === 'agent_busy')
+    onCall = null
+    assert.equal(calls.filter(c => c.method === 'CancelCascadeInvocation').length, cancelsBeforeF3)
+  } finally {
+    onCall = onConv = null
+    releasePoll()
   }
-  await assert.rejects(node.peer.call('session.close', { session_id: sessionId, force: true, expected_rev: 3, interaction_id: f3Card.id }), err => err?.code === 'agent_busy')
-  onCall = null
-  assert.equal(calls.filter(c => c.method === 'CancelCascadeInvocation').length, cancelsBeforeF3)
 
   // 8. Astra F4 + Carbon S1a P2-1: Malformed indices, unknown/unspecified/padded statuses, and zero/omitted count unindexed waits rejected by idle_retire.
   const badF4Cases = [
@@ -6192,7 +6205,7 @@ test('desktop close R12 hardening: cancelGen across settled interrupt, early pre
   t.after(() => { rmSync(dirA, { recursive: true, force: true }); rmSync(dirB, { recursive: true, force: true }) })
   const id = '22222222-3333-4444-8555-666666666677'
   const sessionId = 'desktop-agy-' + id
-  const nowIso = new Date().toISOString()
+  let nowIso = new Date().toISOString()
   const doneSteps = n => Array.from({ length: n }, (_, i) => ({ stepIndex: i, step: { status: 'CORTEX_STEP_STATUS_DONE' } }))
   const waitCmd = (idx, cmd) => ({ stepIndex: idx, step: { status: 'CORTEX_STEP_STATUS_WAITING', requestedInteraction: { runCommand: {} }, runCommand: { commandLine: cmd } } })
   const writeTx = (dir, lines) => {
@@ -6361,8 +6374,18 @@ test('desktop close R12 hardening: cancelGen across settled interrupt, early pre
   // fromLocal (transcript-derived) card MUST also pass final GetConversation lifecycle validation!
   {
     for (const convMode of ['archived', 'not_found', 'wrong_id']) {
-      let resolveCard
-      resolveNext = card => new Promise(r => { if (JSON.stringify(card).includes(`local-${convMode}`)) resolveCard = r })
+      // Resolving the previous interaction schedules a list refresh. Only
+      // answer the live card for this native revision and this exact command.
+      nowIso = new Date(Date.parse(nowIso) + 1000).toISOString()
+      const replies = new Map()
+      resolveNext = card => new Promise(resolve => {
+        if (card.tool_input?.command === `echo local-${convMode}`) replies.set(card.id, resolve)
+      })
+      const currentReply = () => {
+        const card = node.asked.findLast(c => replies.has(c.id) &&
+          !node.events.some(e => e.event === 'interaction.cancel' && e.params?.id === c.id))
+        return card && replies.get(card.id)
+      }
       writeTx(dirA, [
         { step_index: 0, type: 'CORTEX_STEP_TYPE_USER_INPUT', status: 'CORTEX_STEP_STATUS_DONE', userInput: { items: [{ text: 'hi' }] } },
         { step_index: 1, status: 'CORTEX_STEP_STATUS_WAITING', requestedInteraction: { runCommand: {} }, runCommand: { commandLine: `echo local-${convMode}` } },
@@ -6373,7 +6396,11 @@ test('desktop close R12 hardening: cancelGen across settled interrupt, early pre
       profiles[dirA].summaryWaits = null
       profiles[dirA].steps = []
       await runtime.listNow()
-      await waitUntil(`fromLocal card for ${convMode}`, () => typeof resolveCard === 'function')
+      await waitUntil(`fromLocal card for ${convMode}`, () => currentReply() &&
+        node.last('runtime.sessions')?.sessions.some(s => s.session_id === sessionId &&
+          s.status === 'blocked' && s.updated_at === nowIso))
+      const resolveCard = currentReply()
+      assert.ok(resolveCard)
       const hBefore = calls.filter(c => c.method === 'HandleCascadeUserInteraction').length
       let convHit = 0
       onConvCall = async (_h, m) => {
@@ -7008,20 +7035,25 @@ test('desktop close R14 hardening: evidence ledger across hub_away/mixed-summary
     st.trajId = 'r14-empty-tail-preserve'
     st.trajStatus = 'CASCADE_RUN_STATUS_WAITING_FOR_USER'
     st.stepCount = 25
+    st.updated = new Date(Date.parse(st.updated) + 1000).toISOString()
     st.summaryWaits = null
     st.steps = s25
     nextAskHandler = () => new Promise(() => {})
     const askBefore = node.asked.length
+    // A refresh already reading the prior trajectory can deliver an old
+    // pair before the replacement pair. Capture distinct, still-live cards
+    // for this revision before injecting any truncated native pages.
+    const cancels = id => node.events.filter(e => e.event === 'interaction.cancel' && e.params?.id === id).length
+    const current = index => node.asked.slice(askBefore).findLast(c =>
+      c.tool_input?.command === `echo r14-keep-${index}` && !cancels(c.id))
     await runtime.listNow()
-    await waitUntil('cards 2 and 24 emitted', () => {
-      const slice = node.asked.slice(askBefore).map(c => JSON.stringify(c))
-      return slice.some(s => s.includes('r14-keep-2')) && slice.some(s => s.includes('r14-keep-24'))
-    })
-    const card2 = node.asked.slice(askBefore).find(c => JSON.stringify(c).includes('r14-keep-2'))
-    const card24 = node.asked.slice(askBefore).find(c => JSON.stringify(c).includes('r14-keep-24'))
-    const cancels2 = () => node.events.filter(e => e.event === 'interaction.cancel' && e.params?.id === card2.id).length
-    const cancels24 = () => node.events.filter(e => e.event === 'interaction.cancel' && e.params?.id === card24.id).length
-    const base2 = cancels2(), base24 = cancels24()
+    await waitUntil('cards 2 and 24 emitted for the new revision', () =>
+      node.last('runtime.sessions')?.sessions.some(s => s.session_id === sessionId &&
+        s.status === 'blocked' && s.updated_at === st.updated) && current(2) && current(24))
+    await runtime.listNow()
+    const card2 = current(2), card24 = current(24)
+    assert.ok(card2 && card24)
+    assert.notEqual(card2.id, card24.id)
 
     const cases = [
       ['empty_tail_repeated_0_1', off => (off === 9 ? { steps: [] } : { steps: s25.slice(0, 2) })],
@@ -7034,8 +7066,8 @@ test('desktop close R14 hardening: evidence ledger across hub_away/mixed-summary
         if (m === 'GetCascadeTrajectorySteps') return handler(Number(b?.stepOffset) || 0)
       }
       await runtime.listNow()
-      assert.equal(cancels2(), base2, `${name}: must NOT cancel live card 2`)
-      assert.equal(cancels24(), base24, `${name}: must NOT cancel live card 24`)
+      assert.equal(cancels(card2.id), 0, `${name}: must NOT cancel live card 2`)
+      assert.equal(cancels(card24.id), 0, `${name}: must NOT cancel live card 24`)
       const row = (node.last('runtime.sessions')?.sessions || []).find(s => s.session_id === sessionId)
       assert.equal(row?.status, 'blocked', `${name}: session must stay blocked while live cards survive`)
     }
@@ -7785,7 +7817,9 @@ test('desktop close R16 hardening: close-only evidence, reverse confirmAskLive r
         cardHistory.slice(n0).some(c => JSON.stringify(c).includes(cmd)) &&
         (node.last('runtime.sessions')?.sessions || []).some(s => s.session_id === sid1 && s.status === 'blocked' && s.updated_at === stA.updated))
       await runtime.listNow()
-      const cardId = cardHistory.slice(n0).find(c => JSON.stringify(c).includes(cmd)).id
+      // A list refresh can withdraw and reissue the same question. Force
+      // close must confirm the current card, not an earlier id for the command.
+      const cardId = cardHistory.slice(n0).findLast(c => JSON.stringify(c).includes(cmd)).id
       let getConvN = 0, entered, release
       const ready = new Promise(r => { entered = r })
       const gate = new Promise(r => { release = r })

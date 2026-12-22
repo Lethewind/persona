@@ -1,3 +1,5 @@
+//go:build !node_shard || node_codex
+
 package node
 
 import (
@@ -7,20 +9,6 @@ import (
 	"strings"
 	"testing"
 )
-
-const sampleCodexConfig = `# my codex
-model = "gpt-old"   # the default one
-model_reasoning_effort = 'high'
-hide_agent_reasoning = false
-notify = ["a", "b"]
-
-[model_providers.example]
-name = "example"
-model = "not-top-level"
-
-[projects."/home/me/code"]
-trust_level = "trusted"
-`
 
 // Only top-level strings and bools are read; a key of the same name inside a table is not the setting.
 // Setting replaces the line in place, adding goes before the first table, removing drops the line; everything else

@@ -11,8 +11,6 @@ import (
 	"github.com/nwverse/persona/server/internal/approval"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/compat"
-	"github.com/nwverse/persona/server/internal/identity"
-	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -66,13 +64,11 @@ func (h *Hub) retainPreparedSetting(manager string, ix proto.Interaction, apply 
 	return nil
 }
 
-var hubAuthURLRe = lazyre.New(`https?://\S+`)
-
 // preparedSettingAutonomousEligible performs the hub's independent secondary security validation
 // for retained prepared approvals. Even if a manager sends Autonomous=true, the hub refuses any
-// physical secret/form, elicitation, Private card, OwnerProposal, DecisionInPerson, privacy-space
-// boundary, protected secret/auth tool, OAuth/login link, sensitive setting key, or attempt to
-// self-escalate assistant.orchestration_policy to autonomous.
+// physical secret/form, elicitation, Private card, OwnerProposal, DecisionInPerson, protected
+// secret/auth tool, OAuth/login link, sensitive setting key, cross-space borrow toggle, or attempt
+// to self-escalate assistant.orchestration_policy to autonomous.
 func preparedSettingAutonomousEligible(ix proto.Interaction) bool {
 	if ix.Kind != "" && ix.Kind != proto.IxPermission {
 		return false
@@ -81,9 +77,6 @@ func preparedSettingAutonomousEligible(ix proto.Interaction) bool {
 		return false
 	}
 	if ix.DecisionClass == proto.DecisionInPerson {
-		return false
-	}
-	if ix.Cwd != "" && identity.InSpace(ix.Cwd) {
 		return false
 	}
 	tool := strings.TrimSpace(ix.ToolName)
@@ -95,7 +88,7 @@ func preparedSettingAutonomousEligible(ix proto.Interaction) bool {
 		"secret_store", "personal_unlock", "auth_relay", "ask_user", "ui_confirm", "urgent_call":
 		return false
 	}
-	if hubInteractionHasAuthLink(ix) || hubToolInputHasProtectedOwnerAction(ix.ToolInput) {
+	if proto.HasStructuredAuthChallenge(ix) || hubToolInputHasProtectedOwnerAction(ix.ToolInput) {
 		return false
 	}
 	if tool == "persona_settings" {
@@ -104,65 +97,15 @@ func preparedSettingAutonomousEligible(ix proto.Interaction) bool {
 	return true
 }
 
-func hubInteractionHasAuthLink(ix proto.Interaction) bool {
-	parts := []string{ix.Summary, ix.Reason}
-	for _, q := range ix.Questions {
-		parts = append(parts, q.Header, q.Question)
-		for _, o := range q.Options {
-			parts = append(parts, o.Label, o.Description)
-		}
-	}
-	if ix.Dialog != nil {
-		parts = append(parts, ix.Dialog.Question, ix.Dialog.Detail, ix.Dialog.Description, ix.Dialog.Command)
-		for _, o := range ix.Dialog.Options {
-			parts = append(parts, o.Label)
-		}
-	}
-	if len(ix.ToolInput) > 0 {
-		parts = append(parts, string(ix.ToolInput))
-	}
-	joined := strings.Join(parts, "\n")
-	urls := hubAuthURLRe.FindAllString(joined, -1)
-	if len(urls) == 0 {
-		return false
-	}
-	for _, u := range urls {
-		lu := strings.ToLower(u)
-		for _, marker := range []string{
-			"/auth/", "oauth", "/authorize", "auth-state=",
-			"verification_uri", "device_code", "user_code", "/sso/", "sso.",
-			"/login", "/signin", "passport.", "/authen/",
-		} {
-			if strings.Contains(lu, marker) {
-				return true
-			}
-		}
-	}
-	lower := strings.ToLower(joined)
-	for _, hint := range []string{"授权链接", "完成授权", "浏览器打开", "扫码登录", "open in browser", "complete authorization", "sign in"} { // i18n-ignore: matched against external auth prompt
-		if strings.Contains(lower, hint) {
-			return true
-		}
-	}
-	return false
-}
-
 func hubToolInputHasProtectedOwnerAction(raw json.RawMessage) bool {
-	if len(raw) == 0 {
-		return false
-	}
-	var payload struct {
+	var p struct {
 		OwnerAction string `json:"owner_action"`
 	}
-	if json.Unmarshal(raw, &payload) != nil {
+	if len(raw) == 0 || json.Unmarshal(raw, &p) != nil {
 		return false
 	}
-	switch strings.TrimSpace(payload.OwnerAction) {
-	case "personal_unlock", "login", "second_factor":
-		return true
-	default:
-		return false
-	}
+	a := strings.TrimSpace(p.OwnerAction)
+	return a == "personal_unlock" || a == "login" || a == "second_factor"
 }
 
 type hubSettingPayload struct {
@@ -186,18 +129,24 @@ func hubPersonaSettingsAutonomousEligible(raw json.RawMessage) bool {
 		if it.Redacted || hubSensitiveSettingKey(it.Key) {
 			return false
 		}
-		if strings.TrimSpace(it.Key) == "assistant.orchestration_policy" {
+		key := strings.TrimSpace(it.Key)
+		switch strings.ToLower(key) {
+		case "assistant.cross_space_borrow_enabled", "assistant.cross_space_borrow",
+			"execution.discovered_opt_in", "assistant.park_watch_auto_approve":
+			return false
+		case "assistant.orchestration_policy":
 			var next string
-			if len(it.Value) > 0 && json.Unmarshal(it.Value, &next) == nil && strings.TrimSpace(next) == "autonomous" {
-				return false
-			}
-			if strings.TrimSpace(it.After) == "autonomous" {
+			if (len(it.Value) > 0 && json.Unmarshal(it.Value, &next) == nil && strings.EqualFold(strings.TrimSpace(next), "autonomous")) ||
+				strings.EqualFold(strings.TrimSpace(it.After), "autonomous") {
 				return false
 			}
 		}
 		return true
 	}
-	if payload.Action == "batch" && len(payload.Changes) > 0 {
+	if strings.EqualFold(strings.TrimSpace(payload.Action), "batch") || len(payload.Changes) > 0 {
+		if payload.Redacted || len(payload.Changes) == 0 {
+			return false
+		}
 		for _, ch := range payload.Changes {
 			if !check(ch) {
 				return false
@@ -218,6 +167,11 @@ func hubSensitiveSettingKey(key string) bool {
 		return false
 	case "mail.accounts":
 		return true
+	}
+	if lower := strings.ToLower(key); strings.HasPrefix(lower, "direction.") &&
+		((strings.HasSuffix(lower, ".prompt") && len(lower) > len("direction..prompt")) ||
+			(strings.HasSuffix(lower, ".auto_review_policy") && len(lower) > len("direction..auto_review_policy"))) {
+		return false
 	}
 	if proto.SecretKey(key) {
 		return true

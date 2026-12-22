@@ -286,6 +286,11 @@ func parseAssistantOpen(target string) (*url.URL, error) {
 		return u, nil
 	case "file":
 		if len(parts) == 2 && !strings.Contains(decoded[0], "/") && path.IsAbs(decoded[1]) {
+			for seg := range strings.SplitSeq(decoded[1], "/") {
+				if seg == "." || seg == ".." {
+					return nil, errors.New("open: paths cannot traverse directories")
+				}
+			}
 			return u, nil
 		}
 	}

@@ -1211,6 +1211,13 @@ export function useTranscript(mid: string, sid: string, opts: {
           noteLiveEnd("reply item");
           return true;
         }
+        // Intermediate narration persisted in this batch (often alongside follow-up tool calls) is already in
+        // the transcript; clear the matching live preview so expanding the work summary never duplicates it.
+        if (batch.some((i) => isAssistantAnswer(i) && !i.codex_heartbeat_quiet && !unlandedLive(liveRaw.current, [i]))) {
+          forgetLive();
+          noteLiveEnd("reply item");
+          return true;
+        }
         return updated;
       }
       const want = unlandedLive(liveRaw.current, latest);

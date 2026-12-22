@@ -774,6 +774,7 @@ func (n *Node) runtimeHandle(ctx context.Context, h *runtimeConn, method string,
 			res, err := n.resumeInEngine(ctx, h, p.SessionID, argv, params)
 			return res, err, true
 		}
+		orch := p.Orchestrator.Normalized()
 		var opts sendOpts
 		_ = json.Unmarshal(params, &opts)
 		var retry *echoRecord
@@ -808,6 +809,17 @@ func (n *Node) runtimeHandle(ctx context.Context, h *runtimeConn, method string,
 				if h.closeGenOf(p.SessionID) != sendCloseGen {
 					return refusal("cancelled", "session was closed before send", nil)
 				}
+				if orch != nil {
+					if h.agent() != agyAgent {
+						return refusal("unsupported", errRuntimeUnsupported(label, "Orchestrator").Error(), nil)
+					}
+					if err := runtimeextras.ValidateRuntimeOrchestratorModel(p.Model, orch, refusal); err != nil {
+						return err
+					}
+					if p.Model != "" && !caps.Model {
+						return refusal(proto.CodeOrchestratorOverrideUnsupported, "This runtime cannot select the requested Orchestrator model", map[string]any{"retryable": false})
+					}
+				}
 				if err := n.a2aSendReady(ctx, p.SessionID); err != nil {
 					return err
 				}
@@ -824,6 +836,9 @@ func (n *Node) runtimeHandle(ctx context.Context, h *runtimeConn, method string,
 				input, err := runtimeextras.BuildRuntimeSendBase(p.SessionID, p.Text, p.Model, p.PermissionMode, p.Images, opts.ClientMsgID, syntheticSegment, h.agent() == agyAgent, caps.Model, enforceRO, n.runtimeAssistant(p.SessionID), rowPerm, savedMode, func() error { return runtimeModesUnsupported(ctx) })
 				if err != nil {
 					return err
+				}
+				if orch != nil {
+					input["orchestrator"] = orch
 				}
 				launcher := ""
 				if n.state != nil {
@@ -874,7 +889,7 @@ func (n *Node) runtimeHandle(ctx context.Context, h *runtimeConn, method string,
 				finishAgy := n.runtimes.agyWorkBegin(h, method, p.SessionID)
 				out, err := call(method, input)
 				finishAgy(err, false)
-				if err = runtimeextras.NormalizeAgyAuthError(h.agent() == agyAgent, err, runtimeextras.PickLauncher(n.ownLauncher(p.SessionID))); err != nil {
+				if err = runtimeextras.NormalizeAgyPreExecError(h.agent() == agyAgent, err, runtimeextras.PickLauncher(n.ownLauncher(p.SessionID))); err != nil {
 					n.logRuntimeSendErr(h, method, p.SessionID, err)
 				}
 				said = out
@@ -1080,6 +1095,9 @@ func (n *Node) runtimeHandle(ctx context.Context, h *runtimeConn, method string,
 			sendModel, sendEffort = n.agyRuntimeModelEffort(st.Launcher, sendModel, sendEffort)
 		}
 		modeParams := map[string]any{"session_id": p.SessionID, "permission_mode": sendMode, "effort": sendEffort, "model": sendModel}
+		if runtimeextras.CancelsQueuedModel(params) {
+			modeParams["cancel_queued_model"] = true
+		}
 		if orch := p.Orchestrator.Normalized(); orch != nil {
 			modeParams["orchestrator"] = orch
 		}

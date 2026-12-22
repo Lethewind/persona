@@ -1,0 +1,35 @@
+{
+  "name": "Home Assistant",
+  "description": "Connect your own Home Assistant: a Home page gives an overview of active devices, room temperature and humidity, outdoor weather and alerts, plus one-tap custom scenes and direct controls for lights, fans, AC and curtains with brightness, speed, temperature and position. Browse rooms, devices, history, automations and scripts; ask the assistant for status, energy and camera views or to run and edit automations, always confirmed on your phone (locks, alarms, automation changes and speaker announcements always ask). Proactive alerts cover open doors, leaks, offline devices and humidity spikes.",
+  "ui": {
+    "home": "Home"
+  },
+  "configuration": {
+    "url": {
+      "title": "Home Assistant address",
+      "description": "An address this hub can reach, such as http://homeassistant.example:8123 or http://<LAN address>:8123"
+    },
+    "insecure_tls": {
+      "title": "Skip certificate checks",
+      "description": "Turn on when the address is https with a self-signed certificate"
+    },
+    "writable_domains": {
+      "title": "Controllable types",
+      "description": "Entity types (domains) that may be controlled. Leave empty for the common devices: lights, switches, fans, covers, climate, players, vacuums, scenes, scripts, locks, alarm panels and so on. Types that act on the whole system or run commands, such as homeassistant and shell_command, are never included unless you list them"
+    },
+    "hidden_areas": {
+      "title": "Hidden areas",
+      "description": "Area names or ids. Neither the page nor the assistant sees anything in them"
+    },
+    "watches": {
+      "title": "Alert rules",
+      "description": "One per line: target condition [for=duration] [do=notify|assistant|both] [level=time-sensitive] [cooldown=30m] [name=name] [message=note]. The target is an entity id (may contain *) or type@area; the condition is =state, >number, <number or offline. For example: binary_sensor.front_door =on for=1m; sensor.bathroom_humidity >75 for=10m do=assistant message=turn on the fan; switch.* offline"
+    }
+  },
+  "secrets": {
+    "token": {
+      "title": "Long-lived access token",
+      "description": "Create one in Home Assistant under your profile › Security › Long-lived access tokens. Use an administrator account to see devices by area"
+    }
+  }
+}

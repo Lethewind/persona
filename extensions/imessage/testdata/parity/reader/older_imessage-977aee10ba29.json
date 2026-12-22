@@ -1,0 +1,57 @@
+{
+  "method": "connector.older",
+  "params": {
+    "chat": "imessage-977aee10ba29",
+    "id": "imessage",
+    "limit": 200
+  },
+  "mac": true,
+  "result": {
+    "chat": {
+      "id": "imessage-977aee10ba29",
+      "name": "12345",
+      "members": [
+        {
+          "handle": "12345"
+        }
+      ],
+      "services": [
+        "SMS"
+      ],
+      "last": "2026-10-30T03:01:00Z"
+    },
+    "messages": [
+      {
+        "id": "20",
+        "at": "2017-01-01T00:00:00Z",
+        "kind": "message",
+        "sender": {
+          "handle": "12345"
+        },
+        "text": "示例：旧系统的消息",
+        "service": "SMS"
+      },
+      {
+        "id": "21",
+        "at": "2026-10-30T03:00:00Z",
+        "kind": "message",
+        "sender": {
+          "handle": "12345"
+        },
+        "service": "SMS",
+        "undecoded": true
+      },
+      {
+        "id": "22",
+        "at": "2026-10-30T03:01:00Z",
+        "kind": "message",
+        "sender": {
+          "handle": "12345"
+        },
+        "text": "【示例】验证码 123456，5 分钟内有效",
+        "service": "SMS",
+        "unread": true
+      }
+    ]
+  }
+}

@@ -43,7 +43,7 @@ func readStructuredTaskPrompt(raw map[string]json.RawMessage) error {
 }
 
 // taskInputContext resolves the task execution environment without saving the draft or starting a conversation.
-func (c *Component) taskInputContext(ctx context.Context, raw map[string]json.RawMessage) (TaskInputTarget, error) {
+func (c *Component) taskInputContext(ctx context.Context, raw map[string]json.RawMessage, delivery *TaskDelivery) (TaskInputTarget, error) {
 	t := Task{ID: "__input_draft"}
 	var id string
 	if v, ok := raw["id"]; ok {
@@ -85,6 +85,9 @@ func (c *Component) taskInputContext(ctx context.Context, raw map[string]json.Ra
 	}
 	if err := readTopicPolicy(raw, &t); err != nil {
 		return TaskInputTarget{}, err
+	}
+	if _, present := raw["delivery"]; present {
+		t.Delivery = delivery
 	}
 	_, hasCron := raw["cron"]
 	keepLegacyCronRule(previous, &t, hasCron)
@@ -300,7 +303,12 @@ func (s *Component) taskInputRoutes() {
 			apierr.Write(w, 400, err)
 			return
 		}
-		ex, err := s.taskInputContext(r.Context(), raw)
+		delivery, _, err := deliveryIn(raw)
+		if err != nil {
+			apierr.Write(w, 400, err)
+			return
+		}
+		ex, err := s.taskInputContext(r.Context(), raw, delivery)
 		if err != nil {
 			apierr.Call(w, err)
 			return

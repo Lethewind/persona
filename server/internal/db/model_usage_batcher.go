@@ -51,7 +51,7 @@ func (d *DB) AddModelCallBatched(ctx context.Context, at time.Time, c ModelCall)
 		failures = 1
 	}
 	row := ModelUsageDelta{
-		At: at, Purpose: c.Purpose, Route: c.Route, Provider: c.Provider, Model: c.Model,
+		At: at, Judge: c.Judge, Purpose: c.Purpose, Route: c.Route, Provider: c.Provider, Model: c.Model,
 		Calls: 1, Failures: failures, InputTokens: c.InputTokens, OutputTokens: c.OutputTokens,
 		CacheReadInputTokens: c.CacheReadInputTokens, CacheCreationInputTokens: c.CacheCreationInputTokens,
 	}

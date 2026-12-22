@@ -143,6 +143,150 @@ func TestCodexRunProviderDropsIgnoreUserConfig(t *testing.T) {
 	}
 }
 
+func TestCodexRunProviderResolvesProfilesAndOverrides(t *testing.T) {
+	profileDir := t.TempDir()
+	cfg := `model_provider = "unused"
+
+[model_providers.unused]
+name = "unused"
+base_url = "https://unused.example.com/v1"
+
+[model_providers.relay]
+name = "relay"
+base_url = "https://relay.example.com/v1"
+model_catalog_url = "https://relay.example.com/models"
+env_key = "RELAY_KEY"
+
+[profiles.work]
+model_provider = "relay"
+model = "gpt-profile"
+model_reasoning_effort = "medium"
+approval_policy = "on-request"
+web_search = "live"
+
+[profiles.work.mcp_servers.bad]
+command = "never"
+`
+	if err := os.WriteFile(filepath.Join(profileDir, "config.toml"), []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		name string
+		args []string
+		env  []string
+	}{
+		{name: "short_flag", args: []string{"codex", "-p", "work", "exec", "-"}},
+		{name: "long_flag", args: []string{"codex", "--profile", "work", "exec", "-"}},
+		{name: "long_equals", args: []string{"codex", "--profile=work", "exec", "-"}},
+		{name: "short_attached", args: []string{"codex", "-pwork", "exec", "-"}},
+		{name: "config_override_profile", args: []string{"codex", "-c", "profile=work", "exec", "-"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			newArgs, config, err := CodexRunProvider(tc.args, tc.env, profileDir)
+			if err != nil {
+				t.Fatalf("CodexRunProvider(%v) error = %v", tc.args, err)
+			}
+			if !slicesEqual(newArgs, []string{"codex", "exec", "-"}) {
+				t.Fatalf("argv = %v, want [codex exec -]", newArgs)
+			}
+			if config["model_provider"] != "relay" {
+				t.Fatalf("model_provider = %v, want relay", config["model_provider"])
+			}
+			if config["model"] != "gpt-profile" || config["model_reasoning_effort"] != "medium" {
+				t.Fatalf("profile model/effort = (%v, %v), want (gpt-profile, medium)", config["model"], config["model_reasoning_effort"])
+			}
+			providers, ok := config["model_providers"].(modelhttp.CodexConfigTree)
+			if !ok {
+				t.Fatalf("model_providers type = %T", config["model_providers"])
+			}
+			relay, ok := providers["relay"].(modelhttp.CodexConfigTree)
+			if !ok || relay["base_url"] != "https://relay.example.com/v1" {
+				t.Fatalf("relay provider = %#v", providers)
+			}
+			if _, present := relay["model_catalog_url"]; present {
+				t.Fatal("model_catalog_url must be removed from profile-selected provider")
+			}
+			for _, unsafe := range []string{"approval_policy", "web_search", "mcp_servers", "profiles", "profile"} {
+				if _, present := config[unsafe]; present {
+					t.Fatalf("unsafe profile key %q leaked into isolated config: %#v", unsafe, config)
+				}
+			}
+		})
+	}
+
+	t.Run("cli_config_overrides_win_over_profile", func(t *testing.T) {
+		args := []string{
+			"codex", "-p", "work",
+			"-c", ` model = "gpt-cli" `,
+			"-c", `model_providers.relay.wire_api="responses"`,
+			"exec", "-",
+		}
+		newArgs, config, err := CodexRunProvider(args, nil, profileDir)
+		if err != nil {
+			t.Fatalf("CodexRunProvider() error = %v", err)
+		}
+		if !slicesEqual(newArgs, []string{"codex", "exec", "-"}) {
+			t.Fatalf("argv = %v", newArgs)
+		}
+		if config["model"] != "gpt-cli" {
+			t.Fatalf("model = %v, want gpt-cli", config["model"])
+		}
+		relay := config["model_providers"].(modelhttp.CodexConfigTree)["relay"].(modelhttp.CodexConfigTree)
+		if relay["wire_api"] != "responses" || relay["base_url"] != "https://relay.example.com/v1" {
+			t.Fatalf("merged relay provider = %#v", relay)
+		}
+	})
+
+	t.Run("top_level_profile_in_codex_home_config", func(t *testing.T) {
+		homeDir := t.TempDir()
+		homeCfg := `profile = "work"
+
+[model_providers.relay]
+name = "relay"
+base_url = "https://home-relay.example.com/v1"
+
+[profiles.work]
+model_provider = "relay"
+model = "gpt-home"
+`
+		if err := os.WriteFile(filepath.Join(homeDir, "config.toml"), []byte(homeCfg), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, config, err := CodexRunProvider([]string{"codex", "exec", "-"}, []string{"CODEX_HOME=" + homeDir}, homeDir)
+		if err != nil {
+			t.Fatalf("CodexRunProvider() error = %v", err)
+		}
+		if config["model_provider"] != "relay" || config["model"] != "gpt-home" {
+			t.Fatalf("config = %#v", config)
+		}
+	})
+
+	t.Run("missing_or_unknown_profile_errors", func(t *testing.T) {
+		if _, _, err := CodexRunProvider([]string{"codex", "-p"}, nil, profileDir); err == nil {
+			t.Fatal("expected error for missing -p value")
+		}
+		if _, _, err := CodexRunProvider([]string{"codex", "--profile="}, nil, profileDir); err == nil {
+			t.Fatal("expected error for empty --profile=")
+		}
+		if _, _, err := CodexRunProvider([]string{"codex", "-p", "nonexistent", "exec", "-"}, nil, profileDir); err == nil {
+			t.Fatal("expected error for unknown profile")
+		}
+	})
+
+	t.Run("respects_double_dash_and_value_flags", func(t *testing.T) {
+		args := []string{"codex", "exec", "-m", "-custom-model", "-o", "-profile", "--", "-p", "work", "-c", "not-an-override"}
+		newArgs, _, err := CodexRunProvider(args, nil, profileDir)
+		if err != nil {
+			t.Fatalf("CodexRunProvider() unexpected error = %v", err)
+		}
+		if !slicesEqual(newArgs, args) {
+			t.Fatalf("argv = %v, want %v", newArgs, args)
+		}
+	})
+}
+
 func TestChoosesProvider(t *testing.T) {
 	cases := []struct {
 		args []string
@@ -151,6 +295,8 @@ func TestChoosesProvider(t *testing.T) {
 		{[]string{"codex", "-c", "model_provider=custom"}, true},
 		{[]string{"codex", "--config=model_provider=custom"}, true},
 		{[]string{"codex", "-cmodel_provider=custom"}, true},
+		{[]string{"codex", "-c", "profile=work"}, true},
+		{[]string{"codex", "-c=model_provider=custom"}, true},
 		{[]string{"codex", "-p", "work"}, true},
 		{[]string{"codex", "--profile", "work"}, true},
 		{[]string{"codex", "--oss"}, true},

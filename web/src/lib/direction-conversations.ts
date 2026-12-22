@@ -30,18 +30,19 @@ export function sidebarConversations(
   const seen = new Set<string>();
   for (const c of listed) {
     seen.add(c.session_id);
-    // a side chat is only in its parent's Side sessions panel (lib/side-chat.ts)
-    if (!availableConversation(c) || isAside(c)) continue;
+    // a side chat is only in its parent's Side sessions panel (lib/side-chat.ts);
+    // a Lark conversation moved to Agents lives in the Agents section (#37843).
+    if (!availableConversation(c) || isAside(c) || c.listed_in_agents) continue;
     const pushed = liveById.get(c.session_id);
     if (pushed) {
-      if (!availableConversation(pushed) || pushed.archived === true) continue;
+      if (!availableConversation(pushed) || pushed.archived === true || pushed.listed_in_agents) continue;
       out.push(c.archived ? { ...c, ...pushed, archived: false } : c);
     } else if (!c.archived) {
       out.push(c);
     }
   }
   for (const s of liveById.values()) {
-    if (seen.has(s.session_id) || !availableConversation(s) || s.archived === true || isAside(s)) continue;
+    if (seen.has(s.session_id) || !availableConversation(s) || s.archived === true || isAside(s) || s.listed_in_agents) continue;
     out.push(s);
   }
   return out;

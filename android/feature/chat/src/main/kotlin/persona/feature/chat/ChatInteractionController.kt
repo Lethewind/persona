@@ -14,6 +14,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import persona.core.contracts.AnswerDelivery
 import persona.core.contracts.Interaction
 import persona.core.contracts.Resolution
 import persona.core.contracts.Session
@@ -110,7 +111,13 @@ internal class ChatInteractionController(
     }
 
     fun answer(interaction: Interaction, resolution: Resolution) {
-        if (!taps.value.canTap(interaction, interactions.pending.value, java.time.Instant.now())) return
+        val now = java.time.Instant.now()
+        val allowed = if (resolution.action == AnswerDelivery.INTERRUPT_AND_DELIVER_ACTION) {
+            taps.value.canInterrupt(interaction, interactions.pending.value, now)
+        } else {
+            taps.value.canTap(interaction, interactions.pending.value, now)
+        }
+        if (!allowed) return
         commandInputErrors.remove(interaction.id)
         taps.value = taps.value.tapped(interaction.id)
         scope.launch {

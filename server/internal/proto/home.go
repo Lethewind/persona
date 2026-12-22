@@ -54,9 +54,13 @@ func HomeNamed(dir, home, real string) string {
 	if home == real {
 		return dir
 	}
+	prefix := real + "/"
+	if real == "/" {
+		prefix = "/"
+	}
 	if d := path.Clean(dir); d == real {
 		return home
-	} else if rest, ok := strings.CutPrefix(d, real+"/"); ok {
+	} else if rest, ok := strings.CutPrefix(d, prefix); ok {
 		return path.Join(home, rest)
 	}
 	return dir

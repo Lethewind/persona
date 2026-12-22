@@ -43,6 +43,8 @@ A pending plan-approval card is reliable; `working` and a reply mentioning a pla
 
 Every path that closes a task has to apply the delivery rule, not only the judge's finish: a supervisor's `task_review accepted` used to close a task with an open draft PR while `done_needs_delivery` was on and the stage ledger already said "not in the running hub" (#6428). Set `completion_mode` to `draft` or `ready` when the task ends at a PR.
 
+An explicit completion mode is the planner's word, not evidence of code (#36757). Planners put `landed` or `verified` on operations and audit tasks ("published", "confirmed live"), and the PR requirement then left a finished task with no code unclosable except through an owner card. Ask for a PR only when the hub observes code: a bound repository, a named PR, a recorded change, code words in the goal or `done_when`, or a change in the Agent's directory. Fail closed when any of these cannot be read.
+
 Keep a reported wait independent from delivery evidence (#17256). A PR can merge while a task still waits for a
 decision, translation or publication window. Match the exact linked PR (and check its observed head) before treating
 an external wait as CI. Apply build observations to the linked PR under the stage lock so a delayed comparison

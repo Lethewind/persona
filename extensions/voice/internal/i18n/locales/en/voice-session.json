@@ -1,0 +1,7 @@
+{
+  "text_not_sent": "The voice connection dropped. Your message wasn't sent.",
+  "ended_elsewhere": "This call was ended from another of your devices.",
+  "outbound_approval_on_screen": "This is an outbound approval card that requires reviewing the sender identity or message text on the web or in the Lark card. It cannot be approved or denied by voice.",
+  "sender_invalid": "The selected sender is invalid or unavailable. Please choose an available sender on the web or in the Lark card.",
+  "edited_text_invalid": "The edited message text is not valid for this approval card. Please review and submit it on the web or in the Lark card."
+}

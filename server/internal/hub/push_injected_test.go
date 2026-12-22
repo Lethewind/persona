@@ -1,3 +1,5 @@
+//go:build !hub_shard || hub_push
+
 package hub
 
 import (
@@ -8,11 +10,6 @@ import (
 )
 
 const injectedTitle = `<persona-context kind="context" title="快照">` + "\n机器：a\n</persona-context>\n现在把 hub 部署到最新 master"
-
-func alertOf(t *testing.T, payload map[string]any) map[string]any {
-	t.Helper()
-	return payload["aps"].(map[string]any)["alert"].(map[string]any)
-}
 
 // An ask_user card of a conversation titled by its first message: the subtitle is what the user wrote, not the
 // <persona-context> block it starts with, through APNs and the WebSocket alike.

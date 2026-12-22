@@ -88,7 +88,7 @@ func (e *ParkEvidence) clone() *ParkEvidence {
 }
 
 // readParkEvidence checks structure and sent-outcome consistency, without network reads or any state changes.
-func readParkEvidence(input *ParkEvidence, waitingOn, until string, now time.Time) (*ParkEvidence, []string) {
+func readParkEvidence(input *ParkEvidence, waitingOn, until string, now time.Time, deployAdmission parkDeploymentAdmission) (*ParkEvidence, []string) {
 	if input == nil {
 		return nil, []string{"evidence (person_reply, merge_review, external_event or date, with its source and wake condition)"}
 	}
@@ -212,8 +212,8 @@ func readParkEvidence(input *ParkEvidence, waitingOn, until string, now time.Tim
 	}
 	if d := e.Deploy; d != nil {
 		d.Commit = strings.ToLower(strings.TrimSpace(d.Commit))
-		if !d.valid() || e.Kind != parkExternalEvent || e.URL != "" || e.PREvent != "" || e.InteractionID != "" {
-			missing = append(missing, "evidence.deploy_contains (external_event only, with local_hub, nwverse/persona and a full commit SHA; use it as the sole external binding)")
+		if !deployAdmission.Allows(*d) || e.Kind != parkExternalEvent || e.URL != "" || e.PREvent != "" || e.InteractionID != "" {
+			missing = append(missing, deployAdmission.Requirement(*d))
 		}
 	}
 	return e, missing

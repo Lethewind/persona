@@ -437,6 +437,60 @@ test('ScreenVideoProtocol close codes 4403/4410/4429/4503 and quality tier ladde
   assert.ok(autoTiers[0].maxKbps <= 12000);
 });
 
+test('ScreenVideoProtocol rejects invalid UTF-8, enforces format encoding bounds, resets poisoned parser, and handles 1-byte AVCC / non-finite ladder params', () => {
+  const wrapPausedJson = (innerBytes) => {
+    const prefix = Buffer.from('{"reason":"', 'ascii');
+    const suffix = Buffer.from('"}', 'ascii');
+    return Uint8Array.from([...prefix, ...innerBytes, ...suffix]);
+  };
+
+  // 1. Invalid UTF-8 sequences must throw ScreenVideoWireError('bad_json') instead of corrupting strings.
+  const badUtf8Payloads = [
+    [0xc3, 0x28],             // invalid continuation byte
+    [0xc0, 0xaf],             // overlong 2-byte '/'
+    [0xe0, 0x80, 0xaf],       // overlong 3-byte
+    [0xed, 0xa0, 0x80],       // UTF-16 surrogate U+D800
+    [0xf0, 0x80, 0x80, 0x80], // overlong 4-byte (negative adj)
+    [0xf4, 0x90, 0x80, 0x80]  // > U+10FFFF
+  ];
+  for (const seq of badUtf8Payloads) {
+    assert.throws(
+      () => proto.decodeScreenVideoMessage(proto.SCREEN_VIDEO_MSG_PAUSED, wrapPausedJson(seq)),
+      /bad_json/
+    );
+  }
+  const validEmoji = proto.decodeScreenVideoMessage(
+    proto.SCREEN_VIDEO_MSG_PAUSED,
+    new Uint8Array(Buffer.from('{"reason":"🔒"}', 'utf8'))
+  );
+  assert.equal(validEmoji.kind, 'paused');
+  assert.equal(validEmoji.paused.reason, '🔒');
+
+  // 2. encodeFormatMessage must reject >255 parameter sets or >65535-byte sets instead of truncating headers.
+  const tooManySets = Array.from({ length: 256 }, () => new Uint8Array([1]));
+  assert.throws(() => proto.encodeFormatMessage({ parameterSets: tooManySets }), /message_too_long/);
+  assert.throws(() => proto.encodeFormatMessage({ parameterSets: [new Uint8Array(65536)] }), /message_too_long/);
+
+  // 3. ScreenVideoParser.push must clear its buffer on message_too_long so subsequent valid frames are not poisoned.
+  const parser = new proto.ScreenVideoParser();
+  assert.throws(() => parser.push(new Uint8Array([0x01, 0x00, 0x00, 0x00, 0x01])), /message_too_long/);
+  assert.equal(parser.pendingBytes, 0);
+  const okAfter = parser.push(proto.encodeKeyframeMessage());
+  assert.equal(okAfter.length, 1);
+  assert.equal(okAfter[0].type, proto.SCREEN_VIDEO_MSG_KEYFRAME);
+
+  // 4. 1-byte AVCC NAL length, non-finite tier ladder caps/fps, and fractional/NaN loading dots.
+  const avcc1 = proto.avccSampleToAnnexB(Uint8Array.from([3, 0x65, 0x88, 0x84]), 1, true);
+  assert.equal(hex(avcc1), '00000001658884');
+
+  const nanTiers = proto.buildScreenVideoTierLadder(1512, 982, 3024, 1964, 2560, 'auto', Number.NaN, Number.NaN);
+  assert.ok(nanTiers.length >= 1);
+  assert.ok(nanTiers.every((t) => Number.isFinite(t.fps) && Number.isFinite(t.minKbps) && Number.isFinite(t.maxKbps)));
+
+  assert.deepEqual(proto.loadingDotOpacities(false, 1.5), [0.3, 0.9, 0.3]);
+  assert.deepEqual(proto.loadingDotOpacities(false, Number.NaN), [0.9, 0.3, 0.3]);
+});
+
 // =========================================================================
 // 2. Machine.computer.screen_video Decoding & DemoRepository
 // =========================================================================

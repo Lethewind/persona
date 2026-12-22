@@ -187,3 +187,31 @@ describe("the owner's own confirmation of an unverified row", () => {
     expect(host.querySelectorAll("[data-plan-permission-blocked]")).toHaveLength(1);
   });
 });
+
+// An unverified row the owner can't confirm says why it can't start and what to do, by the hub's unverified_cause.
+describe("why an unverified row can't start", () => {
+  const rows = (causes: (string | undefined)[]): PlanPermissionPreview => ({ permissions: causes.map((cause, i) => makePreview({
+    requested: "bypassPermissions", reason: "unverified", unverified_cause: cause, machine: i ? "linux" : "mac", launcher: i ? "" : "ship-wrap", revision: `v${i}`,
+  })), ready_count: 0, blocked_count: causes.length });
+  const notes = () => [...host.querySelectorAll("[data-plan-permission-unverified]")].map((n) => n.textContent ?? "");
+
+  it("names the launcher Persona can't identify, the computer that isn't connected, and the next step", async () => {
+    previewPlanPermissions.mockResolvedValue(rows(["agent_unknown", "computer_offline"]));
+    await render(plan);
+    const [agent, offline] = notes();
+    expect(agent).toContain("Persona 认不出启动器「ship-wrap」会运行哪个 Agent");
+    expect(agent).toContain("换成 Claude Code 或 Codex 这类认得出的启动器，或者点「调整启动设置」换一台电脑");
+    expect(offline).toContain("Linux 现在没连上");
+    expect(offline).toContain("等它连上后再开");
+    expect(host.querySelector("[data-plan-permission-confirm]")).toBeNull();
+  });
+
+  it("says what to do for a target it couldn't settle, and for a hub that sends no cause", async () => {
+    previewPlanPermissions.mockResolvedValue(rows(["target_unresolved", undefined]));
+    await render(plan);
+    const [target, older] = notes();
+    expect(target).toContain("没法提前定下这项任务要用的电脑、文件夹或启动器");
+    expect(older).toContain("无法在 Linux 上确认所选权限");
+    expect(older).toContain("点「调整启动设置」选好电脑");
+  });
+});

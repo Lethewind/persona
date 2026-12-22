@@ -15,6 +15,7 @@ import { UsageFailed } from "./TokenFailed";
 import TokenCalendar from "./TokenCalendar";
 import { Legend } from "./TokenHours";
 import { ProjectDialog, UsageBreakdown } from "./TokenProjects";
+import { TaskOutcomesSection } from "./TaskOutcomesSection";
 import "./token-usage.css";
 
 /** What the page reads: a year of days (as many weeks as the page shows), and the last 7 days by the hour. */
@@ -92,6 +93,8 @@ export default function TokenUsage({ project, onProject }: { project?: UsageProj
         </Section>
       )}
       {(projects || hours) && <UsageBreakdown data={projects} hours={hours} range={range} onRange={setRange} onOpen={onProject} />}
+      {/* Task outcomes (#33451): self-gated by assistant.usage_task_outcomes; off/unknown renders nothing and queries nothing. */}
+      <TaskOutcomesSection range={range} />
       {!days && !hours && (failed ? <UsageFailed onRetry={retry} /> : <TokenSkeleton />)}
       {projects && onProject && <ProjectDialog data={projects} project={project ?? null} range={range} onRange={setRange} onPick={onProject} />}
     </div>

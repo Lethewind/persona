@@ -543,7 +543,7 @@ func (s *Driver) historyResume(ctx context.Context, l Language, e Assets, src hi
 			_ = lock.beat(now, src.Name)
 			func() {
 				defer lock.release()
-				requeued, err = requeueDeferredChats(e, src.Name, p, sel, now)
+				requeued, err = requeueDeferredChats(e, src.Name, p, sel, now, src.DeferChats...)
 				if err == nil && observed.RequeueDeferred {
 					err = updateStatus(data, src.Name, func(st *sourceStatus) { st.acknowledgeRequeue(observed) })
 				}
@@ -592,13 +592,13 @@ func (s *Driver) historyResume(ctx context.Context, l Language, e Assets, src hi
 }
 
 // requeueDeferredChats returns deferred conversations of the approved plan to running with the read/write counters intact. Only a deferred state whose saved plan still covers what the
-// selection reads now is requeued; a widened selection already starts over on its own.
-func requeueDeferredChats(e Assets, source string, p Plan, sel Rules, now time.Time) (int, error) {
-	released, err := releaseDeferredChats(context.Background(), e, source, p, sel, now)
+// selection reads now (and is not currently listed in defer_chats) is requeued; a widened selection already starts over on its own.
+func requeueDeferredChats(e Assets, source string, p Plan, sel Rules, now time.Time, deferChats ...string) (int, error) {
+	released, err := releaseDeferredChats(context.Background(), e, source, p, sel, now, normalizeChatList(deferChats))
 	return len(released), err
 }
 
-func releaseDeferredChats(ctx context.Context, e Assets, source string, p Plan, sel Rules, now time.Time) ([]historyWork, error) {
+func releaseDeferredChats(ctx context.Context, e Assets, source string, p Plan, sel Rules, now time.Time, deferChats []string) ([]historyWork, error) {
 	var released []historyWork
 	key, err := logKey(e.DataDir())
 	if err != nil {
@@ -608,6 +608,9 @@ func releaseDeferredChats(ctx context.Context, e Assets, source string, p Plan, 
 	for _, r := range planReading(p, sel) {
 		if err := ctx.Err(); err != nil {
 			return released, err
+		}
+		if matchesChatList(deferChats, r.chat.ID) {
+			continue
 		}
 		id := archiveID(r.chat.FiledAs, r.chat.ID)
 		st, ok, err := e.HistoryState(id)

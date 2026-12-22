@@ -1,5 +1,5 @@
 /**
- * Pure-TS allowlist and manifest validation policy for HarmonyOS `BackupExtensionAbility` (Wave 76).
+ * Pure-TS allowlist and manifest validation policy for HarmonyOS `BackupExtensionAbility`.
  * Self-contained (zero relative or `@kit.` imports). Ensures credentials, tokens, databases,
  * attachments, recordings, health caches, and path-traversal entries are NEVER exported or restored.
  */
@@ -157,11 +157,24 @@ export function isSensitiveBackupValue(value: BackupPrimitiveValue): boolean {
   return SENSITIVE_VALUE_RE.test(value) || SENSITIVE_VALUE_RE.test(decoded);
 }
 
-function isPrimitiveValue(value: Object | undefined | null): value is BackupPrimitiveValue {
-  if (typeof value === 'boolean') return true;
-  if (typeof value === 'number') return Number.isFinite(value);
-  if (typeof value === 'string') return value.length <= BACKUP_MAX_VALUE_LEN;
-  return false;
+// A key allowlist alone still admits arbitrary text (including opaque tokens or
+// transcripts) under a legitimate setting. Mirror the native preference readers.
+function isPreferenceValue(store: string, key: string, value: Object): value is BackupPrimitiveValue {
+  if (store === 'persona_meeting_audio' || store === 'persona_phone_alarms' || store === 'persona_orchestration_notice') {
+    return typeof value === 'boolean';
+  }
+  if (typeof value !== 'string' || isSensitiveBackupValue(value)) return false;
+  switch (store) {
+    case 'persona_phone_text_size': return ['small', 'standard', 'large'].includes(value);
+    case 'persona_live_screen': return ['slower', 'default', 'faster'].includes(value);
+    case 'persona_hand_preference': return ['auto', 'left', 'right'].includes(value);
+    case 'persona_inbox': return ['source', 'time'].includes(value);
+    case 'persona_dictation':
+      // Preserve the legacy localized locale identifier in v1 manifests.
+      return key === 'choice' ? ['auto', 'zh-CN', 'keyboard'].includes(value) :
+        ['zh-CN', 'ja-JP', 'en-US', '中文-简体'].includes(value); // i18n-ignore
+    default: return false;
+  }
 }
 
 function utf8ByteLength(text: string): number {
@@ -208,7 +221,10 @@ export function sanitizeBackupManifestForExport(
       continue;
     }
     const src = rawStores[storeName];
-    if (!src || typeof src !== 'object' || Array.isArray(src)) continue;
+    if (!src || typeof src !== 'object' || Array.isArray(src)) {
+      skippedKeys++;
+      continue;
+    }
     const keys = Object.keys(src);
     const outStore: Record<string, BackupPrimitiveValue> = {};
     let storeCount = 0;
@@ -219,7 +235,7 @@ export function sanitizeBackupManifestForExport(
         continue;
       }
       const val = src[key];
-      if (!isPrimitiveValue(val) || isSensitiveBackupValue(val)) {
+      if (!isPreferenceValue(storeName, key, val)) {
         skippedKeys++;
         continue;
       }
@@ -233,33 +249,16 @@ export function sanitizeBackupManifestForExport(
     }
   }
 
-  let manifest: BackupManifest = {
+  const manifest: BackupManifest = {
     version: BACKUP_MANIFEST_VERSION,
     createdAtMs: Number.isFinite(nowMs) && nowMs > 0 ? Math.floor(nowMs) : 0,
     appVersionCode: Number.isFinite(appVersionCode) && appVersionCode > 0 ? Math.floor(appVersionCode) : 0,
     stores: safeStores
   };
-  let json = JSON.stringify(manifest);
-
-  // Enforce strict 64 KiB manifest ceiling by dropping trailing stores if needed.
-  if (utf8ByteLength(json) > BACKUP_MANIFEST_MAX_BYTES) {
-    const names = Object.keys(safeStores);
-    while (names.length > 0 && utf8ByteLength(json) > BACKUP_MANIFEST_MAX_BYTES) {
-      const drop = names.pop() as string;
-      const droppedCount = Object.keys(safeStores[drop]).length;
-      delete safeStores[drop];
-      exportedStores = Math.max(0, exportedStores - 1);
-      exportedKeys = Math.max(0, exportedKeys - droppedCount);
-      skippedKeys += droppedCount;
-      manifest = {
-        version: manifest.version,
-        createdAtMs: manifest.createdAtMs,
-        appVersionCode: manifest.appVersionCode,
-        stores: safeStores
-      };
-      json = JSON.stringify(manifest);
-    }
-  }
+  const json = JSON.stringify(manifest);
+  // The finite preference domains fit comfortably. Never silently truncate a
+  // snapshot if future policy changes break this invariant.
+  if (utf8ByteLength(json) > BACKUP_MANIFEST_MAX_BYTES) throw new Error('manifest_too_large');
 
   return {
     manifest: manifest,
@@ -273,7 +272,8 @@ export function sanitizeBackupManifestForExport(
 export function parseAndValidateBackupManifestForRestore(
   rawJson: string | undefined | null,
   bundleVersionCode: number = 0,
-  nowMs: number = Date.now()
+  nowMs: number = Date.now(),
+  sourceVersionCode: number = bundleVersionCode
 ): BackupRestoreValidationResult {
   const emptyEntries: Record<string, Record<string, BackupPrimitiveValue>> = {};
   if (typeof rawJson !== 'string' || !rawJson.trim()) {
@@ -292,33 +292,36 @@ export function parseAndValidateBackupManifestForRestore(
     return { ok: false, reason: 'invalid_root', entries: emptyEntries, acceptedStores: 0, acceptedKeys: 0, rejectedKeys: 0 };
   }
   const root = parsed as Record<string, Object>;
-  if (Object.prototype.hasOwnProperty.call(root, '__proto__') ||
-    Object.prototype.hasOwnProperty.call(root, 'constructor') ||
-    Object.prototype.hasOwnProperty.call(root, 'prototype')) {
+  const fields = Object.keys(root);
+  if (fields.some((field: string): boolean => FORBIDDEN_KEYS.has(field))) {
     return { ok: false, reason: 'forbidden_key', entries: emptyEntries, acceptedStores: 0, acceptedKeys: 0, rejectedKeys: 0 };
   }
   const version = root['version'];
   if (typeof version !== 'number' || !Number.isInteger(version) || version !== BACKUP_MANIFEST_VERSION) {
     return { ok: false, reason: 'unsupported_version', entries: emptyEntries, acceptedStores: 0, acceptedKeys: 0, rejectedKeys: 0 };
   }
-  if (!Object.prototype.hasOwnProperty.call(root, 'createdAtMs')) {
+  if (!fields.includes('createdAtMs')) {
     return { ok: false, reason: 'missing_created_at', entries: emptyEntries, acceptedStores: 0, acceptedKeys: 0, rejectedKeys: 0 };
   }
   const createdAt = root['createdAtMs'];
-  if (typeof createdAt !== 'number' || !Number.isFinite(createdAt) || createdAt < 0 || !Number.isInteger(createdAt)) {
+  if (typeof createdAt !== 'number' || !Number.isSafeInteger(createdAt) || createdAt <= 0) {
     return { ok: false, reason: 'invalid_created_at', entries: emptyEntries, acceptedStores: 0, acceptedKeys: 0, rejectedKeys: 0 };
   }
   if (Number.isFinite(nowMs) && nowMs > 0 && createdAt > nowMs + BACKUP_MAX_FUTURE_SKEW_MS) {
     return { ok: false, reason: 'future_manifest_timestamp', entries: emptyEntries, acceptedStores: 0, acceptedKeys: 0, rejectedKeys: 0 };
   }
-  if (!Object.prototype.hasOwnProperty.call(root, 'appVersionCode')) {
+  if (!fields.includes('appVersionCode')) {
     return { ok: false, reason: 'missing_app_version', entries: emptyEntries, acceptedStores: 0, acceptedKeys: 0, rejectedKeys: 0 };
   }
   const appVer = root['appVersionCode'];
-  if (typeof appVer !== 'number' || !Number.isFinite(appVer) || appVer < 0 || !Number.isInteger(appVer)) {
+  if (typeof appVer !== 'number' || !Number.isSafeInteger(appVer) || appVer <= 0) {
     return { ok: false, reason: 'invalid_app_version', entries: emptyEntries, acceptedStores: 0, acceptedKeys: 0, rejectedKeys: 0 };
   }
-  if (typeof bundleVersionCode === 'number' && Number.isInteger(bundleVersionCode) && bundleVersionCode > 0 && appVer > bundleVersionCode) {
+  if (!Number.isSafeInteger(bundleVersionCode) || bundleVersionCode < 0 || !Number.isSafeInteger(sourceVersionCode) ||
+    (bundleVersionCode > 0 && sourceVersionCode <= 0)) {
+    return { ok: false, reason: 'invalid_bundle_version', entries: emptyEntries, acceptedStores: 0, acceptedKeys: 0, rejectedKeys: 0 };
+  }
+  if (bundleVersionCode > 0 && (appVer > sourceVersionCode || sourceVersionCode > bundleVersionCode)) {
     return { ok: false, reason: 'newer_app_version', entries: emptyEntries, acceptedStores: 0, acceptedKeys: 0, rejectedKeys: 0 };
   }
   const rawStores = root['stores'];
@@ -326,61 +329,15 @@ export function parseAndValidateBackupManifestForRestore(
     return { ok: false, reason: 'invalid_stores', entries: emptyEntries, acceptedStores: 0, acceptedKeys: 0, rejectedKeys: 0 };
   }
 
-  const storesObj = rawStores as Record<string, Object>;
-  const accepted: Record<string, Record<string, BackupPrimitiveValue>> = {};
-  let acceptedStores = 0;
-  let acceptedKeys = 0;
-  let rejectedKeys = 0;
-
-  const storeNames = Object.keys(storesObj);
-  for (let s = 0; s < storeNames.length; s++) {
-    const storeName = storeNames[s];
-    if (FORBIDDEN_KEYS.has(storeName) || !isAllowlistedBackupStore(storeName)) {
-      const bad = storesObj[storeName];
-      if (bad && typeof bad === 'object' && !Array.isArray(bad)) {
-        rejectedKeys += Object.keys(bad as Record<string, Object>).length;
-      } else {
-        rejectedKeys++;
-      }
-      continue;
-    }
-    const rawStore = storesObj[storeName];
-    if (!rawStore || typeof rawStore !== 'object' || Array.isArray(rawStore)) {
-      rejectedKeys++;
-      continue;
-    }
-    const storeRec = rawStore as Record<string, Object>;
-    const keys = Object.keys(storeRec);
-    const cleanStore: Record<string, BackupPrimitiveValue> = {};
-    let storeCount = 0;
-    for (let k = 0; k < keys.length; k++) {
-      const key = keys[k];
-      if (storeCount >= BACKUP_MAX_KEYS_PER_STORE || isSensitiveBackupKey(key) || !isAllowlistedBackupKey(storeName, key)) {
-        rejectedKeys++;
-        continue;
-      }
-      const val = storeRec[key];
-      if (!isPrimitiveValue(val) || isSensitiveBackupValue(val)) {
-        rejectedKeys++;
-        continue;
-      }
-      cleanStore[key] = val;
-      storeCount++;
-      acceptedKeys++;
-    }
-    if (storeCount > 0) {
-      accepted[storeName] = cleanStore;
-      acceptedStores++;
-    }
-  }
-
+  // Re-project even v1 manifests written by older, more permissive builds.
+  const clean = sanitizeBackupManifestForExport(rawStores as Record<string, Record<string, Object>>, createdAt, appVer);
   return {
     ok: true,
     reason: 'ok',
-    entries: accepted,
-    acceptedStores: acceptedStores,
-    acceptedKeys: acceptedKeys,
-    rejectedKeys: rejectedKeys
+    entries: clean.manifest.stores,
+    acceptedStores: clean.exportedStores,
+    acceptedKeys: clean.exportedKeys,
+    rejectedKeys: clean.skippedKeys
   };
 }
 

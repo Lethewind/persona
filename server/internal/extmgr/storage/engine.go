@@ -68,16 +68,46 @@ func allowed(grant *extension.StoragePermission, key string) error {
 	return nil
 }
 
-func copyState(state *State) (State, error) {
-	raw, err := json.Marshal(state)
-	if err != nil || len(raw) > DocumentMost {
-		return State{}, ErrCorrupt
+// cloneState produces an isolated structural deep copy of state so failed
+// mutations leave the caller's snapshot untouched without round-tripping the
+// entire document through json.Marshal and json.Unmarshal.
+func cloneState(state *State) State {
+	out := State{
+		Version:  state.Version,
+		Entries:  make(map[string]Entry, len(state.Entries)),
+		Queues:   make(map[string]map[string]*Job, len(state.Queues)),
+		Blobs:    make(map[string]*Blob, len(state.Blobs)),
+		Receipts: make(map[string]Receipt, len(state.Receipts)),
 	}
-	var copy State
-	if json.Unmarshal(raw, &copy) != nil {
-		return State{}, ErrCorrupt
+	for k, v := range state.Entries {
+		out.Entries[k] = v
 	}
-	return copy, nil
+	for qk, q := range state.Queues {
+		qCopy := make(map[string]*Job, len(q))
+		for id, job := range q {
+			if job != nil {
+				j := *job
+				qCopy[id] = &j
+			}
+		}
+		out.Queues[qk] = qCopy
+	}
+	for handle, blob := range state.Blobs {
+		if blob != nil {
+			b := *blob
+			if blob.Chunks != nil {
+				b.Chunks = slices.Clone(blob.Chunks)
+			}
+			out.Blobs[handle] = &b
+		}
+	}
+	for id, receipt := range state.Receipts {
+		out.Receipts[id] = Receipt{
+			Fingerprint: receipt.Fingerprint,
+			Result:      slices.Clone(receipt.Result),
+		}
+	}
+	return out
 }
 
 func mutation(state *State, method, id string, params any, now time.Time, apply func(*State) (any, error)) (any, bool, error) {
@@ -107,10 +137,7 @@ func mutation(state *State, method, id string, params any, now time.Time, apply 
 		}
 		return result, false, nil
 	}
-	copy, err := copyState(state)
-	if err != nil {
-		return nil, false, err
-	}
+	copy := cloneState(state)
 	for old := range copy.Receipts {
 		created, err := requestTime(old)
 		if err != nil {

@@ -21,7 +21,9 @@ dialog_open: retry with dismiss_notice only when Enter alone closes it; permissi
 
 Resume stopped Agents with resume+resume_why (owner/exit stops need the owner; todo_id returns it to its own to-do). For `handoff`, give commit `head` or non-code `artifact_ref` (receiver confirms). Node ack starts result wait.
 
-`wait_seconds` observes ≤50s after dispatch, inline: completed(this input's reply), question(pending interaction_id), timeout/cancelled/unavailable/interrupted/failed, input/session ids. Never answers questions, accepts tasks, resends, cancels. task_review still supervises. Older nodes time out, no wrong reply.{{template "shared/mcp_language" .}}
+`wait_seconds` observes ≤50s after dispatch, inline: completed(this input's reply), question(pending interaction_id), timeout/cancelled/unavailable/interrupted/failed, input/session ids. Never answers questions, accepts tasks, resends, cancels. task_review still supervises. Older nodes time out, no wrong reply.
+
+For ordinary non-handoff sends, `reply_wake` selects `immediate` (default), `deferred` (`interval_seconds`, default 600), or `none` (replies stay readable with agent_read; no reply-only wake). `interval_seconds` is deferred-only; `immediate` or `none` with it is refused before sending. Completion, review, failure, blocked, question and decision signals are unchanged.{{template "shared/mcp_language" .}}
 
 ```json
 {
@@ -35,6 +37,7 @@ Resume stopped Agents with resume+resume_why (owner/exit stops need the owner; t
       "minimum": 0,
       "description": "0/omitted: normal receipt"
     },
+    "reply_wake": {"type":"object","required":["mode"],"additionalProperties":false,"properties":{"mode":{"type":"string","enum":["immediate","deferred","none"]},"interval_seconds":{"type":"integer","minimum":1,"maximum":21600,"description":"deferred only; immediate/none: error; default 600"}}},
     "machine": {
       "type": "string"
     },

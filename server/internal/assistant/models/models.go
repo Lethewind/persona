@@ -13,6 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/launcherlist"
 	"github.com/nwverse/persona/server/internal/assistant/models/fallback"
 	"github.com/nwverse/persona/server/internal/assistant/models/staleread"
+	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -41,8 +42,11 @@ var assistantConfigDirs = []string{assistantConfigDirPrivate, AssistantConfigDir
 type ModelRecord struct {
 	Revision int64                      `json:"revision"`
 	Binding  assistantwire.ModelBinding `json:"binding"`
-	// Candidates: an extension's purpose only, what the user decided about its candidate models (model_candidates.go).
+	// Candidates is the purpose's optional ordered model fallback setting (model_candidates.go).
 	Candidates *CandidateSetting `json:"candidates,omitempty"`
+	// Fallbacks is a launcher purpose's optional ordered backup model chain (launcher_fallbacks.go).
+	// Stored as a pointer so ModelRecord remains comparable.
+	Fallbacks *[]assistantwire.PurposeFallbackBinding `json:"fallbacks,omitempty"`
 	// Role holds the supplementary fields of assistant.supervise. Its launch binding is Binding above.
 	Role *supervisionRole `json:"role,omitempty"`
 	// Pool is an optional node execution pool reference (purpose_pools.go), active when the execution-pools module is on.
@@ -116,9 +120,11 @@ type ModelPurpose struct {
 	Fields               []string                               `json:"fields"`
 	ProviderIDs          []string                               `json:"provider_ids"`
 	ConfigDirs           []string                               `json:"config_dirs,omitempty"` // assistant only: the profiles its new conversations can start in
-	// Candidates (an extension's purpose only, #10398): its candidate models as the extension sends them, and as the
-	// user keeps, switches off or replaces them (model_candidates.go).
+	// Candidates is an API purpose's ordered fallback editor (model_candidates.go). An extension also sees its
+	// recently requested lists; a built-in purpose starts with only its binding.
 	Candidates *modelCandidates `json:"candidates,omitempty"`
+	// Fallbacks is a launcher purpose's optional ordered backup model chain (launcher_fallbacks.go), omitted when unset.
+	Fallbacks []assistantwire.PurposeFallbackBinding `json:"fallbacks,omitempty"`
 	// Usage is what the purpose's calls of the last 7 days added up to (model_usage.go); the list only, none without calls.
 	Usage *db.ModelUsage `json:"usage,omitempty"`
 	// Circuit is the live sliding-window error-rate health of an API purpose (purpose_circuit.go), omitted when untouched.
@@ -480,7 +486,13 @@ type modelsState struct {
 	ZshrcRefreshing   bool                                 `json:"-"` // one background refresh fills the last-seen snapshot at a time
 	ZshrcRefreshAgain bool                                 `json:"-"` // a directory change or reconnect came during the refresh
 	// ZshrcSync: how each machine's list came in the last time they were asked (设置 › 模型供应商's 各台电脑).
-	ZshrcSync map[string]LauncherSync `json:"-"`
+	ZshrcSync           map[string]LauncherSync `json:"-"`
+	zshrcGen            uint64
+	zshrcMissAt         time.Time
+	zshrcMissStore      platform.Store
+	zshrcMissComparable bool
+
+	managedCache managedLaunchersCache
 
 	launcherRecoveryAt  map[[2]string]time.Time // machine and launcher, guarded by ZshrcMu
 	launcherRecoveryNow func() time.Time
@@ -506,19 +518,19 @@ func (c *Component) SaveModelRecord(ctx context.Context, id string, revision int
 	return c.WriteModelRecord(ctx, id, revision, b, nil, false)
 }
 
-// WriteModelRecord is saveModelRecord that also sets an extension purpose's candidate setting when setCandidates
-// (nil: the extension's own list); otherwise the stored setting is kept.
+// WriteModelRecord is saveModelRecord that also sets a purpose's candidate setting when setCandidates (nil: no
+// fallback list, or the extension's own list); otherwise the stored setting is kept.
 func (c *Component) WriteModelRecord(ctx context.Context, id string, revision int64, b assistantwire.ModelBinding, candidates *CandidateSetting, setCandidates bool, pool ...*proto.ExecutionPoolID) error {
 	var poolPatch *proto.ExecutionPoolID
 	if len(pool) > 0 {
 		poolPatch = pool[0]
 	}
-	return c.writeModelRecordSwitch(ctx, id, revision, b, candidates, setCandidates, poolPatch, nil)
+	return c.writeModelRecordSwitch(ctx, id, revision, b, candidates, setCandidates, nil, false, poolPatch, nil)
 }
 
-// writeModelRecordSwitch is WriteModelRecord that, with disable set, also switches purpose id off or back on in the
-// same write (writeRecordAndSwitch).
-func (c *Component) writeModelRecordSwitch(ctx context.Context, id string, revision int64, b assistantwire.ModelBinding, candidates *CandidateSetting, setCandidates bool, poolPatch *proto.ExecutionPoolID, disable *bool) error {
+// writeModelRecordSwitch is WriteModelRecord that, with setFallbacks set, also updates a launcher purpose's ordered
+// backup chain and, with disable set, switches purpose id off or back on in the same write (writeRecordAndSwitch).
+func (c *Component) writeModelRecordSwitch(ctx context.Context, id string, revision int64, b assistantwire.ModelBinding, candidates *CandidateSetting, setCandidates bool, fallbacks []assistantwire.PurposeFallbackBinding, setFallbacks bool, poolPatch *proto.ExecutionPoolID, disable *bool) error {
 	if err := checkExternalPurpose(b); err != nil {
 		return err
 	}
@@ -526,11 +538,11 @@ func (c *Component) writeModelRecordSwitch(ctx context.Context, id string, revis
 	if st == nil {
 		return i18n.Err("assistant-models.err_no_database")
 	}
-	r := ModelRecord{Revision: revision + 1, Binding: b, Candidates: candidates}
+	r := ModelRecord{Revision: revision + 1, Binding: b, Candidates: candidates, Fallbacks: cloneFallbackSlicePtr(fallbacks)}
 	if poolPatch != nil {
 		r.Pool = *poolPatch
 	}
-	if id == PurposeSupervise || (!setCandidates && isExtensionPurpose(id)) || (poolPatch == nil && poolPurpose(id)) {
+	if id == PurposeSupervise || !setCandidates || !setFallbacks || (poolPatch == nil && poolPurpose(id)) {
 		var old ModelRecord
 		if _, err := st.Setting(ctx, ModelRecordKey(id), &old); err != nil {
 			return err
@@ -551,8 +563,11 @@ func (c *Component) writeModelRecordSwitch(ctx context.Context, id string, revis
 				}
 				r.Role = &role
 			}
-		} else {
+		} else if !setCandidates {
 			r.Candidates = old.Candidates // keep what the user decided about candidates
+		}
+		if !setFallbacks {
+			r.Fallbacks = old.Fallbacks // keep what the user decided about launcher backup fallbacks
 		}
 	}
 	if disable != nil {

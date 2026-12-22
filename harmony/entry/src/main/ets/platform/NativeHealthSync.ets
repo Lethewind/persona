@@ -6,17 +6,21 @@ import {
   MAX_DAILY_CALORIES_KCAL,
   MAX_DAILY_DISTANCE_METERS,
   MAX_DAILY_STEPS,
+  MAX_DAILY_WORKOUT_COUNT,
+  MAX_WATCHED_SAMPLES_PER_TYPE,
   buildHealthKitDailySummary,
+  compareHealthCursor,
   dedupeAndSortWatchedSamples,
   isDemoHealthScope,
   isHealthSnapshotRefreshDue,
+  nextHealthSyncBatch,
   normalizeDailyActivitySample,
   sanitizeHealthScopeKey,
   utf8HealthByteLength
 } from '../core/HealthKitBridge';
-import type { HealthKitDailySummary, HealthKitSyncState } from '../core/HealthKitBridge';
+import type { HealthKitDailySummary, HealthKitSyncState, HealthSyncCursor } from '../core/HealthKitBridge';
 import type { HealthSummarySnapshot } from '../core/PhoneToolsCatalog';
-import { HEALTH_SNAPSHOT_REFRESH_MS, formatDayKey } from '../core/PhoneToolsCatalog';
+import { HEALTH_SNAPSHOT_REFRESH_MS, HEALTH_WATCH_WINDOW_DAYS, formatDayKey } from '../core/PhoneToolsCatalog';
 
 const HEALTH_SYNC_PREFS: string = 'persona_health_kit_sync';
 const OPT_IN_PREFIX: string = 'opt_in:';
@@ -25,16 +29,38 @@ const SNAPSHOT_SUMMARY_PREFIX: string = 'health:snapshot:';
 const WATCHED_TYPES_PREFIX: string = 'health:watch:types:';
 const WATCHED_SAMPLE_PREFIX: string = 'health:watch:snapshot:';
 const HEALTH_SNAPSHOT_MAX_BYTES: number = 256 * 1024;
+const DAILY_PAGE_SIZE: number = 512;
+const DAILY_PAGE_LIMIT: number = 8;
+const DAILY_MAX_PAGES: number = 32;
 
-export interface HealthSnapshotBacking {
-  get(key: string): Promise<string>;
-  put(key: string, value: string): Promise<void>;
-  remove(key: string): Promise<void>;
+interface DailyBatch {
+  samples: healthStore.SamplePoint[];
+  throughMs: number;
 }
 
-export interface HealthWatchedSampleRecord {
-  id: string;
-  endMs: number;
+export interface HealthSnapshotBacking {
+  get: (key: string) => Promise<string>;
+  put: (key: string, value: string) => Promise<void>;
+  remove: (key: string) => Promise<void>;
+}
+
+interface DailyRefresh {
+  context: common.Context;
+  nowMs: number;
+  throughMs: number;
+  deletionGen: number;
+  refreshGen: number;
+  preReadAsOfMs?: number;
+  preReadWriteRev: number;
+}
+
+interface DailySnapshot extends HealthSummarySnapshot {
+  // Ordinary phone tool reads can cover just one metric; they do not move this cursor.
+  dailyThroughMs?: number;
+  dailyPartial?: boolean;
+}
+
+export interface HealthWatchedSampleRecord extends HealthSyncCursor {
   json: Record<string, Object>;
 }
 
@@ -42,6 +68,7 @@ export interface HealthWatchedTypeSnapshot {
   asOfMs: number;
   type: string;
   samples: HealthWatchedSampleRecord[];
+  cursor?: HealthSyncCursor;
 }
 
 export interface HealthSyncResult {
@@ -69,7 +96,7 @@ function mergeSummarySnapshots(
   existing: HealthSummarySnapshot | undefined,
   incoming: HealthSummarySnapshot,
   repairClockSkew: boolean = false
-): HealthSummarySnapshot {
+): DailySnapshot {
   const mergedRows: Record<string, Record<string, Object>> = {};
   const metricSet: Set<string> = new Set<string>();
   const existingAsOf = existing && typeof existing.asOfMs === 'number' && Number.isFinite(existing.asOfMs)
@@ -106,7 +133,7 @@ function mergeSummarySnapshots(
   // Enforce bounded RDB payload ceiling (<= 256 KiB UTF-8 bytes) by pruning oldest days first.
   const days = Object.keys(mergedRows).sort();
   let keptStart = Math.max(0, days.length - 90);
-  const buildBounded = (startIdx: number): HealthSummarySnapshot => {
+  const buildBounded = (startIdx: number): DailySnapshot => {
     const trimmedRows: Record<string, Record<string, Object>> = {};
     for (let i = startIdx; i < days.length; i++) {
       trimmedRows[days[i]] = mergedRows[days[i]];
@@ -126,10 +153,66 @@ function mergeSummarySnapshots(
   return candidate;
 }
 
+function mergeWatchedPage(
+  previous: HealthWatchedTypeSnapshot | undefined,
+  incoming: HealthWatchedTypeSnapshot
+): HealthWatchedTypeSnapshot | undefined {
+  if (previous && previous.asOfMs > incoming.asOfMs) return undefined;
+  const retained = previous ? dedupeAndSortWatchedSamples(previous.samples) : [];
+  const origin: HealthSyncCursor = { endMs: 0, id: '' };
+  const cursor: HealthSyncCursor = previous?.cursor || retained[retained.length - 1] || origin;
+  const earliest = incoming.asOfMs - HEALTH_WATCH_WINDOW_DAYS * 86400000;
+  const history = retained.filter((item: HealthWatchedSampleRecord): boolean => item.endMs >= earliest);
+  const known = new Set<string>();
+  for (const item of history) known.add(item.id);
+  const candidates = incoming.samples.filter((item: HealthWatchedSampleRecord): boolean =>
+    !!item && item.endMs >= earliest && !!item.json && typeof item.json === 'object' && !Array.isArray(item.json));
+  const page = nextHealthSyncBatch(candidates, cursor, incoming.asOfMs, MAX_WATCHED_SAMPLES_PER_TYPE, known);
+  const result: HealthWatchedTypeSnapshot = { asOfMs: incoming.asOfMs, type: incoming.type, samples: [] };
+  let highWater: HealthSyncCursor = { id: cursor.id, endMs: cursor.endMs };
+  let bytes = utf8HealthByteLength(JSON.stringify(result));
+  // Charge forward records first, oldest first. A late upload can fill space in
+  // history, but must never evict a newer record or move the cursor backward.
+  const late: HealthWatchedSampleRecord[] = [];
+  for (const item of page) {
+    if (compareHealthCursor(item, cursor) <= 0) {
+      late.push(item);
+      continue;
+    }
+    const next: HealthSyncCursor = { endMs: item.endMs, id: item.id };
+    const cost = utf8HealthByteLength(JSON.stringify(item)) + 1;
+    if (bytes + cost + utf8HealthByteLength(JSON.stringify(next)) + 10 > HEALTH_SNAPSHOT_MAX_BYTES) {
+      if (result.samples.length > 0) break;
+      continue;
+    }
+    result.samples.push(item);
+    highWater = next;
+    bytes += cost;
+  }
+  if (highWater.id) {
+    result.cursor = highWater;
+    bytes += utf8HealthByteLength(JSON.stringify(highWater)) + 10; // ,"cursor":
+  }
+  let changed = result.samples.length > 0 || history.length !== retained.length;
+  const older = dedupeAndSortWatchedSamples(history.concat(late), history.length + late.length);
+  const kept: HealthWatchedSampleRecord[] = [];
+  for (let i = older.length - 1; i >= 0 && kept.length + result.samples.length < MAX_WATCHED_SAMPLES_PER_TYPE; i--) {
+    const item = older[i];
+    const cost = utf8HealthByteLength(JSON.stringify(item)) + 1;
+    if (bytes + cost > HEALTH_SNAPSHOT_MAX_BYTES) continue;
+    kept.push(item);
+    if (!known.has(item.id)) changed = true;
+    bytes += cost;
+  }
+  if (!changed) return undefined;
+  result.samples = kept.reverse().concat(result.samples);
+  return result;
+}
+
 class NativeHealthSyncController {
   private initializedContext: common.Context | undefined;
-  private memoryStore: Map<string, string> = new Map();
   private lastSnapshotRefreshByScope: Map<string, number> = new Map();
+  private lastRefusedReadByScope: Map<string, number> = new Map();
   private scopeWriteQueues: Map<string, Promise<void>> = new Map();
   private scopeDeletionGen: Map<string, number> = new Map();
   private scopeRefreshGen: Map<string, number> = new Map();
@@ -191,10 +274,13 @@ class NativeHealthSyncController {
 
   async setOptIn(context: common.Context | undefined, scope: string, enabled: boolean): Promise<boolean> {
     if (!context || !scope) return false;
+    const normScope = normalizeScope(scope);
+    this.scopeRefreshGen.set(normScope, this.currentRefreshGen(normScope) + 1);
     try {
       const store = await preferences.getPreferences(context, HEALTH_SYNC_PREFS);
       await store.put(this.prefKey(scope), enabled);
       await store.flush();
+      if (enabled) this.lastRefusedReadByScope.delete(normScope);
       return true;
     } catch (_) {
       return false;
@@ -226,34 +312,25 @@ class NativeHealthSyncController {
 
   // ---------- Locked-Phone Snapshot & Watch Cache (LocalStore-backed, scoped & bounded) ----------
 
-  private async readBacking(backing: HealthSnapshotBacking | undefined, key: string): Promise<string> {
-    if (backing) {
-      try {
-        const persisted = await backing.get(key);
-        if (persisted) return persisted;
-      } catch (_) { }
-    }
-    return this.memoryStore.get(key) || '';
-  }
-
-  private async writeBacking(backing: HealthSnapshotBacking | undefined, key: string, value: string): Promise<void> {
-    if (utf8HealthByteLength(value) > HEALTH_SNAPSHOT_MAX_BYTES) return;
-    this.memoryStore.set(key, value);
-    if (backing) {
-      try { await backing.put(key, value); } catch (_) { }
+  private async writeBacking(backing: HealthSnapshotBacking | undefined, key: string, value: string): Promise<boolean> {
+    if (!backing || utf8HealthByteLength(value) > HEALTH_SNAPSHOT_MAX_BYTES) return false;
+    try {
+      await backing.put(key, value);
+      return true;
+    } catch (_) {
+      return false;
     }
   }
 
   private async removeBacking(backing: HealthSnapshotBacking | undefined, key: string): Promise<void> {
-    this.memoryStore.delete(key);
     if (backing) {
       try { await backing.remove(key); } catch (_) { }
     }
   }
 
   resetMemoryCache(): void {
-    this.memoryStore.clear();
     this.lastSnapshotRefreshByScope.clear();
+    this.lastRefusedReadByScope.clear();
     // Do NOT clear scopeWriteQueues so in-flight writes never detach from serialization (Astra P1-R2-04).
   }
 
@@ -261,58 +338,72 @@ class NativeHealthSyncController {
     backing: HealthSnapshotBacking | undefined,
     snapshot: HealthSummarySnapshot,
     scope: string = 'default',
-    repairClockSkew: boolean = false,
-    authoritativeRefresh: boolean = false,
-    expectedDeletionGen?: number,
-    expectedRefreshGen?: number,
-    expectedPreReadAsOfMs?: number,
-    expectedPreReadWriteRev?: number
+    refresh?: DailyRefresh
   ): Promise<boolean> {
-    if (isDemoHealthScope(scope)) return false;
+    if (!backing || isDemoHealthScope(scope) || !Number.isSafeInteger(snapshot.asOfMs) || snapshot.asOfMs <= 0) return false;
     const normScope = normalizeScope(scope);
-    const capturedGen = expectedDeletionGen !== undefined ? expectedDeletionGen : this.currentDeletionGen(normScope);
+    const capturedGen = refresh?.deletionGen ?? this.currentDeletionGen(normScope);
+    const current = (): boolean => this.currentDeletionGen(normScope) === capturedGen &&
+      (!refresh || this.currentRefreshGen(normScope) === refresh.refreshGen);
     return await this.runSerializedForScope<boolean>(normScope, async (): Promise<boolean> => {
-      if (this.currentDeletionGen(normScope) !== capturedGen) return false;
-      if (expectedRefreshGen !== undefined && this.currentRefreshGen(normScope) !== expectedRefreshGen) return false;
-      const existing = await this.loadSummarySnapshot(backing, normScope);
-      if (this.currentDeletionGen(normScope) !== capturedGen) return false;
-      if (expectedRefreshGen !== undefined && this.currentRefreshGen(normScope) !== expectedRefreshGen) return false;
-      // Repair pre-existing future timestamps on authoritative refreshes ONLY when neither write revision
-      // nor persisted timestamp changed since pre-read (Astra P1-R3-02 / P1-R4-01).
-      const persistedSkew = authoritativeRefresh &&
-        existing !== undefined &&
-        expectedPreReadAsOfMs !== undefined &&
-        expectedPreReadWriteRev !== undefined &&
-        this.currentWriteRev(normScope) === expectedPreReadWriteRev &&
-        existing.asOfMs === expectedPreReadAsOfMs &&
-        existing.asOfMs > snapshot.asOfMs;
-      const shouldRepair = authoritativeRefresh ? persistedSkew : repairClockSkew;
-      const merged = mergeSummarySnapshots(existing, snapshot, shouldRepair);
-      const key = summaryKeyFor(normScope);
-      await this.writeBacking(backing, key, JSON.stringify(merged));
-      this.scopeWriteRev.set(normScope, this.currentWriteRev(normScope) + 1);
-      const stillCurrent = this.currentDeletionGen(normScope) === capturedGen &&
-        (expectedRefreshGen === undefined || this.currentRefreshGen(normScope) === expectedRefreshGen);
-      if (stillCurrent) {
-        this.lastSnapshotRefreshByScope.set(normScope, shouldRepair ? snapshot.asOfMs : merged.asOfMs);
+      if (!current()) return false;
+      let existing: DailySnapshot | undefined;
+      try {
+        existing = await this.readSummary(backing, normScope);
+      } catch (_) {
+        return false; // A failed read is not proof of an empty store.
       }
-      return stillCurrent;
+      if (!current()) return false;
+      // Only the wall clock can establish skew. A dense page may end at an
+      // earlier midnight even when a newer phone-tool snapshot is valid.
+      const repair = refresh !== undefined && existing !== undefined &&
+        this.currentWriteRev(normScope) === refresh.preReadWriteRev &&
+        existing.asOfMs === refresh.preReadAsOfMs && existing.asOfMs > refresh.nowMs;
+      const merged: DailySnapshot = mergeSummarySnapshots(existing, snapshot, repair);
+      merged.dailyThroughMs = existing?.dailyThroughMs;
+      merged.dailyPartial = existing?.dailyPartial;
+      if (refresh) {
+        merged.dailyThroughMs = refresh.throughMs;
+        merged.dailyPartial = refresh.throughMs < refresh.nowMs;
+      }
+      const key = summaryKeyFor(normScope);
+      if (!await this.writeBacking(backing, key, JSON.stringify(merged))) return false;
+      // The OS can revoke access without a local opt-out or generation change.
+      const granted = !refresh || await this.checkStatus(refresh.context) === 'ready';
+      if (!granted && refresh && current()) this.lastRefusedReadByScope.set(normScope, refresh.nowMs);
+      if (!granted || !current()) {
+        // We still own the per-scope queue: no newer writer can be overwritten here.
+        // An opt-out or forget may have arrived while the durable put was pending.
+        if (this.currentDeletionGen(normScope) !== capturedGen || !existing ||
+          !await this.writeBacking(backing, key, JSON.stringify(existing))) {
+          await this.removeBacking(backing, key);
+        }
+        return false;
+      }
+      this.scopeWriteRev.set(normScope, this.currentWriteRev(normScope) + 1);
+      if (refresh && merged.dailyThroughMs !== undefined) {
+        this.lastSnapshotRefreshByScope.set(normScope, merged.dailyThroughMs);
+      }
+      return true;
     });
+  }
+
+  private async readSummary(backing: HealthSnapshotBacking, scope: string): Promise<DailySnapshot | undefined> {
+    const raw = await backing.get(summaryKeyFor(scope));
+    if (!raw) return undefined;
+    const parsed = JSON.parse(raw) as DailySnapshot;
+    if (!parsed || !Number.isSafeInteger(parsed.asOfMs) || !parsed.rows || typeof parsed.rows !== 'object' ||
+      Array.isArray(parsed.rows) || !Array.isArray(parsed.metrics)) throw new Error('invalid_health_summary');
+    return parsed;
   }
 
   async loadSummarySnapshot(
     backing: HealthSnapshotBacking | undefined,
     scope: string = 'default'
   ): Promise<HealthSummarySnapshot | undefined> {
-    if (isDemoHealthScope(scope)) return undefined;
-    const raw = await this.readBacking(backing, summaryKeyFor(scope));
-    if (!raw) return undefined;
+    if (!backing || isDemoHealthScope(scope)) return undefined;
     try {
-      const parsed = JSON.parse(raw) as HealthSummarySnapshot;
-      if (!parsed || typeof parsed.asOfMs !== 'number' || !parsed.rows || typeof parsed.rows !== 'object') {
-        return undefined;
-      }
-      return parsed;
+      return await this.readSummary(backing, scope);
     } catch (_) {
       return undefined;
     }
@@ -336,10 +427,10 @@ class NativeHealthSyncController {
     backing: HealthSnapshotBacking | undefined,
     scope: string = 'default'
   ): Promise<string[]> {
-    if (isDemoHealthScope(scope)) return [];
-    const raw = await this.readBacking(backing, watchedTypesKeyFor(scope));
-    if (!raw) return [];
+    if (!backing || isDemoHealthScope(scope)) return [];
     try {
+      const raw = await backing.get(watchedTypesKeyFor(scope));
+      if (!raw) return [];
       const parsed = JSON.parse(raw) as Object;
       if (!Array.isArray(parsed)) return [];
       return (parsed as Object[]).filter((item: Object) => typeof item === 'string') as string[];
@@ -348,40 +439,53 @@ class NativeHealthSyncController {
     }
   }
 
+  private async readWatched(
+    backing: HealthSnapshotBacking,
+    typeName: string,
+    scope: string
+  ): Promise<HealthWatchedTypeSnapshot | undefined> {
+    const raw = await backing.get(watchedSampleKeyFor(scope, typeName));
+    if (!raw) return undefined;
+    const parsed = JSON.parse(raw) as HealthWatchedTypeSnapshot;
+    if (!parsed || parsed.type !== typeName || !Number.isSafeInteger(parsed.asOfMs) || !Array.isArray(parsed.samples)) {
+      throw new Error('invalid_health_watch');
+    }
+    const cursor = parsed.cursor;
+    if (!cursor || typeof cursor.id !== 'string' || cursor.id.length === 0 ||
+      !Number.isSafeInteger(cursor.endMs) || cursor.endMs < 0 || cursor.endMs > parsed.asOfMs) {
+      parsed.cursor = undefined;
+    }
+    return parsed;
+  }
+
   async saveWatchedSampleSnapshot(
     backing: HealthSnapshotBacking | undefined,
     typeName: string,
     snapshot: HealthWatchedTypeSnapshot,
     scope: string = 'default'
-  ): Promise<void> {
-    if (isDemoHealthScope(scope)) return;
+  ): Promise<boolean> {
+    if (!backing || isDemoHealthScope(scope) || !typeName || typeName !== snapshot.type ||
+      !Number.isSafeInteger(snapshot.asOfMs) || snapshot.asOfMs <= 0) return false;
     const normScope = normalizeScope(scope);
     const capturedGen = this.currentDeletionGen(normScope);
-    await this.runSerializedForScope<void>(normScope, async (): Promise<void> => {
-      if (this.currentDeletionGen(normScope) !== capturedGen) return;
-      const deduped = dedupeAndSortWatchedSamples(snapshot.samples);
-      // Discard individually oversized records FIRST so valid older samples survive (Astra P3-05).
-      const envelopeBudget = Math.max(0, HEALTH_SNAPSHOT_MAX_BYTES - 128);
-      const fittingSamples: HealthWatchedSampleRecord[] = [];
-      for (let i = 0; i < deduped.length; i++) {
-        const rec = deduped[i];
-        if (utf8HealthByteLength(JSON.stringify(rec)) <= envelopeBudget) {
-          fittingSamples.push(rec);
+    return await this.runSerializedForScope<boolean>(normScope, async (): Promise<boolean> => {
+      if (this.currentDeletionGen(normScope) !== capturedGen) return false;
+      try {
+        const previous = await this.readWatched(backing, typeName, normScope);
+        if (this.currentDeletionGen(normScope) !== capturedGen) return false;
+        const page = mergeWatchedPage(previous, snapshot);
+        if (!page) return false;
+        // The samples and cursor are a single LocalStore row: neither can commit without the other.
+        const key = watchedSampleKeyFor(normScope, typeName);
+        if (!await this.writeBacking(backing, key, JSON.stringify(page))) return false;
+        if (this.currentDeletionGen(normScope) !== capturedGen) {
+          await this.removeBacking(backing, key);
+          return false;
         }
+        return true;
+      } catch (_) {
+        return false;
       }
-      let samples = fittingSamples;
-      let payload: HealthWatchedTypeSnapshot = { asOfMs: snapshot.asOfMs, type: snapshot.type, samples: samples };
-      let encoded = JSON.stringify(payload);
-      while (utf8HealthByteLength(encoded) > HEALTH_SNAPSHOT_MAX_BYTES && samples.length > 0) {
-        if (samples.length === 1) {
-          samples = [];
-        } else {
-          samples = samples.slice(Math.ceil(samples.length / 4));
-        }
-        payload = { asOfMs: snapshot.asOfMs, type: snapshot.type, samples: samples };
-        encoded = JSON.stringify(payload);
-      }
-      await this.writeBacking(backing, watchedSampleKeyFor(normScope, typeName), encoded);
     });
   }
 
@@ -390,13 +494,9 @@ class NativeHealthSyncController {
     typeName: string,
     scope: string = 'default'
   ): Promise<HealthWatchedTypeSnapshot | undefined> {
-    if (isDemoHealthScope(scope)) return undefined;
-    const raw = await this.readBacking(backing, watchedSampleKeyFor(scope, typeName));
-    if (!raw) return undefined;
+    if (!backing || isDemoHealthScope(scope)) return undefined;
     try {
-      const parsed = JSON.parse(raw) as HealthWatchedTypeSnapshot;
-      if (!parsed || typeof parsed.asOfMs !== 'number' || !Array.isArray(parsed.samples)) return undefined;
-      return parsed;
+      return await this.readWatched(backing, typeName, scope);
     } catch (_) {
       return undefined;
     }
@@ -428,7 +528,77 @@ class NativeHealthSyncController {
       await this.removeBacking(backing, watchedTypesKeyFor(normScope));
       await this.removeBacking(backing, summaryKeyFor(normScope));
       this.lastSnapshotRefreshByScope.delete(normScope);
+      this.lastRefusedReadByScope.delete(normScope);
     });
+  }
+
+  private async readDailyPoints(
+    dailyType: healthStore.DataType,
+    startTime: number,
+    endTime: number,
+    current: () => boolean,
+    cursor: number = 0
+  ): Promise<DailyBatch> {
+    const empty: DailyBatch = { samples: [], throughMs: 0 };
+    const seen = new Map<string, healthStore.SamplePoint>();
+    let latestStart = startTime;
+    let ordered = true;
+    for (let page = 0; page <= DAILY_MAX_PAGES; page++) {
+      if (!current()) return empty;
+      const request: healthStore.SamplePointReadRequest = {
+        startTime: startTime, endTime: endTime, samplePointDataType: dailyType,
+        count: DAILY_PAGE_SIZE, offset: page * DAILY_PAGE_SIZE
+      };
+      let points: healthStore.SamplePoint[];
+      try {
+        points = await healthStore.readData(request);
+      } catch (_) {
+        throw new Error('health_read_failed');
+      }
+      if (!current()) return empty;
+      if (!Array.isArray(points) || points.length > DAILY_PAGE_SIZE) break;
+      // The SDK defaults to ascending order. Probe after a full page to distinguish
+      // exact EOF. On dense histories commit only complete local days and resume
+      // at the first uncommitted midnight, never in the middle of a day's total.
+      if (page >= DAILY_PAGE_LIMIT && points.length > 0 && ordered) {
+        const first = points[0]?.startTime;
+        if (Number.isSafeInteger(first) && first >= latestStart && first <= endTime) {
+          const boundary = new Date(first);
+          boundary.setHours(0, 0, 0, 0);
+          const through = boundary.getTime();
+          const complete = Array.from(seen.values()).filter((point: healthStore.SamplePoint): boolean =>
+            point.startTime < through);
+          if (through > cursor && complete.length > 0) return { samples: complete, throughMs: through };
+        }
+      }
+      if (page === DAILY_MAX_PAGES && points.length > 0) {
+        // A dense lookback must not consume the entire budget for new data.
+        // Retry once without the overlap and never publish a truncated day.
+        if (cursor > startTime && current()) {
+          const midnight = new Date(cursor);
+          midnight.setHours(0, 0, 0, 0);
+          if (midnight.getTime() > startTime) {
+            return this.readDailyPoints(dailyType, midnight.getTime(), endTime, current);
+          }
+        }
+        break;
+      }
+      for (const point of points) {
+        if (!point || !normalizeDailyActivitySample(point.fields as Record<string, Object>).hasValidMetric) continue;
+        const start = point.startTime ?? endTime;
+        const end = point.endTime ?? start;
+        if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < startTime || start <= 0 ||
+          end < start || end > endTime) continue;
+        if (start < latestStart) ordered = false;
+        latestStart = Math.max(start, latestStart);
+        const id = `${point.dataSourceId || ''}:${start}:${end}`;
+        const prior = seen.get(id);
+        if (!prior || point.modifiedTime > prior.modifiedTime) seen.set(id, point);
+      }
+      if (points.length < DAILY_PAGE_SIZE) return { samples: Array.from(seen.values()), throughMs: endTime };
+    }
+    // Do not mark a partial day's totals as complete.
+    throw new Error('health_page_limit');
   }
 
   async refreshLockedSnapshotIfStale(
@@ -437,26 +607,31 @@ class NativeHealthSyncController {
     nowMs: number = Date.now(),
     scope: string = 'default'
   ): Promise<boolean> {
-    if (!context || !this.isCapable() || isDemoHealthScope(scope)) return false;
+    if (!context || !backing || !this.isCapable() || isDemoHealthScope(scope) ||
+      !Number.isSafeInteger(nowMs) || nowMs <= 0) return false;
     const normScope = normalizeScope(scope);
     const capturedGen = this.currentDeletionGen(normScope);
     const lastMs = this.lastSnapshotRefreshByScope.get(normScope) || 0;
-    if (!isHealthSnapshotRefreshDue(lastMs, nowMs, HEALTH_SNAPSHOT_REFRESH_MS)) {
-      return false;
-    }
-    // Synchronously fence superseded overlapping authoritative refreshes (Astra P1-R3-02).
+    const refusedMs = this.lastRefusedReadByScope.get(normScope) || 0;
+    if (!isHealthSnapshotRefreshDue(lastMs, nowMs, HEALTH_SNAPSHOT_REFRESH_MS) ||
+      !isHealthSnapshotRefreshDue(refusedMs, nowMs, HEALTH_SNAPSHOT_REFRESH_MS)) return false;
     const refreshGen = this.currentRefreshGen(normScope) + 1;
     this.scopeRefreshGen.set(normScope, refreshGen);
+    const current = (): boolean => this.currentDeletionGen(normScope) === capturedGen &&
+      this.currentRefreshGen(normScope) === refreshGen;
     try {
       const preReadWriteRev = this.currentWriteRev(normScope);
-      const preReadExisting = await this.loadSummarySnapshot(backing, normScope);
-      const preReadAsOfMs = preReadExisting ? preReadExisting.asOfMs : undefined;
-      if (this.currentDeletionGen(normScope) !== capturedGen || this.currentRefreshGen(normScope) !== refreshGen) {
-        return false;
-      }
+      const preReadExisting = await this.readSummary(backing, normScope);
+      const preReadAsOfMs = preReadExisting?.asOfMs;
+      const cursor = preReadExisting?.dailyThroughMs || 0;
+      if (!current() || !isHealthSnapshotRefreshDue(cursor, nowMs, HEALTH_SNAPSHOT_REFRESH_MS)) return false;
+      // Locked phone tools also work independently of workspace sync, but an explicit opt-out wins.
+      const prefs = await preferences.getPreferences(context, HEALTH_SYNC_PREFS);
+      if (await prefs.get(this.prefKey(normScope), true) !== true || !current()) return false;
       const status = await this.checkStatus(context);
-      if (status !== 'ready') return false;
-      if (this.currentDeletionGen(normScope) !== capturedGen || this.currentRefreshGen(normScope) !== refreshGen) {
+      if (!current()) return false;
+      if (status !== 'ready') {
+        this.lastRefusedReadByScope.set(normScope, nowMs);
         return false;
       }
       const dailyType = healthStore.samplePointHelper.dailyActivities.DATA_TYPE;
@@ -464,19 +639,23 @@ class NativeHealthSyncController {
       const startDate = new Date(nowMs);
       startDate.setDate(startDate.getDate() - 89);
       startDate.setHours(0, 0, 0, 0);
-      const samples = await healthStore.readData({
-        startTime: startDate.getTime(),
-        endTime: nowMs,
-        samplePointDataType: dailyType
-      });
-      // Fence empty AND non-empty reads against deletion/newer refresh (Astra P2-R3-03 / Reviewer B P2).
-      if (this.currentDeletionGen(normScope) !== capturedGen || this.currentRefreshGen(normScope) !== refreshGen) {
+      const resume = Number.isSafeInteger(cursor) && cursor > startDate.getTime() && cursor <= nowMs ? cursor : 0;
+      if (resume) {
+        // A partial batch resumes exactly at its first unread midnight. For
+        // normal refreshes also rebuild yesterday for late wearable uploads.
+        const from = new Date(resume);
+        from.setHours(0, 0, 0, 0);
+        if (!preReadExisting?.dailyPartial) from.setDate(from.getDate() - 1);
+        startDate.setTime(Math.max(startDate.getTime(), from.getTime()));
+      }
+      const batch = await this.readDailyPoints(dailyType, Math.max(1, startDate.getTime()), nowMs, current, resume);
+      const samples = batch.samples;
+      if (!current()) return false;
+      if (await this.checkStatus(context) !== 'ready' || samples.length === 0) {
+        if (current()) this.lastRefusedReadByScope.set(normScope, nowMs);
         return false;
       }
-      if (!Array.isArray(samples) || samples.length === 0) {
-        this.lastSnapshotRefreshByScope.set(normScope, nowMs);
-        return false;
-      }
+      if (!current()) return false;
       const rows: Record<string, Record<string, Object>> = {};
       for (const point of samples) {
         const delta = normalizeDailyActivitySample(point.fields as Record<string, Object>);
@@ -494,18 +673,27 @@ class NativeHealthSyncController {
         row['distance'] = Math.round(Math.min(MAX_DAILY_DISTANCE_METERS, prevDist + delta.distanceMeters) * 10) / 10;
         row['active_energy'] = Math.round(Math.min(MAX_DAILY_CALORIES_KCAL, prevEnergy + delta.caloriesKcal) * 10) / 10;
       }
-      if (this.currentDeletionGen(normScope) !== capturedGen || this.currentRefreshGen(normScope) !== refreshGen) {
-        return false;
-      }
+      if (!current()) return false;
       return await this.saveSummarySnapshot(backing, {
-        asOfMs: nowMs,
+        asOfMs: batch.throughMs,
         windowDays: 90,
         metrics: ['steps', 'distance', 'active_energy'],
         rows: rows
-      }, normScope, false, true, capturedGen, refreshGen, preReadAsOfMs, preReadWriteRev);
+      }, normScope, {
+        context: context, nowMs: nowMs, throughMs: batch.throughMs, deletionGen: capturedGen,
+        refreshGen: refreshGen, preReadAsOfMs: preReadAsOfMs, preReadWriteRev: preReadWriteRev
+      });
     } catch (_) {
+      // HealthServiceKit can throw on revocation rather than returning empty grants.
+      if (current()) this.lastRefusedReadByScope.set(normScope, nowMs);
       return false;
     }
+  }
+
+  private hasDailyAccess(response: healthStore.AuthorizationResponse): boolean {
+    const dailyType = healthStore.samplePointHelper.dailyActivities.DATA_TYPE;
+    return !!dailyType && Array.isArray(response?.readDataTypes) &&
+      response.readDataTypes.some((type: healthStore.DataType): boolean => type.id === dailyType.id);
   }
 
   private authRequest(): healthStore.AuthorizationRequest | undefined {
@@ -543,9 +731,7 @@ class NativeHealthSyncController {
       const request = this.authRequest();
       if (!request) return 'unavailable';
       const response = await healthStore.getAuthorizations(request);
-      const granted = response?.readDataTypes;
-      if (!Array.isArray(granted) || granted.length === 0) return 'unauthorized';
-      return 'ready';
+      return this.hasDailyAccess(response) ? 'ready' : 'unauthorized';
     } catch (_) {
       return 'unavailable';
     }
@@ -559,9 +745,7 @@ class NativeHealthSyncController {
       const request = this.authRequest();
       if (!request) return 'unavailable';
       const response = await healthStore.requestAuthorizations(context, request);
-      const granted = response?.readDataTypes;
-      if (!Array.isArray(granted) || granted.length === 0) return 'unauthorized';
-      return 'ready';
+      return this.hasDailyAccess(response) ? 'ready' : 'unauthorized';
     } catch (_) {
       return 'unavailable';
     }
@@ -577,13 +761,14 @@ class NativeHealthSyncController {
       return { state: 'unavailable', summary: undefined };
     }
     try {
-      const status = await this.checkStatus(context);
-      if (status !== 'ready') {
-        const authStatus = status === 'unauthorized' ? await this.requestAuthorization(context) : status;
-        if (authStatus !== 'ready') {
-          return { state: authStatus, summary: undefined };
-        }
-      }
+      // Only the explicit enable action requests access. A sync never reopens a permission dialog.
+      const request = this.authRequest();
+      if (!request || !await this.ensureInitialized(context)) return { state: 'unavailable', summary: undefined };
+      const grants = await healthStore.getAuthorizations(request);
+      if (!this.hasDailyAccess(grants)) return { state: 'unauthorized', summary: undefined };
+      const workoutType = healthStore.exerciseSequenceHelper.DATA_TYPE;
+      const canReadWorkouts = !!workoutType && grants.readDataTypes.some(
+        (type: healthStore.DataType): boolean => type.id === workoutType.id);
       const dailyType = healthStore.samplePointHelper.dailyActivities.DATA_TYPE;
       if (!dailyType) return { state: 'unavailable', summary: undefined };
 
@@ -597,12 +782,8 @@ class NativeHealthSyncController {
       let workoutCount = 0;
       let activeMinutes = 0;
 
-      const sampleReq: healthStore.SamplePointReadRequest = {
-        startTime: startTime,
-        endTime: now,
-        samplePointDataType: dailyType
-      };
-      const samples = await healthStore.readData(sampleReq);
+      const batch = await this.readDailyPoints(dailyType, startTime, now, (): boolean => true);
+      const samples = batch.samples;
       for (const point of samples) {
         const delta = normalizeDailyActivitySample(point.fields as Record<string, Object>);
         if (!delta.hasValidMetric) continue;
@@ -610,21 +791,33 @@ class NativeHealthSyncController {
         caloriesKcal = Math.min(MAX_DAILY_CALORIES_KCAL, caloriesKcal + delta.caloriesKcal);
       }
 
-      try {
-        const workoutReq: healthStore.ExerciseSequenceReadRequest = {
-          startTime: startTime,
-          endTime: now,
-          exerciseType: null
-        };
-        const workouts = await healthStore.readData(workoutReq);
-        workoutCount = workouts.length;
-        for (const item of workouts) {
-          const dur = typeof item.duration === 'number' && Number.isFinite(item.duration) && item.duration > 0
-            ? item.duration
-            : Math.max(0, item.endTime - item.startTime);
-          activeMinutes = Math.min(MAX_DAILY_ACTIVE_MINUTES, activeMinutes + Math.round(dur / 60000));
-        }
-      } catch (_) {}
+      if (canReadWorkouts) {
+        try {
+          const workoutReq: healthStore.ExerciseSequenceReadRequest = {
+            startTime: startTime, endTime: now, exerciseType: null, count: MAX_DAILY_WORKOUT_COUNT
+          };
+          const workouts = await healthStore.readData(workoutReq);
+          const seen = new Set<string>();
+          for (const item of workouts.slice(0, MAX_DAILY_WORKOUT_COUNT)) {
+            if (!Number.isSafeInteger(item.startTime) || !Number.isSafeInteger(item.endTime) ||
+              item.startTime < startTime || item.endTime < item.startTime || item.endTime > now) continue;
+            const id = `${item.startTime}:${item.endTime}:${item.exerciseType}`;
+            if (seen.has(id)) continue;
+            seen.add(id);
+            const dur = typeof item.duration === 'number' && Number.isFinite(item.duration) && item.duration > 0
+              ? item.duration
+              : item.endTime - item.startTime;
+            activeMinutes = Math.min(MAX_DAILY_ACTIVE_MINUTES, activeMinutes + Math.round(dur / 60000));
+          }
+          workoutCount = seen.size;
+        } catch (_) {}
+      }
+      const finalGrants = await healthStore.getAuthorizations(request);
+      if (!this.hasDailyAccess(finalGrants)) return { state: 'unauthorized', summary: undefined };
+      if (canReadWorkouts && !finalGrants.readDataTypes.some((type: healthStore.DataType): boolean => type.id === workoutType.id)) {
+        workoutCount = 0;
+        activeMinutes = 0;
+      }
 
       return {
         state: 'ready',

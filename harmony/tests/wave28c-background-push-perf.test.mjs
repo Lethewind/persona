@@ -745,7 +745,7 @@ test('SshTunnel.probeDirectNow triggers immediate direct reachability check inst
 
   let checks = 0;
   let restored = 0;
-  tunnel.watchDirect(async () => { checks++; return 'https://hub.test:8443/'; }, () => { restored++; });
+  tunnel.watchDirect(async () => { checks++; return 'https://hub.test:8443/'; }, () => { restored++; return true; });
   assert.equal(checks, 0, '120s timer should not have fired yet');
 
   const ok = await tunnel.probeDirectNow();
@@ -1107,13 +1107,13 @@ test('Updated UI/store files have zero setDataSync, stable ForEach keys, Repeat 
   assert.equal(/=>\s*'item\.'\s*\+\s*String\(index\)\)/.test(mdSrc), false);
   assert.equal(/\(_cell:\s*MarkdownInline\[\],\s*col:\s*number\)\s*=>\s*String\(col\)\)/.test(mdSrc), false);
 
-  // Conversation.ets Repeat templates + API 26 RepeatMemOptStrategy + zero double-padded continuation outer ListItem
-  const convSrc = readEts('components/Conversation.ets');
-  assert.ok(convSrc.includes('.templateId('));
-  assert.ok(convSrc.includes(".template('message'"));
-  assert.ok(convSrc.includes('RepeatMemOptStrategy.ENABLE_AUTO_CACHE_OPTIMIZATION'));
-  const contIdx = convSrc.indexOf(".template('continuation'");
-  const contSlice = convSrc.slice(contIdx, contIdx + 420);
+  // Transcript list Repeat templates + API 26 RepeatMemOptStrategy + zero double-padded continuation outer ListItem
+  const transcriptSrc = readEts('components/ConversationTranscriptList.ets');
+  assert.ok(transcriptSrc.includes('.templateId('));
+  assert.ok(transcriptSrc.includes(".template('message'"));
+  assert.ok(transcriptSrc.includes('RepeatMemOptStrategy.ENABLE_AUTO_CACHE_OPTIMIZATION'));
+  const contIdx = transcriptSrc.indexOf(".template('continuation'");
+  const contSlice = transcriptSrc.slice(contIdx, contIdx + 420);
   assert.ok(contSlice.includes('.padding({ left: 0, right: 0 })'), 'continuation outer ListItem must not double-pad by 2*Tokens.page');
 
   // ClientModel.trimMemory never clears authoritative echoedMessages or sendAttempts
@@ -1141,7 +1141,8 @@ test('Updated UI/store files have zero setDataSync, stable ForEach keys, Repeat 
   assert.ok(entrySrc.includes('TranscriptModel.snapshotPacker = packTranscriptSnapshot'));
   assert.ok(entrySrc.includes('nativeBackgroundContinuity.runWithSuspendDelay('));
   assert.ok(entrySrc.includes('nativeBackgroundContinuity.onTaskCancelled('));
-  assert.ok(entrySrc.includes('client.background(keepVoiceAlive)'));
+  assert.ok(entrySrc.includes('const preserveForVoicePermission = deviceFeatures.isRequestingVoicePermission()'));
+  assert.ok(entrySrc.includes('client.background(keepVoiceAlive || preserveForVoicePermission)'));
   assert.ok(entrySrc.includes('nativeNetResilience.start()'));
   assert.ok(entrySrc.includes('nativePushKit.initialize('));
   assert.ok(entrySrc.includes('onMemoryLevel('));

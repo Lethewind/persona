@@ -28,8 +28,7 @@ func TestOutboxAndCallRingBusInvalidParams(t *testing.T) {
 	}
 }
 
-// What a manager kept while the hub was away is delivered in order, each item once: sent again (the manager did not
-// hear the answer), or once live and again from the outbox, it does not push twice.
+// Outbox items are delivered in order and at most once, with the same final result on a duplicate.
 func TestTheOutboxIsDeliveredOnce(t *testing.T) {
 	c := &client{device: "test-device", out: make(chan []byte, 16)}
 	h := newTestHub(t)
@@ -59,7 +58,7 @@ func TestTheOutboxIsDeliveredOnce(t *testing.T) {
 		{ID: "bc_b", At: time.Now(), Message: todos},
 		{ID: "ntf_c", At: time.Now(), Notification: n("ntf_c")},
 	}}
-	if got := string(call(assistantwire.MethodOutbox, items)); got != `{"done":["ntf_a","bc_b","ntf_c"]}` {
+	if got := string(call(assistantwire.MethodOutbox, items)); got != `{"done":["ntf_a","bc_b","ntf_c"],"notifications":[{"id":"ntf_a","result":{"devices":1,"ok":true}},{"id":"ntf_c","result":{"devices":1,"ok":true}}]}` {
 		t.Fatalf("done %s", got)
 	}
 	var seen []string
@@ -81,15 +80,17 @@ func TestTheOutboxIsDeliveredOnce(t *testing.T) {
 	if seen[0] != "ntf_a" || seen[1] != "todos" || seen[2] != "ntf_c" {
 		t.Fatalf("order %v", seen)
 	}
-	// Again (the answer was lost), and one of them live: nothing more reaches the apps.
-	call(assistantwire.MethodOutbox, items)
-	call(assistantwire.MethodNotify, assistantwire.NotifyRequest{Notification: *n("ntf_a")})
+	if got := string(call(assistantwire.MethodOutbox, items)); got != `{"done":["ntf_a","bc_b","ntf_c"],"notifications":[{"id":"ntf_a","result":{"devices":1,"ok":true}},{"id":"ntf_c","result":{"devices":1,"ok":true}}]}` {
+		t.Fatalf("duplicate outbox results %s", got)
+	}
+	if got := string(call(assistantwire.MethodNotify, assistantwire.NotifyRequest{Notification: *n("ntf_a")})); got != `{"devices":1,"ok":true}` {
+		t.Fatalf("duplicate live result %s", got)
+	}
 	select {
 	case raw := <-c.out:
 		t.Fatalf("delivered twice: %s", raw)
 	case <-time.After(300 * time.Millisecond):
 	}
-	// A new push live still goes.
 	call(assistantwire.MethodNotify, assistantwire.NotifyRequest{Notification: *n("ntf_d")})
 	select {
 	case raw := <-c.out:
@@ -102,7 +103,6 @@ func TestTheOutboxIsDeliveredOnce(t *testing.T) {
 	}
 }
 
-// handedOver forgets the oldest past its bound, and anything after its time.
 func TestHandedOverIsBounded(t *testing.T) {
 	var s seenItems
 	now := time.Now()
@@ -115,8 +115,8 @@ func TestHandedOverIsBounded(t *testing.T) {
 	for i := range handedOverMost + 10 {
 		s.first(string(rune('A'+i%26))+time.Duration(i).String(), now)
 	}
-	if s.order.Len() > handedOverMost || len(s.entries) > handedOverMost || s.order.Len() != len(s.entries) {
-		t.Fatalf("kept %d / %d", s.order.Len(), len(s.entries))
+	if s.Len() > handedOverMost {
+		t.Fatalf("invariant broken: entries=%d", s.Len())
 	}
 }
 
@@ -165,38 +165,38 @@ func TestARefusedOutboxPushIsNotRecorded(t *testing.T) {
 	}
 }
 
-// What one hub process delivered, the next one does not deliver again (handed_over in its database).
+// agingHandOver models the durable cutoff with a clock the test can advance.
+type agingHandOver struct {
+	Store
+	at, now time.Time
+}
+
+func (s *agingHandOver) HandOverFirst(_ context.Context, _, _ string, keep time.Duration) (bool, error) {
+	if !s.at.IsZero() && s.now.Sub(s.at) <= keep {
+		return false, nil
+	}
+	s.at = s.now.Round(0)
+	return true, nil
+}
+func (*agingHandOver) HandOverForget(context.Context, string, string) error { return nil }
+
 func TestHandedOverOutlivesTheHubProcess(t *testing.T) {
-	_, _, store := newBusHub(t)
-	id := "ntf_restart_" + randomHex(6) // the records stay in the database for two hours: a test run again needs its own
-	deliveries := func() int {
-		c := &client{device: "test-device", out: make(chan []byte, 16)}
-		h := newTestHub(t)
+	store := &agingHandOver{now: time.Now().Round(0)}
+	call := func(method string, raw json.RawMessage) any {
+		t.Helper()
+		h := ringHub(t)
 		h.store = store
-		h.clients, h.push = map[*client]struct{}{c: {}}, newPusher(t.TempDir(), nil, t.Logf)
-		h.onClientMessage(context.Background(), c, []byte(`{"type":"client_hello","features":["ws_notify"]}`))
-		<-c.out
-		_ = h.push.setPrefs(c.device, NotifyPrefs{Input: false, Done: DoneOff})
-		raw, _ := json.Marshal(assistantwire.NotifyRequest{Notification: assistantwire.Notification{ID: id,
-			Kind: assistantwire.NotifyPush, Title: "once", Level: "P0"}})
-		if _, err := busMethods[assistantwire.MethodNotify](h, context.Background(), nil, raw); err != nil {
+		out, err := busMethods[method](h, t.Context(), nil, raw)
+		if err != nil {
 			t.Fatal(err)
 		}
-		n := 0
-		for {
-			select {
-			case <-c.out:
-				n++
-			case <-time.After(300 * time.Millisecond):
-				return n
-			}
-		}
+		return out
 	}
-	if n := deliveries(); n != 1 {
-		t.Fatalf("the first hub delivered %d", n)
-	}
-	if n := deliveries(); n != 0 {
-		t.Fatalf("the next hub delivered it again: %d", n)
+	call(assistantwire.MethodNotify, json.RawMessage(`{"notification":{"id":"ntf_restart","kind":"assistant","title":"Once"}}`))
+	store.now = store.now.Add(23 * time.Hour)
+	out := call(assistantwire.MethodOutbox, json.RawMessage(`{"items":[{"id":"ntf_restart","notification":{"id":"ntf_restart","kind":"assistant","title":"Once"}}]}`)).(assistantwire.OutboxResult)
+	if len(out.Done) != 1 || len(out.Notifications) != 1 || !out.Notifications[0].Result.Unknown {
+		t.Fatalf("replay after restart = %+v, want an unknown acknowledgment without another delivery", out)
 	}
 }
 
@@ -390,8 +390,8 @@ func TestPausedOutboxSkipsDeliveryAndPreservesDurableDeduplication(t *testing.T)
 		t.Fatalf("outbox after resume: %v", err)
 	}
 	res = out.(assistantwire.OutboxResult)
-	if len(res.Done) != 2 || res.Done[0] != "ntf_dup" || res.Done[1] != "ntf_new" {
-		t.Fatalf("done after resume = %v", res.Done)
+	if len(res.Done) != 2 || res.Done[0] != "ntf_dup" || res.Done[1] != "ntf_new" || len(res.Notifications) != 2 || !res.Notifications[0].Result.Unknown || res.Notifications[1].Result.Unknown {
+		t.Fatalf("results after resume = %+v", res)
 	}
 	select {
 	case got := <-c.out:
@@ -524,8 +524,8 @@ func TestSeenItemsForgetAndReinsertDoesNotEvictFreshKey(t *testing.T) {
 	if s.first("flaky", later) {
 		t.Fatal("freshly accepted key was evicted by its stale forgotten order entry")
 	}
-	if s.order.Len() != len(s.entries) || len(s.entries) > handedOverMost {
-		t.Fatalf("invariant broken: order=%d entries=%d", s.order.Len(), len(s.entries))
+	if s.Len() > handedOverMost {
+		t.Fatalf("invariant broken: entries=%d", s.Len())
 	}
 }
 
@@ -544,8 +544,8 @@ func TestSeenItemsRepeatedForgetsDoNotStarveLiveEntries(t *testing.T) {
 	if s.first("live", now) {
 		t.Fatal("repeated forgets evicted an unrelated live entry")
 	}
-	if s.order.Len() != len(s.entries) || len(s.entries) != 2 {
-		t.Fatalf("invariant broken: order=%d entries=%d, want 2", s.order.Len(), len(s.entries))
+	if s.Len() != 2 {
+		t.Fatalf("invariant broken: entries=%d, want 2", s.Len())
 	}
 }
 
@@ -566,8 +566,8 @@ func TestSeenItemsDuplicateLookupAtCapacityDoesNotEvict(t *testing.T) {
 	if s.first("k-0s", now) {
 		t.Fatal("duplicate lookup at capacity evicted oldest live entry")
 	}
-	if s.order.Len() != len(s.entries) || len(s.entries) != handedOverMost {
-		t.Fatalf("invariant broken: order=%d entries=%d, want %d", s.order.Len(), len(s.entries), handedOverMost)
+	if s.Len() != handedOverMost {
+		t.Fatalf("invariant broken: entries=%d, want %d", s.Len(), handedOverMost)
 	}
 }
 
@@ -607,8 +607,8 @@ func TestSeenItemsForgetAndReinsertDoesNotStallExpiration(t *testing.T) {
 	if s.first("fresh-0s", tLate) {
 		t.Fatal("fresh entry was evicted because expired entries stalled behind a forgotten ghost")
 	}
-	if s.order.Len() != len(s.entries) || len(s.entries) != handedOverMost {
-		t.Fatalf("invariant broken: order=%d entries=%d, want %d", s.order.Len(), len(s.entries), handedOverMost)
+	if s.Len() != handedOverMost {
+		t.Fatalf("invariant broken: entries=%d, want %d", s.Len(), handedOverMost)
 	}
 }
 
@@ -633,7 +633,7 @@ func TestSeenItemsZeroValueForgetAndNonMonotonicExpiry(t *testing.T) {
 	if s.first("behind-older", tCheck) {
 		t.Fatal("re-accepted key should now be deduplicated")
 	}
-	if s.order.Len() != len(s.entries) || len(s.entries) != 2 {
-		t.Fatalf("invariant broken: order=%d entries=%d, want 2", s.order.Len(), len(s.entries))
+	if s.Len() != 2 {
+		t.Fatalf("invariant broken: entries=%d, want 2", s.Len())
 	}
 }

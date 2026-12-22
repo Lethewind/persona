@@ -81,8 +81,22 @@ struct DispatchHandoffCard: View {
         let meta = meta(entry: shown, todo: todo, session: session, superseded: superseded)
         let binding = Self.bindingLine(entry: shown, session: session, showsRoles: showsRoles,
                                        roleName: resolvedRoleName(shown))
+        let pipeline = showsRoles ? todo?.rolePipeline : nil
+        let pipelineStopped: RolePipelineStop? = {
+            guard let pipeline else { return nil }
+            let status: AssistantEntries.Status? = {
+                if case .interrupted = meta { return .interrupted }
+                if case .agent(_, let state, let limit) = meta {
+                    if limit { return .usageLimit }
+                    if state == .failed { return .failed }
+                }
+                return nil
+            }()
+            return RolePipelineDockLogic.stoppedState(pipelineState: pipeline.state, taskStatus: status)
+        }()
         let missingTodoID = todo == nil ? entry.todoID : nil
-        DispatchHandoffCardBody(entry: shown, meta: meta, binding: binding, disambiguate: disambiguate).equatable()
+        DispatchHandoffCardBody(entry: shown, meta: meta, binding: binding, disambiguate: disambiguate,
+                                showsRoles: showsRoles, rolePipeline: pipeline, pipelineStopped: pipelineStopped).equatable()
             .task(id: missingTodoID) {
                 if let missingTodoID { todoStore.ensureTodo(missingTodoID, writeSeq: entry.todoWriteSeq) }
             }
@@ -230,8 +244,8 @@ struct DispatchHandoffCard: View {
             return .failed(StartFailureWords.cardLine(fallbackFailure, canOpen: entry.detailTodoID != nil))
         }
         if todo?.doneAt != nil { return .closedEarly }
-        if let reason = entry.placementWait, !reason.isEmpty { return .placementWait(reason) }
         if let waitingFor { return .waitingPrerequisites(waitingFor) }
+        if let reason = entry.placementWait, !reason.isEmpty { return .placementWait(reason) }
         if todo == nil, entry.todoID != nil, Self.confirmedMissing(entry: entry, sync: sync) { return .gone }
         return .starting
     }
@@ -272,6 +286,9 @@ struct DispatchHandoffCardBody: View, Equatable {
     var meta: DispatchHandoffCard.Meta
     var binding: String?
     var disambiguate = false
+    var showsRoles = false
+    var rolePipeline: RolePipelineSummary? = nil
+    var pipelineStopped: RolePipelineStop? = nil
     private var store: TasksStore { .shared }
 
     private static let justNow = String(localized: "Just now")
@@ -313,6 +330,9 @@ struct DispatchHandoffCardBody: View, Equatable {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 metaLine
+                if let rolePipeline {
+                    RolePipelineLaunchReceipt(summary: rolePipeline, stopped: pipelineStopped).equatable()
+                }
                 if let note = entry.quotaNote {
                     Text(note).font(Theme.Font.caption).foregroundStyle(.secondary)
                 }
@@ -461,6 +481,10 @@ struct DispatchHandoffCardBody: View, Equatable {
             return
         }
         guard let id = entry.detailTodoID else { return }
+        if showsRoles, rolePipeline != nil {
+            store.detailTask = id
+            return
+        }
         let agent: SessionKey? = {
             if let mid = entry.machineID, let sid = entry.sessionID, !mid.isEmpty, !sid.isEmpty {
                 return SessionKey(group: AppModel.shared.hub?.group ?? "", machineID: mid, sessionID: sid)

@@ -16,9 +16,51 @@ var permanentStatusCodes = []string{"400", "401", "402", "403", "404", "405", "4
 var upstream5xxStatusCodes = []string{"500", "502", "503", "504", "520", "521", "522", "523", "524", "529"}
 var timeoutStatusCodes = []string{"408"}
 var rateLimitStatusCodes = []string{"429"}
+var overloadedStatusCodes = []string{"529"}
 
 func isASCIIWordByte(b byte) bool {
 	return b >= '0' && b <= '9' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b == '_'
+}
+
+func isASCIIWhitespace(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\n' || b == '\r'
+}
+
+// hasHTTPStatusCode matches a 3-digit HTTP status code while rejecting path, port,
+// timestamp, hyphenated-ID, and dotted-number contexts (e.g. /tmp/job-529/log.txt,
+// runner.go:529, 127.0.0.1:429, 12:04:05.529, s-429-dead, lark:f1:529).
+func hasHTTPStatusCode(text string, codes []string) bool {
+	for i := 0; i+3 <= len(text); i++ {
+		if text[i] < '4' || text[i] > '5' {
+			continue
+		}
+		if i > 0 {
+			prev := text[i-1]
+			switch {
+			case isASCIIWhitespace(prev), prev == '(', prev == '[', prev == '=':
+			case prev == ':' && i >= 2 && text[i-2] == '"': // JSON {"code":429}
+			default:
+				continue
+			}
+		}
+		j := i + 3
+		if j < len(text) {
+			next := text[j]
+			switch {
+			case isASCIIWhitespace(next), next == ')', next == ']', next == ',', next == ';', next == '}':
+			case (next == ':' || next == '.') && (j+1 == len(text) || isASCIIWhitespace(text[j+1])):
+			default:
+				continue
+			}
+		}
+		tok := text[i : i+3]
+		for _, c := range codes {
+			if tok == c {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func hasStatusCode(text string, codes []string) bool {
@@ -61,6 +103,23 @@ func containsMarker(text string, markers []string) bool {
 	return false
 }
 
+// hasASCIIWordToken matches an ASCII lowercase token case-insensitively on ASCII word boundaries.
+func hasASCIIWordToken(text, lowerToken string) bool {
+	n := len(lowerToken)
+	if n == 0 || len(text) < n {
+		return false
+	}
+	for i := 0; i+n <= len(text); i++ {
+		if (i > 0 && isASCIIWordByte(text[i-1])) || (i+n < len(text) && isASCIIWordByte(text[i+n])) {
+			continue
+		}
+		if strings.EqualFold(text[i:i+n], lowerToken) {
+			return true
+		}
+	}
+	return false
+}
+
 // Temporary requires positive evidence of a recoverable failure. Permanent
 // evidence wins even when an error also quotes an upstream temporary failure.
 func Temporary(text string) bool {
@@ -77,6 +136,21 @@ var accountExhaustedWords = []string{
 }
 
 var rateLimitWords = []string{"rate limit", "rate_limit", "too many requests"}
+
+var overloadedWords = []string{
+	"overloaded_error",
+	"server_is_overloaded",
+	"upstream overloaded",
+	"service overloaded",
+	"capacity overloaded",
+	"model overloaded",
+	"api overloaded",
+	"is overloaded",
+	"are overloaded",
+	"currently overloaded",
+	"temporarily overloaded",
+	"error: overloaded",
+}
 
 var upstreamServerWords = []string{
 	"internal server error",
@@ -155,23 +229,37 @@ var localNetworkFailureWords = []string{
 	"proxy connection refused",
 }
 
-var permanentWords = []string{
+var permanentClientWords = []string{
 	"unauthorized", "authentication", "permission denied", "access denied", "forbidden", "invalid api key",
 	"api key missing", "missing api key", "not logged in", "sign in", "login required", "token expired",
 	"verification required",
 	"invalid_request", "invalid request", "model_not_found", "model not found", "model does not exist",
 	"context length", "context window", "context_length", "prompt is too long", "too many tokens",
-	"usage limit", "usage_limit", "quota_exhausted", "insufficient_quota",
-	"spending_cap_exceeded", "spending cap exceeded",
 	"interrupted by user", "aborted by user", "user aborted", "request was aborted", "cancelled", "canceled",
 	"tool loop", "repeated tool", "user decision required",
+}
+
+var permanentQuotaWords = []string{
+	"usage limit", "usage_limit", "quota_exhausted", "insufficient_quota",
+	"spending_cap_exceeded", "spending cap exceeded",
 }
 
 // AccountExhausted recognizes a provider response saying that its upstream
 // account pool has no account available for another attempt. It remains a
 // transient classification; the caller's policy decides whether to retry it.
 func AccountExhausted(text string) bool {
-	return containsMarker(text, accountExhaustedWords)
+	return containsMarker(text, accountExhaustedWords) || hasASCIIWordToken(text, "no_account")
+}
+
+// Overloaded recognizes an upstream 529 or explicit model/service overload error,
+// distinct from permanent failures and account-pool exhaustion.
+func Overloaded(text string) bool {
+	if Permanent(text) || AccountExhausted(text) {
+		return false
+	}
+	return hasHTTPStatusCode(text, overloadedStatusCodes) ||
+		containsMarker(text, overloadedWords) ||
+		strings.EqualFold(strings.TrimSpace(text), "overloaded")
 }
 
 // LocalNetworkFailure recognizes host-side reachability failures—DNS
@@ -193,7 +281,7 @@ func LocalNetworkFailure(text string) bool {
 
 // RateLimited recognizes throttling by HTTP status or provider error text.
 func RateLimited(text string) bool {
-	return hasStatusCode(text, rateLimitStatusCodes) || containsMarker(text, rateLimitWords)
+	return hasHTTPStatusCode(text, rateLimitStatusCodes) || containsMarker(text, rateLimitWords)
 }
 
 // CapacityUnavailable recognizes transient upstream model-capacity shortages
@@ -230,10 +318,16 @@ func GatewayOrUpstreamFailure(text string) bool {
 		(upstreamFailure(text) || upstreamStreamFailure(text) || gatewayFailure(text))
 }
 
+// PermanentClientError recognizes non-quota 4xx, auth, request, context, or user-abort
+// permanent errors (excluding quota_exhausted / insufficient_quota markers).
+func PermanentClientError(text string) bool {
+	return hasHTTPStatusCode(text, permanentStatusCodes) || containsMarker(text, assistantwire.AuthErrorWords) ||
+		assistantwire.InlineMediaBudgetErrorText(text) || containsMarker(text, permanentClientWords)
+}
+
 // Permanent recognizes explicit evidence that continuation cannot fix.
 func Permanent(text string) bool {
-	return hasStatusCode(text, permanentStatusCodes) || containsMarker(text, assistantwire.AuthErrorWords) ||
-		assistantwire.InlineMediaBudgetErrorText(text) || containsMarker(text, permanentWords)
+	return PermanentClientError(text) || containsMarker(text, permanentQuotaWords)
 }
 
 const MaxDelay = 30 * time.Minute

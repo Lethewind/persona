@@ -93,6 +93,7 @@ export class NativeClipboardOfferWatcher {
   private away: boolean = true;
   private loaded: boolean = false;
   private checkGeneration: number = 0;
+  private inlineGeneration: number = 0;
 
   async initialize(context: common.Context | undefined): Promise<void> {
     this.context = context;
@@ -154,6 +155,7 @@ export class NativeClipboardOfferWatcher {
     this.away = true;
     this.activeOffer = undefined;
     this.checkGeneration++;
+    this.inlineGeneration++;
     if (!safePasteboardCapable()) return;
     try {
       const count = pasteboard.getSystemPasteboard().getChangeCount();
@@ -256,6 +258,10 @@ export class NativeClipboardOfferWatcher {
         return '';
       }
       const data = await board.getData();
+      if (expectedChangeCount !== undefined && board.getChangeCount() !== expectedChangeCount) {
+        this.activeOffer = undefined;
+        return '';
+      }
       const mime = data.getPrimaryMimeType();
       if (!mime || !mime.includes('text')) return '';
       return (data.getPrimaryText() || '').trim();
@@ -267,11 +273,24 @@ export class NativeClipboardOfferWatcher {
   async sendOfferToMachine(model: ClientModel): Promise<boolean> {
     const offer = this.activeOffer;
     if (!offer || !offer.machineId || this.busy || !model.connected || model.demo) return false;
+    const generation = typeof model.connectionGeneration === 'function' ? model.connectionGeneration() : -1;
+    const scope = typeof model.scope === 'function' ? model.scope() : '';
+    const profileId = model.profile?.id || '';
     this.busy = true;
     try {
       const text = await this.readClipboardTextOnTap(offer.changeCount);
       if (!text) {
-        this.activeOffer = undefined;
+        if (this.activeOffer === offer) this.activeOffer = undefined;
+        return false;
+      }
+      if (
+        this.activeOffer !== offer ||
+        !model.connected ||
+        model.demo ||
+        (model.profile?.id || '') !== profileId ||
+        (typeof model.owns === 'function' && !model.owns(generation, scope))
+      ) {
+        if (this.activeOffer === offer) this.activeOffer = undefined;
         return false;
       }
       const repo = model.repo();
@@ -281,7 +300,7 @@ export class NativeClipboardOfferWatcher {
         Wire.payload(['text'], [text])
       );
       await this.persistLastMachine(offer.machinePath || offer.machineId);
-      this.activeOffer = undefined;
+      if (this.activeOffer === offer) this.activeOffer = undefined;
       return true;
     } catch (_) {
       return false;
@@ -296,6 +315,7 @@ export class NativeClipboardOfferWatcher {
     this.busy = true;
     try {
       const text = await this.readClipboardTextOnTap(offer.changeCount);
+      if (this.activeOffer !== offer) return '';
       this.activeOffer = undefined;
       return text;
     } finally {
@@ -307,6 +327,9 @@ export class NativeClipboardOfferWatcher {
     this.inlineComposerFocused = focused;
     if (focused) {
       void this.refreshInlineMetadata();
+    } else {
+      this.inlineGeneration++;
+      this.inlineKind = undefined;
     }
   }
 
@@ -315,6 +338,7 @@ export class NativeClipboardOfferWatcher {
    * Uses only `getChangeCount`, `hasDataSync`, `getMimeTypes`, and `detectPatterns` without calling `getData()`.
    */
   async refreshInlineMetadata(): Promise<void> {
+    const gen = ++this.inlineGeneration;
     if (!safePasteboardCapable()) {
       this.inlineKind = undefined;
       return;
@@ -350,11 +374,13 @@ export class NativeClipboardOfferWatcher {
             pasteboard.Pattern.NUMBER,
             pasteboard.Pattern.FLIGHT_NUMBER
           ]);
+          if (gen !== this.inlineGeneration || count === this.inlineConsumedCount) return;
           if (Array.isArray(matched) && matched.length > 0) {
             nextKind = 'text';
           }
         } catch (_) {}
       }
+      if (gen !== this.inlineGeneration || count === this.inlineConsumedCount) return;
       if (!nextKind && this.activeOffer && this.activeOffer.changeCount === count) {
         nextKind = 'text';
       }
@@ -363,11 +389,14 @@ export class NativeClipboardOfferWatcher {
       }
       this.inlineKind = nextKind;
     } catch (_) {
-      this.inlineKind = undefined;
+      if (gen === this.inlineGeneration) {
+        this.inlineKind = undefined;
+      }
     }
   }
 
   consumeInlineOffer(): void {
+    this.inlineGeneration++;
     if (this.inlineChangeCount >= 0) {
       this.inlineConsumedCount = this.inlineChangeCount;
     }
@@ -377,6 +406,7 @@ export class NativeClipboardOfferWatcher {
 
   /** Consent-bearing read executed strictly when the user explicitly taps the inline paste prompt. */
   async readInlinePasteOnTap(): Promise<RawInlinePastePayload> {
+    this.inlineGeneration++;
     const empty: RawInlinePastePayload = { text: '', uri: '', pixelMap: undefined };
     if (!safePasteboardCapable()) return empty;
     try {
@@ -416,6 +446,7 @@ export class NativeClipboardOfferWatcher {
     this.away = true;
     this.loaded = false;
     this.checkGeneration = 0;
+    this.inlineGeneration = 0;
     this.inlineComposerFocused = false;
     this.inlineKind = undefined;
     this.inlineChangeCount = -1;

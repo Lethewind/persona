@@ -21,13 +21,15 @@ const claudeDesktopWrapUp = "mcp__ccd_turn__wrap_up"
 // planTools are the tools whose results change the plan.
 var planTools = map[string]bool{claudeDesktopPlan: true, "TodoWrite": true, "TaskCreate": true, "TaskUpdate": true, "TaskList": true}
 
+var seedCodexPlanMarkers = [][]byte{[]byte(`update_plan"`), []byte(`plan_update"`)}
+
 // PlanMarkers are the bytes a line calling a plan tool contains, for readers that skip the other lines. A call's
 // result line does not name its tool: such readers also take the lines holding Meta.PlanPending's ids.
 // `update_plan"` matches Claude Desktop's mcp__ccd_turn__update_plan as well as Codex's update_plan and
 // functions.update_plan without expanding the node's Aho-Corasick marker table. The window scan finds the same calls
 // with its own markers (seedPlanMarkers).
-var PlanMarkers = [][]byte{[]byte(`"name":"TodoWrite"`), []byte(`"name":"TaskCreate"`), []byte(`"name":"TaskUpdate"`),
-	[]byte(`"name":"TaskList"`), []byte(`update_plan"`), []byte(`"plan_update"`)}
+var PlanMarkers = slices.Concat([][]byte{[]byte(`"name":"TodoWrite"`), []byte(`"name":"TaskCreate"`),
+	[]byte(`"name":"TaskUpdate"`), []byte(`"name":"TaskList"`)}, seedCodexPlanMarkers)
 
 // planCurrentLen (runes): the step in progress is one line on a task card and in the snapshot.
 const planCurrentLen = proto.PlanCurrentMaxRunes
@@ -119,8 +121,8 @@ const planSeedLineMax = 64 << 10
 // the plan its results carry (Item.PlanSnapshot) is the whole transcript's, not the window's: the plan calls before b
 // (calls, from the scan) and the lines after each that hold a waiting call's id are parsed in order into a Meta of
 // their own. read and size give a line's bytes (nil when it cannot be read) and length.
-func planSeed(calls []int, b int, sidechain bool, read func(int) []byte, size func(int) int64) (m Meta) {
-	m = Meta{Sidechain: sidechain, planSeeding: true}
+func planSeed(calls []int, b int, sidechain, codex bool, read func(int) []byte, size func(int) int64) (m Meta) {
+	m = Meta{Sidechain: sidechain, Codex: codex, planSeeding: true}
 	defer func() { // count Plan once, for the list as it stands at line b
 		m.planSeeding = false
 		m.countPlan(m.planAt)
@@ -132,9 +134,9 @@ func planSeed(calls []int, b int, sidechain bool, read func(int) []byte, size fu
 		case call:
 			next++
 			until = n + planSeedLookahead
-		case len(m.planUses) == 0 || n > until:
-			if len(m.planUses) > 0 { // unanswered within the lookahead, as an interrupted turn's calls
-				m.planUses = nil
+		case len(m.PlanPending()) == 0 || n > until:
+			if len(m.PlanPending()) > 0 { // unanswered within the lookahead, as an interrupted turn's calls
+				m.planUses, m.codexPlanCalls = nil, nil
 				m.pendingIDs()
 			}
 			if next == len(calls) || calls[next] >= b {

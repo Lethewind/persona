@@ -129,6 +129,13 @@ struct VoiceWireTests {
         #expect(VoiceFrame.parse(#"{"type":"reply","state":"paused"}"#) == .reply(.other("paused")))
         #expect(VoiceFrame.parse(#"{"type":"reply"}"#) == .reply(.other("")))
         #expect(VoiceFrame.parse(#"{"type":"reply","state":7}"#) == .reply(.other("")), "an odd field falls back, never fails")
+        // playout (#33179): the reply's id, a positive whole number or none
+        #expect(VoiceFrame.parse(#"{"type":"reply","state":"start","id":7}"#) == .reply(.start, id: 7))
+        #expect(VoiceFrame.parse(#"{"type":"reply","state":"end","id":7}"#) == .reply(.end, id: 7))
+        #expect(VoiceFrame.parse(#"{"type":"reply","state":"start","id":0}"#) == .reply(.start))
+        #expect(VoiceFrame.parse(#"{"type":"reply","state":"start","id":1.5}"#) == .reply(.start))
+        #expect(VoiceFrame.parse(#"{"type":"reply","state":"start","id":"7"}"#) == .reply(.start))
+        #expect(VoiceMessage.playout(replyID: 3, playedMs: 2140) == #"{"played_ms":2140,"reply_id":3,"type":"playout"}"#)
     }
 
     @Test func unknownFramesAndGarbage() {
@@ -292,6 +299,48 @@ struct VoiceWireTests {
         uplink.push(.pcm(800, 8000), rate: 16000)
         #expect(sent.value.last == .pcm(800, 8000))
         #expect(levels.value.count == 2 && abs(levels.value[1] - 0.244) < 0.01)
+    }
+
+    @Test func muteSilencesUnsentSpeechAtFirstReadyAndOnReconnect() {
+        for reconnect in [false, true] {
+            let uplink = VoiceUplink()
+            let sent = VoiceBox<[Data]>([])
+            if reconnect {
+                uplink.open(rate: 16000) { sent.value.append($0) }
+                uplink.hold()
+            }
+            uplink.push(.pcm(320, 3000), rate: 16000)
+            uplink.isMuted = true
+            uplink.push(.pcm(480, 3000), rate: 24000) // a late buffer while muted
+            #expect(abs(uplink.heldSeconds - 0.04) < 0.0001)
+            uplink.open(rate: 24000) { sent.value.append($0) }
+            #expect(sent.value == [Data(count: 960 * 2)])
+            uplink.isMuted = false
+            uplink.push(.pcm(480, 4000), rate: 24000)
+            #expect(sent.value.last == .pcm(480, 4000))
+        }
+    }
+
+    @Test func unmutingBeforeReadyKeepsOnlyFreshSpeech() {
+        let uplink = VoiceUplink()
+        let sent = VoiceBox<Data>(Data())
+        uplink.push(.pcm(320, 3000), rate: 16000)
+        uplink.isMuted = true
+        uplink.isMuted = false
+        uplink.push(.pcm(320, 4000), rate: 16000)
+        uplink.open(rate: 24000) { sent.value.append($0) }
+        #expect(sent.value == Data(count: 480 * 2) + Data.pcm(480, 4000))
+    }
+
+    @Test func mutedSamplesDoNotRaiseTheFirstLevelAfterUnmuting() {
+        let uplink = VoiceUplink()
+        let levels = VoiceBox<[Float]>([])
+        uplink.onLevel { levels.value.append($0) }
+        uplink.isMuted = true
+        uplink.push(.pcm(640, 8000), rate: 16000)
+        uplink.isMuted = false
+        uplink.push(.pcm(800, 0), rate: 16000)
+        #expect(levels.value == [0])
     }
 
     @Test func heldAgainAfterHoldAndNothingAfterClose() {

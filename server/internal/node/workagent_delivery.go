@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/nwverse/persona/server/internal/agentexec/agy"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
 )
 
@@ -210,7 +211,7 @@ func (n *Node) confirmAgySend(ctx context.Context, id, pane, text string, typedA
 		// While agy is busy, it buffers follow-ups in TUI memory and shows `<preview>... (alt+m to send immediately)`
 		// instead of appending USER_INPUT to transcript.jsonl immediately (#14871).
 		if screen, err := n.readPane(ctx, pane, "visible", 80); err == nil {
-			if lines := nodekit.ParseAgyQueuedLines(screen); agyScreenShowsQueued(lines, text, beforeQueued) {
+			if lines := nodekit.ParseAgyQueuedLines(screen); agy.ScreenShowsQueued(lines, text, beforeQueued) {
 				n.recordAgyQueued(id, pane, text, watch, lines)
 				return true, nil
 			}

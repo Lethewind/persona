@@ -125,3 +125,28 @@ func TestPaneOfPIDWithoutHostsCachesNothing(t *testing.T) {
 		t.Fatal("a lookup without hosts must not be cached")
 	}
 }
+
+type messageOnlyHost struct{ *bareHost }
+
+func (*messageOnlyHost) CanDriveScreen() bool { return false }
+
+func TestLiveHostScreenCapabilities(t *testing.T) {
+	n, _, _ := herdrNode(t)
+	for _, h := range []host.Host{&messageOnlyHost{&bareHost{kind: host.Orca}}, &bareHost{kind: host.Herdr}, &ownerTmuxPane{}} {
+		n.hosts = host.NewRegistry(h)
+		a := host.Agent{Agent: "claude", AgentStatus: "idle", PaneID: host.PaneRef{Kind: h.Kind(), ID: "p1"}.String()}
+		n.agents = map[string]host.Agent{sidA: a}
+		s, found := byID(n.sessionList(context.Background(), false))[sidA]
+		if !found {
+			t.Fatalf("missing session for %s", h.Kind())
+		}
+		c := s.Capabilities
+		if drivesScreen(h) {
+			if c == nil || !c.Read || !c.Send || !c.Terminal || !c.Interrupt || !c.Approve || !c.ModelQueue {
+				t.Fatalf("%s: unexpected capabilities %+v", h.Kind(), c)
+			}
+		} else if c == nil || !c.Read || !c.Send || c.Terminal {
+			t.Fatalf("%s: expected message access only, got %+v", h.Kind(), c)
+		}
+	}
+}

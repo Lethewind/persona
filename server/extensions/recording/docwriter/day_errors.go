@@ -14,6 +14,11 @@ import (
 // ErrNotDay reports an append to a non-all-day recording.
 var ErrNotDay = errors.New("this recording is not an all-day recording")
 
+// ErrKindChanged reports a PUT that would switch a record between the all-day
+// kind and every other kind. A recording is fixed as day or non-day at its
+// first upload and stays that way (legacy putRecording, recordingwire.ErrKindChanged).
+var ErrKindChanged = errors.New("a recording becomes a day recording only at its first upload, and stays one")
+
 // ErrBaseChanged reports that another PUT replaced the named base.
 var ErrBaseChanged = wire.ErrBaseChanged
 

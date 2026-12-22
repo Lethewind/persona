@@ -469,6 +469,11 @@ IPV4 = re.compile(r"(?<!\d)(?<!\d\.)(\d{1,3}(?:\.\d{1,3}){3})(?!\d|\.\d)")
 # assignments block (RFC 6890): Python counts it private, but it is nobody's intranet (bundled SDKs list 192.0.0.192
 # as a cloud metadata address).
 DOC_NETS = [ipaddress.ip_network(n) for n in ("192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24", "192.0.0.0/24")]
+# The cloud instance metadata endpoint (AWS, GCE, Azure and the other major clouds all use 169.254.169.254):
+# a well-known service endpoint that SSRF/DoH refusal tests spell literally, not a host on anybody's intranet.
+# Python counts the whole link-local block private, so exempt only this exact /32; every other
+# link-local address keeps flagging.
+METADATA_IPS = [ipaddress.ip_address("169.254.169.254")]
 EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,})")
 # What every IPV4 and EMAIL match holds. Both patterns try every start position (EMAIL backtracks at each word start);
 # problems() runs them only on a line that has the hint, which a quick scan finds.
@@ -493,6 +498,14 @@ PUBLIC_DIRS = ("site/",)
 # The site's own address is also quoted by the public install and getting-started entry points. Keep its configured
 # value out of the private-word set in exactly these files; other config values and addresses remain private.
 PUBLIC_SITE_DOCS = {"README.md", "README.zh-CN.md", "docs/operations/getting-started.md"}
+# Top-level marketplace extensions (migrated from nwverse/persona-extensions) may carry vendor/service names
+# (BANNED_NAMES), RFC 1918 fixture addresses (cloud-hosts, adb) and third-party identifiers (WhatsApp JIDs, mail
+# fixtures). Personal config values, private words, DSNs and npm lockfile sources remain strictly checked.
+EXTENSION_DIRS = ("extensions/",)
+EXTENSION_COMMIT_PATHS = (
+    "extensions/", "pluginkit/", "tools/", "catalog/",
+    "scripts/extensions/", "schema/extension/author.schema.json",
+)
 
 # Names that are never in the repository, in any spelling (#4967): vendors and internal repositories Persona only
 # reaches through extensions, which bring their own names. Case-insensitive, with a hyphen, underscore, space or
@@ -521,7 +534,37 @@ def only_in_camel_joins(text, w):
     return bool(hits) and all(CAMEL_JOIN.search(h) for h in hits)
 
 
-def problems(text, words, emails=True):
+def is_test_or_doc_path(path):
+    """Return True for test fixtures, unit test files, and docs where synthetic RFC1918 IPs
+    or mock example emails are routine placeholders rather than production leaks."""
+    norm = path.replace("\\", "/")
+    base = os.path.basename(norm)
+    if norm.startswith("docs/") or "/docs/" in norm or "/testdata/" in norm or norm.startswith("testdata/"):
+        return True
+    stem, _ = os.path.splitext(base)
+    return stem.startswith("test_") or stem.endswith("_test") or stem.endswith(".test") or ".test." in base
+
+
+def problems_for_path(path, text, words, emails=True, allow_metadata=False, *, banned_names=True, private_ips=True):
+    norm = path.replace("\\", "/")
+    # Never self-flag comment lines inside scripts/privacy_check.py itself (#36698).
+    if norm == "scripts/privacy_check.py" and text.lstrip().startswith("#"):
+        return []
+    exempt_examples = is_test_or_doc_path(norm)
+    return problems(
+        text,
+        words,
+        emails=emails and not exempt_examples,
+        allow_metadata=allow_metadata,
+        banned_names=banned_names,
+        private_ips=private_ips and not exempt_examples,
+    )
+
+
+def problems(text, words, emails=True, allow_metadata=False, *, banned_names=True, private_ips=True):
+    # allow_metadata is opted into by the repository scanner only. problems() is also shared by the release
+    # bundle scanner (scripts/release/check_bundle_privacy.py), which keeps its own context rules and must
+    # stay fail-closed for a bare metadata address; the exemption must not leak into that caller (#36550).
     found = []
     low = text.lower()
     for w in words:
@@ -536,17 +579,21 @@ def problems(text, words, emails=True):
                 found.append(w)
         elif w.lower() in low and not only_in_camel_joins(text, w):
             found.append(w)
-    if len(low) == len(text) and not any(c in text for c in CASE_FOLD_ONLY):
-        found += [text[m.start():m.end()] for m in BANNED_NAMES_LOWER.finditer(low)]
-    else:
-        found += [m.group(0) for m in BANNED_NAMES.finditer(text)]
-    for m in IPV4.finditer(text) if "." in text and IPV4_HINT.search(text) else ():
-        try:
-            ip = ipaddress.ip_address(m.group(1))
-        except ValueError:
-            continue
-        if ip.is_private and not ip.is_loopback and not ip.is_unspecified and not any(ip in n for n in DOC_NETS):
-            found.append(m.group(1))
+    if banned_names:
+        if len(low) == len(text) and not any(c in text for c in CASE_FOLD_ONLY):
+            found += [text[m.start():m.end()] for m in BANNED_NAMES_LOWER.finditer(low)]
+        else:
+            found += [m.group(0) for m in BANNED_NAMES.finditer(text)]
+    if private_ips:
+        for m in IPV4.finditer(text) if "." in text and IPV4_HINT.search(text) else ():
+            try:
+                ip = ipaddress.ip_address(m.group(1))
+            except ValueError:
+                continue
+            metadata_ok = allow_metadata and ip in METADATA_IPS
+            if (ip.is_private and not ip.is_loopback and not ip.is_unspecified
+                    and not any(ip in n for n in DOC_NETS) and not metadata_ok):
+                found.append(m.group(1))
     dsns = [m.span() for m in DSN.finditer(text)] if "://" in text and "@" in text else []
     found += [text[a:b] for a, b in dsns]
     for m in EMAIL.finditer(text) if emails and "@" in text and EMAIL_HINT.search(text) else ():
@@ -908,6 +955,33 @@ GIT_OID = re.compile(rb"[0-9a-f]{40}|[0-9a-f]{64}")
 # Git's empty tree, by object id length (SHA-1, SHA-256): the base of a range whose two ends share no history.
 EMPTY_TREE = {40: "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
               64: "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321"}
+
+
+def is_extension_commit_path(path):
+    return any(path == p or (p.endswith("/") and path.startswith(p)) for p in EXTENSION_COMMIT_PATHS)
+
+
+def extension_only_commits(base, head):
+    """Commits in base..head whose touched paths are non-empty and lie strictly inside EXTENSION_COMMIT_PATHS.
+
+    Uses `-m` so merge commits are checked against every parent and never treated as empty-path matches."""
+    commits = head if base in EMPTY_TREE.values() else base + ".." + head
+    raw = git("log", "-m", "-z", "--no-show-signature", "--no-renames", "--name-only", "--format=%x1e%H%x00", commits)
+    touched = {}
+    for chunk in raw.split(b"\x1e"):
+        if not chunk:
+            continue
+        fields = [f.strip(b"\n") for f in chunk.split(b"\0") if f.strip(b"\n")]
+        if not fields:
+            continue
+        oid_raw = fields[0]
+        if not GIT_OID.fullmatch(oid_raw):
+            continue
+        oid = oid_raw.decode()
+        paths = touched.setdefault(oid, set())
+        for item in fields[1:]:
+            paths.add(item.decode("utf-8", "replace"))
+    return {oid for oid, paths in touched.items() if paths and all(is_extension_commit_path(p) for p in paths)}
 
 
 def commit_messages(base, head):
@@ -1288,10 +1362,12 @@ def main():
 
     for f in files:
         public = f.startswith(PUBLIC_DIRS)
+        ext_file = f.startswith(EXTENSION_DIRS)
         allowed = ([w for w in words if w not in public_words]
                    if public or f in PUBLIC_SITE_DOCS else words)
         lines, new_path = changed[f] if changed is not None else (None, True)
-        for w in problems(f, words) if new_path else ():
+        for w in (problems(f, words, emails=not ext_file, allow_metadata=True,
+                           banned_names=not ext_file, private_ips=not ext_file) if new_path else ()):
             report(f, "path", w)
         if f in SKIP_FILES:
             continue
@@ -1330,16 +1406,23 @@ def main():
             (n, part) for n, line in enumerate(text.split("\n"), 1) if n in lines for part in line.splitlines())
         for n, line in numbered:
             line_words = governance_words(f, line, allowed, sources, published_lines)
-            for w in problems(line, line_words, emails=not public and not public_attribution):
+            for w in problems_for_path(f, line, line_words,
+                                       emails=not public and not public_attribution and not ext_file,
+                                       allow_metadata=True,
+                                       banned_names=not ext_file,
+                                       private_ips=not ext_file):
                 report(f, n, w)
     if span:
         try:
             messages = commit_messages(*span)
+            ext_commits = extension_only_commits(*span)
         except (ValueError, subprocess.CalledProcessError):
             sys.exit("privacy_check: cannot read commit messages; scan did not complete")
         for c, body in messages:
+            ext_only = c in ext_commits
             for n, line in enumerate(body.splitlines(), 1):
-                for w in problems(line, words):
+                for w in problems(line, words, emails=not ext_only, allow_metadata=True,
+                                  banned_names=not ext_only, private_ips=not ext_only):
                     report("commit " + c[:9] + " message", n, w)
     lines = []
     for name, path in (("--message", message), ("--commit-msg", commit_msg)):
@@ -1350,7 +1433,7 @@ def main():
     if commit_msg is not None:
         lines.extend(commit_msg_lines(commit_msg))
     for n, line in lines:
-        for w in problems(line, words):
+        for w in problems(line, words, allow_metadata=True):
             report("commit message", n, w)
     for f, where, kind in bad:
         print("%s:%s: %s" % (f, where, kind))

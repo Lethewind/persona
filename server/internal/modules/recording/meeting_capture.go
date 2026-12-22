@@ -938,11 +938,7 @@ func (f *captureFeed) SetCanSpeak(canSpeak bool) {
 		return
 	}
 	if run.setCanSpeak(peer, canSpeak) {
-		s.event(context.WithoutCancel(s.runCtx()), map[string]any{
-			"type":         "meeting_live",
-			"recording_id": rid,
-			"changed":      []string{recordingwire.PartRoom},
-		})
+		run.roomChanged(true)
 		s.meetingKick(rid) // the room is told whether it may be heard (roomRole)
 	}
 }
@@ -957,11 +953,7 @@ func (f *captureFeed) SetSpeakUnavailable(why recordingwire.SpeakUnavailable) {
 		return
 	}
 	if run.setSpeakUnavailable(peer, why) {
-		s.event(context.WithoutCancel(s.runCtx()), map[string]any{
-			"type":         "meeting_live",
-			"recording_id": rid,
-			"changed":      []string{recordingwire.PartRoom},
-		})
+		run.roomChanged(true)
 		s.meetingKick(rid) // the room is told whether it may be heard (roomRole)
 	}
 }

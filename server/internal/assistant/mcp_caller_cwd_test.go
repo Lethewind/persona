@@ -178,7 +178,7 @@ func TestSpaceCallerCwdIsBoundToNodeCaller(t *testing.T) {
 // list, even when its session identity and task-link cursor have not changed.
 func TestSpaceToolsWatchRechecksCallerDirectory(t *testing.T) {
 	s, _, _ := spaceMDService(t)
-	finish := s.beginAssistantStart("server")
+	finish := s.beginAssistantStartSpace("server", "", "")
 	defer finish()
 	query := map[string]any{"session_id": "new", "assistant": true}
 	old := privacyRequest(t, s, "server", "mcp.tools", query).(map[string]any)
@@ -242,7 +242,7 @@ func TestHomeTerminalReadListingAndGate(t *testing.T) {
 		discover(unchanged, sid, first["revision"])["unchanged"] != true || !toolListed(s.ToolsFor(ctx, "server", sid), hometerm.ToolName) {
 		t.Fatalf("start: %v; first list %v", err, first)
 	}
-	finish := s.beginAssistantStart("server")
+	finish := s.beginAssistantStartSpace("server", "", "")
 	aside, cursor := discover(ctx, "aside-1", ""), guardDiscoveryCursorForTest(s, ctx, "server", "aside-1", true, "")
 	s.originSet(ctx, "server", "aside-1", OriginAside, sid, "")
 	finish()

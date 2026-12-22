@@ -304,26 +304,18 @@ func (s *Component) RunModelCall(ctx context.Context, purpose, who, what string,
 	if chain := s.modelCandidates(ctx, purpose, c.candidates); chain != nil {
 		return s.runCandidates(ctx, purpose, who, c, chain)
 	}
-	var (
-		client *ai.Client
-		config ai.Config
-		err    error
-	)
+	resolve := s.ResolvePurposeClient
 	if c.hasImages {
-		client, config, err = s.resolvePurposeClientForImages(ctx, purpose, "")
-		if err != nil {
-			var re *rpc.Error
-			if errors.As(err, &re) && re.Code == assistantwire.CodeImageInputUnsupported {
-				s.host.Logf("assistant: %s model call%s on %s: image input unsupported", who, labelPart(c.P.Label), cmp.Or(config.Model, config.RunLauncher))
-				return assistantwire.ModelCompleteResult{}, re
-			}
-			return assistantwire.ModelCompleteResult{}, &rpc.Error{Code: assistantwire.CodeModelUnavailable, Message: i18n.Localize(err, s.host.Lang(ctx))}
+		resolve = s.resolvePurposeClientForImages
+	}
+	client, config, err := resolve(ctx, purpose, "")
+	if err != nil {
+		var re *rpc.Error
+		if c.hasImages && errors.As(err, &re) && re.Code == assistantwire.CodeImageInputUnsupported {
+			s.host.Logf("assistant: %s model call%s on %s: image input unsupported", who, labelPart(c.P.Label), cmp.Or(config.Model, config.RunLauncher))
+			return assistantwire.ModelCompleteResult{}, re
 		}
-	} else {
-		client, config, err = s.ResolvePurposeClient(ctx, purpose, "")
-		if err != nil {
-			return assistantwire.ModelCompleteResult{}, &rpc.Error{Code: assistantwire.CodeModelUnavailable, Message: i18n.Localize(err, s.host.Lang(ctx))}
-		}
+		return assistantwire.ModelCompleteResult{}, &rpc.Error{Code: assistantwire.CodeModelUnavailable, Message: i18n.Localize(err, s.host.Lang(ctx))}
 	}
 	if !config.Configured() {
 		return assistantwire.ModelCompleteResult{}, &rpc.Error{Code: assistantwire.CodeModelUnavailable, Message: "model.complete: nothing to call for " + what + "; pick a model for it in Settings › Model configuration"}
@@ -360,6 +352,8 @@ func (s *Component) attemptModel(ctx context.Context, client *ai.Client, c Check
 	var value any
 	var err error
 	for attempt := 0; ; attempt++ {
+		actualCfg := client.Config()
+		req.OnConfig = func(cfg ai.Config) { actualCfg = cfg }
 		reply, err = client.Chat(cctx, req)
 		if err != nil {
 			var refusal *ai.RefusalError
@@ -375,7 +369,7 @@ func (s *Component) attemptModel(ctx context.Context, client *ai.Client, c Check
 			}
 			if ai.IsImageInputUnsupported(err) {
 				return assistantwire.ModelCompleteResult{}, "image input unsupported",
-					imageInputUnsupportedError(cmp.Or(client.Config().Model, ""), "upstream_rejected_image_input")
+					imageInputUnsupportedError(actualCfg.Model, "upstream_rejected_image_input")
 			}
 			return assistantwire.ModelCompleteResult{}, "failed", ModelCallError(cctx, s.RequestCtxLang(cctx), err)
 		}
@@ -395,7 +389,11 @@ func (s *Component) attemptModel(ctx context.Context, client *ai.Client, c Check
 		if reply.Truncated {
 			problem += " (the reply was cut off at max_tokens)"
 		}
-		if attempt > 0 {
+		emptyTruncation := reply.TruncatedWithoutText()
+		if emptyTruncation && attempt == 0 && req.TryLowEffort(actualCfg) {
+			continue
+		}
+		if attempt > 0 || emptyTruncation {
 			data, _ := json.Marshal(assistantwire.ModelInvalidOutput{Problem: problem, Text: reply.Text, Usage: *usage})
 			return assistantwire.ModelCompleteResult{}, "invalid output",
 				&rpc.Error{Code: assistantwire.CodeInvalidOutput, Message: "model.complete: the reply does not match json_schema: " + problem, Data: data}

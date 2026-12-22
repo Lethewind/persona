@@ -645,6 +645,77 @@ test('StorageUsageMap parses cache_id, cache_in_use, app, reclaim routes, and 40
   assert.equal(err422.items[0].refusal, 'credentials');
 });
 
+test('StorageUsageMap skips in-use caches & nested double-counts, blocks cross-hub fallback, handles Windows breadcrumbs, and guards non-finite inputs', () => {
+  // 1. In-use caches must never be recommended for clean/trash, and children of an already-selected reclaimable node must not double-count.
+  const report = storageMap.parseStorageUsageReport({
+    machine_id: 'mac-1',
+    state: 'ready',
+    home: '/Users/alice',
+    node: {
+      id: 'root', name: 'Mac', kind: 'root', category: 'other', bytes: 2000, has_children: true,
+      children: [
+        {
+          id: 'cache-busy', name: 'cargo', path: '/Users/alice/Library/Caches/cargo',
+          kind: 'dir', category: 'cache', bytes: 900, can_trash: true, cache_id: 'cargo', cache_in_use: true
+        },
+        {
+          id: 'cache-idle', name: 'go-build', path: '/Users/alice/Library/Caches/go-build',
+          kind: 'dir', category: 'cache', bytes: 600, cache_id: 'go-build', cache_in_use: false,
+          children: [
+            {
+              id: 'cache-idle-sub', name: 'sub', path: '/Users/alice/Library/Caches/go-build/sub',
+              kind: 'dir', category: 'cache', bytes: 500, can_trash: true
+            }
+          ]
+        },
+        {
+          id: 'trash-ok', name: 'Downloads', path: '/Users/alice/Downloads/big.iso',
+          kind: 'file', category: 'personal', bytes: 300, can_trash: true
+        }
+      ]
+    }
+  });
+  const candidates = storageMap.extractStorageReclaimCandidates(report.node, [], 5);
+  assert.deepEqual(
+    candidates.map((c) => [c.id, c.action]),
+    [['cache-idle', 'clean'], ['trash-ok', 'trash']]
+  );
+  assert.deepEqual(storageMap.extractStorageReclaimCandidates(report.node, [], Number.NaN), []);
+
+  // 2. Scoped initialRow (group/manager specified) must not fall back to another hub's machine with the same id.
+  const hubAMac = { id: 'mac-1', group: 'hub-a', manager: 'mgr-a', title: 'Hub A Mac' };
+  const hubBMac = { id: 'mac-1', group: 'hub-b', manager: 'mgr-b', title: 'Hub B Mac' };
+  assert.equal(storageMap.resolveStorageTargetIndex([hubAMac], hubBMac, '', 'mac-1'), -1);
+
+  // 3. Windows paths and homePath must produce valid backslash breadcrumbs.
+  const winHomeCrumbs = storageMap.buildStorageBreadcrumbs('Win PC', 'C:\\Users\\alice\\Documents\\Reports\\', 'C:\\Users\\alice\\');
+  assert.deepEqual(winHomeCrumbs, [
+    { label: 'Win PC', path: '' },
+    { label: '~', path: 'C:\\Users\\alice' },
+    { label: 'Documents', path: 'C:\\Users\\alice\\Documents' },
+    { label: 'Reports', path: 'C:\\Users\\alice\\Documents\\Reports' }
+  ]);
+  const winDriveCrumbs = storageMap.buildStorageBreadcrumbs('Win PC', 'D:\\Games\\Demo', 'C:\\Users\\alice');
+  assert.deepEqual(winDriveCrumbs, [
+    { label: 'Win PC', path: '' },
+    { label: 'D:', path: 'D:\\' },
+    { label: 'Games', path: 'D:\\Games' },
+    { label: 'Demo', path: 'D:\\Games\\Demo' }
+  ]);
+
+  // 4. Non-finite waitMs and volume.total_bytes must be guarded cleanly.
+  assert.equal(
+    storageMap.storageUsagePath('mac-1', '/tmp', false, Number.NaN),
+    '/api/v1/machines/mac-1/storage/usage?path=%2Ftmp&wait_ms=1500'
+  );
+  const badVol = storageMap.parseStorageUsageReport({
+    machine_id: 'mac-1',
+    volume: { mount: '/', total_bytes: Number.NaN, used_bytes: 0, free_bytes: 0 },
+    node: { id: 'root', name: 'Mac', kind: 'root', category: 'other', bytes: 100 }
+  });
+  assert.equal(badVol.volume, null);
+});
+
 test('LocalStorageBuckets classifies all 8 sandbox categories and keeps appData non-clearable', () => {
   assert.deepEqual(
     localBuckets.LOCAL_STORAGE_SPECS.map((s) => s.kind),
@@ -846,7 +917,7 @@ test('Wave 28A ArkUI files follow guardrails: zero hex literals, no chained bind
 
   // Review regression guards (#2-#6):
   // #2: Handback resolves session owner and dispatches directly to session
-  const indexSrc = readEts('pages/Index.ets');
+  const indexSrc = readEts('models/ShellRoutes.ets');
   assert.match(indexSrc, /handBackComputerSession\(session:\s*ResourceRow\)[\s\S]{0,600}repo\.send\(session,/);
   assert.match(indexSrc, /handBackComputerSession\(session:\s*ResourceRow\)[\s\S]{0,600}repo\.sendLocal\(session,/);
 

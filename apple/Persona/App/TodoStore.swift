@@ -384,6 +384,10 @@ final class TodoStore {
     func named(_ id: String) -> String? { managers.naming(byID[id]?.manager) }
 
     /// The client a change to to-do `id` goes through: the one given (tests) or the hub's, naming the to-do's manager.
+    private func taskRouteFallbackDomain(_ api: APIClient) -> TodoDomain {
+        api.taskWriteRoutes ? .task : .personal
+    }
+
     private func client(for id: String, _ injected: APIClient?) -> APIClient? {
         (injected ?? AppModel.shared.api)?.manager(named(id))
     }
@@ -532,7 +536,10 @@ final class TodoStore {
             let answer = try? await pushes.revision(api, known)
             guard generation == requested, !Task.isCancelled else { return }
             switch answer {
-            case .unchanged?: return
+            case .unchanged?:
+                // Core's revision covers only the Core snapshot. While Personal To-dos is on, its coarse pushes still
+                // refresh the personal side, so do not skip the list read.
+                if api.taskRouteFeatures.personalTodosRoute != .module { return }
             case .changed(let tag?)?: revisionAsked = (tag, readsBegun)
             default: break
             }
@@ -613,6 +620,16 @@ final class TodoStore {
             if answer.list != nil {
                 page = answer
                 lastRead = answer.etag.map { ($0, answer) }
+            } else if let personal = answer.personalItems, let kept = lastRead?.page {
+                // Core answered 304: reuse its snapshot and refresh only the Personal side (#34278).
+                var merged = kept
+                let core = (kept.list ?? []).filter { $0.isAgentTask }
+                var seen = Set(core.map(\.id))
+                merged.list = core + personal.filter { $0.scheduleOnly != true && seen.insert($0.id).inserted }
+                merged.due = answer.due ?? kept.due
+                merged.revision = answer.revision ?? kept.revision
+                if let etag = answer.etag ?? kept.etag { lastRead = (etag, merged) }
+                page = merged
             } else if let kept = lastRead?.page {
                 page = kept
             } else {
@@ -621,7 +638,7 @@ final class TodoStore {
             // The revision these rows are current at: the answer's own, else one asked before this read began; none
             // when neither (the next push reads the list).
             let asked = revisionAsked.flatMap { readNumber > $0.readsBefore ? $0.tag : nil }
-            revision = answer.revision ?? asked
+            revision = answer.revision ?? page.revision ?? asked
             if let writeSeq = answer.writeSeq { syncedWriteSeq = writeSeq }
             if asked != nil { revisionAsked = nil }
             let list = page.list ?? []
@@ -855,7 +872,7 @@ final class TodoStore {
         let made = manager(of: owner)
         guard let api = (injected ?? AppModel.shared.api)?.manager(managers.naming(made)) else { throw APIError(status: 0, message: String(localized: "Not connected to a hub [Todo Store 04f822]")) }
         let targetGeneration = generation
-        let created = try await stamped(api.createTodo(title: title, notes: notes, due: due), as: made)
+        let created = try await stamped(api.createTodo(title: title, notes: notes, due: due, domain: .personal), as: made)
         guard generation == targetGeneration else { return created }
         mutationRevision += 1
         var updated = todos
@@ -870,7 +887,8 @@ final class TodoStore {
         guard let api = client(for: id, injected) else { throw APIError(status: 0, message: String(localized: "Not connected to a hub [Todo Store 04f822]")) }
         let targetGeneration = generation
         let owner = byID[id]?.manager
-        let reply = try await api.updateTodoReply(id: id, title: title, notes: notes, done: done)
+        let domain = byID[id]?.domain ?? taskRouteFallbackDomain(api)
+        let reply = try await api.updateTodoReply(id: id, title: title, notes: notes, done: done, domain: domain)
         let res = stamped(reply.todo, as: owner)
         if notice, done == true, let work = reply.stillRunning {
             StillRunningNotice.show(work, title: res.title, todoID: id, passed: StillRunningContext.passing, group: AppModel.shared.hub?.group ?? "")
@@ -893,7 +911,8 @@ final class TodoStore {
         guard let api = client(for: id, injected) else { throw APIError(status: 0, message: String(localized: "Not connected to a hub [Todo Store 04f822]")) }
         let targetGeneration = generation
         let owner = byID[id]?.manager
-        let res = try await stamped(api.updateTodoPlan(id: id, change), as: owner)
+        let domain = byID[id]?.domain ?? taskRouteFallbackDomain(api)
+        let res = try await stamped(api.updateTodoPlan(id: id, change, domain: domain), as: owner)
         guard generation == targetGeneration else { return res }
         mutationRevision += 1
         var updated = todos
@@ -1059,7 +1078,8 @@ final class TodoStore {
     func delete(id: String, api injected: APIClient? = nil) async throws {
         guard let api = client(for: id, injected) else { throw APIError(status: 0, message: String(localized: "Not connected to a hub [Todo Store 04f822]")) }
         let targetGeneration = generation
-        try await api.deleteTodo(id: id)
+        let domain = byID[id]?.domain ?? (taskRouteFallbackDomain(api))
+        try await api.deleteTodo(id: id, domain: domain)
         guard generation == targetGeneration else { return }
         mutationRevision += 1
         var updated = todos
@@ -1119,9 +1139,17 @@ final class TodoStore {
         let targetGeneration = generation
         var created: String?
         var delivered: String?
+        let rowDomain: TodoDomain = byID[id]?.domain ?? {
+            switch write {
+            case .create(_, _, _, _, let project):
+                return project?.isEmpty == false ? .task : .personal
+            default:
+                return api.taskWriteRoutes ? .task : .personal
+            }
+        }()
         switch write {
         case .done(let done):
-            let reply = try await api.setTodoDoneReply(id: id, done: done, opID: opID)
+            let reply = try await api.setTodoDoneReply(id: id, done: done, opID: opID, domain: rowDomain)
             let res = stamped(reply.todo, as: owner)
             answered(.init(read: readsBegun))
             guard generation == targetGeneration else { return TodoWritten(delivered: delivered) }
@@ -1138,7 +1166,7 @@ final class TodoStore {
             replace(res)
         case .delete:
             do {
-                try await api.deleteTodo(id: id, opID: opID)
+                try await api.deleteTodo(id: id, opID: opID, domain: rowDomain)
             } catch where TodoNotThere.deleted(error) {
                 // Gone already (deleted on another device, or a repeat whose first answer was lost): what this one asked for.
             }
@@ -1147,8 +1175,9 @@ final class TodoStore {
             mutationRevision += 1
             apply(todos.filter { $0.id != id })
         case .create(let title, let notes, let dueAt, let dueDate, let project):
+            let createDomain: TodoDomain = (project?.isEmpty == false) ? .task : .personal
             let res = try await stamped(api.createTodo(title: title, notes: notes, dueAt: dueAt, dueDate: dueDate, project: project,
-                                                       opID: opID), as: stamp)
+                                                       opID: opID, domain: createDomain), as: stamp)
             // Before its row is put in: the one recount that follows sees the hub's row and no longer the drawn one.
             answered(.init(created: res.id, read: readsBegun))
             guard generation == targetGeneration else { return TodoWritten(created: res.id) }

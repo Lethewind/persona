@@ -5,7 +5,7 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { t } from "../../i18n";
-import { api, errorText } from "../../lib/api";
+import { api, errorText, sessionPath } from "../../lib/api";
 import { COMPACT_FEATURE, compactBody, compactPath } from "../../lib/compaction";
 import { contextHint } from "../../lib/context-notes";
 import { contextTier, contextTooltip, currentContextTokens, type ContextTier } from "../../lib/context-usage";
@@ -25,8 +25,9 @@ import { formatTokens } from "../../lib/tokens";
 import type { ContextBreakdown, Item, Session } from "../../lib/types";
 import { workDuration } from "../../lib/work-groups";
 import { cx, EASE, toast } from "../../ui/atoms";
-import { buildContextInspector, type InspectorBucketKey, type InspectorBreakdown } from "../../lib/context-inspector";
+import { buildContextInspector, type ContextDetail, type InspectorBucketKey, type InspectorBreakdown } from "../../lib/context-inspector";
 import { ContextInspector, formatShare, inspectorColor, inspectorLabel } from "./ContextInspector";
+import { modelLabel } from "../../lib/session-models";
 import { ContextUsageBar } from "../../ui/ContextUsageBar";
 import { Icon } from "../../ui/icons";
 import { placeMenu, useEscapeClose, useModalFocus } from "../../ui/overlay";
@@ -70,11 +71,15 @@ async function requestAssistantCompaction(session: Session): Promise<boolean> {
   }
 }
 
-function StackedBreakdownBar({ breakdown, onSelect, lab }: {
+function StackedBreakdownBar({ breakdown, onSelect, lab, current = 0 }: {
+  current?: number;
   breakdown: OverviewBreakdown;
   onSelect: (key: OverviewKey) => void;
   lab?: boolean;
 }) {
+  // Earlier nodes may report occupancy without enough history to attribute it.
+  const missing = breakdown.partial && breakdown.totalTokens > 0
+    ? Math.min(current, breakdown.totalTokens) - breakdown.occupiedTokens : 0;
   const markerShare = breakdown.autoCompactShare !== null ? Math.min(99, Math.max(1, breakdown.autoCompactShare)) : null;
   const markerLabel =
     breakdown.autoCompactThreshold !== null && breakdown.autoCompactShare !== null
@@ -102,10 +107,12 @@ function StackedBreakdownBar({ breakdown, onSelect, lab }: {
               data-breakdown-segment={seg.key}
               title={`${label}: ${tokText} (${formatShare(seg.windowShare)})`}
               className="h-full shrink-0 cursor-pointer first:rounded-l-full last:rounded-r-full border-r-2 border-surface hover:brightness-125 focus-visible:outline focus-visible:outline-2 focus-visible:outline-ink motion-safe:transition-[width] motion-safe:duration-300"
-              style={{ width: `${seg.windowShare}%`, backgroundColor: inspectorColor(seg.key, lab), transitionTimingFunction: EASE }}
+              style={{ width: `${seg.windowShare}%`, backgroundColor: inspectorColor(seg.key), transitionTimingFunction: EASE }}
             />
           );
         })}
+        {missing > 0 && <span data-inspector-unattributed title={t("chat-sessioninsights.inspector_unavailable")}
+          className="h-full shrink-0 rounded-r-full bg-ink-3" style={{ width: `${missing / breakdown.totalTokens * 100}%` }} />}
       </div>
       {markerShare !== null && markerLabel && (
         <span
@@ -140,7 +147,7 @@ function BreakdownList({ breakdown, onSelect, lab }: {
           <span
             aria-hidden
             className="size-2 shrink-0 rounded-full"
-            style={{ backgroundColor: inspectorColor(seg.key, lab) }}
+            style={{ backgroundColor: inspectorColor(seg.key) }}
           />
         );
         return (
@@ -275,7 +282,7 @@ function BreakdownList({ breakdown, onSelect, lab }: {
       <span
         aria-hidden
         className="size-2 shrink-0 rounded-full"
-        style={{ backgroundColor: inspectorColor(topConsumer.key, lab) }}
+        style={{ backgroundColor: inspectorColor(topConsumer.key) }}
       />
       <span className={cx("min-w-0", lab && "truncate")}>
         {t("chat-sessioninsights.breakdown_top_consumer", {
@@ -339,7 +346,18 @@ export function SessionInsightsPopover({
   const cardRef = useRef<HTMLDivElement>(null);
   const titleId = useId();
   const [selected, setSelected] = useState<InspectorBucketKey | null>(null);
-  const openedFromKey = useRef<OverviewKey | null>(null);
+  const path = sessionPath(session.machine_id, session.session_id) + "/context-detail";
+  const [response, setResponse] = useState<{ path: string; detail?: ContextDetail }>();
+  const detail = response?.path === path ? response.detail : undefined;
+  const expanded = selected !== null;
+  useEffect(() => {
+    const controller = new AbortController();
+    void api<ContextDetail>(path, { signal: controller.signal }).then(
+      detail => { if (!controller.signal.aborted) setResponse({ path, detail }); },
+      () => { if (!controller.signal.aborted) setResponse({ path }); },
+    );
+    return () => controller.abort();
+  }, [path]);
   const [compactingNow, setCompactingNow] = useState(false);
   const [place, setPlace] = useState<{ left: number; top: number; width: number } | null>(null);
 
@@ -353,9 +371,10 @@ export function SessionInsightsPopover({
     }),
     [session, items, rateHistory, breakdown, ttftMs],
   );
+  const split = lab || insights.breakdown?.source === "exact";
   const inspector = useMemo(
-    () => buildContextInspector(items, insights.breakdown, session.context_window, lab),
-    [items, insights.breakdown, session.context_window, lab],
+    () => buildContextInspector(items, insights.breakdown, session.context_window, split, detail),
+    [items, insights.breakdown, session.context_window, split, detail],
   );
   const compact = useMemo(
     () => compactActionSupport(session, {
@@ -368,48 +387,19 @@ export function SessionInsightsPopover({
     [session, assistant, hubSupportsAssistantCompact, onCompact, compactBlocked, routed],
   );
 
-  const openCategory = (key: OverviewKey) => {
-    openedFromKey.current = key;
-    setSelected(inspectorKey(key, lab));
-  };
-  const handleBack = () => setSelected(null);
-
-  const previousCategory = useRef(selected);
-  useEffect(() => {
-    const prev = previousCategory.current;
-    previousCategory.current = selected;
-    if (prev === selected) return;
-    if (!lab) {
-      cardRef.current?.focus({ preventScroll: true });
-      return;
-    }
-    if (prev === null && selected !== null) {
-      const backBtn = cardRef.current?.querySelector<HTMLElement>("[data-insights-back]");
-      (backBtn ?? cardRef.current)?.focus({ preventScroll: true });
-    } else if (prev !== null && selected === null) {
-      const targetKey = openedFromKey.current ?? prev;
-      const rowBtn =
-        cardRef.current?.querySelector<HTMLElement>(`[data-breakdown-row="${targetKey}"] button`) ??
-        cardRef.current?.querySelector<HTMLElement>(`[data-breakdown-row="${prev}"] button`);
-      (rowBtn ?? cardRef.current)?.focus({ preventScroll: true });
-      openedFromKey.current = null;
-    }
-  }, [selected, lab]);
-
-  useEscapeClose(true, () => {
-    if (lab && selected) handleBack();
-    else onClose();
-  });
-  useModalFocus(cardRef, true);
+  const openCategory = (key: OverviewKey) => setSelected(inspectorKey(key, split));
+  useEscapeClose(true, onClose);
+  useModalFocus(cardRef, !expanded);
 
   useEffect(() => {
+    if (expanded) return;
     const down = (e: PointerEvent) => {
       const target = e.target as Node | null;
       if (target && !cardRef.current?.contains(target) && !anchor.current?.contains(target)) onClose();
     };
     document.addEventListener("pointerdown", down, true);
     return () => document.removeEventListener("pointerdown", down, true);
-  }, [anchor, onClose]);
+  }, [anchor, onClose, expanded]);
 
   useLayoutEffect(() => {
     const el = anchor.current;
@@ -466,8 +456,11 @@ export function SessionInsightsPopover({
   };
 
   const { context, tokens, performance } = insights;
-  const normalizedBreakdown = insights.breakdown?.source === "exact" ? insights.breakdown
-    : insights.breakdown || inspector.breakdown.occupiedTokens > 0 ? inspector.breakdown : null;
+  const current = currentContextTokens(session);
+  const normalizedBreakdown = insights.breakdown?.source === "exact" && !inspector.buckets.some(b =>
+    (b.key === "injections" || b.key === "skills") && b.tokens > 0)
+    ? { ...inspector.breakdown, source: insights.breakdown.source }
+    : context || current || insights.breakdown || inspector.breakdown.occupiedTokens > 0 ? inspector.breakdown : null;
   const showStackedBar = Boolean(
     normalizedBreakdown &&
     insights.breakdown &&
@@ -476,7 +469,6 @@ export function SessionInsightsPopover({
   );
   const hitText = tokens ? formatHitRate(tokens.cacheHitRate) : null;
   const compactBusy = compact.running || compactingNow;
-  const current = currentContextTokens(session);
   const hasContextSection = Boolean(current || normalizedBreakdown);
   const hasBody = Boolean(hasContextSection || tokens || performance);
   const turnRates = performance?.rateSource === "turn";
@@ -504,7 +496,7 @@ export function SessionInsightsPopover({
       data-insights-compact
       className={cx(
         "items-center whitespace-nowrap rounded-lg border border-line bg-inset text-label font-medium text-ink transition-colors hover:bg-hover disabled:opacity-50",
-        narrow
+        narrow && !expanded
           ? "flex w-full justify-between gap-2 px-3 py-1.5"
           : "inline-flex shrink-0 gap-1.5 px-2.5 py-1",
       )}
@@ -588,9 +580,21 @@ export function SessionInsightsPopover({
             : "grid-cols-2",
       );
 
-  const activeBucket: InspectorBucketKey | null = selected
-    ? (inspector.buckets.find((b) => b.key === selected)?.key ?? inspector.buckets[0]?.key ?? selected)
-    : null;
+  const model = session.model ? modelLabel(session.model) : tokens?.models[0]?.label;
+  const barCurrent = context?.tokens ?? current;
+  if (selected) {
+    const pane = anchor.current?.closest("[data-chat-pane]");
+    return createPortal(
+      <ContextInspector key={path} data={inspector} selected={selected} loading={response?.path !== path}
+        title={session.title} current={barCurrent} model={model} insights={insights} compact={compactButton}
+        bar={select => context && inspector.breakdown.partial && inspector.breakdown.occupiedTokens > barCurrent
+          ? <ContextUsageBar usage={context} className="h-2.5 w-full" />
+          : <StackedBreakdownBar breakdown={inspector.breakdown} current={barCurrent} onSelect={select} lab />}
+        onSelect={setSelected} onBack={onClose}
+        onJumpToItem={onJumpToItem ? id => { onClose(); onJumpToItem(id); } : undefined} />,
+      pane ?? document.body,
+    );
+  }
 
   return createPortal(
     <div
@@ -602,49 +606,22 @@ export function SessionInsightsPopover({
       className="fixed z-50 flex flex-col overflow-hidden rounded-xl border border-line bg-surface text-label text-ink shadow-overlay outline-none"
       style={style}
     >
-      <div
-        data-insights-header
-        className={cx("shrink-0 px-4 py-3", (hasBody || activeBucket) && "border-b border-line")}
-      >
-        {lab && activeBucket ? (
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex min-w-0 flex-1 items-center gap-2">
-              <button
-                type="button"
-                onClick={handleBack}
-                aria-label={t("chat-sessioninsights.inspector_back")}
-                data-insights-back
-                className="-ml-1.5 inline-flex min-h-7 shrink-0 items-center gap-1 rounded-lg px-1.5 text-label font-medium text-ink-2 transition-colors hover:bg-hover hover:text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
-              >
-                <Icon name="chevronLeft" size={14} stroke={2} className="shrink-0" />
-                <span>{t("chat-sessioninsights.inspector_back_short")}</span>
-              </button>
-              <span aria-hidden className="h-3.5 w-px shrink-0 bg-line-strong" />
-              <span aria-hidden className="size-2 shrink-0 rounded-full" style={{ backgroundColor: inspectorColor(activeBucket, lab) }} />
-              <h2 id={titleId} className="min-w-0 flex-1 truncate text-meta font-semibold text-ink">
-                {inspectorLabel(activeBucket)}
-              </h2>
-            </div>
-            {closeButton}
-          </div>
-        ) : (
-          <>
-            <div className="flex items-center justify-between gap-2">
-              <h2 id={titleId} className="min-w-0 truncate text-meta font-semibold text-ink">
-                {t("chat-sessioninsights.title")}
-              </h2>
-              <div className="flex shrink-0 items-center gap-1.5">
-                {!narrow && compactButton}
-                {closeButton}
-              </div>
-            </div>
-            {narrow && compactButton && <div className="mt-2">{compactButton}</div>}
-          </>
-        )}
+      <div data-insights-header className="shrink-0 border-b border-line px-4 py-3">
+        <div className="flex items-center justify-between gap-2">
+          <h2 id={titleId} className="min-w-0 truncate text-meta font-semibold text-ink">
+            {t("chat-sessioninsights.title")}
+          </h2>
+          {model && <span className="min-w-0 flex-1 truncate text-submeta text-ink-3">{model}</span>}
+          {!narrow && compactButton}
+          {closeButton}
+        </div>
+        {narrow && compactButton && <div className="mt-2">{compactButton}</div>}
+        <button type="button" data-insights-expand onClick={() => openCategory("system_and_rules")}
+          className="mt-2 flex min-h-8 w-full items-center justify-between rounded-lg bg-inset px-2.5 font-medium text-accent hover:bg-hover">
+          {t("chat-sessioninsights.inspector_open")}<Icon name="chevronRight" size={14} />
+        </button>
       </div>
-
-      {activeBucket ? <ContextInspector data={inspector} assistant={assistant ?? session.assistant} lab={lab} selected={activeBucket} onSelect={setSelected} onBack={handleBack}
-        onJumpToItem={onJumpToItem ? (id) => { onClose(); onJumpToItem(id); } : undefined} /> : hasBody && (
+      {hasBody && (
         <div
           data-insights-body
           className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto overscroll-contain px-4 py-3"
@@ -727,15 +704,19 @@ export function SessionInsightsPopover({
             )
           )}
 
+          {hitText && <div className="flex items-center justify-between tabular-nums" data-insights-cache-hit>
+            <span className="text-ink-3">{t("chat-sessioninsights.cache_hit_rate")}</span>
+            <span className="font-medium text-ink">{hitText}</span>
+          </div>}
           {tokens && (
-            <section className={cx("flex flex-col gap-2", hasContextSection && "border-t border-line pt-3")} data-insights-tokens>
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-medium text-ink-2">{t("chat-sessioninsights.tokens_section")}</span>
+            <details className={cx("space-y-2", hasContextSection && "border-t border-line pt-3")} data-insights-tokens>
+              <summary className="cursor-pointer font-medium text-ink-2">
+                {t("chat-sessioninsights.tokens_section")}{" "}
                 <span className="tabular-nums text-ink-3">
                   {t("chat-sessioninsights.total_tokens", { tokens: formatTokens(tokens.total) })}
                 </span>
-              </div>
-              <dl className={cx("grid tabular-nums", tokenFourCol ? "grid-cols-4 gap-1.5" : "grid-cols-2 gap-2")}>
+              </summary>
+              <dl className={cx("my-2 grid tabular-nums", tokenFourCol ? "grid-cols-4 gap-1.5" : "grid-cols-2 gap-2")}>
                 <div className={cx("min-w-0 rounded-lg bg-inset py-1.5", tokenFourCol ? "px-1.5" : "px-2.5")}>
                   <dt className={cx("truncate text-ink-3", tokenFourCol && "text-submeta")}>{t("chat-sessioninsights.input")}</dt>
                   <dd className="font-medium text-ink" data-insights-input>{formatTokens(tokens.input)}</dd>
@@ -757,12 +738,6 @@ export function SessionInsightsPopover({
                   </>
                 )}
               </dl>
-              {hitText && (
-                <div className="flex items-center justify-between rounded-lg bg-inset px-2.5 py-1.5 tabular-nums" data-insights-cache-hit>
-                  <span className="text-ink-3">{t("chat-sessioninsights.cache_hit_rate")}</span>
-                  <span className="font-medium text-ink">{hitText}</span>
-                </div>
-              )}
               {tokens.models.length > 1 ? (
                 <div className="flex flex-col gap-1.5" data-insights-models>
                   <div className="text-ink-3">{t("chat-sessioninsights.by_model")}</div>
@@ -793,12 +768,12 @@ export function SessionInsightsPopover({
                   </span>
                 </div>
               ) : null}
-            </section>
+            </details>
           )}
 
           {performance && perfCount > 0 && (
-            <section className={cx("flex flex-col gap-2", (hasContextSection || tokens) && "border-t border-line pt-3")} data-insights-performance>
-              <span className="font-medium text-ink-2">{t("chat-sessioninsights.performance_section")}</span>
+            <details className={cx("space-y-2", (hasContextSection || tokens) && "border-t border-line pt-3")} data-insights-performance>
+              <summary className="cursor-pointer font-medium text-ink-2">{t("chat-sessioninsights.performance_section")}</summary>
               <dl
                 className={perfGridClass}
                 style={perfFiveSplit ? { gridTemplateColumns: "repeat(6, minmax(0, 1fr))" } : undefined}
@@ -826,7 +801,7 @@ export function SessionInsightsPopover({
                 })}
               </dl>
               {turnRates && <p className="text-ink-3">{t("chat-sessioninsights.turn_rate_hint")}</p>}
-            </section>
+            </details>
           )}
         </div>
       )}

@@ -111,7 +111,7 @@ func (u *updater) switchControlled(p update.Pending) error {
 		u.cutoverShutdown.Store(nil)
 		return err
 	}
-	if !u.forceRequested() && !u.h.verifyIdleRoster(true) {
+	if !u.forceRequested() && u.h.verifyIdleRoster(true) != nil {
 		u.cutoverShutdown.Store(nil)
 		return errUpdateBusy
 	}

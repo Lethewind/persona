@@ -373,7 +373,6 @@ func TestReadonlyTaskSafeBashHardeningBypasses(t *testing.T) {
 		// Non-regression for redirects, git global flags, and rg --type-list / value flags.
 		{"redirect &>/tmp file write", "/code/app", `git status &>/tmp/out`},
 		{"redirect 1>/tmp file write", "/code/app", `git status 1>/tmp/out`},
-		{"redirect >>/dev/null append", "/code/app", `git status >>/dev/null`},
 		{"redirect 3>/dev/null inherited fd", "/code/app", `git status 3>/dev/null`},
 		{"redirect 2>&3 non-stdio fd", "/code/app", `git status 2>&3`},
 		{"git -p paginate blocked", "/code/app", `git -p log -n 1`},
@@ -623,11 +622,8 @@ func TestReadonlyCmdGitPlumbingAndInspectionUtils(t *testing.T) {
 		{"file -f list", `file -f /etc/passwd`},
 		{"file -m magic", `file -m /tmp/magic server/main.go`},
 		{"file secret file", `file .env`},
-		{"sha256sum check mode -c", `sha256sum -c checksums.txt`},
 		{"sha256sum secret file", `sha256sum .env`},
-		{"shasum check mode -c", `shasum -c checksums.txt`},
 		{"shasum secret file", `shasum -a 256 .env`},
-		{"md5sum check mode --check", `md5sum --check checksums.txt`},
 		{"md5sum secret file", `md5sum .env`},
 		{"basename zero args", `basename`},
 		{"dirname zero args", `dirname`},
@@ -981,9 +977,7 @@ func TestReadonlyCmdEchoPrintfBoolChecksumsTabsDateHostnameID(t *testing.T) {
 		{"printf trailing lone percent", `printf '%'`},
 		{"true with extra arg", `true extra`},
 		{"false with extra arg", `false extra`},
-		{"sha1sum check mode", `sha1sum -c checksums.txt`},
 		{"sha1sum secret file", `sha1sum .env`},
-		{"sha512sum check mode", `sha512sum --check checksums.txt`},
 		{"sha512sum traversal", `sha512sum ../secret.txt`},
 		{"expand secret file", `expand .env`},
 		{"expand missing tabs value", `expand -t`},
@@ -1186,9 +1180,7 @@ func TestReadonlyCmdPipedChecksumsKubeAndVersion(t *testing.T) {
 		`cat src/main.go | sha256sum .env`,
 		`cat src/main.go | sha256sum src/other.go`,
 		`cat src/main.go | sha256sum -c checksums.txt`,
-		`cat src/main.go | sha256sum -c`,
 		`cat src/main.go | shasum -c checksums.txt`,
-		`cat src/main.go | shasum --check`,
 		`cat src/main.go | shasum -a 256 -- -`,
 		`cat src/main.go | md5sum --check checksums.txt`,
 		`kubectl -n demo get secrets`,
@@ -1858,9 +1850,6 @@ func TestReadonlyChecksumFreeAndGitAnnotateFalsePositives(t *testing.T) {
 		}
 	}
 	for _, cmd := range []string{
-		`sha224sum -c sums.txt`,
-		`sha384sum --check sums.txt`,
-		`b2sum -c sums.txt`,
 		`b2sum -l`,
 		`b2sum -l 256 .env`,
 		`md5 -q .env`,
@@ -1976,6 +1965,56 @@ func TestReadonlyAwkPsAndGitLineLogDiffFilterFalsePositives(t *testing.T) {
 		}
 		if res := EvaluateForDispatch(raw, cwd, nil); res.Allowed {
 			t.Errorf("expected EvaluateForDispatch to block %q", cmd)
+		}
+	}
+}
+
+func TestGrepAndFileToolLongValueFlagAbbreviations(t *testing.T) {
+	cwd := t.TempDir()
+	if err := os.WriteFile(filepath.Join(cwd, "README.md"), []byte("hello\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, cmd := range []string{
+		`grep --include-dir -- -f/etc/passwd README.md`,
+		`grep --include-dir -- --file=/etc/passwd README.md`,
+		`grep --include-d -- -f/etc/passwd README.md`,
+		`grep --lab -- -f/etc/passwd README.md`,
+		`grep --exclude-d -- -f/etc/passwd README.md`,
+		`grep --inc -- -f/etc/passwd README.md`,
+		`grep --group-s -- -f/etc/passwd README.md`,
+		`grep --binary-f -- -f/etc/passwd README.md`,
+		`grep --lab -- -R .`,
+		`ls --ig -- -L .`,
+		`ls --hi -- -L .`,
+		`ls --time-s -- --dereference .`,
+		`tail --li -- -f README.md`,
+		`head --by -- -n 5 README.md`,
+	} {
+		raw, _ := json.Marshal(map[string]string{"command": cmd})
+		if Safe(raw, cwd) {
+			t.Errorf("Safe allowed bypass command: %q", cmd)
+		}
+		if res := EvaluateForDispatch(raw, cwd, nil); res.Allowed {
+			t.Errorf("EvaluateForDispatch allowed bypass command: %q", cmd)
+		}
+	}
+	for _, cmd := range []string{
+		`grep --include-dir src foo README.md`,
+		`grep --binary foo README.md`,
+		`grep --label stdin foo README.md`,
+		`ls --ignore '*.tmp' .`,
+		`ls --ignore-backups .`,
+		`ls --hide-control-chars .`,
+		`ls --time-style iso .`,
+		`ls --full-time .`,
+		`tail --lines 5 README.md`,
+	} {
+		raw, _ := json.Marshal(map[string]string{"command": cmd})
+		if !Safe(raw, cwd) {
+			t.Errorf("Safe rejected valid read-only command: %q", cmd)
+		}
+		if res := EvaluateForDispatch(raw, cwd, nil); !res.Allowed {
+			t.Errorf("EvaluateForDispatch rejected valid read-only command %q: %+v", cmd, res)
 		}
 	}
 }

@@ -109,3 +109,56 @@ test("a transient poll retries, but a confirmation refusal invalidates even an i
   assert.equal(elements["setup-error"].textContent, "errorUpdateServer");
   assert.equal(storage[STORAGE_KEYS.pendingPairing], undefined);
 });
+
+for (const [label, confirmReply, expectedError] of [
+  ["voided", () => Response.json({ state: "voided", error: "voided" }, { status: 400 }), "popupQrVoided"],
+  ["expired (410)", () => Response.json({ error: "expired" }, { status: 410 }), "popupQrExpired"],
+]) {
+  test(`confirm ${label} invalidates an in-flight poll so it cannot reopen confirmForm or restart polling`, async (t) => {
+    const pending = Promise.withResolvers();
+    let polls = 0;
+    const { elements, storage } = await openPopup(t, async (url) => {
+      if (url.endsWith("/confirm")) return confirmReply();
+      if (++polls === 1) return Response.json({ state: "confirm" });
+      return pending.promise;
+    });
+    assert.equal(elements["confirm-form"].hidden, false);
+    t.mock.timers.tick(1500);
+    assert.equal(polls, 2);
+    elements["confirm-number"].value = "42";
+    await elements["confirm-form"].submit({ preventDefault() {} });
+    assert.equal(elements["confirm-form"].hidden, true);
+    assert.equal(elements["qr-error"].textContent, expectedError);
+    assert.equal(storage[STORAGE_KEYS.pendingPairing], undefined);
+
+    // Late resolution of the already in-flight poll must not re-open confirmForm or restart polling.
+    pending.resolve(Response.json({ state: "confirm" }));
+    await setImmediate();
+    t.mock.timers.tick(3000);
+    assert.equal(polls, 2);
+    assert.equal(elements["confirm-form"].hidden, true);
+    assert.equal(elements["qr-error"].textContent, expectedError);
+  });
+}
+
+test("poll denied invalidates an in-flight confirmation so its late error cannot overwrite the terminal state", async (t) => {
+  const pendingConfirm = Promise.withResolvers();
+  let polls = 0;
+  const { elements, storage } = await openPopup(t, async (url) => {
+    if (url.endsWith("/confirm")) return pendingConfirm.promise;
+    if (++polls === 1) return Response.json({ state: "confirm" });
+    return Response.json({ state: "denied" });
+  });
+  elements["confirm-number"].value = "42";
+  const confirmTask = elements["confirm-form"].submit({ preventDefault() {} });
+  t.mock.timers.tick(1500);
+  await setImmediate();
+  assert.equal(elements["confirm-form"].hidden, true);
+  assert.equal(elements["qr-error"].textContent, "popupQrDenied");
+  assert.equal(storage[STORAGE_KEYS.pendingPairing], undefined);
+
+  pendingConfirm.reject(new Error("late network error"));
+  await confirmTask;
+  assert.equal(elements["qr-error"].textContent, "popupQrDenied");
+  assert.equal(elements["confirm-form"].hidden, true);
+});

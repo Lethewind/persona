@@ -94,6 +94,23 @@ func (h *Host) Agent(ctx context.Context, pane host.PaneRef) (*host.Agent, error
 	return &out, nil
 }
 
+// Pane returns a single usable pane's metadata (including tokens) whether or not an agent is detected in it yet.
+func (h *Host) Pane(ctx context.Context, pane host.PaneRef) (*host.Agent, error) {
+	t, err := h.Target(ctx, pane.ID)
+	if err != nil {
+		return nil, err
+	}
+	p, err := t.c.PaneGet(ctx, t.id)
+	if err != nil {
+		return nil, HerdrPaneError(err)
+	}
+	if p.RestoreError != "" {
+		return nil, errTerminalFinished
+	}
+	out := FromHerdrAgent(t.session, *p)
+	return &out, nil
+}
+
 func agentInHerdrPane(ctx context.Context, t Route) (*herdr.Agent, error) {
 	a, err := t.c.AgentGet(ctx, t.id)
 	if err != nil {

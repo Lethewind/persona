@@ -7,10 +7,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/execpolicy"
-	larkgate "github.com/nwverse/persona/server/internal/larkgate"
-	"github.com/nwverse/persona/server/internal/proto"
 	"mvdan.cc/sh/v3/syntax"
+
+	"github.com/nwverse/persona/server/internal/node/execpolicy"
+	larkgate "github.com/nwverse/persona/server/internal/node/larkgate"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // larkGateWithEdit keeps the ordinary gate untouched for ineligible commands. An eligible Claude Code Lark
@@ -29,7 +30,7 @@ func (n *Node) larkGateWithEdit(ctx context.Context, in hookInput, ix proto.Inte
 		return n.larkGate(ctx, in, ix)
 	}
 	ix.EditableText = original
-	out, err := n.larkCheckOutcome(ctx, string(in.SessionID), in.Cwd, a.Command, ix)
+	out, err := n.larkCheckOutcomeWithMode(ctx, string(in.SessionID), in.Cwd, a.Command, ix, in.PermissionMode)
 	if err != nil || out.decision == "" {
 		return nil, err
 	}
@@ -78,10 +79,10 @@ func shellSingleQuote(s string) string { return larkgate.ShellSingleQuote(s) }
 type larkBodySpan struct{ start, end int }
 
 func (n *Node) editableLarkCall(cfg proto.AssistantLark, command, cwd string) (larkCall, larkBodySpan, string, bool) {
-	if !larkLoneGateCall(command, cfg.Gates) {
+	if !larkgate.LarkLoneGateCall(command, cfg.Gates) {
 		return larkCall{}, larkBodySpan{}, "", false
 	}
-	v := classifyLarkWith(command, cfg.Gates, cwd, n.larkCLIRisk(cfg), n.larkTrustedPATH(cfg))
+	v := larkgate.ClassifyLarkWith(command, cfg.Gates, cwd, n.larkCLIRisk(cfg), n.larkTrustedPATH(cfg))
 	if v.Deny != "" || v.Other || v.Unparsed || v.Unknown || v.Unsure || len(v.Calls) != 1 {
 		return larkCall{}, larkBodySpan{}, "", false
 	}
@@ -89,7 +90,7 @@ func (n *Node) editableLarkCall(cfg proto.AssistantLark, command, cwd string) (l
 	if c.CLI || c.Gate < 0 || c.Gate >= len(cfg.Gates) || cfg.Gates[c.Gate].Auth == nil || c.RelFile || c.FileBody || c.DataInQuery || c.QueryUnknown {
 		return larkCall{}, larkBodySpan{}, "", false
 	}
-	if kind, _, _ := larkMessageTarget(c); kind == "" {
+	if kind, _, _ := larkgate.LarkMessageTarget(c); kind == "" {
 		return larkCall{}, larkBodySpan{}, "", false
 	}
 	_, original, ok := editableTextFields(c.Body)
@@ -143,7 +144,7 @@ func (n *Node) applyLarkEdit(ctx context.Context, oldCfg proto.AssistantLark, se
 	if freshGate < 0 {
 		return "", fmt.Errorf("the edited command has no authenticated gate")
 	}
-	v := classifyLarkWith(command, freshCfg.Gates, cwd, n.larkCLIRisk(freshCfg), n.larkTrustedPATH(freshCfg))
+	v := larkgate.ClassifyLarkWith(command, freshCfg.Gates, cwd, n.larkCLIRisk(freshCfg), n.larkTrustedPATH(freshCfg))
 	if v.Deny != "" || v.Other || v.Unparsed || v.Unknown || v.Unsure || len(v.Calls) != 1 {
 		return "", fmt.Errorf("the edited command is no longer one standalone gated call")
 	}
@@ -151,7 +152,7 @@ func (n *Node) applyLarkEdit(ctx context.Context, oldCfg proto.AssistantLark, se
 	if c.Gate != freshGate || c.Method != old.Method || c.Path != old.Path || c.Query != old.Query || c.CLI || c.RelFile {
 		return "", fmt.Errorf("the edited command changed its tool, method, path or query")
 	}
-	if kind, _, _ := larkMessageTarget(c); larkDecision(freshCfg, c) == "deny" || kind == "" {
+	if kind, _, _ := larkgate.LarkMessageTarget(c); larkDecision(freshCfg, c) == "deny" || kind == "" {
 		return "", fmt.Errorf("the edited text is denied by the same gate")
 	}
 	if err := verifyEditedLarkBody(oldFields, c.Body, edited); err != nil {
@@ -190,7 +191,7 @@ func (n *Node) applyLarkProxyEdit(ctx context.Context, oldCfg proto.AssistantLar
 	editedCall := old
 	editedCall.Gate = freshGate
 	editedCall.Body = string(rewrittenBody)
-	if kind, _, _ := larkMessageTarget(editedCall); larkDecision(freshCfg, editedCall) == "deny" || kind == "" {
+	if kind, _, _ := larkgate.LarkMessageTarget(editedCall); larkDecision(freshCfg, editedCall) == "deny" || kind == "" {
 		return fmt.Errorf("the edited text is denied by the same gate")
 	}
 	pinnedOriginal := old

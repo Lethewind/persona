@@ -1,0 +1,121 @@
+{
+  "manifest_version": 1,
+  "id": "google-tasks",
+  "name": "Google Tasks",
+  "version": "0.5.4",
+  "icon": "assets/icon.png",
+  "description": "查看和管理 Google Tasks 清单与任务（全部、今天、逾期、近期），支持 Google Personal 模式一键建端与通用本机回环 OAuth 自动授权（远程/旧端优雅降级）、原生早晚报 routine_facts 注入及零 token 后台主动提醒；写操作统一经由 Hub 确认与持久化幂等回执执行，永久删除强制 confirm_always。",
+  "publisher": "nwverse",
+  "homepage": "https://github.com/nwverse/persona-extensions/blob/main/extensions/google-tasks/README.md",
+  "tags": [
+    "任务",
+    "待办",
+    "Google",
+    "Tasks"
+  ],
+  "engines": {
+    "persona": ">=202611290302",
+    "plugin_protocol": 1
+  },
+  "runtime": {
+    "command": {
+      "linux-amd64": "bin/google-tasks-linux-amd64",
+      "linux-arm64": "bin/google-tasks-linux-arm64",
+      "darwin-arm64": "bin/google-tasks-darwin-arm64",
+      "darwin-amd64": "bin/google-tasks-darwin-amd64"
+    }
+  },
+  "auth": {
+    "title": "Google Tasks 账号连接",
+    "description": "使用 Google Auth Platform Personal 模式一键建端，支持桌面端本机回环 OAuth 自动完成授权（远程或旧客户端自动降级为回调粘贴），整段粘贴 client_secret_*.json 并完成 OAuth 2.0 + PKCE 加密连接。",
+    "flows": [
+      "steps",
+      "loopback_oauth"
+    ]
+  },
+  "contributes": {
+    "connectors": [
+      {
+        "id": "gtasks",
+        "name": "Google Tasks",
+        "capabilities": [
+          "status",
+          "tools",
+          "actions"
+        ],
+        "hosts": [
+          "tasks.googleapis.com"
+        ],
+        "agent_tools": [
+          "gtasks_list"
+        ],
+        "confirm_always": [
+          "gtasks_delete"
+        ]
+      }
+    ],
+    "ui": [
+      {
+        "id": "google-tasks",
+        "title": "Google 任务",
+        "placement": "plugin_page"
+      }
+    ],
+    "skills": [
+      {
+        "id": "google-tasks",
+        "dir": "skills/google-tasks"
+      }
+    ],
+    "routine_facts": [
+      {
+        "id": "tasks",
+        "title": "Google Tasks"
+      }
+    ]
+  },
+  "configuration": {
+    "type": "object",
+    "properties": {
+      "default_tasklist": {
+        "type": "string",
+        "title": "默认任务清单 ID",
+        "description": "留空则使用 Google Tasks 默认清单（@default）。",
+        "default": "@default",
+        "maxLength": 128
+      },
+      "proactive_reminders": {
+        "type": "boolean",
+        "title": "主动任务提醒",
+        "description": "后台轻量轮询未完成任务，仅在外部新增临期任务或到期/逾期任务命中提醒窗口时向主对话发送原生事件（无变化 0 模型消耗，绝不自动修改任务）。",
+        "default": true
+      },
+      "poll_interval_minutes": {
+        "type": "integer",
+        "title": "后台轮询间隔（分钟）",
+        "description": "后台检查 Google Tasks 变化的时间间隔（5–120 分钟，默认 15 分钟）。",
+        "default": 15,
+        "minimum": 5,
+        "maximum": 120
+      },
+      "quiet_hours": {
+        "type": "string",
+        "title": "免打扰时段",
+        "description": "在此本地时段内不发送主动提醒事件（24 小时制 HH:MM-HH:MM，支持跨午夜，默认 22:00-08:30；留空表示关闭免打扰）。",
+        "default": "22:00-08:30",
+        "maxLength": 16,
+        "pattern": "^(|([01][0-9]|2[0-3]):[0-5][0-9]-([01][0-9]|2[0-3]):[0-5][0-9])$"
+      }
+    }
+  },
+  "permissions": {
+    "network": [
+      "tasks.googleapis.com",
+      "oauth2.googleapis.com"
+    ],
+    "routine_facts": true,
+    "hub": [
+      "assistant.events"
+    ]
+  }
+}

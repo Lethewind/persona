@@ -2,14 +2,12 @@ package assistant
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"slices"
-	"strings"
 	"time"
 
+	dc "github.com/nwverse/persona/server/internal/assistant/dispatch/dispatchcontrol"
+	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -71,50 +69,10 @@ func (p *DispatchPolicy) validate(allowNoExpiry bool, now time.Time) error {
 	if p == nil {
 		return nil
 	}
-	if len(p.Rules) == 0 {
-		return errors.New("dispatch_policy.rules must name at least one rule")
-	}
-	if len(p.Rules) > dispatchPolicyMaxRules {
-		return fmt.Errorf("dispatch_policy.rules has %d entries; at most %d", len(p.Rules), dispatchPolicyMaxRules)
-	}
-	seen := map[string]bool{}
-	for i, rule := range p.Rules {
-		if !slices.Contains(dispatchClasses, rule.ConversationClass) {
-			return fmt.Errorf("dispatch_policy.rules[%d].conversation_class must be one of %v", i, dispatchClasses)
-		}
-		if seen[rule.ConversationClass] {
-			return fmt.Errorf("dispatch_policy.rules[%d] repeats conversation_class %q", i, rule.ConversationClass)
-		}
-		seen[rule.ConversationClass] = true
-		if len(rule.Deny) == 0 {
-			return fmt.Errorf("dispatch_policy.rules[%d].deny must name at least one action", i)
-		}
-		for _, action := range rule.Deny {
-			if !slices.Contains(dispatchActions, action) {
-				return fmt.Errorf("dispatch_policy.rules[%d].deny has an unknown action %q; allowed: %v", i, action, dispatchActions)
-			}
-		}
-		if n := len([]rune(rule.Message)); n > dispatchPolicyMaxMessageRunes {
-			return fmt.Errorf("dispatch_policy.rules[%d].message is %d runes; at most %d", i, n, dispatchPolicyMaxMessageRunes)
-		}
-	}
-	if p.ExpiresAt == nil {
-		if !allowNoExpiry {
-			return errors.New("dispatch_policy.expires_at is required on this route")
-		}
-		return nil
-	}
-	if !p.ExpiresAt.After(now) {
-		return errors.New("dispatch_policy.expires_at must be in the future")
-	}
-	// Only an extension's policy is bounded: it proves it is still installed by refreshing it. The owner's own
-	// settings write may keep an expiry as far ahead as they choose.
-	if !allowNoExpiry {
-		if max := now.Add(dispatchPolicyMaxExpiry); p.ExpiresAt.After(max) {
-			return fmt.Errorf("dispatch_policy.expires_at must be at most %s ahead", dispatchPolicyMaxExpiry)
-		}
-	}
-	return nil
+	return dc.ValidateRules(len(p.Rules), func(i int) (string, []string, string) {
+		r := p.Rules[i]
+		return r.ConversationClass, r.Deny, r.Message
+	}, p.ExpiresAt, allowNoExpiry, now, dispatchClasses, dispatchActions, dispatchPolicyMaxRules, dispatchPolicyMaxMessageRunes, dispatchPolicyMaxExpiry)
 }
 
 // activeDispatchPolicy returns the stored policy while it is in force. An absent or expired policy is no policy.
@@ -149,25 +107,14 @@ func (s *Service) dispatchConversationClass(ctx context.Context, machine, sid st
 		return dispatchClassOther
 	}
 	cfg := s.settings(ctx)
-	if cfg.Main != "" && cfg.Main == sid {
-		return dispatchClassMain
-	}
-	if s.supervisionRoleOf(ctx, sid).IsLeader() {
-		return dispatchClassLeader
-	}
-	if s.isBackgroundSession(ctx, sid) {
-		return dispatchClassBackgroundSupervisor
-	}
 	if s.devs != nil {
 		machine = s.devs.Canonical(machine) // isTaskConversation compares machine ids as the task book keeps them
 	}
-	if s.isTaskConversation(ctx, machine, sid) {
-		return dispatchClassScheduled
-	}
-	if s.originIsTaskOn(machine, sid) {
-		return dispatchClassScheduled
-	}
-	return dispatchClassOther
+	return dc.ConversationClass(dc.NewClassInput(
+		sid, cfg.Main, s.supervisionRoleOf(ctx, sid).IsLeader(),
+		s.isBackgroundSession(ctx, sid), s.isTaskConversation(ctx, machine, sid),
+		s.originIsTaskOn(machine, sid),
+	))
 }
 
 // originIsTaskOn says the origin book records sid as a conversation a scheduled task started on machine. The book is
@@ -281,81 +228,34 @@ func (s *Service) dispatchRelayGuard(ctx context.Context, machine, self, targetC
 
 // dispatchRefusal builds the localized refusal line and appends the rule's own note when it has one.
 func (s *Service) dispatchRefusal(ctx context.Context, rule *DispatchRule, key string, args i18n.Args) error {
-	line := i18n.T(s.lang(ctx), "assistant-dispatch_policy."+key, args)
-	if rule != nil && strings.TrimSpace(rule.Message) != "" {
-		line += " " + strings.TrimSpace(rule.Message)
+	note := ""
+	if rule != nil {
+		note = rule.Message
 	}
-	return errors.New(line)
+	return dc.Refusal(s.lang(ctx), key, args, note)
 }
 
-// ownerWordsRelay says whether text may go from self to the main conversation as the owner's own words.
-//
-// A message counts as the owner's when it is a user text item with a client message id and no source marking it as a
-// scheduled run, a supervision message, a relay or a system notice. Two ways qualify: the latest such input that
-// started the current turn is the owner's, or the sent text starts with one of the owner's recent messages
-// verbatim. A node's transcript call that fails is an error: the caller fails closed rather than guessing.
+// ownerWordsRelay delegates the owner-words relay decision to dispatchcontrol.
 func (s *Service) ownerWordsRelay(ctx context.Context, machine, self, text string) (bool, error) {
-	if machine == "" || self == "" {
-		return false, errors.New("the calling conversation is unknown")
-	}
-	var res struct {
-		Items []proto.Item `json:"items"`
-	}
-	cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	if err := s.call(cctx, machine, DeviceSessionItems,
-		map[string]any{"session_id": self, "turns": briefOriginTurns, "lazy_images": true}, &res); err != nil {
-		s.logf("dispatch policy: read %s on %s: %v", short(self), machine, err)
-		return false, err
-	}
-	sent := strings.TrimSpace(text)
-	var turnStarterOwner bool
-	for i := len(res.Items) - 1; i >= 0; i-- {
-		it := res.Items[i]
-		if it.Role != "user" || it.Kind != proto.KindText {
-			continue
-		}
-		ownerText := ownerMessageText(it)
-		if ownerText == "" {
-			continue // a scheduled run, a supervision message, a relay or a system notice
-		}
-		if sent != "" && strings.HasPrefix(sent, ownerText) {
-			return true, nil // the sent text starts with the owner's own words
-		}
-		// The latest non-queued user input is what started the current turn; a message the owner interjected while
-		// the turn was already running (Queued) does not change who started it, so it is not checked here.
-		if !it.Queued && !turnStarterOwner {
-			turnStarterOwner = latestTextInputIsTurnStarter(res.Items, i)
-		}
-	}
-	return turnStarterOwner, nil
+	return dc.OwnerWordsRelay(ctx, machine, self, text, s.call, s.logf, func(it proto.Item) string { return dc.OwnerMessageText(it, stripContext) }, briefOriginTurns)
 }
 
-// latestTextInputIsTurnStarter says whether the user text item at index i (an owner item) is the input that started
-// the current turn: the latest user text item which is neither queued nor a background task's notice.
-func latestTextInputIsTurnStarter(items []proto.Item, ownerIndex int) bool {
-	for i := len(items) - 1; i >= 0; i-- {
-		it := items[i]
-		if it.Role != "user" || it.Kind != proto.KindText || it.Queued {
-			continue
+func (s *Service) initialDispatch(ctx context.Context, t *PlanTask, params map[string]any, caller models.StartPick) func(string, string, string, string) {
+	task := dc.NewInitialTask(t.planID, t.planIndex, t.TodoID, t.TaskType, caller.Tier, caller.Model, caller.Launcher, caller.Effort, t.Channel, t.Runtime, t.Pool, t.RolePipeline != nil, t.StartOpID, t.run)
+	route := dc.InitialRouteCommit(s.ReworkProfile, func(role, _, launcher, model, effort string) {
+		t.Tier, t.Launcher, t.Model, t.Effort = role, launcher, model, effort
+		params["tier"], params["launcher"], params["model"], params["effort"] = role, launcher, model, effort
+	})
+	deps := dc.NewInitialDeps(s.ext, s.store(), func(c context.Context, id string) (dc.InitialPlan, error) {
+		p, err := s.loadPlan(c, id)
+		if err != nil {
+			return dc.InitialPlan{}, err
 		}
-		if it.Task != nil && !it.Wake {
-			continue // a background task's notice inside the turn, not an input that starts one
+		tasks := make([]dc.SavedPlanTask, len(p.Tasks))
+		for i, r := range p.Tasks {
+			tasks[i] = dc.NewSavedPlanTask(r.TodoID, r.TaskType)
 		}
-		return i == ownerIndex
-	}
-	return false
-}
-
-// ownerMessageText returns the owner's own words from an item, or "" when the item is not theirs. The client message
-// id is the part briefOrigin lacks: Persona's own notices have no source of their own and would otherwise be taken
-// for the owner's words.
-func ownerMessageText(it proto.Item) string {
-	if it.ClientMsgID == "" || it.From != "" || it.Wake {
-		return ""
-	}
-	if prompts.ItemSource(it) != nil {
-		return ""
-	}
-	return strings.TrimSpace(stripContext(it.Text))
+		return dc.NewInitialPlan(p.State, p.ID, tasks), nil
+	}, s.readTodoRun, s.getDispatchMode, s.ReworkProfile, s.workEvent, func(k string) { t.dispatchActionKey = k }, dc.InitialPermit, route)
+	return dc.StartInitial(ctx, task, deps)
 }

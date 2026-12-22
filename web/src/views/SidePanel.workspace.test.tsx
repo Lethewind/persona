@@ -165,6 +165,9 @@ it("opens a New tab from + after the tabs, listing what the Agent chat can open,
     // the Agent's tabs in the row's order (no screen shared here), then its folder's review and preview
     expect(cards().map((b) => b.dataset.workspacePage)).toEqual(["overview", "files", "terminal", "review", "preview"]);
     expect(card("files").textContent).toBe(t("sidepanel.files"));
+    // an Agent chat names no Agent; five pages go three to a row (#36746)
+    expect(host.querySelector("[data-workspace-agent]")).toBeNull();
+    expect(card("files").parentElement!.classList.contains("max-w-96")).toBe(true);
     // the keyboard goes on from the + into the page
     expect(document.activeElement).toBe(cards()[0]);
     // a page with a tab of its own: that tab as it was, and the New tab goes
@@ -231,7 +234,7 @@ it("has no +, no New tab and closes as before while the New tab's placement is h
   expect(getPanel()).toBeNull();
 });
 
-it("names the followed Agent on a Persona chat's pages (#35847)", async () => {
+it("names the followed Agent once, over a Persona chat's pages of it (#35847, #36746)", async () => {
   localStorage.setItem(WORKSPACE_LAB_KEY, "1");
   history.replaceState(null, "", "/persona");
   const todo = { id: "t1", title: "Kyoto plan", origin: "main", manager: "home", created_at: "2026-12-12T10:00:00Z", updated_at: "2026-12-12T10:00:00Z", agents: [{ machine_id: "m2", session_id: "a1", title: "a1" }] };
@@ -247,8 +250,13 @@ it("names the followed Agent on a Persona chat's pages (#35847)", async () => {
     await act(async () => addButton().click());
     expect(cards().map((b) => b.dataset.workspacePage)).toEqual(["tasks", "chat", "files", "terminal"]);
     expect(card("tasks").textContent).toBe(t("sidepanel.tab_tasks"));
-    expect(card("chat").textContent).toBe(`${t("chat-chatview.chat")}Kyoto plan`);
-    expect(card("files").textContent).toBe(`${t("sidepanel.files")}Kyoto plan`);
+    expect(card("chat").textContent).toBe(t("chat-chatview.chat"));
+    expect(card("files").textContent).toBe(t("sidepanel.files"));
+    // once, after the chat's own Tasks and before the Agent's pages, not a cut-off line on each card
+    const named = [...host.querySelectorAll("[data-workspace-agent]")];
+    expect(named.map((el) => el.textContent)).toEqual(["Kyoto plan"]);
+    expect(named[0]!.compareDocumentPosition(card("tasks")) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
+    expect(named[0]!.compareDocumentPosition(card("chat")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   } finally {
     Object.assign(getState(), { assistant: null, todos: [] });
   }

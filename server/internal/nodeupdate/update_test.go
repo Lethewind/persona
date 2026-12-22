@@ -1537,3 +1537,30 @@ func main() {
 		t.Fatalf("validateReplacement(legacyValid, required=true) = %v, want nil", err)
 	}
 }
+
+func TestReplaceProgram(t *testing.T) {
+	dir := t.TempDir()
+	src, dst := filepath.Join(dir, "staged.exe"), filepath.Join(dir, "node.exe")
+	for _, build := range []string{"first", "upgrade"} {
+		if err := os.WriteFile(src, []byte(build), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := ReplaceProgram(src, dst); err != nil {
+			t.Fatalf("%s: %v", build, err)
+		}
+		if got, err := os.ReadFile(dst); err != nil || string(got) != build {
+			t.Fatalf("%s: installed %q, %v", build, got, err)
+		}
+		if _, err := os.Stat(src); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("%s: staged file still present: %v", build, err)
+		}
+	}
+
+	// A missing staged file forces the second move on Windows to fail.
+	if err := ReplaceProgram(src, dst); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("missing source: %v", err)
+	}
+	if got, err := os.ReadFile(dst); err != nil || string(got) != "upgrade" {
+		t.Fatalf("failed install lost the previous program: %q, %v", got, err)
+	}
+}

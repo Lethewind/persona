@@ -215,15 +215,18 @@ func (c *Component) ToolScheduleStateSet(ctx context.Context, machine, session s
 		return "", err
 	}
 	items, ok := c.taskStateItems(ctx, machine, session)
-	if !ok || !currentTaskStateRun(items, input.RunKey) {
-		return "", fmt.Errorf("the run key must come from the current scheduled turn")
+	if !ok {
+		return "", fmt.Errorf("could not read the current scheduled turn. Retry when the conversation is available")
+	}
+	if !currentTaskStateRun(items, input.RunKey) {
+		return "", fmt.Errorf("the run key must come from the current scheduled turn. A supervision wake can continue an open run only while its prompt is still the latest scheduled prompt in recent history. Otherwise stage state on the next scheduled run with its new key")
 	}
 	c.sched.Mu.Lock()
 	defer c.sched.Mu.Unlock()
 	draft, ok := c.sched.StateDrafts[input.RunKey]
 	if !ok || (!draft.deadline.IsZero() && !c.scheduleNow().Before(draft.deadline)) {
 		delete(c.sched.StateDrafts, input.RunKey)
-		return "", fmt.Errorf("this scheduled run is no longer accepting state")
+		return "", fmt.Errorf("this scheduled run is no longer accepting state. A supervision wake cannot reopen it. Stage state on the next scheduled run")
 	}
 	draft.Machine, draft.Session, draft.Text = machine, session, *text
 	c.sched.StateDrafts[input.RunKey] = draft

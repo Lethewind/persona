@@ -181,6 +181,8 @@
   "orchestrator_executor_short": "実行",
   "orchestrator_role_effort": "思考の深さ",
   "orchestrator_hint": "計画用モデルは作業を分けて方針を決め、実行用モデルはコードを書いたりツールを使ったりします。対応していれば、それぞれに推論の深さを指定できます。",
+  "orchestrator_configured": "モデルの設定と既定値",
+  "orchestrator_chat_hint": "ここでの選択は Persona にのみ適用されます。チャットで計画用または実行用のモデルを切り替えられない場合は、チャットを実行するコンピューターの Antigravity の既定値を使用してください。",
   "orchestrator_err_recursive": "計画用と実行用には、さらに役割を分けないモデルを選んでください。",
   "orchestrator_err_model_id": "無効なモデル ID です。",
   "search_effort_words": "思考強度 推論の深さ",

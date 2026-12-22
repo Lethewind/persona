@@ -63,7 +63,7 @@
       const parent = node.parentElement;
       if (parent) {
         const sameTag = [...parent.children].filter((c) => c.tagName === node.tagName);
-        if (sameTag.length > 1) part += `:nth-of-type(${[...parent.children].indexOf(node) + 1})`;
+        if (sameTag.length > 1) part += `:nth-of-type(${sameTag.indexOf(node) + 1})`;
       }
       parts.unshift(part);
       node = node.parentElement;

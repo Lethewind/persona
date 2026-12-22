@@ -35,3 +35,27 @@ func TurnStalled(modTime, turnActivity, contentAt, now time.Time, stale time.Dur
 	}
 	return !modTime.IsZero() && now.Sub(modTime) >= stale
 }
+
+// ConfigureDiscovery invalidates in-flight scans under the registry lock.
+// A disabled source owes no background sample. Re-enabling it requires a
+// new sample. Neither transition can retire evidence of an existing writer
+// or satisfy the separate live checks for a planned switch. A true result
+// retires the old pane observations, leaving independent bindings intact.
+func (s *WriterSnapshot) ConfigureDiscovery(latest *uint64, cfg *proto.CodexConfig, requested *bool, endpoints map[string]string, canQuit map[string]bool) bool {
+	if requested == nil {
+		return false
+	}
+	enabled := *requested
+	wasEnabled := cfg.Discovery == nil || *cfg.Discovery
+	cfg.Discovery = &enabled
+	if enabled == wasEnabled {
+		return false
+	}
+	*latest = *latest + 1
+	*s = WriterSnapshot{scan: *latest, incomplete: enabled}
+	clear(endpoints)
+	for id := range canQuit {
+		canQuit[id] = false
+	}
+	return true
+}

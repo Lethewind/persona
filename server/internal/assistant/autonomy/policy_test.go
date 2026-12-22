@@ -34,7 +34,8 @@ func TestTier3HardRedLine(t *testing.T) {
 			{ToolName: "secret_handoff"},
 			{ToolName: "ask_user"},
 			{ToolName: "secret_store"},
-			{ToolName: "persona_settings", ToolInput: []byte(`{"key":"assistant.delivery_gate","action":"set"}`)},
+			{ToolName: "persona_settings", DecisionClass: proto.DecisionInPerson, ToolInput: []byte(`{"key":"assistant.delivery_gate","action":"set"}`)},
+			{ToolName: "persona_settings", ToolInput: []byte(`{"key":"assistant.cross_space_borrow_enabled","action":"set","value":true}`)},
 			{ToolName: "persona_settings", ToolInput: []byte(`{"key":"assistant.orchestration_policy","action":"set","value":"autonomous"}`)},
 			{ToolName: "schedule_routine", Private: true},
 		} {
@@ -77,7 +78,7 @@ func TestGuidedTier1GateBoundaries(t *testing.T) {
 	for _, tool := range []string{"todo_reopen", "todo_complete", "todo_delete"} {
 		card := todoCard(tool, `{"id":"item"}`)
 		for _, private := range []bool{true, false} {
-			got := EvaluateTodoManage(caller, card, "item", privacy(false), func(string) (bool, bool) { return private, true })
+			got := EvaluateTodoManage(caller, card, "item", privacy(false), func(string) (bool, bool, bool) { return private, true, false })
 			if got.Allowed() != (tool == "todo_reopen" && !private) {
 				t.Fatalf("%s private=%t", tool, private)
 			}

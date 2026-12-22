@@ -47,20 +47,20 @@ export function cursorCoreReplies(store, terminal) {
 
 function receiptItems(before, now) {
   if (now.history === before.history) return now.items.filter(item => item.seq > before.toSeq)
-  // Cursor may drop its trailing turn_ended record and reuse the line number.
+  // Cursor may drop non-visible records (such as turn_ended) and rewrite line numbers.
   // Only a new suffix after the complete visible transcript proves receipt.
-  if (before.items.length && sameContentPrefix(now.items, before.items)) {
+  if (sameContentPrefix(now.items, before.items)) {
     return now.items.slice(before.items.length)
   }
   return []
 }
 
-// Delivery receipt identity is the records' content and positions, not their timestamps. A record without a native
-// time carries the transcript file's mtime as a stable-enough fallback ts, and that mtime moves when Cursor rewrites
-// the file (the dropped trailing record / reused line case above); comparing ts would turn an unchanged prefix into a
-// mismatch and make a confirmed delivery burn the whole confirmation deadline.
+// Delivery receipt identity is the records' visible content and order, not their timestamps or line-derived seq/id.
+// A record without a native time carries the transcript file's mtime as a fallback ts, and dropping an earlier
+// non-visible record shifts line numbers when Cursor rewrites the file; comparing ts, seq, or id would turn an
+// unchanged visible prefix into a mismatch and make a confirmed delivery burn the confirmation deadline.
 function receiptIdentity(item) {
-  const { ts, ...identity } = item
+  const { ts, id, seq, ...identity } = item
   return identity
 }
 

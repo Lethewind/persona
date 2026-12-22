@@ -1,7 +1,7 @@
-import { ConfigurationConstant, common, skillManager } from '@kit.AbilityKit';
+import { ConfigurationConstant, InsightIntentEntryExecutor, common, skillManager } from '@kit.AbilityKit';
 import { relationalStore } from '@kit.ArkData';
 import { util } from '@kit.ArkTS';
-import { describe, expect, it } from '@ohos/hypium';
+import { MockKit, describe, expect, it, when } from '@ohos/hypium';
 import {
   buildInlineCardResolution,
   nextInlineConfirmStep,
@@ -14,6 +14,7 @@ import {
   A2AContextBinding,
   A2AHubBridge,
   A2AKnowledgeHit,
+  A2ARequestSnapshot,
   A2ASendTaskResult,
   A2ATaskSink,
   A2ATaskState,
@@ -24,6 +25,8 @@ import {
 } from '../../../main/ets/core/XiaoYiA2AEngine';
 import {
   XiaoYiStatusSummary,
+  selectMachine,
+  selectWatchRule,
   extractPublishedModules,
   isRecordingModuleAllowed,
   parseStoredHubModules,
@@ -36,12 +39,38 @@ import { EndpointConfig, HubTransport } from '../../../main/ets/platform/HubTran
 import { LocalStore } from '../../../main/ets/platform/LocalStore';
 import { Wire } from '../../../main/ets/models/Wire';
 import { HeadlessHubFailure, HeadlessHubService } from '../../../main/ets/xiaoyi/HeadlessHubService';
+import { XIAOYI_INTENT_CATALOG } from '../../../main/ets/core/XiaoYiIntentCatalog';
+import { XiaoYiRuntimeContext } from '../../../main/ets/xiaoyi/XiaoYiRuntimeContext';
+import { PersonaActionResultEntity } from '../../../main/ets/xiaoyi/intents/PersonaIntentEntities';
+import AskPersonaIntent from '../../../main/ets/xiaoyi/intents/AskPersonaIntent';
+import CheckPersonaStatusIntent from '../../../main/ets/xiaoyi/intents/CheckPersonaStatusIntent';
+import SendAgentTaskIntent from '../../../main/ets/xiaoyi/intents/SendAgentTaskIntent';
+import ApproveFirstPendingIntent from '../../../main/ets/xiaoyi/intents/ApproveFirstPendingIntent';
+import AddPersonaTodoIntent from '../../../main/ets/xiaoyi/intents/AddPersonaTodoIntent';
+import LogPersonaWaterIntent from '../../../main/ets/xiaoyi/intents/LogPersonaWaterIntent';
+import PushPersonaItemIntent from '../../../main/ets/xiaoyi/intents/PushPersonaItemIntent';
+import StartPersonaRecordingIntent from '../../../main/ets/xiaoyi/intents/StartPersonaRecordingIntent';
+import OpenPersonaDestinationIntent from '../../../main/ets/xiaoyi/intents/OpenPersonaDestinationIntent';
+import SearchPersonaKnowledgeIntent from '../../../main/ets/xiaoyi/intents/SearchPersonaKnowledgeIntent';
+import QueryPersonaWatchesIntent from '../../../main/ets/xiaoyi/intents/QueryPersonaWatchesIntent';
+import TogglePersonaWatchIntent from '../../../main/ets/xiaoyi/intents/TogglePersonaWatchIntent';
+import CheckNextMeetingIntent from '../../../main/ets/xiaoyi/intents/CheckNextMeetingIntent';
+import ManageMeetingJoinIntent from '../../../main/ets/xiaoyi/intents/ManageMeetingJoinIntent';
+import CheckSwarmStatusIntent from '../../../main/ets/xiaoyi/intents/CheckSwarmStatusIntent';
+import QuickVoiceCaptureIntent from '../../../main/ets/xiaoyi/intents/QuickVoiceCaptureIntent';
 import { nativeTestContext } from './NativeContext';
 import { fixtureArgument } from './NativeTransport.test';
 
 class StubA2ABridge implements A2AHubBridge {
   interrupted: string = '';
   recordingAllowed: boolean = true;
+  locked: boolean = false;
+  ambiguous: boolean = false;
+  calls: number = 0;
+  binding?: A2AContextBinding;
+  lastConversation: string = '';
+
+  async isDeviceLocked(): Promise<boolean> { return this.locked; }
 
   async askPersona(
     question: string,
@@ -50,6 +79,8 @@ class StubA2ABridge implements A2AHubBridge {
     onProgress: (text: string, done: boolean) => void,
     _isCancelled: () => boolean
   ): Promise<A2AAskResult> {
+    this.calls++;
+    this.lastConversation = _conversationId;
     const reply = 'Echo: ' + question;
     onProgress('Echo: ', false);
     onProgress(reply, true);
@@ -108,6 +139,7 @@ class StubA2ABridge implements A2AHubBridge {
   }
 
   async sendAgentTask(_prompt: string, _machineName: string, _sessionName: string): Promise<A2ASendTaskResult> {
+    if (this.ambiguous) throw new HeadlessHubFailure('xiaoyi_ambiguous', '', '', 0, '', ['m1', 'm2']);
     return {
       machineId: 'm-native',
       machineName: 'Studio',
@@ -122,10 +154,12 @@ class StubA2ABridge implements A2AHubBridge {
   }
 
   async getContextConversation(_contextId: string): Promise<A2AContextBinding | undefined> {
-    return undefined;
+    return this.binding;
   }
 
-  async setContextConversation(_contextId: string, _machineId: string, _sessionId: string): Promise<void> {}
+  async setContextConversation(_contextId: string, machineId: string, sessionId: string): Promise<void> {
+    this.binding = { machineId: machineId, sessionId: sessionId };
+  }
 
   formatError(error: Error): string {
     return error.message || 'failed';
@@ -145,8 +179,141 @@ class RecordingSink implements A2ATaskSink {
   }
 }
 
+class IntentFixtureHub extends HeadlessHubService {
+  locked: boolean = true;
+  async isDeviceLocked(): Promise<boolean> { return this.locked; }
+}
+
+function nativeTurn(id: string, text: string): A2ARequestSnapshot {
+  return { taskId: id, contextId: 'native-context', userInput: text, parts: [], locale: 'en' };
+}
+
 export default function nativeXiaoYiTests(): void {
   describe('NativeXiaoYi', (): void => {
+    it('all_sixteen_api26_executors_hide_details_on_an_unpaired_locked_device', 0, async (): Promise<void> => {
+      const hub = new IntentFixtureHub(nativeTestContext().getApplicationContext(), 'intent-' + util.generateRandomUUID() + '.db');
+      const mock = new MockKit();
+      try {
+        when(mock.mockFunc(XiaoYiRuntimeContext, XiaoYiRuntimeContext.openHub))().afterReturn(hub);
+        expect(XiaoYiRuntimeContext.openHub() === hub).assertTrue();
+        const executors: InsightIntentEntryExecutor<PersonaActionResultEntity>[] = [
+          new AskPersonaIntent(),
+          new CheckPersonaStatusIntent(),
+          new SendAgentTaskIntent(),
+          new ApproveFirstPendingIntent(),
+          new AddPersonaTodoIntent(),
+          new LogPersonaWaterIntent(),
+          new PushPersonaItemIntent(),
+          new StartPersonaRecordingIntent(),
+          new OpenPersonaDestinationIntent(),
+          new SearchPersonaKnowledgeIntent(),
+          new QueryPersonaWatchesIntent(),
+          new TogglePersonaWatchIntent(),
+          new CheckNextMeetingIntent(),
+          new ManageMeetingJoinIntent(),
+          new CheckSwarmStatusIntent(),
+          new QuickVoiceCaptureIntent()
+        ];
+        expect(XIAOYI_INTENT_CATALOG.length).assertEqual(16);
+        const reads: string[] = ['CheckPersonaStatus', 'CheckNextMeeting', 'CheckSwarmStatus', 'QueryPersonaWatches'];
+        for (let i = 0; i < executors.length; i++) {
+          const descriptor = XIAOYI_INTENT_CATALOG[i];
+          const readOnly = reads.includes(descriptor.intentName);
+          expect(descriptor.requiresUnlock).assertEqual(!readOnly);
+          const response = await executors[i].onExecute();
+          // This isolated store has no paired Hub from which to obtain safe counts.
+          expect(response.result?.status).assertEqual('needs_screen');
+          expect(response.result?.deepLinkUri).assertEqual('');
+          expect(response.result?.choices.length).assertEqual(0);
+          expect(response.result?.machine).assertEqual('');
+          expect(response.result?.session).assertEqual('');
+        }
+        await expectHeadlessFailure(async (): Promise<void> => { await hub.approveFirstPending(false); }, 'xiaoyi_unlock_required');
+        await expectHeadlessFailure(async (): Promise<void> => { await hub.logWater(200); }, 'xiaoyi_unlock_required');
+        await expectHeadlessFailure(async (): Promise<void> => { await hub.prepareRecordingStart(); }, 'xiaoyi_unlock_required');
+      } finally {
+        mock.clearAll();
+        await hub.close();
+      }
+    });
+
+    it('ambiguous_accounts_and_targets_return_choices_without_opening_a_transport', 0, async (): Promise<void> => {
+      const machines = selectMachine([
+        { id: 'a', name: 'Desk', online: true, trusted: true, manager: 'office' },
+        { id: 'b', name: 'Desk', online: true, trusted: true, manager: 'home' }
+      ], 'Desk');
+      expect(machines.ok).assertFalse();
+      expect(machines.choices?.length).assertEqual(2);
+      const watches = selectWatchRule([
+        { id: 'w1', title: 'Updates', status: 'active', triggerCount: 0, sourceLabel: '' },
+        { id: 'w2', title: 'Updates', status: 'paused', triggerCount: 1, sourceLabel: '' }
+      ], 'Updates');
+      expect(watches.errorCode).assertEqual('xiaoyi_ambiguous');
+      expect(watches.choices?.length).assertEqual(2);
+      const app = nativeTestContext().getApplicationContext();
+      const name = 'choices-' + util.generateRandomUUID() + '.db';
+      const store = new LocalStore(name);
+      const hub = new IntentFixtureHub(app, name);
+      hub.locked = false;
+      const mock = new MockKit();
+      try {
+        await store.open(app);
+        await store.put('profiles', '{"active":"missing","profiles":[{"id":"home"},{"id":"office"}]}');
+        when(mock.mockFunc(XiaoYiRuntimeContext, XiaoYiRuntimeContext.openHub))().afterReturn(hub);
+        expect(XiaoYiRuntimeContext.openHub() === hub).assertTrue();
+        const intent = new SendAgentTaskIntent();
+        intent.prompt = 'Review';
+        const response = await intent.onExecute();
+        expect(response.result?.status).assertEqual('disambiguation');
+        expect(response.result?.choices.join(',')).assertEqual('home,office');
+        const invalid = new LogPersonaWaterIntent();
+        invalid.amountMl = -1;
+        expect((await invalid.onExecute()).result?.status).assertEqual('error');
+      } finally {
+        mock.clearAll();
+        await hub.close();
+        await store.close();
+        await relationalStore.deleteRdbStore(app, name);
+      }
+    });
+
+    it('a2a_round_trips_bind_context_and_fence_cancel_replay_lock_and_choice_states', 0, async (): Promise<void> => {
+      const bridge = new StubA2ABridge();
+      const engine = new XiaoYiA2AEngine(bridge);
+      const first = nativeTurn('first', 'Hello');
+      const sink = new RecordingSink();
+      await engine.handleMethod('Execute', first, sink);
+      expect(sink.states[sink.states.length - 1]).assertEqual(A2ATaskState.COMPLETED);
+      await engine.handleMethod('Execute', nativeTurn('next', 'Continue'), sink);
+      expect(bridge.lastConversation).assertEqual('s-native');
+      await engine.handleMethod('Execute', first, sink);
+      expect(sink.states[sink.states.length - 1]).assertEqual(A2ATaskState.REJECTED);
+      expect(bridge.calls).assertEqual(2);
+      bridge.locked = true;
+      await engine.handleMethod('Execute', nativeTurn('locked', 'Hello'), sink);
+      expect(sink.states[sink.states.length - 1]).assertEqual(A2ATaskState.REJECTED);
+      expect(bridge.calls).assertEqual(2);
+      bridge.locked = false;
+      bridge.ambiguous = true;
+      await engine.handleMethod('Execute', nativeTurn('pick', 'Send to agent: Review'), sink);
+      expect(sink.states[sink.states.length - 1]).assertEqual(A2ATaskState.INPUT_REQUIRED);
+      expect(sink.artifacts[sink.artifacts.length - 1].parts[0].text?.includes('m2')).assertTrue();
+      const turn = nativeTurn('cancel', 'Hello');
+      const cancelSink = new RecordingSink();
+      const running = engine.handleMethod('Execute', turn, cancelSink);
+      const foreign = nativeTurn('cancel', '');
+      foreign.contextId = 'other';
+      const other = new RecordingSink();
+      const refused = engine.handleMethod('Cancel', foreign, other);
+      await engine.handleMethod('Cancel', turn, cancelSink);
+      await refused;
+      await running;
+      expect(other.states[0]).assertEqual(A2ATaskState.REJECTED);
+      expect(cancelSink.states[cancelSink.states.length - 1]).assertEqual(A2ATaskState.CANCELED);
+      expect(cancelSink.artifacts.length).assertEqual(0);
+      expect(engine.activeTaskCount()).assertEqual(0);
+    });
+
     it('application_context_supports_credential_vault_local_store_and_xiaoyi_purge', 0, async (): Promise<void> => {
       const appContext: common.Context = nativeTestContext().getApplicationContext();
       const dbName = 'xiaoyi-native-' + util.generateRandomUUID() + '.db';
@@ -370,18 +537,14 @@ export function nativeXiaoYiHubE2ETests(): void {
         expect(sent.sessionId).assertEqual('s1');
         expect(parseXiaoYiUri(sent.deepLinkUri)?.dest).assertEqual('session');
 
-        // 3. Ask Persona + automatic 404 stale contextId recovery
+        // 3. Ask Persona + stale context refusal (never resend a private follow-up to main)
         const ask = await hub.askPersona('What is the release status?', { timeoutMs: 5000 });
         expect(ask.answer.includes('Mock Hub reply')).assertTrue();
         expect(ask.sessionId).assertEqual('main-1');
 
-        const recovered = await hub.askPersona('Recover stale context', {
-          conversationId: 'stale-404',
-          machineId: 'm1',
-          timeoutMs: 5000
-        });
-        expect(recovered.answer.includes('Mock Hub reply')).assertTrue();
-        expect(recovered.sessionId).assertEqual('main-1');
+        await expectHeadlessFailure(async (): Promise<void> => {
+          await hub.askPersona('Stale context', { conversationId: 'stale-404', machineId: 'm1', timeoutMs: 5000 });
+        }, 'xiaoyi_needs_screen');
 
         // 4. Lock-screen fail-closed + unlocked approval + 410/404 already-handled
         await expectHeadlessFailure(async (): Promise<void> => {

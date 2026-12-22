@@ -31,11 +31,7 @@ import (
 const (
 	autopullIdleDirectionsKey          = autopull.IdleDirectionsKey
 	autopullReplenishIdleDirectionsKey = autopull.ReplenishIdleDirectionsKey
-	autopullReplenishStateKey          = autopull.ReplenishStateKey
 	autopullQuietHeldReason            = autopull.QuietHeldReason
-	autopullReplenishMarker            = autopull.ReplenishMarker
-	autopullDefaultDirectionCap        = autopull.DefaultDirectionCap
-	autopullMaxBookEntries             = autopull.MaxBookEntries
 	autopullMaxAncestorDepth           = autopull.MaxAncestorDepth
 )
 
@@ -541,7 +537,8 @@ func (s *Service) directionTick(ctx context.Context, idleOnly bool) int {
 			sweep.RecordSkip(dir.id, assistantwire.SelfCheckAutopullCooldown)
 			continue
 		}
-		if capOutcome, qd := s.autopullReplenishCapacityCheck(ctx, cfg, admCfg, dir, dirPick, boundRepos, sessionsByMachine, sessionReadOK, headroomByMachine, qSnap); capOutcome != "" {
+		preview, capOutcome, qd := s.autopullReplenishCapacityCheck(ctx, cfg, admCfg, dir, dirPick, boundRepos, sessionsByMachine, sessionReadOK, headroomByMachine, qSnap)
+		if capOutcome != "" {
 			if capOutcome == assistantwire.SelfCheckAutopullQuotaLimit {
 				sweep.RecordQuota(dir.id, qd)
 			} else {
@@ -553,12 +550,11 @@ func (s *Service) directionTick(ctx context.Context, idleOnly bool) int {
 			sweep.RecordSkip(dir.id, assistantwire.SelfCheckAutopullTickCap)
 			continue
 		}
-		lessons := s.autopullDirectionLessons(ctx, dir)
 		msg := relayMsg{
 			From:      superviseTool,
 			FromTitle: superviseTool,
 			Tool:      superviseTool,
-			Text:      autopull.FormatReplenishWakeText(dir.name, boundRepos, lessons, quietWindow, inQuietHours),
+			Text:      autopull.FormatReplenishWakeText(dir.name, preview, s.autopullDirectionLessons(ctx, dir), quietWindow, inQuietHours),
 			Internal:  true,
 			At:        now.UTC(),
 			OnceID:    autopull.ReplenishOnceID(dir.id, now),
@@ -696,23 +692,46 @@ func (s *Service) autopullGroupActive(g admissionline.GroupCap, sessionsByMachin
 	if m.Empty() {
 		return 0
 	}
-	var tasks [][]autopull.LinkedAgent
+	type linked struct {
+		id     string
+		agents []TodoAgent
+	}
+	var open []linked
 	s.todos.mu.RLock()
 	for _, t := range s.todos.todos {
 		if t == nil || t.DoneAt != nil || t.Cancelled() || directionIdle(t) {
 			continue
 		}
-		var agents []autopull.LinkedAgent
+		var agents []TodoAgent
 		for _, a := range t.Agents {
 			if a.active() {
-				agents = append(agents, autopull.Link(a.MachineID, a.SessionID))
+				agents = append(agents, a)
 			}
+		}
+		if len(agents) > 0 {
+			open = append(open, linked{t.ID, agents})
+		}
+	}
+	s.todos.mu.RUnlock()
+
+	// As in groupCountLocked, a pool group leaves out work another pool started (pool_owners.go).
+	var tasks [][]autopull.LinkedAgent
+	for _, t := range open {
+		owner := ""
+		if g.Pool() != "" {
+			owner = s.todoPool(t.id)
+		}
+		var agents []autopull.LinkedAgent
+		for _, a := range t.agents {
+			if g.Pool() != "" && !m.AllowsOwner(cmp.Or(owner, s.sessionOwnerPool(s.canonical(a.MachineID), a.SessionID))) {
+				continue
+			}
+			agents = append(agents, autopull.Link(a.MachineID, a.SessionID))
 		}
 		if len(agents) > 0 {
 			tasks = append(tasks, agents)
 		}
 	}
-	s.todos.mu.RUnlock()
 
 	return autopull.GroupActive(tasks, m, sessionsByMachine, sessionReadOK, s.canonical, func(machine, id string) (string, bool) {
 		row := s.fleetPrevious(machine)[id]
@@ -1164,16 +1183,16 @@ func (s *Service) autopullDirectionLessons(ctx context.Context, dir autopullDire
 	return autopull.DirectionLessons(e, dir.project)
 }
 
-func (s *Service) autopullReplenishCapacityCheck(ctx context.Context, cfg Settings, admCfg AdmissionSettings, dir autopullDirection, dirPick models.ModelPick, boundRepos autopull.BoundRepos, sessionsByMachine map[string]map[string]proto.Session, sessionReadOK map[string]bool, headroomByMachine map[string]bool, qSnap *autopull.QuotaSnapshot) (assistantwire.SelfCheckAutopullOutcome, *assistantwire.SelfCheckAutopullQuotaLimitDetail) {
+func (s *Service) autopullReplenishCapacityCheck(ctx context.Context, cfg Settings, admCfg AdmissionSettings, dir autopullDirection, dirPick models.ModelPick, boundRepos autopull.BoundRepos, sessionsByMachine map[string]map[string]proto.Session, sessionReadOK map[string]bool, headroomByMachine map[string]bool, qSnap *autopull.QuotaSnapshot) (autopull.ReplenishPreview, assistantwire.SelfCheckAutopullOutcome, *assistantwire.SelfCheckAutopullQuotaLimitDetail) {
 	boundMachine := autopull.BoundMachine(dirPick.MachineID, dir.boundMachine)
-	if (boundMachine != "" && !headroomByMachine[s.canonical(boundMachine)]) || !boundRepos.HasReachableHeadroom(s.canonical, headroomByMachine) {
-		return assistantwire.SelfCheckAutopullNoHeadroom, nil
+	preview, ok := boundRepos.ReplenishPreview(boundMachine, s.canonical, headroomByMachine)
+	if !ok {
+		return autopull.ReplenishPreview{}, assistantwire.SelfCheckAutopullNoHeadroom, nil
 	}
-	admEnabled := admCfg.Enabled == nil || *admCfg.Enabled
 	targetLauncher := strings.TrimSpace(cmp.Or(dirPick.Launcher, s.launcherNow(ctx), cfg.Launcher))
-	if admEnabled && len(admCfg.LauncherGroups) > 0 && targetLauncher != "" {
+	if (admCfg.Enabled == nil || *admCfg.Enabled) && len(admCfg.LauncherGroups) > 0 && targetLauncher != "" {
 		if g, ok := models.LauncherGroupOf(admCfg.LauncherGroups, targetLauncher); ok && g.Cap > 0 && s.autopullGroupActive(admissionline.GroupCapOf(g), sessionsByMachine, sessionReadOK)+s.groupClaims(g.Name) >= g.Cap {
-			return assistantwire.SelfCheckAutopullNoHeadroom, nil
+			return autopull.ReplenishPreview{}, assistantwire.SelfCheckAutopullNoHeadroom, nil
 		}
 	}
 	targetRuntime := ""
@@ -1181,9 +1200,9 @@ func (s *Service) autopullReplenishCapacityCheck(ctx context.Context, cfg Settin
 		targetRuntime = dirPick.Runtime
 	}
 	if blocked, qd := qSnap.Check(qSnap.Target(ctx, s.models(), cmp.Or(boundMachine, dir.machine), targetLauncher, dirPick.Model, targetRuntime, "")); blocked {
-		return assistantwire.SelfCheckAutopullQuotaLimit, qd
+		return autopull.ReplenishPreview{}, assistantwire.SelfCheckAutopullQuotaLimit, qd
 	}
-	return "", nil
+	return preview, "", nil
 }
 
 func (s *Service) autopullReplenishQuality(ctx context.Context, dirID string, now time.Time) autopull.QualityState {
@@ -1310,7 +1329,7 @@ func (s *Service) autopullStatusWithOldestReady(ctx context.Context, until time.
 				WithMode(activeMode, replenishEnabled, replenishActive, replenishStateLoaded).
 				WithSnapshot(snap).
 				WithHealth(len(reachable) > 0, dirQuotaBlocked, len(headroomByMachine) > 0, online, sessionReadOK[canonDirMachine], leaderStatus, pickErr != nil, func() assistantwire.SelfCheckAutopullOutcome {
-					outc, qd := s.autopullReplenishCapacityCheck(sctx, cfg, admCfg, dir, dirPick, boundRepos, sessionsByMachine, sessionReadOK, headroomByMachine, qSnap)
+					_, outc, qd := s.autopullReplenishCapacityCheck(sctx, cfg, admCfg, dir, dirPick, boundRepos, sessionsByMachine, sessionReadOK, headroomByMachine, qSnap)
 					if outc == assistantwire.SelfCheckAutopullQuotaLimit {
 						dirQuotaDetail = autopull.PickEarliestQuotaDetail(dirQuotaDetail, qd)
 					}

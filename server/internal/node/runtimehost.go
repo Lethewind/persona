@@ -3,7 +3,6 @@ package node
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1529,7 +1528,7 @@ func (rh *RuntimeHost) packageOffer(h *runtimeConn, hello runtimeHello) map[stri
 	if pkg == nil || pkg.Hash == hello.Package.Hash {
 		return nil
 	}
-	rh.logger.Printf("runtime %s #%d: offering package %s %s (it runs %s)", hello.Runtime, h.serial, pkg.Name, pkgHash(pkg.Hash), pkgHash(hello.Package.Hash))
+	rh.logger.Printf("runtime %s #%d: offering package %s %s (it runs %s)", hello.Runtime, h.serial, pkg.Name, runtimeextras.PkgHash(pkg.Hash), runtimeextras.PkgHash(hello.Package.Hash))
 	return map[string]any{"name": pkg.Name, "hash": pkg.Hash, "version": rh.version}
 }
 
@@ -1559,15 +1558,12 @@ func (rh *RuntimeHost) servePackage(h *runtimeConn, params json.RawMessage) (any
 	if pkg == nil {
 		return nil, &rpc.Error{Message: "this personad carries no package " + p.Name, Code: "not_found"}
 	}
-	files := make([]map[string]string, len(pkg.Files))
-	for i, f := range pkg.Files {
-		files[i] = map[string]string{"path": f.Path, "data": base64.StdEncoding.EncodeToString(f.Data)}
-	}
+	files := runtimeextras.EncodePackageFiles(pkg.Files)
 	logID := id
 	if logID == "" {
 		logID = updateRuntime
 	}
-	rh.logger.Printf("runtime %s #%d: sent package %s %s", logID, h.serial, pkg.Name, pkgHash(pkg.Hash))
+	rh.logger.Printf("runtime %s #%d: sent package %s %s", logID, h.serial, pkg.Name, runtimeextras.PkgHash(pkg.Hash))
 	return map[string]any{"name": pkg.Name, "hash": pkg.Hash, "version": rh.version, "files": files}, nil
 }
 
@@ -1585,14 +1581,4 @@ func (rh *RuntimeHost) attestSessionGuest(h *runtimeConn, params json.RawMessage
 		return nil, &rpc.Error{Message: "no hub connected", Code: "node_gone"}
 	}
 	return n.attestSessionGuest(rh.reg, h, params)
-}
-
-func pkgHash(hash string) string {
-	if len(hash) > 12 {
-		return hash[:12]
-	}
-	if hash == "" {
-		return "none"
-	}
-	return hash
 }

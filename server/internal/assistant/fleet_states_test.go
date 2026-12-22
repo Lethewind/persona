@@ -355,7 +355,7 @@ func TestFleetKeepSnapshotPartialDoesNotSkipSeed(t *testing.T) {
 	if s.fleet.rep.got || s.fleet.rep.sessions["provisional"].SessionID == "" {
 		t.Fatal("the initial partial snapshot did not stay provisional")
 	}
-	s.viewMachineConversations(ctx, Device{ID: "mac"})
+	s.viewConversations(withRequestDevices(ctx, Device{ID: "mac"}), Settings{MachineID: "mac"}, false, "")
 	if got := s.fleet.rep.sessions["conv-1"]; got.Origin != OriginUser || !s.fleet.rep.seedComplete || s.fleet.rep.sessions["provisional"].SessionID == "" {
 		t.Fatalf("seed after partial snapshot kept no provisional view or missed the book: complete=%t view=%+v", s.fleet.rep.seedComplete, got)
 	}

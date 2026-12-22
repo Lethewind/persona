@@ -114,3 +114,52 @@ func TestConversationGroupOpIdentity(t *testing.T) {
 		}
 	}
 }
+
+func TestOutboxSeenReturnsSettledOutcomeForDuplicate(t *testing.T) {
+	var seen OutboxSeen
+	now := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
+	if !seen.First("manager\x00ntf_1", now) {
+		t.Fatal("first delivery was deduplicated")
+	}
+	seen.Settle("manager\x00ntf_1", assistantwire.NotifyResult{OK: true, Held: true, Reason: "quiet"})
+	if seen.First("manager\x00ntf_1", now.Add(time.Second)) {
+		t.Fatal("duplicate was accepted again")
+	}
+	result, ok := seen.Result("manager\x00ntf_1", now.Add(time.Second))
+	if !ok || !result.OK || !result.Held || result.Reason != "quiet" || result.Unknown {
+		t.Fatalf("duplicate result = %+v, known %v", result, ok)
+	}
+}
+
+func TestOutboxSeenUnknownBeforeSettlementAndAfterForget(t *testing.T) {
+	var seen OutboxSeen
+	now := time.Now()
+	seen.First("manager\x00ntf_1", now)
+	if _, ok := seen.Result("manager\x00ntf_1", now); ok {
+		t.Fatal("an in-flight delivery has a final result")
+	}
+	if result := UnknownOutboxResult(); !result.OK || !result.Unknown || result.Held {
+		t.Fatalf("unknown acknowledgment = %+v", result)
+	}
+	seen.Settle("manager\x00ntf_1", assistantwire.NotifyResult{OK: true})
+	seen.Forget("manager\x00ntf_1")
+	if _, ok := seen.Result("manager\x00ntf_1", now); ok {
+		t.Fatal("forgotten delivery retained its result")
+	}
+}
+
+func TestOutboxSeenResultExpiresOnWallClock(t *testing.T) {
+	var seen OutboxSeen
+	now := time.Now()
+	seen.First("manager\x00ntf_1", now)
+	seen.Settle("manager\x00ntf_1", assistantwire.NotifyResult{OK: true, Held: true, Reason: "quiet"})
+	if _, ok := seen.Result("manager\x00ntf_1", now.Add(OutboxTTL)); !ok {
+		t.Fatal("result expired at the TTL boundary")
+	}
+	if _, ok := seen.Result("manager\x00ntf_1", now.Add(OutboxTTL+time.Second)); ok {
+		t.Fatal("expired result was returned")
+	}
+	if seen.Len() != 0 {
+		t.Fatal("expired result remained in the book")
+	}
+}

@@ -130,6 +130,11 @@ func (c *Component) newOverridePlan(ctx context.Context) (*overridePlan, error) 
 		return nil, i18n.Err("assistant-models.err_no_database")
 	}
 	ctx = c.withInheritanceSnapshot(c.host.WithRequestDeviceMemo(ctx))
+	freshCtx, err := c.withFreshManagedSnapshot(ctx)
+	if err != nil {
+		return nil, err
+	}
+	ctx = freshCtx
 	inputs, err := c.inheritanceInputs(ctx)
 	if err != nil {
 		return nil, err

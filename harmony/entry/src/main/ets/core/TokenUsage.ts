@@ -586,11 +586,13 @@ export function parseUsageProjectDetailResponse(raw: Object | null | undefined):
  * 0 for <= 0; otherwise 1..count by `ceil(count * rank / nonZeroCount)`.
  */
 export function heatLevels(values: readonly number[], count: number = 4): number[] {
-  if (count <= 0) return values.map(() => 0);
-  const sorted = values.filter((v: number) => v > 0).sort((a: number, b: number) => a - b);
+  if (!Number.isFinite(count) || count <= 0) return values.map(() => 0);
+  const buckets = Math.trunc(count);
+  if (buckets <= 0) return values.map(() => 0);
+  const sorted = values.filter((v: number) => Number.isFinite(v) && v > 0).sort((a: number, b: number) => a - b);
   if (sorted.length === 0) return values.map(() => 0);
   return values.map((v: number): number => {
-    if (v <= 0) return 0;
+    if (!Number.isFinite(v) || v <= 0) return 0;
     let lo = 0;
     let hi = sorted.length;
     while (lo < hi) {
@@ -598,7 +600,7 @@ export function heatLevels(values: readonly number[], count: number = 4): number
       if (sorted[mid] <= v) lo = mid + 1;
       else hi = mid;
     }
-    return Math.max(1, Math.min(count, Math.ceil((count * lo) / sorted.length)));
+    return Math.max(1, Math.min(buckets, Math.ceil((buckets * lo) / sorted.length)));
   });
 }
 
@@ -633,28 +635,37 @@ function mondayRow(d: Date): number {
  * Builds a 12-week (or `weeks` columns × 7 weekdays) heatmap matrix matching `TokenCalendarLayout`.
  */
 export function buildTokenHeatmap(days: readonly UsageDay[], weeks: number = 12): TokenHeatmapGrid {
-  if (!days.length || weeks <= 0) {
+  if (!days.length || !Number.isFinite(weeks) || weeks <= 0) {
     return { weeks: 0, columns: [], months: [], todayCell: null };
   }
-  const last = days[days.length - 1];
-  const today = parseUtcDay(last.date);
+  const weekCount = Math.floor(weeks);
+  if (weekCount <= 0) {
+    return { weeks: 0, columns: [], months: [], todayCell: null };
+  }
+
+  let today: Date | null = null;
+  const byDate = new Map<string, UsageTokens>();
+  for (const day of days) {
+    const parsed = parseUtcDay(day.date);
+    if (!parsed) continue;
+    if (!today || parsed.getTime() > today.getTime()) {
+      today = parsed;
+    }
+    const key = formatUtcDay(parsed);
+    const existing = byDate.get(key);
+    byDate.set(key, existing ? addUsageTokens(existing, day.tokens) : day.tokens);
+  }
   if (!today) {
     return { weeks: 0, columns: [], months: [], todayCell: null };
   }
 
-  const byDate = new Map<string, UsageTokens>();
-  for (const day of days) {
-    const existing = byDate.get(day.date);
-    byDate.set(day.date, existing ? addUsageTokens(existing, day.tokens) : day.tokens);
-  }
-
   const todayRow = mondayRow(today);
   const monday = addUtcDays(today, -todayRow);
-  const first = addUtcDays(monday, -7 * (weeks - 1));
+  const first = addUtcDays(monday, -7 * (weekCount - 1));
 
   const cellDates: Array<Array<string | null>> = [];
   const shownTotals: number[] = [];
-  for (let c = 0; c < weeks; c++) {
+  for (let c = 0; c < weekCount; c++) {
     const colDates: Array<string | null> = [];
     for (let r = 0; r < 7; r++) {
       const d = addUtcDays(first, 7 * c + r);
@@ -672,7 +683,7 @@ export function buildTokenHeatmap(days: readonly UsageDay[], weeks: number = 12)
   const steps = heatLevels(shownTotals, 4);
   let stepIdx = 0;
   const columns: HeatmapCell[][] = [];
-  for (let c = 0; c < weeks; c++) {
+  for (let c = 0; c < weekCount; c++) {
     const col: HeatmapCell[] = [];
     for (let r = 0; r < 7; r++) {
       const key = cellDates[c][r];
@@ -693,7 +704,7 @@ export function buildTokenHeatmap(days: readonly UsageDay[], weeks: number = 12)
           date: key,
           level,
           tokens: byDate.get(key) ?? emptyUsageTokens(),
-          isToday: c === weeks - 1 && r === todayRow
+          isToday: c === weekCount - 1 && r === todayRow
         });
       }
     }
@@ -702,7 +713,7 @@ export function buildTokenHeatmap(days: readonly UsageDay[], weeks: number = 12)
 
   const months: HeatmapMonthLabel[] = [];
   let lastMonth: number | null = null;
-  for (let c = 0; c < weeks; c++) {
+  for (let c = 0; c < weekCount; c++) {
     const d = addUtcDays(first, 7 * c);
     const starts = d.getUTCDate() <= 7;
     const month = d.getUTCMonth();
@@ -715,10 +726,10 @@ export function buildTokenHeatmap(days: readonly UsageDay[], weeks: number = 12)
   }
 
   return {
-    weeks,
+    weeks: weekCount,
     columns,
     months,
-    todayCell: { column: weeks - 1, row: todayRow }
+    todayCell: { column: weekCount - 1, row: todayRow }
   };
 }
 
@@ -831,20 +842,24 @@ export function buildProjectActivityBars(
   if (range === 'today') {
     const rawHours = detail.hours;
     if (!rawHours.length) return { bars: [], peakId: '', totalTokens: 0 };
-    const sorted = rawHours.slice().sort((a, b) => a.hour - b.hour);
+    const sorted = rawHours.slice().sort((a, b) => {
+      if (a.t !== b.t) return a.t - b.t;
+      return a.hour - b.hour;
+    });
     let peak = 0;
     let peakId = '';
     let totalTokens = 0;
     for (const h of sorted) {
       totalTokens += h.tokens.total;
+      const id = h.t > 0 ? 'h:' + String(h.t) + ':' + String(h.hour) : 'h:' + String(h.hour);
       if (h.tokens.total >= peak) {
         peak = h.tokens.total;
-        peakId = 'h:' + String(h.hour);
+        peakId = id;
       }
     }
     const denom = Math.max(1, peak);
     const bars: ActivityBarItem[] = sorted.map((h): ActivityBarItem => {
-      const id = 'h:' + String(h.hour);
+      const id = h.t > 0 ? 'h:' + String(h.t) + ':' + String(h.hour) : 'h:' + String(h.hour);
       const lbl = formatHourLabel(h.hour);
       return {
         id,
@@ -977,11 +992,12 @@ export function todayTokensFromUsageDays(raw: Object | null | undefined, nowMs: 
   const parsed = parseUsageDaysResponse(raw);
   if (!parsed.days.length) return 0;
   const todayKey = formatDayInZone(nowMs, parsed.zone);
-  for (let i = parsed.days.length - 1; i >= 0; i--) {
+  let total = 0;
+  for (let i = 0; i < parsed.days.length; i++) {
     const day = parsed.days[i];
-    if (day.date === todayKey) return day.tokens.total;
+    if (day.date === todayKey) total += day.tokens.total;
   }
-  return 0;
+  return total;
 }
 
 function metricsTodayTotal(usageObj: Record<string, Object> | null): number {
@@ -1371,7 +1387,7 @@ export function evaluateResourcesTodaySummary(
       daysWindow: 0
     };
   }
-  if (machinesTodayFallback > 0) {
+  if (Number.isFinite(machinesTodayFallback) && machinesTodayFallback > 0) {
     return {
       todayTokens: Math.max(0, Math.round(machinesTodayFallback)),
       source: 'machines',

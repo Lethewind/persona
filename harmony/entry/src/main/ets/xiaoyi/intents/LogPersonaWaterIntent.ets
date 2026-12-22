@@ -1,7 +1,7 @@
 import { InsightIntentEntry, InsightIntentEntryExecutor, insightIntent } from '@kit.AbilityKit';
 import { tr } from '../../design/Strings';
-import { XiaoYiRuntimeContext } from '../XiaoYiRuntimeContext';
-import { PersonaActionResultEntity, errorIntentResult, okIntentResult } from './PersonaIntentEntities';
+import { HeadlessHubService } from '../HeadlessHubService';
+import { PersonaActionResultEntity, okIntentResult, runPersonaIntent } from './PersonaIntentEntities';
 
 @InsightIntentEntry({
   intentName: 'LogPersonaWater',
@@ -23,6 +23,7 @@ import { PersonaActionResultEntity, errorIntentResult, okIntentResult } from './
     type: 'object',
     properties: {
       entityId: { type: 'string' },
+      choices: { type: 'array', items: { type: 'string' } },
       summary: { type: 'string' },
       status: { type: 'string' },
       deepLinkUri: { type: 'string' }
@@ -30,13 +31,11 @@ import { PersonaActionResultEntity, errorIntentResult, okIntentResult } from './
   }
 })
 export default class LogPersonaWaterIntent extends InsightIntentEntryExecutor<PersonaActionResultEntity> {
-  amountMl: number = 0;
+  amountMl?: number;
 
   async onExecute(): Promise<insightIntent.IntentResult<PersonaActionResultEntity>> {
-    const hub = XiaoYiRuntimeContext.openHub();
-    try {
-      const requested = this.amountMl > 0 ? this.amountMl : undefined;
-      const logged = await hub.logWater(requested);
+    return runPersonaIntent('LogPersonaWater', 'persona://open?dest=health', async (hub: HeadlessHubService) => {
+      const logged = await hub.logWater(this.amountMl);
       const template = tr('xiaoyi_water_logged_summary');
       const summary = template === 'xiaoyi_water_logged_summary'
         ? `Logged ${logged.recordedMl} ml. Today: ${logged.todayMl} / ${logged.goalMl} ml.`
@@ -45,10 +44,6 @@ export default class LogPersonaWaterIntent extends InsightIntentEntryExecutor<Pe
           .replace('{today}', String(logged.todayMl))
           .replace('{goal}', String(logged.goalMl));
       return okIntentResult('water:' + String(logged.todayMl), summary, 'ok', logged.deepLinkUri);
-    } catch (error) {
-      return errorIntentResult('water:error', error as Error, 'persona://open?dest=health');
-    } finally {
-      await hub.close();
-    }
+    });
   }
 }

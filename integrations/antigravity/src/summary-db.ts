@@ -369,7 +369,7 @@ function shapedRow(row: RawSummaryRow): SummaryStateRow {
   return { ...summary, WorkspaceURIs: workspaceUris, scheduledRun };
 }
 
-export function createSummaryStateStore(dbPath: string): SummaryStateStore {
+export function createSummaryStateStore(dbPath: string, { strict = false } = {}): SummaryStateStore {
   const stats: SummaryStoreStats = {
     opens: 0,
     closes: 0,
@@ -466,12 +466,14 @@ export function createSummaryStateStore(dbPath: string): SummaryStateStore {
     try {
       const conn = connection(info);
       if (!conn || !allStmt) {
+        if (strict) throw new Error("Native summary database unavailable");
         snapshot = new Map();
         snapshotStamp = stamp;
         return snapshot;
       }
       const rows = allStmt.all() as unknown as RawSummaryRow[];
       const map = new Map(rows.map((row) => [row.conversation_id, shapedRow(row)]));
+      if (strict && map.size !== rows.length) throw new Error("Duplicate native summary");
       for (const rawId of modes.keys()) if (!map.has(rawId)) modes.delete(rawId);
       stats.fullScans++;
       snapshot = map;

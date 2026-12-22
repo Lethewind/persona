@@ -88,8 +88,8 @@ func extractWSSubprotocolToken(r *http.Request) (string, *http.Request, bool) {
 					invalid = true
 				} else {
 					encoded = rest
-					found = true
 				}
+				found = true
 				continue
 			}
 			kept = append(kept, proto)

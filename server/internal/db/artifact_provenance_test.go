@@ -439,3 +439,110 @@ func TestArtifactProvenanceConcurrentRollbackCASAndStagedDecision(t *testing.T) 
 		t.Fatalf("failed stale approve must leave staged pending: %+v err=%v", stillPending, err)
 	}
 }
+
+func TestArtifactProvenanceStagedIdempotentLineageReuse(t *testing.T) {
+	d, ctx := open(t), context.Background()
+	artID := assistantwire.BuildProvenanceArtifactID(assistantwire.ArtifactKindRulebook, "", "idem-rules")
+
+	// Sequential & concurrent retries with identical (artifact_id, lineage_id, base_version) reuse 1 pending row.
+	first, err := d.CreateArtifactProvenanceStaged(ctx, ArtifactProvenanceStageCreate{
+		ArtifactID:      artID,
+		ArtifactKind:    assistantwire.ArtifactKindRulebook,
+		Scope:           "default",
+		Name:            "idem-rules",
+		Source:          assistantwire.ProvenanceSourceAgentProposal,
+		BaseVersion:     2,
+		BaseDigest:      "sha256:v2",
+		ProposedContent: `{"format":"rulebook_op_v1","action":"write"}`,
+		LineageID:       "rulebook:write:entry_abc",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := d.CreateArtifactProvenanceStaged(ctx, ArtifactProvenanceStageCreate{
+		ArtifactID:      artID,
+		ArtifactKind:    assistantwire.ArtifactKindRulebook,
+		Scope:           "default",
+		Name:            "idem-rules",
+		Source:          assistantwire.ProvenanceSourceAgentProposal,
+		BaseVersion:     2,
+		BaseDigest:      "sha256:v2",
+		ProposedContent: `{"format":"rulebook_op_v1","action":"write"}`,
+		LineageID:       "rulebook:write:entry_abc",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.StageID != first.StageID {
+		t.Fatalf("expected pending stage reuse: first=%s second=%s", first.StageID, second.StageID)
+	}
+
+	// Concurrent retries for a new lineage also collapse to strictly 1 pending row.
+	const racers = 6
+	ids := make([]assistantwire.ProvenanceStageID, racers)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := range racers {
+		wg.Go(func() {
+			<-start
+			st, err := d.CreateArtifactProvenanceStaged(ctx, ArtifactProvenanceStageCreate{
+				ArtifactID:      artID,
+				ArtifactKind:    assistantwire.ArtifactKindRulebook,
+				Scope:           "default",
+				Name:            "idem-rules",
+				Source:          assistantwire.ProvenanceSourceAgentProposal,
+				BaseVersion:     2,
+				BaseDigest:      "sha256:v2",
+				ProposedContent: `{"format":"rulebook_op_v1","action":"withdraw"}`,
+				LineageID:       "rulebook:withdraw:entry_xyz",
+			})
+			if err != nil {
+				t.Errorf("concurrent stage create: %v", err)
+				return
+			}
+			ids[i] = st.StageID
+		})
+	}
+	close(start)
+	wg.Wait()
+	for i := 1; i < racers; i++ {
+		if ids[i] != ids[0] || ids[0] == "" {
+			t.Fatalf("concurrent idempotent stage ids diverged: %v", ids)
+		}
+	}
+
+	// Empty lineage never deduplicates.
+	noLin1, err := d.CreateArtifactProvenanceStaged(ctx, ArtifactProvenanceStageCreate{
+		ArtifactID: artID, ArtifactKind: assistantwire.ArtifactKindRulebook, Scope: "default", Name: "idem-rules",
+		Source: assistantwire.ProvenanceSourceAgentProposal, BaseVersion: 2, ProposedContent: "no-lineage",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	noLin2, err := d.CreateArtifactProvenanceStaged(ctx, ArtifactProvenanceStageCreate{
+		ArtifactID: artID, ArtifactKind: assistantwire.ArtifactKindRulebook, Scope: "default", Name: "idem-rules",
+		Source: assistantwire.ProvenanceSourceAgentProposal, BaseVersion: 2, ProposedContent: "no-lineage",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if noLin1.StageID == noLin2.StageID {
+		t.Fatalf("empty lineage must not deduplicate: %s", noLin1.StageID)
+	}
+
+	// Rejecting first allows a subsequent retry with the same lineage to create a new pending stage.
+	if _, err := d.DecideArtifactProvenanceStaged(ctx, first.StageID, assistantwire.ProvenanceStagePending, assistantwire.ProvenanceStageRejected, "owner"); err != nil {
+		t.Fatal(err)
+	}
+	afterReject, err := d.CreateArtifactProvenanceStaged(ctx, ArtifactProvenanceStageCreate{
+		ArtifactID: artID, ArtifactKind: assistantwire.ArtifactKindRulebook, Scope: "default", Name: "idem-rules",
+		Source: assistantwire.ProvenanceSourceAgentProposal, BaseVersion: 2, ProposedContent: "retry-after-reject",
+		LineageID: "rulebook:write:entry_abc",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterReject.StageID == first.StageID {
+		t.Fatalf("retry after reject reused rejected stage %s", first.StageID)
+	}
+}

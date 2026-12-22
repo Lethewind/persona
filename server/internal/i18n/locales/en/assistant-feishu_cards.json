@@ -104,7 +104,7 @@
   "confirm_always_title": "Always allow in this session?",
   "confirm_always_text": "The same kind of call won't ask you again in this conversation.",
   "help_intro": "Just send a message to talk to Persona (text, images, files and forwarded chats all work). Reply to one of my messages to continue that chat.\n\n",
-  "help_main": "- `/main` back to the main chat\n- `/new` start a new chat (from your next message)\n- `/list` recent chats, tap one to switch\n",
+  "help_main": "- `/main` back to the main chat\n- `/new` start a new chat (from your next message)\n- `/list` recent chats, tap one to switch\n- `/new --task <request>` start an independent task with shared memory\n",
   "help_agents": "- `/agents` the agents on your computers, tap one to chat with it here\n- `/start` start a new agent on a computer\n",
   "help_tasks": "- `/tasks` everything in flight: what needs your call and the active tasks\n- `/decisions` grouped pending decisions with one-click confirm for safe recommendations\n",
   "help_workbench": "- `/home` the workbench: one pinned card of everything going on, with a button for each place · `/today` the day at a glance · `/inbox` the Inbox (AI drafts, reply as you)\n",
@@ -361,5 +361,6 @@
   "edit_reason_overstepped": "Overstepped boundary",
   "edit_reason_other": "Other",
   "edit_reason_invalid": "Invalid edit reason selected.",
-  "edit_reason_requires_edit": "Edit reason on Allow only applies when you edit the text. Clear it or edit the draft first."
+  "edit_reason_requires_edit": "Edit reason on Allow only applies when you edit the text. Clear it or edit the draft first.",
+  "new_task_needs_text": "Send the first instruction for your new task. It will use an independent conversation."
 }

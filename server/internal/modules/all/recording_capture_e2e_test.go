@@ -138,10 +138,11 @@ func (h *captureE2EHost) Setting(context.Context, string, any) (bool, error) {
 	return false, nil
 }
 func (h *captureE2EHost) PutSetting(context.Context, string, any) error { return nil }
-func (h *captureE2EHost) Notify(context.Context, assistantwire.Notification) error {
-	return nil
+func (h *captureE2EHost) Notify(context.Context, assistantwire.Notification) (assistantwire.NotifyResult, error) {
+	return assistantwire.NotifyResult{OK: true, Devices: new(1)}, nil
 }
-func (h *captureE2EHost) NoteCard(context.Context, string, assistantwire.Notification) {}
+func (h *captureE2EHost) NoteCard(context.Context, string, assistantwire.Notification, assistantwire.NotifyResult) {
+}
 func (h *captureE2EHost) ChannelsPushed(string, string, string, string) {
 	h.mu.Lock()
 	h.channelsPushedCnt++

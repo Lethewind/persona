@@ -19,7 +19,8 @@ function valueToParentTarget(value: string): ReorganizeTarget {
  * Compact single-item parent goal (`part_of`) picker panel rendered inside `TodoDetail`
  * strictly when `todos_v2 === true` (#16100).
  *
- * Calls `POST /api/v1/todos/reorganize` with `part_of` only (`transfer_supervision: false`)
+ * Applies the parent goal (`part_of`) through the injected `onApply` (the owning feature's module client posts to
+ * the Task Workspace reorganize route) with `part_of` only (`transfer_supervision: false`)
  * so running Agents are never interrupted.
  */
 export function TodoParentPicker({

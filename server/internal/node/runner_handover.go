@@ -103,6 +103,7 @@ type runnerRecord struct {
 	Tasks           []string                      `json:"tasks,omitempty"`
 	TasksObserved   bool                          `json:"tasks_observed,omitempty"`
 	PersonaMCPOnly  bool                          `json:"persona_mcp_only,omitempty"`
+	CodexRoutine    string                        `json:"codex_routine,omitempty"`
 	WritePolicy     proto.AssistantWriteBoundary  `json:"write_policy,omitzero"`
 	Categories      string                        `json:"categories,omitempty"`
 	CategoriesSet   bool                          `json:"categories_known,omitempty"`

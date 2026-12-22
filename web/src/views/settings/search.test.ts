@@ -118,7 +118,6 @@ it.each(languages)("finds the ongoing Health conversation in $lang", ({ searchSe
 
 const { SHORTCUTS } = await import("../../lib/shortcuts");
 const { LOCAL_SHORTCUTS } = await import("../../lib/shortcuts-edit");
-const { TERMINAL_LABS_ID } = await import("../../lib/labs-terminal");
 const terminalLocalOutputAnchor = "configuration-terminal-local-output-local_output";
 // PromptSlimRows draws one row per field of PROMPT_SLIM_FIELDS, anchored from its own table. Each field's anchors are read
 // from what it draws with only that switch reported, not listed here: a hand list here missed new switches (#30661, #30660).
@@ -370,13 +369,9 @@ describe("the settings search's index", () => {
     expect(attention.some((g) => g.anchor === "configuration-assistant-todos-v2-todos_v2")).toBe(false);
   });
 
-  it.each(languages)("finds the terminal renderer opt-out in Labs in $lang", ({ t, searchSettings }) => {
-    const title = t("settings-labs.terminal_renderer");
-    expect(searchSettings(title).groups).toContainEqual(expect.objectContaining({
-      tab: "labs",
-      anchor: `configuration-${TERMINAL_LABS_ID}-renderer`,
-      group: `${t("settings-labs.area_agents")} › ${title}`,
-    }));
+  it.each(languages)("no longer finds the graduated terminal renderer choice in $lang (#36568)", ({ t, searchSettings }) => {
+    expect(searchSettings(t("settings-labs.terminal_local_output_title")).groups.map((g) => g.anchor))
+      .not.toContain("configuration-terminal-renderer");
   });
 
   it.each(languages)("finds the local terminal output trial in Labs in $lang", ({ t, searchSettings }) => {
@@ -396,10 +391,8 @@ describe("the settings search's index", () => {
     }));
   });
 
-  it.each(languages)("finds both the to-do detail and verification drawer trials in $lang", ({ t, searchSettings }) => {
-    expect(searchSettings(t("settings-labs.todo_detail_title")).groups).toContainEqual(expect.objectContaining({
-      tab: "labs", anchor: "todo-detail-layout-lab",
-    }));
+  it.each(languages)("finds the verification drawer trial, and not the withdrawn to-do detail one, in $lang", ({ t, searchSettings }) => {
+    expect(searchSettings(t("settings-labs.verify_drawer_title")).groups.map((g) => g.anchor)).not.toContain("todo-detail-layout-lab");
     expect(searchSettings(t("settings-labs.verify_drawer_title")).groups).toContainEqual(expect.objectContaining({
       tab: "labs", anchor: "verify-drawer-lab",
     }));
@@ -465,7 +458,7 @@ describe("the settings search's index", () => {
       [/^coding-agent-role-permissions$/, "anchor={ROLE_PERMISSIONS_ANCHOR}", () => true],
       // Labs' anchored(group, child) draws its first argument as the card's data-settings-group.
       [/^(.+-lab)$/, "data-settings-group={group}", (group) => sources.includes(`anchored("${group}",`)],
-      [/^configuration-(.+)$/, "data-settings-row={`configuration-${doc.id}-${field.id}`}", (id) => id === `${TERMINAL_LABS_ID}-renderer` || `configuration-${id}` === terminalLocalOutputAnchor || id === "sidebar-derived-nav-derived_nav" || id === "sidebar-keep-place-keep_place" || /^channel-routing-feishu-thread_(mode|idle_hours)$/.test(id) || id === "assistant-main-context-menu-main_context_menu" || id === "assistant-timeline-highlights-timeline_highlights" || id === "assistant-agents-highlights-agents_highlights" || id === "kb-topic-tree-topic_tree" || id === "assistant-health-strength-atlas-health_strength_atlas"],
+      [/^configuration-(.+)$/, "data-settings-row={`configuration-${doc.id}-${field.id}`}", (id) => `configuration-${id}` === terminalLocalOutputAnchor || id === "sidebar-derived-nav-derived_nav" || id === "sidebar-keep-place-keep_place" || /^channel-routing-feishu-thread_(mode|idle_hours)$/.test(id) || id === "assistant-main-context-menu-main_context_menu" || id === "assistant-timeline-highlights-timeline_highlights" || id === "assistant-agents-highlights-agents_highlights" || id === "kb-topic-tree-topic_tree" || id === "assistant-health-strength-atlas-health_strength_atlas"],
     ];
     const drawn = (anchor: string) =>
       literals.has(anchor) ||

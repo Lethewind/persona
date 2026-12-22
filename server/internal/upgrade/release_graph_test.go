@@ -73,10 +73,10 @@ func TestReleaseLedgerCoverageIsExactlyTheStableTags(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(l.Verified) != 4 {
-		t.Fatalf("verified nodes = %d, want 4", len(l.Verified))
+	if len(l.Verified) != 5 {
+		t.Fatalf("verified nodes = %d, want 5", len(l.Verified))
 	}
-	wantVerified := []string{"v0.20.0", "v0.21.0", "v0.22.0", "v0.23.0"}
+	wantVerified := []string{"v0.20.0", "v0.21.0", "v0.22.0", "v0.23.0", "v0.24.0"}
 	for i, want := range wantVerified {
 		if l.Verified[i].Tag != want {
 			t.Fatalf("verified[%d] = %s, want %s", i, l.Verified[i].Tag, want)
@@ -138,10 +138,10 @@ func TestVerifyReleaseLedgerReachability(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if report.VerifiedCount() != 4 || report.MissingEvidenceCount() != 28 {
+	if report.VerifiedCount() != 5 || report.MissingEvidenceCount() != 28 {
 		t.Fatalf("report counts = %d/%d", report.VerifiedCount(), report.MissingEvidenceCount())
 	}
-	if len(report.Paths()) != 4 {
+	if len(report.Paths()) != 5 {
 		t.Fatalf("paths = %d, want one per verified node: %+v", len(report.Paths()), report.Paths())
 	}
 	for tag, path := range report.Paths() {
@@ -150,8 +150,8 @@ func TestVerifyReleaseLedgerReachability(t *testing.T) {
 		}
 		t.Logf("%s reaches HEAD via %s", tag, strings.Join(path, " -> "))
 	}
-	// The bridge pin must be the v0.20.0 anchor across v0.21, v0.22, v0.23 and HEAD.
-	wantTail := []string{"", "v0.20.0", "v0.20.0", "v0.20.0", "v0.20.0"}
+	// The bridge pin must be the v0.20.0 anchor across v0.21, v0.22, v0.23, v0.24 and HEAD.
+	wantTail := []string{"", "v0.20.0", "v0.20.0", "v0.20.0", "v0.20.0", "v0.20.0"}
 	if strings.Join(report.BridgeAdvancement(), ",") != strings.Join(wantTail, ",") {
 		t.Fatalf("bridge sequence = %v, want %v", report.BridgeAdvancement(), wantTail)
 	}
@@ -169,7 +169,7 @@ func TestVerifyReleaseLedgerReachability(t *testing.T) {
 	if err := json.Unmarshal(body, &wire); err != nil {
 		t.Fatal(err)
 	}
-	if wire.Verified != 4 || wire.Missing != 28 || len(wire.Paths) != 4 {
+	if wire.Verified != 5 || wire.Missing != 28 || len(wire.Paths) != 5 {
 		t.Fatalf("JSON report shape wrong: %s", body)
 	}
 }
@@ -282,8 +282,8 @@ func TestBetaNilPreviousUsesLedgerBaseline(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if tag != "v0.23.0" {
-		t.Fatalf("ledger baseline = %s, want v0.23.0", tag)
+	if tag != "v0.24.0" {
+		t.Fatalf("ledger baseline = %s, want v0.24.0", tag)
 	}
 	dual := baseline
 	dual.MinClientProtocol = baseline.MinClientProtocol + 1

@@ -30,10 +30,13 @@ type herdrMock struct {
 	renames       []map[string]any
 	closedPanes   []string
 	closes        []string // every herdr *.close method asked (pane, tab, workspace)
+	created       []string // every tab.create / workspace.create asked
 	sentText      []string
+	sentKeys      []string
 	startCommands []string
 	nextPane      int
 	paneMeta      map[string][2]string
+	paneScreens   map[string]string
 	onRename      func(p map[string]any) error
 	onSendInput   func(paneID, text string)
 }
@@ -69,21 +72,11 @@ func parityRPCCode(err error) string {
 
 func newDesktopParityNode(t *testing.T, m *herdrMock, withRuntime bool) (dir, agyDir string, call func(ctx context.Context, method string, params, out any) error) {
 	t.Helper()
-	dir, err := os.MkdirTemp("/tmp", "agy-parity-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	t.Setenv("HOME", dir)
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, "xdg"))
-	t.Setenv("PERSONA_HOME", dir)
-	t.Setenv("HERDR_CONFIG_PATH", "")
-	agyDir = filepath.Join(dir, ".gemini", "antigravity-cli")
-	t.Setenv("ANTIGRAVITY_CLI_CONFIG_DIR", agyDir)
+	home := newAgyFixtureHome(t, ".gemini/antigravity-cli")
+	dir, agyDir = home.dir, home.agyDir
 	t.Setenv("ANTIGRAVITY_APP_DATA_DIR", filepath.Join(dir, ".gemini", "antigravity"))
 
 	sock := filepath.Join(dir, "herdr.sock")
-	t.Setenv("HERDR_SOCKET_PATH", sock)
 	ln, err := net.Listen("unix", sock)
 	if err != nil {
 		t.Fatal(err)
@@ -132,6 +125,7 @@ func newDesktopParityNode(t *testing.T, m *herdrMock, withRuntime bool) (dir, ag
 				case "workspace.list":
 					result = map[string]any{"workspaces": m.spaces}
 				case "tab.create", "workspace.create":
+					m.created = append(m.created, req.Method)
 					var p struct {
 						Cwd string `json:"cwd"`
 					}
@@ -228,7 +222,22 @@ func newDesktopParityNode(t *testing.T, m *herdrMock, withRuntime bool) (dir, ag
 						rpcErr = map[string]any{"code": "agent_not_found", "message": "no agent in pane"}
 					}
 				case "pane.read":
-					result = map[string]any{"read": map[string]any{"text": "> \n? for shortcuts"}}
+					var p struct {
+						PaneID string `json:"pane_id"`
+					}
+					_ = json.Unmarshal(req.Params, &p)
+					text := "> \n? for shortcuts"
+					if s, ok := m.paneScreens[p.PaneID]; ok {
+						text = s
+					}
+					result = map[string]any{"read": map[string]any{"text": text}}
+				case "pane.send_keys":
+					var p struct {
+						PaneID string `json:"pane_id"`
+					}
+					_ = json.Unmarshal(req.Params, &p)
+					m.sentKeys = append(m.sentKeys, p.PaneID)
+					result = map[string]any{"ok": true}
 				case "agent.prompt":
 					var p struct {
 						Target string `json:"target"`
@@ -268,20 +277,7 @@ func newDesktopParityNode(t *testing.T, m *herdrMock, withRuntime bool) (dir, ag
 		wg.Wait()
 	})
 
-	host, err := node.New("test")
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(t.Context())
-	device, manager := net.Pipe()
-	peer := rpc.New("parity-manager", manager)
-	peer.OnRequest = func(_ context.Context, method string, _ json.RawMessage) (any, error) {
-		if method == "state.load" {
-			return map[string]any{"sessions": map[string]any{}}, nil
-		}
-		return struct{}{}, nil
-	}
-	nodeDone := make(chan error, 1)
+	opts := nodeRPCOptions{peerName: "parity-manager", callTimeout: 20 * time.Second}
 	if withRuntime {
 		cfg := node.LocalConfig{
 			DataDir:     dir,
@@ -289,33 +285,12 @@ func newDesktopParityNode(t *testing.T, m *herdrMock, withRuntime bool) (dir, ag
 			HookPath:    filepath.Join(dir, "node.sock"),
 			RuntimePath: filepath.Join(dir, "runtime.sock"),
 		}
-		go func() { nodeDone <- node.ServeStandalone(ctx, host, cfg, device, device) }()
-	} else {
-		go func() { nodeDone <- host.Serve(ctx, device, device, nil) }()
-	}
-	go func() { _ = peer.Serve(ctx, manager) }()
-	t.Cleanup(func() {
-		cancel()
-		_ = manager.Close()
-		_ = device.Close()
-		select {
-		case <-nodeDone:
-		case <-time.After(5 * time.Second):
-			t.Error("parity fixture Node did not stop")
+		opts.serve = func(ctx context.Context, host *node.Node, device net.Conn) error {
+			return node.ServeStandalone(ctx, host, cfg, device, device)
 		}
-	})
-	call = func(callCtx context.Context, method string, params, out any) error {
-		if callCtx == nil {
-			callCtx = ctx
-		}
-		cctx, stop := context.WithTimeout(callCtx, 20*time.Second)
-		defer stop()
-		return peer.Call(cctx, method, params, out)
 	}
-	pollUntil(t, 5*time.Second, "node RPC ready", func() bool {
-		var info struct{}
-		return call(nil, "node.info", struct{}{}, &info) == nil
-	})
+	rpc := startNodeRPC(t, opts)
+	call = rpc.callContext
 	return dir, agyDir, call
 }
 
@@ -368,6 +343,20 @@ func dialFakeRuntime(t *testing.T, rtSock, peerName string, hello map[string]any
 	if sessions != nil {
 		if err := rtPeer.Notify("runtime.sessions", map[string]any{"sessions": sessions}); err != nil {
 			t.Fatalf("%s runtime.sessions: %v", peerName, err)
+		}
+		// Notify waits for the write, not for the node's runtime reader to handle the event. The manager call that
+		// follows travels over another connection and can otherwise see this runtime before sessionsListed is set,
+		// refusing an unlisted session as runtime_away. The reader handles events synchronously before starting the
+		// next request, so any reply to this following request proves the list was processed. An RPC error reply is
+		// as good as a success here; only a transport failure means there is no ordering proof.
+		barrierCtx, stopBarrier := context.WithTimeout(rtCtx, 5*time.Second)
+		err := rtPeer.Call(barrierCtx, "runtime.package", map[string]any{"name": ""}, nil)
+		stopBarrier()
+		if err != nil {
+			var rpcErr *rpc.Error
+			if !errors.As(err, &rpcErr) {
+				t.Fatalf("%s runtime.sessions barrier: %v", peerName, err)
+			}
 		}
 	}
 	return fc

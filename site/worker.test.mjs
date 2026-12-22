@@ -337,6 +337,14 @@ test("/dl/*.gz HEAD evaluates conditional request headers without reading the ob
     [{ "if-unmodified-since": "Mon, 30 Nov 2026 00:00:00 GMT" }, 412],
     [{ "if-unmodified-since": "Tue, 01 Dec 2026 12:00:00 GMT" }, 200],
     [{ "if-modified-since": "not-a-date" }, 200],
+    [{ "if-modified-since": "2026-12-01T12:00:00Z" }, 200],
+    [{ "if-modified-since": "9999" }, 200],
+    [{ "if-unmodified-since": "2026-01-01" }, 200],
+    [{ "if-unmodified-since": "1" }, 200],
+    [{ "if-modified-since": "Tuesday, 01-Dec-26 12:00:00 GMT" }, 304],
+    [{ "if-modified-since": "Tue Dec  1 12:00:00 2026" }, 304],
+    [{ "if-unmodified-since": "Monday, 30-Nov-26 00:00:00 GMT" }, 412],
+    [{ "if-modified-since": "  Tue, 01 Dec 2026 12:00:00 GMT  " }, 304],
   ]) {
     const r = await head(headers);
     assert.equal(r.status, want, JSON.stringify(headers));
@@ -345,6 +353,83 @@ test("/dl/*.gz HEAD evaluates conditional request headers without reading the ob
     if (want === 200) assert.equal(r.headers.get("content-length"), "10", JSON.stringify(headers));
   }
   assert.ok(DL.calls.every((c) => c[0] === "head"), "HEAD never reads object bodies");
+});
+
+test("/dl/*.gz GET ignores non-HTTP-date If-Unmodified-Since when classifying unmet onlyIf", async () => {
+  const uploaded = new Date("2026-12-01T12:00:00Z");
+  // Simulates R2 ignoring an invalid non-HTTP-date If-Unmodified-Since and rejecting on matching If-None-Match.
+  const rfcDL = {
+    async get(key) {
+      return {
+        key, size: 10, httpEtag: '"a/x.gz"', uploaded,
+        writeHttpMetadata(h) { h.set("content-type", "application/gzip"); },
+      };
+    },
+  };
+  for (const invalidDate of ["2026-01-01", "2026-01-01T00:00:00Z", "1"]) {
+    const r = await worker.fetch(new Request("https://site.example/dl/x.gz", {
+      headers: { "if-unmodified-since": invalidDate, "if-none-match": '"a/x.gz"' },
+    }), { ASSETS: dlAssets("a"), DL: rfcDL });
+    assert.equal(r.status, 304, invalidDate);
+  }
+});
+
+test("/dl/* emits Last-Modified from R2 uploaded timestamp for caching and If-Range round-trips", async () => {
+  const uploadedSubSec = new Date("2026-12-01T12:00:00.789Z");
+  const expected = "Tue, 01 Dec 2026 12:00:00 GMT";
+  const DL = bucket({ "a/x.gz": "0123456789", "release/v1/x.gz": "abcdefghij" }, uploadedSubSec);
+  const env = { ASSETS: dlAssets("a"), DL };
+
+  // GET 200 on both slot and versioned paths emits IMF-fixdate Last-Modified truncated to whole seconds.
+  for (const path of ["/dl/x.gz", "/dl/v1/x.gz"]) {
+    const r = await worker.fetch(new Request(`https://site.example${path}`), env);
+    assert.equal(r.status, 200, path);
+    assert.equal(r.headers.get("last-modified"), expected, path);
+  }
+
+  // Emitted Last-Modified round-trips directly into If-Range (206) and HEAD If-Modified-Since (304).
+  const initial = await worker.fetch(new Request("https://site.example/dl/x.gz"), env);
+  const lastModified = initial.headers.get("last-modified");
+  assert.equal(lastModified, expected);
+
+  const partial = await worker.fetch(new Request("https://site.example/dl/x.gz", {
+    headers: { range: "bytes=4-", "if-range": lastModified },
+  }), env);
+  assert.equal(partial.status, 206);
+  assert.equal(partial.headers.get("last-modified"), expected);
+  assert.equal(await partial.text(), "456789");
+
+  const head200 = await worker.fetch(new Request("https://site.example/dl/x.gz", { method: "HEAD" }), env);
+  assert.equal(head200.status, 200);
+  assert.equal(head200.headers.get("last-modified"), expected);
+
+  const head304 = await worker.fetch(new Request("https://site.example/dl/x.gz", {
+    method: "HEAD",
+    headers: { "if-modified-since": lastModified },
+  }), env);
+  assert.equal(head304.status, 304);
+  assert.equal(head304.headers.get("last-modified"), expected);
+
+  const range416 = await worker.fetch(new Request("https://site.example/dl/x.gz", {
+    headers: { range: "bytes=99-" },
+  }), env);
+  assert.equal(range416.status, 416);
+  assert.equal(range416.headers.get("last-modified"), expected);
+
+  // Conditional GET 304 and 412 responses also carry Last-Modified per RFC 9110 §15.4.5.
+  const exactDL = bucket({ "a/x.gz": "0123456789" }, new Date("2026-12-01T12:00:00Z"));
+  const exactEnv = { ASSETS: dlAssets("a"), DL: exactDL };
+  const get304 = await worker.fetch(new Request("https://site.example/dl/x.gz", {
+    headers: { "if-modified-since": expected },
+  }), exactEnv);
+  assert.equal(get304.status, 304);
+  assert.equal(get304.headers.get("last-modified"), expected);
+
+  const get412 = await worker.fetch(new Request("https://site.example/dl/x.gz", {
+    headers: { "if-unmodified-since": "Mon, 30 Nov 2026 00:00:00 GMT" },
+  }), exactEnv);
+  assert.equal(get412.status, 412);
+  assert.equal(get412.headers.get("last-modified"), expected);
 });
 
 test("/relay/* returns 503 on invalid RELAY_ORIGIN and 502 on upstream fetch failure", async () => {
@@ -470,22 +555,25 @@ test("/extensions/catalog.json is the slim catalog, most downloaded first", asyn
   assert.deepEqual(mk.categories, ["Finance"]);
   assert.deepEqual(gh.tags, ["阅读"]);
   assert.equal(d.extensions[0].packages, undefined, "package URLs are not part of the page's data");
-  assert.equal(gh.source, "https://github.com/nwverse/persona-extensions/tree/main/extensions/github", "the homepage, inside the market");
+  assert.equal(gh.source, "https://github.com/nwverse/persona/tree/main/extensions/github", "the homepage, mapped into the monorepo");
 });
 
-test("every extension links to its source in the market repository, and nowhere else", async () => {
+test("every extension links to its source in the monorepo, and nowhere else", async () => {
+  const repo = "https://github.com/" + "nwverse/persona";
   edge();
   upstream(() => Response.json(index([
     entry("weather", "天气", {}, { homepage: undefined }),
     entry("github", "GitHub", {}, { homepage: "https://github.com/nwverse/persona-extensions/blob/main/extensions/github/README.md" }),
+    entry("monorepo", "Monorepo", {}, { homepage: `${repo}/blob/main/extensions/monorepo/README.md` }),
     entry("evil", "Elsewhere", {}, { homepage: "https://example.com/extensions/evil" }),
   ])));
   const d = await (await catalog()).json();
   const source = Object.fromEntries(d.extensions.map((e) => [e.id, e.source]));
   assert.deepEqual(source, {
-    weather: "https://github.com/nwverse/persona-extensions/tree/main/extensions/weather",
-    github: "https://github.com/nwverse/persona-extensions/blob/main/extensions/github/README.md",
-    evil: "https://github.com/nwverse/persona-extensions/tree/main/extensions/evil",
+    weather: "https://github.com/nwverse/persona/tree/main/extensions/weather",
+    github: "https://github.com/nwverse/persona/blob/main/extensions/github/README.md",
+    monorepo: `${repo}/blob/main/extensions/monorepo/README.md`,
+    evil: `${repo}/tree/main/extensions/evil`,
   });
 });
 
@@ -815,6 +903,58 @@ test("/extensions/icons/<id> returns 503 no-store when the catalog is unavailabl
   assert.equal(headRes.status, 503);
   assert.equal(headRes.headers.get("cache-control"), "no-store");
   assert.equal(await headRes.text(), "");
+});
+
+test("HEAD /extensions/catalog.json and /extensions/icons/<id> return empty bodies on error", async () => {
+  edge();
+  upstream(() => { throw new Error("unreachable"); });
+  const cat503 = await worker.fetch(
+    new Request("https://site.example/extensions/catalog.json", { method: "HEAD" }),
+    { ASSETS: assets },
+    { waitUntil() {} },
+  );
+  assert.equal(cat503.status, 503);
+  assert.equal(cat503.headers.get("cache-control"), "no-store");
+  assert.match(cat503.headers.get("content-type") || "", /^application\/json\b/i);
+  assert.equal(await cat503.text(), "");
+
+  edge();
+  let mode = "throw";
+  upstream((url) => {
+    if (url.endsWith("persona-extensions.json")) {
+      return Response.json(index([entry("github", "GitHub", { icon_url: "https://example.com/gh.png" })]));
+    }
+    if (mode === "throw") throw new Error("network down");
+    if (mode === "badtype") return new Response("<html></html>", { status: 200, headers: { "content-type": "text/html" } });
+    if (mode === "declared") {
+      return new Response("x", { status: 200, headers: { "content-type": "image/png", "content-length": String(512 * 1024 + 1) } });
+    }
+    if (mode === "streamerr") {
+      return new Response(new ReadableStream({
+        pull(c) { c.error(new Error("reset")); },
+      }), { status: 200, headers: { "content-type": "image/png" } });
+    }
+    if (mode === "oversize") {
+      return new Response(new Uint8Array(512 * 1024 + 1), { status: 200, headers: { "content-type": "image/png" } });
+    }
+    return new Response("unexpected", { status: 500 });
+  });
+  const headIcon = (id) => worker.fetch(
+    new Request(`https://site.example/extensions/icons/${id}?v=1`, { method: "HEAD" }),
+    { ASSETS: assets },
+    { waitUntil() {} },
+  );
+
+  const missing = await headIcon("missing");
+  assert.equal(missing.status, 404);
+  assert.equal(await missing.text(), "");
+
+  for (const next of ["throw", "badtype", "declared", "streamerr", "oversize"]) {
+    mode = next;
+    const res = await headIcon("github");
+    assert.equal(res.status, 502, next);
+    assert.equal(await res.text(), "", `HEAD 502 body must be empty (${next})`);
+  }
 });
 
 test("the page itself and other /extensions paths are static files", async () => {

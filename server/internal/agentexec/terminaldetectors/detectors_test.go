@@ -2,7 +2,10 @@ package terminaldetectors_test
 
 import (
 	"context"
+	"errors"
+	"reflect"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/agentexec"
 	"github.com/nwverse/persona/server/internal/agentexec/terminaldetectors"
@@ -48,6 +51,115 @@ func hasEvidence(c agentexec.PaneClaim, kind agentexec.ClaimEvidenceKind) bool {
 		}
 	}
 	return false
+}
+
+// nthErrContext reports canceled on the nth Err call, making cancellation
+// between panes deterministic without timing or goroutines.
+type nthErrContext struct {
+	context.Context
+	calls    int
+	cancelAt int
+}
+
+func (c *nthErrContext) Err() error {
+	c.calls++
+	if c.calls >= c.cancelAt {
+		return context.Canceled
+	}
+	return nil
+}
+
+// TestBuiltinDetectorContract pins the shared Detect contract for all four real
+// implementations: cancellation before and during a scan returns no partial
+// claims, the input snapshots stay unchanged, and each typical argv sample is
+// claimed only by its own family.
+func TestBuiltinDetectorContract(t *testing.T) {
+	t.Parallel()
+
+	claudeSample := snap("contract-claude")
+	claudeSample.ForegroundArgv = []string{"claude", "--resume", claudeSession}
+	codexSample := snap("contract-codex")
+	codexSample.ForegroundArgv = []string{"codex", "resume", agyConv}
+	agySample := snap("contract-agy")
+	agySample.ForegroundArgv = []string{"agy", "--conversation", agyConv}
+	traexSample := snap("contract-traex")
+	traexSample.ForegroundArgv = []string{"traex", "resume", traexSession}
+
+	drivers := []struct {
+		name     string
+		family   agentexec.Family
+		detector agentexec.TerminalDetector
+		sample   agentexec.TerminalSnapshot
+	}{
+		{"claude", agentexec.FamilyClaude, terminaldetectors.ClaudeTerminalDetector{}, claudeSample},
+		{"codex", agentexec.FamilyCodex, terminaldetectors.CodexTerminalDetector{}, codexSample},
+		{"agy", agentexec.FamilyAgy, terminaldetectors.AgyTerminalDetector{}, agySample},
+		{"traex", agentexec.FamilyTraex, terminaldetectors.TraexTerminalDetector{}, traexSample},
+	}
+
+	for _, tc := range drivers {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, wantErr := range []error{context.Canceled, context.DeadlineExceeded} {
+				var ctx context.Context
+				var cancel context.CancelFunc
+				if wantErr == context.DeadlineExceeded {
+					ctx, cancel = context.WithDeadline(context.Background(), time.Unix(0, 0))
+				} else {
+					ctx, cancel = context.WithCancel(context.Background())
+					cancel()
+				}
+				claims, err := tc.detector.Detect(ctx, []agentexec.TerminalSnapshot{tc.sample})
+				cancel()
+				if !errors.Is(err, wantErr) {
+					t.Errorf("pre-canceled Detect error = %v, want %v", err, wantErr)
+				}
+				if claims != nil {
+					t.Errorf("pre-canceled Detect claims = %+v, want nil", claims)
+				}
+			}
+
+			// Entry check plus the check before each of the two panes: cancel
+			// before the second pane and expect no partial result.
+			ctx := &nthErrContext{Context: context.Background(), cancelAt: 3}
+			claims, err := tc.detector.Detect(ctx, []agentexec.TerminalSnapshot{tc.sample, tc.sample})
+			if !errors.Is(err, context.Canceled) {
+				t.Errorf("mid-scan Detect error = %v, want context.Canceled", err)
+			}
+			if claims != nil {
+				t.Errorf("mid-scan Detect claims = %+v, want nil", claims)
+			}
+		})
+	}
+
+	t.Run("input unchanged and cross-driver samples stay unclaimed", func(t *testing.T) {
+		for _, sample := range drivers {
+			for _, detector := range drivers {
+				t.Run(sample.name+"/"+detector.name, func(t *testing.T) {
+					panes := []agentexec.TerminalSnapshot{sample.sample}
+					before := []agentexec.TerminalSnapshot{panes[0].Clone()}
+					claims, err := detector.detector.Detect(context.Background(), panes)
+					if err != nil {
+						t.Fatalf("Detect: %v", err)
+					}
+					if !reflect.DeepEqual(panes, before) {
+						t.Fatalf("Detect mutated its input:\ngot  %+v\nwant %+v", panes, before)
+					}
+					wantClaims := 0
+					if sample.family == detector.family {
+						wantClaims = 1
+					}
+					if len(claims) != wantClaims {
+						t.Fatalf("claims = %+v, want %d for sample %q", claims, wantClaims, sample.name)
+					}
+					for _, c := range claims {
+						if c.Adapter.Family != sample.family {
+							t.Errorf("claim family = %q, want %q", c.Adapter.Family, sample.family)
+						}
+					}
+				})
+			}
+		}
+	})
 }
 
 // ---- registration ----

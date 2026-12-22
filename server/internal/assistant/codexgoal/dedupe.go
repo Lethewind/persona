@@ -28,13 +28,10 @@ func (b *DedupeBook) ShouldSend(ref assistantwire.SessionRef, waiting bool, gene
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	last, ok := b.sessions[ref]
-	if last.failed && last.waiting == waiting && last.generation == generation {
+	if ok && last.failed && last.waiting == waiting && last.generation == generation {
 		return false
 	}
-	if reconnect || !ok {
-		return true
-	}
-	if last.generation == generation && last.waiting == waiting {
+	if ok && !reconnect && last.generation == generation && last.waiting == waiting {
 		return false
 	}
 	if b.sessions == nil {

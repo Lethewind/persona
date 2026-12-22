@@ -3,6 +3,7 @@ package larkcli
 import (
 	"context"
 	"errors"
+	"strings"
 
 	cli "github.com/nwverse/persona/server/extensions/lark/larkcli"
 )
@@ -53,6 +54,22 @@ func cacheError(err error) error {
 	return cliError(KindOther, err)
 }
 
-func (r *Runner) invalidateAuth() { cli.Invalidate(r.cache) }
+func (r *Runner) invalidateAuth() {
+	if r == nil || r.cache == nil {
+		return
+	}
+	cli.Invalidate(r.cache)
+}
+
+// InvalidateChatCache drops cached chat metadata and member rosters for chatID
+// across profiles and identities (or all chats when chatID is empty) so
+// callers can re-query immediately after membership changes such as inviting
+// the bot into a group.
+func (r *Runner) InvalidateChatCache(chatID string) {
+	if r == nil || r.cache == nil {
+		return
+	}
+	cli.InvalidateChat(r.cache, strings.TrimSpace(chatID))
+}
 
 func signedOut(kind ErrorKind) bool { return kind == KindNotLoggedIn || kind == KindExpired }

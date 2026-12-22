@@ -93,7 +93,7 @@ func TestLarkLiteralConcatSubshellPermissionModes(t *testing.T) {
 
 // A literal stdout/stderr file redirect changes no shell variable, so a proven command prefix survives it (#21575).
 // Dynamic, relative or special targets, descriptor variables, input and here-documents, and any binding the write
-// may replace keep clearing bindings; writes later executed stay visible to larkTextRuns.
+// may replace keep clearing bindings; writes later executed stay visible to LarkTextRuns.
 
 func TestLarkLiteralFileOutputPermissionModes(t *testing.T) {
 	const read = "REQUEST=/tmp/example/scripts/ex.sh\n$REQUEST GET /health > /tmp/example/health.json; $REQUEST GET /health"

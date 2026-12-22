@@ -302,6 +302,13 @@ func (c *Controller) do(ctx context.Context, b Bridge, device, sessionID string,
 		}
 	}
 	if left := time.Until(cl.deadline); left > 0 {
+		if cl.infoStale {
+			if info, err := read(ctx, cl.deadline, c.limits.Primitive, func(ctx context.Context) (DeviceInfo, error) {
+				return b.DeviceInfo(ctx, device)
+			}); err == nil {
+				cl.info, cl.noTree, cl.infoStale = info, !info.can("ax_tree"), false
+			}
+		}
 		if cl.noTree {
 			// No elements to list: the screenshot is what shows the steps' effect.
 			r.screenshot, res.ReadError = true, noTreeNote(cl.info)

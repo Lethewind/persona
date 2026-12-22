@@ -36,6 +36,13 @@ function render(v: PillSetup) {
 }
 
 describe("collapsedModelParts", () => {
+  it("says the running variant effort once in the summary and tooltip", () => {
+    const parts = collapsedModelParts({ engine: "agy", provider: "agy", model: "Gemini 4 Neon High", effort: "high" });
+    expect(parts?.text).toMatch(/Gemini 4 Neon$/);
+    expect(parts?.effort).toBe("High");
+    expect(parts?.title.match(/High/g)).toHaveLength(1);
+  });
+
   it("joins the engine display name and the short model name, with effort", () => {
     // PillSetup.model is already the resolved display name (pillView/assistantPillView humanize catalog/ids).
     const parts = collapsedModelParts(view({ engine: "codex", model: "GPT-5.5", effort: "high" }));

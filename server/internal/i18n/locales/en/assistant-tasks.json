@@ -5,6 +5,7 @@
   "result_id_required": "Choose a current result to send.",
   "result_changed": "This result is no longer available.",
   "result_retryable": "Couldn’t send the result. Try again.",
+  "result_model_conflict": "The result is ready. The reviewing chat can’t use the selected models. Match its settings to Antigravity or switch models, then retry.",
   "delivery_floor": "completion_mode={mode} is below the delivery requirement ({gate}). Use inherit or omit completion_mode.",
   "delivery_commitment": "This task already requires {mode}. Omit completion_mode to keep that commitment.",
   "delivery_pr_unlinked": "Delivery PR not linked",

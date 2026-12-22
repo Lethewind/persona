@@ -39,7 +39,7 @@ func (s *Service) internalCard(ix proto.Interaction) bool {
 		// Only the owned-Agent path opts in, after the track boundary was checked.
 		return ix.ToolName == "agent_send"
 	}
-	if ix.Kind == proto.IxScreen && (!supervisedScreen(ix) || userScreen(ix) != "") {
+	if ix.Kind == proto.IxScreen && (!supervisedScreen(ix) || s.userScreenFor(context.Background(), ix) != "") {
 		return false
 	}
 	if ix.Kind == proto.IxPermission && userApproval(ix) != "" {

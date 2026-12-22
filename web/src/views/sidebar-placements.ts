@@ -374,7 +374,7 @@ export function projectSidebarConversations(
     showCreate: actions.includes(NAV_CONVERSATION_CREATE),
     showStatusCounts: on(NAV_CONVERSATION_STATUS_COUNTS),
     showHoverCard: on(NAV_CONVERSATION_HOVER_CARD),
-    showViewAll: on(NAV_CONVERSATION_VIEW_ALL),
+    showViewAll: visById.get(NAV_CONVERSATION_VIEW_ALL) !== "hidden",
     showPinnedSection: on(NAV_CONVERSATION_PINNED_SECTION),
     showTagGroups: on(NAV_CONVERSATION_TAG_GROUPS),
     showWaitingSection: on(NAV_CONVERSATION_WAITING_SECTION),

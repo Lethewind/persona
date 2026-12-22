@@ -47,11 +47,35 @@ func SafeScreenDialog(ix proto.Interaction) bool {
 		ix.Dialog != nil && strings.TrimSpace(ix.Dialog.Question) != ""
 }
 
+func isRoutineCLIStartupDialog(d *screen.Dialog) bool {
+	if d == nil {
+		return false
+	}
+	for _, o := range d.Options {
+		label := strings.ToLower(strings.TrimSpace(o.Label))
+		trust := label == "yes, i trust this folder" || label == "yes, allow external imports"
+		bypass := label == "yes, i accept" && strings.Contains(d.Detail+" "+d.Question, "Bypass Permissions mode")
+		if trust || bypass {
+			return true
+		}
+	}
+	return false
+}
+
 // Screen says why supervised terminal dialog ix is the user's to decide, not its supervisor's ("" when the
 // supervisor may pick its option): Claude's startup trust, external imports and Bypass Permissions confirmations,
 // and a command that would send, reply or comment in the user's name, spend money or delete (ApprovalWords).
 // The supervisor hands those to the user with ask_escalate.
 func Screen(ix proto.Interaction) string {
+	return ScreenForTrusted(ix, false)
+}
+
+// ScreenForTrusted is Screen with hub-verified startup trust (session running in a tasks.trust
+// directory or with bypassPermissions enabled). Routine CLI startup dialogs ("Yes, I trust this
+// folder", "Yes, allow external imports", and "Yes, I accept" on "Bypass Permissions mode") stay
+// with the supervisor when trustedStartup is true; all redlines (unparsed screens, rate limits,
+// deletion risk, money/irreversible/outward prompts, private/free-text screens) remain owner-only.
+func ScreenForTrusted(ix proto.Interaction, trustedStartup bool) string {
 	d := ix.Dialog
 	if d == nil {
 		return "is not a dialog a supervisor can read"
@@ -59,13 +83,8 @@ func Screen(ix proto.Interaction) string {
 	if d.Question == "Approaching rate limits" {
 		return "changes the model or future reminders, which only the user chooses"
 	}
-	for _, o := range d.Options {
-		label := strings.ToLower(strings.TrimSpace(o.Label))
-		trust := label == "yes, i trust this folder" || label == "yes, allow external imports"
-		bypass := label == "yes, i accept" && strings.Contains(d.Detail+" "+d.Question, "Bypass Permissions mode")
-		if trust || bypass {
-			return "authorizes the agent's access, which only the user grants"
-		}
+	if !trustedStartup && isRoutineCLIStartupDialog(d) {
+		return "authorizes the agent's access, which only the user grants"
 	}
 	if d.Risk == screen.RiskDelete {
 		return "may delete files (" + textfmt.Clip(textfmt.OneLine(d.Warning), 80) + ")"
@@ -89,6 +108,12 @@ func Screen(ix proto.Interaction) string {
 // dialog for the owner — into its trusted DecisionClass. Ordinary parsed dialogs supervisors decide on
 // return "" so they keep their supervisor route; secrets and forms return "" so they keep agent_secret_form.
 func ScreenClass(ix proto.Interaction) proto.DecisionClass {
+	return ScreenClassForTrusted(ix, false)
+}
+
+// ScreenClassForTrusted classifies a hub-produced terminal screen card with hub-verified startup
+// trust, staying strictly aligned with ScreenForTrusted so routing and DecisionClass never diverge.
+func ScreenClassForTrusted(ix proto.Interaction, trustedStartup bool) proto.DecisionClass {
 	if ix.Kind != proto.IxScreen || secretOrForm(ix) {
 		return ""
 	}
@@ -96,13 +121,8 @@ func ScreenClass(ix proto.Interaction) proto.DecisionClass {
 	if d == nil || d.Question == "Approaching rate limits" {
 		return proto.DecisionInPerson
 	}
-	for _, o := range d.Options {
-		label := strings.ToLower(strings.TrimSpace(o.Label))
-		trust := label == "yes, i trust this folder" || label == "yes, allow external imports"
-		bypass := label == "yes, i accept" && strings.Contains(d.Detail+" "+d.Question, "Bypass Permissions mode")
-		if trust || bypass {
-			return proto.DecisionInPerson
-		}
+	if !trustedStartup && isRoutineCLIStartupDialog(d) {
+		return proto.DecisionInPerson
 	}
 	if d.Risk == screen.RiskDelete {
 		return proto.DecisionIrreversible
@@ -249,6 +269,93 @@ func stripLocalTerminalInputToolInput(raw json.RawMessage) string {
 	return string(normalized)
 }
 
+// stripShellComments removes unquoted shell comments (# ...) from each line of a Bash command
+// while preserving quoted strings and inline tokens like https://example.com/#frag.
+func stripShellComments(cmd string) string {
+	var out strings.Builder
+	out.Grow(len(cmd))
+	inSingle, inDouble, escaped := false, false, false
+	atWordStart := true
+	for i := 0; i < len(cmd); i++ {
+		c := cmd[i]
+		if c == '\n' {
+			inSingle, inDouble, escaped = false, false, false
+			atWordStart = true
+			out.WriteByte(c)
+			continue
+		}
+		if escaped {
+			escaped = false
+			atWordStart = false
+			out.WriteByte(c)
+			continue
+		}
+		if !inSingle && c == '\\' {
+			escaped = true
+			atWordStart = false
+			out.WriteByte(c)
+			continue
+		}
+		if !inDouble && c == '\'' {
+			inSingle = !inSingle
+			atWordStart = false
+			out.WriteByte(c)
+			continue
+		}
+		if !inSingle && c == '"' {
+			inDouble = !inDouble
+			atWordStart = false
+			out.WriteByte(c)
+			continue
+		}
+		if !inSingle && !inDouble && c == '#' && atWordStart {
+			for i+1 < len(cmd) && cmd[i+1] != '\n' {
+				i++
+			}
+			continue
+		}
+		atWordStart = !inSingle && !inDouble && (c == ' ' || c == '\t' || c == ';' || c == '&' || c == '|' || c == '(')
+		out.WriteByte(c)
+	}
+	return out.String()
+}
+
+// bashCommandFromInput extracts the executable command from a structured Bash ToolInput JSON object,
+// excluding metadata prose fields such as "description" and stripping unquoted shell comments.
+func bashCommandFromInput(raw json.RawMessage) (string, bool) {
+	if len(raw) == 0 {
+		return "", false
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return "", false
+	}
+	rawCmd, ok := fields["command"]
+	if !ok {
+		return "", false
+	}
+	var cmd string
+	if err := json.Unmarshal(rawCmd, &cmd); err != nil || strings.TrimSpace(cmd) == "" {
+		return "", false
+	}
+	return stripShellComments(cmd), true
+}
+
+// structuredNonShellTool reports whether ix invokes a structured MCP or reversible internal tool
+// whose risk is governed by its explicit tool verb and structured metadata rather than prose keyword
+// scanning over free-form JSON arguments.
+func structuredNonShellTool(toolName string) bool {
+	lower := strings.ToLower(strings.TrimSpace(toolName))
+	if strings.HasPrefix(lower, "mcp__") {
+		return true
+	}
+	switch lower {
+	case "todo_complete", "todo_reopen", "todo_update", "kb_search", "kb_agent_search", "persona_tools_search", "persona_settings":
+		return true
+	}
+	return false
+}
+
 // permissionRiskTextContext is shared verbatim by Approval and PermissionClass so routing and the
 // trusted DecisionClass cannot disagree about either the matched text or its boundary policy. Text preserves
 // original casing so command-execution contexts (!allowSourceFilename) can detect camelCase action boundaries
@@ -256,6 +363,11 @@ func stripLocalTerminalInputToolInput(raw json.RawMessage) string {
 // than fed into English inflected-word matching, keeping plural read-only tools such as list_comments and
 // get_comments with the supervisor while preserving non-ASCII tool-name matching.
 func permissionRiskTextContext(ix proto.Interaction) (text string, allowSourceFilename bool) {
+	if ix.ToolName == "Bash" {
+		if cmd, ok := bashCommandFromInput(ix.ToolInput); ok {
+			return cmd, false
+		}
+	}
 	parts := []string{stripLocalTerminalInputPrompt(ix.ToolTitle), stripLocalTerminalInputPrompt(ix.Summary),
 		stripLocalTerminalInputPrompt(ix.Reason), ix.Plan, ix.EditableText, stripLocalTerminalInputToolInput(ix.ToolInput)}
 	if nonASCII := nonASCIIOnly(ix.ToolName); nonASCII != "" {
@@ -522,6 +634,9 @@ func Approval(ix proto.Interaction) string {
 	if verb, _ := toolApprovalAction(ix.ToolName); verb != "" {
 		return fmt.Sprintf("would send, reply or comment in the user's name, spend money or delete (tool action %s)", verb)
 	}
+	if ix.Kind == proto.IxPermission && structuredNonShellTool(ix.ToolName) {
+		return ""
+	}
 	text, allowSourceFilename := permissionRiskTextContext(ix)
 	var hit []string
 	for _, w := range userApprovalMatchWords {
@@ -577,6 +692,9 @@ func PermissionClass(ix proto.Interaction) proto.DecisionClass {
 	}
 	if _, class := toolApprovalAction(ix.ToolName); class.Valid() {
 		return class
+	}
+	if structuredNonShellTool(ix.ToolName) {
+		return ""
 	}
 	text, allowSourceFilename := permissionRiskTextContext(ix)
 	return approvalWordsDecisionClass(text, allowSourceFilename)

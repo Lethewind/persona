@@ -5,13 +5,16 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
+
+	"github.com/nwverse/persona/server/internal/assistantwire"
 )
 
 func TestCodexAssistantConfig(t *testing.T) {
 	env := map[string]string{"PERSONA_SESSION_ID": "thread"}
 	config := CodexThreadConfig(8192, "compact")
-	got := CodexAssistantConfig(config, []string{"persona", "compatible"}, "/example/personad", env, 86400)
+	got := CodexAssistantConfig(config, []string{"persona", "compatible"}, "/example/personad", env, 86400, "")
 	want := map[string]any{
 		"shell_environment_policy.inherit":                 "all",
 		"shell_environment_policy.ignore_default_excludes": true,
@@ -26,7 +29,7 @@ func TestCodexAssistantConfig(t *testing.T) {
 	if !reflect.DeepEqual(got, want) || !reflect.DeepEqual(config, want) {
 		t.Fatalf("assistant config = %#v, want %#v", got, want)
 	}
-	if empty := CodexAssistantConfig(CodexThreadConfig(0, ""), nil, "", nil, 0); len(empty) != 2 {
+	if empty := CodexAssistantConfig(CodexThreadConfig(0, ""), nil, "", nil, 0, ""); len(empty) != 2 {
 		t.Fatalf("empty server list changed defaults: %#v", empty)
 	}
 }
@@ -107,6 +110,52 @@ func TestPrepareScheduledCodex(t *testing.T) {
 			err := PrepareScheduledCodex(t.Context(), "native", "active", call, func(err error) bool { return err == list }, func() bool { return saved })
 			if (err != nil) != tc.wantErr || updated != tc.wantUpdate || read == tc.saved {
 				t.Fatalf("read=%v updated=%v error=%v", read, updated, err)
+			}
+		})
+	}
+}
+
+func TestCodexRoutineScopeAndToolPolicy(t *testing.T) {
+	for _, tc := range []struct {
+		name, role, id         string
+		readOnly, strict, want bool
+	}{
+		{"scheduled", "routine", "job", true, true, true},
+		{"missing id", "routine", "", true, true, false},
+		{"not a routine", "", "job", true, true, false},
+		{"writable", "routine", "job", false, true, false},
+		{"manual follow-up", "routine", "job", true, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			scope := CodexRoutineScope(tc.readOnly, tc.strict, tc.role, tc.id)
+			if (scope != "") != tc.want {
+				t.Fatalf("scope=%q", scope)
+			}
+			env := AssistantMCPEnv("thread", "home")
+			servers := CodexAssistantServers(false)
+			config := CodexAssistantConfig(CodexThreadConfig(0, ""), servers, "/example/personad", env, 86400, scope)
+			for _, server := range servers {
+				e := config["mcp_servers."+server+".env"].(map[string]string)
+				if (e[assistantwire.CodexReadonlyRoutineEnv] == "1") != (tc.want && server == "persona") || e["PERSONA_SESSION_ID"] != "thread" || e["PERSONA_HOME"] != "home" {
+					t.Fatalf("unexpected scope for %s", server)
+				}
+			}
+			if env[assistantwire.CodexReadonlyRoutineEnv] != "" {
+				t.Fatal("changed the shared transport environment")
+			}
+			want, got := map[string]any{}, map[string]any{}
+			if tc.want {
+				for _, name := range []string{"persona_tools_search", "kb_get", "kb_list", "kb_search", "kb_update", "inbox_post", "schedule_run_quiet", "schedule_state_set"} {
+					want["mcp_servers.persona.tools."+name+".approval_mode"] = "approve"
+				}
+			}
+			for key, value := range config {
+				if strings.HasSuffix(key, "approval_mode") {
+					got[key] = value
+				}
+			}
+			if !reflect.DeepEqual(want, got) {
+				t.Fatalf("tool approvals = %v, want %v", got, want)
 			}
 		})
 	}

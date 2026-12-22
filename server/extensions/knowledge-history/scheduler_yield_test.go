@@ -114,12 +114,13 @@ func TestHistoryQueuedSeedAndBuckets(t *testing.T) {
 }
 
 // Repeated deferred answers back off per chat even while the estimate keeps going down: the first decrease is
-// released at once, then 30s doubling to 30 minutes. A committed page starts over.
+// released at once, then 30s doubling up to the zero-yield limit (historyProgressBackoff itself caps at 30 minutes).
+// A committed page starts over.
 func TestHistoryDeferredProgressBacksOff(t *testing.T) {
 	now := time.Date(2024, 2, 3, 12, 0, 0, 0, time.UTC)
 	var st history.HistoryState
 	want := []time.Duration{5 * time.Minute, 0, 30 * time.Second, time.Minute, 2 * time.Minute, 4 * time.Minute,
-		8 * time.Minute, 16 * time.Minute, 30 * time.Minute, 30 * time.Minute}
+		8 * time.Minute}
 	for i, w := range want {
 		if !scheduleRetry(&st, int64(1000-i), now) {
 			t.Fatalf("answer %d ended the retries", i+1)
@@ -128,9 +129,15 @@ func TestHistoryDeferredProgressBacksOff(t *testing.T) {
 		if !st.RetryAt.IsZero() {
 			got = st.RetryAt.Sub(now)
 		}
-		if got != w || i > 0 && st.Stalls != 0 {
+		if got != w || i > 0 && st.Stalls != 0 || st.ZeroYieldRetries != i+1 {
 			t.Fatalf("answer %d: wait %v, want %v (%+v)", i+1, got, w, st)
 		}
+	}
+	if scheduleRetry(&st, int64(1000-len(want)), now) || st.ZeroYieldRetries != historyZeroYieldLimit {
+		t.Fatalf("answer %d should trip the zero-yield limit: %+v", historyZeroYieldLimit, st)
+	}
+	if got := historyProgressBackoff(9); got != 30*time.Minute {
+		t.Fatalf("backoff cap at 9 = %v, want 30m", got)
 	}
 	// The stall rule is unchanged: six answers without a decrease end in a visible deferral.
 	stalled := history.HistoryState{}
@@ -140,7 +147,7 @@ func TestHistoryDeferredProgressBacksOff(t *testing.T) {
 		}
 	}
 	clearRetry(&st)
-	if scheduleRetry(&st, 5, now); st.RetryAt.Sub(now) != 5*time.Minute || st.Retries != 1 {
+	if scheduleRetry(&st, 5, now); st.RetryAt.Sub(now) != 5*time.Minute || st.Retries != 1 || st.ZeroYieldRetries != 1 {
 		t.Fatalf("a committed page must start a fresh budget: %+v", st)
 	}
 }
@@ -187,13 +194,13 @@ func TestHistoryDeferredChatYieldsToProductiveOnes(t *testing.T) {
 			return history.HistoryPage{}, nil, false
 		}
 		asked = append(asked, ht.clock.Now())
-		if len(asked) <= 9 {
+		if len(asked) <= 7 {
 			return retryPage(int64(100 - len(asked))), nil, true
 		}
 		return history.HistoryPage{}, nil, true
 	}
 	ht.run()
-	if st := ht.state("stuck"); st.State != history.HistoryDone || st.Retries != 0 || st.Deferred != 9 {
+	if st := ht.state("stuck"); st.State != history.HistoryDone || st.Retries != 0 || st.Deferred != 7 {
 		t.Fatalf("stuck %+v", st)
 	}
 	if st := ht.state("busy"); st.State != history.HistoryDone || st.Written != n {

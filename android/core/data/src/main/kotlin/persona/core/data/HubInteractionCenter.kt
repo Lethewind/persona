@@ -39,7 +39,12 @@ class HubInteractionCenter(
     private var revision = 0L
     private val changes = InteractionChangeLog()
     /** Delivery revisions of open cards. A late HTTP receipt must yield to newer pushes and lists (#18270). */
-    private data class DeliveryRevision(val at: Long, val receipt: Boolean, val previous: String?)
+    private data class DeliveryRevision(
+        val at: Long,
+        val receipt: Boolean,
+        val previous: String?,
+        val interruptReceipt: Boolean = false,
+    )
     private val deliveryRevisions = mutableMapOf<String, DeliveryRevision>()
     /**
      * Requests that ended here (answered, gone, resolved by an event): a snapshot that still lists one, fetched or
@@ -128,11 +133,13 @@ class HubInteractionCenter(
                     val current = previous[id]
                     val update = deliveryRevisions[id]
                     if (current != null && current.createdAt == snapshot.createdAt &&
-                        update?.receipt == true && update.at > before && snapshot.answerDelivery == update.previous
+                        update?.receipt == true && update.at > before && snapshot.answerDelivery == update.previous &&
+                        (!update.interruptReceipt || snapshot.canInterruptAnswer == true)
                     ) {
-                        // A list already on its way can still carry the pre-answer value. It owns membership and any
-                        // other delivery state it reports; only that older value yields to the receipt.
-                        snapshot.copy(answerDelivery = current.answerDelivery)
+                        // A list already on its way can still carry the pre-answer or pre-interrupt value. It owns
+                        // membership and any other delivery state it reports; only that older value yields to the receipt.
+                        if (update.interruptReceipt) snapshot.copy(canInterruptAnswer = false)
+                        else snapshot.copy(answerDelivery = current.answerDelivery)
                     } else {
                         noteDelivery(current, snapshot)
                         snapshot
@@ -171,13 +178,16 @@ class HubInteractionCenter(
 
     private suspend fun resolveOutcome(id: String, displayed: Interaction?, resolution: Resolution, handoffCard: Boolean): ResolveOutcome {
         restored.await()
+        val interruptQueued = resolution.action == AnswerDelivery.INTERRUPT_AND_DELIVER_ACTION
         val (card, before) = lock.withLock {
             val current = mutablePending.value.firstOrNull { it.id == id }
             // A displayed card pins its occurrence. The live copy may have locked it since the user tapped.
             val target = displayed ?: current
             val live = current?.takeIf { it.createdAt == target?.createdAt } ?: target
             when (live?.answerDeliveryState) {
-                AnswerDelivery.Queued -> return ResolveOutcome(status = AnswerDelivery.Queued.wire)
+                AnswerDelivery.Queued -> if (!interruptQueued || live.canInterruptAnswer != true) {
+                    return ResolveOutcome(status = AnswerDelivery.Queued.wire)
+                }
                 AnswerDelivery.Unconfirmed -> throw CodexAnswerUnconfirmedException()
                 else -> Unit
             }
@@ -217,13 +227,14 @@ class HubInteractionCenter(
                 mutablePending.value.firstOrNull { it.id == id && it.createdAt == card?.createdAt }?.answerDeliveryState
             }
             when (delivery) {
-                AnswerDelivery.Queued -> return ResolveOutcome(status = AnswerDelivery.Queued.wire)
+                AnswerDelivery.Queued -> if (!interruptQueued) return ResolveOutcome(status = AnswerDelivery.Queued.wire) else throw failure
                 AnswerDelivery.Unconfirmed -> throw CodexAnswerUnconfirmedException()
                 else -> throw failure
             }
         }
         if (outcome.queued) {
-            noteDeliveryReceipt(card, before, AnswerDelivery.Queued)
+            if (interruptQueued) noteInterruptReceipt(card, before)
+            else noteDeliveryReceipt(card, before, AnswerDelivery.Queued)
             return outcome
         }
         val seen = lock.withLock {
@@ -249,6 +260,17 @@ class HubInteractionCenter(
         if ((deliveryRevisions[card.id]?.at ?: 0) <= before && current.answerDelivery != delivery.wire) {
             val updated = current.copy(answerDelivery = delivery.wire)
             noteDelivery(current, updated, receipt = true)
+            mutablePending.update { list -> list.map { if (it.id == card.id) updated else it } }
+            snapshots.save("interactions", mutablePending.value)
+        }
+    }
+
+    private suspend fun noteInterruptReceipt(card: Interaction?, before: Long) = lock.withLock {
+        if (card == null) return@withLock
+        val current = mutablePending.value.firstOrNull { it.id == card.id && it.createdAt == card.createdAt } ?: return@withLock
+        if ((deliveryRevisions[card.id]?.at ?: 0) <= before && current.canInterruptQueuedAnswer) {
+            val updated = current.copy(canInterruptAnswer = false)
+            noteDelivery(current, updated, receipt = true, interruptReceipt = true)
             mutablePending.update { list -> list.map { if (it.id == card.id) updated else it } }
             snapshots.save("interactions", mutablePending.value)
         }
@@ -344,9 +366,19 @@ class HubInteractionCenter(
         snapshots.save("interactions", mutablePending.value)
     }
 
-    private fun noteDelivery(previous: Interaction?, current: Interaction, receipt: Boolean = false) {
-        if (previous == null || previous.createdAt != current.createdAt || previous.answerDelivery != current.answerDelivery) {
-            deliveryRevisions[current.id] = DeliveryRevision(++revision, receipt, previous?.answerDelivery)
+    private fun noteDelivery(
+        previous: Interaction?,
+        current: Interaction,
+        receipt: Boolean = false,
+        interruptReceipt: Boolean = false,
+    ) {
+        if (previous == null || previous.createdAt != current.createdAt ||
+            previous.answerDelivery != current.answerDelivery ||
+            previous.answerQueuedAt != current.answerQueuedAt ||
+            previous.answerWaitReason != current.answerWaitReason ||
+            previous.canInterruptAnswer != current.canInterruptAnswer
+        ) {
+            deliveryRevisions[current.id] = DeliveryRevision(++revision, receipt, previous?.answerDelivery, interruptReceipt)
         }
     }
 

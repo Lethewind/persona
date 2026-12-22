@@ -13,6 +13,7 @@
   "unavailable": "扩展存储暂不可用，未用内存替代持久化存储。",
   "canceled": "存储请求已取消。",
   "timeout": "存储请求超时，提交结果可能不明。",
+  "busy": "此扩展的并发存储请求过多，请稍后重试。",
   "permission_queues": "也可在这些键下使用有界持久化队列。",
   "permission_blobs": "也可在这些键下保存有界二进制数据。",
   "permission_title": "保存声明的扩展业务数据",

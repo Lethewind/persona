@@ -156,6 +156,7 @@ type MachineEngine struct {
 }
 
 var readCallMethodList = []string{
+	proto.MethodSessionContextDetail,
 	"session.items",
 	"session.get",
 	"sessions.list",
@@ -684,6 +685,11 @@ var MetricsRoutes = []string{
 	"GET /api/v1/usage/directions",
 	"GET /api/v1/usage/projects",
 	"GET /api/v1/usage/projects/detail",
+	// Task-dimension outcomes and coverage gaps (#33440): read-only projection
+	// of the same machine_usage source, gated by assistant.usage_task_outcomes.
+	"GET /api/v1/usage/task-outcomes",
+	"GET /api/v1/usage/task-outcomes/detail",
+	"GET /api/v1/usage/coverage-gaps",
 }
 
 // The usage dialog's routes (docs/server/usage-windows.md "Account details" and "Refresh now"): the accounts under the

@@ -410,6 +410,10 @@ func (n *Node) startWorkAgentWithConfig(ctx context.Context, launch host.Launche
 	if cdFirst(ctx) {
 		cmd = cdThen(cwd, cmd, shells...)
 	}
+	if kind == agyAgent {
+		// Mark this pane before typing agy so its immediate MCP initialize/tools/list sees Persona ownership (#36744).
+		defer n.agyStarting.Begin(pane)()
+	}
 	// The command goes through the start file, so a line break in it cannot meet a shell that runs each line on its
 	// own (typedstart.go).
 	typed, err := n.typeStartMode(ctx, launch, created, ws, "", cmd, false, shells...)

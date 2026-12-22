@@ -51,6 +51,7 @@ type codexConn struct {
 	asks                map[string]context.CancelFunc // server request id → the phone question waiting for it
 	turnID              string                        // the turn running, "" when idle
 	endedTurnID         string                        // the turn that already completed; its late started is not a new turn
+	checklist           codexChecklist
 	boundaryHookHash    string
 	boundaryApprovals   map[string]codexBoundaryApproval
 	files               map[string][]string // fileChange item id → paths, for the approval card

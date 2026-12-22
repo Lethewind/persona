@@ -13,6 +13,9 @@ import (
 
 type poolTestHostStub struct{ Host }
 
+// PhysicalDeviceLayer is absent from this lightweight test host.
+func (poolTestHostStub) PhysicalDeviceLayer() DeviceLayer { return nil }
+
 type poolTestHost struct {
 	poolTestHostStub
 	*platformtest.FakeBase

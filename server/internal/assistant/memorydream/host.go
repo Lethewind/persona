@@ -24,6 +24,15 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
+// dreamLeaderTarget is one active direction-leader conversation that may feed the leader dream pass. It stays
+// unexported with unexported fields: the whole leader-selection flow is internal to this component and the root only
+// supplies the shared supervision directory, so no exported application record is introduced.
+type dreamLeaderTarget struct {
+	machine string
+	session string
+	online  bool
+}
+
 // Host is what the memory dreaming takes from the rest of the assistant: the platform's base and its routes, and what
 // it asks of the other parts in its own words (docs/server/architecture.md "The assistant root package"). The root's
 // memorydream_wire.go implements it.

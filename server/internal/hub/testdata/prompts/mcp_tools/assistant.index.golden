@@ -117,6 +117,7 @@ bgjob_status
 bgjob_ack
 kb_graph
 kb_relations
+direction_get
 task_list
 task_get
 task_create

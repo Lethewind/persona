@@ -52,9 +52,10 @@ func kbdocBlobPath(st *Store, id, digest string) string {
 	return st.path(KindRecording, id, kbdocAssetBlobDir, digest)
 }
 
-// readAssetManifestLocked loads the manifest; a missing one is an empty map. The
+// readAssetManifestDiskLocked loads the on-disk manifest without commit-group
+// undo overlays so in-progress writes within one CommitDomain accumulate. The
 // caller holds recFilesMu (read or write).
-func readAssetManifestLocked(st *Store, id string) (kbdocAssetManifest, error) {
+func readAssetManifestDiskLocked(st *Store, id string) (kbdocAssetManifest, error) {
 	m := kbdocAssetManifest{Assets: map[string]kbdocAssetRecord{}}
 	raw, err := os.ReadFile(kbdocManifestPath(st, id))
 	if err != nil {
@@ -62,6 +63,27 @@ func readAssetManifestLocked(st *Store, id string) (kbdocAssetManifest, error) {
 			return m, nil
 		}
 		return m, err
+	}
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return kbdocAssetManifest{}, err
+	}
+	if m.Assets == nil {
+		m.Assets = map[string]kbdocAssetRecord{}
+	}
+	return m, nil
+}
+
+// readAssetManifestLocked loads the reader view of the manifest, honoring any
+// pending KBDoc commit-group undo overlay; a missing manifest is an empty map.
+// The caller holds recFilesMu (read or write).
+func readAssetManifestLocked(st *Store, id string) (kbdocAssetManifest, error) {
+	m := kbdocAssetManifest{Assets: map[string]kbdocAssetRecord{}}
+	raw, err := st.recordingReadLocked(id, kbdocAssetManifestName)
+	if err != nil {
+		return m, err
+	}
+	if raw == nil {
+		return m, nil
 	}
 	if err := json.Unmarshal(raw, &m); err != nil {
 		return kbdocAssetManifest{}, err
@@ -135,7 +157,7 @@ func (k *KBDoc) putAsset(ctx context.Context, rid string, a kbdoc.AssetPut) (kbd
 	st.recFilesMu.Lock()
 	defer st.recFilesMu.Unlock()
 
-	manifest, err := readAssetManifestLocked(st, rid)
+	manifest, err := readAssetManifestDiskLocked(st, rid)
 	if err != nil {
 		return kbdoc.AssetRef{}, kbdocStoreError(err)
 	}

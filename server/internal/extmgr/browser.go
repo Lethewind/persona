@@ -6,12 +6,14 @@ package extmgr
 // and tool results it shares.
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -36,7 +38,7 @@ func egoConfigSchema() json.RawMessage {
 	ct := func(key string) string { return i18n.T(i18n.En, "hub-browser.cfg_"+key) }
 	return json.RawMessage(`{"type":"object","properties":{` +
 		`"machines":{"type":"array","title":` + jsonString(ct("machines_title")) + `,"description":` + jsonString(ct("machines_description")) +
-		`,"items":{"type":"string","format":"machine","x-os":["darwin"]},"uniqueItems":true},` +
+		`,"items":{"type":"string","format":"machine","x-os":["darwin","linux"]},"uniqueItems":true},` +
 		`"confirm":{"type":"boolean","title":` + jsonString(ct("confirm_title")) + `,"description":` + jsonString(ct("confirm_description")) + `,"default":false}}}`)
 }
 
@@ -70,33 +72,71 @@ func egoTranslations() extension.Translations {
 	return out
 }
 
-// browserOf is m's proto.Machine.Browser: nil unless the plugin is on and m is a Mac; else the last status its node
-// gave (every Mac's while the plugin is on), with Enabled when the plugin is on for m.
-func (h *Manager) browserOf(m *Machine) *proto.Browser {
+// browserSupported reports whether the built-in browser plugin may probe m: on macOS (ego lite) and Linux (explicit
+// loopback Chromium CDP), while the extension and computer-use module are on and the node advertises ego.
+func (h *Manager) browserSupported(m *Machine) bool {
 	s := h.machineExtension(egoExtensionID)
 	m.mu.Lock()
-	darwin, last := m.info.OS == "darwin", m.browser
+	goos := m.info.OS
 	m.mu.Unlock()
-	// The ego program moved into the computer-use module (W8-2a): with that module switched off (or trimmed from the
-	// hub build), the hub exposes no browser entry. A full hub can still manage a trimmed node (persona_core_only /
-	// persona_without_computer_use): such a node's node.info lists builtin_programs without ego, so hide the entry too.
-	// An empty list is a legacy node that did not advertise programs and keeps the old call-based path.
-	if !s.On || !darwin || !h.programModuleOn(egoExtensionID) || !h.nodeAdvertisesBuiltin(m, egoExtensionID) {
+	return s.On && (goos == "darwin" || goos == "linux") &&
+		h.programModuleOn(egoExtensionID) && h.nodeAdvertisesBuiltin(m, egoExtensionID)
+}
+
+// browserOf is m's proto.Machine.Browser:
+//   - nil unless the plugin is on and m is a Mac or an explicitly configured Linux CDP computer;
+//   - on Linux, unconfigured nodes stay hidden (returning nil) so no client ever shows a macOS "Install ego lite" prompt;
+//   - on Linux with desktop VNC up, ScreenPath points to the hub's existing "/screen/<mid>" takeover route.
+func (h *Manager) browserOf(m *Machine) *proto.Browser {
+	if !h.browserSupported(m) {
+		return nil
+	}
+	s := h.machineExtension(egoExtensionID)
+	m.mu.Lock()
+	goos, last := m.info.OS, m.browser
+	m.mu.Unlock()
+	enabled := slices.Contains(s.Machines, m.cfg.ID)
+	if goos == "linux" && !enabled && (last == nil || last.Backend != CDPBrowserBackend) {
 		return nil
 	}
 	b := proto.Browser{}
 	if last != nil {
 		b = *last
 	}
-	b.Enabled = slices.Contains(s.Machines, m.cfg.ID)
+	b.ScreenPath = ""
+	b.Enabled = enabled
+	if goos == "linux" {
+		if last == nil || last.Backend != CDPBrowserBackend {
+			// Pre-probe or unconfigured enabled Linux machine: keep Installed+SetUp true so no client renders a
+			// macOS "Install ego lite" prompt.
+			b = proto.Browser{
+				Enabled:   enabled,
+				Backend:   CDPBrowserBackend,
+				Installed: true,
+				SetUp:     true,
+				Analytics: "off",
+				Ready:     false,
+				Note:      i18n.T(i18n.En, "hub-browser.rpc_linux_cdp_unconfigured"),
+			}
+		} else {
+			b.Backend = CDPBrowserBackend
+		}
+		if opensScreen(h.desktopOf(m)) {
+			b.ScreenPath = "/screen/" + url.PathEscape(m.cfg.ID)
+		}
+	} else {
+		// Clamp macOS node status so a node cannot spoof Backend or ScreenPath.
+		b.Backend = ""
+	}
 	return &b
 }
 
-// refreshBrowser asks m's node what it has of ego lite now, while the plugin is on and m is online; the machine list
-// goes out again when that changed.
+// refreshBrowser asks m's node what it has of the browser now, while supported and m is online; the machine list goes
+// out again when that changed. On an unconfigured Linux node, browser.status returns zero immediately and browserOf
+// stays nil.
 func (h *Manager) refreshBrowser(ctx context.Context, m *Machine) *proto.Browser {
-	if b := h.browserOf(m); b == nil || !m.isOnline() {
-		return b
+	if !h.browserSupported(m) || !m.isOnline() {
+		return h.browserOf(m)
 	}
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
@@ -137,10 +177,10 @@ func sameBrowser(a, b proto.Browser) bool {
 	return reflect.DeepEqual(a, b)
 }
 
-// browserChanged: the plugin was turned on or off, or its machines changed: ask the Macs again.
+// browserChanged: the plugin was turned on or off, or its machines changed: ask supported online machines again.
 func (h *Manager) browserChanged(ctx context.Context) {
 	for _, m := range h.machinesNow() {
-		if b := h.browserOf(m); b != nil && m.isOnline() {
+		if h.browserSupported(m) && m.isOnline() {
 			go h.refreshBrowser(ctx, m)
 		}
 	}
@@ -168,14 +208,30 @@ func (h *Manager) putBrowser(w http.ResponseWriter, r *http.Request, m *Machine)
 		return
 	}
 	if h.browserOf(m) == nil {
-		writeErr(w, http.StatusNotFound, i18n.Err("hub-browser.err_off"))
-		return
+		if h.browserSupported(m) {
+			h.refreshBrowser(r.Context(), m)
+		}
+		if h.browserOf(m) == nil {
+			writeErr(w, http.StatusNotFound, i18n.Err("hub-browser.err_off"))
+			return
+		}
 	}
 	if err := h.setExtensionMachine(r.Context(), egoExtensionID, m.cfg.ID, in.Enabled); err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	writeJSON(w, i18n.BrowserStatus(h.requestLang(r), h.refreshBrowser(r.Context(), m)))
+	status := h.refreshBrowser(r.Context(), m)
+	if status == nil {
+		m.mu.Lock()
+		isLinux := m.info.OS == "linux"
+		m.mu.Unlock()
+		fallback := &proto.Browser{Enabled: false}
+		if isLinux {
+			fallback.Backend = CDPBrowserBackend
+		}
+		status = fallback
+	}
+	writeJSON(w, i18n.BrowserStatus(h.requestLang(r), status))
 }
 
 // postBrowserJob: POST /api/v1/machines/{mid}/browser/{install|open|cancel}, the machine page's "Install ego lite", "Open
@@ -188,6 +244,13 @@ func (h *Manager) postBrowserJob(w http.ResponseWriter, r *http.Request, m *Mach
 	}
 	if b := h.browserOf(m); b == nil || !b.Enabled {
 		writeErr(w, http.StatusNotFound, i18n.Err("hub-browser.err_not_enabled"))
+		return
+	}
+	m.mu.Lock()
+	isLinux := m.info.OS == "linux"
+	m.mu.Unlock()
+	if isLinux {
+		writeErr(w, http.StatusConflict, i18n.ErrEnglish("hub-browser.err_linux_cdp_jobs"))
 		return
 	}
 	if !m.isOnline() {
@@ -262,6 +325,9 @@ func (h *Manager) callBrowserTool(ctx context.Context, callerMachine, sessionID,
 		}
 		in["script"], in["screenshot"], in["timeout_ms"] = a.Script, true, a.TimeoutMS
 		if refs := h.scriptSecretRefs(a.Script); len(refs) > 0 { // browser_secrets.go
+			if b := h.browserOf(m); b != nil && b.Backend == CDPBrowserBackend {
+				return proto.TextResult("browser_run: op:// secret fill is only supported on macOS ego lite; on Linux complete sign-in via the machine's VNC screen or synced browser cookies", true)
+			}
 			return h.callBrowserWithSecrets(ctx, m, sessionID, a.Script, in, refs)
 		}
 		first, _, _ := strings.Cut(strings.TrimSpace(a.Script), "\n")
@@ -282,7 +348,41 @@ func (h *Manager) callBrowserTool(ctx context.Context, callerMachine, sessionID,
 	if callErr != nil {
 		return proto.TextResult(callErr.Error(), true)
 	}
+	h.enrichLinuxTakeover(m, &res)
 	return browserResult(&res)
+}
+
+// enrichLinuxTakeover appends the existing hub VNC screen path when a Linux CDP call reports needs_login and the
+// machine already exposes desktop VNC (desktop.go), avoiding any duplicate noVNC proxy.
+func (h *Manager) enrichLinuxTakeover(m *Machine, res *proto.ComputerResult) {
+	if res == nil || len(res.Output) == 0 {
+		return
+	}
+	m.mu.Lock()
+	isLinux := m.info.OS == "linux"
+	m.mu.Unlock()
+	if !isLinux || !opensScreen(h.desktopOf(m)) {
+		return
+	}
+	var obj map[string]any
+	dec := json.NewDecoder(bytes.NewReader(res.Output))
+	dec.UseNumber()
+	if err := dec.Decode(&obj); err != nil || obj == nil {
+		return
+	}
+	needsLogin, _ := obj["needs_login"].(bool)
+	if !needsLogin {
+		return
+	}
+	screenPath := "/screen/" + url.PathEscape(m.cfg.ID)
+	obj["takeover_screen"] = screenPath
+	obj["takeover_hint"] = fmt.Sprintf(
+		"Manual sign-in, 2FA, or CAPTCHA completion is required. Ask the user to open %s (Web) or the Desktop VNC screen for %s in the Persona app to complete login, then continue.",
+		screenPath, m.name(),
+	)
+	if raw, err := json.Marshal(obj); err == nil {
+		res.Output = json.RawMessage(raw)
+	}
 }
 
 func (h *Manager) fetchBrowserDownload(ctx context.Context, callerMachine, sessionID string, args json.RawMessage) proto.ToolResult {

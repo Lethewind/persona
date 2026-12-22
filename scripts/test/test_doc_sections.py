@@ -235,9 +235,9 @@ class DocSectionTests(unittest.TestCase):
     def test_each_quoted_name_belongs_to_the_same_path_and_line(self):
         for joiner in ("", " ", ", ", " / ", " and ", ", and ", "及", "和"):
             with self.subTest(joiner=joiner):
-                text = f'\n[guide](docs/guide.md)「First」{joiner}「Second」, "Third"\nother.md "Last"'
-                self.assertEqual([(2, "docs/guide.md", "First"), (2, "docs/guide.md", "Second"),
-                                  (2, "docs/guide.md", "Third"), (3, "other.md", "Last")],
+                text = f'\n[guide](docs/sample-guide.md)「First」{joiner}「Second」, "Third"\nother.md "Last"'
+                self.assertEqual([(2, "docs/sample-guide.md", "First"), (2, "docs/sample-guide.md", "Second"),
+                                  (2, "docs/sample-guide.md", "Third"), (3, "other.md", "Last")],
                                  list(references(text)))
 
     def test_lookalikes_are_not_section_references(self):

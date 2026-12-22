@@ -130,6 +130,25 @@ class KeptAsIsTests(unittest.TestCase):
         self.assertEqual(r.text(f'<note at="{stamp}">msg_12345678 192.0.2.99 192.0.2.98</note>'),
                          f'<note at="{message["timestamp"]}">{message["id"]} {address} 192.0.2.2</note>')
 
+    def test_remapped_uuid_starting_with_fc_is_not_corrupted_by_prefixed_id_pass(self):
+        r = redact.Redactor()
+        orig = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+        mapped = "11111111-2222-3333-4444-fc0123456789"
+        r.ids[orig] = mapped
+        out = r.obj({"uuid": orig, "message": {"content": f"session {orig} ok"}})
+        self.assertEqual(out["uuid"], mapped)
+        self.assertEqual(out["message"]["content"].split()[1], mapped)
+        self.assertIsNotNone(redact.UUID_RE.fullmatch(out["message"]["content"].split()[1]))
+
+    def test_malformed_rfc3339_timestamps_are_redacted_without_crashing(self):
+        r = redact.Redactor()
+        text = r.text("bad 0000-00-00T00:00:00Z and 2026-02-30T12:00:00Z and 2026-01-01T00:00:00+25:00")
+        self.assertNotIn("2026-02-30", text)
+        self.assertNotIn("+25:00", text)
+        out = r.obj({"timestamp": "2026-02-30T12:00:00Z", "created_at": "0000-00-00T00:00:00Z"})
+        self.assertNotIn("2026-02-30", out["timestamp"])
+        self.assertNotIn("0000-00-00", out["created_at"])
+
 
 class RangeTests(unittest.TestCase):
     def test_utf8_bom_keeps_the_first_selected_line(self):

@@ -440,7 +440,6 @@ describe("Labs discovery window display placement on Web (#35437)", () => {
       workspace_checkpoint_rewind: false,
       agents_highlights: false,
       sidebar_keep_place: null,
-      todo_detail_layout: null,
       verify_drawer: true,
       review_report: false,
       code_projects: false,

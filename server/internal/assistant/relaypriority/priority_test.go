@@ -44,6 +44,26 @@ func TestParseAndRank(t *testing.T) {
 	if IsUrgent("", false) || !IsUrgent(Urgent, false) || !IsUrgent(P0, false) || !IsUrgent("", true) {
 		t.Fatal("IsUrgent mismatch")
 	}
+	for _, tc := range []struct {
+		tool     string
+		priority string
+		want     int
+	}{
+		{"conversation_send", P0, 0},
+		{"conversation_send", " P0 ", 0},
+		{"conversation_send", Urgent, 1},
+		{"conversation_send", "Urgent", 1},
+		{"conversation_send", Normal, 2},
+		{"conversation_send", "", 2},
+		{"conversation_send", "invalid", 2},
+		{"supervise", "", 2},
+		{"supervise", P0, 2},
+		{"task_notice", Urgent, 2},
+	} {
+		if got := QueueTier(tc.tool, tc.priority); got != tc.want {
+			t.Fatalf("QueueTier(%q, %q) = %d, want %d", tc.tool, tc.priority, got, tc.want)
+		}
+	}
 }
 
 func TestValidateRelayMatrix(t *testing.T) {
@@ -65,8 +85,9 @@ func TestValidateRelayMatrix(t *testing.T) {
 			urgentEnabled: false,
 		},
 		{
-			name:          "default off urgent request accepted but produces zero urgent effect",
+			name:          "default off urgent request keeps normal queue behavior",
 			rawPriority:   "urgent",
+			fromMain:      true,
 			urgentEnabled: false,
 			wantNorm:      Urgent,
 			wantUrgent:    false,
@@ -81,6 +102,12 @@ func TestValidateRelayMatrix(t *testing.T) {
 		{
 			name:          "ordinary non-main cannot send p0 without owner quote",
 			rawPriority:   "p0",
+			urgentEnabled: true,
+			wantErr:       ErrInterruptUnauthorized,
+		},
+		{
+			name:          "ordinary non-main cannot send urgent without owner quote",
+			rawPriority:   "urgent",
 			urgentEnabled: true,
 			wantErr:       ErrInterruptUnauthorized,
 		},
@@ -110,7 +137,7 @@ func TestValidateRelayMatrix(t *testing.T) {
 			wantInterject: true,
 		},
 		{
-			name:          "main urgent interrupt falls back to normal when switch is disabled",
+			name:          "main urgent interrupt keeps normal queue behavior when switch is disabled",
 			rawPriority:   "p0",
 			interrupt:     true,
 			fromMain:      true,

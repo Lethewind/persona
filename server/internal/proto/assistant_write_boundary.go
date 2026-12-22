@@ -40,10 +40,27 @@ func (p AssistantWriteBoundary) Validate() error {
 		return fmt.Errorf("mode must be off, confirm or enforce")
 	}
 	for _, root := range p.WritableRoots {
-		if (!filepath.IsAbs(root) && !strings.HasPrefix(root, "~/")) ||
-			root == filepath.VolumeName(root)+string(filepath.Separator) || strings.ContainsAny(root, "\x00\r\n") {
+		if !validWritableRoot(root) {
 			return fmt.Errorf("writable_roots must contain absolute paths or paths under ~/")
 		}
 	}
 	return nil
+}
+
+func validWritableRoot(root string) bool {
+	if strings.ContainsAny(root, "\x00\r\n") {
+		return false
+	}
+	if rest, ok := strings.CutPrefix(root, "~/"); ok {
+		clean := filepath.Clean(rest)
+		return clean != "." && clean != ".." &&
+			!strings.HasPrefix(clean, ".."+string(filepath.Separator)) &&
+			!filepath.IsAbs(clean) && filepath.VolumeName(clean) == "" &&
+			!strings.HasPrefix(clean, "/") && !strings.HasPrefix(clean, string(filepath.Separator))
+	}
+	if !filepath.IsAbs(root) {
+		return false
+	}
+	clean := filepath.Clean(root)
+	return clean != filepath.VolumeName(clean)+string(filepath.Separator)
 }

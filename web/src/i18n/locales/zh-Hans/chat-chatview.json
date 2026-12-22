@@ -101,6 +101,7 @@
   "codex_first_placeholder": "给 Codex 的第一条消息",
   "team": "协同",
   "team_needs_you": "协同：有子 Agent 需要你处理",
+  "terminal_unsupported": "这个会话不支持终端。",
   "terminal_waits_you": "终端需要你处理",
   "more_actions": "更多操作",
   "more_actions_needs_you": "更多操作：另一个会话需要你处理",

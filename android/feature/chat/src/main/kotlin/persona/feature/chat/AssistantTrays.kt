@@ -3,6 +3,7 @@ package persona.feature.chat
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -85,6 +86,7 @@ import persona.core.domain.tasks.assistantEntries
 import persona.core.domain.tasks.finishedSummary
 import persona.core.domain.tasks.showsJustFinished
 import persona.core.domain.tasks.triage
+import persona.core.domain.tasks.triageStatus
 import persona.core.domain.tasks.withTrayRunning
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -359,6 +361,87 @@ internal fun AssistantTrays(host: AssistantTaskHost, state: AssistantTrayState,
     val context = LocalContext.current
     val resources = LocalResources.current
     val feedback = LocalAppFeedback.current
+    val rolesOn = host.collaborationRolesEnabled
+    var pipelineOpen by remember(host.conversation) { mutableStateOf(false) }
+    var pipelineSelectedId by remember(host.conversation) { mutableStateOf<String?>(null) }
+    val pipelineLingerDeadlines = remember(host.conversation) { mutableStateMapOf<String, Long>() }
+    val pipelineLingerIds = pipelineLingerDeadlines.keys.toSet()
+    val pipelineSeenActive = remember(host.conversation) { mutableSetOf<String>() }
+    val pipelinePrevStages = remember(host.conversation) { mutableMapOf<String, Pair<Int, persona.core.contracts.generated.RolePipelineStageKind>>() }
+    var pipelineHandoffFlash by remember(host.conversation) { mutableStateOf<String?>(null) }
+    val pipelineManager = host.manager?.takeIf(String::isNotBlank)
+    val pipelineItems = remember(rolesOn, todos, bySession, host.conversation, everyTodo, pipelineManager, pipelineLingerIds) {
+        if (!rolesOn) emptyList()
+        else MainPipelineDockLogic.visiblePipelines(
+            todos = todos,
+            conversation = host.conversation,
+            isMain = everyTodo,
+            manager = pipelineManager,
+            lingerIds = pipelineLingerIds,
+            statusOf = { todo -> todo.triageStatus({ bySession[it] }) },
+        )
+    }
+    val pipelineActiveCount = remember(rolesOn, todos, host.conversation, everyTodo, pipelineManager) {
+        if (!rolesOn) 0
+        else MainPipelineDockLogic.activeCount(todos, host.conversation, everyTodo, pipelineManager)
+    }
+    val scopedPipelineTodos = remember(rolesOn, todos, host.conversation, everyTodo, pipelineManager) {
+        if (!rolesOn) emptyList()
+        else todos.filter { MainPipelineDockLogic.belongsToConversation(it, host.conversation, everyTodo, pipelineManager) }
+    }
+    val pipelineTrackKey = scopedPipelineTodos.joinToString("|") {
+        "${it.id}:${it.rolePipeline?.state?.raw}:${it.rolePipeline?.current}"
+    }
+    LaunchedEffect(rolesOn, host.conversation, pipelineTrackKey) {
+        if (!rolesOn) return@LaunchedEffect
+        val now = System.currentTimeMillis()
+        var flashText: String? = null
+        for (todo in scopedPipelineTodos) {
+            val rp = todo.rolePipeline ?: continue
+            if (MainPipelineDockLogic.isActiveState(rp.state)) {
+                pipelineSeenActive.add(todo.id)
+                val kind = MainPipelineDockLogic.currentStage(rp)?.kind ?: persona.core.contracts.generated.RolePipelineStageKind.Unknown("")
+                val prev = pipelinePrevStages[todo.id]
+                if (prev != null && prev.first != rp.current) {
+                    val fromWord = resources.getString(MainPipelineDockLogic.stageKindRes(prev.second))
+                    val toWord = resources.getString(MainPipelineDockLogic.stageKindRes(kind))
+                    flashText = resources.getString(R.string.chat_pipeline_dock_handoff, fromWord, toWord)
+                }
+                pipelinePrevStages[todo.id] = rp.current to kind
+            } else if (rp.state == persona.core.contracts.generated.RolePipelineState.Completed &&
+                pipelineSeenActive.remove(todo.id) &&
+                todo.id !in pipelineLingerDeadlines
+            ) {
+                pipelineLingerDeadlines[todo.id] = now + 3_000L
+            }
+        }
+        if (flashText != null) {
+            pipelineHandoffFlash = flashText
+        }
+    }
+    LaunchedEffect(pipelineHandoffFlash) {
+        if (pipelineHandoffFlash == null) return@LaunchedEffect
+        delay(1_500)
+        pipelineHandoffFlash = null
+    }
+    LaunchedEffect(pipelineLingerDeadlines.toMap()) {
+        if (pipelineLingerDeadlines.isEmpty()) return@LaunchedEffect
+        val earliest = pipelineLingerDeadlines.values.minOrNull() ?: return@LaunchedEffect
+        val waitMs = (earliest - System.currentTimeMillis()).coerceAtLeast(0L)
+        if (waitMs > 0L) delay(waitMs)
+        val now = System.currentTimeMillis()
+        val expired = pipelineLingerDeadlines.entries.filter { it.value <= now }.map { it.key }
+        for (id in expired) pipelineLingerDeadlines.remove(id)
+    }
+    LaunchedEffect(pipelineItems.isEmpty()) {
+        if (pipelineItems.isEmpty()) {
+            pipelineOpen = false
+            pipelineSelectedId = null
+        }
+    }
+    LaunchedEffect(state.expanded) {
+        if (state.expanded != null) pipelineOpen = false
+    }
     val finishedStore = remember(context) { FinishedClearedStore(context) }
     var finishedRevision by remember(finishedStore) { mutableIntStateOf(0) }
     DisposableEffect(finishedStore) {
@@ -447,7 +530,9 @@ internal fun AssistantTrays(host: AssistantTaskHost, state: AssistantTrayState,
     NeedsYouAutoOpenEffect(everyTodo, state, needsCount)
     // the tray closes once its last thing is handled; tapped while empty it still opens "All caught up"
     LaunchedEffect(needsCount) { if (needsCount == 0 && state.expanded == AssistantTray.NeedsYou) state.expanded = null }
-    BackHandler(state.expanded != null) { state.expanded = null }
+    BackHandler(state.expanded != null || pipelineOpen) {
+        if (pipelineOpen) pipelineOpen = false else state.expanded = null
+    }
     // Entry pills keep 48dp touch targets through Compose clickable without inflating layout height, so keep compact
     // token margins around the bar. Measure the entry bar (and optional under-slot) first so an expanded tray card
     // only takes the remaining room and never squeezes the entry bar or pushes the composer below out of view when
@@ -496,6 +581,9 @@ internal fun AssistantTrays(host: AssistantTaskHost, state: AssistantTrayState,
                         TrayPanelHeader(
                             title = stringResource(tray.label),
                             countText = pluralStringResource(R.plurals.chat_tray_items, count, count),
+                            badgeText = if (tray == AssistantTray.Running && pipelineActiveCount > 0) {
+                                stringResource(R.string.chat_pipeline_pulse, pipelineActiveCount)
+                            } else null,
                             onClose = { state.expanded = null },
                             action = trayPanelAction(
                                 tray = tray,
@@ -696,6 +784,26 @@ internal fun AssistantTrays(host: AssistantTaskHost, state: AssistantTrayState,
                 AcceptVerificationsFeedbackStrip(banner, onDismiss = acceptVerificationsUi::clearFeedback)
             }
         }
+        if (pipelineOpen && state.expanded == null && pipelineItems.isNotEmpty()) {
+            Box(Modifier.layoutId(AssistantTrayCardSlot).fillMaxWidth()) {
+                MainPipelineDockCard(
+                    items = pipelineItems,
+                    selectedId = pipelineSelectedId,
+                    onSelect = { pipelineSelectedId = it },
+                    onOpenTask = { todo ->
+                        pipelineOpen = false
+                        pipelineSelectedId = null
+                        openTask(host, todo)
+                    },
+                    onSwapRole = { todo, role ->
+                        host.tasks.hotSwapRolePipeline(todo, role) { error ->
+                            feedback?.failure(error)
+                        }
+                    },
+                    onCollapse = { pipelineOpen = false },
+                )
+            }
+        }
         AssistantTrayEntries(
             state = state,
             showHeldEntry = showHeldEntry,
@@ -704,7 +812,25 @@ internal fun AssistantTrays(host: AssistantTaskHost, state: AssistantTrayState,
             parkedCount = entries.parkedCount,
             finishedCount = entries.finished.size,
             heldCount = heldGroups.total,
-            leading = leading,
+            leading = {
+                leading?.invoke()
+                if (rolesOn && pipelineItems.isNotEmpty()) {
+                    MainPipelineDockCapsule(
+                        items = pipelineItems,
+                        expanded = pipelineOpen,
+                        handoffFlash = pipelineHandoffFlash,
+                        onToggle = {
+                            if (pipelineOpen) {
+                                pipelineOpen = false
+                            } else {
+                                state.expanded = null
+                                pipelineOpen = true
+                                if (pipelineItems.size == 1) pipelineSelectedId = pipelineItems.first().todo.id
+                            }
+                        },
+                    )
+                }
+            },
         )
         under?.invoke()
     }
@@ -761,6 +887,8 @@ private fun androidx.compose.foundation.lazy.LazyListScope.runningTrayItems(
                         supervisorReview = entry.supervisorReview,
                         supervisorHandling = entry.supervisorHandling,
                         undispatched = entry.todo.isUndispatchedRunningTodo(entry.status) && !hasActiveSubtask,
+                        showPipelineRail = host.collaborationRolesEnabled,
+                        pipelineStopped = entry.todo.rolePipeline?.let { MainPipelineDockLogic.stoppedState(it.state, entry.status) },
                         rowSteps = rowSteps,
                         expanded = entry.todo.id in runningTrayState.expandedIds,
                         onToggleExpand = { runningTrayState.toggleRow(entry.todo.id) },
@@ -812,6 +940,8 @@ private fun androidx.compose.foundation.lazy.LazyListScope.runningTrayItems(
                 supervisorHandling = false,
                 queued = true,
                 waitingOnTitles = queuedTask.waitingOnTitles,
+                showPipelineRail = host.collaborationRolesEnabled,
+                pipelineStopped = entry.todo.rolePipeline?.let { MainPipelineDockLogic.stoppedState(it.state, entry.status) },
                 rowSteps = queuedSteps,
                 expanded = entry.todo.id in runningTrayState.expandedIds,
                 onToggleExpand = if (queuedSteps != null) ({ runningTrayState.toggleRow(entry.todo.id) }) else null,
@@ -1193,6 +1323,7 @@ private fun TrayPanelHeader(
     title: String,
     countText: String,
     onClose: () -> Unit,
+    badgeText: String? = null,
     action: (@Composable RowScope.() -> Unit)? = null,
 ) {
     val palette = PersonaTheme.palette
@@ -1210,6 +1341,19 @@ private fun TrayPanelHeader(
                 horizontalArrangement = Arrangement.spacedBy(Tokens.Space.sm),
             ) {
                 TrayPanelHeaderTitle(title, countText)
+                if (!badgeText.isNullOrBlank()) {
+                    Text(
+                        text = badgeText,
+                        style = PersonaTheme.type.micro,
+                        color = palette.accent,
+                        maxLines = 1,
+                        modifier = Modifier
+                            .testTag("assistant-tray-pipeline-pulse")
+                            .clip(CircleShape)
+                            .background(palette.accentSoft)
+                            .padding(horizontal = Tokens.Space.xs, vertical = Tokens.Space.xxs),
+                    )
+                }
             }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -1418,6 +1562,8 @@ private fun TrayProgressRow(
     queued: Boolean = false,
     waitingOnTitles: List<String> = emptyList(),
     undispatched: Boolean = false,
+    showPipelineRail: Boolean = false,
+    pipelineStopped: RolePipelineStop? = null,
     rowSteps: RowSteps? = null,
     expanded: Boolean = false,
     onToggleExpand: (() -> Unit)? = null,
@@ -1561,6 +1707,10 @@ private fun TrayProgressRow(
                     )
                 } else {
                     TrayBackgroundSubtitle(work, subtitleLine)
+                }
+                val rowPipeline = row.todo?.rolePipeline?.takeIf { showPipelineRail }
+                if (rowPipeline != null) {
+                    RolePipelineMiniRail(rowPipeline, pipelineStopped)
                 }
                 row.pr?.let { reference ->
                     val number = trayPullRequestNumber(reference)

@@ -28,7 +28,7 @@ type dispatchInput struct {
 var compactFields = map[string][]string{
 	DispatchTool:        {"title", "prompt", "todo_id", "machine", "cwd", "tier", "role_pipeline", "readonly", "workspace", "done_when", "goal", "user_requested"},
 	"agent_send":        {"machine", "session_id", "text", "effort", "resume", "resume_why", "attachments"},
-	"schedule_followup": {"at", "prompt", "title", "wake_on", "push", "user_requested"},
+	"schedule_followup": {"at", "prompt", "title", "wake_on", "push", "delivery", "user_requested"},
 }
 
 // ValidateCompactCall rejects parameters offered only through the advanced tool. Servers that advertised the

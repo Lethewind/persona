@@ -274,6 +274,19 @@ func (sw *sweep) holdState() {
 			owner = ownerAgainst(s.snapshot(), h, now) // only bookings in sight (snapshot), as handOvers sees them
 		}
 		switch {
+		case h.Booking != "" && bk != nil && h.Inst.Event != "" && bk.skipped(h.Inst.Event):
+			// Occurrence skipped while its hand-over was pending: never ask Join again; stop any
+			// lingering wait at the provider and release the hold once it lets go (a meeting the
+			// assistant already joined stays in progress).
+			switch s.stopHeld(sw.ctx, *h) {
+			case meetingwire.HoldNone:
+				sw.wrote(s.letHoldGo(sw.ctx, *h))
+			case meetingwire.HoldInMeeting:
+				sw.wrote(s.setHold(sw.ctx, h.Key, holdJoined))
+			default:
+				sw.blocked = true
+			}
+			return
 		case h.Booking != "" && bk != nil && !h.Inst.until().After(now):
 			// Its meeting ended before the provider answered: given up now, never held past it waiting for the next
 			// try (the meeting after it is not kept waiting), unless the provider says the assistant is in it after all.
@@ -502,8 +515,8 @@ func (s *Service) settle(ctx context.Context, key string, provider meetingwire.M
 		case j.State == meetingwire.MeetingJoinStateWaiting:
 			h.State, h.GiveUp, h.Tries, h.RetryAt = holdWaiting, j.GiveUpAt, 0, time.Time{}
 			adopt(h, j)
-			if h.Booking != "" && b == nil {
-				next.addStop(h.Provider, h.Account, h.Join, h.givesUp(), now) // cancelled while the provider was asked
+			if h.Booking != "" && (b == nil || h.Inst.Event != "" && b.skipped(h.Inst.Event)) {
+				next.addStop(h.Provider, h.Account, h.Join, h.givesUp(), now) // cancelled or skipped while the provider was asked
 			}
 		default:
 			end() // failed or cancelled at once

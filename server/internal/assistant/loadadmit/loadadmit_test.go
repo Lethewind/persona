@@ -367,6 +367,94 @@ func TestRepoPathMapping(t *testing.T) {
 	}
 }
 
+func TestNormalizeRemotePortsAndAtInPath(t *testing.T) {
+	cases := []struct {
+		raw  string
+		want string
+	}{
+		{"ssh://git@" + "github.com:22/example/app.git", "github.com/example/app"},
+		{"https://github.com:443/example/app.git", "github.com/example/app"},
+		{"http://github.com:80/example/app.git", "github.com/example/app"},
+		{"https://git.example.test:8443/example/app.git", "git.example.test:8443/example/app"},
+		{"ssh://git@" + "git.example.test:2222/example/app.git", "git.example.test:2222/example/app"},
+		{"ssh://git@" + "[2001:db8::1]:22/example/app.git", "[2001:db8::1]/example/app"},
+		{"ssh://git@" + "[2001:db8::1]:2222/example/app.git", "[2001:db8::1]:2222/example/app"},
+		{"https://github.com/org/@team/repo.git", "github.com/org/@team/repo"},
+		{"https://user:p@ss@" + "github.com/org/@team/repo.git", "github.com/org/@team/repo"},
+		{"github.com/org/@team/repo.git", "github.com/org/@team/repo"},
+		{"git@" + "github.com:org/@team/repo.git", "github.com/org/@team/repo"},
+		{"git@" + "github.com:@team/repo.git", "github.com/@team/repo"},
+		{"github.com:@team/repo.git", "github.com/@team/repo"},
+		{"git@" + "[2001:db8::1]:@team/repo.git", "[2001:db8::1]/@team/repo"},
+		{"[2001:db8::1]:@team/repo.git", "[2001:db8::1]/@team/repo"},
+		{"org/@team/repo", "org/@team/repo"},
+	}
+	for _, tc := range cases {
+		got := NormalizeRemote(tc.raw)
+		if got != tc.want {
+			t.Errorf("NormalizeRemote(%q) = %q, want %q", tc.raw, got, tc.want)
+		}
+		if again := NormalizeRemote(got); again != got {
+			t.Errorf("NormalizeRemote(%q) not idempotent: %q -> %q", tc.raw, got, again)
+		}
+	}
+	paths := RepoPaths{
+		"https://github.com/example/app.git":            {"gpu-box": "/srv/repos/app"},
+		"https://git.example.test:8443/example/app.git": {"gpu-box": "/srv/repos/port-app"},
+		"https://github.com/org/@team/repo.git":         {"gpu-box": "/srv/repos/at-app"},
+	}
+	if got, ok := RepoPath(paths, "ssh://git@"+"github.com:22/example/app.git", "gpu-box"); !ok || got != "/srv/repos/app" {
+		t.Fatalf("ssh default-port remote RepoPath = %q,%v, want /srv/repos/app", got, ok)
+	}
+	if got, ok := RepoPath(paths, "ssh://git@"+"git.example.test:8443/example/app.git", "gpu-box"); !ok || got != "/srv/repos/port-app" {
+		t.Fatalf("explicit-port remote RepoPath = %q,%v, want /srv/repos/port-app", got, ok)
+	}
+	if got, ok := RepoPath(paths, "org/@team/repo", "gpu-box"); !ok || got != "/srv/repos/at-app" {
+		t.Fatalf("path-only @ remote RepoPath = %q,%v, want /srv/repos/at-app", got, ok)
+	}
+}
+
+func TestNormalizeRemoteCanonicalAccountPortAndNumericSCPPath(t *testing.T) {
+	const principal = "account-0123456789abcdef0123456789abcdef"
+	cases := []struct {
+		raw  string
+		want string
+	}{
+		// CanonicalGitOrigin output for custom SSH account on a non-default port preserves the port.
+		{principal + "@" + "git.example.test:2222/org/repo", "git.example.test:2222/org/repo"},
+		{principal + "@" + "[2001:db8::1]:2222/org/repo", "[2001:db8::1]:2222/org/repo"},
+		{principal + "@" + "git.example.test/org/repo", "git.example.test/org/repo"},
+		// Ordinary SCP remotes with numeric first path segment rewrite ':' to '/'.
+		{"git@" + "git.example.test:2222/org/repo.git", "git.example.test/2222/org/repo"},
+		{"alice@" + "git.example.test:2222/org/repo.git", "git.example.test/2222/org/repo"},
+		{"git@" + "[2001:db8::1]:2222/org/repo.git", "[2001:db8::1]/2222/org/repo"},
+		// Numeric segments outside valid TCP port range (leading zero or >65535) are paths, not ports.
+		{"git.example.test:0022/org/repo.git", "git.example.test/0022/org/repo"},
+		{"git.example.test:99999/org/repo.git", "git.example.test/99999/org/repo"},
+		{"[2001:db8::1]:99999/org/repo.git", "[2001:db8::1]/99999/org/repo"},
+	}
+	for _, tc := range cases {
+		got := NormalizeRemote(tc.raw)
+		if got != tc.want {
+			t.Errorf("NormalizeRemote(%q) = %q, want %q", tc.raw, got, tc.want)
+		}
+		if again := NormalizeRemote(got); again != got {
+			t.Errorf("NormalizeRemote(%q) not idempotent: %q -> %q", tc.raw, got, again)
+		}
+	}
+
+	paths := RepoPaths{
+		"https://git.example.test:2222/org/repo.git": {"gpu-box": "/srv/repos/custom-port"},
+		"https://[2001:db8::1]:2222/org/repo.git":    {"gpu-box": "/srv/repos/ipv6-port"},
+	}
+	if got, ok := RepoPath(paths, principal+"@"+"git.example.test:2222/org/repo", "gpu-box"); !ok || got != "/srv/repos/custom-port" {
+		t.Fatalf("RepoPath canonical account host:port = %q,%v, want /srv/repos/custom-port", got, ok)
+	}
+	if got, ok := RepoPath(paths, principal+"@"+"[2001:db8::1]:2222/org/repo", "gpu-box"); !ok || got != "/srv/repos/ipv6-port" {
+		t.Fatalf("RepoPath canonical account ipv6:port = %q,%v, want /srv/repos/ipv6-port", got, ok)
+	}
+}
+
 func TestLoadHistoryRejectsOutOfOrderSamples(t *testing.T) {
 	var history LoadHistory
 	history.Observe("box", 100, 1)

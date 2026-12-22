@@ -33,6 +33,7 @@ import (
 	"github.com/nwverse/persona/server/internal/extension/host"
 	"github.com/nwverse/persona/server/internal/extmgr/guestdm"
 	"github.com/nwverse/persona/server/internal/extmgr/mailhost"
+	"github.com/nwverse/persona/server/internal/extmgr/storage"
 	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/githubwire"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -179,6 +180,10 @@ type hubExtension struct {
 	// proxyTransport is proxy's: closeIdle closes its idle connections.
 	proxyTransport *http.Transport
 
+	// recordingCaptureToken is the current run's shared credential injected only into trusted declared recording API
+	// requests after the caller's Authorization header has been removed. Generic page traffic never receives it.
+	recordingCaptureToken atomic.Pointer[string]
+
 	pending bool         // made before the plugins start (newExtensions): startExtensions runs it
 	proc    *host.Proc   // nil while it does not run (disabled, needs setup, incompatible, nothing to run)
 	conns   []*proc.Conn // its connectors
@@ -219,6 +224,7 @@ func (p *hubExtension) stop() {
 		}
 	}
 	p.closeIdle()
+	p.recordingCaptureToken.Store(nil)
 }
 
 type runtimeApplyLock struct {
@@ -255,7 +261,8 @@ type extensions struct {
 	switchMu sync.Mutex
 	// packageMu serializes package changes with automatic rollback and data restoration.
 	// Registry callbacks may take a runtime lock, but must not acquire packageMu.
-	packageMu sync.Mutex
+	packageMu   sync.Mutex
+	storageGate storage.PerPluginGate
 
 	h            *Manager
 	ctx          context.Context
@@ -1090,6 +1097,11 @@ func (ps *extensions) reconcileRuntime(ctx context.Context, id string, rollbackF
 	return ps.applyRuntime(ctx, id, rollbackFrom)
 }
 
+// recordingRuntimeEnabled applies the temporary C5b writer seal even when the stored row says enabled.
+func recordingRuntimeEnabled(id string, storedEnabled bool) bool {
+	return storedEnabled && id != recordingExtensionID
+}
+
 func (ps *extensions) applyRuntime(ctx context.Context, id string, rollbackFrom *extension.Extension) (*extension.Extension, *hubExtension) {
 	ctx = ps.runtimeContext(ctx)
 	var restore *pendingBackup
@@ -1117,6 +1129,7 @@ func (ps *extensions) applyRuntime(ctx context.Context, id string, rollbackFrom 
 		ps.h.extTokens.revoke(id, why)
 		ps.h.revokeTranscriptionBridge(id)
 		ps.h.revokeAudioBridge(id)
+		ps.h.revokeSessionBridge(id)
 	}
 	ps.forgetEgress(id) // the same for its proxy credential (extension_sandbox.go)
 	if ps.h != nil {
@@ -1136,6 +1149,7 @@ func (ps *extensions) applyRuntime(ctx context.Context, id string, rollbackFrom 
 		ps.h.extTokens.revoke(id, why)
 		ps.h.revokeTranscriptionBridge(id)
 		ps.h.revokeAudioBridge(id)
+		ps.h.revokeSessionBridge(id)
 	}
 	if restore != nil {
 		// The restore runs before the old program is constructed or started;
@@ -1153,6 +1167,9 @@ func (ps *extensions) applyRuntime(ctx context.Context, id string, rollbackFrom 
 		}
 		return nil, nil
 	}
+	// Defense in depth for an enabled recording row or a registry restored before KeepOff: C5b supplies host
+	// transports but does not cut recording traffic over to the candidate. Other extensions keep their stored state.
+	p.Record.Enabled = recordingRuntimeEnabled(id, p.Record.Enabled)
 	hp := &hubExtension{id: id, kind: p.Manifest.Kind(), stats: ps.stats.of(id), recordUpdatedAt: p.Record.UpdatedAt, settingsEpoch: &epoch}
 	hp.webBundleActions.most = 8
 	hp.webBundleActions.window = webBundleActionWindow
@@ -1208,6 +1225,10 @@ func (ps *extensions) applyRuntime(ctx context.Context, id string, rollbackFrom 
 			ps.h.bindTranscriptionBridge(id, &spec)
 			// Wave C2b: the same per-run grant pattern for the in-place audio range binary stream.
 			ps.h.bindAudioBridge(id, &spec)
+			// Wave C4a-1: meeting-session commands and reads reach the one resident Core book.
+			ps.h.bindSessionBridge(id, &spec)
+			// The declared recording API authenticates itself to the child with this run-scoped capture token.
+			ps.h.bindRecordingCaptureToken(hp, id, &spec)
 		}
 		if ps.h != nil {
 			name := func(l i18n.Lang) string { return p.L10n.Name(l, p.Full.Name) }
@@ -1321,6 +1342,11 @@ func (hp *hubExtension) setProxy(id string) {
 			q.Del("token")
 			r.Out.URL.RawQuery = q.Encode()
 			r.Out.Header.Del("Authorization")
+			if id == recordingExtensionID && trustedRecordingProxyRequest(r.In) {
+				if token := hp.recordingCaptureToken.Load(); token != nil && *token != "" {
+					r.Out.Header.Set("Authorization", "Bearer "+*token)
+				}
+			}
 			r.Out.Host = "plugin"
 		},
 		Transport:     hp.proxyTransport,
@@ -1551,7 +1577,7 @@ func (ps *extensions) specOf(ctx context.Context, p *extension.Extension, hp *hu
 			}
 			s.Args = rt.Args
 		}
-		s.Dir = p.Dir
+		s.Dir, s.Resources = p.Dir, rt.Resources
 		s.CleanEnv = id == imessageExtensionID || p.Record.UsesPublicRuntime() || p.Record.Source == extension.SourceDev // not the hub's own credentials
 		dataDir := ps.reg.DataDir(id)
 		if err := os.MkdirAll(dataDir, 0o700); err != nil {

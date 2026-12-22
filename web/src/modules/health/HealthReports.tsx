@@ -14,8 +14,9 @@ import { reportsPath, type HealthReport } from "./reports";
 
 /** `mid`: the health space's machine as the space's own list names it, where uploads go; never the machine of the
  *  assistant the Persona page shows, since the space stays the default manager's (docs/assistant/managers.md "Clients").
- *  `unavailable`: why that list, and so the machine, could not be read. */
-export function HealthReports({ mid, unavailable = "", version }: { mid?: string; unavailable?: string; version: number }) {
+ *  `unavailable`: why that list, and so the machine, could not be read. `quiet` (the home, #36574): drawn only once there
+ *  is a report or its own read failed; the list's failure is the chats' to show, and none yet is no card. */
+export function HealthReports({ mid, unavailable = "", version, quiet }: { mid?: string; unavailable?: string; version: number; quiet?: boolean }) {
   const [list, setList] = useState<HealthReport[] | null>(null);
   const [failure, setFailure] = useState("");
   const error = failure || (mid ? "" : unavailable);
@@ -47,6 +48,7 @@ export function HealthReports({ mid, unavailable = "", version }: { mid?: string
   // added or deleted from another device meanwhile
   useEffect(() => onHubEvent("hello", () => void load()), [load]);
 
+  if (quiet && !failure && !list?.length) return null;
   return (
     <section className="mt-7" data-testid="health-reports">
       <SectionTitle right={list && list.length > 0 ? <span className="text-[11.5px] text-ink-3 tabular-nums">{t("health.reports_count", { count: list.length })}</span> : undefined}>{t("health.reports")}</SectionTitle>

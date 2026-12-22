@@ -16,5 +16,7 @@
   "up": "Up one level",
   "location": "Location",
   "resize_label": "Resize file tree",
-  "resize_title": "Drag or use arrow keys to resize; double-click or Enter to reset"
+  "resize_title": "Drag or use arrow keys to resize; double-click or Enter to reset",
+  "touched_only": "Only files touched in this session",
+  "touched_none": "No files touched in this session"
 }

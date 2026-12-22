@@ -36,13 +36,23 @@ import { timeMs, timeNs } from "./times";
 import { agentKey, NO_PINS, pinsOf, type AgentPins } from "./pins";
 import { holdNotedSeen, recordMarkedSeen, releaseOpenSeen, releaseSeen, resetSeenVisit } from "./seen-rows";
 import type { TodoBoardProjection, TodoBoardRead, TodoClosedCursor, TodoReadMetadata, TodoWriteDelta } from "./todo-board-wire";
-import { isBlockingBackground, type AssistantInfo, type Interaction, type Item, type Machine, type MeshHub, type Session } from "./types";
+import { isBlockingBackground, type AssistantInfo, type ConversationPin, type Interaction, type Item, type Machine, type MeshHub, type Session } from "./types";
 import type { Resolution } from "./answered";
 import type { DelegatedAnswer, Reanswer } from "./delegate";
 import { answersIn } from "./delegate-reads";
 import { nextLaunchExpiry, registerLaunchRowObserver, settledLaunches } from "./launch-handoff";
 import type { AgentLaunch } from "./new-agent";
 import { isClosedForHistory, isSpacesSupported, makeSessionLookup, TODO_LIST_CLOSED_LIMIT, type SessionLookup, type Todo } from "./todos";
+import {
+  mergeDomainTodoRows,
+  moduleFeatureEnabled,
+  personalItemToTodo,
+  taskDomainBackboneEnabled,
+  taskSummaryToTodo,
+  PERSONAL_TODOS_MODULE_FEATURE,
+  TASK_WORKSPACE_MODULE_FEATURE,
+} from "./todo-domain-wire";
+import { isPreHandlerRouteAbsent } from "./task-twin";
 import { HANDOFF_TODO_LEGACY_GRACE_MS } from "./handoff-todo-sync";
 import { releaseAttachments } from "./attachment-reads";
 import { dropElicitationDraft } from "./elicitation-drafts";
@@ -921,7 +931,7 @@ const hubListeners = new Map<string, Set<HubListener>>();
 // Private UI trees retain their original JSON for strict numeric/schema validation.
 const privateStreamListeners = new Set<(raw: string) => void>();
 const uiPlacementListeners = new Set<HubListener>();
-const socketListeners = new Set<(connected: boolean) => void>();
+const socketListeners = new Set<(connected: boolean, code?: number) => void>();
 export function onPrivateUIStream(listener: (raw: string) => void) {
   privateStreamListeners.add(listener);
   return () => { privateStreamListeners.delete(listener); };
@@ -931,14 +941,15 @@ export function onUIPlacementMessage(listener: HubListener) {
   uiPlacementListeners.add(listener);
   return () => { uiPlacementListeners.delete(listener); };
 }
-export function onAppSocket(listener: (connected: boolean) => void) {
+/** Called at each hello (true) and when the socket goes down (false, with its close event's code when it closed). */
+export function onAppSocket(listener: (connected: boolean, code?: number) => void) {
   socketListeners.add(listener);
   return () => { socketListeners.delete(listener); };
 }
 let receiptOwner: string | undefined;
-function socketChanged(connected: boolean) {
+function socketChanged(connected: boolean, code?: number) {
   if (!connected) { authenticatedSocket = null; receiptOwner = undefined; }
-  socketListeners.forEach((listener) => listener(connected));
+  socketListeners.forEach((listener) => listener(connected, code));
 }
 /** A WebSocket open event or cached features cannot substitute for this connection's authenticated hello. */
 export function appSocketReady() { return authenticatedSocket !== null && authenticatedSocket === ws && socketToken === getToken() && isOpen(); }
@@ -1141,7 +1152,7 @@ export function connect() {
     const wasLive = authenticatedSocket === sock;
     ws = null;
     setCompatibilityFeatures([]);
-    socketChanged(false);
+    socketChanged(false, ev.code);
     if (ev.code === 1008 && isCompatCode(ev.reason)) {
       noteClientCompatRefusal(ev.reason);
       return;
@@ -2298,9 +2309,19 @@ type TodosListAnswer = TodoBoardRead & TodoReadMetadata & { todos: Todo[]; todo_
 let todoBoardReads: typeof import("../features/tasks/board-reads") | undefined;
 let keptTodos: { owner: string; etag: string; revision: string } | null = null;
 
-async function readTodos(dedupe = false) {
-  const owner = credentialOwner();
-  const kept = keptTodos?.owner === owner ? keptTodos : null;
+/** The normalized result every backbone reader returns; applyTodos consumes exactly this shape. */
+interface TodosRead {
+  answer: TodosListAnswer;
+  owner: string;
+  etag: string;
+  revision: string;
+  writeSeq: number;
+  notModified: boolean;
+  boardReady: boolean;
+}
+
+/** The legacy merged `/todos` backbone read, unchanged for N-1 hubs and as the single strict fallback. */
+async function readTodosLegacy(dedupe: boolean, kept: { etag: string } | null, owner: string): Promise<TodosRead> {
   let etag = "", revision = "", writeSeq = 0, notModified = false;
   const answer = await api<TodosListAnswer>("/todos", {
     query: { closed_limit: TODO_LIST_CLOSED_LIMIT, fields: "list" },
@@ -2320,11 +2341,131 @@ async function readTodos(dedupe = false) {
   return { answer, owner, etag, revision, writeSeq, notModified, boardReady };
 }
 
+interface DomainTasksPage {
+  tasks?: Parameters<typeof taskSummaryToTodo>[0][];
+  next_cursor?: string;
+}
+interface DomainPersonalPage {
+  items?: Parameters<typeof personalItemToTodo>[0][];
+}
+
+/**
+ * Strict domain backbone (#34745 / #34278, PR-W1): read the Core task domain, the Personal To-dos module and the
+ * Task Workspace board separately and fold them into the same whole-list answer `applyTodos` consumes.
+ *
+ * Module sources degrade independently: a switched-off/absent module (a non-JSON 404 or any module-route absence)
+ * simply contributes no rows/board. The Core `/tasks` read is the one load-bearing route: when it is provably absent
+ * *before a handler ran* (an N-1 hub), this makes exactly one legacy `/todos` request and returns its full envelope
+ * (board + metadata included). Any handler-level refusal or transport error is rethrown without a replay.
+ */
+async function readTodosByDomains(dedupe: boolean, _kept: { etag: string } | null, owner: string): Promise<TodosRead> {
+  let tasksRevision = "";
+  let tasksEtag = "";
+  // The Core `/tasks` validator lives in its own `tr-task-v1` ETag namespace; a legacy `t1-` tag from the merged
+  // `/todos` route must never be sent to it. Push-driven revision checks carry the current tasks revision instead.
+  const tasksHeaders: Record<string, string> = {};
+
+  const activeTasks: NonNullable<DomainTasksPage["tasks"]> = [];
+  let cursor: string | undefined;
+  // Page the active domain to the whole open list the legacy `/todos` backbone carried (the Core route caps one
+  // page at 200). A safety bound keeps a pathological cursor from looping; the closed window stays bounded below.
+  for (let page = 0; page < 10; page += 1) {
+    let pageBody: DomainTasksPage;
+    try {
+      pageBody = await api<DomainTasksPage>("/tasks", {
+        query: { filter: "active", limit: "200", ...(cursor ? { cursor } : {}) },
+        dedupe: page === 0 ? dedupe : false,
+        headers: tasksHeaders,
+        onResponse: (headers) => {
+          if (page === 0) {
+            tasksEtag = headers?.get("ETag") ?? "";
+            tasksRevision = headers?.get("X-Persona-Tasks-Revision") ?? "";
+          }
+        },
+      });
+    } catch (error) {
+      // Only the first request may trigger the single N-1 legacy fallback; a later page failure keeps the rows read.
+      if (page === 0 && isPreHandlerRouteAbsent(error)) return readTodosLegacy(dedupe, null, owner);
+      if (page === 0) throw error;
+      break;
+    }
+    if (Array.isArray(pageBody.tasks)) activeTasks.push(...pageBody.tasks);
+    cursor = pageBody.next_cursor;
+    if (!cursor) break;
+  }
+
+  // The bounded closed window mirrors legacy `closed_limit=20`; a failure here must not lose the open backbone.
+  let closedTasks: Todo[] = [];
+  try {
+    const closedPage = await api<DomainTasksPage>("/tasks", { query: { filter: "closed", limit: TODO_LIST_CLOSED_LIMIT }, dedupe: false });
+    closedTasks = Array.isArray(closedPage.tasks) ? closedPage.tasks.map(taskSummaryToTodo) : [];
+  } catch {
+    closedTasks = [];
+  }
+
+  const coreRows = [
+    ...activeTasks.map(taskSummaryToTodo),
+    ...closedTasks,
+  ];
+
+  // Personal domain: only when the module is advertised. An absent module degrades to no personal rows.
+  let personalRows: Todo[] = [];
+  if (moduleFeatureEnabled(state.features, PERSONAL_TODOS_MODULE_FEATURE)) {
+    try {
+      const personal = await api<DomainPersonalPage>("/modules/personal-todos/items", { dedupe });
+      personalRows = (Array.isArray(personal.items) ? personal.items : [])
+        // schedule_only items are represented by their delegated Core task row; never double-count them.
+        .filter((item) => item?.schedule_only !== true)
+        .map((item) => personalItemToTodo(item));
+    } catch (error) {
+      if (isPreHandlerRouteAbsent(error)) personalRows = [];
+      else throw error;
+    }
+  }
+
+  // Workspace board projection is the exact TodoBoardProjection shape the legacy list carried.
+  let board: TodoBoardProjection | undefined;
+  if (moduleFeatureEnabled(state.features, TASK_WORKSPACE_MODULE_FEATURE)) {
+    try {
+      board = await api<TodoBoardProjection>("/modules/task-workspace/board", { dedupe });
+    } catch (error) {
+      if (isPreHandlerRouteAbsent(error)) board = undefined;
+      else throw error;
+    }
+  }
+
+  const todos = mergeDomainTodoRows(coreRows, personalRows);
+  const answer: TodosListAnswer = { todos, ...(board ? { board } : {}) };
+  // The lazy board-read chunk still powers scoped per-manager board refresh.
+  const boardReady = !board
+    || !!(todoBoardReads ??= await import("../features/tasks/board-reads").catch(() => undefined));
+  return {
+    answer,
+    owner,
+    etag: tasksEtag,
+    revision: tasksRevision,
+    writeSeq: 0,
+    notModified: false,
+    boardReady,
+  };
+}
+
+async function readTodos(dedupe = false) {
+  const owner = credentialOwner();
+  const kept = keptTodos?.owner === owner ? keptTodos : null;
+  // Capability-gated strict domain cutover: hubs that advertise the Core Task contract (or the kernel profile) read
+  // the split domains; an unadvertised/N-1 hub keeps the merged legacy transport. The domain reader itself performs
+  // the one strict pre-handler fallback when the `/tasks` route is missing despite the advertisement.
+  if (taskDomainBackboneEnabled(state.features, state.assistant?.tasks_kernel)) {
+    return readTodosByDomains(dedupe, kept, owner);
+  }
+  return readTodosLegacy(dedupe, kept, owner);
+}
+
 export function applyScopedTodoBoard(scopedTodoBoard: NonNullable<State["scopedTodoBoard"]>, source: TodoBoardProjection) {
   if (!state.boardsByManager && state.todoBoard === source) publishTodoCache({ scopedTodoBoard });
 }
 
-type TodosRead = Awaited<ReturnType<typeof readTodos>>;
 const todosAsked = numbered("/todos");
 const assistantAsked = numbered("/assistant");
 
@@ -2442,7 +2583,7 @@ async function refreshState(readAssistant: () => Promise<unknown> = refreshAssis
 
 function applyTodos({ answer, owner, etag, revision, writeSeq, notModified, boardReady }: TodosRead) {
   if (notModified) {
-    if (revision && keptTodos?.etag === etag) keptTodos.revision = revision;
+    if (revision && keptTodos && keptTodos.etag === etag) keptTodos.revision = revision;
     set({ todosLoaded: true, todosSupported: true, todosError: null, ...(writeSeq ? { todoWriteSeq: writeSeq } : {}) });
     return;
   }
@@ -2617,12 +2758,21 @@ export function todosPushed() {
     }
     resetPushedTodos = m.reset;
     // Positional hooks keep their property names out of the first-screen chunk; the lazy module names the tuple.
+    // The revision token and endpoint follow the active backbone domain: the strict `/tasks` domain reuses only the
+    // Core snapshot (`X-Persona-Tasks-Revision`), while personal-side changes keep the coarse full-list refresh.
+    const domainBackbone = taskDomainBackboneEnabled(state.features, state.assistant?.tasks_kernel);
     m.push([
-      () => hubHas(state.features, "todo_revision") && keptTodos?.owner === credentialOwner() ? keptTodos.revision : "",
+      () => {
+        if (!keptTodos || keptTodos.owner !== credentialOwner()) return "";
+        if (domainBackbone) return keptTodos.revision;
+        return hubHas(state.features, "todo_revision") ? keptTodos.revision : "";
+      },
       refreshTodos,
       pageInFront,
       api,
       () => todoReadsChanged("detail"),
+      () => domainBackbone ? "/tasks/revision" : "/todos/revision",
+      () => !domainBackbone,
     ]);
   });
 }
@@ -2742,6 +2892,51 @@ export function patchAssistant(patch: Partial<Omit<AssistantInfo, "conversations
   };
   cacheAssistant(assistant.manager || cacheKey(), assistant);
   set({ assistant });
+}
+
+/** Optimistically updates `listed_in_agents` across assistant and session rows (#37843). */
+export function patchConversationPlacement(
+  machineId: string,
+  sessionId: string,
+  listedInAgents: boolean,
+  restorePin?: { pin: ConversationPin; index: number },
+) {
+  const patchRow = (row: Session): Session =>
+    row.session_id === sessionId && (!machineId || !row.machine_id || row.machine_id === machineId)
+      ? { ...row, listed_in_agents: listedInAgents || undefined }
+      : row;
+  const next: Parameters<typeof set>[0] = {};
+  const a = state.assistant;
+  if (a) {
+    const convs = a.conversations.map(patchRow);
+    let pins = listedInAgents && a.pinned_conversations
+      ? a.pinned_conversations.filter((p) => p.conversation_id !== sessionId)
+      : a.pinned_conversations;
+    if (!listedInAgents && restorePin) {
+      const cur = pins ?? [];
+      if (!cur.some((p) => p.conversation_id === restorePin.pin.conversation_id)) {
+        const idx = Math.max(0, Math.min(restorePin.index, cur.length));
+        pins = [...cur.slice(0, idx), restorePin.pin, ...cur.slice(idx)];
+      }
+    }
+    const assistant = { ...a, conversations: convs, ...(pins !== undefined ? { pinned_conversations: pins } : {}) };
+    cacheAssistant(assistant.manager || cacheKey(), assistant);
+    next.assistant = assistant;
+  }
+  const sessions = { ...state.sessions };
+  let sessionsChanged = false;
+  for (const [mid, rows] of Object.entries(sessions)) {
+    if (machineId && mid !== machineId) continue;
+    if (rows.some((r) => r.session_id === sessionId)) {
+      sessions[mid] = rows.map(patchRow);
+      sessionsChanged = true;
+    }
+  }
+  if (sessionsChanged) next.sessions = sessions;
+  if (state.sessionSummaries.some((r) => r.session_id === sessionId)) {
+    next.sessionSummaries = state.sessionSummaries.map(patchRow);
+  }
+  if (Object.keys(next).length > 0) set(next);
 }
 
 const labsSeenByManager = new Map<string, string[]>();

@@ -706,6 +706,11 @@ const (
 	// prompt (for example receipt preload timed out or Google was unreachable, #31628, #31745, #32252). Nothing ran.
 	// Data may carry reason (for example "google_unreachable" or "receipt_unavailable").
 	CodeAgyMCPUnavailable = "agy_mcp_unavailable"
+	// CodeAgyChannelRequired: an Antigravity conversation made on an account or sign-in this computer no longer uses
+	// (native Antigravity switched between OAuth and an API key, #36259) refused the message. Nothing ran, and every
+	// later message is refused the same way. Data says delivered "none", retryable false and a reason
+	// ("sign_in_changed" or "channel_missing") (#36759).
+	CodeAgyChannelRequired = "channel_required"
 	// CodeWorkspaceStartInFlight: another exclusive task start is already running for the same workspace directory
 	// on this computer (#21106). Nothing ran.
 	CodeWorkspaceStartInFlight = "workspace_start_in_flight"

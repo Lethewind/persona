@@ -270,9 +270,14 @@ func (l *OpaqueLookup) newestFirst(paths []string) []string {
 }
 
 // Resolve finds the transcript path for id across the already-filtered active
-// homes. cacheEnabled is false when a home was skipped as unavailable, which
-// disables both cache reads and writes. The scanner reports per-home probe
-// failure; an unavailable home leaves no cached answer.
+// homes. cacheEnabled is false when a configured home was skipped as
+// unavailable before this call. In that case cached answers are not read and a
+// miss is not cached, because the skipped home may hold the transcript. A
+// positive match is still remembered: it was found and validated in a home
+// that could be read, and cached positives are revalidated on every later
+// read. A home that becomes unavailable during the scan suppresses only the
+// negative answer, for the same reason. The scanner reports per-home probe
+// failure; an unavailable home leaves no cached miss.
 func (l *OpaqueLookup) Resolve(id, legacy string, homes []string, scan OpaqueScanner, cacheEnabled bool) string {
 	if l.cache == nil {
 		l.cache = map[string]OpaqueEntry{}
@@ -298,6 +303,9 @@ func (l *OpaqueLookup) Resolve(id, legacy string, homes []string, scan OpaqueSca
 			}
 		}
 		if len(matches) > 0 {
+			// A positive answer stays safe to remember even when another home
+			// was unavailable: cached paths are revalidated and can only
+			// identify the same id in the home where they were found.
 			l.remember(id, key, home, matches, stamp)
 			return l.newestFirst(matches)[0]
 		}
@@ -418,30 +426,4 @@ func (l *OpaqueLookup) Match(home, legacy, id, path string) string {
 		return real
 	}
 	return ""
-}
-
-// CacheEntry exposes one cached entry for white-box TTL tests.
-func (l *OpaqueLookup) CacheEntry(id string) (OpaqueEntry, bool) {
-	l.lock()
-	defer l.unlock()
-	m, ok := l.cache[id]
-	return m, ok
-}
-
-// SetCacheEntry replaces one entry for white-box TTL tests.
-func (l *OpaqueLookup) SetCacheEntry(id string, e OpaqueEntry) {
-	l.lock()
-	defer l.unlock()
-	if l.cache == nil {
-		l.cache = map[string]OpaqueEntry{}
-	}
-	l.cache[id] = e
-}
-
-// ClearCache empties the shared cache map. It keeps the historical test seam
-// clear(n.oldCache) working through the alias.
-func (l *OpaqueLookup) ClearCache() {
-	l.lock()
-	defer l.unlock()
-	clear(l.cache)
 }

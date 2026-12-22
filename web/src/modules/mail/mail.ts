@@ -1,5 +1,6 @@
 import { api, enc } from "../../lib/api";
 import type { MailAccount } from "../../lib/agent-settings";
+import { safeWebURL } from "../../lib/format";
 import { itemHeaders } from "../../lib/manager-choice";
 import { addressText, type MailAddress } from "../../lib/mail-stored";
 import { t } from "../../i18n";
@@ -16,6 +17,7 @@ export interface MailMessage {
   html?: string;
   seen?: boolean;
   references?: string[];
+  open_url?: string;
   attachments?: { id?: string; filename?: string; mime?: string; size?: number }[];
 }
 
@@ -180,9 +182,52 @@ export async function sendMail(d: ComposeDraft, manager?: string): Promise<void>
   await api("/mail/send", { method: "POST", json: sendBody(d), headers: itemHeaders(manager) });
 }
 
-/** Opened: the mail is read (best effort; the inbox's own state follows on its next push). */
+/** Marks one message seen on the mail server (rejects on failure so explicit UI actions can report errors). */
+export async function setMailSeen(accountID: string, uid: number, mailbox: string, seen = true, manager?: string): Promise<void> {
+  await api(`/mail/messages/${enc(accountID)}/${uid}/flags`, { method: "POST", json: { mailbox, seen }, headers: itemHeaders(manager) });
+}
+
+/** Best-effort wrapper kept for callers that do not surface flag errors. */
 export function markMailSeen(accountID: string, uid: number, mailbox: string, manager?: string): Promise<unknown> {
-  return api(`/mail/messages/${enc(accountID)}/${uid}/flags`, { method: "POST", json: { mailbox, seen: true }, headers: itemHeaders(manager) }).catch(() => undefined);
+  return setMailSeen(accountID, uid, mailbox, true, manager).catch(() => undefined);
+}
+
+/** Validated http(s) URL to open this message or its mailbox on the original mail platform. */
+export function mailOpenURL(msg?: Pick<MailMessage, "open_url"> | null, account?: Pick<MailAccount, "web_url">): string | undefined {
+  return safeWebURL(msg?.open_url) ?? safeWebURL(account?.web_url);
+}
+
+/** Whether `url` points directly to a specific message rather than the provider's mailbox home page. */
+export function isExactMailDeepLink(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    return parsed.hostname.toLowerCase() === "mail.google.com" && parsed.hash.toLowerCase().includes("rfc822msgid");
+  } catch {
+    return false;
+  }
+}
+
+/** Display name of the mailbox platform for `url`. */
+export function mailProviderName(url: string): string {
+  try {
+    const host = new URL(url).hostname.toLowerCase();
+    if (host === "mail.google.com") return "Gmail";
+    if (host === "mail.qq.com" || host === "exmail.qq.com") return t("inbox-inboxbodies.provider_qq");
+    if (host === "mail.163.com" || host === "mail.126.com" || host === "mail.yeah.net" || host === "vip.163.com" || host === "vip.126.com" || host === "www.188.com") {
+      return t("inbox-inboxbodies.provider_netease");
+    }
+    if (host === "outlook.live.com" || host === "outlook.office.com") return "Outlook";
+    if (host === "www.icloud.com" || host === "icloud.com") return "iCloud Mail";
+    if (host === "mail.feishu.cn") return t("inbox-inboxbodies.provider_feishu");
+    if (host === "mail.larkoffice.com") return t("inbox-inboxbodies.provider_lark");
+    if (host === "mail.yahoo.com" || host === "mail.yahoo.co.jp") return "Yahoo Mail";
+    if (host === "app.fastmail.com") return "Fastmail";
+    if (host === "mail.zoho.com" || host === "mail.zoho.com.cn") return "Zoho Mail";
+    if (host === "mail.yandex.com") return "Yandex Mail";
+  } catch {
+    // Fall back to generic webmail label.
+  }
+  return t("inbox-inboxbodies.provider_webmail");
 }
 
 export async function accounts(manager?: string): Promise<MailAccount[]> {

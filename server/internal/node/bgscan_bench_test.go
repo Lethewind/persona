@@ -165,7 +165,7 @@ func TestBackgroundTasksPooledMatchesWholeRead(t *testing.T) {
 	if gotLoop == nil || !reflect.DeepEqual(*gotLoop, *want.Loop) {
 		t.Errorf("loop %+v, want %+v", gotLoop, want.Loop)
 	}
-	if p := n.bgPlan(path); p == nil || !reflect.DeepEqual(*p, *want.Plan) {
+	if p, _ := n.bgPlan(path); p == nil || !reflect.DeepEqual(*p, *want.Plan) {
 		t.Errorf("plan %+v, want %+v", p, want.Plan)
 	}
 }

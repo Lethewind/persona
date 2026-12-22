@@ -104,9 +104,6 @@ func (b *interruptBook) remember(conv, id, body string) string {
 	return last
 }
 
-// normalJSON is an object as json.Marshal writes a map of it (keys sorted), to compare a stored body with a derived one.
-func normalJSON(raw json.RawMessage) string { return taskapp.NormalJSON(raw) }
-
 // follow has the refreshes look at conversation conv's interrupted receipts from at on.
 func (b *interruptBook) follow(conv string, at time.Time) {
 	b.mu.Lock()
@@ -370,7 +367,7 @@ func (s *Service) refreshInterruptions(ctx context.Context) {
 				continue
 			}
 			last := b.remember(conv, it.ID, string(body))
-			if last == string(body) || last == "" && string(body) == normalJSON(it.Body) {
+			if last == string(body) || last == "" && string(body) == taskapp.NormalJSON(it.Body) {
 				continue // the apps have it: sent before, or as stored
 			}
 			it.Body = body

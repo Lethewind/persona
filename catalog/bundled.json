@@ -1,0 +1,136 @@
+{
+  "schema_version": 1,
+  "manager_platforms": [
+    "linux-amd64",
+    "linux-arm64",
+    "darwin-amd64",
+    "darwin-arm64"
+  ],
+  "rules": {
+    "full": "The complete planned core set. Only entries with status active and selected true enter the default full bundle; --extension can explicitly name another active entry. A selected or explicitly named entry whose extensions/<id>/persona-extension.json is missing fails the build.",
+    "core-only": "An explicit empty list. A core-only bundle contains no extension packages.",
+    "status": {
+      "active": "The package source is under extensions/<id>/ and can be built by this base. This is build readiness, not proof that its source convergence or product cutover is complete.",
+      "staged": "The package still lives in the built-in server tree and must move to extensions/<id>/ in its Phase C migration before it can be selected.",
+      "blocked": "The package must not be selected until the named product cutover is complete. Recording stays out of every active bundle until Wave C's recording cutover."
+    },
+    "default_enabled": "The intended default after installation once that entry becomes release-managed. recording also records planned_default_enabled for its state after the Wave C cutover."
+  },
+  "full": [
+    {
+      "id": "briefing",
+      "default_enabled": true,
+      "status": "staged",
+      "selected": false,
+      "source": "server/extensions/briefing",
+      "migration_phase": "C1"
+    },
+    {
+      "id": "github",
+      "default_enabled": true,
+      "status": "active",
+      "selected": true,
+      "source": "extensions/github",
+      "convergence_issue": "#38392"
+    },
+    {
+      "id": "knowledge-history",
+      "default_enabled": true,
+      "status": "staged",
+      "selected": false,
+      "source": "server/extensions/knowledge-history",
+      "migration_phase": "C3"
+    },
+    {
+      "id": "mail",
+      "default_enabled": true,
+      "status": "staged",
+      "selected": false,
+      "source": "server/extensions/mail",
+      "migration_phase": "C2"
+    },
+    {
+      "id": "office",
+      "default_enabled": true,
+      "status": "active",
+      "selected": true,
+      "source": "extensions/office",
+      "convergence_issue": "#38396"
+    },
+    {
+      "id": "second-opinion",
+      "default_enabled": true,
+      "status": "staged",
+      "selected": false,
+      "source": "server/extensions/second-opinion",
+      "migration_phase": "C1"
+    },
+    {
+      "id": "web-publishing",
+      "default_enabled": true,
+      "status": "staged",
+      "selected": false,
+      "source": "server/extensions/web-publishing",
+      "migration_phase": "C1"
+    },
+    {
+      "id": "recording",
+      "default_enabled": false,
+      "planned_default_enabled": true,
+      "status": "blocked",
+      "selected": false,
+      "source": "server/extensions/recording",
+      "migration_phase": "D2",
+      "blocked_by": "Wave C recording cutover (#36339); not in the active bundle selection"
+    },
+    {
+      "id": "voice",
+      "default_enabled": false,
+      "status": "active",
+      "selected": true,
+      "source": "extensions/voice",
+      "convergence_phase": "D1"
+    },
+    {
+      "id": "volc",
+      "default_enabled": false,
+      "status": "active",
+      "selected": true,
+      "source": "extensions/volc",
+      "convergence_issue": "#38394"
+    },
+    {
+      "id": "openai-speech",
+      "default_enabled": false,
+      "status": "staged",
+      "selected": false,
+      "source": "server/extensions/openai-speech",
+      "migration_phase": "C3"
+    },
+    {
+      "id": "deepseek-speech",
+      "default_enabled": false,
+      "status": "staged",
+      "selected": false,
+      "source": "server/extensions/deepseek-speech",
+      "migration_phase": "C3"
+    },
+    {
+      "id": "imessage",
+      "default_enabled": false,
+      "status": "active",
+      "selected": true,
+      "source": "extensions/imessage",
+      "convergence_issue": "#38395"
+    },
+    {
+      "id": "weekly-review",
+      "default_enabled": false,
+      "status": "staged",
+      "selected": false,
+      "source": "server/extensions/weekly-review",
+      "migration_phase": "C3"
+    }
+  ],
+  "core-only": []
+}

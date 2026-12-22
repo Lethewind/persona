@@ -7,8 +7,10 @@ import { describe, expect, it } from "vitest";
 import type { PublicPlacements } from "./ui-placements-client";
 import {
   buildGroupedAdoptEdit,
+  buildOverallAdoptOperations,
   buildUndoGroupedAdoptionEdit,
   canReplayPlacementEdits,
+  planOverallLayoutAdoption,
   planRegionGroupedAdopt,
   scopePlacementEdit,
 } from "./ui-placements-edits";
@@ -252,6 +254,28 @@ function checkCase(c: DiffCase): void {
       const scopedOp = scopePlacementEdit(adoptEdit!, scope);
       expect(canReplayPlacementEdits(withoutAggregate, withoutAggregate, [scopedOp])).toBe(false);
     }
+  }
+  // Multi-region overall adoption planner & override-clear invariants across the Go corpus (#38412).
+  const overallPlan = planOverallLayoutAdoption(withoutAggregate, scope);
+  expect(overallPlan.revision, `overall.revision seed=${c.seed}`).toBe(c.layout.revision);
+  expect(overallPlan.recommendationDigest, `overall.digest seed=${c.seed}`).toBe(c.recommendation.digest);
+  expect(overallPlan.safeCount + overallPlan.overrideCount, `overall counts seed=${c.seed}`).toBe(overallPlan.totalChanges);
+  const allOverallKeys = new Set(overallPlan.regions.flatMap((g) => g.changes.map((ch) => ch.key)));
+  const allOverallBatch = buildOverallAdoptOperations(overallPlan, allOverallKeys);
+  if (overallPlan.totalChanges === 0) {
+    expect(allOverallBatch.operations, `empty overall batch seed=${c.seed}`).toEqual([]);
+  } else {
+    expect(allOverallBatch.operations[0]?.op, `overall first op seed=${c.seed}`).toBe("adopt_recommendation");
+    for (const op of allOverallBatch.operations.slice(1)) {
+      expect(op.op, `overall trailing op seed=${c.seed}`).toBe("clear_override");
+      if (op.op === "clear_override") {
+        expect(op.leaf, `clear_override never binding seed=${c.seed}`).not.toBe("binding");
+        const isEntryLeaf = op.leaf === "visibility" || op.leaf === "order" || op.leaf === "slot" || op.leaf === "entry_variant";
+        expect(Boolean(op.target.id), `clear_override target.id leaf=${op.leaf} seed=${c.seed}`).toBe(isEntryLeaf);
+      }
+    }
+    const scopedBatch = allOverallBatch.operations.map((op) => scopePlacementEdit(op, scope));
+    expect(canReplayPlacementEdits(withoutAggregate, withoutAggregate, scopedBatch)).toBe(false);
   }
   expect(buildUndoGroupedAdoptionEdit(withoutAggregate)).toBeUndefined();
   const withUndo: PublicPlacements = {

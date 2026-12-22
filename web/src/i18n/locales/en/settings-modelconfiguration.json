@@ -183,6 +183,8 @@
   "orchestrator_executor_short": "Execution",
   "orchestrator_role_effort": "Thinking depth",
   "orchestrator_hint": "Use one model to break down work and make decisions, and another to write code and use tools. Choose a reasoning depth for each model when available.",
+  "orchestrator_configured": "Configured models and defaults",
+  "orchestrator_chat_hint": "These choices only apply to Persona. If the chat can’t switch planning or execution models, use the Antigravity defaults on the computer running the chat.",
   "orchestrator_err_recursive": "Choose a model for each role that does not split planning and execution again.",
   "orchestrator_err_model_id": "Invalid model ID.",
   "search_effort_words": "thinking depth reasoning",

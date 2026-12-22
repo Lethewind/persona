@@ -152,6 +152,7 @@ func (e Entry) Assistant(lang string) proto.AssistantEntry {
 
 // Scene is computed by the hub. A tool or provider may narrow it, never widen it.
 type Scene struct {
+	taskContext    bool
 	params         wire.MemoryEntriesParams
 	assembly       string
 	receiverDomain string
@@ -166,6 +167,12 @@ func NewScene(space, domain string, projects []string, assembly string) Scene {
 
 func (s Scene) WithQuery(query string) Scene {
 	s.params.Query = query
+	return s
+}
+
+// ForTask marks a conversation whose entire working history belongs to one persisted task.
+func (s Scene) ForTask() Scene {
+	s.taskContext = true
 	return s
 }
 func (s Scene) InSpace() bool   { return s.params.Space != "" }
@@ -213,6 +220,13 @@ func (s Scene) Includes(e Entry) bool {
 		return false
 	}
 	if len(s.params.Projects) == 0 {
+		if s.taskContext {
+			for _, tag := range e.record.Subjects {
+				if strings.HasPrefix(strings.TrimPrefix(strings.ToLower(tag), "scope:"), "project:") && memrecall.NormalizeProject(tag) != "" {
+					return false
+				}
+			}
+		}
 		return true
 	}
 	scoped := false

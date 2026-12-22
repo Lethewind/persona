@@ -59,5 +59,10 @@ export function identities(home, log) {
       }
       records.set(raw, id)
     },
+    async remove(raw) {
+      if (!nativeID.test(raw)) return
+      records.delete(raw)
+      await rm(join(dir, raw + '.json'), { force: true })
+    },
   }
 }

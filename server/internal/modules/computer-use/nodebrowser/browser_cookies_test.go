@@ -52,6 +52,7 @@ func TestCookieSitesGroupWithoutValues(t *testing.T) {
 }
 
 func TestCookieCallsRunOneScriptAndNeverEchoValues(t *testing.T) {
+	withDarwinBrowser(t)
 	var scripts []string
 	defer func(f func(context.Context, string, string) (map[string]json.RawMessage, error)) { runEgo = f }(runEgo)
 	runEgo = func(_ context.Context, script, mark string) (map[string]json.RawMessage, error) {
@@ -89,6 +90,7 @@ func TestCookieCallsRunOneScriptAndNeverEchoValues(t *testing.T) {
 }
 
 func TestCookieErrorsFromEgo(t *testing.T) {
+	withDarwinBrowser(t)
 	defer func(f func(context.Context, string, string) (map[string]json.RawMessage, error)) { runEgo = f }(runEgo)
 	runEgo = func(context.Context, string, string) (map[string]json.RawMessage, error) {
 		return map[string]json.RawMessage{"error": json.RawMessage(`"the user is in control"`), "code": json.RawMessage(`"EGO_TASK_SPACE_USER_IN_CONTROL"`)}, nil
@@ -101,6 +103,7 @@ func TestCookieErrorsFromEgo(t *testing.T) {
 // A list and a clear give the script nothing to set: an empty list, not null (#1926: the list's first line read
 // null.length, every list and clear failed). An error in the script is a sentence for the user, the error the log's.
 func TestCookieScriptNeverGivesNullAndItsErrorsAreSaidPlainly(t *testing.T) {
+	withDarwinBrowser(t)
 	for _, s := range []string{cookieScript(nil, nil, false), cookieScript(nil, nil, true), cookieScript(nil, []string{"example.com"}, false)} {
 		if strings.Contains(s, "= null") || !strings.Contains(s, "const set = [] || []") {
 			t.Fatalf("null in the script:\n%s", s)

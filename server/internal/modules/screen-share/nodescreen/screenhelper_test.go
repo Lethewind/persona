@@ -444,3 +444,64 @@ func TestOfficialSignedScreenHelperSkipsCopy(t *testing.T) {
 		t.Fatalf("unexpected copied helper bundle in %s: %v", copies, err)
 	}
 }
+
+func TestScreenHelperNilLogfDoesNotPanic(t *testing.T) {
+	t.Run("helperResolver", func(t *testing.T) {
+		app := fakeHelperBundle(t, t.TempDir(), "com.example.persona.link.screen", "v1")
+		swap(t, &screenHelperSource, func() string { return app })
+		swap(t, &screenport.OfficialSigned, func(context.Context, string) bool { return false })
+		swap(t, &screenport.SignMacHelper, func(string) (screenport.HelperSigner, error) {
+			return nil, errors.New("bad signing config")
+		})
+		r := &helperResolver{}
+		if got := r.helper(context.Background(), nil); got != app {
+			t.Fatalf("helper = %q, want %q", got, app)
+		}
+	})
+
+	t.Run("startScreen", func(t *testing.T) {
+		app := fakeHelperBundle(t, t.TempDir(), "com.example.persona.link.screen", "v1")
+		swap(t, &screenHelperSource, func() string { return app })
+		swap(t, &screenport.OfficialSigned, func(context.Context, string) bool { return true })
+		swap(t, &screenHelpers, &helperResolver{})
+		swap(t, &screenPreflight, func(context.Context, string) string { return "granted" })
+		swap(t, &screenPermissions, &permissionCache{ttl: time.Minute})
+		swap(t, &screenFFmpegPaths, nil)
+		swap(t, &screenX264, &x264Probe{})
+		swap(t, &screenport.LaunchHelper, func(context.Context, string, ...string) error {
+			return errors.New("launch failed")
+		})
+		svc := &Service{screens: newScreenLogins()}
+		if _, err := svc.startScreen(context.Background(), "v1", "pair-1", false, false, true, func() {}); err == nil {
+			t.Fatal("expected dial error when helper launch fails")
+		}
+	})
+
+	t.Run("AskPermission", func(t *testing.T) {
+		app := fakeHelperBundle(t, t.TempDir(), "com.example.persona.link.screen", "v1")
+		swap(t, &screenHelperSource, func() string { return app })
+		swap(t, &screenport.OfficialSigned, func(context.Context, string) bool { return true })
+		swap(t, &screenHelpers, &helperResolver{})
+		swap(t, &screenPreflight, func(context.Context, string) string { return "missing" })
+		swap(t, &screenPermissions, &permissionCache{ttl: time.Minute})
+		dir := t.TempDir()
+		swap(t, &screenAsks, screenport.NewAskRecord(func() string { return filepath.Join(dir, "asked") }))
+		swap(t, &screenport.LaunchHelper, func(context.Context, string, ...string) error {
+			return errors.New("launch failed")
+		})
+
+		svc := &Service{screens: newScreenLogins()}
+		svc.screenStart = svc.startScreen
+		svc.screens.mu.Lock()
+		svc.screens.byID["pair-1"] = &screenPair{result: rfbLoginSignedIn, open: true}
+		svc.screens.mu.Unlock()
+
+		done := make(chan struct{})
+		svc.AskPermission("pair-1", func() { close(done) })
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatal("AskPermission did not finish")
+		}
+	})
+}

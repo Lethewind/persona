@@ -645,3 +645,70 @@ test('ReviewCenterStore enforces Hub asset/MIME/byte caps, deferred hello refres
   await new Promise((r) => setTimeout(r, 20));
   assert.equal(mock.calls.length, callsAfterRelease, 'observer must detach when final retainer releases');
 });
+
+test('ReviewShares rewrites inline img src assets, keeps nested/cyclic thread replies, validates external URLs, and replaces unpaired surrogates', () => {
+  // 1. rewriteReviewMarkdownAssets must rewrite local <img src="..."> matching extractLocalReviewAssetRefs
+  const md = [
+    '```html',
+    '<img src="../assets/flow.webp" alt="fenced">',
+    '```',
+    'Inline `<img src="../assets/flow.webp">` stays literal.',
+    '<img src="../assets/flow.webp" alt="flow">',
+    "<img alt='single' src='../assets/flow.webp'>",
+    '<img src="https://cdn.example/remote.png" alt="remote">'
+  ].join('\n');
+  const rewritten = reviewShares.rewriteReviewMarkdownAssets(md, [
+    { id: 'a1', snapshot_id: 's1', original_ref: '../assets/flow.webp', filename: 'flow-$1.webp', mime_type: 'image/webp', size_bytes: 12, created_at: '' }
+  ]);
+  assert.equal(rewritten.includes('<img src="flow-$1.webp" alt="flow">'), true, 'double-quoted img src must be rewritten');
+  assert.equal(rewritten.includes("<img alt='single' src='flow-$1.webp'>"), true, 'single-quoted img src must be rewritten');
+  assert.equal(rewritten.includes('<img src="../assets/flow.webp" alt="fenced">'), true, 'fenced code block must stay untouched');
+  assert.equal(rewritten.includes('`<img src="../assets/flow.webp">`'), true, 'inline code span must stay untouched');
+  assert.equal(rewritten.includes('<img src="https://cdn.example/remote.png" alt="remote">'), true, 'remote img src must stay untouched');
+
+  // 2. buildReviewThreadGroups must retain nested replies (reply-to-reply), self-parenting, and cycles
+  const mkComment = (id, parentId, createdAt) => ({
+    id, parent_id: parentId, section_key: 'sec-1', section_label: 'Intro', author_name: 'Alex',
+    author_role: 'reviewer', visibility: 'public', body: 'msg ' + id, quote_text: '', quote_prefix: '',
+    quote_suffix: '', quote_start: 0, quote_end: 0, invite_id: '', invite_label: '',
+    resolution_status: 'open', resolution_note: '', resolved_by: '', resolved_at: '',
+    resolved_in_snapshot_id: '', created_at: createdAt, updated_at: ''
+  });
+  const nestedGroups = reviewShares.buildReviewThreadGroups([
+    mkComment('c1', '', '2026-12-08T08:00:00Z'),
+    mkComment('c2', 'c1', '2026-12-08T08:05:00Z'),
+    mkComment('c3', 'c2', '2026-12-08T08:10:00Z'),
+    mkComment('cSelf', 'cSelf', '2026-12-08T08:15:00Z'),
+    mkComment('cycA', 'cycB', '2026-12-08T08:20:00Z'),
+    mkComment('cycB', 'cycA', '2026-12-08T08:25:00Z')
+  ]);
+  const rootC1 = nestedGroups.find((g) => g.root.id === 'c1');
+  assert.ok(rootC1, 'c1 root must exist');
+  assert.deepEqual(rootC1.replies.map((r) => r.id), ['c2', 'c3'], 'nested reply c3 must remain in c1 thread');
+  const totalRendered = nestedGroups.reduce((sum, g) => sum + 1 + g.replies.length, 0);
+  assert.equal(totalRendered, 6, 'all comments including self-parent and cycle must be preserved without loss or duplication');
+
+  // 3. isSafeExternalReviewUrl must reject empty hosts, credentials, backslashes, bad ports, and control chars
+  assert.equal(reviewShares.isSafeExternalReviewUrl('https://hub.example/r/tok_1'), true);
+  assert.equal(reviewShares.isSafeExternalReviewUrl('http://localhost:8080/r/tok_1'), true);
+  assert.equal(reviewShares.isSafeExternalReviewUrl('https://[::1]:8443/r/tok_1'), true);
+  for (const badUrl of [
+    'https://',
+    'https:///r/tok',
+    'https://:443/r/tok',
+    'https://user:pass@hub.example/r/tok',
+    'https://hub.example\\@evil.example/r/tok',
+    'https://hub.example:99999/r/tok',
+    'https://hub.example:0/r/tok',
+    'https://hub.example/r/tok\u0000'
+  ]) {
+    assert.equal(reviewShares.isSafeExternalReviewUrl(badUrl), false, `expected rejected review URL: ${badUrl}`);
+  }
+
+  // 4. encodeUtf8ToBytes must encode unpaired surrogates as U+FFFD (EF BF BD), matching TextEncoder
+  const raw = 'A\uD800B\uDC00C🚀';
+  assert.deepEqual(
+    Array.from(reviewShares.encodeUtf8ToBytes(raw)),
+    Array.from(new TextEncoder().encode(raw))
+  );
+});

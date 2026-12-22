@@ -112,6 +112,7 @@
   "read_only_claude_bg": "Claude Codeのバックグラウンドセッション：ここでは表示のみ。返信はコンピューターで claude agents から開いてください",
   "read_only_claude_no_inbox": "このClaudeにはメッセージ経路がありません（古いバージョンかオフ）：ここでは表示のみ。返信はコンピューターで",
   "read_only_claude_inbox": "このClaudeのメッセージ経路はPersonaで使えません（不明なバージョンかキーがない）：ここでは表示のみ。返信はコンピューターで",
+  "read_only_claude_unbound": "Persona がこのセッションのターミナルペインを確認するまでは、セッションの閲覧のみ可能です。",
   "read_only_agy_terminal": "この Antigravity の会話はコンピュータのターミナルの agy で開かれていて、Persona からは届きません：ここでは表示のみ。そのターミナルで返信してください。ここから届くようにするには、シェルの設定に alias agy=\"$HOME/.persona/bin/persona-node agy\" と書き、新しいターミナルで agy を起動し直します",
   "attention_claude_computer": "コンピューターでしか答えられない質問または権限の確認を待っています。次回はtmux内またはPersonaからClaudeを起動すると、スマホで答えられます",
   "attention_claude_desktop_computer": "Claude デスクトップの安全確認またはコンピューター専用の確認を待っています。Claude Code ではコンピューター側でのみ承認できるため、コンピューターで対応してください",

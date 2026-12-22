@@ -126,13 +126,16 @@ test('phone form sheets follow the attached portrait window and retain native si
     on: (key, fn) => handlers.set(key, fn), off: key => handlers.delete(key)
   };
   const source = readFileSync(new URL('../entry/src/main/ets/pages/Index.ets', import.meta.url), 'utf8');
-  const first = source.indexOf('  private compactFormHeight()');
-  const last = source.indexOf('  private compactNavigationInset()', first);
-  const end = source.indexOf('\n  }', last);
+  assert.match(source,/this\.phone\.compactFormHeight\(\)/);
+  assert.match(source,/this\.phone\.compactNavigationInset\(\)/);
+  const phone = readFileSync(new URL('../entry/src/main/ets/models/ShellPhoneNavigation.ets', import.meta.url), 'utf8');
+  const first = phone.indexOf('  compactFormHeight()');
+  const last = phone.indexOf('  compactNavigationInset()', first);
+  const end = phone.indexOf('\n  }', last);
   assert.ok(first >= 0 && last > first && end > last);
-  const declaration = source.slice(first, end + 4);
+  const declaration = phone.slice(first, end + 4);
   const Form = new Function('SheetSize', 'Tokens', 'return '+stripTypeScriptTypes('class Form {'+declaration+'}'))({ LARGE:'native' }, { compactStatusInset:62 });
-  const form = Object.assign(new Form(), { environment:env, model:{profile:{id:'paired'}}, getUIContext:() => ({ px2vp:px => px/3 }) });
+  const form = Object.assign(new Form(), { host:{ environment:env, model:{profile:{id:'paired'}}, getUIContext:() => ({ px2vp:px => px/3 }) } });
   env.bindWindow(owner); assert.equal(form.compactFormHeight(), 812); assert.equal(form.compactNavigationInset(), 23);
   inset = 270; handlers.get('avoidAreaChange')({}); assert.equal(form.compactFormHeight(), 776); assert.equal(form.compactNavigationInset(), 0);
   status = 2; handlers.get('windowRectChange')({}); assert.equal(form.compactFormHeight(), 'native');

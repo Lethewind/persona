@@ -71,13 +71,10 @@ func TestPlannedSwitchRequiresSameFleetAndNativeProof(t *testing.T) {
 				return map[string]any{"held": p["confirm"] == "one-shot"}
 			}}
 			source := func(string) IdleSource {
-				if mode == "offline" || mode == "warm" {
-					return IdleSource{}
-				}
-				return NewIdleSource(peer, connected, idleNodeInfo(), "owner", "box", rows, nil)
+				return NewIdleSource(peer, connected, idleNodeInfo(), "owner", "box", rows, nil, mode != "offline", mode != "warm")
 			}
-			if got := VerifyIdleRoster(func() []string { return roster }, source, func() bool { return false }, true); got != (mode == "quiet") {
-				t.Fatalf("%s authorized=%t", mode, got)
+			if err := CheckIdleRoster(func() ([]string, error) { return roster, nil }, source, func() error { return nil }, true); (err == nil) != (mode == "quiet") {
+				t.Fatalf("%s refusal=%v", mode, err)
 			}
 		})
 	}
@@ -94,10 +91,10 @@ func TestPlannedSwitchPrecheckDoesNotHoldAdmission(t *testing.T) {
 	}}
 	t0 := time.Now()
 	source := func(string) IdleSource {
-		return NewIdleSource(peer, t0, idleNodeInfo(), "owner", "box", []proto.Session{}, nil)
+		return NewIdleSource(peer, t0, idleNodeInfo(), "owner", "box", []proto.Session{}, nil, true, true)
 	}
-	if !VerifyIdleRoster(func() []string { return []string{"box"} }, source, func() bool { return false }, false) || checks != 1 {
-		t.Fatal("a speculative precheck must inspect once without reserving")
+	if err := CheckIdleRoster(func() ([]string, error) { return []string{"box"}, nil }, source, func() error { return nil }, false); err != nil || checks != 1 {
+		t.Fatalf("speculative precheck did %d reads with refusal %v", checks, err)
 	}
 }
 
@@ -105,19 +102,25 @@ func TestPlannedSwitchSeparatesUnknownAndEmptyFleet(t *testing.T) {
 	for _, mode := range []string{"unreported", "disappeared", "joined", "busy", "empty"} {
 		t.Run(mode, func(t *testing.T) {
 			reads := 0
-			roster := func() []string {
+			roster := func() ([]string, error) {
 				reads++
 				if mode == "unreported" || reads > 1 && mode == "disappeared" {
-					return nil
+					return nil, IdleRefusal("", "device_roster_unavailable")
 				}
 				if mode == "joined" && reads > 1 {
-					return []string{"new"}
+					return []string{"new"}, nil
 				}
-				return []string{}
+				return []string{}, nil
 			}
-			got := VerifyIdleRoster(roster, func(string) IdleSource { return IdleSource{} }, func() bool { return mode == "busy" }, true)
-			if got != (mode == "empty") {
-				t.Errorf("authorized=%v", got)
+			busy := func() error {
+				if mode == "busy" {
+					return IdleRefusal("box", "conversation_turn")
+				}
+				return nil
+			}
+			err := CheckIdleRoster(roster, func(string) IdleSource { return IdleSource{} }, busy, true)
+			if (err == nil) != (mode == "empty") {
+				t.Errorf("refusal=%v", err)
 			}
 		})
 	}
@@ -131,9 +134,10 @@ func TestPlannedSwitchRequiresAdvertisedIdleProbe(t *testing.T) {
 		return nil
 	}}
 	source := func(string) IdleSource {
-		return NewIdleSource(peer, time.Time{}, info, "owner", "box", []proto.Session{}, nil)
+		return NewIdleSource(peer, time.Time{}, info, "owner", "box", []proto.Session{}, nil, true, true)
 	}
-	if VerifyIdleRoster(func() []string { return []string{"box"} }, source, func() bool { return false }, true) {
-		t.Error("legacy readiness authorized handover")
+	if err := CheckIdleRoster(func() ([]string, error) { return []string{"box"}, nil }, source, func() error { return nil }, true); err == nil ||
+		err.Error() != "device \"box\": native_idle_unsupported" {
+		t.Errorf("legacy readiness refusal=%v", err)
 	}
 }

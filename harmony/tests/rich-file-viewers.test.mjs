@@ -241,6 +241,72 @@ test('HTMLFileResources inlines relative siblings, respects depth/file/byte caps
   assert.match(isolated, /name="viewport"/);
 });
 
+test('HTMLFileResources blocks root-dir traversal, comment/pre-head CSP bypass, style @import breakout, and UTF-8 byte loss', async () => {
+  const enc = new TextEncoder();
+  const fetchedPaths = [];
+  const files = new Map([
+    ['/site/sub/b.css', enc.encode('.x { background: url("../shared.png"); }')],
+    ['/site/shared.png', new Uint8Array([1, 2, 3, 4])],
+    ['/site/report%.png', new Uint8Array([5, 6, 7, 8])],
+    ['/site/evil.css', enc.encode('body{color:red}</style><script>alert(1)</script>')],
+    ['/site/bom-bad.css', new Uint8Array([0xef, 0xbb, 0xbf, 0xc3, 0x2f, 0x2a, 0x2a, 0x2f, ...enc.encode('p{color:green}')])],
+    ['/etc/passwd', enc.encode('root:x:0:0')],
+    ['/site-other/secret.txt', enc.encode('SECRET')]
+  ]);
+
+  const html = [
+    '<style>@import "sub/b.css"; @import "evil.css";</style>',
+    '<link rel="stylesheet" href="bom-bad.css">',
+    '<img src="report%25.png">',
+    '<img src="../../../../etc/passwd">',
+    '<img src="..\\..\\etc\\passwd">',
+    '<img src="%2e%2e/site-other/secret.txt">',
+    '<link rel="stylesheet" href="../site-other/secret.txt">'
+  ].join('\n');
+
+  const res = await inlineHTMLFileResources(html, '/site', async (p) => {
+    fetchedPaths.push(p);
+    return files.get(p);
+  });
+
+  // 1. Paths escaping /site must NEVER be fetched or inlined, while in-root siblings (incl. literal %25) still load
+  assert.equal(fetchedPaths.includes('/etc/passwd'), false, 'must not fetch parent traversal /etc/passwd');
+  assert.equal(fetchedPaths.includes('/site-other/secret.txt'), false, 'must not fetch sibling prefix /site-other/secret.txt');
+  assert.equal(res.html.includes('root:x:0:0'), false);
+  assert.equal(res.html.includes('SECRET'), false);
+  assert.equal(fetchedPaths.includes('/site/shared.png'), true, 'in-root ../shared.png from sub/b.css must still load');
+  assert.equal(fetchedPaths.includes('/site/report%.png'), true, 'valid sibling file report%25.png must resolve to /site/report%.png');
+
+  // 2. @import inside inline <style> must escape </style breakout
+  assert.equal(/<\/style><script>/i.test(res.html), false, 'imported CSS must not break out of inline <style>');
+  assert.equal(res.html.includes('<\\/style><script>'), true);
+
+  // 3. UTF-8 BOM stripped & malformed lead byte 0xc3 must not swallow following '/' in '/**/'
+  assert.equal(res.html.includes('\ufeff'), false, 'UTF-8 BOM should be stripped from decoded CSS');
+  assert.equal(res.html.includes('\ufffd/**/p{color:green}'), true, 'malformed lead byte must not swallow valid ASCII');
+
+  // 4. wrapIsolatedHTMLFile must never inject CSP inside an HTML comment or after an earlier <script>
+  const commentHead = '<!-- <head> --><!doctype html><html><head><script>alert(1)</script></head><body>ok</body></html>';
+  const wrappedCommentHead = wrapIsolatedHTMLFile(commentHead, false, false, false);
+  const commentEnd = wrappedCommentHead.indexOf('-->');
+  const cspIdx = wrappedCommentHead.indexOf('Content-Security-Policy');
+  assert.ok(cspIdx > commentEnd, 'CSP meta tag must not be injected inside leading HTML comment');
+
+  const commentHtml = '<!-- <html> --><html><body><p>ok</p></body></html>';
+  const wrappedCommentHtml = wrapIsolatedHTMLFile(commentHtml, false, false, false);
+  assert.ok(
+    wrappedCommentHtml.indexOf('Content-Security-Policy') > wrappedCommentHtml.indexOf('-->'),
+    'CSP meta tag must not be injected inside commented <html>'
+  );
+
+  const preHeadScript = '<script>early()</script><head></head>';
+  const wrappedPreHead = wrapIsolatedHTMLFile(preHeadScript, false, false, false);
+  assert.ok(
+    wrappedPreHead.indexOf('Content-Security-Policy') < wrappedPreHead.indexOf('<script>early()</script>'),
+    'CSP meta tag must precede any script appearing before <head>'
+  );
+});
+
 test('DemoRichMediaFixtures, DemoRepository, RemoteDocument, and 4 locales are complete and consistent', async () => {
   const wav = buildDemoWavBytes();
   assert.equal(String.fromCharCode(...wav.slice(0, 4)), 'RIFF');
@@ -330,4 +396,47 @@ test('DemoRichMediaFixtures, DemoRepository, RemoteDocument, and 4 locales are c
   const htmlViewSrc = readFileSync(new URL('../entry/src/main/ets/components/HTMLFileView.ets', import.meta.url), 'utf8');
   assert.ok(htmlViewSrc.includes('.blockNetwork(!this.networkEnabled)'), 'HTMLFileView keeps network blocked when disabled');
   assert.ok(htmlViewSrc.includes('isAllowedSandboxSubresourceUrl'), 'HTMLFileView filters subresources via allowlist');
+});
+
+test('NotebookFile sanitizes HTML snippets against meta-refresh, active tags, and handlers, and hardens HTML-to-text', () => {
+  const malicious = [
+    '<meta http-equiv="refresh" content="0;url=https://evil.example">',
+    '<base href="https://evil.example/">',
+    '<link rel="stylesheet" href="https://evil.example/x.css">',
+    '<script>alert(1)</script >',
+    '<iframe src="https://evil.example/frame">bad</iframe>',
+    '<object data="https://evil.example/obj">obj</object>',
+    '<embed src="https://evil.example/emb">',
+    '</body></html>',
+    '<a href="javascript:alert(1)" onclick="alert(2)">Click</a>',
+    '<img src="data:image/png;base64,AA==" onerror=alert(3) alt="chart">',
+    '<table><tr><th>Metric</th><td>42</td></tr></table>'
+  ].join('');
+
+  const snippet = buildNotebookHtmlSnippet(malicious, false);
+  const bodyStart = snippet.indexOf('<body>') + '<body>'.length;
+  const bodyEnd = snippet.lastIndexOf('</body>');
+  const body = snippet.slice(bodyStart, bodyEnd);
+
+  assert.equal(/<meta\b/i.test(body), false, 'meta refresh must be stripped from notebook body');
+  assert.equal(/<base\b/i.test(body), false, 'base tag must be stripped');
+  assert.equal(/<link\b/i.test(body), false, 'link tag must be stripped');
+  assert.equal(/<script\b/i.test(body), false, 'script tag must be stripped');
+  assert.equal(body.includes('alert(1)'), false, 'script contents must be stripped');
+  assert.equal(/<iframe\b/i.test(body), false, 'iframe must be stripped');
+  assert.equal(/<object\b/i.test(body), false, 'object must be stripped');
+  assert.equal(/<embed\b/i.test(body), false, 'embed must be stripped');
+  assert.equal(/<\/?(?:html|head|body)\b/i.test(body), false, 'wrapper breakout tags must be stripped');
+  assert.equal(/\bon(?:click|error)\s*=/i.test(body), false, 'inline event handlers must be stripped');
+  assert.equal(/javascript:/i.test(body), false, 'javascript: URLs must be stripped');
+  assert.equal(body.includes('data:image/png;base64,AA=='), true, 'inline data:image should remain');
+  assert.equal(body.includes('<table><tr><th>Metric</th><td>42</td></tr></table>'), true, 'safe table HTML should remain');
+
+  // stripNotebookHtmlToText handles spaced closing tags, unclosed blocks/comments, and quoted '>' in attributes
+  assert.equal(
+    stripNotebookHtmlToText('<p>Hello</p><script>secret()</script ><style>.x{color:red}</style ><img alt="a>b" onerror="x"><p>World</p>'),
+    'Hello\nWorld'
+  );
+  assert.equal(stripNotebookHtmlToText('Visible<script>unclosed_secret()'), 'Visible');
+  assert.equal(stripNotebookHtmlToText('Visible<!-- unclosed comment'), 'Visible');
 });

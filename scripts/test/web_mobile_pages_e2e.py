@@ -204,9 +204,11 @@ def inbox_filters(page, tag, shots):
 
 
 def todos(page, tag, shots):
-    # a to-do's page asks for its repositories and decisions: none is open, so none is asked for (#11442)
+    # a to-do's page asks for its repositories and decisions: none is open, so none is asked for (#11442).
+    # The strict domain cut may carry these under /api/v1/tasks/{id}; the legacy fallback stays on /todos/{id}.
     detail_reads = []
-    on_request = lambda r: detail_reads.append(r.url) if "/api/v1/todos/" in r.url and ("/repositories" in r.url or "/decisions" in r.url) else None
+    detail_re = re.compile(r"/api/v1/(?:tasks|todos)/[^/]+/(?:repositories|decisions)")
+    on_request = lambda r: detail_reads.append(r.url) if detail_re.search(r.url) else None
     page.on("request", on_request)
     goto(page, "/todos")
     circle = page.get_by_role("button", name="完成待办", exact=True).first
@@ -220,7 +222,17 @@ def todos(page, tag, shots):
     page.remove_listener("request", on_request)
     check(not detail_reads, f"{tag}: no unopened to-do's page loads, also while searching", detail_reads)
     calls = []
-    page.route("**/api/v1/todos/*", lambda r: (calls.append((r.request.method, r.request.post_data)), r.fulfill(status=500, body="{}")) if r.request.method == "PATCH" else r.continue_())
+
+    def fail_completion(route):
+        # Complete uses PATCH on whichever domain the backbone cut selected; reject only the mutation so the row
+        # stays open and the tap does not open it. GET/other methods continue to the mock hub.
+        if route.request.method == "PATCH":
+            calls.append((route.request.method, route.request.post_data))
+            route.fulfill(status=500, body="{}")
+        else:
+            route.continue_()
+    page.route("**/api/v1/tasks/*", fail_completion)
+    page.route("**/api/v1/todos/*", fail_completion)
     b = circle.bounding_box()
     path = page.evaluate("location.pathname + location.search")
     # 10px left of the 16px circle: the row's padding, but the circle's 44pt target
@@ -228,6 +240,7 @@ def todos(page, tag, shots):
     page.wait_for_timeout(500)
     check(len(calls) == 1 and json.loads(calls[0][1]).get("done") is True, f"{tag}: a tap 10px beside the todo's circle completes it", calls)
     check(page.evaluate("location.pathname + location.search") == path, f"{tag}: and does not open the row", path)
+    page.unroute("**/api/v1/tasks/*")
     page.unroute("**/api/v1/todos/*")
     # the row opens from the keyboard
     row = page.locator('[role=button][tabindex="0"]').filter(has=page.get_by_role("button", name="完成待办", exact=True)).first

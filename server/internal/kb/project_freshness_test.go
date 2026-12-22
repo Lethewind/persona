@@ -297,7 +297,10 @@ func TestProjectAckTimelineAdvancesLockedSummaryCoverage(t *testing.T) {
 	if ackThrough <= firstSummary.Cutoff.TimelineThrough {
 		t.Fatalf("timeline did not advance: %d <= %d", ackThrough, firstSummary.Cutoff.TimelineThrough)
 	}
-	if _, err := e.ApplyUser(KindProject, "ack", UserUpdate{AckTimelineThrough: &ackThrough, AckTimelineHash: after.Freshness.TimelineHash}); err != nil {
+	if _, err := e.ApplyUser(KindProject, "ack", UserUpdate{
+		AckTimelineThrough: &ackThrough, AckTimelineHash: after.Freshness.TimelineHash,
+		NotOwner: true, SensitiveCategories: []string{"finance"},
+	}); err != nil {
 		t.Fatalf("ack: %v", err)
 	}
 	p, _ = e.Store.Project("ack")

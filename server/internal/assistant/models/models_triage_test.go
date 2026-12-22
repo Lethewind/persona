@@ -3,6 +3,7 @@ package models
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -81,6 +82,37 @@ func TestBackgroundWriteProtectsEffectiveTriage(t *testing.T) {
 	setModel(t, s, "inbox.triage", assistantwire.ModelBinding{Provider: "legacy.ai"})
 	if res := triageWriteRequest(host, http.MethodPatch, kbPath, `{"revision":2,"provider":"launcher.screening"}`); res.Code != http.StatusOK {
 		t.Fatalf("unrelated KB repair depended on the plugin inventory: %d %s", res.Code, res.Body)
+	}
+}
+
+func TestTriageWriteRechecksCurrentConnection(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(StoredLauncher) []StoredLauncher
+	}{
+		{name: "deleted", change: func(StoredLauncher) []StoredLauncher { return nil }},
+		{name: "key removed", change: func(l StoredLauncher) []StoredLauncher {
+			l.KeySealed = ""
+			return []StoredLauncher{l}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, host, st := modelServiceL3(t)
+			s.host = &needTriageHostL3{serviceHost: host, names: []string{"Screening plugin"}}
+			launcher := apiProviderL3(t, s, "screening", "responses")
+			putLaunchers(t, s, launcher)
+			setModel(t, s, "inbox.triage", assistantwire.ModelBinding{Provider: "launcher.screening"})
+			if got := s.StoredLaunchers(t.Context()); len(got) != 1 {
+				t.Fatalf("warm managed snapshot = %+v, want one connection", got)
+			}
+			// Simulate another writer changing the connection after this component's cache is warm.
+			if err := st.PutSetting(t.Context(), LaunchersManagedKey, tc.change(launcher)); err != nil {
+				t.Fatal(err)
+			}
+			body := fmt.Sprintf(`{"revision":%d,"model":"another-model"}`, modelRecordOf(t, s, "inbox.triage").Revision)
+			res := triageWriteRequest(host, http.MethodPatch, "/api/v1/model-config/purposes/inbox.triage", body)
+			requireTriageWriteRefusal(t, res, http.StatusUnprocessableEntity)
+		})
 	}
 }
 

@@ -15,7 +15,7 @@ import (
 // Sanitized shapes of the two commands in #15860 that raised a whole-command card in bypass mode although neither
 // writes to Lark, and the shapes around them that must still ask. Only the classifier and the approval adapters see
 // these strings; nothing runs them. The helper's lark-cli knows `docs +fetch` (read) and `docs +create` (write);
-// `im +threads-messages-list` and `im +chat-messages-list` are known reads without metadata (larkCLIKnownReads).
+// `im +threads-messages-list` and `im +chat-messages-list` are known reads without metadata (LarkCLIKnownReads).
 
 // The two commands of #15860 outside an assistant conversation in bypass mode (default, plan, a space, another agent)
 // are read as before the change: the same decision and the same whole-command card.

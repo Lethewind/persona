@@ -5,9 +5,10 @@ name: cli-web-release
 # persona-iphone-bridge archives for linux/darwin/windows (amd64+arm64) with the web
 # client embedded, plus VERSION / SHA256SUMS / latest.json / install.sh, from any
 # chosen main commit. This is the exact build path of the release-pr `cli-web` job
-# (scripts/release/publish.sh with the public config, NO_DEPLOY=1); it does not deploy
-# the hub update site or create the GitHub Release. A native windows-latest job runs
-# the same Windows CLI verification as the coupled release-PR Windows job.
+# (scripts/release/publish.sh with the public config, NO_DEPLOY=1, bound to a
+# dispatch-plan JSON); it does not deploy the hub update site or create the GitHub
+# Release. A native windows-latest job runs the same Windows CLI verification as the
+# coupled release-PR Windows job.
 #
 # The Authenticode-signed Electron desktop installer is NOT built here: it remains
 # blocked on the WIN_CSC_LINK / WIN_CSC_KEY_PASSWORD / PERSONA_DESKTOP_APP_ID secrets
@@ -23,6 +24,16 @@ on:
         description: "Release version stamped into the manifest (e.g. 0.10.1)"
         required: true
         default: "0.10.1"
+      bridge:
+        description: "Bridge role for the release plan: auto adopts a committed release-pr descriptor (defaults to none)"
+        required: false
+        type: choice
+        options:
+          - auto
+          - none
+          - self
+          - required
+        default: auto
 
 permissions:
   contents: read
@@ -60,10 +71,8 @@ jobs:
           go-version-file: server/go.mod
           cache: true
 
-      # The independent build path must not bypass the release-policy gate just because it passes
-      # no --plan: verify the append-only evidence ledger, the current policy snapshot and
-      # directed-graph reachability before spending the build matrix. publish.sh runs the same
-      # check for local/manual callers, so the two entry points cannot drift.
+      # Every independent CLI/Web release still binds its manifest to a verified plan: the plan pins the policy
+      # snapshot, bridge role and bilingual notes, and the same ledger/graph gate runs before the build matrix.
       - name: Verify release policy ledger and graph reachability
         working-directory: server
         run: go run ./cmd/personad release policy-check
@@ -87,10 +96,27 @@ jobs:
           echo "build=$BUILD" >> "$GITHUB_OUTPUT"
           echo "CLI/Web release version=${{ inputs.version }} build=$BUILD source=$(git rev-parse HEAD)"
 
+      - name: Create the verified release plan for the dispatch source and version
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          python3 scripts/operations/release_pr.py \
+            --repository "$GITHUB_REPOSITORY" \
+            dispatch-plan \
+            --version "${{ inputs.version }}" \
+            --commit "$(git rev-parse HEAD)" \
+            --build "${{ steps.build.outputs.build }}" \
+            --root "$GITHUB_WORKSPACE" \
+            --bridge "${{ inputs.bridge }}" \
+            --out "$RUNNER_TEMP/plan.json"
+
       - name: Verify the complete CLI/Web build from the exact source
         env:
           VERSION: ${{ inputs.version }}
           NO_DEPLOY: '1'
+          PERSONA_RELEASE_PLAN: ${{ runner.temp }}/plan.json
           # The channel follows the version line: a 0.10.1-beta.N input is the beta
           # feed (manifest channel=beta, required by update.Manifest.ValidateChannel),
           # while a plain 0.10.1 stays the stable release channel. Mirrors release.yml's

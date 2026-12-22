@@ -9,8 +9,13 @@ an error, so a list of changed files that names a deleted one fails instead of p
 files at a time; each file whose formatting differs gets a line `gofmt: needs formatting (run gofmt -w): <file>`.
 """
 from pathlib import Path
-import subprocess
 import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _proc  # noqa: E402
+
+
+run_command = _proc.run
 
 
 def go_files(paths):
@@ -34,8 +39,8 @@ def main(argv=None):
         print("gofmt.py: no such file or directory: %s" % name, file=sys.stderr)
         failed = True
     for offset in range(0, len(files), 100):
-        result = subprocess.run(["gofmt", "-l", *files[offset:offset + 100]], capture_output=True, text=True,
-                                timeout=30)
+        result = run_command(["gofmt", "-l", *files[offset:offset + 100]], capture_output=True, text=True,
+                             timeout=30)
         if result.stdout or result.returncode:
             # gofmt -l prints bare file names; say what they are, so a failure summary has text to show.
             for name in result.stdout.splitlines():

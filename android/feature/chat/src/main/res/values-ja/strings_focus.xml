@@ -1,0 +1,26 @@
+<resources>
+    <string name="focus_busy">確認中…</string>
+    <string name="focus_refresh">非公開送信箱 · 更新</string>
+    <string name="focus_mode">非公開送信箱</string>
+    <string name="focus_disable_warning">プライバシーをオフにすると、通常の送信でPC上のチャットが前面に表示されることがあります。オフにしますか？</string>
+    <string name="focus_disable">プライバシーをオフ</string>
+    <string name="focus_failure">状態を確認できません。再送せず更新してください。</string>
+    <string name="focus_tip">プライバシー有効。本文はPCに保留されます。先にPCでチャットを開き、順番に続行してください。取消は保留中のみです。</string>
+    <string name="focus_held">PCで保留</string>
+    <string name="focus_queued">キュー登録済み · 読取未確認</string>
+    <string name="focus_consumed">読取済み · 返信未確認</string>
+    <string name="focus_cancelled">取消済み</string>
+    <string name="focus_unknown">不明 · 再送しないでください</string>
+    <string name="focus_continue">一度だけ続行</string>
+    <string name="focus_cancel">保留を取消</string>
+    <string name="focus_check">読取を確認</string>
+    <string name="focus_draft">非公開の本文</string>
+    <string name="focus_save">PCに保留</string>
+    <string name="focus_confirm">末尾 %1$s を登録しますか？すぐに、または後で実行されます。登録後はここで取り消せません。</string>
+    <string name="focus_discard">未保存の下書きを破棄</string>
+    <string name="focus_replied">PC から返信あり</string>
+    <string name="focus_full">送信箱がいっぱいです。保留中の項目を確認してください。</string>
+    <string name="focus_archived">過去の %1$d 件を圧縮済み</string>
+    <string name="focus_cancel_warning">保留中のメッセージ %1$s を取り消しますか？送信箱から本文が削除されます。</string>
+    <string name="focus_discard_warning">未保存の下書きを削除しますか？</string>
+</resources>

@@ -428,7 +428,7 @@ func wakeContext(replies []connector.ThreadMessage, loc *time.Location) string {
 		}
 		lines = append(lines, m.At.In(loc).Format("15:04")+" "+who+": "+text)
 	}
-	return lastRunes(strings.Join(lines, "\n"), wakeOnContextMax)
+	return LastRunes(strings.Join(lines, "\n"), wakeOnContextMax)
 }
 
 // TaskWakeText is the block a run of t starts its own text with when t waited for a reply ("" otherwise): what woke

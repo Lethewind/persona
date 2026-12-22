@@ -424,6 +424,11 @@ private enum VoiceRouteResult {
     var muted = false {
         didSet {
             uplink.isMuted = muted || held
+            if muted, hearing {
+                hearing = false
+                timers.removeValue(forKey: "hearing")?.cancel()
+                refreshPhase()
+            }
             if surface == .call, oldValue != muted, !applyingCallMute { deps.callEvents?(.muted(muted)) }
         }
     }
@@ -467,6 +472,8 @@ private enum VoiceRouteResult {
     /// The longest a pause inside the avatar's reply still reads as speaking (`quietInReply`): past it, a reply whose end
     /// never came reads as quiet.
     static let replyQuietAtMost: Duration = .seconds(10)
+    /// How often the call reports what it played of a reply while that reply plays (`playout`, docs/assistant/voice.md 3.2).
+    static let playoutEvery: Duration = .milliseconds(500)
     static let idleCheck: Duration = .seconds(30)
 
     /// The rates the extension said last, per group and extension: the next call records at them before `ready`.
@@ -498,6 +505,8 @@ private enum VoiceRouteResult {
     /// avatar. Its Opus sends nothing for a pause between words (5.13), so the player runs dry in every pause longer than
     /// its lead; the reply goes on all the same (`quietInReply`).
     @ObservationIgnored private var replyOpen = false
+    /// What the speaker played of the reply arriving now, for the extension (`playout`, #33179).
+    @ObservationIgnored private var playoutReport = VoicePlayoutReport()
     /// The player ran dry inside an open reply: the voice still counts as playing (speaking, Interrupt Voice offered)
     /// until the reply ends, is cut off, or stays quiet `replyQuietAtMost` (which closes the reply as well).
     @ObservationIgnored private var quietInReply = false
@@ -607,8 +616,11 @@ private enum VoiceRouteResult {
                 self.levels.set(input: level)
             }
         }
-        uplink.onBargeIn { @Sendable [weak self] in
-            Task { @MainActor in self?.bargeIn() }
+        uplink.onBargeIn { @Sendable [weak self] cut in
+            Task { @MainActor in
+                guard let self, self.isCurrent(epoch), self.uplink.acceptsBargeIn(cut) else { return }
+                self.bargeIn()
+            }
         }
         let audio = deps.audio()
         do {
@@ -811,6 +823,8 @@ private enum VoiceRouteResult {
     /// Stops what the voice says, here and at the extension (`interrupt`): what was queued is dropped at once.
     private func cutSpeech() {
         guard let socket else { return }
+        reportPlayout(force: true) // what was heard of the reply, before it is cut off
+        stopPlayout()
         socket.send(text: VoiceMessage.interrupt)
         closeReply()
         audio?.clear()
@@ -1128,6 +1142,8 @@ private enum VoiceRouteResult {
             // With the avatar every binary frame says what it is: the extension's own PCM or the avatar's Opus.
             guard let avatar, avatar.negotiated else {
                 audio?.play(frame)
+                playoutReport.add(Double(frame.count / 2) / Double(format.outputRate))
+                watchPlayout()
                 return
             }
             switch VoiceAvatarWire.audio(frame) {
@@ -1204,6 +1220,7 @@ private enum VoiceRouteResult {
     /// What the voice of a connection that went away still had to say is stale: drop it, so the next connection's
     /// first audio reports `.playing(true)` again.
     private func dropSpeech() {
+        stopPlayout()
         closeReply()
         audio?.clear()
         playing = false
@@ -1249,6 +1266,8 @@ private enum VoiceRouteResult {
             // and whether the user's caption followed says which it was.
             Self.log.notice("voice: the extension cut the voice off while it \(self.playing ? "played" : "was quiet", privacy: .public) (echo cancellation \(self.audio?.cancelsEcho ?? false, privacy: .public))")
             cutAt = deps.clock.now
+            reportPlayout(force: true) // what was heard of the reply the extension cut off
+            stopPlayout()
             closeReply()
             audio?.clear()
             // The avatar's voice and its pictures go together (#29298): the decoder starts the next reply afresh.
@@ -1274,13 +1293,17 @@ private enum VoiceRouteResult {
             }
         case .link(let state):
             if link != state { link = state }
-        case .reply(let edge):
+        case .reply(let edge, let id):
             // The extension's word on where the voice's replies begin and end (#14933); without it the jitter buffer
             // tells by the silences, as with an extension from before `reply`.
             switch edge {
             case .start:
                 // The avatar's Opus comes only inside a reply (5.13): its pauses are the reply's, not its end.
                 if avatar?.negotiated == true { replyOpen = true }
+                stopPlayout()
+                // The avatar's voice plays on its own clock, which its pictures follow: not reported.
+                let reports = features.contains(VoiceInfo.playoutFeature) && avatar?.negotiated != true
+                playoutReport.begin(reports ? id : nil)
                 audio?.reply(true)
             case .end:
                 audio?.reply(false)
@@ -1395,7 +1418,7 @@ private enum VoiceRouteResult {
                 thoughtAbout = id
                 think(true)
             }
-            hearing = !t.final
+            hearing = !t.final && !muted && !held
             hearingTick += 1
             let tick = hearingTick
             if hearing {
@@ -1547,6 +1570,31 @@ private enum VoiceRouteResult {
                 }
             }
         }
+    }
+
+    /// Sends what the speaker played of the reply arriving now, when it moved (`force`: before an interrupt or a clear).
+    /// Nothing from an audio that does not measure it.
+    private func reportPlayout(force: Bool = false) {
+        guard ready, let socket, let pending = audio?.pending,
+              let report = playoutReport.report(pending: pending, force: force) else { return }
+        socket.send(text: VoiceMessage.playout(replyID: report.replyID, playedMs: report.playedMs))
+    }
+
+    /// Reports the reply's playout every `playoutEvery` while it has voice left to play, and once it played out.
+    private func watchPlayout() {
+        guard playoutReport.active, timers["playout"] == nil else { return }
+        after(Self.playoutEvery, "playout") { me in
+            me.timers["playout"] = nil
+            me.reportPlayout()
+            if (me.audio?.pending ?? 0) > 0 { me.watchPlayout() }
+        }
+    }
+
+    /// Nothing more is reported of the reply (cut off, or the connection went).
+    private func stopPlayout() {
+        timers["playout"]?.cancel()
+        timers["playout"] = nil
+        playoutReport.reset()
     }
 
     /// Runs `action` after `delay` on the call's clock, replacing the timer of the same name.

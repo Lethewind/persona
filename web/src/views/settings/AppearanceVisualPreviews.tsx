@@ -16,6 +16,28 @@ import { PersonaAvatar } from "../assistant/Persona";
 
 const previewPanel = "mx-4 mb-3.5 rounded-card border border-line bg-inset/70 px-3.5 py-3";
 
+export function ReplyHighlightPreview({ selected }: { selected: boolean }) {
+  return (
+    <div className="mx-4 mt-1 mb-3 grid grid-cols-1 gap-2 sm:grid-cols-2" aria-hidden="true">
+      {(["before", "after"] as const).map((state) => (
+        <div
+          key={state}
+          data-reply-highlight-preview={state}
+          data-selected={(state === "after") === selected}
+          className={cx("min-w-0 rounded-control border bg-inset p-2.5", (state === "after") === selected ? "border-accent" : "border-line")}
+        >
+          <p className="mb-2 text-label font-medium text-ink-2">{t("ui-look.reply_highlight_" + state)}</p>
+          <div data-reply-preview-prose className="prose-j prose-sm">
+            <h3>{t("ui-look.reply_highlight_heading")}</h3>
+            <p><strong>{t("ui-look.reply_highlight_bold")}</strong> <code>logs/</code></p>
+            <p><a>{t("ui-look.reply_highlight_link")}</a></p>
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 const agentExamples = [
   { name: "Claude", session: { agent: "claude", host: "orca" } },
   { name: "Codex", session: { agent: "codex", host: "herdr" } },

@@ -10,6 +10,31 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 )
 
+func TestStartAfterFailedGuestWithAgySessionAllocatesFreshID(t *testing.T) {
+	s, h, rec := newTestService("auto")
+	rec.SessionID = "agy-123e4567-e89b-12d3-a456-426614174000"
+	rec.MachineID = ""
+	rec.State = "failed"
+	rec.Reason = "start_or_send_failed"
+	h.nextSessionID = func() string { return "123e4567-e89b-12d3-a456-426614174001" }
+
+	turn := basePhase1Turn()
+	turn.RequestID = "om_retry_after_failure"
+	if err := s.Start(context.Background(), turn); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.startReqs) != 1 {
+		t.Fatalf("start requests = %d, want 1", len(h.startReqs))
+	}
+	got := h.startReqs[0].sessionID
+	if got == rec.SessionID || got == "" || strings.HasPrefix(got, "agy-") {
+		t.Fatalf("retry reused invalid session id %q", got)
+	}
+	if got != "123e4567-e89b-12d3-a456-426614174001" {
+		t.Fatalf("retry session id = %q, want freshly allocated UUID", got)
+	}
+}
+
 func basePhase1Turn() assistantwire.LarkxDMGuestTurn {
 	return assistantwire.LarkxDMGuestTurn{
 		RequestID: "om_p1", ChatID: "oc_p1", SenderID: "u_p1",
@@ -201,7 +226,7 @@ func TestStartContinuingEmptyTurnKeepsEmptyInstruction(t *testing.T) {
 	prompt := h.starts[0]
 	for _, want := range []string{
 		"Continuing this visitor conversation",
-		"访客没有提问：用一句话问想了解什么，不透露资料",
+		"The visitor asked nothing: ask in one short sentence what they want (default Simplified Chinese); reveal no material.",
 		"访客只 @ 了主人或发送了触发词，没有提出问题。",
 		"larkx_guest_reply", "om_1",
 	} {

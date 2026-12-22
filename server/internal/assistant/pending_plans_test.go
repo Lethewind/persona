@@ -5,9 +5,11 @@ package assistant
 import (
 	"context"
 	"encoding/json"
-	"github.com/nwverse/persona/server/internal/db"
 	"net/http"
 	"testing"
+	"time"
+
+	"github.com/nwverse/persona/server/internal/db"
 )
 
 func TestMainFeedHydratesPendingPlansAcrossConversations(t *testing.T) {
@@ -102,4 +104,25 @@ func TestMainPendingPlansKeepHealthSeparate(t *testing.T) {
 			t.Fatalf("space snapshot mutated source: %+v / %+v", tagged, p)
 		}
 	})
+}
+
+type noMainPlanStore struct {
+	*memStore
+	t *testing.T
+}
+
+func (m *noMainPlanStore) Feed(context.Context, string, time.Time, int) ([]db.FeedRow, error) {
+	m.t.Fatal("snapshot queried a feed without a main conversation")
+	return nil, nil
+}
+
+func TestPlanSnapshotWithoutMainDoesNotReadFeed(t *testing.T) {
+	s := newServiceOn(t, newFakeHub().withMachine(), &noMainPlanStore{&memStore{}, t})
+	setSettings(t, s, func(v *Settings) { v.Main = "" })
+	if plans, total, live := s.snapshotPlansLive(t.Context(), time.UTC, time.Now(), nil); live || total != 0 || len(plans) != 0 {
+		t.Fatalf("unexpected plans without a main conversation: %v %d %v", plans, total, live)
+	}
+	if got := s.snapshotRecentPlans(t.Context(), "", time.UTC, time.Now(), nil); len(got) != 0 {
+		t.Fatalf("unexpected recent plans without a conversation: %v", got)
+	}
 }

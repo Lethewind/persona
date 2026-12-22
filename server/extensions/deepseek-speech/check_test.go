@@ -70,6 +70,57 @@ func TestSettingsCheckAndStatusPage(t *testing.T) {
 		}
 	})
 
+	t.Run("rejected candidate check does not overwrite active status and voice change keeps ASR", func(t *testing.T) {
+		const (
+			goodKey = "sk-deepseek-good-key-0123456789"
+			badKey  = "sk-deepseek-bad-key-0123456789"
+		)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Authorization") != "Bearer "+goodKey {
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = w.Write([]byte(`{"error":{"message":"invalid api key"}}`))
+				return
+			}
+			w.Header().Set("Content-Type", "audio/pcm")
+			_, _ = w.Write([]byte{1, 2, 3, 4})
+		}))
+		defer srv.Close()
+		deepSeekTTSURL = srv.URL + "/v1/tools/tts"
+
+		dataDir := t.TempDir()
+		activeForm := settingsForm{Voice: "stella"}
+		pl := newPlugin(activeForm, goodKey, "en", nil)
+		pl.board.load(dataDir, fingerprint(goodKey, activeForm))
+		pl.board.set(serviceASR, nil, 15*time.Millisecond, sourceUse)
+		if res := pl.checkSettings(t.Context(), activeForm, goodKey, srv.Client()); !res.Ok {
+			t.Fatalf("initial check failed: %+v", res)
+		}
+
+		// A rejected candidate with a different key must not clobber active status.json.
+		badRes := pl.checkSettings(t.Context(), activeForm, badKey, srv.Client())
+		if badRes.Ok {
+			t.Fatalf("expected bad key check to fail: %+v", badRes)
+		}
+		var reloaded board
+		reloaded.load(dataDir, fingerprint(goodKey, activeForm))
+		asr, tts := reloaded.get()
+		if asr == nil || !asr.OK || tts == nil || !tts.OK {
+			t.Fatalf("rejected candidate overwrote active status on disk: asr=%+v tts=%+v", asr, tts)
+		}
+
+		// Changing voice with the same key succeeds and preserves verified ASR state under the new fingerprint.
+		nextForm := settingsForm{Voice: "tide"}
+		if res := pl.checkSettings(t.Context(), nextForm, goodKey, srv.Client()); !res.Ok {
+			t.Fatalf("voice change check failed: %+v", res)
+		}
+		var nextBoard board
+		nextBoard.load(dataDir, fingerprint(goodKey, nextForm))
+		asr2, tts2 := nextBoard.get()
+		if asr2 == nil || !asr2.OK || tts2 == nil || !tts2.OK {
+			t.Fatalf("voice change with same key lost ASR or TTS state: asr=%+v tts=%+v", asr2, tts2)
+		}
+	})
+
 	t.Run("401 refusal returns localized message in en, zh-Hans and ja without the key", func(t *testing.T) {
 		const key = "sk-secret-do-not-leak-0123456789"
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

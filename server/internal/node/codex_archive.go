@@ -1,35 +1,17 @@
 package node
 
 import (
+	"context"
 	"errors"
 	"os"
-	"path/filepath"
-	"strings"
+	"slices"
 
+	"github.com/nwverse/persona/server/internal/localpath"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
 )
 
-// resolveCodexRolloutPath checks path and, when a .jsonl path is missing on disk, its compressed .jsonl.zst
-// counterpart before falling back to a rollout directory lookup.
 func resolveCodexRolloutPath(path string, pass *codexListPass) (string, error) {
-	path = stripWinExtendedPath(path)
-	if path == "" {
-		return "", os.ErrNotExist
-	}
-	if _, err := pass.pathPresence(path); err == nil {
-		return path, nil
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return "", err
-	}
-	if strings.HasSuffix(path, ".jsonl") {
-		zst := path + ".zst"
-		if _, err := pass.pathPresence(zst); err == nil {
-			return zst, nil
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return "", err
-		}
-	}
-	return "", os.ErrNotExist
+	return nodekit.ResolveCodexRolloutPath(localpath.StripWinExtendedPath(path), pass.pathPresence)
 }
 
 // The registry remembers routing identities, not whether a conversation is still
@@ -78,35 +60,8 @@ func (n *Node) listedCodexSource(id string, src codexSource, pass *codexListPass
 	return src, app
 }
 
-// codexPathArchived reports whether path lies directly inside home's archived_sessions directory.
-// It compares directory identity via os.SameFile (reusing parent stats already recorded in pass)
-// before falling back to pass.realPath, avoiding per-directory EvalSymlinks walks across
-// sessions/YYYY/MM/DD on every 1s list pass while still resolving symlinked home aliases.
 func codexPathArchived(home, path string, pass *codexListPass) bool {
-	if path == "" || home == "" {
-		return false
-	}
-	archivedDir := filepath.Join(home, "archived_sessions")
-	var dir string
-	if nodekit.CleanAbsolutePollPath(path) {
-		dir = nodekit.PollParentDir(path)
-	} else {
-		dir = filepath.Dir(path)
-	}
-	if dir == archivedDir {
-		return true
-	}
-	archivedInfo, archivedErr := pass.stat(archivedDir)
-	if archivedErr == nil {
-		if dirInfo, err := pass.stat(dir); err == nil {
-			return os.SameFile(dirInfo, archivedInfo)
-		}
-	} else if errors.Is(archivedErr, os.ErrNotExist) {
-		if _, err := pass.stat(dir); err == nil {
-			return false
-		}
-	}
-	return pass.realPath(dir) == archivedDir
+	return nodekit.CodexPathArchived(home, path, pass.stat, pass.realPath)
 }
 
 // codexSourceArchived reports whether Codex has archived src (rollout moved to archived_sessions,
@@ -155,4 +110,52 @@ func (n *Node) codexSessionArchived(id string, pass *codexListPass) bool {
 		path = rolloutPathIn(home, thread, pass)
 	}
 	return codexPathArchived(home, path, pass)
+}
+
+// An archive can still be loaded. Check the actual app-server lists, including
+// threads filtered from the display, and fence reconnects across the probe.
+func (n *Node) codexThreadUnheld(ctx context.Context, id string, src codexSource) bool {
+	r := n.codices
+	servers := func() (map[string]*codexRemote, bool) {
+		if n.runtimes.holdsNativeThread(id, src.thread) {
+			return nil, false
+		}
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if !r.handed || r.liveRollouts[id] != "" || r.liveRollouts[src.thread] != "" ||
+			n.codexDirBlockedLocked(src.home) || !slices.Contains(r.config.Homes, src.home) {
+			return nil, false
+		}
+		peers := map[string]*codexRemote{}
+		for _, spec := range r.config.Servers {
+			if spec.Home == src.home && (r.remotes[spec.ID] == nil || r.remotes[spec.ID].spec != spec) {
+				return nil, false
+			}
+		}
+		for key, c := range r.remotes {
+			if c.spec.Home == src.home {
+				peers[key] = c
+			}
+		}
+		return peers, true
+	}
+	if !nodekit.UnloadedOnAll(ctx, src.thread, servers, func(c *codexRemote) func(context.Context, string, any, any) error {
+		c.mu.Lock()
+		wire, ready := c.wire, c.ready
+		_, tracked := c.threads[src.thread]
+		c.mu.Unlock()
+		if !ready || wire == nil || tracked || c.hasThreadAsk(src.thread) {
+			return nil
+		}
+		return wire.call
+	}, validID, func() bool {
+		if n.codexWriterLockHeld(src) {
+			return false
+		}
+		writers, err := n.takeoverWriters(src)
+		return err == nil && len(writers) == 0
+	}) {
+		return false
+	}
+	return !n.codexWriterLockHeld(src) && ctx.Err() == nil
 }

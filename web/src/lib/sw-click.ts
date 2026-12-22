@@ -18,13 +18,26 @@ export interface ClickClients {
 const rank = (w: ClickWindow) => (w.focused ? 2 : w.visibilityState === "visible" ? 1 : 0);
 const frontmost = (wins: ClickWindow[]) => [...wins].sort((a, b) => rank(b) - rank(a))[0];
 
+/** True when `w` is a Persona app window rather than the admin UI (which shares the worker's origin scope). */
+function isAppWindow(w: ClickWindow): boolean {
+  let p: string;
+  try {
+    p = new URL(w.url ?? "/", "http://x").pathname;
+  } catch {
+    return false;
+  }
+  // the admin UI is at the root only (docs/web/web.md "Subpaths"), and the worker is registered only there: an app page
+  // with "admin" further down its path (a session or machine called admin) is still an app window
+  return !/^\/admin(\/|$)/.test(p);
+}
+
 /**
- * Brings a window of the app forward on `url` (the agent's conversation). Only a window this worker controls can be
- * navigated, so those are the ones looked at, a focused or visible one first. When there is none, or it can't be
- * navigated, a new window opens on `url`. Without a url, an open window comes forward.
+ * Brings a window of the app forward on `url` (the agent's conversation). Only an app window this worker controls can
+ * be navigated (never an `/admin` tab), a focused or visible one first. When there is none, or it can't be navigated,
+ * a new window opens on `url`. Without a url, an open app window comes forward.
  */
 export async function openFromNotification(clients: ClickClients, url: string | undefined): Promise<void> {
-  const win = frontmost(await clients.matchAll({ type: "window", includeUncontrolled: false }));
+  const win = frontmost((await clients.matchAll({ type: "window", includeUncontrolled: false })).filter(isAppWindow));
   if (!url) {
     if (win) await win.focus().catch(() => null);
     else await clients.openWindow("/").catch(() => null);
@@ -83,18 +96,7 @@ export const ASK_AT_MOST = 3;
 
 /** Windows of the app that can take a click, front first: not the admin page (in the worker's scope, it doesn't listen). */
 export function answeringWindows(wins: ClickWindow[]): ClickWindow[] {
-  const app = wins.filter((w) => {
-    if (!w.postMessage) return false;
-    let p: string;
-    try {
-      p = new URL(w.url ?? "/", "http://x").pathname;
-    } catch {
-      return false;
-    }
-    // the admin UI is at the root only (docs/web/web.md"Subpaths"), and the worker is registered only there: an app page
-    // with "admin" further down its path (a session or machine called admin) is still asked
-    return !/^\/admin(\/|$)/.test(p);
-  });
+  const app = wins.filter((w) => Boolean(w.postMessage) && isAppWindow(w));
   return [...app].sort((a, b) => rank(b) - rank(a)).slice(0, ASK_AT_MOST);
 }
 

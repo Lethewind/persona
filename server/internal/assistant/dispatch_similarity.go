@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/dispatchmatch"
-	"github.com/nwverse/persona/server/internal/prompts"
 )
 
 const (
@@ -53,34 +52,12 @@ func (s *Service) similarDispatch(ctx context.Context, task PlanTask, request *B
 	if len(candidates) == 0 {
 		return Todo{}, false
 	}
-	start := time.Now()
-	resolveCtx, resolveCancel := context.WithTimeout(ctx, dispatchSimilarityTimeout)
-	model, cfg, err := s.models().ResolvePurposeClient(resolveCtx, "inbox.judge", "dispatch_reuse")
-	resolveCancel()
+	id, matched, err := s.models().JudgeDispatch(ctx, proposed, candidates, background, dispatchSimilarityTimeout, dispatchSimilarityBudget, dispatchSimilarityMaxTokens)
 	if err != nil {
 		s.logf("dispatch reuse: similarity check unavailable: %v", err)
-		return Todo{}, false
 	}
-	judgeCtx, cancel := context.WithDeadline(ctx, start.Add(dispatchSimilarityBudget(background, cfg.RunLauncher)))
-	defer cancel()
-	payload := dispatchmatch.MarshalSimilarityInput(proposed, candidates)
-	var result struct {
-		Candidate        int    `json:"candidate"`
-		ProposedEvidence string `json:"proposed_evidence"`
-		ExistingEvidence string `json:"existing_evidence"`
-	}
-	if cfg.RunLauncher != "" {
-		err = model.JSONMaxNoThinking(judgeCtx, prompts.RenderDispatchReuse(), string(payload), dispatchSimilarityMaxTokens, &result)
-	} else {
-		err = model.JSON(judgeCtx, prompts.RenderDispatchReuse(), string(payload), &result)
-	}
-	if err != nil {
-		s.logf("dispatch reuse: similarity check unavailable: %v", err)
-		return Todo{}, false
-	}
-	matchedID, matched := dispatchmatch.VerifySimilarityMatch(proposed, candidates, result.Candidate, result.ProposedEvidence, result.ExistingEvidence)
 	if !matched {
 		return Todo{}, false
 	}
-	return byID[matchedID], true
+	return byID[id], true
 }

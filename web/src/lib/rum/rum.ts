@@ -18,13 +18,16 @@ import type { Route } from "../router";
 import { hookFetch, type RequestHook } from "./fetch-hook";
 import { frameStats, keyStats, LONG_FRAME_MS, longFrameAttrs, MAX_FRAMES, type LongFrameEntry } from "./frames";
 import { pageCounts, probeLayout, ruleCounts, sheetCount, type RuleCounts } from "./layout-probe";
-import { BISECT_RUNS, bisectAttributes, bisectOrder, bisectSheets, browserBrand, pageSheets } from "./sheet-bisect";
+import { BISECT_RUNS, bisectAttributes, bisectHasRules, bisectOrder, bisectSheets, browserBrand, entryHasRules, HAS_RUNS, hasRunAttributes, pageForeign, pageSheets } from "./sheet-bisect";
 import { startLink, type LinkDeps } from "./link";
+import { pageLife, type PageLife } from "./page-life";
 import { actionOf, chatOf, controlOf, inComposer, OP_BY_REQUEST, pageType, regionOf, REQUEST_OP, testidOp, typingTarget } from "./names";
 import { SpanSender, type SendReply, type WebSpan } from "./sender";
 import { newSpanId, newTraceId, traceparent } from "./trace";
 
 export const RUM_FEATURE = "telemetry_rum";
+/** The wall clock and the page's this far apart: the page's clock stood still (a sleep), and spans move with the wall clock. */
+export const CLOCK_DRIFT_MS = 1_000;
 /** After a click (or a key), how long what it causes still names the operation. */
 export const NAME_WINDOW_MS = 100;
 /** A pointer pressed that never clicks is given up after this. */
@@ -138,6 +141,8 @@ export interface RumDeps {
   errorContext?(fn: (() => Record<string, string> | null) | null): void;
   /** The app's socket and reconnect state, the browser's navigator and window, for lib/rum/link.ts. */
   link?: Pick<LinkDeps, "onAppSocket" | "socketLive" | "subscribe" | "link" | "nav" | "win">;
+  /** When the page was hidden or frozen and the computer asleep (lib/rum/page-life.ts); tests pass null for none. */
+  life?: PageLife | null;
   /** Whether the Sentry SDK runs (lib/sentry/sentry-start.ts): it then traces the page loads, navigations and requests
    *  itself, so no page view or request span is sent here and no `traceparent` added; operations and long frames are. */
   sdk?(): boolean;
@@ -153,6 +158,8 @@ export interface RumDeps {
   href?: () => string;
   now?: () => number;
   timeOrigin?: number;
+  /** The wall clock (Date.now()). */
+  wall?: () => number;
   random?: () => number;
   afterPaint?: (fn: () => void) => void;
   frame?: (fn: (t: number) => void) => unknown;
@@ -196,7 +203,17 @@ export function startRum(deps: RumDeps): () => void {
   const afterPaint = deps.afterPaint ?? ((fn: () => void) => void frame(() => setTimer(fn, 0)));
   const origin = deps.origin ?? location.origin;
   const observe = deps.observe ?? observeEntries;
-  const epoch = (t: number) => Math.round((timeOrigin + t) * 10) / 10;
+  const wall = deps.wall ?? (() => Date.now());
+  // A span's Unix time: the page's clock from its origin, the origin moved on once the wall clock and the page's have
+  // drifted more than CLOCK_DRIFT_MS apart (the page's clock stands still while the computer sleeps, on some systems),
+  // as the Sentry SDK does with its own. Kept fixed, every span fell behind by each sleep, and the manager takes none
+  // that started over ten minutes ago: a tab left open across a sleep sent nothing more (#38414).
+  let clockOrigin = timeOrigin;
+  const epoch = (t: number) => {
+    const current = wall() - now();
+    if (Math.abs(current - clockOrigin) > CLOCK_DRIFT_MS) clockOrigin = current;
+    return Math.round((clockOrigin + t) * 10) / 10;
+  };
   const ms = (n: number) => Math.max(0, Math.round(n));
 
   let stopped = false;
@@ -217,8 +234,8 @@ export function startRum(deps: RumDeps): () => void {
     doc,
     now,
     epoch,
-    random,
-    ratio: () => (ratioKnown ? ratio : 0),
+    takes: () => !ratioKnown || ratio > 0,
+    life: deps.life === undefined ? pageLife() : deps.life,
     emit,
     setTimer,
     clearTimer,
@@ -753,14 +770,46 @@ export function startRum(deps: RumDeps): () => void {
       duration: ms(end - at),
       attrs: { page: v.page, ...measured, ...rules, ...counts, counts_us: Math.round((end - counted) * 1000), inbox: inboxSeen ? 1 : 0, since_route_s: Math.round((at - routeAt) / 1000), age_s: Math.round(at / 1000) },
     });
-    // Temporary diagnostic (sheet-bisect.ts): once the sheets have changed, a run at the next idle moment, at most
-    // BISECT_RUNS a page session, sent through the Sentry SDK while it runs.
+    // Temporary diagnostics (sheet-bisect.ts), sent through the Sentry SDK while it runs: once the sheets have changed,
+    // a sheet run at the next idle moment (at most BISECT_RUNS a page session); on the other minutes, the entry sheet's
+    // :has() rules one by one (at most HAS_RUNS); and what else is on the page, sent again only when that changes.
+    if (!idleSoon || !deps.sdkSpan || !deps.sdk?.()) return;
     const sheets = sheetCount(doc);
-    if (sheets !== bisectAt && bisectRuns < BISECT_RUNS && !bisectWaiting && idleSoon && deps.sdkSpan && deps.sdk?.()) {
+    if (sheets !== bisectAt && bisectRuns < BISECT_RUNS && !bisectWaiting) {
       bisectAt = sheets;
       bisectWaiting = true;
       idleSoon(bisect);
+    } else if (hasNext < hasTotal && hasRuns < HAS_RUNS && !hasWaiting) {
+      hasWaiting = true;
+      idleSoon(hasRun);
     }
+    // keyed on what something else put there, not on the app's own menus and dialogs
+    if (pageSpans < PAGE_SPANS) {
+      const counted = now();
+      const c = pageForeign(doc, origin);
+      const key = [c.outside_root_unmanaged, c.shadow_roots, c.foreign_sheets, c.foreign_style_nodes, c.foreign_link_nodes].join();
+      if (key !== pageKey) {
+        pageKey = key;
+        pageSpans++;
+        deps.sdkSpan("layout.page", { ...brandNow(), ...c, elements: counts.elements }, epoch(counted), epoch(now()));
+      }
+    }
+  };
+  const brandNow = () => browserBrand(globalThis.navigator as Parameters<typeof browserBrand>[0]);
+  let hasNext = 0, hasTotal = Infinity, hasRuns = 0, hasWaiting = false;
+  let pageKey = "", pageSpans = 0;
+  const PAGE_SPANS = 20;
+  const hasRun = () => {
+    hasWaiting = false;
+    if (stopped || !deps.sdkSpan || !deps.sdk?.() || doc.visibilityState === "hidden" || open.some((o) => o.name)) return;
+    const rules = entryHasRules(doc, origin);
+    hasTotal = rules.length;
+    if (!rules.length) return;
+    hasRuns++;
+    const at = now();
+    const run = bisectHasRules(doc, now, rules, hasNext);
+    hasNext = run.next;
+    deps.sdkSpan("layout.has_rules", hasRunAttributes(run, brandNow(), { run: hasRuns, elements: doc.getElementsByTagName("*").length }), epoch(at), epoch(now()));
   };
   const bisectSeen = new WeakSet<object>();
   let bisectAt = -1, bisectRuns = 0, bisectWaiting = false;
@@ -775,8 +824,7 @@ export function startRum(deps: RumDeps): () => void {
     bisectRuns++;
     const at = now();
     const run = bisectSheets(doc, now, order, bisectSeen, origin);
-    const brand = browserBrand(globalThis.navigator as Parameters<typeof browserBrand>[0]);
-    deps.sdkSpan("layout.sheets", bisectAttributes(run, brand, { run: bisectRuns, elements: doc.getElementsByTagName("*").length }), epoch(at), epoch(now()));
+    deps.sdkSpan("layout.sheets", bisectAttributes(run, brandNow(), { run: bisectRuns, elements: doc.getElementsByTagName("*").length }), epoch(at), epoch(now()));
   };
   if (idle) {
     let probeTimer: unknown = null;
@@ -804,6 +852,11 @@ export function startRum(deps: RumDeps): () => void {
   };
   doc.addEventListener("visibilitychange", onVisibility);
   stops.push(() => doc.removeEventListener("visibilitychange", onVisibility));
+  // after the link's own pagehide (a drop still open), whatever is queued goes out before the page does
+  const onPageHide = () => void sender.flush(true);
+  const win = deps.link?.win ?? (typeof window === "undefined" ? undefined : window);
+  win?.addEventListener("pagehide", onPageHide);
+  stops.push(() => win?.removeEventListener("pagehide", onPageHide));
 
   deps.errorContext?.(() => {
     const at = now();

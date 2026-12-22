@@ -108,7 +108,7 @@ private fun turnView(s: Session, state: String): AgentView {
         s.backgroundWaiting -> AgentView(AgentPhase.Working, ReasonBackground(waiting = true), rank = RANK_WORKING_WAITING)
         else -> AgentView(AgentPhase.Working, ReasonBackground(), rank = RANK_WORKING_BACKGROUND)
     }
-    if (state != "idle" && state != "unread" && state != "offline" && s.status == "interrupted") {
+    if (state != "idle" && state != "unread" && s.status == "interrupted") {
         val caps = s.capabilities
         val resumable = caps == null || caps.send || caps.terminal
         return AgentView(AgentPhase.Error, ReasonRestartInterrupted(resumable = true.takeIf { resumable }), rank = RANK_ERROR)

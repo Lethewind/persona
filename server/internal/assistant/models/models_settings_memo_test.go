@@ -295,11 +295,17 @@ func TestSettingsMemoKeepsNoFailure(t *testing.T) {
 	if reads[LaunchersManagedKey] != 3 || reads[ModelRecordKey("kb")] != 2 || reads[LaunchersHiddenKey] != 1 || reads["launchers.never"] != 1 {
 		t.Fatalf("reads: %v", reads)
 	}
-	// No memo: every call reads.
+	// Process cache keeps StoredLaunchers warm across unmemoized calls; other MemoSetting keys still read each time.
 	s.StoredLaunchers(context.Background())
 	s.StoredLaunchers(context.Background())
-	if n := counter.take()[LaunchersManagedKey]; n != 2 {
-		t.Fatalf("%d reads without a memo", n)
+	s.HiddenLaunchers(context.Background())
+	s.HiddenLaunchers(context.Background())
+	reads = counter.take()
+	if n := reads[LaunchersManagedKey]; n != 0 {
+		t.Fatalf("%d managed reads while process cache is warm", n)
+	}
+	if n := reads[LaunchersHiddenKey]; n != 2 {
+		t.Fatalf("%d hidden reads without a memo", n)
 	}
 }
 

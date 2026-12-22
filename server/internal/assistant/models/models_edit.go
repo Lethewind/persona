@@ -16,6 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 type ModelPatch struct {
@@ -31,8 +32,10 @@ type ModelPatch struct {
 	ConfigDir json.RawMessage `json:"config_dir"`
 	// Orchestrator: Planner & Executor role overrides when Model is an Antigravity Orchestrator model.
 	Orchestrator json.RawMessage `json:"orchestrator"`
-	// Candidates: an extension's purpose only (#10398): {mode, custom}, or null for the extension's own lists.
+	// Candidates is {mode, custom} for an API purpose, or null to use only its binding (an extension's own lists).
 	Candidates json.RawMessage `json:"candidates"`
+	// Fallbacks is a launcher purpose's optional ordered backup model chain; null or [] clears it.
+	Fallbacks json.RawMessage `json:"fallbacks"`
 	// Pool: optional node execution pool reference for core purposes (purpose_pools.go); null or "" clears it.
 	Pool json.RawMessage `json:"pool"`
 	// Disabled switches a purpose off (true) or back on (false or null): only one ModelPurpose.CanDisable marks
@@ -113,8 +116,9 @@ func PatchModel(b assistantwire.ModelBinding, in ModelPatch) (assistantwire.Mode
 }
 
 var (
-	errInboxAgentLauncher = i18n.Err("assistant-models.err_inbox_agent_launcher")
-	errLarkAgentLauncher  = i18n.Err("assistant-models.err_lark_agent_launcher")
+	errInboxAgentLauncher   = i18n.Err("assistant-models.err_inbox_agent_launcher")
+	errLarkAgentLauncher    = i18n.Err("assistant-models.err_lark_agent_launcher")
+	errOrchestratorOverride = i18n.Err("rpc-errors.orchestrator_override_unsupported")
 )
 
 // headlessPurpose reports whether p launches an assistant-style headless conversation (assistant, assistant.main,
@@ -646,9 +650,46 @@ func (c *Component) ReviewCodeModelCheckAgentAllowed(ctx context.Context, machin
 	return l.BuiltinCompanion || src == proto.HostAgy || src == "persona" && c.machineHasAgyCompanion(ctx, machine)
 }
 
+// A Main chat may still run on the previous default computer, or have a later active
+// segment. Only its own session can establish which role settings that chat accepts.
+func (s *Component) mainRoleTarget(ctx context.Context, machine, provider string) (string, string) {
+	cfg := s.host.Settings(ctx)
+	if cfg.main == "" || cfg.mainRouteMachine == "" {
+		return machine, ""
+	}
+	machine, sid := cfg.mainRouteMachine, cfg.main
+	conversation, err := s.host.LogicalPickConversation(ctx, machine, sid)
+	if err != nil {
+		return machine, ""
+	}
+	if conversation != nil {
+		if active, ok := conversation.Active(); ok {
+			if active.Launcher != "" && LauncherProvider(active.Launcher) != provider {
+				return active.MachineID, ""
+			}
+			return active.MachineID, active.SessionID
+		}
+	}
+	if row, ok := s.host.Session(ctx, machine, sid); ok && row.Launcher != "" && LauncherProvider(row.Launcher) != provider {
+		return machine, ""
+	}
+	return machine, sid
+}
+
 func (s *Component) ValidateModel(ctx context.Context, p ModelPurpose, b assistantwire.ModelBinding, providers []ModelProvider) error {
 	if err := checkExternalPurpose(b); err != nil {
 		return err
+	}
+	var roles *proto.OrchestratorConfig
+	var sessionID string
+	if p.LaunchForm() == "headless" {
+		roles = b.Orchestrator.Ptr()
+		if roles != nil && p.ID == PurposeMain {
+			p.MachineID, sessionID = s.mainRoleTarget(ctx, p.MachineID, b.Provider)
+		}
+		if p.MachineID == "" {
+			roles = nil // an online catalog candidate cannot speak for an unbound purpose
+		}
 	}
 	var provider *ModelProvider
 	for i := range providers {
@@ -681,6 +722,13 @@ func (s *Component) ValidateModel(ctx context.Context, p ModelPurpose, b assista
 			fitCtx = context.WithValue(ctx, InboxAssistantFitKey{}, true)
 		}
 		r := s.MainChatFitState(fitCtx, p.MachineID, name, false)
+		// An older node treats a roles-only check as --model "". Never send
+		// one to a shell wrapper, even if it reports an Antigravity agent.
+		if roles != nil && b.Model == "" && !slices.ContainsFunc(r.Launchers, func(l assistantwire.ConfiguredLauncher) bool {
+			return l.Name == name && l.Agent == "agy" && (l.BuiltinCompanion || compat.Source(l.Source) == proto.HostAgy)
+		}) {
+			roles = nil
+		}
 		switch r.Fit {
 		case MainChatGone:
 			return i18n.Err("assistant-models.err_provider_missing")
@@ -821,7 +869,7 @@ func (s *Component) ValidateModel(ctx context.Context, p ModelPurpose, b assista
 		}
 		// Claude's desktop app has no command to probe: its node checks the model id at the start, and the app takes
 		// the model through its session's settings (models_desktop.go).
-		if b.Model != "" && !s.desktopAppProvider(ctx, b.Provider) && (provider == nil || provider.Kind != proto.KindFallback) {
+		if (b.Model != "" || roles != nil) && !s.desktopAppProvider(ctx, b.Provider) && (provider == nil || provider.Kind != proto.KindFallback) {
 			machine := ""
 			if p.MachineID == "" {
 				// Like the model picker, unbound purposes use an online candidate;
@@ -829,7 +877,7 @@ func (s *Component) ValidateModel(ctx context.Context, p ModelPurpose, b assista
 				machine, _ = s.pickMachine(ctx, provider.Machines, "")
 			} else if _, ok := s.host.Device(ctx, p.MachineID); ok {
 				machine = p.MachineID
-			} else if provider != nil && len(provider.Machines) > 0 {
+			} else if roles == nil && provider != nil && len(provider.Machines) > 0 {
 				if _, ok := s.host.Device(ctx, provider.Machines[0]); ok {
 					machine = provider.Machines[0]
 				}
@@ -842,9 +890,32 @@ func (s *Component) ValidateModel(ctx context.Context, p ModelPurpose, b assista
 				if headlessPurpose(p) {
 					params["purpose"] = "assistant"
 				}
+				// Older nodes only check --model. A role preflight can veto the
+				// edit, never attest that a future session will accept the roles.
+				if roles != nil {
+					params["orchestrator"] = roles
+					if sessionID != "" {
+						params["session_id"] = sessionID
+					}
+				}
 				name := strings.TrimPrefix(b.Provider, "launcher.")
 				if err := s.host.Call(ctx, machine, assistantwire.DeviceLaunchersModelCheck, s.launcherParams(ctx, machine, name, params), &result); err != nil {
+					var refusal *rpc.Error
+					if roles != nil && errors.As(err, &refusal) {
+						switch refusal.Code {
+						case proto.CodeOrchestratorOverrideUnsupported:
+							return errOrchestratorOverride
+						case "invalid_orchestrator_model":
+							return i18n.Err("assistant-models.err_orchestrator_role")
+						}
+					}
+					if b.Model == "" {
+						return nil // no base model to verify, and no confirmed role refusal
+					}
 					return i18n.Err("assistant-models.err_check_model", i18n.Args{"error": i18n.Localize(err, s.RequestCtxLang(ctx))})
+				}
+				if b.Model == "" {
+					return nil // the agent field belongs to the base model probe
 				}
 				switch p.ID {
 				case PurposeAgent:
@@ -948,6 +1019,27 @@ func (c *Component) ProviderModelUses(ctx context.Context, provider string) ([]s
 			continue
 		}
 		uses = append(uses, p.Name)
+	}
+	for _, mp := range ModelPurposes {
+		if !launcherFallbackPurpose(mp) {
+			continue
+		}
+		rec, err := c.ModelRecord(ctx, mp.ID)
+		if err != nil {
+			return nil, err
+		}
+		for _, fb := range rec.FallbackList() {
+			if fb.Provider == provider {
+				p, err := c.ModelPurposeDef(ctx, mp.ID)
+				if err != nil {
+					return nil, err
+				}
+				if !slices.Contains(uses, p.Name) {
+					uses = append(uses, p.Name)
+				}
+				break
+			}
+		}
 	}
 	for _, ref := range fallback.DirectReferences(managedLaunchersOf(c.StoredLaunchers(ctx)), provider) {
 		if !slices.Contains(uses, ref) {

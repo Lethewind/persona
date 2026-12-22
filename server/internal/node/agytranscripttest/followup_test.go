@@ -1,31 +1,24 @@
 package agytranscripttest_test
 
 import (
-	"context"
 	"encoding/json"
-	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/node"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 type directAgyFixture struct {
 	t        *testing.T
 	rawID    string
 	sid      string
-	dir      string
 	agyDir   string
 	brainDir string
 	call     func(method string, params, out any) error
 	events   chan directEvent
-	done     chan error
-	stop     context.CancelFunc
 }
 
 type directEvent struct {
@@ -35,75 +28,21 @@ type directEvent struct {
 
 func newDirectAgyFixture(t *testing.T, rawID string) *directAgyFixture {
 	t.Helper()
-	dir, err := os.MkdirTemp("/tmp", "agy-tt-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("HOME", dir)
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, "xdg"))
-	t.Setenv("PERSONA_HOME", dir)
-	t.Setenv("HERDR_SOCKET_PATH", filepath.Join(dir, "herdr.sock"))
-	agyDir := filepath.Join(dir, "agy")
-	t.Setenv("ANTIGRAVITY_CLI_CONFIG_DIR", agyDir)
-	brainDir := filepath.Join(agyDir, "brain", rawID)
+	home := newAgyFixtureHome(t, "agy")
+	brainDir := filepath.Join(home.agyDir, "brain", rawID)
 	if err := os.MkdirAll(filepath.Join(brainDir, ".system_generated", "logs"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	host, err := node.New("test")
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(t.Context())
-	device, manager := net.Pipe()
 	events := make(chan directEvent, 64)
-	peer := rpc.New("fixture-manager", manager)
-	peer.OnEvent = func(method string, params json.RawMessage) {
-		events <- directEvent{method: method, params: append(json.RawMessage(nil), params...)}
-	}
-	peer.OnRequest = func(_ context.Context, method string, _ json.RawMessage) (any, error) {
-		if method == "state.load" {
-			return map[string]any{"sessions": map[string]any{}}, nil
-		}
-		return struct{}{}, nil
-	}
-	done := make(chan error, 1)
-	go func() { done <- host.Serve(ctx, device, device, nil) }()
-	go func() { _ = peer.Serve(ctx, manager) }()
-	f := &directAgyFixture{
-		t: t, rawID: rawID, sid: "agy-" + rawID, dir: dir, agyDir: agyDir, brainDir: brainDir,
-		events: events, done: done, stop: cancel,
-		call: func(method string, params, out any) error {
-			callCtx, stop := context.WithTimeout(ctx, 10*time.Second)
-			defer stop()
-			return peer.Call(callCtx, method, params, out)
+	rpc := startNodeRPC(t, nodeRPCOptions{
+		onEvent: func(method string, params json.RawMessage) {
+			events <- directEvent{method: method, params: append(json.RawMessage(nil), params...)}
 		},
-	}
-	t.Cleanup(func() {
-		cancel()
-		_ = manager.Close()
-		_ = device.Close()
-		select {
-		case <-done:
-		case <-time.After(5 * time.Second):
-			t.Error("fixture Node did not stop")
-		}
-		_ = os.RemoveAll(dir)
 	})
-	deadline := time.Now().Add(5 * time.Second)
-	ticker := time.NewTicker(10 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		var info struct{}
-		err := f.call("node.info", struct{}{}, &info)
-		if err == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("node RPC did not become ready: %v", err)
-		}
-		<-ticker.C
+	return &directAgyFixture{
+		t: t, rawID: rawID, sid: "agy-" + rawID, agyDir: home.agyDir, brainDir: brainDir,
+		events: events, call: rpc.call,
 	}
-	return f
 }
 
 func (f *directAgyFixture) writeTranscript(lines ...string) {

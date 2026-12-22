@@ -88,3 +88,39 @@ func TestSupervisedJobsListedChatsFinishBeforeAnchors(t *testing.T) {
 	save(true, "a")
 	check("completed")
 }
+
+func TestSupervisedJobsStaleAnchorsDoNotBlockWholeOnlySelection(t *testing.T) {
+	src := directChat(2)
+	src.info.HistoryAnchors = true
+	ht := newHistoryTest(t, src)
+	ht.selection(func(s *testSelection) {
+		s.Messages.Rules["mine"] = testMessageRule{On: false}
+		s.Messages.Rules["mentions"] = testMessageRule{On: false}
+	})
+	ht.plan(true, nil)
+	ht.run()
+	if st := ht.state("a"); !st.Finished() {
+		t.Fatal("listed chat not finished", st)
+	}
+	for _, tc := range []struct {
+		name string
+		done bool
+		chat string
+	}{
+		{"incomplete stale anchors", false, "a"},
+		{"stale unlisted anchor", true, "unlisted"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := &historyAnchorsCache{Source: testSource, Done: tc.done, Anchors: []history.HistoryAnchor{{Chat: tc.chat, Position: "42"}}}
+			if err := saveHistoryAnchors(ht.data, testSource, c, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			// Re-running the driver confirms completion() itself considers the source done.
+			ht.run()
+			jobs := ht.driver.JobSnapshots(t.Context())
+			if len(jobs) != 1 || string(jobs[0].State) != "completed" {
+				t.Fatalf("want completed for whole-only selection with %s, got %+v", tc.name, jobs)
+			}
+		})
+	}
+}

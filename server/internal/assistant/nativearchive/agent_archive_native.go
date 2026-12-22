@@ -116,6 +116,7 @@ type Book struct {
 	// intents are archives / restores asked for before the records are read (they win over what was read).
 	intents map[string]agentNativeArchive
 	running map[string]chan struct{} // session key → closed when its worker ends
+	kicked  map[string]bool          // session key → a wakeup coalesced while a worker was already running
 	wishes  uint64
 }
 
@@ -227,6 +228,10 @@ func (c *Component) nativeArchiveKick(key string) {
 		b.running = map[string]chan struct{}{}
 	}
 	if b.running[key] != nil {
+		if b.kicked == nil {
+			b.kicked = map[string]bool{}
+		}
+		b.kicked[key] = true
 		b.mu.Unlock()
 		return
 	}
@@ -240,15 +245,13 @@ func (c *Component) nativeArchiveKick(key string) {
 func (c *Component) nativeArchiveRun(key string, done chan struct{}) {
 	b := c.book
 	for {
-		var ranWish uint64
-		var ranRefusal *nativeArchiveRefusal
+		var ran agentNativeArchive
 		for range 4 {
 			b.mu.Lock()
 			if rec, ok := b.intents[key]; ok {
-				ranWish, ranRefusal = rec.wish, rec.Refusal
+				ran = rec
 			} else {
-				rec = b.records[key]
-				ranWish, ranRefusal = rec.wish, rec.Refusal
+				ran = b.records[key]
 			}
 			b.mu.Unlock()
 			ctx, cancel := context.WithTimeout(context.Background(), nativeArchiveCallTimeout)
@@ -258,18 +261,40 @@ func (c *Component) nativeArchiveRun(key string, done chan struct{}) {
 				break
 			}
 		}
-		// Check for a fresh wish or newly recorded refusal cleared by a concurrent list update.
-		b.mu.Lock()
-		rec := b.records[key]
-		if (rec.State == Pending && rec.At.IsZero() && rec.wish != ranWish) ||
-			(rec.Refusal != ranRefusal && c.nativeArchiveRefusalCleared(rec)) {
+		// Check for a fresh wish, a concurrent guard upgrade, or a newly recorded refusal cleared by a list update.
+		rerun := false
+		var checkedRefusal *nativeArchiveRefusal
+		for {
+			b.mu.Lock()
+			rec, ok := b.intents[key]
+			if !ok {
+				rec = b.records[key]
+			}
+			kicked := b.kicked[key]
+			delete(b.kicked, key)
+			if !rec.sameWishIdentity(ran) && (rec.guardDirty || (rec.State == Pending && rec.At.IsZero())) {
+				b.mu.Unlock()
+				rerun = true
+				break
+			}
+			if rec.Refusal != nil && (rec.Refusal != ran.Refusal && rec.Refusal != checkedRefusal || kicked) {
+				b.mu.Unlock()
+				if c.nativeArchiveRefusalCleared(rec) {
+					rerun = true
+					break
+				}
+				checkedRefusal = rec.Refusal
+				continue
+			}
+			delete(b.running, key)
+			delete(b.kicked, key)
 			b.mu.Unlock()
+			close(done)
+			return
+		}
+		if rerun {
 			continue
 		}
-		delete(b.running, key)
-		b.mu.Unlock()
-		close(done)
-		return
 	}
 }
 

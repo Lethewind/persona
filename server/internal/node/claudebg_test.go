@@ -127,10 +127,8 @@ func TestClaudeBackgroundSessionSendRefused(t *testing.T) {
 	if !isRefusal(err, openElsewhere) {
 		t.Fatalf("send to a background session: %v", err)
 	}
-	for _, c := range f.trace() {
-		if strings.Contains(c, "workspace") || strings.Contains(c, "tab.create") || strings.Contains(c, "pane.") {
-			t.Fatalf("herdr was asked to start something: %v", f.trace())
-		}
+	if c := herdrAsked(f); c != "" {
+		t.Fatalf("herdr was asked to start something: %v", f.trace())
 	}
 }
 

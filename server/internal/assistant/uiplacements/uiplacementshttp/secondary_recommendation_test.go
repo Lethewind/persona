@@ -56,7 +56,7 @@ func TestPublicRecommendationProjectsWebSecondaryPages(t *testing.T) {
 			core/agents.board-select=pinned core/agents.board-move=more core/agents.board-pin=more core/agents.board-rename=more
 			core/agents.board-reorder=more`, ""},
 		{"core/files.browser-toolbar", `
-			core/files.tree=more core/files.hidden-files=more core/files.new-folder=more core/files.new-text=more
+			core/files.tree=more core/files.hidden-files=more core/files.touched-only=hidden core/files.new-folder=more core/files.new-text=more
 			core/files.upload=pinned core/files.open=more core/files.download=more core/files.rename=more core/files.move=more
 			core/files.copy-to=more core/files.copy-path=pinned core/files.delete=more`, ""},
 		{"core/files.workspace-tabs", `
@@ -92,7 +92,8 @@ func TestPublicRecommendationProjectsWebSecondaryPages(t *testing.T) {
 		{"core/schedules.automation-toolbar", `
 			core/schedules.new-routine=pinned core/schedules.run-routine=more core/schedules.skip-next=more
 			core/schedules.edit-routine=more core/schedules.delete-routine=more core/schedules.remove-watch=pinned
-			core/schedules.refresh-subscriptions=pinned core/schedules.filter-sources=pinned`, ""},
+			core/schedules.refresh-subscriptions=pinned core/schedules.filter-sources=pinned
+			core/schedules.usage-task-outcomes=hidden`, ""},
 		{"core/devices.actions", `
 			core/devices.view-mode=pinned core/devices.load-definition=pinned core/devices.add-computer=pinned
 			core/devices.copy-setup=pinned core/devices.share-setup=pinned core/devices.connection-details=pinned

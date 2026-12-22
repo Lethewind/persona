@@ -1,7 +1,7 @@
 // Turn checkpoints for "Rewind to here" (Labs: workspace_checkpoint_rewind). Read only while that Labs switch is on and
 // something asks for them: a message menu that can rewind, or the optional fork shortcut (#36533). Opening a chat reads
 // nothing, so a default install makes no request and adds no bytes to the first screen.
-import { api, sessionPath } from "./api";
+import { api, ApiError, sessionPath } from "./api";
 import { promptsOf, type CheckpointTurn } from "./rewind";
 import type { Item } from "./types";
 
@@ -31,6 +31,8 @@ interface CheckpointSession {
   /** How many prompts the last read covered, failed or not; a later prompt makes the next request read again. */
   readFor?: number;
   reading?: AbortController;
+  /** The last read failed because Git could not read the checkpoints (409 checkpoints_unreadable, #36558). */
+  unreadable?: boolean;
 }
 
 // What the lazy rewind controller knows and the lazy reply menus read: the session's items and its checkpoints, per
@@ -94,10 +96,14 @@ export function requestCheckpoints(key: string): void {
   const current = () => sessions.get(key) === at && !reading.signal.aborted;
   void at.load(reading.signal)
     .then((points) => {
-      if (current()) at.points = points;
+      if (!current()) return;
+      at.points = points;
+      at.unreadable = false;
     })
-    .catch(() => {
-      if (current()) at.points = [];
+    .catch((e: unknown) => {
+      if (!current()) return;
+      at.points = [];
+      at.unreadable = e instanceof ApiError && e.code === "checkpoints_unreadable";
     })
     .finally(() => {
       if (!current()) return;
@@ -121,6 +127,11 @@ export function checkpointInSession(key: string, messageId: string): { turn: num
   if (!at) return null;
   const cp = checkpointForPrompt(at.items, messageId, at.points);
   return cp ? { turn: cp.turn, changed: cp.changed } : null;
+}
+
+/** Whether the chat's last read failed because Git could not read its checkpoints, so the menu can say so. */
+export function checkpointsUnreadable(key: string): boolean {
+  return sessions.get(key)?.unreadable === true;
 }
 
 /** The turn a menu row chose, read once by the rewind it starts (the menu and the rewind share this lazy chunk). */

@@ -224,3 +224,94 @@ func TestPaseoUIKeepsTheReplysOwnCardsWhereTheyAre(t *testing.T) {
 		t.Fatalf("%d cards: %q", n, got)
 	}
 }
+
+func TestPaseoUIStatGridLimitsChartColorsAndTrailingCommaComments(t *testing.T) {
+	t.Run("stat_card_with_more_than_12_items_splits_within_6_per_grid", func(t *testing.T) {
+		var items []map[string]any
+		for i := range 13 {
+			items = append(items, map[string]any{"label": "Metric " + string(rune('A'+i)), "value": i + 1})
+		}
+		raw, _ := json.Marshal(map[string]any{"type": "stat", "title": "KPIs", "items": items})
+		md := "```paseo-ui\n" + string(raw) + "\n```"
+		got := ConvertPaseoUI(i18n.En, md)
+		cards := paseoCards(t, got)
+		if len(cards) != 1 {
+			t.Fatalf("expected 1 rendered persona-view card for 13 stats, got %d (%q)", len(cards), got)
+		}
+		grids := cards[0].Sections[0].Items
+		if len(grids) != 3 {
+			t.Fatalf("expected 3 stat_grid components for 13 stats, got %d", len(grids))
+		}
+		total := 0
+		for i, g := range grids {
+			if len(g.Stats) == 0 || len(g.Stats) > wire.StatsMost {
+				t.Fatalf("grid %d has %d stats (limit %d)", i, len(g.Stats), wire.StatsMost)
+			}
+			total += len(g.Stats)
+		}
+		if total != 13 {
+			t.Fatalf("total stats = %d, want 13", total)
+		}
+	})
+
+	t.Run("stat_card_with_long_note_bounds_fields_within_string_limit", func(t *testing.T) {
+		raw, _ := json.Marshal(map[string]any{
+			"type": "stat",
+			"items": []map[string]any{
+				{"label": "Summary", "value": "99%", "note": strings.Repeat("detail ", 400)},
+			},
+		})
+		md := "```paseo-ui\n" + string(raw) + "\n```"
+		got := ConvertPaseoUI(i18n.En, md)
+		cards := paseoCards(t, got)
+		if len(cards) != 1 {
+			t.Fatalf("expected 1 rendered persona-view card for long stat note, got %d (%q)", len(cards), got)
+		}
+	})
+
+	t.Run("multi_series_chart_with_colliding_mapped_colors_still_renders", func(t *testing.T) {
+		md := "```paseo-ui\n" + `{
+  "type": "bar",
+  "title": "Traffic",
+  "categories": ["Mon", "Tue"],
+  "series": [
+    {"name": "Web", "values": [10, 20], "tone": "blue"},
+    {"name": "API", "values": [5, 15], "tone": "cyan"}
+  ]
+}` + "\n```"
+		got := ConvertPaseoUI(i18n.En, md)
+		cards := paseoCards(t, got)
+		if len(cards) != 1 {
+			t.Fatalf("expected 1 rendered chart card when blue/cyan collide, got %d (%q)", len(cards), got)
+		}
+		chart := onlyItem(t, cards[0])
+		if chart.Series[0].Color != wire.ColorBlue || chart.Series[1].Color != "" {
+			t.Fatalf("series colors = (%q, %q), want (%q, %q)", chart.Series[0].Color, chart.Series[1].Color, wire.ColorBlue, "")
+		}
+	})
+
+	t.Run("relaxed_json_trailing_comma_followed_by_comment", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			body string
+		}{
+			{
+				name: "line_comment",
+				body: "{\n  \"type\": \"stat\",\n  \"items\": [\n    {\"label\": \"CPU\", \"value\": \"42%\"}, // current load\n  ]\n}",
+			},
+			{
+				name: "block_comment",
+				body: "{\n  \"type\": \"stat\",\n  \"items\": [\n    {\"label\": \"CPU\", \"value\": \"42%\"}, /* current load */\n  ]\n}",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				md := "```paseo-ui\n" + tc.body + "\n```"
+				got := ConvertPaseoUI(i18n.En, md)
+				cards := paseoCards(t, got)
+				if len(cards) != 1 {
+					t.Fatalf("expected 1 rendered card for %s, got %d (%q)", tc.name, len(cards), got)
+				}
+			})
+		}
+	})
+}

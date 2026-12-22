@@ -27,6 +27,7 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 type memProvStore struct {
@@ -162,6 +163,14 @@ func (m *memProvStore) CreateArtifactProvenanceStaged(_ context.Context, in db.A
 	if m.leaseErr != nil {
 		return assistantwire.ArtifactProvenanceStaged{}, m.leaseErr
 	}
+	if in.LineageID != "" {
+		for _, existing := range m.staged {
+			if existing.ArtifactID == in.ArtifactID && existing.Status == assistantwire.ProvenanceStagePending &&
+				existing.LineageID == in.LineageID && existing.BaseVersion == in.BaseVersion {
+				return existing, nil
+			}
+		}
+	}
 	m.seq++
 	id := in.StageID
 	if id == "" {
@@ -292,27 +301,38 @@ func (m *memProvStore) ApproveAndAppendArtifactProvenanceStaged(_ context.Contex
 }
 
 type fakeHost struct {
-	mux           *http.ServeMux
-	store         platform.Store
-	mu            sync.Mutex
-	logs          []string
-	memoryFiles   map[string]string
-	skillArchives map[string]string
-	rulebooks     map[string]string
-	offline       bool
-	memErr        error
-	memWriteCount atomic.Int32
-	resyncCount   atomic.Int32
-	onWriteHook   func()
+	platform.Base
+	mux               *http.ServeMux
+	store             platform.Store
+	mu                sync.Mutex
+	logs              []string
+	activeMachine     string
+	machineCwds       map[string]string
+	offlineMachines   map[string]bool
+	memoryFiles       map[string]string
+	memoryByMachine   map[string]map[string]string
+	memoryOps         []string
+	skillArchives     map[string]string
+	skillByMachine    map[string]map[string]string
+	rulebooks         map[string]string
+	offline           bool
+	memErr            error
+	memWriteCount     atomic.Int32
+	resyncCount       atomic.Int32
+	onWriteHook       func()
+	onSkillHook       func()
+	rejectDeleteIndex bool
 }
 
 func newFakeHost(store platform.Store) *fakeHost {
 	return &fakeHost{
-		mux:           http.NewServeMux(),
-		store:         store,
-		memoryFiles:   map[string]string{},
-		skillArchives: map[string]string{},
-		rulebooks:     map[string]string{},
+		mux:             http.NewServeMux(),
+		store:           store,
+		memoryFiles:     map[string]string{},
+		memoryByMachine: map[string]map[string]string{},
+		skillArchives:   map[string]string{},
+		skillByMachine:  map[string]map[string]string{},
+		rulebooks:       map[string]string{},
 	}
 }
 
@@ -324,11 +344,56 @@ func (h *fakeHost) Logf(format string, args ...any) {
 	h.logs = append(h.logs, fmt.Sprintf(format, args...))
 }
 
+func (h *fakeHost) ResolveMemoryTarget(_ context.Context, machine, space string) (string, string, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	target := strings.TrimSpace(machine)
+	if target == "" {
+		target = h.activeMachine
+	}
+	if target == "" {
+		return "", "", nil
+	}
+	if h.offlineMachines[target] {
+		return "", "", assistantwire.ErrNoDevice
+	}
+	if h.machineCwds != nil {
+		if space != "" {
+			if cwd, ok := h.machineCwds[target+":"+space]; ok {
+				return target, cwd, nil
+			}
+		}
+		cwd, ok := h.machineCwds[target]
+		if !ok {
+			return "", "", assistantwire.ErrNoDevice
+		}
+		return target, cwd, nil
+	}
+	return target, "", nil
+}
+
+func (h *fakeHost) memoryBucketLocked(machine string) map[string]string {
+	if machine == "" {
+		return h.memoryFiles
+	}
+	b := h.memoryByMachine[machine]
+	if b == nil {
+		b = map[string]string{}
+		h.memoryByMachine[machine] = b
+	}
+	return b
+}
+
 func (h *fakeHost) MemoryOp(_ context.Context, op map[string]any, out any) error {
 	h.mu.Lock()
 	hook := h.onWriteHook
 	offline := h.offline
 	memErr := h.memErr
+	machine, _ := op["machine_id"].(string)
+	if machine == "" {
+		machine = h.activeMachine
+	}
+	machineOffline := machine != "" && h.offlineMachines[machine]
 	h.mu.Unlock()
 	if hook != nil {
 		hook()
@@ -336,17 +401,23 @@ func (h *fakeHost) MemoryOp(_ context.Context, op map[string]any, out any) error
 	if memErr != nil {
 		return memErr
 	}
-	if offline {
+	if offline || machineOffline {
 		return apierr.ErrOffline
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	name, _ := op["name"].(string)
-	switch op["op"] {
+	opName, _ := op["op"].(string)
+	h.memoryOps = append(h.memoryOps, opName+":"+machine+":"+name)
+	files := h.memoryBucketLocked(machine)
+	switch opName {
 	case "write":
 		h.memWriteCount.Add(1)
 		content, _ := op["content"].(string)
-		h.memoryFiles[name] = content
+		files[name] = content
+		if machine == "" || machine == h.activeMachine {
+			h.memoryFiles[name] = content
+		}
 	case "edit":
 		h.memWriteCount.Add(1)
 		edit, _ := op["edit"].(assistantwire.MemoryEdit)
@@ -354,38 +425,61 @@ func (h *fakeHost) MemoryOp(_ context.Context, op map[string]any, out any) error
 		if edit.Body != nil {
 			body = *edit.Body
 		}
-		h.memoryFiles[name] = "---\ntitle: Edited\n---\n\n" + body + "\n"
+		updated := "---\ntitle: Edited\n---\n\n" + body + "\n"
+		files[name] = updated
+		if machine == "" || machine == h.activeMachine {
+			h.memoryFiles[name] = updated
+		}
 		if out != nil {
 			raw, _ := json.Marshal(map[string]any{"name": name, "card": map[string]any{"body": body, "revision": "rev-2"}})
 			_ = json.Unmarshal(raw, out)
 		}
 	case "list":
 		names, _ := op["names"].([]string)
-		var files []map[string]any
+		var listed []map[string]any
 		for _, n := range names {
-			if c, ok := h.memoryFiles[n]; ok {
-				files = append(files, map[string]any{"name": n, "content": c})
+			if c, ok := files[n]; ok {
+				listed = append(listed, map[string]any{"name": n, "content": c})
 			}
 		}
 		if out != nil {
-			raw, _ := json.Marshal(map[string]any{"files": files})
+			raw, _ := json.Marshal(map[string]any{"files": listed})
 			_ = json.Unmarshal(raw, out)
 		}
 	case "delete":
+		if h.rejectDeleteIndex && name == "MEMORY.md" {
+			return errors.New("bad memory file name")
+		}
 		h.memWriteCount.Add(1)
-		delete(h.memoryFiles, name)
+		delete(files, name)
+		if machine == "" || machine == h.activeMachine {
+			delete(h.memoryFiles, name)
+		}
 	}
 	return nil
 }
 
-func (h *fakeHost) RestoreSkill(_ context.Context, _, name, content string) error {
+func (h *fakeHost) RestoreSkill(_ context.Context, machine wireids.MachineID, _, name, content string) error {
+	h.mu.Lock()
+	hook := h.onSkillHook
+	h.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.memErr != nil {
 		return h.memErr
 	}
-	if h.offline {
+	m := string(machine)
+	if h.offline || (m != "" && h.offlineMachines[m]) {
 		return apierr.ErrOffline
+	}
+	if m != "" {
+		if h.skillByMachine[m] == nil {
+			h.skillByMachine[m] = map[string]string{}
+		}
+		h.skillByMachine[m][name] = content
 	}
 	h.skillArchives[name] = content
 	return nil
@@ -913,6 +1007,399 @@ func TestResyncFleetSkillsThroughLogicalDevicesWrapper(t *testing.T) {
 	provenance.ResyncFleetSkills(t.Context(), r, comp.PhysicalDevices(), []assistantwire.Device{{ID: "m1"}, {ID: "m2"}})
 	if r.calls.Load() != 2 || !slices.Equal(phys.ids, []string{"m1", "m2"}) {
 		t.Fatalf("ResyncFleetSkills(PhysicalDevices()): resync=%d invalidated=%v", r.calls.Load(), phys.ids)
+	}
+}
+
+func TestProvenanceMachineIsolationAndTargetedRollback(t *testing.T) {
+	platStore, pStore, _ := openRealOrMemStore(t)
+	h := newFakeHost(platStore)
+	h.activeMachine = "machine-A"
+	h.machineCwds = map[string]string{
+		"machine-A": "/Users/a/.persona/assistant",
+		"machine-B": "/Users/b/.persona/assistant",
+	}
+	h.offlineMachines = map[string]bool{}
+	provenance.Serve(h)
+
+	// Write MEMORY.md v1 and v2 on machine-A.
+	if rec := doHTTP(h.mux, http.MethodPut, "/api/v1/assistant/memory/MEMORY.md", "full", map[string]string{"content": "A-v1"}); rec.Code != http.StatusOK {
+		t.Fatalf("put A v1: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := doHTTP(h.mux, http.MethodPut, "/api/v1/assistant/memory/MEMORY.md", "full", map[string]string{"content": "A-v2"}); rec.Code != http.StatusOK {
+		t.Fatalf("put A v2: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Switch assistant to machine-B and write MEMORY.md v1 on machine-B.
+	h.mu.Lock()
+	h.activeMachine = "machine-B"
+	h.mu.Unlock()
+	if rec := doHTTP(h.mux, http.MethodPut, "/api/v1/assistant/memory/MEMORY.md", "full", map[string]string{"content": "B-v1"}); rec.Code != http.StatusOK {
+		t.Fatalf("put B v1: %d %s", rec.Code, rec.Body.String())
+	}
+
+	scopeA := assistantwire.MachineArtifactScope("machine-A", "/Users/a/.persona/assistant", "")
+	scopeB := assistantwire.MachineArtifactScope("machine-B", "/Users/b/.persona/assistant", "")
+	idA := assistantwire.BuildProvenanceArtifactID(assistantwire.ArtifactKindMemoryFile, scopeA, "MEMORY.md")
+	idB := assistantwire.BuildProvenanceArtifactID(assistantwire.ArtifactKindMemoryFile, scopeB, "MEMORY.md")
+	if idA == idB {
+		t.Fatalf("machine-A and machine-B collided on artifact_id %s", idA)
+	}
+	vA, err := pStore.LatestArtifactProvenanceVersion(t.Context(), idA)
+	if err != nil || vA.Version != 2 || vA.MachineID != "machine-A" {
+		t.Fatalf("machine-A latest = %+v err=%v", vA, err)
+	}
+	vB, err := pStore.LatestArtifactProvenanceVersion(t.Context(), idB)
+	if err != nil || vB.Version != 1 || vB.MachineID != "machine-B" {
+		t.Fatalf("machine-B latest = %+v err=%v", vB, err)
+	}
+
+	// Rollback machine-A artifact while active machine is machine-B -> MUST target machine-A, NEVER clobber machine-B!
+	rbRec := doHTTP(h.mux, http.MethodPost, "/api/v1/assistant/provenance/"+string(idA)+"/rollback", "full", assistantwire.ProvenanceRollbackRequest{
+		ExpectedVersion: 2, TargetVersion: 1,
+	})
+	if rbRec.Code != http.StatusOK {
+		t.Fatalf("rollback machine-A while on machine-B: %d %s", rbRec.Code, rbRec.Body.String())
+	}
+	if h.memoryByMachine["machine-A"]["MEMORY.md"] != "A-v1" {
+		t.Fatalf("machine-A not restored: got %q", h.memoryByMachine["machine-A"]["MEMORY.md"])
+	}
+	if h.memoryByMachine["machine-B"]["MEMORY.md"] != "B-v1" {
+		t.Fatalf("rollback of machine-A clobbered machine-B! got %q", h.memoryByMachine["machine-B"]["MEMORY.md"])
+	}
+
+	// If machine-A is offline while assistant is on machine-B -> returns 503 machine_offline and NEVER touches machine-B!
+	h.mu.Lock()
+	h.offlineMachines["machine-A"] = true
+	h.mu.Unlock()
+	offRec := doHTTP(h.mux, http.MethodPost, "/api/v1/assistant/provenance/"+string(idA)+"/rollback", "full", assistantwire.ProvenanceRollbackRequest{
+		ExpectedVersion: 3, TargetVersion: 2,
+	})
+	if offRec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("offline machine-A rollback status=%d body=%s, want 503", offRec.Code, offRec.Body.String())
+	}
+	if h.memoryByMachine["machine-B"]["MEMORY.md"] != "B-v1" {
+		t.Fatalf("offline machine-A rollback clobbered machine-B: %q", h.memoryByMachine["machine-B"]["MEMORY.md"])
+	}
+
+	// If machine-A's cwd changed so scope no longer matches -> returns 409 Conflict!
+	h.mu.Lock()
+	h.offlineMachines["machine-A"] = false
+	h.machineCwds["machine-A"] = "/Users/a/.persona/relocated"
+	h.mu.Unlock()
+	cwdRec := doHTTP(h.mux, http.MethodPost, "/api/v1/assistant/provenance/"+string(idA)+"/rollback", "full", assistantwire.ProvenanceRollbackRequest{
+		ExpectedVersion: 3, TargetVersion: 2,
+	})
+	if cwdRec.Code != http.StatusConflict {
+		t.Fatalf("changed cwd rollback status=%d body=%s, want 409", cwdRec.Code, cwdRec.Body.String())
+	}
+
+	// Legal user track slug literally named "default" preserves ",space=default" and rolls back cleanly (never 409)!
+	h.mu.Lock()
+	h.activeMachine = "machine-A"
+	h.machineCwds["machine-A:default"] = "/Users/a/.persona/track-default"
+	h.mu.Unlock()
+	if rec := doHTTP(h.mux, http.MethodPut, "/api/v1/assistant/memory/notes.md?space=default", "full", map[string]string{"content": "track-default-v1"}); rec.Code != http.StatusOK {
+		t.Fatalf("put space=default v1: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := doHTTP(h.mux, http.MethodPut, "/api/v1/assistant/memory/notes.md?space=default", "full", map[string]string{"content": "track-default-v2"}); rec.Code != http.StatusOK {
+		t.Fatalf("put space=default v2: %d %s", rec.Code, rec.Body.String())
+	}
+	defTrackScope := assistantwire.MachineArtifactScope("machine-A", "/Users/a/.persona/track-default", "default")
+	defTrackID := assistantwire.BuildProvenanceArtifactID(assistantwire.ArtifactKindMemoryFile, defTrackScope, "notes.md")
+	rbDefTrack := doHTTP(h.mux, http.MethodPost, "/api/v1/assistant/provenance/"+string(defTrackID)+"/rollback", "full", assistantwire.ProvenanceRollbackRequest{
+		ExpectedVersion: 2, TargetVersion: 1,
+	})
+	if rbDefTrack.Code != http.StatusOK {
+		t.Fatalf("rollback space=default status=%d body=%s, want 200", rbDefTrack.Code, rbDefTrack.Body.String())
+	}
+	if h.memoryByMachine["machine-A"]["notes.md"] != "track-default-v1" {
+		t.Fatalf("space=default rollback content=%q, want track-default-v1", h.memoryByMachine["machine-A"]["notes.md"])
+	}
+}
+
+func TestProvenanceConcurrentSerializationAndCASCompensation(t *testing.T) {
+	platStore, pStore, _ := openRealOrMemStore(t)
+	h := newFakeHost(platStore)
+	svc := provenance.Serve(h)
+
+	// (a) Layer 1: concurrent Rollback vs RecordVersion / GuardAutomatedWrite serialize cleanly (-race clean).
+	if rec := doHTTP(h.mux, http.MethodPut, "/api/v1/assistant/memory/serial.md", "full", map[string]string{"content": "v1"}); rec.Code != http.StatusOK {
+		t.Fatalf("put v1: %d", rec.Code)
+	}
+	if rec := doHTTP(h.mux, http.MethodPut, "/api/v1/assistant/memory/serial.md", "full", map[string]string{"content": "v2"}); rec.Code != http.StatusOK {
+		t.Fatalf("put v2: %d", rec.Code)
+	}
+	serialID := assistantwire.BuildProvenanceArtifactID(assistantwire.ArtifactKindMemoryFile, "default", "serial.md")
+	t.Setenv(provenance.EnvGuardMode, "observe")
+
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		<-start
+		_, _ = svc.Rollback(t.Context(), serialID, assistantwire.ProvenanceRollbackRequest{
+			ExpectedVersion: 2, TargetVersion: 1,
+		})
+	})
+	wg.Go(func() {
+		<-start
+		req := provenance.NewWriteRequest(
+			assistantwire.ArtifactKindMemoryFile, "default", "serial.md",
+			assistantwire.ProvenanceSourceAutomatedRetro, "auto-concurrent",
+		)
+		_, _ = provenance.GuardAutomatedWrite(t.Context(), pStore, req, h.Logf)
+		_, _ = provenance.RecordVersion(t.Context(), pStore, req)
+	})
+	wg.Go(func() {
+		<-start
+		_ = doHTTP(h.mux, http.MethodPut, "/api/v1/assistant/memory/serial.md", "full", map[string]string{"content": "owner-concurrent"})
+	})
+	close(start)
+	wg.Wait()
+
+	// (b) Layer 2: Fault-injection advancing DB version right inside applyTarget proves Rollback compensates live state back to latest!
+	if rec := doHTTP(h.mux, http.MethodPut, "/api/v1/assistant/memory/comp.md", "full", map[string]string{"content": "comp-v1"}); rec.Code != http.StatusOK {
+		t.Fatalf("put comp v1: %d", rec.Code)
+	}
+	if rec := doHTTP(h.mux, http.MethodPut, "/api/v1/assistant/memory/comp.md", "full", map[string]string{"content": "comp-v2"}); rec.Code != http.StatusOK {
+		t.Fatalf("put comp v2: %d", rec.Code)
+	}
+	compID := assistantwire.BuildProvenanceArtifactID(assistantwire.ArtifactKindMemoryFile, "default", "comp.md")
+
+	var injected atomic.Bool
+	h.mu.Lock()
+	h.onWriteHook = func() {
+		if injected.CompareAndSwap(false, true) {
+			// Simulate external process advancing DB version to v3 right during applyTarget!
+			_, _ = pStore.AppendArtifactProvenanceVersion(context.Background(), db.ArtifactProvenanceAppend{
+				ArtifactID:   compID,
+				ArtifactKind: assistantwire.ArtifactKindMemoryFile,
+				Scope:        "default",
+				Name:         "comp.md",
+				Source:       assistantwire.ProvenanceSourceOwnerManual,
+				ContentText:  "external-v3",
+			})
+		}
+	}
+	h.mu.Unlock()
+
+	rbComp := doHTTP(h.mux, http.MethodPost, "/api/v1/assistant/provenance/"+string(compID)+"/rollback", "full", assistantwire.ProvenanceRollbackRequest{
+		ExpectedVersion: 2, TargetVersion: 1,
+	})
+	h.mu.Lock()
+	h.onWriteHook = nil
+	diskAfterRbComp := h.memoryFiles["comp.md"]
+	h.mu.Unlock()
+	if rbComp.Code != http.StatusConflict {
+		t.Fatalf("fault-injected rollback status=%d body=%s, want 409", rbComp.Code, rbComp.Body.String())
+	}
+	if diskAfterRbComp != "external-v3" {
+		t.Fatalf("Rollback compensation MUST restore winning committed v3 (not stale v2)! got %q, want %q", diskAfterRbComp, "external-v3")
+	}
+
+	// Same Layer 2 compensation test for ApproveStaged on shared_skill (restoring winning external v2 + ResyncSkills)!
+	t.Setenv(provenance.EnvGuardMode, "enforce")
+	skillID := assistantwire.BuildProvenanceArtifactID(assistantwire.ArtifactKindSharedSkill, "default", "comp-skill")
+	archV1 := base64.StdEncoding.EncodeToString([]byte("PK-comp-v1"))
+	archExternalV2 := base64.StdEncoding.EncodeToString([]byte("PK-external-v2"))
+	archProposed := base64.StdEncoding.EncodeToString([]byte("PK-comp-proposed"))
+	if _, err := provenance.RecordVersion(t.Context(), pStore, provenance.NewWriteRequest(
+		assistantwire.ArtifactKindSharedSkill, "default", "comp-skill",
+		assistantwire.ProvenanceSourceOwnerManual, archV1,
+	)); err != nil {
+		t.Fatal(err)
+	}
+	h.mu.Lock()
+	h.skillArchives["comp-skill"] = archV1
+	h.mu.Unlock()
+	decStage, err := provenance.GuardAutomatedWrite(t.Context(), pStore, provenance.NewWriteRequest(
+		assistantwire.ArtifactKindSharedSkill, "default", "comp-skill",
+		assistantwire.ProvenanceSourceSkillSync, archProposed,
+	), h.Logf)
+	if err != nil || decStage.Allowed() {
+		t.Fatalf("stage comp-skill: dec=%+v err=%v", decStage, err)
+	}
+
+	var skillInjected atomic.Bool
+	resyncsBefore := h.resyncCount.Load()
+	h.mu.Lock()
+	h.onSkillHook = func() {
+		if skillInjected.CompareAndSwap(false, true) {
+			_, _ = pStore.AppendArtifactProvenanceVersion(context.Background(), db.ArtifactProvenanceAppend{
+				ArtifactID:   skillID,
+				ArtifactKind: assistantwire.ArtifactKindSharedSkill,
+				Scope:        "default",
+				Name:         "comp-skill",
+				Source:       assistantwire.ProvenanceSourceOwnerManual,
+				ContentText:  archExternalV2,
+			})
+		}
+	}
+	h.mu.Unlock()
+	appComp := doHTTP(h.mux, http.MethodPost, "/api/v1/assistant/provenance/staged/"+string(decStage.Staged().StageID)+"/approve", "full", nil)
+	h.mu.Lock()
+	h.onSkillHook = nil
+	skillAfterComp := h.skillArchives["comp-skill"]
+	h.mu.Unlock()
+	if appComp.Code != http.StatusConflict {
+		t.Fatalf("fault-injected approve status=%d body=%s, want 409", appComp.Code, appComp.Body.String())
+	}
+	if skillAfterComp != archExternalV2 {
+		t.Fatalf("ApproveStaged compensation MUST restore winning external v2! got %q want %q", skillAfterComp, archExternalV2)
+	}
+	if h.resyncCount.Load() != resyncsBefore+1 {
+		t.Fatalf("ApproveStaged skill compensation must call ResyncSkills: before=%d after=%d", resyncsBefore, h.resyncCount.Load())
+	}
+
+	// When RejectStaged wins mid-apply (no new version committed), compensation restores latest committed v2!
+	decRejectRace, err := provenance.GuardAutomatedWrite(t.Context(), pStore, provenance.NewWriteRequest(
+		assistantwire.ArtifactKindSharedSkill, "default", "comp-skill",
+		assistantwire.ProvenanceSourceSkillSync, archProposed,
+	), h.Logf)
+	if err != nil || decRejectRace.Allowed() {
+		t.Fatalf("stage reject-race skill: dec=%+v err=%v", decRejectRace, err)
+	}
+	var rejectInjected atomic.Bool
+	h.mu.Lock()
+	h.onSkillHook = func() {
+		if rejectInjected.CompareAndSwap(false, true) {
+			_, _ = pStore.DecideArtifactProvenanceStaged(context.Background(), decRejectRace.Staged().StageID,
+				assistantwire.ProvenanceStagePending, assistantwire.ProvenanceStageRejected, "other-manager")
+		}
+	}
+	h.mu.Unlock()
+	appRej := doHTTP(h.mux, http.MethodPost, "/api/v1/assistant/provenance/staged/"+string(decRejectRace.Staged().StageID)+"/approve", "full", nil)
+	h.mu.Lock()
+	h.onSkillHook = nil
+	skillAfterRejComp := h.skillArchives["comp-skill"]
+	h.mu.Unlock()
+	if appRej.Code != http.StatusConflict || skillAfterRejComp != archExternalV2 {
+		t.Fatalf("ApproveStaged after external RejectStaged: status=%d skill=%q want 409 & %q", appRej.Code, skillAfterRejComp, archExternalV2)
+	}
+}
+
+type dynamicNonComparableStore struct {
+	provenance.Store
+	meta any
+}
+
+func TestProvenanceStoreOfTypedNilAndNonComparableWrapper(t *testing.T) {
+	var typedNil *memProvStore
+	if got, ok := provenance.StoreOf(typedNil); ok || got != nil {
+		t.Fatalf("StoreOf(typedNil) = (%v, %v), want (nil, false)", got, ok)
+	}
+	// Value-struct wrapper whose any field holds a non-comparable []byte must NEVER panic in LockArtifact!
+	wrapped := dynamicNonComparableStore{
+		Store: newMemProvStore(t),
+		meta:  []byte("non-comparable-runtime-value"),
+	}
+	if err := provenance.WithArtifactLock(wrapped, "memory_file:default:safe.md", func() error { return nil }); err != nil {
+		t.Fatalf("WithArtifactLock on dynamicNonComparableStore: %v", err)
+	}
+}
+
+func TestProvenanceEmptyMemoryFileVsDeletionTombstone(t *testing.T) {
+	platStore, _, _ := openRealOrMemStore(t)
+	h := newFakeHost(platStore)
+	h.rejectDeleteIndex = true // matches node/memory.go: deleting MEMORY.md is forbidden!
+	provenance.Serve(h)
+
+	// (a) 0-byte PUT on MEMORY.md (v1) -> non-empty PUT (v2) -> rollback to v1 MUST call op:"write" (content:""), NOT op:"delete"!
+	if rec := doHTTP(h.mux, http.MethodPut, "/api/v1/assistant/memory/MEMORY.md", "full", map[string]string{"content": ""}); rec.Code != http.StatusOK {
+		t.Fatalf("put empty MEMORY.md: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := doHTTP(h.mux, http.MethodPut, "/api/v1/assistant/memory/MEMORY.md", "full", map[string]string{"content": "index-v2"}); rec.Code != http.StatusOK {
+		t.Fatalf("put v2 MEMORY.md: %d %s", rec.Code, rec.Body.String())
+	}
+	memIndexID := assistantwire.BuildProvenanceArtifactID(assistantwire.ArtifactKindMemoryFile, "default", "MEMORY.md")
+	h.mu.Lock()
+	h.memoryOps = nil
+	h.mu.Unlock()
+	rbEmptyIdx := doHTTP(h.mux, http.MethodPost, "/api/v1/assistant/provenance/"+string(memIndexID)+"/rollback", "full", assistantwire.ProvenanceRollbackRequest{
+		ExpectedVersion: 2, TargetVersion: 1,
+	})
+	if rbEmptyIdx.Code != http.StatusOK {
+		t.Fatalf("rollback MEMORY.md to 0-byte PUT failed: status=%d body=%s", rbEmptyIdx.Code, rbEmptyIdx.Body.String())
+	}
+	h.mu.Lock()
+	idxContent, idxExists := h.memoryFiles["MEMORY.md"]
+	idxOps := slices.Clone(h.memoryOps)
+	h.mu.Unlock()
+	if !idxExists || idxContent != "" || !slices.Equal(idxOps, []string{"write::MEMORY.md"}) {
+		t.Fatalf("0-byte MEMORY.md rollback must write empty file, not delete: exists=%v content=%q ops=%v", idxExists, idxContent, idxOps)
+	}
+
+	// Same for notes.md: 0-byte PUT (v1) -> non-empty PUT (v2) -> rollback to v1 keeps 0-byte file on disk!
+	if rec := doHTTP(h.mux, http.MethodPut, "/api/v1/assistant/memory/notes.md", "full", map[string]string{"content": ""}); rec.Code != http.StatusOK {
+		t.Fatalf("put empty notes.md: %d", rec.Code)
+	}
+	if rec := doHTTP(h.mux, http.MethodPut, "/api/v1/assistant/memory/notes.md", "full", map[string]string{"content": "notes-v2"}); rec.Code != http.StatusOK {
+		t.Fatalf("put v2 notes.md: %d", rec.Code)
+	}
+	notesID := assistantwire.BuildProvenanceArtifactID(assistantwire.ArtifactKindMemoryFile, "default", "notes.md")
+	h.mu.Lock()
+	h.memoryOps = nil
+	h.mu.Unlock()
+	if rec := doHTTP(h.mux, http.MethodPost, "/api/v1/assistant/provenance/"+string(notesID)+"/rollback", "full", assistantwire.ProvenanceRollbackRequest{
+		ExpectedVersion: 2, TargetVersion: 1,
+	}); rec.Code != http.StatusOK {
+		t.Fatalf("rollback notes.md to 0-byte PUT: %d %s", rec.Code, rec.Body.String())
+	}
+	h.mu.Lock()
+	notesContent, notesExists := h.memoryFiles["notes.md"]
+	notesOps := slices.Clone(h.memoryOps)
+	h.mu.Unlock()
+	if !notesExists || notesContent != "" || !slices.Equal(notesOps, []string{"write::notes.md"}) {
+		t.Fatalf("0-byte notes.md rollback must write empty file, not delete: exists=%v content=%q ops=%v", notesExists, notesContent, notesOps)
+	}
+
+	// Spoofing DeleteTombstoneNote on a non-tombstone rollback MUST be rejected with 400!
+	if spoof := doHTTP(h.mux, http.MethodPost, "/api/v1/assistant/provenance/"+string(notesID)+"/rollback", "full", assistantwire.ProvenanceRollbackRequest{
+		ExpectedVersion: 3, TargetVersion: 1, Note: provenance.DeleteTombstoneNote,
+	}); spoof.Code != http.StatusBadRequest {
+		t.Fatalf("spoofed tombstone note status=%d, want 400", spoof.Code)
+	}
+
+	// (b) DELETE records a deletion tombstone (v4) -> rollback FROM tombstone to v2 restores v2 (v5) -> rollback TO tombstone deletes file (v6)!
+	if delRec := doHTTP(h.mux, http.MethodDelete, "/api/v1/assistant/memory/notes.md", "full", nil); delRec.Code != http.StatusOK {
+		t.Fatalf("delete notes.md: %d", delRec.Code)
+	}
+	if rbRestore := doHTTP(h.mux, http.MethodPost, "/api/v1/assistant/provenance/"+string(notesID)+"/rollback", "full", assistantwire.ProvenanceRollbackRequest{
+		ExpectedVersion: 4, TargetVersion: 2,
+	}); rbRestore.Code != http.StatusOK || h.memoryFiles["notes.md"] != "notes-v2" {
+		t.Fatalf("rollback from tombstone to v2: status=%d content=%q", rbRestore.Code, h.memoryFiles["notes.md"])
+	}
+	h.mu.Lock()
+	h.memoryOps = nil
+	h.mu.Unlock()
+	if rbToTomb := doHTTP(h.mux, http.MethodPost, "/api/v1/assistant/provenance/"+string(notesID)+"/rollback", "full", assistantwire.ProvenanceRollbackRequest{
+		ExpectedVersion: 5, TargetVersion: 4, Note: "re-delete",
+	}); rbToTomb.Code != http.StatusOK {
+		t.Fatalf("rollback to tombstone: status=%d body=%s", rbToTomb.Code, rbToTomb.Body.String())
+	}
+	h.mu.Lock()
+	_, existsAfterTomb := h.memoryFiles["notes.md"]
+	tombOps := slices.Clone(h.memoryOps)
+	h.mu.Unlock()
+	if existsAfterTomb || !slices.Equal(tombOps, []string{"delete::notes.md"}) {
+		t.Fatalf("rollback to tombstone must execute op:delete: exists=%v ops=%v", existsAfterTomb, tombOps)
+	}
+
+	// Rolling back to v6 (a rollback-of-tombstone) after restoring v2 MUST STILL execute op:delete!
+	if rbAgain := doHTTP(h.mux, http.MethodPost, "/api/v1/assistant/provenance/"+string(notesID)+"/rollback", "full", assistantwire.ProvenanceRollbackRequest{
+		ExpectedVersion: 6, TargetVersion: 2,
+	}); rbAgain.Code != http.StatusOK {
+		t.Fatalf("restore v2 before v6 check: %d", rbAgain.Code)
+	}
+	h.mu.Lock()
+	h.memoryOps = nil
+	h.mu.Unlock()
+	if rbToV6 := doHTTP(h.mux, http.MethodPost, "/api/v1/assistant/provenance/"+string(notesID)+"/rollback", "full", assistantwire.ProvenanceRollbackRequest{
+		ExpectedVersion: 7, TargetVersion: 6,
+	}); rbToV6.Code != http.StatusOK {
+		t.Fatalf("rollback to v6 tombstone: %d %s", rbToV6.Code, rbToV6.Body.String())
+	}
+	if _, exists := h.memoryFiles["notes.md"]; exists {
+		t.Fatalf("rollback to rollback-tombstone v6 must still delete file")
 	}
 }
 

@@ -86,9 +86,9 @@ type resumeRun struct {
 // can be sent again (resend), and start takes speech_gate. meeting is the meeting call (meeting.go, #3862 phase 4). hold
 // (#9290): the app's hold frame pauses the upstream at once and nothing wakes it until the hold is off (suspend.go).
 // dictation (#2083): start mode dictation opens one unbound, text-only transcription session (dictation.go).
-// reply (#14932): paired reply{start/end} frames on protocol 2 calls when the upstream reports reply boundaries.
-// meeting_duplex: continuous full-duplex meeting calls (start mode "meeting" with continuous: true and remain_silent).
-var features = []string{"target", "runs", "asks", "resume", "suspend", "speak", "speech_gate", "meeting", "meeting_duplex", "hold", "dictation", "reply", "call"}
+// reply (#14932): paired reply{start/end, id} frames when the upstream reports reply boundaries; playout (#33179): the
+// app's playout{reply_id, played_ms} times the model's speech. meeting_duplex: continuous full-duplex meeting calls.
+var features = []string{"target", "runs", "asks", "resume", "suspend", "speak", "speech_gate", "meeting", "meeting_duplex", "hold", "dictation", "reply", "call", "playout"}
 
 const (
 	// snapshotWait is how long the snapshot's parts that may be left out are waited for (docs/assistant/voice.md 4.5): it is

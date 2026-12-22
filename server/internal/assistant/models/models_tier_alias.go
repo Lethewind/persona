@@ -45,11 +45,17 @@ func apiTierAliasKey(m string) (string, bool) {
 // l's tier field names, since no gateway serves a model called "sonnet"; any other model as it is. A tier alias l
 // names no model for (or names another alias for) is an error, not a request the gateway refuses with a vague 4xx.
 func resolveAPITierAlias(l StoredLauncher, model string) (string, error) {
+	if resolved, alias, err := resolveFamilyAlias(l, model); alias {
+		return resolved, err
+	}
 	k, ok := apiTierAliasKey(model)
 	if !ok {
 		return model, nil
 	}
 	if v := strings.TrimSpace(apiTierAliases[k](l)); v != "" {
+		if resolved, alias, err := resolveFamilyAlias(l, v); alias {
+			return resolved, err
+		}
 		if _, alias := apiTierAliasKey(v); !alias {
 			return v, nil
 		}

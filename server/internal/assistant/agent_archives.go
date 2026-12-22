@@ -13,6 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/archiveread"
 	"github.com/nwverse/persona/server/internal/assistant/idleclose"
+	"github.com/nwverse/persona/server/internal/assistant/screencard"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -417,6 +418,15 @@ func (svc *Service) agentArchiveTarget(ctx context.Context, mid, sid string) (pr
 			return proto.Session{}, archiveRefusal(http.StatusBadRequest, "", i18n.Err("hub-agent_archives.unsupported"))
 		}
 		row.MachineID = m.ID
+		if screencard.Ended(row) {
+			row.PendingInteractions = max(0, row.PendingInteractions-svc.withdrawScreenCards(row, func(ix proto.Interaction) bool {
+				latest, found := svc.logicalHistory().NodeSessionNoDB(row.MachineID, ix.SessionID)
+				return !found || screencard.Ended(latest) || svc.agentArchives.snapshot.Archived(row.MachineID, latest)
+			}))
+			if row.State == proto.StateNeedsYou && row.PendingInteractions == 0 {
+				row.State, row.BackgroundWorking = stateWithBackground(agentState(row, row.SeenAt), row)
+			}
+		}
 		return row, nil
 	}
 	return proto.Session{}, archiveRefusal(http.StatusNotFound, "", i18n.Err("hub-deleted_sessions.unknown"))
@@ -541,6 +551,7 @@ func (svc *Service) noteAgentArchiveAt(ctx context.Context, s proto.Session, arc
 	}
 	b.unlock()
 	if archived {
+		svc.withdrawScreenCards(s, func(proto.Interaction) bool { return svc.agentArchives.snapshot.Archived(s.MachineID, s) })
 		markArchivedSessionRead(svc, ctx, s)
 	}
 	return changedAt, nil

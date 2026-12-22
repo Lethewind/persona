@@ -4,7 +4,11 @@
 //persona:layer library
 package larkgate
 
-import rules "github.com/nwverse/persona/server/extensions/lark/larkgate"
+import (
+	"strings"
+
+	rules "github.com/nwverse/persona/server/extensions/lark/larkgate"
+)
 
 // Promote the classification methods without exposing the classifier as a field.
 type classifier = rules.Classifier
@@ -28,6 +32,15 @@ func (g *Gate) CLIBypassSafe(path, risk string, args []string) bool {
 	}
 	if _, boundary, ok := g.ClassifyAction("CLI", path); ok && boundary != rules.BoundaryOrdinary {
 		return boundary == rules.BoundaryOutbound && g.CLIBotOutbound(path, args)
+	}
+	lower := strings.ToLower(path)
+	if lower != path {
+		if _, boundary, ok := g.ClassifyAction("CLI", lower); ok && boundary != rules.BoundaryOrdinary {
+			return boundary == rules.BoundaryOutbound && g.CLIBotOutbound(path, args)
+		}
+	}
+	if g.IsOutboundEmit("CLI", path) || (lower != path && g.IsOutboundEmit("CLI", lower)) {
+		return g.CLIBotOutbound(path, args)
 	}
 	return risk == "write"
 }

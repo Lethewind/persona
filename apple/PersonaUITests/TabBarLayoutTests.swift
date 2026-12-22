@@ -115,6 +115,61 @@ final class TabBarLayoutTests: XCTestCase {
         shot("more-health")
     }
 
+    /// The two cards of a row of More are one height and start at one top, whatever their symbol and whether they carry
+    /// a count (#38461): a card was only as tall as its own symbol, so a row's shorter card ended above its neighbour.
+    /// At the default size every card is one height (each of the mock's pages has a one-line title), so a count or a
+    /// symbol never makes a card taller; at the interface's largest size (xxxLarge) a row still grows as one.
+    /// PERSONA_SHOTS_APPEARANCE (light or dark) names the screenshots: the run sets the simulator's look
+    /// (`simctl ui … appearance`) and the app follows it (`-ui.scheme system`, which keeps the icon and so brings no
+    /// system alert over the shots).
+    @MainActor func testTheCardsOfARowAreOneHeight() {
+        // Every size is read and shot: a failure at the default size does not hide the largest one's.
+        continueAfterFailure = true
+        let appearance = ProcessInfo.processInfo.environment["PERSONA_SHOTS_APPEARANCE"] ?? "light"
+        for size in ["L", "XXXL"] {
+            app?.terminate()
+            launch(["-tab", "dev", "-ui.scheme", "system"]
+                   + (size == "L" ? [] : ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategory" + size]))
+            XCTAssertTrue(app.waitSystemTabBar(true, timeout: 20), "no tab bar:\n\(app.debugDescription)")
+            app.systemTab(XCUIApplication.moreTabNames).tap()
+            settle()
+            XCTAssertTrue(element("more-page").waitForExistence(timeout: 10), "More did not open:\n\(app.debugDescription)")
+            shot("more-rows-\(size)-\(appearance)-top")
+            let cards = moreCards()
+            app.swipeUp()
+            settle()
+            shot("more-rows-\(size)-\(appearance)-bottom")
+
+            guard cards.count >= 4 else {
+                XCTFail("too few cards to have rows (\(size)): \(cards.map(\.id))")
+                continue
+            }
+            let read = cards.map { "\($0.id) \($0.frame)" }.joined(separator: "\n")
+            let rows = Dictionary(grouping: cards) { ($0.frame.minY * 2).rounded() / 2 }.values
+            XCTAssertTrue(rows.allSatisfy { $0.count <= 2 } && rows.contains { $0.count == 2 },
+                          "the cards are not in rows of two at one top (\(size)):\n\(read)")
+            for row in rows {
+                let heights = row.map(\.frame.height)
+                XCTAssertLessThanOrEqual(heights.max()! - heights.min()!, 0.5, "a row's cards are not one height (\(size)):\n\(read)")
+            }
+            if size == "L" {
+                let heights = cards.map(\.frame.height)
+                XCTAssertLessThanOrEqual(heights.max()! - heights.min()!, 0.5,
+                                         "a count or a symbol makes a card taller at the default size:\n\(read)")
+            }
+        }
+    }
+
+    /// More's cards, one each: its identifier without `more-card-` and its frame.
+    @MainActor private func moreCards() -> [(id: String, frame: CGRect)] {
+        let query = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "more-card-"))
+        var seen = Set<String>()
+        return query.allElementsBoundByIndex.compactMap { e in
+            guard e.exists, seen.insert(e.identifier).inserted else { return nil }
+            return (String(e.identifier.dropFirst("more-card-".count)), e.frame)
+        }
+    }
+
     /// The conversation's bar keeps New Chat alone on its right: Share conversation is the title menu's first item, and
     /// it opens the sharing sheet the bar's own button did (#29040).
     @MainActor func testShareIsTheTitleMenusFirstItem() {

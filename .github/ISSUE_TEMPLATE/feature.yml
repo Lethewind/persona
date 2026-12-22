@@ -21,9 +21,10 @@ body:
   - type: markdown
     attributes:
       value: |
-        **Choose the implementation surface before writing code.** The default for every new vertical business feature is the
-        official marketplace extension repository `nwverse/persona-extensions`. If an extension point is missing, the main
-        repository only adds the thinnest generic or explicitly experimental seam and the business stays in the extension.
+        **Choose the implementation surface before writing code.** The default for every new vertical business feature is a
+        standalone extension under top-level `extensions/<id>/` (published to the official marketplace
+        `github:nwverse/persona-extensions`). If an extension point is missing, Core only adds the thinnest generic or
+        explicitly experimental seam and the business stays in `extensions/<id>/`.
         Bundling a plugin under `server/extensions/<id>` is an exception for a hard offline-first, startup-before-install or
         existing-install migration constraint, requires Core approval and a `builtin_standard` entry. Changing Persona Core is
         the last resort. See `docs/extensions/extensions.md#extension-admission`.
@@ -31,10 +32,10 @@ body:
     id: implementation_surface
     attributes:
       label: Implementation surface
-      description: Pick the first tier that fits; the official marketplace is the recommended default.
+      description: Pick the first tier that fits; a standalone extension under extensions/<id>/ is the recommended default.
       options:
-        - "External extension in nwverse/persona-extensions (recommended default)"
-        - "Thin Core seam + external extension in the marketplace"
+        - "Standalone extension under extensions/<id>/ (recommended default)"
+        - "Thin Core seam + standalone extension under extensions/<id>/"
         - "Bundled server/extensions/<id> (exception: hard offline/startup/migration constraint + builtin_standard approval)"
         - "Persona Core change (must justify why the first three cannot work)"
     validations:

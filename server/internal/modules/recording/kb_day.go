@@ -153,16 +153,9 @@ func dayRecording(read minutesReader, rawID string) (*recordingwire.Recording, b
 	return r, true
 }
 
-// dayRecapWritten pushes the day's recap (called by the writers once a day across the day's
-// parts, and again until it returns nil): to the phone, with a stable id per day, so it shows one however often it
-// is sent, a tap opening the main conversation; and the same text with the recording's web page to the Lark bot and
-// the channels with pushes on, with that id as their key (with the channel's id for a plugin channel: channelPushTo),
-// so a copy sent again lands once where they can tell (at least once). It goes only to the destinations not in
-// r.RecapPushTook (those that took it before, kept with the recording, a restart included: the phone by
-// dayPushPhone, the others by channel id), and returns those that took it now: once each was handed over or failed
-// (dayPushWait each), with nil only when every one took it or refused it for good (the hub refusing the notification,
-// a channel with nowhere to send it or that answered with a refusal of its own: sending it again would get the same).
-// The counts are the day's, all of its parts' recaps.
+// dayRecapWritten pushes a stable daily recap and its configured copies, tracking completed destinations in RecapPushTook.
+// Only a definite phone release permits copies; held, queued, refused, or unknown outcomes leave them to the outbox.
+// The persisted release lets a retry finish an incomplete copy after a restart.
 func (s *Recordings) dayRecapWritten(ctx context.Context, otherRecaps recordingwire.OtherDayRecaps, r recordingwire.Recording, d recordingwire.DayRecap) ([]string, error) {
 	l := s.lang(ctx)
 	day := cmp.Or(r.Day, d.Day)
@@ -194,23 +187,29 @@ func (s *Recordings) dayRecapWritten(ctx context.Context, otherRecaps recordingw
 			took = append(took, to)
 		}
 	}
-	var wg sync.WaitGroup
-	if !before[dayPushPhone] {
-		wg.Go(func() {
-			ctx, cancel := context.WithTimeout(ctx, dayPushWait)
-			defer cancel()
-			err := s.h.Notify(ctx, n) // kept in the outbox while the hub is away
-			refused := err != nil && pushrefuse.Answered(err)
-			if refused {
-				s.logf("assistant: day recap push: the hub refused it: %v", err)
-				err = nil
-			}
-			if err == nil && !refused {
-				s.noteCard(ctx, cardDayRecap, n) // once: a push kept for later is tried again until taken
-			}
-			sent(dayPushPhone, err)
-		})
+	if !before[dayCopiesReleased] {
+		// Older managers marked the phone taken even for a hold, a queue entry or a refusal.
+		if before[dayPushPhone] {
+			return nil, nil
+		}
+		phoneCtx, cancel := context.WithTimeout(ctx, dayPushWait)
+		res, err := s.h.Notify(phoneCtx, n) // kept in the outbox while the hub is away
+		if err == nil && (res.Held || res.ReleasedForCopy()) {
+			s.noteCard(phoneCtx, cardDayRecap, n, res)
+		}
+		cancel()
+		if err != nil && !pushrefuse.Answered(err) {
+			return nil, fmt.Errorf("%s: %w", dayPushPhone, err)
+		}
+		if err != nil {
+			s.logf("assistant: day recap push: the hub refused it: %v", err)
+		}
+		if err != nil || !res.ReleasedForCopy() {
+			return nil, nil // the outbox owns queued delivery; no independent copy is due
+		}
+		took = append(took, dayPushPhone, dayCopiesReleased)
 	}
+	var wg sync.WaitGroup
 	if !before[channel.Feishu] {
 		wg.Go(func() {
 			ctx, cancel := context.WithTimeout(ctx, dayPushWait)
@@ -234,16 +233,15 @@ func (s *Recordings) dayRecapWritten(ctx context.Context, otherRecaps recordingw
 	return took, errors.Join(failed...)
 }
 
-// dayPushWait is how long the day's push waits for the phone's hand-over, and for the Lark bot's (the channels have
-// theirs, channelSendTimeout).
+// dayPushWait bounds the phone and Lark handovers; plugin channels use channelSendTimeout.
 const dayPushWait = 30 * time.Second
 
-// dayPushPhone is the phone among a day push's destinations (recordingwire.Recording.RecapPushTook): a built-in channel's id,
-// which no plugin channel can have; the others are channel ids.
-const dayPushPhone = channel.App
+const (
+	dayPushPhone      = channel.App
+	dayCopiesReleased = "app:copies_released" // persisted release; not a valid plugin channel ID
+)
 
-// dayRecapCounts totals suggested to-dos and distinct known meetings across the day's parts.
-// A model can label a casual chat as a meeting, so the push counts only meetings the hub knows (#5051).
+// dayRecapCounts totals actions and distinct meetings known to the hub.
 func dayRecapCounts(recaps []recordingwire.DayRecap) (meetings, actions int) {
 	known := map[[2]string]bool{}
 	for _, rc := range recaps {

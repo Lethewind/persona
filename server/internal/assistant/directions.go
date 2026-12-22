@@ -160,6 +160,8 @@ type directionBook struct {
 	m          map[string]*direction // by leader conversation id
 	todoLabels map[string]string     // last labels observed by directionsSync, including fallbacks
 	armed      bool                  // a compare is scheduled
+	timer      *time.Timer           // its real-clock timer while armed
+	runs       sync.WaitGroup        // real-clock callbacks scheduled or running; directionsStop waits for them
 	after      func(d time.Duration, f func())
 	now        func() time.Time // tests: the clock notes are saved and the owner's messages are aged by (nil: time.Now)
 	// inflight: by conversation, the moves of its notes block in effect and the owner's messages whose outcomes are
@@ -242,6 +244,10 @@ func (s *Service) saveDirectionsCheckedLocked(ctx context.Context) error {
 // so no writer of a leader, a title or a project has to remember it.
 func (s *Service) directionsSoon() {
 	b := &s.directions
+	f := func() {
+		s.directionsSync(context.Background())
+		s.leaderReportsSync(context.Background(), time.Now(), false) // a review just written (leader_reports.go)
+	}
 	b.mu.Lock()
 	if b.armed {
 		b.mu.Unlock()
@@ -249,16 +255,34 @@ func (s *Service) directionsSoon() {
 	}
 	b.armed = true
 	after := b.after
-	b.mu.Unlock()
-	f := func() {
-		s.directionsSync(context.Background())
-		s.leaderReportsSync(context.Background(), time.Now(), false) // a review just written (leader_reports.go)
-	}
 	if after != nil {
+		b.mu.Unlock()
 		after(directionsSettle, f)
 		return
 	}
-	time.AfterFunc(directionsSettle, f)
+	b.runs.Add(1)
+	b.timer = time.AfterFunc(directionsSettle, func() {
+		defer b.runs.Done()
+		b.mu.Lock()
+		b.timer = nil
+		b.mu.Unlock()
+		f()
+	})
+	b.mu.Unlock()
+}
+
+// directionsStop stops the pending directions timer and waits for a callback already running: Close and the end of Run
+// call it so no compare or leader report logs into a test after the service closed.
+func (s *Service) directionsStop() {
+	b := &s.directions
+	b.mu.Lock()
+	if b.timer != nil && b.timer.Stop() {
+		b.runs.Done()
+		b.armed = false
+	}
+	b.timer = nil
+	b.mu.Unlock()
+	b.runs.Wait()
 }
 
 // directionMachineNow is the computer hosting conversation id, by the settings as they are (directionMachine).
@@ -339,6 +363,10 @@ func (s *Service) assistantMachines(ctx context.Context, cfg Settings) []string 
 func (s *Service) directionsSync(ctx context.Context) {
 	b := &s.directions
 	b.mu.Lock()
+	if b.timer != nil && b.timer.Stop() {
+		b.runs.Done()
+	}
+	b.timer = nil
 	b.armed = false
 	b.mu.Unlock()
 	if !s.todosLoaded() {

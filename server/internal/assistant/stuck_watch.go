@@ -137,7 +137,7 @@ func (s *Service) stuckWakeDelivery(ctx context.Context, cfg Settings, escalatio
 		} else {
 			c, _ := s.session(ctx, machine, inc.Supervisor)
 			blocker := relaypriority.DescribeRelayWait(lang, c.Status == proto.StatusWorking, c.Starting,
-				!turn.at.IsZero() && now.Sub(turn.at) < s.relays.timings().maxTurn, false, msg.Due.After(now),
+				!turn.at.IsZero() && now.Sub(turn.at) < s.relays.timings().maxTurn, msg.Due.After(now),
 				c.Status == proto.StatusOffline || s.a2aTargetMachineOffline(ctx, a2aRef{Machine: machine, Session: inc.Supervisor}), pos, total)
 			return stuckWakeDelivery{Phase: supervisequeue.WakeQueued(), QueueAgeSeconds: int64(max(now.Sub(since), 0) / time.Second), Blocker: blocker}
 		}
@@ -362,6 +362,10 @@ func (s *Service) stuckWatch(ctx context.Context, now time.Time, reads *stuckWat
 	tasks := s.todosWhere(ctx, "*", func(t *Todo) bool {
 		return t.Supervision != nil && (t.DoneAt == nil || t.failedStart())
 	})
+	// Only a stopped stretch needs a history fallback. Bound the extra node
+	// reads across the entire pass, independently of the normal list cache.
+	historyCtx, cancel := context.WithTimeout(ctx, agentReachMax)
+	defer cancel()
 	var cases []supervisequeue.Observation
 	pending := s.autopullPendingCards()
 	open := map[string]bool{}
@@ -451,6 +455,10 @@ func (s *Service) stuckWatch(ctx context.Context, now time.Time, reads *stuckWat
 			}
 			var proven map[[2]string]bool
 			if c.cause == stuckStopped {
+				if withHistory := s.stoppedHistory(historyCtx, t, agents, supersededAgents(t, agents)); len(withHistory) > len(agents) {
+					agents = withHistory
+					s.watchTurn(ctx, t, agents)
+				}
 				proven = s.roundProofs(ctx, t, agents).ProvenSet(agents)
 			}
 			c.detail = stuckDetail(t, c, retries, agents, proven)

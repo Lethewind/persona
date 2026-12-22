@@ -336,3 +336,28 @@ func TestComputerAppLegacyDeleteKeepsCurrentOwnerRouting(t *testing.T) {
 		t.Fatalf("legacy routing changed: %d %s", legacy.Code, legacy.Body)
 	}
 }
+
+func TestComputerAppDeveloperTerminalRevokeThroughOwnerGuard(t *testing.T) {
+	h := computerAppsRoutingHub(t)
+	store, _ := computerAppsManagerOnBus(t, h, assistantwire.AssistantID, nil)
+	grants := []map[string]string{
+		{"bundle_id": "com.apple.terminal", "name": "Terminal"},
+		{"bundle_id": "com.googlecode.iterm2", "name": "iTerm2"},
+	}
+	if err := store.PutSetting(context.Background(), "computer.apps", map[string]any{"example-machine": grants}); err != nil {
+		t.Fatal(err)
+	}
+	const base = "/api/v1/machines/example-machine/computer/apps"
+	listed := computerAppsRequest(h, http.MethodGet, base+"?expected_manager=assistant", assistantwire.AssistantID)
+	if listed.Code != http.StatusOK || !strings.Contains(listed.Body.String(), "com.apple.terminal") || !strings.Contains(listed.Body.String(), "com.googlecode.iterm2") {
+		t.Fatalf("list remembered developer terminals: %d %s", listed.Code, listed.Body)
+	}
+	wrongOwner := computerAppsRequest(h, http.MethodDelete, base+"/revoke/com.apple.terminal?expected_manager=other-manager", assistantwire.AssistantID)
+	if wrongOwner.Code != http.StatusConflict || store.count(t) != 2 {
+		t.Fatalf("wrong owner must not revoke terminal: %d %s", wrongOwner.Code, wrongOwner.Body)
+	}
+	revoked := computerAppsRequest(h, http.MethodDelete, base+"/revoke/com.apple.terminal?expected_manager=assistant", assistantwire.AssistantID)
+	if revoked.Code != http.StatusOK || store.count(t) != 1 || strings.Contains(revoked.Body.String(), "com.apple.terminal") {
+		t.Fatalf("owner-guarded revoke terminal failed: %d %s", revoked.Code, revoked.Body)
+	}
+}

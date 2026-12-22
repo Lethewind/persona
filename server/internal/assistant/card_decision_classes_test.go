@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/ownercard"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/screen"
@@ -449,7 +450,7 @@ func TestGenuineOwnerDecisionsPushAndHaveZeroLedgerBugs(t *testing.T) {
 			},
 		},
 	}
-	trustScreen.DecisionClass = screenDecisionClass(trustScreen)
+	trustScreen.DecisionClass = ownercard.ScreenClass(trustScreen)
 
 	deleteScreen := proto.Interaction{
 		ID: "scr_owner_delete", MachineID: "mac", SessionID: "standalone-scr2",
@@ -466,7 +467,7 @@ func TestGenuineOwnerDecisionsPushAndHaveZeroLedgerBugs(t *testing.T) {
 			},
 		},
 	}
-	deleteScreen.DecisionClass = screenDecisionClass(deleteScreen)
+	deleteScreen.DecisionClass = ownercard.ScreenClass(deleteScreen)
 
 	cards := []struct {
 		ix      proto.Interaction
@@ -762,8 +763,8 @@ func TestUnparsedAndNonSupervisableScreenCardsClassifyInPerson(t *testing.T) {
 			},
 		}
 		for _, tc := range cases {
-			if got := screenDecisionClass(tc.ix); got != tc.want {
-				t.Errorf("%s: screenDecisionClass = %q, want %q", tc.name, got, tc.want)
+			if got := ownercard.ScreenClass(tc.ix); got != tc.want {
+				t.Errorf("%s: ownercard.ScreenClass = %q, want %q", tc.name, got, tc.want)
 			}
 		}
 	})

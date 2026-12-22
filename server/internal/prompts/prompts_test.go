@@ -206,7 +206,7 @@ func TestSmallPrompts(t *testing.T) {
 		RenderTranslateMailInput("", "S", "T"):  "主题：S\n\nT",
 		RenderCodexInstructions("mem"):          "mem",
 		SnapshotCut():                           "- 快照到此截断；其余用 agents_list、task_list 查；收件箱在 App 里看",
-		MCPBrowserGroupGuidance():               `Browser tools ("browser" group) are available on any ready Mac via persona_tools_search.`,
+		MCPBrowserGroupGuidance():               `Browser tools ("browser" group) are available on any ready Mac or Linux computer via persona_tools_search.`,
 	} {
 		if got != want {
 			t.Errorf("got %q, want %q", got, want)

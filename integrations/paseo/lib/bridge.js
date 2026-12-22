@@ -1161,9 +1161,11 @@ export function createPaseoBridge(deps = {}, options = {}) {
         ac.abort(new Error('answered elsewhere'))
       },
     }
-    card.used = true
     asks.set(request.id, entry)
     withPlan(agentId, request).then((r) => {
+      if (!started || ac.signal.aborted || asks.get(request.id) !== entry) return
+      entry.fresh = !card.used
+      card.used = true
       entry.askedAt = Date.now()
       entry.epoch = hubEpoch
       card.since ??= entry.askedAt
@@ -1487,18 +1489,36 @@ export function createPaseoBridge(deps = {}, options = {}) {
   }
 
   /**
+   * Stamp a history row with its real persisted time: active_at and updated_at from updatedAt when parseable,
+   * else updated_at from started_at for created-only rows (so node normalization never fills a zero UpdatedAt with
+   * time.Now()), else omit updated_at so rt.history drops completely undated rows.
+   */
+  function stampHistoryTime(row, agent) {
+    const at = Date.parse(agent?.updatedAt)
+    if (Number.isFinite(at)) {
+      const iso = new Date(at).toISOString()
+      row.active_at = iso
+      row.updated_at = iso
+    } else if (row.started_at) {
+      row.updated_at = row.started_at
+    } else {
+      delete row.updated_at
+    }
+  }
+
+  /**
    * One history row from an agent snapshot through the same mapping the live list uses. Archived rows carry the
    * archived mark the history contract asks for (agentRow only narrows their status/capabilities). active_at is the
-   * snapshot's real last-update time, so the window and the order never use the read moment; a record without a
-   * parseable time gets no active_at and rt.history leaves it out of the window rather than stamping now().
+   * snapshot's real last-update time, so the window and the order never use the read moment; a created-only record
+   * falls back updated_at to started_at, and a completely undated record gets no timestamp so rt.history omits it.
    */
   function historyRow(agent, project, archived, s) {
+    if (!agent?.id || deleted.has(agent.id) || agent.labels?.[CHECK_LABEL]) return undefined
     const spaceId = s.idOf(project)
     const row = agentRow(agent, { project, roots, labels, spaceId, spaceName: s.names.get(spaceId), canon, archived })
     if (!row) return undefined
     if (archived) row.archived = true
-    const at = Date.parse(agent?.updatedAt)
-    if (Number.isFinite(at)) row.active_at = new Date(at).toISOString()
+    stampHistoryTime(row, agent)
     return row
   }
 
@@ -1511,19 +1531,25 @@ export function createPaseoBridge(deps = {}, options = {}) {
   async function fetchHistoryCatalog() {
     const out = []
     let cursor
+    let complete = false
     for (let i = 0; i < HISTORY_PAGES_MAX; i++) {
       const p = await paseo.request('fetch_agents_request', {
         filter: { includeArchived: true },
         sort: [{ key: 'updated_at', direction: 'desc' }],
         page: cursor ? { limit: pageSize, cursor } : { limit: pageSize },
       }, { timeoutMs: 60_000 })
-      for (const e of p?.entries ?? []) {
+      if (!Array.isArray(p?.entries)) break
+      for (const e of p.entries) {
         if (e?.agent?.id) out.push({ agent: e.agent, project: e.project ?? undefined })
       }
-      if (!p?.pageInfo?.hasMore || !p.pageInfo.nextCursor) break
+      if (!p?.pageInfo?.hasMore) {
+        complete = true
+        break
+      }
+      if (!p.pageInfo.nextCursor) break
       cursor = p.pageInfo.nextCursor
     }
-    return out
+    return { entries: out, complete }
   }
 
   /**
@@ -1546,7 +1572,9 @@ export function createPaseoBridge(deps = {}, options = {}) {
     let complete = true
     let catalog
     try {
-      catalog = await fetchHistoryCatalog()
+      const fetched = await fetchHistoryCatalog()
+      catalog = fetched.entries
+      complete = fetched.complete
     } catch (err) {
       complete = false
       log(`paseo: list history catalog read failed: ${err?.message ?? err}`)
@@ -1561,8 +1589,12 @@ export function createPaseoBridge(deps = {}, options = {}) {
       const fam = family()
       for (const [sid, agentId] of bySession) {
         const a = agents.get(agentId)
-        const row = a && agentRow(a.agent, rowOptions(agentId, s, fam))
-        if (row && row.session_id === sid) addRow(row)
+        if (!a || deleted.has(agentId) || a.agent?.labels?.[CHECK_LABEL]) continue
+        const row = agentRow(a.agent, rowOptions(agentId, s, fam))
+        if (row && row.session_id === sid) {
+          stampHistoryTime(row, a.agent)
+          addRow(row)
+        }
       }
       for (const u of archived.values()) {
         addRow(historyRow(u.agent, u.project, true, s))
@@ -1746,10 +1778,19 @@ export function createPaseoBridge(deps = {}, options = {}) {
     const res = page(t.tl.items, params, { history: t.history, toSeq: t.tl.toSeq })
     const w = watches.get(params.session_id)
     if (w && !w.transcript && params.after_seq !== undefined && typeof res.to_seq === 'number') {
-      // The SDK catching a watch up: live pushes go on from here.
-      w.last = Math.max(w.last, res.to_seq)
-      w.safe = Math.min(w.safe ?? Infinity, t.tl.safeSeq, w.last)
-      w.epoch = t.epoch
+      // The SDK catching a watch up: live pushes go on from here. When the timeline crossed into a new epoch
+      // (a rewind), reset the watch cursor to the new epoch instead of keeping the pre-rewind high-water mark,
+      // and notify active watchers of the history replacement (the SDK deduplicates this during watch catch-up).
+      if (w.epoch !== undefined && w.epoch !== t.epoch) {
+        w.last = res.to_seq
+        w.safe = Math.min(t.tl.safeSeq, w.last)
+        w.epoch = t.epoch
+        rt.append(params.session_id, { items: [], toSeq: res.to_seq, history: t.history })
+      } else {
+        w.last = Math.max(w.last, res.to_seq)
+        w.safe = Math.min(w.safe ?? Infinity, t.tl.safeSeq, w.last)
+        w.epoch = t.epoch
+      }
     }
     return res
   }
@@ -2029,7 +2070,7 @@ export function createPaseoBridge(deps = {}, options = {}) {
   /** The thinking options of an agent's model ([] when Paseo has not said). */
   function thinkingOptions(agent) {
     const list = modelsOf(agent.provider)
-    const m = list.find((x) => x?.id === agent.model) ?? list.find((x) => x?.isDefault)
+    const m = (agent.model ? list.find((x) => x?.id === agent.model || (x?.aliases ?? []).includes(agent.model)) : undefined) ?? list.find((x) => x?.isDefault)
     return (m?.thinkingOptions ?? []).map((t) => t?.id).filter(Boolean)
   }
 
@@ -2051,24 +2092,21 @@ export function createPaseoBridge(deps = {}, options = {}) {
       if (known.length && !known.some((m) => m.id === model || (m.aliases ?? []).includes(model))) {
         throw new RpcError(`Paseo's ${agent.provider} has no model ${model}. Nothing was changed.`, 'bad_request')
       }
-      const res = await paseo.request('set_agent_model_request', { agentId: agent.id, modelId: model })
-      if (res?.accepted === false) throw new RpcError(`Paseo did not switch the model: ${res.error ?? 'no reason given'}`, 'rejected')
     }
     const mode = params.permission_mode
+    let modeAction
     if (mode) {
       const root = agentRoot(agent, roots)
       const modeId = paseoMode(root, mode) ?? (root === 'codex' && mode === 'default' ? ownMode(agent) : undefined)
       const autoAccept = autoAcceptOf(agent) !== undefined || AUTO_ACCEPT_ROOTS.has(root)
       if (!modeId && autoAccept && (mode === 'bypassPermissions' || mode === 'default')) {
-        const res = await paseo.request('set_agent_feature_request', { agentId: agent.id, featureId: AUTO_ACCEPT, value: mode === 'bypassPermissions' })
-        if (res?.accepted === false) throw new RpcError(`Paseo 没有换模式：${res.error ?? '原因不明'}`, 'rejected')
+        modeAction = { type: 'feature', value: mode === 'bypassPermissions' }
       } else {
         if (!modeId) throw new RpcError('这个 Agent 没有这个权限模式', 'unsupported')
         if ((agent.availableModes ?? []).length && !agent.availableModes.some((m) => m?.id === modeId)) {
           throw new RpcError(`Paseo 里这个 Agent 没有「${mode}」模式`, 'bad_request')
         }
-        const res = await paseo.request('set_agent_mode_request', { agentId: agent.id, modeId })
-        if (res?.accepted === false) throw new RpcError(`Paseo 没有换模式：${res.error ?? '原因不明'}`, 'rejected')
+        modeAction = { type: 'mode', modeId }
       }
     }
     const effort = params.effort
@@ -2077,6 +2115,19 @@ export function createPaseoBridge(deps = {}, options = {}) {
       if (!EFFORTS.includes(effort) || (opts.length && !opts.includes(effort))) {
         throw new RpcError(`${model || agent.model || '这个模型'} 没有「${effort}」这一档思考强度`, 'bad_request')
       }
+    }
+    if (model) {
+      const res = await paseo.request('set_agent_model_request', { agentId: agent.id, modelId: model })
+      if (res?.accepted === false) throw new RpcError(`Paseo did not switch the model: ${res.error ?? 'no reason given'}`, 'rejected')
+    }
+    if (modeAction?.type === 'feature') {
+      const res = await paseo.request('set_agent_feature_request', { agentId: agent.id, featureId: AUTO_ACCEPT, value: modeAction.value })
+      if (res?.accepted === false) throw new RpcError(`Paseo 没有换模式：${res.error ?? '原因不明'}`, 'rejected')
+    } else if (modeAction?.type === 'mode') {
+      const res = await paseo.request('set_agent_mode_request', { agentId: agent.id, modeId: modeAction.modeId })
+      if (res?.accepted === false) throw new RpcError(`Paseo 没有换模式：${res.error ?? '原因不明'}`, 'rejected')
+    }
+    if (effort) {
       const res = await paseo.request('set_agent_thinking_request', { agentId: agent.id, thinkingOptionId: effort })
       if (res?.accepted === false) throw new RpcError(`Paseo 没有换思考强度：${res.error ?? '原因不明'}`, 'rejected')
     }

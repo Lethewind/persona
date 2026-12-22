@@ -33,15 +33,6 @@ func (h *Hub) adminContainer() bool {
 	return httpauth.InContainer()
 }
 
-func (h *Hub) adminPrefixes() []ifacePrefix {
-	in := h.adminCore().ScopeDecider().PrefixList()
-	out := make([]ifacePrefix, len(in))
-	for i, p := range in {
-		out[i] = ifacePrefix{prefix: p.Prefix, vpn: p.VPN}
-	}
-	return out
-}
-
 func (h *Hub) onAdminLAN(ip netip.Addr) bool {
 	return h.adminCore().ScopeDecider().OnAdminLAN(ip)
 }

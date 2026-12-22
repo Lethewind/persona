@@ -184,7 +184,11 @@ func MessagesAPI(api string) bool { return api == "" || api == "messages" }
 // ones without an address, a default model or a key are skipped. "" when there is none.
 func FallbackAPIProviderFrom(stored []StoredLauncher, hidden []string) string {
 	usable := func(l StoredLauncher) bool {
-		return l.Kind != proto.KindFallback && !proto.IsExternalLauncher(l.Name) && !slices.Contains(hidden, l.Name) && l.BaseURL != "" && l.Model != "" && l.KeySealed != ""
+		if l.Kind == proto.KindFallback || proto.IsExternalLauncher(l.Name) || slices.Contains(hidden, l.Name) || l.BaseURL == "" || l.Model == "" || l.KeySealed == "" {
+			return false
+		}
+		_, unlisted := UnlistedGatewayModel(l, "")
+		return !unlisted
 	}
 	for _, l := range stored {
 		if l.Kind == "api" && usable(l) {
@@ -260,13 +264,23 @@ func (c *Component) ResolveModel(ctx context.Context, id string) (assistantwire.
 
 // ResolveModelRecord is resolveModel on id's record r when the caller has read it already (nil: it reads it).
 func (c *Component) ResolveModelRecord(ctx context.Context, id string, r *ModelRecord) (assistantwire.ModelBinding, error) {
+	b, _, err := c.resolveModelRecord(ctx, id, r)
+	return b, err
+}
+
+// resolveModelRecord also returns the evaluated record, including the owner record of a shared purpose.
+func (c *Component) resolveModelRecord(ctx context.Context, id string, r *ModelRecord) (assistantwire.ModelBinding, ModelRecord, error) {
 	e := c.modelEvaluator(ctx)
 	p, err := e.definition(id)
 	if err != nil {
-		return assistantwire.ModelBinding{}, err
+		return assistantwire.ModelBinding{}, ModelRecord{}, err
 	}
 	result, err := e.evaluate(p, r, nil)
-	return result.effective, err
+	if err != nil {
+		return result.effective, result.record, err
+	}
+	result.effective, err = c.resolveConfiguredFamilyAlias(ctx, result.effective)
+	return result.effective, result.record, err
 }
 
 func LauncherProvider(name string) string {
@@ -298,6 +312,11 @@ func (s *Component) apiConfig(ctx context.Context, b assistantwire.ModelBinding,
 			if l.Name == name {
 				if l.Kind == proto.KindFallback {
 					return s.fallbackAPIConfig(ctx, stored, name, b, connect)
+				}
+				if b.Model == "" {
+					if model, unlisted := UnlistedGatewayModel(l, ""); unlisted {
+						return c, i18n.Err("assistant-model_profiles.err_tier_model_not_listed", i18n.Args{"launcher": l.Name, "model": model})
+					}
 				}
 				if l.Kind != "api" && !MessagesAPI(l.API) {
 					break // no gateway the manager can call: its CLI answers on a computer (models_run.go)
@@ -490,6 +509,9 @@ func (s *Component) fallbackAPIConfig(ctx context.Context, stored []StoredLaunch
 	hasFirst := false
 	hidden := s.HiddenLaunchers(ctx)
 	for _, t := range fallback.Expand(managedLaunchersOf(stored), name, b.Model, b.Effort) {
+		if _, unlisted := unlistedFallbackTarget(stored, t, b.Model); unlisted {
+			continue
+		}
 		if ln, ok := strings.CutPrefix(t.Provider, "launcher."); ok && (proto.IsExternalLauncher(ln) || slices.Contains(hidden, ln)) {
 			continue
 		}

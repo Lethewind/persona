@@ -439,6 +439,9 @@ func (d *Deduper) Do(
 		out := run(ctx)
 		return out.result, out.err
 	}
+	if err := ctx.Err(); err != nil {
+		return proto.ToolResult{}, err
+	}
 
 	key := opKey{machine: machine, session: req.sessionID, opID: opID}
 	digest := Digest(machine, req)

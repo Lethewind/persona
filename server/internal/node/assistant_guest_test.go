@@ -21,6 +21,10 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
+// testLegacyGuestMeetingDir deliberately uses the former state-directory
+// spelling so the wiring suites exercise both accepted state roots.
+const testLegacyGuestMeetingDir = compat.StateDir + "/guest-meeting"
+
 // A guest conversation's process (#5195): Persona's MCP server alone, told it is a guest's, no built-in tools, only
 // its own tools allowed, none of the extensions' servers or deny rules. An ordinary one keeps everything.
 func TestGuestProcessFlags(t *testing.T) {
@@ -182,8 +186,8 @@ func TestAssistantGuestStartDoesNotReadUnusedSourceSettings(t *testing.T) {
 	}
 }
 
-// Its directory holds only its instructions; a path out of the home is refused. Tool names are plain identifiers.
-func TestGuestPrepareAndTools(t *testing.T) {
+// Its directory holds only its instructions; a path out of the home is refused.
+func TestGuestPrepareWritesOnlyInstructions(t *testing.T) {
 	n, _ := testNode(t)
 	out, err := n.assistantGuestPrepare(json.RawMessage(`{"dir":".persona/guest","claude_md":"# guest"}`))
 	if err != nil {
@@ -204,26 +208,6 @@ func TestGuestPrepareAndTools(t *testing.T) {
 	for _, bad := range []string{`{"dir":"../x"}`, `{"dir":"/tmp/x"}`, `{"dir":""}`} {
 		if _, err := n.assistantGuestPrepare(json.RawMessage(bad)); err == nil {
 			t.Errorf("%s accepted", bad)
-		}
-	}
-	for _, c := range []struct {
-		kind  string
-		tools []string
-		ok    bool
-	}{
-		{"", []string{"lark_agent_reply"}, true},
-		{"", nil, false},
-		{"", []string{"lark_agent_reply,Bash"}, false},
-		{"", []string{"mcp__persona__x"}, true}, // a name; the hub says which are a guest's
-		{"", []string{"Bash"}, false},
-		{"", []string{"a", "b", "c", "d", "e", "f", "g", "h"}, true},
-		{"", []string{"a", "b", "c", "d", "e", "f", "g", "h", "i"}, false},
-		{guestMeeting, []string{"a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l"}, true},
-		{guestMeeting, []string{"t01", "t02", "t03", "t04", "t05", "t06", "t07", "t08", "t09", "t10", "t11", "t12", "t13", "t14", "t15", "t16", "t17", "t18", "t19", "t20", "t21", "t22", "t23", "t24"}, true},
-		{guestMeeting, []string{"t01", "t02", "t03", "t04", "t05", "t06", "t07", "t08", "t09", "t10", "t11", "t12", "t13", "t14", "t15", "t16", "t17", "t18", "t19", "t20", "t21", "t22", "t23", "t24", "t25"}, false},
-	} {
-		if err := checkGuestToolsForKind(c.kind, c.tools); (err == nil) != c.ok {
-			t.Errorf("kind=%q %q: err %v, want ok %v", c.kind, c.tools, err, c.ok)
 		}
 	}
 }

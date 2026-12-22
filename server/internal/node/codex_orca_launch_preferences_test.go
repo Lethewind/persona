@@ -1,3 +1,5 @@
+//go:build !node_shard || node_codex
+
 package node
 
 import (
@@ -137,29 +139,8 @@ func (f *orcaCodexPreferenceFixture) requireArgv(t *testing.T, want []string) {
 	}
 }
 
-func orcaCodexPreferenceSettings(args string) map[string]any {
-	return map[string]any{
-		"agentDefaultArgs":  map[string]string{"codex": args},
-		"agentCmdOverrides": map[string]string{},
-		"environmentNames":  map[string]any{},
-	}
-}
-
-func orcaCodexPreferenceAnswer(settings map[string]any) map[string]any {
-	return map[string]any{"settings": settings}
-}
-
 func (f *orcaCodexPreferenceFixture) answerPreferences(answer any) {
 	f.o.Handle("settings.getAgentLaunch", func(map[string]any) any { return answer })
-}
-
-func assertNoOrcaSettingsMutations(t *testing.T, o *orcarttest.Fake) {
-	t.Helper()
-	for _, method := range []string{"settings.mutate", "settings.mutateAgentLaunch", "settings.update"} {
-		if got := o.Count(method); got != 0 {
-			t.Errorf("%s calls = %d, want zero", method, got)
-		}
-	}
 }
 
 func TestOrcaCodexLaunchPreferencesSupplyPermissionModelAndEffort(t *testing.T) {

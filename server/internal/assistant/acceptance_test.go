@@ -574,7 +574,7 @@ func TestAcceptanceSweepKeepsANewRound(t *testing.T) {
 					t.Errorf("reopen: %v", err)
 				}
 			}
-			s.askAcceptance(onlyTodo(s), first.MachineID, first.SessionID, deployedReply)
+			s.askAcceptance(context.Background(), onlyTodo(s), first.MachineID, first.SessionID, deployedReply)
 		}
 		return s, posts, todo.ID, hook
 	}

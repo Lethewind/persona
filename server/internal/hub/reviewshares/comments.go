@@ -93,6 +93,9 @@ func (owner Owner) Comment(w http.ResponseWriter, r *http.Request) {
 		parentID = &pid
 		if sectionKey == "" {
 			sectionKey = parent.SectionKey
+		} else if !publicshare.ValidSectionKey(sectionKey) {
+			apierr.WriteCode(w, http.StatusBadRequest, "invalid_section", errors.New("invalid section anchor"))
+			return
 		}
 		sectionLabel = owner.host.SectionLabel(snap.Markdown, parent.SectionKey, parent.SectionLabel, parent.QuoteText)
 	} else {

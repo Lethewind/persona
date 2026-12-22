@@ -175,6 +175,7 @@ type syncBinding struct {
 	GrantedScopes    []string  `json:"granted_scopes,omitempty"`
 	Health           string    `json:"health,omitempty"`
 	LastError        string    `json:"last_error,omitempty"`
+	AuthFailedAt     time.Time `json:"auth_failed_at,omitzero"`
 	LastRunAt        time.Time `json:"last_run_at,omitzero"`
 	NextRunAt        time.Time `json:"next_run_at,omitzero"`
 	LastIMRunAt      time.Time `json:"last_im_run_at,omitzero"`

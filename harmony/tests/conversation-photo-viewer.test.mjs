@@ -55,11 +55,11 @@ test('returning from a photo preserves the reading position and ignores a retire
   let closed = 0;
   const first = { close() { closed++; } };
   const second = { close() { closed++; } };
-  Object.assign(owner, { photoDialog:first, photoOpen:true, atEnd:true, unseenLatest:true });
+  Object.assign(owner, { photoDialog:first, photoOpen:true, reading:{atEnd:true}, unseenLatest:true });
   owner.retirePhoto();
   assert.equal(closed, 1);
   assert.equal(owner.photoOpen, false);
-  assert.equal(owner.atEnd, false);
+  assert.equal(owner.reading.atEnd, false);
   owner.photoDialog = second;
   owner.photoOpen = true;
   owner.finishPhoto(first);

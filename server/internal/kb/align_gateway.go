@@ -914,51 +914,20 @@ func (e *Engine) dropGatewayLines(gw string, keys map[string]bool) (int, error) 
 // dropChatLines removes the lines of chat id that drop picks (given the chat's name, the line's day, the line, its
 // receipt key, whether that key is the only one of its day and its exact time when the receipts bind it), keeping
 // their receipt IDs (so replay never re-writes them) and updating counts and retention ledgers atomically.
+//
+// Phase 1 runs the drop predicate outside chatMu/lockArchive (dedupeLarkSyncChat's aligner reads other chats via
+// Store.Chats, which acquires metaMu) and records only the line keys to drop per day. Phase 2 acquires chatMu and
+// lockArchive, verifies the archive zone did not move (retrying Phase 1 if Rezone ran), re-reads the affected day
+// files, receipts, and retention ledger fresh under the locks, and commits only the still-present drops so concurrent
+// reaction updates, retention prunes, and timezone rezones are never overwritten with stale snapshots.
 // Caller holds e.Store.ingestMu.
 func (e *Engine) dropChatLines(id string, drop func(chatName, day string, dl dayLine, key string, unique bool, exact time.Time) bool) (int, error) {
 	s := e.Store
-	s.chatMu.Lock()
-	if err := s.recoverIngest(id); err != nil {
-		s.chatMu.Unlock()
-		return 0, err
-	}
-	c, ok := s.Chat(id)
-	if !ok {
-		s.chatMu.Unlock()
-		return 0, nil
-	}
-	r, err := s.receipts(c.Source, c.SourceID, id)
-	if err != nil {
-		s.chatMu.Unlock()
-		return 0, err
-	}
-	zone := s.Zone()
-	days := s.Days(id)
-	s.mu.Lock()
-	ledger, hasLedger, lerr := s.readLedger(id)
-	s.mu.Unlock()
-	s.chatMu.Unlock()
-
 	type boundRef struct {
 		ref string
 		at  time.Time
 	}
-	updatedDays := map[string][]byte{}
-	var emptyDays []string
-	droppedTotal := 0
-	ledgerChanged := false
-	allDroppedIDs := map[string]bool{}
-
-	for _, day := range days {
-		p := s.path(KindChat, id, "messages", day+".md")
-		raw, rerr := os.ReadFile(p)
-		if rerr != nil {
-			continue
-		}
-		rows, endsNL, lines := dayLines(string(raw))
-		if len(lines) == 0 {
-			continue
-		}
+	indexDayReceipts := func(r messageReceipts, zone *time.Location, day string, lines []dayLine) (map[string][]boundRef, []string, map[string]int) {
 		byReceipt := map[string][]boundRef{}
 		for ref, lr := range r.Lines {
 			at, exists := r.IDs[ref]
@@ -981,133 +950,228 @@ func (e *Engine) dropChatLines(id string, drop func(chatName, day string, dl day
 				lineCounts[k]++
 			}
 		}
+		return byReceipt, lineKeys, lineCounts
+	}
 
-		gone := map[int]bool{}
-		droppedDay := 0
-		keptAny := false
-		keptKeys := map[string]bool{}
-		for i, dl := range lines {
-			if dl.key == "" {
-				keptAny = true
+	for attempt := 0; attempt < 2; attempt++ {
+		s.chatMu.Lock()
+		if err := s.recoverIngest(id); err != nil {
+			s.chatMu.Unlock()
+			return 0, err
+		}
+		c, ok := s.Chat(id)
+		if !ok {
+			s.chatMu.Unlock()
+			return 0, nil
+		}
+		r0, err := s.receipts(c.Source, c.SourceID, id)
+		if err != nil {
+			s.chatMu.Unlock()
+			return 0, err
+		}
+		zone0 := s.Zone()
+		days := s.Days(id)
+		s.chatMu.Unlock()
+
+		// Phase 1: select candidate line keys per day without mutating any state.
+		dropCounts := map[string]map[string]int{}
+		candidateTotal := 0
+		for _, day := range days {
+			p := s.path(KindChat, id, "messages", day+".md")
+			raw, rerr := os.ReadFile(p)
+			if rerr != nil {
 				continue
 			}
-			k := lineKeys[i]
-			var exact time.Time
-			if k != "" && lineCounts[k] == 1 && len(byReceipt[k]) == 1 {
-				exact = byReceipt[k][0].at
-			}
-			if drop(c.Name, day, dl, k, k != "" && lineCounts[k] == 1, exact) {
-				droppedDay++
-				for row := dl.first; row <= dl.last; row++ {
-					gone[row] = true
-				}
-				if refs := byReceipt[k]; len(refs) > 0 {
-					allDroppedIDs[refs[0].ref] = true
-					delete(r.Lines, refs[0].ref)
-					byReceipt[k] = refs[1:]
-				}
+			_, _, lines := dayLines(string(raw))
+			if len(lines) == 0 {
 				continue
 			}
-			keptAny = true
-			keptKeys[dl.key] = true
-		}
-		if droppedDay == 0 {
-			continue
-		}
-		droppedTotal += droppedDay
-		if !keptAny {
-			emptyDays = append(emptyDays, day)
-			if hasLedger && lerr == nil {
-				if _, ok := ledger.Lines[day]; ok {
-					delete(ledger.Lines, day)
-					ledgerChanged = true
+			byReceipt, lineKeys, lineCounts := indexDayReceipts(r0, zone0, day, lines)
+			for i, dl := range lines {
+				if dl.key == "" {
+					continue
+				}
+				k := lineKeys[i]
+				var exact time.Time
+				if k != "" && lineCounts[k] == 1 && len(byReceipt[k]) == 1 {
+					exact = byReceipt[k][0].at
+				}
+				if drop(c.Name, day, dl, k, k != "" && lineCounts[k] == 1, exact) {
+					if dropCounts[day] == nil {
+						dropCounts[day] = map[string]int{}
+					}
+					dropCounts[day][dl.key]++
+					candidateTotal++
 				}
 			}
-		} else {
-			updatedDays[day] = []byte(joinRows(rows, endsNL, gone))
-			if hasLedger && lerr == nil {
-				for key := range ledger.Lines[day] {
-					if !keptKeys[key] {
-						delete(ledger.Lines[day], key)
-						ledgerChanged = true
+		}
+		if candidateTotal == 0 {
+			if attempt == 0 && s.Zone().String() != zone0.String() {
+				continue
+			}
+			return 0, nil
+		}
+
+		// Phase 2: re-read fresh day files, receipts, and ledger under chatMu + lockArchive
+		// and apply only the drops that still match.
+		var finalChat Chat
+		droppedTotal := 0
+		refsRemoved := false
+		zoneMoved := false
+		err = func() error {
+			s.chatMu.Lock()
+			defer s.chatMu.Unlock()
+			s.lockArchive()
+			defer s.unlockArchive()
+			if err := s.pendingIngestLocked(id); err != nil {
+				return err
+			}
+			zone := s.zoneLocked()
+			if zone.String() != zone0.String() {
+				zoneMoved = true
+				return nil
+			}
+			var fresh Chat
+			exists, err := readJSON(s.entityPath(KindChat, id), &fresh)
+			if err != nil || !exists {
+				return err
+			}
+			r, err := s.receipts(fresh.Source, fresh.SourceID, id)
+			if err != nil {
+				return err
+			}
+			ledger, hasLedger, lerr := s.readLedger(id)
+
+			updatedDays := map[string][]byte{}
+			var emptyDays []string
+			ledgerChanged := false
+			allDroppedIDs := map[string]bool{}
+
+			for _, day := range slices.Sorted(maps.Keys(dropCounts)) {
+				want := maps.Clone(dropCounts[day])
+				p := s.path(KindChat, id, "messages", day+".md")
+				raw, rerr := os.ReadFile(p)
+				if rerr != nil {
+					continue
+				}
+				rows, endsNL, lines := dayLines(string(raw))
+				if len(lines) == 0 {
+					continue
+				}
+				byReceipt, lineKeys, _ := indexDayReceipts(r, zone, day, lines)
+				gone := map[int]bool{}
+				droppedDay := 0
+				keptAny := false
+				keptKeys := map[string]bool{}
+				for i, dl := range lines {
+					if dl.key == "" {
+						keptAny = true
+						continue
+					}
+					if want[dl.key] > 0 {
+						want[dl.key]--
+						droppedDay++
+						for row := dl.first; row <= dl.last; row++ {
+							gone[row] = true
+						}
+						if refs := byReceipt[lineKeys[i]]; len(refs) > 0 {
+							allDroppedIDs[refs[0].ref] = true
+							delete(r.Lines, refs[0].ref)
+							byReceipt[lineKeys[i]] = refs[1:]
+						}
+						continue
+					}
+					keptAny = true
+					keptKeys[dl.key] = true
+				}
+				if droppedDay == 0 {
+					continue
+				}
+				droppedTotal += droppedDay
+				if !keptAny {
+					emptyDays = append(emptyDays, day)
+					if hasLedger && lerr == nil {
+						if _, ok := ledger.Lines[day]; ok {
+							delete(ledger.Lines, day)
+							ledgerChanged = true
+						}
+					}
+				} else {
+					updatedDays[day] = []byte(joinRows(rows, endsNL, gone))
+					if hasLedger && lerr == nil {
+						for key := range ledger.Lines[day] {
+							if !keptKeys[key] {
+								delete(ledger.Lines[day], key)
+								ledgerChanged = true
+							}
+						}
+						if _, ok := ledger.Lines[day]; ok && len(ledger.Lines[day]) == 0 {
+							delete(ledger.Lines, day)
+							ledgerChanged = true
+						}
 					}
 				}
-				if _, ok := ledger.Lines[day]; ok && len(ledger.Lines[day]) == 0 {
-					delete(ledger.Lines, day)
-					ledgerChanged = true
+			}
+			if droppedTotal == 0 {
+				return nil
+			}
+			fresh.Messages = max(0, fresh.Messages-droppedTotal)
+			fresh.dropPending(droppedTotal)
+			for mid := range allDroppedIDs {
+				if nextRefs, removed := removeChatReactionRef(fresh.ReactionRefs, mid); removed {
+					fresh.ReactionRefs = nextRefs
+					refsRemoved = true
 				}
 			}
-		}
-	}
-
-	if droppedTotal == 0 {
-		return 0, nil
-	}
-
-	s.chatMu.Lock()
-	var finalChat Chat
-	refsRemoved := false
-	err = func() error {
-		defer s.chatMu.Unlock()
-		s.lockArchive()
-		defer s.unlockArchive()
-		if err := s.pendingIngestLocked(id); err != nil {
-			return err
-		}
-		var fresh Chat
-		exists, err := readJSON(s.entityPath(KindChat, id), &fresh)
-		if err != nil || !exists {
-			return err
-		}
-		fresh.Messages = max(0, fresh.Messages-droppedTotal)
-		fresh.dropPending(droppedTotal)
-		for mid := range allDroppedIDs {
-			if nextRefs, removed := removeChatReactionRef(fresh.ReactionRefs, mid); removed {
-				fresh.ReactionRefs = nextRefs
-				refsRemoved = true
+			current := map[string]json.RawMessage{}
+			if _, err := readJSON(s.entityPath(KindChat, id), &current); err != nil {
+				return err
 			}
-		}
-		current := map[string]json.RawMessage{}
-		if _, err := readJSON(s.entityPath(KindChat, id), &current); err != nil {
-			return err
-		}
-		incoming := protectedEntity(&fresh, &fresh.Tagging, current, false)
-		if len(fresh.ReactionRefs) == 0 {
-			delete(incoming, "reaction_refs")
-		}
-		metaRaw, err := json.MarshalIndent(incoming, "", "  ")
+			incoming := protectedEntity(&fresh, &fresh.Tagging, current, false)
+			if len(fresh.ReactionRefs) == 0 {
+				delete(incoming, "reaction_refs")
+			}
+			metaRaw, err := json.MarshalIndent(incoming, "", "  ")
+			if err != nil {
+				return err
+			}
+			in := ingestIntent{Version: 1, ChatID: id, Days: updatedDays, Receipts: &r, Meta: metaRaw}
+			if hasLedger && lerr == nil && ledgerChanged {
+				if lraw, err := marshalLedgerBaseline(ledger); err == nil {
+					in.Retention = lraw
+				}
+			}
+			if err := s.installIngestLocked(&in, &fresh); err != nil {
+				return err
+			}
+			for _, d := range emptyDays {
+				_ = os.Remove(s.path(KindChat, id, "messages", d+".md"))
+			}
+			if err := json.Unmarshal(in.Meta, &fresh); err == nil {
+				finalChat = fresh
+			}
+			return nil
+		}()
 		if err != nil {
-			return err
+			return 0, err
 		}
-		in := ingestIntent{Version: 1, ChatID: id, Days: updatedDays, Receipts: &r, Meta: metaRaw}
-		if hasLedger && lerr == nil && ledgerChanged {
-			if lraw, err := marshalLedgerBaseline(ledger); err == nil {
-				in.Retention = lraw
-			}
+		if zoneMoved {
+			continue
 		}
-		if err := s.installIngestLocked(&in, &fresh); err != nil {
-			return err
+		if droppedTotal == 0 {
+			return 0, nil
 		}
-		for _, d := range emptyDays {
-			_ = os.Remove(s.path(KindChat, id, "messages", d+".md"))
+		s.notify(KindChat, id, "messages")
+		s.notify(KindChat, id, "metadata")
+		if finalChat.ID != "" {
+			e.index(KindChat, finalChat.ID, finalChat.Name, finalChat.Tagging, finalChat.OneLine, finalChat.LastAt)
 		}
-		if err := json.Unmarshal(in.Meta, &fresh); err == nil {
-			finalChat = fresh
+		if refsRemoved {
+			s.syncIndexIfExists()
 		}
-		return nil
-	}()
-	if err != nil {
-		return 0, err
+		return droppedTotal, nil
 	}
-	s.notify(KindChat, id, "messages")
-	s.notify(KindChat, id, "metadata")
-	if finalChat.ID != "" {
-		e.index(KindChat, finalChat.ID, finalChat.Name, finalChat.Tagging, finalChat.OneLine, finalChat.LastAt)
-	}
-	if refsRemoved {
-		s.syncIndexIfExists()
-	}
-	return droppedTotal, nil
+	return 0, nil
 }
 
 // repairLarkSyncSenders repairs already-ingested pre-#15486 larksync messages whose sender was written as "?" when a

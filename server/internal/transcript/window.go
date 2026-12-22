@@ -387,10 +387,7 @@ func (f *File) seeded(fh *os.File, w *window, b int, end int64, ids map[string]b
 		}
 	}
 	size := func(n int) int64 { return w.lineStart(n+1, end) - w.starts[n-1] }
-	var plan Meta
-	if !w.codex {
-		plan = planSeed(w.plan, b, f.meta.Sidechain, chunkReader(fh, w, end), size)
-	}
+	plan := planSeed(w.plan, b, f.meta.Sidechain, w.codex, chunkReader(fh, w, end), size)
 	usage, codexTotal := f.seedUsage(seedLines{line: readLine, size: size,
 		head: func(n int, most int64) []byte {
 			head := make([]byte, min(size(n), most))
@@ -425,6 +422,7 @@ func (f *File) seeded(fh *os.File, w *window, b int, end int64, ids map[string]b
 		Ultracode: ultra.Ultracode, UltracodeAt: ultra.UltracodeAt, UltracodeSince: ultra.UltracodeSince, ultracodeCommand: ultra.ultracodeCommand,
 		usage: usage, codexTotal: tokenuse.CodexTotalFrom(codexTotal), sawUser: sawUser,
 		codexPending: pending, codexPendingIDs: pendingIDs,
+		codexPlanCalls: plan.codexPlanCalls, codexLastPlan: plan.codexLastPlan, CodexPlanAt: plan.CodexPlanAt,
 		planItems: plan.planItems, desktopPlanDeltas: plan.desktopPlanDeltas, planUses: plan.planUses, planPending: plan.planPending, Plan: plan.Plan}
 }
 

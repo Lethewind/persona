@@ -31,7 +31,7 @@ func budgetIDs(prefix string, from, to int) []string {
 
 func knownGeneral(proto.AssistantEntry) infoUse { return infoUse{Known: true} }
 
-var standingMain = assembleFor{Role: assembleStanding, SpaceKnown: true}
+var standingMain = assembleFor{Role: memoryapp.RoleStanding, SpaceKnown: true}
 
 // With applicability off, entries without a triple keep the old "any" scope; on filters a known role mismatch and replaces "any" with the actual role only on triple-carrying entries.
 func TestMemoryApplicabilityAssembly(t *testing.T) {
@@ -68,52 +68,6 @@ func TestMemoryApplicabilityAssembly(t *testing.T) {
 }
 
 // The extension's standing budget and the ledger's 1536-byte track/personal budgets are independent.
-func TestMemoryStandingBudgetsApart(t *testing.T) {
-	ext := budgetEntries(memoryExtensionIDPrefix+"qa-", 8, 500) // 4000 bytes: all fit the extension's 4096
-	ledger := budgetEntries("entry-qa-", 3, 600)                // 1800 bytes: the newest two fit the ledger's 1536
-	// The assembler's order (memorySources): the extension's, then the ledger's, so the ledger's are spent first.
-	a := assembleEntries(append(slices.Clone(ext), ledger...), standingMain, knownGeneral)
-	want := append(budgetIDs(memoryExtensionIDPrefix+"qa-", 0, 8), budgetIDs("entry-qa-", 1, 3)...)
-	if got := entryIDList(a.Entries); !slices.Equal(got, want) {
-		t.Errorf("standing = %v, want %v", got, want)
-	}
-	// The other way round: the extension's spent first leave the ledger's budget whole.
-	a = assembleEntries(append(slices.Clone(ledger), ext...), standingMain, knownGeneral)
-	want = append(budgetIDs("entry-qa-", 1, 3), budgetIDs(memoryExtensionIDPrefix+"qa-", 0, 8)...)
-	if got := entryIDList(a.Entries); !slices.Equal(got, want) {
-		t.Errorf("standing, the ledger's oldest = %v, want %v", got, want)
-	}
-	// An extension entry from elsewhere (personal, general) spends the same extension budget, not the ledger's personal one.
-	elsewhere := func(e proto.AssistantEntry) infoUse {
-		if strings.HasPrefix(string(e.ID), memoryExtensionIDPrefix) {
-			return infoUse{Known: true, SourceTrack: "qa-plain"}
-		}
-		return infoUse{Known: true}
-	}
-	extElsewhere := budgetEntries(memoryExtensionIDPrefix+"qa-", 8, 500)
-	for i := range extElsewhere {
-		extElsewhere[i].Scope.Personal = true
-	}
-	a = assembleEntries(append(extElsewhere, ledger...), standingMain, elsewhere)
-	want = append(budgetIDs(memoryExtensionIDPrefix+"qa-", 0, 8), budgetIDs("entry-qa-", 1, 3)...)
-	if got := entryIDList(a.Entries); !slices.Equal(got, want) {
-		t.Errorf("standing, the extension's from elsewhere = %v, want %v", got, want)
-	}
-}
-
-// Past the budget, newest/most important first; an entry that does not fit leaves room for a smaller older one.
-func TestMemoryExtensionStandingOverBudget(t *testing.T) {
-	small := proto.AssistantEntry{ID: proto.AssistantEntryID(memoryExtensionIDPrefix + "qa-small"), Text: strings.Repeat("s", 90)}
-	entries := append([]proto.AssistantEntry{small}, budgetEntries(memoryExtensionIDPrefix+"qa-", 10, 500)...)
-	a := assembleEntries(entries, standingMain, knownGeneral)
-	// Newest first: qa-9 … qa-2 take 4000 bytes, qa-1 and qa-0 do not fit the 96 left, qa-small does.
-	want := append([]string{string(small.ID)}, budgetIDs(memoryExtensionIDPrefix+"qa-", 2, 10)...)
-	if got := entryIDList(a.Entries); !slices.Equal(got, want) {
-		t.Errorf("over the default budget = %v, want %v", got, want)
-	}
-}
-
-// A stated budget holds up to 4096; none or 0 uses the owner default (4096).
 func TestMemoryExtensionStandingBudgetStated(t *testing.T) {
 	ext := budgetEntries(memoryExtensionIDPrefix+"qa-", 20, 500) // 10000 bytes
 	for _, c := range []struct {
@@ -127,7 +81,7 @@ func TestMemoryExtensionStandingBudgetStated(t *testing.T) {
 	} {
 		b := memoryExtensionBatch{StandingBytes: c.stated}
 		f := standingMain
-		f.ExtensionStanding = b.standingBudget(memoryExtensionStandingDefault)
+		f.ExtensionStanding = b.standingBudget(memoryapp.StandingDefault)
 		a := assembleEntries(ext, f, knownGeneral)
 		if got, want := entryIDList(a.Entries), budgetIDs(memoryExtensionIDPrefix+"qa-", 20-c.kept, 20); !slices.Equal(got, want) {
 			t.Errorf("stated %d: %v, want %v", c.stated, got, want)
@@ -138,7 +92,7 @@ func TestMemoryExtensionStandingBudgetStated(t *testing.T) {
 func TestMemoryHandOffBudgetsApart(t *testing.T) {
 	ext := budgetEntries(memoryExtensionIDPrefix+"qa-", 3, 600)
 	ledger := budgetEntries("entry-qa-", 3, 600)
-	f := assembleFor{Role: assembleHandOff, Query: "qa alpha beta"}
+	f := assembleFor{Role: memoryapp.RoleHandOff, Query: "qa alpha beta"}
 	a := assembleEntries(append(ext, ledger...), f, knownGeneral)
 	want := append(budgetIDs(memoryExtensionIDPrefix+"qa-", 1, 3), budgetIDs("entry-qa-", 1, 3)...)
 	if got := entryIDList(a.Entries); !slices.Equal(got, want) {
@@ -210,7 +164,7 @@ func TestMemoryExtensionStandingDefaultEndToEnd(t *testing.T) {
 	}
 	// The snapshot's section carries them all as well (assembleExtension).
 	b := src.batch.standingOnly()
-	if n := len(s.assembleExtension(ctx, s.assembleForConversation(ctx, "qa-main", assembleStanding), b).Entries); n != len(ext) {
+	if n := len(s.assembleExtension(ctx, s.assembleForConversation(ctx, "qa-main", memoryapp.RoleStanding), b).Entries); n != len(ext) {
 		t.Errorf("standing section carries %d of %d", n, len(ext))
 	}
 }

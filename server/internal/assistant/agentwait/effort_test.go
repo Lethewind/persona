@@ -3,6 +3,7 @@ package agentwait
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -471,5 +472,25 @@ func TestDecodeAgentModesArgsValidation(t *testing.T) {
 				t.Fatalf("err = %v, want substring %q", err, tc.want)
 			}
 		})
+	}
+}
+
+func TestAgentModesNotes(t *testing.T) {
+	for _, c := range []struct {
+		applied, pendingEffort string
+		queued                 bool
+		want                   []string
+	}{
+		{"now", "", false, nil},
+		{"restart", "", false, []string{"permission_mode restart queued for the end of the current turn"}},
+		{"resume", "", false, []string{"saved to take effect on next start"}},
+		{"", "high", false, []string{"effort high queued for the end of the current turn"}},
+		// an Antigravity model (or effort variant) picked while its turn runs (#38181)
+		{"", "", true, []string{"model change queued for the end of the current turn"}},
+		{"restart", "", true, []string{"permission_mode restart queued for the end of the current turn", "model change queued for the end of the current turn"}},
+	} {
+		if got := AgentModesNotes(c.applied, c.pendingEffort, c.queued); !slices.Equal(got, c.want) {
+			t.Errorf("AgentModesNotes(%q, %q, %v) = %q, want %q", c.applied, c.pendingEffort, c.queued, got, c.want)
+		}
 	}
 }

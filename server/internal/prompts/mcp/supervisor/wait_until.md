@@ -1,4 +1,4 @@
-Wait for CI, releases, approvals or batch jobs on your own task, then end the turn. Use changed, match_any or match_regex; avoid Monitor/sleep polling. Monitor only for <=10m with changes-only output. Owner decisions and runnable work stay active. The hub checks without a model and resumes this exact session on a hit, timeout, repeated watch failure or cancellation; timeout also notifies the supervisor. Ordinary stalled nudges are suppressed while active. Give exactly one condition: `watch`, `url` with `pr_event`, or `deploy_contains`. For `watch`, omit `machine` for this Agent's computer or use its registered id/name/UID; unknown values are refused at admission. Watches keep the existing approval rules and run at least 60 seconds apart. Repeating the call returns the active registration.{{template "shared/mcp_language" .}}
+Wait for CI, releases, approvals or batch jobs on your own task, then end the turn. Use changed, match_any or match_regex; avoid Monitor/sleep polling. Monitor only for <=10m with changes-only output. Owner decisions and runnable work stay active. The hub checks without a model and resumes this exact session on a hit, timeout, repeated watch failure or cancellation; timeout also notifies the supervisor. Ordinary stalled nudges are suppressed while active. Give exactly one condition: `watch`, `url` with `pr_event`, `deploy_contains`, or `background_task` (when enabled, a supervised job bound to this task). For `watch`, omit `machine` for this Agent's computer or use its registered id/name/UID; unknown values are refused at admission. Watches keep the existing approval rules and run at least 60 seconds apart. Repeating the call returns the active registration.{{template "shared/mcp_language" .}}
 
 ```json
 {
@@ -7,6 +7,7 @@ Wait for CI, releases, approvals or batch jobs on your own task, then end the tu
   "properties": {
     "reason": {"type": "string", "minLength": 1, "maxLength": 200, "description": "What external result is awaited, in one sentence."},
     "until": {"type": "string", "description": "Duration or RFC3339; default 2h, range 1m–30d."},
+    "background_task": {"type": "string", "minLength": 1, "maxLength": 200, "description": "Wait for completion of this task’s supervised job ID."},
     "target": {"type": "string", "maxLength": 200, "description": "Optional name of the person, system or object being awaited."},
     "recheck_url_if_approval_required": {"type": "string", "description": "Job URL for timed recheck if watch needs approval. Give target and until."},
     "watch": {
@@ -32,11 +33,11 @@ Wait for CI, releases, approvals or batch jobs on your own task, then end the tu
     "pr_event": {"type": "string", "enum": ["merged", "terminal", "terminal_or_review"], "description": "Required with url. Support depends on the existing provider; terminal_or_review requires GitHub."},
     "deploy_contains": {
       "type": "object",
-      "description": "Wait until the running local hub build contains a full commit. Only local_hub / nwverse/persona is accepted.",
+      "description": "{{if .ExternalDeploymentWaits}}Wait until a deployment contains a full commit. Use local_hub with nwverse/persona, or an enabled external deployment verifier's environment and host/path repository.{{else}}Wait until the running local hub build contains a full commit. Only local_hub / nwverse/persona is accepted.{{end}}",
       "required": ["environment", "repository", "commit"],
       "properties": {
-        "environment": {"type": "string", "const": "local_hub"},
-        "repository": {"type": "string", "const": "nwverse/persona"},
+        "environment": {"type": "string", {{if .ExternalDeploymentWaits}}"pattern": "^[a-z][a-z0-9_-]{0,63}$"{{else}}"const": "local_hub"{{end}}},
+        "repository": {"type": "string", {{if .ExternalDeploymentWaits}}"minLength": 3, "maxLength": 512{{else}}"const": "nwverse/persona"{{end}}},
         "commit": {"type": "string", "minLength": 40, "maxLength": 40, "pattern": "^[0-9a-fA-F]{40}$"}
       },
       "additionalProperties": false

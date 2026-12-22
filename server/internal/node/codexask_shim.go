@@ -665,7 +665,7 @@ func (n *Node) codexAnswerAtDelivery(ctx context.Context, session, id string, cr
 				}
 			}
 			if !found {
-				return refusal(screen.PromptChanged, "Codex 已经不在等这个回答了（可能在电脑上答过了，或者这一轮被中断了），这次什么都没输入。", nil)
+				return refusal(screen.PromptChanged, outsideAskGone, nil)
 			}
 		}
 		if waitUntilIdle && allowNative && !r.Dismiss && !r.Cancel && r.Action != "interrupt_and_deliver" {

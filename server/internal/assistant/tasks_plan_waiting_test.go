@@ -238,7 +238,7 @@ func TestContinuationOwnerStepsRemainTyped(t *testing.T) {
 			e.s.mainPlansWait = false
 			raw, err := json.Marshal(map[string]any{"tasks": []map[string]any{{
 				"title": "Continue with owner step", "prompt": "Finish the authorized work.",
-				"machine": "box", "cwd": "/code/app", "launcher": "codex", "role": "worker",
+				"machine": "box", "cwd": "/code/app", "launcher": "profiles-ag", "role": "worker", // Codex cannot take the inherited default
 				"continues": todo.ID, "continues_why": "Switch launcher", "user_requested": true, "owner_step": step,
 			}}})
 			if err != nil {
@@ -337,7 +337,7 @@ func TestNonOwnerPlanWaitsDoNotPush(t *testing.T) {
 		e.sessions("server", proto.Session{SessionID: "m1", MachineID: "server", Assistant: true, Space: SpaceHealth, Status: proto.StatusIdle})
 		raw, err := json.Marshal(map[string]any{"tasks": []map[string]any{{
 			"title": "Continue private work", "prompt": "Continue the existing task.", "machine": "box", "cwd": "/code/app",
-			"launcher": "codex", "role": "worker", "continues": todo.ID, "continues_why": "Switch launcher",
+			"launcher": "profiles-ag", "role": "worker", "continues": todo.ID, "continues_why": "Switch launcher", // Codex cannot take the inherited default
 		}}})
 		if err != nil {
 			t.Fatal(err)

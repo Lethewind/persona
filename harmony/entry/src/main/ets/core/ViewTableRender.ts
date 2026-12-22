@@ -1,5 +1,5 @@
 import { isNumericCell, sortTableRowIndices } from './TableFile.ts';
-import { resolveBindableString, resolveBindableTone } from './ViewExpr.ts';
+import { resolveBindableColor, resolveBindableString, resolveBindableTone } from './ViewExpr.ts';
 import type { ExprEvalOptions, ViewVisibility } from './ViewExpr.ts';
 
 interface TableColumn {
@@ -16,7 +16,7 @@ interface TableCellBadge {
 export interface TableCellStyle {
   readonly row: number;
   readonly col: number;
-  readonly tone?: string;
+  readonly tone?: Object;
   readonly badge?: TableCellBadge;
 }
 
@@ -95,7 +95,7 @@ function decodeViewTable(source: Record<string, Object>): TableComponent {
     const col = boundedIndex(style['col'], rows[row].length);
     if (col < 0) continue;
     const badge = record(style['badge']);
-    styles.push({ row: row, col: col, tone: text(style['tone']),
+    styles.push({ row: row, col: col, tone: style['tone'],
       badge: { text: badge['text'], tone: badge['tone'], color: badge['color'] } });
   }
   return { type: 'table', columns: columns, rows: rows, caption: text(source['caption']),
@@ -119,7 +119,7 @@ export function resolveViewTable(
     const label = resolveBindableString(badge?.text, model, '', options);
     styles.set(style.col, { tone: tone, badge: label ? { text: label,
       tone: resolveBindableTone(badge?.tone, model, '', options),
-      color: resolveBindableString(badge?.color, model, '', options) } : undefined });
+      color: resolveBindableColor(badge?.color, model, '', options) } : undefined });
   }
   return { table: table, stylesByRow: stylesByRow, columnIdentity: JSON.stringify(table.columns) };
 }

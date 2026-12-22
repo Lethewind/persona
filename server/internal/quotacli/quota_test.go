@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1059,5 +1060,140 @@ func TestHelpAndUsageErrors(t *testing.T) {
 		if !errors.As(err, &ue) {
 			t.Errorf("bad args %v: got %T (%v), want clitext.UsageError", args, err, err)
 		}
+	}
+}
+
+type fakeRoundTripper struct {
+	fn func(*http.Request) (*http.Response, error)
+}
+
+func (f fakeRoundTripper) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f.fn(r)
+}
+
+func TestRemoteHubDoesNotFallbackToLocalCache(t *testing.T) {
+	now := fixedNow()
+	home := t.TempDir()
+	const remoteURL = "https://remote-hub.example.com"
+	tokenFile := writeTempToken(t, "tok-remote-fixture")
+
+	// Populate a healthy local cache and local hub.json so any unintended fallback returns OK.
+	writeUsageCacheFile(t, home, hubResponse{
+		CheckedAt: ptrTime(now.Add(-2 * time.Minute)),
+		Accounts: []usageAccountWire{{
+			ID:        "local-codex",
+			Provider:  "codex",
+			Name:      "Local Workstation Codex",
+			Launchers: []string{"codex-main"},
+			SampledAt: ptrTime(now.Add(-2 * time.Minute)),
+			StaleAt:   ptrTime(now.Add(28 * time.Minute)),
+			Windows:   []proto.UsageWindow{{Label: "5h", WindowMinutes: 300, UsedPercent: 10, ResetsAt: ptrTime(now.Add(2 * time.Hour))}},
+		}},
+	})
+	cfgBytes, _ := json.Marshal(localHubConfig{Listen: "127.0.0.1:18660", Token: "local-hub-secret"})
+	if err := os.WriteFile(filepath.Join(home, "hub.json"), cfgBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	origTransport := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = origTransport })
+
+	// 1. Unreachable remote hub (primary transport error) must fail, not fall back to local cache.
+	http.DefaultTransport = fakeRoundTripper{fn: func(r *http.Request) (*http.Response, error) {
+		return nil, errors.New("dial tcp: connection refused")
+	}}
+	deps := testDeps(home, now, nil)
+	var out bytes.Buffer
+	if err := runWithDeps(t.Context(), []string{"status", "--hub", remoteURL, "--token-file", tokenFile}, &out, deps); err == nil {
+		t.Fatalf("unreachable remote hub fell back to local cache:\n%s", out.String())
+	}
+	out.Reset()
+	if err := runWithDeps(t.Context(), []string{"check", "codex-main", "--hub", remoteURL, "--token-file", tokenFile}, &out, deps); err == nil {
+		t.Fatalf("check against unreachable remote hub exited 0 from local cache:\n%s", out.String())
+	}
+
+	// 2. Remote hub details 404 followed by transport failure on /windows must also fail, not fall back to local cache.
+	http.DefaultTransport = fakeRoundTripper{fn: func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == usageDetailsPath {
+			return &http.Response{
+				StatusCode: http.StatusNotFound,
+				Header:     http.Header{"Content-Type": {"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"error":"not found"}`)),
+				Request:    r,
+			}, nil
+		}
+		return nil, errors.New("dial tcp: connection reset")
+	}}
+	out.Reset()
+	if err := runWithDeps(t.Context(), []string{"details", "--hub", remoteURL, "--token-file", tokenFile}, &out, deps); err == nil {
+		t.Fatalf("remote details fallback transport error fell back to local cache:\n%s", out.String())
+	}
+
+	// 3. Reachable remote hub returning zero accounts must keep empty remote answer, not mix in local cache.
+	http.DefaultTransport = fakeRoundTripper{fn: func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Path {
+		case usageWindowsPath:
+			body, _ := json.Marshal(hubResponse{CheckedAt: ptrTime(now), Accounts: []usageAccountWire{}})
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": {"application/json"}},
+				Body:       io.NopCloser(bytes.NewReader(body)),
+				Request:    r,
+			}, nil
+		case launchersHealthPath:
+			body, _ := json.Marshal(healthResponse{Records: []launcherHealthWire{
+				{Machine: "remote-box", Launcher: "codex-main", Agent: "codex", State: "ok"},
+			}})
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": {"application/json"}},
+				Body:       io.NopCloser(bytes.NewReader(body)),
+				Request:    r,
+			}, nil
+		default:
+			return &http.Response{
+				StatusCode: http.StatusNotFound,
+				Header:     http.Header{"Content-Type": {"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"error":"not found"}`)),
+				Request:    r,
+			}, nil
+		}
+	}}
+	out.Reset()
+	if err := runWithDeps(t.Context(), []string{"status", "--hub", remoteURL, "--token-file", tokenFile, "--json"}, &out, deps); err != nil {
+		t.Fatalf("remote empty status failed: %v", err)
+	}
+	var statusPayload struct {
+		Source   string            `json:"source"`
+		Accounts []enrichedAccount `json:"accounts"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &statusPayload); err != nil {
+		t.Fatal(err)
+	}
+	if statusPayload.Source != "hub" || len(statusPayload.Accounts) != 0 {
+		t.Fatalf("remote empty hub substituted local cache: %+v", statusPayload)
+	}
+	checkPayload, err := runCheckJSON(t, []string{"check", "codex-main", "--hub", remoteURL, "--token-file", tokenFile, "--json"}, deps)
+	if !errors.Is(err, ErrUnavailable) || checkPayload.Source != "hub" || len(checkPayload.Results) != 1 || checkPayload.Results[0].Verdict != verdictUnknown {
+		t.Fatalf("remote empty check substituted local cache: err=%v payload=%+v", err, checkPayload)
+	}
+
+	// 4. Explicit PERSONA_HUB_URL / PERSONA_QUOTA_TOKEN config errors must fail directly even when local cache exists.
+	for _, tc := range []struct {
+		name string
+		env  map[string]string
+		want string
+	}{
+		{"remote_env_missing_token", map[string]string{"PERSONA_HUB_URL": remoteURL}, "missing hub token"},
+		{"remote_env_invalid_scheme", map[string]string{"PERSONA_HUB_URL": "http://remote-hub.example.com"}, "invalid hub URL"},
+		{"invalid_env_token", map[string]string{"PERSONA_QUOTA_TOKEN": "bad\ntoken"}, "invalid token"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out.Reset()
+			err := runWithDeps(t.Context(), []string{"status"}, &out, testDeps(home, now, tc.env))
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("env %v: got err=%v stdout=%q, want error containing %q", tc.env, err, out.String(), tc.want)
+			}
+		})
 	}
 }

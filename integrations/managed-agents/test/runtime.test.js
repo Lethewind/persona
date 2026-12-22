@@ -1484,4 +1484,362 @@ test('refreshList skips extra getSession requests when a profile is removed whil
   assert.equal(extraGets, 0, 'refreshList must not continue fetching extra sessions for a profile removed during listSessions')
 })
 
+test('unwatching or reloading config clears buffered SSE deltas so restarted streams do not duplicate live text', async (t) => {
+  const ma = await startFakeMA()
+  t.after(() => ma.close())
+  const s = ma.create({ title: 'Delta reset stream' })
+  ma.emit(s.id, { type: 'session.status_running' })
+  const node = await startFakeNode(t, { strict: true })
+  const dir = await mkdtemp(join(tmpdir(), 'ma-delta-reset-'))
+  const configPath = join(dir, 'managed-agents.json')
+
+  const writeCfg = ({ name = 'Managed Agents A', rev = 'v1', stream = true } = {}) => writeFile(configPath, JSON.stringify({
+    name,
+    profiles: [{ id: 'cloud', mode: 'self', base_url: ma.url, api_key: 'env:MA_KEY', headers: { 'X-Rev': rev }, poll_seconds: 60, stream }],
+  }), { mode: 0o600 })
+
+  const streams = []
+  const customFetch = async (url, init) => {
+    if (String(url).includes('/events/stream')) {
+      let pushFrame
+      let closeStream
+      const body = new ReadableStream({
+        start(controller) {
+          pushFrame = (obj) => controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(obj)}\n\n`))
+          closeStream = () => { try { controller.close() } catch {} }
+          init?.signal?.addEventListener('abort', closeStream, { once: true })
+        },
+      })
+      streams.push({ signal: init?.signal, pushFrame, closeStream })
+      return new Response(body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } })
+    }
+    return fetch(url, init)
+  }
+
+  await writeCfg()
+  const rt = createManagedAgentsRuntime({
+    configPath,
+    statePath: join(dir, 'state.json'),
+    env: { MA_KEY: ma.key },
+    fetch: customFetch,
+    pollScale: 0.05,
+    runtimeOptions: { socketPath: node.path, retryMs: 50, pushDelayMs: 10 },
+  })
+  await rt.start()
+  t.after(() => rt.stop())
+  await node.ready
+
+  const sid = `cloud.${s.id}`
+  await until('session listed', () => node.last('runtime.sessions')?.sessions?.some((r) => r.session_id === sid), 3000)
+  await node.peer.call('session.watch', { session_id: sid, since_seq: 0 })
+  await until('initial SSE stream opened', () => streams.length === 1, 3000)
+  streams[0].pushFrame({ type: 'event_delta', event_id: 'ev-1', delta: { text: 'Hello ' } })
+  const sess = rt.sessions.get(sid)
+  await until('initial delta emitted', () => node.all('session.delta').some((d) => d.session_id === sid && d.text === 'Hello '), 3000)
+
+  // Case 1: unwatch + re-watch must clear s.deltas so a fresh stream replaying ev-1 does not produce "Hello Hello world".
+  await node.peer.call('session.unwatch', { session_id: sid })
+  assert.equal(sess.deltas.size, 0, 'unwatching must clear buffered SSE deltas')
+
+  await node.peer.call('session.watch', { session_id: sid, since_seq: 0 })
+  await until('second SSE stream opened', () => streams.length === 2, 3000)
+  streams[1].pushFrame({ type: 'event_delta', event_id: 'ev-1', delta: { text: 'Hello world' } })
+  await until('second stream delta emitted', () => node.all('session.delta').at(-1)?.text === 'Hello world', 3000)
+
+  // Case 2: config reload restarting the SSE stream (header update) must also clear buffered deltas.
+  await writeCfg({ rev: 'v2' })
+  await rt.reload()
+  assert.equal(sess.deltas.size, 0, 'restarting SSE stream on config reload must clear buffered deltas')
+  await until('third SSE stream opened', () => streams.length === 3, 3000)
+  streams[2].pushFrame({ type: 'event_delta', event_id: 'ev-1', delta: { text: 'Hello again' } })
+  await until('third stream delta emitted', () => node.all('session.delta').at(-1)?.text === 'Hello again', 3000)
+
+  // Case 3: identity reload (stopping/replacing rt) must leave buffered deltas cleared.
+  await writeCfg({ name: 'Managed Agents B', rev: 'v2' })
+  await rt.reload()
+  assert.equal(sess.deltas.size, 0, 'identity reload must clear buffered streaming deltas')
+})
+
+test('thinking and empty deltas do not keep s.deltas non-empty or block streamEnd when reply lands', async (t) => {
+  const ma = await startFakeMA()
+  t.after(() => ma.close())
+  const s = ma.create({ title: 'Thinking delta stream' })
+  ma.emit(s.id, { type: 'session.status_running' })
+  const node = await startFakeNode(t, { strict: true })
+  const dir = await mkdtemp(join(tmpdir(), 'ma-think-delta-'))
+
+  const streams = []
+  const customFetch = async (url, init) => {
+    if (String(url).includes('/events/stream')) {
+      let pushFrame
+      let closeStream
+      const body = new ReadableStream({
+        start(controller) {
+          pushFrame = (obj) => controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(obj)}\n\n`))
+          closeStream = () => { try { controller.close() } catch {} }
+          init?.signal?.addEventListener('abort', closeStream, { once: true })
+        },
+      })
+      streams.push({ pushFrame, closeStream })
+      return new Response(body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } })
+    }
+    return fetch(url, init)
+  }
+
+  const config = parseConfig({ profiles: [{ id: 'cloud', mode: 'self', base_url: ma.url, api_key: 'env:MA_KEY', poll_seconds: 60, stream: true }] })
+  const rt = createManagedAgentsRuntime({
+    config,
+    statePath: join(dir, 'state.json'),
+    env: { MA_KEY: ma.key },
+    fetch: customFetch,
+    pollScale: 0.05,
+    runtimeOptions: { socketPath: node.path, retryMs: 50, pushDelayMs: 10 },
+  })
+  await rt.start()
+  t.after(() => rt.stop())
+  await node.ready
+
+  const sid = `cloud.${s.id}`
+  await until('session listed', () => node.last('runtime.sessions')?.sessions?.some((r) => r.session_id === sid), 3000)
+  await node.peer.call('session.watch', { session_id: sid, since_seq: 0 })
+  await until('SSE stream opened', () => streams.length === 1, 3000)
+
+  // Thinking delta and empty delta must not pollute s.deltas.
+  streams[0].pushFrame({ type: 'event_delta', event_id: 'think-1', event_type: 'agent.thinking', delta: { type: 'thinking', text: 'pondering' } })
+  streams[0].pushFrame({ type: 'event_delta', event_id: 'msg-1', delta: { text: '' } })
+  streams[0].pushFrame({ type: 'event_delta', event_id: 'msg-1', delta: { text: 'Answer' } })
+  await until('reply delta emitted', () => node.all('session.delta').some((d) => d.session_id === sid && d.text === 'Answer'), 3000)
+
+  const sess = rt.sessions.get(sid)
+  assert.equal(sess.deltas.has('think-1'), false, 'thinking delta must not be stored in s.deltas')
+
+  // Emit agent.message while session stays working (no status_idle): streamEnd ('') must fire immediately.
+  ma.emit(s.id, { id: 'msg-1', type: 'agent.message', content: [{ type: 'text', text: 'Answer' }] })
+  streams[0].pushFrame({ id: 'msg-1', type: 'agent.message' })
+  await until('streamEnd emitted after reply landed', () => node.all('session.delta').some((d) => d.session_id === sid && d.text === ''), 3000)
+  assert.equal(sess.deltas.size, 0)
+})
+
+test('listHistory drops stale profile rows and skips extra getSession calls when profile is removed mid-fetch', async (t) => {
+  const ma = await startFakeMA({ list: true })
+  t.after(() => ma.close())
+  const listed = ma.create({ title: 'Listed session' })
+  const extra = ma.create({ title: 'Extra session' })
+
+  let listArrived
+  let releaseList
+  let gateActive = false
+  const listGate = new Promise((r) => { releaseList = r })
+  const arrived = new Promise((r) => { listArrived = r })
+  let extraGets = 0
+
+  const customFetch = async (url, init) => {
+    const u = String(url)
+    if (gateActive && (!init?.method || init.method === 'GET') && (u.endsWith('/api/v3/sessions') || u.includes('/api/v3/sessions?'))) {
+      gateActive = false
+      listArrived()
+      await listGate
+      return new Response(JSON.stringify({ data: [{ id: listed.id, title: 'Listed session', updated_at: new Date().toISOString() }], has_more: false }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }
+    if (u.endsWith(`/api/v3/sessions/${extra.id}`)) extraGets++
+    return fetch(url, init)
+  }
+
+  const dir = await mkdtemp(join(tmpdir(), 'ma-history-reload-'))
+  const configPath = join(dir, 'managed-agents.json')
+  const writeProfiles = (profiles) => writeFile(configPath, JSON.stringify({ profiles }), { mode: 0o600 })
+  await writeProfiles([{
+    id: 'cloud',
+    mode: 'self',
+    base_url: ma.url,
+    api_key: 'env:MA_KEY',
+    sessions: [extra.id],
+    poll_seconds: 60,
+    stream: false,
+  }])
+
+  const node = await startFakeNode(t, { strict: true })
+  const rt = createManagedAgentsRuntime({
+    configPath,
+    statePath: join(dir, 'state.json'),
+    env: { MA_KEY: ma.key },
+    fetch: customFetch,
+    pollScale: 0.05,
+    runtimeOptions: { socketPath: node.path, retryMs: 50, pushDelayMs: 10 },
+  })
+  await rt.start()
+  t.after(() => rt.stop())
+  await node.ready
+
+  extraGets = 0
+  gateActive = true
+  const historyPromise = node.peer.call('sessions.history', { since: new Date(Date.now() - 86_400_000).toISOString() })
+  await arrived
+  await writeProfiles([])
+  await rt.reload()
+  releaseList()
+  const res = await historyPromise
+
+  assert.equal(extraGets, 0, 'listHistory must not fetch extra sessions for a removed profile')
+  assert.deepEqual(res.rows, [], 'listHistory must not return rows from a profile removed mid-fetch')
+})
+
+test('interrupt exits settle-poll immediately when config reload drops the session', async (t) => {
+  const ma = await startFakeMA({
+    // Keep session running on interrupt so the settle loop would otherwise spin for 10s * pollScale.
+    onInterrupt: () => {},
+  })
+  t.after(() => ma.close())
+  const s = ma.create({ title: 'Dropped during interrupt' })
+  ma.emit(s.id, { type: 'session.status_running' })
+
+  const dir = await mkdtemp(join(tmpdir(), 'ma-interrupt-drop-'))
+  const configPath = join(dir, 'managed-agents.json')
+  const writeProfiles = (profiles) => writeFile(configPath, JSON.stringify({ profiles }), { mode: 0o600 })
+  await writeProfiles([{
+    id: 'cloud',
+    mode: 'self',
+    base_url: ma.url,
+    api_key: 'env:MA_KEY',
+    poll_seconds: 60,
+    stream: false,
+  }])
+
+  let interruptSent
+  const interruptHit = new Promise((r) => { interruptSent = r })
+  const customFetch = async (url, init) => {
+    const res = await fetch(url, init)
+    if (init?.method === 'POST' && String(url).endsWith('/events') && String(init.body).includes('user.interrupt')) {
+      interruptSent()
+    }
+    return res
+  }
+
+  const node = await startFakeNode(t, { strict: true })
+  const rt = createManagedAgentsRuntime({
+    configPath,
+    statePath: join(dir, 'state.json'),
+    env: { MA_KEY: ma.key },
+    fetch: customFetch,
+    pollScale: 0.5, // settle loop would spin 5,000ms without drop wakeup
+    runtimeOptions: { socketPath: node.path, retryMs: 50, pushDelayMs: 10 },
+  })
+  await rt.start()
+  t.after(() => rt.stop())
+  await node.ready
+
+  const sid = `cloud.${s.id}`
+  await until('session listed', () => node.last('runtime.sessions')?.sessions?.some((r) => r.session_id === sid), 3000)
+
+  const startedAt = Date.now()
+  const interruptPromise = node.peer.call('session.interrupt', { session_id: sid })
+  await interruptHit
+  await writeProfiles([])
+  await rt.reload()
+  const result = await interruptPromise
+  const elapsed = Date.now() - startedAt
+
+  assert.equal(result.ok, true)
+  assert.equal(result.settled, undefined)
+  assert.ok(elapsed < 1000, `interrupt should exit immediately after dropSession, took ${elapsed}ms`)
+})
+
+test('sessions.history does not cache transient listAllSessions or extra getSession failures', async (t) => {
+  const ma = await startFakeMA({ list: true })
+  t.after(() => ma.close())
+  const listed = pinSession(ma, ma.create({ title: 'Listed history session' }), '2026-05-01T00:00:00.000Z')
+  const extraOnly = pinSession(ma, ma.create({ title: 'Extra history session' }), '2026-05-02T00:00:00.000Z')
+
+  let failList = false
+  let failExtra = false
+  let listCalls = 0
+  let extraCalls = 0
+  const customFetch = async (url, init) => {
+    const u = String(url)
+    if ((!init?.method || init.method === 'GET') && (u.endsWith('/api/v3/sessions') || u.includes('/api/v3/sessions?'))) {
+      listCalls++
+      if (failList) {
+        return new Response(JSON.stringify({ error: { code: 'ServiceUnavailable', message: 'temporary outage' } }), {
+          status: 503,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+      const res = await fetch(url, init)
+      const json = await res.json()
+      json.data = (json.data ?? []).filter((m) => m.id !== extraOnly.id)
+      return new Response(JSON.stringify(json), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }
+    if (u.endsWith(`/api/v3/sessions/${extraOnly.id}`)) {
+      extraCalls++
+      if (failExtra) {
+        return new Response(JSON.stringify({ error: { code: 'InternalError', message: 'temporary error' } }), {
+          status: 500,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+    }
+    return fetch(url, init)
+  }
+
+  const node = await startFakeNode(t, { strict: true })
+  const dir = await mkdtemp(join(tmpdir(), 'ma-hist-retry-'))
+  const config = parseConfig({
+    profiles: [{
+      id: 'cloud',
+      mode: 'self',
+      base_url: ma.url,
+      api_key: 'env:MA_KEY',
+      sessions: [extraOnly.id],
+      poll_seconds: 60,
+      stream: false,
+    }],
+  })
+  const rt = createManagedAgentsRuntime({
+    config,
+    statePath: join(dir, 'state.json'),
+    env: { MA_KEY: ma.key },
+    fetch: customFetch,
+    pollScale: 0.05,
+    runtimeOptions: { socketPath: node.path, retryMs: 50, pushDelayMs: 10 },
+  })
+  await rt.start()
+  t.after(() => rt.stop())
+  await node.ready
+
+  listCalls = 0
+  extraCalls = 0
+
+  // 1. Transient listAllSessions 503 must report incomplete and must not cache.
+  failList = true
+  const firstFail = await historyCall(node)
+  assert.equal(firstFail.complete, false)
+  assert.equal(listCalls, 1)
+
+  // 2. Immediate retry hits the server again; a transient extra getSession 500 must also not cache.
+  failList = false
+  failExtra = true
+  const secondFail = await historyCall(node)
+  assert.equal(secondFail.complete, false)
+  assert.equal(listCalls, 2, 'retry after transient listAllSessions failure must re-query list route')
+  assert.equal(extraCalls, 1)
+
+  // 3. Immediate retry after extra getSession recovers must return complete: true with both sessions.
+  failExtra = false
+  const recovered = await historyCall(node)
+  assert.equal(recovered.complete, true, 'retry after transient extra getSession failure must re-query and succeed')
+  assert.equal(listCalls, 3)
+  assert.equal(extraCalls, 2)
+  assert.ok(recovered.rows.some((r) => r.session_id === `cloud.${listed.id}`))
+  assert.ok(recovered.rows.some((r) => r.session_id === `cloud.${extraOnly.id}`))
+
+  // 4. Successful result IS cached for the TTL window.
+  const cached = await historyCall(node)
+  assert.equal(cached.complete, true)
+  assert.equal(listCalls, 3, 'successful catalog should remain cached within TTL')
+})
+
+
 

@@ -1,4 +1,4 @@
-//go:build codexipclive && windows
+//go:build codexipclive && windows && (!node_shard || node_codex)
 
 package node
 

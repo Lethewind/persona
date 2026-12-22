@@ -59,22 +59,32 @@ type memStrengthStore struct {
 	*memStore
 	smu       sync.Mutex
 	exercises map[string]assistantwire.StrengthExercise
+	drafts    map[string]assistantwire.StrengthDraft
+	cards     map[string]assistantwire.StrengthCard
 }
 
 func newMemStrengthStore(t *testing.T) *memStrengthStore {
 	t.Helper()
-	st := &memStrengthStore{memStore: &memStore{}, exercises: map[string]assistantwire.StrengthExercise{}}
+	st := &memStrengthStore{
+		memStore:  &memStore{},
+		exercises: map[string]assistantwire.StrengthExercise{},
+		drafts:    map[string]assistantwire.StrengthDraft{},
+		cards:     map[string]assistantwire.StrengthCard{},
+	}
 	if err := st.PutSetting(context.Background(), healthItemsKey, healthItemsSetting{Items: []string{"strength"}, Revision: 1}); err != nil {
 		t.Fatal(err)
 	}
 	return st
 }
 
-func (m *memStrengthStore) HealthStrengthExercises(_ context.Context, _ bool) ([]assistantwire.StrengthExercise, error) {
+func (m *memStrengthStore) HealthStrengthExercises(_ context.Context, includeDeleted bool) ([]assistantwire.StrengthExercise, error) {
 	m.smu.Lock()
 	defer m.smu.Unlock()
 	out := make([]assistantwire.StrengthExercise, 0, len(m.exercises))
 	for _, e := range m.exercises {
+		if !includeDeleted && e.DeletedAt != nil {
+			continue
+		}
 		e.Aliases = slices.Clone(e.Aliases)
 		e.Primary = slices.Clone(e.Primary)
 		e.Secondary = slices.Clone(e.Secondary)
@@ -117,9 +127,14 @@ func (m *memStrengthStore) HealthStrengthExerciseLink(_ context.Context, id, exp
 func (m *memStrengthStore) HealthStrengthExerciseDelete(_ context.Context, id string) (bool, error) {
 	m.smu.Lock()
 	defer m.smu.Unlock()
-	_, ok := m.exercises[id]
-	delete(m.exercises, id)
-	return ok, nil
+	e, ok := m.exercises[id]
+	if !ok || e.DeletedAt != nil {
+		return false, nil
+	}
+	now := time.Now().UTC()
+	e.DeletedAt = &now
+	m.exercises[id] = e
+	return true, nil
 }
 
 func (m *memStrengthStore) HealthStrengthSetAdd(_ context.Context, sets []assistantwire.StrengthSet) ([]assistantwire.StrengthSet, error) {
@@ -140,20 +155,64 @@ func (m *memStrengthStore) HealthStrengthWorkout(_ context.Context, _ string) (*
 func (m *memStrengthStore) HealthStrengthWorkoutLatest(_ context.Context, _, _ time.Time) (*assistantwire.StrengthWorkout, error) {
 	return nil, nil
 }
-func (m *memStrengthStore) HealthStrengthDraftCreate(_ context.Context, _ assistantwire.StrengthDraft, _ assistantwire.StrengthCard) error {
+func (m *memStrengthStore) HealthStrengthDraftCreate(_ context.Context, d assistantwire.StrengthDraft, c assistantwire.StrengthCard) error {
+	m.smu.Lock()
+	defer m.smu.Unlock()
+	m.drafts[d.ID] = d
+	m.cards[c.ID] = c
 	return nil
 }
-func (m *memStrengthStore) HealthStrengthDraft(_ context.Context, _ string) (*assistantwire.StrengthDraft, error) {
-	return nil, nil
+func (m *memStrengthStore) HealthStrengthDraft(_ context.Context, id string) (*assistantwire.StrengthDraft, error) {
+	m.smu.Lock()
+	defer m.smu.Unlock()
+	d, ok := m.drafts[id]
+	if !ok {
+		return nil, nil
+	}
+	copyDraft := d
+	return &copyDraft, nil
 }
 func (m *memStrengthStore) HealthStrengthDraftByCard(_ context.Context, _ string) (*assistantwire.StrengthDraft, error) {
 	return nil, nil
 }
-func (m *memStrengthStore) HealthStrengthDrafts(_ context.Context, _ string) ([]assistantwire.StrengthDraft, error) {
-	return nil, nil
+func (m *memStrengthStore) HealthStrengthDrafts(_ context.Context, status string) ([]assistantwire.StrengthDraft, error) {
+	m.smu.Lock()
+	defer m.smu.Unlock()
+	var out []assistantwire.StrengthDraft
+	for _, d := range m.drafts {
+		if status == "" || d.Status == status {
+			out = append(out, d)
+		}
+	}
+	return out, nil
 }
-func (m *memStrengthStore) HealthStrengthDraftEdit(_ context.Context, _ string, _ int64, _, _ json.RawMessage, _ time.Time) (assistantwire.StrengthDraft, assistantwire.StrengthCard, error) {
-	return assistantwire.StrengthDraft{}, assistantwire.StrengthCard{}, nil
+func (m *memStrengthStore) HealthStrengthDraftEdit(_ context.Context, id string, rev int64, body, view json.RawMessage, at time.Time) (assistantwire.StrengthDraft, assistantwire.StrengthCard, error) {
+	m.smu.Lock()
+	defer m.smu.Unlock()
+	d, ok := m.drafts[id]
+	if !ok {
+		return assistantwire.StrengthDraft{}, assistantwire.StrengthCard{}, assistantwire.ErrHealthStrengthDraftSettled
+	}
+	if d.Status != "open" {
+		return assistantwire.StrengthDraft{}, assistantwire.StrengthCard{}, assistantwire.ErrHealthStrengthDraftSettled
+	}
+	if d.Revision != rev {
+		return assistantwire.StrengthDraft{}, assistantwire.StrengthCard{}, assistantwire.ErrHealthStrengthDraftStale
+	}
+	d.Revision++
+	d.CardVersion++
+	d.Body = slices.Clone(body)
+	d.UpdatedAt = at
+	m.drafts[id] = d
+	c := m.cards[d.CardID]
+	c.ID = d.CardID
+	c.Conversation = d.Conversation
+	c.MachineID = d.MachineID
+	c.View = slices.Clone(view)
+	c.Version = d.CardVersion
+	c.At = at
+	m.cards[c.ID] = c
+	return d, c, nil
 }
 func (m *memStrengthStore) HealthStrengthDraftConfirm(_ context.Context, _ string, _ int64, _ []assistantwire.StrengthSet, _, _ json.RawMessage, _ time.Time) (assistantwire.StrengthDraft, assistantwire.StrengthCard, []assistantwire.StrengthSet, error) {
 	return assistantwire.StrengthDraft{}, assistantwire.StrengthCard{}, nil, nil
@@ -221,5 +280,133 @@ func TestStrengthPageRenameChecksCollisionsSelfAliasAndSerialization(t *testing.
 	}
 	if !slices.Equal(updated.Aliases, []string{"Chest press"}) {
 		t.Fatalf("rename to own alias left duplicate self-alias: %v", updated.Aliases)
+	}
+}
+
+func TestStrengthEditAllowsRemovingAndReassigningDeletedExerciseSets(t *testing.T) {
+	ctx := context.Background()
+	st := newMemStrengthStore(t)
+	s := newServiceOn(t, newFakeHub(), st)
+
+	benchID := healthIntakeUUID("edit-bench")
+	flyID := healthIntakeUUID("edit-fly")
+	for _, ex := range []assistantwire.StrengthExercise{
+		{ID: benchID, Name: "Bench Press", WeightRule: "stack"},
+		{ID: flyID, Name: "Machine Fly", WeightRule: "stack"},
+	} {
+		if _, _, err := st.HealthStrengthExerciseSave(ctx, ex); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	w60, w40, w45 := 60.0, 40.0, 45.0
+	now := time.Now().UTC()
+	draftID := healthIntakeUUID("edit-draft-deleted-ex")
+	bodyRaw, err := json.Marshal(strengthDraftBody{
+		Sets: []draftSet{
+			{Exercise: benchID, Weight: &w60, Reps: 8, At: &now},
+			{Exercise: flyID, Weight: &w40, Reps: 12, At: &now},
+			{Exercise: flyID, Weight: &w45, Reps: 10, At: &now},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	draft := assistantwire.StrengthDraft{
+		ID:           draftID,
+		Kind:         "sets",
+		Status:       "open",
+		Revision:     1,
+		Body:         bodyRaw,
+		Conversation: "sess-1",
+		MachineID:    "m-1",
+		CardID:       strengthCardPrefix + draftID,
+		CardVersion:  1,
+		CreatedAt:    now,
+		UpdatedAt:    now,
+	}
+	if err := st.HealthStrengthDraftCreate(ctx, draft, assistantwire.StrengthCard{
+		ID:           draft.CardID,
+		Conversation: draft.Conversation,
+		MachineID:    draft.MachineID,
+		Version:      1,
+		At:           now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Delete an exercise still referenced by rows 1 and 2 of the open draft.
+	if deleted, err := st.HealthStrengthExerciseDelete(ctx, flyID); err != nil || !deleted {
+		t.Fatalf("delete exercise = %v, %v", deleted, err)
+	}
+
+	// Opening strength.edit loads all 3 sets into the working copy.
+	openRes := strengthPageHTTP(t, s, strengthPageState{Page: "strength.edit", Draft: draftID, Rev: 1}, "", nil, 11)
+	p := strengthState(t, openRes)
+	if len(p.Work) != 3 {
+		t.Fatalf("initial work len = %d, want 3", len(p.Work))
+	}
+
+	formValues := func(work []draftSet) map[string]string {
+		vals := map[string]string{}
+		for i, set := range work {
+			vals[fmt.Sprintf("exercise_%d", i)] = set.Exercise
+			vals[fmt.Sprintf("weight_%d", i)] = fmt.Sprintf("%g", *set.Weight)
+			vals[fmt.Sprintf("reps_%d", i)] = fmt.Sprintf("%d", set.Reps)
+			vals[fmt.Sprintf("warmup_%d", i)] = fmt.Sprintf("%t", set.Warmup)
+		}
+		return vals
+	}
+	rawCall := func(state strengthPageState, action string, vals map[string]string) int {
+		raw, _ := json.Marshal(state)
+		return intakePageHTTP(s, "", action, vals, string(raw), 11, "full").Code
+	}
+
+	// Save must still fail while any row references the deleted exercise.
+	if code := rawCall(p, "save", formValues(p.Work)); code != 400 {
+		t.Fatalf("save with deleted exercise = %d, want 400", code)
+	}
+	// Add must refuse duplicating a trailing row whose exercise was deleted.
+	if code := rawCall(p, "add", formValues(p.Work)); code != 400 {
+		t.Fatalf("add duplicating deleted exercise = %d, want 400", code)
+	}
+	// Switching a valid row to a deleted exercise must still be rejected.
+	badSwitch := formValues(p.Work)
+	badSwitch["exercise_0"] = flyID
+	if code := rawCall(p, "set:0", badSwitch); code != 400 {
+		t.Fatalf("set switching to deleted exercise = %d, want 400", code)
+	}
+
+	// Reassign row 1 to an active exercise while row 2 still references the deleted exercise.
+	reassignVals := formValues(p.Work)
+	reassignVals["exercise_1"] = benchID
+	reassigned := strengthPageHTTP(t, s, p, "set:1", reassignVals, 11)
+	p = strengthState(t, reassigned)
+	if len(p.Work) != 3 || p.Work[1].Exercise != benchID || p.Work[2].Exercise != flyID {
+		t.Fatalf("after reassign work = %+v", p.Work)
+	}
+
+	// Remove the remaining deleted-exercise row (row 2).
+	removed := strengthPageHTTP(t, s, p, "remove:2", formValues(p.Work), 11)
+	p = strengthState(t, removed)
+	if len(p.Work) != 2 || p.Work[0].Exercise != benchID || p.Work[1].Exercise != benchID {
+		t.Fatalf("after remove work = %+v", p.Work)
+	}
+
+	// Once all deleted exercises are cleared, save succeeds and persists the recovered draft.
+	saved := strengthPageHTTP(t, s, p, "save", formValues(p.Work), 11)
+	if !saved.Pop {
+		t.Fatalf("expected save to pop editor after cleanup, got %+v", saved)
+	}
+	gotDraft, err := st.HealthStrengthDraft(ctx, draftID)
+	if err != nil || gotDraft == nil || gotDraft.Revision != 2 {
+		t.Fatalf("saved draft = %+v, err = %v", gotDraft, err)
+	}
+	var savedBody strengthDraftBody
+	if err := json.Unmarshal(gotDraft.Body, &savedBody); err != nil {
+		t.Fatal(err)
+	}
+	if len(savedBody.Sets) != 2 || savedBody.Sets[0].Exercise != benchID || savedBody.Sets[1].Exercise != benchID {
+		t.Fatalf("saved draft sets = %+v", savedBody.Sets)
 	}
 }

@@ -93,3 +93,27 @@ func TestPlaceholderSecret(t *testing.T) {
 		t.Error("real-looking token must not be a placeholder")
 	}
 }
+
+func TestScanSecretsFindsRealSecretAfterPlaceholderOnSameLine(t *testing.T) {
+	realGitToken := "ghp_1234567890abcdef1234567890abcdef1234"
+	realAnthropicKey := "sk-" + "ant-a1b2c3d4e5f6g7h8i9j0k1l2m3n4"
+	placeholderAnthropicKey := "sk-" + "ant-placeholder1234567890abcdef"
+	files := []File{
+		NewFile("bundle.js", "application/javascript", []byte(
+			`const doc="ghp_example1234567890abcdef1234567890abcdef";const live="`+realGitToken+`";`,
+		)),
+		NewFile("config.json", "application/json", []byte(
+			`{"sample":"`+placeholderAnthropicKey+`","prod":"`+realAnthropicKey+`"}`,
+		)),
+	}
+	got := ScanSecrets(files)
+	if len(got) != 2 {
+		t.Fatalf("expected 2 findings for real secrets following placeholders on same lines, got %+v", got)
+	}
+	if got[0].File != "bundle.js" || got[0].Rule != "git_token" || got[0].Line != 1 || got[0].Snippet != MaskSnippet(realGitToken) {
+		t.Fatalf("unexpected bundle.js finding: %+v", got[0])
+	}
+	if got[1].File != "config.json" || got[1].Rule != "api_key_sk_ant" || got[1].Line != 1 || got[1].Snippet != MaskSnippet(realAnthropicKey) {
+		t.Fatalf("unexpected config.json finding: %+v", got[1])
+	}
+}

@@ -1,15 +1,15 @@
 import { InsightIntentEntry, InsightIntentEntryExecutor, insightIntent } from '@kit.AbilityKit';
 import { tr } from '../../design/Strings';
-import { XiaoYiRuntimeContext } from '../XiaoYiRuntimeContext';
-import { PersonaActionResultEntity, errorIntentResult, okIntentResult } from './PersonaIntentEntities';
+import { HeadlessHubService } from '../HeadlessHubService';
+import { PersonaActionResultEntity, okIntentResult, runPersonaIntent } from './PersonaIntentEntities';
 
 @InsightIntentEntry({
   intentName: 'ApproveFirstPending',
   domain: 'ProductivityDomain',
   intentVersion: '1.0.0',
   displayName: 'Approve First Pending',
-  displayDescription: 'Approve the oldest pending permission or plan when the phone is unlocked',
-  llmDescription: 'Approve the oldest pending tool permission or edit-mode plan request in Persona. Always requires the phone to be unlocked.',
+  displayDescription: 'Approve a single pending permission or plan when the phone is unlocked',
+  llmDescription: 'Approve only a unique pending tool permission or edit-mode plan request in Persona. Always requires the phone to be unlocked.',
   keywords: ['Approve pending', 'Allow request', '批准待确认', '通过第一个请求', '承認'],
   abilityName: 'EntryAbility',
   executeMode: [insightIntent.ExecuteMode.UI_ABILITY_BACKGROUND],
@@ -21,6 +21,7 @@ import { PersonaActionResultEntity, errorIntentResult, okIntentResult } from './
     type: 'object',
     properties: {
       entityId: { type: 'string' },
+      choices: { type: 'array', items: { type: 'string' } },
       summary: { type: 'string' },
       status: { type: 'string' },
       deepLinkUri: { type: 'string' }
@@ -29,8 +30,7 @@ import { PersonaActionResultEntity, errorIntentResult, okIntentResult } from './
 })
 export default class ApproveFirstPendingIntent extends InsightIntentEntryExecutor<PersonaActionResultEntity> {
   async onExecute(): Promise<insightIntent.IntentResult<PersonaActionResultEntity>> {
-    const hub = XiaoYiRuntimeContext.openHub();
-    try {
+    return runPersonaIntent('ApproveFirstPending', 'persona://open?dest=agents', async (hub: HeadlessHubService) => {
       const outcome = await hub.approveFirstPending();
       if (outcome.needsScreen) {
         const msg = tr('xiaoyi_needs_screen');
@@ -48,10 +48,6 @@ export default class ApproveFirstPendingIntent extends InsightIntentEntryExecuto
         'ok',
         outcome.deepLinkUri
       );
-    } catch (error) {
-      return errorIntentResult('approve:error', error as Error, 'persona://open?dest=agents');
-    } finally {
-      await hub.close();
-    }
+    });
   }
 }

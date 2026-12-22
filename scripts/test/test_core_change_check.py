@@ -70,6 +70,7 @@ class RuleTests(unittest.TestCase):
             ok, message = self.ok([CORE], labels, body)
             self.assertTrue(ok)
             self.assertTrue(message.splitlines()[0].startswith(first_prefix), message.splitlines()[0])
+            self.assertIn("extensions/<id>/", message)
             self.assertIn("nwverse/persona-extensions", message)
             self.assertIn("experimental", message)
             self.assertIn("builtin_standard", message)

@@ -29,6 +29,8 @@ func globalWorkspaceBuckets() []assistantwire.UIPlacementBucket {
 			Entries: []assistantwire.UIPlacementEntry{
 				web("core/files.tree", more),
 				hostedPlacement("core/files.hidden-files", more, "web", "android", "harmony", "ios"),
+				// Filetree touched-only filter: a new optional Web entry starts hidden per Core UI Governance.
+				web("core/files.touched-only", hidden),
 				hostedPlacement("core/files.new-folder", more, "web", "harmony", "ios"),
 				hostedPlacement("core/files.new-text", more, "web", "harmony", "ios"),
 				hostedPlacement("core/files.upload", pinned, "web", "harmony", "ios"),

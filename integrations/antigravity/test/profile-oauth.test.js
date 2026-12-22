@@ -73,6 +73,24 @@ async function fixture(t, profiles = []) {
   return { home, agyDir, channels, dirOf, events, call, start, node, runtime }
 }
 
+test('Orchestrator uses the active profile settings and catalog and rechecks them on a warm worker', async t => {
+  const { channels, dirOf, events, call, start } = await fixture(t, ['work'])
+  const defaults = (id, planner) => writeFileSync(join(dirOf(id), 'settings.json'), JSON.stringify({ orchestrator: { planner } }))
+  defaults('native', 'native-model')
+  defaults('work', 'work Model')
+  const session_id = await start('work')
+  const opts = { session_id, channel: channels.get('work'), orchestrator: { planner: 'work-model' } }
+  // This ACP omits configOptions. A non-prompting probe cannot prove support.
+  assert.equal((await call('launchers.orchestrator.check', opts)).orchestrator_checked, false)
+  await call('session.modes', opts)
+  defaults('work', 'changed-model')
+  const mismatch = { code: 'orchestrator_override_unsupported', data: { delivered: 'none', retryable: false } }
+  await assert.rejects(call('session.modes', opts), mismatch)
+  await assert.rejects(call('session.modes', { ...opts, orchestrator: { planner: 'native-model' } }), mismatch)
+  assert.equal(events('acp').length, 1)
+  assert.equal(events('prompt').length, 0)
+})
+
 test('native and two profile OAuth channels keep concurrent sessions, catalogs, quotas, and indexes isolated', async t => {
   const { home, channels, dirOf, events, call, start, node, runtime } = await fixture(t, ['work', 'alt'])
   const profiles = ['native', 'work', 'alt']

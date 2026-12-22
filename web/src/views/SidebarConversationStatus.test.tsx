@@ -245,6 +245,27 @@ describe("an unread Persona chat's sidebar mark (#13425)", () => {
     expect(emphasized(titleOf("trip"))).toBe(false);
   });
 
+  it("keeps a typed usage-limit stop on the resting dot", async () => {
+    others = [{ ...chat("trip", "Weekend trip"), view: { phase: "error", reason: { kind: "usage_limit" }, rank: 0 } }, chat("notes", "Reading notes")];
+    await show();
+    expect(markOf("trip")).toBeNull();
+    expect(restOf("trip")).not.toBeNull();
+    expect(slotOf("trip").innerHTML).toBe(slotOf("notes").innerHTML);
+  });
+
+  it.each([
+    { name: "pinned model failure", sid: "review", reason: { kind: "model" } },
+    { name: "recent model failure", sid: "trip", reason: { kind: "model" } },
+    { name: "pinned refused start", sid: "review", reason: { kind: "start_refused" } },
+    { name: "recent refused start", sid: "trip", reason: { kind: "start_refused" } },
+  ])("preserves the error mark on a $name with no unread reply or pending card", async ({ sid, reason }) => {
+    Object.assign(current(sid), { view: { phase: "error", reason, rank: 0 } });
+    await show();
+    expect(markOf(sid)?.dataset.state).toBe("error");
+    expect(markOf(sid)?.dataset.shape).toBe("alert");
+    expect(restOf(sid)).toBeNull();
+  });
+
   it("keeps a direction's task decisions separate from its lead's own reply", async () => {
     directionNeedsYou = 1;
     running = ["review"];
@@ -266,9 +287,9 @@ describe("an unread Persona chat's sidebar mark (#13425)", () => {
     const badge = () => rowOf(sid).querySelector(".text-status-needs-ink:has([aria-hidden='true'])");
     const count = badge()!;
     expect(count.querySelector("[aria-hidden='true']")?.textContent).toBe("2");
-    // the count steps aside on hover only where the row's ⋯ lays over its end: an ordinary chat's. A lead's row ("review",
-    // 常驻) keeps its ⋯ in flow beside the counts since #22605, so they stay (SessionRow `aside`)
-    expect(count.classList.contains("group-hover/row:invisible")).toBe(sid !== "review");
+    // Pinned and Recent rows share the urgent-count contract: the count glides left to clear the hover ⋯ overlay.
+    expect(count.className).toContain("group-hover/row:mr-7");
+    expect(count.classList.contains("group-hover/row:invisible")).toBe(false);
     expect(slotOf(sid).contains(cue())).toBe(true);
     const close = open(sid);
     expect(cue()).toBeNull();

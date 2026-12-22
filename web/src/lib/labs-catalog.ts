@@ -4,7 +4,7 @@ export const COLLABORATION_WORKSPACE_LABS_ID = "collaboration_workspace";
 export const ASSISTANT_LABS = ["timeline_highlights", "agents_highlights", COLLABORATION_WORKSPACE_LABS_ID] as const;
 export const UI_LABS = [
   "focused_directions", "task_detail_tabs", "rpg_role_icons", "main_context_menu",
-  "todo_detail_layout", "verify_drawer", "review_report", "sidebar_keep_place", "code_projects",
+  "verify_drawer", "review_report", "sidebar_keep_place", "code_projects",
   "sidebar_derived_click_popover",
 ] as const;
 // The Health trial is shown inside Labs without a startup badge.
@@ -23,14 +23,12 @@ export function localUILabChoice(id: UILabId): boolean | null {
 export const channelChoice = (assistant: Pick<AssistantInfo, "features"> | null | undefined, id: string) =>
   assistant?.features?.find((f) => f.id === id)?.effective;
 
-export const TERMINAL_LABS_ID = "terminal";
 export const TERMINAL_LOCAL_OUTPUT_LABS_ID = "terminal-local-output";
-export const LABS_CATALOG = [...ASSISTANT_LABS, ...UI_LABS, TERMINAL_LABS_ID, TERMINAL_LOCAL_OUTPUT_LABS_ID] as const;
+export const LABS_CATALOG = [...ASSISTANT_LABS, ...UI_LABS, TERMINAL_LOCAL_OUTPUT_LABS_ID] as const;
 export type LabId = (typeof LABS_CATALOG)[number];
 export type LabSettings = Pick<AssistantInfo, "timeline_highlights" | "collaboration_roles" | "agents_highlights" | UILabId>
   & Partial<Pick<AssistantInfo, "workspace_checkpoint_rewind" | "worktree_build_cache">>;
 export interface TerminalLabsSettings {
-  webgl: boolean;
   localOutput: boolean;
 }
 
@@ -40,7 +38,7 @@ function isAvailable(id: LabId, settings: LabSettings): boolean {
       || typeof settings.workspace_checkpoint_rewind === "boolean"
       || typeof settings.worktree_build_cache === "boolean";
   }
-  return id === TERMINAL_LABS_ID || id === TERMINAL_LOCAL_OUTPUT_LABS_ID || settings[id] !== undefined;
+  return id === TERMINAL_LOCAL_OUTPUT_LABS_ID || settings[id] !== undefined;
 }
 
 export function visibleLabs(settings: LabSettings): LabId[] {
@@ -53,7 +51,6 @@ export function unseenLabs(settings: LabSettings, terminal: TerminalLabsSettings
 
 export function isUnseenLab(id: LabId, settings: LabSettings, terminal: TerminalLabsSettings, seen: readonly string[], pending: readonly string[]): boolean {
   if (!isAvailable(id, settings) || seen.includes(id) || pending.includes(id)) return false;
-  if (id === TERMINAL_LABS_ID) return !terminal.webgl;
   if (id === TERMINAL_LOCAL_OUTPUT_LABS_ID) return !terminal.localOutput;
   if (id === COLLABORATION_WORKSPACE_LABS_ID) {
     return settings.collaboration_roles !== true

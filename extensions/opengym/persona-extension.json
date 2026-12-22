@@ -1,0 +1,48 @@
+{
+  "manifest_version": 1,
+  "id": "opengym",
+  "name": "openGym 健身记录",
+  "version": "0.1.5",
+  "icon": "assets/icon.png",
+  "description": "把你自己搭的 openGym 健身服务器接进来（openGym 是 iPhone / Apple Watch 上记训练、带 AI 教练的 App）：主导航上多一个「健身」页，看本周练了几次、练了多少、下一次计划练什么、最近 12 周的训练量、最近每次训练每组的重量和次数、体重变化；首页卡片显示本周和下一次训练。助手能帮你查训练、计划和体重，也能帮你记一次训练、建一个训练计划、改某天的安排，每次都要你在手机上确认。要用的话，填上服务器地址和访问密钥（openGym App 里叫「API 令牌」），密钥只加密保存。",
+  "publisher": "nwverse",
+  "homepage": "https://github.com/nwverse/persona-extensions/blob/main/docs/extensions/opengym.md",
+  "tags": ["健身", "openGym", "训练", "体重"],
+  "engines": {"extension_protocol": 1},
+  "runtime": {
+    "command": {
+      "linux-amd64": "bin/opengym-linux-amd64",
+      "linux-arm64": "bin/opengym-linux-arm64",
+      "darwin-arm64": "bin/opengym-darwin-arm64",
+      "darwin-amd64": "bin/opengym-darwin-amd64"
+    }
+  },
+  "activation_events": ["on_startup"],
+  "contributes": {
+    "connectors": [
+      {
+        "id": "opengym",
+        "name": "openGym 健身记录",
+        "capabilities": ["status", "tools", "actions"],
+        "confirm_always": ["opengym_log_workout", "opengym_create_routine", "opengym_schedule_day"]
+      }
+    ],
+    "ui": [
+      {"id": "opengym", "title": "健身", "placement": "nav_page", "icon": "heart"},
+      {"id": "opengym-card", "title": "健身 · 概况", "placement": "overview_card", "opens": "opengym"}
+    ],
+    "skills": [{"id": "opengym", "dir": "skills/opengym"}]
+  },
+  "configuration": {
+    "type": "object",
+    "properties": {
+      "server_url": {"type": "string", "title": "openGym 服务器地址", "description": "你自己搭的 openGym 的网址，例如 https://gym.example.com；openGym 装在网址下面某个路径里的话，把路径也带上，例如 https://example.com/gym。运行 Persona 的那台电脑要能打开这个地址。家里网络里或本机的地址可以用 http，例如 http://192.168.1.20:8080、http://127.0.0.1:8080；其他地址要用 https", "format": "uri"},
+      "refresh_minutes": {"type": "integer", "title": "多久检查一次（分钟）", "description": "每隔多少分钟去服务器上看一次有没有新记录，5 到 1440，例如 15；有变化才把数据完整读一遍", "default": 15, "minimum": 5, "maximum": 1440},
+      "exercise_names": {"type": "boolean", "title": "显示动作的中文名", "description": "开着：openGym 自带的动作显示中文名，例如「杠铃深蹲」；名字从网上 openGym 公开的动作表下载，最多一周一次，下载到之前先显示编号。关掉：不去下载，自带的动作显示成「动作 0025」这样的编号，助手按名字找动作时也只找得到你练过的和你自己加的；你自己加的动作照样显示你起的名字。开关只管名字怎么显示，你的训练记录不会变", "default": true}
+    }
+  },
+  "secrets": [
+    {"name": "api_token", "title": "访问密钥（API 令牌）", "description": "让 Persona 读你的 openGym 数据用的。在 openGym App 的「设置 › 集成 › API 令牌」里新建一个，复制过来填上；它以 ogt_ 开头，只显示一次。只想看数据：训练、计划、体重选「查看」；想让助手帮你记训练、建计划：选「应用」。密钥只加密保存，不会出现在日志、出错提示和助手看到的内容里"}
+  ],
+  "permissions": {"network": ["raw.githubusercontent.com", "host.persona.internal"]}
+}

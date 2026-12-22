@@ -616,6 +616,7 @@ const NO_DECISIONS: readonly DecisionCard[] = [];
 const LazyDecisionDock = lazyPage(() => import("./DecisionPager").then((module) => module.DecisionDock));
 const LazyAssistantTray: RootOverlay<"core/shell.assistant-tray"> =
   lazyPage(() => import("../shell/overlays/AssistantTrayContents").then((module) => module.AssistantTrayContents));
+const LazyMainPipelineDock = lazyPage(() => import("./MainPipelineDock").then((module) => module.default));
 
 export const AssistantActionBar = memo(function AssistantActionBar({ conversation, ownAsks = NO_ASKS, turnAsks = NO_ASKS,
   taskDecisions = NO_DECISIONS, turnItems, focusDecision, inCall = false, openDecisionSource = () => {}, sourceOpen = false, decisionScroll, jump, replying, onDecisionCardShownChange, onTrayOpenChange }: {
@@ -626,6 +627,8 @@ export const AssistantActionBar = memo(function AssistantActionBar({ conversatio
   onTrayOpenChange?: (open: boolean) => void;
 }) {
   const [tray, setTrayNow] = useState<AssistantTray | null>(null);
+  const [pipelineOpen, setPipelineOpen] = useState(false);
+  const [pipelineHasItems, setPipelineHasItems] = useState(false);
   const publicPlacements = usePublicUIPlacements();
   const phoneViewport = useMedia(PHONE);
   const narrow = useMedia(NARROW);
@@ -653,6 +656,7 @@ export const AssistantActionBar = memo(function AssistantActionBar({ conversatio
   }, [tray, trayAllowed, clearTray]);
   const setTray = (next: AssistantTray | null) => {
     if (!next || !trayAllowedRef.current(next)) { clearTray(); return; }
+    setPipelineOpen(false);
     // the owner opened the summary: what it shows no longer needs their look, on every device (#24076)
     if (next === "summary") openedSummary(conversation, summaryNow.current);
     setTrayNow(next);
@@ -668,6 +672,7 @@ export const AssistantActionBar = memo(function AssistantActionBar({ conversatio
   const [entrySlot, setEntrySlot] = useState<HTMLSpanElement | null>(null);
   const [pagerShown, setPagerShown] = useState(false);
   const trayId = useId();
+  const pipelinePanelId = useId();
   const decisionId = useId();
   // the progress summary the hub keeps current for this conversation (pin "top", #25535); the transcript draws it as a
   // line that opens the Summary entry's tray
@@ -726,6 +731,46 @@ export const AssistantActionBar = memo(function AssistantActionBar({ conversatio
     void import("../../lib/todo-lookup").then(({ lookUpTodo }) => { for (const id of missingFinished.split(" ")) lookUpTodo(id); }, () => {});
   }, [missingFinished]);
   const directWaiting = main === conversation;
+  const rolesOn = useStore((s) => s.assistant?.collaboration_roles === true);
+  const hasOpenPipeline = useStore((s) =>
+    s.assistant?.collaboration_roles === true &&
+    s.todos.some((todo) => {
+      if (todo.done_at || !todo.role_pipeline || todo.role_pipeline.state === "cancelled" || todo.role_pipeline.state === "completed") return false;
+      if (manager && !sameManager(todo.manager, manager)) return false;
+      if (directWaiting) return true;
+      return (
+        todo.effective_direction_id === conversation ||
+        todo.direction_id === conversation ||
+        todo.supervision?.supervisor === conversation ||
+        todo.origin === conversation
+      );
+    }),
+  );
+  const [pipelineMounted, setPipelineMounted] = useState(false);
+  useEffect(() => {
+    if (rolesOn && hasOpenPipeline) setPipelineMounted(true);
+    else if (!rolesOn) {
+      setPipelineMounted(false);
+      setPipelineHasItems(false);
+      setPipelineOpen(false);
+    }
+  }, [rolesOn, hasOpenPipeline]);
+  const handlePipelineHasItems = useCallback((has: boolean) => {
+    setPipelineHasItems(has);
+    if (!has) {
+      setPipelineOpen(false);
+      if (!hasOpenPipeline) setPipelineMounted(false);
+    }
+  }, [hasOpenPipeline]);
+  const togglePipeline = useCallback(() => {
+    setPipelineOpen((prev) => {
+      const next = !prev;
+      if (next) clearTray();
+      return next;
+    });
+  }, [clearTray]);
+  const closePipeline = useCallback(() => setPipelineOpen(false), []);
+  const shouldRenderPipeline = rolesOn && (hasOpenPipeline || pipelineMounted || pipelineHasItems || pipelineOpen);
   const waiting = useMemo(() => directWaiting ? directUserWaiting(entries.needsYou, deferred) : entries.needsYou, [directWaiting, entries.needsYou, deferred]);
   const direct = useMemo(() => directWaiting ? projectDirectWaiting(waiting, ownAsks) : undefined, [directWaiting, waiting, ownAsks]);
   const countedOwnAsks = useMemo(() => directWaiting ? ownAsks.filter(directUserInteraction) : ownAsks, [directWaiting, ownAsks]);
@@ -814,10 +859,43 @@ export const AssistantActionBar = memo(function AssistantActionBar({ conversatio
     ? trayPlacements.capsuleOrder.filter((key) => eligible.has(key))
     : [];
   const activeTray = tray && trayAllowed(tray) ? tray : null;
+  const anyPanelOpen = Boolean(activeTray || (shouldRenderPipeline && pipelineOpen));
   useLayoutEffect(() => {
-    onTrayOpenChange?.(Boolean(activeTray));
-  }, [activeTray, onTrayOpenChange]);
+    onTrayOpenChange?.(anyPanelOpen);
+  }, [anyPanelOpen, onTrayOpenChange]);
   useCloseOnBack(Boolean(activeTray) && !inCall, clearTray, narrow);
+  useCloseOnBack(Boolean(shouldRenderPipeline && pipelineOpen) && !inCall, closePipeline, narrow);
+  const pipelinePanel = shouldRenderPipeline && pipelineOpen && (
+    <Suspense fallback={null}>
+      <LazyMainPipelineDock
+        mode="panel"
+        conversation={conversation}
+        isMain={directWaiting}
+        manager={manager}
+        open={pipelineOpen}
+        panelId={pipelinePanelId}
+        onToggle={togglePipeline}
+        onClose={closePipeline}
+        capsuleClassName={DOCK_CAPSULE}
+      />
+    </Suspense>
+  );
+  const pipelineCapsule = shouldRenderPipeline && (
+    <Suspense fallback={null}>
+      <LazyMainPipelineDock
+        mode="capsule"
+        conversation={conversation}
+        isMain={directWaiting}
+        manager={manager}
+        open={pipelineOpen}
+        panelId={pipelinePanelId}
+        onToggle={togglePipeline}
+        onClose={closePipeline}
+        onHasItemsChange={handlePipelineHasItems}
+        capsuleClassName={DOCK_CAPSULE}
+      />
+    </Suspense>
+  );
   const trayPanel = activeTray && (
     <Suspense fallback={<Loading />}>
       <LazyAssistantTray tray={activeTray} id={trayId} label={activeTray === "summary" ? summary?.view.title || labels.summary : labels[activeTray]} count={counts[activeTray]} summary={summary}
@@ -893,13 +971,13 @@ export const AssistantActionBar = memo(function AssistantActionBar({ conversatio
       </Suspense>
     );
   }
-  const showCapsuleRow = hasDecisions || showNextOwn || entryKeys.length > 0 || Boolean(jump);
-  if (!hasDecisions && !trayPanel && !showCapsuleRow) return null;
+  const showCapsuleRow = hasDecisions || showNextOwn || entryKeys.length > 0 || Boolean(jump) || Boolean(pipelineCapsule);
+  if (!hasDecisions && !trayPanel && !pipelinePanel && !showCapsuleRow) return null;
   return (
     // shrinks with the dock (ChatView's DOCK_MAX): an open tray or decision pager gives up its height and scrolls
     // inside, instead of standing taller than the dock and leaving its bottom (a card's answer row) and the entries
     // under the composer; closed it is the capsules alone, which never give way to the cards over them (#10347, #11794)
-    <div ref={bar} className={cx("flex min-h-0 flex-col gap-2", !activeTray && !(hasDecisions && pagerShown) ? "shrink-0" : "shrink")} data-assistant-actionbar>
+    <div ref={bar} className={cx("flex min-h-0 flex-col gap-2", !anyPanelOpen && !(hasDecisions && pagerShown) ? "shrink-0" : "shrink")} data-assistant-actionbar>
       {hasDecisions && (
         <Suspense fallback={null}>
           <LazyDecisionDock turnAsks={turnAsks} taskDecisions={taskDecisions} focusDecision={focusDecision} clearTray={clearTray} decisionId={decisionId}
@@ -909,6 +987,7 @@ export const AssistantActionBar = memo(function AssistantActionBar({ conversatio
         </Suspense>
       )}
       {trayPanel}
+      {pipelinePanel}
       {/* The entries are the dock's old "All" / task capsules (DOCK_CAPSULE), content-wide at the leading edge; the
           open tray is the selected capsule. The scroller pads by a capsule's touch area beyond it (6 px, #24551) and
           takes it back, as the dock's did for the focus ring, so a large font scrolls sideways instead of clipping
@@ -919,6 +998,7 @@ export const AssistantActionBar = memo(function AssistantActionBar({ conversatio
       {showCapsuleRow && (
         <div className="flex shrink-0 items-center gap-2">
           <div ref={entriesRow} className="scrollbar-none -mx-1 -my-1.5 flex min-w-0 flex-1 items-center gap-2 overflow-x-auto overflow-y-hidden px-1 py-1.5">
+            {pipelineCapsule}
             <span ref={setEntrySlot} className="contents" />
             {capsules}
           </div>

@@ -35,6 +35,9 @@ type rootHostL2 struct {
 	h *serviceHost
 }
 
+// PhysicalDeviceLayer is absent from this lightweight test host.
+func (rootHostL2) PhysicalDeviceLayer() DeviceLayer { return nil }
+
 // withRootHostL2 gives f's nil Host the root's answers (rootHostL2) once, before the test runs anything on it. It
 // wraps what already stands in for the nil Host (deviceSessionsHostT5 when setDevsT5 ran first). On a nil Host it
 // wraps a new deviceSessionsHostT5, the stand-in setDevsT5 would give, and a later setDevsT5 keeps it.

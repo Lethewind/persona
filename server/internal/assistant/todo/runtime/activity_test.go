@@ -6,9 +6,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentviewwire"
 	todoruntime "github.com/nwverse/persona/server/internal/assistant/todo/runtime"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/textfmt"
 )
 
 func TestSessionActiveRequiresCurrentWork(t *testing.T) {
@@ -103,5 +105,38 @@ func TestRecentlyActiveGrace(t *testing.T) {
 	}
 	if todoruntime.RecentlyActive(stale, now, grace) {
 		t.Fatal("stale stopped session should not stay within grace")
+	}
+}
+
+func TestAgentsListRowHeldAndCardLine(t *testing.T) {
+	workingView := proto.Session{State: proto.StateNeedsYou}
+	workingView.SetView(&agentviewwire.AgentView{Phase: agentviewwire.AgentPhaseWorking})
+	countedView := proto.Session{State: proto.StateNeedsYou}
+	countedView.SetView(&agentviewwire.AgentView{Phase: agentviewwire.AgentPhaseNeedsYou, Counted: true})
+	silent := proto.Session{State: proto.StateIdle, TurnError: "silent", TurnErrorKind: proto.TurnErrorStopped}
+
+	if !todoruntime.AgentsListRowHeld(proto.Session{State: proto.StateNeedsYou}, 1, false) {
+		t.Fatal("expected held when pending cards exist and none belong to the user")
+	}
+	if todoruntime.AgentsListRowHeld(proto.Session{State: proto.StateNeedsYou}, 1, true) {
+		t.Fatal("expected owner-wait when any pending card is not delegating")
+	}
+	if todoruntime.AgentsListRowHeld(proto.Session{State: proto.StateNeedsYou}, 0, false) {
+		t.Fatal("expected terminal wait without cards or working view not to be marked held")
+	}
+	if !todoruntime.AgentsListRowHeld(workingView, 0, false) || todoruntime.AgentsListRowHeld(countedView, 0, false) {
+		t.Fatal("expected uncounted working AgentView to mark row held and counted view not to")
+	}
+	if todoruntime.AgentsListRowHeld(silent, 1, false) {
+		t.Fatal("expected silent row never to be rewritten as held")
+	}
+	if got := todoruntime.AgentsListLabel(workingView, true, textfmt.StateNames); got != "工作中（督办审核中）" {
+		t.Fatalf("AgentsListLabel held = %q", got)
+	}
+	if got := todoruntime.AgentsListCardLine(true, "Bash"); got != "    由督办审核中（非等你）：Bash\n" {
+		t.Fatalf("AgentsListCardLine delegating = %q", got)
+	}
+	if got := todoruntime.AgentsListCardLine(false, "Bash"); got != "    等你：Bash\n" {
+		t.Fatalf("AgentsListCardLine owner = %q", got)
 	}
 }

@@ -32,6 +32,7 @@ func TestSessionClearRoute(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newTestHub(t)
+			poolTestManager(t, h, "assistant", nil) // a manager from before agents.forks: not asked (session_side.go forks)
 			calls := make(chan map[string]any, 1)
 			want := devicewire.SessionClearResult{OK: true, SessionID: "fresh", PreviousSessionID: "original"}
 			modelsNode(t, h, MachineConfig{ID: "box"}, func(method string, p map[string]any) (any, error) {
@@ -73,6 +74,7 @@ func TestSessionClearRoute(t *testing.T) {
 
 func TestSessionClearOutdatedNamesExecutionComputer(t *testing.T) {
 	h := newTestHub(t)
+	poolTestManager(t, h, "assistant", nil) // a manager from before agents.forks: not asked (session_side.go forks)
 	modelsNode(t, h, MachineConfig{ID: "root", Name: "Original computer"}, func(string, map[string]any) (any, error) {
 		return nil, &rpc.Error{Code: proto.CodeNodeOutdated, Message: "The node is outdated.",
 			Data: json.RawMessage(`{"reason":"session_clear","machine_name":"Execution computer"}`)}

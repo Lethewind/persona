@@ -44,49 +44,11 @@ type agyRowExtras struct {
 
 // agyRowExtrasFrom reads the companion-specific fields of a runtime.sessions push.
 func agyRowExtrasFrom(params json.RawMessage) agyRowExtras {
-	var push struct {
-		Sessions []struct {
-			ID        string                 `json:"session_id"`
-			Tasks     []proto.BackgroundTask `json:"agy_pane_background"`
-			Native    bool                   `json:"agy_native"`
-			ACPActive *bool                  `json:"agy_acp_active"`
-			ACPPID    int                    `json:"agy_acp_pid"`
-		} `json:"sessions"`
-	}
-	if json.Unmarshal(params, &push) != nil {
-		return agyRowExtras{}
-	}
-	var x agyRowExtras
-	for _, row := range push.Sessions {
-		if !runtimeIDRe.MatchString(row.ID) {
-			continue
-		}
-		if len(row.Tasks) > 0 {
-			if x.background == nil {
-				x.background = make(map[string][]proto.BackgroundTask)
-			}
-			x.background[row.ID] = runtimeBackground(row.Tasks, maxRuntimeBackground, true)
-		}
-		if row.ACPPID > 0 {
-			if x.acpPIDs == nil {
-				x.acpPIDs = make(map[string]int)
-			}
-			x.acpPIDs[row.ID] = row.ACPPID
-		}
-		if row.ACPActive != nil {
-			if x.acpActive == nil {
-				x.acpActive = make(map[string]bool)
-			}
-			x.acpActive[row.ID] = *row.ACPActive
-		}
-		if row.Native {
-			if x.native == nil {
-				x.native = make(map[string]bool)
-			}
-			x.native[row.ID] = true
-		}
-	}
-	return x
+	var rows agyRowExtras
+	rows.background, rows.native, rows.acpActive, rows.acpPIDs = agysubagent.DecodeCompanionRows(params, runtimeIDRe.MatchString, func(tasks []proto.BackgroundTask) []proto.BackgroundTask {
+		return runtimeBackground(tasks, maxRuntimeBackground, true)
+	})
+	return rows
 }
 
 // agyPaneRuntimeRow reads the companion row and its pane inventory from the same list update.

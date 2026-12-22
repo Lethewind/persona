@@ -20,7 +20,6 @@ import (
 const effortAuto = modelpool.EffortAuto
 
 var effortLevels = append([]string{effortAuto}, proto.EffortLevels...)
-var effortPickerLevels = proto.EffortLevels
 
 const effortPickerDefault = modelpool.EffortPickerDefaultHint
 

@@ -413,3 +413,56 @@ func TestNotifyPushLevelFlag(t *testing.T) {
 		})
 	}
 }
+
+func TestSplitFlagValueDoubleDash(t *testing.T) {
+	t.Run("non-bool flag consumes double-dash value and keeps parsing later flags", func(t *testing.T) {
+		fs := newFlags("test")
+		reached := fs.String("reached", "", "")
+		doing := fs.String("doing", "", "")
+		pos, err := split(fs, []string{"dir-1", "--reached", "--", "--doing", "next step"})
+		if err != nil {
+			t.Fatalf("split returned error: %v", err)
+		}
+		if *reached != "--" || *doing != "next step" || len(pos) != 1 || pos[0] != "dir-1" {
+			t.Fatalf("got reached=%q doing=%q pos=%q, want reached=\"--\" doing=\"next step\" pos=[\"dir-1\"]", *reached, *doing, pos)
+		}
+	})
+
+	t.Run("double-dash after flag value still terminates options", func(t *testing.T) {
+		fs := newFlags("test")
+		reached := fs.String("reached", "", "")
+		pos, err := split(fs, []string{"--reached", "--", "--", "--literal"})
+		if err != nil {
+			t.Fatalf("split returned error: %v", err)
+		}
+		if *reached != "--" || len(pos) != 1 || pos[0] != "--literal" {
+			t.Fatalf("got reached=%q pos=%q, want reached=\"--\" pos=[\"--literal\"]", *reached, pos)
+		}
+	})
+
+	t.Run("bool flag does not consume following double-dash terminator", func(t *testing.T) {
+		fs := newFlags("test")
+		silent := fs.Bool("silent", false, "")
+		reached := fs.String("reached", "", "")
+		pos, err := split(fs, []string{"--silent", "--", "--reached", "literal"})
+		if err != nil {
+			t.Fatalf("split returned error: %v", err)
+		}
+		if !*silent || *reached != "" || len(pos) != 2 || pos[0] != "--reached" || pos[1] != "literal" {
+			t.Fatalf("got silent=%v reached=%q pos=%q", *silent, *reached, pos)
+		}
+	})
+
+	t.Run("WriteProgress accepts double-dash value before trailing flag", func(t *testing.T) {
+		f := &fake{reply: `{"status":"ok","leader":{"id":"dir-1","name":"D","project":"p"}}`}
+		var out, errOut bytes.Buffer
+		code := f.runner(false).WriteProgress(context.Background(), []string{"dir-1", "--reached", "--", "--doing", "next"}, &out, &errOut)
+		if code != ExitOK {
+			t.Fatalf("WriteProgress exit=%d err=%q, want 0", code, errOut.String())
+		}
+		in := input(t, f)
+		if in["reached"] != "--" || in["doing"] != "next" {
+			t.Fatalf("WriteProgress input=%v, want reached=\"--\" doing=\"next\"", in)
+		}
+	})
+}

@@ -112,6 +112,17 @@ func RowRecord(machine string, s *proto.Session, records map[string]Record, list
 	return rec, ok
 }
 
+// Archived reads the current archive publication without exposing its map to callers.
+func (p *Publication) Archived(machine string, row proto.Session) bool {
+	if records := p.Load(); records != nil {
+		defer p.Read()()
+		if rec, ok := RowRecord(machine, &row, *records, nil); ok {
+			return rec.Archived
+		}
+	}
+	return row.Archived
+}
+
 // TailKeys are the keys of machine's records that are not among listed (MarkSessions's newline-joined keys), sorted:
 // stable inventories avoid needless delta/list revisions.
 func TailKeys(machine string, records map[string]Record, listed string) []string {
@@ -173,16 +184,13 @@ type applied struct {
 }
 
 // Whole is the machine's whole list: its own rows, then the archive's rows in Tail order. It grows List once.
+// Row projections are reused only within the exact published record set.
 func (a applied) Whole() []proto.Session {
 	if len(a.Tail) == 0 {
 		return a.List
 	}
 	defer a.Read()()
-	list := slices.Grow(a.List, len(a.Tail))
-	for _, key := range a.Tail {
-		list = append(list, Row(a.Records[key]))
-	}
-	return list
+	return AppendArchiveRows(a.List, a.Of, a.Records, a.Tail, Row)
 }
 
 // Apart is the whole list told apart (Hello.ArchivedApart, #6836): the rows the apps see, in the order the whole list

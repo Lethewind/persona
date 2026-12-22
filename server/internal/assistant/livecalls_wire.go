@@ -22,6 +22,7 @@ type liveCalls = livecalls.Calls
 // liveCallsOf is the Service's calls going on now (internal/assistant/livecalls). Their one state is the Service's
 // calls, which New is handed, so each use makes them on the Service, a Service a test builds as a literal too.
 func (s *Service) liveCallsOf() *livecalls.Component {
+	s.calls.SetD3Admit(func() bool { return !s.writerLease.D3Closed() })
 	return livecalls.New(livecallsHost{s, s, s}, &s.calls)
 }
 

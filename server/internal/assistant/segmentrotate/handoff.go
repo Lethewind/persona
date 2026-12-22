@@ -471,7 +471,8 @@ func ClipSummaryUTF8Bytes(s string, maxBytes int) string {
 }
 
 // BoundHandoff sanitizes and enforces UTF-8 byte limits on every cross-segment handoff field.
-func BoundHandoff(fromLauncher, fromModel, summary string, recent []prompts.HandoffTurn, partial bool) (launcher, model, outSummary string, outRecent []prompts.HandoffTurn, outPartial bool) {
+// keepSourcePartial leaves partial describing source completeness instead of prompt budgeting when true.
+func BoundHandoff(fromLauncher, fromModel, summary string, recent []prompts.HandoffTurn, partial bool, keepSourcePartial ...bool) (launcher, model, outSummary string, outRecent []prompts.HandoffTurn, outPartial bool) {
 	outPartial = partial
 	if fromLauncher != "" {
 		launcher = ClipUTF8Bytes(SanitizeText(fromLauncher), MetaMaxBytes)
@@ -519,6 +520,9 @@ func BoundHandoff(fromLauncher, fromModel, summary string, recent []prompts.Hand
 			cleaned = cleaned[cut:]
 		}
 		outRecent = cleaned
+	}
+	if len(keepSourcePartial) > 0 && keepSourcePartial[0] {
+		outPartial = partial
 	}
 	return launcher, model, outSummary, outRecent, outPartial
 }

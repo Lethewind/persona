@@ -122,6 +122,23 @@ func (d *DB) TaskPlansMadeSince(ctx context.Context, since time.Time) ([]TaskPla
 	return scanTaskPlans(rows)
 }
 
+// TaskPlansMadeSinceWindow reads the newest limit plans whose creation or update is inside the activity window,
+// returned oldest first. The inner query bounds JSON row reads before the assistant decodes its execution history.
+func (d *DB) TaskPlansMadeSinceWindow(ctx context.Context, since time.Time, limit int) ([]TaskPlanRow, error) {
+	if limit <= 0 {
+		return d.TaskPlansMadeSince(ctx, since)
+	}
+	rows, err := d.pool.Query(ctx, `SELECT id, conversation, tasks, state, created_at, updated_at FROM (
+		SELECT id, conversation, tasks, state, created_at, updated_at FROM task_plans
+		WHERE state IN ('started', 'dismissed') AND (created_at >= $1 OR updated_at >= $1)
+		ORDER BY GREATEST(created_at, updated_at) DESC, id DESC LIMIT $2
+	) recent ORDER BY GREATEST(created_at, updated_at), id`, since, limit)
+	if err != nil {
+		return nil, err
+	}
+	return scanTaskPlans(rows)
+}
+
 // StartedTaskPlansForTodo reads every started plan with this exact execution binding, including ambiguous matches.
 func (d *DB) StartedTaskPlansForTodo(ctx context.Context, todoID string) ([]TaskPlanRow, error) {
 	rows, err := d.pool.Query(ctx, `SELECT id, conversation, tasks, state, created_at, updated_at FROM task_plans
@@ -517,6 +534,12 @@ func feedBody(f FeedRow) []byte {
 }
 
 func insertFeed(ctx context.Context, tx pgx.Tx, f FeedRow) error {
+	if f.Kind == "report" && f.Ref != "" {
+		w, _ := ctx.Value(dispatchWriter{}).(dispatchWriter)
+		if err := checkDispatchWriter(ctx, tx, f.Ref, w.machine, w.session); err != nil {
+			return err
+		}
+	}
 	// sent_at mirrors body.sent_at (0390) so that Feed finds the sent cards by index.
 	_, err := tx.Exec(ctx, `INSERT INTO assistant_feed (id, conversation, at, kind, ref, body, sent_at)
 		VALUES ($1, $2, $3, $4, $5, $6, ($6::jsonb->>'sent_at')::timestamptz)`,

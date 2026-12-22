@@ -2,6 +2,7 @@ package driver
 
 import (
 	"context"
+	"sort"
 	"time"
 
 	runtimesdk "github.com/nwverse/persona/integrations/runtime-sdk-go"
@@ -68,10 +69,16 @@ func (d *Driver) projectSessions(sessions []traexstore.Session) []runtimesdk.Ses
 	}
 	d.mu.Unlock()
 
-	// index live state by both node id and canonical thread id.
+	// Index live state by canonical thread id deterministically instead of
+	// relying on Go map iteration order: prefer the active node alias over a
+	// discovered canonical entry, then owned states, then lexicographic ID.
 	byThread := map[string]sessionView{}
 	for _, st := range states {
-		if st.AppThread != "" {
+		if st.AppThread == "" {
+			continue
+		}
+		existing, ok := byThread[st.AppThread]
+		if !ok || preferSessionView(st, existing, d.identity.ResolveNodeID(st.AppThread)) {
 			byThread[st.AppThread] = st
 		}
 	}
@@ -86,20 +93,37 @@ func (d *Driver) projectSessions(sessions []traexstore.Session) []runtimesdk.Ses
 			row.SessionID = nodeID
 		}
 		seenNode[row.SessionID] = true
+		seenNode[canonical] = true
 
-		if st := byThread[canonical]; st.AppThread != "" {
+		if st, ok := states[nodeID]; ok {
 			overlayState(&row, st)
-		} else if st, ok := states[nodeID]; ok {
+		} else if st, ok := byThread[canonical]; ok {
+			overlayState(&row, st)
+		} else if st, ok := states[canonical]; ok {
 			overlayState(&row, st)
 		}
 		out = append(out, row)
 	}
 
 	// Live-only sessions (e.g. an app-server thread whose rollout has not been
-	// flushed yet, or the in-process fake) are not on disk; append them.
-	for sid, st := range states {
+	// flushed yet, or the in-process fake) are not on disk; append them in
+	// deterministic order without duplicating entries sharing a thread.
+	liveKeys := make([]string, 0, len(states))
+	for sid := range states {
+		liveKeys = append(liveKeys, sid)
+	}
+	sort.Strings(liveKeys)
+	for _, sid := range liveKeys {
+		st := states[sid]
 		nodeID := sid
-		if mapped := d.identity.ResolveNodeID(st.AppThread); mapped != st.AppThread && mapped != "" {
+		if st.AppThread != "" {
+			if mapped := d.identity.ResolveNodeID(st.AppThread); mapped != st.AppThread && mapped != "" {
+				nodeID = mapped
+			}
+			if preferred, ok := byThread[st.AppThread]; ok && preferred.ID != sid {
+				continue
+			}
+		} else if mapped := d.identity.ResolveNodeID(sid); mapped != "" {
 			nodeID = mapped
 		}
 		if seenNode[nodeID] || seenNode[sid] {
@@ -127,8 +151,23 @@ func (d *Driver) projectSessions(sessions []traexstore.Session) []runtimesdk.Ses
 		}
 		out = append(out, row)
 		seenNode[nodeID] = true
+		if st.AppThread != "" {
+			seenNode[st.AppThread] = true
+		}
 	}
 	return out
+}
+
+func preferSessionView(candidate, current sessionView, resolvedNodeID string) bool {
+	candAlias := resolvedNodeID != "" && candidate.ID == resolvedNodeID
+	currAlias := resolvedNodeID != "" && current.ID == resolvedNodeID
+	if candAlias != currAlias {
+		return candAlias
+	}
+	if candidate.owned != current.owned {
+		return candidate.owned
+	}
+	return candidate.ID < current.ID
 }
 
 // overlayState fills transient live fields onto a disk row from a lock-safe

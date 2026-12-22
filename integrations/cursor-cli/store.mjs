@@ -3,6 +3,7 @@ import { constants } from 'node:fs'
 import { lstat, open, readdir } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import { RpcError, appToolName, clipInput, page, snippet } from '../runtime-sdk/index.js'
 
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i
@@ -191,14 +192,16 @@ async function snapshot(entry, previous, { includeTools = false } = {}) {
             [record.timestamp, record.ts, record.created_at, record.createdAt, record.createdAtMs],
             fileMs,
           )
-          const input = part.input && typeof part.input === 'object' ? clipInput(part.input) : undefined
+          const input = part.input && typeof part.input === 'object' && !Array.isArray(part.input)
+            ? clipInput(part.input) : undefined
           items.push({
             id: `${toSeq}#${partIndex++}`,
             seq: toSeq,
             role: 'assistant',
             kind: 'tool_use',
-            name: appToolName(part.name),
-            ...(input && { input }),
+            ...(typeof part.id === 'string' && part.id ? { tool_use_id: part.id } : {}),
+            tool_name: appToolName(part.name),
+            ...(input && { tool_input: input }),
             ts,
           })
         }
@@ -209,8 +212,8 @@ async function snapshot(entry, previous, { includeTools = false } = {}) {
     // Inode plus the first record identifies a generation after a restart.
     // Within this process the prefix comparison also catches in-place rewrites.
     // A new projection generation makes cached pages reload the normalized prompts and timestamps
-    // (v3: every item now keeps a stable fallback ts instead of omitting it; v4: includes tool_use).
-    const gen = includeTools ? 'prompt-v4' : 'prompt-v3'
+    // (v3: every item now keeps a stable fallback ts instead of omitting it; v5: tool_use uses proto.Item wire fields).
+    const gen = includeTools ? 'prompt-v5' : 'prompt-v3'
     const identity = hash(Buffer.from(`${gen}:${entry.id}:${stat.dev}:${stat.ino}:${hash(first)}`))
     const history = samePrefix ? previous.history
       : `cursor-${identity.slice(0, 24)}${previous ? `-${digest.slice(0, 12)}` : ''}`
@@ -227,25 +230,37 @@ function slugVariants(name) {
 
 async function resolveProjectCwd(slug) {
   if (!slug || /^\d+$/.test(slug)) return ''
-  let cur = '/'
-  let rest = slug
-  while (rest) {
-    const names = (await entries(cur)).filter(e => e.isDirectory()).map(e => e.name)
-    let matched = ''
-    let matchedLen = 0
-    for (const name of names) {
-      for (const encoded of slugVariants(name)) {
-        if ((rest === encoded || rest.startsWith(encoded + '-')) && encoded.length > matchedLen) {
-          matched = name
-          matchedLen = encoded.length
+  let budget = 256
+  async function walk(cur, rest) {
+    if (!rest) return cur === '/' ? '' : cur
+    if (--budget < 0) return ''
+    let list
+    try {
+      list = await entries(cur)
+    } catch (err) {
+      if (err.code === 'EACCES' || err.code === 'EPERM') return ''
+      throw err
+    }
+    const candidates = []
+    for (const entry of list) {
+      if (!entry.isDirectory()) continue
+      let bestLen = 0
+      for (const encoded of slugVariants(entry.name)) {
+        if ((rest === encoded || rest.startsWith(encoded + '-')) && encoded.length > bestLen) {
+          bestLen = encoded.length
         }
       }
+      if (bestLen > 0) candidates.push({ name: entry.name, len: bestLen })
     }
-    if (!matched) return cur === '/' ? '' : cur
-    cur = join(cur, matched)
-    rest = rest.length === matchedLen ? '' : rest.slice(matchedLen + 1)
+    candidates.sort((a, b) => b.len - a.len)
+    for (const { name, len } of candidates) {
+      const nextRest = rest.length === len ? '' : rest.slice(len + 1)
+      const found = await walk(join(cur, name), nextRest)
+      if (found) return found
+    }
+    return ''
   }
-  return cur === '/' ? '' : cur
+  return walk('/', slug)
 }
 
 async function transcriptCwd(path) {
@@ -255,7 +270,7 @@ async function transcriptCwd(path) {
     const buffer = Buffer.alloc(64 * 1024)
     const { bytesRead } = await file.read(buffer, 0, buffer.length, 0)
     const text = buffer.subarray(0, bytesRead).toString('utf8')
-    const wsMatch = /Workspace Path:\s*(\/[^\s\n"'<>]+)/.exec(text)
+    const wsMatch = /Workspace Path:\s*(\/[^\s\n"'<>\\]+)/.exec(text)
     if (wsMatch) {
       try {
         if ((await lstat(wsMatch[1])).isDirectory()) return wsMatch[1]
@@ -343,7 +358,10 @@ export function cursorStore(root, { includeIde = false } = {}) {
       }
     }
     const changed = next.size !== catalog.size ||
-      [...next].some(([key, v]) => v.path !== catalog.get(key)?.path || v.fileRev !== catalog.get(key)?.fileRev)
+      [...next].some(([key, v]) => {
+        const prev = catalog.get(key)
+        return v.path !== prev?.path || v.fileRev !== prev?.fileRev || !isDeepStrictEqual(v.row, prev?.row)
+      })
     catalog = next
     return changed
   }

@@ -32,7 +32,9 @@ type Host interface {
 	ResolveRoleLaunch(ctx context.Context, machine, role string) (RoleLaunch, error)
 	LinkTodoAgent(ctx context.Context, todoID, machine, session, title, cwd, agent string) error
 	CanonicalMachine(machine string) string
-	ForkToolAllowed(ctx context.Context, machine, session string) bool
+	// Forks says of machine's session whether it may fork with workspace_fork (a Main or Direction conversation), and
+	// whether it may be forked: not while it is in a private-chat visitor's tree, or whose tree cannot be told.
+	Forks(ctx context.Context, machine, session string) (tool, forkable bool)
 }
 
 // RoleLaunch is the concrete launch a fork role resolves to through the unified /model-roles catalog.

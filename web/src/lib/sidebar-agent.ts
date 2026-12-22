@@ -3,7 +3,7 @@ import { normalizePath } from "./files";
 import type { Session } from "./types";
 
 export function isSidebarAgent(session: Session): boolean {
-  if (session.assistant || session.space === "health") return false;
+  if ((session.assistant && !session.listed_in_agents) || session.space === "health") return false;
   // Older hubs may report the health directory without a space marker. Match the state directory and manager name
   // used by identity.InHealthSpace, including paths from Windows nodes.
   const cwd = session.cwd ?? "";

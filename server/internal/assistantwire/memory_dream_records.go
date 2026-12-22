@@ -14,6 +14,11 @@ type MemoryDreamProgressRecord struct {
 	Seq       int
 	History   string
 	CheckedAt time.Time
+	// Scope records which pass owns the checkpoint ("main" or "leader"). It is persisted with the run intent so crash
+	// recovery can tell a direction-leader run from the main chat independently of the binding's current main
+	// session; inferring scope from "progress.Session != current main" misclassifies an interrupted main run after the
+	// owner rotates main. Empty is a legacy record and recovery treats it as main-scope so the drift guard stays on.
+	Scope string
 }
 
 type MemoryDreamStyleEntityID string

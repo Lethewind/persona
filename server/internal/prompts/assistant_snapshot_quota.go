@@ -7,8 +7,17 @@ import "time"
 // coarse on purpose (SnapshotQuotaWindow): the node sends a section again only when its text changes. No Accounts
 // says no computer or gateway reported any.
 type SnapshotQuota struct {
-	Accounts []SnapshotQuotaAccount // fullest first, at most a few
-	More     int                    // accounts left out for length
+	Accounts   []SnapshotQuotaAccount   // fullest first, at most a few
+	More       int                      // accounts left out for length
+	Guardrails []SnapshotQuotaGuardrail // coarse provider protection levels, never percentages
+}
+
+// SnapshotQuotaGuardrail is one deduped protection reading. Level is the source's coarse level; observed and
+// threshold percentages deliberately stay out of the prompt so small movements do not break the prefix cache.
+type SnapshotQuotaGuardrail struct {
+	Provider string
+	Level    string
+	Warning  bool
 }
 
 // SnapshotQuotaAccount is one account: its name, where it was read (computers, then gateways, at most two), its

@@ -234,18 +234,35 @@ func RealHome(home string) string {
 	return real
 }
 
-// Within: dir is root or under it (both clean). Windows paths do not tell case apart (the App and a rollout may
-// spell a drive or a folder differently), and a drive's root ends in its separator already.
+// Within reports whether dir is root or under it. Both paths are cleaned before comparing;
+// Windows comparisons are case-insensitive, and roots ending in a separator ("/", "C:\") are handled directly.
 func Within(dir, root string) bool {
 	dir = StripWinExtendedPath(dir)
 	root = StripWinExtendedPath(root)
-	if runtime.GOOS == "windows" {
-		dir, root = strings.ToLower(filepath.Clean(dir)), strings.TrimSuffix(strings.ToLower(filepath.Clean(root)), `\`)
+	if dir == "" || root == "" {
+		return false
 	}
-	return dir == root || strings.HasPrefix(dir, root+string(filepath.Separator))
+	dir = filepath.Clean(dir)
+	root = filepath.Clean(root)
+	if runtime.GOOS == "windows" {
+		dir, root = strings.ToLower(dir), strings.ToLower(root)
+	}
+	if dir == root {
+		return true
+	}
+	sep := string(filepath.Separator)
+	if strings.HasSuffix(root, sep) {
+		return strings.HasPrefix(dir, root)
+	}
+	return strings.HasPrefix(dir, root+sep)
 }
 
 func IsInsideOrEqual(sub, base string) bool {
+	sub = StripWinExtendedPath(sub)
+	base = StripWinExtendedPath(base)
+	if sub == "" || base == "" {
+		return false
+	}
 	if sub == base {
 		return true
 	}
@@ -253,7 +270,7 @@ func IsInsideOrEqual(sub, base string) bool {
 	if err != nil {
 		return false
 	}
-	return rel != "." && !strings.HasPrefix(rel, "..") && !filepath.IsAbs(rel)
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
 }
 
 // ResolveExisting resolves the longest existing ancestor and preserves its missing suffix.

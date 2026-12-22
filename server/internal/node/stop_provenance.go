@@ -6,11 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"sync"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/sessionexec"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
 
@@ -276,49 +276,22 @@ const resumeSettle = 5 * time.Minute
 
 // resumeStarts remembers, in memory, the resumes whose outcome was uncertain. A node that starts again forgets them:
 // by then its listing shows whether the Agent came up.
-type resumeStarts struct {
-	mu sync.Mutex
-	at map[string]time.Time
-}
+type resumeStarts struct{ sessionexec.RecentStarts }
 
 // begin notes a resume of id starting at now. done ends it: a start that ran nothing for sure lets the next resume go
 // at once. Any other is kept until the Agent is seen running (seen), a stop cause is recorded after it (the node's
 // guard reads only an unknown cause as unsettled), or resumeSettle passes.
 func (r *resumeStarts) begin(id string, now time.Time) (done func(err error)) {
-	r.mu.Lock()
-	if r.at == nil {
-		r.at = map[string]time.Time{}
-	}
-	for k, t := range r.at {
-		if now.Sub(t) >= resumeSettle {
-			delete(r.at, k)
-		}
-	}
-	r.at[id] = now
-	r.mu.Unlock()
+	drop := r.Begin(id, now, resumeSettle)
 	return func(err error) {
-		if err == nil || !startFailedForSure(err) {
-			return
+		if err != nil && startFailedForSure(err) {
+			drop()
 		}
-		r.mu.Lock()
-		if r.at[id].Equal(now) {
-			delete(r.at, id)
-		}
-		r.mu.Unlock()
 	}
 }
 
-// seen: id's Agent was seen running, so whatever start brought it up has settled.
-func (r *resumeStarts) seen(id string) {
-	r.mu.Lock()
-	delete(r.at, id)
-	r.mu.Unlock()
-}
+func (r *resumeStarts) seen(id string) { r.Seen(id) }
 
-// settling: a resume of id started less than resumeSettle before now and its outcome was uncertain.
 func (r *resumeStarts) settling(id string, now time.Time) bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	t, ok := r.at[id]
-	return ok && now.Sub(t) < resumeSettle
+	return r.Within(id, now, resumeSettle, 0)
 }

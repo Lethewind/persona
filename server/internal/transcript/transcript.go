@@ -108,9 +108,11 @@ type attachment struct {
 		Name string `json:"name"` // kind "peer": the Claude session that sent it
 		Body string `json:"body"`
 	} `json:"origin"`
-	Content      json.RawMessage `json:"content"`      // skill listing, nested memory, hook context
-	Files        json.RawMessage `json:"files"`        // instruction files
-	AddedBlocks  json.RawMessage `json:"addedBlocks"`  // MCP instruction deltas
+	Content      json.RawMessage `json:"content"`     // skill listing, nested memory, hook context
+	Files        json.RawMessage `json:"files"`       // instruction files
+	AddedBlocks  json.RawMessage `json:"addedBlocks"` // MCP instruction deltas
+	AddedNames   json.RawMessage `json:"addedNames"`
+	RemovedNames json.RawMessage `json:"removedNames"`
 	AddedLines   json.RawMessage `json:"addedLines"`   // agent/tool listing deltas
 	SystemPrompt json.RawMessage `json:"systemPrompt"` // prompt snapshot
 	Context      json.RawMessage `json:"context"`      // session context
@@ -311,6 +313,8 @@ type Meta struct {
 	// A native plan event and the successful update_plan tool receipt can describe the same revision.
 	codexPlanCalls []codexPlanCall
 	codexLastPlan  json.RawMessage
+	// CodexPlanAt includes explicit clears, whose Plan is nil.
+	CodexPlanAt time.Time
 	// codexPending: the ids of backgrounded commands whose terminal record has not been read. A command can finish in
 	// a later turn, so task_started does not clear it; the id leaves when its completed/failed record is read.
 	// codexPendingIDs keeps them oldest first and codexPendingKept (codex.go) bounds them.
@@ -636,7 +640,9 @@ func ParseLine(seq int, line []byte, meta *Meta) []proto.Item {
 			meta.observeActivity(*it)
 		}
 		meta.trackActivity(*it)
-		it.PlanSnapshot = meta.trackPlan(*it)
+		if snapshot := meta.trackPlan(*it); snapshot != nil {
+			it.PlanSnapshot = snapshot
+		}
 		if it.Wake || it.Role == "user" && !it.Queued && it.ToolUseID == "" && (it.Kind == proto.KindText || it.Kind == proto.KindImage) {
 			// A new turn's words start afresh (TurnAnswer): a photo with no caption and a command that runs the model
 			// start one too, though they do not reach ClaudeTurnStarted.
@@ -1174,7 +1180,15 @@ func parseLine(seq int, line []byte, meta *Meta) []proto.Item {
 			}
 		}
 		meta.claudeReply(&e, blocks, len(out) > 0)
+		var round string
+		if mid := strings.TrimSpace(e.Message.ID); mid != "" && !e.IsAPIErrorMessage && !e.IsSidechain && !meta.Sidechain {
+			sum := sha256.Sum256([]byte("claude-message\x00" + mid))
+			round = hex.EncodeToString(sum[:])
+		}
 		for i := range out {
+			if out[i].Kind == proto.KindToolUse || out[i].Kind == proto.KindText {
+				out[i].AssistantRound = round
+			}
 			out[i].Model = model
 		}
 		if len(out) > 0 {

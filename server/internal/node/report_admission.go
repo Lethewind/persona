@@ -17,9 +17,13 @@ var reportRefused = nodeclient.ReportRefused
 // submitWorkerReport handles only a worker's report. A pane or thread supplied
 // by the client must agree with the caller identified from the socket peer.
 func (n *Node) submitWorkerReport(ctx context.Context, c net.Conn, req sockRequest) proto.ToolResult {
-	if req.Name != "report_to_supervisor" || req.Assistant || req.Guest || req.ToolSet != "" ||
-		req.MCPScope != "" || req.A2AToken != "" || req.SessionID != "" || !peerSameUser(c) ||
-		n.awaitStateLoaded(ctx) != nil || n.closedRuntimeWorkerCaller(c) || n.guestCaller(c) {
+	if !nodeclient.ValidReportSubmitRequest(req) || n.awaitStateLoaded(ctx) != nil || n.closedRuntimeWorkerCaller(c) || n.guestCaller(c) {
+		return reportRefused()
+	}
+	if res, handled := n.submitPlatformWorkerReport(ctx, c, req); handled {
+		return res
+	}
+	if !peerSameUser(c) {
 		return reportRefused()
 	}
 	session := n.cliAgentCaller(req)

@@ -583,6 +583,8 @@ internal fun routedChatActions(
     override suspend fun catalogPrices(ids: List<String>): Map<String, ModelPrice?> =
         (catalogTarget() ?: throw HubFailure(HubError.NoNetwork)).catalogPrices(ids)
     override suspend fun fork(session: Session, atItemId: String) = of(session.machineId).fork(session, atItemId)
+    override suspend fun privateOutbox(session: Session, command: OutboxCommand) =
+        of(session.machineId).privateOutbox(session, command)
     override suspend fun rewind(session: Session, target: RewindTarget, restore: RewindRestore) = of(session.machineId).rewind(session, target, restore)
     override suspend fun sendEditedMessage(
         session: Session,

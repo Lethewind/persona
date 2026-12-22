@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/moduleswitch"
@@ -22,9 +23,9 @@ import (
 // migratablePrefixes are the hub's own prefixes a plugin may take over while they move out of the hub.
 var migratablePrefixes = []string{"lark"}
 
-// apiRoute is the running plugin serving path (nil when none does) and the contribution the path is under.
-func (ps *extensions) apiRoute(path string) (*hubExtension, extension.APIItem) {
-	if ps == nil || !strings.HasPrefix(path, "/api/v1/") {
+// apiRoute is the running plugin serving (method, path) (nil when none does) and the contribution the path is under.
+func (ps *extensions) apiRoute(method, path string) (*hubExtension, extension.APIItem) {
+	if ps == nil || !strings.HasPrefix(path, "/api/v1/") || assistantwire.CoreReservedRecordingRoute(method, path) {
 		return nil, extension.APIItem{}
 	}
 	seg, _, _ := strings.Cut(strings.TrimPrefix(path, "/api/v1/"), "/")
@@ -33,7 +34,8 @@ func (ps *extensions) apiRoute(path string) (*hubExtension, extension.APIItem) {
 			continue
 		}
 		for _, a := range p.Manifest.APIs() {
-			if a.Prefix != seg {
+			if a.Prefix != seg || !(extwire.APIPrefix{Prefix: a.Prefix, Routes: a.Routes}).MatchesRoute(method, path) ||
+				!assistantwire.RecordingRouteDelegable(a.Prefix, a.Routes, method, path) {
 				continue
 			}
 			if hp := ps.get(p.Record.ID); hp != nil && hp.proc != nil && hp.proxy != nil {
@@ -44,42 +46,87 @@ func (ps *extensions) apiRoute(path string) (*hubExtension, extension.APIItem) {
 	return nil, extension.APIItem{}
 }
 
+// apiPrefix is the running extension serving prefix, independently of any one route. Internal probes and avatar
+// cache ownership use it when their fixed synthetic path need not be part of the public route allowlist.
+func (ps *extensions) apiPrefix(prefix string) *hubExtension {
+	if ps == nil {
+		return nil
+	}
+	for _, p := range ps.reg.Snapshots() {
+		if !p.Record.Enabled || p.Problem != "" {
+			continue
+		}
+		if !slices.ContainsFunc(p.Manifest.APIs(), func(a extension.APIItem) bool { return a.Prefix == prefix }) {
+			continue
+		}
+		if hp := ps.get(p.Record.ID); hp != nil && hp.proc != nil && hp.proxy != nil {
+			return hp
+		}
+	}
+	return nil
+}
+
 // extensionAPIs serves the requests for a plugin's part of the API; the rest goes to next (the hub's own routes, mux).
 func (h *Manager) extensionAPIs(next http.Handler, mux *http.ServeMux) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		hp, item := h.extensions.apiRoute(r.URL.Path)
+		path := r.URL.EscapedPath()
+		hp, item := h.extensions.apiRoute(r.Method, path)
 		if hp == nil {
 			next.ServeHTTP(w, r)
 			return
 		}
-		seg, _, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/api/v1/"), "/")
-		if !slices.Contains(migratablePrefixes, seg) && (hubOwns(mux, seg) || ownsRoute(mux, r)) {
+		seg, _, _ := strings.Cut(strings.TrimPrefix(path, "/api/v1/"), "/")
+		if !slices.Contains(migratablePrefixes, seg) && !assistantwire.MigratableRecordingRoute(r.Method, path) &&
+			(hubOwns(mux, seg) || ownsRoute(mux, r)) {
 			next.ServeHTTP(w, r) // the hub's (and the manager's) own API is not a plugin's to take, any of it
 			return
 		}
 		if item.Prefix == "lark" && refuseMessagingWrite(w, r) { // the old Lark API's sends: the user's own device only
 			return
 		}
-		end, err := hp.proc.BeginHTTP(r.Context())
-		if err != nil {
-			writeErr(w, http.StatusBadGateway, err)
-			return
-		}
-		defer end()
-		// Who is asking, for the plugin (it never gets the credential); never what the caller says it is.
-		for k := range r.Header {
-			if strings.HasPrefix(strings.ToLower(k), "x-persona-") {
-				r.Header.Del(k)
-			}
-		}
-		p := principalOf(r.Context())
-		r.Header.Set("X-Persona-Device", p.ID)
-		r.Header.Set("X-Persona-Role", p.Role)
-		if item.Prefix == "lark" && p.Role == roleFull && p.Extension == "" {
-			r = withLarkAvatars(r, hp)
-		}
-		hp.serveExtensionHTTP(w, r)
+		h.proxyExtensionAPI(w, r, hp, item)
 	})
+}
+
+// serveMigratableExtensionSocket hands a transferable assistant WebSocket (the recording audio socket today) to a
+// running extension that declared its method and path. It reports whether it took the request; false means the
+// assistant's own socket handler should serve it.
+func (h *Manager) serveMigratableExtensionSocket(w http.ResponseWriter, r *http.Request) bool {
+	path := r.URL.EscapedPath()
+	if !assistantwire.MigratableRecordingRoute(r.Method, path) {
+		return false
+	}
+	hp, item := h.extensions.apiRoute(r.Method, path)
+	if hp == nil {
+		return false
+	}
+	h.proxyExtensionAPI(w, r, hp, item)
+	return true
+}
+
+// proxyExtensionAPI counts the running request, replaces caller-supplied Persona headers with the authenticated
+// principal, and streams the request to the extension.
+func (h *Manager) proxyExtensionAPI(w http.ResponseWriter, r *http.Request, hp *hubExtension, item extension.APIItem) {
+	end, err := hp.proc.BeginHTTP(r.Context())
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, err)
+		return
+	}
+	defer end()
+	// Who is asking, for the plugin (it never gets the credential); never what the caller says it is.
+	for k := range r.Header {
+		if strings.HasPrefix(strings.ToLower(k), "x-persona-") {
+			r.Header.Del(k)
+		}
+	}
+	p := principalOf(r.Context())
+	r.Header.Set("X-Persona-Device", p.ID)
+	r.Header.Set("X-Persona-Role", p.Role)
+	r = withTrustedRecordingProxy(r)
+	if item.Prefix == "lark" && p.Role == roleFull && p.Extension == "" {
+		r = withLarkAvatars(r, hp)
+	}
+	hp.serveExtensionHTTP(w, r)
 }
 
 // features includes manager-owned transports and the running extensions' API features.

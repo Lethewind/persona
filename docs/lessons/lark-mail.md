@@ -196,6 +196,11 @@ Review follow-up: the optional projection isn't a required field for a whole pag
 
 ## Lark Open Platform bots (`docs/extensions/bots.md`)
 
+- Group enrollment authorizes a destination but cannot prove current membership (#38328). Even a public
+  group the bot has left can have readable metadata. Check the bot's own membership and group type at
+  dispatch, bind approvals to the pairing, and check a reply's exact parent chat. Only a refusal before
+  the write can return a standing send to review. An unknown receipt must retain its send claim.
+
 - A card tap can receive a queue receipt while Codex is still working. Keep the card's message ID until the terminal event so a slow delivery or a second tap cannot publish a premature answer.
 
 - A retry retains the original authority and privacy decision (#12609). Bind a reminder to the first ready owner's pairing generation and enforce it at the actual private-chat route, using the same snapshot for identity validation and recipient selection; checking status only in the assistant leaves a re-pairing gap. Health masking is sticky, unknown sources are hidden, and a bot attempt pins that route even if a companion appears later. The provider's one-hour UUID rule is at-most-once delivery, not a promise to return an old message ID: a fake that returns one tests only that fixture's receipt behavior. Treat definitive pre-transport refusal, no attempt and unknown acceptance as different outcomes.

@@ -5,7 +5,7 @@ import {
 } from './support/device-runtime.mjs';
 import { testFixture } from './support/test-resources.mjs';
 
-const {DeviceFeatures} = await import('../entry/src/main/ets/models/DeviceFeatures.ets');
+const {DeviceFeatures, shouldSuspendBackgroundTransportAfterVoicePermission} = await import('../entry/src/main/ets/models/DeviceFeatures.ets');
 const createDevice = testFixture(DeviceFeatures, device => device.background());
 
 const {VoiceAudioBridge} = await import('../entry/src/main/ets/platform/device/VoiceAudioBridge.ets');
@@ -51,9 +51,29 @@ test('rebinding phone tools retires the previous subscription and never retarget
  device.bind(first.model,context,()=>{});await device.sync();assert.equal(second.state.deviceEvent,undefined);assert.deepEqual(second.state.transport.sent.at(-1).tools,[]);assert.equal(typeof first.state.deviceEvent,'function');
 });
 
-test('slow old audio release cannot detach or consume a newer playback listener',async()=>{
- native.reset();const bridge=new VoiceAudioBridge();await bridge.start(16000,24000,()=>{});const oldInput=audioHarness.capturers[0],oldOutput=audioHarness.renderers[0];let release;oldInput.stop=async()=>{await new Promise(resolve=>release=resolve);};
- const stopping=bridge.stop();await waitFor(()=>!!release);await bridge.start(16000,24000,()=>{});const listener=bridge.writeListener;bridge.enqueue(pcm(8,0x55));assert.ok(oldOutput.drain(8).data.every(value=>value===0));release();await stopping;assert.equal(bridge.writeListener,listener);assert.ok(audioHarness.renderers[1].drain(8).data.every(value=>value===0x55));await bridge.stop();
+test('a new call waits for slow teardown and stale callbacks cannot consume its playback', async () => {
+  native.reset();
+  const bridge = new VoiceAudioBridge();
+  await bridge.start(16000, 24000, () => {});
+  const oldInput = audioHarness.capturers[0], oldOutput = audioHarness.renderers[0];
+  const write = bridge.writeListener;
+  const gate = Promise.withResolvers();
+  oldInput.stop = () => gate.promise;
+  const stopping = bridge.stop();
+  const starting = bridge.start(16000, 24000, () => {}, true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(audioHarness.rendererCalls, 1);
+  assert.equal(oldOutput.released, false);
+  gate.resolve();
+  await Promise.all([stopping, starting]);
+  assert.ok(oldInput.released && oldOutput.released);
+  bridge.enqueue(pcm(8, 0x55));
+  const stale = pcm(8, 0x11);
+  write(stale);
+  assert.ok(new Uint8Array(stale).every(value => value === 0));
+  assert.ok(oldOutput.drain(8).data.every(value => value === 0));
+  assert.ok(audioHarness.renderers[1].drain(8).data.every(value => value === 0x55));
+  await bridge.stop();
 });
 
 test("old background cleanup cannot cancel a foreground owner's new phone approval",async()=>{
@@ -512,4 +532,172 @@ test('Wave 28B: established voice call persists across chat navigation and suppo
 
   await device.endVoice();
   assert.equal(device.voiceActive, false);
+});
+
+test('Wave 88: refreshVoice survives mid-flight target selection and canStartVoice recovers after voice_target_unavailable', async () => {
+  native.reset();
+  const { device, fixture } = await bindDevice();
+  fixture.model.selected = undefined;
+  let releaseInfo;
+  let infoStarted = false;
+  const originalRepo = fixture.model.repo.bind(fixture.model);
+  fixture.model.repo = () => {
+    const repo = originalRepo();
+    const call = repo.call;
+    repo.call = async (path, ...rest) => {
+      if (path.endsWith('/info')) {
+        infoStarted = true;
+        return new Promise((resolve) => { releaseInfo = resolve; });
+      }
+      return call(path, ...rest);
+    };
+    return repo;
+  };
+  const discovery = device.refreshVoice();
+  await waitFor(() => infoStarted);
+  // Target becomes selected while /info is still in flight (cold-start assistant load race).
+  fixture.state.setTarget('machine-1', 'session-1');
+  releaseInfo({ protocol: 2, features: ['resume'] });
+  await discovery;
+  assert.equal(device.voiceExtensionId, 'voice.extension');
+  assert.equal(device.voiceStatus, 'voice_ready');
+  assert.equal(device.canStartVoice(), true);
+
+  // Even if discovery settled while no target was selected, choosing a target later enables voice start.
+  device.voiceStatus = 'voice_target_unavailable';
+  assert.equal(device.canStartVoice(), true);
+  device.voiceStatus = 'voice_main_only';
+  assert.equal(device.canStartVoice(), true);
+});
+
+test('Wave 88: first-time mic permission modal backgrounding preserves voice start, syncs targetKey, and aborts on target switch', async () => {
+  native.reset();
+  const { device, fixture } = await bindDevice();
+  // Simulate chat navigation to a fresh side conversation where deviceFeatures.targetKey was not refreshed yet.
+  fixture.state.setTarget('machine-2', 'session-side');
+  native.setPermission(permission.microphone, 'not_determined');
+  native.onPermissionRequest = async () => {
+    await device.background();
+    native.setPermission(permission.microphone, 'granted');
+    setTimeout(() => { device.foreground(); }, 10);
+  };
+  await device.startVoice();
+  assert.equal(fixture.state.transport.streams.length, 1);
+  const start = fixture.state.transport.streams[0].sent.find((frame) => frame.type === 'start');
+  assert.equal(start?.protocol, 2);
+  assert.deepEqual(start?.target, { machine_id: 'machine-2', session_id: 'session-side' });
+  await device.endVoice();
+
+  // If the user switches target while the permission modal is open, voice start must still abort.
+  native.setPermission(permission.microphone, 'not_determined');
+  native.onPermissionRequest = async () => {
+    await device.background();
+    fixture.state.setTarget('machine-3', 'session-other');
+    native.setPermission(permission.microphone, 'granted');
+    setTimeout(() => { device.foreground(); }, 10);
+  };
+  await device.startVoice();
+  assert.equal(fixture.state.transport.streams.length, 1);
+});
+
+test('Wave 88: protocol-1 voice rejects non-main targets across cold start and explicit target lock', async () => {
+  native.reset();
+  native.extensionInfo = { protocol: 1, features: [] };
+  const fixture = makeClient();
+  fixture.model.mainId = 'main-conv';
+  fixture.state.setTarget('machine-1', 'session-agent');
+  const device = createDevice();
+  device.bind(fixture.model, context, () => {});
+  await device.sync();
+  // Simulate cold start before discovery has populated voiceExtensionId/voiceProtocol.
+  device.voiceExtensionId = '';
+  device.voiceProtocol = 0;
+  await device.startVoice();
+  assert.equal(fixture.state.transport.streams.length, 0);
+  assert.equal(device.voiceStatus, 'voice_main_only');
+
+  // Explicit target lock on a side conversation must also reject protocol-1 voice.
+  const started = await device.startVoiceForTarget(fixture.model, 'machine-1', 'side-conv', 'Side', 'conversation');
+  assert.equal(started, false);
+  assert.equal(fixture.state.transport.streams.length, 0);
+});
+
+test('Wave 88: permission return waits for Hub reconnect and background denial flushes deferred cleanup without clobbering newer starts', async () => {
+  native.reset();
+  const { device, fixture } = await bindDevice();
+  let cleanupHookCount = 0;
+  DeviceFeatures.onPermissionBackgroundCleanup = () => { cleanupHookCount++; };
+  try {
+    // Returning from Settings while Hub is still reconnecting wakes promptly on notifyConnectionReady() (< 500ms, not 1500ms timeout).
+    native.setPermission(permission.microphone, 'denied');
+    native.onPermissionRequest = async () => {
+      await device.background();
+      fixture.model.connected = false;
+      native.setPermission(permission.microphone, 'granted');
+      setTimeout(() => { device.foreground(); }, 10);
+      setTimeout(() => {
+        fixture.model.connected = true;
+        device.notifyConnectionReady();
+      }, 30);
+    };
+    const startedAt = Date.now();
+    await device.startVoice();
+    assert.ok(Date.now() - startedAt < 500, 'notifyConnectionReady() must wake waiter well before the 1500ms fallback timeout');
+    assert.equal(fixture.state.transport.streams.length, 1);
+    assert.equal(cleanupHookCount, 0);
+    await device.endVoice();
+
+    // Denying permission while staying backgrounded runs deferred cleanup hook once.
+    native.setPermission(permission.microphone, 'denied');
+    native.onPermissionRequest = async () => {
+      await device.background();
+    };
+    await device.startVoice();
+    assert.equal(device.voiceStatus, 'voice_microphone_denied');
+    assert.equal(cleanupHookCount, 1);
+
+    // Stale permission callback settling while a newer start awaits foreground must not trigger cleanup or clear newer start's state.
+    await device.foreground();
+    let releaseOldPerm;
+    let releaseNewPerm;
+    let callIndex = 0;
+    native.setPermission(permission.microphone, 'not_determined');
+    native.onPermissionRequest = async () => {
+      callIndex++;
+      if (callIndex === 1) {
+        await new Promise((resolve) => { releaseOldPerm = resolve; });
+        throw new Error('stale_cancelled');
+      }
+      await device.background();
+      await new Promise((resolve) => { releaseNewPerm = resolve; });
+      native.setPermission(permission.microphone, 'granted');
+    };
+    const oldStart = device.startVoice();
+    await waitFor(() => !!releaseOldPerm);
+    await device.background();
+    await device.endVoice();
+    await device.foreground();
+    const newStart = device.startVoice();
+    await waitFor(() => !!releaseNewPerm);
+    assert.equal(device.isRequestingVoicePermission(), true);
+    // Grant newStart first so it enters waitForForegroundAfterPermission() with isRequestingVoicePermission() === false,
+    // then settle stale oldStart while still backgrounded — stale finally must NOT fire cleanupHook!
+    releaseNewPerm();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    releaseOldPerm();
+    await oldStart;
+    assert.equal(cleanupHookCount, 1);
+    assert.notEqual(device.voiceStatus, 'voice_microphone_denied');
+    await device.foreground();
+    await newStart;
+    assert.equal(fixture.state.transport.streams.length, 2);
+    await device.endVoice();
+  } finally {
+    DeviceFeatures.onPermissionBackgroundCleanup = undefined;
+  }
+  assert.equal(shouldSuspendBackgroundTransportAfterVoicePermission(false, false, false, false), true);
+  assert.equal(shouldSuspendBackgroundTransportAfterVoicePermission(false, false, false, true), false);
+  assert.equal(shouldSuspendBackgroundTransportAfterVoicePermission(false, false, true, false), false);
+  assert.equal(shouldSuspendBackgroundTransportAfterVoicePermission(false, true, false, false), false);
+  assert.equal(shouldSuspendBackgroundTransportAfterVoicePermission(true, false, false, false), false);
 });

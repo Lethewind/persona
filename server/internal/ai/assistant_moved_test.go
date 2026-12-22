@@ -21,7 +21,7 @@ func TestMessagesEffortForModelWhitespaceAndCase(t *testing.T) {
 		{"whitespace-only effort returns empty", "acme/off-list", "   ", ""},
 		{"mixed-case Off in AllEfforts preserves off", "acme/off-list", " Off ", "Off"},
 		{"mixed-case NONE in AllEfforts preserves off", "acme/none-list", " OFF ", "OFF"},
-		{"non-off catalog degrades whitespace off to low", "acme/low-only", " off ", "low"},
+		{"non-off catalog keeps whitespace off", "acme/low-only", " off ", "off"},
 		{"trimmed explicit high matches folded catalog", "acme/low-only", " HIGH ", "HIGH"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

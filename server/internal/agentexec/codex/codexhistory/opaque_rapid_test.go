@@ -116,9 +116,13 @@ func (m *opaqueModel) stamp() []int64 {
 }
 
 func (m *opaqueModel) resolve(id string) string {
+	return m.resolveWithCache(id, true)
+}
+
+func (m *opaqueModel) resolveWithCache(id string, cacheEnabled bool) string {
 	key := OpaqueHomeKey(m.legacy, []string{m.home})
 	stamp := m.stamp()
-	if e, ok := m.cache[id]; ok && e.key == key && m.fs.now.Sub(e.at) < m.ttl && slices.Equal(e.stamp, stamp) {
+	if e, ok := m.cache[id]; cacheEnabled && ok && e.key == key && m.fs.now.Sub(e.at) < m.ttl && slices.Equal(e.stamp, stamp) {
 		if e.paths == nil {
 			return ""
 		}
@@ -168,11 +172,21 @@ func (m *opaqueModel) resolve(id string) string {
 		matches = append(matches, p)
 	}
 	if len(matches) > 0 {
-		sort.SliceStable(matches, func(i, j int) bool { return m.fs.files[matches[i]].After(m.fs.files[matches[j]]) })
+		// Remember the raw glob order first, mirroring production
+		// OpaqueLookup.Resolve which clones matches in remember before
+		// newestFirst sorts them in place. The stable sort must only reorder
+		// the slice returned here; an equal-mtime cache hit then keeps glob
+		// order instead of the sorted order.
 		m.cache[id] = modelEntry{key: key, stamp: stamp, paths: slices.Clone(matches), at: m.fs.now}
+		sort.SliceStable(matches, func(i, j int) bool { return m.fs.files[matches[i]].After(m.fs.files[matches[j]]) })
 		return matches[0]
 	}
-	m.cache[id] = modelEntry{key: key, stamp: stamp, paths: nil, at: m.fs.now}
+	if cacheEnabled {
+		// An unavailable home makes a negative answer unsafe to cache. A
+		// positive match was validated in a readable home and is remembered
+		// regardless (see the len(matches) branch above).
+		m.cache[id] = modelEntry{key: key, stamp: stamp, paths: nil, at: m.fs.now}
+	}
 	return ""
 }
 
@@ -204,14 +218,15 @@ func TestRapidOpaqueTranscriptCacheOracle(t *testing.T) {
 			scanCalls++
 			return lookup.ScanPatterns(h), false
 		}
-		resolveProd := func(target string) string {
-			return lookup.Resolve(target, legacy, []string{home}, scan, true)
+		resolveProd := func(target string, cacheEnabled bool) string {
+			return lookup.Resolve(target, legacy, []string{home}, scan, cacheEnabled)
 		}
 
 		steps := rapid.IntRange(1, 24).Draw(rt, "steps")
 		for range steps {
 			action := rapid.IntRange(0, 5).Draw(rt, "action")
 			jump := time.Duration(rapid.Int64Range(0, 400).Draw(rt, "jump-ms")) * time.Millisecond
+			cacheEnabled := rapid.IntRange(0, 1).Draw(rt, "cache-enabled") == 1
 			fs.now = fs.now.Add(jump)
 			switch action {
 			case 0: // no change, just a lookup
@@ -238,15 +253,15 @@ func TestRapidOpaqueTranscriptCacheOracle(t *testing.T) {
 				d := filepath.Join(home, "sessions", fs.now.Format("2006"), fs.now.Format("01"), fs.now.Format("02"))
 				fs.dirs[d] = fs.now
 			case 5: // look up the unknown id
-				got := resolveProd(unknownID)
-				want := model.resolve(unknownID)
+				got := resolveProd(unknownID, cacheEnabled)
+				want := model.resolveWithCache(unknownID, cacheEnabled)
 				if got != want {
 					rt.Fatalf("unknown lookup = %q want %q at %s", got, want, fs.now)
 				}
 				continue
 			}
-			got := resolveProd(id)
-			want := model.resolve(id)
+			got := resolveProd(id, cacheEnabled)
+			want := model.resolveWithCache(id, cacheEnabled)
 			if got != want {
 				rt.Fatalf("lookup = %q want %q at %s action=%d files=%v cache=%+v", got, want, fs.now, action, fs.files, model.cache[id])
 			}
@@ -255,11 +270,84 @@ func TestRapidOpaqueTranscriptCacheOracle(t *testing.T) {
 		// Invariant: after a settle call, one more back-to-back lookup with no
 		// clock move and no mutation must not scan again (the cache bounds
 		// repeated scans).
-		resolveProd(id)
+		resolveProd(id, true)
 		settled := scanCalls
-		resolveProd(id)
+		resolveProd(id, true)
 		if scanCalls != settled {
 			t.Fatalf("a fresh back-to-back lookup scanned again: %d -> %d", settled, scanCalls)
 		}
 	})
+}
+
+// TestOpaqueTranscriptCacheOracleEqualMtimeTieBreak pins the deterministic
+// three-step counterexample behind TestRapidOpaqueTranscriptCacheOracle:
+//
+//  1. an old rollout outside the 14-day stamp window exists;
+//  2. the current-day rollout is written one millisecond later, becomes the
+//     strict newest and refreshes the cache;
+//  3. the old-day file is rewritten at the same clock, so its mtime becomes
+//     exactly equal to the current-day file's while its day directory is still
+//     outside the watched window and the stamp therefore stays unchanged.
+//
+// The third lookup is a stamp/TTL-valid cache hit. With equal mtimes the stable
+// tie-break must preserve glob order, which puts the old-day path first. The
+// oracle must store the cache in raw glob order exactly like
+// OpaqueLookup.Resolve (remember clones before newestFirst sorts); storing the
+// post-sort order makes the oracle answer the other path.
+func TestOpaqueTranscriptCacheOracleEqualMtimeTieBreak(t *testing.T) {
+	fs := newMemFS()
+	legacy := "/node/home/.codex"
+	home := "/base/home/.codex"
+	rawID := "aaaaaaaa-0000-4000-8000-000000000001"
+	id := codexhome.SourceID(home, rawID, legacy)
+
+	lookup := NewOpaqueLookup(map[string]OpaqueEntry{}, nil,
+		WithOpaqueClock(func() time.Time { return fs.now }),
+		WithOpaqueTTL(time.Minute),
+		WithOpaqueGlob(fs.glob),
+		WithOpaqueStat(fs.stat),
+		WithOpaqueEval(func(p string) (string, error) { return p, nil }),
+	)
+	model := &opaqueModel{fs: fs, legacy: legacy, home: home, ttl: time.Minute, cache: map[string]modelEntry{}}
+	scan := func(h string) ([]string, bool) { return lookup.ScanPatterns(h), false }
+	resolveProd := func() string { return lookup.Resolve(id, legacy, []string{home}, scan, true) }
+
+	rolloutPath := func(day time.Time) string {
+		return filepath.Join(home, "sessions", day.Format("2006"), day.Format("01"), day.Format("02"),
+			"rollout-"+day.Format("2006-01-02T15-04-05")+"-"+rawID+".jsonl")
+	}
+	oldPath := rolloutPath(fs.now.AddDate(0, 0, -26))
+
+	// Step 1: only the out-of-window old-day rollout exists.
+	fs.addRollout(oldPath, fs.now)
+	if got, want := resolveProd(), model.resolve(id); got != want {
+		t.Fatalf("step 1 lookup mismatch: prod=%q oracle=%q", got, want)
+	}
+	if got := resolveProd(); got != oldPath {
+		t.Fatalf("step 1 prod = %q, want %q", got, oldPath)
+	}
+
+	// Step 2: the current-day rollout appears one millisecond later and is the
+	// strict newest; the watched current-day stamp changes and refreshes both
+	// caches.
+	fs.now = fs.now.Add(time.Millisecond)
+	todayPath := rolloutPath(fs.now)
+	fs.addRollout(todayPath, fs.now)
+	if got, want := resolveProd(), model.resolve(id); got != want {
+		t.Fatalf("step 2 lookup mismatch: prod=%q oracle=%q", got, want)
+	}
+	if got := resolveProd(); got != todayPath {
+		t.Fatalf("step 2 prod = %q, want %q", got, todayPath)
+	}
+
+	// Step 3: rewrite the old-day file at the unchanged clock. Its mtime now
+	// equals today's exactly; its day directory is outside the 14-day window so
+	// the stamp does not move and the lookup is served from cache.
+	fs.addRollout(oldPath, fs.now)
+	if got, want := resolveProd(), model.resolve(id); got != want {
+		t.Fatalf("step 3 equal-mtime cache hit mismatch: prod=%q oracle=%q", got, want)
+	}
+	if got := resolveProd(); got != oldPath {
+		t.Fatalf("step 3 equal-mtime tie-break = %q, want glob-first path %q", got, oldPath)
+	}
 }

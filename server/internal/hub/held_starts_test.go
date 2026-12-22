@@ -333,9 +333,11 @@ func TestBusReplayHeldStartFullPathAndOutcomes(t *testing.T) {
 	h, _, mgr, gm := heldStartHub(t, true)
 	const opID = "44444444-4444-4444-8444-444444444444"
 
-	// 1. Full replay: runs todoHandoff, agentStartParams, session.start (with op_id), and TodoLink.
+	// 1. Full replay: runs todoHandoff, agentStartParams, session.start (with op_id), and TodoLink, the last under the
+	// start's name agents.start_params had.
+	var start assistantwire.StartKey
 	mgr.onStartParam = func(p assistantwire.AgentStartParams) (any, error) {
-		p.Params["model"] = "opus"
+		p.Params["model"], start = "opus", p.Start
 		return map[string]any{"params": p.Params}, nil
 	}
 	var startedMethod, startedOp, startedPrompt, startedModel string
@@ -370,7 +372,7 @@ func TestBusReplayHeldStartFullPathAndOutcomes(t *testing.T) {
 		t.Fatalf("forwarded node start: method=%q op=%q model=%q prompt=%q", startedMethod, startedOp, startedModel, startedPrompt)
 	}
 	mgr.mu.Lock()
-	if len(mgr.todoHandoffs) != 1 || len(mgr.todoLinks) != 1 || mgr.todoLinks[0].SessionID != "sess-replayed-1" {
+	if len(mgr.todoHandoffs) != 1 || len(mgr.todoLinks) != 1 || mgr.todoLinks[0].SessionID != "sess-replayed-1" || start == "" || mgr.todoLinks[0].Start != start {
 		t.Fatalf("todo handoffs=%+v links=%+v", mgr.todoHandoffs, mgr.todoLinks)
 	}
 	mgr.mu.Unlock()

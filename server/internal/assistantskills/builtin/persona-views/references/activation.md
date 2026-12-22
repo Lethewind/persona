@@ -39,17 +39,17 @@ Use when two trajectories must be compared over the same periods. Name every ser
 
 ```persona-view
 {
-  "title": "复利与单利（本金 1 万元，年利率 5%）",
-  "fallback": "十年后复利约 16,289 元，单利 15,000 元，复利多约 1,289 元。",
+  "title": "Compound vs. Simple Interest ($10,000 principal, 5% annual rate)",
+  "fallback": "After 10 years compound interest reaches about $16,289 versus $15,000 for simple interest, a $1,289 gain.",
   "sections": [{"items": [{
-    "type": "chart", "kind": "line", "unit": "元",
+    "type": "chart", "kind": "line", "unit": "USD",
     "series": [
-      {"name": "复利", "points": [
-        {"label": "第1年", "value": 10500}, {"label": "第3年", "value": 11576},
-        {"label": "第5年", "value": 12763}, {"label": "第10年", "value": 16289}]},
-      {"name": "单利", "points": [
-        {"label": "第1年", "value": 10500}, {"label": "第3年", "value": 11500},
-        {"label": "第5年", "value": 12500}, {"label": "第10年", "value": 15000}]}
+      {"name": "Compound", "points": [
+        {"label": "Year 1", "value": 10500}, {"label": "Year 3", "value": 11576},
+        {"label": "Year 5", "value": 12763}, {"label": "Year 10", "value": 16289}]},
+      {"name": "Simple", "points": [
+        {"label": "Year 1", "value": 10500}, {"label": "Year 3", "value": 11500},
+        {"label": "Year 5", "value": 12500}, {"label": "Year 10", "value": 15000}]}
     ]
   }]}]
 }
@@ -61,17 +61,17 @@ Use for a time trend where channels or groups move differently; state the peak i
 
 ```persona-view
 {
-  "title": "近七日新增用户",
-  "fallback": "社交推荐周日达到 2,980 人峰值，自然搜索全周平稳在 1,200–1,900 人区间。",
+  "title": "New Users (Last 7 Days)",
+  "fallback": "Social referrals peaked at 2,980 users on Sunday, while organic search stayed steady between 1,200 and 1,900 all week.",
   "sections": [{"items": [{
-    "type": "chart", "kind": "line", "unit": "人",
+    "type": "chart", "kind": "line", "unit": "users",
     "series": [
-      {"name": "自然搜索", "points": [
-        {"label": "周一", "value": 1200}, {"label": "周三", "value": 1290},
-        {"label": "周五", "value": 1620}, {"label": "周日", "value": 1760}]},
-      {"name": "社交推荐", "points": [
-        {"label": "周一", "value": 640}, {"label": "周三", "value": 690},
-        {"label": "周五", "value": 1120}, {"label": "周日", "value": 2980}]}
+      {"name": "Organic search", "points": [
+        {"label": "Mon", "value": 1200}, {"label": "Wed", "value": 1290},
+        {"label": "Fri", "value": 1620}, {"label": "Sun", "value": 1760}]},
+      {"name": "Social referral", "points": [
+        {"label": "Mon", "value": 640}, {"label": "Wed", "value": 690},
+        {"label": "Fri", "value": 1120}, {"label": "Sun", "value": 2980}]}
     ]
   }]}]
 }
@@ -83,12 +83,12 @@ Use for a handful of related headline numbers; semantic tone marks direction, no
 
 ```persona-view
 {
-  "title": "本周核心指标",
-  "fallback": "新增用户 12,480（+8.2%），付费转化率 4.7%，故障 0 起。",
+  "title": "Core Metrics This Week",
+  "fallback": "12,480 new users (+8.2%), 4.7% paid conversion rate, 0 incidents.",
   "sections": [{"items": [{"type": "stat_grid", "stats": [
-    {"label": "新增用户", "value": "12,480", "detail": "环比 +8.2%", "tone": "positive"},
-    {"label": "付费转化率", "value": "4.7%", "detail": "环比 +0.3pt", "tone": "positive"},
-    {"label": "故障数", "value": "0", "detail": "本周", "tone": "positive"}
+    {"label": "New users", "value": "12,480", "detail": "WoW +8.2%", "tone": "positive"},
+    {"label": "Paid conversion", "value": "4.7%", "detail": "WoW +0.3pt", "tone": "positive"},
+    {"label": "Incidents", "value": "0", "detail": "This week", "tone": "positive"}
   ]}]}]
 }
 ```
@@ -103,11 +103,11 @@ where diagrams do not render.
 
 ```persona-view
 {
-  "title": "塔式起重机机构示意",
-  "fallback": "回转平台带动起重臂旋转，小车沿臂移动改变幅度，钢丝绳收放使吊钩升降；平衡重抵消吊载力矩。",
+  "title": "Tower Crane Mechanism",
+  "fallback": "The slewing unit rotates the jib, the trolley travels along the jib to adjust radius, the hoist cable raises or lowers the hook, and the counterweight balances the load moment.",
   "sections": [{"items": [
-    {"type": "markdown", "text": "小车沿起重臂移动，起升机构收放钢丝绳；平衡重抵消吊载力矩。"},
-    {"type": "diagram", "alt": "塔式起重机侧视：塔身、回转平台、起重臂、平衡重、小车、吊钩与吊载。",
+    {"type": "markdown", "text": "The trolley moves along the jib while the hoist winds the cable; the counterweight balances the load moment."},
+    {"type": "diagram", "alt": "Side view of a tower crane showing mast, slewing unit, jib, counterweight, trolley, hook, and load.",
      "view_box": [0, 0, 320, 170],
      "nodes": [
        {"kind": "line", "x": 10, "y": 150, "x2": 310, "y2": 150, "stroke_color": "gray", "stroke_width": 2},
@@ -121,10 +121,10 @@ where diagrams do not render.
        {"kind": "line", "x": 225, "y": 53, "x2": 225, "y2": 100, "stroke_color": "gray"},
        {"kind": "path", "d": "M221 100 H229 V106 C229 112 222 113 221 109", "stroke_color": "gray", "stroke_width": 1.5},
        {"kind": "rect", "x": 212, "y": 112, "w": 26, "h": 16, "rx": 2, "fill_color": "orange"},
-       {"kind": "text", "x": 190, "y": 34, "text": "起重臂", "text_anchor": "middle", "fill_color": "gray"},
-       {"kind": "text", "x": 95, "y": 100, "text": "塔身", "text_anchor": "middle", "fill_color": "blue"},
-       {"kind": "text", "x": 39, "y": 76, "text": "平衡重", "text_anchor": "middle", "fill_color": "red"},
-       {"kind": "text", "x": 246, "y": 108, "text": "吊钩", "fill_color": "gray"}
+       {"kind": "text", "x": 190, "y": 34, "text": "Jib", "text_anchor": "middle", "fill_color": "gray"},
+       {"kind": "text", "x": 95, "y": 100, "text": "Mast", "text_anchor": "middle", "fill_color": "blue"},
+       {"kind": "text", "x": 39, "y": 76, "text": "Counterweight", "text_anchor": "middle", "fill_color": "red"},
+       {"kind": "text", "x": 246, "y": 108, "text": "Hook", "fill_color": "gray"}
      ]}
   ]}]}
 ```
@@ -135,19 +135,19 @@ Use a diagram with converging paths when several causes feed one effect; label t
 
 ```persona-view
 {
-  "title": "交付延误因果链",
-  "fallback": "供应商延迟、产能缺口与质检返工汇合为工期压缩，最终导致交付延误。",
+  "title": "Delivery Delay Cause-Effect Chain",
+  "fallback": "Supplier delays, capacity gaps, and QA rework converge into schedule compression and cause delivery delays.",
   "sections": [{"items": [
-    {"type": "markdown", "text": "三条原因汇合到同一收敛路径；优先锁定供应商交期是切断主链的杠杆点。"},
-    {"type": "diagram", "alt": "供应商延迟、产能不足、质检返工汇合为交付延误。",
+    {"type": "markdown", "text": "Three causes converge onto one path; locking supplier lead times first is the highest-leverage intervention."},
+    {"type": "diagram", "alt": "Supplier delay, capacity gap, and QA rework converging into delivery delay.",
      "view_box": [0, 0, 360, 150],
      "nodes": [
        {"kind": "rect", "x": 10, "y": 12, "w": 100, "h": 28, "rx": 6, "stroke_tone": "caution"},
-       {"kind": "text", "x": 60, "y": 30, "text": "供应商延迟", "text_anchor": "middle"},
+       {"kind": "text", "x": 60, "y": 30, "text": "Supplier delay", "text_anchor": "middle"},
        {"kind": "rect", "x": 10, "y": 61, "w": 100, "h": 28, "rx": 6, "stroke_tone": "caution"},
-       {"kind": "text", "x": 60, "y": 79, "text": "产能不足", "text_anchor": "middle"},
+       {"kind": "text", "x": 60, "y": 79, "text": "Capacity gap", "text_anchor": "middle"},
        {"kind": "rect", "x": 10, "y": 110, "w": 100, "h": 28, "rx": 6, "stroke_tone": "caution"},
-       {"kind": "text", "x": 60, "y": 128, "text": "质检返工", "text_anchor": "middle"},
+       {"kind": "text", "x": 60, "y": 128, "text": "QA rework", "text_anchor": "middle"},
        {"kind": "line", "x": 110, "y": 26, "x2": 200, "y2": 26, "stroke_color": "gray"},
        {"kind": "line", "x": 110, "y": 75, "x2": 200, "y2": 75, "stroke_color": "gray"},
        {"kind": "line", "x": 110, "y": 124, "x2": 200, "y2": 124, "stroke_color": "gray"},
@@ -155,7 +155,7 @@ Use a diagram with converging paths when several causes feed one effect; label t
        {"kind": "line", "x": 200, "y": 75, "x2": 272, "y2": 75, "stroke_color": "red", "stroke_width": 2},
        {"kind": "path", "d": "M272 69 L282 75 L272 81 Z", "fill_color": "red"},
        {"kind": "rect", "x": 282, "y": 57, "w": 70, "h": 36, "rx": 6, "stroke_tone": "danger"},
-       {"kind": "text", "x": 317, "y": 79, "text": "交付延误", "text_anchor": "middle"}
+       {"kind": "text", "x": 317, "y": 79, "text": "Delay", "text_anchor": "middle"}
      ]}
   ]}]}
 ```
@@ -167,16 +167,16 @@ useful, a static default-scenario chart) so Feishu still emits native content.
 
 ```persona-view
 {
-  "title": "复利 What-if",
-  "fallback": "默认本金 10,000 元、年利率 5%，首年利息 500 元；Web 端拖动利率可实时重算。",
+  "title": "Compound Interest What-if",
+  "fallback": "With $10,000 principal at 5% annual rate, first-year interest is $500; drag the slider on Web to recalculate live.",
   "model": {"principal": 10000, "annual_rate": 0.05},
   "sections": [
     {"items": [
-      {"type": "control_bar", "kind": "slider", "label": "年利率", "bind": "annual_rate",
+      {"type": "control_bar", "kind": "slider", "label": "Annual rate", "bind": "annual_rate",
        "min": 0, "max": 0.15, "step": 0.005},
-      {"type": "metric", "label": "首年利息",
+      {"type": "metric", "label": "First-year interest",
        "value": {"$expr": ["fixed", ["mul", ["get", "principal"], ["get", "annual_rate"]], 2]}},
-      {"type": "markdown", "text": "飞书端不支持滑块与表达式，此处保留默认 5% 的结论。"}
+      {"type": "markdown", "text": "Feishu does not support sliders or expressions, so this keeps the default 5% summary."}
     ]}
   ]
 }

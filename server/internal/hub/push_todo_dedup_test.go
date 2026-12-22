@@ -1,3 +1,5 @@
+//go:build !hub_shard || hub_push
+
 package hub
 
 import (
@@ -10,14 +12,6 @@ import (
 
 // A to-do's pushes to the owner are keyed by the to-do and their reason (push_todo_dedup.go): repeated rounds of
 // the same decision keep the same key.
-
-// todoDecision is the assistant's decision push of to-do id, round asked, keyed by the to-do and reason.
-func todoDecision(id string, asked time.Time, reason string) assistantwire.Notification {
-	return assistantwire.Notification{ID: "ntf_" + randomHex(8), Kind: assistantwire.NotifyDecide, Subtitle: "Persona",
-		Title: "结论：修登录崩溃", Body: "🤔 要你拍板：先灰度还是直接全量", Level: assistantwire.LevelP0,
-		RelatedKey: assistantwire.TodoPushKey(id, reason),
-		Todo:       &assistantwire.NotifyTodo{ID: id, AskedAt: asked, Recommend: "先灰度 10%"}}
-}
 
 // todoNeedsUser is the assistant's needs-user push of to-do id.
 func todoNeedsUser(id string) assistantwire.Notification {

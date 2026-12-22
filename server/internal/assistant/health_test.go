@@ -57,7 +57,7 @@ func TestHealthSpaceIsolation(t *testing.T) {
 	if out, _ := spaceTool(t, s, "main-0000-0000", "conversations_list", `{"scope":"all"}`); strings.Contains(out, "sleep") || strings.Contains(out, "steps") {
 		t.Fatalf("main's scope=all leaked health: %s", out)
 	}
-	if out, isErr := spaceTool(t, s, "main-0000-0000", "conversation_read", `{"id":"sleep-000-0000"}`); !isErr {
+	if out, isErr := spaceTool(t, s, "main-0000-0000", "conversation_read", `{"id":"sleep-000-0000","include_segments":true,"segment":"1","query":"sleep"}`); !isErr || !strings.Contains(out, "no conversation") {
 		t.Fatalf("main read a health conversation: %s", out)
 	}
 	if _, isErr := spaceTool(t, s, "main-0000-0000", "conversation_send", `{"id":"steps-000-0000","text":"hi"}`); !isErr {
@@ -74,7 +74,7 @@ func TestHealthSpaceIsolation(t *testing.T) {
 	if !strings.Contains(out, "work-0000-0000") || !strings.Contains(out, "space:main") || !strings.Contains(out, "steps-000-0000") {
 		t.Fatalf("health's scope=all conversations_list: %s", out)
 	}
-	if out, isErr := spaceTool(t, s, "sleep-000-0000", "conversation_read", `{"id":"work-0000-0000"}`); isErr {
+	if out, isErr := spaceTool(t, s, "sleep-000-0000", "conversation_read", `{"id":"work-0000-0000","include_segments":true}`); isErr || !strings.Contains(out, `\"segments\":[{\"ordinal\":1`) {
 		t.Fatalf("health could not read main conversation: %s", out)
 	}
 	answerOutbound(t, s, "sleep-000-0000", "conversation_send", "同步睡眠摘要", false)

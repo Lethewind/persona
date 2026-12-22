@@ -617,3 +617,82 @@ func TestDistinctActiveAgentCount(t *testing.T) {
 		t.Fatalf("DistinctSessionCount = %d, want 2", got)
 	}
 }
+
+func TestStoppableTimerDisarmsAndDrainsWithoutRace(t *testing.T) {
+	var tm StoppableTimer
+	entered, release := make(chan struct{}), make(chan struct{})
+	firedAfterStop := make(chan struct{}, 1)
+	if !tm.Arm(time.Millisecond, func() {
+		close(entered)
+		<-release
+		if tm.Replace(time.Millisecond, func() { firedAfterStop <- struct{}{} }) {
+			t.Error("Replace armed after Stop")
+		}
+	}) {
+		t.Fatal("Arm failed before Stop")
+	}
+	<-entered
+	tm.Stop()
+	waited := make(chan struct{})
+	go func() { tm.Wait(); close(waited) }()
+	if tm.Arm(time.Millisecond, func() { firedAfterStop <- struct{}{} }) {
+		t.Fatal("Arm succeeded after Stop")
+	}
+	close(release)
+	<-waited
+	select {
+	case <-firedAfterStop:
+		t.Fatal("callback fired after Stop")
+	default:
+	}
+}
+
+// What settles a task's Agent with background commands left (#16418): stalled ones alone always; after a done
+// report in the round under way, ones that only wait, were moved from the foreground or stalled. Never a command
+// still at work, a subagent, a workflow, a Monitor, a question, or the Agent's own turn going on.
+func TestTaskAgentSettledWithLeftOverShells(t *testing.T) {
+	stalled := proto.UnixTime32Of(time.Now().Add(-5 * time.Minute))
+	moved := proto.BackgroundTask{ID: "b1", Kind: "shell", MovedFromForeground: true}
+	started := proto.BackgroundTask{ID: "b2", Kind: "shell"}
+	bg := func(state string, tasks ...proto.BackgroundTask) proto.Session {
+		return proto.Session{Status: proto.StatusDone, State: state, BackgroundWorking: state == proto.StateWorking, Background: tasks}
+	}
+	with := func(c proto.Session, f func(*proto.Session)) proto.Session { f(&c); return c }
+	for _, tc := range []struct {
+		name           string
+		c              proto.Session
+		plain, onEarly bool // settled without a done report, and with one
+	}{
+		{"nothing left", bg(proto.StateUnread), true, true},
+		{"daemon only", bg(proto.StateUnread, proto.BackgroundTask{Kind: "shell", Daemon: true}), true, true},
+		{"stalled shell, downgraded", with(bg(proto.StateUnread, started), func(c *proto.Session) { c.BackgroundStalledSince = stalled }), true, true},
+		{"stalled shell, raw row", with(bg("", started), func(c *proto.Session) { c.BackgroundStalledSince = stalled }), true, true},
+		{"a running shell", bg(proto.StateWorking, started), false, false},
+		{"a moved shell", bg(proto.StateWorking, moved), false, true},
+		{"a waiting shell", with(bg(proto.StateWorking, started), func(c *proto.Session) { c.BackgroundWaiting = true }), false, true},
+		{"a moved shell beside a running one", bg(proto.StateWorking, moved, started), false, false},
+		{"a moved shell beside a Monitor", bg(proto.StateWorking, moved, proto.BackgroundTask{ID: "m1", Kind: "monitor"}), false, false},
+		{"a stalled shell beside a subagent", with(bg(proto.StateWorking, moved, proto.BackgroundTask{ID: "a1", Kind: "agent"}),
+			func(c *proto.Session) { c.BackgroundStalledSince = stalled }), false, false},
+		{"a moved shell and a running workflow", with(bg(proto.StateWorking, moved), func(c *proto.Session) {
+			c.Workflows = []proto.Workflow{{TaskID: "w1", Running: true, Status: proto.WorkflowRunning}}
+		}), false, false},
+		{"its own turn working", with(bg(proto.StateWorking, moved), func(c *proto.Session) {
+			c.BackgroundWorking, c.BackgroundStalledSince = false, stalled
+		}), false, false},
+		{"a question waits", with(bg(proto.StateUnread, started), func(c *proto.Session) {
+			c.BackgroundStalledSince, c.PendingInteractions = stalled, 1
+		}), false, false},
+		{"needs you", with(bg(proto.StateNeedsYou, moved), func(c *proto.Session) { c.BackgroundStalledSince = stalled }), false, false},
+		{"turn going on", with(bg(proto.StateWorking, moved), func(c *proto.Session) { c.Status = proto.StatusWorking }), false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := AgentSettled(tc.c, false, time.Time{}, false); got != tc.plain {
+				t.Errorf("without a done report: settled %v, want %v", got, tc.plain)
+			}
+			if got := AgentSettled(tc.c, true, time.Time{}, false); got != tc.onEarly {
+				t.Errorf("after a done report: settled %v, want %v", got, tc.onEarly)
+			}
+		})
+	}
+}

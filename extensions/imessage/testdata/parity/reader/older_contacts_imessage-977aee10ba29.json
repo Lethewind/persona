@@ -1,0 +1,14 @@
+{
+  "method": "connector.older",
+  "params": {
+    "chat": "imessage-977aee10ba29",
+    "id": "imessage",
+    "keep": "contacts",
+    "limit": 200
+  },
+  "mac": true,
+  "error": {
+    "code": "no_chat",
+    "message": "no such conversation"
+  }
+}

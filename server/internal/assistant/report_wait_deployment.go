@@ -13,17 +13,11 @@ import (
 var reportedDeploymentHead = lazyre.New(`(?i)(?:PR\s*(?:head|头)|commit|提交|head)\s*[:=：]?\s*([0-9a-f]{8,40})\b`) // i18n-ignore: literal Agent closeout labels.
 
 // reportedDeploymentWait binds a report to the single unambiguous local-hub Persona commit it names.
-// The policy text and regexes live in parkwatch; the root keeps the persisted parkDeployment shape.
 func reportedDeploymentWait(text string) *parkDeployment {
-	commit, ok := parkwatch.DeploymentCommit(text, closeoutOwnPRWork.MatchString(text), closeoutSource.MatchString(text))
-	if !ok {
-		return nil
+	if commit, ok := parkwatch.DeploymentCommit(text, closeoutOwnPRWork.MatchString(text), closeoutSource.MatchString(text)); ok {
+		return &parkDeployment{Environment: "local_hub", Repository: "nwverse/persona", Commit: commit}
 	}
-	d := &parkDeployment{Environment: "local_hub", Repository: "nwverse/persona", Commit: commit}
-	if !d.valid() {
-		return nil
-	}
-	return d
+	return nil
 }
 
 func runtimeDeploymentWait(w *assistantwire.TaskWaitState) *parkDeployment {

@@ -14,46 +14,20 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/node/codexapptest"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
-// writeArchiveRollout writes thread's rollout in today's directory of home and returns its path.
 func writeArchiveRollout(t *testing.T, home, thread string) string {
 	t.Helper()
-	now := time.Now()
-	dir := filepath.Join(home, "sessions", now.Format("2006"), now.Format("01"), now.Format("02"))
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(dir, "rollout-"+now.Format("2006-01-02T15-04-05")+"-"+thread+".jsonl")
-	line := `{"timestamp":"2026-01-01T00:00:00Z","type":"session_meta","payload":{"id":"` + thread + `","cwd":"` + filepath.ToSlash(home) + `"}}` + "\n"
-	if err := os.WriteFile(path, []byte(line), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return path
+	return codexapptest.WriteArchiveRollout(t, home, thread)
 }
 
-// moveCodexRollout plays Codex's archive (to archived_sessions) or unarchive (back to its day directory).
 func moveCodexRollout(t *testing.T, home, thread string, archive bool) {
 	t.Helper()
-	from := rolloutPath(home, thread)
-	if from == "" || codexArchived(home, from) == archive {
-		return
-	}
-	var to string
-	if archive {
-		to = filepath.Join(home, "archived_sessions", filepath.Base(from))
-	} else {
-		now := time.Now()
-		to = filepath.Join(home, "sessions", now.Format("2006"), now.Format("01"), now.Format("02"), filepath.Base(from))
-	}
-	if err := os.MkdirAll(filepath.Dir(to), 0o700); err != nil {
-		t.Error(err)
-		return
-	}
-	if err := os.Rename(from, to); err != nil {
-		t.Error(err)
+	if from := rolloutPath(home, thread); from != "" && codexArchived(home, from) != archive {
+		codexapptest.MoveRollout(t, home, from, archive)
 	}
 }
 

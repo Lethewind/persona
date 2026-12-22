@@ -23,8 +23,11 @@ func (t CodexConfigTree) Tree(key string) CodexConfigTree {
 // SetDottedOverride applies one `-c key=value` override into the tree, parsing
 // dotted keys as TOML paths so provider names containing punctuation work.
 func SetDottedOverride(config CodexConfigTree, raw string) error {
+	if config == nil {
+		return errors.New("invalid model provider override")
+	}
 	key, value, ok := strings.Cut(raw, "=")
-	if !ok {
+	if !ok || strings.ContainsAny(key, "\r\n") {
 		return errors.New("invalid model provider override")
 	}
 	// Let TOML parse quoted dotted keys, including provider names containing punctuation.
@@ -32,27 +35,38 @@ func SetDottedOverride(config CodexConfigTree, raw string) error {
 	if err := toml.Unmarshal([]byte(key+"=0"), &path); err != nil {
 		return errors.New("invalid model provider override")
 	}
+	keys := make([]string, 0, 4)
+	for {
+		if len(path) != 1 {
+			return errors.New("invalid model provider override")
+		}
+		var name string
+		var entry any
+		for k, v := range path {
+			name, entry = k, v
+		}
+		keys = append(keys, name)
+		nested, ok := entry.(map[string]any)
+		if !ok {
+			break
+		}
+		path = nested
+	}
 	var wrapped struct {
 		Value any
 	}
 	if err := toml.Unmarshal([]byte("Value="+value), &wrapped); err != nil {
 		wrapped.Value = value // Codex accepts unquoted strings in -c values.
 	}
-	current := config
-	for {
-		for name, entry := range path {
-			if nested, ok := entry.(map[string]any); ok {
-				next, _ := current[name].(map[string]any)
-				if next == nil {
-					next = map[string]any{}
-					current[name] = next
-				}
-				current, path = next, nested
-			} else {
-				current[name] = wrapped.Value
-				return nil
-			}
-			break
+	current := map[string]any(config)
+	for _, name := range keys[:len(keys)-1] {
+		next, _ := current[name].(map[string]any)
+		if next == nil {
+			next = map[string]any{}
+			current[name] = next
 		}
+		current = next
 	}
+	current[keys[len(keys)-1]] = wrapped.Value
+	return nil
 }

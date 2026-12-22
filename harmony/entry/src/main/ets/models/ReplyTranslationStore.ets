@@ -249,6 +249,9 @@ export class ReplyTranslationStore {
   private readonly keyByRow: Map<string, string> = new Map<string, string>();
   private readonly ownersByKey: Map<string, ReplyTranslationOwner> = new Map<string, ReplyTranslationOwner>();
   private prefsSaveSeq: number = 0;
+  private prefsEpoch: number = 0;
+  private confirmedPrefs: TranslationPrefsData = { enabled: false, target: DEFAULT_TRANSLATION_TARGET, mail: true };
+  private confirmedSaveSeq: number = 0;
 
   rowKey(scope: string, rowId: string, historical: boolean = false): string {
     return JSON.stringify([scope, historical ? 'hist' : 'live', rowId]);
@@ -472,21 +475,24 @@ export class ReplyTranslationStore {
     this.entriesByKey.clear();
     this.keyByRow.clear();
     this.ownersByKey.clear();
+    this.prefsEpoch++;
     this.bump();
   }
 
   async loadLocalPrefs(local: LocalStore): Promise<void> {
+    const epoch = this.prefsEpoch;
     try {
       const savedMode = await local.get(DEVICE_REPLY_MODE_KEY);
       if (savedMode) this.replyMode = normalizeReplyTranslationMode(savedMode);
     } catch (_) {}
     try {
       const savedPrefs = await local.get(DEVICE_PREFS_KEY);
-      if (savedPrefs) {
+      if (savedPrefs && epoch === this.prefsEpoch) {
         const parsed = Wire.parse(savedPrefs);
         const maybe = parseDeviceTranslatePrefs(Wire.payload(['translate'], [parsed]));
         if (maybe) {
           this.prefs = maybe;
+          this.confirmedPrefs = maybe;
           this.prefsLoaded = true;
         }
       }
@@ -503,12 +509,15 @@ export class ReplyTranslationStore {
   }
 
   async fetchRemotePrefs(owner: ReplyTranslationOwner): Promise<TranslationPrefsData> {
+    const epoch = ++this.prefsEpoch;
     const deviceId = await owner.deviceId();
-    if (!deviceId) return this.prefs;
+    if (!deviceId || epoch !== this.prefsEpoch) return this.prefs;
     const raw = await owner.callDirect('/api/v1/devices/' + encodeURIComponent(deviceId) + '/prefs', 'GET', {}, 15000);
+    if (epoch !== this.prefsEpoch) return this.prefs;
     const parsed = parseDeviceTranslatePrefs(raw);
     if (parsed) {
       this.prefs = parsed;
+      this.confirmedPrefs = parsed;
     }
     this.prefsLoaded = true;
     this.prefsError = '';
@@ -525,19 +534,23 @@ export class ReplyTranslationStore {
       target: normalizeTranslationTarget(next.target),
       mail: !!next.mail
     };
-    const previous = this.prefs;
     this.prefs = normalized;
     this.prefsError = '';
     const seq = ++this.prefsSaveSeq;
+    this.prefsEpoch++;
     this.savingPrefs = true;
     try {
       const deviceId = await owner.deviceId();
       if (!deviceId) throw new Error('device_unavailable');
       const payload = buildTranslatePrefsPayload(normalized);
       const raw = await owner.callDirect('/api/v1/devices/' + encodeURIComponent(deviceId) + '/prefs', 'PUT', payload, 15000);
-      if (seq !== this.prefsSaveSeq) return true;
       const serverPrefs = parseDeviceTranslatePrefs(raw);
       const confirmed = serverPrefs || normalized;
+      if (seq > this.confirmedSaveSeq) {
+        this.confirmedSaveSeq = seq;
+        this.confirmedPrefs = confirmed;
+      }
+      if (seq !== this.prefsSaveSeq) return true;
       this.prefs = confirmed;
       this.prefsLoaded = true;
       await local.put(DEVICE_PREFS_KEY, JSON.stringify(confirmed)).catch(() => {});
@@ -550,8 +563,8 @@ export class ReplyTranslationStore {
           const msg = error instanceof Error ? error.message : 'failed';
           this.prefsError = msg || 'failed';
         }
-        // Revert optimistic update on remote failure if no newer change superseded it.
-        this.prefs = previous;
+        // Revert optimistic update to the last confirmed state if no newer change superseded it.
+        this.prefs = this.confirmedPrefs;
       }
       return false;
     } finally {

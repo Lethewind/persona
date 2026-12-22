@@ -78,8 +78,9 @@ func TestRoomArtifactsDeliveredOnArriveAndUpdate(t *testing.T) {
 	if len(sends) != 1 {
 		t.Fatalf("expected 1 artifact room message for v1, got %d: %+v", len(sends), sends)
 	}
-	if sends[0]["client_msg_id"] != "artifact-1-v1" {
-		t.Fatalf("client_msg_id = %v, want artifact-1-v1", sends[0]["client_msg_id"])
+	wantV1 := "artifact-" + meetingRec + "-1-v1"
+	if sends[0]["client_msg_id"] != wantV1 {
+		t.Fatalf("client_msg_id = %v, want %s", sends[0]["client_msg_id"], wantV1)
 	}
 	text1, _ := sends[0]["text"].(string)
 	if !strings.Contains(text1, "Q3 Architecture Review") || !strings.Contains(text1, "Section 1: move ingestion to streaming.") {
@@ -141,8 +142,9 @@ func TestRoomArtifactsDeliveredOnArriveAndUpdate(t *testing.T) {
 	<-waitTimer.C
 	r.look(meetingRec)
 	sends = artifactSendsOf(r)
-	if len(sends) != 2 || sends[1]["client_msg_id"] != "artifact-1-v3" {
-		t.Fatalf("expected coalesced artifact-1-v3 delivery once window elapsed, got %+v", sends)
+	wantV3 := "artifact-" + meetingRec + "-1-v3"
+	if len(sends) != 2 || sends[1]["client_msg_id"] != wantV3 {
+		t.Fatalf("expected coalesced %s delivery once window elapsed, got %+v", wantV3, sends)
 	}
 	text2, _ := sends[1]["text"].(string)
 	if !strings.Contains(text2, "Section 1c: merged edit.") {
@@ -168,8 +170,9 @@ func TestRoomArtifactsDeliveredOnArriveAndUpdate(t *testing.T) {
 	}
 	r.look(meetingRec)
 	sends = artifactSendsOf(r)
-	if len(sends) != 3 || sends[2]["client_msg_id"] != "artifact-1-v4" {
-		t.Fatalf("expected artifact-1-v4 delivery, got %+v", sends)
+	wantV4 := "artifact-" + meetingRec + "-1-v4"
+	if len(sends) != 3 || sends[2]["client_msg_id"] != wantV4 {
+		t.Fatalf("expected %s delivery, got %+v", wantV4, sends)
 	}
 	text3, _ := sends[2]["text"].(string)
 	if !strings.Contains(text3, "Section 2: cutover Friday.") {
@@ -192,11 +195,195 @@ func TestRoomArtifactsDeliveredOnArriveAndUpdate(t *testing.T) {
 	}
 	r.look(meetingRec)
 	sends = artifactSendsOf(r)
-	if len(sends) != 4 || sends[3]["client_msg_id"] != "artifact-2-v1" {
-		t.Fatalf("expected artifact-2-v1 delivery, got %+v", sends)
+	wantImg := "artifact-" + meetingRec + "-2-v1"
+	if len(sends) != 4 || sends[3]["client_msg_id"] != wantImg {
+		t.Fatalf("expected %s delivery, got %+v", wantImg, sends)
 	}
 	if imgs, _ := sends[3]["images"].([]any); len(imgs) != 1 {
 		t.Fatalf("expected 1 image attachment on chat image artifact, got %#v", sends[3]["images"])
+	}
+}
+
+// Two meetings sharing artifacts with the same number and version must use distinct client_msg_id values so
+// the hub's global send_once ledger (sent_messages keyed by client_msg_id) never suppresses the second
+// meeting's delivery and roomState.photoTries never leaks retry counts across recordings.
+func TestRoomArtifactsClientMsgIDScopedByRecording(t *testing.T) {
+	const recB = "22222222-2222-4222-8222-222222222222"
+	r := newRoomFixture(t)
+	sidA := r.roomUp(meetingRec, recordingwire.AttendanceParticipant)
+	sidB := r.roomUp(recB, recordingwire.AttendanceParticipant)
+
+	delivered := map[string]bool{}
+	failSession := map[string]bool{}
+	r.f.answerNode(DeviceSessionSendOnce, func(_ string, params json.RawMessage) (any, error) {
+		var a map[string]any
+		_ = json.Unmarshal(params, &a)
+		msgID, _ := a["client_msg_id"].(string)
+		sid, _ := a["session_id"].(string)
+		if delivered[msgID] {
+			// Mirrors hub.sendOnce -> DB.ClaimSend returning sendDelivered on duplicate client_msg_id.
+			return map[string]any{}, nil
+		}
+		if failSession[sid] {
+			return map[string]any{}, errMeetingTest
+		}
+		delivered[msgID] = true
+		r.f.sentOnce = append(r.f.sentOnce, a)
+		return map[string]any{}, nil
+	})
+
+	capPort := r.s.Capture()
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	for _, rec := range []struct {
+		id, title string
+	}{
+		{meetingRec, "Meeting A Spec"},
+		{recB, "Meeting B Spec"},
+	} {
+		if _, material, err := capPort.UpsertArtifact(ctx, rec.id, recordingwire.ArtifactUpsert{
+			ID:       "share:s1",
+			Kind:     recordingwire.ArtifactDoc,
+			Source:   recordingwire.ArtifactSourceMagicShare,
+			At:       60,
+			SharedAt: now,
+			ShareID:  "s1",
+			Title:    rec.title,
+			URL:      "https://docs.example.com/docx/" + rec.id,
+			Content:  "Content for " + rec.title,
+		}); err != nil || !material {
+			t.Fatalf("UpsertArtifact(%s): material=%v err=%v", rec.id, material, err)
+		}
+	}
+
+	r.look(meetingRec)
+	r.look(recB)
+	sends := artifactSendsOf(r)
+	if len(sends) != 2 {
+		t.Fatalf("expected both meetings to deliver artifact 1 v1, got %d sends: %+v", len(sends), sends)
+	}
+	if sends[0]["session_id"] != sidA || sends[1]["session_id"] != sidB {
+		t.Fatalf("sessions = [%v, %v], want [%s, %s]", sends[0]["session_id"], sends[1]["session_id"], sidA, sidB)
+	}
+	if sends[0]["client_msg_id"] == sends[1]["client_msg_id"] {
+		t.Fatalf("meetings collided on client_msg_id %v", sends[0]["client_msg_id"])
+	}
+
+	// Exhaust retry budget for artifact 2 v1 on meeting A, then verify meeting B's artifact 2 v1 has
+	// independent retry tracking and its success does not clear meeting A's exhausted count.
+	for _, rec := range []string{meetingRec, recB} {
+		if _, material, err := capPort.UpsertArtifact(ctx, rec, recordingwire.ArtifactUpsert{
+			ID:       "share:s2",
+			Kind:     recordingwire.ArtifactDoc,
+			Source:   recordingwire.ArtifactSourceMagicShare,
+			At:       120,
+			SharedAt: now.Add(time.Minute),
+			ShareID:  "s2",
+			Title:    "Second Doc",
+			URL:      "https://docs.example.com/docx/second-" + rec,
+			Content:  "Second content",
+		}); err != nil || !material {
+			t.Fatalf("UpsertArtifact(s2, %s): material=%v err=%v", rec, material, err)
+		}
+	}
+	failSession[sidA] = true
+	for range photoSendTries {
+		r.look(meetingRec)
+	}
+	msgA2 := "artifact-" + meetingRec + "-2-v1"
+	msgB2 := "artifact-" + recB + "-2-v1"
+	if got := r.s.room.photoTriesOf(msgA2); got != photoSendTries {
+		t.Fatalf("meeting A tries(%s) = %d, want %d", msgA2, got, photoSendTries)
+	}
+	if got := r.s.room.photoTriesOf(msgB2); got != 0 {
+		t.Fatalf("meeting B inherited meeting A's tries(%s) = %d, want 0", msgB2, got)
+	}
+	r.look(recB)
+	if got := r.s.room.photoTriesOf(msgA2); got != photoSendTries {
+		t.Fatalf("meeting B delivery cleared meeting A tries(%s) = %d, want %d", msgA2, got, photoSendTries)
+	}
+}
+
+// Recording UUIDs are case-insensitive; roomArtifacts must canonicalize the recording ID in
+// client_msg_id so kicks with uppercase and lowercase UUIDs share send_once deduplication and
+// retry counters.
+func TestRoomArtifactsClientMsgIDCanonicalizesRecordingID(t *testing.T) {
+	const recHex = "abcdef12-3456-4789-abcd-ef0123456789"
+	r := newRoomFixture(t)
+	sid := r.roomUp(recHex, recordingwire.AttendanceParticipant)
+
+	var seenIDs []string
+	fail := false
+	r.f.answerNode(DeviceSessionSendOnce, func(_ string, params json.RawMessage) (any, error) {
+		var a map[string]any
+		_ = json.Unmarshal(params, &a)
+		msgID, _ := a["client_msg_id"].(string)
+		if strings.HasPrefix(msgID, "artifact-") {
+			seenIDs = append(seenIDs, msgID)
+		}
+		if fail && a["session_id"] == sid {
+			return map[string]any{}, errMeetingTest
+		}
+		r.f.sentOnce = append(r.f.sentOnce, a)
+		return map[string]any{}, nil
+	})
+
+	capPort := r.s.Capture()
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	if _, material, err := capPort.UpsertArtifact(ctx, recHex, recordingwire.ArtifactUpsert{
+		ID:       "share:s1",
+		Kind:     recordingwire.ArtifactDoc,
+		Source:   recordingwire.ArtifactSourceMagicShare,
+		At:       60,
+		SharedAt: now,
+		ShareID:  "s1",
+		Title:    "Case Test Doc",
+		URL:      "https://docs.example.com/docx/case-test",
+		Content:  "Initial content",
+	}); err != nil || !material {
+		t.Fatalf("UpsertArtifact(1): material=%v err=%v", material, err)
+	}
+
+	// Kicking with uppercase UUID must emit the canonical lowercase client_msg_id.
+	r.look(strings.ToUpper(recHex))
+	wantV1 := "artifact-" + recHex + "-1-v1"
+	sends := artifactSendsOf(r)
+	if len(sends) != 1 || sends[0]["client_msg_id"] != wantV1 {
+		t.Fatalf("uppercase look sends = %+v, want single send with client_msg_id %s", sends, wantV1)
+	}
+
+	// Alternating uppercase and lowercase kicks on retries must share the same canonical key.
+	if _, material, err := capPort.UpsertArtifact(ctx, recHex, recordingwire.ArtifactUpsert{
+		ID:       "share:s2",
+		Kind:     recordingwire.ArtifactDoc,
+		Source:   recordingwire.ArtifactSourceMagicShare,
+		At:       120,
+		SharedAt: now.Add(time.Minute),
+		ShareID:  "s2",
+		Title:    "Retry Doc",
+		URL:      "https://docs.example.com/docx/retry-test",
+		Content:  "Retry content",
+	}); err != nil || !material {
+		t.Fatalf("UpsertArtifact(2): material=%v err=%v", material, err)
+	}
+	seenIDs = nil
+	fail = true
+	r.look(strings.ToUpper(recHex))
+	r.look(recHex)
+	wantV2 := "artifact-" + recHex + "-2-v1"
+	if !slices.Equal(seenIDs, []string{wantV2, wantV2}) {
+		t.Fatalf("retry client_msg_ids = %v, want [%s %s]", seenIDs, wantV2, wantV2)
+	}
+	if got := r.s.room.photoTriesOf(wantV2); got != 2 {
+		t.Fatalf("photoTriesOf(%s) = %d, want 2", wantV2, got)
+	}
+	fail = false
+	r.look(strings.ToUpper(recHex))
+	if got := r.s.room.photoTriesOf(wantV2); got != 0 {
+		t.Fatalf("photoTriesOf(%s) after delivery = %d, want 0", wantV2, got)
 	}
 }
 

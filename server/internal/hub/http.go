@@ -694,14 +694,11 @@ func (h *Hub) sessionItems(w http.ResponseWriter, r *http.Request, m *Machine) {
 	}
 	userInputs := q.Get("user_inputs") == "1"
 	metaOnly := q.Get("meta_only") == "1"
-	highlights := q.Get("highlights") == "1"
-	if userInputs {
-		params["user_inputs"] = true // the index carries positions and bounded excerpts
-		if metaOnly {
-			params["meta_only"] = true
-		}
-		if highlights {
-			params["highlights"] = true
+	if userInputs { // the index carries positions and bounded excerpts
+		for _, key := range [...]string{"user_inputs", "meta_only", "highlights"} {
+			if q.Get(key) == "1" {
+				params[key] = true
+			}
 		}
 	}
 	// An omitted or empty paging parameter differs from sequence zero on older runtimes.
@@ -716,10 +713,13 @@ func (h *Hub) sessionItems(w http.ResponseWriter, r *http.Request, m *Machine) {
 	if q.Has("after_seq") { // what came after the app's newest item (background sync); has_more is meaningless here
 		params["after_seq"] = atoi(q.Get("after_seq"))
 	}
-	for _, key := range [...]string{"lazy_images", "fold_work", "fold_background"} {
+	for _, key := range [...]string{"lazy_images", "fold_work", "fold_background", "timeline_meta"} {
 		if q.Get(key) == "1" {
 			params[key] = true
 		}
+	}
+	if classes := q.Get("fold_classes"); classes != "" {
+		params["fold_classes"] = classes
 	}
 	if q.Has("through_seq") { // opening a fold: its lines, from_seq through through_seq
 		params["from_seq"], params["through_seq"] = atoi(q.Get("from_seq")), atoi(q.Get("through_seq"))
@@ -1226,7 +1226,7 @@ func (h *Hub) startSessionWith(w http.ResponseWriter, r *http.Request, p session
 	requirePoolLauncher := false
 	var poolOwner string
 	var poolReservation assistantwire.ExecutionPoolReservationID
-	defer func() { h.releaseExecutionPoolSlot(poolOwner, poolReservation) }()
+	defer func() { h.releaseExecutionPoolSlot(poolOwner, poolReservation, "", "") }()
 	// Resolve an optional Execution Pool before machine lookup so callers can omit machine_id and let Core route.
 	if poolName := strings.TrimSpace(p.Pool); poolName != "" && p.ResumeSessionID == "" {
 		explicitMachine := strings.TrimSpace(p.MachineID)
@@ -1431,7 +1431,8 @@ func (h *Hub) startSessionWith(w http.ResponseWriter, r *http.Request, p session
 	if requirePoolLauncher {
 		params["require_launcher"] = true
 	}
-	note, results, err := h.agentStartParams(ctx, owner, m, p, params, name)
+	start := assistantwire.StartKey(randomHex(8)) // this start, to its manager: from its params to its end and to-do link
+	note, results, err := h.agentStartParams(ctx, owner, m, p, params, name, start)
 	delete(params, "tier")
 	delete(params, "capability")
 	cancel()
@@ -1529,7 +1530,7 @@ func (h *Hub) startSessionWith(w http.ResponseWriter, r *http.Request, p session
 	}
 	err = m.call(ctx, method, params, &res)
 	model, _ := params["model"].(string)
-	report := assistantwire.StartEnded{MachineID: m.cfg.ID, SessionID: p.ResumeSessionID, Launcher: resolvedLauncher, OK: err == nil}
+	report := assistantwire.StartEnded{MachineID: m.cfg.ID, SessionID: p.ResumeSessionID, Launcher: resolvedLauncher, OK: err == nil, Start: start}
 	if results != nil {
 		report.Result = &assistantwire.AgentStartResult{
 			ID: assistantwire.AgentStartResultID(randomHex(16)), SessionID: wireids.SessionID(res.Session.SessionID),
@@ -1651,7 +1652,7 @@ func (h *Hub) startSessionWith(w http.ResponseWriter, r *http.Request, p session
 		// The manager links it (a session without a title is named from its prompt) and says the todo's title.
 		linked, err := h.asst().TodoLink(ctx, assistantwire.TodoLinkParams{TodoID: p.TodoID, MachineID: m.cfg.ID,
 			SessionID: res.Session.SessionID, Title: res.Session.Title, Cwd: res.Session.Cwd, Agent: res.Session.Agent, Prompt: nameFrom,
-			Started: p.ResumeSessionID == ""}) // a new session has no turn before its link (#34163)
+			Started: p.ResumeSessionID == "", Start: start}) // a new session has no turn before its link (#34163)
 		if err != nil {
 			h.logf("startSession: link todo %s for %s/%s failed: %v", p.TodoID, m.cfg.ID, res.Session.SessionID, err)
 		} else {
@@ -1678,7 +1679,7 @@ func (h *Hub) startSessionWith(w http.ResponseWriter, r *http.Request, p session
 		if async && res.Session.SessionID != "" && res.Session.Starting && (!listed || namingSession.Starting) {
 			go h.releasePoolSlotOnceSettled(poolOwner, m.cfg.ID, res.Session.SessionID, poolReservation)
 		} else {
-			h.releaseExecutionPoolSlot(poolOwner, poolReservation)
+			h.releaseExecutionPoolSlot(poolOwner, poolReservation, m.cfg.ID, res.Session.SessionID)
 		}
 		poolReservation = ""
 	}

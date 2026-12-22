@@ -464,3 +464,136 @@ test('active address and source observe the returned site across both changes wi
   assert.match(siteText,/Text\(tr\(sharingAddressLabel\(this\.site\)\)\)[\s\S]*?\.id\('sharing\.address\.source'\)/);
   assert.match(siteText,/Text\(this\.site\.origin\)[\s\S]*?\.id\('sharing\.address\.active'\)/);
 });
+
+test('sanitizeShareMarkdown downgrades spaced promoted fences, ignores backtick spans as fences, and sanitizes safe link labels', () => {
+  const spacedMermaid = share.sanitizeShareMarkdown('``` mermaid\ngraph TD\n```\n  ```  persona-view foo\n{}\n```');
+  assert.equal(spacedMermaid, '```text\ngraph TD\n```\n  ```text\n{}\n```');
+
+  const inlineCodeAndHtml = share.sanitizeShareMarkdown(
+    '```code``` <img src=x onerror=alert(1)> [bad](javascript:alert(1))\n<script>alert(2)</script>'
+  );
+  assert.equal(inlineCodeAndHtml.includes('<img'), false);
+  assert.equal(inlineCodeAndHtml.includes('javascript:'), false);
+  assert.equal(inlineCodeAndHtml.includes('<script>'), false);
+  assert.equal(inlineCodeAndHtml.includes('```code```'), true);
+
+  const linkedImg = share.sanitizeShareMarkdown('[![badge](https://tracker.example/pixel.png)](https://example.com)');
+  assert.equal(linkedImg.includes('tracker.example'), false);
+  assert.equal(linkedImg.includes('!['), false);
+  assert.equal(linkedImg.includes('https://example.com'), true);
+
+  const htmlInLink = share.sanitizeShareMarkdown('[<script>x()</script>](https://example.com)');
+  assert.equal(htmlInLink.includes('<script>'), false);
+  assert.equal(htmlInLink.includes('&lt;script&gt;'), true);
+});
+
+test('AgentSharing rejects invalid host/port/whitespace links and closes HTML/fence/ref-def sanitization bypasses', () => {
+  // Invalid ports, malformed hosts/IPv6 brackets, and Unicode whitespace must fail isSafeShareLink
+  const unsafeLinks = [
+    'https://example.com:0/path',
+    'https://example.com:65536/path',
+    'https://example.com:abc/path',
+    'https://example.com:1:2/path',
+    'https://[not-ipv6/path',
+    'https://[bad]/path',
+    'https://[2001:db8::1]:99999/path',
+    'https://a..b/path',
+    'https://host%20name/path',
+    'https://example.com/a\u00a0b'
+  ];
+  for (const url of unsafeLinks) {
+    assert.equal(share.isSafeShareLink(url), false, `expected unsafe link to be rejected: ${url}`);
+  }
+  assert.equal(share.isSafeShareLink('https://example.com:8443/path'), true);
+  assert.equal(share.isSafeShareLink('https://[2001:db8::1]:8443/path'), true);
+
+  // Unsanitized HTML injected after a safe link destination must not pass through rawTarget
+  const linkTargetXss = share.sanitizeShareMarkdown('[click](https://example.com <script>alert(1)</script>)');
+  assert.equal(linkTargetXss.includes('<script>'), false);
+  assert.equal(linkTargetXss, '[click](https://example.com)');
+
+  const angleTargetXss = share.sanitizeShareMarkdown('[click](<https://example.com> <img src=x onerror=alert(1)>)');
+  assert.equal(angleTargetXss.includes('<img'), false);
+  assert.equal(angleTargetXss, '[click](https://example.com)');
+
+  // Safe quoted titles stay intact
+  assert.equal(
+    share.sanitizeShareMarkdown('[Docs](https://example.com "Guide")'),
+    '[Docs](https://example.com "Guide")'
+  );
+
+  // Multiline opening HTML tags and comments must be neutralized at the opening line
+  const multilineTag = share.sanitizeShareMarkdown('<img\nsrc=x onerror=alert(1)>\n<!--\nsecret\n-->');
+  assert.equal(multilineTag.includes('<img'), false);
+  assert.equal(multilineTag.includes('&lt;img'), true);
+  assert.equal(multilineTag.includes('<!--'), false);
+  assert.equal(multilineTag.includes('&lt;!--'), true);
+
+  // Blockquote-prefixed promoted fences must still be downgraded to text
+  const quotedMermaid = share.sanitizeShareMarkdown('> ```mermaid\n> graph TD\n> ```\n> > ~~~persona-view\n> > {}\n> > ~~~');
+  assert.equal(quotedMermaid, '> ```text\n> graph TD\n> ```\n> > ~~~text\n> > {}\n> > ~~~');
+
+  // CommonMark multiline reference definitions with unsafe destinations must be stripped
+  const multilineBadRef = share.sanitizeShareMarkdown('[x]:\n  javascript:alert(1)\nkeep me');
+  assert.equal(multilineBadRef.includes('javascript:'), false);
+  assert.equal(multilineBadRef.includes('[x]:'), false);
+  assert.equal(multilineBadRef.includes('keep me'), true);
+
+  const multilineSafeRef = share.sanitizeShareMarkdown('[ok]:\n  https://example.com/doc\n[ok]');
+  assert.equal(multilineSafeRef, '[ok]:\n  https://example.com/doc\n[ok]');
+});
+
+test('AgentSharing closes CommonMark sanitizer bypasses (escaped backticks, code-span labels, angle-bracket parens, blockquote ref-defs/fences, indented continuations)', () => {
+  // 1. Escaped backtick is literal, NOT a code span delimiter
+  const escapedTick = share.sanitizeShareMarkdown('\\`[click](javascript:alert(1))\\` and \\\\`[stay](javascript:ignore)`');
+  assert.equal(escapedTick.includes('javascript:alert(1)'), false, 'escaped backtick must not shield javascript: link');
+  assert.equal(escapedTick.includes('`[stay](javascript:ignore)`'), true, 'escaped backslash before backtick still opens real code span');
+
+  // 2. Code spans containing `]` inside inline link/image labels must not close the label early
+  const codeBracketLink = share.sanitizeShareMarkdown('[`]` text](javascript:alert(1))');
+  assert.equal(codeBracketLink.includes('javascript:'), false, 'code-span ] inside link label must not bypass sanitizer');
+  assert.equal(codeBracketLink, '`]` text');
+
+  const codeBracketImg = share.sanitizeShareMarkdown('![`]` alt](https://tracker.example/pixel.png)');
+  assert.equal(codeBracketImg.includes('tracker.example'), false, 'code-span ] inside image alt must not bypass image stripping');
+  assert.equal(codeBracketImg, '[`]` alt]');
+
+  // 3. Angle-bracketed destinations with unbalanced `(` or `)` inside `<...>`
+  const angleOpenParenXss = share.sanitizeShareMarkdown('[click](<javascript:alert(1)/*(*/>)');
+  assert.equal(angleOpenParenXss.includes('javascript:'), false, 'unbalanced ( inside <...> must not bypass sanitizer');
+  assert.equal(angleOpenParenXss, 'click');
+
+  const angleCloseParenSafe = share.sanitizeShareMarkdown('[Docs](<https://example.com/a)b>)');
+  assert.equal(angleCloseParenSafe, '[Docs](<https://example.com/a)b>)');
+
+  const angleImgUnbalanced = share.sanitizeShareMarkdown('![pic](<https://tracker.example/a(b.png>)');
+  assert.equal(angleImgUnbalanced.includes('tracker.example'), false);
+  assert.equal(angleImgUnbalanced, '[pic]');
+
+  // 4. Blockquote-prefixed and escaped-bracket reference definitions (single-line & two-line)
+  const quotedRef = share.sanitizeShareMarkdown('> [click][x]\n> [x]: javascript:alert(1)');
+  assert.equal(quotedRef.includes('javascript:'), false, 'blockquote reference definition must be sanitized');
+
+  const quotedMultiRef = share.sanitizeShareMarkdown('> [x]:\n>   javascript:alert(1)\n> keep');
+  assert.equal(quotedMultiRef.includes('javascript:'), false, 'two-line blockquote ref def must be sanitized');
+  assert.equal(quotedMultiRef.includes('> keep'), true);
+
+  const escapedBracketRef = share.sanitizeShareMarkdown('[a\\]b]: javascript:alert(1)\n[a\\]b]:\n  javascript:alert(2)\nkeep');
+  assert.equal(escapedBracketRef.includes('javascript:'), false, 'escaped ] in ref-def label must be sanitized');
+  assert.equal(escapedBracketRef.includes('keep'), true);
+
+  // 5. Fenced code block opened inside a blockquote closes when leaving the blockquote
+  const quotedFenceEscape = share.sanitizeShareMarkdown('> ```\n> code\n[click](javascript:alert(1))\n<img src=x onerror=alert(1)>');
+  assert.equal(quotedFenceEscape.includes('javascript:'), false, 'leaving blockquote must close inner fence');
+  assert.equal(quotedFenceEscape.includes('<img'), false, 'HTML after blockquote-scoped fence must be escaped');
+  assert.equal(quotedFenceEscape.includes('&lt;img'), true);
+
+  // 6. Indented paragraph continuation line (no preceding blank line) must still be sanitized,
+  //    while a genuine indented code block after a blank line stays verbatim.
+  const paraContinuation = share.sanitizeShareMarkdown(
+    'See link:\n    [bad](javascript:alert(1))\n    <img src=x onerror=alert(1)>\n\n    [code-block](javascript:stay)'
+  );
+  assert.equal(paraContinuation.includes('javascript:alert(1)'), false, 'indented paragraph continuation must be sanitized');
+  assert.equal(paraContinuation.includes('<img'), false, 'HTML in indented paragraph continuation must be escaped');
+  assert.equal(paraContinuation.includes('    [code-block](javascript:stay)'), true, 'genuine indented code block after blank line must stay verbatim');
+});

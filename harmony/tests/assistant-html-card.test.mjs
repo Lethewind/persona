@@ -96,7 +96,8 @@ const {
   encodeHtmlUtf8Base64,
   isAllowedSandboxSubresourceUrl,
   isSandboxInitialLoadUrl,
-  parseHTMLCardBridgeMessage
+  parseHTMLCardBridgeMessage,
+  resolveHTMLCardThemeTokens
 } = await import('../entry/src/main/ets/core/AssistantHTMLCard.ts');
 
 const { AssistantViewModel, assistantViewOpenTarget } = await import('../entry/src/main/ets/models/AssistantView.ets');
@@ -430,4 +431,69 @@ test('DemoRepository wires HTML view blocks, /html-actions, and security boundar
   assert.equal(isSandboxInitialLoadUrl('data:text/html;charset=utf-8;base64,PGI+'), true);
   assert.equal(isSandboxInitialLoadUrl('https://example.com'), false);
   assert.equal(isSandboxInitialLoadUrl('javascript:alert(1)'), false);
+});
+
+test('AssistantHTMLCard handles restart during in-flight send, unpaired surrogates, CSS url() overrides, and open URL control chars', () => {
+  // 1. restart() must clear in-flight sending lock and prevent stale complete() from unlocking a newer action
+  const state = new HTMLCardActionState();
+  const req1 = { kind: 'open', text: '', url: 'https://example.com/1' };
+  const req2 = { kind: 'open', text: '', url: 'https://example.com/2' };
+  const reply1 = { kind: 'reply', text: 'Ship', url: '' };
+  assert.equal(state.receive(req1, false), true);
+  assert.equal(state.approve(req1, false), true);
+  assert.equal(state.sending, true);
+
+  // User taps Stop -> Run while req1 is still pending on network
+  state.restart();
+  assert.equal(state.sending, false, 'restart() must clear stale in-flight sending lock');
+  assert.equal(state.receive(req2, false), true, 'restarted card must accept new requests');
+  assert.equal(state.approve(req2, false), true);
+  assert.equal(state.sending, true);
+
+  // Late failure of pre-restart req1 must NOT unlock req2's active sending guard
+  state.complete(req1, false);
+  assert.equal(state.sending, true, 'stale complete(req1) must not clear sending for newer req2');
+  state.complete(req2, true);
+  assert.equal(state.sending, false);
+
+  // Late success of an earlier reply after restart still locks consumed=true
+  assert.equal(state.receive(reply1, false), true);
+  assert.equal(state.approve(reply1, false), true);
+  state.restart();
+  state.complete(reply1, true);
+  assert.equal(state.consumed, true);
+
+  // 2. encodeHtmlUtf8Base64 must encode trailing high surrogates and lone low surrogates as U+FFFD
+  for (const sample of ['ok\uD83D', 'a\uDC00b', '\uDC00\uD800']) {
+    const expectedB64 = Buffer.from(new TextEncoder().encode(sample)).toString('base64');
+    assert.equal(encodeHtmlUtf8Base64(sample), expectedB64, `surrogate base64 mismatch for ${JSON.stringify(sample)}`);
+  }
+
+  // 3. resolveHTMLCardThemeTokens must reject CSS url() and expression() in theme overrides
+  const tokens = resolveHTMLCardThemeTokens(false, {
+    stylePage: 'url(//evil.example/leak)',
+    styleCard: 'expression(alert(1))'
+  });
+  assert.equal(tokens.page.toLowerCase().includes('url('), false, 'stylePage must reject url(...)');
+  assert.equal(tokens.surface.toLowerCase().includes('expression('), false, 'styleCard must reject expression(...)');
+
+  // 4. parseHTMLCardBridgeMessage must reject open URLs with control characters or whitespace
+  const nonce = 'nonce-ctrl';
+  const permissive = () => true;
+  assert.equal(
+    parseHTMLCardBridgeMessage(JSON.stringify({ instance: nonce, kind: 'open', url: 'https://example.com/a\nX-Inject: 1' }), nonce, true, permissive),
+    undefined
+  );
+  assert.equal(
+    parseHTMLCardBridgeMessage(JSON.stringify({ instance: nonce, kind: 'open', url: 'https://example.com/a\u0000' }), nonce, true, permissive),
+    undefined
+  );
+  assert.equal(
+    parseHTMLCardBridgeMessage(JSON.stringify({ instance: nonce, kind: 'open', url: 'https://example.com/a b' }), nonce, true, permissive),
+    undefined
+  );
+  assert.deepEqual(
+    parseHTMLCardBridgeMessage(JSON.stringify({ instance: nonce, kind: 'open', url: '  https://example.com/ok  ' }), nonce, true, permissive),
+    { kind: 'open', text: '', url: 'https://example.com/ok' }
+  );
 });

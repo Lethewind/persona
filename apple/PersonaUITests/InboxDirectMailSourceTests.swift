@@ -63,8 +63,14 @@ final class InboxDirectMailSourceTests: XCTestCase {
         open.tap()
         XCTAssertTrue(mailBodyElement().waitForExistence(timeout: 20),
                       "the extension's one open action did not load the native mail body:\n\(app.debugDescription)")
+        sleep(2) // Opening the native mail reader peeks without silently marking IMAP seen.
+        XCTAssertEqual(try mailSeenReports().count, baseline,
+                       "opening the native mail reader silently reported UID \(Self.uid) seen")
+        let markRead = element("mail.markRead")
+        requireHittable(markRead, "explicit Mark as Read control on unread mail")
+        markRead.tap()
         XCTAssertGreaterThan(try waitForSeenReports(after: baseline).count, baseline,
-                             "the direct-opened native mail reader did not report UID \(Self.uid) seen")
+                             "explicit Mark as Read did not report UID \(Self.uid) seen")
         let back = element("inbox-plugin-item-back")
         requireHittable(back, "the native source's Back-to-extension control")
         shot("after-one-action")

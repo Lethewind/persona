@@ -190,6 +190,27 @@ export function layoutMatchesSource(
   return rebuilt === text;
 }
 
+function sameTranslationLayout(
+  a: readonly ReplyTranslationBlock[] | null,
+  aSuffix: string,
+  b: readonly ReplyTranslationBlock[],
+  bSuffix: string
+): boolean {
+  if (!a || a.length !== b.length || aSuffix !== bSuffix) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (
+      a[i].id !== b[i].id ||
+      a[i].kind !== b[i].kind ||
+      a[i].prefix !== b[i].prefix ||
+      a[i].source !== b[i].source ||
+      (a[i].cont || '') !== (b[i].cont || '')
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export function inPlaceBlockText(block: ReplyTranslationBlock, translated: string): string {
   if (!block.cont) return translated;
   return translated.replace(/\n/g, '\n' + block.cont);
@@ -208,11 +229,15 @@ export function bilingualSlottedMarkdown(
   for (let i = 0; i < blocks.length; i++) {
     const b = blocks[i];
     const trimmedSource = b.source.trim();
-    if (trimmedSource.startsWith('```') || trimmedSource.startsWith('~~~')) {
+    if (b.kind === 'code' || trimmedSource.startsWith('```') || trimmedSource.startsWith('~~~')) {
       out += b.prefix + b.source;
       continue;
     }
-    out += b.prefix + b.source + ' ' + TRANSLATION_SLOT_OPEN + b.id + TRANSLATION_SLOT_CLOSE;
+    let cut = b.source.length;
+    while (cut > 0 && (b.source[cut - 1] === '\n' || b.source[cut - 1] === '\r')) {
+      cut--;
+    }
+    out += b.prefix + b.source.slice(0, cut) + ' ' + TRANSLATION_SLOT_OPEN + b.id + TRANSLATION_SLOT_CLOSE + b.source.slice(cut);
   }
   return out + suffix;
 }
@@ -617,6 +642,10 @@ export class ReplyTranslationController {
   }
 
   private startRun(busyRetried: boolean): void {
+    if (this.detachTimer !== -1) {
+      clearTimeout(this.detachTimer);
+      this.detachTimer = -1;
+    }
     if (this.activeRun) {
       this.activeRun.cancelled = true;
       if (this.activeRun.id) {
@@ -686,8 +715,11 @@ export class ReplyTranslationController {
         }
         try {
           answer = await this.transport.poll(run.id, cursor);
+          if (!this.isLive(run)) return;
           pollFailures = 0;
-          this.goneRestarts = 0;
+          if (answer.events && answer.events.length > 0) {
+            this.goneRestarts = 0;
+          }
         } catch (err) {
           if (!this.isLive(run)) return;
           const code = readFailureCode(err as Object);
@@ -742,8 +774,37 @@ export class ReplyTranslationController {
     for (let i = 0; i < events.length; i++) {
       const ev = events[i];
       if (ev.type === 'start') {
-        this.blocks = ev.blocks ? ev.blocks.slice() : [];
-        this.suffix = ev.suffix || '';
+        const nextBlocks = ev.blocks ? ev.blocks.slice() : [];
+        const nextSuffix = ev.suffix || '';
+        if (!sameTranslationLayout(this.blocks, this.suffix, nextBlocks, nextSuffix)) {
+          const prevById = new Map<string, ReplyTranslationBlock>();
+          if (this.blocks) {
+            for (let j = 0; j < this.blocks.length; j++) {
+              prevById.set(this.blocks[j].id, this.blocks[j]);
+            }
+          }
+          const nextById = new Map<string, ReplyTranslationBlock>();
+          for (let j = 0; j < nextBlocks.length; j++) {
+            nextById.set(nextBlocks[j].id, nextBlocks[j]);
+          }
+          for (const id of Array.from(this.slots.keys())) {
+            const nextBlock = nextById.get(id);
+            const prevBlock = prevById.get(id);
+            const blockChanged =
+              !nextBlock ||
+              (prevBlock !== undefined && (
+                prevBlock.kind !== nextBlock.kind ||
+                prevBlock.prefix !== nextBlock.prefix ||
+                prevBlock.source !== nextBlock.source ||
+                (prevBlock.cont || '') !== (nextBlock.cont || '')
+              ));
+            if (blockChanged) {
+              this.slots.delete(id);
+            }
+          }
+        }
+        this.blocks = nextBlocks;
+        this.suffix = nextSuffix;
         this.phase = 'streaming';
       } else if (ev.type === 'delta') {
         if (ev.id) {
@@ -769,6 +830,7 @@ export class ReplyTranslationController {
         this.notice = ev.error || ev.code || '';
       } else if (ev.type === 'done' || ev.type === 'error') {
         terminal = ev;
+        break;
       }
     }
     if (events.length > 0) {
@@ -790,10 +852,12 @@ export class ReplyTranslationController {
   }
 
   private async failRun(run: ActiveRun, ev: ReplyTranslationEvent): Promise<void> {
+    if (!this.isLive(run)) return;
     if (ev.code === 'cancelled') {
       if (this.activeRun === run) {
         this.activeRun = undefined;
       }
+      this.dropPartial();
       if (this.running) {
         this.phase = 'stopped';
       }

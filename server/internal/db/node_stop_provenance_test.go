@@ -164,3 +164,24 @@ func TestNodeSessionRanAtSurvivesTheHub(t *testing.T) {
 		t.Fatalf("ran_at does not cross state.put / state.load: %s -> %+v (%v)", raw, back, err)
 	}
 }
+
+func TestNodeSessionReclaimedPaneSurvivesReload(t *testing.T) {
+	d, ctx := open(t), context.Background()
+	for _, s := range []NodeSession{
+		{Launcher: "claude", Pane: "w1:p1"},
+		{Launcher: "claude", ReclaimedHerdr: true},
+		{Launcher: "claude", Pane: "w1:p2", ReclaimedHerdr: true},
+	} {
+		if err := d.PutNodeSession(ctx, "machine", "session", s); err != nil {
+			t.Fatal(err)
+		}
+		rows, err := d.NodeSessions(ctx, "machine")
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := rows["session"]
+		if got.Pane != s.Pane || got.ReclaimedHerdr != (s.Pane == "" && s.ReclaimedHerdr) || got.StopCause != s.StopCause {
+			t.Fatalf("binding %q after reload: pane %q, reclaimed %t", s.Pane, got.Pane, got.ReclaimedHerdr)
+		}
+	}
+}

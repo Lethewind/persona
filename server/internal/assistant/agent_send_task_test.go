@@ -420,10 +420,13 @@ func TestAgentSendEmptyTaskIsAReply(t *testing.T) {
 			ctx := t.Context()
 			ro := boxAgent("ro000001")
 			ro.SourceKind, ro.Capabilities, ro.ReadOnlyReason = "codex_history", &proto.SessionCapabilities{Read: true}, "read only"
+			unbound := boxAgent("unbound1")
+			unbound.SourceKind, unbound.Status, unbound.State = proto.SourceClaudeTerminal, proto.StatusWorking, proto.StateWorking
+			unbound.Capabilities, unbound.ReadOnlyReason = &proto.SessionCapabilities{Read: true}, "Unconfirmed terminal pane"
 			offline := boxAgent("peeroff1")
 			offline.Status, offline.State = proto.StatusOffline, ""
 			f.setSessions("box", boxAgent("free0001"), boxAgent("peer0001"), boxAgent("user0001"), boxAgent("mine0001"),
-				boxAgent("manual01"), boxAgent("done0001"), offline, ro)
+				boxAgent("manual01"), boxAgent("done0001"), offline, ro, unbound)
 			onBoxTask(t, s, "peer0001", "conv2", false, "peer criteria") // another (older) conversation's supervised task
 			onBoxTask(t, s, "peeroff1", "conv2", false, "peer criteria") // the same, its agent not running
 			onBoxTask(t, s, "user0001", "", false)                       // the user's own todo
@@ -444,21 +447,18 @@ func TestAgentSendEmptyTaskIsAReply(t *testing.T) {
 			} {
 				n := len(sentToAgent(f))
 				res, err := s.runTool(ctx, "server", c.self, "agent_send", sendArgs(c.sid, "A reply", task))
-				if err != nil || res != c.receipt {
-					t.Fatalf("%s to %s: %q %v", c.self, c.sid, res, err)
-				}
-				if sent := sentToAgent(f); len(sent) != n+1 || sent[n] != c.sent {
-					t.Fatalf("%s to %s: sent %q", c.self, c.sid, sent[n:])
+				if sent := sentToAgent(f); err != nil || res != c.receipt || len(sent) != n+1 || sent[n] != c.sent {
+					t.Fatalf("%s to %s: %q %v, sent %q", c.self, c.sid, res, err, sent)
 				}
 			}
 			n := len(sentToAgent(f))
-			if _, err := s.runTool(ctx, "server", "conv1", "agent_send", sendArgs("peeroff1", "A reply", task)); err == nil {
-				t.Fatal("an empty task silently resumed an offline agent without provenance")
+			if _, err := s.runTool(ctx, "server", "conv1", "agent_send", sendArgs("peeroff1", "A reply", task)); err == nil || len(sentToAgent(f)) != n {
+				t.Fatal("an empty task silently resumed or messaged an offline agent without provenance")
 			}
-			if len(sentToAgent(f)) != n {
-				t.Fatal("the unknown stopped agent received a message")
+			if _, err := s.runTool(ctx, "server", "conv1", "agent_send", sendArgs(unbound.SessionID, "A reply", task)); err == nil ||
+				!strings.HasSuffix(err.Error(), unbound.ReadOnlyReason) || len(sentToAgent(f)) != n {
+				t.Fatalf("busy Claude without a confirmed pane: %v", err)
 			}
-			n = len(sentToAgent(f))
 			if _, err := s.runTool(ctx, "server", "conv1", "agent_send", sendArgs("ro000001", "A reply", task)); err == nil ||
 				err.Error() != "这个 Agent 仅支持查看：read only" || len(sentToAgent(f)) != n {
 				t.Fatalf("read-only agent: %v", err)

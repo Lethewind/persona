@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -13,25 +14,27 @@ import (
 	runtimesdk "github.com/nwverse/persona/integrations/runtime-sdk-go"
 )
 
-// ensureImageDir creates the private directory that holds inbound image bytes
-// for the app-server's localImage input blocks. It is 0700 and removed on
-// Close. The directory lives under the OS temp root so image bytes never land
-// in the scanned TRAE home tree.
-func (d *Driver) ensureImageDir() (string, error) {
-	d.imageDirOnce.Do(func() {
-		dir, err := os.MkdirTemp("", "traex-images-*")
-		if err != nil {
-			d.imageDirErr = fmt.Errorf("create image dir: %w", err)
-			return
-		}
-		if err := os.Chmod(dir, 0o700); err != nil {
-			_ = os.RemoveAll(dir)
-			d.imageDirErr = fmt.Errorf("chmod image dir: %w", err)
-			return
-		}
-		d.imageDir = dir
-	})
-	return d.imageDir, d.imageDirErr
+// ensureImageDirLocked creates the private directory that holds inbound image
+// bytes for the app-server's localImage input blocks. It is 0700 and removed
+// on Close. The directory lives under the OS temp root so image bytes never
+// land in the scanned TRAE home tree. Callers must hold d.imageDirMu.
+func (d *Driver) ensureImageDirLocked() (string, error) {
+	if d.imageDirClosed {
+		return "", errors.New("driver closed")
+	}
+	if d.imageDir != "" {
+		return d.imageDir, nil
+	}
+	dir, err := os.MkdirTemp("", "traex-images-*")
+	if err != nil {
+		return "", fmt.Errorf("create image dir: %w", err)
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		_ = os.RemoveAll(dir)
+		return "", fmt.Errorf("chmod image dir: %w", err)
+	}
+	d.imageDir = dir
+	return dir, nil
 }
 
 // materializeImages decodes inbound base64 images into private 0600 files and
@@ -41,11 +44,11 @@ func (d *Driver) materializeImages(images []runtimesdk.SendImage) ([]appserver.I
 	if len(images) == 0 {
 		return nil, nil
 	}
-	dir, err := d.ensureImageDir()
-	if err != nil {
-		return nil, err
+	type decodedImage struct {
+		raw  []byte
+		name string
 	}
-	out := make([]appserver.InputItem, 0, len(images))
+	decoded := make([]decodedImage, 0, len(images))
 	for i, img := range images {
 		raw, mime, err := decodeImageData(img)
 		if err != nil {
@@ -58,8 +61,20 @@ func (d *Driver) materializeImages(images []runtimesdk.SendImage) ([]appserver.I
 		if err != nil {
 			return nil, err
 		}
-		path := filepath.Join(dir, name)
-		if err := os.WriteFile(path, raw, 0o600); err != nil {
+		decoded = append(decoded, decodedImage{raw: raw, name: name})
+	}
+
+	d.imageDirMu.Lock()
+	defer d.imageDirMu.Unlock()
+
+	dir, err := d.ensureImageDirLocked()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]appserver.InputItem, 0, len(decoded))
+	for i, img := range decoded {
+		path := filepath.Join(dir, img.name)
+		if err := os.WriteFile(path, img.raw, 0o600); err != nil {
 			return nil, fmt.Errorf("write image %d: %w", i, err)
 		}
 		out = append(out, appserver.LocalImageInput(path))

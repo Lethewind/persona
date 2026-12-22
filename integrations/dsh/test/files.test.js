@@ -39,7 +39,7 @@ async function setup(t, opts = {}) {
     persistence: st,
     readJson: (path) => json.get(path.replaceAll('\\', '/')),
     mtime: (path) => st.sessions.get(path.replace('/store/', ''))?.at,
-    wake: opts.noWake ? undefined : async () => { wakes.push(Date.now()) },
+    wake: opts.noWake ? undefined : (opts.wake ?? (async () => { wakes.push(Date.now()) })),
   }, { home: HOME, socketPath: n.path, pushDelayMs: 5, retryMs: 20, diskEveryMs: 0 })
   t.after(() => rt.stop())
   return { n, st, rt, wakes, json }
@@ -152,6 +152,27 @@ test('a send wakes DSH once and is handed over, nothing delivered here', async (
       (err) => err.code === 'handover' && err.data?.delivered === 'none')
   }
   assert.equal(wakes.length, 1, 'DSH is started once, not on every message')
+})
+
+test('a failed wake command does not lock out retries on the next send', async (t) => {
+  let attempts = 0
+  const { n, st, rt } = await setup(t, {
+    wake: async () => {
+      attempts++
+      if (attempts === 1) throw new Error('the wake command exited 1')
+    },
+  })
+  st.add('session-s', {})
+  rt.start()
+  await n.ready
+  await until('listed', () => n.last('runtime.sessions'))
+  for (let i = 0; i < 3; i++) {
+    await assert.rejects(
+      n.peer.call('session.send', { session_id: 'session-s', text: 'hi', client_msg_id: `retry-${i}` }),
+      (err) => err.code === 'handover' && err.data?.delivered === 'none',
+    )
+  }
+  assert.equal(attempts, 2, 'a failed wake is retried on the next send, and a succeeding wake is then throttled')
 })
 
 test('it stays off a node that cannot hand a send over', async (t) => {

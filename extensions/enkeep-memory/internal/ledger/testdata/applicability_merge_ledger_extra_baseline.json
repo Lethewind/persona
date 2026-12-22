@@ -1,0 +1,43 @@
+{
+  "sent_system_prompt_sha256": "3ba03d0587973f367acad9a9c9633464a88dfb8f0b4f6921fb645e6445653443",
+  "sent_system_prompt_bytes": 5046,
+  "offline_rules": [
+    {
+      "id": "lr-off-long",
+      "kind": "rule",
+      "scope": "project:ProjectAlpha",
+      "status": "active",
+      "text": "When preparing schema migrations in ProjectAlpha staging, always generate a dry-run diff and attach rollback notes before execution.",
+      "compact_text": "When preparing schema migrations in ProjectAlpha staging, always…",
+      "exception": "Skip dry-run only for read-only index stats queries."
+    },
+    {
+      "id": "lr-off-poles",
+      "kind": "rule",
+      "scope": "global",
+      "status": "active",
+      "text": "Execute routine checks automatically, but ask before publishing release tags.",
+      "compact_text": "routine checks时→execute directly；release tags时→ask first",
+      "exception": "Emergency security fixes may apply immediately and report afterward."
+    }
+  ],
+  "model_merge_rules": [
+    {
+      "id": "lr-m1",
+      "kind": "rule",
+      "scope": "project:ProjectAlpha",
+      "status": "active",
+      "text": "Present a rollback plan before modifying config files.",
+      "compact_text": "Present rollback plan before config edits.",
+      "exception": "Emergency security patches may apply first and report after."
+    },
+    {
+      "id": "lr-m2",
+      "kind": "rule",
+      "scope": "project:ProjectBeta",
+      "status": "retired",
+      "text": "Before editing staging settings in ProjectBeta, present rollback instructions.",
+      "compact_text": ""
+    }
+  ]
+}

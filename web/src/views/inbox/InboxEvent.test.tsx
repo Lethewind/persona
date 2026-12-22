@@ -63,6 +63,7 @@ import { sourceLine } from "../../lib/inbox-page";
 import { rowMeta } from "../../lib/inbox-now";
 import { chainRows, type ChainEntry } from "../../lib/inbox-events";
 import { ApiError } from "../../lib/api";
+import { initI18n } from "../../i18n";
 import enInboxEvent from "../../i18n/locales/en/inbox-inboxevent.json";
 import { resetMailForTests } from "../../lib/mail";
 import { getState } from "../../lib/store";
@@ -275,6 +276,34 @@ describe("a handoff suggestion in the open Inbox", () => {
     await press("驳回");
     expect(toast).toHaveBeenCalledWith("已驳回，交回 AI", "ok");
     expect(toast).not.toHaveBeenCalledWith("已转交", "ok");
+  });
+});
+
+describe("extension attribution on reply confirmation cards", () => {
+  afterEach(async () => { await initI18n("zh-Hans"); });
+
+  it.each([
+    ["en", "Extension: Calendar Tools"],
+    ["zh-Hans", "扩展：Calendar Tools"],
+    ["ja", "拡張機能：Calendar Tools"],
+  ])("shows the publisher only in the card header in %s", async (lang, label) => {
+    await initI18n(lang);
+    const suggestion = { ...reply.suggestion!, published_by_extension: "calendar-tools", published_by_extension_name: "Calendar Tools" };
+    const item = { ...plain(reply), now: undefined, suggestion };
+    await act(async () => root.render(<><EventMark it={item} /><SuggestionCard item={item} suggestion={suggestion} /></>));
+    expect(host.querySelector("[data-suggestion] > p")?.textContent).toContain(label);
+    expect(host.querySelector("[data-event-mark]")?.textContent).not.toContain("Calendar Tools");
+    expect(host.textContent).not.toContain("calendar-tools");
+    expect(host.querySelector("[data-suggestion-text]")?.textContent).toContain(suggestion.text);
+  });
+
+  it("uses the ID for a blank name and adds no markup to assistant drafts", () => {
+    const render = (fields: Partial<NonNullable<InboxItem["suggestion"]>>) => {
+      const suggestion = { ...reply.suggestion!, ...fields };
+      return renderToStaticMarkup(<SuggestionCard item={{ ...plain(reply), suggestion }} suggestion={suggestion} />);
+    };
+    expect(render({ published_by_extension_name: " ", published_by_extension: "calendar-tools" })).toContain("扩展：calendar-tools");
+    expect(render({ published_by_extension_name: " ", published_by_extension: " " })).toBe(render({}));
   });
 });
 
@@ -923,31 +952,27 @@ describe("收件箱事件：详情", () => {
     expect(chatShown()).toBe(true); // the panel stays open
     expect(around().at(-1)).toContain("around=100");
   });
-  it.skipIf(!installedMailbox)("a mail item starts collapsed; Original reads and marks its body, then a chain entry opens that UID (#5471)", async () => {
+  it.skipIf(!installedMailbox)("a mail item expands inline read-only without auto-marking seen; a chain entry opens that UID and Mark as read writes flags (#5471, #36556)", async () => {
     await preloadMailbox("Body");
     const item: InboxItem = { ...agentSuggestion, mail: { ...agentSuggestion.mail!, uids: [88, 89] } };
     const reads = () => calls.list.map((c) => c.path).filter((p) => p.startsWith("/mail/messages/") && !p.endsWith("/flags"));
     const flags = () => calls.list.map((c) => c.path).filter((p) => p.endsWith("/flags"));
     act(() => root.render(<InboxDetail item={item} loaded />));
     await flush();
-    expect(host.querySelector('[data-event-body="embedded"]')).toBeNull();
-    expect(buttons()).toContain("看原文");
-    expect(reads()).toEqual([]);
-    expect(flags()).toEqual([]);
-    expect(host.textContent).not.toContain("mail body 89");
-    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="inbox-original-row-toggle"]')!.click());
-    await flush();
     expect(host.querySelector('[data-event-body="embedded"]')).not.toBeNull();
     expect(reads()).toEqual(["/mail/messages/a1/89?mailbox=INBOX"]);
-    expect(flags()).toEqual(["/mail/messages/a1/89/flags"]); // an unseen body is really opened, not a seen fixture
+    expect(flags()).toEqual([]);
     expect(host.textContent).toContain("mail body 89");
     const received = host.querySelector('[data-chain-entry="received"]')!;
     await act(async () => received.querySelector("button")!.click());
     await flush();
     expect(host.querySelector('[data-event-body="embedded"]')).not.toBeNull();
     expect(reads().at(-1)).toBe("/mail/messages/a1/88?mailbox=INBOX");
-    expect(flags().at(-1)).toBe("/mail/messages/a1/88/flags");
+    expect(flags()).toEqual([]);
     expect(host.textContent).toContain("mail body 88");
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="mail-mark-read"]')!.click());
+    await flush();
+    expect(flags()).toEqual(["/mail/messages/a1/88/flags"]);
     await press("查看最新邮件");
     await flush();
     expect(reads().at(-1)).toBe("/mail/messages/a1/89?mailbox=INBOX");

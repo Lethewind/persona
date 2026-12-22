@@ -61,21 +61,16 @@ describe("Renderer in Terminal settings", () => {
     [{ renderer: "webgl", rendererFellBack: false }, "session-terminal-terminaloptions.renderer_webgl"],
     [{ renderer: "standard", rendererFellBack: true }, "session-terminal-terminaloptions.renderer_fell_back"],
   ] as const)("says what draws this terminal (%o) and has no switch", (v, line) => {
-    act(() => root.render(<RendererRow v={v} onOpenLabs={() => {}} />));
+    act(() => root.render(<RendererRow v={v} />));
     expect(host.textContent).toContain(t("session-terminal-terminaloptions.renderer"));
     expect(host.textContent).toContain(t(line));
     expect(host.querySelector('[role="switch"]')).toBeNull();
   });
 
-  it("opens Labs over the page, without leaving it", () => {
-    const at = location.pathname + location.search;
-    let opened = 0;
-    act(() => root.render(<RendererRow v={{ renderer: "standard", rendererFellBack: false }} onOpenLabs={() => opened++} />));
-    const open = [...host.querySelectorAll("button")].find((b) => b.textContent === t("session-terminal-terminaloptions.renderer_open_labs"))!;
-    expect(open.getAttribute("aria-haspopup")).toBe("dialog");
-    act(() => open.click());
-    expect(opened).toBe(1);
-    expect(location.pathname + location.search).toBe(at);
+  it("offers no way to Labs: the renderer choice graduated (#36568)", () => {
+    act(() => root.render(<RendererRow v={{ renderer: "webgl", rendererFellBack: false }} />));
+    expect(host.querySelector("button")).toBeNull();
+    expect(host.textContent).not.toContain(t("settings-nav.tab_labs"));
   });
 });
 
@@ -106,7 +101,6 @@ describe("Mouse in Terminal settings", () => {
           keyBar={false}
           onKeyBar={() => {}}
           onEditShortcuts={() => {}}
-          onOpenLabs={() => {}}
           onClose={() => {}}
         />,
       ),

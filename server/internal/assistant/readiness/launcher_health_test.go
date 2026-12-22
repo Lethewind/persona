@@ -28,6 +28,8 @@ func TestUnreadableProviderListIsNotALauncherDeletion(t *testing.T) {
 	if _, state := s.readinessLauncher(ctx, "server", "gw"); state != launcherThere {
 		t.Fatalf("a configured managed launcher is not seen: %d", state)
 	}
+	// Use a cold component so the warm process cache cannot mask the failed store read under test.
+	s = newServiceOnRD1(t, f, st)
 	st.FailKey(models.LaunchersManagedKey, errors.New("database is restarting"))
 	if _, state := s.readinessLauncher(ctx, "server", "gw"); state != launcherUnknownHere {
 		t.Fatalf("an unreadable provider list was read as a deletion: %d", state)

@@ -324,10 +324,7 @@ func FreezeExpiredLeases(state *State, key string, now time.Time) (bool, error) 
 	if err := state.Validate(); err != nil {
 		return false, err
 	}
-	copy, err := copyState(state)
-	if err != nil {
-		return false, err
-	}
+	copy := cloneState(state)
 	nowMs := now.UnixMilli()
 	changed := false
 	for _, job := range copy.Queues[key] {
@@ -357,10 +354,7 @@ func ClaimDuePending(state *State, key, run string, leaseSeconds int, now time.T
 	if err := state.Validate(); err != nil {
 		return JobView{}, false, false, err
 	}
-	copy, err := copyState(state)
-	if err != nil {
-		return JobView{}, false, false, err
-	}
+	copy := cloneState(state)
 	nowMs := now.UnixMilli()
 	changed := false
 	var next *Job
@@ -403,10 +397,7 @@ func AckDispatched(state *State, key, id, lease, run string, now time.Time) (boo
 	if err := state.Validate(); err != nil {
 		return false, err
 	}
-	copy, err := copyState(state)
-	if err != nil {
-		return false, err
-	}
+	copy := cloneState(state)
 	job := copy.Queues[key][id]
 	if job == nil {
 		return false, ErrNotFound
@@ -443,10 +434,7 @@ func RetryDispatched(state *State, key, id, lease, run string, notBefore int64, 
 	if err := state.Validate(); err != nil {
 		return false, err
 	}
-	copy, err := copyState(state)
-	if err != nil {
-		return false, err
-	}
+	copy := cloneState(state)
 	job := copy.Queues[key][id]
 	if job == nil {
 		return false, ErrNotFound
@@ -479,10 +467,7 @@ func MarkLeaseUnknown(state *State, key, id, lease, run string) (bool, error) {
 	if err := state.Validate(); err != nil {
 		return false, err
 	}
-	copy, err := copyState(state)
-	if err != nil {
-		return false, err
-	}
+	copy := cloneState(state)
 	job := copy.Queues[key][id]
 	if job == nil {
 		return false, ErrNotFound
@@ -511,10 +496,7 @@ func ReleaseUnstartedLease(state *State, key, id, lease, run string, now time.Ti
 	if err := state.Validate(); err != nil {
 		return false, err
 	}
-	copy, err := copyState(state)
-	if err != nil {
-		return false, err
-	}
+	copy := cloneState(state)
 	job := copy.Queues[key][id]
 	if job == nil {
 		return false, ErrNotFound

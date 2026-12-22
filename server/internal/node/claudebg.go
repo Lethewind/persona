@@ -168,7 +168,10 @@ func (a bgw9bPort) ReadSettingsMode(f, cwd, home string) (string, string, error)
 }
 
 func (a bgw9bPort) LiveClaudes() []claude.BgProc {
-	ps := a.n.liveClaudes()
+	return bgw9bProcs(a.n.liveClaudesIn(a.pass))
+}
+
+func bgw9bProcs(ps []claudeProc) []claude.BgProc {
 	out := make([]claude.BgProc, len(ps))
 	for i, c := range ps {
 		out[i] = bgw9bToProc(c)
@@ -459,15 +462,7 @@ func (n *Node) claudeInPane(c claudeProc) bool {
 
 // claudeSessions lists live claudes outside Persona's panes that are not in seen.
 func (n *Node) claudeSessions(procs []claudeProc, seen map[string]bool, livePanes map[string]bool) []proto.Session {
-	return n.claudeSessionsIn(procs, seen, livePanes, nil)
-}
-
-func (n *Node) claudeSessionsIn(procs []claudeProc, seen map[string]bool, livePanes map[string]bool, pass *codexListPass) []proto.Session {
-	bg := make([]claude.BgProc, len(procs))
-	for i, c := range procs {
-		bg[i] = bgw9bToProc(c)
-	}
-	return claude.NewBgFlow(bgw9bPort{n: n, pass: pass}).SessionsIn(bg, seen, livePanes, outsidePaneGrace, paneClaudeForget)
+	return claude.NewBgFlow(bgw9bPort{n: n}).SessionsIn(bgw9bProcs(procs), nil, seen, livePanes, outsidePaneGrace, paneClaudeForget)
 }
 
 // outsideCapabilities: read always; send when its peer inbox is usable.

@@ -1,6 +1,9 @@
 package ext
 
-import "context"
+import (
+	"context"
+	"errors"
+)
 
 // OwnerLedgerOptions configures ReadOwnerLedger.
 type OwnerLedgerOptions struct {
@@ -56,7 +59,7 @@ func ReadOwnerLedger(ctx context.Context, src OwnerLedgerSource, opts OwnerLedge
 	}
 	tasks := make([]TaskSummary, 0)
 	cursor := ""
-	honored := true
+	seenCursors := map[string]struct{}{}
 	for {
 		page, err := src.Tasks(ctx, ListTasksOptions{OwnerRows: true, Filter: filter, Limit: limit, Cursor: cursor})
 		if err != nil {
@@ -65,15 +68,18 @@ func ReadOwnerLedger(ctx context.Context, src OwnerLedgerSource, opts OwnerLedge
 			}
 			return OwnerLedgerResult{}, err
 		}
-		honored = honored && page.OwnerRowsIncluded
+		if !page.OwnerRowsIncluded {
+			return legacyOwnerLedger(ctx, src, opts)
+		}
 		tasks = append(tasks, page.Tasks...)
 		if page.NextCursor == "" {
 			break
 		}
+		if _, dup := seenCursors[page.NextCursor]; dup {
+			return OwnerLedgerResult{}, errors.New("ext: owner ledger tasks pagination cursor repeated")
+		}
+		seenCursors[page.NextCursor] = struct{}{}
 		cursor = page.NextCursor
-	}
-	if !honored {
-		return legacyOwnerLedger(ctx, src, opts)
 	}
 	personal, err := src.Personal(ctx)
 	if err != nil {

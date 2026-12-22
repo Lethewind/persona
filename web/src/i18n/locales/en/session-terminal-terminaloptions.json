@@ -26,7 +26,6 @@
   "renderer_standard": "This terminal: Standard",
   "renderer_webgl": "This terminal: WebGL",
   "renderer_fell_back": "This terminal: Standard (WebGL unavailable)",
-  "renderer_tooltip": "Chosen in Settings › Labs. A change there applies to terminals opened afterwards.",
-  "renderer_open_labs": "Labs",
+  "renderer_tooltip": "Terminals draw with WebGL and switch to the standard renderer when WebGL isn't available.",
   "edit_shortcuts": "Edit shortcuts…"
 }

@@ -300,3 +300,33 @@ func TestDrainPeersAttemptsAllLocalRuntimes(t *testing.T) {
 		t.Fatalf("healthy runtime drained %d/%d times; DrainPeers aborted early on failing sibling", got, rounds)
 	}
 }
+
+func TestWithLaunchersProjectsEnabledProfilesWithoutRunHere(t *testing.T) {
+	home := t.TempDir()
+	base := []proto.Launcher{
+		{Name: "agy", Agent: "agy", Source: "zshrc", RunHere: true},
+		{Name: "agy@stale", Agent: "agy", Source: "agy-profile", RunHere: true},
+	}
+	if got := profile.WithLaunchers(home, base, true); len(got) != len(base) {
+		t.Fatalf("empty registry changed launchers: %+v", got)
+	}
+	if err := profile.AddAgyProfile(home, "zeta", "Zeta", 20); err != nil {
+		t.Fatal(err)
+	}
+	if err := profile.AddAgyProfile(home, "alpha", "Alpha", 10); err != nil {
+		t.Fatal(err)
+	}
+	got := profile.WithLaunchers(home, base, true)
+	if len(got) != 3 {
+		t.Fatalf("projected launchers = %+v, want 3 rows", got)
+	}
+	if got[0].Name != "agy" || !got[0].RunHere {
+		t.Fatalf("base agy launcher changed: %+v", got[0])
+	}
+	if got[1].Name != "agy@alpha" || got[1].ProfileID != "alpha" || got[1].RunHere || !got[1].EnforceReadonly {
+		t.Fatalf("first managed profile = %+v, want agy@alpha with RunHere=false and EnforceReadonly=true", got[1])
+	}
+	if got[2].Name != "agy@zeta" || got[2].ProfileID != "zeta" || got[2].RunHere {
+		t.Fatalf("second managed profile = %+v, want agy@zeta with RunHere=false", got[2])
+	}
+}

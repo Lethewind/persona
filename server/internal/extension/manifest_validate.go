@@ -216,6 +216,20 @@ func (m *Manifest) validate(installed bool) error {
 				}
 			}
 		}
+		if name == "deployment_verifiers" {
+			// One (environment, repository) or (environment, host) pair is one verifier's, within a manifest as
+			// across extensions (claimClashes).
+			claimed := map[string]string{}
+			for _, it := range m.DeploymentVerifiers() {
+				cid := string(it.ID)
+				for _, scope := range deploymentVerifierScopeKeys(it) {
+					if other, ok := claimed[scope]; ok && other != cid {
+						bad("contributes.deployment_verifiers: scope %q is in both %s and %s", formatDeploymentScope(scope), other, cid)
+					}
+					claimed[scope] = cid
+				}
+			}
+		}
 		if name == "memory_sources" && len(items) > 1 {
 			bad("contributes.memory_sources: one per extension")
 		}

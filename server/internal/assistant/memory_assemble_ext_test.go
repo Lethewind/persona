@@ -127,7 +127,7 @@ func TestMemoryExtensionRecall(t *testing.T) {
 	s, _ := memoryExtensionService(t, true)
 	p := proto.AssistantEntriesParams{Scope: &proto.AssistantEntryScopeFilter{Executor: "assistant"}}
 	recall := func() assembled {
-		a, err := s.assembleMemory(ctx, s.assembleForConversation(ctx, "qa-main", assembleRecall), p, true)
+		a, err := s.assembleMemory(ctx, s.assembleForConversation(ctx, "qa-main", memoryapp.RoleRecall), p, true)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -221,7 +221,7 @@ func TestMemoryExtensionOlderCarriesNothing(t *testing.T) {
 	}
 	p := proto.AssistantEntriesParams{Scope: &proto.AssistantEntryScopeFilter{Executor: "assistant"}}
 	for _, sid := range []string{"qa-main", "qa-plain-1", "qa-finance-1"} {
-		for _, r := range []assembleRole{assembleStanding, assembleRecall} {
+		for _, r := range []int{memoryapp.RoleStanding, memoryapp.RoleRecall} {
 			if a, _ := s.assembleMemory(ctx, s.assembleForConversation(ctx, sid, r), p, true); len(a.Entries) != 0 {
 				t.Errorf("%s role %d carries %s", sid, r, entryIDList(a.Entries))
 			}

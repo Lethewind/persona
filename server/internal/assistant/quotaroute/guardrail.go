@@ -31,7 +31,7 @@ const (
 	GuardrailLevelUnknown           = "unknown"
 )
 
-// GuardrailsMost bounds the top-level guardrails a document may carry.
+// GuardrailsMost bounds each top-level guardrail list independently.
 const GuardrailsMost = 64
 
 // Guardrail is one pool-level reading of the source's protection policy. Its fields are unexported so a document can
@@ -39,6 +39,8 @@ const GuardrailsMost = 64
 type Guardrail struct {
 	id          string
 	provider    string
+	attached    bool
+	models      []string
 	mode        string
 	level       string
 	paused      []string
@@ -73,6 +75,7 @@ type GuardrailDecision struct {
 	blocked bool
 	soft    bool
 	warning bool
+	level   string
 }
 
 // Blocked reports whether the guardrail pauses the queried workload.
@@ -84,11 +87,29 @@ func (d GuardrailDecision) Soft() bool { return d.soft }
 // Warning reports whether the source asked for an advisory warning.
 func (d GuardrailDecision) Warning() bool { return d.warning }
 
+// Level is the source's normalized level for a decision that applied. It is empty when the guardrail failed open
+// (stale, unknown or invalid), so a view can distinguish "no reading" from a normal-level reading.
+func (d GuardrailDecision) Level() string { return d.level }
+
 // ID is the guardrail's document id, empty for a pool-level guardrail that did not repeat one.
 func (g Guardrail) ID() string { return g.id }
 
 // Provider is the provider the guardrail belongs to.
 func (g Guardrail) Provider() string { return g.provider }
+
+// ScopeKey distinguishes transitions within one pool even when both document lists use the same ID.
+func (g Guardrail) ScopeKey() string {
+	if g.attached {
+		return "pool"
+	}
+	if len(g.models) > 0 {
+		return "model:" + g.id
+	}
+	return "doc:" + g.id
+}
+
+// Models returns the globs of a model guardrail. Pool and provider rules have none.
+func (g Guardrail) Models() []string { return slices.Clone(g.models) }
 
 // Mode is GuardrailModeSoftTiered or GuardrailModeHardPool.
 func (g Guardrail) Mode() string { return g.mode }
@@ -168,16 +189,18 @@ func EvaluateGuardrail(g Guardrail, workload string, stale bool) GuardrailDecisi
 	}
 	w := normalizeWorkload(workload)
 	paused := slices.Contains(g.paused, w)
+	out := GuardrailDecision{level: g.level, warning: g.warning}
 	if g.mode == GuardrailModeSoftTiered {
 		if w == WorkloadInteractiveMain {
-			return GuardrailDecision{warning: g.warning}
+			return out
 		}
-		return GuardrailDecision{blocked: paused, soft: paused, warning: g.warning}
+		out.blocked, out.soft = paused, paused
+		return out
 	}
 	if g.level == GuardrailLevelBlocked || paused {
-		return GuardrailDecision{blocked: true, warning: g.warning}
+		out.blocked = true
 	}
-	return GuardrailDecision{warning: g.warning}
+	return out
 }
 
 func normalizeWorkload(workload string) string {
@@ -213,6 +236,7 @@ func clonePercent(p *float64) *float64 {
 }
 
 func (g Guardrail) clone() Guardrail {
+	g.models = slices.Clone(g.models)
 	g.paused = slices.Clone(g.paused)
 	g.observed = clonePercent(g.observed)
 	g.maxObserved = clonePercent(g.maxObserved)
@@ -234,6 +258,21 @@ func cloneGuardrails(gs []Guardrail) []Guardrail {
 		out[i] = g.clone()
 	}
 	return out
+}
+
+func (q Query) poolGuardrail(p Pool) (Guardrail, bool) {
+	if g, ok := p.Guardrail(); ok {
+		return g, true
+	}
+	provider := strings.TrimSpace(p.provider)
+	if provider != "" && strings.TrimSpace(q.model) != "" {
+		for _, g := range q.modelGuardrails {
+			if strings.EqualFold(strings.TrimSpace(g.provider), provider) && len(g.models) > 0 && q.matches(g.models) {
+				return g.clone(), true
+			}
+		}
+	}
+	return matchingProviderGuardrail(q.docGuardrails, provider)
 }
 
 func matchingProviderGuardrail(gs []Guardrail, provider string) (Guardrail, bool) {

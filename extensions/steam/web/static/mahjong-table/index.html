@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mahjong Soul Table &amp; WWYD Analyzer</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div id="app" class="ms-stage" data-felt="navy" data-mode="trainer">
+<div class="table-viewport" aria-label="Mahjong Table">
+<div class="table-plane">
+<div class="table-rail">
+<div class="table-felt">
+<svg class="table-inlay" viewBox="0 0 1200 760" preserveAspectRatio="none" aria-hidden="true">
+<defs>
+<linearGradient id="inlayBeam" x1="0%" y1="0%" x2="85%" y2="100%">
+<stop offset="0%" stop-color="#ffffff" stop-opacity="0.12"/>
+<stop offset="36%" stop-color="#b8dcff" stop-opacity="0.05"/>
+<stop offset="68%" stop-color="#ffffff" stop-opacity="0"/>
+<stop offset="100%" stop-color="#000000" stop-opacity="0.16"/>
+</linearGradient>
+</defs>
+<polygon points="0,0 560,0 1020,760 280,760" fill="url(#inlayBeam)"/>
+<polygon points="160,0 410,0 820,760 540,760" fill="url(#inlayBeam)" opacity="0.65"/>
+<path class="inlay-dark" d="M192,70H1008V108H1046V612H1008V650H192V612H154V108H192Z"/>
+<path class="inlay-light" d="M193,72H1007V110H1045V611H1007V649H193V611H155V110H193Z"/>
+<line class="inlay-dark" x1="194" y1="110" x2="495" y2="275"/>
+<line class="inlay-light" x1="195" y1="112" x2="496" y2="277"/>
+<line class="inlay-dark" x1="1006" y1="110" x2="705" y2="275"/>
+<line class="inlay-light" x1="1005" y1="112" x2="704" y2="277"/>
+<line class="inlay-dark" x1="194" y1="610" x2="495" y2="438"/>
+<line class="inlay-light" x1="195" y1="612" x2="496" y2="440"/>
+<line class="inlay-dark" x1="1006" y1="610" x2="705" y2="438"/>
+<line class="inlay-light" x1="1005" y1="612" x2="704" y2="440"/>
+</svg>
+<div id="wall-top" class="tile-wall wall-top" aria-hidden="true"></div>
+<div id="wall-left" class="tile-wall wall-left" aria-hidden="true"></div>
+<div id="wall-right" class="tile-wall wall-right" aria-hidden="true"></div>
+<div class="seat-plate seat-top" aria-hidden="true">
+<div class="seat-crest">
+<svg viewBox="0 0 40 40"><rect width="40" height="40" rx="4" fill="#231b38"/><circle cx="20" cy="20" r="13" fill="none" stroke="#e4ba67" stroke-width="1.4" opacity="0.7"/><path d="M20 9L24 17L32 20L24 23L20 31L16 23L8 20L16 17Z" fill="#d9534f" stroke="#f6d78d" stroke-width="1"/><circle cx="20" cy="20" r="3" fill="#f9e2a2"/></svg>
+</div>
+<div class="seat-nameplate"><span id="seat-name-top">对家</span></div>
+</div>
+<div class="seat-plate seat-left" aria-hidden="true">
+<div class="seat-crest">
+<svg viewBox="0 0 40 40"><rect width="40" height="40" rx="4" fill="#182a3d"/><circle cx="20" cy="20" r="13" fill="none" stroke="#85c4e8" stroke-width="1.4" opacity="0.7"/><path d="M11 23Q15.5 14 20 20Q24.5 14 29 23Q24.5 29 20 25Q15.5 29 11 23Z" fill="#5da9d9" stroke="#e4ba67" stroke-width="1"/><circle cx="20" cy="14" r="3" fill="#f3d284"/></svg>
+</div>
+<div class="seat-nameplate"><span id="seat-name-left">上家</span></div>
+</div>
+<div class="seat-plate seat-right" aria-hidden="true">
+<div class="seat-crest">
+<svg viewBox="0 0 40 40"><rect width="40" height="40" rx="4" fill="#1c2f2a"/><circle cx="20" cy="20" r="13" fill="none" stroke="#7dd4b0" stroke-width="1.4" opacity="0.7"/><polygon points="20,9 29,20 20,31 11,20" fill="#2e8f6d" stroke="#f0ca78" stroke-width="1.1"/><polygon points="20,14 24,20 20,26 16,20" fill="#f6d992"/></svg>
+</div>
+<div class="seat-nameplate"><span id="seat-name-right">下家</span></div>
+</div>
+<div class="seat-plate seat-self" aria-hidden="true">
+<div class="seat-crest">
+<svg viewBox="0 0 40 40"><rect width="40" height="40" rx="4" fill="#351923"/><circle cx="20" cy="20" r="13.5" fill="none" stroke="#f3c668" stroke-width="1.5"/><circle cx="20" cy="13" r="4.2" fill="#e86f7c"/><circle cx="26.5" cy="18" r="4.2" fill="#e86f7c"/><circle cx="24" cy="25.5" r="4.2" fill="#e86f7c"/><circle cx="16" cy="25.5" r="4.2" fill="#e86f7c"/><circle cx="13.5" cy="18" r="4.2" fill="#e86f7c"/><circle cx="20" cy="20" r="3.4" fill="#f8d878"/></svg>
+</div>
+<div class="seat-nameplate is-self"><span id="seat-name-self">自家</span></div>
+</div>
+<div class="center-cluster">
+<div id="river-top" class="river-grid river-top" aria-hidden="true"></div>
+<div id="river-left" class="river-grid river-left" aria-hidden="true"></div>
+<div class="center-well" role="region" aria-label="Round Scoreboard">
+<div class="well-bevel">
+<div class="well-inner">
+<span id="wind-tl" class="well-wind wind-tl is-dealer">東</span>
+<span id="wind-tr" class="well-wind wind-tr">北</span>
+<span id="wind-bl" class="well-wind wind-bl">南</span>
+<span id="wind-br" class="well-wind wind-br">西</span>
+<span class="well-score score-top">25000</span>
+<span class="well-score score-left">25000</span>
+<span class="well-score score-right">25000</span>
+<span class="well-score score-bottom">25000</span>
+<div class="well-screen">
+<span id="round-label" class="well-round">東一局</span>
+<span id="wall-left-val" class="well-rem">×70</span>
+<span id="shanten-badge" class="well-shanten shanten-1">1向听</span>
+</div>
+</div>
+</div>
+</div>
+<div id="river-right" class="river-grid river-right" aria-hidden="true"></div>
+<div id="river-bottom" class="river-grid river-bottom" aria-label="Discard River"></div>
+</div>
+</div>
+</div>
+</div>
+<div class="table-vignette" aria-hidden="true"></div>
+</div>
+<aside class="dora-hud" aria-label="Dora Indicator">
+<div class="dora-box">
+<div id="dead-wall" class="dead-wall-slots"></div>
+<div class="sticks-row">
+<div class="stick-item">
+<svg class="stick-svg" viewBox="0 0 12 34" aria-hidden="true"><rect x="2" y="1" width="8" height="32" rx="2" fill="#f7f4ec" stroke="#9ea4ae" stroke-width="1"/><circle cx="6" cy="17" r="2.7" fill="#d92b2b"/></svg>
+<span class="stick-count">×0</span>
+</div>
+<div class="stick-item">
+<svg class="stick-svg" viewBox="0 0 12 34" aria-hidden="true"><rect x="2" y="1" width="8" height="32" rx="2" fill="#f7f4ec" stroke="#9ea4ae" stroke-width="1"/><circle cx="4.5" cy="9" r="1.1" fill="#1e2430"/><circle cx="7.5" cy="9" r="1.1" fill="#1e2430"/><circle cx="4.5" cy="14" r="1.1" fill="#1e2430"/><circle cx="7.5" cy="14" r="1.1" fill="#1e2430"/><circle cx="4.5" cy="20" r="1.1" fill="#1e2430"/><circle cx="7.5" cy="20" r="1.1" fill="#1e2430"/><circle cx="4.5" cy="25" r="1.1" fill="#1e2430"/><circle cx="7.5" cy="25" r="1.1" fill="#1e2430"/></svg>
+<span class="stick-count">×0</span>
+</div>
+<div id="dora-actual-badge" class="dora-actual-pill"></div>
+</div>
+</div>
+<div id="dora-subline" class="dora-subline">牌效练习 · 四人半庄</div>
+</aside>
+<div id="wwyd-top-badge" class="wwyd-top-badge is-hidden" aria-hidden="true">何切分析 · 离线求解</div>
+<aside class="left-rail" aria-label="Table Controls">
+<button id="rail-red5" type="button" class="rail-btn is-on" title="赤五" aria-pressed="true">
+<span class="rail-dot dot-red"></span>
+<span id="rail-red5-txt" class="rail-lbl">赤</span>
+</button>
+<button id="rail-felt" type="button" class="rail-btn" title="切换桌布">
+<span id="rail-felt-dot" class="rail-dot dot-navy"></span>
+<span id="rail-felt-txt" class="rail-lbl">蓝</span>
+</button>
+<div id="rail-stat" class="rail-stat" title="连对 / 命中率">
+<span id="rail-streak" class="rail-stat-num">0</span>
+<span id="rail-rate" class="rail-stat-sub">—</span>
+</div>
+<button id="rail-help" type="button" class="rail-btn rail-help-btn" title="设置与快捷键">
+<span class="rail-lbl">?</span>
+</button>
+</aside>
+<nav class="top-right-hud" aria-label="Mode and Actions">
+<div class="hud-mode-group" role="tablist">
+<button id="tab-trainer" type="button" role="tab" class="hud-tab is-active" aria-selected="true">牌效练习</button>
+<button id="tab-wwyd" type="button" role="tab" class="hud-tab" aria-selected="false">何切分析</button>
+</div>
+<button id="btn-next" type="button" class="hud-action-gold">下一手</button>
+<button id="btn-felt" type="button" class="hud-icon-btn" title="切换桌布色" aria-label="Toggle Felt Color">
+<span id="btn-felt-swatch" class="felt-swatch swatch-navy"></span>
+</button>
+<button id="btn-settings" type="button" class="hud-icon-btn" title="设置" aria-label="Settings" aria-expanded="false">
+<svg viewBox="0 0 24 24" class="hud-svg" aria-hidden="true"><path fill="currentColor" d="M19.14 12.94c.04-.31.06-.63.06-.94s-.02-.63-.06-.94l2.03-1.58a.5.5 0 0 0 .12-.64l-1.92-3.32a.5.5 0 0 0-.6-.22l-2.39.96a7.1 7.1 0 0 0-1.63-.94l-.36-2.54a.5.5 0 0 0-.49-.42h-3.84a.5.5 0 0 0-.49.42l-.36 2.54c-.58.23-1.13.55-1.63.94l-2.39-.96a.5.5 0 0 0-.6.22L2.71 8.84a.5.5 0 0 0 .12.64l2.03 1.58c-.04.31-.06.63-.06.94s.02.63.06.94l-2.03 1.58a.5.5 0 0 0-.12.64l1.92 3.32a.5.5 0 0 0 .6.22l2.39-.96c.5.39 1.05.71 1.63.94l.36 2.54a.5.5 0 0 0 .49.42h3.84a.5.5 0 0 0 .49-.42l.36-2.54c.58-.23 1.13-.55 1.63-.94l2.39.96a.5.5 0 0 0 .6-.22l1.92-3.32a.5.5 0 0 0-.12-.64l-2.03-1.58ZM12 15.5A3.5 3.5 0 1 1 12 8.5a3.5 3.5 0 0 1 0 7Z"/></svg>
+</button>
+</nav>
+<div id="settings-popover" class="ms-popover is-hidden" role="dialog" aria-label="Settings"></div>
+<section id="trainer-overlay" class="trainer-overlay is-hidden" aria-label="Discard Evaluation" aria-live="polite"></section>
+<section id="wwyd-overlay" class="wwyd-overlay is-hidden" aria-label="WWYD Visual Picker and Analysis"></section>
+<section class="hand-dock" aria-label="Player Hand">
+<div id="hand-row" class="hand-row" role="list"></div>
+</section>
+<div class="signal-bars" aria-hidden="true">
+<span class="sig-bar s1"></span><span class="sig-bar s2"></span><span class="sig-bar s3"></span>
+</div>
+</div>
+<script src="solver.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

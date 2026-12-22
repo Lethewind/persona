@@ -112,6 +112,8 @@
   "runs_on_title": "运行位置",
   "runs_on_footer": "每段对话都在 {machine} 的这个目录里后台运行，不是可以接管的终端会话。对话记录和记忆保存在那台电脑上；「关于我」、定时任务和设置保存在 Persona 服务器上。要换模型，去「模型配置 › 主对话」。",
   "machine": "机器",
+  "machine_hint": "新对话和继承助手默认设置的任务会立即使用这台电脑。已有对话会留在当前位置，不会自动迁移。",
+  "machine_unconfirmed": "助手没有确认电脑已切换。请重新加载后再试。",
   "main_place": "主对话运行于",
   "main_runtime": "主对话运行工具",
   "cwd": "工作目录",
@@ -401,5 +403,7 @@
   "rework_escalation_action_retry": "重试",
   "rework_escalation_action_effort": "加一档强度",
   "rework_escalation_action_next": "下一候选",
-  "rework_escalation_action_stay": "保持"
+  "rework_escalation_action_stay": "保持",
+  "usage_task_outcomes": "用量明细中的任务效果",
+  "usage_task_outcomes_hint": "在「资源 → 今日 Token → 用量明细」中按任务展示归因、请求与实际模型对照及返工结果。默认关闭，不改变调度和 token 总量；关闭时隐藏入口且不发起额外查询。"
 }

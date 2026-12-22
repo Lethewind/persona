@@ -54,17 +54,11 @@ func readClaudeDesktopIndex(home string) claudeDesktopIndex {
 	return desktop.ReadIndexDirs(claudeDesktopDirs(home))
 }
 
-func claudeDesktopDataDirs(home, platform, local, roaming string) []string {
-	return desktop.ClaudeDataDirs(home, platform, local, roaming)
-}
-
 func desktopDataDirs(goos, home string) []string { return desktop.DataDirs(goos, home) }
 
 func desktopAssociationTranscripts(e claudeDesktopEntry) []string {
 	return desktop.AssociationTranscripts(e)
 }
-
-func desktopPathInAny(path string, dirs []string) bool { return desktop.PathInAny(path, dirs) }
 
 func readClaudeDesktopEntry(path string) claudeDesktopEntry { return desktop.ReadEntry(path) }
 

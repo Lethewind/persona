@@ -11,15 +11,14 @@ import (
 type Kind = string
 
 const (
-	KindFindingsReviewRequired Kind = "findings_review_required"
-	KindFindingOpen            Kind = "finding_open"
-	KindDoneUnscoped           Kind = "done_unscoped"
-	KindDoneEvidenceWeak       Kind = "done_evidence_weak"
-	KindFollowUpUnbound        Kind = "follow_up_unbound"
-	KindFollowUpUnsupervised   Kind = "follow_up_unsupervised"
-	KindDecisionMissing        Kind = "decision_missing"
-	KindDropMissing            Kind = "drop_missing"
-	KindAcceptanceGap          Kind = "acceptance_gap"
+	KindFindingOpen          Kind = "finding_open"
+	KindDoneUnscoped         Kind = "done_unscoped"
+	KindDoneEvidenceWeak     Kind = "done_evidence_weak"
+	KindFollowUpUnbound      Kind = "follow_up_unbound"
+	KindFollowUpUnsupervised Kind = "follow_up_unsupervised"
+	KindDecisionMissing      Kind = "decision_missing"
+	KindDropMissing          Kind = "drop_missing"
+	KindAcceptanceGap        Kind = "acceptance_gap"
 )
 
 // Gap is one concrete, independently actionable closeout problem. Its fields
@@ -112,17 +111,6 @@ func (b *FactsBuilder) BriefClosed(closed bool) *FactsBuilder {
 }
 func (b *FactsBuilder) Build() Facts { return b.f }
 
-// ReviewFacts describes the report version state.
-type ReviewFacts struct {
-	present, current, confirmed bool
-	supervisor                  string
-}
-
-// NewReviewFacts builds the report-version fact set.
-func NewReviewFacts(present, current, confirmed bool, supervisor string) ReviewFacts {
-	return ReviewFacts{present: present, current: current, confirmed: confirmed, supervisor: supervisor}
-}
-
 // UnreportedInvestigation reports whether an investigation_findings payload is
 // an empty legacy placeholder without an active opt-in or report (no version,
 // confirmation, round, stale or required marker, report timestamp, reporting
@@ -138,24 +126,6 @@ func UnreportedInvestigation(version, confirmed uint64, round int, stale, requir
 		workerMachine == "" &&
 		workerSession == "" &&
 		itemCount == 0
-}
-
-// ReviewRequired returns the single version gate gap when the findings report
-// itself must be reviewed before closeout state is judged; zero Gap otherwise.
-func ReviewRequired(in ReviewFacts) Gap {
-	if !in.present || in.current && in.confirmed {
-		return Gap{}
-	}
-	who := ""
-	if in.supervisor != "" {
-		who = " by " + in.supervisor
-	}
-	if !in.current {
-		return NewGap(KindFindingsReviewRequired, "", "investigation findings report is stale or changed", "",
-			fmt.Sprintf("Call task_review(verdict=%q, findings_review={version:<current>, dispositions:[...]}) to re-confirm the current report%s; or have the worker re-report fresh findings.", "findings", who))
-	}
-	return NewGap(KindFindingsReviewRequired, "", "investigation findings were reported but not reviewed", "",
-		fmt.Sprintf("Call task_review(verdict=%q, findings_review={version:<report version>, dispositions:[...]}) and dispose of every finding%s.", "findings", who))
 }
 
 // ForFinding evaluates one finding against every disposition rule and returns
@@ -207,7 +177,7 @@ func ForFinding(f Facts) []Gap {
 					fmt.Sprintf("Follow-up %q must have a supervisor. Supervise it with task_plan/task_review before handing the finding to it.", fu.id))
 			case fu.open && !fu.boundNext:
 				add(KindFollowUpUnbound,
-					fmt.Sprintf("Follow-up %q must carry the exact next action %q in its part_of/done_when/title/notes. Retry with the structured follow_up_todo_id disposition and the gate auto-sets part_of and appends the action to its notes.", fu.id, f.next))
+					fmt.Sprintf("Follow-up %q must be a usable supervised task. Check its start error and put the exact next action %q in its done_when, title or notes before retrying.", fu.id, f.next))
 			case !fu.open && !fu.completedMet:
 				add(KindFollowUpUnsupervised,
 					fmt.Sprintf("Follow-up %q is completed but does not prove the exact next action %q: give it a supervisor-met criterion or a bound completion.", fu.id, f.next))
@@ -243,13 +213,19 @@ func NewAcceptanceGap(source, text, fix string) AcceptanceGap {
 // Aggregate groups gaps with findings first and renders one complete,
 // copy-ready refusal. It returns "" when there are no gaps.
 func Aggregate(reviewGap Gap, findingGaps []Gap, acceptance []AcceptanceGap) string {
-	return AggregateFor(reviewGap, findingGaps, acceptance, false)
+	return aggregate(reviewGap, findingGaps, acceptance, `Then call task_review(verdict="accepted") again with the matching disposition and checks. Nothing was written by this refusal.`)
 }
 
-// AggregateFor renders one complete refusal with state-accurate retry guidance:
-// when briefClosed is true, the parent task is already closed so the footer
-// points to task_review(verdict="findings") and never suggests task_scope or accepted.
+// AggregateFor renders a findings review refusal for an open or closed parent.
 func AggregateFor(reviewGap Gap, findingGaps []Gap, acceptance []AcceptanceGap, briefClosed bool) string {
+	retry := `Then call task_review(verdict="findings", findings_review=...) again with the matching disposition. The review was not recorded.`
+	if briefClosed {
+		retry += " The parent task is already closed, so do not call task_scope."
+	}
+	return aggregate(reviewGap, findingGaps, acceptance, retry)
+}
+
+func aggregate(reviewGap Gap, findingGaps []Gap, acceptance []AcceptanceGap, retry string) string {
 	total := len(findingGaps) + len(acceptance)
 	if reviewGap.kind != "" {
 		total++
@@ -272,10 +248,6 @@ func AggregateFor(reviewGap Gap, findingGaps []Gap, acceptance []AcceptanceGap, 
 		n++
 		fmt.Fprintf(&b, "%d. [acceptance:%s] %s\n   Fix: %s\n", n, g.source, g.text, g.fix)
 	}
-	if briefClosed {
-		b.WriteString("Then call task_review(verdict=\"findings\", findings_review=...) again with the matching disposition. The parent task is already closed, so do not call task_scope. Nothing was written by this refusal.")
-	} else {
-		b.WriteString("Then call task_review(verdict=\"accepted\") again with the matching disposition and checks. Nothing was written by this refusal.")
-	}
+	b.WriteString(retry)
 	return b.String()
 }

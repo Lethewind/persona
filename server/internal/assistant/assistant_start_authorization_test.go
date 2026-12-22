@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/botcard"
+	"github.com/nwverse/persona/server/internal/rpc"
 	"slices"
 	"testing"
 
@@ -130,5 +133,22 @@ func TestAssistantFailedStartRevokesRuntimeDiscovery(t *testing.T) {
 	defer s.origins.mu.Unlock()
 	if len(s.origins.m) != 0 {
 		t.Fatalf("failed start persisted origins=%v", s.origins.m)
+	}
+}
+
+func TestTaskConversationFeishuFailureKeepsTheOriginalTask(t *testing.T) {
+	needsLarkLayer(t)
+	e := newTodoEnv(t, nil)
+	e.f.failSendOnce = map[string]error{"server/s1": &rpc.Error{Code: assistantwire.CodeTryAgain, Message: "try again"}}
+	err := e.s.startBotRun(t.Context(), resolvedTarget{isNew: true, machine: "server"}, botTarget{Kind: targetPersona, Task: true}, "om_task_request", "", "work on this task", nil, "", "", nil, nil)
+	if err == nil || botcard.IsInboundNotDelivered(err) {
+		t.Fatalf("retained task could start again: %v", err)
+	}
+	route := e.s.larkModule().Route("om_task_request", "om_task_request")
+	if route.SessionID != "s1" || route.Kind != targetPersona || e.s.larkModule().Route("", "").Kind != targetMain {
+		t.Fatalf("task intake lost its binding: %+v", route)
+	}
+	if len(e.s.todos.todos) != 1 {
+		t.Fatalf("partial start created %d tasks", len(e.s.todos.todos))
 	}
 }

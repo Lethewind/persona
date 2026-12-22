@@ -92,6 +92,7 @@ type remoteThread struct {
 	revision  uint64
 	files     map[string][]string
 	plan      *remotePlan
+	checklist codexChecklist
 }
 
 type remoteAsk struct {
@@ -107,19 +108,20 @@ type codexRemote struct {
 	socket     *websocket.Conn
 	// cdxWrap is the stable engine Remote adapter for this connection; the
 	// engine compares owners by interface identity across two reads.
-	cdxWrapOnce sync.Once
-	cdxWrap     *cdxRemote
-	ctx         context.Context
-	cancel      context.CancelFunc
-	done        chan struct{}
-	once        sync.Once
-	delivery    sync.Mutex
-	mu          sync.Mutex
-	threads     map[string]remoteThread
-	asks        map[string]*remoteAsk
-	joins       sessionexec.Queue
-	finished    map[string]bool
-	ready       bool
+	cdxWrapOnce           sync.Once
+	cdxWrap               *cdxRemote
+	ctx                   context.Context
+	cancel                context.CancelFunc
+	done                  chan struct{}
+	once                  sync.Once
+	delivery              sync.Mutex
+	mu                    sync.Mutex
+	threads               map[string]remoteThread
+	asks                  map[string]*remoteAsk
+	joins                 sessionexec.Queue
+	finished              map[string]bool
+	ready                 bool
+	userAgent, platformOs json.RawMessage
 	// models: the efforts each model takes, from model/list (codex_effort.go); nil until read.
 	models map[string]codexModelEfforts
 	// slow: loaded threads whose last thread/read timed out; read again only after codexRetryWait (codex_backoff.go).
@@ -280,7 +282,9 @@ func (c *codexRemote) run() {
 	}()
 	ctx, cancel := context.WithTimeout(c.ctx, 15*time.Second)
 	var init struct {
-		CodexHome string `json:"codexHome"`
+		CodexHome  string          `json:"codexHome"`
+		UserAgent  json.RawMessage `json:"userAgent"`
+		PlatformOs json.RawMessage `json:"platformOs"`
 	}
 	err = wire.call(ctx, "initialize", map[string]any{"clientInfo": map[string]any{"name": "persona", "title": "Persona", "version": c.n.Version}, "capabilities": map[string]any{"experimentalApi": true}}, &init)
 	cancel()
@@ -301,6 +305,7 @@ func (c *codexRemote) run() {
 		return
 	}
 	c.mu.Lock()
+	c.userAgent, c.platformOs = init.UserAgent, init.PlatformOs
 	c.ready = true
 	c.mu.Unlock()
 	c.n.codices.setRemoteDiag(c.spec.Endpoint, codexDiagNone)
@@ -463,7 +468,7 @@ func (c *codexRemote) enqueueBackgroundJoins(ids []string) {
 	}
 	c.joinMu.Lock()
 	if c.joinBook == nil {
-		c.joinBook = codexdaemon.NewJoinQueue(max(codexJoinConcurrency, 1))
+		c.joinBook = codexdaemon.NewJoinQueue(max(codexdaemon.JoinConcurrency, 1))
 	}
 	start := c.joinBook.Enqueue(ids)
 	c.joinMu.Unlock()
@@ -766,6 +771,7 @@ dispatch:
 		if old, ok := c.threads[raw]; ok {
 			t.personaTurn, t.startingPersonaTurn, t.externalTurn = old.personaTurn, old.startingPersonaTurn, old.externalTurn
 			t.plan = old.plan
+			t.checklist = old.checklist
 			if old.revision != seenRevision[raw] || old.provisional {
 				t.joined, t.archived, t.turn, t.partial, t.files, t.status, t.revision, t.buffer, t.lastDelta = old.joined, old.archived, old.turn, old.partial, old.files, old.status, old.revision, old.buffer, old.lastDelta
 				t.failure, t.failureKind, t.ended, t.interrupted = old.failure, old.failureKind, old.ended, old.interrupted
@@ -1655,9 +1661,8 @@ func (c *codexRemote) message(m codexMessage) {
 			Effort      string          `json:"effort"`
 			ServiceTier json.RawMessage `json:"serviceTier"`
 		} `json:"threadSettings"`
-		Status     remoteThreadStatus              `json:"status"`
-		ThreadName *string                         `json:"threadName"`
-		Plan       []struct{ Step, Status string } `json:"plan"`
+		Status     remoteThreadStatus `json:"status"`
+		ThreadName *string            `json:"threadName"`
 	}
 	if json.Unmarshal(m.Params, &ev) != nil {
 		return
@@ -1738,9 +1743,14 @@ func (c *codexRemote) message(m codexMessage) {
 		refresh = true
 		refreshQueue = true // project the queue for Web rows (#21867)
 	case "turn/plan/updated":
+		if !codexChecklistTurn(ev.TurnID, t.turn, t.ended) || !t.checklist.update(m.Params) {
+			c.mu.Unlock()
+			return
+		}
 		refresh = true
 	case "thread/reverted":
 		invalidateCodexPaginated(c.spec.Home)
+		t.checklist = codexChecklist{}
 		t.partial, t.failure, t.failureKind, t.interrupted = "", "", "", false
 		t.buffer = nil
 		emit, refresh = true, true

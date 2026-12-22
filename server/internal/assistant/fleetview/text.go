@@ -77,7 +77,14 @@ func runtimeFailureText(l i18n.Lang, s string) string {
 func LocalizeSession(l i18n.Lang, s *proto.Session) {
 	summary, original := transcript.ActivityParts(s.Activity, s.ActivityOriginal()) // the owner's words apart from the Agent's, whole from a newer node (#24549, #24758)
 	s.SetActivityParts(activityText(l, summary), original)
-	if l == i18n.ZhHans || !i18n.Valid(l) {
+	if !i18n.Valid(l) {
+		return
+	}
+	// Older nodes also send the unbound pane reason in English.
+	if l != i18n.ZhHans || s.ReadOnlyReason == proto.ReadOnlyClaudeUnbound {
+		s.ReadOnlyReason = localizeReadOnlyReason(l, s.ReadOnlyReason)
+	}
+	if l == i18n.ZhHans {
 		return
 	}
 	s.Activity = activityText(l, s.Activity)
@@ -86,7 +93,6 @@ func LocalizeSession(l i18n.Lang, s *proto.Session) {
 	}
 	localizeWorkflows(l, s)
 	localizeSubagents(l, s)
-	s.ReadOnlyReason = localizeReadOnlyReason(l, s.ReadOnlyReason)
 	s.AttentionReason = localizeAttentionReason(l, s.AttentionReason)
 	copied := false
 	for i, b := range s.Background {
@@ -176,6 +182,7 @@ var claudeLiveTexts = map[string]string{
 	proto.ReadOnlyClaudeBg:                  "read_only_claude_bg",
 	proto.ReadOnlyClaudeNoInbox:             "read_only_claude_no_inbox",
 	proto.ReadOnlyClaudeInbox:               "read_only_claude_inbox",
+	proto.ReadOnlyClaudeUnbound:             "read_only_claude_unbound",
 	proto.ReadOnlyAgyTerminal:               "read_only_agy_terminal",
 	proto.ReadOnlyAgyTerminalBefore22853:    "read_only_agy_terminal",
 	proto.AttentionClaudeComputer:           "attention_claude_computer",

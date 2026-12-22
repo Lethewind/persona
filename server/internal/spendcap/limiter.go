@@ -522,20 +522,25 @@ func (l *Limiter) admitLocked(now time.Time, priority, source string) (*Exceeded
 	var stateChanged bool
 
 	eval := func(w *windowState, cfg assistantwire.SpendingCapWindowConfig) {
-		metric, exceeded := checkWindowExceeded(w, cfg, true)
-		if !exceeded {
+		if metric, exceeded := checkWindowExceeded(w, cfg, false); exceeded {
+			prevBreached, prevMetric, prevNotified := w.breached, w.breachMetric, w.ownerNotified
+			w.breached, w.breachMetric, w.breachedAt = true, cmp.Or(w.breachMetric, metric), cmp.Or(w.breachedAt, now.UTC())
+			if notice, ok := l.maybeMarkNotifiedLocked(w, cfg, metric, now, source); ok {
+				notices = append(notices, notice)
+			}
+			if w.breached != prevBreached || w.breachMetric != prevMetric || w.ownerNotified != prevNotified {
+				w.dirtyGen++
+				stateChanged = true
+			}
+			if firstErr == nil {
+				firstErr = buildExceededError(w, cfg, metric, l.policy.Action, source)
+			}
 			return
 		}
-		prevBreached, prevMetric, prevNotified := w.breached, w.breachMetric, w.ownerNotified
-		w.breached, w.breachMetric, w.breachedAt = true, cmp.Or(w.breachMetric, metric), cmp.Or(w.breachedAt, now.UTC())
-		if notice, ok := l.maybeMarkNotifiedLocked(w, cfg, metric, now, source); ok {
-			notices = append(notices, notice)
-		}
-		if w.breached != prevBreached || w.breachMetric != prevMetric || w.ownerNotified != prevNotified {
-			w.dirtyGen++
-			stateChanged = true
-		}
-		if firstErr == nil {
+		// Tentative in-flight call reservations still reject concurrent callers so MaxCalls
+		// cannot be overshot, without latching breach, owner alerts, or open breaker state
+		// before completed usage actually reaches the cap.
+		if metric, exceeded := checkWindowExceeded(w, cfg, true); exceeded && firstErr == nil {
 			firstErr = buildExceededError(w, cfg, metric, l.policy.Action, source)
 		}
 	}

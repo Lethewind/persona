@@ -100,7 +100,7 @@ func TestRuntimeAwayKeepsItsClaudeConversations(t *testing.T) {
 	waitFor(t, "away again", func() bool { return runtimeGone(n, "paseo") && listed(t, n)[claudeID].Status == proto.StatusOffline })
 	n.runtimes.mu.Lock()
 	a := n.runtimes.away["paseo"]
-	a.gone = time.Now().Add(-unlistedKeep - time.Second)
+	a.Gone = time.Now().Add(-unlistedKeep - time.Second)
 	n.runtimes.away["paseo"] = a
 	n.runtimes.mu.Unlock()
 	freshOffline()

@@ -101,3 +101,86 @@ func TestCheckRoundTripAcceptsCanonicalFixture(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestNonStructObjectDoesNotPanicOrShadowKeys(t *testing.T) {
+	t.Run("map", func(t *testing.T) {
+		var p Preserving[map[string]int]
+		if err := json.Unmarshal([]byte(`{"a":1,"b":2}`), &p); err != nil {
+			t.Fatal(err)
+		}
+		if len(p.UnknownNames()) != 0 {
+			t.Fatalf("map should not stash unknown keys: %v", p.UnknownNames())
+		}
+		if got := p.Value(); got["a"] != 1 || got["b"] != 2 {
+			t.Fatalf("decoded map = %v", got)
+		}
+		// Replacing the map via With must not resurrect removed keys.
+		out, err := json.Marshal(p.With(map[string]int{"b": 3}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !sameJSON(out, []byte(`{"b":3}`)) {
+			t.Fatalf("With resurrected removed key: %s", out)
+		}
+	})
+
+	t.Run("any", func(t *testing.T) {
+		var p Preserving[any]
+		if err := json.Unmarshal([]byte(`{"a":1}`), &p); err != nil {
+			t.Fatal(err)
+		}
+		if len(p.UnknownNames()) != 0 {
+			t.Fatalf("any should not stash unknown keys: %v", p.UnknownNames())
+		}
+		out, err := json.Marshal(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !sameJSON(out, []byte(`{"a":1}`)) {
+			t.Fatalf("round trip = %s", out)
+		}
+	})
+}
+
+func TestPointerToStructPreservesUnknownMembers(t *testing.T) {
+	in := `{"name":"a","enabled":true,"future":{"nested":1}}`
+	var p Preserving[*sample]
+	if err := json.Unmarshal([]byte(in), &p); err != nil {
+		t.Fatal(err)
+	}
+	if p.Value() == nil || p.Value().Name != "a" || !p.Value().Enabled {
+		t.Fatalf("declared members: %+v", p.Value())
+	}
+	if got := p.UnknownNames(); !slices.Equal(got, []string{"future"}) {
+		t.Fatalf("unknown = %v", got)
+	}
+	out, err := json.Marshal(p.With(&sample{Name: "b", Enabled: true}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(out, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got["name"] != "b" || got["future"] == nil {
+		t.Fatalf("unknown members lost: %s", out)
+	}
+}
+
+type recursiveNode struct {
+	*recursiveNode
+	ID string `json:"id"`
+}
+
+func TestRecursiveEmbeddedPointerStructDoesNotStackOverflow(t *testing.T) {
+	var p Preserving[recursiveNode]
+	if err := json.Unmarshal([]byte(`{"id":"n1","extra":true}`), &p); err != nil {
+		t.Fatal(err)
+	}
+	if p.Value().ID != "n1" {
+		t.Fatalf("id = %q", p.Value().ID)
+	}
+	if got := p.UnknownNames(); !slices.Equal(got, []string{"extra"}) {
+		t.Fatalf("unknown = %v", got)
+	}
+}

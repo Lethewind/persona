@@ -285,11 +285,31 @@ test('a saved channel routes through fresh node credentials instead of silently 
   assert.equal(encoded.includes('private-environment'), false)
   await first.runtime.stop()
   const second = await f.launch()
-  await assert.rejects(second.node.peer.call('session.send', { session_id: session, text: 'Need the configured channel.' }), (error) => error.code === 'channel_required')
+  await assert.rejects(second.node.peer.call('session.send', { session_id: session, text: 'Need the configured channel.' }), (error) =>
+    error.code === 'channel_required' && error.data?.delivered === 'none' && error.data?.retryable === false && error.data?.reason === 'channel_missing')
   await second.node.peer.call('session.send', { session_id: session, text: 'Use the fresh channel.', channel })
   await until('the channel prompt completes', () => f.calls().some((call) => call.ended === session.slice(4)))
   assert.equal(f.calls().filter((call) => call.method === 'session/prompt').length, 1)
   assert.equal(f.calls().filter((call) => call.method === 'session/new').length, 1)
+})
+
+test('a native conversation made under OAuth is refused for good, with why, once the computer uses an API key (#36759)', { timeout: 15_000 }, async (t) => {
+  const f = await fixture(t)
+  const first = await f.launch()
+  const session = (await f.prepare(first.node)).session.session_id
+  assert.equal(f.state(session).channel.auth_mode, 'oauth')
+  await first.runtime.stop()
+  writeFileSync(join(f.agyDir, 'settings.json'), '{"modelProvider":"gemini"}')
+  const second = await f.launch()
+  const refused = (error) => error.code === 'channel_required' && error.data?.delivered === 'none' &&
+    error.data?.retryable === false && error.data?.reason === 'sign_in_changed' && error.data?.saved_auth_mode === 'oauth' &&
+    error.data?.current_auth_mode === 'gemini-api-key' && /API key/.test(error.message) && /new conversation/.test(error.message)
+  await assert.rejects(second.node.peer.call('session.send', { session_id: session, text: 'Wake up.', once_id: 'relay-wake' }), refused)
+  // The same message again gets the same answer: nothing was held for it, so nothing goes in later either.
+  await assert.rejects(second.node.peer.call('session.send', { session_id: session, text: 'Wake up.', once_id: 'relay-wake' }), refused)
+  assert.equal(f.calls().filter((call) => call.method === 'session/prompt').length, 0)
+  const row = second.node.last('runtime.sessions')?.sessions.find((s) => s.session_id === session)
+  assert.notEqual(row?.status, 'working')
 })
 
 test('a missing durable supervision policy blocks resume until the node supplies it explicitly', { timeout: 15_000 }, async (t) => {

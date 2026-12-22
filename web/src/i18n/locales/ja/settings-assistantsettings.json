@@ -112,6 +112,8 @@
   "runs_on_title": "実行場所",
   "runs_on_footer": "各チャットは {machine} のこのディレクトリでバックグラウンド実行されます。操作できるターミナルではありません。会話記録とメモリはそのコンピューターに、「自分について」、定期タスク、設定は Persona サーバーに保存されます。モデルを変えるには「モデル設定 › メインチャット」を開きます。",
   "machine": "マシン",
+  "machine_hint": "新しいチャットと、アシスタントの既定を引き継ぐ用途には、すぐにこのコンピューターが使われます。既存のチャットは現在の場所に残り、自動では移動しません。",
+  "machine_unconfirmed": "アシスタントがコンピューターの変更を確認できませんでした。再読み込みしてからもう一度お試しください。",
   "main_place": "メインチャットの実行環境",
   "main_runtime": "メインチャットの実行ツール",
   "cwd": "作業ディレクトリ",
@@ -401,5 +403,7 @@
   "rework_escalation_action_retry": "再試行",
   "rework_escalation_action_effort": "強度を上げる",
   "rework_escalation_action_next": "次の候補",
-  "rework_escalation_action_stay": "維持"
+  "rework_escalation_action_stay": "維持",
+  "usage_task_outcomes": "トークン使用量のタスク成果",
+  "usage_task_outcomes_hint": "「リソース → 今日のトークン → 使用量の明細」にタスク別の帰属、要求/実際モデル、やり直し結果を表示します。既定オフで、ルートやトークン合計は変更しません。オフ時は入口を隠し追加クエリも送信しません。"
 }

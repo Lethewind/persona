@@ -68,6 +68,7 @@ import {
   FILE_BROWSER_OPEN,
   FILE_BROWSER_RENAME,
   FILE_BROWSER_TOOLBAR_REGION,
+  FILE_BROWSER_TOUCHED_ONLY,
   FILE_BROWSER_TREE,
   FILE_BROWSER_UPLOAD,
   projectFileBrowserToolbar,
@@ -94,6 +95,7 @@ const defaultBrowserBucket: UIPlacementBucket = {
   entries: [
     webEntry(FILE_BROWSER_TREE, "more"),
     webEntry(FILE_BROWSER_HIDDEN_FILES, "more"),
+    webEntry(FILE_BROWSER_TOUCHED_ONLY, "hidden"),
     webEntry(FILE_BROWSER_NEW_FOLDER, "more"),
     webEntry(FILE_BROWSER_NEW_TEXT, "more"),
     webEntry(FILE_BROWSER_UPLOAD, "pinned"),
@@ -127,7 +129,8 @@ describe("projectFileBrowserToolbar", () => {
   it("matches bundled defaults on missing or unadopted baselines", () => {
     const bundled = projectFileBrowserToolbar(undefined, "regular");
     expect(bundled.pinned).toEqual([FILE_BROWSER_UPLOAD, FILE_BROWSER_COPY_PATH]);
-    expect(bundled.hidden.size).toBe(0);
+    // The touched-only filter is a new optional entry and ships hidden until exposed.
+    expect(bundled.hidden).toEqual(new Set([FILE_BROWSER_TOUCHED_ONLY]));
     expect(bundled.more).toContain(FILE_BROWSER_TREE);
     expect(bundled.more).toContain(FILE_BROWSER_DELETE);
 
@@ -287,6 +290,37 @@ describe("FilesPanel and FileOps runtime placement wiring", () => {
     expect(host.querySelector(`[data-ui-placement="${FILE_BROWSER_UPLOAD}"]`)).toBeNull();
     expect(host.querySelector(`[data-ui-placement="${FILE_BROWSER_NEW_FOLDER}"]`)).not.toBeNull();
     expect(host.querySelector(`[data-ui-placement="${WORKSPACE_GIT}"]`)).toBeNull();
+  });
+
+  it("keeps the touched-only filter hidden by default and exposes+toggles it through the placement", async () => {
+    // No placement snapshot: bundled default for the new entry is hidden.
+    placementsState.value = undefined;
+    await act(async () => {
+      root.render(<FilesPanel mid="m1" sid="s1" cwd="/work" onClose={() => {}} />);
+    });
+    await flush();
+    expect(host.querySelector(`button[aria-label="${t("session-filespanel.touched_only")}"]`)).toBeNull();
+
+    // Owner exposes the entry as pinned on web:regular; the find-row filter appears and toggles pressed state.
+    placementsState.value = makeSnapshot(
+      [
+        {
+          scope: uIPlacementScope("web:regular"),
+          region_id: uIPlacementRegionID(FILE_BROWSER_TOOLBAR_REGION),
+          entries: [{ id: uIPlacementID(FILE_BROWSER_TOUCHED_ONLY), visibility: "pinned" }],
+        },
+      ],
+      [defaultBrowserBucket],
+    );
+    await act(async () => {
+      root.render(<FilesPanel mid="m1" sid="s1" cwd="/work" onClose={() => {}} />);
+    });
+    await flush();
+    const toggle = host.querySelector<HTMLButtonElement>(`button[aria-label="${t("session-filespanel.touched_only")}"]`);
+    expect(toggle).not.toBeNull();
+    expect(toggle?.getAttribute("aria-pressed")).toBe("false");
+    await act(async () => toggle!.click());
+    expect(toggle?.getAttribute("aria-pressed")).toBe("true");
   });
 
   it("governs FileOps rowItems, SelectionBar, and RowEnd via core/files.browser-toolbar", async () => {

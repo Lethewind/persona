@@ -27,10 +27,7 @@ const codeMinutesStale = "minutes_stale"
 // can't be made again (kb/recording_trim.go).
 const codeTranscriptExpired = "transcript_expired"
 
-// minutesWritten pushes the minutes the knowledge-base loop wrote for a recording's current revision: one push per
-// recording and version (a stable id, so a restart does not repeat it), carrying the recording (an app that knows it
-// opens the meeting's thread; one that does not, the main conversation, as reminders do), and the same text with the
-// recording's web page to the Lark bot and the channels with pushes on.
+// minutesWritten pushes the current minutes and gates independent copies on a definite release.
 func (s *Recordings) minutesWritten(ctx context.Context, r recordingwire.Recording, m recordingwire.Minutes) {
 	l := s.lang(ctx)
 	title := i18n.T(l, "assistant-minutes.ready_title")
@@ -38,10 +35,14 @@ func (s *Recordings) minutesWritten(ctx context.Context, r recordingwire.Recordi
 	set := s.settings(ctx)
 	n := Notification{ID: "ntf_minutes_" + string(r.ID) + "_" + strconv.Itoa(m.Version), Kind: NotifyPush, Title: title, Body: body,
 		DeviceID: set.MachineID, SessionID: set.Main, RecordingID: string(r.ID)}
-	if err := s.h.Notify(ctx, n); err != nil {
+	res, err := s.h.Notify(ctx, n)
+	if err != nil {
 		s.logf("assistant: minutes push: %v", err)
-	} else {
-		s.noteCard(ctx, cardMinutesReady, n)
+	} else if res.Held || res.ReleasedForCopy() {
+		s.noteCard(ctx, cardMinutesReady, n, res)
+	}
+	if err != nil || !res.ReleasedForCopy() {
+		return
 	}
 	if link := recordingLink(s.webBase(ctx), string(r.ID)); link != "" {
 		body += "\n" + link
@@ -59,8 +60,7 @@ func (s *Recordings) minutesWritten(ctx context.Context, r recordingwire.Recordi
 	s.channelsPushed("", "", title, body)
 }
 
-// minutesFailed notifies the owner once when a recording's minutes exhaust retries and transition into MinutesFailed,
-// including a plain-language reason and a link to regenerate them on the recording detail page.
+// minutesFailed reports exhausted retries with a stable ID and gates copies on a definite release.
 func (s *Recordings) minutesFailed(ctx context.Context, r recordingwire.Recording) {
 	l := s.lang(ctx)
 	title := i18n.T(l, "assistant-minutes.failed_title")
@@ -88,8 +88,12 @@ func (s *Recordings) minutesFailed(ctx context.Context, r recordingwire.Recordin
 		SessionID:   set.Main,
 		RecordingID: string(r.ID),
 	}
-	if err := s.h.Notify(ctx, n); err != nil {
+	res, err := s.h.Notify(ctx, n)
+	if err != nil {
 		s.logf("assistant: minutes failure push: %v", err)
+	}
+	if err != nil || !res.ReleasedForCopy() {
+		return
 	}
 	if link := recordingLink(s.webBase(ctx), string(r.ID)); link != "" {
 		body += "\n" + link
@@ -102,9 +106,7 @@ func recordingLink(web, id string) string {
 	return deeplink.Web(web, deeplink.Recording(id))
 }
 
-// minutesReader is the part of recordingwire.Reader needed to confirm action items.
-// Minutes are read through the domain-neutral KBDocStore (PR-B2-5a), sharing the
-// writers' single snapshot decoder.
+// minutesReader is the recording and KBDoc read access needed to confirm action items.
 type minutesReader interface {
 	Recording(id recordingwire.ID) (*recordingwire.Recording, bool)
 	KBDoc() recordingwire.KBDocStore

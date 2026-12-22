@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/nwverse/persona/server/internal/lazyre"
 )
 
 // Only Git's ignored records reach this classifier. A directory name alone
@@ -14,8 +16,9 @@ import (
 type dependencyRoots map[string]dependencyInputs
 
 type dependencyInputs struct {
-	manifest bool
-	lockfile bool
+	manifest              bool
+	lockfile              bool
+	needsVite, viteConfig bool
 }
 
 func (roots dependencyRoots) generated(checkout, rel string) bool {
@@ -25,9 +28,13 @@ func (roots dependencyRoots) generated(checkout, rel string) bool {
 	parts := strings.Split(rel, "/")
 	for _, part := range parts {
 		lower := strings.ToLower(part)
-		if lower == ".git" || strings.HasPrefix(lower, ".env") || lower == ".npmrc" {
+		if lower == ".git" || strings.HasPrefix(lower, ".env") || lower == ".npmrc" ||
+			strings.HasSuffix(lower, ".key") || strings.HasSuffix(lower, ".pem") {
 			return false
 		}
+	}
+	if isSeededCacheIgnoredPath(checkout, rel) {
+		return true
 	}
 	file := filepath.Join(checkout, filepath.FromSlash(rel))
 	if NoLinks(filepath.Dir(file)) != nil {
@@ -51,10 +58,18 @@ func (roots dependencyRoots) generated(checkout, rel string) bool {
 		if _, seen := roots[root]; !seen {
 			roots[root] = dependencyInputs{}
 		}
-		return dependencyFile(filepath.Join(checkout, root, "node_modules"), parts[i+1:], info.Mode())
+		// Nested package managers install their own relative .bin links.
+		if j := len(dirs) - 2; j > i && dirs[j] == "node_modules" && dirs[j+1] == ".bin" {
+			i = j
+		}
+		return dependencyFile(filepath.Join(checkout, filepath.Join(dirs[:i+1]...)), parts[i+1:], info.Mode())
 	}
 	if !info.Mode().IsRegular() {
 		return false
+	}
+	if tail, ok := strings.CutPrefix(rel, "web/"); ok && webOutput.MatchString(tail) {
+		roots["web"] = dependencyInputs{needsVite: true}
+		return true
 	}
 	for i, dir := range dirs {
 		tail := parts[i+1:]
@@ -78,6 +93,22 @@ func (roots dependencyRoots) generated(checkout, rel string) bool {
 	return false
 }
 
+// Match the individual outputs of the web build. In particular, a .zip,
+// .json or image anywhere else in dist is not proof of a generated file.
+var webOutput = lazyre.New(`^(?:dist/(?:` +
+	`\.build\.json|browser-extension\.zip|third-party-licenses\.txt|manifest\.webmanifest|` +
+	`apple-touch-icon\.png|app-icon(?:-dark|-maskable)?(?:-64|-128|-192|-512)?\.png|` +
+	`assets/[^/]+-[\w-]{8}\.(?:svg|webp|woff2|js\.br|css\.br)|` +
+	`public-review/review-assets/graph\.json|public-share/share-assets/graph\.json)|` +
+	`(?:public|dist)/pake/(?:client\.wasm|wasm_exec\.js|THIRD_PARTY_NOTICES\.txt|\.pake-build-stamp\.json))$`)
+
+var nodeBuildCache = lazyre.New(`^(?:` +
+	`\.vite/deps/(?:_metadata\.json|package\.json|[^/]+\.js(?:\.map)?)|` +
+	`\.vite/vitest/[a-f0-9]{40}/results\.json|` +
+	`\.cache/tsc/(?:declarations/.+\.d\.ts|[^/]+\.tsbuildinfo)|` +
+	`\.cache/node-compile-cache/v[\w.-]+/[0-9a-f]{8}|` +
+	`\.cache/persona-i18n-catalogs/[0-9a-f]{24}\.json)$`)
+
 func dependencyFile(dir string, tail []string, mode fs.FileMode) bool {
 	if len(tail) == 1 {
 		return mode.IsRegular() && (tail[0] == ".package-lock.json" || tail[0] == ".modules.yaml" || tail[0] == ".yarn-integrity")
@@ -97,6 +128,9 @@ func dependencyFile(dir string, tail []string, mode fs.FileMode) bool {
 	if !mode.IsRegular() {
 		return false
 	}
+	if tail[0] == ".cache" || tail[0] == ".vite" {
+		return nodeBuildCache.MatchString(strings.Join(tail, "/"))
+	}
 	n := 1
 	if strings.HasPrefix(tail[0], "@") {
 		n++
@@ -109,7 +143,7 @@ func dependencyFile(dir string, tail []string, mode fs.FileMode) bool {
 	return err == nil && info.Mode().IsRegular()
 }
 
-// Require both inputs in the clean index of the owning project. Reuse
+// Require build inputs in the clean index of the owning project. Reuse
 // the streamed index inspection instead of spawning Git per dependency.
 func (roots dependencyRoots) observeTracked(checkout, rel string) {
 	if len(roots) == 0 {
@@ -121,6 +155,8 @@ func (roots dependencyRoots) observeTracked(checkout, rel string) {
 		return
 	}
 	switch path.Base(rel) {
+	case "vite.config.ts":
+		entry.viteConfig = regularInput(checkout, rel)
 	case "package.json":
 		entry.manifest = regularInput(checkout, rel)
 	case "package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock":
@@ -136,7 +172,7 @@ func regularInput(checkout, rel string) bool {
 
 func (roots dependencyRoots) reproducible() bool {
 	for _, entry := range roots {
-		if !entry.manifest || !entry.lockfile {
+		if !entry.manifest || !entry.lockfile || entry.needsVite && !entry.viteConfig {
 			return false
 		}
 	}

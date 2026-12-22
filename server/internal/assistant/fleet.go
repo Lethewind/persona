@@ -17,6 +17,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/limitwait"
 	"github.com/nwverse/persona/server/internal/assistant/mcpdedup"
 	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistant/screencard"
 	"github.com/nwverse/persona/server/internal/assistant/sessionspatch"
 	"github.com/nwverse/persona/server/internal/assistant/sidebar"
 	"github.com/nwverse/persona/server/internal/assistant/spaceorder/spaceorderadapt"
@@ -81,12 +82,13 @@ type fleetBook struct {
 	codexAnswered map[string]time.Time
 	// screenAnswered: screen card id -> when it was answered (fleet_ix_screen.go screenJustAnsweredLocked)
 	screenAnswered map[string]answeredScreen
+	screenProbes   screencard.Probes
 	// screenDetached: screen card id -> the card its node's connection ended while it was open (fleet_ix_screen.go
 	// screenBackLocked): read again off the same dialog once the node is back, it is that card, not a new question.
-	screenDetached map[string]screenGone
+	screenDetached map[string]screencard.Gone
 	// screenHandedBack: screen card id -> the card handed back to the computer (fleet_ix_screen.go screenHandedBackLocked):
 	// the same dialog still on screen gets no new card until the agent moves on (#4867).
-	screenHandedBack map[string]screenGone
+	screenHandedBack map[string]screencard.Gone
 	// handoffBy: hand-off card id -> the approval that claimed it, with the device the hub vouched for (secret_handoff.go:
 	// only such an approval counts).
 	handoffBy map[string]handoffClaim
@@ -122,8 +124,6 @@ type fleetBook struct {
 	sentMu  sync.Mutex
 	sent    sessionspatch.History
 	sidebar sidebar.Publisher
-	// archived is what was told of each machine's archived rows (fleet.archived, tellArchived), under sentMu.
-	archived map[string]archivedSent
 	// views and archViews: the arrays the views of each list and of its archived rows told apart are decided in
 	// (fleet_views.go), under sentMu.
 	views, archViews fleetcountadapt.Views
@@ -431,16 +431,14 @@ func (s *Service) fleetStart(ctx context.Context) {
 // The state projections live in fleetstate; the root reads them under their old
 // names (the same alias pattern as the limitwait block below).
 var (
-	agentState                 = fleetstate.AgentState
-	seenFinishedTurn           = fleetstate.SeenFinishedTurn
-	stateWithBackground        = fleetstate.StateWithBackground
-	stalledAfterTurn           = fleetstate.StalledAfterTurn
-	backgroundWaiting          = fleetstate.BackgroundWaiting
-	backgroundStalledShellOnly = fleetstate.BackgroundStalledShellOnly
-	backgroundIsWork           = fleetstate.BackgroundIsWork
-	awaitsReply                = fleetstate.AwaitsReply
-	workState                  = fleetstate.WorkState
-	managerWaits               = fleetstate.ManagerWaits
+	agentState          = fleetstate.AgentState
+	stateWithBackground = fleetstate.StateWithBackground
+	stalledAfterTurn    = fleetstate.StalledAfterTurn
+	backgroundWaiting   = fleetstate.BackgroundWaiting
+	backgroundIsWork    = fleetstate.BackgroundIsWork
+	awaitsReply         = fleetstate.AwaitsReply
+	workState           = fleetstate.WorkState
+	managerWaits        = fleetstate.ManagerWaits
 )
 
 // supersededCutoffs maps the to-do book to fleetstate's cutoff rule (read-only,

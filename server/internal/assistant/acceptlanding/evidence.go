@@ -1,13 +1,15 @@
+// Package acceptlanding holds the deterministic, model-free rules for
+// acceptance gap evidence predicates, stale-card topic reply classification
+// and receipt throttling, and task close-work activity classification.
+//
+//persona:layer application
 package acceptlanding
 
 import (
 	"strings"
 	"unicode"
 
-	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/closeout"
 	"github.com/nwverse/persona/server/internal/lazyre"
-	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // EvidenceHasGap reports whether check evidence explicitly names unfinished
@@ -84,54 +86,4 @@ func DeclinesGap(text, gap string) bool {
 		}
 	}
 	return false
-}
-
-// hasLandingEvidence reports whether the review already cites an external
-// landing artifact (PR/review URL or pr/deploy criterion artifact). Merge/live
-// state is enforced by the delivery gate; this is existence only.
-func (f ReviewFacts) hasLandingEvidence() bool {
-	if strings.TrimSpace(f.taskPRURL) != "" {
-		return true
-	}
-	if f.link != "" && (f.prURLPattern(f.link) || f.otherReviewLink(f.link)) {
-		return true
-	}
-	for _, u := range f.links {
-		u = strings.TrimSpace(u)
-		if u != "" && (f.prURLPattern(u) || f.otherReviewLink(u)) {
-			return true
-		}
-	}
-	for _, c := range f.checks {
-		for _, art := range c.Artifacts {
-			switch art.Kind {
-			case assistantwire.CriterionArtifactKindPr, assistantwire.CriterionArtifactKindDeploy:
-				if strings.TrimSpace(art.URL) != "" || art.Build != "" {
-					return true
-				}
-			}
-		}
-	}
-	return false
-}
-
-// WeakCloseoutArtifact reads the structured work report's Artifact fields and
-// reports a local-only or draft/doc artifact with no merged/deployed claim.
-func WeakCloseoutArtifact(report string, clip func(string, int) string) (weak bool, phrase string) {
-	if report == "" {
-		return false, ""
-	}
-	c, artifacts, ok := closeout.Parse(report)
-	if !ok {
-		return false, ""
-	}
-	if c.Merged == proto.CloseoutYes || c.Deployed == proto.CloseoutYes {
-		return false, ""
-	}
-	for _, art := range artifacts {
-		if art.Kind == proto.WorkArtifactCommit || art.Kind == proto.WorkArtifactDoc || art.Kind == "branch" {
-			return true, clip(string(art.Kind)+" "+art.Ref, 80)
-		}
-	}
-	return false, ""
 }

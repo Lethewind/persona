@@ -548,7 +548,7 @@ func TestKBUpdateWriteInspectSensitivityAndCredentials(t *testing.T) {
 
 	// 1. Known sensitive topic category (finance) is allowed on write and marked on the doc so outward readers hide it.
 	financeCtx := WithWriteInspect(context.Background(), func(text string) ([]string, error) {
-		return sceneuse.EvaluateKBWrite(tables, sceneuse.InfoUse{Categories: []string{"finance"}, Known: true}, outboundscan.CredentialKinds(text))
+		return sceneuse.EvaluateKBWrite(tables, sceneuse.InfoUse{Categories: []string{"finance"}, Known: true}, outboundscan.CredentialKinds(text), nil)
 	})
 	out, err := New(h).Tool(financeCtx, "kb_update", json.RawMessage(`{"kind":"docs","id":"annual-note","note":"Personal tax reserve note"}`))
 	if err != nil {
@@ -609,7 +609,7 @@ func TestKBUpdateWriteInspectSensitivityAndCredentials(t *testing.T) {
 
 	// 2. Plaintext credentials are hard-blocked with observable credential kind and nothing saved.
 	credCtx := WithWriteInspect(context.Background(), func(text string) ([]string, error) {
-		return sceneuse.EvaluateKBWrite(tables, sceneuse.InfoUse{Known: true}, outboundscan.CredentialKinds(text))
+		return sceneuse.EvaluateKBWrite(tables, sceneuse.InfoUse{Known: true}, outboundscan.CredentialKinds(text), nil)
 	})
 	_, err = New(h).Tool(credCtx, "kb_update", json.RawMessage(`{"kind":"projects","id":"secret-leak","log":"api_key=`+"sk-"+`proj-synthetic0123456789abcdef"}`))
 	if err == nil || !strings.Contains(err.Error(), "plaintext credentials") || !strings.Contains(err.Error(), "api_token") || !strings.Contains(err.Error(), "credential_assignment") {
@@ -630,7 +630,7 @@ func TestKBUpdateWriteInspectSensitivityAndCredentials(t *testing.T) {
 			SourceTrack: "health",
 			Rules:       []assistantwire.TrackUsageRule{{Scene: "kb_write", Category: "*", Rule: "deny"}},
 		}
-		return sceneuse.EvaluateKBWrite(tables, info, outboundscan.CredentialKinds(text))
+		return sceneuse.EvaluateKBWrite(tables, info, outboundscan.CredentialKinds(text), nil)
 	})
 	_, err = New(h).Tool(healthCtx, "kb_update", json.RawMessage(`{"kind":"projects","id":"health-leak","log":"Checkup follow-up"}`))
 	if err == nil || !strings.Contains(err.Error(), "scene: kb_write") || !strings.Contains(err.Error(), "rule: deny") || !strings.Contains(err.Error(), "categories: health") {
@@ -923,6 +923,19 @@ func TestKBListLongFieldsKeepStatus(t *testing.T) {
 		}
 		if kind == kb.KindDoc && !strings.Contains(row, `"body_state":"pending_sync"`) {
 			t.Fatal(row)
+		}
+	}
+}
+
+func TestKBGetArgumentErrors(t *testing.T) {
+	c := New(newHost(t))
+	for input, want := range map[string]string{
+		`{"identifier":"doc"}`: `unknown field "identifier"`,
+		`{"kind":"docs"}`:      "requires id",
+		`{"id":"doc"}`:         "kind is required",
+	} {
+		if _, err := c.Tool(t.Context(), "kb_get", json.RawMessage(input)); err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "kind*, id*") {
+			t.Fatalf("%s: %v", input, err)
 		}
 	}
 }

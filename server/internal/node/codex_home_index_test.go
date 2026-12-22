@@ -1,3 +1,5 @@
+//go:build !node_shard || node_codex
+
 package node
 
 import (
@@ -9,7 +11,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -808,61 +809,6 @@ func blockCodexIndexScanFor(t *testing.T, n *Node, home string) func() {
 	// These ownership tests exercise a home that stays unavailable past the list grace period.
 	synctest.Sleep(rolloutRefreshGrace)
 	return unblock
-}
-
-func waitCodexIndexIdle(n *Node) {
-	for {
-		n.codices.index.mu.Lock()
-		var waits []chan struct{}
-		for _, s := range n.codices.index.homes {
-			if s != nil && s.run != nil {
-				waits = append(waits, s.run.done)
-			}
-		}
-		for _, p := range n.codices.index.probes {
-			if p != nil {
-				waits = append(waits, p.done)
-			}
-		}
-		n.codices.index.mu.Unlock()
-		if len(waits) == 0 {
-			return
-		}
-		for _, ch := range waits {
-			<-ch
-		}
-	}
-}
-
-// blockCodexGlobsFor holds the given filesystem hooks for home inside a synctest bubble.
-func blockCodexGlobsFor(t *testing.T, n *Node, home string, globs ...*func(string) ([]string, error)) (<-chan struct{}, func()) {
-	t.Helper()
-	entered := make(chan struct{})
-	release := make(chan struct{})
-	markEntered := sync.OnceFunc(func() { close(entered) })
-	closeRelease := sync.OnceFunc(func() { close(release) })
-	unblock := func() {
-		closeRelease()
-		waitCodexIndexIdle(n)
-		// The worker returns its slot after publishing the result.
-		synctest.Wait()
-	}
-	prefix := filepath.Clean(home) + string(filepath.Separator)
-	for _, glob := range globs {
-		old := *glob
-		*glob = func(pattern string) ([]string, error) {
-			if strings.HasPrefix(filepath.Clean(pattern), prefix) {
-				markEntered()
-				<-release
-			}
-			return old(pattern)
-		}
-		t.Cleanup(func() {
-			unblock()
-			*glob = old
-		})
-	}
-	return entered, unblock
 }
 
 func TestCodexBlockedHomeDoesNotStallSessionListLinkCodexSides(t *testing.T) {

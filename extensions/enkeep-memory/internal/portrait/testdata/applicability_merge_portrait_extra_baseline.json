@@ -1,0 +1,279 @@
+{
+  "sections": [
+    {
+      "dimension": "guardrails",
+      "group": "guardrails",
+      "summary": "The library reading room opens at nine on weekday mornings.",
+      "claims": [
+        {
+          "id": "pt-fd1e43ae44",
+          "dimension": "guardrails",
+          "text": "The library reading room opens at nine on weekday mornings.",
+          "status": "confirmed",
+          "source_kind": "self_statement",
+          "confidence": "high",
+          "guardrail_exempt": true,
+          "evidence_ids": [
+            "px-guard"
+          ],
+          "subjects": [
+            "防误读边界"
+          ],
+          "quotes": [
+            {
+              "text": "In my words: The library reading room opens at nine on weekday mornings.",
+              "ref": "chats/px-guard",
+              "day": "2026-12-01",
+              "source": "S1"
+            }
+          ],
+          "updated_at": "2026-12-01"
+        },
+        {
+          "id": "pt-7cdc3d3fec",
+          "dimension": "guardrails",
+          "text": "Baking pans stay on the lower pantry shelf beside the flour tins.",
+          "status": "proposed",
+          "source_kind": "ledger_synced",
+          "confidence": "high",
+          "guardrail_exempt": true,
+          "evidence_ids": [
+            "lgx-guard-1"
+          ],
+          "updated_at": "2026-12-05",
+          "ledger_ref": "lgx-guard-1"
+        }
+      ]
+    },
+    {
+      "dimension": "identity_stage",
+      "group": "general"
+    },
+    {
+      "dimension": "values_beliefs",
+      "group": "general"
+    },
+    {
+      "dimension": "thinking_decision",
+      "group": "general",
+      "summary": "Checks the frost forecast before covering the seedlings; Weighs soil drainage first when choosing between raised beds.",
+      "claims": [
+        {
+          "id": "pt-201847458a",
+          "dimension": "thinking_decision",
+          "text": "Checks the frost forecast before covering the seedlings.",
+          "status": "confirmed",
+          "source_kind": "self_statement",
+          "confidence": "high",
+          "evidence_ids": [
+            "px-dup-a",
+            "px-dup-b"
+          ],
+          "subjects": [
+            "思维与决策风格"
+          ],
+          "quotes": [
+            {
+              "text": "In my words: Checks the frost forecast before covering the seedlings.",
+              "ref": "chats/px-dup-a",
+              "day": "2026-12-02",
+              "source": "S1"
+            }
+          ],
+          "updated_at": "2026-12-02"
+        },
+        {
+          "id": "pt-24c26c8eba",
+          "dimension": "thinking_decision",
+          "text": "Weighs soil drainage first when choosing between raised beds.",
+          "status": "confirmed",
+          "source_kind": "self_statement",
+          "confidence": "high",
+          "origin_space": "synth-work",
+          "evidence_ids": [
+            "px-dup-c",
+            "px-dup-d"
+          ],
+          "subjects": [
+            "思维与决策风格"
+          ],
+          "quotes": [
+            {
+              "text": "In my words: Weighs soil drainage first when choosing between raised beds.",
+              "ref": "chats/px-dup-c",
+              "day": "2026-12-03",
+              "source": "S1"
+            }
+          ],
+          "updated_at": "2026-12-03"
+        }
+      ]
+    },
+    {
+      "dimension": "communication_cognition",
+      "group": "general",
+      "claims": [
+        {
+          "id": "pt-c8ebeab85f",
+          "dimension": "communication_cognition",
+          "text": "Counts the seed packets twice before agreeing to a planting date.",
+          "status": "proposed",
+          "source_kind": "ledger_synced",
+          "confidence": "high",
+          "evidence_ids": [
+            "lgx-cog-1"
+          ],
+          "updated_at": "2026-12-04",
+          "ledger_ref": "lgx-cog-1"
+        }
+      ]
+    },
+    {
+      "dimension": "non_work_interests",
+      "group": "general"
+    },
+    {
+      "dimension": "emotion_stress",
+      "group": "sensitive"
+    },
+    {
+      "dimension": "relationships_family",
+      "group": "sensitive"
+    },
+    {
+      "dimension": "health_lifestyle",
+      "group": "sensitive"
+    },
+    {
+      "dimension": "finance_legal",
+      "group": "sensitive"
+    }
+  ],
+  "export_view": {
+    "generated_at": "2026-12-06T12:00:00Z",
+    "data_through": "2026-12-06",
+    "bio_overview": "Checks the frost forecast before covering the seedlings; Weighs soil drainage first when choosing between raised beds.",
+    "claims": [
+      {
+        "id": "pt-fd1e43ae44",
+        "dimension": "guardrails",
+        "text": "The library reading room opens at nine on weekday mornings.",
+        "status": "confirmed",
+        "source_kind": "self_statement",
+        "confidence": "high",
+        "guardrail_exempt": true,
+        "evidence_ids": [
+          "px-guard"
+        ],
+        "subjects": [
+          "我的画像",
+          "防误读边界",
+          "guardrails"
+        ],
+        "updated_at": "2026-12-01"
+      },
+      {
+        "id": "pt-7cdc3d3fec",
+        "dimension": "guardrails",
+        "text": "Baking pans stay on the lower pantry shelf beside the flour tins.",
+        "status": "proposed",
+        "source_kind": "ledger_synced",
+        "confidence": "high",
+        "guardrail_exempt": true,
+        "evidence_ids": [
+          "lgx-guard-1"
+        ],
+        "subjects": [
+          "我的画像",
+          "防误读边界",
+          "guardrails"
+        ],
+        "updated_at": "2026-12-05"
+      },
+      {
+        "id": "pt-201847458a",
+        "dimension": "thinking_decision",
+        "text": "Checks the frost forecast before covering the seedlings.",
+        "status": "confirmed",
+        "source_kind": "self_statement",
+        "confidence": "high",
+        "evidence_ids": [
+          "px-dup-a",
+          "px-dup-b"
+        ],
+        "subjects": [
+          "我的画像",
+          "思维与决策风格",
+          "thinking_decision"
+        ],
+        "updated_at": "2026-12-02"
+      },
+      {
+        "id": "pt-24c26c8eba",
+        "dimension": "thinking_decision",
+        "text": "Weighs soil drainage first when choosing between raised beds.",
+        "status": "confirmed",
+        "source_kind": "self_statement",
+        "confidence": "high",
+        "origin_space": "synth-work",
+        "evidence_ids": [
+          "px-dup-c",
+          "px-dup-d"
+        ],
+        "subjects": [
+          "我的画像",
+          "思维与决策风格",
+          "thinking_decision"
+        ],
+        "updated_at": "2026-12-03"
+      },
+      {
+        "id": "pt-c8ebeab85f",
+        "dimension": "communication_cognition",
+        "text": "Counts the seed packets twice before agreeing to a planting date.",
+        "status": "proposed",
+        "source_kind": "ledger_synced",
+        "confidence": "high",
+        "evidence_ids": [
+          "lgx-cog-1"
+        ],
+        "subjects": [
+          "我的画像",
+          "沟通与认知模式",
+          "communication_cognition"
+        ],
+        "updated_at": "2026-12-04"
+      }
+    ]
+  },
+  "refresh": [
+    {
+      "step": "first",
+      "mode": "deterministic",
+      "basis_hash": "cb4ce326646004f732fd60647cbd3c333120e3d7",
+      "file_sha256": "71ebf42476d84b16",
+      "same_as_first": true
+    },
+    {
+      "step": "early_return",
+      "mode": "deterministic",
+      "basis_hash": "cb4ce326646004f732fd60647cbd3c333120e3d7",
+      "file_sha256": "71ebf42476d84b16",
+      "same_as_first": true
+    },
+    {
+      "step": "model",
+      "mode": "deterministic",
+      "basis_hash": "cb4ce326646004f732fd60647cbd3c333120e3d7",
+      "file_sha256": "71ebf42476d84b16",
+      "same_as_first": true,
+      "calls": [
+        {
+          "step": "portrait_synth",
+          "system_sha256": "851405b06321079e",
+          "user_sha256": "6df47f8893424ae2"
+        }
+      ]
+    }
+  ]
+}

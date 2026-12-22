@@ -1200,6 +1200,16 @@ struct InboxEventPage: View {
             VStack(alignment: .leading, spacing: Theme.Space.l) {
                 header
                 InboxEventBlocks(item: item, model: suggestion, showsSummary: true, showsConversation: true, edit: { editing = true })
+                if item.doc == nil, item.connector == nil, item.moment == nil, item.larkConversation == nil,
+                   let mail = item.mailSummary {
+                    VStack(alignment: .leading, spacing: Theme.Space.s) {
+                        InboxBlockTitle(title: String(localized: "Original Email"))
+                        MailReaderView(item: item, summary: mail, accounts: accounts, embedded: true)
+                            .card(padding: Theme.Space.l)
+                    }
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("inbox.mail.inline")
+                }
                 InboxLineSection(tree: line)
             }
             .padding(.horizontal, Theme.Space.page)

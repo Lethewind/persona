@@ -200,6 +200,22 @@ class HttpChatActions internal constructor(
         }
     }
 
+    override suspend fun privateOutbox(session: Session, command: OutboxCommand): OutboxView {
+        val payload = buildJsonObject {
+            put("action", command.action)
+            command.revision?.let { put("revision", it) }
+            command.id?.let { put("id", it) }
+            command.text?.let { put("text", it) }
+        }
+        return slow(api("sessions", session.machineId, session.sessionId, "focus"), "POST",
+            payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType())).use {
+            if (!it.isSuccessful) throw HubFailure.from(it)
+            val view = JsonCodec.decodeFromString<OutboxView>(it.body?.string().orEmpty())
+            check(view.session == session.sessionId && view.revision.isNotBlank())
+            view
+        }
+    }
+
     override suspend fun rewind(session: Session, target: RewindTarget, restore: RewindRestore): RewindResult {
         val body = buildJsonObject {
             put("prompt", target.prompt)

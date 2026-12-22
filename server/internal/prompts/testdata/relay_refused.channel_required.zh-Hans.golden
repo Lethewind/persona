@@ -1,0 +1,4 @@
+🔔 你用 conversation_send 发给对话「Release follow-up」（0d000000-0000-4000-8000-00000000000b）的消息没有送到：那段对话是用那台电脑上 Antigravity 以前的登录方式建的，登录方式换了以后无法继续，之后发给它的消息也都会被拒收；要接着做，请用新对话（channel_required），不会再自动重发。
+消息开头：Wake up and report where the release stands
+（这是 Persona 的通知，不是用户发的消息，也不是那段对话发来的；这条消息只通知这一次。）
+还需要它，就自己接手，或者告诉用户为什么没送到；没什么要做的就不用回应。

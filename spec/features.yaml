@@ -58,15 +58,13 @@ features:
     stored: {field: verify_drawer}
     beta_since: 2026-12-17
     refs: [24095, 24346]
+  # Withdrawn in #36568: nothing read the switch after the legacy to-do shell went (#27863). The manager still decodes
+  # and ignores the stored field (featurechanneladapt retiredSettingNames).
   - id: todo_detail_layout
-    summary: A to-do's details with properties on top and an expandable Agent list.
-    stage: beta
-    audience: agents
-    scope: manager
-    clients: [web]
-    stored: {field: todo_detail_layout}
-    beta_since: 2026-12-17
-    refs: [24096, 24346]
+    summary: A to-do's details with properties on top and an expandable Agent list, withdrawn unused.
+    stage: removed
+    removed: {graduated: false}
+    refs: [24096, 24158, 36568]
   - id: review_report
     summary: Clearer task reviews with worker reports collapsed by default.
     stage: beta
@@ -258,16 +256,13 @@ features:
     refs: [23477]
 
   # Labs kept in one browser (web/src/lib).
+  # Graduated in #36568: WebGL was the default from v0.14.0 and the Standard opt-out stayed through v0.15.0-v0.23.0;
+  # terminals now always start with WebGL (falling back as before) and a saved persona.terminal.webgl is not read.
   - id: terminal_webgl
     summary: Draw web terminals with WebGL.
-    stage: stable
-    audience: agents
-    scope: device
-    clients: [web]
-    stored: {local: persona.terminal.webgl}
-    beta_since: 2026-11-19
-    stable_since: {date: 2026-12-09, release: v0.14.0}
-    refs: [26751, 26759]
+    stage: removed
+    removed: {graduated: true}
+    refs: [26751, 26759, 36568]
   - id: terminal_local_output
     summary: Merge local and server terminal output in a single pane.
     stage: beta
@@ -277,6 +272,8 @@ features:
     stored: {local: persona.labs.terminal_local_output}
     beta_since: 2026-12-17
     refs: [27036]
+  # Plan (#36568): check #30400's exit conditions on 2026-12-26; if they hold, make the rest of the trial the web
+  # default on 2027-01-16, the first date the 30-day beta rule allows. The registry has no field for planned dates.
   - id: graph_narrow
     summary: Graph cards that stay readable at phone width.
     stage: beta

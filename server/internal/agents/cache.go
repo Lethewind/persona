@@ -187,3 +187,26 @@ func (c *cache) forget(source string) {
 		}
 	}
 }
+
+// reindex re-runs onSessions for source under mu whenever a cached list is present (even past ttl, since listIndex
+// still holds that snapshot until the next refresh), serializing reindex with putSessions, putChanged, and forget.
+func (c *cache) reindex(source string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if e, ok := c.sessions[source]; ok && c.onSessions != nil {
+		c.onSessions(source, e.list)
+	}
+}
+
+// dropUnfresh removes source from the session index under mu only when no fresh cached list has superseded the failure.
+func (c *cache) dropUnfresh(source string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if e, ok := c.sessions[source]; ok && time.Since(e.at) < c.ttl {
+		return
+	}
+	delete(c.sessions, source)
+	if c.onSessions != nil {
+		c.onSessions(source, nil)
+	}
+}

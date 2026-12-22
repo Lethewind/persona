@@ -1,0 +1,105 @@
+{
+  "method": "connector.chats",
+  "params": {
+    "id": "imessage",
+    "limit": 50
+  },
+  "mac": true,
+  "result": {
+    "chats": [
+      {
+        "id": "imessage-6d07330f7a00",
+        "name": "张三",
+        "members": [
+          {
+            "handle": "+15550100",
+            "name": "张三"
+          }
+        ],
+        "services": [
+          "SMS",
+          "iMessage"
+        ],
+        "last": "2026-10-30T08:00:00Z",
+        "preview": "👍 好的 🎉",
+        "unread": 1
+      },
+      {
+        "id": "imessage-977aee10ba29",
+        "name": "12345",
+        "members": [
+          {
+            "handle": "12345"
+          }
+        ],
+        "services": [
+          "SMS"
+        ],
+        "last": "2026-10-30T03:01:00Z",
+        "preview": "【示例】验证码 123456，5 分钟内有效",
+        "unread": 1
+      },
+      {
+        "id": "imessage-c10388222af3",
+        "name": "李四、+15550102",
+        "group": true,
+        "members": [
+          {
+            "handle": "+15550101",
+            "name": "李四"
+          },
+          {
+            "handle": "+15550102"
+          }
+        ],
+        "services": [
+          "iMessage"
+        ],
+        "last": "2026-10-30T02:05:00Z",
+        "preview": "收到",
+        "from_me": true
+      },
+      {
+        "id": "imessage-e3726f993b78",
+        "name": "周末徒步",
+        "group": true,
+        "members": [
+          {
+            "handle": "+15550100",
+            "name": "张三"
+          },
+          {
+            "handle": "+15550101",
+            "name": "李四"
+          },
+          {
+            "handle": "alice@example.com",
+            "name": "Alice Example"
+          }
+        ],
+        "services": [
+          "iMessage"
+        ],
+        "last": "2026-10-30T01:30:00Z",
+        "preview": "你把+15550102加进了群聊",
+        "from_me": true,
+        "unread": 1
+      },
+      {
+        "id": "imessage-a37ddf0b269b",
+        "name": "Alice Example",
+        "members": [
+          {
+            "handle": "alice@example.com",
+            "name": "Alice Example"
+          }
+        ],
+        "services": [
+          "iMessage"
+        ],
+        "last": "2026-10-29T10:00:00Z",
+        "preview": "[语音]"
+      }
+    ]
+  }
+}

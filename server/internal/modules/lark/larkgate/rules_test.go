@@ -61,3 +61,31 @@ func TestBotShortcutRequiresExactRoute(t *testing.T) {
 		}
 	}
 }
+
+func TestCLIBypassSafeBlocksOutboundEmitShortcutsAndCaseVariants(t *testing.T) {
+	g := New()
+	blocked := []struct {
+		name string
+		path string
+		args []string
+	}{
+		{"drive add-comment", "/drive/+add-comment", []string{"drive", "+add-comment"}},
+		{"drive add-comment bot", "/drive/+add-comment", []string{"drive", "+add-comment", "--as=bot"}},
+		{"drive add-reply", "/drive/+add-reply", []string{"drive", "+add-reply"}},
+		{"drive dotted comments create_v2", "/drive/file.comments/create_v2", []string{"drive", "file.comments", "create_v2"}},
+		{"okr comment-create", "/okr/+comment-create", []string{"okr", "+comment-create"}},
+		{"task comment", "/task/+comment", []string{"task", "+comment"}},
+		{"mail share-to-chat", "/mail/+share-to-chat", []string{"mail", "+share-to-chat"}},
+		{"im messages-edit", "/im/+messages-edit", []string{"im", "+messages-edit"}},
+		{"apps chat", "/apps/+chat", []string{"apps", "+chat"}},
+		{"uppercase im messages-send", "/IM/+Messages-Send", []string{"IM", "+Messages-Send"}},
+		{"uppercase im messages-send bot", "/IM/+Messages-Send", []string{"IM", "+Messages-Send", "--as=bot"}},
+	}
+	for _, tc := range blocked {
+		t.Run(tc.name, func(t *testing.T) {
+			if g.CLIBypassSafe(tc.path, "write", tc.args) {
+				t.Fatalf("CLIBypassSafe(%q, \"write\", %v) = true, want false (outbound emit)", tc.path, tc.args)
+			}
+		})
+	}
+}

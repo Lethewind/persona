@@ -37,7 +37,7 @@ registerHooks({
         '../core/TransportPolicy',
         '../core/SurfaceStream', '../core/DecisionEvidenceState',
         '../core/ViewExpr',
-        '../core/FeedTailProtocol'
+        '../core/FeedTailProtocol', '../core/ExecutionPermission'
       ].includes(specifier)
     ) {
       return { url: new URL(specifier + '.ts', context.parentURL).href, shortCircuit: true };
@@ -331,8 +331,8 @@ test('AssistantFeedModel handles put-aside, recorded pending/refused decision ro
         }
         return { recorded: true, delivered: 'pending' };
       }
-      if (path.includes('/criteria/review')) {
-        if (body.reason === 'trigger_stale') {
+      if (path.includes('/api/v1/assistant/conversations/') && path.split('?')[0].endsWith('/route')) {
+        if (body.text === 'trigger_stale') {
           const err = new Error('Stale');
           err.status = 409;
           err.code = 'revision_stale';
@@ -340,6 +340,10 @@ test('AssistantFeedModel handles put-aside, recorded pending/refused decision ro
           throw err;
         }
         return { delivery: 'pending' };
+      }
+      if (path.includes('/criteria/review')) {
+        // The retired per-criterion route must never be called by the client anymore.
+        throw new Error('criteria/review must not be called');
       }
       if (path.includes('/api/v1/assistant/feed') || path.includes('/api/v1/todos')) {
         return { items: [], todos: [], task_cards: [], plans: {} };
@@ -397,19 +401,24 @@ test('AssistantFeedModel handles put-aside, recorded pending/refused decision ro
   assert.equal(feed.decisionReplyError(roundKey), 'card_action_recorded_refused');
   assert.equal(feed.decisionReplyDraft(roundKey), 'trigger_423');
 
-  // 4. Inline Verify Return: 409 keeps draft with stale notice; success records pending
+  // 4. Inline Verify Return: whole-task round return only; a 409 settles as already, success records pending.
   const retKey = feed.verifyReturnKey('todo-2', 'ask-2');
-  feed.openVerifyReturn(retKey, 'crit-1');
+  feed.openVerifyReturn(retKey);
   feed.setVerifyReturnDraft(retKey, 'trigger_stale');
-  const staleRes = await feed.submitVerifyReturn('todo-2', 'ask-2', 'crit-1', 'rev-1', 'conv-1', 'trigger_stale');
+  const staleRes = await feed.submitVerifyReturn('todo-2', 'ask-2', 'conv-1', 'trigger_stale');
   assert.equal(staleRes, false);
-  assert.equal(feed.verifyReturnState(retKey), 'stale');
-  assert.equal(feed.verifyReturnDraft(retKey), 'trigger_stale');
+  assert.equal(feed.verifyReturnState(retKey), 'already');
+  assert.equal(feed.verifyReturnDraft(retKey), '');
 
   feed.setVerifyReturnDraft(retKey, 'Needs unit tests');
-  const retRes = await feed.submitVerifyReturn('todo-2', 'ask-2', 'crit-1', 'rev-1', 'conv-1', 'Needs unit tests');
+  const retRes = await feed.submitVerifyReturn('todo-2', 'ask-2', 'conv-1', 'Needs unit tests');
   assert.equal(retRes, true);
   assert.equal(feed.verifyReturnState(retKey), 'pending');
+  // The return always targets the conversation route with the round; the retired criterion route is absent.
+  const returnRequests = requests.filter((r) => r.method === 'POST' && r.path.split('?')[0].endsWith('/conversations/conv-1/route'));
+  assert.equal(returnRequests.length, 2, 'the stale attempt and the successful return both use the round route');
+  assert.deepEqual(returnRequests.at(-1).body, { todo_id: 'todo-2', text: 'Needs unit tests', asked_at: 'ask-2', verification: true });
+  assert.equal(requests.some((r) => r.path.includes('/criteria/review')), false);
 
   // 5. Mark Done & undo from tray
   const okDone = await feed.setTodoDoneFromTray('todo-3', true);
@@ -436,7 +445,7 @@ test('AssistantFeedModel handles put-aside, recorded pending/refused decision ro
   const askEndpointReq = requests.find((r) => r.method === 'POST' && (r.path.includes('/api/v1/tasks/todo-4/asks/ask-id-4/answer') || r.path.includes('/api/v1/todos/todo-4/asks/ask-id-4/answer')));
   assert.ok(askEndpointReq, 'expected real askId routed through /asks/{askId}/answer');
   await feed.refreshDecisionReplyStatus(unsureKey);
-  assert.equal(feed.decisionReplyState(unsureKey), '');
+  assert.equal(feed.decisionReplyState(unsureKey), 'unsure', 'an empty directory cannot settle this round');
 });
 
 test('wave40_card_actions.json has 4-locale parity and zero duplicate or colliding keys', () => {
@@ -478,8 +487,15 @@ test('UI source guards: zero hex literals, zero JSON.stringify ForEach keys, D4 
     'components/InteractionDecisionForm.ets',
     'components/AgentPendingCards.ets',
     'components/AssistantCards.ets',
+    'components/AssistantApprovalCard.ets',
+    'components/AssistantPlanCard.ets',
+    'components/AssistantTrayPanel.ets',
+    'components/AssistantTaskBoard.ets',
     'components/AssistantBriefCard.ets',
     'models/AssistantFeed.ets',
+    'models/AssistantFeedActions.ets',
+    'models/AssistantPlanController.ets',
+    'models/AssistantTodoController.ets',
     'components/ShellNeedsYou.ets',
     'components/VerifyDrawerSheet.ets'
   ];
@@ -599,7 +615,7 @@ test('UI source guards: zero hex literals, zero JSON.stringify ForEach keys, D4 
   assert.doesNotMatch(pendingCardsSrc, /@Param\s+inTray/);
   assert.doesNotMatch(pendingCardsSrc, /putDecisionAsideLater|dismissTodoDecision/);
 
-  const cardsSrc = readEts('components/AssistantCards.ets');
+  const cardsSrc = readEts('components/AssistantCards.ets') + '\n' + readEts('components/AssistantTrayPanel.ets');
   assert.match(cardsSrc, /card_action_all_tasks/);
   assert.match(cardsSrc, /card_action_put_it_aside/);
   assert.match(cardsSrc, /card_action_answer_another_way/);
@@ -614,9 +630,13 @@ test('UI source guards: zero hex literals, zero JSON.stringify ForEach keys, D4 
   assert.match(cardsSrc, /this\.model\.updateDraft\(/);
   assert.match(cardsSrc, /trayVerifyDrawerOpen = false/);
   assert.match(cardsSrc, /setWaveTrayInputFocus/);
-  assert.match(cardsSrc, /Wire\.text\(item,'kind'\)==='today'/);
+  assert.match(cardsSrc, /Wire\.text\(this\.item!,'kind'\)==='today'/);
   assert.doesNotMatch(cardsSrc, /persona:\/\/compose\?text=/);
-  assert.doesNotMatch(cardsSrc.slice(cardsSrc.indexOf('@Builder decisionNavigation()'), cardsSrc.indexOf('@Builder questionCard(')), /Circle\(/);
+  const approval = readEts('components/AssistantApprovalCard.ets');
+  assert.doesNotMatch(approval, /persona:\/\/compose\?text=/);
+  const navigation = approval.match(/^  @Builder decisionNavigation\(\) \{[^]*?^  }/m)?.[0];
+  assert.ok(navigation, 'missing decision navigation builder');
+  assert.doesNotMatch(navigation, /Circle\(/);
 
   const briefSrc = readEts('components/AssistantBriefCard.ets');
   assert.match(briefSrc, /card_action_today_title/);
@@ -631,4 +651,35 @@ test('UI source guards: zero hex literals, zero JSON.stringify ForEach keys, D4 
   assert.match(verifySrc, /hasLiveBriefRoute\(\)/);
   assert.match(verifySrc, /card_action_verify_stale/);
   assert.match(verifySrc, /enterTextInput\(\)/);
+});
+
+test('outwardPlace strips userinfo, outwardSafeMarkdown rewrites balanced-paren URLs and quoted ref defs, and outwardPlainText preserves inline code spans', () => {
+  // 1. outwardPlace must expose the real host and strip userinfo credentials
+  assert.equal(outwardPlace('https://trusted.example@evil.example/login'), 'evil.example');
+  assert.equal(outwardPlace('https://user:secret@docs.example.com:8443/path'), 'docs.example.com:8443');
+  assert.equal(outwardPlace('https://docs.example.com:443/path'), 'docs.example.com');
+  assert.equal(outwardPlace('http://docs.example.com:80/path'), 'docs.example.com');
+
+  // 2. Balanced-parentheses URLs in Markdown images & links must be rewritten (no live auto-loading image bypass)
+  const md = outwardSafeMarkdown(
+    [
+      '![Diagram](https://img.example.com/chart_(1).png)',
+      'See [Wiki](https://en.wikipedia.org/wiki/Markdown_(markup)) and [Angle](<https://docs.example.com/a_(b)>)',
+      '> [ref]: https://hidden.example.com/pic.jpg'
+    ].join('\n')
+  );
+  assert.equal(/!\[Diagram\]/.test(md), false, 'image URL with balanced parens must not stay as auto-loading Markdown image');
+  assert.match(md, /\[Picture: img\.example\.com · Diagram\]\(https:\/\/img\.example\.com\/chart_\(1\)\.png\)/);
+  assert.match(md, /\[Wiki\]\(https:\/\/en\.wikipedia\.org\/wiki\/Markdown_\(markup\)\) \(en\.wikipedia\.org\)/);
+  assert.match(md, /\[Angle\]\(https:\/\/docs\.example\.com\/a_\(b\)\) \(docs\.example\.com\)/);
+  assert.match(md, /^> \\\[ref\]: https:\/\/hidden\.example\.com\/pic\.jpg$/m);
+
+  // 3. outwardPlainText handles balanced-paren URLs and preserves inline backtick code spans
+  const plain = outwardPlainText(
+    'See [Wiki](https://en.wikipedia.org/wiki/Markdown_(markup)), ![Chart](https://img.example.com/chart_(1).png), and run `echo [docs](https://docs.example.com/a)`'
+  );
+  assert.equal(
+    plain,
+    'See Wiki (en.wikipedia.org), Picture: img.example.com · Chart, and run `echo [docs](https://docs.example.com/a)`'
+  );
 });

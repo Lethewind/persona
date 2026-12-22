@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 const source=path=>readFileSync(new URL(path,import.meta.url),'utf8');
 const view=source('../entry/src/main/ets/components/BeautifulSendStatus.ets');
 const icons=source('../entry/src/main/ets/design/PhoneOutlineIcon.ets');
-const chat=source('../entry/src/main/ets/components/Conversation.ets');
+const chat=source('../entry/src/main/ets/components/ConversationTranscriptList.ets');
 
 test('Beautiful send feedback uses the shipping glyph and text-sized, clipped compositor sweep',()=>{
   // The filled 24-unit sparkle in BeautifulUI/Support/Glyphs.swift.

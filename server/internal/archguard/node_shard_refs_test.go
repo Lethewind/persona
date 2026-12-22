@@ -19,17 +19,18 @@ import (
 // compiles in the default build, which CI runs, and fails to compile in every shard without that cluster.
 // TestNodeShardRefs reads the references from the source with go/parser and no type checking, the same way
 // TestAssistantShardRefs does; the parsing and reference extraction are reused from readShardRefFile, with the node
-// cluster clause applied afterwards. The node pilot shares one untagged testkit, testkit_node_shard_test.go, which
-// every shard compiles.
+// cluster clause applied afterwards. Universal helpers live in the domain-owned testkit_shard_<domain>_test.go
+// files, which every shard compiles; testkit_node_shard_test.go is only a pointer entry and holds no helpers.
 
 const (
 	nodeShardRefsDoc  = `see docs/operations/testing.md "Shard tags for the node root package's tests"`
-	nodeShardRefsGood = "server/internal/node/testkit_node_shard_test.go"
+	nodeShardRefsGood = "server/internal/node/testkit_shard_<domain>_test.go"
 )
 
 func TestNodeShardRefs(t *testing.T) {
-	if _, err := os.Stat(filepath.Join(serverDir, "..", filepath.FromSlash(nodeShardRefsGood))); err != nil {
-		t.Errorf("node-shard-refs's GOOD path %s does not exist: point it at the shared node testkit", nodeShardRefsGood)
+	goodPattern := filepath.Join(serverDir, "..", "server", "internal", "node", "testkit_shard_*_test.go")
+	if matches, err := filepath.Glob(goodPattern); err != nil || len(matches) == 0 {
+		t.Errorf("node-shard-refs's GOOD pattern %s matches no domain testkit: point it at the real consuming domain", goodPattern)
 	}
 	names, err := filepath.Glob(filepath.Join("..", "node", "*.go"))
 	if err != nil || len(names) == 0 {
@@ -201,7 +202,8 @@ func nodeShardRefMessage(f *shardRefFile, u shardRefUse, in []*shardRefFile, clu
 	if f.cluster != "" {
 		broken = "the " + f.cluster + " shard"
 	}
-	fix := "move " + decl + " into testkit_node_shard_test.go, which every shard compiles"
+	fix := "move " + decl + " into the untagged testkit_shard_<domain>_test.go owned by its real consuming domain " +
+		"(or a //persona:layer testkit subpackage for a secondary domain); do not add cross-domain tools to one giant fixture file"
 	if retag != "" {
 		fix += ", or tag " + f.name + " `//go:build !node_shard || node_" + retag + "` if it is a " + retag + " test"
 	}
@@ -256,8 +258,8 @@ func TestBridgeRun(t *testing.T) {
 		"bridge_helpers_test.go": bridge + "\nfunc bridgeHelper() string { return \"\" }\n",
 		// an untagged file using helpers of both clusters: tagging it for either leaves the other's use broken
 		"cross_golden_test.go": "package node\n\nfunc TestCrossGolden(t *testing.T) { _ = newCursorEnv(); _ = bridgeHelper() }\n",
-		// the shared testkit is untagged and every shard compiles it; it must stay self-contained
-		"testkit_node_shard_test.go": "package node\n\nfunc sharedNodeHelper() int { return 7 }\n",
+		// the shared domain testkit is untagged and every shard compiles it; it must stay self-contained
+		"testkit_shard_misc_test.go": "package node\n\nfunc sharedNodeHelper() int { return 7 }\n",
 		"uses_testkit_test.go":       "package node\n\nfunc TestUsesTestkit(t *testing.T) { _ = sharedNodeHelper() }\n",
 	}
 	got := nodeShardRefProblems(files)
@@ -288,7 +290,8 @@ func TestBridgeRun(t *testing.T) {
 		}
 		g, file := got[i], w.at[:strings.Index(w.at, ":")]
 		if !strings.Contains(g, " so "+w.broken+" fails to compile "+file+". FIX move ") ||
-			!strings.Contains(g, " into testkit_node_shard_test.go, which every shard compiles") ||
+			!strings.Contains(g, " into the untagged testkit_shard_<domain>_test.go owned by its real consuming domain ") ||
+			!strings.Contains(g, "do not add cross-domain tools to one giant fixture file") ||
 			strings.Contains(g, ", or tag ") != w.retag ||
 			w.retag && !strings.Contains(g, ", or tag "+file+" `//go:build !node_shard || node_"+w.cluster+
 				"` if it is a "+w.cluster+" test. ") ||

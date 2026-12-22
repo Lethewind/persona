@@ -502,23 +502,23 @@ test('grouped headers alone own activation, menus and visibility; branch tasks a
   const binding = view.sections[0].rows[0], main = client.conversations.find(r => r.id === 'main');
   const task = new ResourceRow('group-task', 'Garden plan', 'todo'), opened = [], session = new ResourceRow('worker', 'Worker', 'session');
   session.machine = 'computer'; session.session = 'worker'; client.todos = [task]; client.sessions = [session]; client.directorySessions = [];
-  Object.assign(page, { drawerAcceptsTap: () => true, spacesShown: true, directionsSheetShown: true,
+  Object.assign(page, { drawerAcceptsTap: () => true, spacesShown: true, sheets: { directionsSheetShown: true },
     openLinkedResource: row => opened.push(row), openPickedChat: row => opened.push(row) });
   const entry = Object.assign(new SidebarDirectionEntry(), { model: client, tree, home: 'conversation', row: binding.value,
     onTarget: row => page.openSidebarTreeTarget(row) });
   const child = entry.node.tasks[0]; entry.openTask(child.id, child.title);
-  assert.equal(opened[0], task); assert.equal(page.spacesShown, false); assert.equal(page.directionsSheetShown, false);
+  assert.equal(opened[0], task); assert.equal(page.spacesShown, false); assert.equal(page.sheets.directionsSheetShown, false);
   const agent = child.agents[0]; entry.openAgent(agent.machine_id, agent.session_id, agent.title, false);
   assert.equal(opened[1], session); page.drawerAcceptsTap = () => false; entry.openTask(child.id, child.title); assert.equal(opened.length, 2);
 
   let selected = binding.value;
   client.target = (row = selected) => row.key();
-  Object.assign(page, { routeRow: () => selected, detailModel: client, visibilityEpoch: 0, rowVisibility: new Map(), mainRowVisible: 0,
+  Object.assign(page, { routeRow: () => selected, detailModel: client, visibilityEpoch: 0, routes: { rowVisibility: new Map() }, mainRowVisible: 0,
     peer: () => 0, wide: () => true, rail: () => false });
   for (const row of [selected, main]) row.raw = JSON.stringify({ ...row.data(), navigation_root: true });
   page.sidebarRowVisible(selected, 0.5); assert.equal(page.hideChatTitle('conversation', ''), false);
   page.sidebarRowVisible(selected, 1); assert.equal(page.hideChatTitle('conversation', ''), true);
-  page.sidebarRowVisible(selected, -1); assert.equal(page.hideChatTitle('conversation', ''), false); assert.equal(page.rowVisibility.size, 0);
+  page.sidebarRowVisible(selected, -1); assert.equal(page.hideChatTitle('conversation', ''), false); assert.equal(page.routes.rowVisibility.size, 0);
   selected = main; page.sidebarRowVisible(main, 1); assert.equal(page.hideChatTitle('conversation', ''), false);
   page.mainRowVisible = 1; assert.equal(page.hideChatTitle('conversation', ''), true);
 
@@ -534,7 +534,7 @@ test('grouped headers alone own activation, menus and visibility; branch tasks a
   assert.match(branch, /\.onVisibleAreaChange\([^\n]*onHeaderVisibility[^\n]*\n\s*\.onDisAppear\([^\n]*onHeaderVisibility\(false, 0\)\)\s*if [^\n]*\{\s*DirectionBranchContents\(/);
   assert.match(pageSource, /content: \(\) => \{ this\.wideSidebarMainLabel\(\); \}/, 'startup requires a receiver-bound builder');
   assert.doesNotMatch(pageSource, /content: this\.wideSidebarMainLabel\b/);
-  assert.match(pageSource, /home: 'main', selected: this\.isMainChatSelected\(\)[\s\S]*?onHeaderVisibility:[^\n]*this\.mainRowVisible = visible \? ratio : 0/);
+  assert.match(pageSource, /home: 'main', selected: this\.routes\.isMainChatSelected\(\)[\s\S]*?onHeaderVisibility:[^\n]*this\.mainRowVisible = visible \? ratio : 0/);
 });
 
 test('wide sidebar uses the ordinary conversation icon until direction icons are enabled', () => {

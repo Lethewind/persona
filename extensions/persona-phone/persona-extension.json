@@ -1,0 +1,113 @@
+{
+  "manifest_version": 1,
+  "id": "persona-phone",
+  "name": "Persona 手机操控",
+  "version": "0.4.13",
+  "icon": "assets/icon.png",
+  "description": "远程操控已配对的安卓手机，支持后台虚拟屏运行、小屏预览与通知验证码自动登录，敏感与支付操作保留手机端确认。",
+  "publisher": "nwverse",
+  "homepage": "https://github.com/nwverse/persona-extensions/tree/main/extensions/persona-phone",
+  "tags": [
+    "Android",
+    "手机操控",
+    "自动化",
+    "自托管"
+  ],
+  "engines": {
+    "persona": ">=202612070714",
+    "extension_protocol": 1
+  },
+  "runtime": {
+    "command": {
+      "linux-arm64": "bin/persona-phone-linux-arm64",
+      "linux-amd64": "bin/persona-phone-linux-amd64",
+      "darwin-arm64": "bin/persona-phone-darwin-arm64",
+      "darwin-amd64": "bin/persona-phone-darwin-amd64"
+    }
+  },
+  "contributes": {
+    "connectors": [
+      {
+        "id": "personaphone",
+        "name": "Persona 手机操控",
+        "capabilities": [
+          "status",
+          "tools",
+          "actions"
+        ],
+        "hosts": [],
+        "agent_tools": [
+          "personaphone_*"
+        ]
+      }
+    ],
+    "ui": [
+      {
+        "id": "persona-phone",
+        "title": "手机操控控制台",
+        "placement": "extension_page"
+      }
+    ],
+    "skills": [
+      {
+        "id": "persona-phone",
+        "dir": "skills/persona-phone"
+      }
+    ]
+  },
+  "configuration": {
+    "type": "object",
+    "properties": {
+      "default_device": {
+        "type": "string",
+        "title": "默认操控设备",
+        "description": "可选：填写已配对安卓手机的设备 ID（如 dev_xxx）或型号/名称关键词（如 ExamplePhone Alpha、ExamplePhone Beta）；留空表示自动选择。多台安卓机同时在线时，后续接入发起端透传后将优先操控发起消息的那台安卓机。",
+        "default": ""
+      },
+      "default_wait_seconds": {
+        "type": "integer",
+        "title": "默认等待秒数",
+        "description": "等待任务状态变更的默认超时秒数（1–50，推荐 25）。",
+        "minimum": 1,
+        "maximum": 50,
+        "default": 25
+      },
+      "default_max_steps": {
+        "type": "integer",
+        "title": "默认最大步数 / Default max steps",
+        "description": "单次手机自动化任务默认允许的最大步数（10–60，默认 40）；可通过 personaphone_run_task 的 max_steps 参数按任务单独覆盖。 / Default maximum steps per phone automation task (10–60, default 40); can be overridden per task via personaphone_run_task max_steps.",
+        "minimum": 10,
+        "maximum": 60,
+        "default": 40
+      },
+      "require_confirmation": {
+        "type": "boolean",
+        "title": "写操作需要 Persona 确认卡",
+        "description": "开启后，下发或修改手机任务前会弹出确认卡；关闭后直接执行（手机端支付与验证码门禁仍然生效）。",
+        "default": true
+      },
+      "preferred_models": {
+        "type": "string",
+        "title": "优先模型（复用 Hub 供应商）",
+        "description": "可选：填写 Hub 已配置供应商中的模型 ID（多个用逗号分隔），按顺序自动匹配；留空则使用「设置 › 模型配置」中为本扩展选定的模型。",
+        "default": ""
+      },
+      "handover_timeout_s": {
+        "type": "integer",
+        "title": "人工介入超时秒数",
+        "description": "等待手机端人工处理（滑块/生物识别/支付确认）的最长超时秒数（60–900，默认 300 秒）。",
+        "minimum": 60,
+        "maximum": 900,
+        "default": 300
+      }
+    }
+  },
+  "permissions": {
+    "network": [],
+    "hub": [
+      "models",
+      "device.relay:phone_control",
+      "assistant.events"
+    ]
+  }
+}

@@ -5,6 +5,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import tempfile
 
 HARD_FAILURE_RE = re.compile(
     r"(?:\[build failed\]|\[setup failed\]|build constraints exclude all Go files|"
@@ -23,7 +24,7 @@ PARTITIONED_FAIL_RE = re.compile(r"^--- FAIL:\s+([^\s]+)\s+\(([^,]+),")
 # `FAIL\t<pkg> [build failed]` / `[setup failed]`. Anything else (`ok\tfoo`, `ok \trow1`, `FAIL\tfoo`) is a line a
 # test printed.
 PKG_SUMMARY_RE = re.compile(r"^(?:(ok)  \t(\S+)\t|(FAIL)\t(\S+)(?:\t| \[)|(\?)   \t(\S+)\t)")
-PANIC_LINE_RE = re.compile(r"^panic:\s+", re.M)
+PANIC_LINE_RE = re.compile(r"^(?:panic|fatal error):\s+", re.M)
 # Worktrees, the shared sandbox tmp/home, and merge_verify's per-run `t<N>`/`h<N>` TMPDIR/HOME directories.
 # Either separator (and the doubled backslash of a %q-quoted Windows path), so a path a test prints compares equal
 # between the merged and base trees on Windows hosts too.
@@ -325,7 +326,7 @@ class GoTestJSONRun:
         return sorted(failed)
 
     def panicked_outside_tests(self):
-        return any(pkg and not test and action == "output" and output and output.startswith("panic:")
+        return any(pkg and not test and action == "output" and output and PANIC_LINE_RE.search(output)
                    for pkg, test, action, output in self._events)
 
     def build_failed(self):
@@ -449,13 +450,19 @@ def save_base_failures_cache(cache_dir, base_sha, failures_map):
     cache_path = Path(cache_dir)
     cache_path.mkdir(parents=True, exist_ok=True)
     target = cache_path / f"{base_sha}.json"
-    tmp = cache_path / f".{base_sha}.{hashlib.sha256(str(target).encode('utf-8')).hexdigest()[:8]}.tmp"
     payload = {"base_sha": base_sha, "version": BASE_CACHE_VERSION, "failures": failures_map}
+    tmp = None
     try:
-        tmp.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=cache_path,
+            prefix=f".{base_sha}.", suffix=".tmp", delete=False,
+        ) as handle:
+            tmp = Path(handle.name)
+            handle.write(json.dumps(payload, indent=2, sort_keys=True) + "\n")
         tmp.replace(target)
     except OSError:
-        try:
-            tmp.unlink(missing_ok=True)
-        except OSError:
-            pass
+        if tmp is not None:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass

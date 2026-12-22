@@ -73,9 +73,7 @@ func TestSendRefusedWhileOpenElsewhere(t *testing.T) {
 	if strings.Contains(err.Error(), "手机") {
 		t.Fatalf("the refusal names the phone: %v", err)
 	}
-	for _, c := range f.trace() {
-		if strings.Contains(c, "workspace") || strings.Contains(c, "tab.create") || strings.Contains(c, "pane.") {
-			t.Fatalf("herdr was asked to start something: %v", f.trace())
-		}
+	if c := herdrAsked(f); c != "" {
+		t.Fatalf("herdr was asked to start something: %v", f.trace())
 	}
 }

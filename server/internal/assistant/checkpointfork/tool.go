@@ -37,7 +37,7 @@ func (c *Component) Tool(ctx context.Context, machine, session string, raw json.
 	if rewind, _ := c.host.LabsOn(ctx); !rewind {
 		return "", newAPIError(http.StatusConflict, "workspace_checkpoint_rewind_off", errors.New("workspace checkpoint rewind is off"))
 	}
-	if !c.host.ForkToolAllowed(ctx, machine, session) {
+	if tool, _ := c.host.Forks(ctx, machine, session); !tool {
 		return "", errors.New("workspace_fork is only available in Main and Direction conversations")
 	}
 	var args toolArgs

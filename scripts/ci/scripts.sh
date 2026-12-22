@@ -19,6 +19,8 @@ trap 'rm -f "$others"' EXIT
   # One file per step: bash -n reads only its first file, the rest become that script's arguments.
   ci_run 'Site language check shell syntax' 30 bash -n scripts/release/site_language_check.sh || rc=1
   ci_run 'Publish script shell syntax' 30 bash -n scripts/release/publish.sh || rc=1
+  ci_run 'Bundled extensions package script syntax' 30 bash -n scripts/extensions/package.sh || rc=1
+  ci_run 'Bundled extensions dev sync syntax' 30 bash -n scripts/dev/sync-bundled-extensions.sh || rc=1
   ci_run 'Website worker, release and bilingual page tests' 180 node --test site/worker.test.mjs site/releases.test.mjs site/i18n.test.mjs site/home-layout.test.mjs || rc=1
   ci_run 'Browser extension unit tests' 60 node --test browser-extension/test/*.test.mjs || rc=1
   exit "$rc"

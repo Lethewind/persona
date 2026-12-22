@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/agentref"
 	"github.com/nwverse/persona/server/internal/assistant/kernel/seam"
@@ -108,6 +109,9 @@ func (m *Module) Check(ctx context.Context, machine, session string) {
 	list := unseen(check.list, seen)
 	single := unseen(check.single, seen)
 	gap := min(len(list), max(0, len(check.list)-check.recorded))
+	if gap == 0 {
+		list = nil
+	}
 	role := "main"
 	if gap+len(single) > 0 {
 		if seat, ok := m.seats.ActiveSupervisor(ctx, session); ok {
@@ -149,28 +153,47 @@ func (m *Module) Check(ctx context.Context, machine, session string) {
 		return
 	}
 	if gap > 0 {
-		m.detections++
-		m.untracked += uint64(gap)
-		slices.Sort(list)
-		fingerprint := sha256.Sum256([]byte(key + strings.Join(list, "")))
-		m.base.Logf("promise_check shadow session_role=%s K=%d M=%d untracked_count=%d fingerprint_hash=%x matched_rule=first_person_list detections_total=%d untracked_total=%d",
-			role, len(check.list), check.recorded, gap, fingerprint, m.detections, m.untracked)
+		m.logGap(key, role, "list", list, coverage{len(check.list), check.recorded}, gap)
 	}
-	if len(single) == 0 {
-		return
-	}
-	text := prompts.RenderPromiseCheckReminder(string(m.base.Lang(ctx)))
+	var followups, cadences []string
 	for _, h := range single {
-		if check.labels[h] != "follow-up" {
-			text = prompts.RenderCadenceCheck(string(m.base.Lang(ctx)))
-			break
+		if check.labels[h] == "follow-up" {
+			followups = append(followups, h)
+		} else {
+			cadences = append(cadences, h)
 		}
 	}
+	text := prompts.RenderPromiseCheckReminder(string(m.base.Lang(ctx)))
+	if len(followups) > 0 {
+		m.logGap(key, role, "single_followup", followups, check.followups, len(followups))
+	}
+	if len(cadences) > 0 {
+		m.logGap(key, role, "single_cadence", cadences, check.cadences, len(cadences))
+		text = prompts.RenderCadenceCheck(string(m.base.Lang(ctx)))
+	}
 	if err := m.host.QueueReminder(ctx, machine, session, text); err != nil {
+		for _, h := range list {
+			delete(seen, h)
+		}
 		for _, h := range single {
 			delete(seen, h)
 		}
-		_ = store.PutSetting(ctx, key, seen)
+		// Admission can fail because the turn context was cancelled.
+		rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		defer cancel()
+		if err := store.PutSetting(rollback, key, seen); err != nil {
+			m.base.Logf("promise check: reminder rollback failed")
+		}
 		m.base.Logf("promise check: reminder admission failed")
 	}
+}
+
+// Called under m.mu. Only scoped digests and aggregate counts leave the checker.
+func (m *Module) logGap(key, role, rule string, hashes []string, counts coverage, gap int) {
+	m.detections++
+	m.untracked += uint64(gap)
+	slices.Sort(hashes)
+	fingerprint := sha256.Sum256([]byte(key + strings.Join(hashes, "")))
+	m.base.Logf("promise_check session_role=%s K=%d M=%d untracked_count=%d fingerprint_hash=%x rule=%s detections_total=%d untracked_total=%d",
+		role, counts.total, counts.covered, gap, fingerprint, rule, m.detections, m.untracked)
 }

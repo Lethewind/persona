@@ -1,0 +1,100 @@
+{
+  "manifest_version": 1,
+  "id": "cursor-cloud",
+  "name": "Cursor Cloud Agents",
+  "version": "0.2.0",
+  "icon": "assets/icon.png",
+  "description": "在 Persona 里用 Cursor 官方 Cloud Agents API v1 派云端编码代理：看连接、可用模型和 GitHub 仓库，在指定仓库、分支或 PR 上发起编码或翻译 / 国际化任务（可直接在原分支工作、可自动开 PR），查看代理和最近一次运行的状态、对话和产物，追加指令（新运行）、取消运行或删除代理。发起、追加、停止和删除都要在手机上确认。API Key 加密存在 hub，只发往 api.cursor.com；产物下载只给出 Cursor 返回的临时链接，不带 Key 去访问别的主机。",
+  "publisher": "nwverse",
+  "homepage": "https://github.com/nwverse/persona-extensions/blob/main/extensions/cursor-cloud/README.md",
+  "tags": ["Cursor", "编程", "云端代理", "研发"],
+  "engines": {"persona": ">=202611291340", "plugin_protocol": 1},
+  "runtime": {
+    "command": {
+      "linux-amd64": "bin/cursor-cloud-linux-amd64",
+      "linux-arm64": "bin/cursor-cloud-linux-arm64",
+      "darwin-arm64": "bin/cursor-cloud-darwin-arm64",
+      "darwin-amd64": "bin/cursor-cloud-darwin-amd64"
+    }
+  },
+  "contributes": {
+    "connectors": [{
+      "id": "cursorcloud", "name": "Cursor Cloud Agents", "capabilities": ["status", "tools", "actions"],
+      "hosts": ["cursor.com"], "agent_tools": ["cursorcloud_*"],
+      "confirm_always": ["cursorcloud_launch", "cursorcloud_followup", "cursorcloud_stop", "cursorcloud_delete"]
+    }],
+    "ui": [
+      {"id": "cursor-cloud", "title": "Cursor 云端代理", "placement": "nav_page", "icon": "list"},
+      {"id": "cursor-cloud-card", "title": "Cursor 云端代理 · 概况", "placement": "overview_card", "opens": "cursor-cloud"}
+    ],
+    "assistant": [
+      {"id": "cursor-cloud", "skills": ["skills/cursor-cloud"]}
+    ]
+  },
+  "configuration": {
+    "type": "object",
+    "properties": {
+      "default_model": {
+        "type": "string",
+        "title": "默认模型",
+        "maxLength": 128,
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+        "description": "发起任务没指定模型时用哪个（Cursor 的模型 id，比如 cursorcloud_models 列出的那些）。空着或填 default 时请求里不带 model，由 Cursor 用配置的默认模型"
+      },
+      "default_ref": {
+        "type": "string",
+        "title": "默认基准分支",
+        "maxLength": 256,
+        "description": "发起任务没指定 ref 时从哪个分支或提交开始（repos[0].startingRef）。空着用仓库的默认分支；基于 PR 的任务不用它"
+      },
+      "default_auto_create_pr": {
+        "type": "boolean",
+        "title": "完成后自动开 PR",
+        "default": true,
+        "description": "发起任务没说要不要开 PR 时，代理完成后是否自动开一个 Pull Request"
+      },
+      "proxy": {
+        "type": "string",
+        "title": "代理",
+        "section": "advanced",
+        "maxLength": 1024,
+        "description": "hub 这台机器连不上 api.cursor.com 时填一个 http:// 或 https:// 代理（可带 用户名:密码@），所有请求都走它；填错了每个请求都失败，不会绕过它直连。空着按环境设置直连"
+      }
+    }
+  },
+  "setup_guide": {
+    "title": "配置 Cursor Cloud Agents",
+    "summary": "本扩展使用 Cursor Cloud Agents API v1。准备一把能调用 Cloud Agents API 的 Cursor API Key，确认 Cursor 能访问要改的 GitHub 仓库，然后把 Key 粘贴到下方「连接」里保存。保存前会自动用这把 Key 调一次只读的 GET /v1/me 试连，试不通不会保存。",
+    "steps": [
+      {
+        "title": "在 Cursor 控制台创建 API Key",
+        "description": "登录 Cursor 控制台，在 API Keys 里创建一把用户 API Key；如果创建的是 Fine-grained Key，要勾选 Cloud Agents API 权限，并让它覆盖要操作的仓库。团队也可以用 Service Account Key（需要 agent 权限）。Key 生成后只显示一次，请立即复制。",
+        "url": "https://cursor.com/dashboard?tab=integrations",
+        "link_label": "打开 Cursor 控制台"
+      },
+      {
+        "title": "确认已授权 GitHub 仓库",
+        "description": "在 Cursor 控制台的 Integrations 里连接 GitHub，并授权云端代理需要操作的仓库或组织。没授权的仓库，代理无法克隆或推分支。",
+        "url": "https://cursor.com/dashboard?tab=integrations",
+        "link_label": "检查 GitHub 集成"
+      },
+      {
+        "title": "在下方「连接 › Cursor API Key」粘贴并保存",
+        "description": "保存前会自动调用 Cloud Agents API v1 的 GET /v1/me 验证这把 Key（8 秒内）：Key 无效或已撤销（401）、Fine-grained Key 缺少 Cloud Agents API 权限（403）、代理填错或网络不通都会提示原因且不保存。Key 加密存在 hub，只以 Authorization: Bearer 发往 https://api.cursor.com，不要把它发在聊天里。"
+      },
+      {
+        "title": "按需调整默认模型、基准分支、自动开 PR 或代理（可选）",
+        "description": "这些都可以空着：默认模型由 Cursor 决定，基准分支用仓库的默认分支，完成后默认自动开 PR。只有 hub 连不上 api.cursor.com 时才需要在「高级」里填代理。接口说明见 Cloud Agents API v1 文档。",
+        "url": "https://cursor.com/docs/cloud-agent/api/endpoints",
+        "link_label": "查看 Cloud Agents API 文档"
+      }
+    ]
+  },
+  "settings_check": true,
+  "secrets": [{
+    "name": "api_key", "title": "Cursor API Key", "section": "connection", "hint": "last4",
+    "description": "在 Cursor 控制台 API Keys 创建（Fine-grained Key 需勾选 Cloud Agents API 权限），或使用 Service Account Key。保存前会自动调用 GET /v1/me 试连验证，试不通不会保存；只以 Authorization: Bearer 发往 https://api.cursor.com，不会记进日志或显示出来",
+    "required": true
+  }],
+  "permissions": {"network": ["api.cursor.com"]}
+}

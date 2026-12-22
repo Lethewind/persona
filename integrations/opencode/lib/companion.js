@@ -212,6 +212,7 @@ export function createOpencodeCompanion(options = {}) {
   const windows = new Map()
   let gateShellRules = []
   let gateShellRulesReady = false
+  let gateShellRulesEpoch = 0
 
   // Sessions created or actively driven by this companion over ACP.
   const live = new Map()
@@ -321,8 +322,9 @@ export function createOpencodeCompanion(options = {}) {
   const mcpProxy = options.mcpProxy || createMcpProxy({
     tools: async (binding) => {
       const asst = binding?.assistant === true
+      const epoch = gateShellRulesEpoch
       const list = await rt.tools({ assistant: asst })
-      if (asst) {
+      if (asst && rt.hubConnected && gateShellRulesEpoch === epoch) {
         gateShellRules = extractShellGates(list)
         gateShellRulesReady = true
       }
@@ -382,10 +384,10 @@ export function createOpencodeCompanion(options = {}) {
     refreshMs: options.refreshMs ?? 15_000,
     log,
     onHub: (connected) => {
-      if (!connected) {
-        gateShellRulesReady = false
-        return
-      }
+      gateShellRulesEpoch++
+      gateShellRules = []
+      gateShellRulesReady = false
+      if (!connected) return
       for (const worker of assistantWorkers?.workers ?? []) {
         if (worker.session && !worker.retiring) rt.assistantPid(worker.session.id, worker.acp.pid)
       }
@@ -560,14 +562,19 @@ export function createOpencodeCompanion(options = {}) {
   }
 
   async function refreshGateRules({ throwOnError = false } = {}) {
+    const epoch = gateShellRulesEpoch
     try {
       if (!rt.hubConnected) throw new Error('Persona tool rules are unavailable')
       const list = await rt.tools({ assistant: true })
       if (!rt.hubConnected) throw new Error('Persona tool rules are unavailable')
+      if (gateShellRulesEpoch !== epoch) return
       gateShellRules = extractShellGates(list)
       gateShellRulesReady = true
     } catch (err) {
-      gateShellRulesReady = false
+      if (gateShellRulesEpoch === epoch) {
+        gateShellRules = []
+        gateShellRulesReady = false
+      }
       log(`persona: opencode assistant tools: ${err.message}`)
       if (throwOnError) {
         throw new RpcError(`获取助手工具策略失败：${err.message}`, 'opencode')
@@ -1247,13 +1254,32 @@ export function createOpencodeCompanion(options = {}) {
       case 'tool_call': {
         rt.streamEnd(id); flushLiveText(s)
         const cid = upd.toolCallId || `call_${now()}`, name = acpToolRawName(upd)
-        const item = appendLiveItem(s, { role: 'assistant', kind: 'tool_use', tool_name: toolName(name), tool_use_id: cid, tool_input: toolInput(name, upd.rawInput) })
-        s.activeTools.set(cid, { item, name, c: Array.isArray(upd.content) ? upd.content : [], r: upd.rawOutput })
+        const rawInput = upd.rawInput && typeof upd.rawInput === 'object' && !Array.isArray(upd.rawInput) && Object.keys(upd.rawInput).length > 0 ? upd.rawInput : undefined
+        const item = appendLiveItem(s, { role: 'assistant', kind: 'tool_use', tool_name: toolName(name), tool_use_id: cid, tool_input: toolInput(name, rawInput) })
+        s.activeTools.set(cid, { item, name, kind: upd.kind, title: upd.title, rawInput, c: Array.isArray(upd.content) ? upd.content : [], r: upd.rawOutput })
         pushLiveSnapshot(s); break
       }
       case 'tool_call_update': {
         const cid = upd.toolCallId, t = (cid && s.activeTools.get(cid)) || { c: [] }
-        if (t.item && upd.rawInput && typeof upd.rawInput === 'object') { t.item.tool_input = toolInput(t.name, upd.rawInput); pushLiveUpdate(s, t.item) }
+        if (t.item) {
+          const hasKind = typeof upd.kind === 'string' && Boolean(upd.kind.trim())
+          const hasInput = Boolean(upd.rawInput && typeof upd.rawInput === 'object' && !Array.isArray(upd.rawInput) && Object.keys(upd.rawInput).length > 0)
+          if (hasKind) t.kind = upd.kind
+          if (!t.title && typeof upd.title === 'string' && upd.title.trim()) t.title = upd.title
+          if (hasInput) t.rawInput = upd.rawInput
+          const nextName = (hasKind || hasInput || t.name === 'tool') ? acpToolRawName({ kind: t.kind, title: t.title, rawInput: t.rawInput }) : t.name
+          const nameChanged = nextName !== t.name
+          if (nameChanged) {
+            t.name = nextName
+            t.item.tool_name = toolName(nextName)
+          }
+          if (hasInput || (nameChanged && t.rawInput)) {
+            t.item.tool_input = toolInput(t.name, t.rawInput)
+            pushLiveUpdate(s, t.item)
+          } else if (nameChanged) {
+            pushLiveUpdate(s, t.item)
+          }
+        }
         if (Array.isArray(upd.content) && upd.content.length) t.c = upd.content
         if (upd.rawOutput != null) t.r = upd.rawOutput
         const err = upd.status === 'failed' || upd.status === 'error'
@@ -1726,7 +1752,12 @@ export function createOpencodeCompanion(options = {}) {
   async function handlePermissionRequest(params) {
     const id = ownerOf(params?.sessionId)
     const s = live.get(id)
-    if (!s || closedSessions.has(id)) return { outcome: { outcome: 'cancelled' } }
+    const turnAbort = s?.abort
+    const worker = s?.worker
+    const isCancelled = () => stopped || !s || closedSessions.has(id) || live.get(id) !== s
+      || Boolean(turnAbort?.signal.aborted)
+      || Boolean(s.assistant && worker && (worker.retiring || s.worker !== worker))
+    if (isCancelled()) return { outcome: { outcome: 'cancelled' } }
     const options = Array.isArray(params?.options) ? params.options : []
     const allowOnce = pickOption(options, 'allow_once') ?? options[0]
     const allowAlways = pickOption(options, 'allow_always') ?? allowOnce
@@ -1736,16 +1767,27 @@ export function createOpencodeCompanion(options = {}) {
       ? params.toolCall.rawInput
       : {}
     const shellCommands = []
+    let uninspectableShellCommand = false
     for (const candidate of [rawInput.command, rawInput.cmd, card.tool_input?.command, card.tool_input?.cmd]) {
-      if (typeof candidate === 'string' && candidate.trim()) shellCommands.push(candidate)
+      if (candidate === undefined || candidate === null) continue
+      if (typeof candidate === 'string') {
+        if (candidate.trim()) shellCommands.push(candidate)
+      } else {
+        uninspectableShellCommand = true
+      }
     }
     const toolKind = String(params?.toolCall?.kind ?? '').trim().toLowerCase()
-    const isShell = card.raw_name === 'bash' || card.raw_name === 'shell' || toolKind === 'execute' || shellCommands.length > 0
+    const isShell = card.raw_name === 'bash' || card.raw_name === 'shell'
+      || toolKind === 'execute' || toolKind === 'terminal'
+      || shellCommands.length > 0 || uninspectableShellCommand
 
     // 1. Assistant command gates are never auto-approved, even in bypassPermissions.
     // Match against all unclipped command fields and fail closed if gate rules or command text are unavailable.
     if (s.assistant && isShell) {
-      if (!gateShellRulesReady) await refreshGateRules()
+      if (!gateShellRulesReady) {
+        await refreshGateRules()
+        if (isCancelled()) return { outcome: { outcome: 'cancelled' } }
+      }
       for (const cmd of shellCommands) {
         if (matchShellGate(cmd, gateShellRules)) {
           return rejectOnce
@@ -1753,7 +1795,7 @@ export function createOpencodeCompanion(options = {}) {
             : { outcome: { outcome: 'cancelled' } }
         }
       }
-      if (!gateShellRulesReady || !rt.hubConnected || shellCommands.length === 0) {
+      if (uninspectableShellCommand || !gateShellRulesReady || !rt.hubConnected || shellCommands.length === 0) {
         return rejectOnce
           ? { outcome: { outcome: 'selected', optionId: rejectOnce.optionId } }
           : { outcome: { outcome: 'cancelled' } }

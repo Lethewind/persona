@@ -184,7 +184,7 @@ test('memory history words match across locales and its panel is on the native M
   }
   const panel = readFileSync(new URL('../entry/src/main/ets/components/MemoryDreamHistoryPanel.ets', import.meta.url), 'utf8');
   const workspace = readFileSync(new URL('../entry/src/main/ets/components/AdminWorkspacePage.ets', import.meta.url), 'utf8');
-  const shell = readFileSync(new URL('../entry/src/main/ets/pages/Index.ets', import.meta.url), 'utf8');
+  const shell = readFileSync(new URL('../entry/src/main/ets/models/ShellRoutes.ets', import.meta.url), 'utf8');
   assert.match(workspace, /memoryContent\(\)[\s\S]*?MemoryDreamHistoryPanel\(/);
   assert.match(panel, /buildEditDiffContent\(run.change.before/);
   assert.match(panel, /this\.onSource\(source\.href\)/);

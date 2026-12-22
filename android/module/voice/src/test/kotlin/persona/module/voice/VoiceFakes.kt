@@ -112,9 +112,14 @@ internal class FakeAudio : VoiceAudio {
     var currentPlayhead: VoiceMediaStamp? = null
     var clears = 0
     var stops = 0
+    var starts = 0
+    /** What the microphone says of echo cancellation (null: not known). */
+    var echo: Boolean? = null
+    override val echoCancellation: Boolean? get() = if (rates != null && stops == 0) echo else null
 
     override fun start(inputRate: Int, outputRate: Int, listener: VoiceAudio.Listener): Boolean {
         rates = inputRate to outputRate
+        starts++
         this.listener = listener
         return opens
     }
@@ -124,6 +129,9 @@ internal class FakeAudio : VoiceAudio {
         timedPlayed += pcm to stamp
     }
     override fun playhead(): VoiceMediaStamp? = currentPlayhead
+    /** What is still to be heard, as the test sets it (`playout`, #33179); null: not measured. */
+    var pendingSeconds: Double? = null
+    override fun pending(): Double? = pendingSeconds
     override fun clear() { clears++; currentPlayhead = null }
     override fun stop() { stops++; currentPlayhead = null }
 }

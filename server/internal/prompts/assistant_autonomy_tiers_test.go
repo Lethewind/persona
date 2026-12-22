@@ -130,6 +130,18 @@ func TestTierWorkerTemplates(t *testing.T) {
 				t.Errorf("%s: the autonomous brief lacks %q:\n%s", c.name, want, auto)
 			}
 		}
+		if c.name == "task_worker" {
+			for _, want := range []string{
+				"Run the checks for what you changed once, and the full affected-area suite once at the end",
+				"do not re-run passing checks or benchmark unless done_when asks",
+				"list other work worth doing in your done report and leave it alone",
+				"For a hard-to-reproduce bug or a risky migration, check as much as you need.",
+			} {
+				if !strings.Contains(guided, want) || !strings.Contains(auto, want) {
+					t.Errorf("%s: both tiers must carry %q:\n%s\n%s", c.name, want, guided, auto)
+				}
+			}
+		}
 		// Only the closing clause differs.
 		if g, a := strings.SplitN(guided, "Before pushing code", 2)[0], strings.SplitN(auto, "Persona runs in the `autonomous` tier", 2)[0]; g != a {
 			t.Errorf("%s: the tiers differ before the closing clause:\n%q\n%q", c.name, g, a)

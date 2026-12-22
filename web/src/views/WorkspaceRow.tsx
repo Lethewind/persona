@@ -119,12 +119,17 @@ function WorkspaceSegments({ items, value, onChange, add, end }: {
   );
 }
 
-/** The New tab (#35847): the pages the conversation can open, as cards, to choose one (lib/workspace.ts pickPage). It
- *  takes the focus when the + or a closed tab's × brought it, so the keyboard goes on from there; never from a tab chosen
- *  in the row, whose arrow keys keep moving along the tabs. With its placement hidden it shows nothing and goes. */
+type NewTabChoice = { id: string; label: string; icon: IconName; agent?: string };
+
+/** The New tab (#35847): the pages the conversation can open, as cards, to choose one (lib/workspace.ts pickPage). Laid
+ *  out as the app's other empty states are (views/chat/ChatEmptyState.tsx, #36746): near the top and centred, the
+ *  title in ChatEmptyHead's size, the cards on the surface of its prompts, five or six three to a row rather than four
+ *  and a stray one. A Persona chat's Agent is named once, over its pages. It takes the focus when the + or a closed
+ *  tab's × brought it, so the keyboard goes on from there; never from a tab chosen in the row, whose arrow keys keep
+ *  moving along the tabs. With its placement hidden it shows nothing and goes. */
 export function NewTabPage({ pages, onPick, onGone, note }: {
-  /** `detail`: a second line, the Agent a Persona chat's page is of. */
-  pages: readonly { id: string; label: string; icon: IconName; detail?: string }[];
+  /** `agent`: the Agent a Persona chat's page is of, written once over that Agent's pages. */
+  pages: readonly NewTabChoice[];
   onPick: (id: string) => void;
   onGone: () => void;
   /** Why some pages are not there yet. */
@@ -145,30 +150,50 @@ export function NewTabPage({ pages, onPick, onGone, note }: {
     if (was && was !== document.body && (!was.closest("[data-workspace-tabs]") || was.closest('[role="tab"]'))) return;
     grid.current?.querySelector<HTMLElement>("button")?.focus({ preventScroll: true });
   }, []);
+  // the conversation's own pages, then each Agent's under its name (a Persona chat's followed Agent)
+  const groups: { agent?: string; pages: NewTabChoice[] }[] = [];
+  for (const p of pages) {
+    const last = groups.at(-1);
+    if (last && last.agent === p.agent) last.pages.push(p);
+    else groups.push({ agent: p.agent, pages: [p] });
+  }
   return (
-    <section aria-labelledby={heading} data-workspace-new-tab="" className="@container flex min-h-0 flex-1 flex-col overflow-y-auto px-6 py-8">
-      <div className="m-auto flex w-full max-w-xl flex-col gap-3">
-        <h2 id={heading} className="text-submeta font-medium text-ink-3">{t("sidepanel.new_tab_heading")}</h2>
-        <div ref={grid} className="grid grid-cols-2 gap-2 @lg:grid-cols-4">
-          {pages.map((p) => placed.newTab && (
-            <button
-              key={p.id}
-              type="button"
-              data-ui-placement={WORKSPACE_NEW_TAB}
-              data-workspace-page={p.id}
-              onClick={() => onPick(p.id)}
-              className="flex min-w-0 flex-col items-start gap-2 rounded-card border border-line bg-inset p-3 text-left text-meta text-ink hover:bg-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
-            >
-              <Icon name={p.icon} size={16} className="shrink-0 text-ink-2" />
-              <span className="flex max-w-full min-w-0 flex-col">
-                <span className="truncate font-medium">{p.label}</span>
-                {p.detail && <span className="truncate text-submeta text-ink-3">{p.detail}</span>}
-              </span>
-            </button>
-          ))}
-        </div>
-        {note && <p className="text-submeta text-ink-3">{note}</p>}
+    <section aria-labelledby={heading} data-workspace-new-tab="" className="flex min-h-0 flex-1 flex-col items-center overflow-y-auto px-6 pt-14 pb-8 text-center">
+      <h2 id={heading} className="text-[length:var(--chat-body)] font-semibold text-balance text-ink">{t("sidepanel.new_tab_heading")}</h2>
+      <div ref={grid} className="flex w-full flex-col items-center">
+        {groups.map((g, i) => (
+          <div key={g.agent ?? `own-${i}`} className={cx("flex w-full flex-col items-center", g.agent ? "mt-6" : "mt-5")}>
+            {g.agent && placed.newTab && (
+              <p data-workspace-agent="" title={g.agent} className="mb-2 flex max-w-md items-start justify-center gap-1.5 text-label text-ink-3">
+                <Icon name="agent" size={13} className="mt-0.5 shrink-0" />
+                <span className="line-clamp-2 text-left">{g.agent}</span>
+              </p>
+            )}
+            {/* five or six go three to a row, not four and a stray one or two */}
+            <div className={cx("flex flex-wrap justify-center gap-2", g.pages.length > 4 && "max-w-96")}>
+              {g.pages.map((p) => placed.newTab && (
+                <button
+                  key={p.id}
+                  type="button"
+                  data-ui-placement={WORKSPACE_NEW_TAB}
+                  data-workspace-page={p.id}
+                  onClick={() => onPick(p.id)}
+                  className="flex min-h-20 w-28 flex-col items-center justify-center gap-2 rounded-card border border-line bg-surface px-1 py-3 text-meta text-ink shadow-hairline transition-colors hover:bg-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent motion-reduce:transition-none"
+                >
+                  <Icon name={p.icon} size={20} className="shrink-0 text-ink-2" />
+                  <span className="leading-snug font-medium text-balance">{p.label}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        ))}
       </div>
+      {note && (
+        <p className="mt-4 flex max-w-80 items-start justify-center gap-1.5 text-label text-ink-3">
+          <Icon name="agent" size={13} className="mt-0.5 shrink-0" />
+          <span className="text-left">{note}</span>
+        </p>
+      )}
     </section>
   );
 }

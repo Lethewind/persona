@@ -32,7 +32,10 @@ registerHooks({
     if (url === 'mock:wave51-strings') {
       return {
         format: 'module',
-        source: "import fs from 'node:fs'; import path from 'node:path'; const table = Object.fromEntries(JSON.parse(fs.readFileSync(path.resolve('harmony/entry/src/main/resources/base/element/wave51_extension_uploads_sidepanel.json'), 'utf8')).string.map(e => [e.name, e.value])); export function tr(v) { return table[v] || v; }",
+        source: `const table = ${JSON.stringify(Object.fromEntries(
+          JSON.parse(readRepoFile('harmony/entry/src/main/resources/base/element/wave51_extension_uploads_sidepanel.json'))
+            .string.map(e => [e.name, e.value])
+        ))}; export function tr(v) { return table[v] || v; }`,
         shortCircuit: true
       };
     }

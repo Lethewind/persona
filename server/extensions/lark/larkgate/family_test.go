@@ -106,3 +106,28 @@ func TestIsNotMessageSend(t *testing.T) {
 		}
 	}
 }
+
+func TestIsMessageSendCoversOpenAPIThreadForwardAndMessageV4(t *testing.T) {
+	g := Classifier{}
+	for _, tc := range []struct {
+		method, path string
+		want         bool
+	}{
+		{"POST", "/open-apis/im/v1/threads/omt_123/forward", true},
+		{"POST", "/im/v1/threads/omt_123/forward", true},
+		{"POST", "/open-apis/im/v1/threads/omt_123/forward?receive_id_type=chat_id", true},
+		{"POST", "/open-apis/message/v4/send", true},
+		{"POST", "/open-apis/message/v4/batch_send", true},
+		{"POST", "/message/v4/send", true},
+		{"POST", "/message/v4/batch_send", true},
+		{"GET", "/open-apis/im/v1/threads/omt_123/forward", false},
+		{"GET", "/open-apis/message/v4/batch_send", false},
+	} {
+		if got := g.IsMessageSend(tc.method, tc.path); got != tc.want {
+			t.Errorf("IsMessageSend(%q, %q) = %v, want %v", tc.method, tc.path, got, tc.want)
+		}
+		if got := g.IsOutboundEmit(tc.method, tc.path); got != tc.want {
+			t.Errorf("IsOutboundEmit(%q, %q) = %v, want %v", tc.method, tc.path, got, tc.want)
+		}
+	}
+}

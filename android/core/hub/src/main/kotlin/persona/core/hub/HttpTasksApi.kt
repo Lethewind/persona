@@ -66,6 +66,8 @@ import persona.core.contracts.api.TasksApi
 import persona.core.contracts.api.TodoHistoryCursor
 import persona.core.contracts.api.TodoHistoryPage
 import persona.core.contracts.api.TodoListSnapshot
+import persona.core.contracts.api.TodoReportContent
+import persona.core.contracts.api.TodoReportTooLargeException
 import persona.core.contracts.SessionKey
 import persona.core.contracts.generated.ExtensionAssistantHTMLActionInput
 import persona.core.contracts.generated.ExtensionAssistantHTMLOpenResult
@@ -79,6 +81,7 @@ private const val TODO_REVISION_HEADER = "X-Persona-Todos-Revision"
 private const val TODO_WRITE_SEQ_HEADER = "X-Persona-Todo-Write-Seq"
 private const val TODO_CLOSED_LIMIT = "50"
 private const val MAX_TODO_IMAGE_DOWNLOAD_BYTES = 8L * 1024L * 1024L
+private const val MAX_TODO_REPORT_DOWNLOAD_BYTES = 4L * 1024L * 1024L
 private const val OP_ID_HEADER = "X-Persona-Op-Id"
 
 /**
@@ -745,6 +748,44 @@ class HttpTasksApi internal constructor(
             throw lastRouterFailure ?: IOException("Empty todo image response")
         }
 
+    /**
+     * Reads one bounded report body. The explicit empty [RequestManager] suppresses both an ambient manager and any
+     * list stamp; only a non-blank [manager] argument adds `X-Persona-Manager`, matching the web report page.
+     */
+    override suspend fun todoReport(todoId: String, reportId: String, manager: String?): TodoReportContent =
+        withContext(Dispatchers.IO + RequestManager("")) {
+            val options = TasksRequestOptions(headers = managerHeaders(manager), buffered = false)
+            val prefixes = listOf(
+                listOf("tasks", todoId, "reports", reportId),
+                listOf("todos", todoId, "reports", reportId),
+            )
+            var lastRouterFailure: HubFailure? = null
+            for (index in prefixes.indices) {
+                try {
+                    return@withContext requestWithOptions(
+                        path(*prefixes[index].toTypedArray()), "GET", null, options,
+                    ).use { response ->
+                        if (!response.isSuccessful) throw HubFailure.from(response)
+                        val body = response.body ?: throw IOException("Empty todo report response")
+                        currentCoroutineContext().ensureActive()
+                        val source = body.source()
+                        if (body.contentLength() > MAX_TODO_REPORT_DOWNLOAD_BYTES ||
+                            source.request(MAX_TODO_REPORT_DOWNLOAD_BYTES + 1)
+                        ) {
+                            throw TodoReportTooLargeException()
+                        }
+                        val bytes = source.buffer.readByteArray()
+                        currentCoroutineContext().ensureActive()
+                        TodoReportContent(bytes, body.contentType()?.toString().orEmpty())
+                    }
+                } catch (failure: HubFailure) {
+                    lastRouterFailure = failure
+                    if (index == prefixes.lastIndex || !failure.allowsLegacyTwinRetry()) throw failure
+                }
+            }
+            throw lastRouterFailure ?: IOException("Empty todo report response")
+        }
+
     override suspend fun todoCausalTrace(todoId: String, manager: String?): TodoCausalTraceResponse? = try {
         val decoded = JsonCodec.decodeFromJsonElement<TodoCausalTraceResponse>(
             call(path("todos", todoId, "trace"), headers = managerHeaders(manager)),
@@ -1072,6 +1113,18 @@ class HttpTasksApi internal constructor(
             },
             manager = taskOwnerSelector(todoId),
         )["todo"] ?: error("no todo in the answer")))
+
+    override suspend fun hotSwapRolePipeline(todoId: String, manager: String?, role: String, reason: String?) {
+        callTasksTwin(
+            listOf("tasks", todoId, "pipeline", "hot-swap"),
+            listOf("todos", todoId, "pipeline", "hot-swap"),
+            body = buildJsonObject {
+                put("role", role)
+                if (!reason.isNullOrBlank()) put("reason", reason)
+            },
+            manager = manager?.takeIf(String::isNotBlank) ?: taskOwnerSelector(todoId),
+        )
+    }
 
     override suspend fun answerTaskStart(todoId: String, choice: String): Todo =
         stamped(JsonCodec.decodeFromJsonElement(callTasksTwin(

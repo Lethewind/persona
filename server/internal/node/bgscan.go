@@ -172,18 +172,18 @@ func recentBackgroundEnded(tasks []proto.BackgroundTask) []proto.BackgroundTask 
 	return ended
 }
 
-// bgPlan is the plan the last backgroundTasks scan of path found (transcript.Meta.Plan), nil while a big first read runs.
-func (n *Node) bgPlan(path string) *proto.PlanInfo {
+// bgPlan returns the last scanned checklist and the Codex revision time, including a clear.
+func (n *Node) bgPlan(path string) (*proto.PlanInfo, time.Time) {
 	sc := n.backgroundScan(path)
 	if sc == nil {
-		return nil
+		return nil, time.Time{}
 	}
 	sc.mu.Lock()
 	defer sc.mu.Unlock()
-	if sc.pending || sc.meta.Plan == nil {
-		return nil
+	if sc.pending {
+		return nil, time.Time{}
 	}
-	return sc.meta.Plan.Clone()
+	return sc.meta.Plan.Clone(), sc.meta.CodexPlanAt
 }
 
 // bgReaders are scanBackground's 256 KiB buffers: every session list scans each growing transcript, and a fresh

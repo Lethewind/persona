@@ -78,30 +78,22 @@ final class InboxCollapsedSourceTests: XCTestCase {
         assertValue("已折叠", on: toggle, "the collapsed chat source toggle again")
     }
 
-    @MainActor func testMailIsBuiltOnlyAfterViewOriginal() throws {
+    @MainActor func testMailOpensInlineWithoutAutoMarkingSeenAndMarksOnTap() throws {
         try requireDefaultMailFixture()
         try resetFixture(Self.mailItem)
         let baseline = try mailSeenReports().count
         openDetail(Self.mailItem)
-        let toggle = element("inbox.detail.source")
-        requireHittable(toggle, "View original on the collapsed mail")
-        assertLabel("原文", on: toggle, "the collapsed mail source toggle")
-        assertValue("已折叠", on: toggle, "the collapsed mail source toggle")
-        XCTAssertFalse(mailBodyElement().exists, "the mail reader was built before View original:\n\(app.debugDescription)")
+        XCTAssertTrue(mailBodyElement().waitForExistence(timeout: 15),
+                      "opening the mail detail did not load the mail reader inline:\n\(app.debugDescription)")
 
         sleep(2)
-        XCTAssertEqual(try mailSeenReports().count, baseline, "opening the mail detail reported it seen before View original")
+        XCTAssertEqual(try mailSeenReports().count, baseline, "opening the mail detail silently reported it seen")
 
-        toggle.tap()
-        XCTAssertTrue(mailBodyElement().waitForExistence(timeout: 15),
-                      "View original did not build the mail reader:\n\(app.debugDescription)")
+        let markRead = element("mail.markRead")
+        requireHittable(markRead, "explicit Mark as Read control on unread mail")
+        markRead.tap()
         XCTAssertGreaterThan(try waitForReports(after: baseline, fetch: mailSeenReports).count, baseline,
-                             "View original did not report mail UID \(Self.mailUID) as seen")
-        assertLabel("原文", on: toggle, "the expanded mail source toggle")
-        assertValue("已展开", on: toggle, "the expanded mail source toggle")
-
-        toggle.tap()
-        XCTAssertTrue(mailBodyElement().waitForNonExistence(timeout: 5), "Collapse left the mail reader on the page")
+                             "explicit Mark as Read did not report mail UID \(Self.mailUID) as seen")
     }
 
     /// Collapsed, the page is still the chat's page: it names the chat in its bar, as the chat itself did before it was

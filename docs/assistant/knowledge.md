@@ -366,7 +366,11 @@ the failure times and notice receipt in `assistant.kb_outage` so they survive a 
      for the conversation's life; while the origins cannot be read, no conversation may ask), and a
      reference-only project, which has no summary to rewrite, refuses it; their merges and unmerges (an extension's `merge_into` through `kb.extension_update` too) only mark
      the projects, and the background writers' log lines (Agents' turns, to-dos' outcomes) wait for the cooldown. Only a
-     rewrite clears `dirty` and `refresh_asked` or moves `rewritten_at`. A writer never lowers a mark (except to retire the
+     rewrite clears `refresh_asked` or moves `rewritten_at`. A background pass can also clear `dirty` without a model call
+     when the last generated summary and its effective inputs still match. The comparison ignores empty chat links,
+     adjacent identical timeline lines and changes in the global tag suggestions. The timeline itself stays intact.
+     A change in time, source, state, writing instructions or summary requires a rewrite, as does an explicit refresh.
+     Older summaries without an input fingerprint follow the usual rewrite path. A writer never lowers a mark (except to retire the
      project: ignored, merged away), and raises one it set itself, or one its copy holds when that copy was read after the
      last rewrite: a copy read before it carries marks that rewrite took in, so writing it back brings back neither a refresh
      nor a rewrite. A rewrite that finds the project changed while the model wrote leaves the marks for the next round.
@@ -884,6 +888,7 @@ source pacing responses and other methods keep their original thresholds.
 
 One slow call doubles the interval up to the profile cap unless the drawn base interval is already longer. Three slow calls among the last 20
 trigger a rest and the slowest pace. On `steady`, the third slow call instead doubles the multiplier with a minimum of 4 and the same cap.
+An empty `deferred` history page that is slow (below the very slow threshold) is isolated to per-chat retry backoff (at least 2 minutes) while fewer than three distinct chats show deferred slowness within the last 20 calls: it leaves the source-wide multiplier and healthy recovery streak intact. Once three distinct chats show deferred slowness in the window, or on any non-deferred slow call, error, source pace hint, or very slow response, global backoff applies in full.
 Each run of 25 normal calls on `careful` or `standard`, or 15 on `steady`, reduces the multiplier by 20%. Ten normal local calls halve it.
 Restoring after two hours without calls applies one recovery step while respecting the slow-start floor. Snapshots without a call time retain
 their multiplier. Another very slow call within 30 minutes after the very slow rest stops remote imports (`very_slow_twice`). The one exception is a connector's coded read timeout: a page answered `deferred` with `retry` and reason `read_timeout`, or an anchor search answered with no anchors and a pace (not a stop) with reason `read_timeout`. That chat backs off on its own retry schedule, or the anchor search goes again from the same cursor, and the source rests once more for the longest very slow rest (30 minutes) with a new watch window, instead of stopping. A timed-out anchor search that was very slow rests for the very slow rest rather than only the pace's shorter wait. Local reads
@@ -902,7 +907,7 @@ slow calls, the batch and long rest, today's quiet periods and baseline, and how
 | `not_ready` right after a call of ours went through (nothing but the interval between) | Stop (`not_ready_after_call`): the call may have caused it |
 | A pause that would pass 2 hours since the last call that went through | Stop |
 | `unreadable`, or `not_found` / `gone` | Chat `unreadable`, skipped; not a failure |
-| `deferred` / `deferred_reason` | Chat `deferred`, cursor and position state kept, not done and out of the active queue; retried after a read-mode change or `requeue_deferred` |
+| `deferred` / `deferred_reason` | Chat `deferred`, cursor and position state kept, not done and out of the active queue; retried after a read-mode change or `requeue_deferred`. A `retry` deferred chat stalls to `stalled:<reason>` after 6 non-decreasing answers or 8 consecutive zero-yield deferred answers (even when `remaining` decreases). Chats listed in `defer_chats` stay `deferred` (`config_deferred`) without modifying `kb.Selection` until unlisted and requeued |
 | A refused query (`connectorwire.ErrQuery`), `forbidden`, `permission_denied`, `not_member` | Chat `error`, never retried |
 | `pace.stop`, a timeout of any kind, a closed connection, any other code, an error without one | Stop |
 | Two very slow calls within 30 minutes | Stop |
@@ -1675,6 +1680,7 @@ A person's summary.md (`WritePersonSummary`) is written from what is known: the 
 | The inbox's AI twin (drafts and sends replies) | `inbox` | Facts and commitments only |
 | Lark `/agent` (answers in chats other people read) | `lark_agent` | Facts and commitments only |
 | Any conversation an extension opens (its answers go to the extension, which may send them on) | `extension`, or any origin with `opened_by` | Facts and commitments only |
+| A private-DM visitor's: the larkx guest, its opt-in full session, and every conversation, scheduled run or Agent that session's tree opens, schedules or starts (told by where it came from: noted `dm` before its start, the conversation that opened it, the start's own record kept before it is made, an Agent's custody and to-do, so a restart keeps it) | `channel` + `dm`, a `larkx_dm` guest | Facts and commitments only |
 | The main conversation, the user's other conversations, a channel's (the owner's private chat) | `user`, `channel`, … | Everything |
 | An extension with `kb.read` (`kb.get`, `kb.search`) | — | Everything, as before |
 

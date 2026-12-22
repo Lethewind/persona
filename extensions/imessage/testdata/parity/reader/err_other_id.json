@@ -1,0 +1,12 @@
+{
+  "method": "connector.chats",
+  "params": {
+    "id": "other",
+    "limit": 50
+  },
+  "mac": true,
+  "error": {
+    "code": "",
+    "message": "no connector other on this machine"
+  }
+}

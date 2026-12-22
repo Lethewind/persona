@@ -1,0 +1,14 @@
+{
+  "method": "connector.list",
+  "params": {},
+  "mac": true,
+  "result": {
+    "connectors": [
+      {
+        "id": "imessage",
+        "status": "ok",
+        "via": "launchd"
+      }
+    ]
+  }
+}

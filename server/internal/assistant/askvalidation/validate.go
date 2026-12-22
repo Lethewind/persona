@@ -56,11 +56,24 @@ func Parse(args json.RawMessage, now time.Time) (Call, DeadlineArgs, Deadline, *
 	if a.DecisionScope != "" && a.DecisionScope != "internal" && a.DecisionScope != "owner" {
 		r.AddText("decision_scope must be internal or owner")
 	}
-	if a.WhyOwner == "" && a.OwnerAction == "" && a.DecisionScope != "internal" {
-		r.AddText("say decision_scope=internal for execution questions, or supply why_owner/owner_action for an owner decision; personal unlocks must use owner_action=personal_unlock, never provide a private key")
+	if a.WhyOwner == "" && a.OwnerAction == "" {
+		switch a.DecisionScope {
+		case "":
+			if hasPersonalUnlockCue(args) {
+				r.AddText("personal unlocks must use owner_action=personal_unlock, never provide a private key")
+			} else {
+				a.DecisionScope = "internal"
+			}
+		case "owner":
+			a.WhyOwner = "only_owner_knows"
+		}
 	}
 	if a.DecisionScope == "internal" && (a.WhyOwner != "" || a.OwnerAction != "") {
-		r.AddText("an owner reason or personal action cannot be labelled internal")
+		if isRedlineOwnerAsk(a.OwnerAction, a.WhyOwner) || !slices.Contains(WhyOwners, a.WhyOwner) {
+			r.AddText("an owner reason or personal action cannot be labelled internal")
+		} else {
+			a.DecisionScope = "owner"
+		}
 	}
 
 	// grants_execute only unlocks a read-only task's writable continuation; the component owns the safety rule that it
@@ -80,14 +93,11 @@ func Parse(args json.RawMessage, now time.Time) (Call, DeadlineArgs, Deadline, *
 		r.AddText(reason)
 	}
 
-	// The default/deadline combination is independent of ReadDeadline's per-question recommend check: evaluate the
-	// decoded deadline directly so both problems surface together.
-	// Re-derive the deadline instant independently: ReadDeadline returns a zero Deadline when a later field
-	// (reversibility/recommend) is invalid, whereas the default-combination gate mirrors the old check that ran only
-	// after ReadDeadline succeeded. Requiring a known explicit reversible=true reproduces that success condition.
+	// Hard redlines (personal unlocks, 2FA, logins, spending, and irreversible decisions) can never auto-execute
+	// a deadline default. Reversible visible_to_others collaboration with an explicit recommendation may take a default.
 	if at, atErr := askround.ParseDeadline(da.Deadline, now); atErr == nil && !at.IsZero() && da.Reversible.Known() && da.Reversible.Bool() &&
-		(a.OwnerAction != "" || a.WhyOwner == ownerwait.WhyVisibleOthers || a.WhyOwner == ownerwait.WhyIrreversible) {
-		r.AddText("personal actions, outward writes, spending and irreversible decisions cannot take a default")
+		(a.OwnerAction != "" || a.WhyOwner == ownerwait.WhyIrreversible) {
+		r.AddText("personal actions, spending and irreversible decisions cannot take a default")
 	}
 
 	// Answers come back keyed by question text: two questions with the same text would lose one answer.
@@ -131,10 +141,21 @@ func (r *Report) SetHint(hint string) { r.hint = hint }
 func ModeHint(a Call) string {
 	switch {
 	case a.OwnerAction != "":
-		return "Required combo for a personal action: owner_action in personal_unlock/login/second_factor/experience_check/spending, no why_owner or decision_scope=owner, no grants_execute option and no reversible default."
+		return "Required combo for a personal action: owner_action in personal_unlock/login/second_factor/experience_check/spending, no decision_scope=internal, no grants_execute option and no reversible default."
 	case a.DecisionScope == "internal":
-		return "Required combo for execution: decision_scope=\"internal\" with no why_owner/owner_action and no grants_execute option."
+		return "Required combo for execution: omit owner_action/redline why_owner and omit grants_execute."
+	case a.WhyOwner == ownerwait.WhyIrreversible:
+		return "Required combo for an irreversible owner decision: why_owner=\"irreversible\", plus prior_decision, new_context and each questions[i].recommend equal to an exact option label (no grants_execute and no reversible default)."
 	default:
-		return "Required combo for an owner decision: why_owner in irreversible/visible_to_others/priority/acceptance/only_owner_knows (or decision_scope=\"internal\" for execution), plus prior_decision, new_context and each questions[i].recommend equal to an exact option label."
+		return "Required combo for an owner decision: why_owner in irreversible/visible_to_others/priority/acceptance/only_owner_knows, and any questions[i].recommend must equal an exact option label."
 	}
+}
+
+func isRedlineOwnerAsk(ownerAction, whyOwner string) bool {
+	return ownerAction != "" || whyOwner == ownerwait.WhyIrreversible || whyOwner == ownerwait.WhyVisibleOthers
+}
+
+func hasPersonalUnlockCue(raw json.RawMessage) bool {
+	text := strings.ToLower(string(raw))
+	return strings.Contains(text, "1password") || strings.Contains(text, "private key") || strings.Contains(text, "私钥") || strings.Contains(text, "personal_unlock") // i18n-ignore: personal unlock safety boundary
 }

@@ -865,7 +865,7 @@ func (c *conversation) handleLocked(gen int, e event) []byte {
 				return nil
 			}
 			c.ttsCutLocked(now, true)
-			c.pace.playEnd = now // the app drops what it had not played
+			c.pace.drop(now) // the app drops what it had not played
 			c.barge = barge{}
 			c.closeAsst()
 			return nil
@@ -878,7 +878,7 @@ func (c *conversation) handleLocked(gen int, e event) []byte {
 		}
 		c.clearApp()
 		c.closeReply(true)
-		c.pace.playEnd = time.Now() // the app drops what it had not played
+		c.pace.drop(time.Now()) // the app drops what it had not played
 		c.closeAsst()
 	case evDelegation:
 		c.modelActed(time.Now())
@@ -1026,7 +1026,7 @@ func (c *conversation) lost(gen int, why error) {
 		delete(c.pending, id)
 	}
 	clear(c.unacked) // that session's: an ack or refusal of it never comes
-	c.pace.playEnd = time.Now()
+	c.pace.drop(time.Now())
 	if c.tts != nil {
 		c.ttsDropText = false
 		c.ttsCutReply = ""

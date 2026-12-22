@@ -1,0 +1,106 @@
+{
+  "version": 4,
+  "installed": "synth-local",
+  "entries": {
+    "synth-old-global-default": {
+      "id": "synth-old-global-default",
+      "facet": "interaction",
+      "grain": "class",
+      "type": "collaboration",
+      "text": "Synthetic legacy rule: label the seed trays before the first frost.",
+      "status": "stable",
+      "first": "2026-11-10",
+      "last": "2026-11-20",
+      "count": 2,
+      "updated": "2026-11-20T09:00:00Z",
+      "origin": "seed",
+      "seed": {
+        "source": "legacy-archive",
+        "id": "rule-global-001",
+        "kind": "rule",
+        "confirmed": "2026-11-10",
+        "imported": "2026-11-30T00:00:00Z",
+        "text": "Synthetic legacy rule: label the seed trays before the first frost."
+      },
+      "scopes": [
+        { "kind": "global" }
+      ],
+      "evidence": [
+        {
+          "source": "seed",
+          "ref": "seed/legacy-archive/rule-global-001",
+          "day": "2026-11-10",
+          "who": "self",
+          "role": "user",
+          "quote": "Synthetic legacy rule text."
+        }
+      ]
+    },
+    "synth-old-workspace-rule": {
+      "id": "synth-old-workspace-rule",
+      "facet": "workflow",
+      "grain": "class",
+      "type": "workspace-convention",
+      "text": "Synthetic legacy workspace rule: files for this workspace live in the agreed folder.",
+      "status": "stable",
+      "first": "2026-11-12",
+      "last": "2026-11-18",
+      "count": 1,
+      "updated": "2026-11-18T09:00:00Z",
+      "origin": "seed",
+      "seed": {
+        "source": "legacy-archive",
+        "id": "rule-ws-002",
+        "kind": "rule",
+        "confirmed": "2026-11-12",
+        "imported": "2026-11-30T00:00:00Z",
+        "text": "Synthetic legacy workspace rule."
+      },
+      "scopes": [
+        { "kind": "project", "name": "old-workspace-alpha" }
+      ],
+      "evidence": [
+        {
+          "source": "legacy-archive",
+          "ref": "archive/ws-rule-002",
+          "day": "2026-11-18",
+          "workspace": "old-workspace-alpha",
+          "quote": "Synthetic line naming the old workspace."
+        }
+      ]
+    },
+    "synth-current-project-rule": {
+      "id": "synth-current-project-rule",
+      "facet": "interaction",
+      "grain": "class",
+      "type": "project-convention",
+      "text": "Synthetic current project rule: in project-alpha, review the plan before editing.",
+      "status": "stable",
+      "first": "2026-12-01",
+      "last": "2026-12-05",
+      "count": 3,
+      "updated": "2026-12-05T18:00:00Z",
+      "origin": "behavior",
+      "scopes": [
+        { "kind": "project", "name": "project-alpha" }
+      ],
+      "leverage": {
+        "reach": "project",
+        "horizon": "lasting"
+      },
+      "evidence": [
+        {
+          "source": "S1",
+          "ref": "chats/synth-chat-001",
+          "day": "2026-12-01",
+          "n": 12,
+          "who": "self",
+          "role": "user",
+          "session_class": "direct_human",
+          "workspace": "project-alpha",
+          "quote": "For project-alpha, review the plan before editing."
+        }
+      ]
+    }
+  }
+}

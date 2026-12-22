@@ -137,6 +137,10 @@ func (c *Component) caughtUpKeys(list []proto.Session) ([]db.SearchConversationK
 		if rev, missing := c.search.missingRev[k]; missing && rev == ver {
 			continue
 		}
+		// A refusal, like a missing transcript, cannot publish a partial stage.
+		if _, refused := c.search.refusal[k]; refused {
+			continue
+		}
 		if _, ok := c.search.cursors[k]; !ok {
 			return nil, false
 		}
@@ -221,6 +225,10 @@ func (c *Component) reloadActiveCursors(ctx context.Context, st searchStore) err
 		prefixes[k] = r.PrefixHash
 	}
 	c.search.cursors, c.search.prefix = cursors, prefixes
+	// Refused chats kept their live cursors instead of the staged ones.
+	if len(c.search.refusal) > 0 {
+		c.search.refusalsDirty = true
+	}
 	for k := range c.search.readRev {
 		if _, ok := cursors[k]; !ok {
 			delete(c.search.readRev, k)

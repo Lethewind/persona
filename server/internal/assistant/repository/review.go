@@ -17,6 +17,8 @@ import (
 // provider's pull_request link). State is open, closed or merged. GitHub's merge-only read can report an empty
 // state. MergeCommit is set only when merged. Detail is populated when supplied, with ViewerIsAuthor nil when unknown.
 type ReviewStatus struct {
+	Repository     Identity // when the code host resolved the repository through a provider
+	CanonicalURL   string   // when the code host resolved a provider-specific review link
 	State          string
 	Title          string
 	Draft          bool
@@ -189,16 +191,18 @@ func (r Registry) ProviderReviewStatus(ctx context.Context, info ProviderInfo, u
 		return ReviewStatus{}, ErrNotReviewRequest
 	}
 	if reader, ok := r.Extensions.(ReviewReader); ok && slices.Contains(info.Capabilities, string(repositorywire.AdapterCapabilityPRStatus)) {
-		return reader.RepositoryPRStatus(ctx, info.ID, link.CanonicalURL)
+		status, err := reader.RepositoryPRStatus(ctx, info.ID, link.CanonicalURL)
+		status.Repository, status.CanonicalURL = parsed.Identity, link.CanonicalURL
+		return status, err
 	}
 	d, err := r.Describe(ctx, parsed.Identity, link.CanonicalURL)
 	if err != nil {
 		return ReviewStatus{}, err
 	}
 	if d.State == "" {
-		return ReviewStatus{}, ErrReviewUnsupported
+		return ReviewStatus{Repository: parsed.Identity, CanonicalURL: link.CanonicalURL}, ErrReviewUnsupported
 	}
-	return ReviewStatus{State: d.State}, nil
+	return ReviewStatus{State: d.State, Repository: parsed.Identity, CanonicalURL: link.CanonicalURL}, nil
 }
 
 // IsHostNotConnectedError reports whether err indicates a provider or authentication setup gap.

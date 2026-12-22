@@ -136,15 +136,6 @@ func validPushGradingField(s string, maxRunes int) bool {
 	return !strings.ContainsFunc(s, func(r rune) bool { return r < 0x20 || r == 0x7f })
 }
 
-func normalizePushLevel(level string) string {
-	switch level {
-	case assistantwire.LevelP0, assistantwire.LevelP2:
-		return level
-	default:
-		return assistantwire.LevelP1
-	}
-}
-
 func (n pushGradingPreviewNotification) validate() error {
 	if n.Kind != "" && !validPushGradingKind(n.Kind) {
 		return errors.New("notification.kind must be input, assistant, done, reply, decide or alert")

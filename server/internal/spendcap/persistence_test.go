@@ -885,3 +885,82 @@ func TestSpendCapTrailingDebounceAndShutdownFlush(t *testing.T) {
 		}
 	})
 }
+
+func TestInflightCallCapSaturationDoesNotLatchFalseBreach(t *testing.T) {
+	t.Parallel()
+
+	clk := &fakeClock{now: time.Date(2026, 12, 20, 14, 0, 0, 0, time.UTC)}
+	ws := &memWindowStore{}
+	var noticeMu sync.Mutex
+	var notices []assistantwire.SpendingCapNotice
+
+	lim := spendcap.New(
+		spendcap.WithClock(clk.Now),
+		spendcap.WithWindowStore(ws),
+		spendcap.WithPersistInterval(10*time.Second),
+		spendcap.WithNotify(func(_ context.Context, n assistantwire.SpendingCapNotice) {
+			noticeMu.Lock()
+			notices = append(notices, n)
+			noticeMu.Unlock()
+		}),
+		spendcap.WithPolicy(assistantwire.SpendingCapPolicy{
+			Enabled: true,
+			Action:  assistantwire.SpendingCapActionStop,
+			Daily:   assistantwire.SpendingCapWindowConfig{MaxCalls: int64Ptr(1)},
+		}),
+	)
+	t.Cleanup(func() { _ = lim.Shutdown(context.Background()) })
+
+	ctx := spendcap.WithCaller(context.Background(), assistantwire.SpendingCapCallerBackground, "worker")
+
+	// Caller 1 reserves the single available call slot.
+	finish1, err := lim.BeginModelCall(ctx, "gpt-5", "model_api")
+	if err != nil {
+		t.Fatalf("caller 1 BeginModelCall = %v, want nil", err)
+	}
+
+	// While Caller 1 is in flight, Caller 2 must still be rejected to prevent overshooting MaxCalls.
+	if _, err := lim.BeginModelCall(ctx, "gpt-5", "model_api"); !spendcap.IsExceeded(err) {
+		t.Fatalf("caller 2 BeginModelCall = %v, want ExceededError", err)
+	}
+
+	// Caller 1 aborts before running (ran=false): no call completed, so the window must not be breached,
+	// no owner alert should have been sent, nothing should be persisted, and the breaker must be closed.
+	finish1("gpt-5", aiwire.Usage{}, false, false)
+
+	noticeMu.Lock()
+	gotNotices := len(notices)
+	noticeMu.Unlock()
+	if gotNotices != 0 {
+		t.Fatalf("tentative in-flight rejection emitted %d owner notices, want 0", gotNotices)
+	}
+	if snap := lim.Snapshot(); snap.Daily.Breached || snap.Daily.OwnerNotified || snap.Daily.Calls != 0 {
+		t.Fatalf("aborted call left stale breach state: %+v", snap.Daily)
+	}
+	if ws.upserts.Load() != 0 {
+		t.Fatalf("tentative in-flight rejection persisted %d times, want 0", ws.upserts.Load())
+	}
+	if bs := lim.BreakerSnapshots(clk.Now()); len(bs) != 1 || bs[0].State() != breakerreg.StateClosed {
+		t.Fatalf("breaker after aborted call = %+v, want StateClosed", bs)
+	}
+
+	// A subsequent call is admitted and actually completes (ran=true), crossing MaxCalls for real.
+	finish2, err := lim.BeginModelCall(ctx, "gpt-5", "model_api")
+	if err != nil {
+		t.Fatalf("caller 3 BeginModelCall = %v, want nil", err)
+	}
+	finish2("gpt-5", aiwire.Usage{InputTokens: 10, OutputTokens: 5}, true, false)
+
+	noticeMu.Lock()
+	finalNotices := append([]assistantwire.SpendingCapNotice(nil), notices...)
+	noticeMu.Unlock()
+	if len(finalNotices) != 1 || finalNotices[0].UsedCalls != 1 {
+		t.Fatalf("notices after real breach = %+v, want 1 notice with UsedCalls=1", finalNotices)
+	}
+	if snap := lim.Snapshot(); !snap.Daily.Breached || !snap.Daily.OwnerNotified || snap.Daily.Calls != 1 {
+		t.Fatalf("snapshot after real breach = %+v, want breached=true notified=true calls=1", snap.Daily)
+	}
+	if bs := lim.BreakerSnapshots(clk.Now()); len(bs) != 1 || bs[0].State() != breakerreg.StateOpen {
+		t.Fatalf("breaker after real breach = %+v, want StateOpen", bs)
+	}
+}

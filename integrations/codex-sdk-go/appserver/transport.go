@@ -73,11 +73,22 @@ func (t *stdioTransport) ReadFrame() ([]byte, error) {
 	}
 }
 
+// frameTooLargeError reports a frame exceeding the configured byte limit.
+// Outbound frame-limit rejections happen before any bytes reach the underlying
+// writer, so the connection remains healthy.
+type frameTooLargeError struct {
+	limit int
+}
+
+func (e frameTooLargeError) Error() string {
+	return fmt.Sprintf("appserver: frame exceeds %d bytes", e.limit)
+}
+
 // WriteFrame appends a newline and writes the frame atomically under the write
 // lock.
 func (t *stdioTransport) WriteFrame(line []byte) error {
 	if len(line) > t.maxLine {
-		return fmt.Errorf("appserver: frame exceeds %d bytes", t.maxLine)
+		return frameTooLargeError{limit: t.maxLine}
 	}
 	data := append(append([]byte(nil), line...), '\n')
 	t.writeMu.Lock()
@@ -102,7 +113,7 @@ func readLineLimited(r *bufio.Reader, limit int) ([]byte, error) {
 	for {
 		frag, err := r.ReadSlice('\n')
 		if len(buf)+len(frag) > limit {
-			return nil, fmt.Errorf("appserver: frame exceeds %d bytes", limit)
+			return nil, frameTooLargeError{limit: limit}
 		}
 		buf = append(buf, frag...)
 		if err == nil {

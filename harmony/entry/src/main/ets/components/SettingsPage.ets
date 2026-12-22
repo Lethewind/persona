@@ -1139,7 +1139,7 @@ export struct SettingsPage {
           .maxFontScale(Tokens.typeMaxScale('buttonSecondary'))
           .onClick(()=>this.onOpen('launchers')).id('settings-model-providers')
       }
-    }.width('100%').height('100%').padding({left:16,right:16,top:12,bottom:16}).backgroundColor(Colors.grouped)
+    }.id('settings.model.catalog').width('100%').height('100%').padding({left:16,right:16,top:12,bottom:16}).backgroundColor(Colors.grouped)
   }
 
   @Builder modelsPage() {
@@ -1189,6 +1189,7 @@ export struct SettingsPage {
               Select(this.selectOptions(this.management.providerModels.map((item: Record<string, Object>) => Wire.text(item, 'name', Wire.text(item, 'id'))))).attributeModifier(SelectStyles.inline)
                 .selected(this.modelIndex()).value(Wire.text(this.management.providerModels[this.modelIndex()] || {}, 'name', this.management.purposeDraft.model))
                 .onSelect((index: number) => this.management.changePurposeDraft('model', Wire.text(this.management.providerModels[index], 'id')))
+                .id('model-purpose-model')
             }
           }
           if (this.fieldSupported('effort') && this.effortOptions().length > 0) ListItem() {
@@ -1248,7 +1249,7 @@ export struct SettingsPage {
             .maxFontScale(Tokens.typeMaxScale('secondary'))
             .fontColor($r('app.color.persona_danger')).padding(Tokens.inset)
         }
-      }.width('100%').layoutWeight(1)
+      }.id('settings.model.editor').width('100%').layoutWeight(1)
     }.width('100%').height('100%').enabled(!this.management.saving)
   }
 
@@ -4846,7 +4847,6 @@ export struct SettingsPage {
               Text(
                 tr('pushkit_diag_token_preview')
                   .replace('{masked}', this.pushKitSnapshotView().maskedToken)
-                  .replace('{fingerprint}', this.pushKitSnapshotView().tokenFingerprint)
                   .replace('{length}', String(this.pushKitSnapshotView().tokenLength))
                   .replace('{messages}', String(this.pushKitSnapshotView().messageCount))
               )

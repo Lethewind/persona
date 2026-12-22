@@ -2,6 +2,7 @@ import { backgroundTaskManager } from '@kit.BackgroundTasksKit';
 import { avSession } from '@kit.AVSessionKit';
 import { bundleManager, wantAgent } from '@kit.AbilityKit';
 import type { common } from '@kit.AbilityKit';
+import { resetContinuationReader } from '../core/ContinuationState';
 import type { WantAgent } from '@ohos.wantAgent';
 
 export type ContinuousTaskKind = 'audio_recording' | 'audio_playback' | 'voip' | 'data_transfer';
@@ -61,6 +62,7 @@ export class NativeBackgroundContinuity {
   private cancelCb: ((info: backgroundTaskManager.ContinuousTaskCancelInfo) => void) | undefined;
   private suspendRequestedCount: number = 0;
   private suspendCancelledCount: number = 0;
+  private cancelEpoch: number = 0;
   private opQueue: Promise<void> = Promise.resolve();
 
   initialize(context: common.UIAbilityContext): void {
@@ -139,12 +141,18 @@ export class NativeBackgroundContinuity {
   acquireContinuousTask(leaseKey: string, kind: ContinuousTaskKind, title: string = 'Persona'): Promise<boolean> {
     return this.enqueueOp<boolean>(async (): Promise<boolean> => {
       if (!leaseKey) return false;
+      if (this.context && !this.cancelHookRegistered) {
+        this.registerCancelListener();
+      }
+      const epoch = this.cancelEpoch;
       const previous = this.leases.get(leaseKey);
       this.leases.set(leaseKey, { key: leaseKey, kind: kind, title: title || 'Persona', startedAtMs: Date.now() });
       const ok = await this.syncContinuousTask(title || 'Persona');
       if (!ok) {
-        if (previous) this.leases.set(leaseKey, previous);
-        else this.leases.delete(leaseKey);
+        if (this.cancelEpoch === epoch) {
+          if (previous) this.leases.set(leaseKey, previous);
+          else this.leases.delete(leaseKey);
+        }
         if (!this.needsAudioSession()) {
           await this.destroyAVSession();
         }
@@ -166,6 +174,8 @@ export class NativeBackgroundContinuity {
   }
 
   stopAll(): Promise<void> {
+    // Retire the old window synchronously, before any queued native work.
+    resetContinuationReader();
     return this.enqueueOp<void>(async (): Promise<void> => {
       this.leases.clear();
       await this.stopContinuousTaskAndSession();
@@ -242,12 +252,26 @@ export class NativeBackgroundContinuity {
     }
   }
 
+  private async abortCancelledSync(context: common.UIAbilityContext, stopRunning: boolean): Promise<boolean> {
+    this.continuousRunning = false;
+    if (stopRunning) {
+      try {
+        await backgroundTaskManager.stopBackgroundRunning(context);
+      } catch (_) {}
+    }
+    if (!this.needsAudioSession()) {
+      await this.destroyAVSession();
+    }
+    return false;
+  }
+
   private async syncContinuousTask(title: string): Promise<boolean> {
     const context = this.context;
     if (!context) {
       this.lastError = 'background_task_unavailable';
       return false;
     }
+    const epoch = this.cancelEpoch;
     const kinds = this.activeModes();
     if (kinds.length === 0) {
       await this.stopContinuousTaskAndSession();
@@ -259,15 +283,24 @@ export class NativeBackgroundContinuity {
     const requiredSession = this.needsAudioSession();
     if (requiredSession) {
       const sessionReady = await this.ensureAVSession(requiredSession, title);
+      if (this.cancelEpoch !== epoch) {
+        return await this.abortCancelledSync(context, false);
+      }
       if (!sessionReady && kinds.includes('audio_playback')) {
         this.lastError = 'avsession_required';
         return false;
       }
     } else {
       await this.destroyAVSession();
+      if (this.cancelEpoch !== epoch) {
+        return await this.abortCancelledSync(context, false);
+      }
     }
 
     const agent = await this.buildWantAgent();
+    if (this.cancelEpoch !== epoch) {
+      return await this.abortCancelledSync(context, false);
+    }
     if (!agent) {
       this.lastError = 'want_agent_unavailable';
       if (!this.continuousRunning) await this.destroyAVSession();
@@ -279,23 +312,38 @@ export class NativeBackgroundContinuity {
       if (this.continuousRunning && typeof backgroundTaskManager.updateBackgroundRunning === 'function') {
         try {
           await backgroundTaskManager.updateBackgroundRunning(context, modeNames);
+          if (this.cancelEpoch !== epoch) {
+            return await this.abortCancelledSync(context, true);
+          }
           this.lastError = '';
           return true;
         } catch (_) {
+          if (this.cancelEpoch !== epoch) {
+            return await this.abortCancelledSync(context, false);
+          }
           // Fall through to startBackgroundRunning if task was already stopped by OS.
         }
       }
       if (modeNames.length > 1) {
         try {
           await backgroundTaskManager.startBackgroundRunning(context, modeNames, agent);
+          if (this.cancelEpoch !== epoch) {
+            return await this.abortCancelledSync(context, true);
+          }
           this.continuousRunning = true;
           this.lastError = '';
           return true;
         } catch (_) {
+          if (this.cancelEpoch !== epoch) {
+            return await this.abortCancelledSync(context, false);
+          }
           // Fall back to primary enum mode if multi-mode overload is unsupported.
         }
       }
       await backgroundTaskManager.startBackgroundRunning(context, backgroundModeEnumFor(kinds[0]), agent);
+      if (this.cancelEpoch !== epoch) {
+        return await this.abortCancelledSync(context, true);
+      }
       this.continuousRunning = true;
       this.lastError = '';
       return true;
@@ -324,9 +372,11 @@ export class NativeBackgroundContinuity {
     try {
       const cb = (info: backgroundTaskManager.ContinuousTaskCancelInfo): void => {
         const active = this.activeModes();
+        const epoch = ++this.cancelEpoch;
         this.continuousRunning = false;
         this.leases.clear();
         this.enqueueOp<void>(async (): Promise<void> => {
+          if (this.cancelEpoch !== epoch || this.needsAudioSession()) return;
           await this.destroyAVSession();
         }).catch(() => {});
         const reason = typeof info?.reason === 'number' ? info.reason : -1;

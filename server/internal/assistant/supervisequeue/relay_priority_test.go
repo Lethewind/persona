@@ -85,7 +85,12 @@ func TestRelayRankInWithUrgentPriority(t *testing.T) {
 	if got := RelayRankInWith("conversation_send", "ask_answer", "notice", "", false, false, relaypriority.P0, false); got != RankOther {
 		t.Fatalf("default-off p0 rank = %d, want RankOther (%d)", got, RankOther)
 	}
-	// Opt-in ON: p0 > urgent > normal, and non-conversation_send ignores priority.
+	if got := RelayRankInWith("conversation_send", "ask_answer", "notice", "", false, false, relaypriority.Urgent, false); got != RankOther {
+		t.Fatalf("default-off urgent rank = %d, want RankOther (%d)", got, RankOther)
+	}
+	if got := RelayRankInWith("conversation_send", "ask_answer", "notice", "", false, false, "", false); got != RankOther {
+		t.Fatalf("normal conversation_send rank = %d, want RankOther (%d)", got, RankOther)
+	}
 	if got := RelayRankInWith("conversation_send", "ask_answer", "notice", "", false, false, relaypriority.P0, true); got != RankUrgentP0 {
 		t.Fatalf("enabled p0 rank = %d, want RankUrgentP0 (%d)", got, RankUrgentP0)
 	}
@@ -94,6 +99,24 @@ func TestRelayRankInWithUrgentPriority(t *testing.T) {
 	}
 	if got := RelayRankInWith("notice", "ask_answer", "notice", "", false, false, relaypriority.P0, true); got != RankReport {
 		t.Fatalf("notice rank = %d, want RankReport (%d)", got, RankReport)
+	}
+}
+
+func TestPriorityOvertakesRoutineWorkButNotDecision(t *testing.T) {
+	now := time.Unix(500, 0)
+	items := []RelayCandidate{
+		NewRelayCandidate(0, false, false, false, RankOther, now.Add(-time.Minute)),
+		NewRelayCandidate(0, false, false, true, RankUrgentP0, now),
+		NewRelayCandidate(0, false, false, false, RankDecision, now),
+	}
+	if idx, _ := PickRelayIndex(items, now, 5*time.Minute, true); idx != 2 {
+		t.Fatalf("picked index %d, want the pending decision", idx)
+	}
+	if idx, _ := PickRelayIndex(items[:2], now, 5*time.Minute, true); idx != 1 {
+		t.Fatalf("picked index %d, want the p0 ahead of routine work when enabled", idx)
+	}
+	if idx, _ := PickRelayIndex(items[:2], now, 5*time.Minute, false); idx != 0 {
+		t.Fatalf("picked index %d, want routine FIFO when priority is disabled", idx)
 	}
 }
 
@@ -235,12 +258,25 @@ func TestPickRelayIndexUrgentAndDefaultOff(t *testing.T) {
 		NewRelayCandidate(0, false, false, true, RankUrgentP0, now.Add(-5*time.Second)),  // second p0 (FIFO behind idx 2)
 	}
 
-	// With urgentRelay enabled, p0 jumps ahead of aged normal and urgent, preserving FIFO among p0s.
-	if idx, _ := PickRelayIndex(items, now, 5*time.Minute, true); idx != 2 {
-		t.Fatalf("PickRelayIndex(urgentRelay=true) = %d, want 2 (first p0)", idx)
+	// With urgentRelay enabled, p0 jumps ahead of fresh normal work and urgent, preserving FIFO among p0s.
+	freshItems := append([]RelayCandidate(nil), items...)
+	freshItems[0].queuedSince = now.Add(-time.Minute)
+	if idx, _ := PickRelayIndex(freshItems, now, 5*time.Minute, true); idx != 2 {
+		t.Fatalf("PickRelayIndex(urgentRelay=true with fresh normal) = %d, want 2 (first p0)", idx)
+	}
+	// Once normal work reaches maxWait, it gets a turn even while urgent work keeps arriving.
+	if idx, _ := PickRelayIndex(items, now, 5*time.Minute, true); idx != 0 {
+		t.Fatalf("PickRelayIndex(urgentRelay=true with aged normal) = %d, want 0 (aged normal)", idx)
 	}
 
-	// With urgentRelay disabled (default off), normal aged message wins FIFO.
+	// With urgentRelay disabled, every candidate keeps normal rank and the aged normal message wins.
+	if idx, _ := PickRelayIndex(items, now, 5*time.Minute, false); idx != 0 {
+		t.Fatalf("PickRelayIndex(urgentRelay=false with p0) = %d, want 0 (normal FIFO)", idx)
+	}
+	if idx, _ := PickRelayIndex(items[:2], now, 5*time.Minute, false); idx != 0 {
+		t.Fatalf("PickRelayIndex(urgentRelay=false with urgent) = %d, want 0 (normal FIFO)", idx)
+	}
+	// With urgentRelay disabled and no explicit priority, normal aged message wins FIFO.
 	offItems := []RelayCandidate{
 		NewRelayCandidate(0, false, false, false, RankOther, t0),
 		NewRelayCandidate(0, false, false, false, RankOther, now.Add(-time.Minute)),
@@ -283,7 +319,7 @@ func TestRenderRelayQueueTimeoutLocales(t *testing.T) {
 		out := RenderRelayQueueTimeout(
 			tc.lang, tc.promptLang, time.UTC,
 			"conv-2", "Worker", "check deploy status", t0, 5*time.Minute,
-			true, false, false, false, false, false, 2, 3, "",
+			true, false, false, false, false, 2, 3, "",
 		)
 		if !strings.Contains(out, "conv-2") || !strings.Contains(out, "check deploy status") || !strings.Contains(out, tc.want) {
 			t.Fatalf("RenderRelayQueueTimeout(%v) = %q, want conv-2, excerpt, and %q", tc.lang, out, tc.want)

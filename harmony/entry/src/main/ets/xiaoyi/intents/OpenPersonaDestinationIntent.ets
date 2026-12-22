@@ -1,8 +1,10 @@
 import { InsightIntentEntry, InsightIntentEntryExecutor, insightIntent } from '@kit.AbilityKit';
-import { XiaoYiDestination, buildXiaoYiRouteUri, createXiaoYiRoute, parseXiaoYiWant } from '../../core/XiaoYiRoutes';
+import { buildXiaoYiRouteUri, parseXiaoYiWant } from '../../core/XiaoYiRoutes';
+import { validXiaoYiId } from '../../core/XiaoYiActions';
 import { Strings, tr } from '../../design/Strings';
+import { HeadlessHubFailure, HeadlessHubService } from '../HeadlessHubService';
 import { XiaoYiRuntimeContext } from '../XiaoYiRuntimeContext';
-import { PersonaActionResultEntity, errorIntentResult, okIntentResult } from './PersonaIntentEntities';
+import { PersonaActionResultEntity, okIntentResult, runPersonaIntent } from './PersonaIntentEntities';
 
 @InsightIntentEntry({
   intentName: 'OpenPersonaDestination',
@@ -29,6 +31,7 @@ import { PersonaActionResultEntity, errorIntentResult, okIntentResult } from './
     type: 'object',
     properties: {
       entityId: { type: 'string' },
+      choices: { type: 'array', items: { type: 'string' } },
       summary: { type: 'string' },
       status: { type: 'string' },
       deepLinkUri: { type: 'string' }
@@ -41,24 +44,30 @@ export default class OpenPersonaDestinationIntent extends InsightIntentEntryExec
   session: string = '';
 
   async onExecute(): Promise<insightIntent.IntentResult<PersonaActionResultEntity>> {
-    const appCtx = XiaoYiRuntimeContext.get();
-    if (appCtx) {
+    return runPersonaIntent('OpenPersonaDestination', 'persona://open?dest=assistant', async (hub: HeadlessHubService) => {
+      const appCtx = XiaoYiRuntimeContext.get();
+      if (!appCtx?.applicationInfo?.name) throw new HeadlessHubFailure('xiaoyi_not_paired');
       try { Strings.bind(appCtx.resourceManager); } catch (_) {}
-    }
-    const params: Record<string, Object> = {};
-    params['personaDest'] = this.destination || 'assistant';
-    if (this.machine) params['machine'] = this.machine;
-    if (this.session) params['session'] = this.session;
-    const parsed = parseXiaoYiWant('', params) || createXiaoYiRoute('assistant' as XiaoYiDestination);
-    const uri = buildXiaoYiRouteUri(parsed);
-    try {
-      const bundleName = appCtx?.applicationInfo?.name;
+      if (typeof this.destination !== 'string' || this.destination.length > 64 ||
+        (this.machine !== '' && !validXiaoYiId(this.machine)) || (this.session !== '' && !validXiaoYiId(this.session))) {
+        throw new HeadlessHubFailure('xiaoyi_failed');
+      }
+      const params: Record<string, Object> = {};
+      params['personaDest'] = this.destination;
+      params['machine'] = this.machine;
+      params['session'] = this.session;
+      const parsed = parseXiaoYiWant('', params);
+      if (!parsed || (parsed.dest !== 'session' && (this.machine || this.session))) {
+        throw new HeadlessHubFailure('xiaoyi_needs_screen');
+      }
+      await hub.scopeDestination(parsed);
+      const uri = buildXiaoYiRouteUri(parsed);
+      await hub.requireUnlocked();
       await this.context.startAbility({
-        bundleName: bundleName || undefined,
+        bundleName: appCtx.applicationInfo.name,
         abilityName: 'EntryAbility',
         action: 'ohos.want.action.viewData',
-        uri: uri,
-        parameters: params
+        uri: uri
       });
       const msg = tr('xiaoyi_opening_persona');
       return okIntentResult(
@@ -69,8 +78,6 @@ export default class OpenPersonaDestinationIntent extends InsightIntentEntryExec
         parsed.machine,
         parsed.session
       );
-    } catch (error) {
-      return errorIntentResult('open:error', error as Error, uri);
-    }
+    });
   }
 }

@@ -35,7 +35,7 @@ func TestKnowledgeOutageNotice(t *testing.T) {
 		}
 	}
 	for _, n := range hub.pushed() {
-		if n.ID != id || n.Kind != NotifyPush || !n.Asked || n.Level != "P1" || n.RelatedKey != "kb-outage:"+id || n.Link != "/kb" {
+		if n.ID != id || n.Kind != NotifyPush || n.Asked || n.Level != "P1" || n.RelatedKey != "kb-outage:"+id || n.Link != "/kb" {
 			t.Fatalf("outage push: %+v", n)
 		}
 	}

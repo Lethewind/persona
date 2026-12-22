@@ -129,6 +129,7 @@ export function isValidHTMLCardDisplayMode(mode: string): boolean {
 function sanitizeCssValue(value: string, fallback: string): string {
   const trimmed = (value || '').trim();
   if (!trimmed || trimmed.length > 160 || !SAFE_CSS_VALUE_RE.test(trimmed)) return fallback;
+  if (/\b(?:url|expression)\s*\(/i.test(trimmed)) return fallback;
   return trimmed;
 }
 
@@ -291,20 +292,26 @@ export function encodeHtmlUtf8Base64(text: string): string {
       bytes.push(code);
     } else if (code < 0x800) {
       bytes.push(0xc0 | (code >> 6), 0x80 | (code & 0x3f));
-    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
-      const low = text.charCodeAt(i + 1);
-      if (low >= 0xdc00 && low <= 0xdfff) {
-        const cp = 0x10000 + ((code - 0xd800) << 10) + (low - 0xdc00);
-        bytes.push(
-          0xf0 | (cp >> 18),
-          0x80 | ((cp >> 12) & 0x3f),
-          0x80 | ((cp >> 6) & 0x3f),
-          0x80 | (cp & 0x3f)
-        );
-        i++;
+    } else if (code >= 0xd800 && code <= 0xdbff) {
+      if (i + 1 < text.length) {
+        const low = text.charCodeAt(i + 1);
+        if (low >= 0xdc00 && low <= 0xdfff) {
+          const cp = 0x10000 + ((code - 0xd800) << 10) + (low - 0xdc00);
+          bytes.push(
+            0xf0 | (cp >> 18),
+            0x80 | ((cp >> 12) & 0x3f),
+            0x80 | ((cp >> 6) & 0x3f),
+            0x80 | (cp & 0x3f)
+          );
+          i++;
+        } else {
+          bytes.push(0xef, 0xbf, 0xbd);
+        }
       } else {
         bytes.push(0xef, 0xbf, 0xbd);
       }
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      bytes.push(0xef, 0xbf, 0xbd);
     } else {
       bytes.push(0xe0 | (code >> 12), 0x80 | ((code >> 6) & 0x3f), 0x80 | (code & 0x3f));
     }
@@ -395,9 +402,14 @@ export function parseHTMLCardBridgeMessage(
   if (kindValue === 'open') {
     const urlValue = record['url'];
     if (typeof urlValue !== 'string') return undefined;
-    if (!urlValue || urlValue.length > HTML_CARD_MAX_URL) return undefined;
-    if (!urlAllowed(urlValue)) return undefined;
-    return { kind: 'open', text: '', url: urlValue };
+    const trimmedUrl = urlValue.trim();
+    if (!trimmedUrl || trimmedUrl.length > HTML_CARD_MAX_URL) return undefined;
+    for (let i = 0; i < trimmedUrl.length; i++) {
+      const code = trimmedUrl.charCodeAt(i);
+      if (code <= 0x20 || code === 0x7f) return undefined;
+    }
+    if (!urlAllowed(trimmedUrl)) return undefined;
+    return { kind: 'open', text: '', url: trimmedUrl };
   }
 
   return undefined;
@@ -591,6 +603,7 @@ export class HTMLCardActionState {
   sending: boolean = false;
   consumed: boolean = false;
   muted: boolean = false;
+  private activeRequest: HTMLCardRequest | undefined = undefined;
 
   receive(request: HTMLCardRequest, answered: boolean): boolean {
     if (this.muted || this.sending || this.pending !== undefined) return false;
@@ -607,11 +620,15 @@ export class HTMLCardActionState {
     }
     this.pending = undefined;
     this.sending = true;
+    this.activeRequest = request;
     return true;
   }
 
   complete(request: HTMLCardRequest, success: boolean): void {
-    this.sending = false;
+    if (!this.activeRequest || sameHTMLCardRequest(this.activeRequest, request)) {
+      this.sending = false;
+      this.activeRequest = undefined;
+    }
     if (request.kind === 'reply' && success) {
       this.consumed = true;
     }
@@ -629,6 +646,8 @@ export class HTMLCardActionState {
 
   restart(): void {
     this.pending = undefined;
+    this.sending = false;
+    this.activeRequest = undefined;
     this.muted = false;
   }
 }

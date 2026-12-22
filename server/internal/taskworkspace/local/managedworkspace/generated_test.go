@@ -32,7 +32,7 @@ func TestReclaimGeneratedFilesRequireIgnoredRecords(t *testing.T) {
 		runGitReclaimTest(t, wt, "add", ".")
 		runGitReclaimTest(t, wt, "-c", "user.name=Example", "-c", "user.email=me@example.com", "commit", "-m", "Track build inputs")
 	}
-	write(".gitignore", "/web/dist/\n__pycache__/\n.pytest_cache/\nnode_modules/\n.env\n")
+	write(".gitignore", "/web/dist/\n/web/public/pake/\n__pycache__/\n.pytest_cache/\nnode_modules/\n.env\n")
 	write("web/package.json", "{}")
 	commit()
 	for _, file := range []string{"web/dist/assets/app.js", "web/dist/style.css", "pkg/__pycache__/code.cpython-313.pyc",
@@ -40,12 +40,45 @@ func TestReclaimGeneratedFilesRequireIgnoredRecords(t *testing.T) {
 		write(file, "")
 	}
 	check("")
+	write("web/node_modules/.vite/deps/chunk.js", "")
 	write("web/node_modules/tool/package.json", "{}")
 	write("web/node_modules/tool/index.js", "")
 	check("worktree_ignored_files")
 	write("web/package-lock.json", "{}")
 	commit()
 	check("")
+	write("web/dist/.build.json", "{}")
+	check("worktree_ignored_files")
+	write("web/vite.config.ts", "")
+	commit()
+	for _, file := range []string{
+		"web/dist/assets/main-ABCdef01.js.br", "web/dist/assets/font-ABCdef01.woff2",
+		"web/dist/assets/logo-dXR34Ab_.svg", "web/dist/app-icon-128.png", "web/dist/browser-extension.zip",
+		"web/dist/public-share/share-assets/graph.json", "web/public/pake/client.wasm",
+		"web/node_modules/.vite/vitest/da39a3ee5e6b4b0d3255bfef95601890afd80709/results.json",
+		"web/node_modules/.cache/node-compile-cache/v22.0.0-x64-abcdef01/0123abcd",
+		"web/node_modules/.cache/tsc/src.tsbuildinfo", "web/node_modules/.cache/tsc/declarations/web/index.d.ts",
+		"web/node_modules/.cache/persona-i18n-catalogs/0123456789abcdef01234567.json",
+	} {
+		write(file, "")
+	}
+	nested := filepath.Join(wt, "web/node_modules/tool/node_modules/.bin")
+	if err := os.MkdirAll(nested, 0700); err != nil {
+		t.Fatal(err)
+	}
+	write("web/node_modules/tool/node_modules/cli/index.js", "")
+	if err := os.Symlink("../cli/index.js", filepath.Join(nested, "cli")); err != nil {
+		t.Fatal(err)
+	}
+	check("")
+	outsideNested := filepath.Join(nested, "outside")
+	if err := os.Symlink("../../index.js", outsideNested); err != nil {
+		t.Fatal(err)
+	}
+	check("worktree_ignored_files")
+	if err := os.Remove(outsideNested); err != nil {
+		t.Fatal(err)
+	}
 	bin := filepath.Join(wt, "web/node_modules/.bin")
 	if err := os.Mkdir(bin, 0700); err != nil {
 		t.Fatal(err)
@@ -62,7 +95,9 @@ func TestReclaimGeneratedFilesRequireIgnoredRecords(t *testing.T) {
 	if err := os.Remove(outside); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"web/dist/notes.txt", "web/dist/.env", "pkg/__pycache__/source.py", ".pytest_cache/notes",
+	for _, name := range []string{"web/dist/private.zip", "web/dist/assets/picture.png", "web/dist/assets/data.json",
+		"web/public/pake/private.key", "web/node_modules/tool/cert.PEM", "web/node_modules/tool/user.key",
+		"web/node_modules/.vite/deps/.env.js", "web/node_modules/.cache/tsc/source.ts", "web/dist/notes.txt", "web/dist/.env", "pkg/__pycache__/source.py", ".pytest_cache/notes",
 		"web/dist/.ENV.js", "web/node_modules/tool/.ENV", "web/node_modules/tool/.Env.local",
 		"web/node_modules/tool/.NPMRC", "web/node_modules/notes", "web/node_modules/tool/.env", "web/node_modules/unknown/source", ".env"} {
 		p := write(name, "keep")

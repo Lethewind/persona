@@ -26,7 +26,11 @@ func committedPersistPrefix(items []proto.Item, committed *int, pageEnd int) (ke
 			}
 		}
 	}
-	return keep, top, *committed >= pageEnd
+	fully := *committed >= pageEnd
+	if fully && pageEnd > top {
+		top = pageEnd
+	}
+	return keep, top, fully
 }
 
 // maxCommittedWatermark returns the highest non-nil watermark observed across ordered source pages. The watermark

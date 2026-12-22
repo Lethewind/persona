@@ -261,56 +261,70 @@ func (c *Component) writeRulebookEntry(ctx context.Context, p assistantwire.Entr
 	if err := validManagedEntry(e); err != nil {
 		return assistantwire.EntriesWriteResult{}, conversationsInvalid(method, err.Error())
 	}
-	// Check idempotency BEFORE provenance staging so retries never create duplicate staged entries.
-	if strings.TrimSpace(p.IdempotencyKey) != "" {
-		if prev, lookupErr := st.AssistantEntry(ctx, string(e.ID)); lookupErr == nil {
-			if prev.Rule == nil || prev.Rule.Rulebook != cfg.Slug {
-				return assistantwire.EntriesWriteResult{}, &rpc.Error{Code: assistantwire.CodeConflict, Message: method + ": idempotency_key was used for another rulebook"}
-			}
-			var replaced []string
-			for _, rid := range replace {
-				if _, doneErr := st.AssistantEntry(ctx, db.RetirementID(string(prev.ID), rid)); doneErr == nil {
-					replaced = append(replaced, rid)
+	idemKey := strings.TrimSpace(p.IdempotencyKey)
+	op := rulebookStagedOp{
+		Format:         rulebookOpFormat,
+		Action:         "write",
+		Slug:           cfg.Slug,
+		Extension:      w.extension,
+		Session:        w.session,
+		IdempotencyKey: idemKey,
+		Entry:          e,
+		Replace:        p.ReplaceIDs,
+		ExpectedHead:   p.ExpectedHeadID,
+	}
+	opPayload, err := encodeRulebookStagedOp(op)
+	if err != nil {
+		return assistantwire.EntriesWriteResult{}, err
+	}
+	var lineage assistantwire.ProvenanceLineageID
+	if idemKey != "" {
+		lineage = assistantwire.ProvenanceLineageID("rulebook:write:" + string(e.ID))
+	}
+	pStore, _ := provenance.StoreOf(c.host.Store())
+	var res assistantwire.EntriesWriteResult
+	err = provenance.WithArtifactLock(pStore, rulebookArtifactID(cfg.Slug), func() error {
+		// Check idempotency BEFORE provenance staging so retries never create duplicate staged entries.
+		if idemKey != "" {
+			if prev, lookupErr := st.AssistantEntry(ctx, string(e.ID)); lookupErr == nil {
+				if prev.Rule == nil || prev.Rule.Rulebook != cfg.Slug {
+					return &rpc.Error{Code: assistantwire.CodeConflict, Message: method + ": idempotency_key was used for another rulebook"}
 				}
+				var replaced []string
+				for _, rid := range replace {
+					if _, doneErr := st.AssistantEntry(ctx, db.RetirementID(string(prev.ID), rid)); doneErr == nil {
+						replaced = append(replaced, rid)
+					}
+				}
+				id := assistantwire.LedgerEntryID(prev.ID)
+				res = assistantwire.EntriesWriteResult{Entry: prev, ID: id, HeadID: id, ReplacedIDs: wireLedgerIDs(replaced), Deduplicated: true}
+				return nil
+			} else if !errors.Is(lookupErr, db.ErrEntryNotFound) {
+				return lookupErr
 			}
-			id := assistantwire.LedgerEntryID(prev.ID)
-			return assistantwire.EntriesWriteResult{Entry: prev, ID: id, HeadID: id, ReplacedIDs: wireLedgerIDs(replaced), Deduplicated: true}, nil
-		} else if !errors.Is(lookupErr, db.ErrEntryNotFound) {
-			return assistantwire.EntriesWriteResult{}, lookupErr
 		}
-	}
-	opPayload, err := encodeRulebookStagedOp(rulebookStagedOp{
-		Format:       rulebookOpFormat,
-		Action:       "write",
-		Slug:         cfg.Slug,
-		Extension:    w.extension,
-		Session:      w.session,
-		Entry:        e,
-		Replace:      p.ReplaceIDs,
-		ExpectedHead: p.ExpectedHeadID,
+		if err := c.guardRulebookProvenanceLocked(ctx, method, cfg, w, op, opPayload, lineage); err != nil {
+			return err
+		}
+		out, err := st.WriteAssistantManagedEntry(ctx, db.ManagedEntryWrite{Entry: e, ReplaceIDs: replace, ExpectedHeadID: strings.TrimSpace(string(p.ExpectedHeadID))})
+		if err != nil {
+			return managedEntryWriteErr(method, err)
+		}
+		if out.Deduplicated && (out.Entry.Rule == nil || out.Entry.Rule.Rulebook != cfg.Slug) {
+			return &rpc.Error{Code: assistantwire.CodeConflict, Message: method + ": idempotency_key was used for another rulebook"}
+		}
+		if !out.Deduplicated {
+			c.recordRulebookProvenanceLocked(ctx, cfg, w, now, "rulebook write")
+			c.rulebookChanged(string(out.Entry.ID), string(out.Entry.ID), "active", cfg.Slug, out.Entry.Scope.Personal)
+			for _, id := range out.ReplacedIDs {
+				c.rulebookChanged(id, db.RetirementID(string(out.Entry.ID), id), "superseded", cfg.Slug, out.Entry.Scope.Personal)
+			}
+		}
+		id := assistantwire.LedgerEntryID(out.Entry.ID)
+		res = assistantwire.EntriesWriteResult{Entry: out.Entry, ID: id, HeadID: id, ReplacedIDs: wireLedgerIDs(out.ReplacedIDs), Deduplicated: out.Deduplicated}
+		return nil
 	})
-	if err != nil {
-		return assistantwire.EntriesWriteResult{}, err
-	}
-	if err := c.guardRulebookProvenance(ctx, method, cfg, w, opPayload); err != nil {
-		return assistantwire.EntriesWriteResult{}, err
-	}
-	out, err := st.WriteAssistantManagedEntry(ctx, db.ManagedEntryWrite{Entry: e, ReplaceIDs: replace, ExpectedHeadID: strings.TrimSpace(string(p.ExpectedHeadID))})
-	if err != nil {
-		return assistantwire.EntriesWriteResult{}, managedEntryWriteErr(method, err)
-	}
-	if out.Deduplicated && (out.Entry.Rule == nil || out.Entry.Rule.Rulebook != cfg.Slug) {
-		return assistantwire.EntriesWriteResult{}, &rpc.Error{Code: assistantwire.CodeConflict, Message: method + ": idempotency_key was used for another rulebook"}
-	}
-	if !out.Deduplicated {
-		c.recordRulebookProvenance(ctx, cfg, w, now, "rulebook write")
-		c.rulebookChanged(string(out.Entry.ID), string(out.Entry.ID), "active", cfg.Slug, out.Entry.Scope.Personal)
-		for _, id := range out.ReplacedIDs {
-			c.rulebookChanged(id, db.RetirementID(string(out.Entry.ID), id), "superseded", cfg.Slug, out.Entry.Scope.Personal)
-		}
-	}
-	id := assistantwire.LedgerEntryID(out.Entry.ID)
-	return assistantwire.EntriesWriteResult{Entry: out.Entry, ID: id, HeadID: id, ReplacedIDs: wireLedgerIDs(out.ReplacedIDs), Deduplicated: out.Deduplicated}, nil
+	return res, err
 }
 
 func (c *Component) withdrawRulebookEntry(ctx context.Context, p assistantwire.EntriesWithdrawParams) (assistantwire.EntriesWithdrawResult, error) {
@@ -358,49 +372,63 @@ func (c *Component) withdrawRulebookEntry(ctx context.Context, p assistantwire.E
 	if err := validManagedEntry(rec); err != nil {
 		return assistantwire.EntriesWithdrawResult{}, conversationsInvalid(method, err.Error())
 	}
-	// Check idempotency BEFORE provenance staging so retries never create duplicate staged entries.
-	if strings.TrimSpace(p.IdempotencyKey) != "" {
-		if prev, lookupErr := st.AssistantEntry(ctx, string(rec.ID)); lookupErr == nil {
-			if prev.Supersedes != string(target.ID) {
-				return assistantwire.EntriesWithdrawResult{}, &rpc.Error{Code: assistantwire.CodeConflict, Message: method + ": idempotency_key was used for another entry"}
+	idemKey := strings.TrimSpace(p.IdempotencyKey)
+	op := rulebookStagedOp{
+		Format:         rulebookOpFormat,
+		Action:         "withdraw",
+		Slug:           cfg.Slug,
+		Extension:      w.extension,
+		Session:        w.session,
+		IdempotencyKey: idemKey,
+		Entry:          rec,
+		ExpectedHead:   p.ExpectedHeadID,
+		TargetEntry:    assistantwire.LedgerEntryID(target.ID),
+		WithdrawAs:     p.Status,
+		Reason:         p.Reason,
+	}
+	opPayload, err := encodeRulebookStagedOp(op)
+	if err != nil {
+		return assistantwire.EntriesWithdrawResult{}, err
+	}
+	var lineage assistantwire.ProvenanceLineageID
+	if idemKey != "" {
+		lineage = assistantwire.ProvenanceLineageID("rulebook:withdraw:" + string(rec.ID))
+	}
+	pStore, _ := provenance.StoreOf(c.host.Store())
+	var res assistantwire.EntriesWithdrawResult
+	err = provenance.WithArtifactLock(pStore, rulebookArtifactID(cfg.Slug), func() error {
+		// Check idempotency BEFORE provenance staging so retries never create duplicate staged entries.
+		if idemKey != "" {
+			if prev, lookupErr := st.AssistantEntry(ctx, string(rec.ID)); lookupErr == nil {
+				if prev.Supersedes != string(target.ID) {
+					return &rpc.Error{Code: assistantwire.CodeConflict, Message: method + ": idempotency_key was used for another entry"}
+				}
+				rid := assistantwire.LedgerEntryID(prev.ID)
+				res = assistantwire.EntriesWithdrawResult{Entry: prev, ID: rid, HeadID: rid}
+				return nil
+			} else if !errors.Is(lookupErr, db.ErrEntryNotFound) {
+				return lookupErr
 			}
-			rid := assistantwire.LedgerEntryID(prev.ID)
-			return assistantwire.EntriesWithdrawResult{Entry: prev, ID: rid, HeadID: rid}, nil
-		} else if !errors.Is(lookupErr, db.ErrEntryNotFound) {
-			return assistantwire.EntriesWithdrawResult{}, lookupErr
 		}
-	}
-	opPayload, err := encodeRulebookStagedOp(rulebookStagedOp{
-		Format:       rulebookOpFormat,
-		Action:       "withdraw",
-		Slug:         cfg.Slug,
-		Extension:    w.extension,
-		Session:      w.session,
-		Entry:        rec,
-		ExpectedHead: p.ExpectedHeadID,
-		TargetEntry:  assistantwire.LedgerEntryID(target.ID),
-		WithdrawAs:   p.Status,
-		Reason:       p.Reason,
+		if err := c.guardRulebookProvenanceLocked(ctx, method, cfg, w, op, opPayload, lineage); err != nil {
+			return err
+		}
+		out, err := st.WriteAssistantManagedEntry(ctx, db.ManagedEntryWrite{Entry: rec, ExpectedHeadID: strings.TrimSpace(string(p.ExpectedHeadID))})
+		if err != nil {
+			return managedEntryWriteErr(method, err)
+		}
+		if out.Deduplicated && out.Entry.Supersedes != string(target.ID) {
+			return &rpc.Error{Code: assistantwire.CodeConflict, Message: method + ": idempotency_key was used for another entry"}
+		}
+		if !out.Deduplicated {
+			c.recordRulebookProvenanceLocked(ctx, cfg, w, time.Now(), "rulebook withdraw")
+			c.rulebookChanged(string(target.ID), string(out.Entry.ID), string(p.Status), cfg.Slug, out.Entry.Scope.Personal)
+		}
+		rid := assistantwire.LedgerEntryID(out.Entry.ID)
+		res = assistantwire.EntriesWithdrawResult{Entry: out.Entry, ID: rid, HeadID: rid}
+		return nil
 	})
-	if err != nil {
-		return assistantwire.EntriesWithdrawResult{}, err
-	}
-	if err := c.guardRulebookProvenance(ctx, method, cfg, w, opPayload); err != nil {
-		return assistantwire.EntriesWithdrawResult{}, err
-	}
-	out, err := st.WriteAssistantManagedEntry(ctx, db.ManagedEntryWrite{Entry: rec, ExpectedHeadID: strings.TrimSpace(string(p.ExpectedHeadID))})
-	if err != nil {
-		return assistantwire.EntriesWithdrawResult{}, managedEntryWriteErr(method, err)
-	}
-	if out.Deduplicated && out.Entry.Supersedes != string(target.ID) {
-		return assistantwire.EntriesWithdrawResult{}, &rpc.Error{Code: assistantwire.CodeConflict, Message: method + ": idempotency_key was used for another entry"}
-	}
-	if !out.Deduplicated {
-		c.recordRulebookProvenance(ctx, cfg, w, time.Now(), "rulebook withdraw")
-		c.rulebookChanged(string(target.ID), string(out.Entry.ID), string(p.Status), cfg.Slug, out.Entry.Scope.Personal)
-	}
-	rid := assistantwire.LedgerEntryID(out.Entry.ID)
-	return assistantwire.EntriesWithdrawResult{Entry: out.Entry, ID: rid, HeadID: rid}, nil
+	return res, err
 }
 
 // stampRulebookWriter sets who wrote e: the owner's own words on the extension's screen (user, verbatim, its source the
@@ -479,17 +507,22 @@ type rulebookSnapshot struct {
 }
 
 type rulebookStagedOp struct {
-	Format       string                            `json:"format"`
-	Action       string                            `json:"action"`
-	Slug         string                            `json:"slug"`
-	Extension    string                            `json:"extension,omitempty"`
-	Session      string                            `json:"session,omitempty"`
-	Entry        proto.AssistantEntry              `json:"entry"`
-	Replace      []assistantwire.LedgerEntryID     `json:"replace,omitempty"`
-	ExpectedHead assistantwire.LedgerEntryID       `json:"expected_head,omitempty"`
-	TargetEntry  assistantwire.LedgerEntryID       `json:"target_entry,omitempty"`
-	WithdrawAs   assistantwire.EntryWithdrawStatus `json:"withdraw_as,omitempty"`
-	Reason       string                            `json:"reason,omitempty"`
+	Format         string                            `json:"format"`
+	Action         string                            `json:"action"`
+	Slug           string                            `json:"slug"`
+	Extension      string                            `json:"extension,omitempty"`
+	Session        string                            `json:"session,omitempty"`
+	IdempotencyKey string                            `json:"idempotency_key,omitempty"`
+	Entry          proto.AssistantEntry              `json:"entry"`
+	Replace        []assistantwire.LedgerEntryID     `json:"replace,omitempty"`
+	ExpectedHead   assistantwire.LedgerEntryID       `json:"expected_head,omitempty"`
+	TargetEntry    assistantwire.LedgerEntryID       `json:"target_entry,omitempty"`
+	WithdrawAs     assistantwire.EntryWithdrawStatus `json:"withdraw_as,omitempty"`
+	Reason         string                            `json:"reason,omitempty"`
+}
+
+func rulebookArtifactID(slug string) assistantwire.ProvenanceArtifactID {
+	return assistantwire.BuildProvenanceArtifactID(assistantwire.ArtifactKindRulebook, "", slug)
 }
 
 func encodeRulebookStagedOp(op rulebookStagedOp) (string, error) {
@@ -521,7 +554,7 @@ func (c *Component) buildRulebookSnapshot(ctx context.Context, cfg assistantwire
 	return string(b), err
 }
 
-func (c *Component) guardRulebookProvenance(ctx context.Context, method string, cfg assistantwire.RulebookConfig, w rulebookWriter, proposed string) error {
+func (c *Component) guardRulebookProvenanceLocked(ctx context.Context, method string, cfg assistantwire.RulebookConfig, w rulebookWriter, op rulebookStagedOp, proposed string, lineage assistantwire.ProvenanceLineageID) error {
 	pStore, ok := provenance.StoreOf(c.host.Store())
 	if !ok || w.owner {
 		return nil
@@ -529,12 +562,19 @@ func (c *Component) guardRulebookProvenance(ctx context.Context, method string, 
 	req := provenance.NewWriteRequest(
 		assistantwire.ArtifactKindRulebook, "", cfg.Slug,
 		assistantwire.ProvenanceSourceAgentProposal, proposed,
-	).WithAuthor(w.extension).WithSessionRef(w.session)
-	decision, err := provenance.GuardAutomatedWrite(ctx, pStore, req, c.host.Logf)
+	).WithAuthor(w.extension).WithSessionRef(w.session).WithLineage(lineage)
+	decision, err := provenance.GuardAutomatedWriteLocked(ctx, pStore, req, c.host.Logf)
 	if err != nil {
 		return err
 	}
 	if !decision.Allowed() {
+		if op.Action == "withdraw" && lineage != "" {
+			var existingOp rulebookStagedOp
+			if json.Unmarshal([]byte(decision.Staged().ProposedContent), &existingOp) == nil &&
+				existingOp.TargetEntry != "" && existingOp.TargetEntry != op.TargetEntry {
+				return &rpc.Error{Code: assistantwire.CodeConflict, Message: method + ": idempotency_key was used for another entry"}
+			}
+		}
 		return &rpc.Error{
 			Code:    "provenance_staged",
 			Message: method + ": rulebook " + cfg.Slug + " is owner-pinned; write staged as " + string(decision.Staged().StageID),
@@ -543,7 +583,7 @@ func (c *Component) guardRulebookProvenance(ctx context.Context, method string, 
 	return nil
 }
 
-func (c *Component) recordRulebookProvenance(ctx context.Context, cfg assistantwire.RulebookConfig, w rulebookWriter, now time.Time, note string) {
+func (c *Component) recordRulebookProvenanceLocked(ctx context.Context, cfg assistantwire.RulebookConfig, w rulebookWriter, now time.Time, note string) {
 	pStore, ok := provenance.StoreOf(c.host.Store())
 	if !ok {
 		return
@@ -561,7 +601,7 @@ func (c *Component) recordRulebookProvenance(ctx context.Context, cfg assistantw
 	}
 	req := provenance.NewWriteRequest(assistantwire.ArtifactKindRulebook, "", cfg.Slug, source, content).
 		WithAuthor(author).WithSessionRef(w.session).WithNote(note)
-	if _, err := provenance.RecordVersion(ctx, pStore, req); err != nil {
+	if _, err := provenance.RecordVersionLocked(ctx, pStore, req); err != nil {
 		c.host.Logf("provenance: record rulebook %s: %v", cfg.Slug, err)
 	}
 }
@@ -643,6 +683,9 @@ func (c *Component) applyStagedRulebookOp(ctx context.Context, cfg assistantwire
 			}
 			return "", err
 		}
+		if out.Deduplicated && (out.Entry.Rule == nil || out.Entry.Rule.Rulebook != cfg.Slug) {
+			return "", provenance.ErrConflict
+		}
 		if !out.Deduplicated {
 			c.rulebookChanged(string(out.Entry.ID), string(out.Entry.ID), "active", cfg.Slug, out.Entry.Scope.Personal)
 			for _, id := range out.ReplacedIDs {
@@ -660,6 +703,9 @@ func (c *Component) applyStagedRulebookOp(ctx context.Context, cfg assistantwire
 				return "", provenance.ErrConflict
 			}
 			return "", err
+		}
+		if out.Deduplicated && out.Entry.Supersedes != string(op.TargetEntry) {
+			return "", provenance.ErrConflict
 		}
 		if !out.Deduplicated {
 			c.rulebookChanged(string(op.TargetEntry), string(out.Entry.ID), string(op.WithdrawAs), cfg.Slug, out.Entry.Scope.Personal)

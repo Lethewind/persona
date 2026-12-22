@@ -586,6 +586,37 @@ func TestTaskPlansMadeSince(t *testing.T) {
 			t.Fatalf("row = %+v", r)
 		}
 	}
+	windowed, err := d.TaskPlansMadeSinceWindow(ctx, base, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got = nil
+	for _, r := range windowed {
+		if r.Conversation == prefix {
+			got = append(got, strings.TrimPrefix(r.ID, prefix+"_")+":"+r.State)
+		}
+	}
+	if strings.Join(got, ",") != "3:dismissed,4:started" {
+		t.Fatalf("bounded since = %v", got)
+	}
+	recent := TaskPlanRow{ID: prefix + "_old_recent", Conversation: prefix, State: "started", CreatedAt: base.Add(-31 * 24 * time.Hour),
+		UpdatedAt: base.Add(2 * time.Hour), Tasks: json.RawMessage(`[{"title":"Recently started old plan"}]`)}
+	if err := d.CreateTaskPlan(ctx, recent); err != nil {
+		t.Fatal(err)
+	}
+	windowed, err = d.TaskPlansMadeSinceWindow(ctx, base, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got = nil
+	for _, r := range windowed {
+		if r.Conversation == prefix {
+			got = append(got, strings.TrimPrefix(r.ID, prefix+"_")+":"+r.State)
+		}
+	}
+	if strings.Join(got, ",") != "old_recent:started" {
+		t.Fatalf("activity window = %v; want the recently started old plan", got)
+	}
 
 	// The queue uses the update window plus durable queue records: the first plan was created before base but updated
 	// inside it. A stale serialized queue survives a long outage; a stale plan without one stays excluded. The open plan
@@ -611,7 +642,7 @@ func TestTaskPlansMadeSince(t *testing.T) {
 			got = append(got, strings.TrimPrefix(r.ID, prefix+"_")+":"+r.State)
 		}
 	}
-	if strings.Join(got, ",") != "stale_queued:started,0:started,1:started,3:dismissed,4:started" {
+	if strings.Join(got, ",") != "stale_queued:started,0:started,1:started,3:dismissed,4:started,old_recent:started" {
 		t.Fatalf("queue candidates = %v", got)
 	}
 }

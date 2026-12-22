@@ -161,6 +161,14 @@ export const Composer = memo(function Composer(props: React.ComponentProps<typeo
   return plan ? body : <StandaloneLayout>{body}</StandaloneLayout>;
 });
 
+
+/** The height of the last empty composer box of each kind (compact or not, an image's preview open or not). */
+const emptyBoxHeight = new Map<string, number>();
+/** A fresh page for the tests: every empty box is measured again. */
+export function resetEmptyBoxHeightsForTests() {
+  emptyBoxHeight.clear();
+}
+
 function ComposerBody({
   draftKey,
   commentImagesRef,
@@ -801,6 +809,17 @@ function ComposerBody({
       sizedFor.current = { ...was, draft };
       return;
     }
+    // An empty box (a switch to a chat with no draft, a message just sent) is as tall as the last empty box of its kind:
+    // written, not measured. Measuring after a switch read the new page, collapsed the box and read it again, two of the
+    // switch's layouts (#37046). The first empty box of a kind is measured below and kept.
+    const emptyKey = `${compact}|${imageExpanded}`;
+    const empty = draft === "" ? emptyBoxHeight.get(emptyKey) : undefined;
+    if (empty !== undefined) {
+      sizedFor.current = { draft, compact, imageExpanded, el, key: draftKey };
+      if (el.style.height !== `${empty}px`) el.style.height = `${empty}px`;
+      setGrow((g) => (g.over ? { cap: g.cap, over: false } : g));
+      return;
+    }
     // Measuring collapses the box to 0 for one layout: its parent holds its height meanwhile. Otherwise the chat above
     // grows by the box's height for that layout, the browser clamps the chat's scroll offset to the taller view, and
     // with the box back the chat sits that much above its newest line (#5375). Under the cap the chat's own
@@ -822,6 +841,7 @@ function ComposerBody({
     // Both widths use the measured six-line cap before paint; CSS leaves room for Send in very short viewports.
     // Longer drafts scroll inside the same native textarea.
     el.style.height = `${Math.max(h, 24)}px`;
+    if (draft === "") emptyBoxHeight.set(emptyKey, Math.max(h, 24));
     // writing a scroll offset lays the page out: a box at its top keeps it without one
     if (top) el.scrollTop = top;
     if (holder) holder.style.minHeight = held;

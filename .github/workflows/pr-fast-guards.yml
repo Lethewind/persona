@@ -33,6 +33,7 @@ jobs:
           # Package moves that carry a domain baseline use TestDomainCarry and its lists.
           sparse-checkout: |
             /scripts/ci/
+            /scripts/extensions/check-isolation.py
             /scripts/test/test_agents_md.py
             /scripts/test/core_paths.py
             /scripts/test/module_classification.py
@@ -118,6 +119,8 @@ jobs:
           if any(p.rsplit(b"/", 1)[-1] in (b"AGENTS.md", b"CLAUDE.md") or
                  p == b"scripts/test/test_agents_md.py" for p in paths):
               print("guides=true")
+          if any(p.startswith(b"extensions/") or p == b"scripts/extensions/check-isolation.py" for p in paths):
+              print("extensions=true")
           PY
       - name: Prefetch missing blobs for the merge diff
         env:
@@ -265,6 +268,25 @@ jobs:
               print(f"::notice::{first_line}")
           print(message)
           PY
+      - name: Check extension import isolation
+        if: steps.paths.outputs.extensions == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          helper=scripts/extensions/check-isolation.py
+          source="$BASE"
+          if ! git -C "$GITHUB_WORKSPACE" cat-file -e "$BASE:$helper" 2>/dev/null; then
+            source=HEAD
+          fi
+          mkdir -p "$RUNNER_TEMP/scripts/extensions"
+          git -C "$GITHUB_WORKSPACE" show "$source:$helper" > "$RUNNER_TEMP/$helper"
+          files="$RUNNER_TEMP/changed-extensions"
+          git -C "$GITHUB_WORKSPACE" diff --no-renames --diff-filter=ACMRT --name-only -z "$BASE" HEAD -- 'extensions/' > "$files"
+          if [[ -s "$files" ]]; then
+            git -C "$GITHUB_WORKSPACE" --literal-pathspecs restore --ignore-skip-worktree-bits \
+              --pathspec-from-file="$files" --pathspec-file-nul
+            python3 -I -B "$RUNNER_TEMP/$helper" --root "$GITHUB_WORKSPACE" --files-from "$files"
+          fi
       - name: Check guide links and length
         if: steps.paths.outputs.guides == 'true'
         run: |
@@ -308,6 +330,9 @@ jobs:
           existing=$(git -C "$GITHUB_WORKSPACE" ls-tree --name-only "$BASE" -- "$helper")
           if [[ -z "$existing" ]]; then source=HEAD; fi
           git -C "$GITHUB_WORKSPACE" show "$source:$helper" > "$RUNNER_TEMP/archguard_delta.py"
+          if git -C "$GITHUB_WORKSPACE" cat-file -e "$source:scripts/ci/_proc.py" 2>/dev/null; then
+            git -C "$GITHUB_WORKSPACE" show "$source:scripts/ci/_proc.py" > "$RUNNER_TEMP/_proc.py"
+          fi
           python3 -I -B "$RUNNER_TEMP/archguard_delta.py" --base "$BASE"
       # Path-gated JSONL cross-check: export a deterministic trace from the real
       # turnfsm kernel and validate its edges/guards/invariants against the TLA
@@ -377,6 +402,9 @@ jobs:
             source=HEAD
           fi
           git -C "$GITHUB_WORKSPACE" show "$source:$helper" > "$RUNNER_TEMP/archguard_delta.py"
+          if git -C "$GITHUB_WORKSPACE" cat-file -e "$source:scripts/ci/_proc.py" 2>/dev/null; then
+            git -C "$GITHUB_WORKSPACE" show "$source:scripts/ci/_proc.py" > "$RUNNER_TEMP/_proc.py"
+          fi
           /usr/bin/time -f 'cross-cutting-guards: elapsed=%es max_rss=%MKB' \
             python3 -I -B "$RUNNER_TEMP/archguard_delta.py" --suite cross-cutting --base "$BASE"
 

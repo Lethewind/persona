@@ -8,6 +8,7 @@ import type {
 } from "../../spec/desktop-bridge.js";
 import { allowPinnedSessionRequest } from "./tls-pin.js";
 import type { HubPin } from "./tls-pin.js";
+import { parseDeepLink } from "./urls.js";
 
 /** Mode advertised over DesktopBridge.htmlSandbox when Electron Tier 1 guards are active. */
 export const HTML_SANDBOX_MODE = "electron-webrequest" as const;
@@ -132,7 +133,7 @@ export function isSandboxedFrame(
     }
     current = current.parent;
   }
-  return false;
+  return Boolean(current && current.parent !== null);
 }
 
 /**
@@ -288,7 +289,10 @@ function matchOpenTagEnd(html: string, start: number, tagName: string): number {
     } else if (state === "name") {
       if (ch === 0x3e) return i + 1;
       if (ch === 0x3d) state = "before_value";
-      else if (isHtmlWhitespace(ch) || ch === 0x2f) state = "after_name";
+      else if (isHtmlWhitespace(ch)) state = "after_name";
+      // HTML5 §13.2.5.33 -> §13.2.5.40: '/' enters self-closing start tag state, so any
+      // following non-'>' character (including '=') reconsumes in before_attribute_name.
+      else if (ch === 0x2f) state = "before_name";
     } else if (state === "after_name") {
       if (isHtmlWhitespace(ch)) continue;
       if (ch === 0x3d) state = "before_value";
@@ -353,7 +357,9 @@ export function isAllowedBridgeOpenURL(raw: string): boolean {
     return false;
   }
   if (parsed.username || parsed.password) return false;
-  return parsed.protocol === "https:" || parsed.protocol === "persona:";
+  if (parsed.protocol === "https:") return true;
+  if (parsed.protocol === "persona:") return parseDeepLink(raw)?.kind === "open";
+  return false;
 }
 
 function parseBounds(value: unknown): DesktopHtmlSandboxBounds | undefined {

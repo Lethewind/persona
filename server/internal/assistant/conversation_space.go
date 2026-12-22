@@ -334,33 +334,8 @@ func (s *Service) notedSpaces(ctx context.Context, ids []string) map[string]stri
 }
 
 func (s *Service) readNotedSpaces(ctx context.Context, ids []string) (map[string]string, error) {
-	out := make(map[string]string, len(ids))
-	var miss []string
-	b := &s.convSpaces
-	b.mu.Lock()
-	for _, id := range ids {
-		if space, ok := b.known[id]; ok {
-			out[id] = space
-		} else {
-			miss = append(miss, id)
-		}
-	}
-	b.mu.Unlock()
-	st, ok := s.store().(conversationSpaceStore)
-	if !ok || len(miss) == 0 {
-		return out, nil
-	}
-	got, err := st.ConversationSpaces(ctx, miss)
-	if err != nil {
-		return out, err
-	}
-	b.mu.Lock()
-	for id, space := range got {
-		b.learnLocked(id, space)
-		out[id] = b.known[id]
-	}
-	b.mu.Unlock()
-	return out, nil
+	reader, _ := s.store().(spacework.NoteReader)
+	return spacework.Notes(ctx, ids, &s.convSpaces.known, &s.convSpaces.mu, reader)
 }
 
 // notedRefSpaces reads exact (machine, session) notes: the pair book first, one batch DB read for misses; it returns the read error so ResolveHandoffs fails closed rather than treating a failed read as no note.

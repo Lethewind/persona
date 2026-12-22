@@ -115,7 +115,7 @@ func TestOfflineTrackerRecordIfOfflineAndRelayFailureLog(t *testing.T) {
 	if !ok1 || d1 != 30*time.Second || !strings.Contains(line1, "next retry in 30s") {
 		t.Fatalf("first offline attempt: delay=%s line=%q ok=%v", d1, line1, ok1)
 	}
-	if got := RelayFailureLog("conv-1234", offlineErr, ok1, line1); got != line1 {
+	if got := RelayFailureLog("conv-1234", offlineErr, ok1, line1, 0, 0); got != line1 {
 		t.Fatalf("RelayFailureLog(first) = %q, want %q", got, line1)
 	}
 
@@ -123,12 +123,12 @@ func TestOfflineTrackerRecordIfOfflineAndRelayFailureLog(t *testing.T) {
 	if !ok2 || d2 != time.Minute || line2 != "" {
 		t.Fatalf("second offline attempt: delay=%s line=%q ok=%v", d2, line2, ok2)
 	}
-	if got := RelayFailureLog("conv-1234", offlineErr, ok2, line2); got != "" {
+	if got := RelayFailureLog("conv-1234", offlineErr, ok2, line2, 0, 0); got != "" {
 		t.Fatalf("RelayFailureLog(suppressed) = %q, want empty", got)
 	}
 
 	otherErr := errors.New("transient error")
-	if got := RelayFailureLog("conv-1234", otherErr, false, ""); got != "relay to conv-1234: transient error" {
+	if got := RelayFailureLog("conv-1234", otherErr, false, "", 0, 0); got != "relay to conv-1234: transient error" {
 		t.Fatalf("RelayFailureLog(non-offline) = %q", got)
 	}
 }

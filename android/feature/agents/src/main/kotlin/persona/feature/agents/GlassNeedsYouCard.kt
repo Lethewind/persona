@@ -128,6 +128,7 @@ internal fun GlassNeedsYouCardRow(
     onAnswer: AnswerRequest,
     approvable: Boolean = true,
     readOnly: Boolean = false,
+    onInterrupt: ((Interaction) -> Unit)? = null,
 ) {
     val palette = PersonaTheme.palette
     val type = PersonaTheme.type
@@ -266,7 +267,12 @@ internal fun GlassNeedsYouCardRow(
                 }
             }
         }
-        AnswerDeliveryLine(request)
+        val canInterrupt = online && !effectiveReadOnly && approvable && !expired && request.canInterruptQueuedAnswer
+        AnswerDeliveryLine(
+            request,
+            onInterrupt = if (canInterrupt && onInterrupt != null) ({ onInterrupt(request) }) else null,
+            interrupting = RequestDeliveries.locks(delivery),
+        )
     }
 }
 

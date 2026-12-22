@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
@@ -233,6 +234,22 @@ func TestModeChangesRoute(t *testing.T) {
 	c, _ := changes[0].(map[string]any)
 	if c["kind"] != "set" || c["from"] != "acceptEdits" || c["to"] != "plan" || c["applied"] != "now" || c["device_name"] != "Phone" || c["at"] == nil {
 		t.Errorf("change = %v", c)
+	}
+	if _, added := out["timeline_entries"]; added {
+		t.Fatalf("legacy response gained timeline metadata: %v", out)
+	}
+	st.mu.Lock()
+	st.rows[0].ID = 42
+	st.rows[0].At = time.Date(2026, 12, 22, 8, 0, 0, 0, time.UTC)
+	st.mu.Unlock()
+	code, out = clipCall(t, mux, "GET", "/api/v1/sessions/mac/s1/mode-changes?timeline_meta=1", "", "full")
+	entries, _ := out["timeline_entries"].([]any)
+	if code != http.StatusOK || len(entries) != 1 {
+		t.Fatalf("negotiated response: %d %v", code, out)
+	}
+	entry, _ := entries[0].(map[string]any)
+	if entry["class_id"] != "mode_change" || entry["eligibility"] != "movable" {
+		t.Errorf("timeline entry = %v", entry)
 	}
 	if code, out := clipCall(t, mux, "GET", "/api/v1/sessions/mac/other/mode-changes", "", "full"); code != http.StatusOK || len(out["changes"].([]any)) != 0 {
 		t.Errorf("another session: %d %v", code, out)

@@ -1079,13 +1079,13 @@ func TestAutopullQuietHoursHardPushSuppressionEndToEnd(t *testing.T) {
 	t.Run("unconfirmed_relay_deferSupervisionHold_still_suppressed", func(t *testing.T) {
 		s, f, _, _ := newAutopullFixture(t, night, "lead1")
 		setSettings(t, s, func(v *Settings) { v.TodosV2QuietHours = "22:00-08:00" })
-		f.omitSentItems = true // forces errSupervisionRelayUnconfirmed -> deferSupervisionHold deletes b.holds
+		f.omitSentItems = true // forces errSupervisionRelayUnconfirmed -> deferSupervisionHoldLease deletes b.holds
 		putTestTodo(s, &Todo{ID: "t_night", Title: "Clean up stale test helper", DirectionID: "lead1", CreatedAt: night})
 		if got := s.autopullIdleDirectionsTick(ctx); got != 1 {
 			t.Fatalf("woken = %d, want 1", got)
 		}
 		if slices.Contains(s.heldConversations(), "lead1") {
-			t.Fatalf("expected deferSupervisionHold to clear b.holds for unconfirmed relay, got %v", s.heldConversations())
+			t.Fatalf("expected deferSupervisionHoldLease to clear b.holds for unconfirmed relay, got %v", s.heldConversations())
 		}
 		if !s.autopullQuietTurnActive("server", "lead1") {
 			t.Fatal("quiet turn mark must survive errSupervisionRelayUnconfirmed")

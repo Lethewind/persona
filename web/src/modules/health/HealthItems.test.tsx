@@ -194,6 +194,15 @@ describe("Health items: what Today shows", () => {
     expect(await editButton()).not.toBeNull();
   });
 
+  it("says nothing is tracked where Today goes, and opens the editor from there (#36574)", async () => {
+    owner(["activity", "trends"], true, 1);
+    await render();
+    const none = host.querySelector<HTMLElement>('[data-testid="health-items-none"]');
+    expect(none?.textContent).toContain(t("health.items_none"));
+    await press(byText(none!, t("health.items_edit")));
+    expect(dialog()?.textContent).toContain(t("health.items_title"));
+  });
+
   it("reads again on the hub's message and on a hello", async () => {
     await render();
     owner(["water", "activity", "trends"], true, 1);

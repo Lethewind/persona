@@ -78,6 +78,7 @@ var HubOwn = []string{"cmd/persona-hub", "internal/hub", "internal/hubcli", "int
 // browsersite and secretref are stateless leaf libraries extracted from internal/extension (#35136) for HTTPS origin canonicalization and secret-provider URI scheme parsing; the hub links them via internal/extension.
 // captureswire is the quick captures' persistence contract (#35430, importing only assistantwire): internal/db, which persona-hub links, holds its Postgres adapter.
 // causaltrace is the stdlib-only bounded causal tracing, sanitized slog adapter, and atomic bus counter leaf library shared across hub, manager, and node.
+// timelinewire is the source-neutral timeline display metadata contract shared by manager projections and the hub's session-cache transport.
 // db/settingmap is internal/db's shared setting-map SQL helper (#35891).
 var Shared = []string{"internal/acceptloop", "internal/agentdesc", "internal/agentviewwire", "internal/aiwire", "internal/apierr", "internal/approval", "internal/assistantwire",
 	"internal/bgjobwire", "internal/breakerreg", "internal/browsersite", "internal/bus", "internal/buswire", "internal/captureswire", "internal/causaltrace", "internal/changelogwire", "internal/channel", "internal/clitext", "internal/compat", "internal/connectorwire", "internal/conversationlog",
@@ -87,7 +88,7 @@ var Shared = []string{"internal/acceptloop", "internal/agentdesc", "internal/age
 	"internal/netproxy", "internal/nodegraphwire", "internal/nodeproto", "internal/operations/backup", "internal/osproc", "internal/pgdocker", "internal/preview", "internal/procinfo", "internal/procs", "internal/prompts",
 	"internal/proto", "internal/recordingwire", "internal/repositorywire", "internal/rpc", "internal/screen", "internal/secretkey", "internal/secretref", "internal/sessionhandoff", "internal/sessionhistory",
 	"internal/sessionhistory/historyread", "internal/sessionhistory/historywire", "internal/sessionhost", "internal/sessionlist", "internal/sessionorigin", "internal/sessionsearch", "internal/streams",
-	"internal/telemetry", "internal/textfmt", "internal/tokenuse", "internal/toolfold", "internal/toolschema", "internal/transcript", "internal/transcript/diskindex", "internal/update", "internal/upgrade", "internal/usagemeter", "internal/wireids", "internal/workspaceboard"}
+	"internal/telemetry", "internal/textfmt", "internal/timelinewire", "internal/tokenuse", "internal/toolfold", "internal/toolschema", "internal/transcript", "internal/transcript/diskindex", "internal/update", "internal/upgrade", "internal/usagemeter", "internal/wireids", "internal/workspaceboard"}
 
 // HubExceptions are manager-side packages the hub still links, and may only shrink: internal/extension (and what it
 // pulls in) for the looks the hub serves and the database's extension types, until extensions are a part of their own.

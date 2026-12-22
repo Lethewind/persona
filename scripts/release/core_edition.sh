@@ -61,9 +61,13 @@ pack)
   done
   rm -f "$out/bin"/*.gz "$out/bin/latest.json"
   for bin in "$out/bin"/*; do gzip -n -9 -c "$bin" > "$bin.gz"; done
+  notes=""
+  if [ -n "${PERSONA_RELEASE_PLAN:-}" ]; then
+    notes="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("changelog",""))' "$PERSONA_RELEASE_PLAN")"
+  fi
   # Written by the core edition's own personad, which stamps the edition and each file's served name, and read back.
-  "$host" release manifest --dir "$out/bin" --version "$version" --build "$build" --commit "$commit" --channel "$channel" --out "$out/bin/latest.json"
-  "$host" release verify --dir "$out/bin" --manifest "$out/bin/latest.json"
+  "$host" release manifest ${PERSONA_RELEASE_PLAN:+--plan "$PERSONA_RELEASE_PLAN"} --notes "$notes" --dir "$out/bin" --version "$version" --build "$build" --commit "$commit" --channel "$channel" --out "$out/bin/latest.json"
+  "$host" release verify ${PERSONA_RELEASE_PLAN:+--plan "$PERSONA_RELEASE_PLAN"} --dir "$out/bin" --manifest "$out/bin/latest.json"
   if [ -n "$full" ]; then
     [ "$("$full/personad-$plat" version -v)" = "$("$host" version -v)" ] \
       || { echo "the core edition is not the same build as the full release in $full" >&2; exit 1; }
@@ -73,10 +77,10 @@ pack)
       if built_with_core "$f"; then echo "$f of the full release was built with $CORE_TAG" >&2; exit 1; fi
     done
     # Neither edition's personad takes the other's manifest.
-    if "$full/personad-$plat" release verify --dir "$out/bin" --manifest "$out/bin/latest.json" >/dev/null 2>&1; then
+    if "$full/personad-$plat" release verify ${PERSONA_RELEASE_PLAN:+--plan "$PERSONA_RELEASE_PLAN"} --dir "$out/bin" --manifest "$out/bin/latest.json" >/dev/null 2>&1; then
       echo "the full personad took the core edition's manifest" >&2; exit 1
     fi
-    if [ -f "$full/latest.json" ] && "$host" release verify --dir "$full" --manifest "$full/latest.json" >/dev/null 2>&1; then
+    if [ -f "$full/latest.json" ] && "$host" release verify ${PERSONA_RELEASE_PLAN:+--plan "$PERSONA_RELEASE_PLAN"} --dir "$full" --manifest "$full/latest.json" >/dev/null 2>&1; then
       echo "the core edition's personad took the full manifest" >&2; exit 1
     fi
   fi

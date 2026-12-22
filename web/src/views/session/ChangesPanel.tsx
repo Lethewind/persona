@@ -8,6 +8,8 @@ import { openPanel, type Panel } from "../../lib/panel";
 import { REVIEW_FEATURE } from "../../lib/session-review";
 import { hubHas, useStore } from "../../lib/store";
 import { changePath, EDIT_TOOLS, turnChanges, type ChangedFile } from "../../lib/turn-changes";
+import { activityTint, fileActivity, type FileActivity } from "../../lib/file-activity";
+import { ActivityDot } from "./activity-dot";
 import { exchangeSteps, segments, type Segment } from "../../lib/turns";
 import { cx, Spinner } from "../../ui/atoms";
 import { HeaderActions, type HeaderAction } from "../../ui/HeaderActions";
@@ -43,9 +45,18 @@ type ChangeEdit = {
   diffs: NonNullable<ReturnType<typeof editDiffs>>;
 };
 
-type TreeNode = { dirs: Map<string, TreeNode>; files: ChangedFile[] };
+type TreeRow = {
+  path: string;
+  shown: string;
+  add?: number;
+  del?: number;
+  exact?: boolean;
+  activity?: FileActivity;
+};
 
-function treeOf(files: ChangedFile[]): TreeNode {
+type TreeNode = { dirs: Map<string, TreeNode>; files: TreeRow[] };
+
+function treeOf(files: TreeRow[]): TreeNode {
   const root: TreeNode = { dirs: new Map(), files: [] };
   for (const file of files) {
     const parts = file.shown.split(/[\\/]/).filter(Boolean);
@@ -86,14 +97,15 @@ function FileTree({ root, collapsed, toggle, select, selected }: {
         })}
         {[...node.files].sort((a, b) => a.shown.localeCompare(b.shown)).map((file) => (
           // selects a changed file in the tree
-          <button key={file.path} type="button" title={file.path} data-change-file={file.path} aria-current={selected === file.path ? "true" : undefined} onClick={() => select(file.path)} className={cx("flex h-7 w-full items-center gap-1.5 rounded-md px-2 text-left text-tree-row text-ink-2 transition-colors hover:bg-hover [@media(pointer:coarse)]:min-h-11", selected === file.path && "bg-hover-2 font-medium text-ink")}>
+          <button key={file.path} type="button" title={file.activity ? `${file.path} · ${t(`session-changes.activity_${activityTint(file.activity)}`)}` : file.path} data-change-file={file.path} data-activity={file.activity ? activityTint(file.activity) : undefined} aria-current={selected === file.path ? "true" : undefined} onClick={() => select(file.path)} className={cx("flex h-7 w-full items-center gap-1.5 rounded-md px-2 text-left text-tree-row text-ink-2 transition-colors hover:bg-hover [@media(pointer:coarse)]:min-h-11", selected === file.path && "bg-hover-2 font-medium text-ink")}>
             <span className="min-w-0 flex-1 overflow-hidden">
               <span className="flex items-center gap-1.5" style={{ paddingLeft: `min(${(depth + 1) * CHANGES_TREE_INDENT}px, ${CHANGES_TREE_INDENT_MAX_SHARE * 100}%)` }}>
+                <ActivityDot activity={file.activity} />
                 <Icon name="file" size={14} className="shrink-0 text-ink-3" />
                 <span className="min-w-0 flex-1 truncate">{file.shown.split(/[\\/]/).pop()}</span>
               </span>
             </span>
-            {file.exact && (
+            {file.exact && typeof file.add === "number" && typeof file.del === "number" && (
               <span className="shrink-0 whitespace-nowrap font-mono text-submeta tabular-nums">
                 <span className="text-diff-add-fg">+{file.add}</span> <span className="text-diff-del-fg">-{file.del}</span>
               </span>
@@ -181,8 +193,23 @@ function ChangesPanelView({ mid, sid, opened, onClose, tr }: ChangesPanelProps &
     }
     return [...map.values()];
   }, [shown, edits, cwd]);
-  const selectedPath = files.some((file) => file.path === opened.at?.path) ? opened.at!.path : files[0]?.path ?? opened.at?.path;
-  const selectedFile = files.find((file) => file.path === selectedPath);
+  // Activity projection over the same visible steps: adds read-only files and the read/write/commit tints.
+  const activity = useMemo(() => fileActivity(shown.flatMap((segment) => exchangeSteps(segment)), cwd), [shown, cwd]);
+  const activityByPath = useMemo(() => new Map(activity.files.map((file) => [file.path, file])), [activity]);
+  const rows = useMemo<TreeRow[]>(() => {
+    const byPath = new Map<string, TreeRow>();
+    for (const file of files) {
+      byPath.set(file.path, { ...file, activity: activityByPath.get(file.path) });
+    }
+    // Files the Agent only read (or committed without an edit diff) are activity rows without +/- counts.
+    for (const item of activity.files) {
+      if (!byPath.has(item.path)) byPath.set(item.path, { path: item.path, shown: item.shown, activity: item });
+    }
+    return [...byPath.values()];
+  }, [files, activityByPath]);
+  const tree = treeOf(rows);
+  const selectedPath = rows.some((file) => file.path === opened.at?.path) ? opened.at!.path : rows[0]?.path ?? opened.at?.path;
+  const selectedFile = rows.find((file) => file.path === selectedPath);
   const selectedEdits = useMemo(() => edits.filter((edit) => edit.path === selectedPath), [edits, selectedPath]);
   const editSignature = edits.map((edit) => edit.id).join("|");
   const scopeKey = scope === "session" ? "session" : turnId ?? "exchange";
@@ -334,6 +361,11 @@ function ChangesPanelView({ mid, sid, opened, onClose, tr }: ChangesPanelProps &
   function selectFile(path: string) {
     pendingLive.current.clear();
     setPending({ count: 0, path: "" });
+    // A file the Agent only read (or a commit without an edit diff) has nothing to diff here: open its preview instead.
+    if (!edits.some((edit) => edit.path === path)) {
+      openPanel({ kind: "file", mid, sid, path, cwd });
+      return;
+    }
     openPanel({ ...opened, turn: turnId, at: { path } }, { replace: true });
   }
 
@@ -369,7 +401,6 @@ function ChangesPanelView({ mid, sid, opened, onClose, tr }: ChangesPanelProps &
     );
   }
 
-  const tree = treeOf(files);
   const action = "touch-hit flex h-7 shrink-0 items-center gap-1 rounded-control px-2 text-label font-medium text-ink-2 transition-colors hover:bg-hover hover:text-ink";
   const browserVis = workspacePlacement.visibility[WORKSPACE_BROWSER];
   const reviewVis = workspacePlacement.visibility[WORKSPACE_REVIEW];

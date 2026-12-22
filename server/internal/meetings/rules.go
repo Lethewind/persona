@@ -264,10 +264,12 @@ func ruleMatches(st *state, provider meetingwire.MeetingProviderID, account stri
 }
 
 // dropUnmatched drops the rule bookings of account at provider in next that no rule joins any more, judged on their
-// meeting as last read (the one a wait was handed, while it has not begun): a wait one was handed is stopped (a meeting
-// the assistant is in goes on). It answers how many went.
+// meeting as last read (the one a wait was handed, while it has not begun): a booking still matched by another enabled
+// rule stays with its Rule updated, while a wait whose booking is dropped is stopped (a meeting the assistant is in
+// goes on). It answers how many went.
 func dropUnmatched(next *state, provider meetingwire.MeetingProviderID, account string, now time.Time) int {
 	dropped := 0
+	rs := next.ruleSet(provider, account)
 	h := next.holder
 	for id, b := range next.bookings {
 		if b.Provider != provider || b.Owner != account || !b.byRule() || b.series() {
@@ -276,12 +278,21 @@ func dropUnmatched(next *state, provider meetingwire.MeetingProviderID, account 
 		m := b.Next
 		held := h != nil && h.Booking == id
 		if !m.known() {
-			if !held || (h.State != holdWaiting && h.State != holdPending) {
+			if held && (h.State == holdWaiting || h.State == holdPending) {
+				m = h.Inst
+			} else if rs.on(b.Rule) {
 				continue // handed over and in its meeting, or nothing to judge on
+			} else {
+				delete(next.bookings, id)
+				if held && h.State != holdJoined {
+					next.addStop(h.Provider, h.Account, h.Join, h.givesUp(), now)
+				}
+				dropped++
+				continue
 			}
-			m = h.Inst
 		}
-		if _, ok := ruleMatch(next, provider, account, m.occurrence()); ok {
+		if k, ok := ruleMatch(next, provider, account, m.occurrence()); ok {
+			b.Rule = k
 			continue
 		}
 		delete(next.bookings, id)
@@ -503,19 +514,10 @@ func (s *Service) SetRules(ctx context.Context, in meetingwire.MeetingRuleSet) (
 		rs.Rules = append(want.Rules, unknown...)
 		rs.ExcludeKeywords, rs.IncludePrivate, rs.IncludeUnanswered = want.ExcludeKeywords, want.IncludePrivate, want.IncludeUnanswered
 		rs.Updated = now
-		for id, b := range next.bookings {
-			if b.Provider != provider || b.Owner != account || !b.byRule() || rs.on(b.Rule) {
-				continue
-			}
-			delete(next.bookings, id) // its rule is off now
-			if h := next.holder; h != nil && h.Booking == id && h.State != holdJoined {
-				next.addStop(h.Provider, h.Account, h.Join, h.givesUp(), now)
-			}
-			dropped++
-		}
-		// What no rule joins any more goes at once, waits included, judged on the meetings as last read; with a recent
-		// view the rules are applied to it too. Without one the calendar is due for a read (a view older than
-		// ruleViewAge was read more than refresh ago), which the sweep Kick wakes makes at once.
+		// What no rule joins any more goes at once, waits included, judged on the meetings as last read; bookings still
+		// matched by another enabled rule stay with their attributed rule updated. With a recent view the rules are
+		// applied to it too; without one the calendar is due for a read (a view older than ruleViewAge was read more
+		// than refresh ago), which the sweep Kick wakes makes at once.
 		dropped += dropUnmatched(next, provider, account, now)
 		if fresh {
 			_, gone, _ := s.applyRules(next, provider, account, gen, view, read, now)

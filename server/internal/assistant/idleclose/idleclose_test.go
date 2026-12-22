@@ -841,3 +841,81 @@ func TestAnySessionLiveAndHelpersR10(t *testing.T) {
 		t.Fatal("non-Desktop session must not require Desktop retirement token")
 	}
 }
+
+func TestStopCannotRejectByHandingBackAScreen(t *testing.T) {
+	screen := proto.Interaction{MachineID: "box", SessionID: "thread", Kind: proto.IxScreen, ID: "screen"}
+	permission := proto.Interaction{MachineID: "box", SessionID: "thread", Kind: proto.IxPermission, ID: "permission"}
+	same := func(m string) bool { return m == "box" }
+	reject := func(id string, r proto.Resolution) error {
+		if id != permission.ID || r.Allow == nil || *r.Allow {
+			t.Errorf("unexpected resolution of %q: %+v", id, r)
+		}
+		return nil
+	}
+	fail := func(id string, err error) { t.Fatalf("resolve %q: %v", id, err) }
+	if CancelPendingConfirmations([]proto.Interaction{screen}, same, "thread", reject, fail) {
+		t.Fatal("a local dismissal would mask a refused interrupt")
+	}
+	if !CancelPendingConfirmations([]proto.Interaction{screen, permission}, same, "thread", reject, fail) {
+		t.Fatal("a real rejection should still count")
+	}
+	var dismissed bool
+	CancelCapturedConfirmations([]proto.Interaction{screen}, "box", "thread", []string{screen.ID}, func(id string, r proto.Resolution) error {
+		dismissed = id == screen.ID && r.Dismiss
+		return nil
+	}, fail)
+	if !dismissed {
+		t.Fatal("a confirmed close must still clear the captured dialog")
+	}
+}
+
+func TestInterruptNeedsCurrentTerminalEvidence(t *testing.T) {
+	target := proto.Session{Agent: "codex", PaneID: "w1:p1", Status: proto.StatusBlocked}
+	for _, row := range []proto.Session{
+		target,
+		{Agent: "codex", SourceKind: "codex_history", Status: proto.StatusOffline},
+		{Agent: "codex", SourceKind: "codex_app_server", PaneID: target.PaneID, Status: proto.StatusIdle},
+		{Agent: "codex", PaneID: target.PaneID, Status: proto.StatusUnknown},
+		{Agent: "codex", PaneID: target.PaneID, Status: proto.StatusIdle},
+		{Agent: "codex", PaneID: target.PaneID, Status: proto.StatusOffline},
+		{Agent: "codex", PaneID: "w2:p1", Status: proto.StatusDone},
+	} {
+		if InterruptConfirmed(target, row) {
+			t.Fatalf("unconfirmed stop: %s %s", row.SourceKind, row.Status)
+		}
+	}
+	target.Rev = 5
+	after := target
+	after.Status, after.Rev = proto.StatusInterrupted, 4
+	if InterruptConfirmed(target, after) {
+		t.Fatal("an older interruption confirmed the current stop")
+	}
+	after = target
+	after.Status = proto.StatusIdle
+	target.Status = proto.StatusUnknown
+	if InterruptConfirmed(target, after) {
+		t.Fatal("a transient idle row cannot settle an unknown turn")
+	}
+	after.Rev++
+	if !InterruptConfirmed(target, after) {
+		t.Fatal("the original terminal confirmed idle")
+	}
+}
+
+func TestInterruptCannotSettleOnHistoryInsteadOfTheServer(t *testing.T) {
+	target := proto.Session{Agent: "codex", SourceKind: "codex_app_server", SourceInstanceID: "server", Status: proto.StatusWorking}
+	current := target
+	current.Status = proto.StatusIdle
+	if !InterruptConfirmed(target, current) {
+		t.Fatal("the original server confirmed idle")
+	}
+	current.SourceInstanceID = "other"
+	if InterruptConfirmed(target, current) {
+		t.Fatal("a different server confirmed the stop")
+	}
+	current.SourceInstanceID = target.SourceInstanceID
+	current.SourceKind, current.Status = "codex_history", proto.StatusOffline
+	if InterruptConfirmed(target, current) {
+		t.Fatal("a history fallback confirmed the stop")
+	}
+}

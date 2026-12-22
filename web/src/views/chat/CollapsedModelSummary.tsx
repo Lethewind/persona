@@ -7,7 +7,7 @@ import { agentName } from "../../lib/agent-kind";
 import { effortTitle } from "../../lib/session-actions";
 import type { PillSetup } from "../../lib/session-models";
 import { Icon } from "../../ui/icons";
-import { pillShortName } from "./ModelPill";
+import { pillDisplayName, pillShortName } from "./ModelPill";
 
 export interface CollapsedModelParts {
   /** The compact visible text: engine · short model name, plus effort when present. */
@@ -19,7 +19,7 @@ export interface CollapsedModelParts {
 
 /** Derive the collapsed summary from a resolved pill setup. null when no model is known yet (the segment is omitted). */
 export function collapsedModelParts(view: PillSetup): CollapsedModelParts | null {
-  const model = view.model?.trim();
+  const model = pillDisplayName(view)?.trim();
   if (!model) return null;
   const engine = agentName(view.engine, view.engineLabel);
   const short = pillShortName(model);

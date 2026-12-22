@@ -16,12 +16,13 @@ type managerField struct {
 }
 
 // retiredSettingNames are setting keys this version still decodes from stored profile JSON (and old
-// clients may still send) but that no longer back a registered feature choice. Their behavior
-// graduated to the default, so the key is ignored by the decision rather than reported as settings/
-// spec drift. Keep this set explicit: any other leftover name still means the settings and
-// spec/features.yaml disagree (#35466, Phase 3B of #28869).
+// clients may still send) but that no longer back a registered feature choice. Their feature was
+// removed, graduated to the default or withdrawn, so the key is ignored by the decision rather than
+// reported as settings/spec drift. Keep this set explicit: any other leftover name still means the
+// settings and spec/features.yaml disagree (#35466, Phase 3B of #28869; todo_detail_layout #36568).
 var retiredSettingNames = map[string]struct{}{
 	"hide_leader_view_bar": {},
+	"todo_detail_layout":   {},
 }
 
 // FromSettings is what every registered feature is for a manager on channel c that runs modules, whose owner chose

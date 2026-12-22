@@ -24,7 +24,9 @@ A channel has a kind (`proto.ChannelKind`):
 - `native`: a runtime's own sign-in on a computer (a subscription login). Named `native:<runtime>`; a computer has it
   when its launcher list shows the runtime's own launcher, or for Claude Code (`native:claude`) whenever the computer
   reports `claude_version` (matching #4660, because a node omits plain `claude` from its launcher list when the shell
-  defines another Claude launcher).
+  defines another Claude launcher). A launcher named as its runtime whose own wrapper sets a Base URL (a shell function
+  or a script on `PATH`) is still what the computer runs by default: it keeps its `shell:<launcher>` channel and alias,
+  and the computer also serves `native:<runtime>` through it, unless a Persona-managed launcher owns the name (#37596).
 - `managed`: a gateway or API connection Persona keeps: one key, one set of headers, one proxy and one device scope,
   shared by every runtime that speaks one of its protocols. Kept in `execution.channels` (key and headers sealed,
   re-sealed by the key rotation). Every Persona-managed launcher of its own (not folded into a channel yet) is also

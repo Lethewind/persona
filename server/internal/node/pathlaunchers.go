@@ -165,7 +165,7 @@ func scanPath(pathVar string, taken map[string]bool) *pathScan {
 				l.ReadonlyUnsupported = w.codexReadonlyUnsupported()
 				l.QuotaScope = quotaProfileScope("codex", literalConfigDir(w.env["CODEX_HOME"], userHome()))
 			} else if w.agent == agyAgent {
-				l.Agent = agyAgent
+				l.Agent, l.RunHere = agyAgent, true
 				l.RemoteAgent = slices.Contains(w.args, agyRemoteAgentFlag)
 				if env, ok := agyWrapperChannelEnv(w); ok {
 					s.agyEnvs[name] = env

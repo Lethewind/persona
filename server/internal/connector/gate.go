@@ -158,7 +158,8 @@ func decide(rules []Rule, m Manifest, id, name string, args json.RawMessage, con
 		if r.Decision == Allow && !r.use.available(now) {
 			continue
 		}
-		if r.Decision == Allow && m.AlwaysConfirms(name) {
+		explicitActionAllow := r.scope == "" && r.Action != "" && !strings.ContainsAny(r.Action, "*?")
+		if r.Decision == Allow && m.AlwaysConfirms(name) && !explicitActionAllow {
 			return Confirm, nil, 0
 		}
 		var used int
@@ -516,9 +517,9 @@ func prepareGate(ctx context.Context, rules []Rule, autoConfirm []AutoConfirmPol
 			return plan
 		}
 		if batch != nil {
-			// Describe failed or guarded auto-confirm let the call through without a card: close the pending batch
-			// without opening a user-approved batch grant.
-			pol.batches.settle(batch.key, batch.grant, false, "", batchNow())
+			// Describe failed or guarded auto-confirm let the call through without a card: release the pending batch
+			// without marking it user-declined so waiting sibling calls can re-evaluate their own requests.
+			pol.batches.release(batch.key, batch.grant)
 		}
 		return plan
 	}

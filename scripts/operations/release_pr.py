@@ -16,8 +16,10 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
+from urllib.parse import urlencode
 
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 STABLE = re.compile(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\Z")
@@ -97,6 +99,13 @@ def tags(repository, runner=subprocess.check_output):
     return result
 
 
+def stable_parts(tag):
+    match = STABLE.fullmatch(tag)
+    if not match:
+        raise ReleaseError("expected a stable semantic version")
+    return tuple(map(int, match.groups()))
+
+
 def next_version(repository, beta, requested="", runner=subprocess.check_output, stable_tag="", reserved=()):
     known = tags(repository, runner)
     if not beta:
@@ -110,10 +119,7 @@ def next_version(repository, beta, requested="", runner=subprocess.check_output,
         return requested
     stable = []
     if stable_tag:
-        match = STABLE.fullmatch(stable_tag)
-        if not match:
-            raise ReleaseError("latest stable Release is not a semantic version")
-        base = tuple(map(int, match.groups()))
+        base = stable_parts(stable_tag)
     else:
         for tag in known:
             match = STABLE.fullmatch(tag)
@@ -153,36 +159,219 @@ def feature_subject(subject):
 
 
 def stable_version(stable_tag, subjects):
-    match = STABLE.fullmatch(stable_tag)
-    if not match:
-        raise ReleaseError("latest stable release has no semantic version")
+    major, minor, patch = stable_parts(stable_tag)
     if any(feature_subject(subject) for subject in subjects):
-        major, minor, _ = map(int, match.groups())
         return "%d.%d.0" % (major, minor + 1)
-    major, minor, patch = map(int, match.groups())
     return "%d.%d.%d" % (major, minor, patch + 1)
 
 
-def schedule_version(repository, channel, stable_tag, commit, previous_commit, subjects, reserved=()):
+def scheduled_bridge(policy):
+    """Mirror ValidateReleaseTransition's conditions for an ordinary release."""
+    if policy["min_client_protocol"] > 0 or policy["min_app_build"] > 0:
+        return "required"
+    for track in (policy["hub"], policy["manager"]):
+        if track["read"][0] > 1 or track["write"][0] > 1 or track["from"] > 0:
+            return "required"
+    return "none"
+
+
+def required_bridge_core(candidate_tag, subjects, recommended_bridge):
+    """Return a release core strictly newer than the required-bridge anchor.
+
+    ValidateReleaseTransition requires the release (and the beta that precedes
+    it) to sort after the pinned anchor; a prerelease of the anchor's own core
+    sorts below that stable. The GitHub Latest pointer can lag an already
+    published anchor, so one bump from the latest stable may still land at or
+    below the anchor. Keep a candidate that already clears it; otherwise bump
+    from the authoritative anchor instead of the stale pointer.
+    """
+    anchor = stable_parts("v" + recommended_bridge.removeprefix("v"))
+    candidate = stable_parts(candidate_tag)
+    if candidate > anchor:
+        return "%d.%d.%d" % candidate
+    return stable_version("v%d.%d.%d" % anchor, subjects)
+
+
+def schedule_version(repository, channel, stable_tag, commit, previous_commit, subjects, reserved=(),
+                     *, bridge="none", recommended_bridge=""):
     if not isinstance(commit, str) or not SHA.fullmatch(commit):
         raise ReleaseError("the scheduler requires a full main commit")
     if channel == "beta":
         if previous_commit == commit:
             return None
+        if bridge == "required":
+            # The beta shares the upcoming stable core, which must clear the anchor.
+            stable_tag = "v" + required_bridge_core(stable_tag, subjects, recommended_bridge)
         return next_version(repository, True, stable_tag=stable_tag, reserved=reserved)
     if channel != "release":
         raise ReleaseError("schedule channel must be release or beta")
     if previous_commit == commit:
         return None
-    return next_version(repository, False, stable_version(stable_tag, subjects), reserved=reserved)
+    core = stable_version(stable_tag, subjects)
+    if bridge == "required":
+        core = required_bridge_core("v" + core, subjects, recommended_bridge)
+    return next_version(repository, False, core, reserved=reserved)
 
 
 def next_build(current_build):
     if type(current_build) is not int or not 0 <= current_build < 999999999999:
         raise ReleaseError("current release build is invalid")
     candidate = current_build + 1
-    now = int(subprocess.check_output(["date", "-u", "+%Y%m%d%H%M"], text=True).strip())
+    now = int(subprocess.check_output(["date", "-u", "+%Y%m%d%H%M"], text=True, encoding="utf-8").strip())
     return max(candidate, now)
+
+
+POLICY_PATH = "server/internal/upgrade/testdata/release-policy.json"
+# The last stable release before snapshots. Verified against this tag's proto.go,
+# migration_ledger.go, hub-preflight.json, candidate.go and published latest.json.
+BOOTSTRAP = ("v0.19.0", "9fdd0189e4931a000a808bb9ed9d6662b8710d01")
+BOOTSTRAP_POLICY = {
+    "schema": 1, "protocol": 1, "min_client_protocol": 0, "min_app_build": 0,
+    "hub": {"read": [1, 2], "write": [1, 2], "from": 0},
+    "manager": {"read": [1, 1], "write": [1, 1], "from": 0},
+    "recommended_bridge": "",
+}
+
+
+def tag_commit(repository, tag):
+    refs = tags(repository, subprocess.check_output)
+    return refs.get(tag + "^{}", refs.get(tag))
+
+
+def snapshot(repository, commit, gh="gh"):
+    validate_identity(repository, commit)
+    data = subprocess.check_output([gh, "api", f"repos/{repository}/contents/{POLICY_PATH}?ref={commit}"],
+                                   text=True, timeout=60, encoding="utf-8")
+    return base64.b64decode(json.loads(data)["content"])
+
+
+def latest_tag(repository, gh="gh"):
+    latest = json.loads(subprocess.check_output(
+        [gh, "api", f"repos/{repository}/releases/latest"], text=True, timeout=60, encoding="utf-8"))
+    tag = latest["tag_name"]
+    if latest["prerelease"] or latest["draft"] or not STABLE.fullmatch(tag):
+        raise ReleaseError("Latest is not a published stable release")
+    return tag
+
+
+def stable_baseline(repository, gh="gh"):
+    tag = latest_tag(repository, gh)
+    commit = tag_commit(repository, tag)
+    if not commit:
+        raise ReleaseError("stable tag is missing")
+    manifest = json.loads(subprocess.check_output(
+        [gh, "release", "download", tag, "--repo", repository, "--pattern", "latest.json", "--output", "-"],
+        text=True, timeout=120, encoding="utf-8"))
+    if (manifest.get("version"), manifest.get("commit"), manifest.get("channel")) != (tag[1:], commit, "release"):
+        raise ReleaseError("Latest manifest disagrees with its stable tag")
+    if repository == "nwverse/persona" and (tag, commit) == BOOTSTRAP:
+        raw = (json.dumps(BOOTSTRAP_POLICY, indent=2) + "\n").encode()
+    else:
+        raw = snapshot(repository, commit, gh)
+    return tag, commit, raw
+
+
+def baseline_record(tag, commit, raw):
+    return {"tag": tag, "commit": commit, "policy": "previous-policy.json",
+            "sha256": hashlib.sha256(raw).hexdigest()}
+
+
+def check_baseline(plan, gh="gh"):
+    if plan["channel"] == "release" and plan.get("previous_stable") != baseline_record(
+            *stable_baseline(plan["repository"], gh)):
+        raise ReleaseError("stable baseline changed; revalidate the release plan")
+
+
+def bridge_role(descriptor, default=None):
+    role = descriptor.get("bridge", default)
+    if role not in ("none", "self", "required") or (role == "self" and descriptor["channel"] != "release"):
+        raise ReleaseError("invalid or missing release bridge role")
+    return role
+
+
+def publication_plan(path, repository, descriptor, build, pr, merge, head, gh="gh"):
+    commit, version, channel = descriptor["commit"], descriptor["version"], descriptor["channel"]
+    role = bridge_role(descriptor)
+    validate_identity(repository, merge)
+    validate_identity(repository, head)
+    plan = write_plan(path, repository, channel, version, commit, pr, merge, build, head)
+    plan["bridge"] = role
+    plan["changelog"] = descriptor.get("notes", "")
+    if not isinstance(plan["changelog"], str):
+        raise ReleaseError("release notes must be text")
+    plan["policy_sha256"] = hashlib.sha256(snapshot(repository, commit, gh)).hexdigest()
+    if channel == "release":
+        tag, previous, raw = stable_baseline(repository, gh)
+        plan["previous_stable"] = baseline_record(tag, previous, raw)
+        (path.parent / plan["previous_stable"]["policy"]).write_bytes(raw)
+    path.write_text(json.dumps(plan, indent=2) + "\n", encoding="utf-8")
+    return plan
+
+
+def standalone_plan(path, repository, tag, commit, build, root, gh="gh"):
+    """A standalone tag has no merge descriptor. Its version file supplies the explicit role."""
+    channel = "beta" if BETA.fullmatch(tag) else "release"
+    if not (BETA.fullmatch(tag) or STABLE.fullmatch(tag)) or tag_commit(repository, tag) != commit:
+        raise ReleaseError("standalone plan requires an exact immutable version tag")
+    descriptor = root / ".github/release-prs" / (tag[1:] + ".json")
+    if descriptor.is_file():
+        data = json.loads(descriptor.read_text(encoding="utf-8"))
+        data.setdefault("bridge", "none")
+        if (data["version"], data["channel"], data.get("commit", commit)) != (tag[1:], channel, commit):
+            raise ReleaseError("standalone release descriptor conflicts with the tag")
+    elif channel == "beta":
+        data = {"version": tag[1:], "channel": channel, "bridge": "none"}
+    else:
+        raise ReleaseError("standalone stable tag lacks an explicit release descriptor")
+    return publication_plan(path, repository, dict(data, commit=commit), build, 0, commit, commit, gh)
+
+
+def dispatch_version(version):
+    """Validate a bare X.Y.Z or X.Y.Z-beta.N dispatch input and derive its channel."""
+    if not isinstance(version, str):
+        raise ReleaseError("version must be text")
+    tag = "v" + version
+    if STABLE.fullmatch(tag):
+        return version, "release"
+    if BETA.fullmatch(tag):
+        return version, "beta"
+    raise ReleaseError("version must be a stable X.Y.Z or a beta X.Y.Z-beta.N")
+
+
+def dispatch_plan(path, repository, version, commit, build, root, *, bridge="auto", gh="gh"):
+    """Plan an independent CLI/Web dispatch whose tag does not exist yet.
+
+    A committed ``.github/release-prs/<version>.json`` descriptor is authoritative for the
+    exact source and bridge role; ``auto`` (the workflow default) adopts that role and an
+    explicit bridge must agree with it. Without a descriptor ``auto`` falls back to
+    ``none``. The plan is built by publication_plan so every dispatch keeps the same
+    policy snapshot, baseline and notes contract as release PRs.
+    """
+    if bridge == "auto":
+        bridge = ""
+    version, channel = dispatch_version(version)
+    validate_identity(repository, commit)
+    descriptor_path = Path(root) / ".github" / "release-prs" / (version + ".json")
+    raw = _read_descriptor(descriptor_path)
+    if raw is None:
+        role = bridge_role({"channel": channel, "bridge": bridge or "none"})
+        descriptor = {"version": version, "channel": channel, "commit": commit, "bridge": role}
+    else:
+        descriptor = json.loads(raw)
+        if not isinstance(descriptor, dict):
+            raise ReleaseError("release target descriptor must be a JSON object")
+        if descriptor.get("version") != version or descriptor.get("channel") != channel:
+            raise ReleaseError("dispatch descriptor does not match the requested version and channel")
+        pinned = descriptor.get("commit")
+        if not isinstance(pinned, str) or not SHA.fullmatch(pinned):
+            raise ReleaseError("dispatch descriptor must name a full 40-character commit SHA")
+        if pinned != commit:
+            raise ReleaseError("dispatch descriptor commit differs from the dispatch source")
+        role = bridge_role(descriptor, default="none")
+        if bridge and bridge != role:
+            raise ReleaseError("explicit bridge conflicts with the release descriptor bridge")
+        descriptor["bridge"] = role
+    return publication_plan(path, repository, descriptor, build, 0, commit, commit, gh)
 
 
 def write_plan(path, repository, channel, version, commit, pr_number, merge_commit, build=None, source_commit=""):
@@ -206,12 +395,12 @@ def write_plan(path, repository, channel, version, commit, pr_number, merge_comm
             "merge_commit": merge_commit, "source_commit": source_commit or commit, "artifacts": []}
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, indent=2) + "\n")
+    path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
     return data
 
 
 def load_plan(path, repository, channel, commit):
-    data = json.loads(Path(path).read_text())
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
     if (not isinstance(data, dict) or data.get("schema") != 1 or data.get("repository") != repository
             or data.get("channel") != channel or data.get("commit") != commit):
         raise ReleaseError("release plan does not belong to this exact merge result")
@@ -246,6 +435,83 @@ def verify_merged_pr(pr, repository, channel, commit, actor):
     return version
 
 
+def verify_plan_digest(path, expected):
+    if hashlib.sha256(path.read_bytes()).hexdigest() != expected:
+        raise ReleaseError("downloaded plan differs from the verified run")
+    plan = json.loads(path.read_text(encoding="utf-8"))
+    if plan["channel"] == "release":
+        previous = plan["previous_stable"]
+        if (previous["policy"] != "previous-policy.json" or
+                hashlib.sha256((path.parent / previous["policy"]).read_bytes()).hexdigest() != previous["sha256"]):
+            raise ReleaseError("previous stable policy differs from the verified plan")
+
+
+def ensure_tag(plan, gh="gh"):
+    repository, tag, commit = plan["repository"], plan["tag"], plan["commit"]
+    existing = tag_commit(repository, tag)
+    if existing and existing != commit:
+        raise ReleaseError("tag identifies another source; refusing to move or replace it")
+    if plan["channel"] == "release" and (not existing or latest_tag(repository, gh) != tag):
+        check_baseline(plan, gh)
+    if not existing:
+        # The administrator token creates a tag push, which starts release.yml.
+        api = [gh, "api", "--method", "POST"]
+        endpoint = f"repos/{repository}/git/"
+        obj = json.loads(subprocess.check_output(
+            [*api, endpoint + "tags", "-f", "tag=" + tag, "-f", "message=Persona " + tag,
+             "-f", "object=" + commit, "-f", "type=commit"], text=True, timeout=60, encoding="utf-8"))
+        subprocess.run([*api, endpoint + "refs", "-f", "ref=refs/tags/" + tag, "-f", "sha=" + obj["sha"]],
+                       check=True, timeout=60)
+    if tag_commit(repository, tag) != commit:
+        raise ReleaseError("remote tag does not resolve to the verified target")
+
+
+def release_body(body, notes, pr):
+    """Validate ownership even when no signing credentials are installed."""
+    marker = f"release-pr: {pr}" if pr else ""
+    owner = re.compile(r"release-pr\s*:", re.I)
+    if owner.search(notes):
+        raise ReleaseError("ownership must not appear in manifest notes")
+    if owner.search(body):
+        lines = body.splitlines()
+        if not pr or len(owner.findall(body)) != 1 or lines[-1] != marker:
+            raise ReleaseError("conflicting or malformed release PR ownership")
+        body = "\n".join(lines[:-1])
+    if pr:
+        body = body.rstrip()
+    notes = notes.rstrip()
+    if notes and body != notes and not body.startswith(notes + "\n\n"):
+        if body and notes.endswith("\n\n" + body):
+            body = notes
+        else:
+            body = "\n\n".join(filter(None, (notes, body)))
+    return "\n\n".join(filter(None, (body, marker)))
+
+
+def read_body(repository, tag, gh="gh"):
+    body = json.loads(subprocess.check_output(
+        [gh, "release", "view", tag, "--repo", repository, "--json", "body"], text=True, timeout=60, encoding="utf-8"))["body"] or ""
+    return body.replace("\r\n", "\n").rstrip("\n")
+
+
+def finalize_body(plan, directory, gh="gh", *, manifest_path=None):
+    repository, tag = plan["repository"], plan["tag"]
+    manifest = (manifest_path or directory / "downloads/latest.json").read_bytes()
+    remote = subprocess.check_output([gh, "release", "download", tag, "--repo", repository,
+                                      "--pattern", "latest.json", "--output", "-"], timeout=120)
+    if remote != manifest or tag_commit(repository, tag) != plan["commit"]:
+        raise ReleaseError("release tag or immutable manifest changed")
+    body = read_body(repository, tag, gh)
+    expected = release_body(body, json.loads(manifest).get("notes", ""), plan["pr"])
+    if body != expected:
+        path = directory / "body.md"
+        path.write_text(expected, encoding="utf-8")
+        subprocess.run([gh, "release", "edit", tag, "--repo", repository, "--latest=false", "--notes-file", str(path)],
+                       check=True, timeout=60)
+    if read_body(repository, tag, gh) != expected:
+        raise ReleaseError("published release notes differ from the verified body")
+
+
 def sha256_stream(stream):
     digest = hashlib.sha256()
     for chunk in iter(lambda: stream.read(1024 * 1024), b""):
@@ -275,13 +541,13 @@ def check_manifest_bytes(directory, item):
 
 
 def bind_cli_web(plan_path, directory):
-    plan = json.loads(Path(plan_path).read_text())
+    plan = json.loads(Path(plan_path).read_text(encoding="utf-8"))
     directory = Path(directory)
     for name in ("install.sh", "VERSION", "SHA256SUMS", "latest.json"):
         path = directory / name
         if not path.is_file() or path.is_symlink() or path.stat().st_size == 0:
             raise ReleaseError("a required release bootstrap file is missing, empty or not a regular file: " + name)
-    manifest = json.loads((directory / "latest.json").read_text())
+    manifest = json.loads((directory / "latest.json").read_text(encoding="utf-8"))
     if (manifest.get("version") != plan.get("version") or manifest.get("commit") != plan.get("commit")
             or manifest.get("build") != plan.get("build") or manifest.get("channel", "release") != plan.get("channel")):
         raise ReleaseError("the built manifest is not the release PR's exact version, source, build and channel")
@@ -306,13 +572,24 @@ def bind_cli_web(plan_path, directory):
                 if item.get("name") not in names:
                     raise ReleaseError("the release manifest names a node/helper absent from the verified artifacts")
                 check_manifest_bytes(directory, item)
+    plan["notes"] = manifest.get("notes", "")
     plan["artifacts"] = artifacts
-    Path(plan_path).write_text(json.dumps(plan, indent=2) + "\n")
+    Path(plan_path).write_text(json.dumps(plan, indent=2) + "\n", encoding="utf-8")
     return plan
 
 
-def resolve_target_commit(plan_dir, version, channel, merge_commit, cwd=None, runner=subprocess.check_output):
-    """Resolve the pinned target commit from .github/release-prs/<version>.json, or fall back to merge_commit."""
+def _read_descriptor(path):
+    try:
+        mode = path.lstat().st_mode
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(mode):
+        raise ReleaseError("release target descriptor must be a regular file")
+    return path.read_bytes()
+
+
+def release_descriptor(version, channel, merge_commit, plan_dir=".github/release-prs", *, read=_read_descriptor):
+    """Only a confirmed absent descriptor binds a legacy release directly to the merge."""
     if channel not in ("release", "beta"):
         raise ReleaseError("channel must be release or beta")
     if not isinstance(merge_commit, str) or not SHA.fullmatch(merge_commit):
@@ -320,12 +597,10 @@ def resolve_target_commit(plan_dir, version, channel, merge_commit, cwd=None, ru
     tag = "v" + version
     if not ((channel == "beta" and BETA.fullmatch(tag)) or (channel == "release" and STABLE.fullmatch(tag))):
         raise ReleaseError("version and channel differ")
-    descriptor = Path(plan_dir) / (version + ".json")
-    if not descriptor.exists():
-        return merge_commit
-    if descriptor.is_symlink() or not descriptor.is_file():
-        raise ReleaseError("release target descriptor must be a regular file")
-    data = json.loads(descriptor.read_text())
+    raw = read(Path(plan_dir) / (version + ".json"))
+    if raw is None:
+        return {"version": version, "channel": channel, "commit": merge_commit, "bridge": "none"}
+    data = json.loads(raw)
     if not isinstance(data, dict):
         raise ReleaseError("release target descriptor must be a JSON object")
     if data.get("version") != version or data.get("channel") != channel:
@@ -333,10 +608,16 @@ def resolve_target_commit(plan_dir, version, channel, merge_commit, cwd=None, ru
     target = data.get("commit")
     if not isinstance(target, str) or not SHA.fullmatch(target):
         raise ReleaseError("release target descriptor must name a full 40-character commit SHA")
+    data["bridge"] = bridge_role(data, default="none")
     if "ci_run_id" in data:
         ci_run_id = data["ci_run_id"]
         if type(ci_run_id) is not int or ci_run_id < 1:
             raise ReleaseError("release target descriptor ci_run_id must be a positive integer")
+    return data
+
+
+def resolve_target_commit(plan_dir, version, channel, merge_commit, cwd=None, runner=subprocess.check_output):
+    target = release_descriptor(version, channel, merge_commit, plan_dir)["commit"]
     if target != merge_commit:
         try:
             runner(["git", "merge-base", "--is-ancestor", target, merge_commit],
@@ -374,7 +655,7 @@ def verify_artifacts(plan_path, repository, channel, commit, additional=(), merg
         if (not path.is_file() or path.is_symlink() or item.get("name") != path.name
                 or hashlib.sha256(path.read_bytes()).hexdigest() != item.get("sha256")):
             raise ReleaseError("a verified artifact is missing, renamed or differs from its receipt")
-    Path(plan_path).write_text(json.dumps(plan, indent=2) + "\n")
+    Path(plan_path).write_text(json.dumps(plan, indent=2) + "\n", encoding="utf-8")
     return plan
 
 
@@ -388,23 +669,29 @@ def find_release_pr(repository, tag, commit, gh="gh", runner=subprocess.run):
     else:
         return None
     version = tag[1:]
-    res = runner(
-        [gh, "api", f"repos/{repository}/pulls?state=closed&base=main&sort=updated&direction=desc&per_page=50"],
-        capture_output=True, text=True, timeout=60,
-    )
-    if res.returncode != 0:
-        raise ReleaseError("could not query merged release PRs")
-    pulls = json.loads(res.stdout or "[]")
-    if not isinstance(pulls, list):
-        raise ReleaseError("unexpected response from GitHub pulls API")
-    for pr in pulls:
+    # Paginate release titles, then match the version exactly. Re-read each PR because
+    # search results alone cannot establish the owner or the pinned target.
+    query = urlencode({"q": f'repo:{repository} is:pr is:merged base:main author:chyroc release in:title',
+                       "per_page": 100})
+    res = runner([gh, "api", "--paginate", "--slurp", "search/issues?" + query],
+                 capture_output=True, text=True, timeout=120, check=True)
+    pages = json.loads(res.stdout)
+    numbers = {item["number"] for page in pages for item in page["items"]
+               if (match := TITLE_VERSION.fullmatch(item["title"])) and match[1] == version}
+    if (not pages or any(page["incomplete_results"] for page in pages)
+            or sum(len(page["items"]) for page in pages) != pages[0]["total_count"]):
+        raise ReleaseError("incomplete release PR search")
+    owners = set()
+    for number in numbers:
+        pr = json.loads(runner([gh, "api", f"repos/{repository}/pulls/{number}"],
+                               capture_output=True, text=True, timeout=60, check=True).stdout)
         if not isinstance(pr, dict) or not pr.get("merged_at") or pr.get("draft") is not False:
             continue
         if (pr.get("base") or {}).get("ref") != "main":
             continue
         if ((pr.get("head") or {}).get("repo") or {}).get("full_name") != repository:
             continue
-        if (pr.get("user") or {}).get("login") != "chyroc":
+        if (pr.get("user") or {}).get("login") != "chyroc" or (pr.get("merged_by") or {}).get("login") != "chyroc":
             continue
         try:
             pr_version = release_title(pr.get("title", ""), channel == "beta")
@@ -413,8 +700,6 @@ def find_release_pr(repository, tag, commit, gh="gh", runner=subprocess.run):
         if pr_version != version:
             continue
         merge_sha = pr.get("merge_commit_sha") or ""
-        if merge_sha == commit:
-            return int(pr["number"])
         if SHA.fullmatch(merge_sha):
             desc_res = runner(
                 [gh, "api", f"repos/{repository}/contents/.github/release-prs/{version}.json?ref={merge_sha}"],
@@ -423,6 +708,8 @@ def find_release_pr(repository, tag, commit, gh="gh", runner=subprocess.run):
             if desc_res.returncode != 0:
                 combined = (desc_res.stdout or "") + "\n" + (desc_res.stderr or "")
                 if "404" in combined or "Not Found" in combined:
+                    if merge_sha == commit:
+                        owners.add(number)
                     continue
                 raise ReleaseError("could not read pinned release PR descriptor")
             payload = json.loads(desc_res.stdout or "{}")
@@ -432,8 +719,10 @@ def find_release_pr(repository, tag, commit, gh="gh", runner=subprocess.run):
             descriptor = json.loads(base64.b64decode(raw_b64).decode("utf-8"))
             if (isinstance(descriptor, dict) and descriptor.get("version") == version
                     and descriptor.get("channel") == channel and descriptor.get("commit") == commit):
-                return int(pr["number"])
-    return None
+                owners.add(number)
+    if len(owners) > 1:
+        raise ReleaseError("multiple release PRs own this tag and source")
+    return next(iter(owners), None)
 
 
 def _parse_sha256sums(text):
@@ -484,6 +773,8 @@ def rebind_signed_darwin(plan_path, directory, repository, channel, commit, merg
             or manifest.get("build") != plan.get("build") or manifest.get("channel", "release") != plan.get("channel")):
         raise ReleaseError("the signed manifest is not the release PR's exact version, source, build and channel")
 
+    if manifest.get("notes", "") != plan.get("notes", ""):
+        raise ReleaseError("Darwin signing changed the verified release notes")
     listed_names = set()
     for group in ("files", "links"):
         for item in manifest.get(group, {}).values():
@@ -520,15 +811,18 @@ def rebind_signed_darwin(plan_path, directory, repository, channel, commit, merg
             updated_artifacts.append(item)
     plan["artifacts"] = updated_artifacts
     plan["darwin_cli_signed"] = True
-    Path(plan_path).write_text(json.dumps(plan, indent=2) + "\n")
+    Path(plan_path).write_text(json.dumps(plan, indent=2) + "\n", encoding="utf-8")
     return plan
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repository", required=True)
-    parser.add_argument("--channel", choices=("release", "beta"), required=True)
+    parser.add_argument("--channel", choices=("release", "beta"), default="")
     sub = parser.add_subparsers(dest="command", required=True)
+    for command in ("tag", "finalize-body"):
+        action = sub.add_parser(command)
+        action.add_argument("--plan", type=Path, required=True)
     verify = sub.add_parser("verify-pr")
     verify.add_argument("--pr-json", type=Path, required=True)
     verify.add_argument("--merged", action="store_true")
@@ -538,6 +832,7 @@ def main(argv=None):
     version.add_argument("--stable-tag", default="")
     version.add_argument("--reserved", nargs="*", default=[])
     schedule = sub.add_parser("schedule-version")
+    schedule.add_argument("--bridge", choices=("auto", "none", "self", "required"), default="auto")
     schedule.add_argument("--stable-tag", required=True)
     schedule.add_argument("--commit", required=True)
     schedule.add_argument("--previous-commit", required=True)
@@ -549,8 +844,16 @@ def main(argv=None):
     plan.add_argument("--pr", type=int, required=True)
     plan.add_argument("--merge-commit", required=True)
     plan.add_argument("--build", type=int, required=True)
-    plan.add_argument("--source-commit", default="")
+    plan.add_argument("--source-commit", required=True)
     plan.add_argument("--out", type=Path, required=True)
+    dispatch = sub.add_parser("dispatch-plan")
+    dispatch.add_argument("--version", required=True)
+    dispatch.add_argument("--commit", required=True)
+    dispatch.add_argument("--build", type=int, required=True)
+    dispatch.add_argument("--root", type=Path, default=Path("."))
+    dispatch.add_argument("--bridge", choices=("auto", "none", "self", "required"), default="auto")
+    dispatch.add_argument("--out", type=Path, required=True)
+    dispatch.add_argument("--gh", default="gh")
     check = sub.add_parser("check-plan")
     check.add_argument("--plan", type=Path, required=True)
     check.add_argument("--commit", required=True)
@@ -562,6 +865,7 @@ def main(argv=None):
     verify_artifacts_parser = sub.add_parser("verify-artifacts")
     verify_artifacts_parser.add_argument("--plan", type=Path, required=True)
     verify_artifacts_parser.add_argument("--commit", required=True)
+    verify_artifacts_parser.add_argument("--plan-sha256")
     verify_artifacts_parser.add_argument("--merge-commit", default="")
     verify_artifacts_parser.add_argument("--add", type=Path, nargs="*", default=[])
     resolve = sub.add_parser("resolve-target")
@@ -584,15 +888,33 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if not REPOSITORY.fullmatch(args.repository):
         raise ReleaseError("repository must be owner/name")
-    if args.command == "verify-pr":
-        print(verify_pr(json.loads(args.pr_json.read_text()), args.repository, args.channel == "beta", args.merged, args.commit))
+    if args.command != "dispatch-plan" and not args.channel:
+        parser.error("--channel is required for " + args.command)
+    if args.command == "dispatch-plan":
+        data = dispatch_plan(args.out, args.repository, args.version, args.commit, args.build,
+                             args.root, bridge=args.bridge, gh=args.gh)
+        print(data["tag"])
+        return 0
+    if args.command in ("tag", "finalize-body"):
+        data = json.loads(args.plan.read_text(encoding="utf-8"))
+        if data["repository"] != args.repository or data["channel"] != args.channel:
+            raise ReleaseError("unexpected release repository or channel")
+        if args.command == "tag":
+            ensure_tag(data)
+        else:
+            finalize_body(data, args.plan.parent)
+    elif args.command == "verify-pr":
+        print(verify_pr(json.loads(args.pr_json.read_text(encoding="utf-8")), args.repository, args.channel == "beta", args.merged, args.commit))
     elif args.command == "next-version":
         print(next_version(args.repository, args.channel == "beta", args.version, stable_tag=args.stable_tag, reserved=args.reserved))
     elif args.command == "schedule-version":
-        subjects = args.subjects.read_text().splitlines()
-        selected = schedule_version(args.repository, args.channel, args.stable_tag, args.commit, args.previous_commit, subjects, args.reserved)
+        subjects = args.subjects.read_text(encoding="utf-8").splitlines()
+        policy = json.loads(Path(POLICY_PATH).read_text(encoding="utf-8"))
+        bridge = scheduled_bridge(policy) if args.bridge == "auto" else args.bridge
+        selected = schedule_version(args.repository, args.channel, args.stable_tag, args.commit, args.previous_commit,
+                                    subjects, args.reserved, bridge=bridge, recommended_bridge=policy["recommended_bridge"])
         if selected:
-            print(selected)
+            print(selected, bridge)
         else:
             print('No new release needed; the exact source is already published.')
     elif args.command == "next-build":
@@ -601,10 +923,14 @@ def main(argv=None):
         if args.pr < 1:
             raise ReleaseError("release PR number must be positive")
         validate_identity(args.repository, args.merge_commit)
-        data = write_plan(args.out, args.repository, args.channel, args.version, args.commit, args.pr, args.merge_commit, args.build, args.source_commit)
+        descriptor = release_descriptor(args.version, args.channel, args.merge_commit)
+        if descriptor["commit"] != args.commit:
+            raise ReleaseError("descriptor differs from resolved release identity")
+        data = publication_plan(args.out, args.repository, descriptor, args.build, args.pr,
+                                args.merge_commit, args.source_commit)
         print(data["tag"])
     elif args.command == "verify-merged-pr":
-        print(verify_merged_pr(json.loads(args.pr_json.read_text()), args.repository, args.channel, args.commit, args.actor))
+        print(verify_merged_pr(json.loads(args.pr_json.read_text(encoding="utf-8")), args.repository, args.channel, args.commit, args.actor))
     elif args.command == "find-release-pr":
         found = find_release_pr(args.repository, args.tag, args.commit, gh=args.gh)
         if found is not None:
@@ -616,6 +942,8 @@ def main(argv=None):
         data = bind_cli_web(args.plan, args.downloads)
         print('Bound %d verified CLI/Web artifacts' % len(data['artifacts']))
     elif args.command == "verify-artifacts":
+        if args.plan_sha256 is not None:
+            verify_plan_digest(args.plan, args.plan_sha256)
         data = verify_artifacts(args.plan, args.repository, args.channel, args.commit, args.add, args.merge_commit)
         print('Verified %d artifacts for %s' % (len(data['artifacts']), data['tag']))
     elif args.command == "resolve-target":

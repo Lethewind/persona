@@ -37,6 +37,14 @@ var diagnosticAddresses = lazyre.New(`(?i)\b(?:(?:[0-9]{1,3}\.){3}[0-9]{1,3}|(?:
 // Diagnostic is s with the GitHub tokens in the environment, other credentials, links, mail and IP addresses redacted,
 // its white space folded and its length capped, for a log line or an error.
 func Diagnostic(s string) string {
+	return DiagnosticWithSecret(s, "")
+}
+
+// DiagnosticWithSecret redacts an explicit token in addition to environment tokens and standard secret patterns.
+func DiagnosticWithSecret(s, secret string) string {
+	if secret = strings.TrimSpace(secret); secret != "" {
+		s = strings.ReplaceAll(s, secret, "[redacted]")
+	}
 	for _, name := range []string{"GH_TOKEN", "GITHUB_TOKEN"} {
 		if token := strings.TrimSpace(os.Getenv(name)); token != "" {
 			s = strings.ReplaceAll(s, token, "[redacted]")
@@ -58,6 +66,10 @@ func Diagnostic(s string) string {
 
 // ResponseError is the error a failed GitHub answer stands for: its status, its kind and its diagnostic headers.
 func ResponseError(resp *http.Response) error {
+	return responseErrorWithSecret(resp, "")
+}
+
+func responseErrorWithSecret(resp *http.Response, secret string) error {
 	var body struct {
 		Message string `json:"message"`
 	}
@@ -72,10 +84,10 @@ func ResponseError(resp *http.Response) error {
 	case resp.StatusCode >= 500:
 		kind = "upstream"
 	}
-	fields := []string{"message=" + Diagnostic(body.Message)}
+	fields := []string{"message=" + DiagnosticWithSecret(body.Message, secret)}
 	for _, name := range []string{"X-RateLimit-Limit", "X-RateLimit-Remaining", "X-RateLimit-Used", "X-RateLimit-Reset", "X-RateLimit-Resource", "Retry-After", "X-GitHub-Request-Id"} {
 		if value := resp.Header.Get(name); value != "" {
-			fields = append(fields, name+"="+Diagnostic(value))
+			fields = append(fields, name+"="+DiagnosticWithSecret(value, secret))
 		}
 	}
 	return &readError{status: resp.StatusCode, kind: kind, detail: strings.Join(fields, "; ")}

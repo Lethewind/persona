@@ -44,6 +44,12 @@ function edit(id: string, path: string, before: string, after: string): Item[] {
     item({ id: `${id}-result#0`, role: "user", kind: "tool_result", tool_use_id: `call-${id}`, text: "ok" }),
   ];
 }
+function read(id: string, path: string): Item[] {
+  return [
+    item({ id: `${id}#0`, kind: "tool_use", tool_name: "Read", tool_use_id: `call-${id}`, tool_input: { file_path: path } }),
+    item({ id: `${id}-result#0`, role: "user", kind: "tool_result", tool_use_id: `call-${id}`, text: "contents" }),
+  ];
+}
 function folded(path: string): Item {
   return item({
     kind: "fold",
@@ -169,6 +175,19 @@ describe("ChangesPanel", () => {
 
     await click("[data-open-file]");
     expect(getPanel()).toEqual({ kind: "file", mid: "m", sid: "s", path: `${CWD}/b.ts`, cwd: CWD });
+  });
+
+  it("shows read-only files with the read tint and filters to touched files", async () => {
+    transcript([user("u1"), ...read("r1", `${CWD}/notes.md`), ...edit("e1", `${CWD}/a.ts`, "old", "new")]);
+    render();
+    await until(() => host.querySelectorAll("[data-change-file]").length === 2);
+    const readRow = host.querySelector<HTMLElement>(`[data-change-file="${CWD}/notes.md"]`);
+    expect(readRow?.dataset.activity).toBe("read");
+    expect(host.querySelector<HTMLElement>(`[data-change-file="${CWD}/a.ts"]`)?.dataset.activity).toBe("write");
+
+    // A read-only row has no diff in this panel: clicking it opens the file preview.
+    await click(`[data-change-file="${CWD}/notes.md"]`);
+    expect(getPanel()).toEqual({ kind: "file", mid: "m", sid: "s", path: `${CWD}/notes.md`, cwd: CWD });
   });
 
   it("loads earlier pages for the whole-session scope", async () => {

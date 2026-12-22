@@ -36,6 +36,15 @@ func fakeClaudeOnPath(t *testing.T) string {
 	return p
 }
 
+func herdrAsked(f *fakeHerdr) string {
+	for _, c := range f.trace() {
+		if strings.Contains(c, "workspace") || strings.Contains(c, "tab.create") || strings.Contains(c, "pane.") {
+			return c
+		}
+	}
+	return ""
+}
+
 // New Agent with the desktop app's launcher starts the session in the app: the CLI writes it with a local command only
 // (named after its folder, not the first message), the app imports it at its resume link, and the first message goes
 // to the inbox of the claude the app starts for it. No terminal is asked for anything.
@@ -98,10 +107,15 @@ func TestNewAgentWithTheDesktopLauncherStartsTheSessionInTheApp(t *testing.T) {
 	if content, _ := users[0]["message"].(map[string]any)["content"].(string); !strings.Contains(content, "整理  本周的\n周报") {
 		t.Fatalf("first message: %v", users[0])
 	}
-	for _, c := range f.trace() {
-		if strings.Contains(c, "workspace") || strings.Contains(c, "tab.create") || strings.Contains(c, "pane.") {
-			t.Fatalf("herdr was asked to start or type something: %s", c)
-		}
+	if c := herdrAsked(f); c != "" {
+		t.Fatalf("herdr was asked to start or type something: %s", c)
+	}
+	// The app can start the next session's claude as it imports it, marked spare until a turn runs in it: that claude is
+	// the session's own, not one open elsewhere, and takes the first message (#37657).
+	app.spareOnImport = true // the first start's links are all opened: its inbox has the message
+	s2, err := startDesktop(t, n, map[string]any{"cwd": dir, "launcher": "claude-desktop", "prompt": "next"})
+	if err != nil || len(app.inbox(s2.SessionID).users()) != 1 {
+		t.Fatalf("a start whose claude the app warmed: %v", err)
 	}
 }
 

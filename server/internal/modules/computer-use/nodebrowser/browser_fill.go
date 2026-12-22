@@ -102,6 +102,12 @@ type browserFill struct {
 	mu                       sync.Mutex // one fill at a time
 	filled                   int
 	done                     chan struct{}
+
+	connMu   sync.Mutex
+	stopped  bool
+	conns    map[net.Conn]struct{}
+	wg       sync.WaitGroup
+	stopOnce sync.Once
 }
 
 // fillLabel and fillNonce are what a script's request may name: a page's label, and the mark it put on the field.
@@ -157,7 +163,7 @@ func startBrowserFill(bin, dir, session string, sec proto.BrowserSecretFill) (*b
 		return nil, fmt.Errorf("browser.call: open the fill socket: %w", err)
 	}
 	f := &browserFill{bin: bin, session: session, site: site, sock: sock, items: sec.Items, frameSites: sec.FrameWebsites, values: values,
-		ln: ln, done: make(chan struct{})}
+		ln: ln, done: make(chan struct{}), conns: make(map[net.Conn]struct{})}
 	browserFillMemory.Remember(session, values...) // handed over: hidden from now on, the call's own output included
 	return f, nil
 }
@@ -177,6 +183,15 @@ func (f *browserFill) serve(ctx context.Context) {
 		if err != nil {
 			return
 		}
+		f.connMu.Lock()
+		if f.stopped {
+			f.connMu.Unlock()
+			_ = conn.Close()
+			return
+		}
+		f.conns[conn] = struct{}{}
+		f.wg.Add(1)
+		f.connMu.Unlock()
 		go f.answer(ctx, conn)
 	}
 }
@@ -200,7 +215,13 @@ type fillReply struct {
 }
 
 func (f *browserFill) answer(ctx context.Context, conn net.Conn) {
-	defer conn.Close()
+	defer f.wg.Done()
+	defer func() {
+		f.connMu.Lock()
+		delete(f.conns, conn)
+		f.connMu.Unlock()
+		_ = conn.Close()
+	}()
 	_ = conn.SetDeadline(time.Now().Add(fillStepTimeout + 5*time.Second))
 	line, err := bufio.NewReader(io.LimitReader(conn, fillRequestMost)).ReadBytes('\n')
 	var reply fillReply
@@ -228,6 +249,9 @@ func (f *browserFill) fill(ctx context.Context, req fillRequest) fillReply {
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.isStopped() {
+		return fillReply{Code: "stopped", Error: "the fill call has ended"}
+	}
 	kind := f.items[i].Kind
 	value := f.values[i]
 	otp := req.OTP || kind == proto.SecretKindOTP // a one-time password's secret is never filled as it is
@@ -311,16 +335,35 @@ func fillRefusal(code string, outcome map[string]any, site string, types []strin
 	return "the browser could not fill the field"
 }
 
-// stop closes the socket, waits for its requests and zeroes the values.
+func (f *browserFill) isStopped() bool {
+	f.connMu.Lock()
+	defer f.connMu.Unlock()
+	return f.stopped
+}
+
+// stop closes the socket and active connections, waits for all request handlers to finish, and zeroes the values.
 func (f *browserFill) stop() {
-	_ = f.ln.Close()
-	<-f.done
-	f.mu.Lock() // a fill in progress finishes first
-	clearValues(f.values)
-	f.mu.Unlock()
-	if dir := filepath.Dir(f.sock); strings.HasPrefix(filepath.Base(dir), "pf-") {
-		_ = os.RemoveAll(dir)
-	}
+	f.stopOnce.Do(func() {
+		f.connMu.Lock()
+		f.stopped = true
+		conns := f.conns
+		f.conns = nil
+		f.connMu.Unlock()
+
+		_ = f.ln.Close()
+		for conn := range conns {
+			_ = conn.Close()
+		}
+		<-f.done
+		f.wg.Wait()
+
+		f.mu.Lock()
+		clearValues(f.values)
+		f.mu.Unlock()
+		if dir := filepath.Dir(f.sock); strings.HasPrefix(filepath.Base(dir), "pf-") {
+			_ = os.RemoveAll(dir)
+		}
+	})
 }
 
 func (f *browserFill) count() int {

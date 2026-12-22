@@ -1,0 +1,26 @@
+<resources>
+    <string name="focus_busy">正在核对…</string>
+    <string name="focus_refresh">隐私待发箱 · 刷新</string>
+    <string name="focus_mode">隐私待发箱</string>
+    <string name="focus_disable_warning">关闭隐私模式后，普通发送可能让电脑自动切到这个聊天。确定关闭吗？</string>
+    <string name="focus_disable">关闭隐私模式</string>
+    <string name="focus_failure">状态未确认。请刷新核对，勿重复发送。</string>
+    <string name="focus_tip">隐私模式已开启。文字暂存电脑，先在电脑打开目标聊天，再按顺序继续。仅待发可取消。</string>
+    <string name="focus_held">待发 · 已存电脑</string>
+    <string name="focus_queued">已入队 · 未确认消费</string>
+    <string name="focus_consumed">已消费 · 不代表已回复</string>
+    <string name="focus_cancelled">已取消</string>
+    <string name="focus_unknown">结果未知 · 勿重发</string>
+    <string name="focus_continue">继续一次</string>
+    <string name="focus_cancel">取消待发</string>
+    <string name="focus_check">核对消费</string>
+    <string name="focus_draft">隐私文字</string>
+    <string name="focus_save">存为待发</string>
+    <string name="focus_confirm">将尾号 %1$s 的消息提交一次？可能立即或稍后执行，入队后无法在这里撤回。</string>
+    <string name="focus_discard">丢弃未保存的草稿</string>
+    <string name="focus_replied">电脑已回复</string>
+    <string name="focus_full">待发箱已满，请处理未完成消息或联系电脑端用户。</string>
+    <string name="focus_archived">已精简 %1$d 条旧记录</string>
+    <string name="focus_cancel_warning">取消待发消息 %1$s？待发箱中的文字将被删除。</string>
+    <string name="focus_discard_warning">确定删除未保存的草稿吗？</string>
+</resources>

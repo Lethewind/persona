@@ -70,10 +70,37 @@ func (c *Component) ChannelPaceKey(ctx context.Context, machine, launcher, scope
 		return assistantwire.ChannelPaceKey{}
 	}
 	if c.host != nil && launcher != "" {
-		if pool, ok := c.GatewayPoolFor(ctx, machine, launcher); ok && pool.Valid() {
+		pool, ok := c.host.GatewayPool(ctx, launcher)
+		var (
+			view        managedLaunchersView
+			haveView    bool
+			zshrc       zshrcLookupCache
+			baseURL     string
+			endpoint    string
+			haveBaseURL bool
+		)
+		loadView := func() managedLaunchersView {
+			if !haveView {
+				view, _ = c.managedLaunchersView(ctx)
+				haveView = true
+			}
+			return view
+		}
+		if !ok {
+			v := loadView()
+			baseURL, endpoint = c.launcherBaseURLWith(ctx, v, &zshrc, machine, launcher)
+			if baseURL != "" && !proto.AnthropicAPI(baseURL) && endpoint == "" {
+				endpoint = NormalGatewayEndpoint(baseURL)
+			}
+			haveBaseURL = true
+			pool, ok = c.gatewayPoolForBaseURL(ctx, v, &zshrc, machine, baseURL, endpoint)
+		}
+		if ok && pool.Valid() {
 			provider := strings.ToLower(strings.TrimSpace(pool.Provider))
 			if provider == "" || provider == "auto" {
-				if p := strings.ToLower(strings.TrimSpace(c.LauncherProvider(ctx, machine, launcher))); p != "" {
+				if r, rok := c.LauncherHealth(ctx, machine, launcher); rok && strings.TrimSpace(r.Agent) != "" {
+					provider = strings.ToLower(strings.TrimSpace(r.Agent))
+				} else if p := strings.ToLower(strings.TrimSpace(c.launcherProviderWith(ctx, loadView(), &zshrc, machine, launcher))); p != "" {
 					provider = p
 				} else {
 					provider = "auto"
@@ -84,18 +111,23 @@ func (c *Component) ChannelPaceKey(ctx context.Context, machine, launcher, scope
 				Model:   normModel,
 			}
 		}
-		for _, l := range c.StoredLaunchers(ctx) {
-			if l.Name == launcher && strings.TrimSpace(l.Channel) != "" {
-				return assistantwire.ChannelPaceKey{
-					Channel: "channel:" + strings.ToLower(strings.TrimSpace(l.Channel)),
-					Model:   normModel,
-				}
+		v := loadView()
+		if ch := v.findChannel(launcher); ch != "" {
+			return assistantwire.ChannelPaceKey{
+				Channel: "channel:" + strings.ToLower(ch),
+				Model:   normModel,
 			}
 		}
-		if baseURL := c.launcherBaseURL(ctx, machine, launcher); baseURL != "" && !proto.AnthropicAPI(baseURL) {
-			if ep := NormalGatewayEndpoint(baseURL); ep != "" {
+		if !haveBaseURL {
+			baseURL, endpoint = c.launcherBaseURLWith(ctx, v, &zshrc, machine, launcher)
+		}
+		if baseURL != "" && !proto.AnthropicAPI(baseURL) {
+			if endpoint == "" {
+				endpoint = NormalGatewayEndpoint(baseURL)
+			}
+			if endpoint != "" {
 				return assistantwire.ChannelPaceKey{
-					Channel: "endpoint:" + ep,
+					Channel: "endpoint:" + endpoint,
 					Model:   normModel,
 				}
 			}
@@ -132,6 +164,17 @@ func (c *Component) ObserveSessionTurn(ctx context.Context, machine string, sess
 			c.ClearModelCapacityCooldown(ctx, machine, sess.Launcher, sess.QuotaScope(), sess.Model, sess.UpdatedAt)
 		}
 		c.ratePace.RecordSuccess(key, sess.UpdatedAt, cfg.Channel429, now)
+		successAt := sess.UpdatedAt
+		if successAt.IsZero() {
+			successAt = now
+		}
+		observedModel := cmp.Or(sessionObservedModel(&sess), sess.Model)
+		c.purposeHealth.RecordObservedProviderSuccess(LauncherProvider(sess.Launcher), observedModel, successAt, c.hostLogf())
+		if sess.RequestedModel != nil {
+			if reqModel := strings.TrimSpace(*sess.RequestedModel); reqModel != "" && !launcherModelMatches(reqModel, observedModel) {
+				c.purposeHealth.RecordObservedProviderSuccess(LauncherProvider(sess.Launcher), reqModel, successAt, c.hostLogf())
+			}
+		}
 		return
 	}
 	if errText != "" && sess.Model != "" && IsCapacityUnavailableSession(sess, errText) {

@@ -209,11 +209,11 @@ describe("a chat item's event keeps its chat collapsed, extension page or not", 
     expect(onOverlayEntry(history.state)).toBe(false);
   });
 
-  it("a mail item's event starts with its message collapsed, extension page or not", async () => {
+  it("a mail item's event starts with its message expanded inline without using the extension page", async () => {
     await draw(docItem({ id: "mail:a1:1:1", source: "mail", doc: undefined, mail: { account_id: "a1", mailbox: "INBOX", uids: [1], from: { name: "A", email: "a@example.com" } } }));
-    expect(host.querySelector('[data-event-body="embedded"]')).toBeNull();
+    expect(host.querySelector('[data-event-body="embedded"]')).not.toBeNull();
     expect(host.querySelector("[data-extension-inbox]")).toBeNull();
-    expect(host.querySelector<HTMLButtonElement>('[data-testid="inbox-original-row-toggle"]')?.getAttribute("aria-expanded")).toBe("false");
+    expect(host.querySelector<HTMLButtonElement>('[data-testid="inbox-original-toggle"]')?.getAttribute("aria-expanded")).toBe("true");
   });
 });
 

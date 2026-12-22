@@ -122,6 +122,7 @@ func (s *Store) Scan() ([]Session, error) {
 	owners := traexhome.WriterOwners(s.home)
 
 	byID := map[string]*Session{}
+	fileMod := map[string]time.Time{}
 	liveFiles := make(map[string]struct{}, len(files))
 	for _, f := range files {
 		if isCompressedRollout(f) {
@@ -138,9 +139,10 @@ func (s *Store) Scan() ([]Session, error) {
 		}
 		// Fork files share the root thread id; keep the newest rollout as the
 		// canonical transcript for this conversation.
-		if cur, ok := byID[id]; ok && cur.Size >= st.Size() && !st.ModTime().After(cur.UpdatedAt) {
+		if cur, ok := byID[id]; ok && !isPreferredRollout(f, st.ModTime(), st.Size(), cur.Path, fileMod[id], cur.Size) {
 			continue
 		}
+		fileMod[id] = st.ModTime()
 		sess := &Session{
 			ID:        id,
 			Path:      f,
@@ -367,11 +369,17 @@ type historyGeneration struct {
 
 var historyTokens = &historyTokenRegistry{seens: map[string]*historyGeneration{}}
 
+// ProjectionVersion identifies the rollout-to-SessionItem projection schema.
+// Bump this whenever projection changes add, remove, or re-render items for an
+// unchanged rollout file so HistoryToken invalidates stale client since_seq /
+// after_seq cursors and cached transcript pages across plugin upgrades.
+const ProjectionVersion = 3
+
 func (r *historyTokenRegistry) token(path string) string {
 	base := fnv.New64a()
 	_, _ = base.Write([]byte(path))
 	pathPart := base.Sum64()
-	pathToken := fmt.Sprintf("traex-hist-%016x", pathPart)
+	pathToken := fmt.Sprintf("traex-hist-p%d-%016x", ProjectionVersion, pathPart)
 
 	r.mu.Lock()
 	prev := r.seens[path]
@@ -436,7 +444,7 @@ func (r *historyTokenRegistry) token(path string) string {
 
 	// The body hash is the first record's CRC (the canonical firstHash), so a
 	// pure append leaves every token component stable; gen carries rewrites.
-	return fmt.Sprintf("traex-hist-%016x.%x.%08x.r%d", pathPart, ino, firstCRC, gen)
+	return fmt.Sprintf("traex-hist-p%d-%016x.%x.%08x.r%d", ProjectionVersion, pathPart, ino, firstCRC, gen)
 }
 
 // hashHistoryFile streams the rollout once. It returns the CRC of the whole
@@ -457,7 +465,7 @@ func hashHistoryFile(f *os.File, prevSize int64, hasPrev bool) (wholeCRC, knownP
 	buf := make([]byte, 64*1024)
 	var total int64
 	firstDone := false
-	var firstLine []byte
+	firstBytes := 0
 	for {
 		n, err := f.Read(buf)
 		if n > 0 {
@@ -475,9 +483,9 @@ func hashHistoryFile(f *os.File, prevSize int64, hasPrev bool) (wholeCRC, knownP
 					firstHash.Write(chunk[:i])
 					firstDone = true
 				} else {
-					firstLine = append(firstLine, chunk...)
-					if len(firstLine) > 1<<20 {
-						firstHash.Write(firstLine)
+					firstHash.Write(chunk)
+					firstBytes += len(chunk)
+					if firstBytes > 1<<20 {
 						firstDone = true
 					}
 				}
@@ -491,9 +499,6 @@ func hashHistoryFile(f *os.File, prevSize int64, hasPrev bool) (wholeCRC, knownP
 	wholeCRC = wholeHash.Sum32()
 	if prefixHash != nil {
 		knownPrefixCRC = prefixHash.Sum32()
-	}
-	if !firstDone && len(firstLine) > 0 {
-		firstHash.Write(firstLine)
 	}
 	firstCRC = firstHash.Sum32()
 	return wholeCRC, knownPrefixCRC, firstCRC, total
@@ -572,6 +577,23 @@ func (s *Store) CurrentCursor(sessionID string) (offset int64, seq int64, err er
 	return r.Offset(), count, nil
 }
 
+// isPreferredRollout reports whether a candidate rollout file should replace
+// the currently selected rollout for the same session id. Selection is total
+// and walk-order-independent: newer ModTime wins, ties break by larger Size,
+// then lexicographically later path.
+func isPreferredRollout(candPath string, candMod time.Time, candSize int64, curPath string, curMod time.Time, curSize int64) bool {
+	if curPath == "" {
+		return true
+	}
+	if !candMod.Equal(curMod) {
+		return candMod.After(curMod)
+	}
+	if candSize != curSize {
+		return candSize > curSize
+	}
+	return candPath > curPath
+}
+
 // PathFor resolves a session id to its canonical rollout path.
 func (s *Store) PathFor(sessionID string) (string, error) {
 	if !codexpaths.IsUUID(sessionID) {
@@ -582,6 +604,7 @@ func (s *Store) PathFor(sessionID string) (string, error) {
 		return "", err
 	}
 	var match string
+	var matchMod time.Time
 	var matchSize int64
 	for _, f := range files {
 		if isCompressedRollout(f) {
@@ -594,8 +617,8 @@ func (s *Store) PathFor(sessionID string) (string, error) {
 		if err != nil {
 			continue
 		}
-		if st.Size() > matchSize {
-			match, matchSize = f, st.Size()
+		if isPreferredRollout(f, st.ModTime(), st.Size(), match, matchMod, matchSize) {
+			match, matchMod, matchSize = f, st.ModTime(), st.Size()
 		}
 	}
 	if match == "" {

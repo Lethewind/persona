@@ -52,6 +52,9 @@ func (d *desktopDiscoveryDevices) ConnectedNodeIDs() []string { return []string{
 func (d *desktopDiscoveryDevices) Summary(id string) (devices.Summary, bool) {
 	return devices.Summary{ID: id, Name: "Desk Mac", Online: true}, id == d.machine
 }
+func (d *desktopDiscoveryDevices) Shown(id string) (devices.Shown, bool) {
+	return devices.Shown{Listed: id == d.machine}, id == d.machine
+}
 func (d *desktopDiscoveryDevices) Sessions(id string) ([]proto.Session, bool) {
 	if id != d.machine {
 		return nil, false

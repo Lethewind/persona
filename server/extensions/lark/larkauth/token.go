@@ -170,7 +170,7 @@ func (u *Client) do(req *http.Request, op string, out any) (int, http.Header, er
 // tokenError is a failed token answer as an *Error.
 func (u *Client) tokenError(op string, status int, h http.Header, a tokenAnswer) *Error {
 	e := u.statusError(op, status, h, a.Code)
-	if msg := oauthDiagnostic(a.Error); msg != "" {
+	if msg := oauthDiagnosticWithCode(a.Error, a.Code); msg != "" {
 		e.Msg = msg
 	}
 	if e.Kind == wire.ErrKindRateLimited || e.Kind == wire.ErrKindTransient {

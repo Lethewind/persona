@@ -125,11 +125,29 @@ func (f *BgFlow) OutsideClaude(id string, grace, forget time.Duration) (BgProc, 
 		return BgProc{}, false
 	}
 	for _, c := range f.h.LiveClaudes() {
-		if c.sessionID == id && f.OutsideSource(c, grace, forget) != "" {
+		if c.sessionID == id && (f.OutsideSource(c, grace, forget) != "" || f.appSpare && DesktopAppSpare(c)) {
 			return c, true
 		}
 	}
 	return BgProc{}, false
+}
+
+// DesktopAppSpare reports a warm claude the desktop app started (its entrypoint) and has not run a turn in yet. For a
+// session the app owns it is that session's own claude in the app, not one open elsewhere (#37657); a terminal's or a
+// program's spare is not.
+func DesktopAppSpare(c BgProc) bool {
+	return c.spare && c.parkedJobID == "" && bgDesktopEntrypoint(c.entrypoint)
+}
+
+// DesktopAppSparePID is the pid of the desktop app's own warm claude for session id (DesktopAppSpare), 0 when none:
+// the one claude the app's send path for a session the app owns does not take for one open elsewhere (#37657).
+func (f *BgFlow) DesktopAppSparePID(id string) int {
+	for _, c := range f.h.LiveClaudes() {
+		if c.sessionID == id && c.pid > 0 && DesktopAppSpare(c) {
+			return c.pid
+		}
+	}
+	return 0
 }
 
 // OutsidePane is the tmux pane an outside claude runs in, "" when none.
@@ -400,23 +418,74 @@ func (f *BgFlow) PeerAttest(ctx context.Context, c BgProc, id string) string {
 	return f.h.SourceDeliveryMode(ctx)
 }
 
+// The process registry has already checked the PID and its start marker where
+// available. A launcher name or a recent transcript alone cannot prove activity.
+func (c BgProc) busyCLI() bool {
+	return c.pid > 0 && c.status == "busy" && c.entrypoint == "cli" && (c.kind == "interactive" || c.kind == "") &&
+		!c.spare && c.parkedJobID == "" && nodeclient.ValidSessionID(c.sessionID)
+}
+
+// A custom launcher may leave a pane with no usable host status. Match both
+// session and pane before trusting the CLI, and leave explicit decisions alone.
+func (f *BgFlow) recoverPaneActivity(rows []proto.Session, procs []BgProc) {
+	pending := make(map[string]*proto.Session)
+	for i := range rows {
+		s := &rows[i]
+		if s.Agent == "claude" && s.PaneID != "" && s.SourceKind == "" && !s.Starting && !s.Assistant &&
+			(s.Status == proto.StatusOffline || s.Status == proto.StatusUnknown || s.Status == "") {
+			pending[s.SessionID] = s
+		}
+	}
+	for _, c := range procs {
+		s := pending[c.sessionID]
+		if s != nil && c.busyCLI() && slices.Contains(f.h.EnginePaneRefs(f.h.PaneEnvOfPID(c.pid)), s.PaneID) {
+			s.Status = proto.StatusWorking
+			// The pane projection omitted queued prompts while the host status
+			// was uncertain. Reuse the list pass and keep the same revision.
+			if s.Rev > 0 {
+				path := f.h.TranscriptPathIn(s.SessionID)
+				if st, err := f.h.PassStat(path); err == nil && st.Size() == s.Rev {
+					s.Queued = f.h.Meta(path, st).Queue()
+				}
+			}
+			delete(pending, c.sessionID)
+		}
+	}
+}
+
+// ClaudeInPane suppresses an outside row even if the host has lost the
+// session binding. Keep the busy session visible without claiming that pane.
+func (f *BgFlow) unplacedBusyCLI(c BgProc) bool {
+	if !c.busyCLI() {
+		return false
+	}
+	refs := f.h.EnginePaneRefs(f.h.PaneEnvOfPID(c.pid))
+	if len(refs) == 0 {
+		return false
+	}
+	last := f.h.LastPane(c.sessionID)
+	return f.h.ClaudeAgentInRefs(refs) || (last != "" && slices.Contains(refs, last) && f.h.HostKindEnabled(host.ParsePane(last).Kind))
+}
+
 // SessionsIn lists live claudes outside Persona's panes that are not in seen,
 // including placeholders before their first transcript: background sessions, the
 // desktop app's and sessions in other terminals. The field-heavy metadata
 // effects (quickMeta, the node pass and the desktop index) stay behind BgHost;
 // the per-session status, capability and attention decisions live here.
-func (f *BgFlow) SessionsIn(procs []BgProc, seen map[string]bool, livePanes map[string]bool, grace, forget time.Duration) []proto.Session {
+// It also reconciles existing pane rows and returns read-only rows for busy sessions with a lost binding.
+func (f *BgFlow) SessionsIn(procs []BgProc, rows []proto.Session, seen map[string]bool, livePanes map[string]bool, grace, forget time.Duration) []proto.Session {
 	if len(procs) == 0 {
 		f.h.SetOutsideListed(nil)
 		return nil
 	}
+	f.recoverPaneActivity(rows, procs)
 	var out []proto.Session
 	listed := map[string]bool{}
 	var desktop BgDesktopIndex // read once, when a desktop session is listed
 	projects := map[string]string{}
 	for _, c := range procs {
 		id := c.sessionID
-		if seen[id] || listed[id] {
+		if _, exists := listed[id]; seen[id] || exists {
 			continue // a pane lists it (and a cli claude's environment is not read for nothing)
 		}
 		if sess := f.h.ClaudeProcHerdrSession(c); f.h.HerdrSessionBlocked(sess) && !f.h.IsAssistantSessionIn(id) && !f.h.KeptSessions()[id] {
@@ -424,7 +493,7 @@ func (f *BgFlow) SessionsIn(procs []BgProc, seen map[string]bool, livePanes map[
 			continue
 		}
 		source := f.OutsideSource(c, grace, forget)
-		if source == "" {
+		if source == "" && !f.unplacedBusyCLI(c) {
 			continue
 		}
 		p := f.h.TranscriptPathIn(id)
@@ -445,7 +514,6 @@ func (f *BgFlow) SessionsIn(procs []BgProc, seen map[string]bool, livePanes map[
 				continue
 			}
 		}
-		listed[id] = true
 		status, ok := mapStatus(c.status)
 		if !ok {
 			status = proto.StatusUnknown
@@ -480,6 +548,17 @@ func (f *BgFlow) SessionsIn(procs []BgProc, seen map[string]bool, livePanes map[
 			SessionID: id, Cwd: c.cwd, Status: status, Agent: "claude", Title: title, SourceKind: source,
 			Model: f.h.ShownModel(id, model), LastText: f.h.Snippet(metaLastText(mv)), UpdatedAt: updatedAt, Rev: rev, AgentSurface: surface,
 		}
+		if source == "" {
+			// An empty source denotes a writable legacy terminal to consumers.
+			s.SourceKind = proto.SourceClaudeTerminal
+			s.ReadOnlyReason = proto.ReadOnlyClaudeUnbound
+			s.Capabilities = &proto.SessionCapabilities{Read: true, Modes: proto.CanModes(false), QueueEdit: proto.Bool(false), QueueSendNow: proto.Bool(false)}
+			f.h.DecorateIn(&s)
+			out = append(out, s)
+			listed[id] = false // deduplicate without advertising an outside delivery route
+			continue
+		}
+		listed[id] = true
 		s.Capabilities, s.ReadOnlyReason = OutsideCapabilities(c)
 		if f.h.CcPluginInput(id, c.pid) {
 			if s.Capabilities == nil {

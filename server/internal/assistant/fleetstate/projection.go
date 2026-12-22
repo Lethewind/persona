@@ -29,6 +29,20 @@ func AgentState(sess proto.Session, seenAt time.Time) string {
 		return proto.StateUnread
 	case proto.StatusIdle:
 		return proto.StateIdle
+	case proto.StatusInterrupted:
+		// Older clients infer the restart remedy from interrupted/unknown
+		// when the node supplies no state. Keep that wire pair alongside
+		// the computed restart view. Unknown still blocks maintenance.
+		if sess.State == proto.StateNeedsYou {
+			return proto.StateNeedsYou
+		}
+		if sess.Starting || sess.State == proto.StateWorking || todoruntime.BackgroundRunning(sess) {
+			return proto.StateWorking
+		}
+		if sess.State == proto.StateOffline {
+			return proto.StateOffline
+		}
+		return proto.StateUnknown
 	case proto.StatusOffline:
 		return proto.StateOffline
 	}

@@ -10,6 +10,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import persona.core.contracts.Machine
 import persona.core.contracts.MachineBrowser
@@ -297,12 +299,19 @@ private fun sampleAge(iso: String, now: Instant): String {
  * over, whether use is ahead of an even pace, and the reset timeline. Under the cards a switch per account type; what is off is
  * only hidden on this phone. Hidden entirely while the hub has no data.
  */
-internal fun LazyListScope.usageWindows(accounts: List<UsageAccount>, now: Instant, hidden: Set<String> = emptySet(), onShow: (String, Boolean) -> Unit = { _, _ -> }) {
+internal fun LazyListScope.usageWindows(
+    accounts: List<UsageAccount>,
+    now: Instant,
+    hidden: Set<String> = emptySet(),
+    scale: UsagePercentScale = UsagePercentScale.Used,
+    onScale: (UsagePercentScale) -> Unit = {},
+    onShow: (String, Boolean) -> Unit = { _, _ -> },
+) {
     val groups = groupByProvider(liveAccounts(accounts, now))
     if (groups.isEmpty()) return
-    item("usage-title") { JSectionHeader(stringResource(R.string.machines_usage_title)) }
+    item("usage-title") { UsageScaleHeader(scale, onScale) }
     items(groups.filter { it.provider !in hidden }, key = { "usage-${it.provider}" }, contentType = { "usage" }) { group ->
-        JCard(Modifier.padding(bottom = Tokens.Space.m)) { UsageProviderCard(group, now) }
+        JCard(Modifier.padding(bottom = Tokens.Space.m)) { UsageProviderCard(group, now, scale) }
     }
     item("usage-types") {
         JCard(Modifier.padding(bottom = Tokens.Space.m)) {
@@ -310,6 +319,28 @@ internal fun LazyListScope.usageWindows(accounts: List<UsageAccount>, now: Insta
             for (group in groups) JSwitchRow(providerTitle(group.provider), group.provider !in hidden, { onShow(group.provider, it) })
             Text(stringResource(R.string.machines_usage_types_hint), style = PersonaTheme.type.caption, color = PersonaTheme.palette.ink3)
         }
+    }
+}
+
+/**
+ * The "Subscription limits" heading with its Used/Remaining scale switch (#36013). [JSectionHeader]'s wrapping action
+ * lets the title and the compact segmented control share a line when they fit and wrap to separate lines on a narrow
+ * 360dp screen or with the long Japanese title, so neither is squeezed or clipped; the design system owns the
+ * typography, spacing and style branches.
+ */
+@Composable
+private fun UsageScaleHeader(scale: UsagePercentScale, onScale: (UsagePercentScale) -> Unit) {
+    val usedLabel = stringResource(R.string.machines_usage_scale_used)
+    val remainingLabel = stringResource(R.string.machines_usage_scale_remaining)
+    val modeLabel = stringResource(R.string.machines_usage_scale_label)
+    JSectionHeader(title = stringResource(R.string.machines_usage_title), wrapAction = true) {
+        JSegmented(
+            options = listOf(JSegment(usedLabel), JSegment(remainingLabel)),
+            selected = if (scale == UsagePercentScale.Used) 0 else 1,
+            onSelect = { index -> onScale(if (index == 0) UsagePercentScale.Used else UsagePercentScale.Remaining) },
+            compact = true,
+            modifier = Modifier.semantics { contentDescription = modeLabel },
+        )
     }
 }
 
@@ -327,7 +358,7 @@ private fun providerTitle(provider: String): String = when (provider) {
 }
 
 @Composable
-private fun UsageProviderCard(group: UsageProviderGroup, now: Instant) {
+private fun UsageProviderCard(group: UsageProviderGroup, now: Instant, scale: UsagePercentScale) {
     val palette = PersonaTheme.palette
     Column(verticalArrangement = Arrangement.spacedBy(Tokens.Space.m)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Tokens.Space.s)) {
@@ -337,13 +368,13 @@ private fun UsageProviderCard(group: UsageProviderGroup, now: Instant) {
             group.newestSampledAt?.let { Text(sampleAge(it.toString(), now), style = PersonaTheme.type.caption, color = palette.ink3, maxLines = 1) }
         }
         // The hub's ids can repeat (two accounts without a reset time, #5304), so the position keeps the keys apart.
-        group.accounts.forEachIndexed { index, account -> key("$index-${account.id}") { UsageAccountBlock(account, now) } }
+        group.accounts.forEachIndexed { index, account -> key("$index-${account.id}") { UsageAccountBlock(account, now, scale) } }
         UsageResetChart(group, now)
     }
 }
 
 @Composable
-private fun UsageAccountBlock(a: UsageAccount, now: Instant) {
+private fun UsageAccountBlock(a: UsageAccount, now: Instant, scale: UsagePercentScale) {
     val palette = PersonaTheme.palette
     val display = usageAccountDisplay(a)
     // The computers that read it by name; never "this computer", which reads as the phone in hand (#1907).
@@ -362,7 +393,7 @@ private fun UsageAccountBlock(a: UsageAccount, now: Instant) {
         val line = listOfNotNull(display.planNote.takeIf { it.isNotEmpty() }, sources.takeIf { it.isNotEmpty() }?.joinToString(" · ")).joinToString(" · ")
         if (line.isNotEmpty()) Text(line, style = PersonaTheme.type.caption, color = palette.ink3, maxLines = 1, overflow = TextOverflow.Ellipsis)
         problemText(a.problem)?.let { Text(stringResource(it), style = PersonaTheme.type.caption, color = palette.cautionText) }
-        orderedWindows(a).forEach { WindowRow(it, now, a.stale) }
+        orderedWindows(a).forEach { WindowRow(it, now, a.stale, scale) }
     }
 }
 
@@ -419,14 +450,14 @@ private fun UsageResetChart(group: UsageProviderGroup, now: Instant) {
 }
 
 @Composable
-private fun WindowRow(w: UsageWindow, now: Instant, stale: Boolean) {
+private fun WindowRow(w: UsageWindow, now: Instant, stale: Boolean, scale: UsagePercentScale) {
     val palette = PersonaTheme.palette
     val p = pace(w, now, stale)
     Column(verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs)) {
         w.model?.takeIf { it.isNotBlank() }?.let { Text(it, style = PersonaTheme.type.caption, color = palette.ink3, maxLines = 1, overflow = TextOverflow.Ellipsis) }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Tokens.Space.s)) {
             Text(w.label, style = PersonaTheme.type.caption, color = palette.ink2)
-            Text(usagePercent(w.usedPercent), style = PersonaTheme.type.label, color = if (isWarn(w.usedPercent)) palette.cautionText else palette.ink)
+            Text(usagePercent(w.usedPercent, scale), style = PersonaTheme.type.label, color = if (isWarn(w.usedPercent)) palette.cautionText else palette.ink)
             if (p != null && p.state != PaceState.On) Text(stringResource(if (p.state == PaceState.Over) R.string.machines_usage_pace_over
                 else R.string.machines_usage_pace_under), style = PersonaTheme.type.caption,
                 color = if (p.state == PaceState.Over) palette.cautionText else palette.tone(Tone.Positive).text, maxLines = 1)
@@ -434,7 +465,19 @@ private fun WindowRow(w: UsageWindow, now: Instant, stale: Boolean) {
                 maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = androidx.compose.ui.text.style.TextAlign.End)
         }
         // The tick is where an even pace would be; a stale account's numbers say nothing about the pace now (#12411).
-        val protect = protectLine(w)?.let { JProtectLine((it / 100).toFloat(), stringResource(R.string.machines_usage_protect, it.toInt())) }
-        JUsageBar((w.usedPercent / 100).toFloat(), elapsed = if (stale) null else elapsedFraction(w, now)?.toFloat(), tone = if (isWarn(w.usedPercent)) Tone.Caution else null, protect = protect)
+        // The scale flips the value, fill, tick and protection zone together; the warn colour and pace words stay about used %.
+        val protect = protectLine(w)?.let {
+            JProtectLine(
+                fraction = protectBarFraction(it, scale),
+                label = stringResource(R.string.machines_usage_protect, protectDisplayPercent(it, scale)),
+                hatchStart = scale == UsagePercentScale.Remaining,
+            )
+        }
+        JUsageBar(
+            used = barFillFraction(w.usedPercent, scale),
+            elapsed = barElapsedFraction(if (stale) null else elapsedFraction(w, now), scale),
+            tone = if (isWarn(w.usedPercent)) Tone.Caution else null,
+            protect = protect,
+        )
     }
 }

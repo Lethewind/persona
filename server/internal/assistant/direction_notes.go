@@ -102,6 +102,19 @@ func (s *Service) setDirectionNotesMode(ctx context.Context, id, notes string, f
 		return notes, at, nil
 	}
 	previous := *d
+	applyDirectionNotes(d, notes, before, b.clock())
+	at := d.NotesAt
+	if err := s.saveDirectionsCheckedLocked(ctx); err != nil {
+		*d = previous
+		b.mu.Unlock()
+		return "", nil, err
+	}
+	b.mu.Unlock()
+	s.directionsSoon()
+	return notes, at, nil
+}
+
+func applyDirectionNotes(d *direction, notes string, before *prompts.DirectionNotes, now time.Time) {
 	if d.NotesInEffect == nil && before != nil && before.Notes == d.Notes {
 		block := prompts.RenderDirectionNotes(*before)
 		d.NotesInEffect = &block
@@ -113,18 +126,9 @@ func (s *Service) setDirectionNotesMode(ctx context.Context, id, notes string, f
 	if notes == "" {
 		d.NotesAt = nil
 	} else {
-		at := nextNotesAt(d.NotesLastAt, b.clock())
+		at := nextNotesAt(d.NotesLastAt, now)
 		d.NotesAt, d.NotesLastAt = &at, &at
 	}
-	at := d.NotesAt
-	if err := s.saveDirectionsCheckedLocked(ctx); err != nil {
-		*d = previous
-		b.mu.Unlock()
-		return "", nil, err
-	}
-	b.mu.Unlock()
-	s.directionsSoon()
-	return notes, at, nil
 }
 
 var errPolicyChanged = errors.New("the direction's auto-review policy changed since it was read")

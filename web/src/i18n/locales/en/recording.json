@@ -539,5 +539,6 @@
   "meetings_passcode_unreadable": "The saved passcode can’t be read. Book it again with its passcode.",
   "meetings_bookings_failed": "Couldn’t load your bookings. Nothing can be cancelled until they’re loaded.",
   "meetings_booking_changed": "This booking changed. Look at it again before cancelling.",
-  "meetings_cancel_late": "The meeting had already started, so Persona couldn’t cancel: it’s in the meeting."
+  "meetings_cancel_late": "The meeting had already started, so Persona couldn’t cancel: it’s in the meeting.",
+  "meetings_extension_sections": "Meetings from extensions"
 }

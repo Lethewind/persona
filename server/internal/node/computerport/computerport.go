@@ -42,6 +42,8 @@ type BrowserBridge interface {
 	CookiesImport(ctx context.Context, params json.RawMessage) (*proto.BrowserCookies, error)
 	// CookiesClear clears the cookies of the given sites, or all of them.
 	CookiesClear(ctx context.Context, params json.RawMessage) (*proto.BrowserCookies, error)
+	// CookiesExport returns non-expired cookies for the requested registrable sites for cross-machine sync.
+	CookiesExport(ctx context.Context, params json.RawMessage) (*proto.BrowserCookieExport, error)
 }
 
 // The port name ends with the package name so the composition-root switch checker (moduleswitch/switchtest) can match

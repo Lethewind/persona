@@ -895,9 +895,9 @@ func TestReadonlyAgyKeepsCodexSandboxAndWritableRegression(t *testing.T) {
 			f.launcherList = companionLaunchers()
 			st := &profileTaskStore{memStore: &memStore{}, plans: map[string]db.TaskPlanRow{}}
 			s := newServiceOn(t, f, st)
-			saveTiers(t, s, map[string]models.ModelTier{"agy-auto": {Launcher: "agy", PermissionMode: "auto"}})
+			saveTiers(t, s, map[string]models.ModelTier{"agy-edits": {Launcher: "agy", PermissionMode: "acceptEdits"}}) // not auto: its card cannot confirm it
 			task := readonlyTestTask("")
-			task.Readonly, task.Tier = false, "agy-auto"
+			task.Readonly, task.Tier = false, "agy-edits"
 			ctx := context.Background()
 			if _, err := s.toolTaskPlan(ctx, "writable-chat", readonlyTaskArgs(t, task)); err != nil {
 				t.Fatal(err)
@@ -919,8 +919,8 @@ func TestReadonlyAgyKeepsCodexSandboxAndWritableRegression(t *testing.T) {
 			starts := append([]map[string]any(nil), f.starts...)
 			f.mu.Unlock()
 			if len(starts) != 1 || starts[0]["launcher"] != "agy" || starts[0]["host"] != proto.HostAgy ||
-				starts[0]["permission_mode"] != "auto" {
-				t.Fatalf("writable agy start = %v, want companion auto", starts)
+				starts[0]["permission_mode"] != "acceptEdits" {
+				t.Fatalf("writable agy start = %v, want companion acceptEdits", starts)
 			}
 			prompt, _ := starts[0]["prompt"].(string)
 			if strings.Contains(prompt, prompts.RenderReadonlyTaskConstraint("")) {

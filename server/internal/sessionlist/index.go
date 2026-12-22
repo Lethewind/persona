@@ -43,7 +43,7 @@ type Item struct {
 	Private bool
 	// HiddenByDirectory remains indexed for explicit inspection, but is excluded by default.
 	HiddenByDirectory bool
-	// Assistant marks a Persona conversation, excluded from the Agents list and active Agent aggregate.
+	// Assistant marks a Persona conversation, excluded from the Agents list and active Agent aggregate unless Fold.ListedInAgents is set.
 	Assistant bool
 	// Subagent marks a delegated subagent session. Under Options.Roots, subagents (including orphans whose parent is
 	// archived or not listed) are excluded from the main Agents list so they never leak as top-level rows.
@@ -86,6 +86,8 @@ type Fold struct {
 	LegacyBackgroundWaiting           bool
 	BackgroundUnread                  bool
 	BackgroundUnreadSet               bool
+	// ListedInAgents marks an eligible Lark-originated assistant conversation moved into the Agents sidebar list (#37843).
+	ListedInAgents bool
 	// UnreadDisplay contains the list-only representations for older clients
 	// when the selected Unread group differs from actual origin.
 	UnreadDisplay *UnreadDisplay
@@ -166,6 +168,8 @@ func (v *Item) matchesUnder(machine, session string) bool {
 }
 
 func (v *Item) backgroundUnread() bool { return v.Fold != nil && v.Fold.BackgroundUnread }
+
+func (v *Item) listedInAgents() bool { return v.Fold != nil && v.Fold.ListedInAgents }
 
 // todo is the open to-do v is on ("" for none).
 func (v *Item) todo() string {

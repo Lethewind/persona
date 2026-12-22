@@ -47,6 +47,8 @@ extension VoiceInfo {
     /// The extension sends anyway what its user-speech gate held back (a resend of a run refused `unprompted`), and its
     /// `start` takes `speech_gate` (#5904): the bar's Send Anyway and the setting Only Send What I Just Said.
     nonisolated static let speechGateFeature = "speech_gate"
+    /// `reply` frames carry an id and the app reports what it played of each reply (`playout`, #33179).
+    nonisolated static let playoutFeature = "playout"
 }
 
 /// The realtime voice saying a text (`POST …/speak`): mono PCM16, little-endian, at `rate`, in pieces as they come.

@@ -4,32 +4,19 @@ package nodeclient
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"golang.org/x/sys/windows"
 	"net"
 	"os"
 	"path/filepath"
 	"time"
+
+	"golang.org/x/sys/windows"
 )
 
 // The first sandbox command can create cap_sid after node startup. Give the
 // node's bounded ACL refresh time to admit this same socket and capability.
 func retryReadonlyToolDial(ctx context.Context, path string, req any, original error) (net.Conn, error) {
-	if !errors.Is(original, windows.WSAEACCES) && !os.IsPermission(original) || filepath.Base(path) != "node.sock" {
-		return nil, original
-	}
-	b, err := json.Marshal(req)
-	if err != nil {
-		return nil, original
-	}
-	var call struct{ Kind, Name string }
-	if json.Unmarshal(b, &call) != nil || call.Kind != "cli.call" {
-		return nil, original
-	}
-	switch call.Name {
-	case "report_to_supervisor", "task_spawn", "todo_decisions", "todo_decision_add":
-	default:
+	if !errors.Is(original, windows.WSAEACCES) && !os.IsPermission(original) || filepath.Base(path) != "node.sock" || !ReadonlyToolRetryableRequest(req) {
 		return nil, original
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)

@@ -9,6 +9,7 @@ import (
 	"io"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/memorycontrols/provenance"
 	"github.com/nwverse/persona/server/internal/assistantskills"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -54,6 +55,7 @@ func (c *Component) Tool(ctx context.Context, machine, self string, raw json.Raw
 	if err != nil {
 		return "", err
 	}
+	var previewName string
 	if in.Op == "install" || in.Op == "undo" {
 		// Read the node's exact receipt for the card. No archive bytes or skill
 		// instructions enter the permission card, and no model-supplied label is trusted.
@@ -68,6 +70,7 @@ func (c *Component) Tool(ctx context.Context, machine, self string, raw json.Raw
 		if preview.Status != want {
 			return "", errors.New("skill_import_changed: use status to inspect this receipt; nothing was changed")
 		}
+		previewName = preview.Name
 		shown, _ := json.Marshal(map[string]any{"name": preview.Name, "machine": preview.Machine, "files": preview.Files, "bytes": preview.Bytes})
 		summary := i18n.T(c.host.Lang(ctx), "assistant-skill_import."+in.Op, i18n.Args{"name": preview.Name, "machine": preview.Machine, "files": preview.Files})
 		ok, text, err := c.confirmSkillImport(ctx, machine, self, "skill_import", summary, shown, preview.ExpiresAt)
@@ -75,12 +78,28 @@ func (c *Component) Tool(ctx context.Context, machine, self string, raw json.Raw
 			return text, err
 		}
 	}
-	out, err := c.runSkillImport(ctx, target, in)
+	var out skillImportOutput
+	if previewName != "" {
+		pStore, _ := provenance.StoreOf(c.host.Store())
+		err = provenance.WithArtifactLock(pStore, skillArtifactID(target, previewName), func() error {
+			var runErr error
+			out, runErr = c.runSkillImport(ctx, target, in)
+			if runErr != nil {
+				return runErr
+			}
+			// Install and undo reach this line only after the owner approved the permission card above.
+			c.recordImportProvenance(ctx, target, self, assistantwire.ProvenanceSourceOwnerManual, "skill_import_tool", in, out, out.Name == previewName)
+			return nil
+		})
+	} else {
+		out, err = c.runSkillImport(ctx, target, in)
+		if err == nil {
+			c.recordImportProvenance(ctx, target, self, assistantwire.ProvenanceSourceOwnerManual, "skill_import_tool", in, out, false)
+		}
+	}
 	if err != nil {
 		return "", skillImportToolError(err, in.Op == "install" || in.Op == "undo")
 	}
-	// Install and undo reach this line only after the owner approved the permission card above.
-	c.recordImportProvenance(ctx, target.machine, self, assistantwire.ProvenanceSourceOwnerManual, "skill_import_tool", in, out)
 	b, err := json.Marshal(out)
 	return string(b), err
 }

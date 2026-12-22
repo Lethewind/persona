@@ -57,6 +57,15 @@ func ScreenShowsQueued(lines []string, text string, beforeCount int) bool {
 	return beforeCount >= 0 && len(lines) > beforeCount
 }
 
+// CombineItems extracts each tracked item's text and merges it with screen previews.
+func CombineItems[T any](items []T, screenQueued []string, textOf func(T) string) []string {
+	texts := make([]string, len(items))
+	for i, item := range items {
+		texts[i] = textOf(item)
+	}
+	return CombineQueued(texts, screenQueued)
+}
+
 // CombineQueued merges tracked full prompts with screen previews, dropping
 // screen previews already represented by a tracked prompt.
 func CombineQueued(tracked []string, screenQueued []string) []string {

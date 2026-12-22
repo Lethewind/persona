@@ -556,3 +556,57 @@ func TestV14ExprStringOutputBoundsAndPercentOverflow(t *testing.T) {
 		}
 	})
 }
+
+func TestV14ExprNumericTruthinessNormalizationAndArrayIndex(t *testing.T) {
+	model := map[string]any{
+		"int_nonzero":     5,
+		"int_zero":        0,
+		"int64_nonzero":   int64(7),
+		"int64_zero":      int64(0),
+		"num_nonzero":     json.Number("3"),
+		"num_zero":        json.Number("0"),
+		"num_overflow":    json.Number("1e999"),
+		"nums":            []any{json.Number("5"), json.Number("0"), json.Number("1e999")},
+		"arr":             []any{"a", "b", "c"},
+		"idx_int":         1,
+		"idx_int64":       int64(2),
+		"idx_num":         json.Number("1"),
+		"lookup_overflow": map[string]any{"big": json.Number("1e999")},
+	}
+	tests := []struct {
+		name string
+		expr string
+		want any
+	}{
+		{"if_int_nonzero", `{"$expr":["if",["get","int_nonzero"],"yes","no"]}`, "yes"},
+		{"if_int_zero", `{"$expr":["if",["get","int_zero"],"yes","no"]}`, "no"},
+		{"if_int64_nonzero", `{"$expr":["if",["get","int64_nonzero"],"yes","no"]}`, "yes"},
+		{"if_int64_zero", `{"$expr":["if",["get","int64_zero"],"yes","no"]}`, "no"},
+		{"if_index_json_number_nonzero", `{"$expr":["if",["index",["get","nums"],0],"yes","no"]}`, "yes"},
+		{"if_index_json_number_zero", `{"$expr":["if",["index",["get","nums"],1],"yes","no"]}`, "no"},
+		{"and_int_nonzero", `{"$expr":["and",["get","int_nonzero"],["get","int64_nonzero"]]}`, true},
+		{"or_int_nonzero", `{"$expr":["or",["get","int_zero"],["get","int_nonzero"]]}`, true},
+		{"not_int_nonzero", `{"$expr":["not",["get","int_nonzero"]]}`, false},
+		{"not_int_zero", `{"$expr":["not",["get","int_zero"]]}`, true},
+		{"map_if_item_json_number", `{"$expr":["map",["get","nums"],["if",["get","$item"],"truthy","falsy"]]}`, []any{"truthy", "falsy", "falsy"}},
+		{"map_item_normalizes_json_number", `{"$expr":["map",["get","nums"],["get","$item"]]}`, []any{5.0, 0.0, nil}},
+		{"index_normalizes_json_number", `{"$expr":["index",["get","nums"],0]}`, 5.0},
+		{"index_overflow_json_number_is_nil", `{"$expr":["index",["get","nums"],2]}`, nil},
+		{"get_overflow_json_number_is_nil", `{"$expr":["get","num_overflow"]}`, nil},
+		{"lookup_overflow_json_number_is_nil", `{"$expr":["lookup","big",["get","lookup_overflow"]]}`, nil},
+		{"get_array_by_int_index", `{"$expr":["get","arr",["get","idx_int"]]}`, "b"},
+		{"get_array_by_int64_index", `{"$expr":["get","arr",["get","idx_int64"]]}`, "c"},
+		{"get_array_by_json_number_index", `{"$expr":["get","arr",["get","idx_num"]]}`, "b"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := EvalExpr(json.RawMessage(tc.expr), model)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("got %#v (%T), want %#v (%T)", got, got, tc.want, tc.want)
+			}
+		})
+	}
+}

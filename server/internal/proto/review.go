@@ -26,6 +26,11 @@ const (
 	CodeNoCheckpoint    = "no_checkpoint"     // turn: the session has no completed checkpoint yet
 )
 
+// CodeCheckpointsUnreadable is checkpoint.list's and checkpoint.restore's refusal when Git could not read a session's
+// turn checkpoints; its message says why (#36558). A folder outside Git is CodeNotGit and one that is not there, or that
+// the node does not know for the session, CodeNoFolder: both mean the session has no checkpoint.
+const CodeCheckpointsUnreadable = "checkpoints_unreadable"
+
 type GitReviewRequest struct {
 	Cwd   string `json:"cwd"`
 	Scope string `json:"scope"`

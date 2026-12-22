@@ -1,3 +1,5 @@
+//go:build !node_shard || node_codex
+
 package node
 
 import (
@@ -12,41 +14,6 @@ import (
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-// writeRollout writes a made-up Codex rollout that started on day (its directory) in cwd, last written at written.
-func writeRollout(t testing.TB, home, id, cwd string, day, written time.Time, events ...string) {
-	t.Helper()
-	dir := filepath.Join(home, ".codex", "sessions", day.Format("2006"), day.Format("01"), day.Format("02"))
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	lines := []string{`{"timestamp":"2026-01-01T00:00:00Z","type":"session_meta","payload":{"id":"` + id + `","cwd":"` + cwd + `"}}`}
-	lines = append(lines, events...)
-	p := filepath.Join(dir, "rollout-"+day.Format("2006-01-02T15-04-05")+"-"+id+".jsonl")
-	if err := os.WriteFile(p, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chtimes(p, written, written); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func event(typ string) string {
-	return `{"timestamp":"2026-01-01T00:00:01Z","type":"event_msg","payload":{"type":"` + typ + `"}}`
-}
-
-// The made-up turn a pane is in the middle of: the last turn completed, the user wrote again, Codex ran a command and
-// is compacting its context (it has written the compaction, not yet anything after it).
-var turnAfterTurn = []string{
-	event("task_started"),
-	`{"timestamp":"2026-01-01T00:00:01Z","type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","id":"u1","content":[{"type":"text","text":"第一轮"}]}}}`,
-	event("task_complete"),
-	event("task_started"),
-	`{"timestamp":"2026-01-01T00:00:02Z","type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","id":"u2","content":[{"type":"text","text":"再看一下主分支"}]}}}`,
-	`{"timestamp":"2026-01-01T00:00:03Z","type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","id":"c1","command":["git","status"],"aggregated_output":"clean","exit_code":0}}}`,
-	`{"timestamp":"2026-01-01T00:00:04Z","type":"compacted","payload":{"message":""}}`,
-	`{"timestamp":"2026-01-01T00:00:04Z","type":"event_msg","payload":{"type":"item_completed","item":{"type":"ContextCompaction","id":"cc1"}}}`,
-}
 
 // 2026-10-31: five Codex panes in one repository, herdr naming none of their sessions. Node gave each the newest
 // rollout in the directory not yet taken: four showed another pane's thread, and the one at work — a thread started

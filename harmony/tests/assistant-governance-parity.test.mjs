@@ -296,6 +296,105 @@ test('AssistantSearch merges remote hits over local matches, clips UTF-16 snippe
   debouncer.cancel();
 });
 
+test('AssistantSearch prevents cross-machine hit misattribution and clears cached answers across hub switch or error', async (t) => {
+  // 1. Same session_id across different machines must never attach Machine B's snippet to Machine A
+  const known = [
+    { id: 'main', session_id: 'main', machine_id: 'mach-A', title: 'Main A', updated_at: '2026-12-20T10:00:00Z' },
+    { id: 'legacy-1', session_id: 'legacy-1', machine_id: '', title: 'Legacy Local', updated_at: '2026-12-20T09:00:00Z' }
+  ];
+  const crossMachineAnswer = parseAssistantSearchAnswer({
+    results: [
+      {
+        session_id: 'main',
+        machine_id: 'mach-B',
+        title: 'Main B',
+        hits: [{ item_id: 'secret-B', seq: 5, role: 'agent', snippet: 'Secret from machine B', ranges: [[0, 6]] }]
+      },
+      {
+        session_id: 'legacy-1',
+        machine_id: 'mach-A',
+        title: 'Legacy Local',
+        hits: [{ item_id: 'legacy-hit', seq: 2, role: 'user', snippet: 'Legacy match', ranges: [[0, 6]] }]
+      }
+    ]
+  });
+  const merged = mergeAssistantSearchRows([], crossMachineAnswer, known);
+  assert.equal(merged.length, 1);
+  assert.equal(merged[0].session.id, 'legacy-1');
+  assert.equal(merged.some((row) => row.session.machine_id === 'mach-A'), false);
+
+  // 2. AssistantSearchDebouncer isolates answers per hubKey, clears cache on error, and catches sync fetcher throws
+  const debouncer = new AssistantSearchDebouncer(0);
+  t.after(() => debouncer.cancel());
+
+  let doneHubA;
+  const hubADone = new Promise((resolve) => { doneHubA = resolve; });
+  debouncer.schedule({
+    query: 'deploy',
+    scope: 'chats',
+    connected: true,
+    supportsRemote: true,
+    hubKey: 'hub-A|m',
+    fetcher: async () => ({
+      results: [{ session_id: 's-A', machine_id: 'm1', title: 'Hub A Private', archived: false, title_match: false, hits: [] }],
+      partial: false
+    }),
+    onResult: () => { doneHubA(); }
+  });
+  await hubADone;
+  assert.equal(debouncer.answerFor('deploy', 'hub-A|m')?.results[0].session_id, 's-A');
+  assert.equal(debouncer.answerFor('deploy', 'hub-B|m'), undefined);
+
+  // Switching to hub-B must immediately clear hub-A's cached answer while hub-B is pending
+  let releaseHubB;
+  const hubBPending = new Promise((resolve) => { releaseHubB = resolve; });
+  debouncer.schedule({
+    query: 'deploy',
+    scope: 'chats',
+    connected: true,
+    supportsRemote: true,
+    hubKey: 'hub-B|m',
+    fetcher: () => hubBPending,
+    onResult: () => {}
+  });
+  assert.equal(debouncer.answerFor('deploy'), undefined);
+  releaseHubB({ results: [], partial: false });
+
+  // Populate hub-B answer, then trigger a 500 error: stale answer must be cleared
+  let doneHubB;
+  const hubBDone = new Promise((resolve) => { doneHubB = resolve; });
+  debouncer.schedule({
+    query: 'deploy',
+    scope: 'chats',
+    connected: true,
+    supportsRemote: true,
+    hubKey: 'hub-B|m',
+    fetcher: async () => ({
+      results: [{ session_id: 's-B', machine_id: 'm2', title: 'Hub B', archived: false, title_match: false, hits: [] }],
+      partial: false
+    }),
+    onResult: () => { doneHubB(); }
+  });
+  await hubBDone;
+  assert.equal(debouncer.answerFor('deploy')?.results[0].session_id, 's-B');
+
+  let errOutcome;
+  const errDone = new Promise((resolve) => { errOutcome = resolve; });
+  debouncer.schedule({
+    query: 'deploy',
+    scope: 'chats',
+    connected: true,
+    supportsRemote: true,
+    hubKey: 'hub-B|m',
+    fetcher: () => { throw new Error('sync_boom'); },
+    onResult: (q, ans, failed) => { errOutcome({ q, ans, failed }); }
+  });
+  const settled = await errDone;
+  assert.equal(settled.failed, true);
+  assert.equal(settled.ans, undefined);
+  assert.equal(debouncer.answerFor('deploy'), undefined);
+});
+
 test('AutoConversations partitions Mine, Automatic, and per-source groups newest-first', () => {
   assert.deepEqual([...AUTO_CONVERSATION_SOURCES], ['inbox', 'task', 'lark_agent', 'spawned', 'extension', 'other']);
   assert.equal(sourceOfAutoConversation({ id: 'u1', origin: '' }), undefined);
@@ -410,9 +509,10 @@ test('QuickCommandPalette, UI components, and trilingual resources wire all Wave
   assert.match(rowContent, /if \(this\.renaming\) return tr\('agent_renaming'\);/);
 
   const indexSrc = readEts('pages/Index.ets');
-  assert.match(indexSrc, /action:open_standing_auth/);
-  assert.match(indexSrc, /action:open_full_search/);
-  assert.match(indexSrc, /action:open_all_chats/);
+  const commands = readEts('models/ShellNavigationCommands.ets');
+  assert.match(commands, /'action:open_standing_auth': host\.openStandingAuth\(\)/);
+  assert.match(commands, /'action:open_full_search': host\.openFullSearch\(\)/);
+  assert.match(commands, /'action:open_all_chats': host\.openAllChats\(\)/);
   assert.match(indexSrc, /chat\.actions\.autoname/);
 
   const requiredKeys = [

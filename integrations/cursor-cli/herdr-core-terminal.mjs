@@ -83,10 +83,13 @@ export function cursorHerdrCoreTerminal(socketPath) {
     }
   }
 
-  async function get(address, signal) {
+  async function get(address, signal, { allowGone = false } = {}) {
     try {
       return await call('terminal.get', { terminal: address }, undefined, signal)
-    } catch {
+    } catch (error) {
+      if (allowGone && (error?.data?.kind === 'not_found' || error?.data?.kind === 'finished')) {
+        return null
+      }
       throw refused('Persona could not recheck the Cursor terminal', 'cursor_terminal_unavailable')
     }
   }
@@ -152,14 +155,26 @@ export function cursorHerdrCoreTerminal(socketPath) {
         const [nativeId] = label.split(':', 1)
         const id = cursorSessionId(nativeId)
         if (!id) continue
-        bySession.set(id, bySession.has(id) ? null : { terminal, nativeId })
+        let list = bySession.get(id)
+        if (!list) {
+          list = []
+          bySession.set(id, list)
+        }
+        list.push({ terminal, nativeId })
       }
       let cancellation
-      const checked = await Promise.allSettled([...bySession.entries()].filter(([, value]) => value)
-        .map(async ([id, { terminal, nativeId }]) => {
-          const current = await get(terminal.address)
-          if (current?.address !== terminal.address || current.created_ms !== terminal.created_ms ||
-              !boundTo(current, nativeId)) return null
+      const checked = await Promise.allSettled([...bySession.entries()]
+        .map(async ([id, candidates]) => {
+          const verified = []
+          for (const { terminal, nativeId } of candidates) {
+            const current = await get(terminal.address, undefined, { allowGone: true })
+            if (current?.address === terminal.address && current.created_ms === terminal.created_ms &&
+                boundTo(current, nativeId)) {
+              verified.push({ current, nativeId })
+            }
+          }
+          if (verified.length !== 1) return null
+          const { current, nativeId } = verified[0]
           if (reportsIdle(current)) return [id, 'native']
           if (!usesTitle(current) || !(await (cancellation ??= canCancelSend()))) return null
           const target = { address: current.address, nativeId, createdMs: current.created_ms, pid: current.foreground.pid }
@@ -174,16 +189,21 @@ export function cursorHerdrCoreTerminal(socketPath) {
         const label = terminal.labels?.[cursorCoreLabel]
         return typeof label === 'string' && label.startsWith(`${nativeId}:`)
       })
-      if (matches.length > 1) {
+      if (!matches.length) return undefined
+      const checked = await Promise.all(matches.map(async ({ address, created_ms: createdMs }) => {
+        const current = await get(address, undefined, { allowGone: true })
+        return current?.address === address && current.created_ms === createdMs && boundTo(current, nativeId)
+          ? { address, nativeId, createdMs, pid: current.foreground.pid }
+          : null
+      }))
+      const bound = checked.filter(Boolean)
+      if (bound.length > 1) {
         throw refused('More than one Herdr Core terminal reports this Cursor session', 'cursor_terminal_ambiguous')
       }
-      if (!matches.length) return undefined
-      const { address, created_ms: createdMs } = matches[0]
-      const current = await get(address)
-      if (current?.address !== address || current.created_ms !== createdMs || !boundTo(current, nativeId)) {
+      if (!bound.length) {
         throw refused('This terminal has changed Cursor sessions', 'cursor_terminal_changed')
       }
-      return { address, nativeId, createdMs, pid: current.foreground.pid }
+      return bound[0]
     },
 
     async send(target, text, submitted) {

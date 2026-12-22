@@ -1,8 +1,8 @@
-// The header of an opened outermost work summary is stuck at the top of the chat while a 1 px mark at the summary's top
-// is above the chat's view (#32808): one IntersectionObserver per scroller says so, with no layout read or React state
-// on scroll. Stuck, the header spans its row with Collapse at its end and an edge under it (work-head.css), and a long
-// code block inside the summary keeps its own sticky title bar under it (`--sticky-top`, #25165). Loaded with the first
-// summary opened, its rules with it.
+// The header of a pinned outermost work summary (opened, or closing while its pin lasts) is stuck at the top of the chat
+// while a 1 px mark at the summary's top is above the chat's view (#32808): one IntersectionObserver per scroller says
+// so, with no layout read or React state on scroll. Stuck, the header spans its row with Collapse at its end and an
+// edge under it (work-head.css), and a long code block inside the summary keeps its own sticky title bar under it
+// (`--sticky-top`, #25165). Loaded with the first summary opened, its rules with it.
 import "./work-head.css";
 import { EDGE, headOf } from "./work-head";
 

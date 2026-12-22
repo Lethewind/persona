@@ -181,6 +181,9 @@ func (h *Hub) relayLinkConn(w http.ResponseWriter, r *http.Request, a devicewire
 	// that manager a little, within what Persona Link gives a handshake. A connected non-carrier manager takes it as
 	// before; the carrier keeps its existing wait for its first report.
 	owner := h.machineOwner(a.MachineID)
+	if !h.waitHandoverHoldHTTP(w, r, owner) {
+		return
+	}
 	if (owner == h.devicesOwner() || h.busConnOf(owner) == nil) && !h.awaitManagerFor(r.Context(), owner, linkManagerWait) {
 		writeErrCode(w, http.StatusServiceUnavailable, "assistant_offline", errAssistantOffline)
 		return

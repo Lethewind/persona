@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp/roundbind"
 	"github.com/nwverse/persona/server/internal/botcard"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/larkhost"
@@ -17,14 +18,15 @@ import (
 // card when the bot can. The ask is a fact of the hub, not of the card: with no card due it is kept all the same (NoCard),
 // and the briefing, the board and the snapshot list it. A card that did not go out (the bot's status unreadable, the send
 // failed) is kept as an ask without one yet, listed the same, and retryAcceptance posts it.
-func (s *Service) askAcceptance(t Todo, machine, session, reply string) {
-	s.askAcceptanceRound(t, machine, session, reply, false)
+func (s *Service) askAcceptance(ctx context.Context, t Todo, machine, session, reply string) {
+	s.askAcceptanceRound(ctx, t, machine, session, reply, false)
 }
 
 // askAcceptanceRound is askAcceptance; again: the owner is to look after all (task_review user_check), so an ask of this
-// round already passed (by the assistant or the supervisor) gives way to a new one, its cards dead from then on.
-func (s *Service) askAcceptanceRound(t Todo, machine, session, reply string, again bool) {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+// round already passed (by the assistant or the supervisor) gives way to a new one, its cards dead from then on. It
+// outlasts its caller, never the stop: the model is not asked, nor the ask kept, once stopped for good (stopTasks).
+func (s *Service) askAcceptanceRound(ctx context.Context, t Todo, machine, session, reply string, again bool) {
+	ctx, cancel := s.tasks.turns.judging.Detach(ctx, 2*time.Minute)
 	defer cancel()
 	b := &s.accept
 	b.mu.Lock()
@@ -151,15 +153,15 @@ func (s *Service) postAsk(ctx context.Context, t Todo, a acceptAsk) bool {
 	}
 	var st FeishuStatus
 	var stErr error
-	if !a.ForBriefing {
+	if !a.ForBriefing && !a.NoCard {
 		st, stErr = s.chat().Status(ctx)
 	}
 	switch {
 	case a.ForBriefing:
 		a.NoCard = true // a decision that can wait: the briefing lists it, or its card goes out once it is pushed (decision_wait.go)
-	case s.quietHoldsAsk(ctx, &a):
-		a.NoCard = true // low-distraction mode: a conclusion or a "Please verify" is the briefing's and the board's, not a card's
-		s.logf("task %s: %s: low-distraction mode, kept for the briefing and the board without a card", t.ID, askKind(&a))
+	case a.NoCard || s.quietHoldsAsk(ctx, &a):
+		a.NoCard = true // keep the ask on the board without a chat card or a later chat retry
+		s.logf("task %s: %s kept without a chat card", t.ID, askKind(&a))
 	case stErr != nil:
 		s.logf("task %s: acceptance: %v (its card is tried again later)", t.ID, stErr)
 	case st.Ready && st.Features.Reports:
@@ -181,7 +183,7 @@ func (s *Service) postAsk(ctx context.Context, t Todo, a acceptAsk) bool {
 	posted := a.MessageID != "" // read before a is shared: a retry may set its card once the book has it
 	// The ask is kept whether or not the caller still waits: a tool call given up on while the bot's status was read
 	// must not leave it in memory only, gone with the next restart (#3804).
-	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	sctx, cancel := s.tasks.turns.judging.Detach(ctx, 30*time.Second)
 	defer cancel()
 	b.mu.Lock()
 	if c := b.asks[t.ID]; c != nil && c.AskedAt.IsZero() {
@@ -226,25 +228,22 @@ func (s *Service) acceptLines(ctx context.Context, t Todo, machine, session, rep
 		add(sessionLink(web, machine, session, false))
 	}
 	a := acceptAsk{Changed: clip(oneLine(t.Title), 40), Link: todoLink(web, t.ID), How: i18n.T(l, "assistant-reports.accept_how_default")}
-	var out struct {
-		Changed string `json:"changed"`
-		Link    string `json:"link"`
-		How     string `json:"how"`
-	}
-	input := prompts.RenderAcceptanceInput(prompts.Acceptance{Title: t.Title, Prompt: clipMiddle(strings.TrimSpace(t.Notes), 800),
+	mctx, unfence, _ := roundbind.BindSend(ctx)
+	changed, link, how, err := s.models().JudgeAcceptance(mctx, prompts.Acceptance{Title: t.Title, Prompt: clipMiddle(strings.TrimSpace(t.Notes), 800),
 		Reply: clipMiddle(reply, 2000), Links: links})
-	if err := s.models().PurposeModel("inbox.judge").JSON(ctx, prompts.RenderAcceptance(), input, &out); err != nil {
+	unfence()
+	if err != nil {
 		s.logf("task %s: acceptance lines: %v (plain ones)", t.ID, err)
 		return a
 	}
-	if c := clip(oneLine(out.Changed), 60); c != "" {
-		a.Changed = c
+	if changed != "" {
+		a.Changed = changed
 	}
-	if slices.Contains(links, strings.TrimSpace(out.Link)) {
-		a.Link = strings.TrimSpace(out.Link) // only one it was given: never a link it made up
+	if link != "" {
+		a.Link = link
 	}
-	if h := clip(oneLine(out.How), 120); h != "" {
-		a.How = h
+	if how != "" {
+		a.How = how
 	}
 	return a
 }

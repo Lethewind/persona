@@ -78,6 +78,13 @@ data class InboxItemUiRoute(val itemId: String, val extensionId: String, val uiI
 /** The to-do list with "New to-do" open: the launcher's "New to-do" shortcut ([NewTodoLink], iOS AddTodoIntent). */
 @Serializable @SerialName("persona.core.navigation.NewTodoRoute") data object NewTodoRoute : NavKey
 @Serializable @SerialName("persona.core.navigation.TodoDetailRoute") data class TodoDetailRoute(val todoId: String) : NavKey
+/** A task-private Markdown/text report attachment (`/report/<todo>/<report>`). */
+@Serializable @SerialName("persona.core.navigation.TaskReportRoute") data class TaskReportRoute(
+    val todoId: String,
+    val reportId: String,
+    /** The explicit owner from the link; null lets the hub infer the owner from the task. */
+    val manager: String? = null,
+) : NavKey
 /** Tasks Kernel Core Tasks list (`/tasks`, #27128). */
 @Serializable @SerialName("persona.core.navigation.CoreTasksRoute") data object CoreTasksRoute : NavKey
 /** Tasks Kernel Core Task detail addressed by `(manager, taskId)`. */

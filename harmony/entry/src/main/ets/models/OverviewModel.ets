@@ -252,6 +252,7 @@ export class OverviewModel {
     if (!force && this.loading) return;
 
     const rev = ++this.loadRevision;
+    const meetingRevision = nativeLiveView.reserveMeetingRevision();
     this.loading = true;
     const stillCurrent = (): boolean => this.loadRevision === rev && client.owns(generation, scope);
     const requestWidgetScope = typeof client.currentWidgetOwnerScope === 'function'
@@ -416,7 +417,10 @@ export class OverviewModel {
 
     const todosTask = (async (): Promise<void> => {
       try {
-        const raw = await client.repo().call('/api/v1/todos', 'GET');
+        // H1 domain cutover: the Overview reads the canonical Core task list; the repository's
+        // strict pre-handler fallback answers the wide /todos ledger once on an N-1 Hub. The
+        // parser accepts {tasks}/{todos}/{items} and the Core phase vocabulary.
+        const raw = await client.repo().call('/api/v1/tasks', 'GET');
         if (stillCurrent()) {
           liveTodos = parseOverviewTodosList(raw);
           todosOk = true;
@@ -565,7 +569,8 @@ export class OverviewModel {
         projectedMeetings,
         Date.now(),
         client.profile.id,
-        client.profile.manager
+        client.profile.manager,
+        meetingRevision
       ).catch(() => {});
       if (typeof client.updateWidgetMeetings === 'function') {
         client.updateWidgetMeetings(projectedMeetings, requestWidgetScope, requestWidgetEpoch);

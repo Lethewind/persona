@@ -293,6 +293,7 @@
     <string name="inbox_handling_failed">AIが処理しきれませんでした。確認してください</string>
     <string name="inbox_handling_failed_reason">AIが処理しきれませんでした：%1$s</string>
     <string name="inbox_suggestion_reply">返信の提案</string>
+    <string name="inbox_suggestion_reply_publisher">提案元：%1$s</string>
     <string name="inbox_suggestion_agent">エージェントへの依頼案</string>
     <string name="inbox_suggestion_conclusion">結論</string>
     <string name="inbox_suggestion_handback">提案</string>

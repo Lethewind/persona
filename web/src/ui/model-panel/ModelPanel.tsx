@@ -28,6 +28,7 @@ import {
   type PanelScope,
   type PanelSection,
   type PanelState,
+  waitingLevel,
 } from "../../lib/model-panel";
 import { launcherSections, launcherSearch, quickPicks } from "../../lib/launcher-column";
 import { modelFirstView, type ModelFirstRecommendation } from "../../lib/model-first";
@@ -599,7 +600,7 @@ export function ModelPanel({ anchor, onClose, providers, state, scope, onPick, o
     else if (h) glideTo(h);
     else if (fly?.el.isConnected) glideTo(fly.el);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- follows the rows, layout shifts, and the flyout
-  }, [sections, modelFirst, view, side, fly, follow?.active, follow?.detail, follow?.warning, state.busy, state.note, routeNote, geo]);
+  }, [sections, modelFirst, view, side, fly, follow?.active, follow?.detail, follow?.warning, state.busy, state.note, state.hint, routeNote, geo]);
 
   // ── what a row does ──
   // a pick of a row, a preset, an engine in a flyout or the follow row: everything waits for it; once applied, the setup
@@ -1061,6 +1062,11 @@ export function ModelPanel({ anchor, onClose, providers, state, scope, onPick, o
       text: state.busy,
       tone: "text-ink-3",
     },
+    state.hint && {
+      icon: "info" as const,
+      text: state.hint,
+      tone: "text-ink-3",
+    },
     state.note && {
       icon: "warning" as const,
       text: state.note,
@@ -1180,7 +1186,7 @@ export function ModelPanel({ anchor, onClose, providers, state, scope, onPick, o
                 <div ref={glide} aria-hidden className="pointer-events-none absolute top-0 left-0 z-0 rounded-control bg-hover-2 opacity-0 transition-[transform,height,opacity] duration-(--model-panel-glide) ease-out" />
                 {follow && <FollowRow follow={follow} frozen={picking} onPick={() => void apply(follow.onFollow, null)} />}
                 {notes.map((n) => (
-                  <div key={n.icon} role="note" className={cx("flex w-0 min-w-full items-start gap-1.5 px-2.5 pt-1.5 pb-1 text-[11px] leading-[1.5]", n.tone)}>
+                  <div key={n.icon + n.text} role="note" className={cx("flex w-0 min-w-full items-start gap-1.5 px-2.5 pt-1.5 pb-1 text-[11px] leading-[1.5]", n.tone)}>
                     <Icon name={n.icon} size={12} className="mt-[2.5px] shrink-0" />
                     <span className="min-w-0 break-words">{n.text}</span>
                   </div>
@@ -1316,7 +1322,7 @@ export function ModelPanel({ anchor, onClose, providers, state, scope, onPick, o
                 )}
               </div>
             </div>
-            {columns && <LevelColumn row={effortRow} showPrice={showPrice} disabled={levelOff(effortRow)} onLevel={(effort) => effortRow && void chooseLevel(effortRow, effort)} />}
+            {columns && <LevelColumn row={effortRow} showPrice={showPrice} waiting={waitingLevel(effortRow, state)} disabled={levelOff(effortRow)} onLevel={(effort) => effortRow && void chooseLevel(effortRow, effort)} />}
           </div>
           <div className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1.5 border-t border-line px-3.5 py-[9px]">
             {columns && levelRow?.model.speeds && levelRow.kind !== "preset" && (

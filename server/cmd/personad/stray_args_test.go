@@ -44,6 +44,16 @@ func TestStrayArgsRefused(t *testing.T) {
 		{[]string{"hub", "bogus"}, "unknown hub command \"bogus\"\nusage:\n" + named(hubcli.Usage)},
 		{[]string{"relay", "a", "b"}, "usage: personad relay [config]"},
 		{[]string{"upgrade", "check", "unexpected"}, "usage: personad upgrade check"},
+		{[]string{"pool"}, named("usage:\n" + hubcli.PoolUsage)},
+		{[]string{"pool", "bogus"}, "unknown pool command \"bogus\"\n" + named("usage:\n"+hubcli.PoolUsage)},
+		{[]string{"pool", "help", "extra"}, named("usage:\n" + hubcli.PoolUsage)},
+		{[]string{"pool", "list", "extra"}, named("usage:\n" + hubcli.PoolUsage)},
+		{[]string{"pool", "show"}, named("usage:\n" + hubcli.PoolUsage)},
+		{[]string{"pool", "show", "a", "b"}, named("usage:\n" + hubcli.PoolUsage)},
+		{[]string{"pool", "list", "--kind", "bogus"}, "invalid --kind: expected node, api or all"},
+		{[]string{"pool", "save", "p"}, "pool save needs --file <path|->"},
+		{[]string{"pool", "delete", "p", "--revision", "x"}, "invalid --revision: expected a non-negative number"},
+		{[]string{"pool", "show", "p", "--hub", "https://hub.example"}, "supply --hub and --token-file together"},
 	} {
 		// A regression would start a server: the deadline keeps it from hanging the test.
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)

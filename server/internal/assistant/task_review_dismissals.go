@@ -107,7 +107,7 @@ func (s *Service) prepareDismissalForAnswer(ctx context.Context, t Todo) (func()
 		return nil, errAcceptStore
 	}
 	// Fail before sending if storage is unavailable, leaving the durable dismissal intact throughout the send.
-	if err := st.PutSetting(ctx, taskReviewDismissalsKey, b.byTodo); err != nil {
+	if err := s.tasks.turns.judging.Gated(st).PutSetting(ctx, taskReviewDismissalsKey, b.byTodo); err != nil {
 		return nil, errAcceptStore
 	}
 	return func() {
@@ -119,9 +119,9 @@ func (s *Service) prepareDismissalForAnswer(ctx context.Context, t Todo) (func()
 		next := d
 		next.Undone = true
 		b.byTodo[t.ID] = next
-		if err := st.PutSetting(context.WithoutCancel(ctx), taskReviewDismissalsKey, b.byTodo); err != nil {
+		if err := s.tasks.turns.judging.DetachPut(ctx, 5*time.Second, st, taskReviewDismissalsKey, b.byTodo); err != nil {
 			b.byTodo[t.ID] = d
-			s.logf("task %s: answer delivered, dismissal retained: %v", t.ID, err)
+			s.tasks.turns.judging.LogErr(err, s.logf, "task %s: answer delivered, dismissal retained: %v", t.ID)
 		}
 	}, nil
 }
@@ -217,7 +217,7 @@ func (s *Service) changeDecisionDismissalLocked(ctx context.Context, id string, 
 		next = taskReviewDismissal{decisionReview: decisionReview{ReviewAt: r.ReviewAt, DismissalID: "dismiss_" + randomHex(16)}}
 	}
 	b.byTodo[id] = next
-	if err := st.PutSetting(ctx, taskReviewDismissalsKey, b.byTodo); err != nil {
+	if err := s.tasks.turns.judging.Gated(st).PutSetting(ctx, taskReviewDismissalsKey, b.byTodo); err != nil {
 		if exists {
 			b.byTodo[id] = old
 		} else {

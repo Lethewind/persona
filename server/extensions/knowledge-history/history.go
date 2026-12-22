@@ -81,6 +81,7 @@ type historyDriver struct {
 	lastStepLocal bool
 	pageOverride  int      // refreshed at the gate, separate from the anchor limit
 	runLast       []string // kb.history run_last, refreshed at the gate: chats read only when no other is ready
+	deferChats    []string // kb.history defer_chats, refreshed at the gate: chats held in history-only deferred state
 	// localAnchorSeedDisabled disables fast local anchor seeding for the remainder of the current runSource execution
 	// after a connector returns fill != "local" or refuses local paging (without persisting LocalSeed.Done).
 	localAnchorSeedDisabled bool

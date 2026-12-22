@@ -62,7 +62,8 @@ type busyModelsHost struct {
 	taskID string
 }
 
-func (h *busyModelsHost) Store() platform.Store { return h.store }
+func (h *busyModelsHost) Store() platform.Store                   { return h.store }
+func (h *busyModelsHost) PhysicalDeviceLayer() models.DeviceLayer { return nil }
 func (h *busyModelsHost) Lang(context.Context) i18n.Lang {
 	return i18n.En
 }

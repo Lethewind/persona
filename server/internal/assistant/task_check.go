@@ -86,6 +86,13 @@ func collectReplyClaims(replies []taskDoneReply) (current, previous []string) {
 	return current, previous
 }
 
+func todoDeliveryVerification(t Todo) *assistantwire.DeliveryVerification {
+	if t.Check == nil {
+		return nil
+	}
+	return t.Check.DeliveryVerification
+}
+
 // ensureDeliveryEvidence returns t's cached evidence for binding, or computes and keeps a fresh report for the current round.
 func ensureDeliveryEvidence(ctx context.Context, s *Service, t Todo, binding, extraCurrent, primary string) *assistantwire.DeliveryVerification {
 	if s != nil && t.ID != "" {
@@ -93,7 +100,7 @@ func ensureDeliveryEvidence(ctx context.Context, s *Service, t Todo, binding, ex
 			t = cur
 		}
 	}
-	if t.Check != nil && deliveryverify.Fresh(t.Check.DeliveryVerification, binding) {
+	if t.Check != nil && deliveryverify.FreshForAuth(t.Check.DeliveryVerification, binding, func() bool { return s != nil && s.githubAuthReady(ctx) }) {
 		return t.Check.DeliveryVerification
 	}
 	replies, _, _ := s.taskReplies(ctx, t)
@@ -128,7 +135,7 @@ func reviewDeliveryEvidence(ctx context.Context, s *Service, t Todo, keep bool) 
 		existing = t.Check.DeliveryVerification
 	}
 	extra, reportBind := doneReportOf(t.Supervision, time.Time{})
-	cached, binding := deliveryverify.SelectReviewBinding(existing, reviewKey(t.Supervision), reportBind, t.Supervision.State == reviewPending)
+	cached, binding := deliveryverify.SelectReviewBindingForAuth(existing, reviewKey(t.Supervision), reportBind, t.Supervision.State == reviewPending, func() bool { return s != nil && s.githubAuthReady(ctx) })
 	if cached != nil || !keep {
 		return cached
 	}
@@ -213,10 +220,8 @@ func updateTaskCheck(ctx context.Context, s *Service, id string, fn func(*TodoCh
 	} else {
 		b.stages[id] = cur
 	}
-	if st := s.store(); st != nil {
-		if err := st.PutSetting(ctx, reportStagesKey, b.stages); err != nil {
-			s.logf("task %s: check: %v", id, err)
-		}
+	if err := s.putStages(ctx, b.stages); err != nil {
+		s.logf("task %s: check: %v", id, err)
 	}
 	b.mu.Unlock()
 	s.todos.mu.Lock()

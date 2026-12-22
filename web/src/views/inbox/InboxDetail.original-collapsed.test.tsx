@@ -280,7 +280,7 @@ describe("the original-source controls show their literal English labels", { tim
     expect(host.querySelector("[data-event-body]")).not.toBeNull();
   });
 
-  it("uses the same literal labels for an embedded mail original", async () => {
+  it("expands an embedded mail original inline by default and toggles between Hide original and View original", async () => {
     await draw(chatItem({
       id: "mail:a1:1",
       source: "mail",
@@ -290,6 +290,12 @@ describe("the original-source controls show their literal English labels", { tim
       lark: undefined,
       mail: { account_id: "a1", mailbox: "INBOX", uids: [1], from: { name: "A", email: "a@example.com" } },
     }));
+    expect(originalToggle("inbox-original-toggle").textContent).toBe("Hide original");
+    expect(host.querySelector('[data-testid="inbox-original-row-toggle"]')).toBeNull();
+    expect(embedded()).not.toBeNull();
+    expect(calls.list.filter((c) => c.path.includes("/flags"))).toEqual([]);
+
+    await pressOriginal("inbox-original-toggle");
     expect(originalToggle("inbox-original-toggle").textContent).toBe("View original");
     expect(originalToggle("inbox-original-row-toggle").textContent).toBe("View original");
     expect(embedded()).toBeNull();

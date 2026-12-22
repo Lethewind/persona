@@ -127,6 +127,7 @@ type AutonomousAuditEntry struct {
 	RecordedAt      time.Time               `json:"recorded_at"`
 	Tier            string                  `json:"tier"`
 	CallerRole      AutonomousCallerRole    `json:"caller_role"`
+	OriginTaint     string                  `json:"origin_taint,omitempty"`
 	CallerMachineID wireids.MachineID       `json:"caller_machine_id"`
 	CallerSessionID wireids.SessionID       `json:"caller_session_id"`
 	ActionKind      AutonomousActionKind    `json:"action_kind"`

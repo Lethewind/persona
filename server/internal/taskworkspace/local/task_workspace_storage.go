@@ -212,13 +212,11 @@ func (e *Executor) reclaimStorageSelection(ctx context.Context, req taskworkspac
 			case target.Kind == repository.StorageManagedWorktree:
 				result.SkipReason = e.confirmStorageCheckout(ctx, target, r, revision, req)
 				if result.SkipReason == "" {
-					e.settleReclaimLeases(req)
-					result.FreedBytes, result.Removed = e.removeReclaimCheckout(ctx, r)
+					result.FreedBytes, result.SkipReason = e.removeReclaimCheckout(ctx, r, req)
+					result.Removed = result.SkipReason == ""
 					if result.Removed {
 						result.ObjectStorePresence = repository.StoragePresent
 						lastCheckoutRemoved = len(j.StorageRemovals)
-					} else {
-						result.SkipReason = "cleanup_failed"
 					}
 				}
 			}

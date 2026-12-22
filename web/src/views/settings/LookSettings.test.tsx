@@ -20,10 +20,10 @@ vi.mock("../../lib/api", async (orig) => {
 import { t } from "../../i18n";
 import { applyFonts, fontPreference } from "../../ui/font-preference";
 import { BUILTIN_PERSONA, type PersonaInfo } from "../../lib/persona";
-import { ACCENT_PRESETS, applyLook, savedPersonaAccent, setAccentChoice, setGlassTranslucency, setPersonaAccent, setSurfaceStyle } from "../../ui/look";
+import { ACCENT_PRESETS, applyLook, REPLY_HIGHLIGHT_KEY, savedPersonaAccent, setAccentChoice, setGlassTranslucency, setPersonaAccent, setReplyHighlight, setSurfaceStyle } from "../../ui/look";
 import { TONES } from "../../ui/tone";
 import { choosePersona, refreshPersonas } from "../assistant/Persona";
-import { AgentIconStyleRows, AssistantTokenSpeedRow, ConversationTopicsBarRow, FontRows, NavRailSideRow, SurfaceStyleRow, ThemeColorPicker, ToneRow, TurnLoadingStyleRows } from "./LookSettings";
+import { AgentIconStyleRows, AssistantTokenSpeedRow, ConversationTopicsBarRow, FontRows, NavRailSideRow, ReplyHighlightRow, SurfaceStyleRow, ThemeColorPicker, ToneRow, TurnLoadingStyleRows } from "./LookSettings";
 import { ASSISTANT_TOKEN_SPEED_KEY, setAssistantTokenSpeedShown } from "../../lib/assistant-token-speed";
 import { setAgentEngineBadgeShown, setAgentIconBackdrop } from "../../lib/agent-avatar-style";
 import { setTurnLoadingIcon, setTurnLoadingSurface } from "../../lib/turn-loading-style";
@@ -237,6 +237,50 @@ describe("主题色's options", () => {
     await act(async () => matchAvatar.click());
     expect(document.documentElement.dataset.accent).toBe("persona");
     expect(document.getElementById("persona-accent")?.textContent).toContain("--accent: #2255a0;");
+  });
+
+  it("keeps Reply highlighting out of the theme color picker", async () => {
+    const radios = await draw();
+    expect(radios).toHaveLength(1 + ACCENT_PRESETS.length);
+    expect(radios.some((radio) => radio.getAttribute("aria-label")?.includes(t("ui-look.reply_highlight")))).toBe(false);
+  });
+});
+
+describe("Reply highlighting", () => {
+  let host: HTMLDivElement;
+  let root: Root;
+  beforeEach(async () => {
+    localStorage.clear();
+    setAccentChoice("coral");
+    setReplyHighlight("off");
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+    await act(async () => root.render(<ReplyHighlightRow />));
+  });
+  afterEach(() => {
+    act(() => root.unmount());
+    host.remove();
+    localStorage.clear();
+    applyLook();
+  });
+
+  it("turns Auto on independently of the selected accent, updates the preview, and restores Off", () => {
+    const group = host.querySelector<HTMLElement>('[data-settings-row="reply-highlight"] [role="radiogroup"]')!;
+    const [off, auto] = group.querySelectorAll<HTMLButtonElement>('[role="radio"]');
+    const after = host.querySelector('[data-reply-highlight-preview="after"]');
+    expect(off!.getAttribute("aria-checked")).toBe("true");
+    expect(after?.getAttribute("data-selected")).toBe("false");
+    act(() => auto!.click());
+    expect(auto!.getAttribute("aria-checked")).toBe("true");
+    expect(after?.getAttribute("data-selected")).toBe("true");
+    expect(localStorage.getItem(REPLY_HIGHLIGHT_KEY)).toBe("auto");
+    expect(localStorage.getItem("persona.accent")).toBe("coral");
+    expect(document.documentElement.dataset.accent).toBe("coral");
+    expect(document.documentElement.dataset.replyHighlight).toBe("auto");
+    act(() => off!.click());
+    expect(after?.getAttribute("data-selected")).toBe("false");
+    expect(document.documentElement.dataset.replyHighlight).toBeUndefined();
   });
 });
 

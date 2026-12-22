@@ -12,6 +12,10 @@ import (
 // SetTimelineImportanceChat makes the timeline's importance judge ask m instead of its purpose's model (nil: the
 // purpose's again; timeline_importance.go).
 func (c *Component) SetTimelineImportanceChat(m timelineImportanceChatModel) {
+	c.timelineImportanceChatFP = ""
+	if m != nil {
+		c.timelineImportanceChatFP = "override:" + randomHex(16)
+	}
 	c.timelineImportanceChat = m
 }
 

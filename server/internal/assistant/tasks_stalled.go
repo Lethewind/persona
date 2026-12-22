@@ -7,14 +7,11 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistant/launch/launchadapt"
-	"github.com/nwverse/persona/server/internal/assistant/models"
 	taskprojection "github.com/nwverse/persona/server/internal/assistant/task/projection"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // stallCloseAfter is how long a stalled terminal Agent may go with no supervisor action or real progress before the
@@ -303,16 +300,11 @@ func (s *Service) continueTimedOut(ctx context.Context, task Todo) (json.RawMess
 			d := prev.DefaultsInput()
 			prevDefs = &d
 		}
-		resolved, _, err := s.models().ResolveLaunch(sctx, models.LaunchResolveReq{
-			Draft:              assistantwire.LaunchDraftInput{Machine: a.MachineID, Todo: task.ID},
-			DraftFn:            launchadapt.DraftFromTimeoutContinue,
-			SpaceDefaults:      prevDefs,
-			KeepLegacyDefaults: true,
-			Caller:             assistantwire.LaunchCallerInput{Ceiling: "full", Outbound: "allowed"},
-		})
+		// Original session resumes on its node even if no fresh launcher defaults are configured.
+		resolved, err := s.models().ResolveTimeoutContinue(sctx, a.MachineID, task.ID, byID[[2]string{a.MachineID, a.SessionID}], prevDefs)
 		if err != nil {
-			// Original session resumes on its node even if no fresh launcher defaults are configured.
-			resolved = assistantwire.ResolvedLaunchWire{Machine: wireids.MachineID(a.MachineID)}
+			cancel()
+			return nil, err
 		}
 		_, err = s.startResolved(sctx, resolved, map[string]any{
 			"resume_session_id": a.SessionID,

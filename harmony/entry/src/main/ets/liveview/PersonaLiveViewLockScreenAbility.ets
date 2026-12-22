@@ -35,7 +35,7 @@ export default class PersonaLiveViewLockScreenAbility extends LiveViewLockScreen
 
   onSessionCreate(want: Want, session: UIExtensionContentSession): void {
     this.bindResources();
-    const safeState = parseLockScreenState(Wire.record(want?.parameters));
+    const safeState = parseLockScreenState(Wire.record(want?.parameters), true);
     const storage = new LocalStorage();
     storage.setOrCreate('lockScreenStateJson', JSON.stringify(safeState));
     storage.setOrCreate('liveViewSupported', this.isSupported() ? '1' : '0');

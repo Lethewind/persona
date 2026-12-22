@@ -84,7 +84,6 @@ func (pl *Plugin) serveTranscriptionWS(w http.ResponseWriter, r *http.Request) {
 type inMsg struct {
 	text []byte
 	bin  []byte
-	err  error
 }
 
 type refSegment struct {
@@ -170,10 +169,10 @@ func (j *transcriptionJob) readLoop() {
 	for {
 		typ, b, err := j.c.Read(j.ctx)
 		if err != nil {
-			select {
-			case j.in <- inMsg{err: err}:
-			case <-j.ctx.Done():
+			if j.ctx.Err() == nil && !j.fatalSent.Load() {
+				j.logf("the manager closed the job (%s)", closeWhy(err))
 			}
+			j.cancel()
 			return
 		}
 		m := inMsg{text: b}
@@ -205,10 +204,6 @@ func (j *transcriptionJob) run() {
 	for {
 		select {
 		case m := <-j.in:
-			if m.err != nil {
-				j.logf("the manager closed the job (%s)", closeWhy(m.err))
-				return
-			}
 			if m.bin != nil {
 				if j.started && !j.ended {
 					j.onAudio(m.bin)
@@ -374,24 +369,36 @@ func (j *transcriptionJob) onAudio(raw []byte) {
 	}
 }
 
+func (j *transcriptionJob) trimLiveSilence() {
+	if len(j.buf) > j.preRollBytes {
+		drop := (len(j.buf) - j.preRollBytes) &^ 1
+		j.buf = append(j.buf[:0:0], j.buf[drop:]...)
+		j.bufStart += int64(drop / 2)
+	}
+	if j.inPos-j.lastAck >= ackEverySamples {
+		j.lastAck = j.inPos
+		j.enqueue(workItem{kind: workAck, at: samplesToSec(j.inPos)})
+	}
+}
+
 func (j *transcriptionJob) stepLive(quietSamples int64) {
 	if j.vad.utterSpeech == 0 {
 		// Pure silence before speech onset: retain only preRollBytes so ASR never
 		// receives long silent stretches and live ack keeps advancing.
-		if len(j.buf) > j.preRollBytes {
-			drop := (len(j.buf) - j.preRollBytes) &^ 1
-			j.buf = append(j.buf[:0:0], j.buf[drop:]...)
-			j.bufStart += int64(drop / 2)
-		}
-		if j.inPos-j.lastAck >= ackEverySamples {
-			j.lastAck = j.inPos
-			j.enqueue(workItem{kind: workAck, at: samplesToSec(j.inPos)})
-		}
+		j.trimLiveSilence()
+		return
+	}
+
+	minSpeechSamples := durationToSamples(minLiveSpeech)
+	if j.vad.utterSpeech < minSpeechSamples && quietSamples >= j.vadSilenceSamples {
+		// Brief non-speech transient (click/tap/cough) followed by a full pause:
+		// discard it instead of buffering silence until live_window_s expires.
+		j.vad.clearUtterance()
+		j.trimLiveSilence()
 		return
 	}
 
 	bufSamples := int64(len(j.buf) / 2)
-	minSpeechSamples := durationToSamples(minLiveSpeech)
 	shouldSplit := bufSamples >= j.liveWindowSamples ||
 		(j.vad.utterSpeech >= minSpeechSamples && quietSamples >= j.vadSilenceSamples)
 	if shouldSplit {
@@ -523,6 +530,9 @@ func (j *transcriptionJob) worker() {
 			hasRefs := len(item.refs) > 0
 			res, lat, err := j.transcribeWithRetries(item.pcm, item.from, hasRefs)
 			if err != nil {
+				if j.ctx.Err() != nil {
+					return
+				}
 				j.pl.board.set(serviceASR, err, 0, sourceUse)
 				consecFails++
 				code := transcriptionCode(err)

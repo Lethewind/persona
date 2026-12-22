@@ -160,29 +160,47 @@ func (b *cindyBridge) startSession(ctx context.Context, cwd, prompt, launcher, m
 				createReq["permissionMode"] = cm
 				createReq["planModeEnabled"] = mode == "plan"
 			}
-			_ = b.postJSON(ctx, "/api/sessions/create", createReq, &row)
+			if err := b.postJSON(ctx, "/api/sessions/create", createReq, &row); err != nil {
+				return nil, err
+			}
+			if id := strings.TrimSpace(row.ID); id != "" {
+				cindyID = id
+			}
 		} else {
-			_ = b.postJSON(ctx, "/api/sessions/update", agentjson.Object{
+			if err := b.postJSON(ctx, "/api/sessions/update", agentjson.Object{
 				"sessionId": cindyID,
 				"patch":     agentjson.Object{"status": "active"},
-			}, &row)
+			}, &row); err != nil {
+				return nil, err
+			}
 		}
 		if backendRoot && (row.WorkingDir == "" || filepath.Clean(row.WorkingDir) != filepath.Clean(cwd)) {
 			return nil, errors.New("Cindy could not verify the task directory on resume")
 		}
+		b.mu.Lock()
+		if b.cindyOf == nil {
+			b.cindyOf = map[string]string{}
+		}
+		b.cindyOf[resume] = cindyID
+		if strings.TrimSpace(row.ID) != "" {
+			if b.rowByID == nil {
+				b.rowByID = map[string]cindyDBRow{}
+			}
+			b.rowByID[cindyID] = row
+		}
+		b.mu.Unlock()
 		if strings.TrimSpace(prompt) != "" {
-			_ = b.postJSON(ctx, "/api/input/enqueue", agentjson.Object{
+			if err := b.postJSON(ctx, "/api/input/enqueue", agentjson.Object{
 				"sessionId": cindyID,
 				"item": agentjson.Object{
 					"clientId":         agentutil.NewUUID(),
 					"text":             prompt,
 					"persistedContent": prompt,
 				},
-			}, nil)
+			}, nil); err != nil {
+				return nil, err
+			}
 		}
-		b.mu.Lock()
-		b.cindyOf[resume] = cindyID
-		b.mu.Unlock()
 		return agentjson.Object{
 			"session": agentjson.Object{
 				"session_id": resume,

@@ -14,11 +14,13 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/callerror"
 	"github.com/nwverse/persona/server/internal/assistant/launch/launchadapt"
 	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistant/quotaroute"
 	"github.com/nwverse/persona/server/internal/assistant/relaypriority"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/textfmt"
 )
 
 const a2aConfirmFor = 10 * time.Minute
@@ -357,7 +359,7 @@ func (s *Engine) A2ACheckQueueAlert(ctx context.Context, st a2aStore, cfg assist
 	if row, ok := s.A2ASessionRow(ctx, t.Target()); ok && strings.TrimSpace(row.Title) != "" {
 		label = strings.TrimSpace(row.Title) + " (" + label + ")"
 	}
-	text := relaypriority.FormatA2AQueueAlert(s.lang(ctx), t.ID, label, now.Sub(msgEv.At), msgEv.DeliveryReason, queuedBehindTask)
+	text := relaypriority.FormatA2AQueueAlert(s.lang(ctx), t.ID, label, now.Round(0).Sub(msgEv.At.Round(0)), msgEv.DeliveryReason, queuedBehindTask)
 	t.QueueAlerted = true
 	t.Append(a2aEvent{ID: "persona-queue-alert-" + t.ID, Kind: "progress", Text: text, Delivery: a2aQueued})
 	t.QueueAlertSeq = t.Events[len(t.Events)-1].Seq
@@ -676,6 +678,12 @@ func (s *Engine) BudgetA2AReceipt(ctx context.Context, t *a2aTask, e *a2aEvent, 
 	if e.Kind == "progress" {
 		budget = eventFYIBytes
 	}
+	if len(e.Text) <= budget {
+		return e.Text, nil
+	}
+	if !s.relayCanExpandEvent(ctx, to.Machine, to.Session) {
+		return textfmt.ClipBytes(e.Text, budget), nil
+	}
 	return s.budgetSystemEvent(ctx, to.Machine, to.Session, systemEvent{
 		budget: budget, key: DeliveryID(t.ID, e.Seq), title: "A2A task " + t.ID, source: MessageSource(from).Title,
 		status: firstNonEmpty(e.State, e.Kind), payload: e.Text,
@@ -814,6 +822,9 @@ func (s *Engine) A2ALaunch(ctx context.Context, st a2aStore, t *a2aTask) error {
 		var err error
 		if launchCopy.Resolved != nil {
 			resolved = *launchCopy.Resolved
+			if block := s.models().ResolvedGuardrailBlock(models.WithGuardrailWorkload(ctx, quotaroute.WorkloadSubagentBatch), resolved); block != nil {
+				err = errors.New(block.QuotaNote)
+			}
 		} else {
 			ceiling, ceilingSource := launchCopy.CallerCeiling, launchCopy.CallerCeilingSource
 			if ceiling == "" {

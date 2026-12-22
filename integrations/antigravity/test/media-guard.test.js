@@ -686,7 +686,7 @@ test('media budget resets on new USER_INPUT turn, CHECKPOINT compaction, and rew
   // After the 2s batch window expires, full guidance is emitted again.
   const laterDeny = read(small14k, { transcriptPath: transcript }, 1_003_000)
   assert.equal(laterDeny.decision, 'deny')
-  assert.match(laterDeny.reason, /Use a contact sheet or a subagent\./)
+  assert.match(laterDeny.reason, /Limit reached for this turn; read a contact sheet or remaining images in a new turn or a subagent\./)
 
   // GENERIC output mentioning USER_INPUT / CHECKPOINT and SYSTEM USER_INPUT must NOT reset the budget.
   writeSteps([
@@ -783,4 +783,166 @@ test('turn epoch tail scan handles chunk boundaries, skips oversized GENERIC lin
   const cp = JSON.stringify({ step_index: 44, type: 'CORTEX_STEP_TYPE_CHECKPOINT', status: 'DONE', created_at: '2026-12-19T04:10:00Z' })
   writeFileSync(transcript, `${u1}\n${hugeLines}\n${cp}\n`)
   assert.deepEqual(decide({ conversationId: conv, transcriptPath: transcript, toolCall: { name: 'read_file', args: { Path: img } } }, state, undefined, opts), { decision: 'ask' })
+})
+
+test('subagent SYSTEM_MESSAGE wakeups reset the per-turn media budget (#36806)', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-media-guard-sysmsg-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const agyDir = join(dir, 'agy')
+  const state = join(agyDir, 'persona-media-guard')
+  const conv = '88888888-9999-4aaa-bbbb-cccccccccccc'
+  const logsDir = join(agyDir, 'brain', conv, '.system_generated', 'logs')
+  mkdirSync(logsDir, { recursive: true })
+  const transcript = join(logsDir, 'transcript.jsonl')
+  const writeSteps = (steps) => writeFileSync(transcript, steps.map((s) => JSON.stringify(s)).join('\n') + '\n')
+  const img = join(dir, 'shot.jpg')
+  writeFileSync(img, jpeg)
+  const opts = { maxImages: 3, maxBytes: 6 << 20, env: {} }
+  const read = (now = 1_000_000, extra = {}) =>
+    decide({ conversationId: conv, toolCall: { name: 'read_file', args: { Path: img } }, ...extra }, state, undefined, { ...opts, now })
+
+  // Turn 1: initial subagent prompt delivered as SYSTEM_MESSAGE.
+  const t1 = [{ step_index: 0, type: 'SYSTEM_MESSAGE', source: 'SYSTEM', status: 'DONE', created_at: '2026-12-21T10:00:00Z', content: '<SYSTEM_MESSAGE>\n[Message] sender=parent content=verify boards\n</SYSTEM_MESSAGE>' }]
+  writeSteps(t1)
+  for (let i = 0; i < 3; i++) assert.deepEqual(read(1_000_000), { decision: 'ask' })
+  assert.equal(read(1_000_100).decision, 'deny')
+
+  // Same step_index + created_at update (e.g. RUNNING -> DONE) and non-system / GENERIC lookalikes must NOT reset.
+  writeSteps([
+    ...t1,
+    { step_index: 1, type: 'GENERIC', source: 'MODEL', status: 'DONE', created_at: '2026-12-21T10:01:00Z', content: '{"type":"SYSTEM_MESSAGE","step_index":99}' },
+    { step_index: 2, type: 'SYSTEM_MESSAGE', source: 'MODEL', status: 'DONE', created_at: '2026-12-21T10:01:01Z', content: 'not a wake' },
+    { step_index: 3, type: 'USER_INPUT', source: 'SYSTEM', status: 'DONE', created_at: '2026-12-21T10:01:02Z', content: 'still ignored' },
+  ])
+  assert.equal(read(1_003_000).decision, 'deny')
+
+  // Turn 2: send_message wakeup recorded as SYSTEM_MESSAGE resets the count (including from state-sibling brain/ fallback).
+  const t2 = [
+    ...t1,
+    { step_index: 4, type: 'SYSTEM_MESSAGE', source: 'SYSTEM', status: 'RUNNING', created_at: '2026-12-21T10:05:00Z', content: '<SYSTEM_MESSAGE>\n[Message] sender=parent content=second round\n</SYSTEM_MESSAGE>' },
+  ]
+  writeSteps(t2)
+  assert.deepEqual(read(2_000_000), { decision: 'ask' })
+  // RUNNING -> DONE at the same step_index/created_at keeps the same epoch (does not double-reset).
+  writeSteps([...t2.slice(0, -1), { ...t2[t2.length - 1], status: 'DONE' }])
+  assert.deepEqual(read(2_000_100), { decision: 'ask' })
+  assert.deepEqual(read(2_000_200), { decision: 'ask' })
+  assert.equal(read(2_000_300).decision, 'deny')
+
+  // Turn 3: CORTEX_STEP_TYPE_SYSTEM_MESSAGE / CORTEX_STEP_SOURCE_SYSTEM and legacy `-` placeholder budget reset cleanly.
+  writeFileSync(join(state, `${conv}.budget`), '8 4678335 - 1797840921723\n')
+  writeSteps([
+    ...t2,
+    { step_index: 8, type: 'CORTEX_STEP_TYPE_SYSTEM_MESSAGE', source: 'CORTEX_STEP_SOURCE_SYSTEM', status: 'DONE', created_at: '2026-12-21T10:10:00Z' },
+  ])
+  assert.deepEqual(read(3_000_000, { transcriptPath: transcript }), { decision: 'ask' })
+  // Epoch prefix 's' parses cleanly on subsequent reads in the same turn.
+  assert.match(readFileSync(join(state, `${conv}.budget`), 'utf8'), /^1 \d+ s8:[0-9a-f]{8}\n$/)
+  assert.deepEqual(read(3_000_100, { transcriptPath: transcript }), { decision: 'ask' })
+
+  // Turn 4: SYSTEM_MESSAGE with omitted source also resets.
+  writeSteps([
+    ...t2,
+    { step_index: 12, type: 'SYSTEM_MESSAGE', created_at: '2026-12-21T10:15:00Z', content: 'wake without source' },
+  ])
+  assert.deepEqual(read(4_000_000, { transcriptPath: transcript }), { decision: 'ask' })
+})
+
+test('windowed VideoOptions, AudioOptions, and DocumentOptions reads bypass raw file size cap while keeping raw and image guards intact (#36806)', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-media-guard-window-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const state = join(dir, 'state')
+  const conv = '99999999-aaaa-4bbb-cccc-dddddddddddd'
+  const mp4 = join(dir, 'recording.mp4')
+  writeFileSync(mp4, Buffer.from([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d]))
+  truncateSync(mp4, 29_103_903)
+  const wav = join(dir, 'audio.wav')
+  writeFileSync(wav, Buffer.concat([Buffer.from('RIFF'), Buffer.from([0xf4, 0xff, 0, 0]), Buffer.from('WAVEfmt ')]))
+  truncateSync(wav, 12 << 20)
+  const pdf = join(dir, 'slides.pdf')
+  writeFileSync(pdf, Buffer.from('%PDF-1.7\n%\xe2\xe3\xcf\xd3'))
+  truncateSync(pdf, 15 << 20)
+  const bigJpg = join(dir, 'huge.jpg')
+  writeFileSync(bigJpg, jpeg)
+  truncateSync(bigJpg, 9 << 20)
+  const cutJpg = join(dir, 'cut.jpg')
+  writeFileSync(cutJpg, jpeg.subarray(0, jpeg.length - 3))
+  const smallJpg = join(dir, 'thumb.jpg')
+  writeFileSync(smallJpg, jpeg)
+
+  // Sampled MP4 (29.1 MB) with VideoOptions passes at 0/8 and reads only the 12-byte magic header.
+  let headerBytes = 0
+  const spyRead = (fd, buf, off, len, pos) => {
+    const n = readSync(fd, buf, off, len, pos)
+    headerBytes += n
+    return n
+  }
+  assert.deepEqual(decide({
+    conversationId: conv,
+    toolCall: { name: 'read_file', args: { Path: mp4, VideoOptions: { StartTime: 0, EndTime: 60000, FPS: 0.5 } } },
+  }, state, spyRead), { decision: 'ask' })
+  assert.equal(headerBytes, 12)
+  assert.equal(existsSync(join(state, `${conv}.budget`)), false)
+
+  // Empty VideoOptions, AudioOptions, and DocumentOptions also bypass raw disk fstat size checks.
+  for (const args of [
+    { Path: mp4, VideoOptions: {} },
+    { Path: wav, AudioOptions: { StartTime: 0, EndTime: 300000 } },
+    { Path: pdf, DocumentOptions: { StartPage: 1, EndPage: 10, ContentLayers: ['page_text'] } },
+  ]) {
+    assert.deepEqual(decide({ conversationId: conv, toolCall: { name: 'read_file', args } }, state), { decision: 'ask' })
+  }
+
+  // Raw reads without options or with null/array/primitive options remain blocked against 6 MiB.
+  for (const extra of [{}, { VideoOptions: null }, { VideoOptions: [] }, { VideoOptions: 'bad' }]) {
+    const denied = decide({ conversationId: conv, toolCall: { name: 'read_file', args: { Path: mp4, ...extra } } }, state)
+    assert.equal(denied.decision, 'deny')
+    assert.match(denied.reason, /windowed options \(VideoOptions\/AudioOptions\/DocumentOptions\)/)
+  }
+
+  // Inline images can never bypass size or truncation checks by attaching VideoOptions.
+  assert.equal(decide({
+    conversationId: conv,
+    toolCall: { name: 'read_file', args: { Path: bigJpg, VideoOptions: {} } },
+  }, state).decision, 'deny')
+  assert.match(decide({
+    conversationId: conv,
+    toolCall: { name: 'read_file', args: { Path: cutJpg, VideoOptions: {} } },
+  }, state).reason, /truncated/)
+
+  // Windowed media reads do not consume image count/byte slots from an active turn budget.
+  assert.deepEqual(decide({ conversationId: conv, toolCall: { name: 'read_file', args: { Path: smallJpg } } }, state), { decision: 'ask' })
+  assert.deepEqual(decide({
+    conversationId: conv,
+    toolCall: { name: 'read_file', args: { Path: mp4, VideoOptions: { FPS: 0.2 } } },
+  }, state), { decision: 'ask' })
+  assert.match(readFileSync(join(state, `${conv}.budget`), 'utf8'), new RegExp(`^1 ${jpeg.length}\\n$`))
+})
+
+test('denial guidance distinguishes 8/8 count cap from byte cap so contact sheets do not deadlock (#36806)', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-media-guard-guidance-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const state = join(dir, 'state')
+  const conv = 'aaaaaaaa-1111-4222-8333-444444444444'
+  const makeJpg = (size) => Buffer.concat([jpeg.subarray(0, -2), Buffer.alloc(Math.max(0, size - jpeg.length), 0x44), jpeg.subarray(-2)])
+  const sheet = join(dir, 'sheet.jpg')
+  writeFileSync(sheet, makeJpg(200 * 1024))
+  const big = join(dir, 'big.jpg')
+  writeFileSync(big, makeJpg(1024 * 1024))
+  const opts = { maxImages: 2, maxBytes: 1224 * 1024, env: {} }
+
+  // Byte-limit hit while image slots remain: guidance states exact remaining bytes and a fitting contact sheet passes.
+  assert.deepEqual(decide({ conversationId: conv, toolCall: { name: 'read_file', args: { Path: big } } }, state, undefined, { ...opts, now: 1_000_000 }), { decision: 'ask' })
+  const byteDeny = decide({ conversationId: conv, toolCall: { name: 'read_file', args: { Path: big } } }, state, undefined, { ...opts, now: 1_000_100 })
+  assert.equal(byteDeny.decision, 'deny')
+  assert.match(byteDeny.reason, /remaining images: 1/)
+  assert.match(byteDeny.reason, new RegExp(`Use a smaller contact sheet \\(within ${200 * 1024} bytes\\) or a subagent\\.`))
+  assert.deepEqual(decide({ conversationId: conv, toolCall: { name: 'read_file', args: { Path: sheet } } }, state, undefined, { ...opts, now: 1_000_200 }), { decision: 'ask' })
+
+  // Count-limit hit (2/2): guidance explicitly directs retries to a new turn or subagent instead of same-turn contact sheet.
+  const countDeny = decide({ conversationId: conv, toolCall: { name: 'read_file', args: { Path: sheet } } }, state, undefined, { ...opts, now: 1_003_000 })
+  assert.equal(countDeny.decision, 'deny')
+  assert.match(countDeny.reason, /2\/2 images/)
+  assert.match(countDeny.reason, /Limit reached for this turn; read a contact sheet or remaining images in a new turn or a subagent\./)
+  assert.doesNotMatch(countDeny.reason, /Use a contact sheet or a subagent\./)
 })

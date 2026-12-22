@@ -29,20 +29,6 @@ func attachTaskMCPNode(t *testing.T, s *Service, hub *fakeHub) {
 	s.devs = devs
 }
 
-func callAssistantMCP(t *testing.T, ctx context.Context, s *Service, machine, session, name, args string) proto.ToolResult {
-	t.Helper()
-	in, err := json.Marshal(map[string]any{"assistant": true, "session_id": session, "name": name, "args": json.RawMessage(args)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	out, handled, err := s.NodeRequest(ctx, machine, "mcp.call", in)
-	result, ok := out.(proto.ToolResult)
-	if err != nil || !handled || !ok || len(result.Content) == 0 {
-		t.Fatalf("%s: handled=%v, result=%+v, error=%v", name, handled, out, err)
-	}
-	return result
-}
-
 func taskMCPReply[T any](t *testing.T, result proto.ToolResult) T {
 	t.Helper()
 	var reply T
@@ -172,6 +158,8 @@ func TestCoreTaskMCPListMatchesTaskPages(t *testing.T) {
 		} {
 			if got := call(tc.args); !got.IsError || !strings.Contains(got.Content[0].Text, tc.code) {
 				t.Errorf("task_list %s: %+v, want %s", tc.args, got, tc.code)
+			} else if tc.code == "invalid_task_filter" && !strings.Contains(got.Content[0].Text, "active, needs_you, closed or all") {
+				t.Errorf("missing filter values: %s", got.Content[0].Text)
 			}
 		}
 	})

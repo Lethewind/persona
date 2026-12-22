@@ -6,6 +6,8 @@ import type { CriterionStatus, Supervision, TaskReview } from "../../lib/supervi
 import { timeMs } from "../../lib/times";
 import { onTodoReadsChanged } from "../../lib/todo-read-changes";
 import type { Todo } from "../../lib/todos";
+import { taskDomainBackboneEnabled, personalItemToTodo } from "../../lib/todo-domain-wire";
+import { apiTaskTwin } from "../../lib/task-twin";
 import type { TargetTasksCapability } from "./target-capability";
 
 type Snapshot<T> = { data?: T; error?: unknown; loading: boolean };
@@ -120,8 +122,45 @@ async function fetchTodo(id: string, manager: string | undefined, owner: string,
   return todo;
 }
 
+/** Structural personal-item envelope for the domain detail read (no module import: the no-module guard). */
+type PersonalItemAnswer = { item?: Parameters<typeof personalItemToTodo>[0] };
+
+/**
+ * Domain-aware detail read (#34745): a row the backbone classified as a Personal item reads the personal module
+ * `items/{id}`; every other row reads the Core `/tasks/{id}` twin first with the strict pre-handler N-1 fallback to
+ * the legacy `/todos/{id}` envelope. The capability gate keeps pre-contract hubs on the legacy transport directly.
+ */
+async function fetchTodoByDomain(id: string, manager: string | undefined, owner: string, signal?: AbortSignal): Promise<Todo | undefined> {
+  const options = {
+    signal,
+    headers: stampedHeaders(manager),
+    isAuthContextCurrent: () => owner === credentialOwner(),
+  };
+  if (!taskDomainBackboneEnabled(getState().features, getState().assistant?.tasks_kernel)) {
+    return fetchTodo(id, manager, owner, signal);
+  }
+  const known = getState().todos.find((t) => t.id === id && (!manager || sameManager(t.manager, manager)));
+  if (known?.item_type === "personal" || known?.audience === "human") {
+    try {
+      const { item } = await api<PersonalItemAnswer>(`/modules/personal-todos/items/${enc(id)}`, options);
+      return item ? personalItemToTodo(item, manager) : undefined;
+    } catch (error) {
+      // A genuinely absent personal route on an older hub falls through to the Core/legacy twin below.
+      if (!(error instanceof ApiError) || error.status !== 404) throw error;
+    }
+  }
+  const body = await apiTaskTwin<unknown>(
+    `/tasks/${enc(id)}`,
+    `/todos/${enc(id)}`,
+    options,
+  );
+  const envelope = body as { task?: Record<string, unknown>; todo?: Todo };
+  if (envelope.task) return { agents: [], ...(envelope.task as unknown as Todo) };
+  return envelope.todo;
+}
+
 async function readTodo(id: string, manager: string | undefined, owner: string, signal: AbortSignal) {
-  const todo = await fetchTodo(id, manager, owner, signal);
+  const todo = await fetchTodoByDomain(id, manager, owner, signal);
   if (owner !== credentialOwner() || todo?.id !== id) return null;
   return manager && todo.manager !== manager ? { ...todo, manager } : todo;
 }
@@ -235,6 +274,12 @@ export function useTodoSearchNotes(todos: readonly Todo[], searching: boolean) {
   const load = useCallback(async (signal: AbortSignal) => {
     const options = { signal, isAuthContextCurrent: auth };
     const query = { closed_limit: "50" };
+    // Strict domain backbone: the legacy bulk `fields=notes` projection has no `/tasks` summary twin (TaskSummary
+    // carries no notes). Return an empty window so every projected row is resolved individually through the domain
+    // detail reads below (`/tasks/{id}` or the personal item), which do carry full notes.
+    if (taskDomainBackboneEnabled(getState().features, getState().assistant?.tasks_kernel)) {
+      return new Map<string, string>();
+    }
     async function readWindow() {
       if (getState().features.includes("todo_list_notes")) {
         try {

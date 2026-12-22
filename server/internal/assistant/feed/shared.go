@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/task/planproposal"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/identity"
@@ -28,6 +29,12 @@ const (
 	feedToday           = "today"            // today.go: ref: the user's date; body: the today digest
 	feedInboxSuggestion = "inbox_suggestion" // inbox_handoff_card.go: ref: the inbox item id
 )
+
+// WithoutEmbeddedPlan strips a plan item's embedded plan for refs-only reads.
+func WithoutEmbeddedPlan(it assistantwire.FeedItem) assistantwire.FeedItem {
+	it.Body = planproposal.WithoutEmbeddedPlan(it.Body)
+	return it
+}
 
 // feedNotice is the feed's kind for a line the hub writes (ref: the to-do id of a task notice). It is
 // assistantwire.FeedNotice, which the root's schedule_ready.go forwards too.

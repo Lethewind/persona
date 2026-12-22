@@ -121,7 +121,7 @@ func (n *Node) collectAgyWrapperUsage(
 	previous map[string]agyUsageProbe,
 	existing map[string]proto.UsageNodeAccount,
 	found map[string]proto.UsageNodeAccount,
-	mode usageRefreshMode,
+	force bool,
 ) map[string]agyUsageProbe {
 	if ctx.Err() != nil {
 		return nil
@@ -134,7 +134,6 @@ func (n *Node) collectAgyWrapperUsage(
 	scripts := maps.Clone(launcherCache.scripts)
 	launcherCache.Unlock()
 
-	force := mode == usageRefreshManual
 	now := agyUsageNow()
 	usageRoot := ""
 	if n.dir != "" {

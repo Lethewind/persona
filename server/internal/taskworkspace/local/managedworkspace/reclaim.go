@@ -76,7 +76,7 @@ func CheckReclaim(ctx context.Context, checkout, common string) (string, string)
 		if len(rec) < 4 || !strings.HasPrefix(rec, "!! ") {
 			return "worktree_dirty"
 		}
-		if !isSeededCacheIgnoredPath(checkout, rec[3:]) && !dependencies.generated(checkout, rec[3:]) {
+		if !dependencies.generated(checkout, rec[3:]) {
 			return "worktree_ignored_files"
 		}
 		return ""

@@ -14,7 +14,7 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// A leader's managed rulebooks in its context (docs/assistant/rulebooks.md), a section the root's withLeaderMemory adds
+// A leader's managed rulebooks in its context (docs/assistant/rulebooks.md), a section the root's withLeaderMemoryWith adds
 // through its forwarder leaderRulebooksSectionWith (the root's leader_rulebooks.go). They go into the
 // <persona-context> snapshot, so the node's context diff (node/assistant_context.go) carries them: an unchanged
 // rulebook adds nothing to the next message, and a change reaches the leader with its next message without

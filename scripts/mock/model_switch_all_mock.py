@@ -5,6 +5,7 @@ unchanged. When enabled, /api/v1/model-config advertises switch_all + overrides_
 /switch-sources, /switch-all, /overrides/restore, /direction-pins, /conversation-picks, /assistant/segments,
 and /mock/switch_all?reset=1.
 """
+import copy
 import os
 from urllib.parse import unquote
 
@@ -82,8 +83,17 @@ def register(d):
 
     hub = d.hub
     state = {}
+    initial_assistant = copy.deepcopy(hub.MODEL_BINDINGS.get("assistant"))
 
     def reset():
+        with hub.MODEL_CONFIG_LOCK:
+            if initial_assistant is None:
+                hub.MODEL_BINDINGS.pop("assistant", None)
+            else:
+                hub.MODEL_BINDINGS["assistant"] = copy.deepcopy(initial_assistant)
+        if hub.MODEL_PICK_MODE:
+            hub.model_pick_reset()
+            hub.MODEL_PICK_LOG.clear()
         state.clear()
         state.update({
             "revision": "rev-1",
@@ -116,11 +126,12 @@ def register(d):
 
     def listed_model_configuration(lang="zh-Hans"):
         catalog = prev_catalog(lang)
-        catalog["layout_version"] = 1
-        catalog["overrides_revision"] = state["revision"]
-        catalog["switch_all"] = True
-        catalog["override_writes"] = True
-        catalog["counts"] = {"total": 1, "by_root": {"assistant": 1, "agent.new": 0, "kb": 0}, "plugins": 0}
+        catalog["inheritance"] = {
+            "layout_version": 1, "overrides_revision": state["revision"],
+            "switch_all": True, "override_writes": True,
+            "counts": {"total": 1, "by_root": {"assistant": 1, "agent.new": 0, "kb": 0}, "plugins": 0},
+        }
+        catalog.update(catalog["inheritance"])  # Keep the original flat fixture for older clients.
         return catalog
 
     hub.listed_model_configuration = listed_model_configuration
@@ -137,6 +148,10 @@ def register(d):
     def mock_control(h, req):
         if req.query.get("reset") == ["1"]:
             reset()
+        if req.query.get("advance_revision") == ["1"]:
+            state["revision"] += "-external"
+        if req.query.get("next_pick") in (["404"], ["409"]):
+            state["next_pick"] = int(req.query["next_pick"][0])
         if "segments" in req.query:
             state["segments"] = req.query["segments"][0] != "0"
         if "expire_undo" in req.query:
@@ -149,6 +164,19 @@ def register(d):
             "across": state["across"],
             "segments": state["segments"],
         })
+
+    def observe_purpose(_h, req):
+        # Leave validation, revision checks and null resets to the normal PATCH handler.
+        state["requests"].append({"route": "PATCH purposes/assistant", "body": req.json()})
+        return False
+
+    def model_pick(h, req):
+        status = state.pop("next_pick", None)
+        if not status:
+            return False
+        state["requests"].append({"route": "PUT model", "body": req.json(), "status": status})
+        # Identical fields: only a 409 with no delivery can offer a handoff.
+        return h.send_json({"error": "Switch required", "reason": "explicit_switch_required", "delivered": "none"}, status)
 
     def put_assistant(h, req):
         body = req.json()
@@ -331,6 +359,9 @@ def register(d):
         })
 
     d.route("GET", r"/mock/switch_all", mock_control)
+    d.route("PATCH", r"/api/v1/model-config/purposes/assistant", observe_purpose)
+    if hub.MODEL_PICK_MODE == "switch":
+        d.route("PUT", r"/api/v1/assistant/conversations/" + hub.ASK1 + "/model", model_pick)
     d.route("GET", r"/api/v1/model-config/switch-sources", lambda h, _r: h.send_json(sources_payload()))
     d.route("GET", r"/api/v1/assistant/segments", lambda h, _r: h.send_json({"enabled": state["segments"]}))
     d.route("PUT", r"/api/v1/assistant", put_assistant)

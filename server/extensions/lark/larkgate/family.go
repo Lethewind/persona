@@ -65,7 +65,8 @@ var messageSendCLIPatterns = []func(string) bool{
 var messageSendHTTPPatterns = []func(string) bool{
 	routePattern(`^(?:POST|PUT|PATCH) /(?:open-apis/)?im/(?:v[0-9]+/)?(?:messages|batch_messages)(?:/|$)`),
 	routePattern(`^POST /(?:open-apis/)?im/(?:v[0-9]+/)?messages/[^/]+/(?:reply|forward)(?:/|$)`),
-	routePattern(`^POST /(?:open-apis/)?im/(?:v[0-9]+/)?threads/[^/]+/(?:reply|messages)(?:/|$)`),
+	routePattern(`^POST /(?:open-apis/)?im/(?:v[0-9]+/)?threads/[^/]+/(?:reply|messages|forward)(?:/|$)`),
+	routePattern(`^POST /(?:open-apis/)?message/(?:v[0-9]+/)?(?:send|batch_send)(?:/|$)`),
 }
 
 // IsMessageSend reports whether the parsed call sends, replies to or forwards an IM message. It is the hard

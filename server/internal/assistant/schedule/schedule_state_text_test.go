@@ -162,7 +162,7 @@ func TestScheduleStateSetStateAliasKeepsRunOnlyGuards(t *testing.T) {
 		foreign := s.OpenTaskStateDraft() // draft open, but no hub prompt hands out this key
 		if _, err := s.ToolScheduleStateSet(ctx, "server", "scheduled",
 			json.RawMessage(`{"run_key":"`+foreign+`","state":"x"}`)); err == nil ||
-			!strings.Contains(err.Error(), "current scheduled turn") {
+			!strings.Contains(err.Error(), "current scheduled turn") || !strings.Contains(err.Error(), "supervision wake") {
 			t.Fatalf("foreign key accepted via state alias: %v", err)
 		}
 	})
@@ -175,7 +175,7 @@ func TestScheduleStateSetStateAliasKeepsRunOnlyGuards(t *testing.T) {
 		s.takeTaskStateDraft(key) // the run settled: draft consumed
 		if _, err := s.ToolScheduleStateSet(ctx, "server", "scheduled",
 			json.RawMessage(`{"run_key":"`+key+`","state":"late"}`)); err == nil ||
-			!strings.Contains(err.Error(), "no longer accepting state") {
+			!strings.Contains(err.Error(), "no longer accepting state") || !strings.Contains(err.Error(), "next scheduled run") {
 			t.Fatalf("closed draft accepted via state alias: %v", err)
 		}
 	})

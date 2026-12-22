@@ -66,3 +66,14 @@ func SafelyStopped(agents []proto.Session) bool {
 	}
 	return true
 }
+
+// NativeIdleRetry checks both forms of native wake before the manager considers a shell wait.
+func NativeIdleRetry(agents []proto.Session, now time.Time) (retry, wake time.Time, conflict string) {
+	if c, ok := RunningWakeup(agents); ok {
+		return now, c.Loop.NextAt, NativeWakeConflict(c)
+	}
+	if next, why, ok := FutureNativeWake(agents, now); ok {
+		return next, next, why
+	}
+	return time.Time{}, time.Time{}, ""
+}

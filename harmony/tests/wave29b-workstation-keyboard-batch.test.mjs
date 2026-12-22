@@ -423,13 +423,16 @@ test('Wave 29B UI components wire splitter, hover approvals, keyboard HUD, palet
   assert.match(index, /ShellOverlayHost\(/);
   assert.match(index, /ShellHoverDeck\(/);
   assert.match(overlayHost, /ShortcutCheatSheetHud\(/);
-  assert.match(index, /WORKSTATION_LAYOUT_STORAGE_KEY/);
+  const workstation = readEts('models/ShellWorkstation.ets');
+  assert.match(index, /this\.workstation\.hydrateWorkstationLayout\(\)/);
+  assert.match(workstation, /this\.model\.loadView\(WORKSTATION_LAYOUT_STORAGE_KEY\)/);
+  assert.match(workstation, /this\.model\.saveView\(WORKSTATION_LAYOUT_STORAGE_KEY,/);
   assert.match(indexSheetHosts, /id\('workstation\.code\.detached_pane'\)/);
   assert.match(index, /IndexDetachedCodePane\(/);
   assert.match(hoverDeck, /id\('fold\.hover\.approval\.approve'\)/);
   assert.match(hoverDeck, /id\('fold\.hover\.approval\.deny'\)/);
   assert.match(hoverDeck, /id\('fold\.hover\.approval\.jump'\)/);
-  assert.match(index, /resolveGlobalShortcut\(/);
+  assert.match(workstation, /resolveGlobalShortcut\(/);
   assert.match(indexRouteHelpers, /KEYCODE_F6/);
   assert.match(index + '\n' + indexRouteHelpers, /KEYCODE_SLASH/);
   assert.match(index, /handleDropPayloadOnAgent\(/);
@@ -564,16 +567,16 @@ test('Wave 29B review regressions B1-B7 & P1-P8: text focus guard, hover safety,
 
   const index = readEts('pages/Index.ets');
   assert.match(index, /this\.environment\.hasActiveTextInput/);
-  const listCtxFn = index.slice(index.indexOf('private isListShortcutContextActive('), index.indexOf('private handleDropPayloadOnAgent('));
+  const listCtxFn = index.slice(index.indexOf('private isListShortcutContextActive('), index.indexOf("@Monitor('routes.detailModel', 'routes.detailModel.selected', 'routes.detailModel.draftLoading'"));
   assert.match(listCtxFn, /this\.hasCompetingModalOverlay\(\)/);
   assert.match(listCtxFn, /this\.model\.section === 5/);
   assert.doesNotMatch(listCtxFn, /this\.model\.section === 3/);
-  assert.match(listCtxFn, /if \(this\.wide\(\)\)[\s\S]*this\.focusedPane === 'master'/);
+  assert.match(listCtxFn, /if \(this\.wide\(\)\)[\s\S]*this\.workstation\.focusedPane === 'master'/);
 
   const conv = readEts('components/Conversation.ets');
   const convControllers = readEts('components/ConversationControllers.ets');
-  assert.match(conv, /this\.environment\.enterTextInput\(\)/);
-  assert.match(conv, /this\.environment\.leaveTextInput\(\)/);
+  assert.match(readEts('models/ConversationDecisionDockModel.ets'), /this\.environment\.enterTextInput\(\)/);
+  assert.match(readEts('models/ConversationDecisionDockModel.ets'), /this\.environment\.leaveTextInput\(\)/);
   assert.match(convControllers, /const totalRejected = norm\.rejectedCount;/);
   assert.match(readEts('core/DragDropPayload.ts'), /extracted\.rejectedCount \+ sanitized\.rejectedCount/);
   assert.match(conv, /droppedChipsTargetKey/);
@@ -629,17 +632,20 @@ test('Wave 29B review regressions B1-B7 & P1-P8: text focus guard, hover safety,
   assert.match(agents, /dnd_drop_hint_agent/);
   assert.match(agents, /!this\.environment\.hasActiveTextInput && !this\.searchInputFocused/);
 
-  const batchHandoffFn = index.slice(index.indexOf('private handleBatchHandoffPrompt('), index.indexOf('@Monitor(\'environment\.foldStatus\''));
+  const workstation = readEts('models/ShellWorkstation.ets');
+  assert.match(index, /this\.workstation\.handleBatchHandoffPrompt\(snippet, count\)/);
+  const batchHandoffFn = workstation.slice(workstation.indexOf('  handleBatchHandoffPrompt('), workstation.indexOf('  clearPendingDrop()'));
   assert.match(batchHandoffFn, /this\.detailModel\.canCompose\(\)/);
   assert.doesNotMatch(batchHandoffFn, /this\.detailModel\.canSend\(\)/);
-  assert.match(batchHandoffFn, /this\.shownName !== 'resources'/);
-  assert.match(batchHandoffFn, /this\.ensureMainDestination\(\)/);
-  assert.match(index, /scopeChanged\(\): void \{[^\n]*this\.pendingDropTargetKey = ''; this\.pendingDropSnippet = ''; this\.pendingDropNotice = '';/);
+  assert.match(batchHandoffFn, /this\.host\.shownName\(\) !== 'resources'/);
+  assert.match(batchHandoffFn, /this\.host\.ensureMainDestination\(\)/);
+  assert.match(index, /scopeChanged\(\): void \{[^\n]*this\.workstation\.clearPendingDrop\(\)/);
+  assert.match(workstation, /clearPendingDrop\(\): void \{\s*this\.pendingDropTargetKey = '';\s*this\.pendingDropSnippet = '';\s*this\.pendingDropNotice = '';/);
   assert.match(agents, /setAgentInputFocus\('rename_title'/);
   assert.match(agents, /setAgentInputFocus\('rename_tab'/);
 
   // P2, P5, P8: chat focus ring fixed master spacer, IME guard in QuickCommandSheet, real @Trace fields in hover @Monitor
-  assert.match(index, /\.width\(this\.effectiveMasterWidthVp\(\)\)\s*\n\s*\.height\(2\)\s*\n\s*\.backgroundColor\(this\.focusedPane === 'master' \? Colors\.link : Color\.Transparent\)/);
+  assert.match(readEts('components/ShellBannerOverlayHost.ets'), /\.width\(this\.workstation\.effectiveMasterWidthVp\(\)\)\s*\n\s*\.height\(2\)\s*\n\s*\.backgroundColor\(this\.workstation\.focusedPane === 'master' \? Colors\.link : Color\.Transparent\)/);
   assert.doesNotMatch(index, /@Monitor\('hoverSplit\.active'/);
   assert.match(index, /@Monitor\('environment\.foldStatus', 'environment\.foldDisplayMode', 'environment\.creaseHeightPx'/);
 
@@ -650,7 +656,9 @@ test('Wave 29B review regressions B1-B7 & P1-P8: text focus guard, hover safety,
   // P7: zero unused keys in workstation_keyboard_batch.json across all ETS/TS sources
   const ourStrings = JSON.parse(readFileSync(new URL('base/element/workstation_keyboard_batch.json', resRoot), 'utf8')).string;
   const allSources = [
-    readEts('pages/Index.ets'),
+    readEts('pages/Index.ets'), workstation,
+    readEts('components/ShellBannerOverlayHost.ets'),
+    readEts('components/ShellNavigationHost.ets'),
     readEts('components/ShellHoverDeck.ets'),
     readEts('components/ShellOverlayHost.ets'),
     readEts('components/FoldInspectorPanel.ets'),

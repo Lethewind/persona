@@ -412,8 +412,11 @@ of its own. `spec/fixtures/agent-view` pins every case.
 
 Decided by the owner on 2026-11-25 (#15397): **D-A** Awaiting your reply is `done`, reason `asks`, never counted in
 Needs you; **D-B** `unknown` (and a state this hub does not know) is `idle`, reason `host_unknown`; **D-C**
-`interrupted` is `error`, reason `restart_interrupted{resumable}`, which carries the "Continue" remedy. Before this,
-`agentState` had no interrupted branch, so an interrupted session read as `unknown`.
+`interrupted` is `error`, reason `restart_interrupted{resumable}`, which carries the "Continue" remedy. When the
+node supplies no state, the manager preserves the legacy pair `status=interrupted`, `state=unknown`. This keeps
+Continue available on older clients that do not read `view`. A peer can also explicitly report an offline state
+with an interrupted status. The computed view and current fallback clients keep the restart reason in that case.
+Waiting input and active work retain their precedence. An unknown state still blocks a planned switch.
 
 - **Needs you first, from fleetcount.** The phase is `needs_you` when fleetcount's Agents list
   (`fleetcount.AgentsNeedsYou` on the badge surface, `spec/fixtures/needs-you`) has a row for the session, by its cards

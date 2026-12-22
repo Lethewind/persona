@@ -170,3 +170,110 @@ func TestTranscribeWAVFallbacksAndErrors(t *testing.T) {
 		}
 	})
 }
+
+func TestTranscribeWAVAndProbeRejectHTTP200JSONErrors(t *testing.T) {
+	rejectCases := []struct {
+		name     string
+		body     string
+		wantKind string
+	}{
+		{
+			name:     "nested json auth error",
+			body:     `{"error":{"message":"Invalid API key"}}`,
+			wantKind: failForbidden,
+		},
+		{
+			name:     "plain string json rate limit error",
+			body:     `{"error":"rate limit exceeded"}`,
+			wantKind: failBusy,
+		},
+		{
+			name:     "fastapi detail error without text field",
+			body:     `{"detail":"Model whisper-99 not found"}`,
+			wantKind: failFailed,
+		},
+		{
+			name:     "gateway message auth error without text field",
+			body:     `{"code":401,"message":"Unauthorized"}`,
+			wantKind: failForbidden,
+		},
+		{
+			name:     "json null body",
+			body:     `null`,
+			wantKind: failFailed,
+		},
+	}
+
+	for _, tc := range rejectCases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+
+			pcm := make([]byte, bytesPerSec/2)
+			_, err := transcribeWAV(t.Context(), srv.Client(), srv.URL+"/v1/audio/transcriptions", "sk-test", "whisper-1", "", "", pcm, 0)
+			if err == nil || kindOf(err) != tc.wantKind {
+				t.Fatalf("transcribeWAV got err=%v (kind=%s), want kind %s", err, kindOf(err), tc.wantKind)
+			}
+
+			readOff := false
+			pl := newPlugin(settingsForm{}, "", "en", nil)
+			res := pl.checkSettings(t.Context(), settingsForm{STTURL: srv.URL + "/v1", ReadAnswers: &readOff}, "sk-test", srv.Client())
+			if res.Ok {
+				t.Fatalf("checkSettings reported Ok=true for HTTP 200 error body %s", tc.body)
+			}
+		})
+	}
+
+	t.Run("valid empty silence and null error field still succeed", func(t *testing.T) {
+		for _, body := range []string{`{"text":""}`, `{"text":"Hello","error":null}`, `{"text":"","segments":[],"error":false}`} {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(body))
+			}))
+			pcm := make([]byte, bytesPerSec/2)
+			_, err := transcribeWAV(t.Context(), srv.Client(), srv.URL, "", "whisper-1", "", "", pcm, 0)
+			srv.Close()
+			if err != nil {
+				t.Errorf("valid body %s failed unexpectedly: %v", body, err)
+			}
+		}
+	})
+}
+
+func TestParseSTTResponseTextPlainStartingWithBrace(t *testing.T) {
+	t.Run("non-json text/plain starting with brace falls back to plain text", func(t *testing.T) {
+		res, err := parseSTTResponse([]byte("{laughter} Hello world\n"), "text/plain; charset=utf-8", http.StatusOK, 4.0, 2.0)
+		if err != nil {
+			t.Fatalf("expected plain-text fallback, got err: %v", err)
+		}
+		if len(res.sentences) != 1 || res.sentences[0].text != "{laughter} Hello world" || res.sentences[0].start != 4.0 || res.sentences[0].end != 6.0 {
+			t.Fatalf("unexpected result: %+v", res)
+		}
+	})
+
+	t.Run("text/plain carrying valid JSON error object is still rejected", func(t *testing.T) {
+		for _, tc := range []struct {
+			body     string
+			wantKind string
+		}{
+			{`{"error":{"message":"Invalid API key"}}`, failForbidden},
+			{`{"detail":"Model not found"}`, failFailed},
+		} {
+			_, err := parseSTTResponse([]byte(tc.body), "text/plain", http.StatusOK, 0, 1.0)
+			if err == nil || kindOf(err) != tc.wantKind {
+				t.Errorf("body %s: err=%v (kind=%s), want %s", tc.body, err, kindOf(err), tc.wantKind)
+			}
+		}
+	})
+
+	t.Run("application/json non-json starting with brace still fails decode", func(t *testing.T) {
+		_, err := parseSTTResponse([]byte("{laughter} Hello world"), "application/json", http.StatusOK, 0, 1.0)
+		if err == nil || kindOf(err) != failFailed {
+			t.Fatalf("expected decode failure for application/json, got err=%v", err)
+		}
+	})
+}

@@ -675,11 +675,22 @@ func ServeRevoke(ctx context.Context, p RevokePort, from wireids.HubID, params j
 		return nil, err
 	}
 	book.noteDirectRevokeLocked(id)
+	noteUIDAliases := func(uid devicewire.NodeUID) {
+		if uid == "" {
+			return
+		}
+		for _, aliasID := range book.MachinesByUID(uid) {
+			book.noteDirectRevokeLocked(aliasID)
+		}
+	}
+	noteUIDAliases(c.MachineUID)
+	noteUIDAliases(res.Record.MachineUID)
 	if c.OriginID != "" && c.OriginID != id {
-		if _, err := RevokeMachine(ctx, p, c.OriginID, c.MachineUID, c.Reason, viaCenter, viaCenter); err != nil {
+		if oRes, err := RevokeMachine(ctx, p, c.OriginID, c.MachineUID, c.Reason, viaCenter, viaCenter); err != nil {
 			p.Logf("machines: member revoke origin %q: %v", c.OriginID, err)
 		} else {
 			book.noteDirectRevokeLocked(c.OriginID)
+			noteUIDAliases(oRes.Record.MachineUID)
 		}
 	}
 	return meshRevokeAnswer{
@@ -708,19 +719,43 @@ func ServeUnrevoke(ctx context.Context, p RevokePort, from wireids.HubID, params
 	book := p.Book()
 	book.syncMu.Lock()
 	defer book.syncMu.Unlock()
+	idUID := c.MachineUID
+	if existing, ok := book.Lookup(id); ok && existing.MachineUID != "" {
+		idUID = existing.MachineUID
+	}
+	if idUID == "" {
+		idUID = p.ResolveUID(id)
+	}
+	idAliases := book.MachinesByUID(idUID)
 	res, err := UnrevokeMachine(ctx, p, id, viaCenter, viaCenter)
 	if err != nil {
 		return nil, err
 	}
 	book.clearDirectFloorLocked(id)
+	for _, aliasID := range idAliases {
+		book.clearDirectFloorLocked(aliasID)
+	}
 	unrevoked := res.Unrevoked
 	if c.OriginID != "" && c.OriginID != id {
+		originUID := c.MachineUID
+		if existing, ok := book.Lookup(c.OriginID); ok && existing.MachineUID != "" {
+			originUID = existing.MachineUID
+		}
+		if originUID == "" {
+			originUID = p.ResolveUID(c.OriginID)
+		}
+		originAliases := book.MachinesByUID(originUID)
 		if oRes, oErr := UnrevokeMachine(ctx, p, c.OriginID, viaCenter, viaCenter); oErr != nil {
 			p.Logf("machines: member unrevoke origin %q: %v", c.OriginID, oErr)
-		} else if oRes.Unrevoked {
-			unrevoked = true
+		} else {
+			if oRes.Unrevoked {
+				unrevoked = true
+			}
+			book.clearDirectFloorLocked(c.OriginID)
+			for _, aliasID := range originAliases {
+				book.clearDirectFloorLocked(aliasID)
+			}
 		}
-		book.clearDirectFloorLocked(c.OriginID)
 	}
 	if c.MachineUID != "" {
 		for _, aliasID := range book.MachinesByUID(c.MachineUID) {

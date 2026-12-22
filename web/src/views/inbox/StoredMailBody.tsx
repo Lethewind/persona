@@ -35,7 +35,7 @@ function notice(clipping: StoredMailClipping): string {
 /** `onLatest`: an older message from the handling chain was asked for; the hub keeps only the newest mail's text. */
 export function StoredMailBody({ item, onLatest }: { item: InboxItem; onLatest?: () => void }) {
   const m = item.mail!;
-  const uid = m.uids[m.uids.length - 1];
+  const uid = m.uids.length ? m.uids[m.uids.length - 1] : undefined;
   const mailbox = m.mailbox || "INBOX";
   const manager = item.manager;
   const prefs = useTranslatePrefs();
@@ -63,7 +63,7 @@ export function StoredMailBody({ item, onLatest }: { item: InboxItem; onLatest?:
   useEffect(() => {
     setTranslation(null);
     setShowOriginal(false);
-    if (!kept) return;
+    if (!kept || uid === undefined) return;
     let live = true;
     translateMail(m.account_id, uid, mailbox, prefs.target, manager)
       .then((tr) => live && setTranslation(tr))

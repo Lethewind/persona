@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/repository"
-	"github.com/nwverse/persona/server/internal/assistant/tododir"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/larkhost"
 )
@@ -33,8 +32,6 @@ var errEmptyReport = errors.New("the report cannot be empty: say what the owner 
 
 // isConcern: t is a concern.
 func (t Todo) isConcern() bool { return t.Kind == db.KindConcern }
-
-func todoKind(s string) (string, error) { return tododir.Kind(s) }
 
 // createConcern records a concern of the owner's: origin the main conversation, no agent; plan sets its due date,
 // priority and project as for any to-do. It needs the hub's database, or it could never be reported and closed.

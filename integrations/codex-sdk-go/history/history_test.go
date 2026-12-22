@@ -102,3 +102,104 @@ func TestIncrementalHistoryCursorAndPartial(t *testing.T) {
 		t.Fatalf("eof=%v", err)
 	}
 }
+
+func TestReadEntriesSkipsBlankAndMalformedLines(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "history.jsonl")
+	content := "\n   \r\n" +
+		`{"session_id":"s1","text":"first","ts":1780043779}` + "\n" +
+		"\t \n" +
+		`{corrupt json line` + "\n" +
+		`{"session_id":"s2","text":"second","ts":1780043800}` + "\n" +
+		`{"session_id":"s3","text":"half-written`
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := ReadEntries(path)
+	if err != nil {
+		t.Fatalf("ReadEntries err = %v, want nil", err)
+	}
+	if len(entries) != 2 || entries[0].SessionID != "s1" || entries[0].Text != "first" ||
+		entries[1].SessionID != "s2" || entries[1].Text != "second" {
+		t.Fatalf("entries = %+v, want [s1/first, s2/second]", entries)
+	}
+}
+
+func TestReadThreadIndexSkipsBlankAndMalformedLines(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "session_index.jsonl")
+	content := "\n" +
+		`{"id":"id-1","thread_name":"Title A","updated_at":"2026-07-07T03:13:14Z"}` + "\n" +
+		"   \n" +
+		`not-json` + "\n" +
+		`{"id":"id-2","thread_name":"Title B","updated_at":"2026-07-07T06:12:57Z"}` + "\n" +
+		`{"id":"id-3","thread_name":"partial`
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := ReadThreadIndex(path)
+	if err != nil {
+		t.Fatalf("ReadThreadIndex err = %v, want nil", err)
+	}
+	if len(rows) != 2 || rows[0].ID != "id-1" || rows[0].ThreadName != "Title A" ||
+		rows[1].ID != "id-2" || rows[1].ThreadName != "Title B" {
+		t.Fatalf("rows = %+v, want [id-1/Title A, id-2/Title B]", rows)
+	}
+}
+
+func TestIncrementalReaderSkipsBlankLines(t *testing.T) {
+	dir := t.TempDir()
+
+	hPath := filepath.Join(dir, "history.jsonl")
+	hContent := "\n  \r\n" +
+		`{"session_id":"s1","text":"one","ts":1}` + "\n" +
+		"\n" +
+		`{"session_id":"s2","text":"two","ts":2}` + "\n" +
+		"\n" +
+		`{"session_id":"s3","text":"partial`
+	if err := os.WriteFile(hPath, []byte(hContent), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	hr, err := NewReader(hPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hr.Close()
+
+	e1, err := hr.NextEntry()
+	if err != nil || e1.Text != "one" {
+		t.Fatalf("e1 = %+v, err = %v", e1, err)
+	}
+	e2, err := hr.NextEntry()
+	if err != nil || e2.Text != "two" {
+		t.Fatalf("e2 = %+v, err = %v", e2, err)
+	}
+	if _, err := hr.NextEntry(); !errors.Is(err, jsonline.ErrPartialLine) {
+		t.Fatalf("trailing partial err = %v, want ErrPartialLine", err)
+	}
+
+	idxPath := filepath.Join(dir, "session_index.jsonl")
+	idxContent := "\n\t\n" +
+		`{"id":"t1","thread_name":"One","updated_at":"2026-07-07T03:13:14Z"}` + "\n" +
+		"   \n" +
+		`{"id":"t2","thread_name":"Two","updated_at":"2026-07-07T03:14:14Z"}` + "\n" +
+		"\n"
+	if err := os.WriteFile(idxPath, []byte(idxContent), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tr, err := NewReader(idxPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tr.Close()
+
+	t1, err := tr.NextThread()
+	if err != nil || t1.ThreadName != "One" {
+		t.Fatalf("t1 = %+v, err = %v", t1, err)
+	}
+	t2, err := tr.NextThread()
+	if err != nil || t2.ThreadName != "Two" {
+		t.Fatalf("t2 = %+v, err = %v", t2, err)
+	}
+	if _, err := tr.NextThread(); !errors.Is(err, io.EOF) {
+		t.Fatalf("eof = %v, want io.EOF", err)
+	}
+}

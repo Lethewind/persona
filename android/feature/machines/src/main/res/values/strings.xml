@@ -223,6 +223,9 @@
     <string name="machines_browser_switch_failed_on">Couldn\'t turn it on: %1$s</string>
     <string name="machines_browser_switch_failed_off">Couldn\'t turn it off: %1$s</string>
     <string name="machines_usage_title">Subscription limits</string>
+    <string name="machines_usage_scale_used">Used</string>
+    <string name="machines_usage_scale_remaining">Remaining</string>
+    <string name="machines_usage_scale_label">Display mode</string>
     <string name="machines_usage_stale_age">Out of date · %1$s</string>
     <string name="machines_usage_pace_over">Ahead of pace</string>
     <string name="machines_usage_pace_under">Behind pace</string>

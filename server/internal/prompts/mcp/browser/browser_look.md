@@ -1,4 +1,4 @@
-Read the page this conversation's browser tab (ego lite, task space of its own, tab p1) shows on one of the user's Macs: its address, title, an accessibility snapshot (in browser_run, use refs from that call's `page.snapshot()`), and a screenshot. `full` reads the whole page, not just what is on screen. Changes nothing.{{template "shared/mcp_language" .}}
+Read the page this conversation's browser tab (ego lite on Mac or local Chromium CDP on Linux, tab p1) shows on one of the user's computers: its address, title, an accessibility snapshot (in browser_run, use refs from that call's `page.snapshot()`), and a screenshot. `full` reads the whole page, not just what is on screen. Changes nothing.{{template "shared/mcp_language" .}}
 
 ```json
 {

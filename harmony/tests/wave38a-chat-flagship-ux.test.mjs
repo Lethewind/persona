@@ -135,7 +135,7 @@ test('1. Pinned Progress Card & Carryover: pin uniqueness, counts, needs_look, t
   assert.match(feedSrc, /markPinnedCardOpened\(/);
   assert.match(feedSrc, /pinnedTopView\(/);
   const cardsSrc = readEts('components/AssistantCards.ets');
-  assert.match(cardsSrc, /taskCarryover\(/);
+  assert.match(readEts('components/AssistantApprovalCard.ets'), /taskCarryover\(/);
   assert.match(cardsSrc, /SummaryLine\(/);
 });
 
@@ -237,9 +237,9 @@ test('3. Grouped Message Pictures Block: 1 aspect-preserving <=240vp, fuller-row
   assert.equal(twelve.more, 4); // 9th tile stands for #9, #10, #11, #12 -> +4
 
   const blockSrc = readEts('components/MessagePictureBlock.ets');
-  const convSrc = readEts('components/Conversation.ets');
+  const rowSrc = readEts('components/ConversationMessageRow.ets');
   assert.match(blockSrc, /computeMessagePictureBlock/);
-  assert.match(convSrc, /MessagePictureBlock\(/);
+  assert.match(rowSrc, /MessagePictureBlock\(/);
 });
 
 test('4. Unified Disclosure Fold: leading chevron before label, preset wording, and component adoption', () => {
@@ -761,7 +761,7 @@ test('9. Bug 1-3: markPinnedCardOpened route + client_msg_id, version tick reten
   assert.equal(pinnedModel.shouldResetPinnedExpanded('pin-1', 'pin-2'), true);
   const pinnedCardSrc = readEts('components/PinnedProgressCard.ets');
   assert.match(pinnedCardSrc, /export struct SummaryLine/);
-  const cardsTraySrc = readEts('components/AssistantCards.ets');
+  const cardsTraySrc = readEts('components/AssistantTrayPanel.ets');
   assert.match(cardsTraySrc, /summaryEnvelopeItem\(this\.summaryProgressView\(\)!\)/);
   assert.match(cardsTraySrc, /stripLeadingStatus:\s*true/);
   const modelSrc = readEts('core/PinnedProgressModel.ts');
@@ -820,8 +820,8 @@ test('10. Bug 4: ModelFallbackCard Persona+session scope, Agent session RefusalN
   assert.match(fallbackSlotSrc, /working:\s*this\.isWorking\(\)/);
 
   // Conversation only folds model_refusal* onto ModelChangeDivider in Persona conversations
-  const convSrc = readEts('components/Conversation.ets');
-  assert.match(convSrc, /this\.model\.selected\.kind === 'conversation'\s*\?\s*this\.extractRefusalFallbackMeta\(line\)\s*:\s*undefined/);
+  const messages = readEts('models/ConversationMessages.ets');
+  assert.match(messages, /this\.model\.selected\.kind === 'conversation'\s*\?\s*this\.extractRefusalFallbackMeta\(line\)\s*:\s*undefined/);
 
   // EngineSwitch Case A: notice arriving inside unanswered exchange [u1(Opus), u2, notice(Opus->Sonnet), a2(Sonnet)]
   // folds refusal cleanly onto u2 without creating a spurious divider at notice (before: true)
@@ -1051,12 +1051,12 @@ test('11. Bug 5: Exchange-level ReplyUsage aggregation, firstRound array check, 
 });
 
 test('12. Bug 6: Carryover failed status, openTodo supervised cross-origin, onForeground inline paste refresh, markdownCodeSelection UTF-16 offset', async () => {
-  // Carryover 'failed' localization across all 4 locales & mapping in AssistantCards.ets
+  // Carryover 'failed' localization across all 4 locales and its presentation mapping.
   for (const locale of ['base', 'en_US', 'zh_CN', 'ja_JP']) {
     const table = Object.fromEntries(readResource(locale, 'wave38a_chat_polish.json').string.map((e) => [e.name, e.value]));
     assert.ok(table.carryover_handover_status_failed && table.carryover_handover_status_failed.length > 0, `${locale} failed status`);
   }
-  const cardsSrc = readEts('components/AssistantCards.ets');
+  const cardsSrc = readEts('components/AssistantApprovalCard.ets');
   assert.match(cardsSrc, /status === 'failed'[\s\S]{0,80}'carryover_handover_status_failed'/);
   assert.match(cardsSrc, /status === 'failed'[\s\S]{0,40}Colors\.danger/);
 

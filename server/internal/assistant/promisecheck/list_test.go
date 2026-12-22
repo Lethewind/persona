@@ -17,7 +17,7 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-func TestListShadow(t *testing.T) {
+func TestListReminder(t *testing.T) {
 	ctx := context.Background()
 
 	for _, lead := range []string{"**接下来我会补做：**", "We'll follow up:", "私が対応します："} {
@@ -26,9 +26,9 @@ func TestListShadow(t *testing.T) {
 			m, b, h := testModule(t, reply, promiseTestItems("todo_create", "{}", false), true)
 			m.Check(ctx, "box", "main")
 			logs := b.Logs()
-			pattern := "^promise_check shadow session_role=main K=5 M=1 untracked_count=4 fingerprint_hash=[a-f0-9]{64} matched_rule=first_person_list detections_total=1 untracked_total=4$"
-			if len(logs) != 1 || !regexp.MustCompile(pattern).MatchString(logs[0]) || h.count() != 0 {
-				t.Fatalf("unexpected shadow output %v", logs)
+			pattern := "^promise_check session_role=main K=5 M=1 untracked_count=4 fingerprint_hash=[a-f0-9]{64} rule=list detections_total=1 untracked_total=4$"
+			if len(logs) != 1 || !regexp.MustCompile(pattern).MatchString(logs[0]) || h.count() != 1 {
+				t.Fatalf("unexpected reminder output %v", logs)
 			}
 			all, err := b.MemStore().SettingsPrefix(ctx, "")
 			key := fmt.Sprintf("assistant.promise_check_seen.%x", sha256.Sum256([]byte("box/main")))
@@ -50,7 +50,7 @@ func TestListShadow(t *testing.T) {
 			}
 			h.reply += "\n- Publish report"
 			restarted.Check(ctx, "box", "main")
-			if logs := b.Logs(); len(logs) != 2 || !strings.Contains(logs[1], "K=3 M=0 untracked_count=1 ") || h.count() != 0 {
+			if logs := b.Logs(); len(logs) != 2 || !strings.Contains(logs[1], "K=3 M=0 untracked_count=1 ") || h.count() != 2 {
 				t.Fatal(logs)
 			}
 		})
@@ -88,7 +88,7 @@ func TestListCoverage(t *testing.T) {
 		}
 		m, b, h := testModule(t, "I'll check tomorrow.\n- Review notes", actions, true)
 		m.Check(context.Background(), "box", "main")
-		if len(b.Logs()) != 0 || (h.count() == 1) == recorded {
+		if len(b.Logs()) != h.count() || (h.count() == 1) == recorded {
 			t.Fatal("single promise changed")
 		}
 	}
@@ -144,7 +144,7 @@ func TestListCarrierCounts(t *testing.T) {
 			m, b, h := testModule(t, "I'll handle these for you:\n- Check shipment\n- Send update", items, true)
 			m.Check(t.Context(), "box", "main")
 			logs := b.Logs()
-			if h.count() != 0 || tc.want >= 2 && len(logs) != 0 || tc.want == 1 && (len(logs) != 1 || !strings.Contains(logs[0], "K=2 M=1 untracked_count=1 ")) {
+			if h.count() != len(logs) || tc.want >= 2 && len(logs) != 0 || tc.want == 1 && (len(logs) != 1 || !strings.Contains(logs[0], "K=2 M=1 untracked_count=1 ")) {
 				t.Fatalf("unexpected coverage %v", logs)
 			}
 		})
@@ -204,7 +204,7 @@ func TestListPersistentRoles(t *testing.T) {
 					}
 				}
 				logs := b.Logs()
-				if len(logs) != 1 || !strings.Contains(logs[0], "session_role="+role+" K=2 M=1 untracked_count=1 ") || h.count() != 0 {
+				if len(logs) != 1 || !strings.Contains(logs[0], "session_role="+role+" K=2 M=1 untracked_count=1 ") || h.count() != 1 {
 					t.Fatalf("unexpected role or count %v", logs)
 				}
 			})

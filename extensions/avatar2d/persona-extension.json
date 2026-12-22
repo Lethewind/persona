@@ -1,0 +1,138 @@
+{
+  "manifest_version": 1,
+  "id": "avatar2d",
+  "name": "2D 数字人",
+  "version": "0.2.0",
+  "description": "在 hub 的 CPU 上用角色包画一个随声音说话的 2D 数字人，供实时语音使用。需关闭扩展沙盒才能接收本机通话。首次启用从 Cisco 获取并校验 OpenH264 2.7.0，可指定本地文件。",
+  "publisher": "nwverse",
+  "icon": "assets/icon.png",
+  "tags": [
+    "数字人",
+    "语音"
+  ],
+  "engines": {
+    "persona": ">=202611250000",
+    "extension_protocol": 1
+  },
+  "runtime": {
+    "command": {
+      "linux-amd64": "bin/avatar2d-linux-amd64",
+      "linux-arm64": "bin/avatar2d-linux-arm64",
+      "darwin-amd64": "bin/avatar2d-darwin-amd64",
+      "darwin-arm64": "bin/avatar2d-darwin-arm64"
+    },
+    "http": true,
+    "resources": {
+      "memory_mb": 1024,
+      "cpu_percent": 200
+    }
+  },
+  "activation_events": [
+    "on_startup"
+  ],
+  "contributes": {
+    "ui": [
+      {
+        "id": "packs",
+        "title": "角色包",
+        "placement": "extension_page"
+      }
+    ],
+    "mcp_tools": [
+      {
+        "id": "avatar2d_status",
+        "description": "Read the 2D avatar engine's state on the hub: preparing OpenH264, starting, ready or failed (with the reason in plain words), the active character pack and version, the output quality, the calls in progress and the loopback address the realtime voice extension connects to. Read-only; returns no pictures and no keys.",
+        "input_schema": {
+          "type": "object",
+          "properties": {},
+          "additionalProperties": false
+        },
+        "access": "read",
+        "agents": true
+      },
+      {
+        "id": "avatar2d_packs",
+        "description": "List the character packs in the 2D avatar library: id, label, version, canvas size, bytes on disk, source (upload or the local pack directory setting), whether it is the active pack, and whether the local directory setting is in force (then calls use it whatever is active). Read-only; returns no pictures.",
+        "input_schema": {
+          "type": "object",
+          "properties": {
+            "versions": {
+              "type": "boolean",
+              "description": "Also list every kept version of each pack."
+            }
+          },
+          "additionalProperties": false
+        },
+        "access": "read",
+        "agents": true
+      }
+    ]
+  },
+  "configuration": {
+    "type": "object",
+    "properties": {
+      "pack_path": {
+        "type": "string",
+        "title": "本机角色包目录",
+        "description": "可选。hub 这台机器上一个角色包目录的完整路径（里面有 pack.json）。填了会作为「本机」角色包列进角色库，原地读取、不复制。留空就只用上传的角色包。",
+        "maxLength": 4096,
+        "default": ""
+      },
+      "listen": {
+        "type": "string",
+        "title": "服务地址",
+        "description": "实时语音连过来的地址：只能是本机环回地址加端口，默认 127.0.0.1:18790。改了要把实时语音里的「数字人服务」一起改成 http://这个地址/launch。",
+        "pattern": "^(127\\.0\\.0\\.1|localhost):[0-9]{1,5}$",
+        "maxLength": 32,
+        "default": "127.0.0.1:18790"
+      },
+      "max_sessions": {
+        "type": "integer",
+        "title": "同时通话数",
+        "description": "最多同时画几通电话的数字人，默认 4。多出来的通话只有声音。",
+        "minimum": 1,
+        "maximum": 8,
+        "default": 4
+      },
+      "quality": {
+        "type": "string",
+        "title": "画面",
+        "description": "通话没指定画面大小时用的方形边长，都是每秒 25 帧。自动：启动时按这台机器的速度选 512 或 720。通话指定了大小（比如竖屏 448×768）就按指定的画。",
+        "oneOf": [
+          {
+            "const": "auto",
+            "title": "自动（512 或 720）"
+          },
+          {
+            "const": "512",
+            "title": "512（省 CPU）"
+          },
+          {
+            "const": "720",
+            "title": "720"
+          }
+        ],
+        "default": "auto"
+      },
+      "openh264_enabled": {
+        "type": "boolean",
+        "title": "启用 OpenH264 视频编码",
+        "description": "OpenH264 Video Codec provided by Cisco Systems, Inc. 开启后首次从 Cisco 获取并校验，关闭后不下载、不加载，无法接听数字人通话。完整许可见扩展中的 assets/OPENH264.txt 和 https://www.openh264.org/BINARY_LICENSE.txt 。",
+        "default": true
+      },
+      "openh264_path": {
+        "type": "string",
+        "title": "本机 OpenH264 动态库路径",
+        "description": "可选。Cisco 官方 2.7.0 解压后的 .so 或 .dylib 文件绝对路径，必须通过相同的 SHA-256 校验。留空时使用缓存或直接从 Cisco 下载。",
+        "default": "",
+        "maxLength": 4096
+      }
+    }
+  },
+  "settings_check": true,
+  "permissions": {
+    "network": [
+      "ciscobinary.openh264.org"
+    ]
+  }
+}

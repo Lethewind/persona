@@ -52,6 +52,12 @@ func MergeOwnerLedger(tasks []TaskSummary, personal []PersonalTodo) []OwnerLedge
 			continue
 		}
 		row := ownerRowFromTask(task)
+		if at, ok := index[task.ID]; ok {
+			if !row.UpdatedAt.Before(rows[at].UpdatedAt) {
+				rows[at] = row
+			}
+			continue
+		}
 		index[task.ID] = len(rows)
 		rows = append(rows, row)
 	}
@@ -194,7 +200,7 @@ type OwnerOpenTodo struct {
 func OpenOwnerTodos(rows []OwnerLedgerRow) []OwnerOpenTodo {
 	out := make([]OwnerOpenTodo, 0, len(rows))
 	for _, row := range rows {
-		if row.DoneAt != nil || strings.TrimSpace(row.Title) == "" {
+		if row.DoneAt != nil || row.CancelledAt != nil || strings.TrimSpace(row.Title) == "" {
 			continue
 		}
 		item := OwnerOpenTodo{ID: row.ID, Title: row.Title, DoneAt: row.DoneAt, DueAt: row.DueAt}

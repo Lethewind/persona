@@ -69,7 +69,13 @@ export class SpanSender {
       this.deps.clearTimer(this.timer);
       this.timer = null;
     }
-    if (this.stopped || this.sending) return;
+    if (this.stopped) return;
+    if (this.sending) {
+      // The page is going (pagehide, then visibilitychange, or the other way round): what is queued goes now, beside
+      // the post under way, whose continuation may never run once the page has gone (#38414).
+      if (keepalive) this.sendRest();
+      return;
+    }
     this.sending = true;
     try {
       while (this.queue.length) {
@@ -93,6 +99,17 @@ export class SpanSender {
     if (this.timer !== null) this.deps.clearTimer(this.timer);
     this.timer = null;
     this.queue = [];
+  }
+
+  /** Everything queued, posted at once with keepalive, as far as this minute's room goes. */
+  private sendRest() {
+    let room = this.room();
+    while (this.queue.length && room > 0) {
+      const batch = this.batch(Math.min(room, BATCH));
+      if (!batch.length) break;
+      room -= batch.length;
+      void this.post(batch, true);
+    }
   }
 
   /** What may still go this minute. */

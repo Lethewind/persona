@@ -293,6 +293,7 @@
     <string name="inbox_handling_failed">AI 没处理完，要你看一下</string>
     <string name="inbox_handling_failed_reason">AI 没处理完：%1$s</string>
     <string name="inbox_suggestion_reply">建议回复</string>
+    <string name="inbox_suggestion_reply_publisher">建议来自 %1$s</string>
     <string name="inbox_suggestion_agent">建议派 Agent</string>
     <string name="inbox_suggestion_conclusion">结论</string>
     <string name="inbox_suggestion_handback">建议</string>

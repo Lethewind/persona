@@ -1,6 +1,7 @@
 package promisecheck
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -36,10 +37,17 @@ func Recovery(ctx context.Context, store any, machine, session, lang string) str
 	return prompts.RenderPromiseRecovery(lang, total, ids, labels)
 }
 
+type schedule struct {
+	name   string
+	input  json.RawMessage
+	hashes []string
+}
+
 // Reminders and later writes can settle a previous promise without repeating
 // its wording. Prefer exact fingerprints and keep each unit of work separate.
-func recordedItems(items []proto.Item, allowCategories bool) ([]db.PromiseMatch, map[string]bool) {
+func recordedItems(items []proto.Item, allowCategories bool) ([]db.PromiseMatch, map[string]bool, []schedule) {
 	var actions []db.PromiseMatch
+	var schedules []schedule
 	exact := map[string]bool{}
 	for _, it := range successfulCalls(items) {
 		name, input := toolCall(it)
@@ -93,6 +101,9 @@ func recordedItems(items []proto.Item, allowCategories bool) ([]db.PromiseMatch,
 					hashes = append(hashes, h)
 				}
 			}
+			if name == "schedule_followup" || name == "schedule_routine" {
+				schedules = append(schedules, schedule{name, input, hashes})
+			}
 			if len(hashes)+len(categories) == 0 {
 				continue
 			}
@@ -100,7 +111,11 @@ func recordedItems(items []proto.Item, allowCategories bool) ([]db.PromiseMatch,
 			actions = append(actions, db.NewPromiseMatch(id, hashes, categories))
 		}
 	}
-	return actions, exact
+	return actions, exact, schedules
+}
+
+type coverage struct {
+	total, covered int
 }
 
 type turnCheck struct {
@@ -108,6 +123,7 @@ type turnCheck struct {
 	list, single, resolved []string
 	labels                 map[string]string
 	recorded               int
+	followups, cadences    coverage
 }
 
 func unseen(ids []string, seen map[string]bool) []string {
@@ -123,15 +139,27 @@ func unseen(ids []string, seen map[string]bool) []string {
 func evaluateTurn(reply string, items []proto.Item) turnCheck {
 	var list, sentences []string
 	if !reminderTurn(items) {
-		list = listPromises(reply)
+		list, reply = splitListPromises(reply)
 		sentences = untrackedPromises(reply)
 	}
 	// Do not spend the same write on both a current promise and a prior
 	// category. An explicit item match can still close its earlier receipt.
-	actions, exact := recordedItems(items, len(list) < 2 && len(sentences) == 0)
+	actions, exact, schedules := recordedItems(items, len(list) < 2 && len(sentences) == 0)
 	c := turnCheck{labels: map[string]string{}, actions: actions}
+	var followups, recurringPromises []string
+	for _, p := range sentences {
+		if actionLabel(p) != "follow-up" {
+			recurringPromises = append(recurringPromises, p)
+		} else if len(list) < 2 {
+			followups = append(followups, digest(p))
+		}
+	}
+	// Reserve matching schedules before estimating ordinary coverage.
+	matched := matchSchedules(recurringPromises, schedules, exact)
+	c.cadences = coverage{len(recurringPromises), len(matched)}
+	available := max(0, actionCount(items, true)-c.cadences.covered)
 	if len(list) >= 2 {
-		c.recorded = actionCount(items, true)
+		c.recorded = available
 		for _, item := range list {
 			h := digest("list\x00" + item)
 			c.list = append(c.list, h)
@@ -142,34 +170,87 @@ func evaluateTurn(reply string, items []proto.Item) turnCheck {
 			}
 		}
 		// Keep exact matches outside the estimated uncovered tail.
-		slices.SortStableFunc(c.list, func(a, b string) int {
-			if exact[a] == exact[b] {
-				return 0
-			}
-			if exact[a] {
-				return -1
-			}
-			return 1
-		})
+		prioritizeExact(c.list, exact)
 	}
 	// An independent cadence sentence can follow a fully covered checklist.
-	action := promiseActionInTurn(items)
-	for _, p := range sentences {
-		label := actionLabel(p)
-		if len(c.list) > 0 && label == "follow-up" {
-			continue
-		}
-		covered := action
-		if label != "follow-up" {
-			covered = scheduled(items, p)
-		}
+	for _, p := range recurringPromises {
 		h := digest(p)
-		if covered {
+		if matched[h] {
 			c.resolved = append(c.resolved, h)
 			continue
 		}
 		c.single = append(c.single, h)
-		c.labels[h] = label
+		c.labels[h] = actionLabel(p)
+	}
+	if len(followups) > 0 {
+		c.followups.total = len(followups)
+		if len(sentences) == 1 {
+			if promiseActionInTurn(items) {
+				c.followups.covered = 1
+			}
+		} else {
+			prioritizeExact(followups, exact)
+			c.followups.covered = min(available, len(followups))
+		}
+		c.resolved = append(c.resolved, followups[:c.followups.covered]...)
+		for _, h := range followups[c.followups.covered:] {
+			c.single = append(c.single, h)
+			c.labels[h] = "follow-up"
+		}
 	}
 	return c
+}
+
+// Reserve exact titles first, then constrained frequencies and times before
+// flexible promises.
+// A matching schedule covers one recurring promise in this turn.
+func matchSchedules(promises []string, schedules []schedule, exact map[string]bool) map[string]bool {
+	if len(promises) == 0 || len(schedules) == 0 {
+		return nil
+	}
+	matched := make(map[string]bool)
+	priority := make(map[string]int, len(promises))
+	for _, p := range promises {
+		if exact[digest(p)] {
+			priority[p] += 4
+		}
+		if cadence(p) != "recurring check" {
+			priority[p] += 2
+		}
+		if clock.MatchString(p) {
+			priority[p]++
+		}
+	}
+	promises = slices.Clone(promises)
+	slices.SortStableFunc(promises, func(a, b string) int { return cmp.Compare(priority[b], priority[a]) })
+	for _, p := range promises {
+		h := digest(p)
+		match := -1
+		for i, sch := range schedules {
+			if slices.Contains(sch.hashes, h) {
+				match = i
+				break
+			}
+			if match < 0 && matchesSchedule(sch.name, sch.input, p) {
+				match = i
+			}
+		}
+		if match >= 0 {
+			schedules = slices.Delete(schedules, match, match+1)
+			matched[h] = true
+		}
+	}
+	return matched
+}
+
+func prioritizeExact(values []string, exact map[string]bool) {
+	slices.SortStableFunc(values, func(a, b string) int {
+		if exact[a] == exact[b] {
+			return 0
+		}
+		if exact[a] {
+			return -1
+		}
+		return 1
+	})
 }

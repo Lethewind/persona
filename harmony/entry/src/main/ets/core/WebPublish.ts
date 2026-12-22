@@ -304,18 +304,67 @@ interface ParsedOriginParts {
   readonly path: string;
 }
 
+function stripTrailingDots(host: string): string {
+  let end = host.length;
+  while (end > 0 && host[end - 1] === '.') end--;
+  return host.slice(0, end);
+}
+
+function isIpv4Loopback(name: string): boolean {
+  const parts = name.split('.');
+  if (parts.length !== 4) return false;
+  for (let i = 0; i < 4; i++) {
+    if (!/^\d{1,3}$/.test(parts[i])) return false;
+    const n = Number(parts[i]);
+    if (!Number.isInteger(n) || n < 0 || n > 255) return false;
+  }
+  return Number(parts[0]) === 127;
+}
+
+function isIpv6Loopback(inner: string): boolean {
+  if (inner === '::1') return true;
+  if (/^0{1,4}(?::0{1,4}){6}:0{0,3}1$/.test(inner)) return true;
+  if (inner.startsWith('::ffff:')) return isIpv4Loopback(inner.slice(7));
+  if (/^0{1,4}(?::0{1,4}){4}:ffff:/.test(inner)) {
+    const tail = inner.slice(inner.lastIndexOf(':') + 1);
+    return isIpv4Loopback(tail);
+  }
+  return false;
+}
+
+function isLoopbackHost(host: string): boolean {
+  if (host.startsWith('[') && host.endsWith(']')) {
+    return isIpv6Loopback(host.slice(1, -1));
+  }
+  const name = stripTrailingDots(host);
+  if (!name) return false;
+  return name === 'localhost' || name.endsWith('.localhost') || isIpv4Loopback(name);
+}
+
+function parseAppHost(rawUrl: string): string | undefined {
+  const trimmed = (rawUrl || '').trim();
+  if (!trimmed || /[\u0000-\u001f\u007f\s\\<>]/.test(trimmed)) return undefined;
+  const match = /^https?:\/\/(?:[^/?#@]*@)?(\[[0-9a-fA-F:.]+\]|[^/?#:@]+)(?::\d+)?(?:[/?#]|$)/i.exec(trimmed);
+  if (!match) return undefined;
+  const host = match[1].toLowerCase();
+  if (!host || host.includes('%')) return undefined;
+  return stripTrailingDots(host);
+}
+
 function parseOriginParts(rawUrl: string): ParsedOriginParts | undefined {
   const trimmed = (rawUrl || '').trim();
-  if (!trimmed || /[\s\\<>]/.test(trimmed)) return undefined;
-  const match = /^([a-zA-Z][a-zA-Z0-9+.-]*):\/\/(\[[0-9a-fA-F:]+\]|[^/?#:]+)(?::(\d+))?([^?#]*)?(?:\?[^#]*)?(?:#.*)?$/.exec(trimmed);
+  if (!trimmed || /[\u0000-\u001f\u007f\s\\<>?#]/.test(trimmed)) return undefined;
+  const match = /^([a-zA-Z][a-zA-Z0-9+.-]*):\/\/(\[[0-9a-fA-F:.]+\]|[^/?#:@]+)(?::(\d+))?([^?#]*)?$/.exec(trimmed);
   if (!match) return undefined;
   const scheme = match[1].toLowerCase();
   if (scheme !== 'https' && scheme !== 'http') return undefined;
   const host = match[2].toLowerCase();
+  if (!host || host.includes('%')) return undefined;
   const defaultPort = scheme === 'https' ? 443 : 80;
   const port = match[3] ? Number(match[3]) : defaultPort;
-  if (!Number.isFinite(port) || port <= 0) return undefined;
-  const path = match[4] || '/';
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return undefined;
+  if (scheme === 'http' && !isLoopbackHost(host)) return undefined;
+  const path = match[4] || '';
   return { scheme, host, port, path };
 }
 
@@ -382,16 +431,19 @@ function validateOriginUrl(
 ): string | undefined {
   if (!config.enabled) return undefined;
   const origin = parseOriginParts(config.publicOrigin);
+  if (!origin || (origin.path !== '' && origin.path !== '/')) return undefined;
   const target = parseOriginParts(rawUrl);
-  if (!origin || !target) return undefined;
+  if (!target) return undefined;
   if (origin.scheme !== target.scheme || origin.host !== target.host || origin.port !== target.port) {
     return undefined;
   }
-  const appOrigin = parseOriginParts(appUrl);
-  if (appOrigin && appOrigin.scheme === target.scheme && appOrigin.host === target.host && appOrigin.port === target.port) {
-    return undefined;
+  if ((appUrl || '').trim()) {
+    const appHost = parseAppHost(appUrl);
+    if (!appHost || stripTrailingDots(target.host) === appHost) {
+      return undefined;
+    }
   }
-  const segments = target.path.split('/');
+  const segments = (target.path || '/').split('/');
   if (segments.length !== 4 || segments[0] !== '' || segments[1] !== prefix || !segments[2] || segments[3] !== '') {
     return undefined;
   }

@@ -1,0 +1,45 @@
+{
+  "name": "火山视频",
+  "description": "用你的火山方舟（Volcengine Ark）Key 让助手生成 Seedance 视频：说清楚要什么，助手先给你看一段确认，再提交计费任务，完成后把视频链接给你；任务排队、生成中、完成、失败都在「火山视频」页上看，还能随时再查一个任务。Key 加密存在 hub 的数据库里，检查 Key 只读模型列表，不消耗生成额度。",
+  "configuration": {
+    "model": {
+      "title": "默认模型",
+      "description": "助手没指定时用的 Seedance 模型。2.5 能生成最长的视频；1.0 Pro Fast 最老也最便宜。"
+    },
+    "resolution": {
+      "title": "分辨率",
+      "description": "每个模型能出的分辨率不同：2.0 和 2.5 Flash 最高 720p。"
+    },
+    "ratio": {
+      "title": "画幅比例",
+      "description": "adaptive 跟着参考图的形状走，其他是固定画幅。"
+    },
+    "duration": {
+      "title": "时长（秒）",
+      "description": "模型决定可用范围：1.0 是 2–12 秒，2.0 是 4–15 秒，2.5 是 4–30 秒。"
+    },
+    "generate_audio": {
+      "title": "生成同期声音",
+      "description": "打开后连对白、音效、环境声一起生成，只有 2.x 模型有；关掉就不生成声音，1.0 本来就没有声音。"
+    },
+    "service_url": {
+      "title": "服务地址",
+      "description": "一般留空：https://ark.cn-beijing.volces.com。只有本地测试时才填 http://127.0.0.1 这类回环地址。"
+    },
+    "wait_seconds": {
+      "title": "生成时最多等多久（秒）",
+      "description": "助手调用时最多等这么久的任务；还没完成就先回任务 ID，之后用 volcvideo_check_task 再查。填 0 就只提交、不等。"
+    }
+  },
+  "ui": {
+    "status": "状态与历史"
+  },
+  "mcp_tools": {
+    "volcvideo_generate_video": {
+      "description": "用火山方舟 Seedance 按提示词生成一段视频。这会创建一个计费任务，先让用户确认卡片再执行。完成后返回视频链接；还在生成时返回任务 ID，用 volcvideo_check_task 再查。"
+    },
+    "volcvideo_check_task": {
+      "description": "查一个火山方舟视频任务：排队中、生成中、完成（给视频链接）或失败（给原因）。生成工具返回的任务 ID 直接拿来查。"
+    }
+  }
+}

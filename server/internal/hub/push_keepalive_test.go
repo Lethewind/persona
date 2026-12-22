@@ -1,15 +1,15 @@
+//go:build !hub_shard || hub_push
+
 package hub
 
 import (
 	"context"
 	"crypto/tls"
-	"crypto/x509"
 	"io"
 	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -20,76 +20,6 @@ import (
 
 // The hub's relay client keeps one connection to the relay across pushes (#4800). On http.DefaultTransport an idle
 // connection closed after 90 s, so most pushes paid a new TCP + TLS handshake (0.2-0.3 s through the relay's proxy).
-
-// testCert is httptest's certificate (valid for *.example.com) and the pool that trusts it.
-func testCert(t testing.TB) (tls.Certificate, *x509.CertPool) {
-	t.Helper()
-	ts := httptest.NewTLSServer(http.NotFoundHandler())
-	defer ts.Close()
-	return ts.TLS.Certificates[0], ts.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs
-}
-
-// pipeListener is an in-memory listener: synctest needs connections whose blocked reads it can see (net.Pipe), which
-// loopback sockets are not.
-type pipeListener struct {
-	conns chan net.Conn
-	done  chan struct{}
-	once  sync.Once
-}
-
-func newPipeListener() *pipeListener {
-	return &pipeListener{conns: make(chan net.Conn), done: make(chan struct{})}
-}
-
-func (l *pipeListener) Accept() (net.Conn, error) {
-	select {
-	case c := <-l.conns:
-		return c, nil
-	case <-l.done:
-		return nil, net.ErrClosed
-	}
-}
-
-func (l *pipeListener) Close() error {
-	l.once.Do(func() { close(l.done) })
-	return nil
-}
-
-func (l *pipeListener) Addr() net.Addr { return pipeAddr{} }
-
-func (l *pipeListener) dial(ctx context.Context, _, _ string) (net.Conn, error) {
-	client, server := net.Pipe()
-	select {
-	case l.conns <- server:
-		return client, nil
-	case <-l.done:
-		return nil, net.ErrClosed
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
-}
-
-// redirect points client's transport at a test server: a clone of the transport the client really uses (the default
-// one when it names none), so every connection setting under test is kept, with dial replaced and the test
-// certificate trusted.
-func redirect(client *http.Client, dial func(context.Context, string, string) (net.Conn, error), roots *x509.CertPool) *http.Transport {
-	base, _ := client.Transport.(*http.Transport)
-	if base == nil {
-		base = http.DefaultTransport.(*http.Transport)
-	}
-	tr := base.Clone()
-	tr.Proxy = nil
-	tr.DialContext = dial
-	tr.TLSClientConfig = &tls.Config{RootCAs: roots}
-	client.Transport = tr
-	return tr
-}
-
-// okRelay answers every push the way the relay does when APNs took it.
-var okRelay = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "application/json")
-	_, _ = w.Write([]byte(`{"ok":true}` + "\n"))
-})
 
 // TestRelayPushesKeepOneConnection: pushes seconds, minutes and tens of minutes apart all go over the one TLS
 // connection the first push opened. synctest's clock moves the gaps, so the transport's own idle timer and HTTP/2

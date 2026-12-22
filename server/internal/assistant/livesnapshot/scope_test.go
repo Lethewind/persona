@@ -201,3 +201,20 @@ func TestSpaceEngineeringHasOneClockAndSharedLimit(t *testing.T) {
 		}
 	}
 }
+
+// A visitor's snapshot renders none of the owner's own life (their Lark chats and calendar, notifications, questions,
+// follow-ups, routines, what the Inbox follows), and keeps the shared work.
+func TestVisitorSnapshotLeavesTheOwnersLifeOut(t *testing.T) {
+	snap := allSnapshotSections()
+	snap.Chats = &prompts.SnapshotChats{AtMe: []prompts.SnapshotChat{{Name: "CHAT-PRIVATE", Unread: 1, Preview: "CHAT-PRIVATE"}}}
+	snap.Calendar = &prompts.SnapshotCalendar{Events: []prompts.SnapshotEvent{{Title: "CAL-PRIVATE", Start: fitNow, End: fitNow.Add(time.Hour)}}}
+	text := Fit(Visitor(snap, true), snapshotBudget)
+	for _, private := range []string{"CHAT-PRIVATE", "CAL-PRIVATE", "Recent notice", "Daily check", "Inbox follow-up", "Reminder", "Choose a date", "Reference notes"} {
+		if strings.Contains(text, private) {
+			t.Errorf("a visitor's snapshot has %q:\n%s", private, text)
+		}
+	}
+	if !strings.Contains(text, "Example") || !strings.Contains(Fit(Visitor(snap, false), snapshotBudget), "CAL-PRIVATE") {
+		t.Errorf("the shared work is gone, or the owner's snapshot lost the calendar:\n%s", text)
+	}
+}

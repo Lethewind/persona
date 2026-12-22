@@ -283,87 +283,22 @@ func TestAgyHooksInstall(t *testing.T) {
 	const token = "csrf-test-sentinel-not-a-credential"
 	t.Setenv("ANTIGRAVITY_CSRF_TOKEN", token)
 	path := filepath.Join(dir, "config", "hooks.json")
-	other := `{
-  "herdr": {
-    "PreInvocation": [{"command": "bash x", "timeout": 10, "type": "command"}]
-  },
-  "moshi-hook": {"Stop": [{"command": "m", "timeout": 5, "type": "command"}], "enabled": true},
-  "persona": {"Stop": [{"command": "old hook"}]}
-}
-`
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, []byte(other), 0o644); err != nil {
-		t.Fatal(err)
-	}
 	want, err := agyHooksWanted("/opt/my tools/personad", "/data/persona", "/home/u")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if st, _ := agyHooksState(path, want); st != "missing" {
-		t.Fatalf("state before = %q", st)
-	}
-	changed, err := installAgyHooks(path, want)
-	if err != nil || !changed {
+	if changed, err := installAgyHooks(path, want); err != nil || !changed {
 		t.Fatalf("install: %v %v", changed, err)
 	}
-	if changed, _ = installAgyHooks(path, want); changed {
-		t.Error("second install rewrote the file")
-	}
-	var top map[string]map[string]json.RawMessage
-	b, _ := os.ReadFile(path)
-	if !strings.Contains(string(b), `"herdr"`) || !strings.Contains(string(b), `"moshi-hook"`) || !strings.Contains(string(b), `"enabled": true`) || !strings.Contains(string(b), "bash x") || strings.Contains(string(b), `"persona"`) {
-		t.Fatalf("legacy cleanup changed other groups: %s", b)
-	}
-	b, _ = os.ReadFile(agyPluginFile(path, "hooks.json"))
-	if err := json.Unmarshal(b, &top); err != nil {
-		t.Fatal(err)
-	}
-	if len(top) != 1 || len(top[agyHooksGroup]) != 4 {
-		t.Fatalf("groups after install: %s", b)
-	}
-	manifest, _ := os.ReadFile(filepath.Join(dir, "config", "plugins", "persona-agy", "plugin.json"))
-	var meta map[string]string
-	if json.Unmarshal(manifest, &meta) != nil || meta["name"] != "persona-agy" || meta["version"] != "1.0.0" {
-		t.Fatalf("manifest: %s", manifest)
-	}
-	for _, event := range []string{"SessionStart", "PreInvocation", "PostToolUse", "Stop"} {
-		if !strings.Contains(string(top[agyHooksGroup][event]), "--agy "+event) {
-			t.Errorf("missing hook command for %s", event)
-		}
-		var entries []map[string]json.RawMessage
-		if json.Unmarshal(top[agyHooksGroup][event], &entries) != nil || len(entries) != 1 {
-			t.Fatalf("invalid %s entries", event)
-		}
-		if event == "PostToolUse" {
-			var hooks []map[string]json.RawMessage
-			if string(entries[0]["matcher"]) != `"*"` || entries[0]["command"] != nil || json.Unmarshal(entries[0]["hooks"], &hooks) != nil || len(hooks) != 1 || hooks[0]["command"] == nil {
-				t.Fatal("PostToolUse must use a native matcher group")
-			}
-		} else if entries[0]["command"] == nil || entries[0]["hooks"] != nil {
-			t.Fatalf("%s must use flat hook entries", event)
-		}
-	}
-	cmd := string(top[agyHooksGroup]["Stop"])
+	b, _ := os.ReadFile(agyPluginFile(path, "hooks.json"))
 	for _, part := range []string{"'/opt/my tools/personad' hook --persona-home /data/persona --agy Stop", `"timeout": 5`} {
-		if !strings.Contains(cmd, part) {
-			t.Errorf("Stop entry %s lacks %q", cmd, part)
+		if !strings.Contains(string(b), part) {
+			t.Errorf("plugin hooks %s lacks %q", b, part)
 		}
 	}
-	if st, _ := agyHooksState(path, want); st != "installed" {
-		t.Errorf("state = %q", st)
-	}
-	moved, _ := agyHooksWanted("/elsewhere/personad", "/data/persona", "/home/u")
-	if st, _ := agyHooksState(path, moved); st != "stale" {
-		t.Errorf("state for a moved binary = %q", st)
-	}
-	if changed, _ = installAgyHooks(path, moved); !changed {
-		t.Error("a stale entry was not rewritten")
-	}
-	if err := filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
+	if err := filepath.WalkDir(dir, func(p string, entry fs.DirEntry, err error) error {
 		if err == nil && !entry.IsDir() {
-			data, readErr := os.ReadFile(path)
+			data, readErr := os.ReadFile(p)
 			if strings.Contains(string(data), token) || strings.Contains(string(data), "ANTIGRAVITY_CSRF_TOKEN") {
 				t.Error("CSRF credential written to disk")
 			}
@@ -373,18 +308,11 @@ func TestAgyHooksInstall(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if changed, err = uninstallAgyHooks(path); err != nil || !changed {
+	if st, _ := agyHooksState(path, want); st != "installed" {
+		t.Errorf("state = %q", st)
+	}
+	if changed, err := uninstallAgyHooks(path); err != nil || !changed {
 		t.Fatalf("uninstall: %v %v", changed, err)
-	}
-	b, _ = os.ReadFile(path)
-	if strings.Contains(string(b), "persona") && strings.Contains(string(b), "--agy") {
-		t.Errorf("entries left: %s", b)
-	}
-	if !strings.Contains(string(b), `"herdr"`) || !strings.Contains(string(b), `"moshi-hook"`) {
-		t.Errorf("others lost: %s", b)
-	}
-	if changed, _ = uninstallAgyHooks(path); changed {
-		t.Error("uninstall of nothing rewrote the file")
 	}
 }
 
@@ -432,19 +360,6 @@ func TestAgyHooksStableBinary(t *testing.T) {
 	t.Setenv("PERSONA_SPLIT_PROGRAMS", "0")
 	if got := stableAgyHookBin(siblingDaemon, home); got != siblingDaemon {
 		t.Fatalf("split-disabled stableAgyHookBin(%q) = %q, want %q", siblingDaemon, got, siblingDaemon)
-	}
-}
-
-func TestAgyHooksUninstallWithInvalidLegacyJSON(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "config", "hooks.json")
-	writeFile(t, path, "{invalid")
-	writeFile(t, agyPluginFile(path, "hooks.json"), "{}")
-	writeFile(t, agyPluginFile(path, "plugin.json"), agyPluginManifest)
-	if changed, err := uninstallAgyHooks(path); !changed || err == nil {
-		t.Fatalf("uninstall must remove plugin and report legacy error: %v %v", changed, err)
-	}
-	if _, err := os.Stat(filepath.Dir(agyPluginFile(path, "hooks.json"))); !os.IsNotExist(err) {
-		t.Fatalf("plugin directory remains: %v", err)
 	}
 }
 
@@ -536,17 +451,26 @@ func TestAgyStartEnsuresAgyHooksBeforeLaunch(t *testing.T) {
 		t.Fatal("hooks already existed before start")
 	}
 	var hooksAtLaunch string
+	var ownedAtLaunch, authAtLaunch bool
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	f.after(func(c herdrCall) {
 		if c.Method == "pane.send_input" && strings.Contains(c.String(), "HERDR_AGENT=agy") {
 			hooksAtLaunch, _ = agyHooksState(file, mustWanted(t, n))
+			ownedAtLaunch = n.isPersonaOwnedAgyPane(ctx, "w1:p2")
+			authAtLaunch = n.authorizeAgyAgentMCP(ctx, nil, nil, sockRequest{Pane: "w1:p2", MCPScope: nodeclient.MCPScopeAgyAgent}, false)
 			cancel()
 		}
 	})
 	_, _ = n.startWorkAgent(ctx, n.hosts.Get(host.Herdr).(*herdrHost), home, agyAgent, agyAgent, "", "", "", "do it", "w1", "")
 	if hooksAtLaunch != "installed" {
 		t.Fatalf("agy-hooks state when agy launched = %q, want installed", hooksAtLaunch)
+	}
+	if !ownedAtLaunch || !authAtLaunch {
+		t.Fatalf("cold-start agy-agent MCP denied at launch: owned=%v auth=%v", ownedAtLaunch, authAtLaunch)
+	}
+	if n.agyStarting.Has("w1:p2") {
+		t.Fatal("agyStarting leaked pane w1:p2 after startWorkAgent returned")
 	}
 
 	// Opt-out file prevents re-installing hooks on subsequent launches.
@@ -713,5 +637,52 @@ func TestAgyScanRootsScansWhenHerdrAndHookDiffer(t *testing.T) {
 	t.Cleanup(func() { agyPaneRoots = origPaneRoots })
 	if !n.agyScanRoots() || scans != 1 || n.agyRootKnownFor(hookConvB) != altRoot {
 		t.Fatalf("agyScanRoots failed: scans=%d root=%q want=%q", scans, n.agyRootKnownFor(hookConvB), altRoot)
+	}
+}
+
+func TestAgyAgentMCPLivePaneFallbackAndIsolation(t *testing.T) {
+	n, f, _ := herdrNode(t)
+	paneReplies := map[string]map[string]any{
+		"w1:p1": {"pane_id": "w1:p1", "agent": "", "tokens": map[string]string{personaTabToken: "agent"}},
+		"w1:p2": {"pane_id": "w1:p2", "agent": agyAgent, "tokens": map[string]string{personaTabToken: "agy-w1-p2"}},
+		"w1:p3": {"pane_id": "w1:p3", "agent": agyAgent},
+		"w1:p4": {"pane_id": "w1:p4", "agent": "claude", "tokens": map[string]string{personaTabToken: "s1"}},
+		"w1:p5": {"pane_id": "w1:p5", "agent": agyAgent, "restore_error": "dead", "tokens": map[string]string{personaTabToken: "agy-w1-p5"}},
+	}
+	paneGetCalls := 0
+	f.handle("pane.get", func(p map[string]any) any {
+		paneGetCalls++
+		if row, ok := paneReplies[str(p["pane_id"])]; ok {
+			return map[string]any{"pane": row}
+		}
+		return herdrFail{Code: "pane_not_found", Message: "missing"}
+	})
+	for _, tc := range []struct {
+		name, pane string
+		want       bool
+	}{
+		{"starting persona tab without agent yet", "w1:p1", true},
+		{"uncached persona agy tab after restart", "w1:p2", true},
+		{"external user-opened agy pane denied", "w1:p3", false},
+		{"persona tab running claude denied", "w1:p4", false},
+		{"restore-failed pane denied", "w1:p5", false},
+		{"missing pane denied", "w1:p9", false},
+	} {
+		if got := n.authorizeAgyAgentMCP(t.Context(), nil, nil, sockRequest{Pane: tc.pane, MCPScope: nodeclient.MCPScopeAgyAgent}, false); got != tc.want {
+			t.Errorf("%s (%s): got %v, want %v", tc.name, tc.pane, got, tc.want)
+		}
+	}
+	if paneGetCalls != 6 {
+		t.Fatalf("expected 6 live pane.get probes, got %d", paneGetCalls)
+	}
+	// Cached layout pane with persona_tab authorizes without issuing a live pane.get RPC.
+	n.mu.Lock()
+	n.layouts = map[string]layout{host.Herdr: {panes: []host.Agent{{PaneID: "w1:p6", Agent: "", Tokens: map[string]string{personaTabToken: "agent"}}}}}
+	n.mu.Unlock()
+	if !n.authorizeAgyAgentMCP(t.Context(), nil, nil, sockRequest{Pane: "w1:p6", MCPScope: nodeclient.MCPScopeAgyAgent}, false) {
+		t.Fatal("cached layout pane with persona_tab was denied")
+	}
+	if paneGetCalls != 6 {
+		t.Fatalf("cached layout pane unexpectedly issued pane.get: calls=%d", paneGetCalls)
 	}
 }

@@ -12,10 +12,13 @@ import (
 // id, the sessions each ran in before it (earlier_transcripts), and when its
 // last connection left.
 type awayOf struct {
-	Rows        []proto.Session
-	Transcripts map[string]string
-	Earlier     map[string][]string
-	Gone        time.Time
+	// CodexThreads only vetoes stop probes. These IDs must not become away
+	// display rows or addresses for the Claude transcript reader.
+	CodexThreads map[string]bool
+	Rows         []proto.Session
+	Transcripts  map[string]string
+	Earlier      map[string][]string
+	Gone         time.Time
 }
 
 // Away is the node kernel's retained away-runtime record.
@@ -115,4 +118,43 @@ func AwayTranscript(away map[string]Away, id string, now time.Time, keep time.Du
 		}
 	}
 	return ""
+}
+
+// RetainCodexThreads remembers local ownership across a runtime disconnect
+// until the runtime republishes its inventory or the normal away window ends.
+func RetainCodexThreads(a Away, daemon string, threads map[string]string, now time.Time) Away {
+	if daemon == "" && len(threads) > 0 {
+		a.CodexThreads = make(map[string]bool, len(threads))
+		for _, id := range threads {
+			a.CodexThreads[id] = true
+		}
+		a.Gone = now
+	}
+	return a
+}
+
+// NamesNativeThread checks the reverse mapping, including claims shared by
+// multiple runtime rows. Picking a single display owner can hide a live claim.
+func NamesNativeThread(id, thread string, claims, transcripts map[string]string) bool {
+	for _, raw := range claims {
+		if raw == thread {
+			return true
+		}
+	}
+	for _, raw := range transcripts {
+		if raw == id || raw == thread {
+			return true
+		}
+	}
+	return false
+}
+
+// AwayHoldsThread includes a disconnected runtime until its retention window expires.
+func AwayHoldsThread(away map[string]Away, id, thread string, now time.Time, keep time.Duration) bool {
+	for _, a := range away {
+		if now.Sub(a.Gone) <= keep && (a.CodexThreads[thread] || NamesNativeThread(id, thread, nil, a.Transcripts)) {
+			return true
+		}
+	}
+	return false
 }

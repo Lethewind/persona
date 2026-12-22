@@ -57,3 +57,49 @@ func TestParseModelReviewPrioritizesBlockingAndFiltersEmpty(t *testing.T) {
 		}
 	})
 }
+
+func TestParseModelReviewExtractsJSONWithProseBracesAndInlineFences(t *testing.T) {
+	t.Run("prose containing braces before and after JSON", func(t *testing.T) {
+		raw := "Reviewed {config.go, main.go}:\n```json\n" +
+			`{"outcome":"blocking_found","summary":"Guard missing","findings":[{"severity":"blocking","title":"Missing nil check","detail":"Check ctx before deref"}],"uncovered_scope":["runtime"]}` +
+			"\n```\nNote: also verify {err} propagation."
+		outcome, summary, findings, uncovered, err := parseModelReview(raw, "en")
+		if err != nil {
+			t.Fatalf("parseModelReview failed on prose with braces: %v", err)
+		}
+		if outcome != SecondOpinionBlockingFound || summary != "Guard missing" || len(findings) != 1 || len(uncovered) != 1 {
+			t.Fatalf("unexpected result: outcome=%q summary=%q findings=%+v uncovered=%v", outcome, summary, findings, uncovered)
+		}
+	})
+
+	t.Run("unclosed outer fence with inline code fence inside finding detail", func(t *testing.T) {
+		raw := "```json\n" +
+			`{"outcome":"blocking_found","summary":"Nil deref","findings":[{"severity":"blocking","title":"Guard nil","detail":"Fix:\n` + "```go\\nif x == nil { return }\\n```" + `"}],"uncovered_scope":[]}`
+		outcome, summary, findings, _, err := parseModelReview(raw, "en")
+		if err != nil {
+			t.Fatalf("parseModelReview failed on inline code fence inside JSON string: %v", err)
+		}
+		if outcome != SecondOpinionBlockingFound || summary != "Nil deref" || len(findings) != 1 {
+			t.Fatalf("unexpected result: outcome=%q summary=%q findings=%+v", outcome, summary, findings)
+		}
+	})
+
+	t.Run("incidental JSON object in preamble before review payload", func(t *testing.T) {
+		raw := "With payload {\"id\": 42} the handler crashes.\n\n" +
+			`{"outcome":"blocking_found","summary":"Crash on id=42","findings":[{"severity":"blocking","title":"Panic","detail":"Nil map write"}],"uncovered_scope":["load"]}`
+		outcome, summary, findings, _, err := parseModelReview(raw, "en")
+		if err != nil {
+			t.Fatalf("parseModelReview failed with incidental JSON snippet in prose: %v", err)
+		}
+		if outcome != SecondOpinionBlockingFound || summary != "Crash on id=42" || len(findings) != 1 {
+			t.Fatalf("unexpected result: outcome=%q summary=%q findings=%+v", outcome, summary, findings)
+		}
+	})
+
+	t.Run("truncated invalid JSON still returns error", func(t *testing.T) {
+		raw := "```json\n{\"outcome\":\"blocking_found\",\"summary\":\"cut off"
+		if _, _, _, _, err := parseModelReview(raw, "en"); err == nil {
+			t.Fatal("expected error for truncated JSON")
+		}
+	})
+}

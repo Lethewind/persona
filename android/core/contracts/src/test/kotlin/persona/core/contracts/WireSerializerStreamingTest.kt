@@ -49,4 +49,39 @@ class WireSerializerStreamingTest {
             // Expected
         }
     }
+
+    @Test
+    fun interactionNormalizesOffsetAnswerQueuedAtAndClearsInvalidWireTime() {
+        val offsetRaw = """
+            {
+              "id": "ix-1",
+              "kind": "question",
+              "answer_delivery": "queued",
+              "answer_queued_at": "2026-12-21T14:00:00+08:00",
+              "answer_wait_reason": "claude_hook_unavailable",
+              "can_interrupt_answer": true
+            }
+        """.trimIndent()
+        val offsetDecoded = JsonCodec.decodeFromString(Interaction.serializer(), offsetRaw)
+        assertEquals("2026-12-21T06:00:00Z", offsetDecoded.answerQueuedAt)
+        assertEquals("claude_hook_unavailable", offsetDecoded.answerWaitReason)
+        assertEquals(true, offsetDecoded.canInterruptAnswer)
+
+        for (bad in listOf("0001-01-01T00:00:00Z", "not-a-timestamp")) {
+            val badRaw = """
+                {
+                  "id": "ix-2",
+                  "kind": "question",
+                  "answer_delivery": "queued",
+                  "answer_queued_at": "$bad",
+                  "answer_wait_reason": "working",
+                  "can_interrupt_answer": true
+                }
+            """.trimIndent()
+            val badDecoded = JsonCodec.decodeFromString(Interaction.serializer(), badRaw)
+            assertNull("Invalid or zero @WireTime $bad becomes null", badDecoded.answerQueuedAt)
+            assertEquals("working", badDecoded.answerWaitReason)
+            assertEquals(true, badDecoded.canInterruptAnswer)
+        }
+    }
 }

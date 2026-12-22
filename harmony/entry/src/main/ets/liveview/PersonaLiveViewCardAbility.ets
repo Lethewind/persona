@@ -1,6 +1,7 @@
 import type { common } from '@kit.AbilityKit';
 import { LiveViewCardExtensionAbility } from '@kit.LiveViewKit';
 import type { CardInfo } from '@kit.LiveViewKit';
+import { projectLiveCardParams } from '../core/LockScreenLiveFormState';
 import { Strings } from '../design/Strings';
 
 /**
@@ -16,7 +17,7 @@ export default class PersonaLiveViewCardAbility extends LiveViewCardExtensionAbi
         Strings.bind(ctx.resourceManager);
       }
     } catch (_) {}
-    const safe = param || {};
+    const safe = projectLiveCardParams(param || {});
     const storage = new LocalStorage();
     storage.setOrCreate('mode', safe['mode'] || 'fleet');
     storage.setOrCreate('phase', safe['phase'] || 'working');
@@ -32,6 +33,8 @@ export default class PersonaLiveViewCardAbility extends LiveViewCardExtensionAbi
     storage.setOrCreate('total', safe['total'] || '0');
     storage.setOrCreate('progress', safe['progress'] || '0');
     storage.setOrCreate('autoJoin', safe['autoJoin'] || '0');
+    storage.setOrCreate('targetEpochMs', safe['targetEpochMs'] || '0');
+    storage.setOrCreate('startedAtEpochMs', safe['startedAtEpochMs'] || '0');
     storage.setOrCreate('fontColor', safe['ohos.extra.param.key.fontColor'] || '');
     const cardInfo: CardInfo = {
       pagePath: 'pages/LiveViewCardPage',

@@ -1,0 +1,77 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["candidates"],
+  "properties": {
+    "candidates": {
+      "type": "array",
+      "maxItems": 10,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["domain", "topic", "speech_act", "commitment", "reaction_quote", "proposition"],
+        "properties": {
+          "domain": {
+            "type": "string",
+            "enum": ["work", "life", "health", "general"]
+          },
+          "topic": {
+            "type": "string",
+            "minLength": 1
+          },
+          "speech_act": {
+            "type": "string",
+            "enum": ["assert", "veto", "rebut", "condition", "probe", "decide", "defer", "retract"]
+          },
+          "commitment": {
+            "type": "string",
+            "enum": ["hard_decision", "conditional", "exploring", "open"]
+          },
+          "stimulus": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["speaker_role", "quote"],
+            "properties": {
+              "speaker_role": {
+                "type": "string",
+                "enum": ["other", "assistant", "document"]
+              },
+              "quote": {
+                "type": "string",
+                "minLength": 2
+              },
+              "locator": {
+                "type": "string"
+              }
+            }
+          },
+          "reaction_quote": {
+            "type": "string",
+            "minLength": 2
+          },
+          "proposition": {
+            "type": "string",
+            "minLength": 1
+          },
+          "condition": {
+            "type": "string"
+          },
+          "projects": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "entities": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "locator": {
+            "type": "string"
+          },
+          "is_assistant_instruction": {
+            "type": "boolean"
+          }
+        }
+      }
+    }
+  }
+}

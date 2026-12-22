@@ -937,7 +937,7 @@ internal fun PersonaShell(session: ShellSession, openNavigation: MutableState<((
         val mergedListNavigator = object : Navigator by navigator {
             override fun navigate(key: NavKey) {
                 when (key) {
-                    MachinesRoute, is TodoDetailRoute, is CoreTaskDetailRoute, is PersonalTodoDetailRoute -> sidebarDestination(key)
+                    MachinesRoute, is TodoDetailRoute, is TaskReportRoute, is CoreTaskDetailRoute, is PersonalTodoDetailRoute -> sidebarDestination(key)
                     else -> if (isMergedAgentPick(key)) pickSidebarAgent(key) else {
                         dismissSidebar()
                         navigator.navigate(key)
@@ -1301,6 +1301,7 @@ internal fun PersonaShell(session: ShellSession, openNavigation: MutableState<((
             }
             settingsDetailEntries(navigator, services, askSubscriptions, composeExtensions, conversationPage)
             entry<persona.core.navigation.HubFileRoute> { HubFileHandoffPage(it, session, navigator, uriHandler) }
+            entry<persona.core.navigation.TaskReportRoute> { TaskReportPage(it, session.tasks, navigator) }
             registerModuleEntries(pageModules, session, navigator, shell, appContext, uriHandler)
             tools?.run { register(navigator) }
         }

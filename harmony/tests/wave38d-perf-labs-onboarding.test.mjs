@@ -207,6 +207,74 @@ test('plans=ref hydrates same-conversation plans, preserves embedded fallbacks, 
   assert.equal(state.watermark, 'wm-200');
 });
 
+test('FeedTailProtocol preserves newer planIndex snapshots, compares sub-ms RFC3339Nano timestamps, and preserves pendingComplete across older/since lanes', () => {
+  // 1. Stale older page must not overwrite a fresher planIndex entry
+  let state = feedTail.createInitialTailReadState(true);
+  const initialSnap = feedTail.parsePagedFeedSnapshot({
+    items: [],
+    plans: {
+      'p-1': { id: 'p-1', conversation: 'conv-1', state: 'done', title: 'Latest', updated_at: '2026-12-06T05:00:00.123900Z' }
+    },
+    older_cursor: 'older-1',
+    pending_cursor: ''
+  }, 'conv-1');
+  state = feedTail.advanceTailReadState(state, initialSnap, 'initial');
+  assert.equal(state.planIndex['p-1'].state, 'done');
+
+  const staleOlderSnap = feedTail.parsePagedFeedSnapshot({
+    items: [],
+    plans: {
+      'p-1': { id: 'p-1', conversation: 'conv-1', state: 'running', title: 'Stale', updated_at: '2026-12-06T04:00:00.000000Z' }
+    },
+    older_cursor: 'older-2'
+  }, 'conv-1');
+  state = feedTail.advanceTailReadState(state, staleOlderSnap, 'older');
+  assert.equal(state.planIndex['p-1'].state, 'done');
+  assert.equal(state.planIndex['p-1'].title, 'Latest');
+
+  // Sub-millisecond regression must also be rejected
+  const staleSubMsSnap = feedTail.parsePagedFeedSnapshot({
+    items: [],
+    plans: {
+      'p-1': { id: 'p-1', conversation: 'conv-1', state: 'done', title: 'SubMsStale', updated_at: '2026-12-06T05:00:00.123100Z' }
+    },
+    older_cursor: ''
+  }, 'conv-1');
+  state = feedTail.advanceTailReadState(state, staleSubMsSnap, 'older');
+  assert.equal(state.planIndex['p-1'].title, 'Latest');
+
+  // 2. resolveFeedItemPlan prefers fresher RFC3339Nano plan even within the same millisecond and same state
+  const resolved = feedTail.resolveFeedItemPlan(
+    {
+      id: 'i-subms',
+      kind: 'plan',
+      ref: 'p-2',
+      conversation: 'conv-1',
+      body: {
+        plan: { id: 'p-2', conversation: 'conv-1', state: 'running', summary: 'old step', updated_at: '2026-12-06T05:00:00.123100Z' }
+      }
+    },
+    {
+      'p-2': { id: 'p-2', conversation: 'conv-1', state: 'running', summary: 'new step', updated_at: '2026-12-06T05:00:00.123900Z' }
+    },
+    'conv-1'
+  );
+  assert.ok(resolved);
+  assert.equal(resolved.summary, 'new step');
+
+  // 3. older/since lanes before initial tail finishes must not flip pendingComplete to true
+  const freshState = feedTail.createInitialTailReadState(true);
+  assert.equal(freshState.pendingComplete, false);
+  const sinceSnap = feedTail.parsePagedFeedSnapshot({
+    items: [],
+    watermark: 'wm-10',
+    pending_plan_ids: []
+  }, 'conv-1');
+  const afterSince = feedTail.advanceTailReadState(freshState, sinceSnap, 'since');
+  assert.equal(afterSince.pendingComplete, false);
+  assert.equal(feedTail.shouldPrunePendingPlans(afterSince, sinceSnap), false);
+});
+
 test('AssistantFeedModel wires feed_tail (tail=40/200, pending_cursor, pending_items, older_cursor, watermark) and plans=ref live', async () => {
   const managerId = 'work';
   const calls = [];
@@ -961,10 +1029,13 @@ test('Step 2: Conversation & MessagePictureBlock plumb sourceMachine, imageVersi
     '/api/v1/sessions/primary-mac/sess-1/items/img-0/image?preview=384&v=v-zero'
   );
 
-  // Verify Conversation.ets and MessagePictureBlock.ets wire Step 2 consistently.
-  const convSource = readFileSync(new URL('../entry/src/main/ets/components/Conversation.ets', testDir), 'utf8');
+  // Verify the host passes the live row through to the gallery and thumbnail renderers.
+  const hostSource = readFileSync(new URL('../entry/src/main/ets/components/Conversation.ets', testDir), 'utf8');
+  assert.match(hostSource, /ConversationMessageRow\(\{[^}]*line:\s*entry\.item,/);
+  const convSource = readFileSync(new URL('../entry/src/main/ets/components/ConversationMessageRow.ets', testDir), 'utf8');
   assert.match(convSource, /workImages[\s\S]*?maximumThumbnailWidth:[\s\S]*?maximumThumbnailHeight:[\s\S]*?sourceMachine:\s*transcriptItemSourceMachine\(item\)[\s\S]*?imageVersion:\s*transcriptItemImageVersion\(item\)/);
-  assert.match(convSource, /MessagePictureBlock\(\{[\s\S]*?messageAttachmentImages/);
+  assert.match(convSource, /@Computed get sources\(\)[^{]*\{\s*return messageAttachmentImages\(this\.line\.message!, this\.messages\.model\.target\(\)\)/);
+  assert.match(convSource, /MessagePictureBlock\(\{[^}]*sources:\s*this\.sources,/);
 
   const blockSource = readFileSync(new URL('../entry/src/main/ets/components/MessagePictureBlock.ets', testDir), 'utf8');
   assert.match(blockSource, /TranscriptImage\(\{[\s\S]*?maximumThumbnailWidth:[\s\S]*?sourceMachine:\s*source\.sourceMachine \|\| ''[\s\S]*?imageVersion:\s*source\.imageVersion \|\| ''/);

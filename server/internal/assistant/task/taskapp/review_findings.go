@@ -2,6 +2,7 @@ package taskapp
 
 import (
 	"cmp"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -334,6 +335,32 @@ func CleanFindingDisposition(id, followUp string, followUps []string, waitTarget
 	return followUp, cleaned, waitTarget, done, drop, needsUser, count == 1, nil
 }
 
+// DecodeReportedFinding accepts alternate action names only at report ingress.
+// The ledger and the tool schema always use next.
+func DecodeReportedFinding(raw json.RawMessage, seen map[string]bool) (string, string, string, string, error) {
+	var f struct {
+		ID         string `json:"id"`
+		Summary    string `json:"summary"`
+		Next       string `json:"next"`
+		Source     string `json:"source"`
+		NextStep   string `json:"next_step"`
+		NextAction string `json:"next_action"`
+	}
+	if err := json.Unmarshal(raw, &f); err != nil {
+		return "", "", "", "", fmt.Errorf("findings require id, summary, next and source: %w", err)
+	}
+	for _, alias := range []string{f.NextStep, f.NextAction} {
+		if alias == "" {
+			continue
+		}
+		if f.Next != "" && strings.TrimSpace(f.Next) != strings.TrimSpace(alias) {
+			return "", "", "", "", fmt.Errorf("finding %q has conflicting next actions. Send only findings[].next", f.ID)
+		}
+		f.Next = alias
+	}
+	return CleanInvestigationFinding(f.ID, f.Summary, f.Next, f.Source, seen)
+}
+
 // CleanInvestigationFinding normalizes and validates one reported investigation finding.
 func CleanInvestigationFinding(id, summary, next, source string, seen map[string]bool) (string, string, string, string, error) {
 	id = strings.TrimSpace(id)
@@ -344,7 +371,7 @@ func CleanInvestigationFinding(id, summary, next, source string, seen map[string
 		return "", "", "", "", fmt.Errorf("a finding id must be 1–48 ASCII letters, digits, hyphens or underscores")
 	}
 	if seen[id] || summary == "" || next == "" || textfmt.Clip(next, 200) != next || source == "" {
-		return "", "", "", "", fmt.Errorf("finding %q needs a unique id, summary, next action up to 200 characters, and source", id)
+		return "", "", "", "", fmt.Errorf("finding %q needs a unique id, summary, next (the action, up to 200 characters), and source", id)
 	}
 	seen[id] = true
 	return id, summary, next, source, nil

@@ -12,10 +12,12 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/dispatchcap"
 	"github.com/nwverse/persona/server/internal/assistant/launch/launchadapt"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/requestrole"
 	"github.com/nwverse/persona/server/internal/assistant/rolepipeline"
+	"github.com/nwverse/persona/server/internal/assistant/task/permconfirm"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/db"
@@ -113,7 +115,7 @@ func (s *Service) hydrateTodoRolePipelines(ctx context.Context, list []listedTod
 	s.rolePipelines.mu.Unlock()
 	for id, p := range s.loadMissingRolePipelines(ctx, missing) {
 		summaries[id] = rolepipeline.SummaryOf(p)
-		s.scheduleSeatTimeoutFor(ctx, id, p.Current, p)
+		rolepipeline.ScheduleSeatTimeout(ctx, personalHost{s, Todo{ID: id}}, p.Current, p)
 	}
 	for i := range list {
 		list[i].RolePipeline = summaries[list[i].ID]
@@ -205,7 +207,7 @@ func (s *Service) loadRolePipeline(ctx context.Context, todoID string) (*assista
 	}
 	s.rolePipelines.byTodo[todoID] = rolepipeline.Clone(&p)
 	s.rolePipelines.mu.Unlock()
-	s.scheduleSeatTimeoutFor(ctx, todoID, p.Current, &p)
+	rolepipeline.ScheduleSeatTimeout(ctx, personalHost{s, Todo{ID: todoID}}, p.Current, &p)
 	s.rolePipelines.mu.Lock()
 	fresh := rolepipeline.Clone(s.rolePipelines.byTodo[todoID])
 	s.rolePipelines.mu.Unlock()
@@ -227,7 +229,7 @@ func (s *Service) rearmRolePipelineTimeouts(ctx context.Context) {
 	}
 	s.todos.mu.RUnlock()
 	for id, p := range s.loadMissingRolePipelines(ctx, ids) {
-		s.scheduleSeatTimeoutFor(ctx, id, p.Current, p)
+		rolepipeline.ScheduleSeatTimeout(ctx, personalHost{s, Todo{ID: id}}, p.Current, p)
 	}
 }
 
@@ -344,7 +346,7 @@ func (s *Service) applyRolePipelineReceipt(ctx context.Context, todoID string, i
 	if err != nil {
 		return saved, decision, err
 	}
-	s.releaseResolvedSeats(ctx, todoID, saved, in.StageIndex, decision)
+	rolepipeline.ReleaseResolvedSeats(ctx, personalHost{s, Todo{ID: todoID}}, saved, in.StageIndex, decision)
 	return saved, decision, nil
 }
 
@@ -439,20 +441,32 @@ func (s *Service) bindRoleStageSession(ctx context.Context, todoID string, sessi
 }
 
 // Resolve once, before deciding whether the existing session can take this stage.
-func (s *Service) resolveRoleWorker(ctx context.Context, t Todo, d assistantwire.LaunchDraftInput) (assistantwire.ResolvedLaunchWire, *models.TierPick, error) {
+func (s *Service) resolveRoleWorker(ctx context.Context, t Todo, d assistantwire.LaunchDraftInput, confirmed *PlanTask) (assistantwire.ResolvedLaunchWire, *models.TierPick, error) {
 	ceiling, source := s.callerCapabilityCeiling(ctx, s.conversationMachine(ctx, t.Origin, ""), t.Origin, true)
-	resolved, pick, err := s.models().ResolveLaunch(ctx, models.LaunchResolveReq{Draft: d, DraftFn: launchadapt.DraftFromTaskPlan, TaskDispatch: true, FailClosedReadonly: true, Caller: assistantwire.LaunchCallerInput{Ceiling: ceiling, CeilingSource: source, Outbound: "allowed"}})
+	var fit models.StartAgent
+	resolved, pick, err := s.models().ResolveTaskPlacement(ctx, models.LaunchResolveReq{OutAgent: &fit, Draft: d, DraftFn: launchadapt.DraftFromTaskPlan, TaskDispatch: true, FailClosedReadonly: true, Caller: assistantwire.LaunchCallerInput{Ceiling: ceiling, CeilingSource: source, Outbound: "allowed"}})
 	if err != nil {
 		return resolved, nil, err
 	}
-	pick = s.models().CheckResolvedTaskQuota(ctx, resolved, pick)
+	if !d.ReadonlyWork && d.LegacyPermissionMode != "" && (resolved.EffectiveLegacyMode() != d.LegacyPermissionMode || !fit.SupportsPermissionMode(d.LegacyPermissionMode) || resolved.Capability == "readonly") {
+		return resolved, nil, permconfirm.ErrExecutionPermissionChanged
+	}
+	if confirmed != nil {
+		m, ok := s.device(ctx, d.Machine)
+		if !ok {
+			return resolved, nil, permconfirm.ErrExecutionPermissionChanged
+		}
+		if err := s.checkReplacement(ctx, confirmed, m, resolved, fit, d.Workdir); err != nil {
+			return resolved, nil, err
+		}
+	}
 	if pick != nil && pick.QuotaBlocked {
 		return resolved, nil, errors.New(pick.QuotaNote)
 	}
 	return resolved, pick, nil
 }
 
-func (s *Service) startRoleWorker(ctx context.Context, t Todo, resolved assistantwire.ResolvedLaunchWire, pick *models.TierPick, prompt, title string, key proto.StartIdempotencyKey) (proto.Session, error) {
+func (s *Service) startRoleWorker(ctx context.Context, t Todo, resolved assistantwire.ResolvedLaunchWire, pick *models.TierPick, confirmed *PlanTask, prompt, title string, key proto.StartIdempotencyKey) (proto.Session, error) {
 	params := map[string]any{"prompt": s.withRoleInstruction(ctx, resolved.Runtime, prompt, pick), "tab_name": localTabName(title), "cwd": resolved.Workdir}
 	if key != "" {
 		params["idempotency_key"] = key
@@ -465,7 +479,7 @@ func (s *Service) startRoleWorker(ctx context.Context, t Todo, resolved assistan
 	}
 	startCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), agentStartTimeout)
 	defer cancel()
-	c, err := s.startResolved(startCtx, resolved, params, launchCustodyMeta{ParentKind: db.CustodyParentConversation, ParentSession: supervisorOf(t), Origin: "role-stage", TodoID: t.ID})
+	c, err := s.startResolved(startCtx, resolved, params, launchCustodyMeta{ParentKind: db.CustodyParentConversation, ParentSession: supervisorOf(t), Origin: "role-stage", TodoID: t.ID, confirmed: confirmed})
 	if err == nil && c.SessionID == "" && key == "" {
 		err = errors.New("no session was started")
 	}
@@ -497,7 +511,7 @@ func (s *Service) releaseRoleStageAgent(ctx context.Context, todoID, machine, se
 	if s.todos.activeBySession[[2]string{machine, session}] == todoID {
 		delete(s.todos.activeBySession, [2]string{machine, session})
 	}
-	s.todos.mu.Unlock()
+	s.todos.unlockMutated()
 	s.linksChanged(ctx)
 	s.todosChanged(ctx)
 }
@@ -510,7 +524,7 @@ func (s *Service) handoffRoleStage(ctx context.Context, t Todo, p *assistantwire
 		prev = rolepipeline.LiveStageSession(p, assistantwire.RolePipelineMachineID(agent.MachineID), assistantwire.RolePipelineSessionID(agent.SessionID), agent.Agent, agent.Cwd)
 	} else {
 		var found bool
-		prev, found = rolepipeline.PriorStageSession(p, stageIndex)
+		prev, found = rolepipeline.PriorStageSession(p)
 		if !found {
 			return
 		}
@@ -520,16 +534,38 @@ func (s *Service) handoffRoleStage(ctx context.Context, t Todo, p *assistantwire
 		s.logf("task %s: stage %d handoff: %v", t.ID, stageIndex+1, err)
 		_, _, _ = s.applyRolePipelineReceipt(ctx, t.ID, assistantwire.RolePipelineReceipt{StageIndex: stageIndex, Kind: assistantwire.RoleReceiptBlocked, Summary: clip(oneLine(err.Error()), 300)}, p.Revision, time.Now())
 	}
-	cwd := cmp.Or(prev.Cwd, agent.Cwd)
-	d := rolepipeline.WorkerDraft(p, stage, string(prev.MachineID), cwd)
-	resolved, pick, err := s.resolveRoleWorker(ctx, t, d)
+	var confirmed *PlanTask
+	if !stage.ReadOnly {
+		var err error
+		confirmed, err = s.confirmedExecution(ctx, t)
+		if err != nil {
+			block(err)
+			return
+		}
+		// A read-only investigation never grants the implementation stage write access.
+		if confirmed != nil && dispatchcap.ReadonlyIntent(confirmed.Readonly, confirmed.Permission, confirmed.Capability) {
+			confirmed = nil
+		}
+	}
+	mode, planCap := confirmed.replacementPermission()
+	d, prev, compatible := rolepipeline.HandoffDraft(p, stage, prev, mode, planCap, func(machine, session string) (assistantwire.ResolvedLaunchWire, bool) {
+		return s.resolvedLaunchFor(ctx, machine, session)
+	})
+	cwd := d.Workdir
+	resolved, pick, err := s.resolveRoleWorker(ctx, t, d, confirmed)
 	if err != nil {
 		block(err)
 		return
 	}
 	launch := rolepipeline.ResolvedStage(stage, resolved)
-	if active && !rolepipeline.NeedsHandoff(p, prev, launch) {
-		s.sendRoleStageMessage(ctx, t, p, stageIndex)
+	if active && compatible && confirmed != nil {
+		if live, ok := s.nodeSession(d.Machine, string(prev.SessionID)); ok && !permconfirm.MatchesWorkerMode(mode, planCap, live.PermissionMode, true) {
+			block(permconfirm.ErrExecutionPermissionChanged)
+			return
+		}
+	}
+	if active && compatible && !rolepipeline.NeedsHandoff(p, prev, launch) {
+		s.sendRoleStageMessage(ctx, t, p, stageIndex, prev)
 		return
 	}
 	go func() {
@@ -557,7 +593,7 @@ func (s *Service) handoffRoleStage(ctx context.Context, t Todo, p *assistantwire
 		if !rolepipeline.StillClaimed(ctx, h, op) {
 			return
 		}
-		c, err := s.startRoleWorker(ctx, t, resolved, pick, s.roleStageMessage(ctx, t, p, stageIndex), t.Title, op.Key)
+		c, err := s.startRoleWorker(ctx, t, resolved, pick, confirmed, s.roleStageMessage(ctx, t, p, stageIndex), t.Title, op.Key)
 		if sendUnknown(err) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) || err == nil && c.SessionID == "" {
 			return
 		}
@@ -565,39 +601,6 @@ func (s *Service) handoffRoleStage(ctx context.Context, t Todo, p *assistantwire
 			s.logf("task %s: record handoff: %v", t.ID, err)
 		}
 	}()
-}
-
-func (s *Service) updateRolePipeline(ctx context.Context, todoID string, now time.Time, mutate func(*assistantwire.RolePipeline) (assistantwire.RolePipelineDecision, bool, error)) (*assistantwire.RolePipeline, assistantwire.RolePipelineDecision, error) {
-	return rolepipeline.Update(
-		func() (*assistantwire.RolePipeline, error) { return s.loadRolePipeline(ctx, todoID) },
-		func(p *assistantwire.RolePipeline, expected int64, now time.Time) (*assistantwire.RolePipeline, error) {
-			return s.saveRolePipeline(ctx, p, expected, now)
-		}, now, mutate)
-}
-
-// releaseResolvedSeats releases every read-only seat session once a parallel verification round has resolved.
-func (s *Service) releaseResolvedSeats(ctx context.Context, todoID string, p *assistantwire.RolePipeline, stageIndex int, decision assistantwire.RolePipelineDecision) {
-	if !rolepipeline.ShouldReleaseSeats(p, stageIndex, decision) {
-		return
-	}
-	s.releaseSeats(ctx, todoID, p.Stages[stageIndex].VerifySeats)
-}
-
-func (s *Service) releaseSeats(ctx context.Context, todoID string, seats []assistantwire.RolePipelineVerifySeat) {
-	for _, seat := range seats {
-		if seat.MachineID != "" && seat.SessionID != "" {
-			s.releaseRoleStageAgent(ctx, todoID, string(seat.MachineID), string(seat.SessionID))
-		}
-	}
-}
-
-type verifySeatStart struct {
-	role    assistantwire.CollaborationRoleSlug
-	machine assistantwire.RolePipelineMachineID
-	session assistantwire.RolePipelineSessionID
-	runtime string
-	cwd     string
-	err     error
 }
 
 // dispatchParallelVerify starts one read-only session per seat at the locked upstream commit, releasing the writer.
@@ -617,260 +620,76 @@ func (s *Service) dispatchParallelVerify(ctx context.Context, todoID string, sta
 		delete(s.rolePipelines.starting, todoID)
 		s.rolePipelines.mu.Unlock()
 	}()
-	now := time.Now()
-	p, err := s.loadRolePipeline(ctx, todoID)
-	if err != nil || !rolepipeline.ParallelStageActive(p, stageIndex) {
-		return
-	}
-	t, ok := s.todoNow(todoID)
-	if !ok {
-		return
-	}
-	head := rolepipeline.LastProducedHead(p)
-	if head == "" {
-		s.failParallelSeats(ctx, todoID, stageIndex, "there is no upstream commit to verify")
-		return
-	}
-	p, _, err = s.updateRolePipeline(ctx, todoID, now, func(p *assistantwire.RolePipeline) (assistantwire.RolePipelineDecision, bool, error) {
-		if !rolepipeline.ParallelStageActive(p, stageIndex) {
-			return assistantwire.RolePipelineDecision{}, false, nil
-		}
-		changed := rolepipeline.LockParallelHead(p, stageIndex, head)
-		if len(p.Stages[stageIndex].VerifySeats) == 0 {
-			p.Stages[stageIndex].VerifySeats = rolepipeline.InitialSeats(p.Stages[stageIndex].ParallelRoles)
-			changed = true
-		}
-		return assistantwire.RolePipelineDecision{}, changed, nil
-	})
-	if err != nil || !rolepipeline.ParallelStageActive(p, stageIndex) {
-		return
-	}
-	stage := p.Stages[stageIndex]
-	var pending []assistantwire.CollaborationRoleSlug
-	for _, seat := range stage.VerifySeats {
-		if seat.State == assistantwire.RolePipelineSeatStatePending && seat.SessionID == "" {
-			pending = append(pending, seat.Role)
-		}
-	}
-	if len(pending) == 0 {
-		s.scheduleSeatTimeoutFor(ctx, todoID, stageIndex, p)
-		return
-	}
-	ref, ok := rolepipeline.PriorStageSession(p, stageIndex)
-	if !ok || ref.MachineID == "" || ref.Cwd == "" {
-		if agent, active := rolePipelineAgent(t); active {
-			ref = rolepipeline.LiveStageSession(p, assistantwire.RolePipelineMachineID(agent.MachineID), assistantwire.RolePipelineSessionID(agent.SessionID), agent.Agent, agent.Cwd)
-			ok = ref.MachineID != "" && ref.Cwd != ""
-		}
-	}
-	cwd := ref.Cwd
-	if wt := rolepipeline.ExistingPipelineWorktree(p, stageIndex); wt != "" {
-		cwd = wt
-	}
-	if !ok || ref.MachineID == "" || cwd == "" {
-		s.failParallelSeats(ctx, todoID, stageIndex, "no workspace is available for the verification seats")
-		return
-	}
-	// Record the writer session before the seats release it, so rework or a later stage can hand off from it.
-	if active, linked := rolePipelineAgent(t); linked && active.SessionID != "" {
-		prev := rolepipeline.PreviousProducingStage(p, stageIndex)
-		prevStage := p.Stages[prev]
-		s.bindRoleStageSession(ctx, todoID, assistantwire.RolePipelineStageSession{StageIndex: prev,
-			MachineID: assistantwire.RolePipelineMachineID(active.MachineID), SessionID: assistantwire.RolePipelineSessionID(active.SessionID),
-			Agent: active.Agent, Cwd: active.Cwd, ReadOnly: prevStage.ReadOnly, Worktree: prevStage.Worktree}, now)
-	}
-	var wg sync.WaitGroup
-	var mu sync.Mutex
-	var finalP *assistantwire.RolePipeline
-	var finalDec assistantwire.RolePipelineDecision
-	for _, role := range pending {
-		wg.Go(func() {
-			r := s.startVerifySeat(ctx, t, p, stage, role, ref.MachineID, cwd, head)
-			result := rolepipeline.SeatStartResult{Role: r.role, MachineID: r.machine, SessionID: r.session}
-			if r.err != nil {
-				result.Err = r.err.Error()
-			}
-			updated, dec, uerr := s.updateRolePipeline(ctx, todoID, time.Now(), func(p *assistantwire.RolePipeline) (assistantwire.RolePipelineDecision, bool, error) {
-				d, changed := rolepipeline.ApplySeatStart(p, stageIndex, result, time.Now())
-				return d, changed, nil
-			})
-			if uerr != nil {
-				s.logf("task %s: verification seat %s: %v", todoID, role, uerr)
-			}
-			if r.err == nil && r.session != "" {
-				// Persist and link this seat immediately so an early report finds its session supervised.
-				live := false
-				if uerr == nil && updated != nil {
-					if seatRole, found := rolepipeline.ActiveSeatForSession(updated, stageIndex, r.machine, r.session); found && seatRole == r.role {
-						if lerr := s.linkTodoAgentMembership(ctx, todoID, string(r.machine), string(r.session), t.Title, r.cwd, r.runtime, "", "role-seat", "", todoAgentLinkMode{}); lerr != nil {
-							s.logf("task %s: verification seat %s link: %v", todoID, r.role, lerr)
-						} else {
-							live = true
-						}
-					}
-				}
-				if live {
-					// Cancellation may have landed between the save and the link: re-check and release if gone.
-					if curP, lerr := s.loadRolePipeline(ctx, todoID); lerr != nil {
-						live = false
-					} else {
-						_, live = rolepipeline.ActiveSeatForSession(curP, stageIndex, r.machine, r.session)
-					}
-				}
-				if !live {
-					s.releaseRoleStageAgent(ctx, todoID, string(r.machine), string(r.session))
-				}
-			}
-			if uerr == nil && updated != nil && dec.State != "" && !dec.Waiting {
-				mu.Lock()
-				if finalP == nil {
-					finalP, finalDec = updated, dec
-				}
-				mu.Unlock()
-			}
-		})
-	}
-	wg.Wait()
-	reference := finalP
-	if reference == nil {
-		if latest, lerr := s.loadRolePipeline(ctx, todoID); lerr == nil {
-			reference = latest
-		}
-	}
-	live := make(map[assistantwire.RolePipelineSessionID]bool)
-	if reference != nil && stageIndex >= 0 && stageIndex < len(reference.Stages) {
-		for _, seat := range reference.Stages[stageIndex].VerifySeats {
-			if seat.SessionID != "" {
-				live[seat.SessionID] = true
-			}
-		}
-	}
-	if cur, ok := s.todoNow(todoID); ok {
-		for _, a := range cur.Agents {
-			if a.SessionID == "" || a.ReleasedAt != nil || a.DismissedAt != nil || live[assistantwire.RolePipelineSessionID(a.SessionID)] {
-				continue
-			}
-			s.releaseRoleStageAgent(ctx, todoID, a.MachineID, a.SessionID)
-		}
-	}
-	if finalP != nil {
-		s.finishParallelRound(ctx, todoID, finalP, stageIndex, finalDec, time.Now())
-		return
-	}
-	if reference != nil {
-		s.scheduleSeatTimeoutFor(ctx, todoID, stageIndex, reference)
+	if t, ok := s.todoNow(todoID); ok {
+		rolepipeline.DispatchParallel(ctx, personalHost{s, t}, stageIndex)
 	}
 }
 
-// startVerifySeat resolves one seat role through /model-roles and starts its independent read-only session.
-func (s *Service) startVerifySeat(ctx context.Context, t Todo, p *assistantwire.RolePipeline, stage assistantwire.RolePipelineStage,
-	role assistantwire.CollaborationRoleSlug, machine assistantwire.RolePipelineMachineID, cwd, head string) verifySeatStart {
-	out := verifySeatStart{role: role, machine: machine, cwd: cwd}
-	stage.Role, stage.ReadOnly, stage.Worktree = role, true, false
-	prompt := rolepipeline.VerifySeatMessage(p, p.Current, string(stage.Kind), role, head, string(s.lang(ctx)))
-	resolved, pick, err := s.resolveRoleWorker(ctx, t, rolepipeline.WorkerDraft(p, stage, string(machine), cwd))
+// Record the active producer before the seats release it, so rework follows this checkout.
+func (h personalHost) Producer(ctx context.Context, p *assistantwire.RolePipeline) (assistantwire.RolePipelineStageSession, bool) {
+	active, linked := rolePipelineAgent(h.t)
+	if !linked {
+		return assistantwire.RolePipelineStageSession{}, false
+	}
+	ref := rolepipeline.LiveStageSession(p, assistantwire.RolePipelineMachineID(active.MachineID), assistantwire.RolePipelineSessionID(active.SessionID), active.Agent, active.Cwd)
+	ref.StageIndex = rolepipeline.PreviousProducingStage(p, p.Current)
+	ref.ReadOnly, ref.Worktree = p.Stages[ref.StageIndex].ReadOnly, p.Stages[ref.StageIndex].Worktree
+	if ref.MachineID != "" && ref.Cwd != "" {
+		h.s.bindRoleStageSession(ctx, h.t.ID, ref, time.Now())
+	}
+	return ref, true
+}
+
+func (h personalHost) StartSeat(ctx context.Context, p *assistantwire.RolePipeline, stage assistantwire.RolePipelineStage, ref assistantwire.RolePipelineStageSession, head string) (proto.Session, error) {
+	prompt := rolepipeline.VerifySeatMessage(p, p.Current, string(stage.Kind), stage.Role, head, string(h.s.lang(ctx)))
+	resolved, pick, err := h.s.resolveRoleWorker(ctx, h.t, rolepipeline.WorkerDraft(p, stage, string(ref.MachineID), ref.Cwd), nil)
 	if err != nil {
-		out.err = err
-		return out
+		return proto.Session{}, err
 	}
-	c, err := s.startRoleWorker(ctx, t, resolved, pick, prompt, t.Title+" · "+string(role), "")
-	out.err, out.session, out.runtime = err, assistantwire.RolePipelineSessionID(c.SessionID), cmp.Or(c.Agent, resolved.Runtime)
-	return out
+	c, err := h.s.startRoleWorker(ctx, h.t, resolved, pick, nil, prompt, h.t.Title+" · "+string(stage.Role), "")
+	c.Agent = cmp.Or(c.Agent, resolved.Runtime)
+	return c, err
 }
 
-func (s *Service) scheduleSeatTimeoutFor(ctx context.Context, todoID string, stageIndex int, p *assistantwire.RolePipeline) {
-	if !s.rolePipelineOn(ctx) {
-		return
-	}
-	deadline, ok := rolepipeline.NextSeatDeadline(p, stageIndex, rolepipeline.SeatTimeout)
+func (h personalHost) LinkSeat(ctx context.Context, ss assistantwire.RolePipelineStageSession) error {
+	return h.s.linkTodoAgentMembership(ctx, h.t.ID, string(ss.MachineID), string(ss.SessionID), h.t.Title, ss.Cwd, ss.Agent, "", "role-seat", "", todoAgentLinkMode{})
+}
+
+// h.t is the snapshot taken before starting the seats. A session linked
+// again during fan-out belongs to its new assignment.
+func (h personalHost) ReleaseProducers(ctx context.Context) {
+	current, ok := h.s.todoNow(h.t.ID)
 	if !ok {
 		return
 	}
-	if time.Until(deadline) <= 0 {
-		s.expireVerifySeats(ctx, todoID, stageIndex)
-		return
-	}
-	time.AfterFunc(time.Until(deadline), func() { s.expireVerifySeats(context.Background(), todoID, stageIndex) })
-}
-
-func (s *Service) finishParallelRound(ctx context.Context, todoID string, saved *assistantwire.RolePipeline, stageIndex int, decision assistantwire.RolePipelineDecision, now time.Time) {
-	if decision.Waiting {
-		s.scheduleSeatTimeoutFor(ctx, todoID, stageIndex, saved)
-		return
-	}
-	s.releaseResolvedSeats(ctx, todoID, saved, stageIndex, decision)
-	if cur, ok := s.todoNow(todoID); ok {
-		s.afterParallelDecision(ctx, cur, saved, decision, now)
-	}
-}
-
-// expireVerifySeats degrades timed-out seats to failed so a stuck seat never blocks the pipeline forever.
-func (s *Service) expireVerifySeats(ctx context.Context, todoID string, stageIndex int) {
-	if !s.rolePipelineOn(ctx) {
-		return
-	}
-	now := time.Now()
-	saved, decision, err := s.updateRolePipeline(ctx, todoID, now, func(p *assistantwire.RolePipeline) (assistantwire.RolePipelineDecision, bool, error) {
-		if p.Current != stageIndex || (p.State != assistantwire.RolePipelineRunning && p.State != assistantwire.RolePipelineStateRework) {
-			return assistantwire.RolePipelineDecision{}, false, nil
+	for _, a := range h.t.Agents {
+		if a.Source == "role-seat" || a.SessionID == "" || a.ReleasedAt != nil || a.DismissedAt != nil {
+			continue
 		}
-		dec, changed := rolepipeline.ExpireSeats(p, now, rolepipeline.SeatTimeout)
-		if !changed {
-			return assistantwire.RolePipelineDecision{}, false, nil
-		}
-		return dec, true, nil
-	})
-	if err != nil || saved == nil {
-		return
-	}
-	s.finishParallelRound(ctx, todoID, saved, stageIndex, decision, now)
-}
-
-// failParallelSeats fails every outstanding seat with reason (no upstream commit, no workspace) and settles.
-func (s *Service) failParallelSeats(ctx context.Context, todoID string, stageIndex int, reason string) {
-	now := time.Now()
-	saved, decision, err := s.updateRolePipeline(ctx, todoID, now, func(p *assistantwire.RolePipeline) (assistantwire.RolePipelineDecision, bool, error) {
-		if !rolepipeline.ParallelStageActive(p, stageIndex) {
-			return assistantwire.RolePipelineDecision{}, false, nil
-		}
-		changed := false
-		for _, seat := range append([]assistantwire.RolePipelineVerifySeat(nil), p.Stages[stageIndex].VerifySeats...) {
-			if rolepipeline.SeatFailed(p, stageIndex, seat.Role, reason, now) {
-				changed = true
+		for _, cur := range current.Agents {
+			if cur.MachineID == a.MachineID && cur.SessionID == a.SessionID && cur.LinkedAt.Equal(a.LinkedAt) && cur.ReleasedAt == nil && cur.DismissedAt == nil && cur.Source != "role-seat" {
+				h.s.releaseRoleStageAgent(ctx, h.t.ID, a.MachineID, a.SessionID)
+				break
 			}
 		}
-		if !changed {
-			return assistantwire.RolePipelineDecision{}, false, nil
-		}
-		if dec, resolved := rolepipeline.SettleSeats(p, now); resolved {
-			return dec, true, nil
-		}
-		return assistantwire.RolePipelineDecision{Accepted: true, Waiting: true, NextStage: p.Current, State: p.State}, true, nil
-	})
-	if err != nil || saved == nil {
-		s.logf("task %s: parallel verification failure: %v", todoID, err)
-		return
 	}
-	s.finishParallelRound(ctx, todoID, saved, stageIndex, decision, now)
 }
 
-// afterParallelDecision wakes the supervisor for the final pass or dispatches the next/rework stage.
-func (s *Service) afterParallelDecision(ctx context.Context, t Todo, p *assistantwire.RolePipeline, decision assistantwire.RolePipelineDecision, now time.Time) {
+func (h personalHost) NextStage(ctx context.Context, p *assistantwire.RolePipeline, decision assistantwire.RolePipelineDecision, now time.Time) {
+	t, ok := h.s.todoNow(h.t.ID)
+	if !ok {
+		return
+	}
 	if decision.WaitReview {
-		s.markRolePipelineReview(ctx, t, p, now)
+		h.s.markRolePipelineReview(ctx, t, p, now)
 		return
 	}
 	if decision.Rework || (decision.Accepted && !decision.Waiting && decision.State == assistantwire.RolePipelineRunning) {
-		s.dispatchRoleStage(ctx, t, p)
+		h.s.dispatchRoleStage(ctx, t, p)
 	}
 }
 
-func (s *Service) sendRoleStageMessage(ctx context.Context, t Todo, p *assistantwire.RolePipeline, stageIndex int) {
-	agent, ok := rolePipelineAgent(t)
-	if !ok {
-		return
-	}
-	target := rolepipeline.LiveStageSession(p, assistantwire.RolePipelineMachineID(agent.MachineID), assistantwire.RolePipelineSessionID(agent.SessionID), agent.Agent, agent.Cwd)
+func (s *Service) sendRoleStageMessage(ctx context.Context, t Todo, p *assistantwire.RolePipeline, stageIndex int, target assistantwire.RolePipelineStageSession) {
 	target.StageIndex, target.ReadOnly = stageIndex, p.Stages[stageIndex].ReadOnly
 	if err := rolepipeline.SendStage(ctx, personalHost{s, t}, p, target, s.roleStageMessage(ctx, t, p, stageIndex), sendUnknown); err != nil {
 		s.logf("task %s: pipeline stage %d message: %v", t.ID, stageIndex+1, err)
@@ -901,7 +720,7 @@ func (s *Service) dispatchRoleStage(ctx context.Context, t Todo, p *assistantwir
 	}
 	agent, ok := rolePipelineAgent(t)
 	if !ok {
-		if _, has := rolepipeline.PriorStageSession(p, p.Current); has {
+		if _, has := rolepipeline.PriorStageSession(p); has {
 			go s.handoffRoleStage(context.WithoutCancel(ctx), t, p, p.Current)
 		} else {
 			s.resumeRolePlan(ctx, t, p)
@@ -917,7 +736,7 @@ func (s *Service) dispatchRoleStage(ctx context.Context, t Todo, p *assistantwir
 func rolePipelineAgent(t Todo) (TodoAgent, bool) {
 	for i := len(t.Agents) - 1; i >= 0; i-- {
 		a := t.Agents[i]
-		if a.SessionID != "" && a.ReleasedAt == nil && a.DismissedAt == nil {
+		if a.Source != "role-seat" && a.SessionID != "" && a.ReleasedAt == nil && a.DismissedAt == nil {
 			return a, true
 		}
 	}
@@ -1114,7 +933,7 @@ func (s *Service) rolePipelineRoutes() {
 			return
 		}
 		if p.Current >= 0 && p.Current < len(saved.Stages) {
-			s.releaseSeats(ctx, string(saved.TodoID), saved.Stages[p.Current].VerifySeats)
+			rolepipeline.ReleaseSeats(ctx, personalHost{s, Todo{ID: string(saved.TodoID)}}, saved.Stages[p.Current].VerifySeats)
 		}
 		apierr.WriteJSON(w, assistantwire.RolePipelineResponse{Pipeline: saved})
 	})
@@ -1338,6 +1157,20 @@ func (s *Service) pollPersonalStages(ctx context.Context) {
 
 func (h personalHost) Call(ctx context.Context, machine, method string, params, out any) error {
 	return h.s.call(ctx, machine, method, params, out)
+}
+func (h personalHost) CheckRecovered(ctx context.Context, ss assistantwire.RolePipelineStageSession) error {
+	if ss.ReadOnly {
+		return nil
+	}
+	confirmed, err := h.s.confirmedExecution(ctx, h.t)
+	if err != nil || confirmed == nil {
+		return err
+	}
+	if ss.Cwd != taskRunDir(*confirmed) || string(ss.MachineID) != confirmed.Machine {
+		return permconfirm.ErrExecutionPermissionChanged
+	}
+	sess, _ := h.s.nodeSession(string(ss.MachineID), string(ss.SessionID))
+	return h.s.checkStartedPermission(ctx, confirmed, string(ss.MachineID), sess, true)
 }
 func (h personalHost) Link(ctx context.Context, ss assistantwire.RolePipelineStageSession) error {
 	return h.s.linkTodoAgentMembership(ctx, h.t.ID, string(ss.MachineID), string(ss.SessionID), h.t.Title, ss.Cwd, ss.Agent, "", "role-stage", "", todoAgentLinkMode{})

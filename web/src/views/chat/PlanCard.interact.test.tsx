@@ -534,6 +534,38 @@ describe("latestPlan", () => {
       expect(sup?.superseded).toBe(true);
       expect(withSessionPlan(sup, undefined, { working: true })?.superseded).toBe(false);
       expect(withSessionPlan(sup, undefined, { working: false })?.superseded).toBe(true);
+
+      // 7. Supervision rounds filling the loaded tail window must keep an old off-window Session.plan superseded both at rest and while waking,
+      //    unless an outgoing owner send (`pendingOwner`) is active before its echo enters `segs`.
+      const supTail = [plain("sup", user("s1", { source: { kind: "supervision" }, ts: "2026-12-21T05:53:00Z" }))];
+      const timedInfo: PlanInfo = { ...info, at: "2026-12-18T20:51:49Z" };
+      expect(withSessionPlan(latestPlan(supTail), timedInfo, { segs: supTail, hasMore: true, working: false }))
+        .toMatchObject({ id: "session-plan", superseded: true });
+      expect(withSessionPlan(latestPlan(supTail), timedInfo, { segs: supTail, hasMore: true, working: true }))
+        .toMatchObject({ id: "session-plan", superseded: true });
+      expect(withSessionPlan(latestPlan(supTail), timedInfo, { segs: supTail, hasMore: true, working: true, pendingOwner: true }))
+        .toMatchObject({ id: "session-plan", superseded: false });
+
+      // 8. Genuine wake/owner-answer and non-notice sourced rounds newer than info.at also supersede the scrolled-off Session.plan.
+      const laterRelayTail = [plain("relay", user("r1", { source: { kind: "conversation" }, ts: "2026-12-21T04:20:25Z" }))];
+      expect(withSessionPlan(latestPlan(laterRelayTail), timedInfo, { segs: laterRelayTail, hasMore: true, working: false }))
+        .toMatchObject({ id: "session-plan", superseded: true });
+      const lostTasksTail = [plain("lost", user("w1", { injected: { kind: "system", state: "lost_tasks", line: "Restarted" }, ts: "2026-12-21T04:20:25Z" }))];
+      expect(withSessionPlan(latestPlan(lostTasksTail), timedInfo, { segs: lostTasksTail, hasMore: true, working: false }))
+        .toMatchObject({ id: "session-plan", superseded: true });
+      const ownerNoticeTail = [plain("ans", user("a1", { source: { kind: "notice", owner_subscribed: true }, ts: "2026-12-21T04:20:25Z" }))];
+      expect(withSessionPlan(latestPlan(ownerNoticeTail), timedInfo, { segs: ownerNoticeTail, hasMore: true, working: false }))
+        .toMatchObject({ id: "session-plan", superseded: true });
+
+      // 9. Ordinary informational notices, other-session messages, and queued owner sends newer than info.at never supersede Session.plan at idle.
+      const syntheticNonTurnTail = [
+        plain("notice", user("n1", { injected: { kind: "task_notice", state: "done", line: "Task done" }, ts: "2026-12-21T04:20:25Z" })),
+        plain("plain-notice", user("n2", { source: { kind: "notice" }, ts: "2026-12-21T04:20:25Z" })),
+        plain("other", user("o1", { from: "other-session", ts: "2026-12-21T04:20:26Z" })),
+        plain("queued", user("q1", { queued: true, ts: "2026-12-21T04:20:27Z" })),
+      ];
+      expect(withSessionPlan(latestPlan(syntheticNonTurnTail), timedInfo, { segs: syntheticNonTurnTail, hasMore: true, working: false }))
+        .toMatchObject({ id: "session-plan", superseded: false, done: 1, total: 3 });
     });
   });
 });

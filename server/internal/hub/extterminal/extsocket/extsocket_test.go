@@ -172,3 +172,26 @@ func containsSession(data []byte, id string) bool {
 	}
 	return false
 }
+
+func TestExtensionSocketSessionsFrameManagerIsolation(t *testing.T) {
+	w := fakeWorld{
+		owners: map[string]string{"mb": "assistant", "other": "m-other"},
+	}
+	s := w.newState("assistant", []string{extwire.ScopeAgentsRead, extwire.ScopeMachinesRead}, true)
+
+	// Frames scoped to another manager's machine_id must be dropped rather than leaking its machine_id with an empty sessions slice.
+	for _, raw := range []string{
+		`{"type":"sessions","machine_id":"other","sessions":[{"machine_id":"other","session_id":"o1","title":"OTHER"}]}`,
+		`{"type":"sessions","machine_id":"other","sessions":[]}`,
+	} {
+		if got := s.Frame([]byte(raw)); got != nil {
+			t.Fatalf("other manager's sessions frame reached extension: %s", got)
+		}
+	}
+
+	// Rows omitting per-row machine_id inherit the envelope machine_id for ownership checks while space filtering still applies.
+	got := s.Frame([]byte(`{"type":"sessions","machine_id":"mb","sessions":[{"session_id":"b1","title":"B-SESSION"},{"session_id":"bh","title":"HEALTH-SESSION","space":"health"}]}`))
+	if got == nil || !containsSession(got, "b1") || containsSession(got, "bh") {
+		t.Fatalf("envelope-scoped own sessions frame projection = %s", got)
+	}
+}

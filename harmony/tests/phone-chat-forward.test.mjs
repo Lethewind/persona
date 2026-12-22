@@ -127,10 +127,15 @@ test('the transcript renderer keeps the phone selection and forwarding routes ar
   const route = readFileSync(new URL('../entry/src/main/ets/pages/Index.ets', import.meta.url), 'utf8');
   const message = view.slice(view.indexOf('  @Builder message(entry:'), view.indexOf('  @Builder actionsMenu('));
   assert.ok(message.includes('this.forwardState.toggle(this.model,entry.item.message!)'));
-  assert.ok(message.includes('this.workBody(entry)'));
+  const row = readFileSync(new URL('../entry/src/main/ets/components/ConversationMessageRow.ets', import.meta.url), 'utf8');
+  assert.ok(message.includes('this.messageRow(entry)'));
+  assert.ok(view.includes('workBody: this.messageRow'));
+  assert.ok(row.includes('if (this.line.continuation) this.workBody()'));
   assert.ok(message.includes('this.canLiftMessage(entry.item.message!)'));
-  assert.ok(message.includes("'chat.lift.source.'+entry.item.id"));
-  assert.ok(message.includes('PhoneForwardSentCard(') && message.includes('this.onForwardOrigin(row,item)'));
+  assert.ok(view.includes("getFrameNodeById('chat.lift.source.'+entry.item.id)"));
+  assert.ok(row.includes("'chat.lift.source.'+this.line.id"));
+  assert.ok(row.includes('PhoneForwardSentCard(') && row.includes('this.onForwardOrigin(row,item)'));
+  assert.ok(view.includes('this.onForwardOrigin(row, item)'));
   assert.ok(route.includes('this.selectedComputer()?.key() === row.key()) this.openComputer(row)'));
 });
 

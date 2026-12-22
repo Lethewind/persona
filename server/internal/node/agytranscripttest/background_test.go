@@ -4,7 +4,6 @@ package agytranscripttest_test
 
 import (
 	"bufio"
-	"context"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -15,9 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/node"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 type paneAgyFixture struct {
@@ -30,20 +27,10 @@ type paneAgyFixture struct {
 
 func newPaneAgyFixture(t *testing.T, convID string) *paneAgyFixture {
 	t.Helper()
-	dir, err := os.MkdirTemp("/tmp", "agy-bg-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	t.Setenv("HOME", dir)
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, "xdg"))
-	t.Setenv("PERSONA_HOME", dir)
-	t.Setenv("HERDR_CONFIG_PATH", "")
-	agyDir := filepath.Join(dir, "agy")
-	t.Setenv("ANTIGRAVITY_CLI_CONFIG_DIR", agyDir)
+	home := newAgyFixtureHome(t, "agy")
+	dir, agyDir := home.dir, home.agyDir
 
 	sock := filepath.Join(dir, "herdr.sock")
-	t.Setenv("HERDR_SOCKET_PATH", sock)
 	ln, err := net.Listen("unix", sock)
 	if err != nil {
 		t.Fatal(err)
@@ -108,51 +95,8 @@ func newPaneAgyFixture(t *testing.T, convID string) *paneAgyFixture {
 		wg.Wait()
 	})
 
-	host, err := node.New("test")
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(t.Context())
-	device, manager := net.Pipe()
-	peer := rpc.New("fixture-manager", manager)
-	peer.OnRequest = func(_ context.Context, method string, _ json.RawMessage) (any, error) {
-		if method == "state.load" {
-			return map[string]any{"sessions": map[string]any{}}, nil
-		}
-		return struct{}{}, nil
-	}
-	nodeDone := make(chan error, 1)
-	go func() { nodeDone <- host.Serve(ctx, device, device, nil) }()
-	go func() { _ = peer.Serve(ctx, manager) }()
-	t.Cleanup(func() {
-		cancel()
-		_ = manager.Close()
-		_ = device.Close()
-		select {
-		case <-nodeDone:
-		case <-time.After(5 * time.Second):
-			t.Error("fixture Node did not stop")
-		}
-	})
-	call := func(method string, params, out any) error {
-		callCtx, stop := context.WithTimeout(ctx, 10*time.Second)
-		defer stop()
-		return peer.Call(callCtx, method, params, out)
-	}
-	deadline := time.Now().Add(5 * time.Second)
-	ticker := time.NewTicker(10 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		var info struct{}
-		if err := call("node.info", struct{}{}, &info); err == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("node RPC did not become ready")
-		}
-		<-ticker.C
-	}
-	return &paneAgyFixture{t: t, agyDir: agyDir, convID: convID, rowID: "herdr-" + paneID, call: call}
+	rpc := startNodeRPC(t, nodeRPCOptions{})
+	return &paneAgyFixture{t: t, agyDir: agyDir, convID: convID, rowID: "herdr-" + paneID, call: rpc.call}
 }
 
 func (f *paneAgyFixture) writeTranscript(lines ...string) {

@@ -57,9 +57,9 @@ test('each card sits under the work of the exchange that was going on when its c
 
 test('the chat draws each placed card once, after its message, and opens the child on tap', () => {
   const chat = readFileSync(new URL('../entry/src/main/ets/components/Conversation.ets', import.meta.url), 'utf8');
-  assert.match(chat, /if \(!entry\.item\.joinsNext\) Repeat<ChildCard>\(this\.childCardPlaces\.get\(entry\.item\.message!\.id\)/);
+  assert.match(chat, /if \(!entry\.item\.joinsNext\) Repeat<ChildCard>\(this\.messages\.childCardPlaces\.get\(entry\.item\.message!\.id\)/);
   assert.match(chat, /ChildSessionCard\(\{ card: child\.item, onOpen: \(machine: string, session: string\): void => this\.openSubagentSession\(session, machine\)/);
-  assert.match(chat, /r\.raw\.includes\(sid\)/, 'only rows naming the session are parsed');
+  assert.match(readFileSync(new URL('../entry/src/main/ets/models/ConversationMessages.ets', import.meta.url), 'utf8'), /r\.raw\.includes\(sid\)/, 'only rows naming the session are parsed');
   const cards = readFileSync(new URL('../entry/src/main/ets/components/WorkflowSubagentCards.ets', import.meta.url), 'utf8');
   assert.match(cards, /export struct ChildSessionCard/);
 });

@@ -21,7 +21,7 @@ test('reading returns to the same message after older and newer messages are ins
 });
 
 test('a footer resize while navigating away cannot replace a manually settled reading position',async()=>{
- const Anchor=new Function('return '+stripTypeScriptTypes('class Anchor {'+['finishReadingMotion','saveReading'].map(method).join('\n')+'}'))();
+ const Anchor=new Function('return '+stripTypeScriptTypes('class Anchor {'+['finishReadingMotion','saveReading'].map(readerMethod).join('\n')+'}'))();
  const v=new Anchor(),writes=[];
   Object.assign(v,{active:true,readingRestoring:false,scrollingByHand:true,scroller:{isAtEnd:()=>false},
    readingGuard:new DirectionReadingCoordinator(new DirectionReadingMemory()),
@@ -44,6 +44,11 @@ test('unusable saved reading positions fall back to newest without admitting inv
 import {readFileSync} from 'node:fs';
 import {stripTypeScriptTypes} from 'node:module';
 const source=readFileSync(new URL('../entry/src/main/ets/components/Conversation.ets',import.meta.url),'utf8');
+const dockSource = readFileSync(new URL('../entry/src/main/ets/models/ConversationDecisionDockModel.ets', import.meta.url), 'utf8');
+const messageSource=readFileSync(new URL('../entry/src/main/ets/models/ConversationMessages.ets',import.meta.url),'utf8');
+const overlaySource=readFileSync(new URL('../entry/src/main/ets/components/ConversationStreamOverlay.ets',import.meta.url),'utf8');
+const readerSource=readFileSync(new URL('../entry/src/main/ets/models/ConversationTranscriptReading.ets',import.meta.url),'utf8');
+const listSource=readFileSync(new URL('../entry/src/main/ets/components/ConversationTranscriptList.ets',import.meta.url),'utf8');
 test('the return-to-latest control scales its colored arrow within a larger independent touch area',()=>{
  const style=readFileSync(new URL('../entry/src/main/ets/design/PhoneStyle.ets',import.meta.url),'utf8');
  const body=style.match(/static formSize\([\s\S]*?\n  \}/)[0];
@@ -60,13 +65,13 @@ test('the return-to-latest control scales its colored arrow within a larger inde
    assert.ok(Math.abs(control.latestDiameter-diameter)<0.001);
    assert.ok(Math.abs(control.latestArrowSize-arrow)<0.001);
  }
- const ui=source.slice(source.indexOf('if (this.jumpAvailable || this.unseenLatest || (!this.atEnd && this.lines.length > 0)) {'),source.indexOf(".id('chat.latest')")+18);
+ const ui=source.slice(source.indexOf('struct TranscriptLatest'),source.indexOf(".id('chat.latest')")+18);
  assert.match(ui,/fontSize\(String\(this\.latestArrowSize\)\+'vp'\)/);
  assert.match(ui,/fontColor\(\[Colors\.link\]\)/);
  assert.match(ui,/width\(this\.latestDiameter\+10\)\.height\(this\.latestDiameter\)/);
 });
 test('initial type-change distance uses the actual measured tail and verification uses the observed endpoint',()=>{
- const Geometry=new Function('measuredReadingBoundary','Tokens','return '+stripTypeScriptTypes('class Geometry {'+method('readingBoundary')+'}'))(measuredReadingBoundary,{gap:8});
+ const Geometry=new Function('measuredReadingBoundary','Tokens','return '+stripTypeScriptTypes('class Geometry {'+readerMethod('readingBoundary')+'}'))(measuredReadingBoundary,{gap:8});
  const lines=[{},{}];
  const v=Object.assign(new Geometry(),{lines,measuredScale:1,measuredWidth:402,availableWidth:402,transcriptHeight:626,lastVisibleIndex:0,
    measuredRows:new Map([[1,{line:lines[1],height:101}]]),readingPrefix:()=>0,transcriptEndInset:()=>44,measuredDistanceFromNewest:()=>88,
@@ -75,7 +80,7 @@ test('initial type-change distance uses the actual measured tail and verificatio
  assert.deepEqual(v.readingBoundary(1,2),{nextIndex:2,fromBottom:44});
 });
 test('overlapping native rows reconstruct the physical distance from newest only at the same size and content',()=>{
- const Geometry=new Function('return '+stripTypeScriptTypes('class Geometry {'+method('measuredDistanceFromNewest')+'}'))();
+ const Geometry=new Function('return '+stripTypeScriptTypes('class Geometry {'+readerMethod('measuredDistanceFromNewest')+'}'))();
  const lines=[{}, {}, {}],rows=new Map([[0,{line:lines[0],height:52,atNewest:-672,count:3,tail:lines[2]}],[1,{line:lines[1],height:101,atNewest:-612,count:3,tail:lines[2]}]]);
  const v=Object.assign(new Geometry(),{lines,measuredRows:rows,measuredScale:1,measuredWidth:402,availableWidth:402,
    firstVisibleIndex:0,lastVisibleIndex:1,transcriptHeight:626,readingPrefix:()=>0,
@@ -87,7 +92,7 @@ test('overlapping native rows reconstruct the physical distance from newest only
  assert.equal(v.measuredDistanceFromNewest(1),undefined);
 });
 test('returning to a measured type size uses the last reading frame before the layout changed',()=>{
- const Geometry=new Function('return '+stripTypeScriptTypes('class Geometry {'+['captureReadingFrame','measuredDistanceFromNewest'].map(method).join('\n')+'}'))();
+ const Geometry=new Function('return '+stripTypeScriptTypes('class Geometry {'+['captureReadingFrame','measuredDistanceFromNewest'].map(readerMethod).join('\n')+'}'))();
  const lines=[{}, {}, {}], rects=[{y:-80,height:90},{y:18,height:160},{y:186,height:650}];
  const v=Object.assign(new Geometry(),{lines,measuredRows:new Map(),measuredScale:1,measuredWidth:402,availableWidth:402,
    readingEpoch:5,firstVisibleIndex:0,lastVisibleIndex:2,transcriptHeight:626,readingPrefix:()=>0,scroller:{getItemRect:i=>rects[i]}});
@@ -99,8 +104,12 @@ test('returning to a measured type size uses the last reading frame before the l
  v.readingEpoch++;assert.equal(v.measuredDistanceFromNewest(1,reference),undefined);
  v.readingEpoch--;v.lines=[lines[0],lines[1],{}];assert.equal(v.measuredDistanceFromNewest(1,reference),undefined);
 });
-function method(name){
- const match=new RegExp(name==='feedContextChanged' ? 'feedContextChanged\\(\\): void' : '  private (?:async )?'+name+'\\(').exec(source);assert.ok(match,name);const start=match.index,body=source.indexOf('{',start);let depth=1,quote='',escape=false,i=body+1;
+function readerMethod(name) { return extractMethod(readerSource, name); }
+function messageMethod(name) { return extractMethod(messageSource, name); }
+function hostMethod(name) { return extractMethod(source, name); }
+function extractMethod(source, name){
+ const match=new RegExp('^  (?:@Monitor\\([^\\n]+?\\) )?((?:private )?(?:async )?'+name+'\\()', 'm').exec(source);
+ assert.ok(match,name);const start=match.index+match[0].length-match[1].length,body=source.indexOf('{',start);let depth=1,quote='',escape=false,i=body+1;
  for(;i<source.length&&depth;i++){const c=source[i];if(quote){if(escape)escape=false;else if(c==='\\')escape=true;else if(c===quote)quote='';}else if(c==='"'||c==="'"||c==='`')quote=c;else if(c==='{')depth++;else if(c==='}')depth--;}
  return source.slice(start,i);
 }
@@ -110,8 +119,9 @@ function sourceTextBetween(start, end) {
 }
 class Frame {constructor(action){this.action=action;}onFrame(){this.action();}}
 const Reading = new Function('ConversationMarkdownCache', 'ConversationFrame', 'Edge', 'ScrollAlign', 'LengthMetrics', 'DirectionReadingCoordinator', 'DirectionReadingMemory',
-  'return ' + stripTypeScriptTypes('class Reading {' + ['readingPrefix', 'retirePhoto', 'finishPhoto', 'syncReading',
-    'relatedReadingPosition', 'restoreRelationAnchor', 'reachedLatest', 'followReading', 'jumpToLatest', 'visibleReadingAnchor', 'loadEarlier', 'feedContextChanged'].map(method).join('\n') + '}')
+  'return ' + stripTypeScriptTypes('class Reading { get dock() { return this; } get reading() { return this; } get messages() { return this; }' +
+    extractMethod(dockSource, 'restoreNextStep') + ['retirePhoto','finishPhoto','resetReadingUI','relatedReadingPosition','feedContextChanged'].map(hostMethod).join('\n') +
+    ['readingPrefix','syncReading','restoreRelationAnchor','reachedLatest','followReading','cancelReadingRestore','jumpToLatest','visibleReadingAnchor','loadEarlier'].map(readerMethod).join('\n') + '}')
 )(class Cache {}, Frame, { Bottom: 1 }, { START: 1 }, { vp: value => value }, DirectionReadingCoordinator, DirectionReadingMemory);
 function fixture() {
   const v = new Reading(), frames = [], scrolls = [], readKeys = [];
@@ -137,7 +147,7 @@ test('only a transition between standard and accessibility reading sizes changes
 
 test('reflow targets only an undisturbed manual reader in this foreground chat',()=>{
  const Reflow=new Function('readingSizeClassChanges','ConversationFrame','ScrollAlign','LengthMetrics','return '+stripTypeScriptTypes(
-   'class Reflow {'+['canReflowManualHistory','keepSelectedReadingVisible','readingFrameForSize','transcriptEndInset','distanceFromTranscriptEnd','settleReadingBoundary','reflowReadingSize'].map(method).join('\n')+'}'))(
+   'class Reflow { get dock() { return this; } get reading() { return this; }'+hostMethod('canReflowManualHistory')+['keepSelectedReadingVisible','readingFrameForSize','dockInset','distanceFromTranscriptEnd','settleReadingBoundary','reflowReadingSize'].map(readerMethod).join('\n')+'}'))(
      readingSizeClassChanges,Frame,{END:'end',START:'start'},{vp:value=>value});
  const frames=[],seen=[],posted=[],landings=[];
  const observer={on:(event,handler)=>{assert.equal(event,'didLayout');frames.push(handler);},
@@ -145,6 +155,7 @@ test('reflow targets only an undisturbed manual reader in this foreground chat',
  const model={selected:{kind:'session'},isForegroundChat:()=>true,target:()=> 'session',scope:()=> 'hub',connectionGeneration:()=>7,
    owns:(gen,scope)=>gen===7 && scope==='hub',draft:'',draftLoading:false,sourceContext:''};
  const base={mounted:true,active:true,model,admission:()=>true,manuallyReading:true,jumpAvailable:true,lastManualAnchor:{id:'any',atEnd:false,offset:12},
+   transcriptEndInset(){return this.dockInset();}, // Isolate reflow with the original 44vp session inset.
    selectionStart:0,selectionEnd:0,attachments:{attachments:[]},chooser:{},environment:{fontScale:3.2,keyboardHeightPx:0},
    readingEpoch:1,readingMotion:2,typeChange:0,lines:[{readingId:'older'},{readingId:'tail'}],readingPrefix:()=>1,transcriptHeight:626,
    scroller:{getItemRect:()=>({y:0,height:0}),contentSize:()=>({height:1539}),currentOffset:()=>({yOffset:436}),scrollToIndex:(...args)=>landings.push(args)},
@@ -203,8 +214,29 @@ test('reflow targets only an undisturbed manual reader in this foreground chat',
  }
  make().reflowReadingSize(1,3.2);assert.equal(seen.length,0);frames[0]();assert.equal(frames.length,0);assert.equal(seen.length,1);
 });
-const SavedReading=new Function('parseReadingAnchor','readingAnchorIndex','ConversationFrame','Edge','ScrollAlign','LengthMetrics','DirectionReadingCoordinator','DirectionReadingMemory','return '+stripTypeScriptTypes('class Reading {'+['readingProgress','showWelcome','readingPrefix','saveReading','syncReading','scheduleReading','restoreReading','visibleReadingAnchor','loadEarlier','feedContextChanged'].map(method).join('\n')+'}'))(parseReadingAnchor,readingAnchorIndex,Frame,{Bottom:1},{START:1},{vp:v=>v},DirectionReadingCoordinator,DirectionReadingMemory);
-function savedFixture(){let resolve;const read=new Promise(r=>resolve=r),frames=[],scrolls=[],writes=[];const v=new SavedReading();Object.assign(v,{active:true,readingKey:'',readingEpoch:0,readingGuard:new DirectionReadingCoordinator(new DirectionReadingMemory()),readingRestoring:true,readingAnchorReady:false,readingFetching:false,readingCursors:new Set(),measuredRows:new Map(),precedingRows:new Map(),readingFailed:false,anchor:{id:'',offset:0,atEnd:true},lines:[],feed:{error:'',nextCursor:''},feedKey:'',model:{selected:{kind:'session',data:()=>({})},profile:{manager:''},scope:()=> 'owner',target:()=> 'chat',hasMoreMessages:false,transcriptHistoryReady:false,transcriptItems:()=>v.lines,transcriptHistory:()=>v.lines,connected:true,captureView:()=>({read:()=>read,valid:()=>true,write:async s=>writes.push(s)})},scroller:{scrollEdge:()=>scrolls.push('bottom'),scrollToIndex:i=>scrolls.push(i)},getUIContext:()=>({postFrameCallback:f=>frames.push(f)})});return {v,resolve,scrolls,writes,flush:async()=>{while(frames.length)frames.shift().onFrame();await Promise.resolve();}};}
+const SavedReading = new Function('readingAnchorIndex','ConversationFrame','Edge','ScrollAlign','LengthMetrics',
+  'DirectionReadingCoordinator','DirectionReadingMemory','return '+stripTypeScriptTypes('class Reading { get dock() { return this; } get reading() { return this; } get messages() { return this; }' +
+    messageMethod('showWelcome') + extractMethod(dockSource, 'restoreNextStep') + ['retirePhoto','resetReadingUI','feedContextChanged'].map(hostMethod).join('\n') +
+    ['readingProgress','readingPrefix','saveReading','syncReading','scheduleReading','restoreReading','visibleReadingAnchor','loadEarlier'].map(readerMethod).join('\n') + '}'))(
+      readingAnchorIndex,Frame,{Bottom:1},{START:1},{vp:v=>v},DirectionReadingCoordinator,DirectionReadingMemory);
+
+test('opening a direction restores the saved message and offset after the host resets its UI', async () => {
+  const v=new SavedReading(), frames=[], scrolls=[], reads=[];
+  const saved={id:'message',offset:-19,atEnd:false};
+  Object.assign(v,{active:true,readingEpoch:0,readingRestoring:true,readingCursors:new Set(),
+    readingGuard:new DirectionReadingCoordinator(new DirectionReadingMemory()),autoEarlierBudget:new AutoEarlierFillBudget(),
+    takeReturnAnchor:()=>undefined,documents:{clear(){}},hiddenProcessAnchors:new Map(),lines:[{readingId:saved.id}],feed:{},
+    model:{selected:{kind:'conversation',data:()=>({})},profile:{manager:''},scope:()=>'owner',target:()=>'chat',
+      connected:true,transcriptHistoryReady:true,transcriptHistory:()=>'history',captureView:key=>{
+        reads.push(key);return {valid:()=>true,read:async()=>key==='reading:chat'?JSON.stringify(saved):''};
+      }},scroller:{scrollToIndex:(...args)=>scrolls.push(args)},getUIContext:()=>({postFrameCallback:f=>frames.push(f)})});
+  v.syncReading();
+  await Promise.resolve();
+  for(const frame of frames)frame.onFrame();
+  assert.deepEqual(reads,['next-step:chat','reading:chat']);
+  assert.deepEqual(scrolls,[[3,false,1,{extraOffset:19}]]);
+  assert.equal(v.atEnd,false);
+});
 
 test('opening starts at the latest row without fetching a previous visit or waiting for history', async () => {
   const {v, readKeys, flush, scrolls} = fixture();
@@ -222,7 +254,7 @@ test('opening starts at the latest row without fetching a previous visit or wait
 
 test('an Agent still follows its latest line after the first list layout and a streamed resize', () => {
   const View = new Function('ConversationFrame', 'Edge', 'ScrollSource', 'return ' + stripTypeScriptTypes('class View {' +
-    ['recordReading', 'followReading', 'timelinePositionChanged', 'trackScrollMotion', 'userScroll', 'reachedLatest'].map(method).join('\n') + '}')
+    ['recordReading', 'followReading', 'timelinePositionChanged', 'cancelReadingRestore','trackScrollMotion', 'userScroll', 'reachedLatest'].map(readerMethod).join('\n') + '}')
   )(Frame, { Bottom: 1 }, { DRAG: 1, SCROLLER: 2 });
   const frames = [], scrolls = [];
   let bottom = false;
@@ -273,8 +305,8 @@ test('reopening the same target follows again, a refresh in place preserves manu
 });
 
 test('assistant reading identity survives prepending the user at the start of its turn',()=>{
- const begin=source.indexOf('class ConversationLine {'),end=source.indexOf('\n}',begin)+2;
- const Line=new Function('return '+stripTypeScriptTypes(source.slice(begin,end)))();
+ const begin=readerSource.indexOf('class ConversationLine {'),end=readerSource.indexOf('\n}',begin)+2;
+ const Line=new Function('return '+stripTypeScriptTypes(readerSource.slice(begin,end)))();
  const initial=new Line('message:visible-assistant',{id:'visible-assistant',itemId:'assistant'});
  const paged=new Line('message:visible-user',{id:'visible-user',itemId:'assistant'});
  assert.notEqual(initial.id,paged.id);assert.equal(initial.readingId,paged.readingId);
@@ -319,7 +351,7 @@ test('a same-target directory refresh keeps manual restore, while hiding and ret
 
 test('new content follows only the current conversation while the reader stays at the end', () => {
  const Follow = new Function('ConversationFrame', 'Edge',
-   'return ' + stripTypeScriptTypes('class Follow {' + method('followReading') + '}'))(Frame, { Bottom: 1 });
+   'return ' + stripTypeScriptTypes('class Follow {' + readerMethod('followReading') + '}'))(Frame, { Bottom: 1 });
  const view = new Follow(), frames = [], scrolls = [];
  Object.assign(view, { active: true, atEnd: false, readingEpoch: 1,
    getUIContext: () => ({ postFrameCallback: frame => frames.push(frame) }),
@@ -343,7 +375,7 @@ test('new content follows only the current conversation while the reader stays a
 test('manual scrolling immediately offers the jump, and a later update marks it as new', () => {
   const source = {DRAG:0, FLING:1, OTHER_USER_INPUT:3, SCROLL_BAR:4, SCROLL_BAR_FLING:5, SCROLLER:6};
   const Controller = new Function('ScrollSource', 'return ' + stripTypeScriptTypes('class Controller {' +
-    ['trackScrollMotion','userScroll','markLatest','reachedLatest'].map(method).join('') + '}'))(source);
+    ['cancelReadingRestore','trackScrollMotion','userScroll','markLatest','reachedLatest'].map(readerMethod).join('') + '}'))(source);
   const view = new Controller(), row = {id:'m',readingId:'m'};
   Object.assign(view,{active:true,atEnd:true,userScrolling:false,unseenLatest:false,
     readingMotion:0,tailMarker:'',lines:[row],
@@ -354,9 +386,11 @@ test('manual scrolling immediately offers the jump, and a later update marks it 
   assert.equal(view.atEnd,true,'relayout and programmatic offsets keep the tail attached');
   view.userScroll(-20,source.DRAG);view.markLatest([{id:'older'},row]);
   assert.equal(view.atEnd,false);assert.equal(view.unseenLatest,false,'prepending does not mark the latest as unread');
-  const overlay = sourceTextBetween('if (this.jumpAvailable || this.unseenLatest || (!this.atEnd && this.lines.length > 0))', ".id('chat.latest')");
-  assert.match(overlay, /Button\(\{ type: ButtonType.Normal/);
-  assert.doesNotMatch(overlay, /if \(this.unseenLatest/);
+  const latestSlot = sourceTextBetween('@LocalBuilder readingLatestSlot()', '@LocalBuilder latestControl()');
+  assert.ok(latestSlot.includes('if (this.reading.jumpAvailable || this.reading.unseenLatest || (!this.reading.atEnd && this.lines.length > 0))'));
+  assert.match(overlaySource, /this\.latestControl\(\)/);
+  assert.match(sourceTextBetween('struct TranscriptLatest', ".id('chat.latest')"), /Button\(\{ type: ButtonType.Normal/);
+  assert.doesNotMatch(latestSlot, /if \(this\.reading\.unseenLatest/);
   view.model.messages[0].text+=' delta';view.markLatest([row]);
   assert.equal(view.unseenLatest,true,'a streamed extension of the same message counts');
   view.scroller.isAtEnd=()=>true;view.reachedLatest();assert.equal(view.atEnd,true);assert.equal(view.unseenLatest,false);
@@ -364,7 +398,7 @@ test('manual scrolling immediately offers the jump, and a later update marks it 
 
 test('work disclosure restores only the selected chat even when two turns have the same id', async () => {
  const Work = new Function('Wire', 'return ' + stripTypeScriptTypes(
-   'class Work {' + method('syncWork') + method('toggleWork') + '}'))({
+   'class Work {' + messageMethod('syncWork') + messageMethod('toggleWork') + '}'))({
    parse: JSON.parse, strings: (data, key) => data[key], payload: (keys, values) => ({ [keys[0]]: values[0] }),
  });
  const view = new Work(), reads = [], writes = [];
@@ -388,7 +422,7 @@ test('work disclosure restores only the selected chat even when two turns have t
 
 test('expanding a work detail holds the visible transcript anchor and yields to an intervening gesture', () => {
  const Hold=new Function('ConversationFrame','Tokens','ScrollAlign','LengthMetrics',
-   'return '+stripTypeScriptTypes('class Hold {'+method('holdWorkReading')+'}'))(Frame,{hairline:1},{START:1},{vp:n=>n});
+   'return '+stripTypeScriptTypes('class Hold {'+readerMethod('holdWorkReading')+'}'))(Frame,{hairline:1},{START:1},{vp:n=>n});
  const view=new Hold(),frames=[],scrolls=[];
  Object.assign(view,{lineIndexCache:new TimelinePositionIndex(),linesPosVersion:0,active:true,readingEpoch:1,readingMotion:0,inspectionRevision:0,hiddenProcessAnchors:new Map(),lines:[{readingId:'keep'}],
    visibleReadingAnchor:()=>({id:'keep',offset:-10,atEnd:false}),readingPrefix:()=>0,
@@ -405,10 +439,8 @@ test('expanding a work detail holds the visible transcript anchor and yields to 
 });
 
 test('scrolling through earlier turns coalesces incoming display updates and the visible tail stays live',()=>{
-  const body=method('finishScroll');
-  const text=readFileSync(new URL('../entry/src/main/ets/components/Conversation.ets', import.meta.url),'utf8');
-  const start=text.indexOf('messagesChanged(): void {'), end=text.indexOf("\n  }",start)+4;
-  const Controller=new Function('return '+stripTypeScriptTypes('class Controller {'+text.slice(start,end)+body+'}'))();
+  const Controller=new Function('return '+stripTypeScriptTypes('class Controller { get reading() { return this; }' +
+    hostMethod('messagesChanged') + readerMethod('finishScroll') + '}'))();
   const v=new Controller(), shown=[];
   Object.assign(v,{active:true,userScrolling:true,atEnd:false,lines:[{},{},{}],
     lastVisibleIndex:0,model:{selected:{kind:'session'}},readingPrefix:()=>0,readingEpoch:1,
@@ -440,7 +472,7 @@ test('unchanged cursor stops the pager and leaves a retryable status',async()=>{
 test('an open plan follows its retained anchor when a history page prepends new rows', () => {
   class Line { constructor(id) { this.id = id; } }
   const View = new Function('ConversationLine', 'planPinned', 'planPosition',
-    'return ' + stripTypeScriptTypes('class View {' + method('insertTimelinePlan') + '}'))(Line, planPinned, planPosition);
+    'return ' + stripTypeScriptTypes('class View { get reading() { return this; }' + messageMethod('insertTimelinePlan') + '}'))(Line, planPinned, planPosition);
   const plan = { sourceId: '', done: 0, total: 1 };
   const view = Object.assign(new View(), {
     model: { target: () => 'chat', turnWorking: () => false },
@@ -493,7 +525,7 @@ test('returning to an expanded process restores its tool line and offset without
   const result={id:'result',itemId:'result',processIds:['tool'],leadIds:['tool']};
   const rows=[{readingId:'message:tool',message:{id:'tool',itemId:'tool',work:{}}},
     {readingId:'message:result',message:result}];
-  const Project=new Function('ConversationLine','return '+stripTypeScriptTypes('class Project {'+method('processLines')+'}'))(
+  const Project=new Function('ConversationLine','return '+stripTypeScriptTypes('class Project {'+messageMethod('processLines')+'}'))(
     class { constructor(id){ this.id=id; this.readingId=id; } });
   const project=()=>Project.prototype.processLines.call(v,rows);
   v.model.messages=rows.map(row=>row.message);
@@ -561,13 +593,18 @@ test('the leading rows keep their count when a notice or Load more comes and goe
   v.model.hasMoreMessages=more;v.feed.error=error;v.feed.nextCursor=cursor;assert.equal(v.readingPrefix(),2);
  }
  v.model.selected={kind:'conversation'};assert.equal(v.readingPrefix(),3);
- const rows=sourceTextBetween('          ListItem() {\n            if (this.feed.error', ".id('chat.history.more')");
- assert.match(rows,/ListItem\(\) \{\n            if \(this.model.hasMoreMessages \|\| this.feed.nextCursor\) Row/);
+ assert.match(source,/notice: this\.transcriptNoticeSlot,/);
+ assert.match(source,/history: this\.transcriptList,/);
+ assert.match(listSource,/^      ListItem\(\) \{ this\.notice\(\) \}$/m);
+ assert.match(listSource,/^      ListItem\(\) \{ this\.history\(\) \}\s+Repeat\(this\.lines\)/m);
+ const rows=sourceTextBetween('@LocalBuilder transcriptNoticeSlot()', ".id('chat.history.more')");
+ assert.match(rows,/if \(\(this\.feed\.error/);
+ assert.match(rows,/if \(this\.model\.hasMoreMessages \|\| this\.feed\.nextCursor\) Row/);
 });
 
 test('rows added above keep the reader on the same row, and the latest is pinned in the same pass',()=>{
  const Place=new Function('Edge','ScrollAlign','LengthMetrics','return '+stripTypeScriptTypes('class Place {'+
-   ['readingPrefix','visibleReadingAnchor','readingPlace','keepReadingPlace','pinLatest'].map(method).join('\n')+'}'))({Bottom:1},{START:1},{vp:n=>n});
+   ['readingPrefix','visibleReadingAnchor','readingPlace','keepReadingPlace','pinLatest'].map(readerMethod).join('\n')+'}'))({Bottom:1},{START:1},{vp:n=>n});
  const v=new Place(),scrolls=[];
  Object.assign(v,{lineIndexCache:new TimelinePositionIndex(),linesPosVersion:0,active:true,atEnd:false,inspectingWork:false,userScrolling:false,photoOpen:false,firstVisibleIndex:3,
    model:{selected:{kind:'session'}},lines:[{readingId:'a'},{readingId:'b'}],
@@ -593,7 +630,7 @@ test('a page read during a gesture lands when it settles instead of moving the r
 
 test('the next page is read once near the top, again after a failed read, and on a pull at the very top',()=>{
  const Pager=new Function('historyRetryMs','return '+stripTypeScriptTypes('class Pager {'+
-   ['readingPrefix','approachHistory','pullHistory','reachedEarliest','pageHistory'].map(method).join('\n')+'}'))(3000);
+   ['readingPrefix','approachHistory','pullHistory','reachedEarliest','pageHistory'].map(readerMethod).join('\n')+'}'))(3000);
  const v=new Pager(),reads=[];
  Object.assign(v,{model:{selected:{kind:'session'},oldestTranscriptSeq:90,hasMoreMessages:true},feed:{},userScrolling:true,atEnd:false,
    readingLoading:false,autoPageCursor:-1,earlierFailed:false,earlierFailedAt:0,firstVisibleIndex:6,
@@ -628,7 +665,7 @@ test('the auto-fill burst budget rearms when the reader leaves the top or makes 
 
 test('an exhausted burst no longer rejects an explicit pull or reach-start page',()=>{
  const Pager=new Function('historyRetryMs','return '+stripTypeScriptTypes('class Pager {'+
-   ['readingPrefix','pullHistory','reachedEarliest','pageHistory'].map(method).join('\n')+'}'))(3000);
+   ['readingPrefix','pullHistory','reachedEarliest','pageHistory'].map(readerMethod).join('\n')+'}'))(3000);
  const v=new Pager(), reads=[];
  const budget=new AutoEarlierFillBudget();
  for(let i=0;i<4;i++) assert.equal(budget.allowAutoFill(),true);
@@ -654,7 +691,7 @@ test('an exhausted burst no longer rejects an explicit pull or reach-start page'
 
 test('a user scroll away from the top resets the extracted scroll path budget',()=>{
  const Scroller=new Function('ScrollSource','return '+stripTypeScriptTypes('class Scroller {'+
-   ['userScroll'].map(method).join('\n')+'}'))({DRAG:1,FLING:2,OTHER_USER_INPUT:3,SCROLL_BAR:4,SCROLL_BAR_FLING:5});
+   ['userScroll'].map(readerMethod).join('\n')+'}'))({DRAG:1,FLING:2,OTHER_USER_INPUT:3,SCROLL_BAR:4,SCROLL_BAR_FLING:5});
  const budget=new AutoEarlierFillBudget();
  for(let i=0;i<4;i++) budget.allowAutoFill();
  const v=Object.assign(new Scroller(),{active:true,autoEarlierBudget:budget,userScrolling:false,
@@ -674,12 +711,12 @@ test('an earlier page that cannot be read stays on the Load more row unless pair
   const model=new Model(),notices=[];Object.assign(model,{transcript:{older:async()=>{throw error;}},failure:e=>notices.push(e)});
   assert.equal(await model.loadOlder(),false);assert.equal(notices.length,reported);
  }
- const label=method('historyLabel');assert.match(label,/'chat_history_failed'/);
+ const label=readerMethod('historyLabel');assert.match(label,/'chat_history_failed'/);
 });
 
 function hitView() {
  const View=new Function('ConversationFrame','ScrollAlign','Wire','ScrollSource','return '+stripTypeScriptTypes('class HitView {'+
-   ['hitScope','findSearchLine','clearSearchHighlight','seekSearchHit','restoreReading','trackScrollMotion'].map(method).join('\n')+'}'))(Frame,{CENTER:2},{record:v=>v||{},text:(v,k)=>typeof v[k]==='string'?v[k]:''},{SCROLLER:6,SCROLLER_ANIMATION:7,EDGE_EFFECT:2});
+   ['hitScope','findSearchLine','clearSearchHighlight','seekSearchHit','restoreReading','cancelReadingRestore','trackScrollMotion'].map(readerMethod).join('\n')+'}'))(Frame,{CENTER:2},{record:v=>v||{},text:(v,k)=>typeof v[k]==='string'?v[k]:''},{SCROLLER:6,SCROLLER_ANIMATION:7,EDGE_EFFECT:2});
  const frames=[],points=[];let owner='A',scope='hub';
  const v=Object.assign(new View(),{active:true,readingEpoch:1,readingMotion:0,searchHitId:'hit42',readingRestoring:true,searchedHit:'',seekingHit:'',searchHighlightTimer:-1,highlightedLine:'',lines:[],
    model:{target:()=>owner,scope:()=>scope,connectionGeneration:()=>3,connected:true,hasMoreMessages:false},getUIContext:()=>({postFrameCallback:f=>frames.push(f)}),
@@ -719,7 +756,7 @@ test('an explicit hit still opens after a reading-position error and survives du
 
 test('the latest arrow follows distance in an unchanged conversation and jumps without a new message', () => {
   const Jump = new Function('Edge', 'return ' + stripTypeScriptTypes('class Jump {' +
-    ['updateJumpAvailability', 'jumpToLatest'].map(method).join('\n') + '}'))({ Bottom: 1 });
+    ['updateJumpAvailability', 'cancelReadingRestore','jumpToLatest'].map(readerMethod).join('\n') + '}'))({ Bottom: 1 });
   const scrolled = [];
   let rect = { y: 20, height: 405 };
   const v = Object.assign(new Jump(), { followReading(){},
@@ -745,7 +782,7 @@ test('the latest arrow follows distance in an unchanged conversation and jumps w
 
 test('a streaming reply can expose the latest button without scrolling or changing the last visible row', () => {
   const Timeline = new Function('ConversationFrame', 'Edge', 'return ' + stripTypeScriptTypes('class Timeline {' +
-    ['timelinePositionChanged', 'updateJumpAvailability'].map(method).join('\n') + '}'))(Frame, { Bottom: 1 });
+    ['timelinePositionChanged', 'updateJumpAvailability'].map(readerMethod).join('\n') + '}'))(Frame, { Bottom: 1 });
   const frames = [], scrolls = [];
   let height = 430;
   const view = Object.assign(new Timeline(), {
@@ -778,7 +815,7 @@ test('a streaming reply can expose the latest button without scrolling or changi
 
 test('keyboard resize remeasures the same last row and preserves readers who are at the end', () => {
   const Timeline = new Function('ConversationFrame','Edge','return '+stripTypeScriptTypes('class Timeline {'+
-    ['transcriptViewportChanged','timelinePositionChanged','updateJumpAvailability'].map(method).join('\n')+'}'))(Frame,{Bottom:1});
+    ['transcriptViewportChanged','timelinePositionChanged','updateJumpAvailability'].map(readerMethod).join('\n')+'}'))(Frame,{Bottom:1});
   const frames=[],scrolls=[];
   const view=Object.assign(new Timeline(),{
     active:true,readingRestoring:false,readingEpoch:4,readingMotion:1,searchHitId:'',atEnd:false,
@@ -797,20 +834,27 @@ test('keyboard resize remeasures the same last row and preserves readers who are
   assert.deepEqual(scrolls,[1]);
 });
 
-test('the last briefing keeps its reading room above the phone decision dock', () => {
-  const Tail = new Function('Tokens', 'return ' + stripTypeScriptTypes('class Tail {' + method('transcriptEndInset') + '}'))({gap:8});
-  const page = Object.assign(new Tail(), {model:{selected:{kind:'conversation'}}, lines:[{}], availableWidth:402, assistantDockVisible:true});
-  assert.equal(page.transcriptEndInset(),40);
-  page.availableWidth=365; assert.equal(page.transcriptEndInset(),40);
-  page.availableWidth=744; assert.equal(page.transcriptEndInset(),0);
-  page.availableWidth=402;page.assistantDockVisible=false;assert.equal(page.transcriptEndInset(),0);
-  page.model.selected.kind='session';assert.equal(page.transcriptEndInset(),44);
+test('the transcript leaves the larger of the dock inset and the latest control clearance', () => {
+  const Tail = new Function('Tokens', 'return ' + stripTypeScriptTypes('class Tail {' +
+    ['dockInset','transcriptEndInset'].map(readerMethod).join('\n') + '}'))({gap:8});
+  const page = Object.assign(new Tail(), {model:{selected:{kind:'conversation'}}, lines:[{}],
+    availableWidth:402, assistantDockVisible:true, latestBottom:16, latestDiameter:54});
+  assert.equal(page.dockInset(),40);
+  page.availableWidth=365; assert.equal(page.dockInset(),40);
+  page.availableWidth=744; assert.equal(page.dockInset(),0);
+  page.availableWidth=402;page.assistantDockVisible=false;assert.equal(page.dockInset(),0);
+  page.model.selected.kind='session';assert.equal(page.dockInset(),44);
+  assert.equal(page.transcriptEndInset(),78);
+  page.latestDiameter=66.7;assert.equal(page.transcriptEndInset(),90.7);
+  page.latestDiameter=12;assert.equal(page.transcriptEndInset(),44,'the dock wins when the control is smaller');
   page.lines=[];assert.equal(page.transcriptEndInset(),0);
+  assert.match(listSource,/\.contentEndOffset\(this\.reading\.transcriptEndInset\(\)\)/);
+  assert.match(source,/bottom: this\.reading\.latestBottom/);
 });
 
 
 test('a burst of drag callbacks samples the anchor once and settling saves exact geometry',()=>{
- const Reader=new Function('return '+stripTypeScriptTypes('class Reader {'+['sampleDragAnchor','finishScroll'].map(method).join('\n')+'}'))();
+ const Reader=new Function('return '+stripTypeScriptTypes('class Reader {'+['sampleDragAnchor','finishScroll'].map(readerMethod).join('\n')+'}'))();
  const view=new Reader(), samples=[];
  Object.assign(view,{scrollingByHand:true,userScrolling:true,lastDragSample:0,firstVisibleIndex:3,
    recordReading:index=>samples.push(index),rememberTailPosition(){samples.push('tail');},finishReadingMotion(){},
@@ -825,7 +869,7 @@ test('a burst of drag callbacks samples the anchor once and settling saves exact
 
 test('dragging within a single tall last log row holds incoming updates until release',()=>{
  const Reader=new Function('ScrollSource','return '+stripTypeScriptTypes('class Reader {'+
-   ['userScroll','trackHistoryRendering','releaseHistoryRendering'].map(method).join('\n')+'}'))({DRAG:1});
+   ['userScroll','trackHistoryRendering','releaseHistoryRendering'].map(readerMethod).join('\n')+'}'))({DRAG:1});
  let holds=0, releases=0;
  const view=Object.assign(new Reader(),{active:true,atEnd:true,lines:[{}],lastVisibleIndex:2,
    readingPrefix:()=>2,trackScrollMotion(){this.scrollingByHand=true;},
@@ -839,12 +883,13 @@ test('dragging within a single tall last log row holds incoming updates until re
 
 test('talkMode unmounts trailing dictation control and releases full composer width', () => {
   const voiceHostSource = readFileSync(new URL('../entry/src/main/ets/components/ConversationVoiceHost.ets', import.meta.url), 'utf8');
-  assert.match(source, /restingComposerSize\(this\.environment\.fontScale,\s*this\.environment\.isCompactSlab\)/);
-  assert.match(source, /if\s*\(this\.hasInlineDictation\(\) && this\.canShowDictation\(\)\)\s*\{\s*this\.composerDictationControl\(true\)/);
+  assert.match(dockSource, /restingComposerSize\(this\.environment\.fontScale,\s*this\.environment\.isCompactSlab\)/);
+  assert.match(source, /if\s*\(this\.dock\.hasInlineDictation\(\) && this\.canShowDictation\(\)\)\s*\{\s*this\.composerDictationControl\(true\)/);
   assert.match(source, /canShowDictation\(\): boolean \{ return !this\.voiceHost\.talkMode \|\| this\.expandedComposer\(\) \|\| !this\.composerAvailable\(\); \}/);
   assert.match(voiceHostSource, /PhoneDictationControl\(/);
-  assert.match(source, /const micWidth = !this\.hasInlineDictation\(\) \|\|\s*\(this\.voiceHost\?\.talkMode && !explicitlyExpanded && this\.composerAvailable\(\)\) \? 0 : size;/);
-  assert.match(source, /if\s*\(!this\.expandedComposer\(\)\s*&&\s*trailing\s*<=\s*0\)\s*return\s*0;/);
+  assert.match(source, /talkMode: \(\): boolean => this\.voiceHost\.talkMode/);
+  assert.match(dockSource, /const micWidth = !this\.hasInlineDictation\(\) \|\|\s*\(this\.host\.talkMode\(\) && !explicitlyExpanded && this\.composerAvailable\(\)\) \? 0 : size;/);
+  assert.match(dockSource, /if\s*\(!this\.expandedComposer\(\)\s*&&\s*trailing\s*<=\s*0\)\s*return\s*0;/);
   assert.match(source, /constraintSize\(\{\s*minHeight:\s*Tokens\.controlCompact\s*\}\)/);
 });
 

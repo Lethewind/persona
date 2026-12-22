@@ -20,7 +20,7 @@
   ],
   "permissions": {
     "hub": [
-      "review.run"
+      "review.run", "models.catalog.read"
     ]
   },
   "contributes": {

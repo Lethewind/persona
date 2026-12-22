@@ -212,7 +212,7 @@ func TestSessionStateAndAbsenceSensitiveCallers(t *testing.T) {
 		interruptSettleWait, interruptSettleEvery = 60*time.Millisecond, 15*time.Millisecond
 		t.Cleanup(func() { interruptSettleWait, interruptSettleEvery = oldWait, oldEvery })
 
-		if e.s.interruptLanded(context.Background(), "box", liveID) {
+		if e.s.interruptLanded(context.Background(), "box", proto.Session{SessionID: liveID}) {
 			t.Fatal("interruptLanded returned true when session state was unknown")
 		}
 	})

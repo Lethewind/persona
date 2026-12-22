@@ -142,16 +142,13 @@ export struct VerifyDrawerSheet {
 
   private submitReturn(): void {
     const key = this.verifyReturnKey();
-    const options = this.returnCriterionOptions();
-    const pickedName = this.feed.selectedVerifyReturnCriterion(key, options.length > 0 ? options[0]['criterion'] : '');
-    const picked = options.find((opt: Record<string, string>) => opt['criterion'] === pickedName) || options[0];
     const todo = this.resolveLinkedTodo();
     const conv = Wire.text(this.item, 'conversation') || (todo ? Wire.text(todo, 'origin') : '');
+    // Per-criterion review is retired server-side; the drawer returns the whole task with its
+    // round (asked_at) intact. The read-only criterion list stays visible as acceptance evidence.
     void this.feed.submitVerifyReturn(
       this.verifyTodoId(),
       this.verifyAskedAt(),
-      picked ? picked['criterion'] : '',
-      picked ? picked['revision'] : '',
       conv,
       this.feed.verifyReturnDraft(key),
       tr('card_action_verify_returned')
@@ -425,47 +422,8 @@ export struct VerifyDrawerSheet {
             .id('verify.drawer.return.outcome')
         } else if (this.feed.isVerifyReturnOpen(this.verifyReturnKey())) {
           Column({ space: Tokens.spaceS }) {
-            if (this.returnCriterionOptions().length > 1) {
-              Text(tr('card_action_verify_criterion_label'))
-                .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
-                .minFontScale(Tokens.typeMinScale('caption'))
-                .maxFontScale(Tokens.typeMaxScale('caption'))
-                .fontWeight(FontWeight.Medium)
-                .fontColor(Colors.secondary)
-                .width('100%')
-              Flex({
-                wrap: FlexWrap.Wrap,
-                alignItems: ItemAlign.Center,
-                alignContent: FlexAlign.Center,
-                space: { main: LengthMetrics.vp(Tokens.spaceXs), cross: LengthMetrics.vp(Tokens.spaceXs) }
-              }) {
-                ForEach(this.returnCriterionOptions(), (opt: Record<string, string>) => {
-                  Button(opt['criterion'], { type: ButtonType.Capsule })
-                    .constraintSize({ minHeight: Tokens.touch })
-                    .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
-                    .minFontScale(Tokens.typeMinScale('caption'))
-                    .maxFontScale(Tokens.typeMaxScale('caption'))
-                    .labelStyle({ maxLines: 1, overflow: TextOverflow.Ellipsis })
-                    .backgroundColor(
-                      this.feed.selectedVerifyReturnCriterion(this.verifyReturnKey(), this.returnCriterionOptions()[0]['criterion']) === opt['criterion']
-                        ? Colors.action
-                        : Colors.control
-                    )
-                    .fontColor(
-                      this.feed.selectedVerifyReturnCriterion(this.verifyReturnKey(), this.returnCriterionOptions()[0]['criterion']) === opt['criterion']
-                        ? Colors.onAction
-                        : Colors.ink
-                    )
-                    .padding({ left: Tokens.spaceM, right: Tokens.spaceM })
-                    .accessibilityText(opt['criterion'])
-                    .onClick(() => {
-                      Haptics.selection();
-                      this.feed.selectVerifyReturnCriterion(this.verifyReturnKey(), opt['criterion']);
-                    })
-                    .id('verify.drawer.criterion.' + opt['criterion'])
-                }, (opt: Record<string, string>, idx: number) => String(idx) + ':' + (opt['criterion'] || ''))
-              }.width('100%')
-            }
+            // The per-criterion review route is retired; the read-only checks section above keeps
+            // criterion evidence. Returning the task targets the whole round below.
 
             TextArea({
               text: this.feed.verifyReturnDraft(this.verifyReturnKey()),

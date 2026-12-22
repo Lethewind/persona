@@ -50,15 +50,19 @@ func PlanForRound(cfg Config, in input) plan {
 		return plan{Action: ActionStay}
 	}
 	excluded := cfg.ExcludedKinds()
-	counts := CountsTowardLadder(in.Kind, excluded)
-	idle := in.IdleFailure && cfg.IdleFailure()
-	if !counts && !idle {
-		return plan{Action: ActionRetry}
-	}
-	// Count the whole window (including this round's verdict when it is already appended).
-	count := CountFailures(in.Verdicts, in.Kinds, excluded)
-	if idle && !counts {
-		count++ // the synthetic idle round has no ledger row
+	var count int
+	if in.IdleFailure {
+		if !cfg.IdleFailure() {
+			return plan{Action: ActionRetry}
+		}
+		// The synthetic idle round has no ledger row, so add one failure on top of the ledger window.
+		count = CountFailures(in.Verdicts, in.Kinds, excluded) + 1
+	} else {
+		if !CountsTowardLadder(in.Kind, excluded) {
+			return plan{Action: ActionRetry}
+		}
+		// Count the whole window (including this round's verdict when it is already appended).
+		count = CountFailures(in.Verdicts, in.Kinds, excluded)
 	}
 	if count < 1 {
 		// An excluded/non-fault round: keep the current rework behaviour (same candidate, feedback).

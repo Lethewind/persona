@@ -121,6 +121,9 @@ func (s *Component) keepTierCandidate(ctx context.Context, p *ModelProfile, avai
 		return false
 	}
 	c := list[i]
+	if _, unlisted := s.unlistedTierCandidate(ctx, avail.machine, c); unlisted {
+		return false
+	}
 	var status launcherAvailabilityResult
 	if len(list) > 1 {
 		status = avail.CheckQuota(ctx, c.Launcher, c.Model)
@@ -140,6 +143,12 @@ func (s *Component) keepTierCandidate(ctx context.Context, p *ModelProfile, avai
 			}
 			c.Model = resolved
 			list[i] = c
+		}
+	}
+	if len(list) > 1 {
+		reading := s.guardrailFor(ctx, pick.snaps, avail.machine, c.Launcher, c.Model, pick.workload, avail.now)
+		if reading.blocked() {
+			return false // re-pick among the other candidates instead of keeping a paused one
 		}
 	}
 	if len(pick.excludeFamilies) > 0 {

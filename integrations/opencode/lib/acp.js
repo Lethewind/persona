@@ -68,12 +68,13 @@ const runVersion = (bin, env) => new Promise((resolve) => {
 const cliMajors = new Map()
 
 // The CLI's major version, read once per binary file: a replaced or upgraded binary has another size or mtime and
-// is read again. A binary that cannot be found or run reads as 0 (1.x arguments, the behavior before 2.x).
+// is read again. A binary that cannot be found or run reads as 0 (1.x arguments, the behavior before 2.x), and is
+// not cached so a transient --version timeout or error does not poison subsequent 2.x launches.
 export async function opencodeCliMajorOf(bin, env = process.env, run = runVersion) {
   const key = await resolvedBinary(bin, env)
   if (key && cliMajors.has(key)) return cliMajors.get(key)
   const major = opencodeCliMajor(await run(bin, env))
-  if (key) cliMajors.set(key, major)
+  if (key && major > 0) cliMajors.set(key, major)
   return major
 }
 
@@ -207,17 +208,18 @@ export class OpencodeAcpClient extends EventEmitter {
   }
 
   _signal(child, signal) {
+    if (!child || !(child.pid > 0)) return false
     // Only assistant clients opt into a new process group. This never targets
     // a user's existing server or the ordinary shared Agent process tree.
     if (this.processGroup && child.pid > 1) {
-      try { process.kill(-child.pid, signal); return } catch {}
+      try { process.kill(-child.pid, signal); return true } catch {}
     }
-    child.kill(signal)
+    return child.kill(signal) !== false
   }
 
   _terminateChild(child) {
-    if (childExited(child)) return
-    try { this._signal(child, 'SIGTERM') } catch {}
+    if (childExited(child) || !(child?.pid > 0)) return
+    try { if (!this._signal(child, 'SIGTERM')) return } catch { return }
     const killTimer = setTimeout(() => {
       if (!childExited(child)) {
         try { this._signal(child, 'SIGKILL') } catch {}
@@ -450,19 +452,26 @@ export class OpencodeAcpClient extends EventEmitter {
     this._failAll(new Error('opencode acp stopped'))
     if (!child) return
     this._clearProc()
-    if (childExited(child)) return
+    if (childExited(child) || !(child.pid > 0)) return
     await new Promise((resolve) => {
+      let settled = false
+      let killTimer
       const done = () => {
+        if (settled) return
+        settled = true
         clearTimeout(killTimer)
+        child.off?.('exit', done)
+        child.off?.('error', done)
         resolve()
       }
       child.once('exit', done)
-      const killTimer = setTimeout(() => {
+      child.once('error', done)
+      killTimer = setTimeout(() => {
         if (childExited(child)) { done(); return }
-        try { this._signal(child, 'SIGKILL') } catch { done() }
+        try { if (!this._signal(child, 'SIGKILL')) done() } catch { done() }
       }, STOP_GRACE_MS)
       killTimer.unref?.()
-      try { this._signal(child, 'SIGTERM') } catch { done() }
+      try { if (!this._signal(child, 'SIGTERM')) done() } catch { done() }
     })
   }
 

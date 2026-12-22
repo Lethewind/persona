@@ -252,12 +252,18 @@ test('Wave41C Part1: UI sources replace sticky top card with Summary capsule ent
   const convSrc = readEts('components/Conversation.ets');
   const convLines = convSrc.split('\n').length;
   assert.ok(convLines < 7050, `Conversation.ets line count ${convLines} must remain < 7050`);
-  assert.doesNotMatch(convSrc, /PinnedProgressCard/);
-  assert.doesNotMatch(convSrc, /chat\.pinned\.progress\.slot/);
+  for (const source of [convSrc, readEts('components/ConversationTranscriptList.ets'), readEts('components/ConversationMessageRow.ets'), readEts('components/ConversationStreamOverlay.ets')]) {
+    assert.doesNotMatch(source, /PinnedProgressCard/);
+    assert.doesNotMatch(source, /chat\.pinned\.progress\.slot/);
+  }
 
-  const cardsSrc = readEts('components/AssistantCards.ets');
+  const cardsSrc = readEts('components/AssistantCards.ets') + '\n' + readEts('components/AssistantTrayPanel.ets');
   assert.match(cardsSrc, /if \(this\.hasSummaryEntry\(\)\) this\.summaryEntry\(\)/);
   assert.match(cardsSrc, /\.id\('chat\.tasks\.summary'\)/);
+  const chip = readEts('components/AssistantApprovalCard.ets');
+  assert.match(cardsSrc, /summaryEntryContent\(this\.environment,/);
+  assert.match(chip, /\.id\('chat\.tasks\.summary\.new'\)/);
+  assert.match(chip, /Colors\.ai/);
   assert.match(cardsSrc, /SUMMARY_BORDER_MEDIUM/);
   assert.match(cardsSrc, /Colors\.ai/);
   assert.match(cardsSrc, /tr\('summary_entry_new'\)/);
@@ -543,9 +549,10 @@ test('Wave41C Review Fixes: sub-page Back chrome, ConversationLine summaryViewKe
 
   // Blocking 2: ConversationLine.same invalidatesRepeat rows when summaryViewKey changes
   const convSrc = readEts('components/Conversation.ets');
-  assert.match(convSrc, /summaryViewKey:\s*string\s*=\s*''/);
-  assert.match(convSrc, /a\.summaryViewKey === b\.summaryViewKey/);
-  assert.match(convSrc, /line\.summaryViewKey = .*lineSummaryViewKey\(/);
+  const readingSrc = readEts('models/ConversationTranscriptReading.ets');
+  assert.match(readingSrc, /summaryViewKey:\s*string\s*=\s*''/);
+  assert.match(readingSrc, /a\.summaryViewKey === b\.summaryViewKey/);
+  assert.match(readEts('models/ConversationMessages.ets'), /line\.summaryViewKey = .*lineSummaryViewKey\(/);
   assert.ok(convSrc.split('\n').length < 7050);
 
   const feedItem = { id: 'feed-1', kind: 'view', ref: 'view/cur' };

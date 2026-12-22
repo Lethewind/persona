@@ -250,13 +250,13 @@ func (b *BusHub) applyPreparedHub(ctx context.Context, interactionID string, r p
 }
 
 func (b *BusHub) discardPreparedHub(ctx context.Context, interactionID, status string) {
+	if b == nil || b.client == nil {
+		return
+	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	_, _ = buswire.Call(ctx, b.client, assistantwire.FleetApprovalDiscardMethod,
-		assistantwire.FleetApprovalDiscard{
-			InteractionID: wireids.InteractionID(interactionID),
-			Status:        assistantwire.FleetApprovalDiscardStatus(status),
-		})
+		assistantwire.FleetApprovalDiscard{InteractionID: wireids.InteractionID(interactionID), Status: assistantwire.FleetApprovalDiscardStatus(status)})
 }
 
 // askPreparedHub coordinates a hub-owned retained setting. Only its opaque ID

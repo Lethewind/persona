@@ -73,6 +73,7 @@ type notLiveRejection struct {
 	pr     string
 	state  string
 	cause  error
+	why    string
 }
 
 func (e *notLiveRejection) Error() string {
@@ -83,6 +84,9 @@ func (e *notLiveRejection) Error() string {
 		"unknown":    "whether the PR is merged and live could not be checked",
 		"unverified": "no applicable deployment target proves it contains this delivery",
 	}[e.state]
+	if e.why != "" {
+		why = e.why
+	}
 	if e.cause != nil {
 		why += " (" + e.cause.Error() + ")"
 	}

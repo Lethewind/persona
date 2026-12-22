@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -78,6 +79,7 @@ func c1bForms() []c1bForm {
 // TestWaveC1bDualEntryParity builds the standalone binary once and compares
 // every contract between it and the re-executed Run entry.
 func TestWaveC1bDualEntryParity(t *testing.T) {
+	setRecordingBridgeEnv(t)
 	bin := buildC1bStandaloneBinary(t)
 
 	t.Run("manifest_probe", func(t *testing.T) {
@@ -106,9 +108,32 @@ func TestWaveC1bDualEntryParity(t *testing.T) {
 		var notFound [2]c1bHTTPResult
 		for i, form := range c1bForms() {
 			p := c1bStartServe(t, bin, form)
-			initLines[i] = c1bInitialize(t, p)
 			c1bWaitHealth(t, p.sock)
+			notReady := c1bHTTPGet(t, p.sock, "/api/v1/recordings")
+			if notReady.status != http.StatusServiceUnavailable ||
+				!bytes.Contains(notReady.body, []byte("recording_not_ready")) {
+				t.Fatalf("%s business route before initialize = %+v, want fail-closed 503", form.name, notReady)
+			}
+			initLines[i] = c1bInitialize(t, p)
 			health[i] = c1bHTTPGet(t, p.sock, "/health")
+			unauthorized := c1bHTTPGet(t, p.sock, "/api/v1/recordings")
+			if unauthorized.status != http.StatusUnauthorized {
+				t.Fatalf("%s missing token status = %d, want 401", form.name, unauthorized.status)
+			}
+			wrongToken := c1bHTTPRequest(t, p.sock, http.MethodGet, "/api/v1/recordings", http.Header{
+				"Authorization": []string{"Bearer wrong-token"},
+			})
+			if wrongToken.status != http.StatusUnauthorized {
+				t.Fatalf("%s wrong token status = %d, want 401", form.name, wrongToken.status)
+			}
+			forgedRole := c1bHTTPRequest(t, p.sock, http.MethodGet, "/api/v1/recordings", http.Header{
+				"Authorization":    []string{"Bearer c5c-test-token"},
+				"X-Persona-Role":   []string{"owner"},
+				"X-Persona-Device": []string{"forged-device"},
+			})
+			if forgedRole.status != http.StatusForbidden {
+				t.Fatalf("%s forged role status = %d, want 403", form.name, forgedRole.status)
+			}
 			notFound[i] = c1bHTTPGet(t, p.sock, "/does/not/exist")
 			// Keep the process alive until the shutdown subtest closes it;
 			// this subtest only checks the wire contracts.
@@ -129,8 +154,8 @@ func TestWaveC1bDualEntryParity(t *testing.T) {
 		if notFound[0].status != http.StatusNotFound {
 			t.Fatalf("unrouted path status = %d, want 404", notFound[0].status)
 		}
-		if !bytes.Contains(notFound[0].body, []byte("recording_http_not_cut_over")) {
-			t.Fatalf("404 body = %q, want an explicit not-cut-over JSON error", notFound[0].body)
+		if !bytes.Contains(notFound[0].body, []byte("recording_http_not_declared")) {
+			t.Fatalf("404 body = %q, want an explicit undeclared-route JSON error", notFound[0].body)
 		}
 	})
 
@@ -234,7 +259,8 @@ func c1bRunManifest(t *testing.T, bin string, form c1bForm) []byte {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	var cmd *exec.Cmd
-	env := append(os.Environ(), "PERSONA_EXTENSION_SOCKET="+filepath.Join(t.TempDir(), "m.sock"))
+	env := withoutRecordingHostEnv(os.Environ())
+	env = append(env, "PERSONA_EXTENSION_SOCKET="+filepath.Join(t.TempDir(), "m.sock"))
 	if form.name == "standalone" {
 		cmd = exec.CommandContext(ctx, bin, form.manifestArgv...)
 	} else {
@@ -329,6 +355,19 @@ func c1bInitialize(t *testing.T, p *c1bProc) []byte {
 	if err != nil {
 		t.Fatalf("%s read initialize response: %v\nstderr=%s", p.form, err, p.stderr.String())
 	}
+	var response struct {
+		Result json.RawMessage `json:"result"`
+		Error  json.RawMessage `json:"error"`
+	}
+	if err := json.Unmarshal(line, &response); err != nil {
+		t.Fatalf("%s initialize response is not JSON: %v\n%s", p.form, err, line)
+	}
+	if len(response.Result) == 0 || string(response.Error) == "null" && len(response.Result) == 0 {
+		t.Fatalf("%s initialize did not succeed: %s", p.form, line)
+	}
+	if len(response.Error) != 0 && string(response.Error) != "null" {
+		t.Fatalf("%s initialize returned an error: %s", p.form, line)
+	}
 	return bytes.TrimRight(line, "\n")
 }
 
@@ -396,12 +435,22 @@ func c1bUnixClient(sock string) *http.Client {
 
 func c1bHTTPGet(t *testing.T, sock, path string) c1bHTTPResult {
 	t.Helper()
+	return c1bHTTPRequest(t, sock, http.MethodGet, path, nil)
+}
+
+func c1bHTTPRequest(t *testing.T, sock, method, path string, header http.Header) c1bHTTPResult {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "http://recording"+path, nil)
+	req, _ := http.NewRequestWithContext(ctx, method, "http://recording"+path, nil)
+	for key, values := range header {
+		for _, value := range values {
+			req.Header.Add(key, value)
+		}
+	}
 	resp, err := c1bUnixClient(sock).Do(req)
 	if err != nil {
-		t.Fatalf("GET %s on %s: %v", path, sock, err)
+		t.Fatalf("%s %s on %s: %v", method, path, sock, err)
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 4096))

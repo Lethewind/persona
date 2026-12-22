@@ -13,6 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/swarmboard"
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp/roundbind"
 	"github.com/nwverse/persona/server/internal/assistant/turnresume"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
@@ -195,9 +196,15 @@ func (s *Service) logicalPhysical(pc PhysicalCtx, machine, method string, params
 	if err := s.checkRoutedWake(ctx, method); err != nil {
 		return nil, err
 	}
+	ctx, unfence, err := roundbind.FenceSend(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer unfence()
 	if logicalSendMethod(method) || method == "assistant.segment.prepare" {
 		defer func() { err = callerror.WithStartupDelivery(err) }()
 	}
+	defer larkxComponent(s).Starting(machine, method)(&result, &err) // a segment's: under way until it answers (larkxdm/visitor_starts.go)
 	if d := s.logicalHistory().PhysicalDevices(); d != nil {
 		if original, ok := ctx.Value(logicalTransportKey{}).(devicewire.NodeCall); ok {
 			original.MachineID, original.Method, original.Params = machine, method, raw
@@ -805,7 +812,7 @@ func (s *Service) resolveLogicalSendModel(ctx context.Context, machine, session 
 			}
 			delete(p, "model")
 			purpose := s.conversationModelPurpose(ctx, machine, session)
-			if err := preservePermissionMode(p, func() error { return s.models().ApplyModel(ctx, purpose, p) }); err != nil {
+			if err := models.PreservePermissionMode(p, func() error { return s.models().ApplyModel(ctx, purpose, p) }); err != nil {
 				return true, err
 			}
 			if !inherited && askedLauncher != "" {
@@ -842,7 +849,7 @@ func (s *Service) sendOnLogicalPin(ctx context.Context, machine, sid string, p m
 	if mode, _ := p["permission_mode"].(string); mode == "" {
 		p["permission_mode"] = a.PermissionMode
 	}
-	return preservePermissionMode(p, func() error {
+	return models.PreservePermissionMode(p, func() error {
 		return s.models().ApplyAndCheckPickFor(ctx, pin.MachineID, s.conversationModelPurpose(ctx, machine, sid), p, pin)
 	})
 }
@@ -879,7 +886,7 @@ func (s *Service) fingerprintSegmentTurn(ctx context.Context, params map[string]
 	if strings.TrimSpace(model) == "" {
 		delete(params, "model")
 	}
-	err := preservePermissionMode(params, func() error { return s.models().ApplyPickedModel(ctx, params) })
+	err := models.PreservePermissionMode(params, func() error { return s.models().ApplyPickedModel(ctx, params) })
 	if _, set := params["model"]; had && !set {
 		params["model"] = "" // the launcher's own default, sent as before
 	}

@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/extension/host"
@@ -25,19 +24,19 @@ type businessStorage interface {
 	RestoreExtensionStorage(context.Context, extension.StorageScope, string, string, string, json.RawMessage, db.StorageUpdate) error
 }
 
+type businessStorageReader interface {
+	ExtensionStorageRead(context.Context, extension.StorageScope, db.StorageUpdate) (any, error)
+}
+
+type businessStorageScopeChecker interface {
+	ExtensionStorageCheckScope(context.Context, extension.StorageScope) error
+}
+
 func (ps *extensions) storageScope(p *extension.Extension, run string) (storage.Scope, error) {
 	if p == nil || !p.Record.UsesPublicRuntime() || p.Record.Granted.Storage == nil && p.Record.Granted.Secrets == nil || run == "" {
 		return storage.Scope{}, storage.ErrDenied
 	}
 	return storage.Scope{Plugin: p.Record.StorageKey(), PublicID: p.Record.ID, InstalledAt: p.Record.InstalledAt, UpdatedAt: p.Record.UpdatedAt, Run: run, Granted: p.Record.Granted.Storage, Secrets: p.Record.Granted.Secrets}, nil
-}
-
-func loadBusinessStorage(data json.RawMessage) (storage.State, error) {
-	var state storage.State
-	if len(data) > storage.DocumentMost || json.Unmarshal(data, &state) != nil {
-		return state, storage.ErrCorrupt
-	}
-	return state, state.Validate()
 }
 
 func storeError(ctx context.Context, err error) error {
@@ -62,6 +61,8 @@ func storeError(ctx context.Context, err error) error {
 		code, key = "storage_expired", "expired"
 	case errors.Is(err, storage.ErrCorrupt):
 		code, key = "storage_corrupt", "corrupt"
+	case errors.Is(err, storage.ErrBusy):
+		code, key = "storage_busy", "busy"
 	case errors.Is(err, storage.ErrUnknown), errors.As(err, new(*extension.CommitUnknownError)):
 		code, key = "storage_unknown", "unknown"
 	case errors.Is(err, context.Canceled):
@@ -86,52 +87,33 @@ func (ps *extensions) storageBackend() (businessStorage, error) {
 // storageCall runs only on the authenticated stdio callback of this exact
 // installation/run. A hub HTTP scope and public extension ID cannot call it.
 func (ps *extensions) storageCall(ctx context.Context, p *extension.Extension, method string, params json.RawMessage) (any, error) {
+	return ps.execStorageCall(ctx, p, host.InvocationRun(ctx), method, params)
+}
+
+func (ps *extensions) execStorageCall(ctx context.Context, p *extension.Extension, run, method string, params json.RawMessage) (any, error) {
 	backend, err := ps.storageBackend()
 	if err != nil {
 		return nil, storeError(ctx, err)
 	}
-	scope, err := ps.storageScope(p, host.InvocationRun(ctx))
+	scope, err := ps.storageScope(p, run)
 	if err != nil || scope.Granted == nil {
 		return nil, storeError(ctx, storage.ErrDenied)
 	}
-	if wire.ValidateParams(method, params) != nil {
-		return nil, storeError(ctx, storage.ErrInvalid)
+	var checkScope func(context.Context, storage.Scope) error
+	if checker, ok := backend.(businessStorageScopeChecker); ok {
+		checkScope = checker.ExtensionStorageCheckScope
 	}
-	call, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	initial, _ := json.Marshal(storage.NewState())
-	value, err := backend.ExtensionStorage(call, scope, initial, storageCallUpdate(scope, method, params))
+	var runRead func(context.Context, storage.Scope, func(json.RawMessage, string) (json.RawMessage, any, bool, error)) (any, error)
+	if reader, ok := backend.(businessStorageReader); ok {
+		runRead = func(c context.Context, s storage.Scope, u func(json.RawMessage, string) (json.RawMessage, any, bool, error)) (any, error) {
+			return reader.ExtensionStorageRead(c, s, u)
+		}
+	}
+	runWrite := func(c context.Context, s storage.Scope, init json.RawMessage, u func(json.RawMessage, string) (json.RawMessage, any, bool, error)) (any, error) {
+		return backend.ExtensionStorage(c, s, init, u)
+	}
+	value, err := storage.RunCall(ctx, &ps.storageGate, scope, method, params, checkScope, runRead, runWrite)
 	return value, storeError(ctx, err)
-}
-
-// storageCallUpdate runs one guest call on the stored document. A call that
-// changes nothing (get, list, request, a receipt replay) hands the stored bytes
-// back as they are: the backend writes nothing for it, and encoding a document
-// of up to storage.DocumentMost would run inside the open transaction, with its
-// locks held.
-func storageCallUpdate(scope storage.Scope, method string, params json.RawMessage) db.StorageUpdate {
-	return func(raw json.RawMessage, previousRun string) (json.RawMessage, any, bool, error) {
-		state, err := loadBusinessStorage(raw)
-		if err != nil {
-			return nil, nil, false, err
-		}
-		if previousRun != scope.Run {
-			return nil, nil, false, storage.ErrStale
-		}
-		value, changed, err := storage.Execute(&state, scope, method, params, time.Now())
-		if err != nil {
-			return nil, nil, false, err
-		}
-		encoded, err := json.Marshal(value)
-		if err != nil || wire.ValidateResult(method, encoded) != nil {
-			return nil, nil, false, storage.ErrCorrupt
-		}
-		if !changed {
-			return raw, value, false, nil
-		}
-		next, err := json.Marshal(state)
-		return next, value, true, err
-	}
 }
 
 // storageStart binds the run in the same initialize attempt before any guest
@@ -153,7 +135,7 @@ func (ps *extensions) storageStart(ctx context.Context, p *extension.Extension) 
 	defer cancel()
 	initial, _ := json.Marshal(storage.NewState())
 	_, err = backend.ExtensionStorage(call, scope, initial, func(raw json.RawMessage, previous string) (json.RawMessage, any, bool, error) {
-		state, err := loadBusinessStorage(raw)
+		state, err := storage.Load(raw)
 		if err != nil {
 			return nil, nil, false, err
 		}
@@ -253,7 +235,7 @@ func (h *Manager) storageRoutes(api *http.ServeMux) {
 		defer cancel()
 		initial, _ := json.Marshal(storage.NewState())
 		err = backend.RestoreExtensionStorage(ctx, scope, in.Source, in.RequestID, fingerprint, initial, func(raw json.RawMessage, _ string) (json.RawMessage, any, bool, error) {
-			state, err := loadBusinessStorage(raw)
+			state, err := storage.Load(raw)
 			if err != nil {
 				return nil, nil, false, err
 			}
@@ -291,6 +273,8 @@ func writeStorageHTTPError(w http.ResponseWriter, r *http.Request, err error) {
 		status = http.StatusConflict
 	case "storage_quota":
 		status = http.StatusInsufficientStorage
+	case "storage_busy":
+		status = http.StatusTooManyRequests
 	case "storage_unavailable", "storage_unknown":
 		status = http.StatusServiceUnavailable
 	}

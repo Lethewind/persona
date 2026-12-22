@@ -1291,7 +1291,8 @@ func (h *Hub) deliverPushFrom(from string, n assistantwire.Notification) (out *p
 			return nil, errors.New("an input push needs its interaction")
 		}
 		ix, ok := h.pendingInteraction(n.Interaction.ID)
-		if !ok || cmp.Or(ix.Manager, assistantwire.AssistantID) != from {
+		if !ok || cmp.Or(ix.Manager, assistantwire.AssistantID) != from ||
+			ix.Kind == proto.IxScreen && !n.Interaction.CreatedAt.IsZero() && !ix.CreatedAt.Equal(n.Interaction.CreatedAt) {
 			return nil, &rpc.Error{Code: devicewire.CodeNoDevice, Message: "an input push is for a pending card the manager reported"}
 		}
 		o := h.notifyInteractionFor(from, n.ID, ix, n.Subtitle, n.LinkCovered, n.Level, n.RelatedKey, n.Depth, n.Track, n.GateClass)

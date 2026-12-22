@@ -54,17 +54,30 @@ const EMBEDDED_WS_SENSITIVE_PATTERNS: readonly RegExp[] = [
   /-----[\t\r\n\v\f\ufeff]*B[\t\r\n\v\f\ufeff]*E[\t\r\n\v\f\ufeff]*G[\t\r\n\v\f\ufeff]*I[\t\r\n\v\f\ufeff]*N[\s\ufeff]+(?:[A-Z0-9]+[\s\ufeff]+){0,4}P[\t\r\n\v\f\ufeff]*R[\t\r\n\v\f\ufeff]*I[\t\r\n\v\f\ufeff]*V[\t\r\n\v\f\ufeff]*A[\t\r\n\v\f\ufeff]*T[\t\r\n\v\f\ufeff]*E[\s\ufeff]+K[\t\r\n\v\f\ufeff]*E[\t\r\n\v\f\ufeff]*Y-----/i
 ];
 
+function decodePercentOnce(input: string): string {
+  if (!input.includes('%')) return input;
+  try {
+    return decodeURIComponent(input);
+  } catch (_) {
+    return input.replace(/(?:%[0-9A-Fa-f]{2})+/g, (seq: string): string => {
+      try {
+        return decodeURIComponent(seq);
+      } catch (_err) {
+        return seq.replace(/%([0-7][0-9A-Fa-f])/g, (_m: string, hex: string): string =>
+          String.fromCharCode(parseInt(hex, 16))
+        );
+      }
+    });
+  }
+}
+
 function decodePercentBounded(input: string, maxPasses: number = 4): string {
   let current = input;
   for (let i = 0; i < maxPasses; i++) {
     if (!current.includes('%')) break;
-    try {
-      const next = decodeURIComponent(current);
-      if (next === current) break;
-      current = next;
-    } catch (_) {
-      break;
-    }
+    const next = decodePercentOnce(current);
+    if (next === current) break;
+    current = next;
   }
   return current;
 }
@@ -305,7 +318,7 @@ export function resolveInvalidationScope(kindRaw: string): PushInvalidationScope
 
 export function classifyPushIntent(input: PushClassificationInput): PushIntentClassification {
   if (input.hasFleet) {
-    return { action: 'fleet', silent: input.channel === 'BACKGROUND', invalidationScope: '' };
+    return { action: 'fleet', silent: input.channel === 'BACKGROUND' || input.silentFlag === true, invalidationScope: '' };
   }
   const scope = resolveInvalidationScope(input.kind);
   const isSilent = input.channel === 'BACKGROUND' || input.silentFlag === true || scope !== '';
@@ -332,15 +345,107 @@ export function classifyPushIntent(input: PushClassificationInput): PushIntentCl
 export function computePushDedupeKey(input: PushDedupeKeyInput): string {
   const msgId = sanitizePushRouteField(input.messageId || '', 128);
   if (msgId) {
-    return `msg:${input.channel}:${input.profile || ''}:${msgId}`;
+    // Route fields may contain colons. Use a separator they cannot contain.
+    return `msg:${input.channel}|${input.profile || ''}|${msgId}`;
   }
   if (input.action === 'silent_invalidate') {
     const rel = sanitizePushRouteField(input.relatedKey || '', 160);
     if (rel) {
-      return `inv:${input.profile || ''}:${input.invalidationScope || 'all'}:${rel}`;
+      return `inv:${input.profile || ''}|${input.invalidationScope || 'all'}|${rel}`;
     }
   }
   return '';
+}
+
+export const PUSH_TOKEN_MAX_RETRIES: number = 4;
+
+/** Equal jitter keeps even the earliest retry away from a failing Hub. Zero means stop. */
+export function pushTokenRetryDelayMs(retryIndex: number, jitter: number = Math.random()): number {
+  if (!Number.isInteger(retryIndex) || retryIndex < 0 || retryIndex >= PUSH_TOKEN_MAX_RETRIES) return 0;
+  const half = 500 * Math.pow(2, retryIndex);
+  const fraction = Number.isFinite(jitter) ? Math.min(1, Math.max(0, jitter)) : 0.5;
+  return half + Math.floor(half * fraction);
+}
+
+/** One bound Hub, one retry budget per device token. Reset also fences queued timer callbacks. */
+export class PushTokenRegistration {
+  readonly registerToken: (token: string) => Promise<boolean>;
+  private readonly notify: (registered: boolean, token: string) => void;
+  private generation: number = 0;
+  private retryIndex: number = 0;
+  private timer: number = -1;
+  private flight: Promise<boolean> | undefined;
+  private acknowledged: boolean = false;
+
+  // Unlike the generation's flight, a Hub's write tail survives rotation and rebinding.
+  private readonly writes: Map<string, Promise<boolean>>;
+  private readonly scope: string;
+
+  constructor(
+    registerToken: (token: string) => Promise<boolean>,
+    notify: (registered: boolean, token: string) => void,
+    writes: Map<string, Promise<boolean>> = new Map<string, Promise<boolean>>(),
+    scope: string = ''
+  ) {
+    this.writes = writes;
+    this.scope = scope;
+    this.registerToken = registerToken;
+    this.notify = notify;
+  }
+
+  get registered(): boolean {
+    return this.acknowledged;
+  }
+
+  reset(): void {
+    this.generation++;
+    if (this.timer !== -1) clearTimeout(this.timer);
+    this.timer = -1;
+    this.retryIndex = 0;
+    this.flight = undefined;
+    this.acknowledged = false;
+  }
+
+  register(token: string): Promise<boolean> {
+    if (this.flight) return this.flight;
+    if (!token || this.acknowledged || this.timer !== -1 || this.retryIndex > PUSH_TOKEN_MAX_RETRIES) {
+      return Promise.resolve(this.acknowledged);
+    }
+    const generation = this.generation;
+    // Wait for the actual Hub write, not just its local acknowledgement fence. Superseded
+    // queued generations skip dispatch entirely once the preceding write settles.
+    const dispatch = async (): Promise<boolean> => {
+      if (generation !== this.generation) return false;
+      let ok = false;
+      try {
+        ok = await this.registerToken(token) === true;
+      } catch (_) {}
+      if (generation !== this.generation) return false;
+      this.flight = undefined;
+      this.acknowledged = ok;
+      if (!ok) {
+        const delay = pushTokenRetryDelayMs(this.retryIndex++);
+        if (delay > 0) {
+          this.timer = setTimeout((): void => {
+            if (generation !== this.generation) return;
+            this.timer = -1;
+            void this.register(token);
+          }, delay) as Object as number;
+        }
+      }
+      this.notify(ok, token);
+      return ok;
+    };
+    const previous = this.writes.get(this.scope) || Promise.resolve(false);
+    const flight = previous.then(dispatch, dispatch);
+    this.flight = flight;
+    this.writes.set(this.scope, flight);
+    const release = (): void => {
+      if (this.writes.get(this.scope) === flight) this.writes.delete(this.scope);
+    };
+    flight.then(release, release);
+    return flight;
+  }
 }
 
 export const PUSH_DEDUPE_MAX_ENTRIES: number = 128;
@@ -392,10 +497,10 @@ export interface PushInvalidationOwner {
 }
 
 export interface PushInvalidationHost {
-  isActive(): boolean;
-  isReady(): boolean;
-  currentOwner(): PushInvalidationOwner;
-  runRefresh(scope: PushInvalidationScope, owner: PushInvalidationOwner): Promise<boolean>;
+  isActive: () => boolean;
+  isReady: () => boolean;
+  currentOwner: () => PushInvalidationOwner;
+  runRefresh: (scope: PushInvalidationScope, owner: PushInvalidationOwner) => Promise<boolean>;
   nowMs?: () => number;
   scheduleTimer?: (cb: () => void, delayMs: number) => number;
   cancelTimer?: (handle: number) => void;
@@ -437,6 +542,7 @@ export class PushInvalidationCoordinator {
   private lastStartedAtMs: number = 0;
   private timerHandle: number = -1;
   private timerTargetAtMs: number = 0;
+  private lifecycleEpoch: number = 0;
   private readonly throttleMs: number;
 
   constructor(throttleMs: number = PUSH_INVALIDATION_THROTTLE_MS) {
@@ -483,7 +589,9 @@ export class PushInvalidationCoordinator {
       }
       this.clearTrailing(host);
     }
+    const scheduledEpoch = this.lifecycleEpoch;
     const cb = (): void => {
+      if (this.lifecycleEpoch !== scheduledEpoch) return;
       this.timerHandle = -1;
       this.timerTargetAtMs = 0;
       this.flush(host);
@@ -593,8 +701,10 @@ export class PushInvalidationCoordinator {
     const runOwner: PushInvalidationOwner = { profile: entry.profile, manager: entry.manager };
     const launchedEntry = entry;
     const capturedRetryEpoch = entry.retryEpoch;
+    const capturedLifecycleEpoch = this.lifecycleEpoch;
     let dispatched = false;
     const handleFailure = (): void => {
+      if (this.lifecycleEpoch !== capturedLifecycleEpoch) return;
       this.inFlight = false;
       this.inFlightOwnerKey = '';
       const latest = this.pendingByOwner.get(key);
@@ -612,7 +722,13 @@ export class PushInvalidationCoordinator {
     };
     Promise.resolve()
       .then((): Promise<boolean> => {
-        if (ownerKeyOf(host.currentOwner()) !== key) {
+        if (
+          this.lifecycleEpoch !== capturedLifecycleEpoch ||
+          !host.isActive() ||
+          !host.isReady() ||
+          ownerKeyOf(host.currentOwner()) !== key ||
+          this.pendingByOwner.get(key) !== launchedEntry
+        ) {
           return Promise.resolve(false);
         }
         dispatched = true;
@@ -620,6 +736,7 @@ export class PushInvalidationCoordinator {
       })
       .then(
         (ok: boolean): void => {
+          if (this.lifecycleEpoch !== capturedLifecycleEpoch) return;
           this.inFlight = false;
           this.inFlightOwnerKey = '';
           const latest = this.pendingByOwner.get(key);
@@ -662,6 +779,7 @@ export class PushInvalidationCoordinator {
   }
 
   dispose(host: PushInvalidationHost): void {
+    this.lifecycleEpoch++;
     this.clearTrailing(host);
     this.pendingByOwner.clear();
     this.inFlight = false;

@@ -1,3 +1,5 @@
+//go:build !node_shard || node_codex
+
 package node
 
 import (
@@ -65,12 +67,6 @@ func TestCodexPaneStaleTurnError(t *testing.T) {
 	if s := paneRow(t, n, remoteRaw); s.TurnError != "" {
 		t.Fatalf("re-read: %q", s.TurnError)
 	}
-}
-
-func forgetMetas(n *Node) {
-	n.mu.Lock()
-	clear(n.metas)
-	n.mu.Unlock()
 }
 
 // An app-server's turn/completed with status failed carries the error; the user's Esc (interrupted) is none, and the

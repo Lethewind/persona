@@ -37,15 +37,17 @@ func (c *Cache) Read(ctx context.Context, key Key, session Session, q Query, rea
 	if c == nil || !q.cacheable() {
 		return c.readOnce(ctx, key, session, q, ticket, read)
 	}
+	if err := ctx.Err(); err != nil {
+		return Page{}, err
+	}
 	k := flightKey{ticket: ticket, query: q}
 	c.reads.mu.Lock()
 	f := c.reads.m[k]
 	if f == nil {
+		// Detach both cancellation and the first waiter's deadline: each waiter watches its own
+		// ctx.Done() and cancels the flight once no waiter remains, so a shorter-lived caller
+		// timing out cannot abort longer-lived co-waiters.
 		readCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-		if deadline, ok := ctx.Deadline(); ok {
-			cancel()
-			readCtx, cancel = context.WithDeadline(context.WithoutCancel(ctx), deadline)
-		}
 		f = &flight{done: make(chan struct{}), cancel: cancel}
 		if c.reads.m == nil {
 			c.reads.m = map[flightKey]*flight{}

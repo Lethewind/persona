@@ -356,7 +356,7 @@ func TestAcceptanceRetryRoundGuards(t *testing.T) {
 			if err := s.reopenTodo(ctx, id); err != nil {
 				t.Errorf("reopen: %v", err)
 			}
-			s.askAcceptance(onlyTodo(s), "box", "s1", deployedReply)
+			s.askAcceptance(context.Background(), onlyTodo(s), "box", "s1", deployedReply)
 		}
 		s.retryAcceptance(time.Now())
 		s.acceptSweepHook = nil
@@ -465,7 +465,7 @@ func TestAcceptanceReloadedAsks(t *testing.T) {
 	}
 	// The task whose claim was dropped is asked again by its next deploy.
 	td, _ := s.todoNow("todo_claim")
-	s.askAcceptance(td, "box", "s1", deployedReply)
+	s.askAcceptance(context.Background(), td, "box", "s1", deployedReply)
 	if a := askOf(s, "todo_claim"); a == nil || a.AskedAt.IsZero() || a.MessageID == "" {
 		t.Fatalf("the task with a dropped claim was not asked: %+v", a)
 	}

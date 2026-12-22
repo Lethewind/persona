@@ -14,9 +14,10 @@ import { VoiceAvatarController, type AvatarSocketLike, type AvatarSurfaceKind } 
 import type { AvatarDisplayMode, AvatarVideoSize } from "./avatar-layout";
 import { Uplink } from "./uplink";
 import { LocalBargeIn } from "./barge-in";
-import { INTERRUPT_FRAME, parseFrame, resendFrame, startFrame, textFrame } from "./frames";
+import { INTERRUPT_FRAME, parseFrame, playoutFrame, resendFrame, startFrame, textFrame } from "./frames";
+import { PLAYOUT_REPORT_MS, PlayoutTracker } from "./playout";
 import {
-  DEFAULT_INPUT_RATE, DEFAULT_OUTPUT_RATE, runOpen, SPEECH_GATE_FEATURE,
+  DEFAULT_INPUT_RATE, DEFAULT_OUTPUT_RATE, PLAYOUT_FEATURE, runOpen, SPEECH_GATE_FEATURE,
   type VoiceFailure, type VoiceFrame, type VoiceLine, type VoiceLink, type VoiceReady, type VoiceRun, type VoiceStart, type VoiceTargetInfo,
 } from "./wire";
 import { ownedSub } from "../../lib/manager-choice";
@@ -136,6 +137,8 @@ export interface VoiceAudio {
   playhead?(): AvatarMediaStamp | null;
   /** Optional: current audio output latency in seconds (0 when unavailable). */
   outputLatency?(): number;
+  /** Optional: seconds of what `play` was given not yet heard (held or queued), for `playout` reports. */
+  pending?(): number;
   /** Optional: marks a protocol-2 reply's start or end so playback buffers a small cushion and drains on end. */
   reply?(open: boolean): void;
   /** Drops everything queued and playing. */
@@ -287,6 +290,8 @@ export class VoiceConversation {
   /** Bumped by every start and end: an await that comes back after it does nothing. */
   private epoch = 0;
   private timers = new Map<string, unknown>();
+  /** What the speaker played of the reply arriving now, reported to the extension (`playout`, #33179). */
+  private readonly playout = new PlayoutTracker();
 
   constructor(o: { mid: string; sid: string; extensionID: string; manager?: string; recent?: VoiceLine[]; callID?: string; contextPacket?: OutboundCallContextPacket; deps: VoiceDeps }) {
     this.mid = o.mid;
@@ -437,6 +442,8 @@ export class VoiceConversation {
   /** Interrupt the voice: stops what it says (never the agent); what was queued is dropped here at once. */
   interruptSpeech(): void {
     if (!this.ready || !this.socket) return;
+    this.reportPlayout(true); // what was heard of the reply cut off, before it is
+    this.stopPlayout();
     this.socket.send(INTERRUPT_FRAME);
     this.opus?.reset();
     this.audio?.clear();
@@ -453,6 +460,28 @@ export class VoiceConversation {
   private listenForBargeIn(rms: number, ms: number): void {
     const armed = this.ready && this.playing && !this.snap.muted && this.audio?.cancelsEcho === true;
     if (this.barge.push(rms, ms, armed)) this.interruptSpeech();
+  }
+
+  /** Sends what the speaker played of the current reply when it moved (forced: before an interrupt or a clear). */
+  private reportPlayout(force: boolean): void {
+    const report = this.playout.report(this.audio?.pending?.() ?? 0, force);
+    if (report && this.ready && this.socket) this.socket.send(playoutFrame(report.replyID, report.playedMs));
+  }
+
+  /** Reports the current reply's playout every PLAYOUT_REPORT_MS while it still has audio to play, and once played out. */
+  private watchPlayout(): void {
+    if (!this.playout.active || this.timers.has("playout")) return;
+    const tick = () => {
+      this.reportPlayout(false);
+      if ((this.audio?.pending?.() ?? 0) > 0) this.after(PLAYOUT_REPORT_MS, "playout", tick);
+    };
+    this.after(PLAYOUT_REPORT_MS, "playout", tick);
+  }
+
+  /** Nothing more is reported of the current reply (cleared, interrupted, or the connection went). */
+  private stopPlayout(): void {
+    this.cancel("playout");
+    this.playout.reset();
   }
 
   /** The cut reply's PCM is over: what comes now is played. */
@@ -629,6 +658,8 @@ export class VoiceConversation {
       if (!this.avatarNegotiated) {
         if (cut) return;
         this.audio?.play(data, this.format.outputRate);
+        this.playout.add(data.byteLength / 2 / this.format.outputRate);
+        this.watchPlayout();
         return;
       }
       const parsed = parseAvatarAudioFrame(data);
@@ -679,6 +710,7 @@ export class VoiceConversation {
 
   /** What the voice of a connection that went away still had to say is stale. */
   private dropSpeech(): void {
+    this.stopPlayout();
     this.audio?.clear();
     this.barge.reset();
     this.acceptPCM();
@@ -691,6 +723,8 @@ export class VoiceConversation {
       case "ready":
         return this.becomeReady(frame.ready);
       case "clear":
+        this.reportPlayout(true); // what was heard of the reply the extension cut off
+        this.stopPlayout();
         this.opus?.reset();
         this.audio?.clear();
         this.avatar.onClear(frame.gen);
@@ -719,7 +753,11 @@ export class VoiceConversation {
         this.set({ link: frame.state });
         return;
       case "reply":
-        if (frame.state === "start") this.acceptPCM(); // a new reply: not the one cut here
+        if (frame.state === "start") {
+          this.acceptPCM(); // a new reply: not the one cut here
+          this.stopPlayout();
+          this.playout.begin(this.snap.features.includes(PLAYOUT_FEATURE) && !this.avatarNegotiated ? frame.id : undefined);
+        }
         if (this.ready) {
           this.audio?.reply?.(frame.state === "start");
           if (frame.state === "end") this.avatar.onReplyEnded(this.playing);

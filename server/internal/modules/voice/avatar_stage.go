@@ -804,6 +804,7 @@ func firstNonZero(t, or time.Time) time.Time {
 // clearApp tells the app to drop the speech it has not played (mu held). On a call that negotiated the avatar the
 // avatar is cut first, and the frame says the last generation begun (docs/assistant/voice.md "Avatar").
 func (c *conversation) clearApp() {
+	c.pace.out.cut = true // a playout report of it says only what was heard
 	if c.av == nil {
 		c.sendApp(map[string]any{"type": "clear"})
 		return

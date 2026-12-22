@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -35,26 +36,58 @@ func (h *Host) Snapshot(ctx context.Context) (*host.Layout, error) {
 // closed if any running named session is busy, times out, or errors instead of falling back to lastLayout.
 func (h *Host) SnapshotStrictAll(ctx context.Context) (*host.Layout, error) {
 	if h.named == nil {
-		return LayoutOf(ctx, h.c, "")
+		return layoutOf(ctx, h.c, "", true)
 	}
-	until := time.Now().Add(NamedWait)
-	sessions := h.named.Running(ctx, until)
-	namedLayouts := make([]*host.Layout, 0, len(sessions))
-	for _, ns := range sessions {
-		nl, err := SnapshotNamedSessionStrict(ctx, ns)
-		if err != nil {
-			return nil, err
-		}
-		namedLayouts = append(namedLayouts, nl)
-	}
-	l, err := LayoutOf(ctx, h.c, "")
+	sessions, err := h.named.switchSessions(ctx)
 	if err != nil {
 		return nil, err
 	}
-	for _, o := range namedLayouts {
-		MergeLayout(l, o)
+	l, err := layoutOf(ctx, h.c, "", true)
+	if err != nil {
+		return nil, err
 	}
-	return l, nil
+	for _, ns := range sessions {
+		nl, err := snapshotNamedSessionStrict(ctx, ns, true)
+		if err != nil {
+			return nil, err
+		}
+		MergeLayout(l, nl)
+	}
+	again, err := h.named.switchSessions(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !slices.Equal(sessions, again) {
+		return nil, errors.New("herdr: session inventory changed during switch check")
+	}
+	return l, ctx.Err()
+}
+
+// switchSessions compares the display cache to a synchronous list in both
+// directions. A new server must first join normal discovery, preserving the
+// same per-session busy flag and the user's exclusions.
+func (s *Sessions) switchSessions(ctx context.Context) ([]*Session, error) {
+	infos, err := s.Own.ListSessionsForSwitch(ctx)
+	if err != nil {
+		return nil, err
+	}
+	s.Mu.Lock()
+	defer s.Mu.Unlock()
+	count := 0
+	for _, info := range infos {
+		if !info.Running || info.Default || s.blocked[info.Name] || herdr.IsOwnSession(info.Name) {
+			continue
+		}
+		ns := s.Sessions[info.Name]
+		if ns == nil || !SameSocket(ns.c.Socket, info.Socket) || ns.Busy.Load() {
+			return nil, errors.New("herdr: running named session is unavailable")
+		}
+		count++
+	}
+	if len(s.Sessions) != count {
+		return nil, errors.New("herdr: named session inventory changed")
+	}
+	return s.sortedLocked(), nil
 }
 
 // SnapshotForPaneStrict takes a host snapshot guaranteeing a fresh (non-cached) read from the server owning
@@ -112,13 +145,17 @@ func (h *Host) SnapshotForPaneStrict(ctx context.Context, paneID string) (*host.
 }
 
 func SnapshotNamedSessionStrict(ctx context.Context, ns *Session) (*host.Layout, error) {
+	return snapshotNamedSessionStrict(ctx, ns, false)
+}
+
+func snapshotNamedSessionStrict(ctx context.Context, ns *Session, all bool) (*host.Layout, error) {
 	if !ns.Busy.CompareAndSwap(false, true) {
 		return nil, fmt.Errorf("herdr session %q is busy", ns.name)
 	}
 	defer ns.Busy.Store(false)
 	sctx, cancel := context.WithTimeout(ctx, NamedWait)
 	defer cancel()
-	l, err := SnapshotNamedSession(sctx, ns)
+	l, err := snapshotNamedSession(sctx, ns, all)
 	if err != nil {
 		return nil, fmt.Errorf("herdr session %q snapshot failed: %w", ns.name, err)
 	}
@@ -126,10 +163,14 @@ func SnapshotNamedSessionStrict(ctx context.Context, ns *Session) (*host.Layout,
 }
 
 func SnapshotNamedSession(ctx context.Context, ns *Session) (*host.Layout, error) {
+	return snapshotNamedSession(ctx, ns, false)
+}
+
+func snapshotNamedSession(ctx context.Context, ns *Session, all bool) (*host.Layout, error) {
 	ns.mu.Lock()
 	rev := ns.LayoutRev
 	ns.mu.Unlock()
-	l, err := LayoutOf(ctx, ns.c, ns.name)
+	l, err := layoutOf(ctx, ns.c, ns.name, all)
 	if err != nil {
 		return nil, err
 	}
@@ -160,7 +201,15 @@ func FromNamedSessions[T any](ctx context.Context, s *Sessions, get func(context
 
 // LayoutOf is one server's snapshot as a layout, its ids qualified with session ("" the own server: as they are).
 func LayoutOf(ctx context.Context, c *herdr.Client, session string) (*host.Layout, error) {
-	snap, err := c.Snapshot(ctx)
+	return layoutOf(ctx, c, session, false)
+}
+
+func layoutOf(ctx context.Context, c *herdr.Client, session string, strict bool) (*host.Layout, error) {
+	read := c.Snapshot
+	if strict {
+		read = c.SnapshotForSwitch
+	}
+	snap, err := read(ctx)
 	if err != nil {
 		return nil, err
 	}

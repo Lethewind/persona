@@ -46,7 +46,7 @@ test('New session offers the picked model\'s efforts, the default row\'s when no
   assert.deepEqual(startEfforts(list, 'my-model', true), []);
   assert.deepEqual(startEfforts([{ id: 'gpt-6.2', default: true, efforts: ['minimal', 'low'] }], ''), ['minimal', 'low']);
   const { readFileSync } = await import('node:fs');
-  const page = readFileSync(new URL('../entry/src/main/ets/pages/Index.ets', import.meta.url), 'utf8');
+  const page = readFileSync(new URL('../entry/src/main/ets/models/ShellAgentLaunch.ets', import.meta.url), 'utf8');
   assert.ok(page.includes('const effort = this.startAgentEffort();'));
   assert.ok(page.includes('this.agentEffort = this.startAgentEffort();'));
 });

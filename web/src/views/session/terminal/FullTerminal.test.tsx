@@ -85,7 +85,7 @@ describe("Full view's gear", () => {
     expect(menu.querySelectorAll('[role="switch"], input')).toHaveLength(0);
     const renderer = menu.querySelector('[data-terminal-renderer="webgl"]')!;
     expect(renderer.textContent).toContain(t("session-terminal-terminaloptions.renderer_webgl"));
-    expect(renderer.querySelector('button[aria-haspopup="dialog"]')?.textContent).toBe(t("session-terminal-terminaloptions.renderer_open_labs"));
+    expect(renderer.querySelector("button")).toBeNull(); // the renderer graduated: nothing to open in Labs (#36568)
     const dark = menu.querySelector<HTMLButtonElement>(`[role="radio"][aria-label="${t("session-terminal-terminaloptions.appearance_dark")}"]`)!;
     act(() => dark.click());
     expect(localStorage.getItem("persona.terminal.appearance")).toBe("dark");

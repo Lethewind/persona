@@ -93,16 +93,17 @@ func (r *Reader) Next() ([]byte, error) {
 			return line, nil
 		}
 		if r.eof {
-			if r.off >= len(r.buf) {
-				return nil, io.EOF
-			}
-			// A partial fragment is parked. Give the underlying reader one
-			// more chance: a growing file can have appended bytes since the
-			// EOF that ended the previous fill. Only one refill per call keeps
-			// a permanently-at-EOF reader from spinning.
 			if refilled {
+				if r.off >= len(r.buf) {
+					return nil, io.EOF
+				}
 				return nil, ErrPartialLine
 			}
+			// Give the underlying reader one more chance: a growing file can
+			// have appended bytes since the EOF that ended a previous call,
+			// whether parked on a partial fragment or at a clean line boundary.
+			// Only one refill per call keeps a permanently-at-EOF reader from
+			// spinning.
 			refilled = true
 			if err := r.fill(); err != nil {
 				return nil, err
@@ -111,6 +112,9 @@ func (r *Reader) Next() ([]byte, error) {
 		}
 		if err := r.fill(); err != nil {
 			return nil, err
+		}
+		if r.eof {
+			refilled = true
 		}
 	}
 }

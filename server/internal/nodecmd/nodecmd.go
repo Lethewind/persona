@@ -159,6 +159,8 @@ func Run(ctx context.Context, stop func(), args []string, b Build) (handled bool
 		os.Exit(scriptcli.FileSession(ctx, rest, os.Stdout, os.Stderr))
 	case "quiet-send":
 		os.Exit(scriptcli.QuietSend(ctx, rest, os.Stdin, os.Stdout, os.Stderr))
+	case "daemon-alert":
+		os.Exit(scriptcli.DaemonAlert(ctx, rest, os.Stdin, os.Stdout, os.Stderr))
 	case "decision":
 		os.Exit(scriptcli.Decision(ctx, rest, os.Stdin, os.Stdout, os.Stderr))
 	case "ops":
@@ -262,7 +264,7 @@ func runNode(ctx context.Context, args []string, b Build) error {
 	// node does above. A relay starts none, so it skips the scan.
 	osproc.ReapInherited()
 	nodeerrors.Report(b.Version) // its error lines become error reports for the manager (internal/errreport/nodeerrors)
-	n, err := node.New(b.Version, bindMachineProbes, bindTelemetryRelay, bindStopLoss)
+	n, err := node.New(b.Version, node.WithCodexUsageCLI(node.SystemCodexUsageCLI), bindMachineProbes, bindTelemetryRelay, bindStopLoss)
 	if err != nil {
 		return err
 	}
@@ -272,7 +274,7 @@ func runNode(ctx context.Context, args []string, b Build) error {
 	defer telemetry.StartNode(b.Version, telemetry.HubBlock(identity.HomeDir()), log.Printf).Stop()
 	// A resident node that starts later (a Mac's at the desktop sign-in, or one a deploy restarted) takes the
 	// connection over once that cuts no work: this one then ends cleanly, and the hub's next is relayed there.
-	local := node.DefaultLocalConfig()
+	local := standaloneLocalConfig(log.Default(), node.StartClaudePlugin)
 	n.ResidentSocket = local.AttachPath
 	if err = node.ServeStandalone(ctx, n, local, os.Stdin, os.Stdout); stdioEndedClean(ctx, err) {
 		err = nil
@@ -281,4 +283,12 @@ func runNode(ctx context.Context, args []string, b Build) error {
 	defer cancel()
 	n.StopUnusedHerdr(stop) // a herdr it started and nobody used does not outlive it (#10114)
 	return err
+}
+
+func standaloneLocalConfig(logger *log.Logger, startPlugin func(context.Context, *log.Logger)) node.LocalConfig {
+	local := node.DefaultLocalConfig()
+	if startPlugin != nil {
+		local.OnStandaloneClaimed = func(ctx context.Context) { startPlugin(ctx, logger) }
+	}
+	return local
 }

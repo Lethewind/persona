@@ -126,8 +126,12 @@ type Browser struct {
 	// Analytics: Chromium's usage statistics, on | off | unknown.
 	Analytics string `json:"analytics,omitempty"`
 	// Ready: a read-only call through ego-browser worked a moment ago. Note: what is missing, in Chinese for the app.
-	Ready         bool         `json:"ready"`
-	Note          string       `json:"note,omitempty"`
+	Ready bool   `json:"ready"`
+	Note  string `json:"note,omitempty"`
+	// Backend is the browser driver: empty for macOS ego lite, or "cdp" for local loopback Chromium CDP on Linux.
+	Backend string `json:"backend,omitempty"`
+	// ScreenPath is the hub's screen takeover route (e.g. "/screen/<mid>") when desktop VNC is available on Linux.
+	ScreenPath    string       `json:"screen_path,omitempty"`
 	ScreenSharing bool         `json:"screen_sharing"`
 	Displays      []Display    `json:"displays,omitempty"` // as in Computer
 	Job           *ComputerJob `json:"job,omitempty"`
@@ -183,6 +187,11 @@ type BrowserCookies struct {
 	Imported int                 `json:"imported,omitempty"`
 	Skipped  int                 `json:"skipped,omitempty"` // expired or malformed
 	Removed  int                 `json:"removed,omitempty"`
+}
+
+// BrowserCookieExport answers browser.cookies.export for cross-machine sync: only cookies for requested sites.
+type BrowserCookieExport struct {
+	Cookies []BrowserCookie `json:"cookies"`
 }
 
 // ComputerJob is one install or grant the node runs in the background (docs/extensions/computer-use.md "One-tap installation").

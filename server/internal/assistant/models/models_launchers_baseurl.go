@@ -15,7 +15,8 @@ import (
 // file it makes for the provider:
 //
 //  1. a computer's own entry in MachineBaseURLs;
-//  2. the hub's own computer (and one the device layer does not know): the address as stored, loopback or not;
+//  2. the hub's own computer, through its local entry or a link one on it (and one the device layer does not know): the
+//     address as stored, loopback or not;
 //  3. any other computer (link, SSH): RemoteBaseURL, else the stored address when it is not loopback;
 //  4. else, for such a computer, nothing: the provider is out of its scope (err_scope_loopback), naming the address.
 
@@ -52,14 +53,16 @@ func shownBase(base string) string {
 }
 
 // machineRemote: machine is a computer other than the hub's own (a link or SSH node), as the device layer lists it.
-// One it does not know, or lists without a kind, is not: it keeps the address as stored, as before #36162.
+// One it does not know, or lists without a kind, is not: it keeps the address as stored, as before #36162. Nor is a
+// link entry that reaches the hub's own computer (the device layer merged it with the local entry by machine_uid,
+// Summary.HubOwn): a gateway on the hub's loopback is right there (#36529).
 func (c *Component) machineRemote(machine string) bool {
 	devs := c.host.DeviceLayer()
 	if devs == nil || machine == "" {
 		return false
 	}
 	d, ok := devs.Summary(machine)
-	return ok && d.Kind != "" && d.Kind != "local"
+	return ok && !d.HubOwn && d.Kind != "" && d.Kind != "local"
 }
 
 // launchBase is base as provider l's agent takes it (proto.ManagedLauncher.LaunchBaseURL).

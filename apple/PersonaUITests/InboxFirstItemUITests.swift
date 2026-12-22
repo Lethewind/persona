@@ -31,7 +31,7 @@ final class InboxFirstItemUITests: XCTestCase {
         app.launchPinned()
 
         // Both controls belong to the opened detail; the same title on an Inbox row is insufficient.
-        XCTAssertTrue(app.buttons["inbox.detail.source"].waitForExistence(timeout: 20), "openInboxFirst did not open an item detail")
+        XCTAssertTrue(app.descendants(matching: .any)["inbox.detail.more"].firstMatch.waitForExistence(timeout: 20), "openInboxFirst did not open an item detail")
         XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 5), "openInboxFirst opened the wrong item")
         let shot = XCTAttachment(screenshot: app.screenshot())
         shot.name = "inbox-first-item"

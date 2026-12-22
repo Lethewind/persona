@@ -1,3 +1,5 @@
+//go:build !node_shard || node_codex
+
 package node
 
 import (
@@ -166,8 +168,10 @@ func TestCodexJoinThrottlesConcurrencyAndSharesLoadedList(t *testing.T) {
 	}
 }
 
-// Failed background joins use capped exponential backoff with jitter and reset on success (#13578).
-func TestCodexJoinBackoffAndJitter(t *testing.T) {
+// Failed background joins back off and reset on success. The capped
+// exponential-backoff arithmetic and deterministic jitter are covered black
+// box by codexdaemon.TestBackoffCapsAndJitters.
+func TestCodexDaemonJoinBackoffStateResetsOnSuccess(t *testing.T) {
 	oldRetry, oldMax, oldJitter := codexJoinRetry, codexJoinRetryMax, codexJoinJitter
 	codexJoinRetry = 10 * time.Second
 	codexJoinRetryMax = 40 * time.Second
@@ -175,19 +179,6 @@ func TestCodexJoinBackoffAndJitter(t *testing.T) {
 	t.Cleanup(func() {
 		codexJoinRetry, codexJoinRetryMax, codexJoinJitter = oldRetry, oldMax, oldJitter
 	})
-
-	if got := codexJoinBackoff(1); got != 12*time.Second {
-		t.Fatalf("fails=1 backoff = %v, want 12s", got)
-	}
-	if got := codexJoinBackoff(2); got != 24*time.Second {
-		t.Fatalf("fails=2 backoff = %v, want 24s", got)
-	}
-	if got := codexJoinBackoff(3); got != 48*time.Second {
-		t.Fatalf("fails=3 backoff = %v, want 48s (40s cap + 20%% jitter)", got)
-	}
-	if got := codexJoinBackoff(6); got != 48*time.Second {
-		t.Fatalf("fails=6 backoff = %v, want 48s", got)
-	}
 
 	var cx codexCards
 	if !cx.startJoin("t1") {

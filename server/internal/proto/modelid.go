@@ -247,10 +247,24 @@ func ClampEffort(effort string, supported []string) string {
 	}
 	at := slices.Index(EffortWords, effort)
 	best, bestAt := supported[0], -1
+	weakest, weakestAt := "", -1
 	for _, level := range supported {
-		if i := slices.Index(EffortWords, level); i >= 0 && i <= at && i > bestAt {
+		i := slices.Index(EffortWords, level)
+		if i < 0 {
+			continue
+		}
+		if i <= at && i > bestAt {
 			best, bestAt = level, i
 		}
+		if weakestAt < 0 || i < weakestAt {
+			weakest, weakestAt = level, i
+		}
+	}
+	if bestAt >= 0 {
+		return best
+	}
+	if weakestAt >= 0 {
+		return weakest
 	}
 	return best
 }

@@ -15,12 +15,10 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/fleetinventory"
+	"github.com/nwverse/persona/server/internal/assistant/todolist"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-// The direction tree (direction_tree.go, #4352): grouping by supervisor, the secretary group, the task states and
-// counts, the Agents and the Agents under them, the route and the apps' event. All ids are placeholders.
 
 func sortedIDs(ids ...string) []string {
 	out := slices.Clone(ids)
@@ -31,7 +29,6 @@ func sortedIDs(ids ...string) []string {
 func TestDirectionTreeGroupsTasksBySupervisor(t *testing.T) {
 	e := treeEnv(t)
 	setTodosV2Enabled(t, e.s, false)
-	// A leader that ended: its open tasks are the secretary's again.
 	e.title("conv_lead_old", "1110 | 功能 | Old line")
 	e.leaders("conv_lead_a", "conv_lead_b", "conv_lead_old")
 	e.syncLeaders()
@@ -63,7 +60,6 @@ func TestDirectionTreeGroupsTasksBySupervisor(t *testing.T) {
 	if want := sortedIDs(mainTask, none, empty, ended, unknown); !slices.Equal(sortedIDs(taskIDs(sec)...), want) {
 		t.Fatalf("secretary's tasks: %v, want %v", taskIDs(sec), want)
 	}
-	// No agent has worked on any of them: not started.
 	if sec.Counts != (treeCounts{Planned: 5}) || got[0].Counts != (treeCounts{Planned: 1}) {
 		t.Fatalf("counts: %+v %+v", got[0].Counts, sec.Counts)
 	}
@@ -109,10 +105,8 @@ func TestDirectionTreeTaskStatesAndCounts(t *testing.T) {
 	asksPending := e.task("Pending review but asks", both(agent("s-ask2"), pending))
 	decides := e.task("Owner decides", both(agent("s-idle"), func(t *Todo) { t.Supervision.State = reviewNeedsUser }))
 	review := e.task("Awaiting acceptance", both(agent("s-idle"), pending))
-	// review needs nothing running: pending review with a working agent is doing.
 	runningPending := e.task("Pending review, still running", both(agent("s-run2"), pending))
 	stuck := e.task("PR to merge, nothing moved for a day", both(agent("s-old"), stale))
-	// A machine that does not answer may be running it: not stuck.
 	unreached := e.task("On a machine that does not answer", both(func(t *Todo) {
 		t.Supervision = &Supervision{Supervisor: "conv_lead_a"}
 		t.DirectionID = "conv_lead_a"
@@ -182,7 +176,6 @@ func TestDirectionTreeNestsWorkersUnderTheirLeaderAgent(t *testing.T) {
 		t.Supervision = &Supervision{Supervisor: leaderRef("mac", "s-lead")}
 		t.Agents = []TodoAgent{{MachineID: "mac", SessionID: "s-w1", Source: sourceWorker, Via: lead}}
 	})
-	// A worker of a leader whose task is closed: listed on its own under the conversation above that leader.
 	closedLead := e.task("Closed leader's task", func(t *Todo) {
 		t.DirectionID = "conv_lead_b"
 		t.Supervision, t.DoneAt = &Supervision{Supervisor: "conv_lead_b"}, &now
@@ -215,8 +208,6 @@ func TestDirectionTreeNestsWorkersUnderTheirLeaderAgent(t *testing.T) {
 	}
 }
 
-// Running (#6626) is whether an Agent under the direction is at work, at any depth and whatever its task's state: not
-// the working count, which also holds tasks whose Agents all stopped.
 func TestDirectionTreeRunningIsAnAgentAtWork(t *testing.T) {
 	e := treeEnv(t)
 	e.f.setSessions("mac",
@@ -234,9 +225,7 @@ func TestDirectionTreeRunningIsAnAgentAtWork(t *testing.T) {
 			}
 		}
 	}
-	// A: its only task is in the working state, but its Agent stopped.
 	e.task("Stopped", on("conv_lead_a", "s-idle"))
-	// B: its task needs the user (one Agent asks) while another of its Agents still works.
 	e.task("Asks while another works", on("conv_lead_b", "s-ask", "s-run"))
 	tr := e.tree()
 	a, b, sec := tr.Directions[0], tr.Directions[1], tr.Directions[2]
@@ -250,7 +239,6 @@ func TestDirectionTreeRunningIsAnAgentAtWork(t *testing.T) {
 		t.Fatal("the secretary's group holds nothing")
 	}
 
-	// Deeper: an idle Agent whose sub-agent runs is work going on under the direction.
 	e.task("Sub-agent at work", on("conv_lead_a", "s-p"))
 	if a := e.tree().Directions[0]; !a.Running {
 		t.Fatalf("a running sub-agent under an idle Agent: %+v", a)
@@ -334,7 +322,6 @@ func TestDirectionTreeStoppedSubagentSnapshot(t *testing.T) {
 		return tree.Directions[0]
 	}
 
-	// The child is reported before its stopped launcher.
 	for _, running := range []bool{true, false} {
 		root.Subagents = []proto.Subagent{
 			{ID: "child", ParentID: "parent", Running: running},
@@ -357,7 +344,6 @@ func TestDirectionTreeStoppedSubagentSnapshot(t *testing.T) {
 		}
 	}
 
-	// Two stopped launchers name each other. A repeated session still occupies one row.
 	root.Subagents = []proto.Subagent{
 		{ID: "a", ParentID: "b"}, {ID: "b", ParentID: "a"}, {ID: "a", ParentID: "b"},
 	}
@@ -405,7 +391,6 @@ func TestDirectionTreeRouteShape(t *testing.T) {
 	if k := keys(got.Directions[0]); !slices.Equal(k, []string{"counts", "id", "name", "running", "tasks"}) {
 		t.Fatalf("a direction's fields: %v", k)
 	}
-	// running is sent false too: a client tells it from a hub without it (#6626)
 	if r, idle := string(got.Directions[0]["running"]), string(got.Directions[1]["running"]); r != "true" || idle != "false" {
 		t.Fatalf("running: %s, idle direction %s", r, idle)
 	}
@@ -567,7 +552,6 @@ func TestDirectionTreeEventOnlyWhenTheTreeChanged(t *testing.T) {
 		t.Fatalf("nothing changed, told again: %d", n)
 	}
 
-	// A new task of A: its change schedules a build, told once the second is over.
 	id := e.task("A's task", supervisedBy("conv_lead_a"))
 	e.s.directionTreeSoon()
 	if n := e.directionsEvents(); n != first {
@@ -578,7 +562,6 @@ func TestDirectionTreeEventOnlyWhenTheTreeChanged(t *testing.T) {
 		t.Fatalf("a change: %d", n)
 	}
 
-	// A leader's name changed: the tree changed.
 	e.title("conv_lead_a", "1110 | 功能 | Android parity v2")
 	e.s.directionTreeSoon()
 	e.s.directionTreeSync(ctx)
@@ -586,7 +569,6 @@ func TestDirectionTreeEventOnlyWhenTheTreeChanged(t *testing.T) {
 		t.Fatalf("a renamed direction: %d", n)
 	}
 
-	// An agent's session state changed.
 	e.s.todos.mu.Lock()
 	e.s.todos.todos[id].Agents = []TodoAgent{{MachineID: "mac", SessionID: "s-1"}}
 	e.s.todos.activeBySession[[2]string{"mac", "s-1"}] = id
@@ -658,14 +640,12 @@ func TestDirectionTreeCountsAddUpToTheOpenCount(t *testing.T) {
 	if sum != open || open != 10 {
 		t.Fatalf("the tree counts %d, the To-dos page %d open", sum, open)
 	}
-	// The To-dos page lists ask to-dos and concerns as any other: so does the tree, in the secretary's group.
 	ds := e.tree().Directions
 	if sec := taskIDs(ds[len(ds)-1]); !slices.Contains(sec, ask) || !slices.Contains(sec, concern) {
 		t.Fatalf("the secretary's tasks: %v, want the ask to-do %s and the concern %s", sec, ask, concern)
 	}
 }
 
-// Inside a state the newest activity comes first; the same activity is ordered by id.
 func TestDirectionTreeOrdersTasksByActivityThenID(t *testing.T) {
 	e := treeEnv(t)
 	at := func(when time.Time) func(*Todo) {
@@ -685,8 +665,6 @@ func TestDirectionTreeOrdersTasksByActivityThenID(t *testing.T) {
 	}
 }
 
-// Workers whose leaders lead one another in a loop are listed on their own, the same on every build; a worker that
-// only leads into the loop stays under its leader's Agent.
 func TestDirectionTreeWorkerLoopIsTheSameEveryBuild(t *testing.T) {
 	e := treeEnv(t)
 	var a, b string
@@ -722,8 +700,6 @@ func TestDirectionTreeWorkerLoopIsTheSameEveryBuild(t *testing.T) {
 	}
 }
 
-// Renaming a direction tells the apps the tree changed, also on a hub where the rename publishes nothing (no
-// extension takes leader.changed): directionsSoon builds the tree again.
 func TestDirectionTreeToldWhenADirectionIsRenamed(t *testing.T) {
 	ctx := context.Background()
 	te := newTodoEnv(t, &memStore{})
@@ -753,7 +729,6 @@ func TestDirectionTreeToldWhenADirectionIsRenamed(t *testing.T) {
 	}
 }
 
-// The sessions of a machine an open task's Agent is on changing schedules a build; another machine's do not.
 func TestDirectionTreeSessionsChangedSchedulesABuild(t *testing.T) {
 	e := treeEnv(t)
 	e.s.dtree.after = e.clock.After
@@ -818,7 +793,6 @@ func TestDirectionTreeUnifiesNeedsYouWithProjectionAndSeparatesUserCheck(t *test
 	}}
 	e.s.fleet.mu.Unlock()
 
-	// Six user_check tasks (B-class): awaiting owner verification, not blocking red Needs you.
 	var userCheckIDs []string
 	for i := range 6 {
 		id := e.task("Read-only verification "+string(rune('A'+i)), func(td *Todo) {
@@ -833,7 +807,6 @@ func TestDirectionTreeUnifiesNeedsYouWithProjectionAndSeparatesUserCheck(t *test
 		})
 		userCheckIDs = append(userCheckIDs, id)
 	}
-	// One supervised 503 interrupted agent (C-class): supervisor handles it until escalated.
 	sup503ID := e.task("Supervised 503 task", func(td *Todo) {
 		td.DirectionID = "conv_lead_a"
 		td.Supervision = &Supervision{Supervisor: "conv_lead_a", UpdatedAt: recent}
@@ -1235,77 +1208,50 @@ func TestDirectionTreeEffectiveDirectionsTodosV2(t *testing.T) {
 	// the legacy supervisor, origin, ancestor and unanimous-subtree inference rules.
 
 	// 1. Undirected umbrella parent with unanimous children under conv_lead_a (plus an undirected sibling).
-	umbrellaA := e.task("Umbrella goal A", func(td *Todo) {
-		td.directionStored = false
-	})
-	umbrellaAChild1 := e.task("Umbrella A child 1", func(td *Todo) {
-		td.PartOf = umbrellaA
-		td.DirectionID = "conv_lead_a"
-	})
-	umbrellaAChild2 := e.task("Umbrella A child 2 (undirected sibling)", func(td *Todo) {
-		td.PartOf, td.directionStored = umbrellaA, false
-	})
+	legacyTask := func(title string, edit func(*Todo)) string {
+		return e.task(title, func(td *Todo) {
+			td.directionStored = false
+			if edit != nil {
+				edit(td)
+			}
+		})
+	}
+	umbrellaA := legacyTask("Umbrella goal A", nil)
+	umbrellaAChild1 := e.task("Umbrella A child 1", func(td *Todo) { td.PartOf, td.DirectionID = umbrellaA, "conv_lead_a" })
+	umbrellaAChild2 := legacyTask("Umbrella A child 2 (undirected sibling)", func(td *Todo) { td.PartOf = umbrellaA })
 
 	// 2. Directed parent with undirected child (part_of ancestor inheritance).
-	directedParentB := e.task("Directed parent B", func(td *Todo) {
-		td.DirectionID = "conv_lead_b"
-	})
-	inheritedChildB := e.task("Undirected child of B", func(td *Todo) {
-		td.PartOf, td.directionStored = directedParentB, false
-	})
+	directedParentB := e.task("Directed parent B", func(td *Todo) { td.DirectionID = "conv_lead_b" })
+	inheritedChildB := legacyTask("Undirected child of B", func(td *Todo) { td.PartOf = directedParentB })
 
 	// 3. Undirected umbrella parent with conflicting children (conv_lead_a vs conv_lead_b) -> stays in secretary.
-	conflictUmbrella := e.task("Conflicting umbrella", func(td *Todo) {
-		td.directionStored = false
-	})
-	conflictChildA := e.task("Conflict child A", func(td *Todo) {
-		td.PartOf = conflictUmbrella
-		td.Supervision = &Supervision{Supervisor: "conv_lead_a"}
-		td.directionStored = false
-	})
-	conflictChildB := e.task("Conflict child B", func(td *Todo) {
-		td.PartOf = conflictUmbrella
-		td.Supervision = &Supervision{Supervisor: "conv_lead_b"}
-		td.directionStored = false
-	})
+	conflictUmbrella := legacyTask("Conflicting umbrella", nil)
+	conflictChildA := legacyTask("Conflict child A", func(td *Todo) { td.PartOf, td.Supervision = conflictUmbrella, &Supervision{Supervisor: "conv_lead_a"} })
+	conflictChildB := legacyTask("Conflict child B", func(td *Todo) { td.PartOf, td.Supervision = conflictUmbrella, &Supervision{Supervisor: "conv_lead_b"} })
 
 	// 4. Explicit direction_id pointing to an ended/unknown (non-leader) direction stays in secretary even when
 	// supervisor, origin, and children belong to current leader conv_lead_a.
 	endedExplicit := e.task("Explicit ended direction", func(td *Todo) {
-		td.DirectionID = "conv_lead_ended"
-		td.Origin = "conv_lead_a"
+		td.DirectionID, td.Origin = "conv_lead_ended", "conv_lead_a"
 		td.Supervision = &Supervision{Supervisor: "conv_lead_a"}
 	})
-	endedExplicitChild := e.task("Child of ended explicit", func(td *Todo) {
-		td.PartOf = endedExplicit
-		td.Supervision = &Supervision{Supervisor: "conv_lead_a"}
-		td.directionStored = false
-	})
+	endedExplicitChild := legacyTask("Child of ended explicit", func(td *Todo) { td.PartOf, td.Supervision = endedExplicit, &Supervision{Supervisor: "conv_lead_a"} })
 
 	// 5. Worker task under a closed task-leader agent keeps existing taskOwner behavior (resolving to conv_lead_b),
 	// and an undirected umbrella parent above that orphan worker inherits conv_lead_b.
 	closedLead := e.task("Closed leader task", func(td *Todo) {
-		td.Supervision = &Supervision{Supervisor: "conv_lead_b"}
-		td.DoneAt = &now
+		td.Supervision, td.DoneAt = &Supervision{Supervisor: "conv_lead_b"}, &now
 		td.Agents = []TodoAgent{{MachineID: "mac", SessionID: "s-lead-old", Source: sourceLeader}}
 	})
-	workerUmbrella := e.task("Umbrella above orphan worker", func(td *Todo) {
-		td.directionStored = false
-	})
-	orphanWorker := e.task("Orphan worker of closed leader", func(td *Todo) {
-		td.PartOf = workerUmbrella
-		td.Supervision = &Supervision{Supervisor: leaderRef("mac", "s-lead-old")}
+	workerUmbrella := legacyTask("Umbrella above orphan worker", nil)
+	orphanWorker := legacyTask("Orphan worker of closed leader", func(td *Todo) {
+		td.PartOf, td.Supervision = workerUmbrella, &Supervision{Supervisor: leaderRef("mac", "s-lead-old")}
 		td.Agents = []TodoAgent{{MachineID: "mac", SessionID: "s-w2", Source: sourceWorker, Via: closedLead}}
-		td.directionStored = false
 	})
 
 	// 6. Cycle in part_of stays safe and lands in secretary.
-	cycleA := e.task("Cycle A", func(td *Todo) {
-		td.directionStored = false
-	})
-	cycleB := e.task("Cycle B", func(td *Todo) {
-		td.PartOf, td.directionStored = cycleA, false
-	})
+	cycleA := legacyTask("Cycle A", nil)
+	cycleB := legacyTask("Cycle B", func(td *Todo) { td.PartOf = cycleA })
 	e.s.todos.mu.Lock()
 	e.s.todos.todos[cycleA].PartOf = cycleB
 	e.s.todos.mu.Unlock()
@@ -1313,12 +1259,11 @@ func TestDirectionTreeEffectiveDirectionsTodosV2(t *testing.T) {
 	byID := func(tr directionTree) map[string]string {
 		out := map[string]string{}
 		for _, d := range tr.Directions {
-			group := d.ID
 			if d.Secretary {
-				group = "secretary"
+				d.ID = "secretary"
 			}
 			for _, tk := range d.Tasks {
-				out[tk.ID] = group
+				out[tk.ID] = d.ID
 			}
 		}
 		return out
@@ -1358,6 +1303,14 @@ func TestDirectionTreeEffectiveDirectionsTodosV2(t *testing.T) {
 				t.Errorf("board row %s has direction %q, tree has %q", row.ID, row.EffectiveDirectionID, v2[row.ID])
 			}
 		}
+	}
+	cold := now.Add(-31 * 24 * time.Hour)
+	e.s.todos.mu.Lock()
+	e.s.todos.todos[umbrellaAChild1].DoneAt = &cold
+	e.s.todos.mu.Unlock()
+	hot := byID(e.s.directionTree(todolist.WithCutoff(context.Background(), todolist.Cutoff(now)), now))
+	if hot[umbrellaA] != "conv_lead_a" || hot[umbrellaAChild2] != "conv_lead_a" {
+		t.Fatalf("hot-window owners = %v; want the umbrella and sibling under conv_lead_a", hot)
 	}
 }
 
@@ -1535,5 +1488,43 @@ func TestDirectionTreeBurstDuringSync(t *testing.T) {
 	scheduled[0]()
 	if e.s.dtree.latest.gen != e.s.dtree.gen || e.directionsEvents() != events+1 || len(scheduled) != 1 {
 		t.Fatal("pending comparison did not publish the final tree exactly once")
+	}
+}
+
+func TestDirectionsStopStopsPendingTimer(t *testing.T) {
+	e := directionEnv(t, &memStore{})
+	e.s.directions.after = nil
+	e.s.directionsSoon()
+	b := &e.s.directions
+	b.mu.Lock()
+	if b.timer == nil || !b.armed {
+		b.mu.Unlock()
+		t.Fatal("directionsSoon did not arm the real-clock timer")
+	}
+	b.mu.Unlock()
+	e.s.directionsStop()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.timer != nil || b.armed {
+		t.Fatalf("after directionsStop: timer=%v armed=%v, want nil/false", b.timer != nil, b.armed)
+	}
+}
+
+func TestDirectionTreeStopStopsPendingTimer(t *testing.T) {
+	e := directionEnv(t, &memStore{})
+	e.s.dtree.after = nil
+	e.s.directionTreeSoon()
+	b := &e.s.dtree
+	b.mu.Lock()
+	if b.timer == nil || !b.armed {
+		b.mu.Unlock()
+		t.Fatal("directionTreeSoon did not arm the real-clock timer")
+	}
+	b.mu.Unlock()
+	e.s.directionTreeStop()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.timer != nil || b.armed {
+		t.Fatalf("after directionTreeStop: timer=%v armed=%v, want nil/false", b.timer != nil, b.armed)
 	}
 }

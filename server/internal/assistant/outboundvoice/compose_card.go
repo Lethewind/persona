@@ -416,7 +416,7 @@ func ResolveMessageSendOptionForApproval(prepOptions []assistantwire.InboxOutbou
 				matches++
 			}
 		}
-		if chosen == nil || chosen.Disabled || chosen.Identity != connectorwire.OutboundIdentityBot || matches != 1 {
+		if chosen == nil || chosen.Disabled || chosen.Identity != connectorwire.OutboundIdentityBot || IsBotInviteOption(*chosen) || IsGroupBotKey(chosen.Key) || matches != 1 {
 			return nil, errInvalidSender
 		}
 	}
@@ -477,7 +477,7 @@ func PrepareMessageSendValidated(
 		return
 	}
 	plainBotGroup = channel == "larkcli" && ValidMessageChat(target) && replyTo == "" && !replyInThread && sourceAccount == ""
-	standingBotGroup = plainBotGroup || (channel == "larkcli" && ValidMessageChat(target) && replyTo != "" && ValidLarkReplyMessageID(replyTo) && sourceAccount == "")
+	standingBotGroup = channel == "larkcli" && GroupBotRequest(channel, target, sourceAccount, replyTo, replyInThread)
 	return
 }
 

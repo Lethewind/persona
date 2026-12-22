@@ -35,7 +35,8 @@ type fakeHost struct {
 	unreadable bool              // the origins cannot be read
 	announced  bool
 	guests     map[string]bool
-	machine    string // DirectionMachine's answer
+	visitors   map[string]bool // in a private-chat visitor's tree, or whose cannot be told
+	machine    string          // DirectionMachine's answer
 	started    []assistantwire.StartParams
 	promoted   []string
 	promoteErr error
@@ -45,7 +46,7 @@ var _ Host = (*fakeHost)(nil)
 
 func newFakeHost(t *testing.T) *fakeHost {
 	h := &fakeHost{FakeBase: platformtest.NewBase(t), origins: map[string]string{}, refs: map[string]string{},
-		guests: map[string]bool{}, machine: "box", announced: true}
+		guests: map[string]bool{}, visitors: map[string]bool{"visitor": true, "unsure": true}, machine: "box", announced: true}
 	h.SetSessions("box",
 		proto.Session{SessionID: "main1", Assistant: true, Title: " Main chat ", Space: "health"},
 		proto.Session{SessionID: "plain", Title: "an Agent"},
@@ -53,6 +54,8 @@ func newFakeHost(t *testing.T) *fakeHost {
 		proto.Session{SessionID: "background", Assistant: true},
 		proto.Session{SessionID: "room", Assistant: true},
 		proto.Session{SessionID: "guest", Assistant: true},
+		proto.Session{SessionID: "visitor", Assistant: true},
+		proto.Session{SessionID: "unsure", Assistant: true},
 		proto.Session{SessionID: "inbox1", Assistant: true},
 		proto.Session{SessionID: "task1", Assistant: true},
 		proto.Session{SessionID: "side1", Assistant: true})
@@ -86,8 +89,10 @@ func (h *fakeHost) AsideParent(_ context.Context, _, id string) (string, bool, b
 
 func (h *fakeHost) DirectionMachine(context.Context, string) string { return h.machine }
 
-func (h *fakeHost) GuestOf(_ context.Context, _, session string) ([]string, bool, error) {
-	return nil, h.guests[session], nil
+func (h *fakeHost) GuestOrVisitor(_ context.Context, _, id string) (bool, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.guests[id] || h.visitors[id], nil
 }
 
 func (h *fakeHost) IsBackground(_ context.Context, id string) bool { return id == "background" }
@@ -186,7 +191,7 @@ func TestRoutesRefuseAScopedDevice(t *testing.T) {
 }
 
 // A side chat is refused before anything is noted or asked of the node: no question, one too long, a conversation that
-// cannot have one, origins that cannot be read, a node that does not announce side chats; a node that refuses too.
+// cannot have one (a private-chat visitor's among them, or one whose tree cannot be told), origins that cannot be read, a node that does not announce side chats; a node that refuses too.
 func TestOpenRefusals(t *testing.T) {
 	ctx := t.Context()
 	h := newFakeHost(t)
@@ -203,7 +208,7 @@ func TestOpenRefusals(t *testing.T) {
 	}
 	refused("main1", " \n ", http.StatusBadRequest, "aside_text_required")
 	refused("main1", strings.Repeat("é", asideTextCap+1), http.StatusBadRequest, "aside_text_too_long")
-	for _, id := range []string{"", "nope", "plain", "old", "background", "room", "guest", "inbox1", "task1", "side1"} {
+	for _, id := range []string{"", "nope", "plain", "old", "background", "room", "guest", "visitor", "unsure", "inbox1", "task1", "side1"} {
 		refused(id, "hi", http.StatusConflict, "aside_unsupported")
 	}
 	h.unreadable = true
@@ -338,7 +343,16 @@ func TestPromote(t *testing.T) {
 	if w := promote(); w.Code != http.StatusConflict || len(h.promoted) != 0 {
 		t.Fatalf("another conversation promoted: %d %s %v", w.Code, w.Body.String(), h.promoted)
 	}
-	h.promoteErr, answer = errors.New("the origins could not be saved"), "side1"
+	h.mu.Lock()
+	h.visitors["side1"], answer = true, "side1" // a side chat of a visitor's conversation, or of one whose tree cannot be told
+	h.mu.Unlock()
+	if w := promote(); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "aside_unsupported") || len(h.promoted) != 0 {
+		t.Fatalf("a visitor's side chat promoted: %d %s %v", w.Code, w.Body.String(), h.promoted)
+	}
+	h.mu.Lock()
+	delete(h.visitors, "side1")
+	h.mu.Unlock()
+	h.promoteErr = errors.New("the origins could not be saved")
 	if w := promote(); w.Code == http.StatusOK {
 		t.Fatalf("a failed save was acknowledged: %s", w.Body.String())
 	}

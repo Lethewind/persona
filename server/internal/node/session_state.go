@@ -73,6 +73,7 @@ type sessionState struct {
 	Incarnation            string   `json:"incarnation,omitempty"`
 	TodoCreationID         string   `json:"todo_creation_id,omitempty"`
 	Pane                   string   `json:"pane,omitempty"`
+	ReclaimedHerdr         bool     `json:"reclaimed_herdr,omitempty"` // routing hint only, never a live binding
 	// PersonaTab reports that Pane was opened by Persona itself (not adopted via Run Agent Here), so a herdr restart
 	// that drops pane metadata tokens can safely restore persona_tab while the Agent is live there.
 	PersonaTab        bool   `json:"persona_tab,omitempty"`
@@ -926,7 +927,7 @@ func (s *stateFile) setPane(id, pane string) {
 		if v.Pane == pane {
 			return false
 		}
-		v.Pane = pane
+		v.Pane, v.ReclaimedHerdr = pane, false
 		v.OrcaTerminal = nil
 		return true
 	})

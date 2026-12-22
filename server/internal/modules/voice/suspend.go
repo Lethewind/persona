@@ -186,7 +186,7 @@ func (c *conversation) pause(now time.Time) {
 	c.replying, c.createOwed = false, false // as lost: the old reply's end never comes, and the next session has none under way
 	c.dropAudio, c.cutAt, c.barge = false, time.Time{}, barge{}
 	if c.pace.playEnd.After(now) {
-		c.pace.playEnd = now // a hold mid-speech: the app drops what it had not played (a quiet pause is long past it)
+		c.pace.drop(now) // a hold mid-speech: the app drops what it had not played (a quiet pause is long past it)
 	}
 	if c.tts != nil {
 		c.ttsDropText = false

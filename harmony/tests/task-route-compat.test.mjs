@@ -145,8 +145,15 @@ test('legacyPathForTaskPath reverses the migrated twins with query preservation 
   // Bare item writes reverse for the Widget toggle; bare GET does not (envelope differs).
   assert.equal(legacyPathForTaskPath('/api/v1/tasks/todo-1?manager=w', 'PATCH'), '/api/v1/todos/todo-1?manager=w');
   assert.equal(legacyPathForTaskPath('/api/v1/tasks/todo-1', 'GET'), undefined);
-  // No twin for unmapped tails or the collection list.
-  assert.equal(legacyPathForTaskPath('/api/v1/tasks', 'GET'), undefined);
+  // H1: the bare collection GET moved to /tasks as primary and may strict-fallback to the wide
+  // /todos ledger on an N-1 Hub; collection POST create still has no legacy twin here.
+  assert.equal(legacyPathForTaskPath('/api/v1/tasks', 'GET'), '/api/v1/todos');
+  assert.equal(legacyPathForTaskPath('/api/v1/tasks?manager=w', 'GET'), '/api/v1/todos?manager=w');
+  assert.equal(legacyPathForTaskPath('/api/v1/tasks', 'POST'), undefined);
+  // Personal module collection/item reverse to the legacy wide routes for the N-1 absence retry.
+  assert.equal(legacyPathForTaskPath('/api/v1/modules/personal-todos/items', 'POST'), '/api/v1/todos');
+  assert.equal(legacyPathForTaskPath('/api/v1/modules/personal-todos/items/p-1?manager=w', 'PATCH'), '/api/v1/todos/p-1?manager=w');
+  // No twin for unmapped tails.
   assert.equal(legacyPathForTaskPath('/api/v1/tasks/todo-1/decisions/groups', 'GET'), undefined);
   assert.equal(legacyPathForTaskPath('/api/v1/tasks/todo-1/criteria/review', 'POST'), undefined);
 });

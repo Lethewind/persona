@@ -23,9 +23,7 @@ type (
 const (
 	peerProtocol      = peer.Protocol
 	peerLineMax       = peer.LineMax
-	peerKeyMax        = peer.KeyMax
 	peerSender        = peer.Sender
-	peerTag           = peer.Tag
 	peerModeBypass    = peer.ModeBypass
 	peerModePrompting = peer.ModePrompting
 
@@ -40,19 +38,12 @@ const (
 	peerCommand     = peer.CodeCommand
 
 	peerNoInboxMsg     = peer.MsgNoInbox
-	peerProtocolMsg    = peer.MsgProtocol
-	peerPlatformMsg    = peer.MsgPlatform
-	peerKeyMsg         = peer.MsgKey
 	peerUnreachMsg     = peer.MsgUnreach
-	peerTooLongMsg     = peer.MsgTooLong
-	peerWriteBrokeMsg  = peer.MsgWriteBroke
 	peerUnconfirmedMsg = peer.MsgUnconfirmed
 	peerHeldMsg        = peer.MsgHeld
 	peerCommandMsg     = peer.MsgCommand
 
-	peerHeldNoticePrefix = peer.HeldNoticePrefix
-	peerScanMax          = peer.ScanMax
-	peerAuthRequired     = peer.AuthRequired
+	peerAuthRequired = peer.AuthRequired
 )
 
 // peerConfirmWait is how long a send waits for the session to write that it took the message. It stays in node so
@@ -94,10 +85,6 @@ func peerMessageAt(sessionID, text, priority, fromMode string) ([]byte, error) {
 	return peer.MessageAt(sessionID, text, priority, fromMode)
 }
 
-func marshalNoEscape(v any) ([]byte, error) { return peer.MarshalNoEscape(v) }
-
-var peerPipeRe = peer.PipeRe
-
 func peerKeyName(pid int, socket string) string { return peer.KeyName(pid, socket) }
 
 func peerToken(p claudePeer) (string, error) { return peer.Token(p) }
@@ -119,7 +106,5 @@ func peerHeldNotice(path string, offset int64) (dialogwire.HeldCause, bool) {
 }
 
 func peerLine(br *bufio.Reader) ([]byte, error) { return peer.Line(br) }
-
-func peerPathUsable(socket string) bool { return peer.PathUsable(socket) }
 
 func peerInboxExists(socket string) bool { return peer.InboxExists(socket) }

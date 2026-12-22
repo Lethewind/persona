@@ -98,19 +98,19 @@ describe("a page that stays while another assistant becomes current", () => {
   it("reads Scheduled tasks again as the new assistant, and shows nothing of the last one's", async () => {
     setRoster(ROSTER);
     await render({ name: "routines" });
-    expect(reads("/api/v1/assistant/tasks")).toEqual(["default"]);
-    expect(host.textContent).toContain("Task of default");
+    expect(reads("/api/v1/assistant/tasks")).toEqual(["assistant"]);
+    expect(host.textContent).toContain("Task of assistant");
 
     await switchTo("m-2");
-    expect(reads("/api/v1/assistant/tasks")).toEqual(["default", "m-2"]);
-    expect(reads("/api/v1/assistant/runs")).toEqual(["default", "m-2"]);
+    expect(reads("/api/v1/assistant/tasks")).toEqual(["assistant", "m-2"]);
+    expect(reads("/api/v1/assistant/runs")).toEqual(["assistant", "m-2"]);
     expect(host.textContent).toContain("Task of m-2");
-    expect(host.textContent).not.toContain("Task of default");
+    expect(host.textContent).not.toContain("Task of assistant");
 
-    // and back: the default's again, with no header
+    // and back: the confirmed default is named in the header
     await switchTo(null);
-    expect(reads("/api/v1/assistant/tasks").at(-1)).toBe("default");
-    expect(host.textContent).toContain("Task of default");
+    expect(reads("/api/v1/assistant/tasks").at(-1)).toBe("assistant");
+    expect(host.textContent).toContain("Task of assistant");
   });
 
   it("reads the knowledge base again as the new assistant, never painting the last one's cached list", async () => {
@@ -148,8 +148,8 @@ describe("a page that stays while another assistant becomes current", () => {
     // the roster comes without it: back to the default, and the page reads again
     await act(async () => setRoster(ROSTER));
     await flush();
-    expect(reads("/api/v1/assistant/tasks")).toEqual(["m-gone", "default"]);
-    expect(host.textContent).toContain("Task of default");
+    expect(reads("/api/v1/assistant/tasks")).toEqual(["m-gone", "assistant"]);
+    expect(host.textContent).toContain("Task of assistant");
   });
 
   it("does the same for the knowledge base", async () => {

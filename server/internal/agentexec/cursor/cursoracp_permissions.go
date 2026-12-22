@@ -3,9 +3,12 @@ package cursor
 import (
 	"encoding/json"
 	"github.com/nwverse/persona/server/internal/agentjson"
+	"net"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/identity"
@@ -488,10 +491,10 @@ func cursorCLIWebPatternMatch(pattern string, toolInput json.RawMessage) bool {
 	if json.Unmarshal(toolInput, &m) != nil {
 		return false
 	}
-	target := ""
+	targetKey, target := "", ""
 	for _, k := range []string{"url", "domain", "query"} {
 		if v, ok := m[k].(string); ok && strings.TrimSpace(v) != "" {
-			target = strings.TrimSpace(v)
+			targetKey, target = k, strings.TrimSpace(v)
 			break
 		}
 	}
@@ -499,14 +502,259 @@ func cursorCLIWebPatternMatch(pattern string, toolInput json.RawMessage) bool {
 		return false
 	}
 	pat := strings.TrimSpace(pattern)
+	if pat == "" {
+		return false
+	}
 	if rest, ok := strings.CutPrefix(strings.ToLower(pat), "domain:"); ok {
-		return strings.Contains(strings.ToLower(target), strings.TrimSpace(rest))
+		if targetKey == "query" {
+			return false
+		}
+		targetURL, ok := parseCursorCLIWebTarget(targetKey, target)
+		if !ok {
+			return false
+		}
+		return cursorCLIDomainMatch(strings.TrimSpace(rest), targetURL.Hostname())
+	}
+	if targetKey == "query" {
+		if strings.ContainsAny(pat, "*?") {
+			matched, err := path.Match(strings.ToLower(pat), strings.ToLower(target))
+			return err == nil && matched
+		}
+		return strings.EqualFold(pat, target) || strings.Contains(strings.ToLower(target), strings.ToLower(pat))
+	}
+	targetURL, ok := parseCursorCLIWebTarget(targetKey, target)
+	if !ok {
+		return false
+	}
+	return cursorCLIURLPatternMatch(pat, targetURL)
+}
+
+func parseCursorCLIWebTarget(key, raw string) (*url.URL, bool) {
+	if raw == "" || strings.ContainsAny(raw, " \t\r\n") {
+		return nil, false
+	}
+	for i := 0; i < len(raw); i++ {
+		if raw[i] < 0x20 || raw[i] == 0x7f {
+			return nil, false
+		}
+	}
+	// Reject backslashes in the authority component to prevent parser-differential host spoofing.
+	authPart := raw
+	if idx := strings.Index(raw, "://"); idx >= 0 {
+		authPart = raw[idx+3:]
+	}
+	if sep := strings.IndexAny(authPart, "/?#"); sep >= 0 {
+		authPart = authPart[:sep]
+	}
+	if strings.ContainsRune(authPart, '\\') {
+		return nil, false
+	}
+
+	if key == "domain" && !strings.Contains(raw, "://") {
+		u, err := url.Parse("https://" + raw)
+		if err != nil || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" || u.Hostname() == "" {
+			return nil, false
+		}
+		if u.Port() != "" && !validCursorCLIPort(u.Port()) {
+			return nil, false
+		}
+		u.Scheme = ""
+		return u, true
+	}
+
+	if strings.Contains(raw, "://") {
+		u, err := url.Parse(raw)
+		if err != nil || u.Hostname() == "" {
+			return nil, false
+		}
+		if !strings.EqualFold(u.Scheme, "http") && !strings.EqualFold(u.Scheme, "https") {
+			return nil, false
+		}
+		if u.Port() != "" && !validCursorCLIPort(u.Port()) {
+			return nil, false
+		}
+		return u, true
+	}
+
+	if strings.HasPrefix(raw, "/") {
+		return nil, false
+	}
+	if u0, err := url.Parse(raw); err == nil && u0.Scheme != "" {
+		// Reject non-HTTP opaque schemes such as javascript:, data:, file:, mailto:.
+		// Only allow host:port[/...] where the opaque prefix is a numeric port.
+		portPart := u0.Opaque
+		if sep := strings.IndexAny(portPart, "/?#"); sep >= 0 {
+			portPart = portPart[:sep]
+		}
+		if !validCursorCLIPort(portPart) {
+			return nil, false
+		}
+	}
+	u, err := url.Parse("https://" + raw)
+	if err != nil || u.Hostname() == "" {
+		return nil, false
+	}
+	if u.Port() != "" && !validCursorCLIPort(u.Port()) {
+		return nil, false
+	}
+	u.Scheme = ""
+	return u, true
+}
+
+func validCursorCLIPort(port string) bool {
+	if port == "" {
+		return false
+	}
+	n, err := strconv.Atoi(port)
+	return err == nil && n >= 1 && n <= 65535
+}
+
+func cursorCLIEffectivePort(scheme, port string) string {
+	if port != "" {
+		if n, err := strconv.Atoi(port); err == nil && n >= 1 && n <= 65535 {
+			return strconv.Itoa(n)
+		}
+		return ""
+	}
+	switch strings.ToLower(scheme) {
+	case "http":
+		return "80"
+	case "https":
+		return "443"
+	default:
+		return ""
+	}
+}
+
+func cursorCLIDomainMatch(patternDomain, targetHost string) bool {
+	pat := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(patternDomain), "."))
+	host := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(targetHost), "."))
+	if strings.HasPrefix(pat, "[") && strings.HasSuffix(pat, "]") {
+		pat = pat[1 : len(pat)-1]
+	}
+	if pat == "" || host == "" || strings.HasPrefix(host, ".") || strings.Contains(host, "..") || strings.ContainsAny(pat, "/?#@ \t\r\n") {
+		return false
+	}
+	if strings.ContainsRune(pat, ':') && net.ParseIP(pat) == nil {
+		return false
+	}
+	if strings.HasPrefix(pat, "*.") {
+		base := strings.TrimPrefix(pat, "*.")
+		if base == "" || strings.ContainsAny(base, "*?") {
+			return false
+		}
+		return strings.HasSuffix(host, "."+base)
 	}
 	if strings.ContainsAny(pat, "*?") {
-		matched, err := path.Match(strings.ToLower(pat), strings.ToLower(target))
-		return err == nil && matched
+		pLabels := strings.Split(pat, ".")
+		hLabels := strings.Split(host, ".")
+		if len(pLabels) != len(hLabels) {
+			return false
+		}
+		for i := range pLabels {
+			if pLabels[i] == "" {
+				return false
+			}
+			matched, err := path.Match(pLabels[i], hLabels[i])
+			if err != nil || !matched {
+				return false
+			}
+		}
+		return true
 	}
-	return strings.EqualFold(pat, target) || strings.Contains(strings.ToLower(target), strings.ToLower(pat))
+	if host == pat {
+		return true
+	}
+	return net.ParseIP(pat) == nil && strings.HasSuffix(host, "."+pat)
+}
+
+func cursorCLICleanURLPath(p string) string {
+	p = strings.ReplaceAll(p, "\\", "/")
+	if !strings.HasPrefix(p, "/") {
+		p = "/" + p
+	}
+	return path.Clean(p)
+}
+
+func cursorCLIURLPatternMatch(pat string, targetURL *url.URL) bool {
+	if !strings.Contains(pat, "://") && !strings.ContainsAny(pat, "/?#") {
+		if host, port, err := net.SplitHostPort(pat); err == nil && host != "" && port != "" {
+			if !validCursorCLIPort(port) {
+				return false
+			}
+			gotPort := cursorCLIEffectivePort(targetURL.Scheme, targetURL.Port())
+			return cursorCLIDomainMatch(host, targetURL.Hostname()) && gotPort == cursorCLIEffectivePort("", port)
+		}
+		return cursorCLIDomainMatch(pat, targetURL.Hostname())
+	}
+
+	hasScheme := strings.Contains(pat, "://")
+	parsePat := pat
+	if !hasScheme {
+		parsePat = "https://" + pat
+	}
+	pu, err := url.Parse(parsePat)
+	if err != nil || pu.Hostname() == "" {
+		return false
+	}
+	if hasScheme {
+		if !strings.EqualFold(pu.Scheme, "http") && !strings.EqualFold(pu.Scheme, "https") {
+			return false
+		}
+		if !strings.EqualFold(pu.Scheme, targetURL.Scheme) {
+			return false
+		}
+	}
+	if strings.ContainsAny(pu.Hostname(), "*?") {
+		if !cursorCLIDomainMatch(pu.Hostname(), targetURL.Hostname()) {
+			return false
+		}
+	} else {
+		pHost := strings.TrimSuffix(pu.Hostname(), ".")
+		tHost := strings.TrimSuffix(targetURL.Hostname(), ".")
+		if !strings.EqualFold(pHost, tHost) {
+			return false
+		}
+	}
+	gotPort := cursorCLIEffectivePort(targetURL.Scheme, targetURL.Port())
+	if pu.Port() != "" {
+		wantPort := cursorCLIEffectivePort("", pu.Port())
+		if wantPort == "" || gotPort != wantPort {
+			return false
+		}
+	} else if hasScheme {
+		wantPort := cursorCLIEffectivePort(pu.Scheme, "")
+		if gotPort != wantPort {
+			return false
+		}
+	}
+
+	tPath := cursorCLICleanURLPath(targetURL.Path)
+	if (pu.Path != "" && pu.Path != "/") || pu.RawQuery != "" {
+		switch {
+		case (strings.HasSuffix(pu.Path, "/**") || strings.HasSuffix(pu.Path, "/*")) && !strings.ContainsAny(strings.TrimSuffix(strings.TrimSuffix(pu.Path, "/**"), "/*"), "*?"):
+			prefix := strings.TrimSuffix(strings.TrimSuffix(pu.Path, "/**"), "/*")
+			base := cursorCLICleanURLPath(prefix)
+			if base != "/" && tPath != base && !strings.HasPrefix(tPath, base+"/") {
+				return false
+			}
+		case strings.ContainsAny(pu.Path, "*?"):
+			pPath := cursorCLICleanURLPath(pu.Path)
+			matched, err := path.Match(pPath, tPath)
+			if err != nil || !matched {
+				return false
+			}
+		default:
+			pPath := cursorCLICleanURLPath(pu.Path)
+			if pPath != "/" && tPath != pPath && !strings.HasPrefix(tPath, pPath+"/") {
+				return false
+			}
+		}
+	}
+	if pu.RawQuery != "" && targetURL.RawQuery != pu.RawQuery {
+		return false
+	}
+	return true
 }
 
 func cursorACPFileRuleScope(toolInput json.RawMessage, cwd, home string) string {

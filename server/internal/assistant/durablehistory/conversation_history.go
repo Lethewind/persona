@@ -23,6 +23,7 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/textfmt"
+	"github.com/nwverse/persona/server/internal/timelinewire"
 	"github.com/nwverse/persona/server/internal/transcript"
 	"golang.org/x/sync/singleflight"
 )
@@ -239,6 +240,10 @@ type Params struct {
 	SkipBackground     bool   `json:"skip_background"` // assistant.handoff: leave the background rounds out of the recent messages (prompts.BackgroundRounds)
 	FoldWork           bool   `json:"fold_work"`
 	FoldBackground     bool   `json:"fold_background"`
+	// TimelineMeta opts this answer into source-authoritative display metadata. FoldClasses is an optional
+	// comma-separated selection; when present, only those independently movable rounds are compressed.
+	TimelineMeta bool   `json:"timeline_meta,omitempty"`
+	FoldClasses  string `json:"fold_classes,omitempty"`
 	// TurnRawLimit is an internal wider raw-item scan budget forwarded by the logical layer when it combines
 	// segments and folds background rounds itself. It is never an HTTP query parameter.
 	TurnRawLimit      int      `json:"turn_raw_limit,omitempty"`
@@ -271,6 +276,8 @@ type Page struct {
 	// Fallback marks durable history served when the machine is offline or the live source read failed.
 	// The page may lag behind live items.
 	Fallback bool `json:"fallback,omitempty"`
+	// TimelineEntries is present only for a negotiated timeline read and is computed before any display folding.
+	TimelineEntries []timelinewire.TimelineEntryMeta `json:"timeline_entries,omitempty"`
 }
 
 func (p Page) endSeq() int {
@@ -298,8 +305,8 @@ type historyHandoffAnswer struct {
 }
 
 // backgroundPendingIDs resolves the O(1) active-card set for a background fold from the root-injected fleet
-// enumeration. An explicit set already on the params (e.g. a caller that aggregated the node's live asks) wins; with
-// no injection the fold keeps transcript-intrinsic boundaries only.
+// enumeration. applyBackgroundActiveBoundaries adds it to any caller-supplied set; with no injection the fold keeps
+// transcript-intrinsic boundaries plus the caller's IDs.
 func (s *Component) backgroundPendingIDs(machine, sid string) []string {
 	if s.pendingInteractions == nil {
 		return nil
@@ -314,6 +321,16 @@ func (s *Component) backgroundOpenPlanIDs(ctx context.Context, machine, sid stri
 		return nil
 	}
 	return s.openPlanIDs(ctx, machine, sid)
+}
+
+// applyBackgroundActiveBoundaries unions the manager's authoritative live cards and open plans into the fold params.
+// Both sets use the same additive rule, so a partial caller-supplied pending list cannot hide another active card.
+func (s *Component) applyBackgroundActiveBoundaries(ctx context.Context, machine, sid string, p *Params) {
+	if !p.FoldBackground && !timelineRequested(*p) {
+		return
+	}
+	p.PendingToolUseIDs = append(p.PendingToolUseIDs, s.backgroundPendingIDs(machine, sid)...)
+	p.ActivePlanIDs = append(p.ActivePlanIDs, s.backgroundOpenPlanIDs(ctx, machine, sid)...)
 }
 
 // Answer covers both manager-internal reads and hub-proxied node calls. It
@@ -334,16 +351,8 @@ func (s *Component) Answer(ctx context.Context, machine, method string, raw json
 	if json.Unmarshal(raw, &p) != nil || p.SessionID == "" || p.Strict {
 		return nil, false, nil
 	}
-	if p.FoldBackground && len(p.PendingToolUseIDs) == 0 {
-		// The manager knows the live fleet cards; pass them O(1) into the pure fold so an active approval/decision
-		// round can never be compressed. No extra database scan.
-		p.PendingToolUseIDs = s.backgroundPendingIDs(machine, p.SessionID)
-	}
-	if p.FoldBackground {
-		// Open task plans awaiting the owner's Start stay protected by their plan_id, the same O(1) projection. Always
-		// union the authoritative server set: a caller-supplied list can only add protection, never suppress a real
-		// open plan (the fold's id set deduplicates).
-		p.ActivePlanIDs = append(p.ActivePlanIDs, s.backgroundOpenPlanIDs(ctx, machine, p.SessionID)...)
+	if p.FoldBackground || timelineRequested(p) {
+		s.applyBackgroundActiveBoundaries(ctx, machine, p.SessionID, &p)
 	}
 	defer func() {
 		if handled && err == nil {
@@ -517,9 +526,11 @@ func (s *Component) Answer(ctx context.Context, machine, method string, raw json
 	_ = json.Unmarshal(raw, &params)
 	delete(params, "fold_work")       // persist source blocks, never display folds
 	delete(params, "fold_background") // persist raw rounds, never display the background placeholder
+	delete(params, timelinewire.MetaQuery)
+	delete(params, timelinewire.FoldClassesQuery)
 	// The source node needs the larger internal raw scan budget to cross dozens of compressed patrol rounds in one
 	// turns request; the manager folds the raw page afterwards. Unknown to older nodes, which keep the 2000 default.
-	if p.FoldBackground && p.Turns > 0 && p.After == nil && p.Through == nil && p.Before == nil {
+	if (p.FoldBackground || p.FoldClasses != "") && p.Turns > 0 && p.After == nil && p.Through == nil && p.Before == nil {
 		params["turn_raw_limit"] = transcript.BackgroundRawScanLimit
 	}
 	sourceRevision := int64(0)
@@ -550,21 +561,69 @@ func (s *Component) Answer(ctx context.Context, machine, method string, raw json
 	case <-time.After(historyStoreWait):
 	case <-ctx.Done():
 	}
-	source.Items = FinalizeItems(source.Items, p)
+	source = FinalizePage(source, p)
 	out, err := json.Marshal(source)
 	return out, true, err
+}
+
+// FinalizePage projects timeline metadata from the raw page and then applies the legacy display transforms. The
+// metadata is computed before folding so its anchors still describe the source round. Unnegotiated pages never gain
+// a field or change their item behavior.
+func FinalizePage(page Page, p Params) Page {
+	tailTruncated := pageTailTruncated(page, p)
+	if timelineRequested(p) {
+		opts := backgroundFoldOptions(page.Items, p).WithPageTailTruncated(tailTruncated)
+		page.TimelineEntries = transcript.TimelineEntries(page.Items, opts)
+	}
+	page.Items = finalizeItems(page.Items, p, tailTruncated)
+	return page
+}
+
+// pageTailTruncated reports that newer items beyond the loaded page were not part of this read, so its final round
+// cannot claim a stable complete range. A forward cursor is likewise not an ordinary latest-tail read.
+func pageTailTruncated(page Page, p Params) bool {
+	return page.MoreAfter || page.More || p.Before != nil && *p.Before > 0 || p.Through != nil || p.After != nil
+}
+
+func timelineRequested(p Params) bool {
+	return p.TimelineMeta || p.FoldClasses != ""
+}
+
+func backgroundFoldOptions(items []proto.Item, p Params) transcript.BackgroundFoldOptions {
+	return transcript.NewBackgroundFoldOptions(p.PendingToolUseIDs, transcript.TailRoundLive(items)).
+		WithActivePlanIDs(p.ActivePlanIDs)
+}
+
+func selectedFoldClasses(raw string) map[timelinewire.TimelineEntryClass]bool {
+	if raw == "" {
+		return nil
+	}
+	selected := map[timelinewire.TimelineEntryClass]bool{}
+	for _, part := range strings.Split(raw, ",") {
+		class := timelinewire.TimelineEntryClass(strings.TrimSpace(part))
+		if class.Valid() && class != timelinewire.TimelineEntryClassUnknown && class != timelinewire.TimelineEntryClassProtected {
+			selected[class] = true
+		}
+	}
+	return selected
 }
 
 // FinalizeItems folds the work and strips the image data of a page's items as p asks. Background folding runs first
 // across whole rounds, so a background placeholder never leaves nested in-turn folds behind; ordinary real-user
 // turns then go through the existing FoldWork rules unchanged.
 func FinalizeItems(items []proto.Item, p Params) []proto.Item {
+	return finalizeItems(items, p, pageTailTruncated(Page{}, p))
+}
+
+func finalizeItems(items []proto.Item, p Params, tailTruncated bool) []proto.Item {
 	latest := p.Before == nil || *p.Before <= 0
-	if p.FoldBackground && p.After == nil && p.Through == nil && !p.Strict {
-		opts := transcript.NewBackgroundFoldOptions(
-			p.PendingToolUseIDs, transcript.TailRoundLive(items)).
-			WithActivePlanIDs(p.ActivePlanIDs)
-		items = transcript.FoldBackground(items, opts)
+	if (p.FoldBackground || p.FoldClasses != "") && p.After == nil && p.Through == nil && !p.Strict {
+		opts := backgroundFoldOptions(items, p).WithPageTailTruncated(tailTruncated)
+		if p.FoldClasses != "" {
+			items = transcript.FoldBackgroundSelected(items, opts, selectedFoldClasses(p.FoldClasses))
+		} else {
+			items = transcript.FoldBackground(items, opts)
+		}
 	}
 	if p.FoldWork && p.After == nil && p.Through == nil {
 		if latest {
@@ -853,7 +912,7 @@ func (c *Component) historyPage(ctx context.Context, st PageStore, h *db.Convers
 		answer.More = pageTo < min(*p.Through, *h.TailSeq)
 		answer.MoreAfter = false
 	}
-	answer.Items = FinalizeItems(answer.Items, p)
+	answer = FinalizePage(answer, p)
 	out, err = json.Marshal(answer)
 	return out, coveragePartial, payloadIncomplete, err == nil
 }
@@ -1277,9 +1336,10 @@ func (c *Component) Remember(ctx context.Context, st PageStore, machine, sid str
 	}
 	tail := (p.Before == nil || *p.Before <= 0) && p.Through == nil && !page.MoreAfter && fullyCommitted
 	items := append([]proto.Item(nil), persistItems...)
-	// A watermark-bounded page with no newly committed sequence has nothing durable to write. The full live page
-	// is still shown by the caller; skip the store rather than writing an invalid empty range. Runtimes without a
-	// watermark keep the historical behavior (an empty equal-range page still confirms the tail).
+	// A watermark-bounded page with an uncommitted tail and no newly committed sequence has nothing durable to
+	// write: skip the store rather than writing an invalid empty range (the full live page is still shown by the
+	// caller). When the page's proven end is fully committed, an empty equal-range page confirms tail_seq and
+	// advances revision just as runtimes without a watermark do.
 	//
 	// A generation replacement is the exception: even with an empty committed prefix it must reach
 	// PutConversationPage so the new history atomically replaces the old generation's coverage/items/navigation
@@ -1287,19 +1347,22 @@ func (c *Component) Remember(ctx context.Context, st PageStore, machine, sid str
 	generationSwitch := previous != nil && page.History != expected
 	if page.CommittedToSeq != nil && (len(items) == 0 || persistThrough <= from) {
 		if !generationSwitch {
-			return nil
-		}
-		probeCtx, cancelProbe := context.WithTimeout(persistCtx, historyUpgradeTimeout)
-		generation, err := c.Generation(probeCtx, machine, sid, persistThrough)
-		cancelProbe()
-		if err != nil {
-			return err
-		}
-		if generation == "" {
-			return ErrGenerationUnavailable
-		}
-		if generation != page.History {
-			return db.ErrConversationHistoryChanged
+			if !fullyCommitted {
+				return nil
+			}
+		} else {
+			probeCtx, cancelProbe := context.WithTimeout(persistCtx, historyUpgradeTimeout)
+			generation, err := c.Generation(probeCtx, machine, sid, persistThrough)
+			cancelProbe()
+			if err != nil {
+				return err
+			}
+			if generation == "" {
+				return ErrGenerationUnavailable
+			}
+			if generation != page.History {
+				return db.ErrConversationHistoryChanged
+			}
 		}
 	}
 	through = persistThrough

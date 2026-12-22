@@ -1371,6 +1371,54 @@
   white-space: nowrap;
 }
 
+/* Multi-Region Overall Recommended Layout Update Dialog (#38412) */
+.uil-overall-adopt-dialog {
+  width: min(560px, calc(100vw - 24px));
+}
+
+.uil-overall-adopt-quickbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.uil-overall-adopt-quick-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 24px;
+  padding: 0 9px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+  color: var(--ink-2);
+  font-size: var(--text-submeta);
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.uil-overall-adopt-quick-btn:hover:not(:disabled) {
+  background: var(--hover);
+  border-color: var(--line-strong);
+  color: var(--ink);
+}
+
+.uil-overall-adopt-quick-btn[aria-pressed="true"] {
+  border-color: color-mix(in srgb, var(--accent) 48%, var(--line));
+  background: var(--accent-tint);
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+
+.uil-overall-adopt-quick-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 @media (prefers-reduced-motion: reduce) {
   [data-locate-pulse="true"] {
     animation: none;
@@ -1413,7 +1461,8 @@
   .uil-copy-confirm-btn,
   .uil-protected-undo-btn,
   .uil-adopt-review-btn,
-  .uil-adopt-row {
+  .uil-adopt-row,
+  .uil-overall-adopt-quick-btn {
     transition: none;
   }
 }

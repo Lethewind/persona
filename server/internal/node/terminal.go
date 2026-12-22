@@ -118,14 +118,6 @@ func (n *Node) stopTermStream(s *termStream) {
 
 func (n *Node) terminalUnwatch(id string) { n.setTermStream(id, nil) }
 
-// endFit lets go of a session driven by a fit.
-func (n *Node) endFit(id string) {
-	s := n.termStreamOf(id)
-	if s != nil && s.IsFit() {
-		n.setTermStream(id, nil)
-	}
-}
-
 func (n *Node) termStreamOf(id string) *termStream {
 	n.mu.Lock()
 	defer n.mu.Unlock()

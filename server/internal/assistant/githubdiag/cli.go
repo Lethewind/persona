@@ -13,9 +13,12 @@ import (
 	"net/textproto"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/assistantwire"
 )
 
 var (
@@ -24,33 +27,135 @@ var (
 	ErrUnconfigured  = errors.New("GitHub authentication unavailable")
 )
 
-// HasCLI positively identifies gh before trusting it with an authenticated request.
-// The probe is deliberately uncached so replacing PATH or the executable cannot leave a stale identity behind.
-func HasCLI(ctx context.Context) (bool, error) {
+func cliCommandEnv() []string {
+	return append(os.Environ(), "GH_PROMPT_DISABLED=1", "GH_NO_UPDATE_NOTIFIER=1", "GH_DEBUG=", "NO_COLOR=1")
+}
+
+func probeCLIIdentity(ctx context.Context, binPath string) (official, timedOut bool, ctxErr error) {
 	probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(probeCtx, "gh", "--version")
-	cmd.Env = append(os.Environ(), "GH_PROMPT_DISABLED=1", "GH_NO_UPDATE_NOTIFIER=1", "GH_DEBUG=", "NO_COLOR=1")
+	cmd := exec.CommandContext(probeCtx, binPath, "--version")
+	cmd.Env = cliCommandEnv()
 	cmd.WaitDelay = time.Second
 	stdout, stderr := githubCLIBuffer{limit: 4096}, githubCLIBuffer{limit: 4096}
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	runErr := cmd.Run()
 	if ctx.Err() != nil {
-		return false, ctx.Err()
+		return false, false, ctx.Err()
+	}
+	if runErr != nil && errors.Is(probeCtx.Err(), context.DeadlineExceeded) {
+		return false, true, nil
 	}
 	if runErr != nil || stdout.exceeded {
-		return false, nil
+		return false, false, nil
 	}
 	// Official releases print the project URL. A matching executable name or version-looking text alone is insufficient.
-	return strings.Contains(stdout.String(), "github.com/cli/cli"), nil
+	return strings.Contains(stdout.String(), "github.com/cli/cli"), false, nil
+}
+
+// resolveCLI finds the official GitHub CLI executable: first an explicit override (PERSONA_GITHUB_CLI or
+// manager.json github.cli_path), otherwise scanning every absolute directory on PATH so a same-named non-GitHub
+// binary earlier in PATH does not hide the real GitHub CLI behind it.
+func resolveCLI(ctx context.Context, configPath string) (binPath, reason string, err error) {
+	if override := configuredCLIPath(configPath); override != "" {
+		candidate := expandHomePath(override)
+		resolved, lookErr := exec.LookPath(candidate)
+		if lookErr != nil {
+			return "", ReasonCLIOverrideMissing, nil
+		}
+		official, timedOut, ctxErr := probeCLIIdentity(ctx, resolved)
+		if ctxErr != nil {
+			return "", "", ctxErr
+		}
+		if official {
+			return resolved, "", nil
+		}
+		if timedOut {
+			return "", ReasonCLIProbeTimeout, nil
+		}
+		return "", ReasonCLIOverrideNotGitHub, nil
+	}
+
+	tried := map[string]bool{}
+	shadowed := false
+	probeTimedOut := false
+	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
+		if !filepath.IsAbs(dir) {
+			continue
+		}
+		candidate, lookErr := exec.LookPath(filepath.Join(dir, "gh"))
+		if lookErr != nil || tried[candidate] {
+			continue
+		}
+		tried[candidate] = true
+		official, timedOut, ctxErr := probeCLIIdentity(ctx, candidate)
+		if ctxErr != nil {
+			return "", "", ctxErr
+		}
+		if official {
+			return candidate, "", nil
+		}
+		if timedOut {
+			probeTimedOut = true
+		} else {
+			shadowed = true
+		}
+	}
+	switch {
+	case shadowed:
+		return "", ReasonCLIShadowed, nil
+	case probeTimedOut:
+		return "", ReasonCLIProbeTimeout, nil
+	default:
+		return "", ReasonCLINotFound, nil
+	}
+}
+
+// HasCLI positively identifies an official gh executable before trusting it with an authenticated request.
+// The probe is deliberately uncached so replacing PATH or the executable cannot leave a stale identity behind.
+func HasCLI(ctx context.Context) (bool, error) {
+	binPath, _, err := resolveCLI(ctx, "")
+	return binPath != "", err
+}
+
+func cliAuthStatus(ctx context.Context, binPath string) (assistantwire.GitHubAuthState, string) {
+	probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(probeCtx, binPath, "auth", "status", "--hostname", "github.com")
+	cmd.Env = cliCommandEnv()
+	cmd.WaitDelay = time.Second
+	stdout, stderr := githubCLIBuffer{limit: 4096}, githubCLIBuffer{limit: 4096}
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	runErr := cmd.Run()
+	if ctx.Err() != nil {
+		return assistantwire.GitHubAuthError, ReasonCLIProbeFailed
+	}
+	if runErr == nil {
+		return assistantwire.GitHubAuthReady, ReasonCLIAuthenticated
+	}
+	if errors.Is(probeCtx.Err(), context.DeadlineExceeded) {
+		return assistantwire.GitHubAuthError, ReasonCLIProbeTimeout
+	}
+	combined := stdout.String() + "\n" + stderr.String()
+	lower := strings.ToLower(combined)
+	if isGitHubCLIUnconfigured(runErr, combined) ||
+		strings.Contains(lower, "not authenticated") ||
+		strings.Contains(lower, "not logged in") {
+		return assistantwire.GitHubAuthMissing, ReasonCLINotAuthenticated
+	}
+	return assistantwire.GitHubAuthError, ReasonCLIProbeFailed
 }
 
 // CLIGet leaves credential lookup and the authenticated request to gh.
 func CLIGet(ctx context.Context, path string, out any) error {
+	return cliGetAt(ctx, "gh", path, out)
+}
+
+func cliGetAt(ctx context.Context, binPath, path string, out any) error {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "gh", "api", "--include", "--method", "GET", "--hostname", "github.com", path)
-	cmd.Env = append(os.Environ(), "GH_PROMPT_DISABLED=1", "GH_NO_UPDATE_NOTIFIER=1", "GH_DEBUG=", "NO_COLOR=1")
+	cmd := exec.CommandContext(ctx, binPath, "api", "--include", "--method", "GET", "--hostname", "github.com", path)
+	cmd.Env = cliCommandEnv()
 	cmd.WaitDelay = time.Second
 	stdout, stderr := githubCLIBuffer{limit: 4 << 20}, githubCLIBuffer{limit: 4096}
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr

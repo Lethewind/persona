@@ -1,4 +1,7 @@
 """Release PR and protected publication workflow boundaries."""
+import base64
+import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -17,6 +20,7 @@ PR = ROOT / ".github/workflows/release-pr.yml"
 IOS_RELEASE = ROOT / ".github/workflows/ios-release.yml"
 PUBLISH = ROOT / ".github/workflows/release-publish.yml"
 SCHEDULE = ROOT / ".github/workflows/release-schedule.yml"
+CLI_WEB_RELEASE = ROOT / ".github/workflows/cli-web-release.yml"
 
 
 class ReleaseWorkflowTests(unittest.TestCase):
@@ -33,7 +37,9 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertIn("github.event.pull_request.head.repo.full_name == github.repository", text)
         self.assertIn("github.event.pull_request.user.login == 'chyroc'", text)
         self.assertIn("github.event.pull_request.merge_commit_sha", text)
-        self.assertEqual(self.pr["permissions"], {"actions": "read", "contents": "read", "checks": "write"})
+        self.assertEqual(self.pr["permissions"], {"actions": "read", "contents": "read"})
+        for job in ("plan", "verify"):
+            self.assertEqual(self.pr["jobs"][job]["permissions"]["checks"], "write")
 
     def test_all_platforms_feed_the_one_verified_plan(self):
         jobs = self.pr["jobs"]
@@ -241,7 +247,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertIn("mergeCommit", text)
         self.assertIn("github.actor == 'chyroc'", text)
         self.assertIn("github.triggering_actor == 'chyroc'", text)
-        self.assertIn("verify-merged-pr", text)
+        self.assertIn("authorize --pr-json", text)
         self.assertIn("github.event.workflow_run.head_branch == 'main'", text)
         self.assertEqual(self.publish["jobs"]["authorize"]["environment"], "persona-release")
         self.assertEqual(self.publish["jobs"]["cli-web"]["environment"], "persona-release")
@@ -254,8 +260,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
 
     def test_immutable_tag_and_download_verification_precede_beta_pointer(self):
         text = PUBLISH.read_text()
-        self.assertIn("refs/tags/$TAG^{}", text)
-        self.assertIn("refusing to move or replace it", text)
+        self.assertIn("tag --plan release/plan.json", text)
         self.assertIn("Independently download every uploaded artifact", text)
         self.assertLess(text.index("independent_download_verified"), text.index("beta_channel_release.py"))
         self.assertIn("check_windows_artifacts", text)
@@ -352,11 +357,11 @@ class ReleaseWorkflowTests(unittest.TestCase):
         text = SCHEDULE.read_text()
         schedule = yaml.load(text, Loader=yaml.BaseLoader)
         lines = schedule["jobs"]["plan"]["steps"][1]["run"].splitlines()
-        first = next(index for index, line in enumerate(lines) if "version_command=(python3" in line)
-        end = next(index for index in range(first, len(lines)) if lines[index].strip() == 'version="$("${version_command[@]}")"')
+        first = next(index for index, line in enumerate(lines) if "planner=(python3" in line)
+        end = next(index for index in range(first, len(lines)) if lines[index].startswith("selection="))
         fragment = "\n".join(lines[first:end + 1])
-        prefix = ["scripts/operations/release_pr.py", "--repository", "nwverse/persona", "--channel", "beta",
-                  "schedule-version", "--stable-tag", "v0.9.1", "--commit", "c" * 40, "--previous-commit",
+        prefix = ["./release-ops/release_pr.py", "--repository", "nwverse/persona", "--channel", "beta",
+                  "schedule-version", "--bridge", "auto", "--stable-tag", "v0.9.1", "--commit", "c" * 40, "--previous-commit",
                   "d" * 40, "--subjects", "release-subjects.txt", "--reserved"]
         for name, refs, expected in (("multiple", "0.9.1-beta.9\n0.9.1-beta.10\n", ["0.9.1-beta.9", "0.9.1-beta.10"]),
                                      ("unterminated", "0.9.1-beta.9\n0.9.1-beta.10", ["0.9.1-beta.9", "0.9.1-beta.10"]),
@@ -371,7 +376,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
                 argv_log = fixture / "python-argv.txt"
                 env = {"PATH": str(fixture) + os.pathsep + os.environ["PATH"], "PYTHON_ARGV_LOG": str(argv_log),
                        "REPOSITORY": "nwverse/persona", "CHANNEL": "beta", "stable": "v0.9.1",
-                       "commit": "c" * 40, "previous": "d" * 40}
+                       "commit": "c" * 40, "previous": "d" * 40, "REQUESTED_BRIDGE": "auto", "RUNNER_TEMP": "."}
                 result = subprocess.run([host_bash.bash(), "-c", "set -euo pipefail\n" + fragment], cwd=fixture, env=env,
                                         capture_output=True, text=True, timeout=20)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -379,6 +384,51 @@ class ReleaseWorkflowTests(unittest.TestCase):
         reserved_command = next(line for line in lines if "--reserved" in line)
         self.assertNotRegex(reserved_command, r"--reserved\s+\$\(",
                             "reserved versions must not use an unquoted command substitution (SC2046)")
+
+    def test_schedule_uses_selected_policy_and_retries_on_the_same_beta_base(self):
+        schedule = yaml.load(SCHEDULE.read_text(), Loader=yaml.BaseLoader)
+        select, create = schedule["jobs"]["plan"]["steps"][1:3]
+        self.assertEqual(schedule["on"]["workflow_dispatch"]["inputs"]["bridge"]["default"], "auto")
+        self.assertEqual(select["env"]["REQUESTED_BRIDGE"], "${{ inputs.bridge || 'auto' }}")
+        self.assertEqual(create["env"]["BRIDGE"], "${{ steps.select.outputs.bridge }}")
+        script = select["run"]
+        start = script.index("planner=(python3")
+        self.assertLess(script.index('git switch --detach "$green_commit"'), start)
+        fragment = script[start:script.index('gh api "repos/$REPOSITORY/pulls', start)]
+        fragment += script[script.rindex("{\n  printf 'version="):]
+        for channel, requested, floor, expected, role in (
+            ("beta", "auto", 2, "0.21.0-beta.7", "required"),
+            ("beta", "auto", 0, "0.20.0-beta.7", "none"),
+            ("beta", "none", 2, "0.20.0-beta.7", "none"),
+            ("beta", "required", 0, "0.21.0-beta.7", "required"),
+            ("release", "auto", 2, "0.21.0", "required"),
+            ("release", "self", 0, "0.21.0", "self"),
+        ):
+            with self.subTest(channel=channel, requested=requested, floor=floor), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                planner = root / "release-ops/release_pr.py"
+                planner.parent.mkdir()
+                planner.write_bytes((ROOT / "scripts/operations/release_pr.py").read_bytes())
+                policy = root / "server/internal/upgrade/testdata/release-policy.json"
+                policy.parent.mkdir(parents=True)
+                track = {"read": [1, 2], "write": [1, 2], "from": 0}
+                policy.write_text(json.dumps(dict(min_client_protocol=floor, min_app_build=0, hub=track,
+                                                  manager=track, recommended_bridge="v0.20.0")))
+                (root / "release-subjects.txt").write_text("feat: change\n")
+                (root / "release-reserved.txt").write_text("0.20.0-beta.5-r1\n")
+                git = root / "git"
+                git.write_text("#!/bin/sh\nprintf '%s\\trefs/tags/v0.20.0-beta.4\\n' " + "a"*40 + "\n")
+                git.chmod(0o755)
+                out = root / "outputs"
+                env = dict(os.environ, PATH=directory + os.pathsep + os.environ["PATH"], RUNNER_TEMP=directory,
+                           GITHUB_OUTPUT=str(out), CHANNEL=channel, REQUESTED_BRIDGE=requested, REPOSITORY="nwverse/persona",
+                           stable="v0.20.0", previous="d"*40, commit="c"*40, ci_run_id="121")
+                # GitHub reports the first choice taken even though the tag listing has not caught up.
+                result = subprocess.run([host_bash.bash(), "-c", "set -euo pipefail\ngh() { return 0; }\n" + fragment],
+                                        cwd=root, env=env, text=True, capture_output=True, timeout=20)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                outputs = dict(line.split("=", 1) for line in out.read_text().splitlines())
+                self.assertEqual((outputs["version"], outputs["bridge"]), (expected, role))
 
     def test_verified_pr_merges_then_main_is_reverified_before_publication(self):
         text = PR.read_text()
@@ -394,27 +444,49 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertIn('merged_by != "chyroc"', (ROOT / 'scripts/operations/release_pr.py').read_text())
         self.assertIn("github.event.workflow_run.conclusion == 'success'", PUBLISH.read_text())
         self.assertIn("github.event.workflow_run.head_branch == 'main'", PUBLISH.read_text())
-        self.assertIn("verify-merged-pr", PUBLISH.read_text())
+        self.assertIn("authorize --pr-json", PUBLISH.read_text())
         self.assertIn("Create the immutable tag only after the merged source passed every platform check", PUBLISH.read_text())
         tag = next(step for step in self.publish["jobs"]["authorize"]["steps"]
                    if step.get("name") == "Create the immutable tag only after the merged source passed every platform check")
         self.assertEqual(tag["env"]["GH_TOKEN"], "${{ secrets.RELEASE_PR_TOKEN }}")
         self.assertIn("missing RELEASE_PR_TOKEN", tag["run"])
-        marker = next(step for step in self.publish["jobs"]["authorize"]["steps"]
-                      if step.get("name") == "Mark the Release as owned by this verified release PR")
-        self.assertEqual(marker["env"]["GH_TOKEN"], "${{ secrets.RELEASE_PR_TOKEN }}")
+        self.assertIn('mkdir -p release', merge["steps"][1]["run"])
+        self.assertIn('release_merge_gate.py "$PR_NUMBER" "$HEAD" "$title" "$MERGE_COMMIT" "$GITHUB_RUN_ID"',
+                      merge["steps"][1]["run"])
+
+    def test_verified_upload_precedes_success_and_cross_run_downloads_have_a_checked_source(self):
+        steps = self.pr["jobs"]["verify"]["steps"]
+        upload = next(step for step in steps if step.get("id") == "upload")
+        self.assertIn("outputs.merge_commit", upload["with"]["name"])
+        success = next(step for step in steps if "--conclusion success" in step.get("run", ""))
+        self.assertLess(steps.index(upload), steps.index(success))
+        self.assertEqual(success["if"], "success()")
+        self.assertIn("steps.upload.outputs.artifact-id", success["env"]["ARTIFACT_ID"])
+        self.assertNotIn("actions", self.publish["jobs"]["source"]["permissions"])
+        for job in ("authorize", "darwin-sign", "cli-web"):
+            item = self.publish["jobs"][job]
+            self.assertEqual(item["permissions"]["actions"], "read")
+            downloads = [step["with"] for step in item["steps"] if step.get("uses") == "actions/download-artifact@v4"]
+            verified = [d for d in downloads if d["name"].startswith("release-pr-verified-")]
+            self.assertEqual(len(verified), 1)
+            self.assertIn("outputs.merge_commit", verified[0]["name"])
+            self.assertIn("outputs.run_id", verified[0]["run-id"])
+            self.assertEqual(verified[0]["github-token"], "${{ github.token }}")
+            for d in downloads:
+                if d["name"].startswith("release-pr-signed-"):
+                    self.assertNotIn("run-id", d)
 
     def test_review_regressions_checkout_sources_and_upload_order(self):
         pr = PR.read_text()
         publish = PUBLISH.read_text()
         self.assertIn('ref: ${{ needs.plan.outputs.commit }}\n          fetch-depth: 0', pr)
-        self.assertIn('ref: ${{ github.event.workflow_run.head_sha || github.sha }}', publish)
-        self.assertLess(publish.index('actions/checkout@v4'), publish.index('verify-merged-pr'))
+        self.assertIn('ref: ${{ github.sha }}', publish)
+        self.assertLess(publish.index('actions/checkout@v4'), publish.index('authorize --pr-json'))
         self.assertLess(pr.index('actions/checkout@v4', pr.index('name: All available release-PR checks passed')), pr.index('verify-artifacts --plan', pr.index('name: All available release-PR checks passed')))
         self.assertIn('GITHUB_WORKSPACE', pr)
         self.assertIn('ci_release_config.py public', pr)
         self.assertIn('releases/latest/download', (ROOT / 'scripts/operations/ci_release_config.py').read_text())
-        self.assertIn('targetCommitish', publish)
+        self.assertNotIn('targetCommitish', publish)
         self.assertLess(publish.index('for name in VERSION SHA256SUMS android.json latest.json'), publish.index('Independently download every uploaded artifact'))
         self.assertLess(publish.index('latest.json|SHA256SUMS|VERSION|android.json|appcast.xml|appcast-beta.xml'), publish.index('for name in appcast.xml appcast-beta.xml'))
         self.assertLess(publish.index('for name in appcast.xml appcast-beta.xml'), publish.index('Independently download every uploaded artifact'))
@@ -425,7 +497,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
 
     def test_old_darwin_job_cannot_overwrite_release_pr_artifacts(self):
         text = (ROOT / '.github/workflows/release.yml').read_text()
-        self.assertIn('release-pr: [0-9]+', text)
+        self.assertIn('release_body(read_body', text)
         self.assertIn("steps.owner.outputs.release_pr == 'false'", text)
         self.assertIn('release-publish owns its exact artifacts', text)
         self.assertIn('for name in VERSION SHA256SUMS android.json latest.json', PUBLISH.read_text())
@@ -610,8 +682,8 @@ class ReleaseWorkflowTests(unittest.TestCase):
 
         publish_text = PUBLISH.read_text()
         self.assertEqual(self.publish["jobs"]["authorize"]["outputs"]["merge_commit"], "${{ steps.source.outputs.merge_commit }}")
-        self.assertIn("resolve-target --dir .github/release-prs", publish_text)
-        self.assertIn('verify-merged-pr --pr-json release/merged-pr.json --commit "$MERGE_COMMIT"', publish_text)
+        self.assertIn("authorize --pr-json", publish_text)
+        self.assertNotIn('os.environ["TITLE"]', publish_text)
         self.assertIn('git merge-base --is-ancestor "$MERGE_COMMIT" FETCH_HEAD', publish_text)
         self.assertIn('git merge-base --is-ancestor "$COMMIT" "$MERGE_COMMIT"', publish_text)
         self.assertIn('verify-artifacts --plan release/plan.json --commit "$COMMIT" --merge-commit "$MERGE_COMMIT"', publish_text)
@@ -715,6 +787,217 @@ class ReleaseWorkflowTests(unittest.TestCase):
             )
             self.assertEqual(probe.returncode, 0, probe.stdout + probe.stderr)
 
+    def test_post_merge_steps_use_real_receipt_and_exact_download_bytes(self):
+        """Run the actual shell and Python with GitHub responses recorded by endpoint."""
+        steps = self.publish["jobs"]["authorize"]["steps"]
+        authorize = next(s for s in steps if s.get("id") == "source")["run"]
+        verify = next(s for s in steps if s.get("name", "").startswith("Verify plan identity"))["run"]
+        report = next(s for s in self.pr["jobs"]["verify"]["steps"]
+                      if "--conclusion success" in s.get("run", ""))["run"]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "scripts").symlink_to(ROOT / "scripts", target_is_directory=True)
+            gh = root / "gh"
+            gh.write_text("""#!/usr/bin/env python3
+import json,sys
+from pathlib import Path
+if '--input' in sys.argv:
+    Path('check.json').write_text(sys.stdin.read())
+else:
+    endpoint='pr' if sys.argv[1]=='pr' else sys.argv[2]
+    print(json.dumps(json.loads(Path('api.json').read_text())[endpoint]))
+""")
+            gh.chmod(0o755)
+            head, merge, target = (c * 40 for c in "abc")
+            repo = "example/project"
+            output = root / "output"
+            digest = "sha256:" + hashlib.sha256(b"verified artifact archive").hexdigest()
+            env = dict(os.environ, PATH=tmp + os.pathsep + os.environ["PATH"], GH_TOKEN="fixture",
+                       GITHUB_ACTOR="chyroc", GITHUB_RUN_ID="91", REPOSITORY=repo, PR_NUMBER="17",
+                       GITHUB_OUTPUT=str(output), CHECK_RUN_ID="19", ARTIFACT_ID="73", DIGEST=digest)
+            env.pop("TITLE", None)
+            def execute(script, **values):
+                return subprocess.run([host_bash.bash(), "-euo", "pipefail", "-c", script], cwd=root, text=True,
+                                      capture_output=True, env=dict(env, **values), timeout=15)
+
+            directory = root / "release"
+            (directory / "downloads").mkdir(parents=True)
+            manifest = directory / "downloads/latest.json"
+            manifest.write_bytes(b"verified bytes")
+            descriptor = dict(version="1.0.0", commit=target, channel="release", bridge="self")
+            stores = dict(iphone_watch=dict(build="202612150810", processing="VALID", groups=["Internal", "Friends"],
+                                            external="IN_BETA_TESTING"))
+            (directory / "store-verified.json").write_text(json.dumps(stores))
+            (directory / "previous-policy.json").write_bytes(b"prior")
+            plan = dict(descriptor, schema=1, pr=17, repository=repo, tag="v1.0.0", build=202612150810, stores=stores,
+                        source_commit=head, merge_commit=merge, policy_sha256=hashlib.sha256(b"candidate").hexdigest(),
+                        previous_stable=dict(policy="previous-policy.json", sha256=hashlib.sha256(b"prior").hexdigest()),
+                        artifacts=[dict(name="latest.json", path="release/downloads/latest.json",
+                                        sha256=hashlib.sha256(manifest.read_bytes()).hexdigest())])
+            plan_file = directory / "plan.json"
+            plan_file.write_text(json.dumps(plan, indent=2) + "\n")
+            report = report.replace("${{ github.repository }}", repo)
+            for invalid in ("", "sha256:" + digest, digest.replace("sha256:", "sha512:"),
+                            digest.replace("sha256:", "SHA256:"), "sha256:" + "F" * 64,
+                            digest[:-1], digest + "0", digest + "\n"):
+                with self.subTest(digest=invalid):
+                    self.assertNotEqual(execute(report, DIGEST=invalid).returncode, 0)
+                    self.assertFalse((root / "check.json").exists())
+            self.assertNotEqual(execute(report, ARTIFACT_ID="").returncode, 0)
+            self.assertFalse((root / "check.json").exists())
+            result = execute(report)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            check = json.loads((root / "check.json").read_text())
+            self.assertEqual(json.loads(check["output"]["summary"])["digest"], digest)
+            check.update(name="All available release-PR checks passed", head_sha=merge, app={"slug": "github-actions"},
+                         external_id=f"release-pr/17/{merge}")
+            actor = dict(login="chyroc")
+            run = dict(id=91, event="push", head_sha=merge, head_branch="main", repository=dict(full_name=repo),
+                       head_repository=dict(full_name=repo), status="completed", conclusion="success",
+                       path=".github/workflows/release-pr.yml", actor=actor, triggering_actor=actor)
+            artifact = dict(id=73, name=f"release-pr-verified-17-{merge}", expired=False,
+                            workflow_run=dict(id=91), digest=digest)
+            api = {
+                "pr": dict(number=17, headRefOid=head, mergeCommit=dict(oid=merge), author=actor, mergedBy=actor,
+                           baseRefName="main", state="MERGED", isDraft=False, headRepository=dict(nameWithOwner=repo),
+                           title="release: v1.0.0"),
+                f"repos/{repo}/commits/{merge}/check-runs?per_page=100": dict(check_runs=[check]),
+                f"repos/{repo}/actions/artifacts?name={artifact['name']}&per_page=100": dict(artifacts=[artifact]),
+                f"repos/{repo}/actions/runs/91": run,
+                f"repos/{repo}/contents/.github/release-prs/1.0.0.json?ref={merge}":
+                    dict(content=base64.b64encode(json.dumps(descriptor).encode()).decode()),
+                f"repos/{repo}/contents/server/internal/upgrade/testdata/release-policy.json?ref={target}":
+                    dict(content=base64.b64encode(b"candidate").decode()),
+            }
+            (root / "api.json").write_text(json.dumps(api))
+            self.assertNotEqual(execute(authorize, RUN_ID="92").returncode, 0)
+            for source in ("0", "91"):
+                output.write_text("")
+                result = execute(authorize, RUN_ID=source)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                data = dict(line.split("=", 1) for line in output.read_text().splitlines())
+                self.assertEqual((data["run_id"], data["merge_commit"], data["commit"]), ("91", merge, target))
+                values = dict(PLAN_SHA=data["plan_sha256"], COMMIT=target, MERGE_COMMIT=merge, CHANNEL="release")
+                result = execute(verify, **values)
+                self.assertEqual(result.returncode, 0, result.stderr)
+            for path in (plan_file, manifest, directory / "previous-policy.json"):
+                original = path.read_bytes()
+                path.write_bytes(original + b" ")
+                self.assertNotEqual(execute(verify, **values).returncode, 0, path.name)
+                path.write_bytes(original)
+
+    def test_only_verified_stable_publication_can_advance_docker_latest(self):
+        self.assertIn("'stable'", self.publish["concurrency"]["group"])
+        steps = self.publish["jobs"]["cli-web"]["steps"]
+        promotion = next(s for s in steps if 'imagetools create' in s.get("run", ""))
+        self.assertEqual(promotion["if"], "needs.authorize.outputs.channel == 'release'")
+        self.assertLess(promotion["run"].index("stable_release.py"), promotion["run"].index("imagetools create"))
+        self.assertLess(next(i for i, s in enumerate(steps) if "finalize-body" in s.get("run", "")),
+                        steps.index(promotion))
+
+    def test_publish_requires_a_plan_for_releases_but_accepts_site_builds(self):
+        source = (ROOT / "scripts/release/publish.sh").read_text()
+        script = source[source.index("# The build number orders releases"):source.index('COMMIT="$(git rev-parse HEAD)"')]
+        script = 'git() { echo v1.2.3; }\n' + script + '\necho "$VERSION"'
+
+        def run(**env):
+            return subprocess.run([host_bash.bash(), "-eu", "-c", script], text=True, capture_output=True,
+                                  env=dict(PERSONA_RELEASE_BUILD="202612151001", **env))
+
+        for env in (dict(VERSION="v1.2.3"), dict(VERSION="v1.2.3-beta.2"),
+                    dict(VERSION="v1.2.3-beta.2", NO_DEPLOY="1"),
+                    dict(VERSION="1.2.3"), dict(VERSION="1.2.3-beta.2"),
+                    # The independent cli-web dispatch passes a bare semver with NO_DEPLOY=1: it must still
+                    # supply the verified plan rather than riding the old deploy exemption (#32401).
+                    dict(VERSION="1.2.3", NO_DEPLOY="1"),
+                    dict(VERSION="1.2.3-beta.2", NO_DEPLOY="1"),
+                    dict(PERSONA_RELEASE_TAG="v1.2.3", NO_DEPLOY="1"),
+                    dict(PERSONA_RELEASE_VERSION="1.2.3", NO_DEPLOY="1")):
+            with self.subTest(env=env):
+                result = run(**env)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("PERSONA_RELEASE_PLAN", result.stderr)
+                self.assertEqual(run(**env, PERSONA_RELEASE_PLAN="plan.json").returncode, 0)
+
+        for env, version in (({}, "v1.2.3-202612151001"),
+                             (dict(VERSION="v1.2.3-4-gabcdef0-123"), "v1.2.3-4-gabcdef0-123"),
+                             # Build-suffixed local/site versions stay plan-free even with NO_DEPLOY=1.
+                             (dict(VERSION="v1.2.3-202612151001", NO_DEPLOY="1"), "v1.2.3-202612151001"),
+                             (dict(VERSION="v1.2.3-4-gabcdef0-123", NO_DEPLOY="1"), "v1.2.3-4-gabcdef0-123")):
+            with self.subTest(env=env):
+                result = run(**env)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.strip(), version)
+
+    def test_cli_web_release_dispatches_a_plan_and_passes_it_to_publish(self):
+        workflow = yaml.load(CLI_WEB_RELEASE.read_text(), Loader=yaml.BaseLoader)
+        inputs = workflow["on"]["workflow_dispatch"]["inputs"]
+        # The existing source_ref/version inputs stay compatible; bridge is an optional constrained choice.
+        self.assertEqual(inputs["source_ref"]["required"], "true")
+        self.assertEqual(inputs["version"]["required"], "true")
+        bridge = inputs["bridge"]
+        self.assertEqual(bridge["type"], "choice")
+        self.assertEqual(bridge["options"], ["auto", "none", "self", "required"])
+        self.assertEqual(bridge["default"], "auto")
+        steps = workflow["jobs"]["cli-web-build"]["steps"]
+        build = next(i for i, step in enumerate(steps)
+                     if step.get("name") == "Resolve the 12-digit UTC build number")
+        plan_step = steps[build + 1]
+        self.assertIn("dispatch-plan", plan_step["run"])
+        self.assertIn("--version \"${{ inputs.version }}\"", plan_step["run"])
+        self.assertIn("--commit \"$(git rev-parse HEAD)\"", plan_step["run"])
+        self.assertIn("--build \"${{ steps.build.outputs.build }}\"", plan_step["run"])
+        self.assertIn("--root \"$GITHUB_WORKSPACE\"", plan_step["run"])
+        self.assertIn("--bridge \"${{ inputs.bridge }}\"", plan_step["run"])
+        self.assertIn("--out \"$RUNNER_TEMP/plan.json\"", plan_step["run"])
+        self.assertEqual(plan_step["env"]["GH_TOKEN"], "${{ secrets.GITHUB_TOKEN }}")
+        publish = next(step for step in steps if step.get("run") == "scripts/release/publish.sh")
+        self.assertEqual(publish["env"]["VERSION"], "${{ inputs.version }}")
+        self.assertEqual(publish["env"]["NO_DEPLOY"], "1")
+        self.assertEqual(publish["env"]["PERSONA_RELEASE_PLAN"], "${{ runner.temp }}/plan.json")
+        # The old exemption wording is gone.
+        text = (ROOT / ".github/workflows/cli-web-release.yml").read_text()
+        self.assertNotIn("passes no --plan", text)
+
+    def test_full_core_darwin_and_served_retry_pass_one_plan_and_raw_changelog(self):
+        """Execute the manifest commands with a recording personad on the runner's PATH."""
+        publish = (ROOT / "scripts/release/publish.sh").read_text()
+        core = (ROOT / "scripts/release/core_edition.sh").read_text()
+        tag = yaml.load((ROOT / ".github/workflows/release.yml").read_text(), Loader=yaml.BaseLoader)
+        for name, source, count in (
+            ("full", publish, 3), ("core", core, 2),
+            ("darwin", next(step["run"] for step in self.publish["jobs"]["darwin-sign"]["steps"]
+                            if "release manifest" in step.get("run", "")), 2),
+            ("tag", next(step["run"] for step in tag["jobs"]["darwin-cli-sign"]["steps"]
+                         if "release manifest" in step.get("run", "")), 2),
+        ):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                plan = root / "release/plan.json"
+                plan.parent.mkdir()
+                plan.write_text(json.dumps({"bridge": "self", "changelog": "Updates\n\nSecond paragraph"}))
+                host = root / "personad"
+                host.write_text("#!/usr/bin/env python3\nimport sys,json\nprint(json.dumps(sys.argv[1:]))\n")
+                host.chmod(0o755)
+                env = dict(os.environ, PERSONA_RELEASE_PLAN=str(plan), RUNNER_TEMP=str(plan.parent), host=str(host),
+                           host_bin=str(host), OUT=tmp, out=tmp, VERSION="1.0.0", version="1.0.0",
+                           BUILD="202612151001", build="202612151001", COMMIT="c"*40, commit="c"*40,
+                           CHANNEL="release", RELEASE_CHANNEL="release", channel="release")
+                lines = [line for line in source.splitlines()
+                         if line.strip().startswith(('notes="$(', '"$host" release ', '"$host_bin" release '))
+                         and "check-next" not in line]
+                result = subprocess.run([host_bash.bash(), "-eu", "-c", "\n".join(lines)], cwd=root, env=env,
+                                        text=True, capture_output=True, timeout=10)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                commands = [json.loads(line) for line in result.stdout.splitlines()]
+                self.assertEqual(len(commands), count)
+                for args in commands:
+                    self.assertEqual((root / args[args.index("--plan")+1]).resolve(), plan)
+                    if args[1] == "manifest":
+                        self.assertEqual(args[args.index("--notes")+1], "Updates\n\nSecond paragraph")
+                    else:
+                        self.assertEqual(args[1], "verify")
+
     def test_ios_evidence_captures_upload_table_and_authoritative_checkout(self):
         # The closure must not depend on re-downloading a full job log after
         # the run: the upload output is teed into the evidence artifact and
@@ -742,7 +1025,8 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertIn("release-evidence/asc-upload.log", paths)
 
     def test_workflows_lint(self):
-        result = subprocess.run(["actionlint", str(PR), str(IOS_RELEASE), str(PUBLISH), str(SCHEDULE)], capture_output=True, text=True)
+        result = subprocess.run(["actionlint", str(PR), str(IOS_RELEASE), str(PUBLISH), str(SCHEDULE),
+                                 str(CLI_WEB_RELEASE)], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 

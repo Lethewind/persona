@@ -1,0 +1,63 @@
+{
+  "name": "Persona",
+  "description": "Drafts tone cards from your own history. \"To me\" holds how Persona should talk to you (from your corrections, complaints, praise and explicit requests to it). \"My voice\" is two cards: casual, for direct chats and small groups you talk in often, and formal, for big groups and outside, each learned only from the lines you typed in that kind of setting (an unknown setting counts as formal; AI-written, pasted and voice-transcribed lines are left out). Every rule carries 1–2 quotes with the date and source, and only style is taken: never facts, names, projects or numbers. At most 3 questions about conflicts or gaps over all cards. Each card gets 5 trial replies written in a clean context; both \"My voice\" cards answer the same prompts, with an optional blind test per setting (which lines did you write?). Saving, changing bindings and rolling back take effect only after you tap Allow on your phone's confirmation card; afterwards you get weekly proposals for what is new, never silent edits. Without history it drafts from an interview. A read-only page shows the current cards, bindings and versions.",
+  "tags": [
+    "Persona",
+    "Tone",
+    "Style",
+    "Assistant"
+  ],
+  "configuration": {
+    "months": {
+      "title": "Months of history to read the first time",
+      "description": "Persona chats may be kept for less; what is gone cannot be read."
+    },
+    "read_chats": {
+      "title": "Read what I sent to others (to draft the two \"My voice\" cards)",
+      "description": "Reads the lines you typed yourself in the knowledge base's chat archive and splits them between the casual and the formal card by setting; lines Persona sent for you are always skipped. Off drafts only \"To me\"."
+    },
+    "max_chats": {
+      "title": "Most chats to read",
+      "description": "The highest-ranked chats within the window (importance then relevance; recent activity only breaks ties); non direct/group entries are skipped. More chats is slower and uses more of the model allowance."
+    },
+    "max_batches": {
+      "title": "Most batches the first time (40 messages each)",
+      "description": "Model calls have no cap of their own, so this one bounds them. Each weekly pass uses at most a third of it."
+    },
+    "cheap_models": {
+      "title": "Models for sorting (optional)",
+      "description": "Cheap models that label messages one by one, tried in order; empty uses this extension's model in Model configuration."
+    },
+    "strong_models": {
+      "title": "Models for drafting and previews (optional)",
+      "description": "Models that write rules, examples and previews, tried in order; empty uses this extension's model in Model configuration."
+    },
+    "internal_sources": {
+      "title": "Internal sources",
+      "description": "Sources whose chats are all with colleagues inside your organisation, such as lark, wechat or mail. Only their direct chats and small groups can count as familiar settings and teach \"My voice · casual\"; chats from other sources, not known to be internal, count as formal."
+    }
+  },
+  "ui": {
+    "cards": "Persona"
+  },
+  "schedules": {
+    "weekly": "Weekly: read new evidence and propose card changes"
+  },
+  "mcp_tools": {
+    "personacards_get": {
+      "description": "Read the persona: the saved tone cards (each card's version, rules and examples), the bindings (each with its JSON), saves waiting for the owner's confirmation, the drafts (\"To me\", \"My voice · casual\", \"My voice · formal\": each rule's quotes with date, source and setting, the watching list and the questions), weekly proposals waiting and recent versions. revision reads an earlier revision; templates lists the three starter templates."
+    },
+    "personacards_scan": {
+      "description": "Draft three cards from the owner's history: \"To me\" reads the corrections, complaints, praise and explicit style requests the owner made to Persona; \"My voice · casual\" and \"My voice · formal\" read the messages the owner typed to others, split by the setting the hub resolves (casual: direct chats and small groups the owner talks in often; formal: big groups and outside; unknown counts as formal), with quotes only from the matching setting. AI-written, pasted and voice-transcribed lines are left out; only style is taken, never facts, names, projects or numbers; statements are counted by day. It runs in the background and finishes within minutes: start begins (or keeps waiting for a running scan), status waits for the result, which reads like personacards_get's drafts. Read-only; changes no setting."
+    },
+    "personacards_preview": {
+      "description": "Trial replies: a card (the draft, the saved card, or rules/examples given as a change) answers 5 prompts, each written on its own in a clean context with no chat history. \"To me\" gets 5 owner-facing prompts (a briefing paragraph, bad news, an action to confirm, small talk, a question in English); \"My voice\" gets 5 outward ones (a reply to a colleague, a progress update in a group, declining a request, a technical update in English, an /agent reply), and with card as_owner the casual and formal cards each answer the same prompts. compare adds the replies without a card side by side. blind starts one \"which did you write?\" test per setting, mixing the owner's held-out real lines from that setting with lines its card writes; blind_check sends the owner's picks and gives the answer."
+    },
+    "personacards_save": {
+      "description": "Save cards and bindings: this only asks. A confirmation card appears on the owner's phone and nothing changes until they tap Allow (declined or unanswered, nothing changes; it expires after 24 hours). drafts saves drafts (to_owner, as_owner for both outward cards, as_owner_casual, as_owner_formal); cards changes saved cards (an id with new rules, examples or name); bindings replaces all bindings (omitted keeps them; on the first save it defaults to: To me → the owner, My voice · casual → familiar settings, My voice · formal → big groups and outside, Agents → no card, in one confirmation); retire retires cards; rollback_to goes back to an earlier revision (on its own). reason is one sentence the owner reads."
+    },
+    "personacards_proposals": {
+      "description": "Weekly proposals: rules the new evidence supports that the card does not have yet (each \"My voice\" card looks only at new lines from its own setting). list shows the waiting ones (each with quotes, dates and sources); accept takes some (scope can narrow one to a place) and asks to save, effective after the owner confirms on the phone; decline drops them and they are not proposed again for 30 days (unless the owner explicitly asks again); refresh reads new history now. Never edits a card silently."
+    }
+  }
+}

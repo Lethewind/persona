@@ -40,15 +40,7 @@ func (n *Node) withResumeHost(ctx context.Context, id string) context.Context {
 	if h, _, known := n.runtimes.belongs(id); h != nil || known {
 		return ctx // Runtime ownership wins over a terminal pane remembered before a takeover.
 	}
-	st, _ := n.state.get(id)
-	pane := st.Pane
-	if pane == "" {
-		n.mu.Lock()
-		pane = n.lastPanes[id]
-		n.mu.Unlock()
-	}
-	if pane != "" {
-		kind := host.ParsePane(pane).Kind
+	if kind := n.recordedTerminalHost(id); kind != "" {
 		if n.hostEnabled(kind) || (proto.IsEngineHost(kind) && engineDrivers.checkAvailable(kind) != nil) {
 			return withStartHost(ctx, kind)
 		}
@@ -119,4 +111,23 @@ func hostCapFor[C any](n *Node, kind string) (C, error) {
 		return none, unsupported(h)
 	}
 	return c, nil
+}
+
+// recordedTerminalHost keeps Resume on the original host after a verified
+// reclaim. A newer pane always wins.
+func (n *Node) recordedTerminalHost(id string) string {
+	st, _ := n.state.get(id)
+	pane := st.Pane
+	if pane == "" {
+		n.mu.Lock()
+		pane = n.lastPanes[id]
+		n.mu.Unlock()
+	}
+	if pane != "" {
+		return host.ParsePane(pane).Kind
+	}
+	if st.ReclaimedHerdr {
+		return host.Herdr
+	}
+	return ""
 }

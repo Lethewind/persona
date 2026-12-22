@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -52,6 +53,18 @@ func DataDir(home string) string {
 		return root
 	}
 	return defaultDataDir(home)
+}
+
+// StateDirOn returns name under a machine's reported data directory, or its default ~/.persona.
+// An empty home means the machine has not reported a usable layout yet.
+func StateDirOn(home, dataDir, name string) string {
+	if home == "" {
+		return ""
+	}
+	if dataDir != "" {
+		return path.Join(dataDir, name)
+	}
+	return path.Join(home, ".persona", name)
 }
 
 // MacServiceDataDir resolves PERSONA_HOME for --mac-service using the precedence:

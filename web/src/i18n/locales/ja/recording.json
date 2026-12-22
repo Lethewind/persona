@@ -530,5 +530,6 @@
   "meetings_passcode_unreadable": "保存されたパスコードを読めません。パスコードを付けてもう一度予約してください。",
   "meetings_bookings_failed": "予約を読み込めませんでした。読み込めるまで取り消しはできません。",
   "meetings_booking_changed": "この予約は変わりました。もう一度確認してから取り消してください。",
-  "meetings_cancel_late": "会議はすでに始まっていたため、取り消せませんでした。Persona は参加中です。"
+  "meetings_cancel_late": "会議はすでに始まっていたため、取り消せませんでした。Persona は参加中です。",
+  "meetings_extension_sections": "拡張機能からの会議"
 }

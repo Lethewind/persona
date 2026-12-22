@@ -187,3 +187,32 @@ func TestRenewWriterLeaseHoldEndsForAStopThatHangs(t *testing.T) {
 		t.Fatalf("the stuck manager's write after its lease lapsed: %v, want %v", err, db.ErrWriterLeaseLost)
 	}
 }
+
+// ReleaseWriterLease marks the lease released in Postgres without clearing the pool's bound lease, so any stray write
+// that runs between ReleaseWriterLease and database.Close fails closed with db.ErrWriterLeaseLost instead of clobbering
+// the successor manager.
+func TestReleaseWriterLeaseKeepsBoundLeaseFailClosedUntilClose(t *testing.T) {
+	stopping, next := twoManagerStores(t)
+	l1, err := takeLease(t.Context(), stopping, "stopping")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ReleaseWriterLease(stopping, l1, time.Second, t.Logf)
+	l2, err := takeLease(t.Context(), next, "next")
+	if err != nil || l2.Epoch != l1.Epoch+1 {
+		t.Fatalf("successor acquire after release: lease=%+v err=%v", l2, err)
+	}
+	if err := next.PutSetting(t.Context(), "assistant.release_fence_probe", "successor"); err != nil {
+		t.Fatalf("successor PutSetting: %v", err)
+	}
+	if err := stopping.PutSetting(t.Context(), "assistant.release_fence_probe", "stale"); !errors.Is(err, db.ErrWriterLeaseLost) {
+		t.Fatalf("stray post-release write on old pool: err=%v, want %v", err, db.ErrWriterLeaseLost)
+	}
+	var got string
+	if ok, err := next.Setting(t.Context(), "assistant.release_fence_probe", &got); err != nil || !ok || got != "successor" {
+		t.Fatalf("successor value after stray post-release write: ok=%v err=%v got=%q", ok, err, got)
+	}
+	if stopping.WriterLease() == nil {
+		t.Fatal("ReleaseWriterLease cleared store.WriterLease before database.Close")
+	}
+}

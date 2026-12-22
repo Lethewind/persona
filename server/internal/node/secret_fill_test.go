@@ -43,17 +43,6 @@ func stageFillForTest(t *testing.T, n *Node, values ...string) (proto.SecretStag
 	return res.(proto.SecretStageResult), nil
 }
 
-// fillTestNode is a resident node whose fill callers take staged values from its own secret stage. The Cua driver
-// fill tests reset computerFillMemory themselves.
-func fillTestNode(t *testing.T) *Node {
-	t.Helper()
-	n := handoffTestNode()
-	old := fillStage
-	fillStage = func() *secretStage { return n.secrets }
-	t.Cleanup(func() { fillStage = old })
-	return n
-}
-
 func TestFillTicketsAndStartTicketsDoNotMix(t *testing.T) {
 	n := handoffTestNode()
 	fill, err := stageFillForTest(t, n, "short", fillTestPassword)

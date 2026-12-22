@@ -1,0 +1,14 @@
+{
+  "method": "connector.search",
+  "params": {
+    "days": 36500,
+    "id": "imessage",
+    "keep": "contacts",
+    "limit": 20,
+    "query": "482913"
+  },
+  "mac": true,
+  "result": {
+    "hits": []
+  }
+}

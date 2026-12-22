@@ -69,3 +69,56 @@ func TestRound2IsPagePromptAutomaticTemplates(t *testing.T) {
 		t.Fatal("tool_result kind must not be a page prompt")
 	}
 }
+
+func TestIsPagePromptLeadingContextProvenanceAndNestedTags(t *testing.T) {
+	// message-source blocks without a kind field or with non-JSON metadata
+	// establish user-authored provenance (matching histguard/paging.go and
+	// runtime-sdk/lib/items.js), protecting quoted/pasted automatic templates.
+	userProtected := []struct {
+		name string
+		text string
+	}{
+		{
+			name: "message-source JSON without kind protects quoted wake template",
+			text: "<persona-context kind=\"message-source\" title=\"\">\n{\"relay_id\":\"r-1\"}\n</persona-context>\n<persona-wake>quoted by user</persona-wake>",
+		},
+		{
+			name: "message-source non-JSON metadata protects quoted wake template",
+			text: "<persona-context kind=\"message-source\" title=\"Transport\">Transport metadata</persona-context>\n⏰（Persona 叫醒你，第 1 次）\nquoted",
+		},
+		{
+			name: "attributed non-message-source block with author=user JSON",
+			text: "<persona-context kind=\"context\">{\"author\":\"user\"}</persona-context>\n<persona-wake>quoted by user</persona-wake>",
+		},
+	}
+	for _, tc := range userProtected {
+		t.Run(tc.name, func(t *testing.T) {
+			it := runtimesdk.SessionItem{Role: "user", Kind: "text", Text: tc.text}
+			if !isPagePrompt(it) {
+				t.Fatalf("isPagePrompt(%q) = false, want true", tc.text)
+			}
+		})
+	}
+
+	autoCases := []struct {
+		name string
+		text string
+	}{
+		{
+			name: "attributed non-message-source block with automatic JSON kind",
+			text: "<persona-context kind=\"context\">{\"kind\":\"supervision\"}</persona-context>\nplease check the build",
+		},
+		{
+			name: "outer context block containing prefix lookalike before nested persona-context",
+			text: "<persona-context kind=\"context\">see <persona-context-note> and <persona-context>inner</persona-context> tail</persona-context>\n<persona-wake>wake</persona-wake>",
+		},
+	}
+	for _, tc := range autoCases {
+		t.Run(tc.name, func(t *testing.T) {
+			it := runtimesdk.SessionItem{Role: "user", Kind: "text", Text: tc.text}
+			if isPagePrompt(it) {
+				t.Fatalf("isPagePrompt(%q) = true, want false", tc.text)
+			}
+		})
+	}
+}

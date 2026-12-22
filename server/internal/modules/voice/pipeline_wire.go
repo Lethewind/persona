@@ -16,6 +16,7 @@ var (
 	_ wire                = pipelineWire{}
 	_ quietContextWire    = pipelineWire{}
 	_ instructionsUpdater = pipelineWire{}
+	_ heardWire           = pipelineWire{}
 )
 
 func (pipelineWire) url(base, _ string) (string, error) {
@@ -82,6 +83,11 @@ func (pipelineWire) reply(delegation, s string, final bool, _ string) []any {
 		"text":          clipRunes(s, commentaryRunes),
 		"final":         final,
 	}}
+}
+
+// heard cuts reply's message in the link's history to the text the user heard of it (pipelineLink.heardLocked).
+func (pipelineWire) heard(reply, text string) any {
+	return map[string]any{"type": "pipeline.heard", "id": reply, "text": text}
 }
 
 func (pipelineWire) acks() bool         { return false }

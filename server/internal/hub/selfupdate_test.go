@@ -1,8 +1,9 @@
+//go:build !hub_shard || hub_update
+
 package hub
 
 import (
 	"bytes"
-	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -27,93 +28,17 @@ import (
 	"github.com/nwverse/persona/server/internal/update"
 )
 
-// fakePublisher serves a release whose binary is a shell script answering `version -v` as the real one does.
-type fakePublisher struct {
-	srv     *httptest.Server
-	corrupt bool // serve another file than the one in the manifest
-	script  []byte
-	extra   map[string][]byte // more downloads by path (a program's)
-	asked   func(path string) // every request's path, if set (tests that count downloads)
-}
-
-func newPublisher(t *testing.T, version string, build int64) *fakePublisher {
-	return newPublisherWith(t, version, build, func(*update.Manifest) {})
-}
-
-func testFeedPath() string {
-	return "/dl/" + update.FeedName(update.ThisEdition)
-}
-
-// newPublisherWith is newPublisher with the manifest changed first (its commit and ancestors).
-func newPublisherWith(t *testing.T, version string, build int64, edit func(*update.Manifest)) *fakePublisher {
-	t.Helper()
-	program := fmt.Sprintf("#!/bin/sh\necho %s\necho 'channel release, build %d'\n", version, build)
-	return newPublisherWithProgram(t, version, build, program, edit)
-}
-
-func newPublisherWithProgram(t *testing.T, version string, build int64, program string, edit func(*update.Manifest)) *fakePublisher {
-	t.Helper()
-	p := &fakePublisher{script: []byte(program)}
-	gz := gz(p.script)
-	outer, inner := sha256.Sum256(gz), sha256.Sum256(p.script)
-	name := "personad-" + runtime.GOOS + "-" + runtime.GOARCH + ".gz"
-	m := update.Manifest{Version: version, Build: build, Protocol: proto.Protocol, Released: time.Now().UTC().Truncate(time.Second),
-		Files: map[string]update.File{runtime.GOOS + "-" + runtime.GOARCH: {Name: name, Size: int64(len(gz)),
-			SHA256: hex.EncodeToString(outer[:]), BinarySHA256: hex.EncodeToString(inner[:])}}}
-	edit(&m)
-	// The fixture is a release of the binary under test: a core-only hub reads and accepts only the core feed.
-	m.Edition = update.ThisEdition.Marker()
-	plat := runtime.GOOS + "-" + runtime.GOARCH
-	file := m.Files[plat]
-	if update.ThisEdition.Marker() != "" {
-		file.Served = update.ThisEdition.Served(file.Name)
-	}
-	m.Files[plat] = file
-	data, _ := json.Marshal(m)
-	p.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if p.asked != nil {
-			p.asked(r.URL.Path)
-		}
-		switch r.URL.Path {
-		case testFeedPath():
-			w.Write(data)
-		case "/dl/" + file.Remote():
-			if p.corrupt {
-				w.Write(bytes.Repeat([]byte{0}, len(gz)))
-				return
-			}
-			w.Write(gz)
-		default:
-			if b, ok := p.extra[r.URL.Path]; ok {
-				w.Write(b)
-				return
-			}
-			http.NotFound(w, r)
-		}
-	}))
-	t.Cleanup(p.srv.Close)
-	return p
-}
-
-func gz(b []byte) []byte {
-	var buf bytes.Buffer
-	zw := gzip.NewWriter(&buf)
-	zw.Write(b)
-	zw.Close()
-	return buf.Bytes()
-}
-
 func TestPlannedSwitchRequiresReportedEmptyFleet(t *testing.T) {
 	h := newTestHub(t)
-	if h.verifyIdleRoster(true) {
+	if h.verifyIdleRoster(true) == nil {
 		t.Fatal("no inventory report")
 	}
 	h.devices.upOpen = map[string]bool{h.devicesOwner(): true}
-	if !h.verifyIdleRoster(true) {
+	if h.verifyIdleRoster(true) != nil {
 		t.Fatal("stable, explicitly empty fleet blocked")
 	}
 	h.cfg.Machines = []MachineConfig{{ID: "missing"}}
-	if h.verifyIdleRoster(true) {
+	if h.verifyIdleRoster(true) == nil {
 		t.Fatal("missing configured peer")
 	}
 }
@@ -826,7 +751,7 @@ func TestUpdateDownloadsEveryNodePlatformInTheRelease(t *testing.T) {
 	}
 	// A never-connected machine cannot prove idle. Exercise the platform
 	// download contract with the operator-confirmed path instead.
-	if h.verifyIdleRoster(true) {
+	if h.verifyIdleRoster(true) == nil {
 		t.Fatal("a never-connected node authorized a planned restart")
 	}
 	if err := h.upd.begin(context.Background(), true); err != nil {

@@ -38,7 +38,7 @@ func (s *Driver) JobSnapshots(ctx context.Context) []bgjobwire.JobSnapshot {
 		// chats finished. A terminal observation stops the watcher permanently.
 		now := time.Now()
 		j := jobSnapshot(why, st, stopped, lease.Heartbeat, now, stop)
-		if j.State == bgjobwire.StateCompleted && anchorsPending(data, src.Name, p) {
+		if j.State == bgjobwire.StateCompleted && anchorsPending(data, src.Name, p, sel) {
 			j = jobSnapshot("", st, stopped, lease.Heartbeat, now, stop)
 		}
 		j.JobKey = src.Name
@@ -50,14 +50,31 @@ func (s *Driver) JobSnapshots(ctx context.Context) []bgjobwire.JobSnapshot {
 	return out
 }
 
-func anchorsPending(data, source string, p Plan) bool {
+func anchorsPending(data, source string, p Plan, sel Rules) bool {
+	if p == nil || sel == nil {
+		return false
+	}
+	personal := false
+	for _, r := range planReading(p, sel) {
+		if !r.need.Whole {
+			personal = true
+			break
+		}
+	}
+	u := unlistedNeed(sel, source)
+	if !personal && !u.Read {
+		return false
+	}
 	// The loader synthesizes an unfinished cache for a missing file. Sources
 	// without anchor search may never create one.
 	if _, err := os.Stat(historyAnchorsPath(data, source)); errors.Is(err, os.ErrNotExist) {
 		return false
 	}
 	summary, err := loadHistoryAnchorsSummary(data, source)
-	return err != nil || !summary.Done || len(summary.unlistedChats(p)) > 0
+	if err != nil || !summary.Done {
+		return true
+	}
+	return u.Read && len(summary.unlistedChats(p)) > 0
 }
 
 func jobSnapshot(block string, st sourceStatus, stopped bool, heartbeat, now time.Time, provenance ...stopRecord) bgjobwire.JobSnapshot {

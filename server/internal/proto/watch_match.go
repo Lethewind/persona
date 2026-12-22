@@ -30,8 +30,13 @@ func WatchRegexMatch(re *regexp.Regexp, output []byte) bool {
 	if trimmed := bytes.TrimRight(output, "\r\n"); len(trimmed) != len(output) && re.Match(trimmed) {
 		return true
 	}
-	if normalized := normalizeWatchNewlines(output); !bytes.Equal(normalized, output) && re.Match(normalized) {
-		return true
+	if normalized := normalizeWatchNewlines(output); !bytes.Equal(normalized, output) {
+		if re.Match(normalized) {
+			return true
+		}
+		if trimmed := bytes.TrimRight(normalized, "\n"); len(trimmed) != len(normalized) && re.Match(trimmed) {
+			return true
+		}
 	}
 	return false
 }

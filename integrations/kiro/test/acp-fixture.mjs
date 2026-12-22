@@ -94,6 +94,10 @@ async function acp() {
     if (kind === 'untracked') return { toolCallId: 'tool-1', title: 'Run command', untracked: true, rawInput: { command: argument } }
     // A non-shell tool whose input carries two different commands.
     if (kind === 'mixed') return { toolCallId: 'tool-1', title: 'Other tool', kind: 'other', rawInput: { command: argument, cmd: 'mail-gate send' } }
+    // A non-shell tool whose command is an argv array rather than a string.
+    if (kind === 'argv') return { toolCallId: 'tool-1', title: 'Other tool', kind: 'other', rawInput: { command: argument.split(' ') } }
+    // A tool with an inspectable string command alongside a non-string cmd payload.
+    if (kind === 'mixed-argv') return { toolCallId: 'tool-1', title: 'Run command', kind: 'execute', rawInput: { command: argument, cmd: ['mail-gate', 'send'] } }
     // `permission patch <memory file> <other file>`: a memory path with a patch body for another file.
     if (kind === 'patch') {
       const [file, other] = rest.slice(1)

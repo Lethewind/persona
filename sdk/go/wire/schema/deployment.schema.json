@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "deployment.schema.json",
+  "title": "Deployment verifier protocol",
+  "description": "The deployment_verifiers extension point's read-only call (version 1): the manager asks a verifier's program whether an environment is running a commit for a repository claimed by its contribution. Only the manager calls, bounded in time; every answer is re-checked (state in the enum, state \"in\" requires running_commit or running_version, detail kept on one line within 200 characters) and any failure or invalid answer fails closed to unknown. Plugin-side: only the hub and the program speak it.",
+  "x-side": "plugin",
+  "x-methods": {
+    "deploy.check": {"from": "hub", "params": "DeployCheckParams", "result": "DeployCheckResult"}
+  },
+  "$defs": {
+    "DeployErrorCode": {
+      "description": "error.code a verifier answers besides the base ErrorCode: not_found (target environment or deployment not found), not_signed_in (the user has to sign in to the deployment platform first), refused (the platform refused the read: say why in message), failed (anything else, say why in message). The manager folds every error into unknown (fail-closed) and shows the message on one line, clipped.",
+      "type": "string",
+      "enum": ["not_found", "not_signed_in", "refused", "failed"]
+    },
+    "DeployState": {
+      "description": "Deployment verification state: in (environment is running and includes commit), out (environment is healthy and running a version that does not include commit), unverified (repository has no deployment mapping in this environment), unknown (unreachable, timed out, auth expired, rolling deploy in progress, or unverifiable; fail-closed).",
+      "type": "string",
+      "enum": ["in", "out", "unverified", "unknown"],
+      "x-enum": "closed"
+    },
+    "DeployCheckParams": {
+      "description": "deploy.check: whether environment is currently running commit for repository. Read-only; commit is a full 40-character lowercase hex SHA; pr_url is optional and normalized without credentials.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "contribution": {"$ref": "manifest.schema.json#/$defs/DeploymentVerifierContributionID", "description": "The deployment_verifiers item's id."},
+        "environment": {"$ref": "manifest.schema.json#/$defs/DeployEnvironment", "description": "The deployment environment identifier (never local_hub)."},
+        "repository": {"type": "string", "minLength": 3, "maxLength": 512, "description": "Canonical repository identifier (<host>/<path>)."},
+        "commit": {"type": "string", "pattern": "^[0-9a-f]{40}$", "description": "Full 40-character lowercase hexadecimal commit SHA to verify."},
+        "pr_url": {"type": "string", "maxLength": 2048, "description": "Optional normalized pull/merge request URL without credentials."}
+      },
+      "required": ["contribution", "environment", "repository", "commit"]
+    },
+    "DeployCheckResult": {
+      "description": "The deployment verification answer. When state is \"in\", at least one of running_commit or running_version must be present and valid, otherwise the manager refuses the answer and fails closed to unknown.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "state": {"$ref": "#/$defs/DeployState"},
+        "running_commit": {"type": "string", "pattern": "^[0-9a-f]{40}$", "description": "Full 40-character lowercase hex SHA currently running in the environment."},
+        "running_version": {"type": "string", "maxLength": 128, "description": "Human-readable release or build version currently running in the environment."},
+        "checked_at": {"type": "string", "format": "date-time", "description": "RFC 3339 timestamp when the environment was checked."},
+        "detail": {"type": "string", "maxLength": 1024, "description": "Short explanation of the verification result; kept on one line and clipped to 200 characters by the manager."},
+        "target_url": {"type": "string", "maxLength": 2048, "description": "Optional https URL to the deployment dashboard or release record."}
+      },
+      "required": ["state"]
+    }
+  }
+}

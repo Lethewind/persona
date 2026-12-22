@@ -94,6 +94,7 @@ func (s *Service) toolAgentModes(ctx context.Context, machine, self string, args
 		Changed       *bool  `json:"changed"`
 		Applied       string `json:"applied"`
 		PendingEffort string `json:"pending_effort"`
+		Queued        bool   `json:"queued"`
 	}
 	if err := s.call(wctx, am.ID, DeviceSessionModes, params, &reply); err != nil {
 		return "", fmt.Errorf("%s on %s: %w", agentLabel(c), am.Name, err)
@@ -101,19 +102,10 @@ func (s *Service) toolAgentModes(ctx context.Context, machine, self string, args
 
 	appliedChanges := agentwait.FormatAgentModesChanges(c.PermissionMode, a.Model, a.Effort, effPerm)
 	s.logf("agent_modes %s on %s: %s (from %s)", short(c.SessionID), am.ID, appliedChanges, short(self))
-	if reply.Changed != nil && !*reply.Changed && reply.Applied != "restart" && reply.PendingEffort == "" {
+	if reply.Changed != nil && !*reply.Changed && reply.Applied != "restart" && reply.PendingEffort == "" && !reply.Queued {
 		return fmt.Sprintf("%s on %s already matched (%s): nothing changed.", agentLabel(c), am.Name, appliedChanges), nil
 	}
-	var notes []string
-	if reply.Applied == "restart" {
-		notes = append(notes, "permission_mode restart queued for the end of the current turn")
-	} else if reply.Applied == "resume" {
-		notes = append(notes, "saved to take effect on next start")
-	}
-	if reply.PendingEffort != "" {
-		notes = append(notes, fmt.Sprintf("effort %s queued for the end of the current turn", reply.PendingEffort))
-	}
-	if len(notes) > 0 {
+	if notes := agentwait.AgentModesNotes(reply.Applied, reply.PendingEffort, reply.Queued); len(notes) > 0 {
 		return fmt.Sprintf("Updated %s on %s: %s (%s).", agentLabel(c), am.Name, appliedChanges, strings.Join(notes, "; ")), nil
 	}
 	return fmt.Sprintf("Updated %s on %s: %s.", agentLabel(c), am.Name, appliedChanges), nil

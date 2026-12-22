@@ -76,15 +76,27 @@ function objectInput(value) {
   return value && typeof value === 'object' && !Array.isArray(value) ? value : undefined
 }
 
-// Two different commands in one payload cannot be inspected: neither is checked against
-// the gates nor auto-approved.
+const COMMAND_KEYS = ['command', 'cmd']
+
+function presentCommandValues(input) {
+  const map = objectInput(input)
+  if (!map) return []
+  return COMMAND_KEYS
+    .filter((key) => Object.prototype.hasOwnProperty.call(map, key) && map[key] !== undefined && map[key] !== null)
+    .map((key) => map[key])
+    .filter((value) => typeof value !== 'string' || value.trim().length > 0)
+}
+
+// Two different commands or any non-string command payload (such as an argv array
+// or object) cannot be inspected: neither is checked against the gates nor auto-approved.
 export function shellCommand(input) {
-  const found = ['command', 'cmd'].map((key) => input?.[key]).filter((value) => typeof value === 'string' && value.trim())
-  return new Set(found).size === 1 ? found[0] : undefined
+  const values = presentCommandValues(input)
+  if (values.some((value) => typeof value !== 'string')) return undefined
+  return new Set(values).size === 1 ? values[0] : undefined
 }
 
 export function hasCommandField(input) {
-  return ['command', 'cmd'].some((key) => typeof input?.[key] === 'string' && input[key].trim())
+  return presentCommandValues(input).length > 0
 }
 
 function realPath(p, base = '', st = { hops: 0 }) {

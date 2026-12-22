@@ -165,3 +165,28 @@ func TestRegistrySliceIsolationNilSetAndSessionIDPaths(t *testing.T) {
 		}
 	})
 }
+
+// A display refresh can supersede strict evidence even if it reports the
+// same number of agents. Recheck host identity as well as the sequence.
+func TestSameInventory(t *testing.T) {
+	a, b := &stub{Herdr}, &stub{Orca}
+	r := NewRegistry(a, b)
+	seq := map[string]uint64{Herdr: 2, Orca: 3}
+	for _, tc := range []struct {
+		hosts []Host
+		seq   []uint64
+		want  bool
+	}{
+		{[]Host{a, b}, []uint64{2, 3}, true},
+		{[]Host{b, a}, []uint64{3, 2}, true},
+		{[]Host{a, b}, []uint64{1, 3}, false},
+		{[]Host{a, b}, []uint64{2}, false},
+		{[]Host{a}, []uint64{2}, false},
+		{[]Host{a, a}, []uint64{2, 2}, false},
+		{[]Host{a, &stub{Orca}}, []uint64{2, 3}, false},
+	} {
+		if r.SameInventory(tc.hosts, tc.seq, seq) != tc.want {
+			t.Errorf("hosts %v sequences %v", tc.hosts, tc.seq)
+		}
+	}
+}

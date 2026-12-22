@@ -11,7 +11,34 @@ import (
 
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/sessionexec"
 )
+
+func TestNormalizeAgyOrchestratorRefusal(t *testing.T) {
+	for _, code := range []string{proto.CodeOrchestratorOverrideUnsupported, "invalid_orchestrator_model"} {
+		legacy := &rpc.Error{Code: code, Message: "role unavailable"}
+		var receipts sessionexec.Deliveries
+		err := receipts.Once("follow-up", func() error {
+			return NormalizeAgyPreExecError(true, legacy, "agy")
+		})
+		var refusal *rpc.Error
+		if !errors.As(err, &refusal) || refusal.Code != code || !sessionexec.ConfirmedNotDelivered(err) {
+			t.Fatalf("receipt changed %s into an uncertain send: %+v", code, err)
+		}
+		if prior, _ := receipts.Completed("follow-up"); prior != nil {
+			t.Fatalf("cached a refused send for %s", code)
+		}
+		if NormalizeAgyPreExecError(false, legacy, "other") != legacy {
+			t.Fatal("changed a non-Antigravity refusal")
+		}
+		for _, raw := range []string{`{"delivered":"unknown"}`, `{"delivered":"yes"}`} {
+			e := &rpc.Error{Code: code, Data: json.RawMessage(raw)}
+			if NormalizeAgyPreExecError(true, e, "agy") != e {
+				t.Fatalf("downgraded evidence of possible delivery for %s: %s", code, raw)
+			}
+		}
+	}
+}
 
 func TestNormalizeAgyAuthError(t *testing.T) {
 	t.Run("normalizes coded, legacy auth_required, and uncoded ACP auth refusals while stripping raw data", func(t *testing.T) {
@@ -47,7 +74,7 @@ func TestNormalizeAgyAuthError(t *testing.T) {
 			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
-				got := NormalizeAgyAuthError(true, tc.err, tc.launcher)
+				got := NormalizeAgyPreExecError(true, tc.err, tc.launcher)
 				var re *rpc.Error
 				if !errors.As(got, &re) {
 					t.Fatalf("got %T, want *rpc.Error", got)
@@ -81,21 +108,21 @@ func TestNormalizeAgyAuthError(t *testing.T) {
 
 	t.Run("preserves non-agy, transport, unrelated, and uncertain-delivery errors", func(t *testing.T) {
 		uncertain := &rpc.Error{Code: "auth_required", Message: "Authentication required", Data: json.RawMessage(`{"delivered":"unknown"}`)}
-		if got := NormalizeAgyAuthError(true, uncertain, "agy"); got != uncertain {
+		if got := NormalizeAgyPreExecError(true, uncertain, "agy"); got != uncertain {
 			t.Fatalf("uncertain delivery must never be downgraded: got %v", got)
 		}
 		nonAgy := &rpc.Error{Code: "", Message: "Authentication required"}
-		if got := NormalizeAgyAuthError(false, nonAgy, "claude"); got != nonAgy {
+		if got := NormalizeAgyPreExecError(false, nonAgy, "claude"); got != nonAgy {
 			t.Fatalf("non-agy error must stay untouched: got %v", got)
 		}
-		if got := NormalizeAgyAuthError(true, io.EOF, "agy"); !errors.Is(got, io.EOF) {
+		if got := NormalizeAgyPreExecError(true, io.EOF, "agy"); !errors.Is(got, io.EOF) {
 			t.Fatalf("transport error must stay untouched: got %v", got)
 		}
-		if got := NormalizeAgyAuthError(true, context.DeadlineExceeded, "agy"); !errors.Is(got, context.DeadlineExceeded) {
+		if got := NormalizeAgyPreExecError(true, context.DeadlineExceeded, "agy"); !errors.Is(got, context.DeadlineExceeded) {
 			t.Fatalf("deadline error must stay untouched: got %v", got)
 		}
 		unrelated := &rpc.Error{Code: "", Message: "Unknown model ID: synthetic"}
-		if got := NormalizeAgyAuthError(true, unrelated, "agy"); got != unrelated {
+		if got := NormalizeAgyPreExecError(true, unrelated, "agy"); got != unrelated {
 			t.Fatalf("unrelated error must stay untouched: got %v", got)
 		}
 	})

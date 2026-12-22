@@ -47,9 +47,10 @@ const (
 // liveBook is what was told the hub last, and the needs-you arrays LinkCovers and the root's tests reuse (Loop
 // keeps its own). Whether the hub has the counts view is the root's (counts_view.go).
 type liveBook struct {
-	mu     sync.Mutex
-	sent   string
-	signal chan struct{}
+	mu       sync.Mutex
+	sent     string
+	forceGen uint64
+	signal   chan struct{}
 
 	roundMu sync.Mutex
 	round   fleetRound
@@ -73,6 +74,7 @@ func (c *Component) LiveChanged(force bool) {
 	if force {
 		c.book.mu.Lock()
 		c.book.sent = ""
+		c.book.forceGen++
 		c.book.mu.Unlock()
 		c.host.ForgetCountsTold()
 	}
@@ -100,7 +102,13 @@ func (c *Component) Loop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-sig:
-			time.Sleep(100 * time.Millisecond)
+			debounce := time.NewTimer(100 * time.Millisecond)
+			select {
+			case <-ctx.Done():
+				debounce.Stop()
+				return
+			case <-debounce.C:
+			}
 			if lists == nil {
 				lists = map[string][]proto.Session{}
 			}
@@ -126,13 +134,16 @@ func (c *Component) tellLive(st assistantwire.FleetState) {
 	l := &c.book
 	l.mu.Lock()
 	same := l.sent == string(b)
+	gen := l.forceGen
 	l.mu.Unlock()
 	if same {
 		return
 	}
 	if c.host.Hub().Tell(assistantwire.EventFleetLive, rpc.Marshaled(b)) == nil { // json.Marshal's bytes: into the line as they are
 		l.mu.Lock()
-		l.sent = string(b)
+		if l.forceGen == gen {
+			l.sent = string(b)
+		}
 		l.mu.Unlock()
 	}
 }

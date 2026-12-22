@@ -22,6 +22,7 @@
   "segment_fresh": "新会话 · 全新开始",
   "segment_done": "已新开会话",
   "segment_busy": "请等当前操作完成后再试。",
+  "segment_active_ready": "这已经是一个新会话，发一条消息就会开始。",
   "segment_unavailable": "当前对话暂时无法新开会话。",
   "compact": "压缩上下文",
   "new_main_ellipsis": "替换主对话…",

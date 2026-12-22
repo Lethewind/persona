@@ -53,9 +53,37 @@ func (b Build) Panic(v any, stack []byte, where string) wire.ErrorReport {
 	return r
 }
 
-// Line is the report of an error line of a log.
+// Line is the report of an error line of a log. What differs between two times of one problem and is no part of it
+// leaves the message for the tags: the request's id a request log line starts with ("[e66e2838] POST … -> 502
+// (10.004s) …", `request_id`) and how long the request took (`duration`). A backend that groups by the message rather
+// than by the report's fingerprint (Luxray made a new issue of every such line) then sees one problem.
 func (b Build) Line(line string) wire.ErrorReport {
-	return b.report(wire.ErrorKindLog, wire.ErrorLevelError, logMessage(line))
+	message, tags := lineVaries(logMessage(line))
+	r := b.report(wire.ErrorKindLog, wire.ErrorLevelError, message)
+	if len(tags) > 0 {
+		r.Tags = tags
+	}
+	return r
+}
+
+var (
+	lineRequestID = lazyre.New(`^\[([0-9a-fA-F]{6,32})\] `)
+	lineDuration  = lazyre.New(` \((\d+(?:\.\d+)?(?:h|ms|m|s|µs|us|ns)(?:\d+(?:\.\d+)?(?:ms|m|s|µs|us|ns))*)\)`)
+)
+
+// lineVaries takes a request log line's leading request id and its first duration in parentheses out of message, as
+// tags; any other line is left as it is.
+func lineVaries(message string) (string, map[string]string) {
+	tags := map[string]string{}
+	if m := lineRequestID.FindStringSubmatch(message); m != nil {
+		tags["request_id"] = m[1]
+		message = message[len(m[0]):]
+	}
+	if loc := lineDuration.FindStringSubmatchIndex(message); loc != nil {
+		tags["duration"] = message[loc[2]:loc[3]]
+		message = message[:loc[0]] + message[loc[1]:]
+	}
+	return message, tags
 }
 
 // logMessage is a log line without its logger's prefix and time stamp: a component name before the time stamp

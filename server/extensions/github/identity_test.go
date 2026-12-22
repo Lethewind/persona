@@ -98,3 +98,35 @@ func TestPaginationOnlyUsesLinkNumbers(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckRedirectRejectsSameOriginWriteRedirects(t *testing.T) {
+	for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
+		orig, err := http.NewRequest(method, "https://api.github.com/repos/org/repo/issues/comments/1", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		orig.Header.Set("Authorization", "Bearer secret")
+		next, err := http.NewRequest(method, "https://api.github.com/repos/org/repo/issues/comments/2", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		next.Header.Set("Authorization", "Bearer secret")
+		if err := CheckRedirect(next, []*http.Request{orig}); err != http.ErrUseLastResponse {
+			t.Errorf("%s same-origin redirect: got %v, want http.ErrUseLastResponse", method, err)
+		}
+	}
+
+	origGet, _ := http.NewRequest(http.MethodGet, "https://api.github.com/repos/org/repo/actions/jobs/1/logs", nil)
+	origGet.Header.Set("Authorization", "Bearer secret")
+	sameGet, _ := http.NewRequest(http.MethodGet, "https://api.github.com/repos/org/repo/actions/jobs/1/logs?v=2", nil)
+	sameGet.Header.Set("Authorization", "Bearer secret")
+	if err := CheckRedirect(sameGet, []*http.Request{origGet}); err != nil || sameGet.Header.Get("Authorization") != "Bearer secret" {
+		t.Errorf("GET same-origin redirect: err=%v auth=%q", err, sameGet.Header.Get("Authorization"))
+	}
+
+	crossGet, _ := http.NewRequest(http.MethodGet, "https://pipelines.actions.githubusercontent.com/logs", nil)
+	crossGet.Header.Set("Authorization", "Bearer secret")
+	if err := CheckRedirect(crossGet, []*http.Request{origGet}); err != nil || crossGet.Header.Get("Authorization") != "" {
+		t.Errorf("GET cross-origin redirect: err=%v auth=%q", err, crossGet.Header.Get("Authorization"))
+	}
+}

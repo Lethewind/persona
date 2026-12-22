@@ -101,15 +101,15 @@ export function AgentsDirectory({
   const sessions = useMemo(() => {
     const merged = new Map<string, Session>();
     for (const s of pagedSnap.rows) {
-      if (!s.assistant) merged.set(sessionKey(s), s);
+      if (!s.assistant || s.listed_in_agents) merged.set(sessionKey(s), s);
     }
     if (fullSessions) {
       for (const s of fullSessions) {
-        if (!s.assistant) merged.set(sessionKey(s), s);
+        if (!s.assistant || s.listed_in_agents) merged.set(sessionKey(s), s);
       }
     }
     for (const s of storeSessions) {
-      if (!s.assistant) merged.set(sessionKey(s), s);
+      if (!s.assistant || s.listed_in_agents) merged.set(sessionKey(s), s);
     }
     const list = [...merged.values()];
     list.sort((a, b) => {

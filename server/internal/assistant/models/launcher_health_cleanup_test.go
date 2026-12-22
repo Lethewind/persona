@@ -15,6 +15,9 @@ import (
 
 type healthCleanupHostStub struct{ Host }
 
+// PhysicalDeviceLayer is absent from this lightweight test host.
+func (healthCleanupHostStub) PhysicalDeviceLayer() DeviceLayer { return nil }
+
 type healthCleanupHost struct {
 	healthCleanupHostStub
 	*platformtest.FakeBase
@@ -1170,7 +1173,7 @@ func TestCheckMachinePrunesRemovedMultiProtocolEndpoints(t *testing.T) {
 
 	t.Run("prunes removed blocked endpoint and re-aggregates surviving healthy sibling", func(t *testing.T) {
 		ctx := t.Context()
-		h, c, dev := setup(t, []proto.Launcher{
+		_, c, dev := setup(t, []proto.Launcher{
 			{Name: "codex", Agent: "codex", Source: "path"},
 			{Name: "relay-codex", Agent: "codex", Source: "persona"},
 		})
@@ -1189,7 +1192,7 @@ func TestCheckMachinePrunesRemovedMultiProtocolEndpoints(t *testing.T) {
 		})
 
 		// Remove relay-claude from managed launchers (leaving only relay-codex on relay-mp).
-		if err := h.MemStore().PutSetting(ctx, LaunchersManagedKey, []StoredLauncher{{
+		if err := c.PutSetting(ctx, LaunchersManagedKey, []StoredLauncher{{
 			ManagedLauncher: proto.ManagedLauncher{
 				Name:    "relay-codex",
 				Agent:   "codex",
@@ -1224,7 +1227,7 @@ func TestCheckMachinePrunesRemovedMultiProtocolEndpoints(t *testing.T) {
 
 	t.Run("pruning removed usage-limited endpoint clears orphaned limit metadata, transient misses, and RecheckAt", func(t *testing.T) {
 		ctx := t.Context()
-		h, c, dev := setup(t, []proto.Launcher{
+		_, c, dev := setup(t, []proto.Launcher{
 			{Name: "codex", Agent: "codex", Source: "path"},
 			{Name: "relay-codex", Agent: "codex", Source: "persona"},
 		})
@@ -1255,7 +1258,7 @@ func TestCheckMachinePrunesRemovedMultiProtocolEndpoints(t *testing.T) {
 		c.health.Mu.Unlock()
 
 		// Remove relay-claude from managed launchers (leaving only relay-codex on relay-mp).
-		if err := h.MemStore().PutSetting(ctx, LaunchersManagedKey, []StoredLauncher{{
+		if err := c.PutSetting(ctx, LaunchersManagedKey, []StoredLauncher{{
 			ManagedLauncher: proto.ManagedLauncher{
 				Name:    "relay-codex",
 				Agent:   "codex",
@@ -1303,7 +1306,7 @@ func TestCheckMachinePrunesRemovedMultiProtocolEndpoints(t *testing.T) {
 
 	t.Run("removing all endpoints deletes record and every endpoint RecheckAt", func(t *testing.T) {
 		ctx := t.Context()
-		h, c, dev := setup(t, []proto.Launcher{
+		_, c, dev := setup(t, []proto.Launcher{
 			{Name: "codex", Agent: "codex", Source: "path"},
 		})
 
@@ -1314,7 +1317,7 @@ func TestCheckMachinePrunesRemovedMultiProtocolEndpoints(t *testing.T) {
 		c.health.RecheckAt[HealthKey("box", "relay-codex")] = time.Now().UTC()
 		c.health.Mu.Unlock()
 
-		if err := h.MemStore().PutSetting(ctx, LaunchersManagedKey, []StoredLauncher{}); err != nil {
+		if err := c.PutSetting(ctx, LaunchersManagedKey, []StoredLauncher{}); err != nil {
 			t.Fatal(err)
 		}
 

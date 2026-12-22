@@ -72,8 +72,8 @@ const credentialWords = `invalid (or missing )?(api[ _-]?key|x-api-key|token|bea
 // Keep the launcher checks' distinctions for uncoded diagnostics. The caller
 // decides whether a hint warrants a check. A hint never proves a tab was kept.
 var (
-	// Older launcher-only callers recognize these three pool diagnostics.
-	launcherPoolWords = lazyre.New(`(?i)no other eligible account|no eligible upstream|upstream attempt budget`)
+	// Older launcher-only callers recognize these pool diagnostics.
+	launcherPoolWords = lazyre.New(`(?i)no other eligible account|no eligible upstream|upstream attempt budget|\bno_account\b`)
 	usageWords        = lazyre.New(`(?i)\byou(?:'|’)ve hit your [^·\n.]{0,40}\blimit\b|usage limit reached|` +
 		`usage_limit_exceeded|usageLimitExceeded|\b(?:individual|third-party) quota reached\b`)
 	routeWords = lazyre.New(`(?i)bare claude model name|cannot be routed|no account match|` +

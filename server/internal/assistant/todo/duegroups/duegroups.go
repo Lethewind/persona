@@ -11,6 +11,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/feedwindow"
 	"github.com/nwverse/persona/server/internal/assistant/todo/projection"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/wireids"
@@ -38,8 +39,7 @@ type member struct {
 // to-do changes bucket (a today one falling due, or the start of a later one's due day), zero when none will; Zone is
 // loc's name, empty for the machine's own zone (the owner's is unknown).
 func Board(facts []projection.Facts, open func(i int) bool, now time.Time, loc *time.Location) *assistantwire.TodoBoardDue {
-	y, m, d := now.In(loc).Date()
-	today := time.Date(y, m, d, 0, 0, 0, 0, loc)
+	today := feedwindow.DayStart(now.In(loc))
 	var overdue, dueToday, later []member
 	var next time.Time
 	soonest := func(at time.Time) {

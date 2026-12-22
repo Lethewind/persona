@@ -313,18 +313,28 @@ function utf8Decode(bytes: Uint8Array): string {
       i += 1;
     } else if ((b0 & 0xe0) === 0xc0 && i + 1 < bytes.length) {
       const b1 = bytes[i + 1];
-      out += String.fromCharCode(((b0 & 0x1f) << 6) | (b1 & 0x3f));
+      if ((b1 & 0xc0) !== 0x80) throw new ScreenVideoWireError('bad_json');
+      const cp = ((b0 & 0x1f) << 6) | (b1 & 0x3f);
+      if (cp < 0x80) throw new ScreenVideoWireError('bad_json');
+      out += String.fromCharCode(cp);
       i += 2;
     } else if ((b0 & 0xf0) === 0xe0 && i + 2 < bytes.length) {
       const b1 = bytes[i + 1];
       const b2 = bytes[i + 2];
-      out += String.fromCharCode(((b0 & 0x0f) << 12) | ((b1 & 0x3f) << 6) | (b2 & 0x3f));
+      if ((b1 & 0xc0) !== 0x80 || (b2 & 0xc0) !== 0x80) throw new ScreenVideoWireError('bad_json');
+      const cp = ((b0 & 0x0f) << 12) | ((b1 & 0x3f) << 6) | (b2 & 0x3f);
+      if (cp < 0x800 || (cp >= 0xd800 && cp <= 0xdfff)) throw new ScreenVideoWireError('bad_json');
+      out += String.fromCharCode(cp);
       i += 3;
     } else if ((b0 & 0xf8) === 0xf0 && i + 3 < bytes.length) {
       const b1 = bytes[i + 1];
       const b2 = bytes[i + 2];
       const b3 = bytes[i + 3];
+      if ((b1 & 0xc0) !== 0x80 || (b2 & 0xc0) !== 0x80 || (b3 & 0xc0) !== 0x80) {
+        throw new ScreenVideoWireError('bad_json');
+      }
       const cp = ((b0 & 0x07) << 18) | ((b1 & 0x3f) << 12) | ((b2 & 0x3f) << 6) | (b3 & 0x3f);
+      if (cp < 0x10000 || cp > 0x10ffff) throw new ScreenVideoWireError('bad_json');
       const adj = cp - 0x10000;
       out += String.fromCharCode(0xd800 + (adj >> 10), 0xdc00 + (adj & 0x3ff));
       i += 4;
@@ -493,6 +503,7 @@ export class ScreenVideoParser {
     while (this.buffer.length - i >= 4) {
       const length = readU32BE(this.buffer, i);
       if (length < 1 || length > SCREEN_VIDEO_MAX_MESSAGE_BYTES) {
+        this.buffer = new Uint8Array(0);
         throw new ScreenVideoWireError('message_too_long', length);
       }
       if (this.buffer.length - i - 4 < length) {
@@ -583,8 +594,16 @@ export function encodeHelloMessage(msg: ScreenVideoHelloMessage): Uint8Array {
 }
 
 export function encodeFormatMessage(msg: ScreenVideoFormatMessage): Uint8Array {
+  if (msg.parameterSets.length > 0xff) {
+    throw new ScreenVideoWireError('message_too_long', msg.parameterSets.length);
+  }
   let size = 1;
-  for (const s of msg.parameterSets) size += 2 + s.length;
+  for (const s of msg.parameterSets) {
+    if (s.length > 0xffff) {
+      throw new ScreenVideoWireError('message_too_long', s.length);
+    }
+    size += 2 + s.length;
+  }
   const body = new Uint8Array(size);
   body[0] = msg.parameterSets.length & 0xff;
   let at = 1;
@@ -852,7 +871,7 @@ export function avccSampleToAnnexB(
   forceAvcc: boolean = false
 ): Uint8Array {
   if (sample.length === 0) return new Uint8Array(0);
-  const lenSize = nalLengthSize === 2 ? 2 : 4;
+  const lenSize = nalLengthSize === 1 ? 1 : nalLengthSize === 2 ? 2 : 4;
   // Validate strict AVCC length framing FIRST so 256..511 byte NALUs (`00 00 01 xx`)
   // and 1-byte NALUs (`00 00 00 01`) are never misclassified as Annex-B.
   const slices: Uint8Array[] = [];
@@ -864,7 +883,7 @@ export function avccSampleToAnnexB(
       validAvcc = false;
       break;
     }
-    const nalLen = lenSize === 2 ? readU16BE(sample, at) : readU32BE(sample, at);
+    const nalLen = lenSize === 1 ? sample[at] : lenSize === 2 ? readU16BE(sample, at) : readU32BE(sample, at);
     at += lenSize;
     if (nalLen <= 0 || at + nalLen > sample.length) {
       validAvcc = false;
@@ -980,8 +999,8 @@ export function buildScreenVideoTierLadder(
 ): ScreenVideoTier[] {
   const minKbps = 200;
   const maxCap = 50000;
-  const cap = capKbps <= 0 ? maxCap : Math.min(Math.max(capKbps, minKbps), maxCap);
-  const clampedMaxFps = Math.min(Math.max(maxFps, 1), 60);
+  const cap = !Number.isFinite(capKbps) || capKbps <= 0 ? maxCap : Math.min(Math.max(capKbps, minKbps), maxCap);
+  const clampedMaxFps = Number.isFinite(maxFps) ? Math.min(Math.max(maxFps, 1), 60) : 60;
   const steps: Array<[number, number]> = bias === 'sharper'
     ? [[2, 60], [2, 30], [2, 15], [1.5, 15], [1, 15]]
     : bias === 'smoother'
@@ -1035,7 +1054,8 @@ export function shouldShowLoadingOverlay(isLoadingPhase: boolean, hasPicture: bo
 /** `#14517` quieter loading dot opacities: freezes under Reduce Motion (`P9`). */
 export function loadingDotOpacities(reduceMotion: boolean, activeDot: number): [number, number, number] {
   if (reduceMotion) return [0.5, 0.5, 0.5];
-  const idx = ((activeDot % 3) + 3) % 3;
+  const safeDot = Number.isFinite(activeDot) ? Math.trunc(activeDot) : 0;
+  const idx = ((safeDot % 3) + 3) % 3;
   return [idx === 0 ? 0.9 : 0.3, idx === 1 ? 0.9 : 0.3, idx === 2 ? 0.9 : 0.3];
 }
 

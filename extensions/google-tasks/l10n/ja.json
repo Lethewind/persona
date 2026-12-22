@@ -1,0 +1,25 @@
+{
+  "name": "Google Tasks",
+  "description": "Google Tasks のリストとタスク（すべて・今日・期限超過・近日）を表示・管理します。Google Personal モードのワンクリックセットアップ、リモート・旧クライアントへ優雅にフォールバックする汎用ループバック OAuth 自動認証、定例ブリーフィング（routine_facts）の注入、ゼロトークンのバックグラウンド能動通知に対応。すべての書き込みは Hub の確認フローと永続的な冪等レシートを経て実行され、完全削除は confirm_always で強制されます。",
+  "configuration": {
+    "default_tasklist": {
+      "title": "既定のタスクリスト ID",
+      "description": "空欄の場合は Google Tasks の既定リスト（@default）を使用します。"
+    },
+    "proactive_reminders": {
+      "title": "プロアクティブなタスクリマインダー",
+      "description": "未完了タスクをバックグラウンドで軽量ポーリングし、外部追加の期日迫るタスクや当日・期限超過タスクが通知条件に一致した場合のみメイン会話へ通知します（変化なし時はトークン消費ゼロ、タスクの自動変更なし）。"
+    },
+    "poll_interval_minutes": {
+      "title": "バックグラウンド確認間隔（分）",
+      "description": "バックグラウンドで Google Tasks の変化を確認する間隔（5〜120 分、既定 15 分）。"
+    },
+    "quiet_hours": {
+      "title": "サイレント時間帯",
+      "description": "このローカル時間帯はプロアクティブ通知を送信しません（24 時間表記 HH:MM-HH:MM、日付またぎ対応、既定 22:00-08:30。空欄で無効）。"
+    }
+  },
+  "ui": {
+    "google-tasks": "Google タスク"
+  }
+}

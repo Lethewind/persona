@@ -27,6 +27,9 @@ type reviewCodeHost struct {
 	onCall   func(ctx context.Context, device, method string, params, out any) error
 }
 
+// PhysicalDeviceLayer is absent from this lightweight test host.
+func (reviewCodeHost) PhysicalDeviceLayer() DeviceLayer { return nil }
+
 func newReviewCodeComponent(t *testing.T) (*Component, *reviewCodeHost) {
 	t.Helper()
 	h := &reviewCodeHost{

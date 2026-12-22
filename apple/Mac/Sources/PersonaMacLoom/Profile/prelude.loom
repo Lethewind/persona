@@ -88,3 +88,184 @@ component SavedPromptStrip(choices, draft) {
         }.id("saved-prompt-strip")
     }
 }
+
+component RolePipelineDock(
+    collaborationRoles,
+    pipes,
+    urgentPipes,
+    reworkPipes,
+    runningPipes,
+    readyPipes,
+    reviewPipes,
+    singlePipe,
+    pipelineOpen,
+    swapRoles,
+    swapping,
+    capsuleText
+) {
+    if collaborationRoles && count(pipes) > 0 {
+        VStack(spacing: 6, alignment: .leading) {
+            if pipelineOpen {
+                VStack(spacing: 8, alignment: .leading) {
+                    HStack(spacing: 8) {
+                        if singlePipe != nil && count(pipes) > 1 {
+                            Button(l10n("Pipeline.All")) { emit("selectPipeline", "") }.id("pipeline-back")
+                        }
+                        Text(singlePipe != nil ? (singlePipe.title ?? "") : l10n("Pipeline.Title", count(pipes))).font(.headline).lineLimit(1)
+                        Spacer()
+                        Pill(text: l10n("Pipeline.Collapse"), tone: "secondary")
+                            .onTap { emit("collapsePipelineDock") }.id("pipeline-collapse")
+                    }
+                    if singlePipe != nil {
+                        let rp = singlePipe.role_pipeline
+                        let stages = rp.stages ?? []
+                        let curStage = first(filter(stages, s => s.current == true)) ?? first(slice(stages, rp.current ?? 0, (rp.current ?? 0) + 1))
+                        let curRole = curStage?.role ?? ""
+                        let curKind = curStage?.kind ?? ""
+                        let curKindText = curKind == "investigate" ? l10n("Pipeline.Kind.investigate") : curKind == "design" ? l10n("Pipeline.Kind.design") : curKind == "implement" ? l10n("Pipeline.Kind.implement") : curKind == "verify" ? l10n("Pipeline.Kind.verify") : curKind == "review" ? l10n("Pipeline.Kind.review") : curKind == "custom" ? l10n("Pipeline.Kind.custom") : l10n("Pipeline.Stage")
+                        let stTone = rp.state == "needs_user" ? "red" : rp.state == "rework" ? "orange" : (rp.state == "completed" || rp.state == "pending_review") ? "green" : rp.state == "ready" ? "secondary" : "accent"
+                        let stLabel = rp.state == "needs_user" ? l10n("Pipeline.NeedsYou") : rp.state == "rework" ? l10n("Pipeline.Rework") : rp.state == "running" ? l10n("Pipeline.Running") : rp.state == "ready" ? l10n("Pipeline.Queued") : rp.state == "pending_review" ? l10n("Pipeline.PendingReview") : rp.state == "completed" ? l10n("Pipeline.Completed") : l10n("Pipeline.Stage")
+                        let stepText = "\((rp.current ?? 0) + 1)/\(rp.total ?? count(stages))"
+                        let seats = curStage?.verify_seats ?? []
+                        HStack(spacing: 6) {
+                            Pill(text: stLabel, tone: stTone)
+                            Text("\(curKindText) \(stepText)").font(.caption).color(.secondary)
+                            if (rp.rework_rounds ?? 0) > 0 {
+                                Text(l10n("Pipeline.Round", rp.rework_rounds, rp.max_rework_rounds ?? rp.rework_rounds)).font(.caption).color(.orange)
+                            }
+                        }
+                        HStack(spacing: 6) {
+                            for s, i in stages key s.id ?? i {
+                                let k = s.kind ?? ""
+                                let kLabel = k == "investigate" ? l10n("Pipeline.Kind.investigate") : k == "design" ? l10n("Pipeline.Kind.design") : k == "implement" ? l10n("Pipeline.Kind.implement") : k == "verify" ? l10n("Pipeline.Kind.verify") : k == "review" ? l10n("Pipeline.Kind.review") : k == "custom" ? l10n("Pipeline.Kind.custom") : l10n("Pipeline.Stage")
+                                let kPrefix = s.done == true ? "✓ " : s.current == true ? "● " : ""
+                                if i > 0 {
+                                    Text("›").font(.caption).color(.secondary)
+                                }
+                                Pill(text: "\(kPrefix)\(kLabel)", tone: s.done == true ? "green" : s.current == true ? stTone : "secondary")
+                            }
+                        }
+                        if count(seats) > 0 {
+                            HStack(spacing: 6) {
+                                for seat, si in seats key seat.role ?? si {
+                                    let sRole = seat.role ?? ""
+                                    let sTag = sRole == "" ? "" : "@\(replace(sRole, "@", ""))"
+                                    let ss = seat.state ?? ""
+                                    let ssLabel = ss == "passed" ? l10n("Pipeline.Seat.passed") : ss == "changes" ? l10n("Pipeline.Seat.changes") : ss == "failed" ? l10n("Pipeline.Seat.failed") : ss == "running" ? l10n("Pipeline.Seat.running") : l10n("Pipeline.Seat.pending")
+                                    let ssTone = ss == "passed" ? "green" : ss == "changes" ? "orange" : ss == "failed" ? "red" : ss == "running" ? "accent" : "secondary"
+                                    Pill(text: "\(sTag) · \(ssLabel)", tone: ssTone)
+                                }
+                            }
+                        }
+                        if curRole != "" {
+                            Text(l10n("Pipeline.ActiveRole", "@\(replace(curRole, "@", ""))")).font(.caption).color(.secondary)
+                        }
+                        if (rp.last_finding ?? "") != "" {
+                            Text(rp.last_finding).font(.caption).color(.orange).lineLimit(2)
+                        }
+                        let canSwap = (rp.state == "running" || rp.state == "rework" || rp.state == "ready") && count(seats) == 0
+                        let curRoleTag = curRole == "" ? "" : "@\(replace(curRole, "@", ""))"
+                        HStack(spacing: 8) {
+                            Button(l10n("Pipeline.Details")) { emit("openPipelineDetails", singlePipe.id) }.id("pipeline-details")
+                            if canSwap {
+                                for role in slice(filter(swapRoles, r => (r.role ?? "") != "" && "@\(replace(r.role ?? "", "@", ""))" != curRoleTag), 0, 3) key role.role {
+                                    let targetTag = "@\(replace(role.role ?? "", "@", ""))"
+                                    Pill(text: "\(l10n("Pipeline.Swap")) \(targetTag)", tone: "secondary")
+                                        .onTap { if !swapping { emit("swapPipelineRole", singlePipe.id, targetTag) } }.id("pipeline-swap-\(role.role)")
+                                }
+                            }
+                        }
+                    } else {
+                        VStack(spacing: 6, alignment: .leading) {
+                            for p in urgentPipes key p.id {
+                                let prp = p.role_pipeline
+                                let pStages = prp.stages ?? []
+                                let pCur = first(filter(pStages, s => s.current == true)) ?? first(slice(pStages, prp.current ?? 0, (prp.current ?? 0) + 1))
+                                let pk = pCur?.kind ?? ""
+                                let pkLabel = pk == "investigate" ? l10n("Pipeline.Kind.investigate") : pk == "design" ? l10n("Pipeline.Kind.design") : pk == "implement" ? l10n("Pipeline.Kind.implement") : pk == "verify" ? l10n("Pipeline.Kind.verify") : pk == "review" ? l10n("Pipeline.Kind.review") : pk == "custom" ? l10n("Pipeline.Kind.custom") : l10n("Pipeline.Stage")
+                                HStack(spacing: 8) {
+                                    VStack(spacing: 2, alignment: .leading) {
+                                        Text(p.title ?? "").font(.body).lineLimit(1)
+                                        Text("\(pkLabel) \((prp.current ?? 0) + 1)/\(prp.total ?? count(pStages))").font(.caption).color(.secondary)
+                                    }.grow()
+                                    Pill(text: l10n("Pipeline.NeedsYou"), tone: "red")
+                                    Text("›").font(.body).color(.secondary)
+                                }.padding(h: 10, v: 8).background(.surface).cornerRadius(8).fillWidth()
+                                    .onTap { emit("selectPipeline", p.id) }.id("pipeline-row-\(p.id)")
+                            }
+                            for p in reworkPipes key p.id {
+                                let prp = p.role_pipeline
+                                let pStages = prp.stages ?? []
+                                let pCur = first(filter(pStages, s => s.current == true)) ?? first(slice(pStages, prp.current ?? 0, (prp.current ?? 0) + 1))
+                                let pk = pCur?.kind ?? ""
+                                let pkLabel = pk == "investigate" ? l10n("Pipeline.Kind.investigate") : pk == "design" ? l10n("Pipeline.Kind.design") : pk == "implement" ? l10n("Pipeline.Kind.implement") : pk == "verify" ? l10n("Pipeline.Kind.verify") : pk == "review" ? l10n("Pipeline.Kind.review") : pk == "custom" ? l10n("Pipeline.Kind.custom") : l10n("Pipeline.Stage")
+                                HStack(spacing: 8) {
+                                    VStack(spacing: 2, alignment: .leading) {
+                                        Text(p.title ?? "").font(.body).lineLimit(1)
+                                        Text("\(pkLabel) \((prp.current ?? 0) + 1)/\(prp.total ?? count(pStages))").font(.caption).color(.secondary)
+                                    }.grow()
+                                    Pill(text: l10n("Pipeline.Rework"), tone: "orange")
+                                    Text("›").font(.body).color(.secondary)
+                                }.padding(h: 10, v: 8).background(.surface).cornerRadius(8).fillWidth()
+                                    .onTap { emit("selectPipeline", p.id) }.id("pipeline-row-\(p.id)")
+                            }
+                            for p in runningPipes key p.id {
+                                let prp = p.role_pipeline
+                                let pStages = prp.stages ?? []
+                                let pCur = first(filter(pStages, s => s.current == true)) ?? first(slice(pStages, prp.current ?? 0, (prp.current ?? 0) + 1))
+                                let pk = pCur?.kind ?? ""
+                                let pkLabel = pk == "investigate" ? l10n("Pipeline.Kind.investigate") : pk == "design" ? l10n("Pipeline.Kind.design") : pk == "implement" ? l10n("Pipeline.Kind.implement") : pk == "verify" ? l10n("Pipeline.Kind.verify") : pk == "review" ? l10n("Pipeline.Kind.review") : pk == "custom" ? l10n("Pipeline.Kind.custom") : l10n("Pipeline.Stage")
+                                HStack(spacing: 8) {
+                                    VStack(spacing: 2, alignment: .leading) {
+                                        Text(p.title ?? "").font(.body).lineLimit(1)
+                                        Text("\(pkLabel) \((prp.current ?? 0) + 1)/\(prp.total ?? count(pStages))").font(.caption).color(.secondary)
+                                    }.grow()
+                                    Pill(text: l10n("Pipeline.Running"), tone: "accent")
+                                    Text("›").font(.body).color(.secondary)
+                                }.padding(h: 10, v: 8).background(.surface).cornerRadius(8).fillWidth()
+                                    .onTap { emit("selectPipeline", p.id) }.id("pipeline-row-\(p.id)")
+                            }
+                            for p in readyPipes key p.id {
+                                let prp = p.role_pipeline
+                                let pStages = prp.stages ?? []
+                                let pCur = first(filter(pStages, s => s.current == true)) ?? first(slice(pStages, prp.current ?? 0, (prp.current ?? 0) + 1))
+                                let pk = pCur?.kind ?? ""
+                                let pkLabel = pk == "investigate" ? l10n("Pipeline.Kind.investigate") : pk == "design" ? l10n("Pipeline.Kind.design") : pk == "implement" ? l10n("Pipeline.Kind.implement") : pk == "verify" ? l10n("Pipeline.Kind.verify") : pk == "review" ? l10n("Pipeline.Kind.review") : pk == "custom" ? l10n("Pipeline.Kind.custom") : l10n("Pipeline.Stage")
+                                HStack(spacing: 8) {
+                                    VStack(spacing: 2, alignment: .leading) {
+                                        Text(p.title ?? "").font(.body).lineLimit(1)
+                                        Text("\(pkLabel) \((prp.current ?? 0) + 1)/\(prp.total ?? count(pStages))").font(.caption).color(.secondary)
+                                    }.grow()
+                                    Pill(text: l10n("Pipeline.Queued"), tone: "secondary")
+                                    Text("›").font(.body).color(.secondary)
+                                }.padding(h: 10, v: 8).background(.surface).cornerRadius(8).fillWidth()
+                                    .onTap { emit("selectPipeline", p.id) }.id("pipeline-row-\(p.id)")
+                            }
+                            for p in reviewPipes key p.id {
+                                let prp = p.role_pipeline
+                                let pStages = prp.stages ?? []
+                                let pCur = first(filter(pStages, s => s.current == true)) ?? first(slice(pStages, prp.current ?? 0, (prp.current ?? 0) + 1))
+                                let pk = pCur?.kind ?? ""
+                                let pkLabel = pk == "investigate" ? l10n("Pipeline.Kind.investigate") : pk == "design" ? l10n("Pipeline.Kind.design") : pk == "implement" ? l10n("Pipeline.Kind.implement") : pk == "verify" ? l10n("Pipeline.Kind.verify") : pk == "review" ? l10n("Pipeline.Kind.review") : pk == "custom" ? l10n("Pipeline.Kind.custom") : l10n("Pipeline.Stage")
+                                HStack(spacing: 8) {
+                                    VStack(spacing: 2, alignment: .leading) {
+                                        Text(p.title ?? "").font(.body).lineLimit(1)
+                                        Text("\(pkLabel) \((prp.current ?? 0) + 1)/\(prp.total ?? count(pStages))").font(.caption).color(.secondary)
+                                    }.grow()
+                                    Pill(text: l10n("Pipeline.PendingReview"), tone: "green")
+                                    Text("›").font(.body).color(.secondary)
+                                }.padding(h: 10, v: 8).background(.surface).cornerRadius(8).fillWidth()
+                                    .onTap { emit("selectPipeline", p.id) }.id("pipeline-row-\(p.id)")
+                            }
+                        }
+                    }
+                }.padding(12).background(.card).cornerRadius(12).fillWidth().id("pipeline-dock-card")
+            }
+            HStack(spacing: 8) {
+                Pill(text: capsuleText + (pipelineOpen ? " ∨" : " ∧"), tone: count(urgentPipes) > 0 ? "red" : count(reworkPipes) > 0 ? "orange" : "accent")
+                    .onTap { emit("togglePipelineDock") }.id("pipeline-dock-capsule")
+                Spacer()
+            }
+        }.padding(h: 12, v: 6).id("pipeline-dock")
+    }
+}

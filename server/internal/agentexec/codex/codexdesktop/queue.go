@@ -255,27 +255,51 @@ type queueListParams struct {
 	ThreadID string `json:"threadId"`
 }
 
-// SubmissionPending searches all pages for an earlier submission with this ID.
+// ErrQueuePaginationIncomplete reports that thread/queue/list stopped before
+// reaching the end of the queue (repeated cursor, page cap, or list failure),
+// so an existing submission matching the target client ID cannot be ruled out.
+var ErrQueuePaginationIncomplete = errors.New("Codex queue pagination incomplete")
+
+// SubmissionPending searches up to codexQueueMaxPages pages for an earlier
+// submission matching id (accepting both clientUserMessageId and client_id).
+// An empty id still probes the first page to verify queue RPC support without
+// matching entries that carry no client ID.
 func SubmissionPending(ctx context.Context, call codex.ModelCall, thread, id string) (bool, error) {
+	target := strings.TrimSpace(id)
 	params := queueListParams{ThreadID: thread}
-	for {
+	seen := map[string]bool{}
+	for pageNum := range codexQueueMaxPages {
 		var page struct {
-			Data []struct {
-				ClientID string `json:"clientUserMessageId"`
-			} `json:"data"`
-			Next string `json:"nextCursor"`
+			Data []QueueEntry `json:"data"`
+			Next string       `json:"nextCursor"`
 		}
 		if err := call(ctx, "thread/queue/list", params, &page); err != nil {
+			var rejected *codexError
+			methodMissing := errors.As(err, &rejected) && rejected.Code == -32601
+			if pageNum == 0 && strings.Contains(strings.ToLower(err.Error()), "method not found") {
+				methodMissing = true
+			}
+			if pageNum > 0 || !methodMissing {
+				return false, fmt.Errorf("%w: %w", ErrQueuePaginationIncomplete, err)
+			}
 			return false, err
 		}
-		for _, message := range page.Data {
-			if message.ClientID == id {
+		if target == "" {
+			return false, nil
+		}
+		for _, entry := range page.Data {
+			if cid := entry.ClientMsgID(); cid != "" && strings.EqualFold(cid, target) {
 				return true, nil
 			}
 		}
 		if page.Next == "" {
 			return false, nil
 		}
+		if seen[page.Next] {
+			return false, fmt.Errorf("%w: cursor did not advance", ErrQueuePaginationIncomplete)
+		}
+		seen[page.Next] = true
 		params.Cursor = page.Next
 	}
+	return false, fmt.Errorf("%w: exceeded pagination limit", ErrQueuePaginationIncomplete)
 }

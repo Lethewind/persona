@@ -433,7 +433,13 @@ export function mergeAssistantSearchRows<T extends AssistantSearchSessionInput>(
   const seenKeys = new Set<string>();
   const rows: AssistantSearchMergedRow<T>[] = [];
   for (const res of answer.results) {
-    const matched = byMachineAndId.get(res.machine_id + '|' + res.session_id) || byId.get(res.session_id);
+    let matched = byMachineAndId.get(res.machine_id + '|' + res.session_id);
+    if (!matched) {
+      const fallback = byId.get(res.session_id);
+      if (fallback && (!res.machine_id || !fallback.machine_id || fallback.machine_id === res.machine_id)) {
+        matched = fallback;
+      }
+    }
     if (!matched) continue;
     const rowKey = (matched.machine_id || res.machine_id) + '|' + sessionKeyOf(matched);
     if (seenKeys.has(rowKey)) continue;
@@ -543,6 +549,7 @@ export class AssistantSearchDebouncer {
   private sequence: number = 0;
   private timer: number = -1;
   private answeredQuery: string = '';
+  private answeredHubKey: string = '';
   private currentAnswer: AssistantSearchAnswer | undefined = undefined;
   private unsupportedHubs: Set<string> = new Set<string>();
   private readonly delayMs: number;
@@ -551,9 +558,10 @@ export class AssistantSearchDebouncer {
     this.delayMs = delayMs;
   }
 
-  answerFor(query: string): AssistantSearchAnswer | undefined {
+  answerFor(query: string, hubKey?: string): AssistantSearchAnswer | undefined {
     const q = (query || '').trim();
     if (!q || q !== this.answeredQuery) return undefined;
+    if (hubKey !== undefined && hubKey !== this.answeredHubKey) return undefined;
     return this.currentAnswer;
   }
 
@@ -573,6 +581,7 @@ export class AssistantSearchDebouncer {
       this.timer = -1;
     }
     this.answeredQuery = '';
+    this.answeredHubKey = '';
     this.currentAnswer = undefined;
   }
 
@@ -584,8 +593,14 @@ export class AssistantSearchDebouncer {
     this.sequence++;
     const token = this.sequence;
     const q = (ctx.query || '').trim();
+    if (ctx.hubKey !== this.answeredHubKey) {
+      this.answeredQuery = '';
+      this.answeredHubKey = '';
+      this.currentAnswer = undefined;
+    }
     if (!q || ctx.scope !== 'chats' || !ctx.connected || !ctx.supportsRemote || this.isUnsupported(ctx.hubKey)) {
       this.answeredQuery = '';
+      this.answeredHubKey = '';
       this.currentAnswer = undefined;
       ctx.onResult(q, undefined, false);
       return false;
@@ -593,13 +608,17 @@ export class AssistantSearchDebouncer {
     this.timer = setTimeout(() => {
       this.timer = -1;
       if (token !== this.sequence) return;
-      ctx.fetcher(q).then((answer: AssistantSearchAnswer) => {
+      Promise.resolve().then(() => ctx.fetcher(q)).then((answer: AssistantSearchAnswer) => {
         if (token !== this.sequence) return;
         this.answeredQuery = q;
+        this.answeredHubKey = ctx.hubKey;
         this.currentAnswer = answer;
         ctx.onResult(q, answer, false);
       }).catch((error: Object) => {
         if (token !== this.sequence) return;
+        this.answeredQuery = '';
+        this.answeredHubKey = '';
+        this.currentAnswer = undefined;
         const rec = asRecord(error);
         const status = typeof rec['status'] === 'number' ? Number(rec['status']) : 0;
         const code = typeof rec['code'] === 'string' ? String(rec['code']) : '';
@@ -614,8 +633,6 @@ export class AssistantSearchDebouncer {
           message === 'unsupported'
         ) {
           if (ctx.hubKey) this.unsupportedHubs.add(ctx.hubKey);
-          this.answeredQuery = '';
-          this.currentAnswer = undefined;
           ctx.onResult(q, undefined, false);
           return;
         }

@@ -67,6 +67,13 @@ func (q *BindingQueue) Invalidate(id string) {
 // Queued reports whether key currently has a delivery ahead of a new reservation.
 func (q *BindingQueue) Queued(key BindingKey) bool { return q.pending[key] != nil }
 
+// Tail returns the current last reservation's completion signal for key, or nil
+// when no reservation is queued. Callers hold the same book lock as Reserve and Release.
+func (q *BindingQueue) Tail(key BindingKey) <-chan struct{} { return q.pending[key] }
+
+// PendingCount reports how many queue keys currently hold a reservation.
+func (q *BindingQueue) PendingCount() int { return len(q.pending) }
+
 // Reserve joins key's FIFO chain, linking the new reservation behind the
 // current tail.
 func (q *BindingQueue) Reserve(key BindingKey) Reservation {

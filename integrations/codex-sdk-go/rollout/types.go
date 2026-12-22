@@ -17,6 +17,7 @@
 package rollout
 
 import (
+	"bytes"
 	"encoding/json"
 	"strings"
 	"time"
@@ -24,13 +25,14 @@ import (
 
 // Outer envelope type names.
 const (
-	TypeSessionMeta  = "session_meta"
-	TypeEventMsg     = "event_msg"
-	TypeResponseItem = "response_item"
-	TypeTurnContext  = "turn_context"
-	TypeTokenUsage   = "token_usage_record"
-	TypeWorldState   = "world_state"
-	TypeCompacted    = "compacted"
+	TypeSessionMeta     = "session_meta"
+	TypeEventMsg        = "event_msg"
+	TypeResponseItem    = "response_item"
+	TypeTurnContext     = "turn_context"
+	TypeTokenUsage      = "token_usage_record"
+	TypeWorldState      = "world_state"
+	TypeCompacted       = "compacted"
+	TypeHistoryMutation = "history_mutation"
 )
 
 // Payload type discriminators for event_msg / response_item bodies.
@@ -80,10 +82,28 @@ type Event struct {
 	Item *Item
 	// UsageRecord is populated for token_usage_record lines.
 	UsageRecord *UsageRecord
+	// HistoryMutation is populated for history_mutation lines carrying
+	// display_completions.
+	HistoryMutation *HistoryMutation
 
 	// Payload is the raw payload JSON, retained for fields this SDK does not
 	// model. It is never nil for a line that carried a payload.
 	Payload json.RawMessage
+}
+
+// DisplayCompletion is one completed display item carried by a
+// history_mutation rollout record.
+type DisplayCompletion struct {
+	TurnID string `json:"turn_id"`
+	Item   *Item  `json:"item"`
+}
+
+// HistoryMutation models the display fields of a history_mutation rollout
+// payload. The raw model-context "items" array is deliberately omitted so
+// large post-compaction mutations stay cheap to decode.
+type HistoryMutation struct {
+	TurnID             string              `json:"turn_id"`
+	DisplayCompletions []DisplayCompletion `json:"display_completions"`
 }
 
 // SessionMeta is the first line of a rollout: the session identity and cwd.
@@ -185,6 +205,7 @@ type Item struct {
 	Name      string          `json:"name"`
 	Arguments json.RawMessage `json:"arguments"`
 	Input     string          `json:"input"`
+	Output    json.RawMessage `json:"output,omitempty"`
 	Result    json.RawMessage `json:"result"`
 	IsError   bool            `json:"isError"`
 
@@ -243,8 +264,9 @@ type UsageRecord struct {
 	ThreadTokenUsage TokenCounts `json:"thread_token_usage"`
 }
 
-// TextContent concatenates the textual content blocks of a message item.
-// Blocks are joined with newlines; a single block is returned verbatim.
+// TextContent concatenates the textual content blocks of a message or tool
+// output item. Blocks are joined with newlines; a single block is returned
+// verbatim.
 func (it *Item) TextContent() string {
 	if it == nil {
 		return ""
@@ -252,13 +274,85 @@ func (it *Item) TextContent() string {
 	if it.Text != "" {
 		return it.Text
 	}
-	var parts []string
-	for _, c := range it.Content {
-		if c.Type == "text" || c.Type == "input_text" || c.Type == "output_text" {
+	if text := joinContentParts(it.Content); text != "" {
+		return text
+	}
+	if len(it.Output) > 0 {
+		return extractOutputText(it.Output)
+	}
+	return ""
+}
+
+func joinContentParts(parts []ContentPart) string {
+	var out []string
+	for _, c := range parts {
+		switch strings.ToLower(c.Type) {
+		case "text", "input_text", "output_text":
 			if c.Text != "" {
-				parts = append(parts, c.Text)
+				out = append(out, c.Text)
 			}
 		}
 	}
-	return strings.Join(parts, "\n")
+	return strings.Join(out, "\n")
+}
+
+func extractOutputText(raw json.RawMessage) string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return ""
+	}
+	if text := extractTextOrParts(trimmed); text != "" {
+		return text
+	}
+	if trimmed[0] == '{' {
+		var obj struct {
+			Content json.RawMessage `json:"content"`
+			Text    string          `json:"text"`
+		}
+		if json.Unmarshal(trimmed, &obj) == nil {
+			if len(obj.Content) > 0 {
+				if text := extractTextOrParts(bytes.TrimSpace(obj.Content)); text != "" {
+					return text
+				}
+			}
+			if obj.Text != "" {
+				return obj.Text
+			}
+		}
+	}
+	return ""
+}
+
+func extractTextOrParts(trimmed []byte) string {
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return ""
+	}
+	switch trimmed[0] {
+	case '"':
+		var s string
+		if json.Unmarshal(trimmed, &s) == nil {
+			return s
+		}
+	case '[':
+		var parts []ContentPart
+		if json.Unmarshal(trimmed, &parts) == nil {
+			return joinContentParts(parts)
+		}
+	}
+	return ""
+}
+
+func outputIndicatesError(raw json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return false
+	}
+	var obj struct {
+		Success *bool `json:"success"`
+		IsError bool  `json:"isError"`
+	}
+	if json.Unmarshal(trimmed, &obj) != nil {
+		return false
+	}
+	return obj.IsError || (obj.Success != nil && !*obj.Success)
 }

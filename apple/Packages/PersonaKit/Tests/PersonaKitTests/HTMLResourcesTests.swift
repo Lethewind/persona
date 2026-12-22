@@ -34,6 +34,15 @@ struct HTMLResourcesTests {
         #expect(r.loaded == 4 && r.missing == 1)
     }
 
+    @Test func moduleScriptsLoadFromThePagesAddress() async {
+        let files: [String: Data] = ["/w/app.js": Data("a()".utf8), "/w/main.js": Data("import './b.js'".utf8)]
+        let html = #"<script src="app.js"></script><script type="module" src="main.js"></script><script TYPE=Module src="main.js"></script>"#
+        let r = await HTMLResources.inline(html, dir: "/w") { path in files[path] }
+        #expect(r.html.contains(#"<script src="data:text/javascript;base64,"#))
+        #expect(r.html.contains(#"<script type="module" src="main.js">"#) && r.html.contains(#"<script TYPE=Module src="main.js">"#))
+        #expect(r.loaded == 1 && r.missing == 0)
+    }
+
     @Test func limits() async {
         let big = Data(count: HTMLResources.maxFileBytes + 1)
         let r = await HTMLResources.inline("<img src=\"big.png\">", dir: "/w") { _ in big }

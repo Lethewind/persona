@@ -1,0 +1,42 @@
+{
+  "method": "connector.search",
+  "params": {
+    "days": 36500,
+    "id": "imessage",
+    "keep": "contacts",
+    "limit": 20,
+    "query": "EXAMPLE.COM"
+  },
+  "mac": true,
+  "result": {
+    "hits": [
+      {
+        "chat": {
+          "id": "imessage-a37ddf0b269b",
+          "name": "Alice Example",
+          "members": [
+            {
+              "handle": "alice@example.com",
+              "name": "Alice Example"
+            }
+          ],
+          "services": [
+            "iMessage"
+          ],
+          "last": "2026-10-29T10:00:00Z"
+        },
+        "message": {
+          "id": "10",
+          "at": "2026-10-29T09:00:00Z",
+          "kind": "message",
+          "sender": {
+            "handle": "alice@example.com",
+            "name": "Alice Example"
+          },
+          "text": "示例链接 https://example.com/a",
+          "service": "iMessage"
+        }
+      }
+    ]
+  }
+}

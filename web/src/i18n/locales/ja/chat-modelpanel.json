@@ -3,6 +3,8 @@
   "other_engine": "{from} から {to} への切り替えには新しい会話が必要です",
   "model_fixed": "実行中の {agent} セッションではモデルを変更できません",
   "pending_note": "次のメッセージで切り替わります：エージェントは {provider} で再起動し、この会話はそのまま続きます",
+  "queued_note": "この返信が終わると反映されます",
+  "queued_failed": "{model} に切り替えられませんでした。{current} のままです",
   "switch_scheduled": "切り替えを予約しました：次のメッセージでエージェントが {target} に移ります",
   "engine_note": "エンジンを切り替えるとコンテキストが再構築され、内容が失われる場合があります",
   "switch_scheduled_engine": "切り替えを予約しました：次のメッセージ送信時に {agent} · {model} に切り替わります",

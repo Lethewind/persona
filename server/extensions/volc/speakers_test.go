@@ -1,6 +1,7 @@
 package volc
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -9,6 +10,8 @@ import (
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/coder/websocket"
 
 	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/extensions/volc/volctest"
@@ -528,4 +531,116 @@ func TestSpeakerJobFallbackAcrossHole(t *testing.T) {
 			}
 		})
 	}
+}
+
+// When a speaker replay job downgrades to non-speaker windows (via speakerProbe, retry exhaustion, or
+// request refusal) with more than replayWindowMost of bounded or buffered audio, it must split the
+// remainder into replayWindow windows rather than sending all audio to one oversized nostream session.
+func TestSpeakerJobDowngradeSplitsIntoReplayWindows(t *testing.T) {
+	checkWindows := func(t *testing.T, got []wire.TranscriptionFrame, wantTexts []string, wantEnd float64, wantMinWindows int, fv *volctest.Service) {
+		t.Helper()
+		if !slices.Equal(texts(got), wantTexts) {
+			t.Fatalf("sentences %s, want %v", frameList(got), wantTexts)
+		}
+		for _, sp := range speakersOf(got) {
+			if sp != "" {
+				t.Fatalf("expected empty speakers after downgrade, got %v", speakersOf(got))
+			}
+		}
+		tiled(t, got, 0, wantEnd)
+		ws := windowsOf(got)
+		if len(ws) < wantMinWindows {
+			t.Fatalf("got %d windows (%s), want at least %d", len(ws), frameList(ws), wantMinWindows)
+		}
+		maxDur := replayWindowMost.Seconds() + 0.05
+		for _, w := range ws {
+			if dur := *w.To - *w.From; dur > maxDur {
+				t.Errorf("window %.2f-%.2f spans %.2fs, exceeds replayWindowMost (%.2fs)", *w.From, *w.To, dur, replayWindowMost.Seconds())
+			}
+		}
+		nonSpeaker := 0
+		lastPad := float64(lastPacketMS) / 1000
+		for i := range fv.Count() {
+			s := fv.Session(i)
+			if s.Request.Request.EnableSpeakerInfo {
+				continue
+			}
+			nonSpeaker++
+			if heard := bytesToSec(int64(len(s.Audio))); heard > maxDur+lastPad+0.25 {
+				t.Errorf("non-speaker session %d heard %.2fs, exceeds replayWindowMost (%.2fs)", i+1, heard, replayWindowMost.Seconds())
+			}
+		}
+		if nonSpeaker < wantMinWindows {
+			t.Fatalf("got %d non-speaker sessions, want at least %d", nonSpeaker, wantMinWindows)
+		}
+	}
+
+	sendBurst := func(t *testing.T, m *manager, pcm []byte) {
+		t.Helper()
+		if err := m.c.Write(context.Background(), websocket.MessageBinary, pcm); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("probe_after_end", func(t *testing.T) {
+		speakerTimes(t)
+		replayWindow = 2 * time.Second
+		replayWindowMost = 2500 * time.Millisecond
+		speakerProbe = 2 * time.Second
+		answerWait = time.Minute
+		fv := fake(t)
+		fv.Set(func(s *volctest.Script) { s.Quiet = true })
+		m, _, _ := speakerJob(t, settingsForm{}, 0, 4)
+		m.send(wire.TranscriptionFrame{Type: wire.TFReference, From: wire.F(0.0), To: wire.F(5.8), Text: wire.F("what the live pass heard across the recording")})
+		sendBurst(t, m, volctest.PCM(line(1, 1.0, 1.0), line(2, 1.0, 1.0), line(3, 1.0, 0.8)))
+		got := m.finish()
+		checkWindows(t, got, []string{volctest.Sentence(1), volctest.Sentence(2), volctest.Sentence(3)}, 5.8, 3, fv)
+	})
+
+	t.Run("retry_downgrade_after_end", func(t *testing.T) {
+		speakerTimes(t)
+		replayWindow = 2 * time.Second
+		replayWindowMost = 2500 * time.Millisecond
+		fv := fake(t)
+		fv.Set(func(s *volctest.Script) { s.DropN, s.DropAfter = 2, 1 })
+		m, _, _ := speakerJob(t, settingsForm{}, 0, 1000)
+		sendBurst(t, m, volctest.PCM(line(1, 1.0, 1.0), line(2, 1.0, 1.0), line(3, 1.0, 0.8)))
+		got := m.finish()
+		checkWindows(t, got, []string{volctest.Sentence(1), volctest.Sentence(2), volctest.Sentence(3)}, 5.8, 3, fv)
+	})
+
+	t.Run("refusal_after_end", func(t *testing.T) {
+		speakerTimes(t)
+		replayWindow = 2 * time.Second
+		replayWindowMost = 2500 * time.Millisecond
+		fv := fake(t)
+		fv.Set(func(s *volctest.Script) {
+			s.RefuseRequest = 45000001
+			s.RefuseMessage = "speaker separation is not granted for this resource id"
+			s.RefuseOnly = "enable_speaker_info"
+		})
+		m, _, _ := speakerJob(t, settingsForm{}, 0, 1000)
+		sendBurst(t, m, volctest.PCM(line(1, 1.0, 1.0), line(2, 1.0, 1.0), line(3, 1.0, 0.8)))
+		got := m.finish()
+		checkWindows(t, got, []string{volctest.Sentence(1), volctest.Sentence(2), volctest.Sentence(3)}, 5.8, 3, fv)
+	})
+
+	t.Run("buffered_before_end", func(t *testing.T) {
+		speakerTimes(t)
+		replayWindow = 2 * time.Second
+		replayWindowMost = 2500 * time.Millisecond
+		speakerProbe = 2 * time.Second
+		answerWait = time.Minute
+		fv := fake(t)
+		fv.Set(func(s *volctest.Script) { s.Quiet = true })
+		m, _, _ := speakerJob(t, settingsForm{}, 0, 4)
+		m.send(wire.TranscriptionFrame{Type: wire.TFReference, From: wire.F(0.0), To: wire.F(6.2), Text: wire.F("what the live pass heard across the recording")})
+		sendBurst(t, m, volctest.PCM(line(1, 1.0, 1.0), line(2, 1.0, 1.0), line(3, 0.8, 0.2)))
+		eventually(t, "a non-speaker fallback session", func() bool {
+			return fv.Count() >= 2 && !fv.Session(fv.Count()-1).Request.Request.EnableSpeakerInfo
+		})
+		sendBurst(t, m, volctest.PCM(line(4, 0.8, 0.4)))
+		got := m.finish()
+		checkWindows(t, got, []string{volctest.Sentence(1), volctest.Sentence(2), volctest.Sentence(3), volctest.Sentence(4)}, 6.2, 3, fv)
+	})
 }

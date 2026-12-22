@@ -161,10 +161,11 @@ var movedClusters = []struct {
 	// Admission is in autoScanNameSkip; every other immediate export is auto-checked.
 	{"node", "sessionexec", nil, nil},
 	// The Wave-4 Lark gateway extraction (#34265, #33387) moved thirteen root files into the sibling
-	// internal/larkgate. The root keeps the larkgate.go entry plus the shim/seam/edit/env/host-method/message-preview/
-	// refresh/usage files and larkcli_runtime.go, so the broad larkgate_ stem is unsafe; each exact moved basename is a
-	// prefix and the 375 exported names are additionally auto-checked.
-	{"node", "larkgate", []string{"larkcli_flags_generated.go", "larkcligate.go", "lark_family.go",
+	// internal/larkgate, now internal/node/larkgate after W10-2c. The root keeps the larkgate.go entry plus the
+	// shim/seam/edit/env/host-method/message-preview/refresh/usage files and larkcli_runtime.go, so the broad
+	// larkgate_ stem is unsafe; each exact moved basename is a prefix and the 375 exported names are additionally
+	// auto-checked.
+	{"node", "node/larkgate", []string{"larkcli_flags_generated.go", "larkcligate.go", "lark_family.go",
 		"larkgate_card_context.go", "larkgate_inline.go", "larkgate_loops.go", "larkgate_normalize.go",
 		"larkgate_parse.go", "larkgate_readonly.go", "larkgate_rules.go", "larkgate_summary.go",
 		"larkgate_text.go", "larkgate_wrappers.go"}, nil},

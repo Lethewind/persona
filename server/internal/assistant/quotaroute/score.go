@@ -98,13 +98,14 @@ type Query struct {
 	stale bool
 	// sticky names the account bucket the caller is bound to, for a pool with the sticky policy.
 	sticky string
-	// match decides whether a model bucket naming these globs measures model; nil is MatchModel.
+	// match checks model globs for buckets and guardrails. It defaults to MatchModel.
 	match  func(globs []string, model string) bool
 	params Params
 	// workload is the kind of work being routed; empty behaves as interactive_main.
 	workload string
-	// docGuardrails are the document's top-level guardrails, used when a pool carries none of its own.
-	docGuardrails []Guardrail
+	// A model match takes precedence over the provider-wide fallback.
+	modelGuardrails []Guardrail
+	docGuardrails   []Guardrail
 }
 
 // NewQuery is the query for a candidate on model in a tier of class, scored at now with p.
@@ -118,7 +119,7 @@ func (q Query) Aged(stale bool) Query {
 	return q
 }
 
-// MatchedBy is the query with match deciding which model buckets measure its model, in place of MatchModel.
+// MatchedBy uses match for model buckets and top-level guardrail globs in place of MatchModel.
 func (q Query) MatchedBy(match func(globs []string, model string) bool) Query {
 	q.match = match
 	return q
@@ -131,10 +132,15 @@ func (q Query) ForWorkload(workload string) Query {
 	return q
 }
 
-// WithGuardrails is the query with a snapshot's top-level guardrails. A pool's own guardrail still takes precedence;
-// the list is copied so later changes to the caller's slice cannot affect scoring.
+// WithGuardrails copies the snapshot's provider-wide guardrails into the query.
 func (q Query) WithGuardrails(gs []Guardrail) Query {
 	q.docGuardrails = cloneGuardrails(gs)
+	return q
+}
+
+// WithModelGuardrails copies the snapshot's model-specific guardrails into the query.
+func (q Query) WithModelGuardrails(gs []Guardrail) Query {
+	q.modelGuardrails = cloneGuardrails(gs)
 	return q
 }
 
@@ -402,10 +408,7 @@ func ScorePool(pool Pool, q Query) PoolScore {
 		out.unknown, out.r, out.reasons = true, unknownScore, []string{ReasonStale}
 		return out
 	}
-	g, hasGuardrail := pool.Guardrail()
-	if !hasGuardrail {
-		g, hasGuardrail = matchingProviderGuardrail(q.docGuardrails, pool.provider)
-	}
+	g, hasGuardrail := q.poolGuardrail(pool)
 	decision := GuardrailDecision{}
 	if hasGuardrail {
 		decision = EvaluateGuardrail(g, q.workload, false)

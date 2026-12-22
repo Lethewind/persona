@@ -386,7 +386,7 @@ func (s *Service) promoteFanoutWake(ctx context.Context, sender, target string, 
 					q[i].LookBy = now.Add(keptwatch.LookBy)
 				}
 				s.noteKeptLocked(keptwatch.WakeRefused, target, q[i], err.Error())
-				if ls != nil && q[i].laterID > 0 {
+				if ls != nil && q[i].LaterID > 0 {
 					if row, encErr := encodeRelayLaterRow(target, q[i], ""); encErr == nil {
 						updates = append(updates, row)
 					}
@@ -464,8 +464,8 @@ func (s *Service) promoteFanoutWake(ctx context.Context, sender, target string, 
 		}
 		var delIDs []int64
 		for _, m := range matched {
-			if m.laterID > 0 {
-				delIDs = append(delIDs, m.laterID)
+			if m.LaterID > 0 {
+				delIDs = append(delIDs, m.LaterID)
 			}
 		}
 		if len(rest) == 0 {

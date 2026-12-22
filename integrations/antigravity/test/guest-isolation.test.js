@@ -749,6 +749,7 @@ test('guest start advertises caps.guest_isolation, attests strictly before MCP l
     assistant: true,
     permission_mode: 'default',
     guest_token: 'gtok-start-01',
+    memory_dir: join(guestDir, 'memory'),
     guest_policy: {
       kind: 'meeting_room',
       tools: ['meeting_say', 'meeting_skip'],
@@ -784,6 +785,7 @@ test('guest start advertises caps.guest_isolation, attests strictly before MCP l
 
   const resumeRec = recs.find((r) => r.event === 'rpc' && r.method === 'session/resume')
   assert.ok(resumeRec)
+  assert.equal(resumeRec.params.additionalDirectories, undefined)
   assert.equal(resumeRec.params.mcpServers.length, 1)
   assert.equal(resumeRec.params.mcpServers[0].command, fakePersonad)
   assert.deepEqual(resumeRec.params.mcpServers[0].args, ['mcp'])

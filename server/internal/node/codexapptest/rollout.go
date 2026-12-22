@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -71,4 +72,92 @@ func WriteFinishedRollout(t *testing.T, codexHome, threadID, cwd string, age tim
 		t.Fatal(err)
 	}
 	return path
+}
+
+// WriteArchiveRollout writes thread's rollout in today's directory of home and returns its path.
+func WriteArchiveRollout(t *testing.T, home, thread string) string {
+	t.Helper()
+	now := time.Now()
+	dir := filepath.Join(home, "sessions", now.Format("2006"), now.Format("01"), now.Format("02"))
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "rollout-"+now.Format("2006-01-02T15-04-05")+"-"+thread+".jsonl")
+	line := `{"timestamp":"2026-01-01T00:00:00Z","type":"session_meta","payload":{"id":"` + thread + `","cwd":"` + filepath.ToSlash(home) + `"}}` + "\n"
+	if err := os.WriteFile(path, []byte(line), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// MoveRollout plays Codex's archive (to archived_sessions) or unarchive (back to its day directory).
+func MoveRollout(t *testing.T, home, from string, archive bool) {
+	t.Helper()
+	var to string
+	if archive {
+		to = filepath.Join(home, "archived_sessions", filepath.Base(from))
+	} else {
+		now := time.Now()
+		to = filepath.Join(home, "sessions", now.Format("2006"), now.Format("01"), now.Format("02"), filepath.Base(from))
+	}
+	if err := os.MkdirAll(filepath.Dir(to), 0o700); err != nil {
+		t.Error(err)
+		return
+	}
+	if err := os.Rename(from, to); err != nil {
+		t.Error(err)
+	}
+}
+
+// CheckArchivePaths exercises cold and warm archive directories with independent
+// list passes. Existing day directories should never require a symlink walk.
+func CheckArchivePaths(t *testing.T, home string, newProbe func(func(string) (string, error)) func(string) bool) {
+	t.Helper()
+	days := []string{filepath.Join(home, "sessions", "2026", "09", "01"), filepath.Join(home, "sessions", "2026", "09", "02")}
+	for _, d := range days {
+		if err := os.MkdirAll(d, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	archive := filepath.Join(home, "archived_sessions")
+	for _, exists := range []bool{false, true} {
+		if exists {
+			if err := os.MkdirAll(archive, 0700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		evalCalls := 0
+		archived := newProbe(func(path string) (string, error) {
+			evalCalls++
+			return filepath.EvalSymlinks(path)
+		})
+		for _, day := range days {
+			if archived(filepath.Join(day, "rollout.jsonl")) {
+				t.Fatalf("active day %q classified as archived", day)
+			}
+		}
+		if exists {
+			if !archived(filepath.Join(archive, "rollout.jsonl")) {
+				t.Fatal("direct archive missed")
+			}
+			if runtime.GOOS != "windows" {
+				alias := filepath.Join(t.TempDir(), "codex-alias")
+				linkedDay := filepath.Join(home, "sessions", "2026", "09", "03")
+				if err := os.Symlink(home, alias); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(archive, linkedDay); err != nil {
+					t.Fatal(err)
+				}
+				for _, dir := range []string{filepath.Join(alias, "archived_sessions"), linkedDay} {
+					if !archived(filepath.Join(dir, "rollout.jsonl")) {
+						t.Fatalf("archive through %q missed", dir)
+					}
+				}
+			}
+		}
+		if evalCalls != 0 {
+			t.Fatalf("archive present=%v: %d unnecessary symlink walks", exists, evalCalls)
+		}
+	}
 }

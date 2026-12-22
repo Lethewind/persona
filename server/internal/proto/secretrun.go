@@ -139,9 +139,21 @@ func SecretRunSudoOf(command string) SecretRunSudo {
 
 const secretRunMaxSubstDepth = 32
 
+type casePhase uint8
+
+const (
+	caseNone casePhase = iota
+	caseWord
+	caseIn
+	casePatternStart
+	casePattern
+	caseBody
+)
+
 type pipedGroup struct {
-	kind  byte // '(', '{', 'i' (if), 'l' (while/until/for)
+	kind  byte // '(', '{', 'i' (if), 'l' (while/until/for), 'c' (case)
 	piped bool
+	phase casePhase // non-zero only when kind == 'c'
 }
 
 func secretRunSudoScan(command string, inheritedPiped bool, s *SecretRunSudo, depth int) {
@@ -170,6 +182,12 @@ func secretRunSudoScan(command string, inheritedPiped bool, s *SecretRunSudo, de
 		}
 		piped = basePiped
 	}
+	topCase := func() *pipedGroup {
+		if len(groups) > 0 && groups[len(groups)-1].kind == 'c' {
+			return &groups[len(groups)-1]
+		}
+		return nil
+	}
 	scanSubs := func(subs []string) {
 		for _, sub := range subs {
 			secretRunSudoScan(sub, piped, s, depth+1)
@@ -177,6 +195,59 @@ func secretRunSudoScan(command string, inheritedPiped bool, s *SecretRunSudo, de
 	}
 	for i := 0; i < len(words); i++ {
 		w := words[i]
+		if cg := topCase(); cg != nil && cg.phase != caseBody {
+			switch cg.phase {
+			case caseWord:
+				if !w.op && !w.redir {
+					scanSubs(w.subs)
+					cg.phase = caseIn
+					continue
+				}
+			case caseIn:
+				if !w.op && !w.redir {
+					scanSubs(w.subs)
+					if !w.quoted && w.text == "in" {
+						cg.phase = casePatternStart
+					}
+					continue
+				}
+			case casePatternStart:
+				if w.op {
+					switch w.text {
+					case "(":
+						cg.phase = casePattern
+						continue
+					case ")":
+						cg.phase = caseBody
+						start, piped = true, basePiped
+						continue
+					}
+				} else if !w.redir {
+					if !w.quoted && w.text == "esac" {
+						popGroup('c')
+						start = false
+						continue
+					}
+					scanSubs(w.subs)
+					cg.phase = casePattern
+					continue
+				}
+			case casePattern:
+				if w.op {
+					switch w.text {
+					case "|":
+						continue
+					case ")":
+						cg.phase = caseBody
+						start, piped = true, basePiped
+						continue
+					}
+				} else if !w.redir {
+					scanSubs(w.subs)
+					continue
+				}
+			}
+		}
 		switch {
 		case w.redir:
 			if i+1 < len(words) && !words[i+1].op && !words[i+1].redir {
@@ -193,6 +264,13 @@ func secretRunSudoScan(command string, inheritedPiped bool, s *SecretRunSudo, de
 				start = false
 			case "|":
 				start, piped = true, true
+			case ";;":
+				if cg := topCase(); cg != nil {
+					cg.phase = casePatternStart
+					start, piped = false, basePiped
+				} else {
+					start, piped = true, basePiped
+				}
 			default:
 				start, piped = true, basePiped
 			}
@@ -226,6 +304,15 @@ func secretRunSudoScan(command string, inheritedPiped bool, s *SecretRunSudo, de
 					continue
 				case "done":
 					popGroup('l')
+					start = false
+					continue
+				case "case":
+					groups = append(groups, pipedGroup{kind: 'c', piped: piped, phase: caseWord})
+					basePiped = piped
+					start = false
+					continue
+				case "esac":
+					popGroup('c')
 					start = false
 					continue
 				}
@@ -276,7 +363,7 @@ func isDigits(s string) bool {
 }
 
 // shellWord is a word of a one-line shell command: quotes removed (quoted when any part of it was quoted or escaped),
-// a command-separating operator (; & | && || ( )), or a redirection operator (< > >> >| >& <& <> << <<-).
+// a command-separating operator (; ;; & | && || ( )), or a redirection operator (< > >> >| >& <& <> << <<-).
 type shellWord struct {
 	text       string
 	quoted     bool
@@ -311,6 +398,8 @@ func secretRunShellWords(command string) []shellWord {
 		switch {
 		case c == ' ' || c == '\t':
 			flush()
+		case c == '#' && !inWord:
+			return out
 		case c == '<' || c == '>':
 			if inWord && !quoted && len(subs) == 0 && isDigits(cur.String()) {
 				// POSIX IO_NUMBER (e.g. 2>/dev/null, 2>&1) attaches to the redirection, not command args.
@@ -331,7 +420,7 @@ func secretRunShellWords(command string) []shellWord {
 			}
 			out = append(out, shellWord{text: command[i:end], redir: true})
 			i = end - 1
-		case (c == '&' || c == '|') && i+1 < len(command) && command[i+1] == c:
+		case (c == '&' || c == '|' || c == ';') && i+1 < len(command) && command[i+1] == c:
 			flush()
 			out = append(out, shellWord{text: command[i : i+2], op: true})
 			i++

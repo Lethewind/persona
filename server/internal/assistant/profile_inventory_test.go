@@ -145,7 +145,7 @@ func TestSeedStartupBookSessionViews(t *testing.T) {
 	}
 	m, _ := ft.s.fleetMachine("mac")
 	ft.d.setSessions("mac", []proto.Session{{SessionID: "chat", Cwd: m.assistantCwd(), Title: "Node title"}})
-	rows := ft.s.viewMachineConversations(ctx, Device{ID: "mac"})
+	rows := ft.s.viewConversations(withRequestDevices(ctx, Device{ID: "mac"}), Settings{MachineID: "mac"}, false, "")
 	if got := ft.s.fleet.rep.sessions["chat"]; got.Title != "Saved title" || got.Origin != OriginTask || got.OriginRef != "task-1" {
 		t.Fatalf("startup Fleet cache: %+v", got)
 	}

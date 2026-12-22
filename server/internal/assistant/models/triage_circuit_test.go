@@ -2,6 +2,7 @@ package models
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -306,6 +307,71 @@ func TestTriageOperationRetakesAnOverdueSortingProbe(t *testing.T) {
 	if r.s.purposeHealth.IsTripped(sorting) {
 		t.Fatalf("Sorting's circuit stayed %+v", r.s.purposeHealth.PurposeSnapshot("inbox.triage", "launcher.prim", "m-prim"))
 	}
+}
+
+func TestTriageOperationExpandedChainCircuitIdentity(t *testing.T) {
+	exercise := func(t *testing.T, r *circuitRig) {
+		t.Helper()
+		spare := PurposeHealthKey{Purpose: "inbox.triage", Provider: "launcher.spare", Model: "m-spare"}
+		for range 2 {
+			r.s.purposeHealth.Record(spare, errors.New("upstream failure"), false, 0, false, nil)
+		}
+		r.set(http.StatusInternalServerError, 0)
+		for range 2 {
+			if answered, primary := r.call(t, assistantwire.PurposeInboxTriageItem); answered != "m-spare" || primary != 1 {
+				t.Fatalf("call through an independent fallback = %q, primary hits %d", answered, primary)
+			}
+		}
+		if !r.sortingOpen() {
+			t.Fatal("operation failures did not open Sorting's expanded-target circuit")
+		}
+		if answered, primary := r.call(t, assistantwire.PurposeInboxTriageItem); answered != "m-spare" || primary != 0 {
+			t.Fatalf("open shared circuit call = %q, primary hits %d", answered, primary)
+		}
+		r.set(0, PurposeCircuitCooldown+time.Minute)
+		if answered, primary := r.call(t, assistantwire.PurposeInboxTriageItem); answered != "m-prim" || primary != 1 {
+			t.Fatalf("shared recovery probe = %q, primary hits %d", answered, primary)
+		}
+		if r.sortingOpen() {
+			t.Fatal("a successful operation probe left Sorting's circuit open")
+		}
+	}
+
+	t.Run("composite provider and purpose fallback", func(t *testing.T) {
+		r := newCircuitRig(t)
+		ctx := t.Context()
+		stored := append([]StoredLauncher{}, r.s.StoredLaunchers(ctx)...)
+		stored = append(stored, StoredLauncher{ManagedLauncher: proto.ManagedLauncher{
+			Name: "sorting-chain", Kind: proto.KindFallback,
+			Fallbacks: []proto.FallbackTarget{{Provider: "launcher.prim"}},
+		}})
+		putLaunchers(t, r.s, stored...)
+		if err := r.s.SaveModelRecord(ctx, "inbox.triage", 1, assistantwire.ModelBinding{Provider: "launcher.sorting-chain"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.s.PutSetting(ctx, PurposeFallbacksKey, map[string][]assistantwire.PurposeFallbackBinding{
+			assistantwire.PurposeInboxTriageItem: {{Provider: "launcher.spare"}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		exercise(t, r)
+	})
+
+	t.Run("provider default and custom fallback", func(t *testing.T) {
+		r := newCircuitRig(t)
+		ctx := t.Context()
+		if err := r.s.SaveModelRecord(ctx, "inbox.triage", 1, assistantwire.ModelBinding{Provider: "launcher.prim"}); err != nil {
+			t.Fatal(err)
+		}
+		candidates := &CandidateSetting{Mode: CandidatesCustom, Custom: []assistantwire.ModelBinding{{Provider: "launcher.spare", Model: "m-spare"}}}
+		if err := r.s.WriteModelRecord(ctx, assistantwire.PurposeInboxTriageItem, 0, assistantwire.ModelBinding{}, candidates, true); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.s.PutSetting(ctx, PurposeFallbacksKey, map[string][]assistantwire.PurposeFallbackBinding{}); err != nil {
+			t.Fatal(err)
+		}
+		exercise(t, r)
+	})
 }
 
 // While Sorting's circuit sends an operation to the fallback, the operation's row says so (Sorting's circuit, with the

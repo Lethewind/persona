@@ -442,6 +442,10 @@ function acpFallbackFixture(t, { modelsMode = 'eligibility', acpModels = [{ mode
         console.error('401 UNAUTHENTICATED: ' + 'x'.repeat(220))
         process.exit(1)
       }
+      if (mode === 'recovered') {
+        console.log('recovered-high\\tRecovered Model')
+        process.exit(0)
+      }
       console.log('gemini-4-neon-xhigh\\tGemini 4 Neon (XHigh)')
       process.exit(0)
     }
@@ -750,4 +754,72 @@ test('ACP-only replacement catalog never reuses prior CLI timestamp after sign-o
   releaseCheck()
   await assert.rejects(pending, /sign-in required/i)
   await assert.rejects(f.list(), /sign-in required/i, 'ACP-only replacement catalog must not reuse prior CLI timestamp after sign-out')
+})
+
+test('unforced models() invalidates cached catalog when credential stamp switches before any worker exists', { timeout: 5000 }, async (t) => {
+  let stamp = 'account:alpha'
+  const f = acpFallbackFixture(t, {
+    modelsMode: 'good',
+    readCredentialStamp: async () => stamp,
+  })
+  await f.hello
+  assert.deepEqual((await f.list()).models.map((m) => m.id), ['gemini-4-neon-xhigh'])
+
+  // Switch account stamp with no running ACP workers and change CLI catalog to account B's models.
+  stamp = 'account:beta'
+  f.mode('recovered')
+  const switched = await f.list()
+  assert.deepEqual(switched.models.map((m) => m.id), ['recovered-high'], 'unforced models() must not return prior account catalog after stamp switch')
+
+  // Even when a live ACP worker was spawned under account B, switching to account C with eligibility failure
+  // must not leak account B's ACP worker catalog to account C.
+  await f.peer.call('session.start', { cwd: f.dir })
+  stamp = 'account:gamma'
+  f.mode('eligibility')
+  await assert.rejects(f.list(), /Eligibility check failed/, 'old-account ACP worker must not answer for switched account')
+})
+
+test('account switch during fallback proxy check or after unavailable stamp never leaks prior models', { timeout: 5000 }, async (t) => {
+  let stamp = null
+  let holdCheck = null
+  const nativeProxy = {
+    async check() { if (holdCheck) await holdCheck },
+    command: (bin, args, env) => ({ bin, args, env }),
+  }
+  const f = acpFallbackFixture(t, {
+    modelsMode: 'good',
+    nativeProxy,
+    readCredentialStamp: async () => stamp,
+  })
+  await f.hello
+  // Catalog discovered while stamp is unavailable (null) must be invalidated once a known account stamp appears.
+  assert.deepEqual((await f.list()).models.map((m) => m.id), ['gemini-4-neon-xhigh'])
+  stamp = 'account:alpha'
+  f.mode('recovered')
+  assert.deepEqual((await f.list()).models.map((m) => m.id), ['recovered-high'])
+
+  // Start ACP worker on account:alpha, then trigger eligibility fallback paused inside proxy.check() and switch to account:beta.
+  await f.peer.call('session.start', { cwd: f.dir })
+  f.mode('eligibility')
+  let releaseCheck
+  holdCheck = new Promise((r) => { releaseCheck = r })
+  const pending = f.list({ refresh: true })
+  await new Promise((r) => setTimeout(r, 150))
+  stamp = 'account:beta'
+  holdCheck = null
+  releaseCheck()
+  await assert.rejects(pending, /Eligibility check failed/, 'switching account during fallback proxy.check() must not return prior account ACP models')
+
+  // Temporary unavailable stamp (null), a second 401 on "none", or unreadable keychain:cdat: must NOT clear signedOut for same account.
+  stamp = 'account:alpha'
+  f.mode('unauthenticated')
+  await assert.rejects(f.list({ refresh: true }), /401|sign-in/i)
+  stamp = 'none'
+  f.mode('unauthenticated')
+  await assert.rejects(f.list({ refresh: true }), /401|sign-in/i)
+  stamp = 'keychain:cdat:20261201000000Z'
+  f.mode('eof')
+  await assert.rejects(f.list(), /EOF/)
+  stamp = 'account:alpha'
+  await assert.rejects(f.list(), /EOF|sign-in/i, 'none 401 or unreadable keychain date stamp must not clear signedOut for same account')
 })

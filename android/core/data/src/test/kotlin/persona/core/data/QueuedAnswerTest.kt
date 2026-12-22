@@ -33,9 +33,11 @@ class QueuedAnswerTest {
         var list: suspend () -> List<Interaction> = { emptyList() }
         var reply: suspend () -> ResolveOutcome = { error("Unexpected resolve request") }
         val sent = mutableListOf<Interaction>()
+        val sentResolutions = mutableListOf<Resolution>()
         override suspend fun interactions() = list()
         override suspend fun resolveOccurrence(interaction: Interaction, resolution: Resolution, handoffCard: Boolean): ResolveOutcome {
             sent += interaction
+            sentResolutions += resolution
             return reply()
         }
     }
@@ -63,6 +65,49 @@ class QueuedAnswerTest {
         assertTrue(f.center.answered.value.isEmpty())
         assertEquals(queued, f.submit()) // A tap on the earlier copy of the card still cannot send.
         assertEquals(listOf(card), f.transport.sent)
+    }
+
+    @Test fun interruptAndDeliverBypassesQueuedShortCircuitOnceAndPropagatesFailures() = runTest {
+        val f = Fixture(backgroundScope)
+        f.center.refresh()
+        assertEquals(queued, f.submit())
+        val waiting = card.copy(
+            answerDelivery = "queued",
+            answerQueuedAt = "2026-12-21T04:10:14Z",
+            answerWaitReason = "claude_hook_unavailable",
+            canInterruptAnswer = true,
+        )
+        f.push(waiting)
+        runCurrent()
+        assertEquals(waiting, f.center.pending.value.single())
+
+        // Ordinary duplicate answer still short-circuits while queued.
+        assertEquals(queued, f.center.resolveOccurrence(waiting, answer))
+        assertEquals(1, f.transport.sent.size)
+
+        // Network failure during interrupt_and_deliver propagates instead of being swallowed as queued.
+        val interrupt = Resolution(action = "interrupt_and_deliver")
+        f.transport.reply = { throw IOException("link dropped") }
+        assertTrue(runCatching { f.center.resolveOccurrence(waiting, interrupt) }.exceptionOrNull() is IOException)
+        assertEquals(true, f.center.pending.value.single().canInterruptAnswer)
+
+        // Accepted interrupt_and_deliver clears local canInterruptAnswer and resists stale snapshots.
+        val staleList = CompletableDeferred<List<Interaction>>()
+        f.transport.list = { staleList.await() }
+        val refreshing = launch { f.center.refresh() }
+        runCurrent()
+        f.transport.reply = { queued }
+        assertEquals(queued, f.center.resolveOccurrence(waiting, interrupt))
+        assertEquals(false, f.center.pending.value.single().canInterruptAnswer)
+        staleList.complete(listOf(waiting))
+        refreshing.join()
+        assertEquals(false, f.center.pending.value.single().canInterruptAnswer)
+
+        // A second interrupt tap while canInterruptAnswer is false short-circuits.
+        val countBefore = f.transport.sent.size
+        assertEquals(queued, f.center.resolveOccurrence(waiting, interrupt))
+        assertEquals(countBefore, f.transport.sent.size)
+        assertEquals(interrupt, f.transport.sentResolutions.last())
     }
 
     @Test fun liveDeliveryBeatsBothAnOlderSnapshotAndALateQueuedReceipt() = runTest {

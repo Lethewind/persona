@@ -20,11 +20,6 @@ import (
 // and classification live in inboxsend; this type keeps the HTTP layer's field names.
 type inboxSendFailure = inboxsend.Failure
 
-const (
-	codeInboxReplyTargetChanged      = inboxsend.CodeReplyTargetChanged
-	codeInboxApprovedPayloadMismatch = inboxsend.CodeApprovedPayloadMismatch
-)
-
 // inboxSendFailures is the shared typed table (see inboxsend.Failures).
 var inboxSendFailures = inboxsend.Failures
 

@@ -11,6 +11,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -107,6 +108,36 @@ func (c *Component) recoverTaskLauncher(ctx context.Context, machine string, b a
 		return assistantwire.ModelBinding{Provider: models.LauncherProvider(replacement), PermissionMode: b.PermissionMode}, nil
 	}
 	return b, nil
+}
+
+// recoverUnlistedTaskDefault keeps an inherited scheduled run off a default its gateway no longer lists. It uses the
+// default role's existing healthy candidate order. An explicit task model or provider override never takes this path.
+func (c *Component) recoverUnlistedTaskDefault(ctx context.Context, machine string, b assistantwire.ModelBinding) (assistantwire.ModelBinding, error) {
+	if strings.TrimSpace(b.Model) != "" {
+		return b, nil
+	}
+	name, ok := strings.CutPrefix(b.Provider, "launcher.")
+	if !ok || name == "" {
+		return b, nil
+	}
+	managed, ok := c.host.Models().ManagedNamed(ctx, name)
+	if !ok || managed.Kind == proto.KindFallback {
+		return b, nil // composite providers apply the same check inside their ordered target chain
+	}
+	model, unlisted := models.UnlistedGatewayModel(managed, "")
+	if !unlisted {
+		return b, nil
+	}
+	for _, candidate := range c.FallbackLaunchers(ctx, "", machine) {
+		if candidate.Provider == b.Provider && candidate.Model == "" {
+			continue // the same withdrawn default, not a substitute
+		}
+		candidate.PermissionMode = b.PermissionMode
+		return candidate, nil
+	}
+	return b, i18n.Err("assistant-model_profiles.err_tier_model_not_listed", i18n.Args{
+		"launcher": i18n.Verbatim(name), "model": i18n.Verbatim(model),
+	})
 }
 
 // Compare the binding even when the selected computer cannot report a launcher identity.

@@ -127,6 +127,13 @@ describe("rewindActions", () => {
     const [, choice] = rewind.children as { key: string; label: string }[];
     expect([choice.key, choice.label]).toEqual(["rewind-code", "回退代码和对话"]);
   });
+  it("says the checkpoints could not be read on the legacy code choice (#36558)", () => {
+    const [rewind] = rewindActions("u1#0", "继续", { block: "", checkpoint: null, checkpointsUnreadable: true, run });
+    const [, choice] = rewind.children as { key: string; label: string; detail?: string }[];
+    expect([choice.key, choice.label, choice.detail]).toEqual(["rewind-code", "回退代码和对话", "读不到检查点"]);
+    const [readable] = rewindActions("u1#0", "继续", { block: "", checkpoint: null, run });
+    expect((readable.children as { detail?: string }[])[1].detail).toBeUndefined();
+  });
   it("offers the checkpoint fork choice only when the Labs fork callback is available", () => {
     const forked: number[] = [];
     const [rewind] = rewindActions("u2#0", "继续", {

@@ -500,7 +500,7 @@ func (s *Component) applyPageChunksCursor(ctx context.Context, st indexStore, c 
 			history = cur.history
 		}
 		after := max(cur.afterSeq, last)
-		skipWrite := hasCursor && len(rows) == 0 && after == cur.afterSeq && history == cur.history
+		skipWrite := hasCursor && !cur.reconcilePending && len(rows) == 0 && after == cur.afterSeq && history == cur.history
 		if !skipWrite {
 			fence := s.host.DeletionFence()
 			fence.Lock()
@@ -522,8 +522,9 @@ func (s *Component) applyPageChunksCursor(ctx context.Context, st indexStore, c 
 				return cur, false, err
 			}
 			hasCursor = true
+			cur.reconcilePending = false
 		}
-		cur = searchCursor{history: history, afterSeq: after}
+		cur = searchCursor{history: history, afterSeq: after, reconcilePending: cur.reconcilePending}
 		s.setCursorPrefix(k, chain)
 		if i+1 < len(chunks) {
 			if err := pace(ctx, s.pacingGap(backfill, staging, 0)); err != nil {
@@ -575,7 +576,6 @@ func (s *Component) searchReadIncrementalCursor(ctx context.Context, st searchSt
 			}
 			page = fetched
 		}
-		reconciled := false
 		if cur.history != "" && page.History != "" && page.History != cur.history {
 			outcome, nextState, err := s.reconcileHistory(ctx, ist, c, cur, &page, staging)
 			if err != nil {
@@ -589,8 +589,8 @@ func (s *Component) searchReadIncrementalCursor(ctx context.Context, st searchSt
 				return cur, false, err
 			}
 			s.saveVerifyState(k, nil)
-			reconciled = true // persist the replacement history and any verified raw-tail rewind even when no rows change
 			if outcome.identical {
+				cur.reconcilePending = true // persist the replacement history and any verified raw-tail rewind even when no rows change
 				cur.history = outcome.history
 				s.setCursorPrefix(k, outcome.chain)
 				// The indexed (searchable) prefix is unchanged, but the verified raw source tail can be lower: a
@@ -614,7 +614,7 @@ func (s *Component) searchReadIncrementalCursor(ctx context.Context, st searchSt
 				continue
 			}
 		}
-		newCur, done, err := s.applyPageChunksCursor(ctx, ist, c, cur, page, staging, backfill, hasCursor && !reconciled)
+		newCur, done, err := s.applyPageChunksCursor(ctx, ist, c, cur, page, staging, backfill, hasCursor)
 		cur = newCur
 		if err != nil {
 			if !errors.Is(err, errSearchYielded) && !errors.Is(err, errSearchBudget) && ctx.Err() == nil {

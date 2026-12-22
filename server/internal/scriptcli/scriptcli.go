@@ -71,25 +71,38 @@ func isTerminal(r io.Reader) bool {
 // split gets the flags out from between the arguments (flag stops at the first argument, and these are written
 // `ask "question" --options a,b`); everything after a bare "--" is an argument.
 func split(fs *flag.FlagSet, args []string) ([]string, error) {
-	var rest []string
-	for i, a := range args {
+	type boolFlag interface{ IsBoolFlag() bool }
+	var pos []string
+	for len(args) > 0 {
+		a := args[0]
 		if a == "--" {
-			rest, args = args[i+1:], args[:i]
+			pos = append(pos, args[1:]...)
 			break
 		}
-	}
-	var pos []string
-	for {
-		if err := fs.Parse(args); err != nil {
+		if !strings.HasPrefix(a, "-") || a == "-" {
+			pos = append(pos, a)
+			args = args[1:]
+			continue
+		}
+		numMinuses := 1
+		if len(a) > 1 && a[1] == '-' {
+			numMinuses = 2
+		}
+		name, _, hasValue := strings.Cut(a[numMinuses:], "=")
+		step := 1
+		if !hasValue && len(name) > 0 && name[0] != '-' {
+			if f := fs.Lookup(name); f != nil {
+				if bf, ok := f.Value.(boolFlag); !ok || !bf.IsBoolFlag() {
+					step = min(2, len(args))
+				}
+			}
+		}
+		if err := fs.Parse(args[:step]); err != nil {
 			return nil, err
 		}
-		args = fs.Args()
-		if len(args) == 0 {
-			break
-		}
-		pos, args = append(pos, args[0]), args[1:]
+		args = args[step:]
 	}
-	return append(pos, rest...), nil
+	return pos, nil
 }
 
 // parseTimeout reads "90" (seconds) or a duration ("10m").

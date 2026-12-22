@@ -64,6 +64,7 @@ func TestPlacesThatSealAreKnown(t *testing.T) {
 		"internal/proto/secretstore.go":                        1, // HPKE to the provider node's one-time key: write values, never stored by Persona
 		"internal/relay/relay.go":                              1, // the push relay's grants
 		"internal/modules/screen-share/screenlink/udp_wire.go": 1, // a live screen's UDP packets: keys from the direct route's TLS exporter, never stored
+		"internal/extmgr/browser_cookies_sync.go":              1, // ephemeral per-hub random AES-256-GCM relay key for cross-machine cookie sync, never stored
 	}
 	lineComment := regexp.MustCompile(`(?m)^\s*//.*$`) // comments may name them freely
 	seal := regexp.MustCompile(`\.Seal\(|[sS]ealKey\(|\.encrypt\(|SealWith(AAD)?\(|secretkey\.New`)

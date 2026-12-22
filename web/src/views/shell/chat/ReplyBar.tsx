@@ -38,7 +38,7 @@ import type { RewindRestore } from "../../../lib/rewind";
 import { rewindBlockReasonText } from "../../../lib/rewind-edit";
 import { addQuote } from "../../../lib/drafts";
 import { whenComposer } from "../../../lib/link-more";
-import { checkpointInSession, checkpointsVersion, chooseCheckpointTurn, clearCheckpointTurn, requestCheckpoints, subscribeCheckpoints } from "../../../lib/rewind-checkpoints";
+import { checkpointInSession, checkpointsUnreadable, checkpointsVersion, chooseCheckpointTurn, clearCheckpointTurn, requestCheckpoints, subscribeCheckpoints } from "../../../lib/rewind-checkpoints";
 
 export { TurnUsage };
 
@@ -210,6 +210,8 @@ export function rewindActions(
     block: string; code?: boolean; assistant?: boolean; allowImageOnly?: boolean;
     /** This chat's checkpoint for the message, when the Labs switch is on and the node has one. */
     checkpoint?: { turn: number; changed: number } | null;
+    /** Git could not read this chat's checkpoints, so the code choice says so instead of offering one (#36558). */
+    checkpointsUnreadable?: boolean;
     checkpointKey?: string;
     checkpointFork?: (turn: number) => void;
     run: Rewind["run"];
@@ -232,7 +234,9 @@ export function rewindActions(
       ? { detail: t("rewind.checkpoint_detail", { turn: checkpoint.turn, files: checkpoint.changed }) }
       : checkpoint
         ? { detail: t("rewind.checkpoint_detail_empty", { turn: checkpoint.turn }) }
-        : {}),
+        : rewind.checkpointsUnreadable
+          ? { detail: t("rewind.checkpoints_unreadable") }
+          : {}),
     danger: true,
     confirm: checkpoint ? t("rewind.confirm_checkpoint_code") : t("rewind.confirm_code"),
     inline: true,
@@ -559,6 +563,7 @@ export function MessageMenu({ anchor, onClose, primary: actions, itemId, text, r
         assistant: rewind.assistant ?? chat?.assistant,
         allowImageOnly: Boolean(imageOnly && rewind.editInPlace),
         checkpoint: messageId && chat?.draftKey ? checkpointInSession(chat.draftKey, messageId) : null,
+        checkpointsUnreadable: Boolean(chat?.draftKey && checkpointsUnreadable(chat.draftKey)),
         checkpointKey: chat?.draftKey, checkpointFork: rewind.checkpointFork, run: rewind.run,
       },
     )[0];
@@ -613,7 +618,9 @@ export function MessageMenu({ anchor, onClose, primary: actions, itemId, text, r
       ...forkActions,
       ...replyActions,
       ...rewindActions(messageId, rewindText, rewind && { block: rewindBlock, code: rewind.code, assistant: rewind.assistant ?? chat?.assistant, allowImageOnly: Boolean(imageOnly && rewind.editInPlace),
-        checkpoint: messageId && chat?.draftKey ? checkpointInSession(chat.draftKey, messageId) : null, checkpointKey: chat?.draftKey, checkpointFork: rewind.checkpointFork, run: rewind.run }),
+        checkpoint: messageId && chat?.draftKey ? checkpointInSession(chat.draftKey, messageId) : null,
+        checkpointsUnreadable: Boolean(chat?.draftKey && checkpointsUnreadable(chat.draftKey)),
+        checkpointKey: chat?.draftKey, checkpointFork: rewind.checkpointFork, run: rewind.run }),
       ...saveActions,
       ...delActions,
     ];

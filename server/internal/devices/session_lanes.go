@@ -30,7 +30,7 @@ var (
 	laneEntryPool        = sync.Pool{New: func() any { return new(sessionLaneEntry) }}
 	methodLanes          = map[string]uint8{
 		"session.send": 1, proto.MethodSessionSendUnseen: 1, "session.send_once": 1, "session.a2a.send": 1, "session.send.a2a_idle": 1, "session.queue.edit": 1, "session.queue.send_now": 1,
-		"session.interrupt": 2, "codex.answer": 2, "session.modes": 2, "session.speed": 2, "session.ultracode": 2, "session.rewind": 2, "session.keys": 2, "session.rename": 2,
+		"session.interrupt": 2, "codex.answer": 2, "session.modes": 2, "session.focus": 2, "session.speed": 2, "session.ultracode": 2, "session.rewind": 2, "session.keys": 2, "session.rename": 2,
 		"session.close": 3, nodeproto.MethodSessionClear: sessionLaneLifecycle, "session.archive": 3, "session.archive_guarded": 3, "session.unarchive": 3, "session.retire": 3, "session.retire_guarded": 3, "session.stop": 3, nodeproto.StopIfIdle: 3, "session.attach": 3, "session.a2a.wake": 3,
 	}
 )

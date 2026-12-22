@@ -91,6 +91,8 @@ export function stripAnsiEscapes(input: string): string {
         }
         i++;
       }
+    } else if (next === '(' || next === ')' || next === '*' || next === '+') {
+      i = Math.min(input.length, i + 2);
     } else {
       i++;
     }
@@ -98,10 +100,134 @@ export function stripAnsiEscapes(input: string): string {
   return out;
 }
 
+const STRIPPED_NOTEBOOK_TAGS: readonly string[] = [
+  'script',
+  'iframe',
+  'object',
+  'embed',
+  'meta',
+  'base',
+  'link',
+  'html',
+  'head',
+  'body',
+  'frame',
+  'frameset'
+];
+
+const URL_ATTR_NAMES: readonly string[] = [
+  'href',
+  'src',
+  'action',
+  'formaction',
+  'xlink:href'
+];
+
+function isUnsafeNotebookAttrUrl(rawValue: string): boolean {
+  const decoded = rawValue
+    .replace(/&#x([0-9a-f]+);?/gi, (_m: string, hex: string): string => {
+      const cp = parseInt(hex, 16);
+      return Number.isFinite(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
+    })
+    .replace(/&#(\d+);?/g, (_m: string, dec: string): string => {
+      const cp = parseInt(dec, 10);
+      return Number.isFinite(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
+    });
+  const compact = decoded.replace(/[\u0000-\u0020\u007f]+/g, '').toLowerCase();
+  if (compact.startsWith('javascript:') || compact.startsWith('vbscript:')) return true;
+  if (compact.startsWith('data:') && !compact.startsWith('data:image/')) return true;
+  return false;
+}
+
+function sanitizeNotebookOpeningTag(tag: string, tagName: string): string {
+  const selfClosing = /\/\s*>$/.test(tag);
+  const innerStart = 1 + tagName.length;
+  const innerEnd = selfClosing ? tag.lastIndexOf('/') : tag.length - 1;
+  if (innerStart >= innerEnd) return tag;
+  const attrSource = tag.slice(innerStart, innerEnd);
+  if (!attrSource.trim()) return tag;
+
+  const kept: string[] = [];
+  let i = 0;
+  const len = attrSource.length;
+  while (i < len) {
+    while (i < len && /[\s/]/.test(attrSource[i])) i++;
+    if (i >= len) break;
+    const nameStart = i;
+    while (i < len && !/[\s=/>]/.test(attrSource[i])) i++;
+    const rawName = attrSource.slice(nameStart, i);
+    if (!rawName) {
+      i++;
+      continue;
+    }
+    const lowerName = rawName.toLowerCase();
+    while (i < len && /\s/.test(attrSource[i])) i++;
+    let hasValue = false;
+    let rawValueToken = '';
+    let unquotedValue = '';
+    if (i < len && attrSource[i] === '=') {
+      hasValue = true;
+      i++;
+      while (i < len && /\s/.test(attrSource[i])) i++;
+      if (i < len && (attrSource[i] === '"' || attrSource[i] === "'")) {
+        const quote = attrSource[i];
+        const valStart = i;
+        i++;
+        while (i < len && attrSource[i] !== quote) i++;
+        if (i < len) i++;
+        rawValueToken = attrSource.slice(valStart, i);
+        unquotedValue = rawValueToken.slice(1, rawValueToken.endsWith(quote) ? -1 : rawValueToken.length);
+      } else {
+        const valStart = i;
+        while (i < len && !/[\s>]/.test(attrSource[i])) i++;
+        rawValueToken = attrSource.slice(valStart, i);
+        unquotedValue = rawValueToken;
+      }
+    }
+    if (/^on[a-z]/.test(lowerName) || lowerName === 'srcdoc') {
+      continue;
+    }
+    if (hasValue && URL_ATTR_NAMES.includes(lowerName) && isUnsafeNotebookAttrUrl(unquotedValue)) {
+      continue;
+    }
+    kept.push(hasValue ? rawName + '=' + rawValueToken : rawName);
+  }
+  const suffix = selfClosing ? ' />' : '>';
+  return kept.length > 0 ? '<' + tagName + ' ' + kept.join(' ') + suffix : '<' + tagName + suffix;
+}
+
+function sanitizeNotebookHtmlBody(html: string): string {
+  let current = html || '';
+  for (let pass = 0; pass < 3; pass++) {
+    const next = current
+      .replace(/<!--[\s\S]*?(?:-->|$)/g, '')
+      .replace(/<(script|iframe|object)\b(?:[^>"']|"[^"]*"|'[^']*')*>[\s\S]*?(?:<\/\1\b[^>]*>|$)/gi, '')
+      .replace(/<(?:[^>"']|"[^"]*"|'[^']*')*>/g, (tag: string): string => {
+        const closingMatch = /^<\s*\/\s*([a-zA-Z][a-zA-Z0-9:-]*)\b/.exec(tag);
+        if (closingMatch) {
+          const lower = closingMatch[1].toLowerCase();
+          return STRIPPED_NOTEBOOK_TAGS.includes(lower) ? '' : tag;
+        }
+        const openMatch = /^<\s*([a-zA-Z][a-zA-Z0-9:-]*)(?=[\s/>]|$)/.exec(tag);
+        if (!openMatch) return tag;
+        const name = openMatch[1];
+        if (STRIPPED_NOTEBOOK_TAGS.includes(name.toLowerCase())) return '';
+        return sanitizeNotebookOpeningTag(tag, name);
+      });
+    if (next === current) break;
+    current = next;
+  }
+  return current;
+}
+
 export function stripNotebookHtmlToText(html: string): string {
-  let s = html.replace(/<br\s*\/?>|<\/(p|div|tr|h[1-6]|li)>/gi, '\n');
-  s = s.replace(/<\/t[dh]>/gi, '\t');
-  s = s.replace(/<[^>]+>/g, '');
+  let s = html
+    .replace(/<style\b(?:[^>"']|"[^"]*"|'[^']*')*>[\s\S]*?(?:<\/style\b[^>]*>|$)/gi, '')
+    .replace(/<script\b(?:[^>"']|"[^"]*"|'[^']*')*>[\s\S]*?(?:<\/script\b[^>]*>|$)/gi, '')
+    .replace(/<!--[\s\S]*?(?:-->|$)/g, '');
+  s = s.replace(/<br\s*\/?>|<\/(p|div|tr|h[1-6]|li)\b[^>]*>/gi, '\n');
+  s = s.replace(/<\/t[dh]\b[^>]*>/gi, '\t');
+  s = s.replace(/<(?:[^>"']|"[^"]*"|'[^']*')*>/g, '');
   s = s
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
@@ -133,7 +259,8 @@ export function foldNotebookOutputLines(text: string, maxLines: number = NOTEBOO
 export function buildNotebookHtmlSnippet(html: string, dark: boolean): string {
   const colorScheme = dark ? 'dark' : 'light';
   const textColor = dark ? '#F2F4F7' : '#111827';
-  const csp = "default-src 'none'; style-src 'unsafe-inline'; img-src data:;";
+  const csp = "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data:; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none';";
+  const safeBody = sanitizeNotebookHtmlBody(html);
   return [
     '<!doctype html>',
     '<html><head><meta charset="utf-8">',
@@ -144,7 +271,7 @@ export function buildNotebookHtmlSnippet(html: string, dark: boolean): string {
     'table{border-collapse:collapse;}th,td{border:1px solid rgba(128,128,128,0.35);padding:4px 8px;text-align:right;}',
     'th{font-weight:600;text-align:left;}tr:nth-child(even) td{background:rgba(128,128,128,0.08);}</style>',
     '</head><body>',
-    html,
+    safeBody,
     '</body></html>'
   ].join('');
 }

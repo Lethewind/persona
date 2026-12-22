@@ -110,6 +110,7 @@ function ActivityBody({ mid, sid, updatedAt, rev, live, collaborationRoles, focu
   }, [detachBackground, focusTarget, seedItems, seedHistory, seedHasMore, tr.items, tr.history]);
   const feed = useFeed((s) => s.feeds[sid] ?? NO_FEED);
   const assistantPlans = useFeed((s) => s.plans);
+  const assistantTodos = useStore((s) => s.todos);
   const interactions = useStore((s) => s.interactions);
   const session = useStore(() => getSession(mid, sid));
   const sessionState = session ? activityOf(session) : "unknown";
@@ -208,8 +209,9 @@ function ActivityBody({ mid, sid, updatedAt, rev, live, collaborationRoles, focu
       }),
       feed,
       tr.hasMore ? oldest : undefined,
+      { plans: assistantPlans, todos: assistantTodos },
     ).activity,
-    [mergedTranscript, tr.hasMore, oldest, feed, live, needsYou, statusUnknown, activePending, latestReplyNeedsAttention, pushGrading, detachBackground, collaborationRoles],
+    [mergedTranscript, tr.hasMore, oldest, feed, live, needsYou, statusUnknown, activePending, latestReplyNeedsAttention, pushGrading, detachBackground, collaborationRoles, assistantPlans, assistantTodos],
   );
   const roundTimes = useMemo(
     () => activity.map(({ line, feed: items }) => ({ id: line.id, ts: roundTimestamp(line, items) })),

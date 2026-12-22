@@ -42,13 +42,7 @@ func (s *Service) inboxModelComplete(ctx context.Context, purpose, system, input
 func modelUnconfigured(err error) bool { return ai.IsNotConfigured(err) }
 
 // modelPaused: the model's connection is held; quota: its quota is used up (rather than busy).
-func modelPaused(err error) (paused, quota bool) {
-	var p *ai.PausedError
-	if !errors.As(err, &p) {
-		return false, false
-	}
-	return true, p.Reason == ai.ReasonQuota
-}
+func modelPaused(err error) (paused, quota bool) { return models.ModelPaused(err) }
 
 // The hub's inbox methods (the sources'), by their wire names.
 const (

@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -570,5 +572,75 @@ func TestPutExtensionRecordingDecisionAttribution(t *testing.T) {
 			m.Points[0].Who != who || m.Decisions[0].Who != who || m.Markdown != w.Minutes.Markdown {
 			t.Fatalf("read %d: %+v %v", i, m, err)
 		}
+	}
+}
+
+// Removing a referenced meeting item after checkRecordingWrite validates it and before
+// PutExtensionRecording acquires recMu must return ErrBadRecording instead of panicking
+// on a nil *Item dereference, and must leave any prior recording state untouched.
+func TestPutExtensionRecordingConcurrentMeetingRemovalReturnsBadRecording(t *testing.T) {
+	e := goldenEngine(t, nil)
+	now := time.Date(2026, 11, 20, 12, 0, 0, 0, goldenZone)
+	const id = "57575757-5757-4575-8575-575757575757"
+
+	// Seed an initial event and recording so we also verify an existing recording is not corrupted.
+	if err := e.Store.PutItem(&Item{Kind: KindEvent, ID: "ev-keep", Title: "Initial sync", At: now.Add(-2 * time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	initial := extMinutesWrite(id, now.Add(-2*time.Hour), "# Initial minutes")
+	initial.Meeting = &recordingwire.RecordingWriteMeeting{Kind: recordingwire.CalendarEvents, ID: recordingwire.ItemID("ev-keep")}
+	if _, err := e.PutExtensionRecording(initial, "minutes-ext", now); err != nil {
+		t.Fatalf("seed recording: %v", err)
+	}
+
+	// Seed a second event that will be removed between checkRecordingWrite and recMu acquisition.
+	if err := e.Store.PutItem(&Item{Kind: KindEvent, ID: "ev-vanish", Title: "Vanishing sync", At: now.Add(-time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	update := extMinutesWrite(id, now.Add(-time.Hour), "# Updated minutes")
+	update.Meeting = &recordingwire.RecordingWriteMeeting{Kind: recordingwire.CalendarEvents, ID: recordingwire.ItemID("ev-vanish")}
+
+	beforeReads := e.Store.itemFullReads.Load()
+	e.Store.recMu.Lock()
+
+	type outcome struct {
+		err      error
+		panicked any
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		defer func() {
+			if p := recover(); p != nil {
+				done <- outcome{panicked: p}
+			}
+		}()
+		_, err := e.PutExtensionRecording(update, "minutes-ext", now.Add(time.Minute))
+		done <- outcome{err: err}
+	}()
+
+	// Wait until checkRecordingWrite has validated ev-vanish via Store.Item and is blocked on recMu.
+	for e.Store.itemFullReads.Load() == beforeReads {
+		runtime.Gosched()
+	}
+
+	// Simulate concurrent item deletion (retention/forget/sync) before PutExtensionRecording enters recMu.
+	if err := os.Remove(filepath.Join(e.Store.Dir, KindEvent, SafeID("ev-vanish")+".json")); err != nil {
+		e.Store.recMu.Unlock()
+		t.Fatalf("remove event item: %v", err)
+	}
+	e.Store.recMu.Unlock()
+
+	got := <-done
+	if got.panicked != nil {
+		t.Fatalf("PutExtensionRecording panicked when meeting item vanished concurrently: %v", got.panicked)
+	}
+	if !errors.Is(got.err, ErrBadRecording) {
+		t.Fatalf("PutExtensionRecording error = %v, want ErrBadRecording", got.err)
+	}
+
+	// Prior recording state and meeting link must remain intact.
+	r, ok := e.Store.Recording(id)
+	if !ok || r.Revision != 1 || r.Meeting == nil || r.Meeting.ID != "ev-keep" || !slices.Contains(r.Items, "events/ev-keep") {
+		t.Fatalf("existing recording mutated after failed write: ok=%v r=%+v", ok, r)
 	}
 }

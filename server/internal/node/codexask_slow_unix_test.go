@@ -1,4 +1,4 @@
-//go:build unix
+//go:build unix && (!node_shard || node_codex)
 
 package node
 

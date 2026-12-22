@@ -43,7 +43,7 @@ type itemResponse struct {
 type listResponse struct {
 	Items []modapi.PersonalTodo `json:"items"`
 	// Due is the active items by when they are due (dueGroups), on the list route; the assistant's tool reads no due.
-	Due *dueBoard `json:"due,omitempty"`
+	Due *assistantwire.TodoBoardDue `json:"due,omitempty"`
 }
 
 // roleAllowed admits an absent in-process role or a single role in roles.

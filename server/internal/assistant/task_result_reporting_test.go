@@ -8,11 +8,11 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -281,42 +281,32 @@ func TestMainBackgroundHoldsTurnExemptsTaskResultDigest(t *testing.T) {
 	e := takeReportingTurn(t, s, f, todo, "held-result", 10)
 	s.autoFinishTask(todo, e.Work, true)
 	res := readTestResult(t, s, todo.ID)
-	if res.State != taskResultWaiting || res.ID == "" {
+	if res.State != assistantwire.TaskResultWaiting || res.ID == "" {
 		t.Fatalf("held result = %+v, want waiting with id", res)
 	}
 	if rec := postTestResult(s, todo.ID, res.ID); rec.Code != http.StatusAccepted && rec.Code != http.StatusOK {
 		t.Fatalf("send result now: %d %s", rec.Code, rec.Body.String())
 	}
-	waitFor(t, "confirmed task-result delivery", func() bool { return readTestResult(t, s, todo.ID).State == taskResultDelivered })
+	waitFor(t, "confirmed task-result delivery", func() bool { return readTestResult(t, s, todo.ID).State == assistantwire.TaskResultDelivered })
 	if len(laterFor(s, "conv1")) != 0 || len(f.notices()) != 1 {
 		t.Fatalf("later=%d notices=%d, want 0 and 1", len(laterFor(s, "conv1")), len(f.notices()))
 	}
 }
 
-type testResultReport struct {
-	ID      string `json:"id"`
-	State   string `json:"state"`
-	CanSend bool   `json:"can_send"`
-}
-
-func readTestResult(t *testing.T, s *Service, id string) testResultReport {
+func readTestResult(t *testing.T, s *Service, id string) taskResultReport {
 	t.Helper()
-	rec := httptest.NewRecorder()
-	s.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/todos/"+id, nil))
 	var body struct {
 		Todo struct {
-			Result testResultReport `json:"result_report"`
+			Result taskResultReport `json:"result_report"`
 		} `json:"todo"`
 	}
-	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &body) != nil {
-		t.Fatalf("get todo: %d %s", rec.Code, rec.Body.String())
+	if err := json.Unmarshal(getJSON(t, s, "/api/v1/todos/"+id), &body); err != nil {
+		t.Fatal(err)
 	}
 	return body.Todo.Result
 }
 
-func postTestResult(s *Service, id, resultID string) *httptest.ResponseRecorder {
-	rec := httptest.NewRecorder()
-	raw, _ := json.Marshal(map[string]string{"result_id": resultID})
-	s.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/todos/"+id+"/send-result", strings.NewReader(string(raw))))
-	return rec
+func postTestResult(s *Service, id string, resultID assistantwire.TaskResultID) *httptest.ResponseRecorder {
+	raw, _ := json.Marshal(map[string]assistantwire.TaskResultID{"result_id": resultID})
+	return serve(s, http.MethodPost, "/api/v1/todos/"+id+"/send-result", string(raw))
 }

@@ -863,11 +863,13 @@ export function parseOverviewTodosList(raw: Object | null | undefined): Overview
   const root = asObj(raw);
   const items = Array.isArray(raw)
     ? (raw as Object[])
-    : Array.isArray(root?.['todos'])
-      ? (root['todos'] as Object[])
-      : Array.isArray(root?.['items'])
-        ? (root['items'] as Object[])
-        : [];
+    : Array.isArray(root?.['tasks'])
+      ? (root['tasks'] as Object[])
+      : Array.isArray(root?.['todos'])
+        ? (root['todos'] as Object[])
+        : Array.isArray(root?.['items'])
+          ? (root['items'] as Object[])
+          : [];
   const out: OverviewRawTodo[] = [];
   for (const entry of items) {
     const obj = asObj(entry);
@@ -875,8 +877,19 @@ export function parseOverviewTodosList(raw: Object | null | undefined): Overview
     const id = asText(obj['id']).trim();
     const title = asText(obj['title'] ?? obj['name']).trim();
     if (!id || !title) continue;
-    const status = asText(obj['status'], 'open').trim().toLowerCase();
-    const needsYou = obj['needs_you'] === true || obj['waiting_user'] === true || status === 'waiting_user' || status === 'pending_review';
+    // Core TaskSummary carries the closed `phase` vocabulary; the wide row carries free-form
+    // `status`. Normalize phase onto the overview status buckets when status is absent.
+    let status = asText(obj['status'], '').trim().toLowerCase();
+    if (!status) {
+      const phase = asText(obj['phase']).trim().toLowerCase();
+      if (phase === 'done') status = 'done';
+      else if (phase === 'cancelled') status = 'cancelled';
+      else if (phase === 'needs_you' || phase === 'pending_review') status = 'pending_review';
+      else status = 'open';
+    }
+    const needsYou = obj['needs_you'] === true || obj['waiting_user'] === true ||
+      obj['ask_pending'] === true || status === 'waiting_user' || status === 'pending_review' ||
+      status === 'needs_you';
     const dueAtMs = parseTimeMsOrNull(obj['due_at'] ?? obj['due_date'] ?? obj['scheduled_at']);
     const dueDateStr = asText(obj['due_date']).trim();
     const allDay = obj['all_day'] === true || (/^\d{4}-\d{2}-\d{2}$/.test(dueDateStr) && obj['due_at'] === undefined);
@@ -885,7 +898,7 @@ export function parseOverviewTodosList(raw: Object | null | undefined): Overview
     out.push({
       id,
       title,
-      subtitle: asText(obj['summary'] ?? obj['subtitle'] ?? obj['detail']).trim(),
+      subtitle: asText(obj['summary'] ?? obj['subtitle'] ?? obj['detail'] ?? obj['notes']).trim(),
       status,
       needsYou,
       dueAtMs,

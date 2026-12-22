@@ -93,7 +93,7 @@ func TestRuntimeNamesItsUnlistedTranscripts(t *testing.T) {
 	u.gone = time.Now().Add(-unlistedKeep - time.Second)
 	n.runtimes.unlisted["paseo"] = u
 	a := n.runtimes.away["paseo"]
-	a.gone = u.gone
+	a.Gone = u.gone
 	n.runtimes.away["paseo"] = a
 	n.runtimes.mu.Unlock()
 	if got := n.runtimes.unlistedTranscripts(); got != nil {

@@ -1,0 +1,53 @@
+{
+  "manifest_version": 1,
+  "id": "enkeep-info",
+  "name": "Enkeep 信息获取",
+  "version": "0.2.0",
+  "icon": "assets/icon.png",
+  "description": "只读搜索和查询 Enkeep 中可访问的空间、会话元数据与可见消息：不提供侧栏、后台同步、写入、运行时控制或附件下载。访问令牌加密保存在 hub，只作为 Bearer 令牌发往你配置的 Enkeep 实例。",
+  "publisher": "nwverse",
+  "homepage": "https://github.com/nwverse/persona-extensions/blob/main/extensions/enkeep-info/README.md",
+  "tags": ["Enkeep", "信息查询", "会话", "只读"],
+  "engines": {"plugin_protocol": 1},
+  "runtime": {
+    "command": {
+      "linux-amd64": "bin/enkeep-info-linux-amd64",
+      "linux-arm64": "bin/enkeep-info-linux-arm64",
+      "darwin-arm64": "bin/enkeep-info-darwin-arm64",
+      "darwin-amd64": "bin/enkeep-info-darwin-amd64"
+    }
+  },
+  "contributes": {
+    "connectors": [{
+      "id": "enkeepinfo",
+      "name": "Enkeep 信息获取",
+      "capabilities": ["status", "tools"],
+      "hosts": [],
+      "agent_tools": [
+        "enkeepinfo_spaces",
+        "enkeepinfo_sessions",
+        "enkeepinfo_session_messages",
+        "enkeepinfo_search"
+      ]
+    }]
+  },
+  "configuration": {
+    "type": "object",
+    "required": ["instance_url"],
+    "properties": {
+      "instance_url": {
+        "type": "string",
+        "title": "Enkeep 实例地址",
+        "description": "Enkeep info API 的 HTTPS 地址；同机直连可使用 http://127.0.0.1:<端口>。不要在地址中携带令牌、用户名或密码。",
+        "format": "uri"
+      }
+    }
+  },
+  "secrets": [{
+    "name": "info_token",
+    "title": "Enkeep 只读 info token",
+    "description": "由 Enkeep 签发的 einfo_ 只读令牌，仅允许访问 /api/v1/info/*；空间范围与可选 allowlist 由该令牌在服务端绑定。不要使用登录 Cookie 或可控制运行时的高权限令牌。",
+    "required": true
+  }],
+  "permissions": {"network": ["config:instance_url"]}
+}

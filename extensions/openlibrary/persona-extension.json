@@ -1,0 +1,57 @@
+{
+  "manifest_version": 1,
+  "id": "openlibrary",
+  "name": "Open Library 图书发现",
+  "version": "0.1.7",
+  "icon": "assets/icon.png",
+  "description": "按书名、作者或 ISBN 搜索图书，查看出版信息、作品简介和 Open Library 阅读入口。内容由 hub 通过公开 API 获取，无需账号。",
+  "publisher": "nwverse",
+  "homepage": "https://github.com/nwverse/persona-extensions/blob/main/extensions/openlibrary/README.md",
+  "tags": [
+    "图书",
+    "阅读",
+    "Open Library"
+  ],
+  "engines": {
+    "plugin_protocol": 1
+  },
+  "runtime": {
+    "mode": "deno",
+    "source": {
+      "entry": "src/index.ts",
+      "bundle": "build/openlibrary.mjs",
+      "sha256": "966e2f63bc4e629cce8b90bb914f7907edaa0a063ab8755788ec6de91f0e2320"
+    }
+  },
+  "contributes": {
+    "connectors": [
+      {
+        "id": "openlibrary",
+        "name": "Open Library",
+        "capabilities": [
+          "status",
+          "tools"
+        ],
+        "hosts": [
+          "openlibrary.org"
+        ],
+        "agent_tools": [
+          "openlibrary_*"
+        ]
+      }
+    ],
+    "ui": [
+      {
+        "id": "openlibrary",
+        "title": "发现图书",
+        "placement": "nav_page",
+        "icon": "doc"
+      }
+    ]
+  },
+  "permissions": {
+    "network": [
+      "openlibrary.org"
+    ]
+  }
+}

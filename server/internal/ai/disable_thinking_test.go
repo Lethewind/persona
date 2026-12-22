@@ -135,10 +135,12 @@ func TestRequestDisableThinkingWinsOverConfigEffort(t *testing.T) {
 	}
 }
 
-// Non-Claude Messages models distinguish the three capability states cleanly when DisableThinking is set:
+// Non-Claude Messages models distinguish the capability states cleanly when DisableThinking is set:
 //   - ModelNoEffort: omit both thinking and output_config;
-//   - declared ModelEfforts lacking off/none/disabled: degrade to lowest declared effort;
-//   - declared ModelEfforts containing off/none/disabled, or unknown catalog (empty ModelEfforts): send thinking.disabled.
+//   - any other catalog (unknown, declared levels with or without off/none/disabled): send thinking.disabled. A
+//     declared list is Claude Code's low..max, which never names off, so it is no reason to ask for a thinking level
+//     (output_config.effort=low leaves a model that ignores effort thinking until max_tokens);
+//   - Claude models that cannot turn thinking off keep their own low-effort fallback.
 func TestMessagesDisableThinkingByModelCapabilityState(t *testing.T) {
 	for _, tc := range []struct {
 		name             string
@@ -152,8 +154,23 @@ func TestMessagesDisableThinkingByModelCapabilityState(t *testing.T) {
 			wantThinking: "disabled",
 		},
 		{
-			name:             "declared catalog without off degrades to lowest effort",
-			cfg:              Config{Model: "acme/chat-v1", ReasoningEffort: "high", ModelEfforts: []string{"low", "medium", "high"}},
+			name:         "declared catalog without off still sends thinking.disabled",
+			cfg:          Config{Model: "acme/chat-v1", ReasoningEffort: "high", ModelEfforts: []string{"low", "medium", "high"}},
+			wantThinking: "disabled",
+		},
+		{
+			name:         "declared Claude Code levels low..max send thinking.disabled",
+			cfg:          Config{Model: "acme/fast-v2", ModelEfforts: []string{"low", "medium", "high", "xhigh", "max"}},
+			wantThinking: "disabled",
+		},
+		{
+			name:         "declared catalog with only non-Messages levels sends thinking.disabled",
+			cfg:          Config{Model: "acme/chat-v1", ModelEfforts: []string{"minimal"}},
+			wantThinking: "disabled",
+		},
+		{
+			name:             "Claude model that cannot turn thinking off keeps its low-effort fallback",
+			cfg:              Config{Model: "claude-opus-5-5", ModelEfforts: []string{"low", "medium", "high", "xhigh", "max"}},
 			wantOutputEffort: "low",
 		},
 		{

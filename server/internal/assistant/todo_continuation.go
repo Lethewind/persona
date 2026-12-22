@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 
+	dc "github.com/nwverse/persona/server/internal/assistant/dispatch/dispatchcontrol"
 	"github.com/nwverse/persona/server/internal/assistant/dispatchcap"
 	"github.com/nwverse/persona/server/internal/assistant/launch/launchadapt"
 	"github.com/nwverse/persona/server/internal/assistant/models"
@@ -180,6 +181,16 @@ func (s *Service) executeOwnerTodoHandoff(ctx context.Context, todoID string, re
 				return nil, http.StatusServiceUnavailable, "handoff_unavailable", err
 			}
 			if existing != nil {
+				if dc.NeedsRecover(req.dispatchCheck, claimErr == nil, existing) {
+					recovered, unavailable, rerr := dc.RecoveredHandoff(ctx, s.store(), existing, s.getTodoContextHandoffByOp, todoID, req.OperationID)
+					if rerr != nil {
+						if unavailable {
+							return nil, http.StatusServiceUnavailable, "handoff_unavailable", rerr
+						}
+						return nil, http.StatusConflict, "dispatch_changed", rerr
+					}
+					existing = recovered
+				}
 				return replayOwnerHandoff(*existing, req.Rerun)
 			}
 		}
@@ -249,13 +260,26 @@ func (s *Service) executeOwnerTodoHandoff(ctx context.Context, todoID string, re
 	if s.agentTasks(ctx) {
 		s.ensureSupervisor(ctx, todoID)
 	}
+	if req.dispatchCheck != nil {
+		ctx, err = s.dispatchExecutor().Reserve(ctx, saved, req.dispatchCheck)
+		if err != nil {
+			return s.finishOwnerHandoff(ctx, saved, handoffLaunchResult{status: http.StatusConflict, code: "dispatch_changed", err: err})
+		}
+	}
+	replacementRun := dc.ReplacementRun(ctx, s.store(), todoID, req.qualityNext)
 	stopped, err := s.stopContinuedTaskAgents(ctx, todo)
 	if err != nil {
 		return s.finishOwnerHandoff(ctx, saved, handoffLaunchResult{
 			status: http.StatusConflict, code: continuationBlockerCode(err, "workspace_not_quiescent"), err: err,
 		})
 	}
-	return s.finishOwnerHandoff(ctx, saved, s.launchOwnerContinuation(ctx, task, todo, stopped, plan.targetAgent))
+	h, status, code, err := s.finishOwnerHandoff(ctx, saved, s.launchOwnerContinuation(ctx, task, todo, stopped, plan.targetAgent))
+	if err == nil && req.qualityNext {
+		if writeErr := dc.RecordReplacement(ctx, s.store(), todoID, task.HandoffOperationID, h, task.dispatchTarget, replacementRun); writeErr != nil {
+			s.logf("dispatch handoff evidence unavailable: %T", writeErr)
+		}
+	}
+	return h, status, code, err
 }
 
 func replayOwnerHandoff(saved TodoContextHandoff, rerun bool) (*TodoContextHandoff, int, string, error) {
@@ -502,4 +526,22 @@ func checkHandoffBrief(task *PlanTask, snapshot TodoContextHandoff) error {
 		return continuationScopeChanged(task.Continues)
 	}
 	return nil
+}
+
+// The manager supplies the checked owner handoff path. Advice cannot select
+// a launcher or send text to a worker.
+func (s *Service) dispatchExecutor() *dc.Executor {
+	return dc.NewExecutor(s.ext, s.store(), s.readTodoRun, s.getDispatchMode, s.ReworkProfile, s.ReworkRouting,
+		func(id, machine, session string) ([]string, bool) {
+			todo, ok := s.todoNow(id)
+			if !ok {
+				return nil, false
+			}
+			return settledTodoView(todo).Criteria(machine, session)
+		},
+		func(ctx context.Context, id, key string, next models.TierCandidate, brief string, check func(context.Context) error) (string, string, error) {
+			req := todoHandoffPostRequest{OperationID: "dispatch_" + key, Launcher: next.Launcher, Model: next.Model, Effort: next.Effort, Prompt: brief, DeferOnMissingSources: true, dispatchCheck: check}
+			h, _, _, err := s.executeOwnerTodoHandoff(ctx, id, req)
+			return dc.HandoffTarget(h, err)
+		})
 }

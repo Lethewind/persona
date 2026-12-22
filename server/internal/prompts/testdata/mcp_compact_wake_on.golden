@@ -1,5 +1,5 @@
 [schedule_followup/en]
-Schedule one taskless wake; matching replies wake early. On tasks prefer model-free hub watches. Discover schedule_routine for repeats/overrides.
+One wake (RFC3339/1h). Group wake_on needs from. Prefer task watches. Repeat via schedule_routine. Omit thread_id for a new card in an opted-in Feishu group (oc_).
 {
   "type": "object",
   "required": [
@@ -8,8 +8,7 @@ Schedule one taskless wake; matching replies wake early. On tasks prefer model-f
   ],
   "properties": {
     "at": {
-      "type": "string",
-      "description": "RFC3339 or 30m/2h/1d."
+      "type": "string"
     },
     "prompt": {
       "type": "string"
@@ -43,8 +42,7 @@ Schedule one taskless wake; matching replies wake early. On tasks prefer model-f
           "type": "array",
           "items": {
             "type": "string"
-          },
-          "description": "Senders; required for groups."
+          }
         }
       }
     },
@@ -53,12 +51,31 @@ Schedule one taskless wake; matching replies wake early. On tasks prefer model-f
       "enum": [
         "every",
         "asked"
+      ]
+    },
+    "delivery": {
+      "type": "object",
+      "required": [
+        "channel",
+        "chat_id"
       ],
-      "description": "Defaults to every."
+      "properties": {
+        "channel": {
+          "type": "string",
+          "enum": [
+            "feishu"
+          ]
+        },
+        "chat_id": {
+          "type": "string"
+        },
+        "thread_id": {
+          "type": "string"
+        }
+      }
     },
     "user_requested": {
-      "type": "boolean",
-      "description": "User asked this turn (verified)."
+      "type": "boolean"
     }
   },
   "additionalProperties": false
@@ -208,11 +225,10 @@ Write newly generated user-facing arguments, such as titles, reasons, criteria a
         "object",
         "null"
       ],
-      "description": "Feishu result thread from context (oc_ chat_id; omt_ or om_ root thread_id); omit=DM",
+      "description": "Opted-in Feishu group (oc_). Omit thread_id for a new card or reply to an omt_ thread or om_ root.",
       "required": [
         "channel",
-        "chat_id",
-        "thread_id"
+        "chat_id"
       ],
       "properties": {
         "channel": {
@@ -302,7 +318,7 @@ Write newly generated user-facing arguments, such as titles, reasons, criteria a
 [task_review/en]
 wake_on.source enum: ["lark","larkx","larkcli","whatsapp"]
 [schedule_followup/zh-Hans]
-Schedule one taskless wake; matching replies wake early. On tasks prefer model-free hub watches. Discover schedule_routine for repeats/overrides.
+One wake (RFC3339/1h). Group wake_on needs from. Prefer task watches. Repeat via schedule_routine. Omit thread_id for a new card in an opted-in Feishu group (oc_).
 {
   "type": "object",
   "required": [
@@ -311,8 +327,7 @@ Schedule one taskless wake; matching replies wake early. On tasks prefer model-f
   ],
   "properties": {
     "at": {
-      "type": "string",
-      "description": "RFC3339 or 30m/2h/1d."
+      "type": "string"
     },
     "prompt": {
       "type": "string"
@@ -346,8 +361,7 @@ Schedule one taskless wake; matching replies wake early. On tasks prefer model-f
           "type": "array",
           "items": {
             "type": "string"
-          },
-          "description": "Senders; required for groups."
+          }
         }
       }
     },
@@ -356,12 +370,31 @@ Schedule one taskless wake; matching replies wake early. On tasks prefer model-f
       "enum": [
         "every",
         "asked"
+      ]
+    },
+    "delivery": {
+      "type": "object",
+      "required": [
+        "channel",
+        "chat_id"
       ],
-      "description": "Defaults to every."
+      "properties": {
+        "channel": {
+          "type": "string",
+          "enum": [
+            "feishu"
+          ]
+        },
+        "chat_id": {
+          "type": "string"
+        },
+        "thread_id": {
+          "type": "string"
+        }
+      }
     },
     "user_requested": {
-      "type": "boolean",
-      "description": "User asked this turn (verified)."
+      "type": "boolean"
     }
   },
   "additionalProperties": false
@@ -509,11 +542,10 @@ Inherits Main launcher/model/effort (`launcher` empty=Main; `model` id, empty=de
         "object",
         "null"
       ],
-      "description": "Feishu result thread from context (oc_ chat_id; omt_ or om_ root thread_id); omit=DM",
+      "description": "Opted-in Feishu group (oc_). Omit thread_id for a new card or reply to an omt_ thread or om_ root.",
       "required": [
         "channel",
-        "chat_id",
-        "thread_id"
+        "chat_id"
       ],
       "properties": {
         "channel": {
@@ -603,7 +635,7 @@ Inherits Main launcher/model/effort (`launcher` empty=Main; `model` id, empty=de
 [task_review/zh-Hans]
 wake_on.source enum: ["lark","larkx","larkcli","whatsapp"]
 [schedule_followup/ja]
-Schedule one taskless wake; matching replies wake early. On tasks prefer model-free hub watches. Discover schedule_routine for repeats/overrides.
+One wake (RFC3339/1h). Group wake_on needs from. Prefer task watches. Repeat via schedule_routine. Omit thread_id for a new card in an opted-in Feishu group (oc_).
 {
   "type": "object",
   "required": [
@@ -612,8 +644,7 @@ Schedule one taskless wake; matching replies wake early. On tasks prefer model-f
   ],
   "properties": {
     "at": {
-      "type": "string",
-      "description": "RFC3339 or 30m/2h/1d."
+      "type": "string"
     },
     "prompt": {
       "type": "string"
@@ -647,8 +678,7 @@ Schedule one taskless wake; matching replies wake early. On tasks prefer model-f
           "type": "array",
           "items": {
             "type": "string"
-          },
-          "description": "Senders; required for groups."
+          }
         }
       }
     },
@@ -657,12 +687,31 @@ Schedule one taskless wake; matching replies wake early. On tasks prefer model-f
       "enum": [
         "every",
         "asked"
+      ]
+    },
+    "delivery": {
+      "type": "object",
+      "required": [
+        "channel",
+        "chat_id"
       ],
-      "description": "Defaults to every."
+      "properties": {
+        "channel": {
+          "type": "string",
+          "enum": [
+            "feishu"
+          ]
+        },
+        "chat_id": {
+          "type": "string"
+        },
+        "thread_id": {
+          "type": "string"
+        }
+      }
     },
     "user_requested": {
-      "type": "boolean",
-      "description": "User asked this turn (verified)."
+      "type": "boolean"
     }
   },
   "additionalProperties": false
@@ -812,11 +861,10 @@ Inherits Main launcher/model/effort (`launcher` empty=Main; `model` id, empty=de
         "object",
         "null"
       ],
-      "description": "Feishu result thread from context (oc_ chat_id; omt_ or om_ root thread_id); omit=DM",
+      "description": "Opted-in Feishu group (oc_). Omit thread_id for a new card or reply to an omt_ thread or om_ root.",
       "required": [
         "channel",
-        "chat_id",
-        "thread_id"
+        "chat_id"
       ],
       "properties": {
         "channel": {

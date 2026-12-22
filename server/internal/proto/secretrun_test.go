@@ -195,3 +195,42 @@ func TestSecretRunSudoOfSubstitutionsPipedGroupsAndOptions(t *testing.T) {
 		}
 	}
 }
+
+func TestSecretRunSudoOfCommentsAndCase(t *testing.T) {
+	for cmd, want := range map[string]SecretRunSudo{
+		"sudo -S -k -p '' true # && sudo -k id":                         {Calls: 1},
+		"echo ok #; sudo whoami":                                        {},
+		"echo ok # | sudo -S id":                                        {},
+		"# sudo whoami":                                                 {},
+		"sudo -S -k -p '' true;# sudo whoami":                           {Calls: 1},
+		"sudo -S -k -p '' echo foo#bar":                                 {Calls: 1},
+		"sudo -S -k -p '' echo '#' && sudo -k id":                       {Calls: 2, WithoutStdin: true},
+		`sudo -S -k -p '' echo \# && sudo -k id`:                        {Calls: 2, WithoutStdin: true},
+		"sudo -S -k -p '' echo ''# && sudo -k id":                       {Calls: 2, WithoutStdin: true},
+		"case x in x) sudo whoami;; esac":                               {Calls: 1, WithoutStdin: true},
+		"case x in x) sudo -S -k -p '' whoami;; esac":                   {Calls: 1},
+		"sudo -S -k -p '' true && case x in x) sudo whoami;; esac":      {Calls: 2, WithoutStdin: true},
+		"case x in a|b) sudo -S -k -p '' id;; esac":                     {Calls: 1},
+		"case x in (a|b) sudo -S -k -p '' id;; esac":                    {Calls: 1},
+		"case x in a) echo hi | cat;; b) sudo -S -k -p '' id;; esac":    {Calls: 1},
+		"echo x | case x in x) sudo -S -k -p '' tee /etc/x;; esac":      {Calls: 1, AfterPipe: true},
+		"echo x | case x in a) echo hi;; b) sudo -S -k -p '' id;; esac": {Calls: 1, AfterPipe: true},
+		"echo x | case x in x) cat;; esac && sudo -S -k -p '' id":       {Calls: 1},
+		"case x in sudo) echo ok;; esac":                                {},
+		"case $(sudo whoami) in root) echo ok;; esac":                   {Calls: 1, WithoutStdin: true},
+		"case in in in) sudo whoami;; esac":                             {Calls: 1, WithoutStdin: true},
+		"case x in (esac) sudo whoami;; esac":                           {Calls: 1, WithoutStdin: true},
+		"case x in esac && sudo -S -k -p '' id":                         {Calls: 1},
+		"case x in x) case y in y) sudo whoami;; esac;; esac":           {Calls: 1, WithoutStdin: true},
+		"case x in x) (sudo whoami);; esac":                             {Calls: 1, WithoutStdin: true},
+		"case x in x) sudo whoami; esac":                                {Calls: 1, WithoutStdin: true},
+	} {
+		got := SecretRunSudoOf(cmd)
+		if got != want {
+			t.Errorf("SecretRunSudoOf(%q) = %+v, want %+v", cmd, got, want)
+		}
+		if gets := want.Calls == 1 && !want.WithoutStdin && !want.AfterPipe; got.GetsPassword() != gets {
+			t.Errorf("%q: GetsPassword = %v, want %v", cmd, got.GetsPassword(), gets)
+		}
+	}
+}

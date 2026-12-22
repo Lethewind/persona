@@ -37,6 +37,48 @@ type listMemo struct {
 	sockets []string // every listed session's socket: none was there
 }
 
+// ListSessionsForSwitch always invokes herdr. A missing list or running flag
+// cannot prove that there are no other servers.
+func (c *Client) ListSessionsForSwitch(ctx context.Context) ([]SessionInfo, error) {
+	ctx, cancel := context.WithTimeout(ctx, listTimeout)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, c.Bin, "session", "list", "--json").Output()
+	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return switchRoster(out)
+}
+
+func switchRoster(out []byte) ([]SessionInfo, error) {
+	var reply struct {
+		Sessions []struct {
+			Name    string `json:"name"`
+			Default *bool  `json:"default"`
+			Running *bool  `json:"running"`
+			Socket  string `json:"socket_path"`
+		} `json:"sessions"`
+	}
+	if err := json.Unmarshal(out, &reply); err != nil {
+		return nil, err
+	}
+	if reply.Sessions == nil {
+		return nil, errors.New("herdr: missing session inventory")
+	}
+	names := map[string]bool{}
+	var list []SessionInfo
+	for _, s := range reply.Sessions {
+		if s.Name == "" || names[s.Name] || s.Default == nil || s.Running == nil || *s.Default != (s.Name == defaultSession) || (*s.Running && s.Socket == "") {
+			return nil, errors.New("herdr: ambiguous session inventory")
+		}
+		names[s.Name] = true
+		list = append(list, SessionInfo{Name: s.Name, Default: *s.Default, Running: *s.Running, Socket: s.Socket})
+	}
+	return list, nil
+}
+
 // sessionList is the output of `herdr session list --json` (run for at most limit), or the last one while it cannot
 // have changed (listMemo).
 func (c *Client) sessionList(ctx context.Context, limit time.Duration) ([]byte, error) {

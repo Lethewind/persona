@@ -209,13 +209,31 @@ func (g *kbdocCommitGroup) rollback() error {
 }
 
 // finish removes the journal once every group write is durable. Removing the
-// journal is the group's commit marker, exactly as for the core triple journal.
+// journal under recFilesMu is the group's atomic commit point for concurrent
+// readers, exactly as for the core triple journal.
 func (g *kbdocCommitGroup) finish() error {
+	g.st.recFilesMu.Lock()
+	defer g.st.recFilesMu.Unlock()
 	if err := os.Remove(g.st.path(KindRecording, g.rid, kbdocCommitJournalFile)); err != nil && !os.IsNotExist(err) {
 		return err
 	}
 	syncRecordingDir(g.st.path(KindRecording, g.rid))
 	return nil
+}
+
+// readKBDocCommitUndo returns an active or retained KBDoc commit-group journal
+// so readers overlay its before-images while a group commit is in flight or
+// awaiting recovery after a failed rollback. The caller holds recFilesMu.
+func (s *Store) readKBDocCommitUndo(id string) (*kbdocCommitUndo, error) {
+	var undo kbdocCommitUndo
+	ok, err := readJSON(s.path(KindRecording, id, kbdocCommitJournalFile), &undo)
+	if err != nil || !ok {
+		return nil, err
+	}
+	if undo.Version != 1 || undo.ID != id || len(undo.Files) == 0 {
+		return nil, fmt.Errorf("invalid kbdoc commit recovery for %s", id)
+	}
+	return &undo, nil
 }
 
 // recoverKBDocGroupLocked restores a leftover KBDoc group journal. The caller

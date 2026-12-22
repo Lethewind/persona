@@ -43,7 +43,7 @@ func TestDeletePersonaConversation(t *testing.T) {
 	if w := serve(s, "GET", path+"/feed", ""); w.Code != 410 {
 		t.Fatalf("feed: %d %s", w.Code, w.Body.String())
 	}
-	if _, err := s.toolConversationRead(context.Background(), "main-0000-0000", []byte(`{"id":"work-0000-0000"}`)); convCode(err) != "conversation_deleted" {
+	if _, err := s.toolConversationRead(context.Background(), "main-0000-0000", []byte(`{"id":"work-0000-0000","include_segments":true}`)); convCode(err) != "conversation_deleted" {
 		t.Fatalf("read: %v", err)
 	}
 	// The source transcript and every unrelated session are untouched.

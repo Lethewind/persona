@@ -1,0 +1,117 @@
+{
+  "manifest_version": 1,
+  "id": "persona-adb",
+  "name": "Persona ADB 直连",
+  "version": "0.1.6",
+  "icon": "assets/icon.png",
+  "description": "通过同一局域网内的 Persona 节点（Mac/Linux）直接执行安卓 ADB：通用 shell、截图、UI 树、点击滑动、中文长按粘贴、安装 APK。适合无线调试低延迟操控；高危动作确认、审计与一键断开。",
+  "publisher": "nwverse",
+  "homepage": "https://github.com/nwverse/persona-extensions/tree/main/extensions/persona-adb",
+  "tags": [
+    "Android",
+    "ADB",
+    "手机操控",
+    "自动化",
+    "自托管"
+  ],
+  "engines": {
+    "persona": ">=202612070714",
+    "extension_protocol": 1
+  },
+  "runtime": {
+    "command": {
+      "linux-arm64": "bin/persona-adb-linux-arm64",
+      "linux-amd64": "bin/persona-adb-linux-amd64",
+      "darwin-arm64": "bin/persona-adb-darwin-arm64",
+      "darwin-amd64": "bin/persona-adb-darwin-amd64"
+    }
+  },
+  "node": {
+    "command": {
+      "linux-arm64": "bin/persona-adb-linux-arm64",
+      "linux-amd64": "bin/persona-adb-linux-amd64",
+      "darwin-arm64": "bin/persona-adb-darwin-arm64",
+      "darwin-amd64": "bin/persona-adb-darwin-amd64"
+    },
+    "args": ["node"],
+    "machines": "machines",
+    "permissions": {
+      "files": true
+    }
+  },
+  "contributes": {
+    "connectors": [
+      {
+        "id": "personaadb",
+        "name": "Persona ADB 直连",
+        "capabilities": [
+          "status",
+          "tools",
+          "actions"
+        ],
+        "hosts": [],
+        "agent_tools": [
+          "personaadb_*"
+        ]
+      }
+    ],
+    "skills": [
+      {
+        "id": "persona-adb",
+        "dir": "skills/persona-adb"
+      }
+    ]
+  },
+  "configuration": {
+    "type": "object",
+    "properties": {
+      "machines": {
+        "type": "array",
+        "title": "ADB 跳板节点",
+        "description": "选择一台与安卓手机在同一局域网、已安装并配对好 adb 的 Persona 节点（如你的 Mac）。扩展通过该节点执行本机 adb，配对凭据留在该节点上。",
+        "items": {
+          "type": "string",
+          "format": "machine",
+          "x-os": ["darwin", "linux"]
+        },
+        "uniqueItems": true,
+        "maxItems": 1
+      },
+      "adb_path": {
+        "type": "string",
+        "title": "adb 可执行文件路径（可选）",
+        "description": "留空则在节点 PATH 中查找 adb；若节点环境找不到，填写绝对路径，例如 /Users/you/Library/Android/sdk/platform-tools/adb。",
+        "default": ""
+      },
+      "require_confirmation": {
+        "type": "boolean",
+        "title": "高危动作需要确认卡",
+        "description": "开启后，卸载/删除、安装、支付与发布类、改系统安全设置等动作执行前弹确认卡；关闭后直接执行（审计仍记录）。",
+        "default": true
+      },
+      "allowed_serials": {
+        "type": "array",
+        "title": "允许控制的设备序列号白名单",
+        "description": "留空表示允许节点 adb 看到的全部已授权设备；填写后只允许这些序列号（adb devices 中的 serial），避免误连同网其他设备。",
+        "items": {
+          "type": "string"
+        },
+        "uniqueItems": true
+      },
+      "command_timeout_seconds": {
+        "type": "integer",
+        "title": "单条 adb 命令超时秒数",
+        "description": "普通 shell/输入命令的超时（5–120，默认 30）；截图与安装另有更宽上限。",
+        "minimum": 5,
+        "maximum": 120,
+        "default": 30
+      }
+    }
+  },
+  "permissions": {
+    "network": [],
+    "hub": [
+      "machines.read"
+    ]
+  }
+}

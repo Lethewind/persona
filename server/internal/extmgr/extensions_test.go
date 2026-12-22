@@ -175,6 +175,10 @@ func TestMain(m *testing.M) {
 		serveRepositoryProviderExtensionForTest()
 		return
 	}
+	if os.Getenv("PERSONA_TEST_PLUGIN") == "deployverify" {
+		serveDeploymentVerifierExtensionForTest()
+		return
+	}
 	if os.Getenv("PERSONA_TEST_PLUGIN") == "secretuser" {
 		serveSecretUserExtensionForTest()
 		return
@@ -225,6 +229,10 @@ func TestMain(m *testing.M) {
 	}
 	if os.Getenv("PERSONA_TEST_PLUGIN") == "live" {
 		serveLiveExtensionForTest()
+		return
+	}
+	if os.Getenv("PERSONA_TEST_PLUGIN") == "dispatchpolicy" {
+		serveDispatchForTest()
 		return
 	}
 	if os.Getenv("PERSONA_TEST_PLUGIN") == "mcptools" { // assistant_tools_test.go: the mcp_tools read-tool fixture

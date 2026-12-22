@@ -15,6 +15,30 @@ import (
 	"github.com/nwverse/persona/server/internal/transcript"
 )
 
+// A Codex answer can pin the pane that showed a particular revision. The
+// optional constraint is separate from the generic pane argument on panes.*.
+type dialogAnswer struct {
+	CodexPane string   `json:"codex_pane"`
+	Rev       string   `json:"rev"`
+	Option    string   `json:"option"`
+	Multi     bool     `json:"multi"`
+	Options   []string `json:"options"`
+	FreeText  string   `json:"free_text"`
+}
+
+// ParseDialogAnswer decodes only session.keys. Other calls use rev differently.
+func ParseDialogAnswer(method string, params json.RawMessage) (d dialogAnswer, err error) {
+	if method == "session.keys" {
+		err = json.Unmarshal(params, &d)
+	}
+	return d, err
+}
+
+// AllowsTerminal keeps a conflicting lease from being redirected to the card.
+func (d dialogAnswer) AllowsTerminal(lease, terminal proto.SessionRouteRef) bool {
+	return d.Rev != "" && (!lease.Valid() || lease.Kind == proto.SessionRouteAppServer || lease == terminal)
+}
+
 type runtimeDispatchCtxKey struct{}
 
 // RuntimeDispatchCtx carries pinned generation, lease, handover, and Desktop membership metadata across dispatch boundaries.
@@ -514,13 +538,21 @@ func ValidateRuntimeModesCaps(capsModes, capsModel bool, label, agent, agyAgent,
 	if !orch.Empty() && agent != agyAgent {
 		return unsupported(label, "Orchestrator")
 	}
+	if err := ValidateRuntimeOrchestratorModel(model, orch, refusalFn); err != nil {
+		return err
+	}
+	return validModes(permMode, effort)
+}
+
+// ValidateRuntimeOrchestratorModel checks role IDs and any explicit base model.
+func ValidateRuntimeOrchestratorModel(model string, orch *proto.OrchestratorConfig, refusalFn func(string, string, map[string]any) error) error {
 	if err := orch.Validate(); err != nil {
 		return refusalFn("invalid_orchestrator_model", err.Error(), nil)
 	}
 	if !orch.Empty() && model != "" && !proto.IsOrchestratorModelID(model) {
 		return refusalFn("orchestrator_requires_orchestrator_model", "Orchestrator planner and executor settings require an Orchestrator model", nil)
 	}
-	return validModes(permMode, effort)
+	return nil
 }
 
 // ValidateRuntimeModesOrigin enforces guest and inbox restrictions for session.modes.

@@ -1026,7 +1026,7 @@ class RegionBudgetTests(unittest.TestCase):
 
     def test_parse_accepts_the_repository_manifest(self):
         table = budgets.parse((ROOT / budgets.PATH).read_bytes())
-        self.assertEqual(len(table.regions), 66)
+        self.assertEqual(len(table.regions), 67)
         self.assertIsNone(budgets.parse(None).budget_for("core/x", "web:compact"))
 
     def test_parse_rejects_malformed_and_illegal_manifests(self):

@@ -424,28 +424,61 @@ function strRecord(rec: Record<string, Object>, key: string): Record<string, str
   return out;
 }
 
+function hasControlOrWhitespace(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x20 || code === 0x7f) return true;
+  }
+  return false;
+}
+
+function isValidPortStr(portStr: string): boolean {
+  if (!/^\d{1,5}$/.test(portStr)) return false;
+  const port = Number(portStr);
+  return Number.isInteger(port) && port >= 1 && port <= 65535;
+}
+
+function isValidIpv6Literal(inner: string): boolean {
+  return inner.includes(':') && /^[0-9a-fA-F:.]+$/.test(inner);
+}
+
 export function extractUrlHost(rawUrl: string | undefined | null): string {
   if (!rawUrl) return '';
   const trimmed = rawUrl.trim();
+  if (!trimmed || hasControlOrWhitespace(trimmed)) return '';
   const match = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\/([^/?#]+)/.exec(trimmed);
   if (!match) return '';
   let authority = match[1];
+  if (authority.includes('\\')) return '';
   const atIdx = authority.lastIndexOf('@');
   if (atIdx >= 0) authority = authority.slice(atIdx + 1);
   if (!authority) return '';
   if (authority.startsWith('[')) {
     const closeIdx = authority.indexOf(']');
     if (closeIdx <= 1) return '';
-    return authority.slice(1, closeIdx).toLowerCase();
+    const inner = authority.slice(1, closeIdx);
+    if (!isValidIpv6Literal(inner)) return '';
+    const afterBracket = authority.slice(closeIdx + 1);
+    if (afterBracket && (!afterBracket.startsWith(':') || !isValidPortStr(afterBracket.slice(1)))) return '';
+    return inner.toLowerCase();
   }
+  if (authority.includes('[') || authority.includes(']')) return '';
   const colonIdx = authority.indexOf(':');
-  const host = colonIdx >= 0 ? authority.slice(0, colonIdx) : authority;
+  let host = authority;
+  if (colonIdx >= 0) {
+    if (authority.indexOf(':', colonIdx + 1) >= 0) return '';
+    const portStr = authority.slice(colonIdx + 1);
+    if (!isValidPortStr(portStr)) return '';
+    host = authority.slice(0, colonIdx);
+  }
+  if (!host || !/^[A-Za-z0-9.-]+$/.test(host)) return '';
   return host.toLowerCase();
 }
 
 export function isHttpUrl(rawUrl: string | undefined | null): boolean {
   if (!rawUrl) return false;
   const trimmed = rawUrl.trim();
+  if (!trimmed || hasControlOrWhitespace(trimmed)) return false;
   const match = /^(https?):\/\/([^/?#]+)/i.exec(trimmed);
   if (!match) return false;
   return extractUrlHost(trimmed).length > 0;
@@ -588,20 +621,21 @@ export function validateProxyServer(rawServer: string, mode: ProxyMode = 'manual
       problem: 'Enter the proxy server, or choose Follow This Computer.'
     };
   }
+  const formatErr: ProxyServerValidation = {
+    valid: false,
+    problem: 'The proxy starts with http://, https:// or socks5://, like http://127.0.0.1:7890.'
+  };
+  if (hasControlOrWhitespace(server)) {
+    return formatErr;
+  }
   const schemeMatch = /^(https?|socks5h?):\/\/(.*)$/i.exec(server);
   if (!schemeMatch) {
-    return {
-      valid: false,
-      problem: 'The proxy starts with http://, https:// or socks5://, like http://127.0.0.1:7890.'
-    };
+    return formatErr;
   }
   const rest = schemeMatch[2];
   const authority = rest.split(/[/?#]/)[0];
   if (!authority) {
-    return {
-      valid: false,
-      problem: 'The proxy starts with http://, https:// or socks5://, like http://127.0.0.1:7890.'
-    };
+    return formatErr;
   }
   if (authority.includes('@')) {
     return {
@@ -609,51 +643,44 @@ export function validateProxyServer(rawServer: string, mode: ProxyMode = 'manual
       problem: "The proxy can't include a user name or password."
     };
   }
-  if (/\s/.test(authority)) {
-    return {
-      valid: false,
-      problem: 'The proxy starts with http://, https:// or socks5://, like http://127.0.0.1:7890.'
-    };
+  if (authority.includes('\\')) {
+    return formatErr;
   }
   if (authority.startsWith('[')) {
     const closeIdx = authority.indexOf(']');
     if (closeIdx <= 1) {
-      return {
-        valid: false,
-        problem: 'The proxy starts with http://, https:// or socks5://, like http://127.0.0.1:7890.'
-      };
+      return formatErr;
+    }
+    const inner = authority.slice(1, closeIdx);
+    if (!isValidIpv6Literal(inner)) {
+      return formatErr;
     }
     const afterBracket = authority.slice(closeIdx + 1);
-    if (afterBracket && !/^:\d{1,5}$/.test(afterBracket)) {
-      return {
-        valid: false,
-        problem: 'The proxy starts with http://, https:// or socks5://, like http://127.0.0.1:7890.'
-      };
+    if (afterBracket && (!afterBracket.startsWith(':') || !isValidPortStr(afterBracket.slice(1)))) {
+      return formatErr;
     }
     return { valid: true, problem: '' };
   }
+  if (authority.includes('[') || authority.includes(']')) {
+    return formatErr;
+  }
   if (authority.startsWith(':')) {
-    const portStr = authority.slice(1);
-    const port = Number(portStr);
-    if (!/^\d{1,5}$/.test(portStr) || !Number.isInteger(port) || port < 1 || port > 65535) {
-      return {
-        valid: false,
-        problem: 'The proxy starts with http://, https:// or socks5://, like http://127.0.0.1:7890.'
-      };
+    if (!isValidPortStr(authority.slice(1))) {
+      return formatErr;
     }
     return { valid: true, problem: '' };
   }
   const colonIdx = authority.indexOf(':');
+  let host = authority;
   if (colonIdx >= 0) {
-    const host = authority.slice(0, colonIdx);
+    host = authority.slice(0, colonIdx);
     const portStr = authority.slice(colonIdx + 1);
-    const port = Number(portStr);
-    if (!host || !/^\d{1,5}$/.test(portStr) || !Number.isInteger(port) || port < 1 || port > 65535) {
-      return {
-        valid: false,
-        problem: 'The proxy starts with http://, https:// or socks5://, like http://127.0.0.1:7890.'
-      };
+    if (!host || !isValidPortStr(portStr)) {
+      return formatErr;
     }
+  }
+  if (!/^[A-Za-z0-9.-]+$/.test(host)) {
+    return formatErr;
   }
   return { valid: true, problem: '' };
 }

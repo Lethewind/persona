@@ -3,7 +3,6 @@ package assistant
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"net/http"
 	"slices"
 	"strconv"
@@ -13,6 +12,7 @@ import (
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/codereview"
 	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
 	"github.com/nwverse/persona/server/internal/assistant/selfcheck"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connectorwire"
@@ -422,6 +422,8 @@ func (s *Service) verifyBotGroupCandidate(ctx context.Context, channel, target s
 	options := s.prepareOutboundOptions(ctx, channel, target, parsedOutboundMessage{}, "bot")
 	for _, opt := range options {
 		if opt.Connector == channel &&
+			!outboundvoice.IsBotInviteOption(opt) &&
+			(opt.OptionKey == "" || opt.OptionKey == "bot") &&
 			opt.Identity == connectorwire.OutboundIdentityBot &&
 			!opt.Disabled &&
 			opt.ChatScope == connectorwire.OutboundChatScopeGroup {
@@ -451,44 +453,9 @@ func (s *Service) collectSelfCheckBotCandidates(ctx context.Context, since, unti
 	}
 	counts := map[key]int{}
 	for _, row := range rows {
-		if row.At.Before(since) || !row.At.Before(until) || row.RecalledAt != nil ||
-			row.Connector != "larkcli" || row.Action != "message_send" {
-			continue
+		if chat, scenario, ok := outboundvoice.SelfCheckBotRuleCandidate(row, since, until); ok {
+			counts[key{target: chat, scenario: scenario}]++
 		}
-		var target struct {
-			Chat          string `json:"chat"`
-			Identity      string `json:"identity"`
-			ReplyTo       string `json:"reply_to"`
-			ReplyInThread string `json:"reply_in_thread"`
-		}
-		if json.Unmarshal(row.Target, &target) != nil {
-			continue
-		}
-		// Hard safety boundary: NEVER suggest standing authorization for send-as-user (identity != "bot")
-		// or for message/thread replies (standing grants only cover plain bot group sends).
-		if target.Identity != "bot" || !validMessageChat(target.Chat) ||
-			strings.TrimSpace(target.ReplyTo) != "" ||
-			(strings.TrimSpace(target.ReplyInThread) != "" && strings.TrimSpace(target.ReplyInThread) != "false") {
-			continue
-		}
-		var through struct {
-			Kind     string `json:"kind"`
-			Scenario string `json:"scenario"`
-			Outcome  string `json:"outcome"`
-		}
-		if json.Unmarshal(row.LetThrough, &through) != nil {
-			continue
-		}
-		if through.Kind != "card" {
-			continue
-		}
-		if through.Outcome != "sent" && through.Outcome != "already_delivered" {
-			continue
-		}
-		if through.Scenario != "assistant_message" && through.Scenario != "inbox_reply" {
-			continue
-		}
-		counts[key{target: target.Chat, scenario: through.Scenario}]++
 	}
 
 	var preverified []selfcheck.BotRuleCandidate

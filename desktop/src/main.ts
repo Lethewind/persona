@@ -975,13 +975,19 @@ else {
   app.on("second-instance", (_event, argv) => {
     const raw = argv.find(value => /^(?:persona|jarvis):\/\//i.test(value));
     if (raw) navigateFromDeepLink(raw);
-    mainWindow?.show();
-    mainWindow?.focus();
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.focus();
+    } else if (setupWindow && !setupWindow.isDestroyed()) {
+      if (setupWindow.isMinimized()) setupWindow.restore();
+      setupWindow.show();
+      setupWindow.focus();
+    }
   });
   app.on("open-url", (event, raw) => {
     event.preventDefault();
-    if (mainWindow) navigateFromDeepLink(raw);
-    else pendingDeepLink = raw;
+    navigateFromDeepLink(raw);
   });
   app.whenReady().then(async () => {
     installIslandProtocol();

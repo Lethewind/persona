@@ -89,8 +89,8 @@ func TestScreenCardWait(t *testing.T) {
 	productionWait(t, &screenCardCodexWait)
 	productionWait(t, &screenCardHookWait)
 	claude, codex := proto.Session{Agent: "claude"}, proto.Session{Agent: "codex"}
-	if screenCardWait(claude, false) != 0 || screenCardWait(claude, true) != 1500*time.Millisecond ||
-		screenCardWait(codex, false) != 3*time.Second {
+	if screencard.ProbeDelay(claude.Agent, false, screenCardCodexWait, screenCardHookWait) != 0 || screencard.ProbeDelay(claude.Agent, true, screenCardCodexWait, screenCardHookWait) != 1500*time.Millisecond ||
+		screencard.ProbeDelay(codex.Agent, false, screenCardCodexWait, screenCardHookWait) != 3*time.Second {
 		t.Fatal("waits")
 	}
 }
@@ -457,9 +457,7 @@ func TestScreenCardAskedAgainAfterTheNodeWasAwayIsPushed(t *testing.T) {
 	s := ft.s
 	n.setScreen(pickModel)
 	blockSession(ft, proto.Session{SessionID: "s1", Agent: "claude"})
-	if got, _ := waitCards(s, 1, 2*time.Second); len(got) != 1 {
-		t.Fatalf("cards %v", got)
-	}
+	onlyCard(t, s)
 	ft.d.setSessions("mac", []proto.Session{{SessionID: "s1", Agent: "claude", Status: proto.StatusUnknown}})
 	s.NodeDetached("mac") // gone past the grace: its sessions show unknown, no card is read
 	if got := pendingIDs(s); len(got) != 0 {
@@ -467,9 +465,7 @@ func TestScreenCardAskedAgainAfterTheNodeWasAwayIsPushed(t *testing.T) {
 	}
 	ft.sessions("mac", proto.Session{SessionID: "s1", Agent: "claude", Status: proto.StatusWorking}) // back, working
 	blockSession(ft, proto.Session{SessionID: "s1", Agent: "claude"})
-	if got, _ := waitCards(s, 1, 2*time.Second); len(got) != 1 {
-		t.Fatalf("cards %v", got)
-	}
+	onlyCard(t, s)
 	if pushes := ft.pushesOf(assistantwire.NotifyInput, 2, time.Second); len(pushes) != 2 {
 		t.Fatalf("asked again after moving on: pushed %d times", len(pushes))
 	}
@@ -633,16 +629,12 @@ func TestScreenCardBackAfterTheGraceIsPushed(t *testing.T) {
 	s := ft.s
 	n.setScreen(pickModel)
 	blockSession(ft, proto.Session{SessionID: "s1", Agent: "claude"})
-	if got, _ := waitCards(s, 1, 2*time.Second); len(got) != 1 {
-		t.Fatalf("cards %v", got)
-	}
+	onlyCard(t, s)
 	ft.d.setSessions("mac", []proto.Session{{SessionID: "s1", Agent: "claude", Status: proto.StatusUnknown}})
 	s.NodeDetached("mac")
 	time.Sleep(2 * resumeGrace)
 	blockSession(ft, proto.Session{SessionID: "s1", Agent: "claude"})
-	if got, _ := waitCards(s, 1, 2*time.Second); len(got) != 1 {
-		t.Fatalf("cards %v", got)
-	}
+	onlyCard(t, s)
 	if pushes := ft.pushesOf(assistantwire.NotifyInput, 2, time.Second); len(pushes) != 2 {
 		t.Fatalf("back after the grace: pushed %d times", len(pushes))
 	}
@@ -936,7 +928,8 @@ func TestCodexScreenCardDoesNotReopenAfterReadOnly(t *testing.T) {
 	if err != nil || status != "failed" {
 		t.Fatalf("history should record delivery failure: status=%q, error=%v", status, err)
 	}
-	s.createScreenInteraction("mac", row) // same blocked pane and dialog on the next snapshot
+	s.syncScreenInteractions("mac", nil) // an intervening list gap must not forget the hand-back
+	s.createScreenInteraction("mac", row)
 	if got := pendingIDs(s); len(got) != 0 {
 		t.Fatalf("the permanently refused dialog reopened: %v", got)
 	}

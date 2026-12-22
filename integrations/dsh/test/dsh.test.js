@@ -196,6 +196,56 @@ test('DSH fold pagination starts at the requested sequence even when the range e
   assert.deepEqual([...first.items, ...second.items, ...last.items].map(({ seq }) => seq), Array.from({ length: 2401 }, (_, i) => i + 101))
 })
 
+test('DSH fold pagination narrows the read window when controller pages carry fewer than 200 events', async (t) => {
+  const { n, ctl, rt } = await setup(t)
+  const events = Array.from({ length: 1500 }, (_, seq) => text(seq, 'assistant', `message ${seq}`))
+  ctl.add('session-fold-capped', {}, events)
+  ctl.add('session-fold-gap', {}, events.slice(0, 50))
+  const origPage = ctl.page.bind(ctl)
+  ctl.page = async (req) => {
+    if (req.address?.sessionId === 'session-fold-capped') {
+      const capped = await origPage({ ...req, maxMessages: Math.min(req.maxMessages ?? 200, 50) })
+      return {
+        records: [{ type: 'checkpoint' }, ...capped.records],
+        hasMore: capped.hasMore,
+      }
+    }
+    if (req.address?.sessionId === 'session-fold-gap') {
+      return { records: [{ type: 'checkpoint' }], hasMore: true }
+    }
+    return origPage(req)
+  }
+  rt.start()
+  await n.ready
+
+  const seen = []
+  let fromSeq = 101
+  let guard = 0
+  while (guard++ < 10) {
+    const batch = await n.peer.call('session.items', {
+      session_id: 'session-fold-capped',
+      from_seq: fromSeq,
+      through_seq: 1500,
+    })
+    assert.equal(batch.from_seq, fromSeq - 1)
+    assert.ok(batch.to_seq >= fromSeq)
+    seen.push(...batch.items)
+    fromSeq = batch.to_seq + 1
+    if (!batch.more) break
+  }
+  assert.equal(fromSeq, 1501)
+  assert.deepEqual(
+    seen.map(({ seq }) => seq),
+    Array.from({ length: 1400 }, (_, i) => i + 101),
+    'all folded items from seq 101..1500 must be returned without gaps or errors',
+  )
+
+  await assert.rejects(
+    n.peer.call('session.items', { session_id: 'session-fold-gap', from_seq: 1, through_seq: 50 }),
+    { code: 'unavailable' },
+  )
+})
+
 test('catch-up over more than 2,000 DSH events begins at the requested cursor', async (t) => {
   const { n, ctl, rt } = await setup(t)
   const events = Array.from({ length: 2501 }, (_, seq) => text(seq, seq % 2 === 0 ? 'user' : 'assistant', `message ${seq}`))
@@ -231,6 +281,49 @@ test('a bounded catch-up window does not jump over non-displayed records', async
   assert.equal(second.to_seq, 2501)
   assert.equal(second.more_after, false)
   assert.deepEqual(second.items.map((item) => item.text), ['tail'])
+})
+
+test('after_seq catch-up narrows the read window instead of skipping missed events when pages carry fewer than 200 events', async (t) => {
+  const { n, ctl, rt } = await setup(t)
+  const events = Array.from({ length: 1500 }, (_, seq) => text(seq, 'assistant', `message ${seq}`))
+  ctl.add('session-capped', {}, events)
+  ctl.add('session-non-event-gap', {}, events.slice(0, 50))
+  const origPage = ctl.page.bind(ctl)
+  ctl.page = async (req) => {
+    if (req.address?.sessionId === 'session-capped') {
+      const capped = await origPage({ ...req, maxMessages: Math.min(req.maxMessages ?? 200, 50) })
+      return {
+        records: [{ type: 'checkpoint' }, ...capped.records],
+        hasMore: capped.hasMore,
+      }
+    }
+    if (req.address?.sessionId === 'session-non-event-gap') {
+      return { records: [{ type: 'checkpoint' }], hasMore: true }
+    }
+    return origPage(req)
+  }
+  rt.start()
+  await n.ready
+
+  const seen = []
+  let cursor = 100
+  let guard = 0
+  while (guard++ < 10) {
+    const batch = await n.peer.call('session.items', { session_id: 'session-capped', after_seq: cursor })
+    assert.equal(batch.from_seq, cursor)
+    seen.push(...batch.items.map((item) => item.text))
+    cursor = batch.to_seq
+    if (!batch.more_after) break
+  }
+  assert.equal(cursor, 1500)
+  assert.equal(seen.length, 1400, 'all missed messages from seq 100..1499 must be delivered without gaps')
+  assert.equal(seen[0], 'message 100')
+  assert.equal(seen.at(-1), 'message 1499')
+
+  await assert.rejects(
+    n.peer.call('session.items', { session_id: 'session-non-event-gap', after_seq: 10 }),
+    { code: 'unavailable' },
+  )
 })
 
 test('sends with the client message id, queued when idle and steered while working', async (t) => {
@@ -575,6 +668,39 @@ test('plan reviews and questions go to the phone; a timed question answered late
   release({ answers: { 'Which db?': 'pg' } })
   await until('late answer', () => answered.length === 1)
   assert.deepEqual(answered[0], { callId: 'call_q', answer: { answers: [{ id: 'q1', selected: ['pg'] }] } })
+})
+
+test('non-timeout abort of a timed question in phone mode withdraws the phone card and ignores late answers', async (t) => {
+  const { n, ctl, ev, rt, answered } = await setup(t, { interactions: 'phone' })
+  ctl.add('session-q-cancel', {})
+  rt.start()
+  await n.ready
+  await until('listed', () => n.last('runtime.sessions'))
+  const agent = { session: { id: 'session-q-cancel' } }
+  const q = { id: 'q1', question: 'Which db?', options: [{ label: 'pg' }, { label: 'sqlite' }] }
+
+  const phone = deferred()
+  n.resolve = () => phone.promise
+  const wait = new AbortController()
+  const pending = ev.waterfall(
+    'user-questions/request',
+    { agent, questions: [q], signal: wait.signal, wait: { callId: 'call_cancel_phone', timed: true } },
+    () => { throw new Error('no answerer') },
+  )
+  await until('question card opened', () => n.asked.length === 1)
+
+  wait.abort(new Error('ASK_CANCELLED'))
+  await assert.rejects(pending, /ASK_CANCELLED/)
+  try {
+    await until('non-timeout abort withdraws the timed question card', () => n.last('interaction.cancel')?.id === n.asked[0].id, 1000)
+
+    phone.resolve({ answers: { 'Which db?': 'sqlite' } })
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.equal(answered.length, 0, 'cancelled timed question must not deliver a late answer')
+  } finally {
+    phone.resolve({ dismiss: true })
+    await until('pending ask settled', () => !rt.busy(), 500).catch(() => {})
+  }
 })
 
 test('both mode lets the phone win an approval, aborts Web, and keeps fallback behavior (#10176)', async (t) => {
@@ -2045,6 +2171,29 @@ test('subagents started before the plugin are named from the parent\'s catalog; 
   assert.deepEqual(row.background.map((b) => [b.id, b.kind, b.command]), [['workflow-old', 'agent', undefined], ['bash-old', 'shell', 'sleep 600']])
 })
 
+test('failed learnChildren lookup does not lock out retries for 5 minutes', async (t) => {
+  const { n, ctl, ev, rt } = await setup(t)
+  ctl.add('session-retry', { cwd: '/w/app' }, [toolResult(0, 'call_retry', 'started subagent child-retry')],
+    { subagentCatalog: [{ childId: 'child-retry', childCreatedAt: 1_700_000_000_000, mode: 'continuable', label: 'Recovered label' }] })
+  ctl.add('child-retry', { cwd: '/w/app', origin: 'subagent', parentSessionId: 'session-retry', running: true })
+  const origProjections = ctl.projections.bind(ctl)
+  let projectionCalls = 0
+  ctl.projections = async (req, signal) => {
+    projectionCalls++
+    if (projectionCalls === 1) throw new Error('transient projections timeout')
+    return origProjections(req, signal)
+  }
+  rt.start()
+  await n.ready
+  await until('first failed learnChildren attempt', () => projectionCalls >= 1 && rowOf(n, 'session-retry')?.subagents?.[0]?.description === '子 Agent')
+
+  // Trigger another inventory refresh right away: the failed lookup must be retried instead of locked out for LEARN_EVERY.
+  ev.emit('api-session/activity', 'session-retry')
+  await until('subagent named after retry', () => rowOf(n, 'session-retry')?.subagents?.[0]?.description === 'Recovered label', 1500)
+  assert.equal(rowOf(n, 'session-retry').subagents[0].tool_use_id, 'call_retry')
+  assert.equal(projectionCalls, 2)
+})
+
 test('an approval card offers 本会话总是同意; always still answers DSH with allowed-once, a refusal still rejects (#3974)', async (t) => {
   const { n, ctl, ev, rt } = await setup(t, { liveClient: false })
   ctl.add('session-al', {})
@@ -2546,4 +2695,102 @@ test('assistant session.start applies permission_mode preset, context, and memor
     'allowed-once',
   )
   assert.equal(n.asked.length, 0, 'memory write inside memory_dir recorded on session.start must not ask')
+})
+
+test('send validates content and serializes assistant mode, memory_dir, and running state inside promptQueues', async (t) => {
+  const id = 'assistant-queue-guard'
+  const session = { id }
+  const agents = { get: (sid) => (sid === id ? { session } : undefined) }
+  let failNextPreset = false
+  const permissionPresets = {
+    set(_target, _name) {
+      if (failNextPreset) {
+        failNextPreset = false
+        throw new Error('preset switch failed')
+      }
+    },
+  }
+  const { n, ctl, ev, rt } = await setup(t, { assistant: true, liveClient: true, agents, permissionPresets })
+  ctl.add(id, { cwd: '/home/u/.persona/assistant' })
+  let holdFirstPrompt = false
+  let enteredFirstPrompt
+  const firstEntered = new Promise((resolve) => { enteredFirstPrompt = resolve })
+  let releaseFirstPrompt
+  const firstRelease = new Promise((resolve) => { releaseFirstPrompt = resolve })
+  const origPrompt = ctl.prompt.bind(ctl)
+  ctl.prompt = async (request) => {
+    if (holdFirstPrompt && request.requestId === 'plan-first') {
+      enteredFirstPrompt()
+      await firstRelease
+    }
+    return origPrompt(request)
+  }
+  rt.start()
+  await n.ready
+  n.resolve = () => ({ allow: true })
+
+  const emitWriteCall = (seq, callId, filePath) => {
+    ev.emit('session/event', { id }, {
+      type: 'assistant/message',
+      seq,
+      data: {
+        message: {
+          content: [{ type: 'tool-call', id: callId, name: 'write', arguments: JSON.stringify({ file_path: filePath }) }],
+        },
+      },
+    })
+  }
+  const askWrite = (callId) =>
+    ev.waterfall('approval/request', { agent: { session: { id } }, toolName: 'write', callId }, () => 'web-gui')
+
+  // 1. Establish plan mode, then verify a rejected empty send cannot overwrite mode to default.
+  await n.peer.call('session.send', {
+    session_id: id, assistant: true, mode: 'plan', memory_dir: '/m/memory', text: 'stay in plan',
+  })
+  await assert.rejects(
+    n.peer.call('session.send', { session_id: id, assistant: true, mode: 'default', text: '   ' }),
+    { code: 'bad_request' },
+  )
+  emitWriteCall(1, 'w-empty-reject', '/m/memory/after-empty.md')
+  assert.equal(await askWrite('w-empty-reject'), 'allowed-once')
+  assert.equal(n.asked.length, 1, 'rejected empty send must not overwrite plan mode to default')
+
+  // 2. A failed applyPreset must not leave assistant mode upgraded to default.
+  failNextPreset = true
+  await assert.rejects(
+    n.peer.call('session.send', { session_id: id, assistant: true, mode: 'default', text: 'try default' }),
+    /preset switch failed/,
+  )
+  emitWriteCall(2, 'w-preset-fail', '/m/memory/after-preset-fail.md')
+  assert.equal(await askWrite('w-preset-fail'), 'allowed-once')
+  assert.equal(n.asked.length, 2, 'failed applyPreset must keep plan mode intact')
+
+  // 3. A queued default send behind an in-flight plan admission must neither bypass plan mode early nor use stale running=false.
+  holdFirstPrompt = true
+  const firstSend = n.peer.call('session.send', {
+    session_id: id, assistant: true, mode: 'plan', memory_dir: '/m/memory', text: 'plan turn', client_msg_id: 'plan-first',
+  })
+  await firstEntered
+  const secondSend = n.peer.call('session.send', {
+    session_id: id, assistant: true, mode: 'default', memory_dir: '/m/memory', text: 'default turn', client_msg_id: 'default-second',
+  })
+  // Give the RPC handler a tick to enter send() and enqueue behind firstSend while running is still false.
+  await new Promise((resolve) => setTimeout(resolve, 20))
+
+  // While plan-first is still active and turn/start fires, memory writes must still require approval.
+  ev.emit('session/event', { id }, { type: 'turn/start', seq: 3, data: { turn: 1 } })
+  emitWriteCall(4, 'w-during-plan', '/m/memory/during-plan.md')
+  assert.equal(await askWrite('w-during-plan'), 'allowed-once')
+  assert.equal(n.asked.length, 3, 'queued default send must not unlock memoryWrite while earlier plan send is still admitting')
+
+  releaseFirstPrompt()
+  await Promise.all([firstSend, secondSend])
+
+  const secondPrompt = ctl.prompts.find((p) => p.requestId === 'default-second')
+  assert.equal(secondPrompt?.mode, 'steer', 'queued send must re-check running state when its turn in promptQueues executes')
+
+  // Once default-second is admitted, memory writes inside memory_dir are auto-approved.
+  emitWriteCall(5, 'w-after-default', '/m/memory/after-default.md')
+  assert.equal(await askWrite('w-after-default'), 'allowed-once')
+  assert.equal(n.asked.length, 3, 'admitted default send should now allow memoryWrite without asking')
 })

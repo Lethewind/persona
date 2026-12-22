@@ -377,7 +377,7 @@
         "network": {"type": "array", "items": {"$ref": "#/$defs/NetworkEntry"}},
         "hub_api": {"type": "boolean", "description": "The old way: the hub's full token. With hub scopes, the scopes win."},
         "hub": {"type": "array", "description": "The scopes of the hub's API it calls: its token opens their routes only.",
-          "items": {"type": "string", "pattern": "^(kb\\.read|kb\\.write|kb\\.put_speaker_turns|kb\\.read_recording_audio|kb\\.ack_recording_audio|kb\\.regenerate_recap|kb\\.import_status|sent\\.read|inbox\\.read|inbox\\.write|agents\\.read|agents\\.attention|agents\\.control|agents\\.archive_idle|agents\\.permission_mode|machines\\.read|machines\\.pair|machines\\.exec|machines\\.usage\\.read|review\\.run|speech\\.provide|launchers\\.read|browser\\.run|activity\\.read:(owner_activity|owner_words|agent_conclusions|owner_agent_words|chat_days|project_activity|meeting_minutes)|notify|push\\.grading|assistant\\.ask|spaces|assistant\\.read|assistant\\.memory\\.read|assistant\\.entries\\.read|assistant\\.entries\\.write|style\\.read|style\\.write|appointments\\.read|appointments\\.manage|appointments\\.call|todos\\.read|todos\\.write|tasks\\.schedule|tasks\\.plan|decisions\\.raise|bots\\.feishu\\.identity|bots\\.feishu\\.handoff|leaders\\.read|leaders\\.write|assistant\\.dispatch_policy|assistant\\.start_defaults|dispatch.guard|models|transcription|market\\.refresh_own|assistant\\.events|conversations\\.quiet_write|lark\\.messages\\.read|health\\.archive\\.read|extensions\\.call:[a-z0-9][a-z0-9_-]{0,31}|device\\.relay:[a-z0-9][a-z0-9_-]{0,31})$"}},
+          "items": {"type": "string", "pattern": "^(kb\\.read|kb\\.write|kb\\.put_speaker_turns|kb\\.read_recording_audio|kb\\.ack_recording_audio|kb\\.regenerate_recap|kb\\.import_status|sent\\.read|inbox\\.read|inbox\\.write|agents\\.read|agents\\.attention|agents\\.control|agents\\.archive_idle|agents\\.permission_mode|machines\\.read|machines\\.pair|machines\\.exec|machines\\.usage\\.read|review\\.run|speech\\.provide|launchers\\.read|models\\.catalog\\.read|browser\\.run|activity\\.read:(owner_activity|owner_words|agent_conclusions|owner_agent_words|chat_days|project_activity|meeting_minutes)|notify|push\\.grading|assistant\\.ask|spaces|assistant\\.read|assistant\\.memory\\.read|assistant\\.entries\\.read|assistant\\.entries\\.write|style\\.read|style\\.write|appointments\\.read|appointments\\.manage|appointments\\.call|todos\\.read|todos\\.write|tasks\\.schedule|tasks\\.plan|decisions\\.raise|bots\\.feishu\\.identity|bots\\.feishu\\.handoff|leaders\\.read|leaders\\.write|assistant\\.dispatch_policy|assistant\\.start_defaults|dispatch.guard|models|transcription|market\\.refresh_own|assistant\\.events|conversations\\.quiet_write|lark\\.messages\\.read|health\\.archive\\.read|extensions\\.call:[a-z0-9][a-z0-9_-]{0,31}|device\\.relay:[a-z0-9][a-z0-9_-]{0,31})$"}},
         "launcher_keys": {"type": "boolean"},
         "gh_login": {"type": "boolean", "description": "It asks the hub for the GitHub token of a computer's gh login (the one the user picks for the GitHub connector), held in its memory only."},
         "usage_gateways": {"type": "boolean", "description": "It reads the account list of the account-pool gateways in the hub's usage sources (usage.gateway_accounts): accounts, status and quota windows, never a key."},
@@ -473,6 +473,7 @@
         "secret_providers": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/SecretProviderItem"}},
         "lark_token_providers": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/LarkTokenProviderItem"}},
         "repository_providers": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/RepositoryProviderItem"}},
+        "deployment_verifiers": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/DeploymentVerifierItem"}},
         "text_lookup": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/TextLookupItem"}},
         "memory_sources": {"type": "array", "minItems": 1, "maxItems": 1, "items": {"$ref": "#/$defs/MemorySourceItem"}},
         "disk_offload": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/DiskOffloadItem"}},
@@ -852,6 +853,40 @@
           "items": {"$ref": "#/$defs/RepositoryCapability"}}
       },
       "required": ["id", "name", "hosts"]
+    },
+    "DeploymentVerifierContributionID": {
+      "type": "string",
+      "x-id": "DeploymentVerifierContributionID",
+      "pattern": "^[a-z0-9][a-z0-9_-]{0,31}$",
+      "description": "Identifies one deployment_verifiers contribution within its extension."
+    },
+    "DeployEnvironment": {
+      "description": "A deployment environment identifier (lowercase letters, digits, _ and -, starting with a letter, at most 64 characters). Reserved built-in environment local_hub cannot be claimed by any extension.",
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+      "not": {"const": "local_hub"}
+    },
+    "DeploymentVerifierItem": {
+      "description": "A read-only external deployment verifier for the declared environments and hosts or repositories: the manager asks the program (deploy.check; deployment.schema.json) and re-checks every answer. Needs the program to speak the protocol. Reserved environment local_hub is refused, and any (environment, repository) or (environment, host) pair already claimed by another installed extension or item fails validation.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/DeploymentVerifierContributionID"},
+        "name": {"type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f]*[^\\x00-\\x20\\x7f-\\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000][^\\x00-\\x1f\\x7f-\\x9f]*$",
+          "description": "Display name for this deployment verifier (1 to 80 characters, not only spaces, no control characters)."},
+        "environments": {"type": "array", "description": "The deployment environments this verifier checks (1 to 16 distinct identifiers; local_hub is reserved).", "minItems": 1, "maxItems": 16, "uniqueItems": true,
+          "items": {"$ref": "#/$defs/DeployEnvironment"}},
+        "hosts": {"type": "array", "description": "Exact lowercase repository host names this verifier covers (1 to 16; not an IP address). At least one of hosts or repositories is required.", "minItems": 1, "maxItems": 16, "uniqueItems": true,
+          "items": {"type": "string", "maxLength": 253, "pattern": "^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)*[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+            "not": {"pattern": "(^|\\.)([0-9]+|0x[0-9a-f]*)$"}}},
+        "repositories": {"type": "array", "description": "Exact canonical repositories (<host>/<path>) this verifier covers (1 to 64). At least one of hosts or repositories is required.", "minItems": 1, "maxItems": 64, "uniqueItems": true,
+          "items": {"type": "string", "minLength": 3, "maxLength": 512, "pattern": "^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)*[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?/[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$"}}
+      },
+      "required": ["id", "name", "environments"],
+      "anyOf": [
+        {"required": ["hosts"]},
+        {"required": ["repositories"]}
+      ]
     },
     "TextLookupContributionID": {
       "type": "string",
@@ -1406,6 +1441,15 @@
       "properties": {
         "id": {"$ref": "#/$defs/ID"},
         "prefix": {"$ref": "#/$defs/ID"},
+        "routes": {
+          "type": "array",
+          "description": "Optional \"<METHOD> /<subpath>\" routes relative to /api/v1/<prefix>; empty keeps the whole prefix.",
+          "items": {
+            "type": "string",
+            "pattern": "^(GET|HEAD|POST|PUT|PATCH|DELETE) /[^?#\\s]*$",
+            "not": {"pattern": "\\.\\."}
+          }
+        },
         "features": {"type": "array", "items": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,47}$"}},
         "events": {"type": "array", "items": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,47}$"}},
         "receipts": {"type": "array", "items": {"$ref": "#/$defs/APIReceipt"}}

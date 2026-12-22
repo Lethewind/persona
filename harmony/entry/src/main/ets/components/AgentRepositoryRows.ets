@@ -45,14 +45,6 @@ export struct AgentRepositoryRows {
       selected === [group,manager,machine].join('|') || selected === [manager,machine].join('|') || selected === [group,machine].join('|');
   }
 
-  @Computed get reclaimMachines(): ResourceRow[] {
-    if (!this.workspace.isBoundTo(this.model) || this.workspace.search.trim() || this.workspace.quickFilter !== 'all') return [];
-    return this.model.directoryMachines.filter((row: ResourceRow) => {
-      const owner = this.model.directoryOwnerFor(row);
-      return !!owner && owner.connected && !owner.demo && owner.viewerRole === 'full' && row.state !== 'offline' && this.admits(row.group, row.manager, row.id);
-    });
-  }
-
   private workingOrder: WorkingPeerOrder | undefined;
 
   @Computed get visible(): PersonaProject[] {
@@ -96,13 +88,41 @@ export struct AgentRepositoryRows {
   build() {
     ForEach([this.filterIdentity],(identity:string) => {
       this.repositoryList()
+    },(identity:string):string => identity)
+  }
+}
+
+@ComponentV2
+export struct AgentRepositoryReclaimRows {
+  @Require @Param model: ClientModel;
+  @Require @Param workspace: AgentWorkspace;
+  @Require @Param catalog: ProjectCatalog;
+
+  private admits(group: string, manager: string, machine: string): boolean {
+    if (!this.workspace.includesHub(group)) return false;
+    const selected = this.workspace.machineFilter;
+    return !selected || selected === JSON.stringify([group,manager,machine]) || selected === machine ||
+      selected === [group,manager,machine].join('|') || selected === [manager,machine].join('|') || selected === [group,machine].join('|');
+  }
+
+  @Computed get reclaimMachines(): ResourceRow[] {
+    if (!this.workspace.isBoundTo(this.model) || this.workspace.search.trim() || this.workspace.quickFilter !== 'all') return [];
+    return this.model.directoryMachines.filter((row: ResourceRow) => {
+      const owner = this.model.directoryOwnerFor(row);
+      return !!owner && owner.connected && !owner.demo && owner.viewerRole === 'full' && row.state !== 'offline' && this.admits(row.group, row.manager, row.id);
+    });
+  }
+
+  build() {
+    // Emit a single ListItemGroup root so ArkUI List lays out reclaim controls reliably beneath ProjectsPage.
+    ListItemGroup() {
       ForEach(this.reclaimMachines, (machine: ResourceRow) => {
         ListItem() {
           MachineWorkspaceReclaim({ owner: this.model.directoryOwnerFor(machine)!, machine: machine,
             onReclaimed: this.catalog.reclaimReceiver(this.model) })
         }
       }, (machine: ResourceRow): string => machine.key() + ':' + machine.title)
-    },(identity:string):string => identity)
+    }.width('100%').id('agents.reclaim.machines')
   }
 }
 

@@ -132,11 +132,11 @@ type proxyLog struct {
 
 func (h *Hub) proxyReport(peer netip.AddrPort, header proxyproto.Header, err error) {
 	l := &h.public.proxyLog
-	l.mu.Lock()
-	defer l.mu.Unlock()
+	l.Lock()
+	defer l.Unlock()
 	if err != nil {
-		since := l.next.Add(-time.Minute)
-		if !l.allowLocked(time.Now()) {
+		since := l.Next().Add(-time.Minute)
+		if !l.AllowLocked(time.Now()) {
 			l.suppressed++
 			return
 		}

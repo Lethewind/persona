@@ -391,14 +391,23 @@ func checkExecutionPool(in proto.ExecutionPoolConfig, existing []storedExecution
 		// A candidate starts under the launcher it names (resolvePoolCandidateVerdict), so one that also names a
 		// runtime or a channel that is not its launcher's says two things: the pool would start one while it shows
 		// and checks the other.
-		if aliasSpec, ok := decl.Alias(c.Launcher); ok && !launcherAgrees(aliasSpec, c.Spec) {
+		aliasSpec, hasAlias := decl.Alias(c.Launcher)
+		if hasAlias && !launcherAgrees(aliasSpec, c.Spec) {
 			return p, bad("launcher")
 		}
 		if p.Kind == proto.ExecutionPoolNode {
+			if c.Launcher != "" && hasAlias {
+				if cands[i].Spec.Runtime == "" {
+					cands[i].Spec.Runtime = aliasSpec.Runtime
+				}
+				if cands[i].Spec.Channel == "" {
+					cands[i].Spec.Channel = aliasSpec.Channel
+				}
+			}
 			// Native local-login channel ("native:<runtime>"): valid even before any computer reports the login online.
 			// Keep Launcher empty when the caller did not pin one so resolution binds to each computer's actual native
 			// launcher alias rather than hardcoding nativeRT.
-			if nativeRT, isNative := proto.NativeChannelRuntime(c.Spec.Channel); isNative {
+			if nativeRT, isNative := proto.NativeChannelRuntime(cands[i].Spec.Channel); isNative {
 				if cands[i].Spec.Runtime == "" {
 					cands[i].Spec.Runtime = nativeRT
 				} else if cands[i].Spec.Runtime != nativeRT {
@@ -473,14 +482,22 @@ func checkExecutionPool(in proto.ExecutionPoolConfig, existing []storedExecution
 						}
 					}
 				}
-			} else if c.Launcher != "" && (c.Spec.Runtime == "" || c.Spec.Channel == "") {
-				if aliasSpec, ok := decl.Alias(c.Launcher); ok {
-					if cands[i].Spec.Runtime == "" {
-						cands[i].Spec.Runtime = aliasSpec.Runtime
+			} else if c.Launcher != "" && hasAlias && cands[i].Spec.Runtime != "" && cands[i].Spec.Channel != "" {
+				// Pinned launcher alias: validate channel/model and normalize default/effort while keeping c.Launcher.
+				if _, isShell := proto.ShellChannelLauncher(cands[i].Spec.Channel); !isShell {
+					if cands[i].Spec.Model == "default" {
+						if _, chKnown, defaultListed, _, _, _ := decl.CheckChannelModel(cands[i].Spec.Channel, "default"); chKnown && !defaultListed {
+							cands[i].Spec.Model = ""
+						}
 					}
-					if cands[i].Spec.Channel == "" {
-						cands[i].Spec.Channel = aliasSpec.Channel
+					v := decl.Resolve(cands[i].Spec, "")
+					if v.Blocked() {
+						return p, v.Err()
 					}
+					cands[i].Spec.Runtime = v.Spec().Runtime
+					cands[i].Spec.Channel = v.Spec().Channel
+					cands[i].Spec.Model = v.Spec().Model
+					cands[i].Spec.Effort = v.Spec().Effort
 				}
 			}
 		}

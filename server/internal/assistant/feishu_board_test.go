@@ -508,7 +508,7 @@ func TestBoardTakesADeployedTaskAndDropsItWhenPassed(t *testing.T) {
 	mu.Lock()
 	edits = nil
 	mu.Unlock()
-	s.askAcceptance(onlyTodo(s), "box", "s1", deployedReply)
+	s.askAcceptance(context.Background(), onlyTodo(s), "box", "s1", deployedReply)
 	clk.advance(boardSettle)
 	if c := last(); !strings.Contains(c, "请验收：修登录崩溃") {
 		t.Fatalf("the task is not on the board:\n%s", c)

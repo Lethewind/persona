@@ -1,8 +1,9 @@
+//go:build !hub_shard || hub_push
+
 package hub
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -15,95 +16,6 @@ import (
 
 	"github.com/nwverse/persona/server/internal/db"
 )
-
-func waitUntil(t *testing.T, desc string, cond func() bool) {
-	t.Helper()
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		if cond() {
-			return
-		}
-		runtime.Gosched()
-	}
-	t.Fatalf("timed out waiting for %s", desc)
-}
-
-type pushRevokeRaceStore struct {
-	*meshStore
-	mu           sync.Mutex
-	onUpsert     func(db.Device) error
-	onSetPrefs   func(id, credential string) error
-	onPutSetting func(key string) error
-	onDeleteHook func(id string)
-}
-
-func (s *pushRevokeRaceStore) UpsertDevice(ctx context.Context, d db.Device) error {
-	s.mu.Lock()
-	hook := s.onUpsert
-	s.mu.Unlock()
-	if hook != nil {
-		if err := hook(d); err != nil {
-			return err
-		}
-	}
-	return s.meshStore.UpsertDevice(ctx, d)
-}
-
-func (s *pushRevokeRaceStore) SetDevicePrefs(ctx context.Context, id, credential string, prefs json.RawMessage) error {
-	s.mu.Lock()
-	hook := s.onSetPrefs
-	s.mu.Unlock()
-	if hook != nil {
-		if err := hook(id, credential); err != nil {
-			return err
-		}
-	}
-	return s.meshStore.SetDevicePrefs(ctx, id, credential, prefs)
-}
-
-func (s *pushRevokeRaceStore) PutSetting(ctx context.Context, key string, v any) error {
-	s.mu.Lock()
-	hook := s.onPutSetting
-	s.mu.Unlock()
-	if hook != nil {
-		if err := hook(key); err != nil {
-			return err
-		}
-	}
-	return s.meshStore.PutSetting(ctx, key, v)
-}
-
-func (s *pushRevokeRaceStore) DeleteDevice(ctx context.Context, id string) error {
-	s.mu.Lock()
-	hook := s.onDeleteHook
-	s.mu.Unlock()
-	if hook != nil {
-		hook(id)
-	}
-	return s.meshStore.DeleteDevice(ctx, id)
-}
-
-func newPushRevokeTestHub(t *testing.T) (*Hub, *pushRevokeRaceStore) {
-	t.Helper()
-	h := newTestHub(t)
-	store := &pushRevokeRaceStore{meshStore: newMeshStore()}
-	h.store = store
-	h.push.store = store
-	h.push.web.store = store
-	return h, store
-}
-
-func issueTestDeviceToken(t *testing.T, store Store, id, rawTok string) {
-	t.Helper()
-	if err := store.CreateDeviceToken(context.Background(), db.DeviceToken{
-		ID:   id,
-		Name: "Phone " + id,
-		Kind: "phone",
-		Role: roleFull,
-	}, hashToken(rawTok)); err != nil {
-		t.Fatalf("CreateDeviceToken(%s): %v", id, err)
-	}
-}
 
 func storeHasDevice(t *testing.T, store Store, deviceID string) (db.Device, bool) {
 	t.Helper()

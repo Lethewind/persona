@@ -10,10 +10,12 @@ import { FILE_THUMB_FEATURE, markThumbFailed, thumbFailed, thumbSlots, thumbSrc 
 import { type FsEntry, type FsListing, type GitStatus } from "../../../lib/files";
 import { thumbable } from "../../../lib/file-panels";
 import { markFor } from "../../../lib/git-marks";
-import { listingCache, sameTreePath, toggleExpanded, treePathKey, treeRows, visibleDirs, withExpanded, type Listed, type TreeRow } from "../../../lib/files-tree";
+import { listingCache, pruneRowsToTouched, sameTreePath, toggleExpanded, treePathKey, treeRows, visibleDirs, withExpanded, type Listed, type TreeRow } from "../../../lib/files-tree";
 import { keepOpen, keptOpen } from "../../../lib/panel-memory";
 import { hubHas, useStore } from "../../../lib/store";
 import { useFsLive } from "../../../lib/use-fs-live";
+import { activityTint, type FileActivity } from "../../../lib/file-activity";
+import { ActivityDot } from "../activity-dot";
 import { Button, cx, Loading, Spinner } from "../../../ui/atoms";
 import { Icon } from "../../../ui/icons";
 import { SignedImg } from "../../../ui/SignedImg";
@@ -29,6 +31,8 @@ export function FilesTree({
   reveal,
   activePath,
   showHidden,
+  touchedOnly = false,
+  activityByPath,
   git,
   reloads,
   onOpenFile,
@@ -46,6 +50,10 @@ export function FilesTree({
   /** Currently viewed file path, highlighted in the tree. */
   activePath?: string;
   showHidden: boolean;
+  /** Filetree filter: show only session-touched files and their ancestor folders. */
+  touchedOnly?: boolean;
+  /** Canonical-path-keyed activity projection for the read/write/commit dots. */
+  activityByPath?: ReadonlyMap<string, FileActivity>;
   git: GitStatus | null;
   /** The panel's refresh button: every folder shown is listed again. */
   reloads: number;
@@ -175,10 +183,34 @@ export function FilesTree({
     [mid, cwd, cache],
   );
 
-  const openSet = useMemo(() => new Set(open), [open]);
+  // Touched-only mode reveals every ancestor folder of a touched file even when the user has not expanded it.
+  const touchedKeys = useMemo(() => new Set(activityByPath ? activityByPath.keys() : []), [activityByPath]);
+  const forcedDirs = useMemo(() => {
+    if (!touchedOnly) return [] as string[];
+    const dirs = new Set<string>();
+    for (const key of touchedKeys) {
+      const parts = key.split("/").filter(Boolean);
+      const absolute = key.startsWith("/");
+      let cur = absolute ? "/" : "";
+      for (const part of parts.slice(0, -1)) {
+        cur = cur === "/" ? `/${part}` : `${cur}/${part}`;
+        dirs.add(cur);
+      }
+    }
+    return [...dirs];
+  }, [touchedOnly, touchedKeys]);
+  const effectiveOpen = useMemo(
+    () => (touchedOnly ? withExpanded(open, forcedDirs) : open),
+    [touchedOnly, open, forcedDirs],
+  );
+  const openSet = useMemo(() => new Set(effectiveOpen), [effectiveOpen]);
   const at = useCallback((d: string) => lists[d], [lists]);
   const visible = useMemo(() => visibleDirs(root, openSet, at), [root, openSet, at]);
-  const rows = useMemo(() => treeRows(root, openSet, at, showHidden), [root, openSet, at, showHidden]);
+  const allRows = useMemo(() => treeRows(root, openSet, at, showHidden), [root, openSet, at, showHidden]);
+  const rows = useMemo(
+    () => (touchedOnly ? pruneRowsToTouched(allRows, touchedKeys) : allRows),
+    [touchedOnly, allRows, touchedKeys],
+  );
 
   // A folder that shows and was not listed in this mount is listed.
   useEffect(() => {
@@ -239,7 +271,7 @@ export function FilesTree({
   return (
     <div ref={treeRef} role="tree" aria-label={t("files-tree.tree")} className="px-1.5 py-1" style={{ animation: "fade-in 160ms ease-out both" }}>
       {rows.map((r) => (
-        <Row key={r.key} r={r} mid={mid} cwd={cwd} thumbs={thumbs} git={git} active={r.kind === "entry" && !r.entry.dir && sameTreePath(activePath, r.path)} onToggle={toggle} onOpenFile={onOpenFile} onRetry={fetchDir} ops={rowOps} />
+        <Row key={r.key} r={r} mid={mid} cwd={cwd} thumbs={thumbs} git={git} activity={r.kind === "entry" ? activityByPath?.get(treePathKey(r.path)) : undefined} active={r.kind === "entry" && !r.entry.dir && sameTreePath(activePath, r.path)} onToggle={toggle} onOpenFile={onOpenFile} onRetry={fetchDir} ops={rowOps} />
       ))}
     </div>
   );
@@ -254,6 +286,7 @@ function Row({
   cwd,
   thumbs,
   git,
+  activity,
   active,
   onToggle,
   onOpenFile,
@@ -266,6 +299,8 @@ function Row({
   /** The hub can ask the machine for thumbnails (`file_thumb`). */
   thumbs: boolean;
   git: GitStatus | null;
+  /** Session read/write/commit activity for this file row, when the transcript has it. */
+  activity?: FileActivity;
   active: boolean;
   onToggle: (dir: string) => void;
   onOpenFile: (path: string) => void;
@@ -335,8 +370,9 @@ function Row({
         type="button"
         onClick={rowClick(ops, x, open)}
         style={indent(r.depth)}
+        data-activity={activity ? activityTint(activity) : undefined}
         className="flex h-full min-w-0 flex-1 items-center gap-1.5 pr-2 text-left text-tree-row"
-        title={e.ignored ? t("files-tree.gitIgnored", { path: r.path }) : r.path}
+        title={e.ignored ? t("files-tree.gitIgnored", { path: r.path }) : activity ? `${r.path} · ${t(`session-changes.activity_${activityTint(activity)}`)}` : r.path}
       >
         {e.dir ? <Icon name={r.expanded ? "chevron" : "chevronRight"} size={12} stroke={2.2} className="shrink-0 text-ink-3" /> : <span aria-hidden className="size-3 shrink-0" />}
         <span className={cx("flex shrink-0", e.ignored && "opacity-50")}>
@@ -344,6 +380,7 @@ function Row({
         </span>
         <span className={cx("truncate", active || picked ? "font-medium text-ink" : e.ignored ? "text-ink-3" : hidden ? "text-ink-2" : "text-ink")}>{e.name}</span>
         {e.symlink && <Icon name="link" size={11} className="shrink-0 text-ink-3" />}
+        {!e.dir && activity && <ActivityDot activity={activity} />}
         <span className="flex-1" />
         {mark && (e.dir ? <GitDot letter={mark} /> : <GitBadge letter={mark} />)}
       </button>

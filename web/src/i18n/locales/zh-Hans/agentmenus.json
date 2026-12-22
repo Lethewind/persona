@@ -43,5 +43,6 @@
   "section_conversation": "对话",
   "section_view": "查看",
   "section_terminal": "终端",
-  "section_organize": "整理"
+  "section_organize": "整理",
+  "move_to_persona_chats": "移回 Persona 对话"
 }

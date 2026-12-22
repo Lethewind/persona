@@ -473,7 +473,7 @@ func mergeLaunchersWithAgyEnv(out string) (list []proto.Launcher, codex map[stri
 	} {
 		if _, listed := helperRows[bin.name]; strings.TrimSpace(bin.path) != "" && !listed && codex[bin.name] == nil {
 			l := proto.Launcher{Name: bin.name, Agent: bin.agent, Source: "zshrc",
-				DisplayName: bin.displayName, RuntimeFallback: bin.agent == agyAgent && !taken[bin.name]}
+				DisplayName: bin.displayName, RuntimeFallback: bin.agent == agyAgent && !taken[bin.name], RunHere: bin.agent == agyAgent}
 			if bin.agent == cursorAgent {
 				l.PermissionModes = cursor.ECursorACPPermissionModes
 			}
@@ -503,7 +503,7 @@ func mergeLaunchersWithAgyEnv(out string) (list []proto.Launcher, codex map[stri
 		codex[agyRemoteCLILauncher] == nil &&
 		!slices.ContainsFunc(list, func(existing proto.Launcher) bool { return existing.Name == agyRemoteCLILauncher }) {
 		list = append(list, proto.Launcher{Name: agyRemoteCLILauncher, Agent: agyAgent, Source: "zshrc",
-			DisplayName: agyRemoteCLIDisplayName, RemoteAgent: true})
+			DisplayName: agyRemoteCLIDisplayName, RemoteAgent: true, RunHere: true})
 	}
 	return list, codex, settings, scripts, agyEnvs
 }
@@ -893,7 +893,7 @@ func parseAgyAliases(out string) ([]proto.Launcher, map[string]map[string]string
 		if ok {
 			w := wrapper{agent: agyAgent, env: env, args: args, envUnknown: envUnknown}
 			list = append(list, proto.Launcher{Name: name, Agent: agyAgent, Model: w.model(), Source: "zshrc",
-				RemoteAgent: slices.Contains(args, agyRemoteAgentFlag)})
+				RunHere: true, RemoteAgent: slices.Contains(args, agyRemoteAgentFlag)})
 			if chEnv, ok := agyWrapperChannelEnv(w); ok {
 				envs[name] = chEnv
 			}

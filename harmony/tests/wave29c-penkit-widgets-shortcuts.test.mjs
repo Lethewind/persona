@@ -205,6 +205,8 @@ registerHooks({
           const s = globalThis.__wave29c;
           export const workScheduler = {
             NetworkType: { NETWORK_TYPE_ANY: 0, NETWORK_TYPE_WIFI: 2 },
+            ChargingType: { CHARGING_PLUGGED_ANY: 0 },
+            async obtainAllWorks() { return s.startedWorks; },
             startWork(info) { s.startedWorks.push(info); },
             stopWork(info, cancel) { s.stoppedWorks.push({ info, cancel }); },
             stopAndClearWorks() { s.clearedWorks++; }
@@ -693,7 +695,7 @@ test('B2+B3+P2+P3: WorkScheduler counts unknown + crashed pending mutations, pre
 
   const ctx = { applicationInfo: { name: 'com.example.persona.harmony' } };
   const scheduler = new NativeWorkSchedulerController();
-  assert.equal(scheduler.schedulePeriodicRefresh(ctx, 60_000), true);
+  assert.equal(await scheduler.schedulePeriodicRefresh(ctx, 60_000), true);
   assert.equal(w29cState.startedWorks[0].workId, WIDGET_REFRESH_WORK_ID);
   assert.equal(w29cState.startedWorks[0].repeatCycleTime, MIN_WORK_SCHEDULER_CYCLE_MS);
 
@@ -809,7 +811,8 @@ test('B3+B6: HomeShortcuts enforces <=4 simultaneous visible shortcuts, scopes f
   assert.equal(openSlot0?.dest, 'session');
   assert.equal(JSON.parse(encodeHomeShortcutRoute(openSlot0)).session, 'c-newest');
   assert.equal(parseHomeLaunchWant(SHORTCUT_ACTION_NEW_CHAT, {})?.dest, 'new_chat');
-  assert.equal(parseHomeLaunchWant(SHORTCUT_ACTION_QUICK_RECORD, {})?.autoStart, true);
+  assert.equal(parseHomeLaunchWant(SHORTCUT_ACTION_QUICK_RECORD, {})?.autoStart, false);
+  assert.equal(parseHomeLaunchWant(SHORTCUT_ACTION_QUICK_RECORD, {}, [], () => true)?.autoStart, true);
   assert.equal(parseHomeLaunchWant(SHORTCUT_ACTION_OPEN_TODOS, { personaTodoId: 'todo-42' })?.todoId, 'todo-42');
   assert.equal(parseHomeLaunchWant(SHORTCUT_ACTION_NEEDS_YOU, {})?.dest, 'agents');
   assert.equal(parseHomeLaunchWant(SHORTCUT_ACTION_OPEN_MACHINES, {})?.dest, 'machines');
@@ -899,8 +902,7 @@ test('B5+B6+P5+P6+P7+P8 guards, 4-locale parity, and PackingCheck schema validat
   const agentsCardSrc = readFileSync(new URL('../entry/src/main/ets/widget/pages/AgentsPulseWidget.ets', import.meta.url), 'utf8');
   assert.match(agentsCardSrc, /\.padding\(12\)/);
   assert.match(agentsCardSrc, /Column\(\{ space: 6 \}\)/);
-  assert.match(agentsCardSrc, /params\['profile'\] = this\.topAgentProfile/);
-  assert.match(agentsCardSrc, /params\['manager'\] = this\.topAgentManager/);
+  assert.match(agentsCardSrc, /widgetRouteParams\('AgentsPulseWidget', 'session', this\.topAgentProfile, this\.topAgentManager/);
   const usageCardSrc = readFileSync(new URL('../entry/src/main/ets/widget/pages/UsageComputersWidget.ets', import.meta.url), 'utf8');
   assert.match(usageCardSrc, /\.padding\(12\)/);
   assert.match(usageCardSrc, /Column\(\{ space: 6 \}\)/);

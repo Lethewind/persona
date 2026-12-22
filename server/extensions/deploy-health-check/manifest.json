@@ -1,0 +1,56 @@
+{
+  "manifest_version": 1,
+  "id": "deploy-health-check",
+  "name": "HTTP Health Deployment Verifier",
+  "description": "Reference read-only deployment verifier that checks an HTTPS service health endpoint for running commit or release version.",
+  "version": "0.1.0",
+  "engines": {
+    "extension_protocol": 1
+  },
+  "runtime": {
+    "command": {
+      "linux-amd64": "bin/deploy-health-check-linux-amd64",
+      "linux-arm64": "bin/deploy-health-check-linux-arm64",
+      "darwin-amd64": "bin/deploy-health-check-darwin-amd64",
+      "darwin-arm64": "bin/deploy-health-check-darwin-arm64"
+    },
+    "rpc": "stdio"
+  },
+  "activation_events": ["on_call"],
+  "permissions": {
+    "network": ["config:endpoint_url"]
+  },
+  "configuration": {
+    "type": "object",
+    "properties": {
+      "environment": {
+        "type": "string",
+        "title": "Target environment"
+      },
+      "repository": {
+        "type": "string",
+        "title": "Target repository"
+      },
+      "endpoint_url": {
+        "type": "string",
+        "format": "uri",
+        "title": "Health endpoint URL"
+      },
+      "target_url": {
+        "type": "string",
+        "format": "uri",
+        "title": "Deployment dashboard URL"
+      }
+    }
+  },
+  "contributes": {
+    "deployment_verifiers": [
+      {
+        "id": "http-health",
+        "name": "HTTP Health Endpoint",
+        "environments": ["prod", "staging"],
+        "hosts": ["github.com"]
+      }
+    ]
+  }
+}

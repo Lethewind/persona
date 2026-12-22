@@ -11,7 +11,7 @@
       "activity.read:owner_activity", "activity.read:owner_words", "activity.read:owner_agent_words",
       "activity.read:agent_conclusions", "activity.read:chat_days", "activity.read:project_activity",
       "activity.read:meeting_minutes", "appointments.read", "appointments.manage", "appointments.call",
-      "todos.read", "models", "style.read", "notify"
+      "todos.read", "models", "style.read", "notify", "models.catalog.read"
     ],
     "storage": {
       "keys": ["settings", "index", "schedule", "pushed", "meeting"],

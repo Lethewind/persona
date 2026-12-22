@@ -331,13 +331,6 @@ func (h *Hub) revokePeerAuth(list []db.ExportedToken) {
 	}
 }
 
-func (h *Hub) clearPeerAuth() {
-	ms := &h.mesh
-	ms.mu.Lock()
-	ms.peerAuth = nil
-	ms.mu.Unlock()
-}
-
 func (h *Hub) isPeerAuthRevoked(id string) bool {
 	if h.isDeviceRevoked(id) {
 		return true

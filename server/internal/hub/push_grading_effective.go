@@ -42,15 +42,6 @@ func gradingPolicyOf(policy pushPolicy) pushburst.Policy {
 	}
 }
 
-func evaluatePushGradingEffective(
-	now time.Time,
-	cfg pushGradingEffective,
-	policy pushPolicy,
-	lastAlert map[string]time.Time,
-) pushGradingOutcome {
-	return pushburst.EvaluateGradingEffective(now, cfg, gradingPolicyOf(policy), lastAlert)
-}
-
 func legacyPushGradingReason(reason string) string {
 	return pushburst.LegacyGradingReason(reason)
 }
@@ -63,18 +54,6 @@ func applyPushGradingNotifyUserLevel(cfg pushGradingEffective, attnActive, isMai
 
 func wirePushGradingEffective(cfg pushGradingEffective) assistantwire.PushGradingEffective {
 	return pushburst.WireGradingEffective(cfg)
-}
-
-func pushGradingAllowAction(hush bool) string {
-	return pushburst.AllowAction(hush)
-}
-
-func pushGradingHoldAction(reason string) string {
-	return pushburst.HoldAction(reason)
-}
-
-func pushGradingDecisionSource(cfg pushGradingEffective, outcome pushGradingOutcome) string {
-	return pushburst.DecisionSource(cfg, outcome)
 }
 
 func evaluatePushGradingDecision(

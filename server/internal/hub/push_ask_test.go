@@ -1,3 +1,5 @@
+//go:build !hub_shard || hub_push
+
 package hub
 
 import (
@@ -13,14 +15,6 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/pushcrypto"
 )
-
-func pushAskCard(labels ...string) proto.Interaction {
-	q := proto.Question{Question: "Which library?", MultiSelect: true}
-	for _, label := range labels {
-		q.Options = append(q.Options, proto.QuestionOption{Label: label})
-	}
-	return proto.Interaction{ID: "ix_ask", MachineID: "m1", SessionID: "s1", Kind: proto.IxQuestion, Questions: []proto.Question{q}}
-}
 
 func TestPushAskEligibility(t *testing.T) {
 	labels := []string{"A complete option label longer than the alert preview", "日本語", "third", "fourth", "fifth"}

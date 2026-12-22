@@ -94,5 +94,21 @@
   "seat_state_passed": "Passed",
   "seat_state_changes": "Changes requested",
   "seat_state_failed": "Failed",
-  "parallel_single": "Single role"
+  "parallel_single": "Single role",
+  "dock_single_stage": "{stage} {current}/{total}",
+  "dock_queued": "Queued · {current}/{total}",
+  "dock_handoff": "{from} done → {to}",
+  "dock_multi_needs": " · {count} needs you",
+  "dock_multi_rework": " · {count} rework",
+  "dock_view_details": "Details",
+  "dock_collapse": "Collapse pipeline",
+  "dock_expand": "Expand pipeline",
+  "dock_title_multi": "{count} collaboration pipelines",
+  "dock_all_tasks": "All tasks",
+  "dock_stage_label": "Stage {current} of {total}",
+  "dock_pulse_waiting": "Waiting for stage receipt",
+  "dock_pulse_queued": "Queued to start",
+  "dock_pulse_review": "All stages done, ready for review",
+  "dock_pulse_completed": "All stages completed",
+  "receipt_stage_ratio": "{current}/{total}"
 }

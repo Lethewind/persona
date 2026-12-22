@@ -146,3 +146,13 @@ func TaskListPageError(code string, err error) error {
 	}
 	return fmt.Errorf("%s: %w", code, err)
 }
+
+// DecodeAgentReadArgs resolves the short names before checking the full argument set.
+func DecodeAgentReadArgs(args json.RawMessage, input any) error {
+	const params = "machine*, session_id*, turns, mode, include_tools, max_bytes, offset"
+	norm, err := FoldIDAlias(args, "session_id", "id")
+	if err != nil {
+		return FormatTaskArgsError("agent_read", err, params)
+	}
+	return DecodeTaskArgsWithAlias(norm, input, "turns", "tail", params)
+}

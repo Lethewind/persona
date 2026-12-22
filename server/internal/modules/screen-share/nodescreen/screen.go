@@ -44,17 +44,25 @@ func (s *screenLogins) observe(pair string, c net.Conn) net.Conn {
 	if pair == "" {
 		return c
 	}
+	entry := &screenPair{result: rfbLoginUnknown, open: true}
 	s.mu.Lock()
-	s.byID[pair] = &screenPair{result: rfbLoginUnknown, open: true}
+	var superseded []io.Closer
+	if old, ok := s.byID[pair]; ok {
+		old.open = false
+		superseded = old.video
+		old.video = nil
+	}
+	s.byID[pair] = entry
 	s.mu.Unlock()
+	for _, v := range superseded {
+		_ = v.Close()
+	}
 
 	server, client := newSyncBuf(1<<16), newSyncBuf(1<<16)
 	go func() {
 		res := followRFBLogin(server, client)
 		s.mu.Lock()
-		if st, ok := s.byID[pair]; ok {
-			st.result = res
-		}
+		entry.result = res
 		s.mu.Unlock()
 		// Keep draining so the tee never blocks once the handshake is decided.
 		go io.Copy(io.Discard, server)
@@ -64,12 +72,12 @@ func (s *screenLogins) observe(pair string, c net.Conn) net.Conn {
 		server.close()
 		client.close()
 		s.mu.Lock()
-		var video []io.Closer
-		if st, ok := s.byID[pair]; ok {
-			st.open = false
-			video = st.video
+		entry.open = false
+		video := entry.video
+		entry.video = nil
+		if s.byID[pair] == entry {
+			delete(s.byID, pair)
 		}
-		delete(s.byID, pair)
 		s.mu.Unlock()
 		for _, v := range video { // video needs the signed-in screen-sharing stream: it ends with it
 			_ = v.Close()
@@ -124,6 +132,7 @@ func (s *screenLogins) endAll() {
 	for _, st := range s.byID {
 		st.open = false
 		videos = append(videos, st.video...)
+		st.video = nil
 	}
 	s.byID = map[string]*screenPair{}
 	s.mu.Unlock()

@@ -112,6 +112,7 @@
   "read_only_claude_bg": "A Claude Code background session: view only here; to reply, open it on the computer with claude agents",
   "read_only_claude_no_inbox": "This Claude session has no message channel (an older version, or turned off): view only here; reply on the computer",
   "read_only_claude_inbox": "Persona can’t use this Claude session’s message channel (unknown version or missing key): view only here; reply on the computer",
+  "read_only_claude_unbound": "This session is read-only until Persona can confirm its terminal pane.",
   "read_only_agy_terminal": "This Antigravity conversation is open in agy in a terminal on the computer that Persona can’t reach: view only here. Reply in that terminal. To reach it from here, start agy through Persona: put alias agy=\"$HOME/.persona/bin/persona-node agy\" in your shell profile, then open a new terminal and start agy again",
   "attention_claude_computer": "It’s waiting on a question or a permission prompt that can only be answered on the computer. Next time, start Claude in tmux or from Persona to answer from your phone",
   "attention_claude_desktop_computer": "It’s waiting on a Claude Desktop safety review or computer-only prompt that Claude Code only allows approving on the computer. Handle it on the computer",

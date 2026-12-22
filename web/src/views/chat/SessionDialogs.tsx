@@ -6,6 +6,7 @@ import { api, errorText, HubTimeoutError, pastHub, sessionPath } from "../../lib
 import { BYPASS_MODE, renameUnifiedBody } from "../../lib/session-actions";
 import { bypassRestarts } from "../../lib/header-mode";
 import { sessionLauncher, stoppedClaudeModes } from "../../lib/model-switch";
+import type { QueueStep } from "../../lib/session-panel";
 import { getSession, refreshAssistant, upsertSession } from "../../lib/store";
 import type { Session } from "../../lib/types";
 import { toast } from "../../ui/atoms";
@@ -94,7 +95,8 @@ function modeChangeError(e: unknown) {
 /** POST …/modes with a patch, drawn at once and put back if it is refused (the error toasted). A timeout may mean the
  *  change ran but its response was lost, so it stays drawn for the session push. `latest` is the session as it is now:
  *  a pick applies the model and then the effort, and the second must build on the session the first changed. */
-export async function applyModes(latest: () => Session, patch: { permission_mode?: string; effort?: string; model?: string }): Promise<boolean> {
+export async function applyModes(latest: () => Session, patch: { permission_mode?: string; effort?: string; model?: string } | QueueStep): Promise<boolean> {
+  if ("queue" in patch || "cancel_queued_model" in patch) return queueModel(latest, patch);
   const base = latest();
   const before = {
     permission_mode: base.permission_mode,
@@ -129,11 +131,30 @@ export async function applyModes(latest: () => Session, patch: { permission_mode
   }
 }
 
+/** A model picked while the session works, kept for after its turn, or the one that waits dropped (#38181, docs/protocol/
+ *  protocol.md "Queuing a model change"): drawn as pending_model at once, put back if it is refused. A session that came
+ *  to rest meanwhile takes the pick at once (no `queued` in the answer): drawn as its model then. */
+async function queueModel(latest: () => Session, step: QueueStep): Promise<boolean> {
+  const base = latest();
+  const before = base.pending_model;
+  const queued = "queue" in step ? { model: step.model, ...(step.effort ? { effort: step.effort } : {}), at: new Date().toISOString() } : undefined;
+  upsertSession({ ...base, pending_model: queued });
+  try {
+    const res = await api<{ queued?: boolean } | undefined>(`${sessionPath(base.machine_id, base.session_id)}/modes`, { method: "POST", json: step, timeout: MODE_CONFIRM_MS });
+    if (queued && !res?.queued) upsertSession({ ...latest(), pending_model: undefined, model: queued.model, ...(queued.effort ? { effort: queued.effort } : {}) });
+    return true;
+  } catch (e) {
+    if (!(e instanceof HubTimeoutError)) upsertSession({ ...latest(), pending_model: before });
+    modeChangeError(e);
+    return false;
+  }
+}
+
 /** applyModes for one session: the composer's permission picker and model pill, the header's mode. */
 export function useModeSet(session: Session) {
   const latest = useRef(session);
   latest.current = session;
-  const set = (patch: { permission_mode?: string; effort?: string; model?: string }): Promise<boolean> => applyModes(() => latest.current, patch);
+  const set = (patch: { permission_mode?: string; effort?: string; model?: string } | QueueStep): Promise<boolean> => applyModes(() => latest.current, patch);
   /** POST …/modes {launcher, from, model?, effort?} (#5035): another launcher records a switch that the user's next
    *  message carries out, the session's own drops one; `from` is the launcher the pick was made against, so one made on
    *  a session that switched meanwhile is refused (`switch_stale`). The pending switch shows at once (the pill's clock)

@@ -1,3 +1,5 @@
+//go:build !hub_shard || hub_push
+
 package hub
 
 import (
@@ -22,10 +24,6 @@ func withdrawHub(t *testing.T, features ...string) (*Hub, *relayAPNs, func(apns.
 	d.Features = features
 	h.push.register(d)
 	return h, f, func(r apns.Request) map[string]any { return opened(t, priv, r) }
-}
-
-func card(id string) proto.Interaction {
-	return proto.Interaction{ID: id, Kind: proto.IxPermission, MachineID: "m1", SessionID: "s1", Summary: "ls"}
 }
 
 func backgroundPushes(f *relayAPNs) []apns.Request {

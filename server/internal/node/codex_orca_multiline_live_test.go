@@ -1,4 +1,4 @@
-//go:build orcacodexlive
+//go:build orcacodexlive && (!node_shard || node_codex)
 
 package node
 

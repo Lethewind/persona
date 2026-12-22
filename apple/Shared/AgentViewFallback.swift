@@ -86,7 +86,7 @@ nonisolated enum AgentViewFallback {
             return AgentView(phase: .working, reason: .background(ReasonBackground()), rank: Rank.workingBackground)
         case (.working, _):
             return AgentView(phase: .working, reason: .turn(ReasonTurn()), rank: Rank.workingTurn)
-        case (.unknown, _) where s.wasInterrupted:
+        case (let state, _) where s.wasInterrupted && (state == .unknown || state == .offline):
             let resumable = s.capabilities.map { $0.send || $0.terminal } ?? true
             return AgentView(phase: .error, reason: .restartInterrupted(ReasonRestartInterrupted(resumable: flag(resumable))), rank: Rank.error)
         case (_, .usageLimit(let resumes)):

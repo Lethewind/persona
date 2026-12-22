@@ -4,8 +4,8 @@ import (
 	"os"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/larkgate"
 	"github.com/nwverse/persona/server/internal/machineops/local/fileinfo"
+	"github.com/nwverse/persona/server/internal/node/larkgate"
 )
 
 // fileInfoSys reads the platform owner/timestamp core. The implementation and its per-OS statx /

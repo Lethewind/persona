@@ -10,9 +10,8 @@ import (
 	"github.com/nwverse/persona/server/internal/taskworkspace"
 )
 
-// VerifyLocalHead runs offline against the attested common directory. Only
-// the original source branch, still checked out in the primary repository,
-// can prove integration. An existing task branch cannot witness itself.
+// VerifyLocalHead runs offline against the attested common directory. The
+// original source branch must still be checked out in the primary repository.
 func VerifyLocalHead(ctx context.Context, r *taskworkspace.Instance) string {
 	local := r.Input.Local
 	ref := r.Input.RequestedRef
@@ -33,12 +32,27 @@ func VerifyLocalHead(ctx context.Context, r *taskworkspace.Instance) string {
 	if err != nil || !repositorywire.FullOID(tip) {
 		return "upstream_unverified"
 	}
-	if _, err := ReadGit(ctx, r.CommonDir, "merge-base", "--is-ancestor", r.CurrentHead, tip); err != nil {
-		var exit *exec.ExitError
-		if errors.As(err, &exit) && exit.ExitCode() == 1 {
+	if _, err := ReadGit(ctx, r.CommonDir, "merge-base", "--is-ancestor", r.CurrentHead, tip); err == nil {
+		return ""
+	} else if exit, ok := errors.AsType[*exec.ExitError](err); !ok || exit.ExitCode() != 1 {
+		return "inspection_failed"
+	}
+
+	// A squash merge need not contain the original commits. Removing this
+	// linked checkout keeps its direct branch in the common repository.
+	// Refuse a reset source or a checkout unrelated to the prepared base.
+	if !repositorywire.FullOID(local.Commit) || local.Commit != r.ResolvedCommit {
+		return "upstream_unverified"
+	}
+	for _, end := range []string{tip, r.CurrentHead} {
+		if _, err := ReadGit(ctx, r.CommonDir, "merge-base", "--is-ancestor", local.Commit, end); err != nil {
 			return "worktree_unmerged"
 		}
-		return "inspection_failed"
+	}
+	retained := "refs/heads/" + r.CurrentBranch
+	got, err := ReadGit(ctx, r.CommonDir, "for-each-ref", "--format=%(refname) %(objectname)%(symref)", retained)
+	if err != nil || got != retained+" "+r.CurrentHead {
+		return "upstream_unverified"
 	}
 	return ""
 }

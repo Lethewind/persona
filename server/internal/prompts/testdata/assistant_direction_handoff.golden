@@ -1,6 +1,6 @@
 ===== en_summary_and_recent =====
 <persona-context kind="context" title="Continuing direction conversation" url="">
-This conversation continues the previous direction conversation (dir-old-1) ("Release Ops"), handed off at 2026-12-15 18:00. All open to-dos and supervised Agents under the direction have been transferred to this conversation. Use the background below as reference and focus on the request in this message; use `conversation_read` on dir-old-1 if you need more history. Do not reply to this background note itself.
+This conversation continues the previous direction conversation (dir-old-1) ("Release Ops"), handed off at 2026-12-15 18:00. All open to-dos and supervised Agents under the direction have been transferred to this conversation. Use the background below as reference and focus on the request in this message; use `conversation_read` on dir-old-1 if you need more history. Do not reply to this background note itself. Write user-facing replies in English unless the user writes in another language.
 
 Latest compaction summary from the previous conversation:
 Release candidate verified; waiting for MR #42.
@@ -12,32 +12,32 @@ You: Parked on MR #42 merge.
 Continue tracking the release.
 ===== en_empty =====
 <persona-context kind="context" title="Continuing direction conversation" url="">
-This conversation continues the previous direction conversation (dir-old-2), handed off at 2026-12-15 18:00. All open to-dos and supervised Agents under the direction have been transferred to this conversation. Use the background below as reference and focus on the request in this message; use `conversation_read` on dir-old-2 if you need more history. Do not reply to this background note itself.
+This conversation continues the previous direction conversation (dir-old-2), handed off at 2026-12-15 18:00. All open to-dos and supervised Agents under the direction have been transferred to this conversation. Use the background below as reference and focus on the request in this message; use `conversation_read` on dir-old-2 if you need more history. Do not reply to this background note itself. Write user-facing replies in English unless the user writes in another language.
 
 No transcript context was available to carry over from the previous conversation.
 </persona-context>
 Check open tasks.
 ===== zh_summary_and_recent =====
-<persona-context kind="context" title="接上旧方向对话" url="">
-这是接替旧方向对话（dir-old-1）的新方向对话（「发布运维」）：用户在 12月15日 18:00 将上一段方向对话交接给了这一段，原方向下所有开放待办和 Agent 督办权已原子移交给你。下面是上一段留下的背景，只作参考，按这条消息本身要做的来；要看更多就用 conversation_read 读 dir-old-1。不用专门回应这段背景。
+<persona-context kind="context" title="Continuing direction conversation" url="">
+This conversation continues the previous direction conversation (dir-old-1) ("发布运维"), handed off at 12月15日 18:00. All open to-dos and supervised Agents under the direction have been transferred to this conversation. Use the background below as reference and focus on the request in this message; use `conversation_read` on dir-old-1 if you need more history. Do not reply to this background note itself. Write user-facing replies in Simplified Chinese unless the user writes in another language.
 
-上一段压缩时的摘要：
+Latest compaction summary from the previous conversation:
 候选版本已验证，等待 MR #42 合并。
 
-摘要之后的几条消息：
-用户：继续盯住 MR #42。
-你：已搁置等待 MR #42 合并。
+Recent messages after that summary:
+User: 继续盯住 MR #42。
+You: 已搁置等待 MR #42 合并。
 </persona-context>
 继续推进发布。
 ===== ja_summary_and_recent =====
-<persona-context kind="context" title="前の方向チャットを引き継ぐ" url="">
-これは前の方向チャット（dir-old-1）を引き継いだ新しい方向チャット（「リリース運用」）です。ユーザーは 12月15日 18:00 にこのチャットへ引き継ぎ、未完了の To-do と担当 Agent の監督権限はすべてあなたに移譲されました。以下は前段の背景情報です。参考として使い、このメッセージ本来の要件に従って進めてください。詳細が必要なら conversation_read で dir-old-1 を読んでください。この背景自体に返答する必要はありません。
+<persona-context kind="context" title="Continuing direction conversation" url="">
+This conversation continues the previous direction conversation (dir-old-1) ("リリース運用"), handed off at 12月15日 18:00. All open to-dos and supervised Agents under the direction have been transferred to this conversation. Use the background below as reference and focus on the request in this message; use `conversation_read` on dir-old-1 if you need more history. Do not reply to this background note itself. Write user-facing replies in Japanese unless the user writes in another language.
 
-前回の圧縮サマリー：
+Latest compaction summary from the previous conversation:
 リリース候補を検証済み。MR #42 のマージ待ち。
 
-サマリー以降のやり取り：
-ユーザー：MR #42 を引き続き見守って。
-あなた：MR #42 のマージ待ちで保留しました。
+Recent messages after that summary:
+User: MR #42 を引き続き見守って。
+You: MR #42 のマージ待ちで保留しました。
 </persona-context>
 リリースの追跡を続けてください。

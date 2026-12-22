@@ -561,6 +561,21 @@ struct TasksKernelSessionTests {
         #expect(searched.map(\.count) == [1, 1])
     }
 
+    /// An all-Someday Active list renders no due sections while items are snoozed, yet still forwards
+    /// `due.next_boundary` so the boundary timer reloads the list when the next snoozed item wakes up.
+    @Test func personalDueBoundaryForwardsWhenAllBucketsAreEmpty() throws {
+        let wakeAt = "2026-12-08T15:00:00Z"
+        let due = try JSONDecoder().decode(TodoBoardDue.self, from: Data("""
+        {"groups":[{"key":"overdue","total_count":0,"visible_count":0,"todo_ids":[]},
+                   {"key":"due_today","total_count":0,"visible_count":0,"todo_ids":[]},
+                   {"key":"later","total_count":0,"visible_count":0,"todo_ids":[]}],
+         "next_boundary":"\(wakeAt)","zone":"UTC"}
+        """.utf8))
+        #expect(TasksKernelFormat.personalDueSections(due, shown: [], narrowed: false).isEmpty)
+        #expect(TasksKernelFormat.personalDueBoundary(due) == wakeAt)
+        #expect(TasksKernelFormat.personalDueBoundary(nil) == nil)
+    }
+
     /// The page reopens where this device left it (#24893): the calendar's day kept as a civil date, the Tasks filter
     /// read back, and what cannot be read falling back to the default.
     @Test func pagePositionsReadBackAndFallBack() {

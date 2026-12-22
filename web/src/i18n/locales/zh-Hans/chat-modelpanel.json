@@ -3,6 +3,8 @@
   "other_engine": "从 {from} 切换至 {to} 需要新建对话。",
   "model_fixed": "运行中的 {agent} 会话无法切换模型。",
   "pending_note": "将在发送下一条消息时切换：Agent 会在 {provider} 上重启，当前对话记录会保留。",
+  "queued_note": "这次回复结束后生效",
+  "queued_failed": "没能换成 {model}，还在用 {current}",
   "switch_scheduled": "已预约切换：发送下一条消息时，Agent 将切换至 {target}。",
   "engine_note": "切换引擎将重建上下文，可能导致部分内容丢失。",
   "switch_scheduled_engine": "已预约切换：发送下一条消息时将切换至 {agent} · {model}。",

@@ -8,6 +8,7 @@ import (
 )
 
 func TestBackoffCapsAndJitters(t *testing.T) {
+	t.Parallel()
 	jitter := func(base time.Duration) time.Duration { return base / 5 }
 	if got := codexdaemon.Backoff(1, 10*time.Second, 40*time.Second, jitter); got != 12*time.Second {
 		t.Fatalf("fails=1 = %v", got)

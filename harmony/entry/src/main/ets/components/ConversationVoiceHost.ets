@@ -212,6 +212,17 @@ export struct ConversationVoiceHost {
   @Event onComposerAreaChange: (width: number, height: number) => void = () => {};
   @Event onOpenVoiceSettings: (page: string, row: ResourceRow) => void = (_page: string, _row: ResourceRow): void => {};
 
+  private releaseAudioHost: (() => void) | undefined;
+
+  aboutToAppear(): void {
+    this.releaseAudioHost = this.device.attachVoiceAudioHost();
+  }
+
+  aboutToDisappear(): void {
+    this.releaseAudioHost?.();
+    this.releaseAudioHost = undefined;
+  }
+
   @Monitor('model.selected', 'model.profile')
   voiceContextChanged(): void {
     this.coordinator.cancelFieldHold();

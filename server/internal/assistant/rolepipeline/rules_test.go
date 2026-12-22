@@ -233,3 +233,158 @@ func TestStageSummaryShowsCurrentBlocker(t *testing.T) {
 		t.Fatalf("blocked stage: %+v", got)
 	}
 }
+
+func TestWriterModeRequiresWritableAuthority(t *testing.T) {
+	for _, tc := range []struct{ capability, source, mode, want string }{
+		{"full", "explicit", "bypassPermissions", "bypassPermissions"},
+		{"workspace", "explicit", "acceptEdits", "acceptEdits"},
+		{"full", "launcher_default", "bypassPermissions", ""},
+		{"workspace", "explicit", "bypassPermissions", ""},
+		{"readonly", "explicit", "bypassPermissions", ""},
+		{"full", "explicit", "plan", ""},
+		{"full", "explicit", "unknown", ""},
+	} {
+		r := assistantwire.ResolvedLaunchWire{Capability: tc.capability, LegacyMode: tc.mode}
+		r.Sources.Capability = tc.source
+		if got := WriterMode(r); got != tc.want {
+			t.Errorf("%+v: got %q", tc, got)
+		}
+	}
+}
+
+func TestWriterForDoesNotSearchPastReplacement(t *testing.T) {
+	first := assistantwire.RolePipelineStageSession{MachineID: "box", SessionID: "first", Cwd: "/code/app", Worktree: true}
+	next := first
+	next.SessionID = "replacement"
+	for _, replacement := range []assistantwire.RolePipelineStageSession{
+		{MachineID: "other", SessionID: next.SessionID, Cwd: first.Cwd},
+		{MachineID: first.MachineID, SessionID: next.SessionID, Cwd: "/other"},
+	} {
+		p := &assistantwire.RolePipeline{StageSessions: []assistantwire.RolePipelineStageSession{first, replacement}}
+		if _, ok := WriterFor(p, first); ok {
+			t.Fatal("restored a superseded grant")
+		}
+		if got, ok := WriterFor(p, replacement); !ok || got.SessionID != next.SessionID {
+			t.Fatalf("missing current producer: %+v", got)
+		}
+	}
+}
+
+func TestPriorStageSessionAcrossRework(t *testing.T) {
+	p := &assistantwire.RolePipeline{Current: 0, StageSessions: []assistantwire.RolePipelineStageSession{
+		{StageIndex: 0, SessionID: "first", Cwd: "/old", Worktree: true},
+		{StageIndex: 1, SessionID: "replacement", Cwd: "/new", Worktree: true},
+		{StageIndex: 2, SessionID: "review", Cwd: "/new", ReadOnly: true},
+	}}
+	ref, ok := PriorStageSession(p)
+	writer, found := WriterFor(p, ref)
+	if !ok || ref.Cwd != "/new" || !found || writer.SessionID != "replacement" {
+		t.Fatalf("rework reference %+v, producer %+v", ref, writer)
+	}
+}
+
+func TestHandoffDraftConfirmedPlan(t *testing.T) {
+	p := testPipeline(t, 1)
+	prev := assistantwire.RolePipelineStageSession{MachineID: "box", SessionID: "old", Cwd: "/code/app"}
+	prior := assistantwire.ResolvedLaunchWire{Machine: "box", Runtime: "claude", Todo: string(p.TodoID), Workdir: prev.Cwd, Capability: "workspace", LegacyMode: "plan"}
+	lookup := func(string, string) (assistantwire.ResolvedLaunchWire, bool) { return prior, true }
+	for _, cap := range []string{"workspace", "full"} {
+		d, _, compatible := HandoffDraft(p, p.Stages[1], prev, "plan", cap, lookup)
+		if d.Capability != cap || d.LegacyPermissionMode != "plan" || compatible != (cap == prior.Capability) {
+			t.Fatalf("approved %s, draft %+v, compatible %t", cap, d, compatible)
+		}
+	}
+	review, _, _ := HandoffDraft(p, p.Stages[0], prev, "plan", "full", lookup)
+	if !review.ReadonlyWork || review.Capability != "readonly" {
+		t.Fatalf("review inherited the writer's plan: %+v", review)
+	}
+}
+
+func TestIsReleasedReadonlyStageCandidate(t *testing.T) {
+	p := testPipeline(t, 2)
+	p.StageSessions = []assistantwire.RolePipelineStageSession{
+		{StageIndex: 1, MachineID: "box", SessionID: "dev1", ReadOnly: false},
+		{StageIndex: 2, MachineID: "box", SessionID: "rev1", ReadOnly: true},
+	}
+	p.Current = 2
+	p.State = assistantwire.RolePipelineNeedsUser
+	if !IsReleasedReadonlyStageCandidate(p, "box", "rev1") {
+		t.Fatal("needs_user pipeline should skip released readonly reviewer on answer_resume")
+	}
+	if IsReleasedReadonlyStageCandidate(p, "box", "dev1") {
+		t.Fatal("writable dev stage session should not be flagged as readonly")
+	}
+	p.State = assistantwire.RolePipelineRunning
+	if IsReleasedReadonlyStageCandidate(p, "box", "rev1") {
+		t.Fatal("active same-stage readonly session while running should remain resumable")
+	}
+	p.Current = 1
+	if !IsReleasedReadonlyStageCandidate(p, "box", "rev1") {
+		t.Fatal("superseded readonly stage session should be skipped on answer_resume")
+	}
+	if IsReleasedReadonlyStageCandidate(nil, "box", "rev1") {
+		t.Fatal("nil pipeline should return false")
+	}
+}
+
+func TestSyncTaskReviewManualReworkPreservesFindingsAndFullNote(t *testing.T) {
+	p := testPipeline(t, 1)
+	p.Current = 2
+	p.State = assistantwire.RolePipelineNeedsUser
+	p.Attempts = append(p.Attempts, assistantwire.RolePipelineAttempt{
+		StageIndex: 2,
+		Verdict:    "changes",
+		Findings:   []string{"missing nil guard in handler", "missing combined boundary test"},
+		Summary:    "rejected commit",
+	})
+	longNote := strings.Repeat("a", 450)
+	changed, dispatch := SyncTaskReview(p, "rework", longNote, time.Now())
+	if !changed || !dispatch {
+		t.Fatalf("changed=%t dispatch=%t, want true/true", changed, dispatch)
+	}
+	last := p.Reworks[len(p.Reworks)-1]
+	if len(last.Findings) != 3 || last.Findings[0] != longNote {
+		t.Fatalf("findings = %#v, want full note + 2 attempt findings", last.Findings)
+	}
+}
+
+func TestStageMessageNotesTruncationAndReworkChecklist(t *testing.T) {
+	p := testPipeline(t, 2)
+	p.State = assistantwire.RolePipelineStateRework
+	p.ReworkRounds = 1
+	p.Reworks = []assistantwire.RolePipelineRework{{
+		FromStage: 2,
+		ToStage:   1,
+		Round:     1,
+		Findings:  []string{"fix state race", "verify sibling branches"},
+		Head:      "deadbeef",
+	}}
+	p.Attempts = append(p.Attempts, assistantwire.RolePipelineAttempt{
+		Accepted: true,
+		Summary:  strings.Repeat("x", 2200),
+	})
+
+	midNotes := strings.Repeat("m", 6000)
+	msgMid := StageMessage(p, 1, "en", "Task", midNotes)
+	if !strings.Contains(msgMid, midNotes) || strings.Contains(msgMid, "notes truncated") {
+		t.Fatal("6000-rune notes should pass through intact without truncation")
+	}
+
+	headMarker := "HEAD_REQUIREMENT"
+	tailMarker := "TAIL_API_CONTRACT"
+	longNotes := headMarker + strings.Repeat("n", 12500) + tailMarker
+	msgLong := StageMessage(p, 1, "en", "Task", longNotes)
+	if !strings.Contains(msgLong, headMarker) || !strings.Contains(msgLong, tailMarker) ||
+		!strings.Contains(msgLong, "notes truncated") || !strings.Contains(msgLong, "todo_get") {
+		t.Fatal("over-12k notes must keep head, tail, and explicit todo_get truncation marker")
+	}
+	if !strings.Contains(msgLong, "1. fix state race\n2. verify sibling branches") {
+		t.Fatalf("rework findings should be formatted as a numbered checklist, got:\n%s", msgLong)
+	}
+	if !strings.Contains(msgLong, "sibling enum/branch variants") {
+		t.Fatal("rework prompt must instruct sibling-branch and combined-boundary self-audit")
+	}
+	if !strings.Contains(msgLong, "truncated; inspect artifact_ref or git log") {
+		t.Fatal("over-2k previous summary must include explicit truncation marker")
+	}
+}

@@ -377,7 +377,7 @@ func quotaRefusal(lang i18n.Lang, now, at time.Time) string {
 
 func (c *Component) QuotaMachineDetourNote(ctx context.Context, from, to assistantwire.Device, pick *TierPick) string {
 	lang := c.host.Lang(ctx)
-	check := pick.Checks[pick.Candidate]
+	check := pick.Checks[max(0, pick.Candidate)]
 	if wait := time.Until(check.QuotaReset); wait > 0 {
 		return i18n.T(lang, "assistant-tasks.quota_detour", i18n.Args{
 			"selected":  quotaLabel(check) + " (" + textfmt.FirstNonEmpty(to.Name, to.ID) + ")",
@@ -488,6 +488,9 @@ func (a *launcherAvailability) candidateCheck(ctx context.Context, c TierCandida
 
 // TaskQuotaCheck judges the final launcher and model on the computer that will start them.
 func (s *Component) TaskQuotaCheck(ctx context.Context, machine, launcher, model string) TierCandidateCheck {
+	if block := s.TaskGuardrailBlock(ctx, machine, launcher, model); block != nil {
+		return block.Checks[0]
+	}
 	return s.dispatchAvailability(ctx, machine, true).taskQuotaCheck(ctx, launcher, model)
 }
 
@@ -495,17 +498,47 @@ func (a *launcherAvailability) taskQuotaCheck(ctx context.Context, launcher, mod
 	return a.candidateCheck(ctx, TierCandidate{Launcher: launcher, Model: model}, a.CheckQuota(ctx, launcher, model), CandidatePolicyPace)
 }
 
+// TaskQuotaContext carries the original pick through relocation. Explicit task starts without a tier
+// still have the task plan workload unless the caller supplied a more specific entry or workload.
+func (p *TierPick) TaskQuotaContext(ctx context.Context) context.Context {
+	if p != nil && p.workload != "" {
+		return WithGuardrailWorkload(ctx, p.workload)
+	}
+	if ctx.Value(guardrailEntryPointKey{}) == nil && explicitWorkloadFrom(ctx) == "" {
+		return withEntryPoint(ctx, "task_plan")
+	}
+	return ctx
+}
+
+// ResolvedGuardrailBlock checks the concrete binding, including starts restored from a queued launch.
+func (s *Component) ResolvedGuardrailBlock(ctx context.Context, resolved assistantwire.ResolvedLaunchWire) *TierPick {
+	launcher := cmp.Or(resolved.LegacyLauncher, resolved.Runtime)
+	if launcher == "" {
+		return nil
+	}
+	return s.TaskGuardrailBlock(ctx, string(resolved.Machine), launcher, resolved.EffectiveModel())
+}
+
 // CheckResolvedTaskQuota checks execution overrides against the actual launcher and keeps role metadata for dispatch.
 func (s *Component) CheckResolvedTaskQuota(ctx context.Context, resolved assistantwire.ResolvedLaunchWire, pick *TierPick) *TierPick {
 	launcher := cmp.Or(resolved.LegacyLauncher, resolved.Runtime)
-	if launcher == "" || (pick != nil && !pick.Bypass) {
+	if launcher == "" {
+		return pick
+	}
+	ctx = pick.TaskQuotaContext(ctx)
+	if pick != nil && !pick.Bypass {
+		// A tier pick was evaluated before its model was resolved and again for its selected candidate. This
+		// final check covers continuation and explicit execution paths without repeating ordinary quota work.
+		pick.absorbGuardrailBlock(s.ResolvedGuardrailBlock(ctx, resolved))
 		return pick
 	}
 	block := s.TaskQuotaBlock(ctx, string(resolved.Machine), launcher, resolved.EffectiveModel())
 	if pick == nil {
 		return block
 	}
-	if block != nil {
+	if block.GuardrailBlocked() {
+		pick.absorbGuardrailBlock(block)
+	} else if block != nil {
 		pick.QuotaBlocked, pick.QuotaNote, pick.Checks = block.QuotaBlocked, block.QuotaNote, block.Checks
 	}
 	return pick
@@ -514,6 +547,9 @@ func (s *Component) CheckResolvedTaskQuota(ctx context.Context, resolved assista
 // TaskQuotaBlock checks an explicit or relocated start after its effective model is resolved.
 func (s *Component) TaskQuotaBlock(ctx context.Context, machine, launcher, model string) *TierPick {
 	a := s.dispatchAvailability(ctx, machine, true)
+	if block := s.guardrailBlockAt(ctx, a.now, machine, launcher, model); block != nil {
+		return block
+	}
 	if len(a.accounts()) == 0 {
 		return nil
 	}

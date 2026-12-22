@@ -34,6 +34,22 @@ func NamedWriteCapability(capability string) bool {
 	return false
 }
 
+// PlanLaunchCapability pairs the initial plan mode with its approved ceiling.
+// Other modes already identify their authority. Copying a stale capability
+// for those modes could override a one-time permission choice.
+func PlanLaunchCapability(readonly bool, permission, capability string) string {
+	if permission != "plan" {
+		return ""
+	}
+	if ReadonlyIntent(readonly, permission, capability) {
+		return "readonly"
+	}
+	if IsPlanCapability(capability) {
+		return "workspace"
+	}
+	return strings.ToLower(strings.TrimSpace(capability))
+}
+
 // CeilingRank orders the three canonical levels. It returns -1 for an unknown level; callers fail closed rather than
 // treating an unreadable record as full.
 func CeilingRank(level string) int {

@@ -1,6 +1,7 @@
 package assistant
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -28,7 +29,6 @@ import (
 	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/outboundcompose"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 const (
@@ -276,14 +276,20 @@ func (s *Service) messageGrant(ctx context.Context, channel, target, scenario, i
 	if err != nil {
 		return nil, err
 	}
+	var all *StandingAuthorization
 	for _, g := range list.Authorizations {
 		m := g.Messages
 		if m != nil && m.Delegation == nil && g.ID != "" && !g.GrantedAt.IsZero() && checkStandingGrant(g) == nil && m.Channel == channel && m.Scenario == scenario &&
-			m.Identity == "bot" && m.Identity == identity && (m.Target == "" || m.Target == target) {
-			return &g, nil
+			m.Identity == "bot" && m.Identity == identity {
+			if m.Target == target {
+				return &g, nil
+			}
+			if m.Target == "" && all == nil {
+				all = &g
+			}
 		}
 	}
-	return nil, nil
+	return all, nil
 }
 
 type outboundApproval struct {
@@ -507,21 +513,14 @@ func isOutboundScopeChanged(err error) bool {
 }
 
 func isOutboundPreTransportError(err error) bool {
-	if errors.Is(err, errOutboundAlreadyAttempted) || errors.Is(err, errOutboundUpgradeTransport) ||
-		errors.Is(err, errOutboundAuditUnrecorded) || errors.Is(err, errOutboundSendRefused) ||
-		errors.Is(err, errOutboundSendUnavailable) || errors.Is(err, outboundvoice.ErrApprovedTextMismatch) {
-		return true
-	}
-	var rpcErr *rpc.Error
-	return errors.As(err, &rpcErr) && rpcErr.Code == assistantwire.CodeInboxSendUnrecorded
+	return outboundvoice.IsOutboundPreTransportError(err, errOutboundAlreadyAttempted, errOutboundUpgradeTransport, errOutboundAuditUnrecorded, errOutboundSendRefused, errOutboundSendUnavailable)
 }
 
 func (s *Service) prepareOutboundRequest(ctx context.Context, params assistantwire.InboxOutboundPrepareParams) (assistantwire.InboxOutboundPrepareResult, error) {
 	prepCtx, cancel := context.WithTimeout(i18n.With(ctx, s.lang(ctx)), outboundPrepareWait)
 	defer cancel()
 	var res assistantwire.InboxOutboundPrepareResult
-	err := s.appCall(prepCtx, AppInbox, assistantwire.InboxOutboundPrepare, params, &res)
-	if err != nil {
+	if err := s.appCall(prepCtx, AppInbox, assistantwire.InboxOutboundPrepare, params, &res); err != nil {
 		return assistantwire.InboxOutboundPrepareResult{}, err
 	}
 	return res, nil
@@ -542,6 +541,9 @@ func (s *Service) prepareOutboundOptions(ctx context.Context, channel, target st
 }
 
 func (s *Service) sendPreparedOutbound(ctx context.Context, chosen *assistantwire.InboxOutboundOption, channel, dispatchTarget, sendText, auditText, sendID string, mentions []connectorwire.OutboundMention, replyTo string, replyInThread bool, sendApproval outboundApproval) (bool, error) {
+	if chosen != nil && outboundvoice.IsBotInviteOption(*chosen) && !outboundvoice.AllowsBotInviteDispatch(sendApproval.Kind) {
+		return false, errInvalidSenderSelection
+	}
 	requireHash := ((sendApproval.Kind == "card" || sendApproval.Kind == "autonomous") && !sendApproval.LegacyNoPayloadHash) || sendApproval.ApprovedPayloadHash != ""
 	if requireHash {
 		sentHash := outboundvoice.ComputeMessageSendOptionPayloadHash(channel, chosen.Connector, chosen.OptionKey, dispatchTarget, chosen.ResolvedTarget, replyTo, replyInThread, string(chosen.Key), string(chosen.Identity), sendApproval.AccountScope, sendText, mentions, sendApproval.RendererVersion)
@@ -575,21 +577,12 @@ func (s *Service) sendPreparedOutbound(ctx context.Context, chosen *assistantwir
 			}
 		}
 		var out assistantwire.InboxOutboundSendResult
-		if callErr := s.appCall(ctx, AppInbox, assistantwire.InboxOutboundSend, assistantwire.InboxOutboundSendParams{
-			Connector:      chosen.Connector,
-			OptionKey:      chosen.OptionKey,
-			RequestKey:     sendID,
-			Channel:        channel,
-			Target:         dispatchTarget,
-			ResolvedTarget: chosen.ResolvedTarget,
-			Text:           sendText,
-			Mentions:       mentions,
-			ReplyTo:        replyTo,
-			ReplyInThread:  replyInThread,
-			AccountScope:   sendApproval.AccountScope,
-			ChatScope:      chosen.ChatScope,
-		}, &out); callErr != nil {
+		params := outboundvoice.PreparedSendParams(*chosen, sendID, channel, dispatchTarget, sendText, mentions, replyTo, replyInThread, sendApproval.AccountScope)
+		if callErr := s.appCall(ctx, AppInbox, assistantwire.InboxOutboundSend, params, &out); callErr != nil {
 			return outboundSendSettlement{}, callErr
+		}
+		if out.Outcome == connectorwire.OutboundOutcomeUnavailable && outboundvoice.IsGroupBotKey(chosen.Key) {
+			return outboundSendSettlement{auditOutcome: string(connectorwire.SendFactOutcomeUnavailable), releaseSendClaim: sendApproval.Kind == "standing_authorization"}, errOutboundSendUnavailable
 		}
 		already, ref, recall, targetMeta, outErr := outboundvoice.MapOutboundSendOutcome(out, errOutboundSendRefused, errOutboundSendUnavailable)
 		return outboundSendSettlement{already: already, messageRef: ref, recallAction: recall, target: targetMeta}, outErr
@@ -601,16 +594,51 @@ func (s *Service) toolMessageSend(ctx context.Context, machine, session string, 
 	if err := outboundvoice.DecodeStrictJSON(raw, &in, "message_send arguments must contain a single JSON object"); err != nil {
 		return "", err
 	}
-	normMsgType, normSingleAsk, normFacts, normPriorRef, purpose, lintSource, prepared, plainBotGroupRequest, standingBotGroupRequest, err := outboundvoice.PrepareMessageSendValidated(
-		in.Channel, in.Target, in.Text, in.Key, in.ReplyTo, in.ReplyInThread, in.SourceAccount,
-		in.MsgType, in.SingleAsk, in.SourceFacts, in.PriorThreadRef, in.Purpose, in.Mentions,
-	)
+	normMsgType, normSingleAsk, normFacts, normPriorRef, purpose, lintSource, prepared, plainBotGroupRequest, standingBotGroupRequest, err := outboundvoice.PrepareMessageSendValidated(in.Channel, in.Target, in.Text, in.Key, in.ReplyTo, in.ReplyInThread, in.SourceAccount, in.MsgType, in.SingleAsk, in.SourceFacts, in.PriorThreadRef, in.Purpose, in.Mentions)
 	if err != nil {
 		return "", err
 	}
 	in.MsgType, in.SingleAsk, in.SourceFacts, in.PriorThreadRef = normMsgType, normSingleAsk, normFacts, normPriorRef
 	if s.outboundSendBlocked(ctx, machine, session) {
 		return "", errors.New("this conversation cannot send outward messages")
+	}
+	var (
+		inboxCfg     assistantwire.InboxConfig
+		cfgErr       error
+		cfgLoaded    bool
+		loadFreshCfg = func(c context.Context) (*assistantwire.InboxVisibilityConfig, error) {
+			if !cfgLoaded {
+				inboxCfg, cfgErr = s.inboxConfigFresh(c)
+				cfgLoaded = true
+			}
+			return inboxCfg.Visibility, cfgErr
+		}
+	)
+	if !in.AllowTruncatedURL && outboundvoice.HasOutboundHTTPURL(prepared.EditableText) {
+		visCfg, vErr := loadFreshCfg(ctx)
+		if vErr != nil {
+			return "", i18n.Err("assistant-outbound.prepare_failed")
+		}
+		if outboundvoice.PrePrepareTargetExcludedByVisibility(visCfg, in.Channel, in.Target) {
+			return "", i18n.Err("assistant-outbound.larkcli_chat_excluded")
+		}
+		var eng *kb.Engine
+		if s.knowledge != nil {
+			eng, _ = s.knowledge.Get(ctx)
+		}
+		restricted := isOutwardReader(ctx) || s.selfPolicy(ctx, session).strictness() > 0 || s.justMeNow(machine, session)
+		if !restricted && session != "" {
+			if sess, ok := s.session(ctx, machine, session); ok && s.trackPolicy(ctx, runSpace(sess)).strictness() > 0 {
+				restricted = true
+			}
+		}
+		var leaderSlug string
+		if !restricted {
+			leaderSlug, _ = s.leaderBoundProject(ctx, session)
+		}
+		if err := s.outboundComposers().CheckMessageSendURLTruncation(ctx, eng, visCfg, restricted, machine, session, in.Channel, in.Target, in.SourceAccount, leaderSlug, prepared.EditableText); err != nil {
+			return "", err
+		}
 	}
 
 	sendID := "outbound:" + namedClientID(machine+"\n"+session+"\n"+in.Key)
@@ -635,24 +663,18 @@ func (s *Service) toolMessageSend(ctx context.Context, machine, session string, 
 	s.standingMu.Unlock()
 	a.OriginKind = classifySentOrigin(s, ctx, "", a.Scenario, machine, session)
 
-	var (
-		inboxCfg     assistantwire.InboxConfig
-		cfgErr       error
-		cfgLoaded    bool
-		loadFreshCfg = func(c context.Context) (*assistantwire.InboxVisibilityConfig, error) {
-			if !cfgLoaded {
-				inboxCfg, cfgErr = s.inboxConfigFresh(c)
-				cfgLoaded = true
-			}
-			return inboxCfg.Visibility, cfgErr
-		}
-	)
-
 	gateMode := outboundVoiceGateMode(s, ctx)
 	hasVoiceHardBlocks := outboundvoice.HasHardBlocksWithSource(gateMode, prepared.EditableText, lintSource)
 	needsPrivacyReview, privacyScreenedText := false, ""
 	if grant != nil {
 		needsPrivacyReview, privacyScreenedText = s.outboundPrivacyNeedsOwner(ctx, prepared.WireText), prepared.WireText
+	}
+	prepParams := func(defaultID string) assistantwire.InboxOutboundPrepareParams {
+		return assistantwire.InboxOutboundPrepareParams{
+			Channel: in.Channel, Target: in.Target, Text: prepared.EditableText, Mentions: outboundtext.PreparedMentions(prepared.Bindings),
+			DefaultIdentity: connectorwire.OutboundIdentity(defaultID), ReplyTo: in.ReplyTo, ReplyInThread: in.ReplyInThread,
+			SourceAccount: in.SourceAccount, IncludeGroupBot: outboundvoice.GroupBotRequest(in.Channel, in.Target, in.SourceAccount, in.ReplyTo, in.ReplyInThread),
+		}
 	}
 	if grant != nil && !needsPrivacyReview && !hasVoiceHardBlocks {
 		visCfg, vErr := loadFreshCfg(ctx)
@@ -662,25 +684,16 @@ func (s *Service) toolMessageSend(ctx context.Context, machine, session string, 
 		if outboundvoice.TargetExcludedByVisibility(visCfg, in.Channel, "larkcli", in.Target, in.Target, "", connectorwire.OutboundChatScopeGroup) {
 			return "", i18n.Err("assistant-outbound.larkcli_chat_excluded")
 		}
-		// Probe only larkcli (never external plugins) so CapOutboundSend-capable
-		// larkcli verifies ChatScope == group before any automatic standing send.
-		// Any prepare error, empty options on a CapOutboundSend connector, or
-		// non-group scope fails closed into the manual approval card.
-		botPrep, botPrepErr := s.prepareOutboundRequest(ctx, assistantwire.InboxOutboundPrepareParams{
-			Connector:       "larkcli",
-			Channel:         in.Channel,
-			Target:          in.Target,
-			Text:            prepared.EditableText,
-			Mentions:        outboundtext.PreparedMentions(prepared.Bindings),
-			DefaultIdentity: connectorwire.OutboundIdentityBot,
-			ReplyTo:         in.ReplyTo,
-			ReplyInThread:   in.ReplyInThread,
-		})
+		// A standing probe never fans out to external senders. Only an
+		// exact group grant can select the paired bot in the CLI's absence.
+		probe := prepParams(identity)
+		probe.Connector = "larkcli"
+		botPrep, botPrepErr := s.prepareOutboundRequest(ctx, probe)
 		switch {
 		case botPrepErr != nil:
 			// Fail closed out of automatic standing send into manual approval.
 		case !botPrep.HasCapOutboundSend && len(botPrep.Options) == 0:
-			if in.ReplyTo != "" || in.ReplyInThread {
+			if in.Channel != "larkcli" || in.ReplyTo != "" || in.ReplyInThread {
 				// Legacy connectorReply cannot carry native reply_to/reply_in_thread
 				// or verify reply_to ownership; fail closed out of standing send.
 				break
@@ -704,11 +717,11 @@ func (s *Service) toolMessageSend(ctx context.Context, machine, session string, 
 			}
 			return `{"sent":true}`, nil
 		case len(botPrep.Options) > 0:
-			if chosenBot, scopeOK := compositeBotOption(botPrep.Options, in.Target); chosenBot != nil && scopeOK {
+			if chosenBot := outboundvoice.StandingBotOption(botPrep.Options, in.Target, grant.Messages.Target); chosenBot != nil {
 				if outboundvoice.MessageSendExcludedNow(visCfg, in.Channel, in.Target, botPrep.CanonicalTargets, botPrep.Options, chosenBot) {
 					return "", i18n.Err("assistant-outbound.larkcli_chat_excluded")
 				}
-				if in.ReplyTo != "" {
+				if in.ReplyTo != "" && !outboundvoice.IsGroupBotKey(chosenBot.Key) {
 					// Lark's reply API delivers to the chat owning reply_to rather than
 					// in.Target. Positively verify outside standingMu that reply_to
 					// belongs to in.Target; any mismatch or lookup failure fails closed
@@ -741,12 +754,15 @@ func (s *Service) toolMessageSend(ctx context.Context, machine, session string, 
 					sendApproval.SelectedSender = string(chosenBot.Key)
 					sendApproval.ReplyTo = in.ReplyTo
 					sendApproval.ReplyInThread = in.ReplyInThread
-					dispatchTarget := chosenBot.DispatchTarget
-					if dispatchTarget == "" {
-						dispatchTarget = in.Target
-					}
+					dispatchTarget := cmp.Or(chosenBot.DispatchTarget, in.Target)
 					already, sendErr := s.sendPreparedOutbound(ctx, chosenBot, in.Channel, dispatchTarget, prepared.WireText, prepared.WireText, sendID, outboundtext.PreparedMentions(prepared.Bindings), in.ReplyTo, in.ReplyInThread, sendApproval)
 					s.standingMu.Unlock()
+					if errors.Is(sendErr, approvaldurable.ErrGroupBotReviewRequired) {
+						// Verification failed before any write. Keep the failed audit
+						// and give a subsequent human decision its own event.
+						a.EventID = outboundvoice.NewOutboundEventID()
+						break
+					}
 					if sendErr != nil {
 						return "", sendErr
 					}
@@ -771,26 +787,11 @@ func (s *Service) toolMessageSend(ctx context.Context, machine, session string, 
 		prepLoaded           bool
 		replyPreview         string
 	)
-	prepParams := func(defaultID string) assistantwire.InboxOutboundPrepareParams {
-		return assistantwire.InboxOutboundPrepareParams{
-			Channel:         in.Channel,
-			Target:          in.Target,
-			Text:            prepared.EditableText,
-			Mentions:        outboundtext.PreparedMentions(prepared.Bindings),
-			DefaultIdentity: connectorwire.OutboundIdentity(defaultID),
-			ReplyTo:         in.ReplyTo,
-			ReplyInThread:   in.ReplyInThread,
-			SourceAccount:   in.SourceAccount,
-		}
-	}
 
 	if plainBotGroupRequest && grant == nil && identity == "bot" {
 		if _, matched := s.hasCompositeOneShot(machine, session, in.Channel, identity, in.Target, prepared.WireText); matched {
 			prepRes, err := s.prepareOutboundRequest(ctx, prepParams(identity))
-			prepOptions, prepErr, prepLoaded = prepRes.Options, err, true
-			prepCanonicalTargets = prepRes.CanonicalTargets
-			prepHasCapOutbound = prepRes.HasCapOutboundSend
-			replyPreview = prepRes.ReplyPreview
+			prepOptions, prepCanonicalTargets, prepHasCapOutbound, replyPreview, prepErr, prepLoaded = prepRes.Options, prepRes.CanonicalTargets, prepRes.HasCapOutboundSend, prepRes.ReplyPreview, err, true
 			chosenBot, scopeOK := compositeBotOption(prepOptions, in.Target)
 			if err == nil && len(prepOptions) > 0 && chosenBot != nil && scopeOK {
 				visCfg, vErr := loadFreshCfg(ctx)
@@ -832,10 +833,7 @@ func (s *Service) toolMessageSend(ctx context.Context, machine, session string, 
 						sendApproval.Todo = consumed.TodoID
 						sendApproval.Identity = "bot"
 						sendApproval.SelectedSender = string(chosenBot.Key)
-						dispatchTarget := chosenBot.DispatchTarget
-						if dispatchTarget == "" {
-							dispatchTarget = in.Target
-						}
+						dispatchTarget := cmp.Or(chosenBot.DispatchTarget, in.Target)
 						already, sendErr := s.sendPreparedOutbound(ctx, chosenBot, in.Channel, dispatchTarget, prepared.WireText, prepared.WireText, sendID, outboundtext.PreparedMentions(prepared.Bindings), "", false, sendApproval)
 						if sendErr != nil {
 							return "", sendErr
@@ -852,10 +850,7 @@ func (s *Service) toolMessageSend(ctx context.Context, machine, session string, 
 
 	if !prepLoaded {
 		prepRes, err := s.prepareOutboundRequest(ctx, prepParams(identity))
-		prepOptions, prepErr = prepRes.Options, err
-		prepCanonicalTargets = prepRes.CanonicalTargets
-		prepHasCapOutbound = prepRes.HasCapOutboundSend
-		replyPreview = prepRes.ReplyPreview
+		prepOptions, prepCanonicalTargets, prepHasCapOutbound, replyPreview, prepErr = prepRes.Options, prepRes.CanonicalTargets, prepRes.HasCapOutboundSend, prepRes.ReplyPreview, err
 	}
 	if !plainBotGroupRequest && prepErr != nil {
 		return "", i18n.Err("assistant-outbound.prepare_failed")
@@ -891,7 +886,9 @@ func (s *Service) toolMessageSend(ctx context.Context, machine, session string, 
 	if in.ReplyTo != "" && replyPreview == "" && !suppressReplyPreview {
 		replyPreview = s.lookupInboxReplyPreview(in.Channel, in.Target, in.ReplyTo, visCfg)
 	}
-	autoSendEligible := autonomy.MessageSendSenderAllowsAutonomous(identity, protoOpts, defaultSender) && s.autonomousCaller(ctx, machine, session).Allowed()
+	// A failed standing probe must not become autonomous delivery through another option.
+	autoSendEligible := grant == nil && !outboundvoice.IsGroupBotKey(defaultSender) &&
+		autonomy.MessageSendSenderAllowsAutonomous(identity, protoOpts, defaultSender) && s.autonomousCaller(ctx, machine, session).Allowed()
 	if !needsPrivacyReview && autoSendEligible && privacyScreenedText != prepared.WireText {
 		needsPrivacyReview, privacyScreenedText = s.outboundPrivacyNeedsOwner(ctx, prepared.WireText), prepared.WireText
 	}

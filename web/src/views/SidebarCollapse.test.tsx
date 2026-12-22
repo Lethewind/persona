@@ -552,7 +552,7 @@ describe("the main conversation: Persona chats' first row, pinned (the owner, 20
     await flush();
     expect(newChats()).toEqual([]);
     await load();
-    // one entry: the compose icon at the end of the Persona chats title, as on the phone's sidebar, folded or not; not a row
+    // one entry: the "+" icon at the end of the Persona chats title, matching Agents' add button, folded or not; not a row
     expect(newChats()).toHaveLength(1);
     const icon = newChats()[0];
     expect(icon.textContent).toBe("");

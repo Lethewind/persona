@@ -1107,6 +1107,47 @@ nonisolated struct ModelPick: Codable, Hashable, Sendable {
     }
 }
 
+/// A model picked while the Agent worked, waiting for its turn to end (`pending_model`, docs/protocol/protocol.md "Queuing
+/// a model change", #38346): the model, the effort to run it with, and why it was dropped when switching failed
+/// (`error`; a failed pick is only shown). A reference, so `Session` stays lean on Debug stacks (`MainPagesStackTests`).
+nonisolated final class QueuedModel: Codable, Hashable, Sendable {
+    let model: String
+    let effort: String?
+    let error: String?
+
+    init(model: String, effort: String? = nil, error: String? = nil) {
+        self.model = model
+        self.effort = effort.flatMap { $0.isEmpty ? nil : $0 }
+        self.error = error.flatMap { $0.isEmpty ? nil : $0 }
+    }
+
+    enum CodingKeys: String, CodingKey { case model, effort, error }
+
+    convenience init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let model = try c.decode(String.self, forKey: .model)
+        guard !model.isEmpty else { throw DecodingError.dataCorruptedError(forKey: .model, in: c, debugDescription: "empty model") }
+        self.init(model: model, effort: try? c.decodeIfPresent(String.self, forKey: .effort), error: try? c.decodeIfPresent(String.self, forKey: .error))
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(model, forKey: .model)
+        try c.encodeIfPresent(effort, forKey: .effort)
+        try c.encodeIfPresent(error, forKey: .error)
+    }
+
+    static func == (lhs: QueuedModel, rhs: QueuedModel) -> Bool {
+        lhs === rhs || (lhs.model == rhs.model && lhs.effort == rhs.effort && lhs.error == rhs.error)
+    }
+
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(model)
+        hasher.combine(effort)
+        hasher.combine(error)
+    }
+}
+
 /// Four-dimension execution spec (`server/internal/proto/execspec.go`). Empty dimensions are inherited.
 nonisolated struct ExecutionSpec: Codable, Hashable, Sendable {
     var runtime: String? = nil
@@ -1507,6 +1548,10 @@ nonisolated struct SessionCapabilities: Codable, Hashable, Sendable {
     /// Antigravity CLI pane says false although its queue takes Send Now. Nil from an older node, or a value this app
     /// cannot read: the app keeps the web's fallback (`Session.canEditQueue`).
     var queueEdit: Bool?
+    /// A model picked while the session works waits for its turn to end (`model_queue`, #38346; docs/protocol/protocol.md
+    /// "Queuing a model change"): a Claude Code terminal, an Antigravity conversation. Nil from an older node, or a value
+    /// this app cannot read: the model rows stay closed while it works (`SessionModes.modelBusy`).
+    var modelQueue: Bool?
     #if os(iOS)
     var stopCause: String?
     #endif
@@ -1520,6 +1565,7 @@ nonisolated struct SessionCapabilities: Codable, Hashable, Sendable {
         case permissionModes = "permission_modes"
         case queueSendNow = "queue_send_now"
         case queueEdit = "queue_edit"
+        case modelQueue = "model_queue"
         #if os(iOS)
         case stopCause = "stop_cause"
         #endif
@@ -1546,6 +1592,7 @@ nonisolated struct SessionCapabilities: Codable, Hashable, Sendable {
         permissionModes = try? c.decodeIfPresent([String].self, forKey: .permissionModes)
         queueSendNow = try? c.decodeIfPresent(Bool.self, forKey: .queueSendNow)
         queueEdit = try? c.decodeIfPresent(Bool.self, forKey: .queueEdit)
+        modelQueue = try? c.decodeIfPresent(Bool.self, forKey: .modelQueue)
         #if os(iOS)
         stopCause = try c.decodeIfPresent(String.self, forKey: .stopCause)
         #endif
@@ -1855,6 +1902,8 @@ nonisolated struct Session: Codable, Identifiable, Hashable, Sendable {
     var modelPick: ModelPick? = nil
     /// Pending terminal launcher/engine switch scheduled to run on the next owner composer message (`pending_switch`).
     var pendingSwitch: AgentPendingSwitchFields? = nil
+    /// A model picked while it worked, waiting for its turn to end, or a failed one (`pending_model`, #38346).
+    var pendingModel: QueuedModel? = nil
     /// Earlier engine legs for a terminal Agent that switched between Claude Code and Codex (`engine_history`).
     var engineHistory: [AgentEngineLegFields]? = nil
     /// What the model saw in the agent's latest reply, and the model's window (#3289, node: `context_tokens` /
@@ -2473,6 +2522,7 @@ nonisolated struct Session: Codable, Identifiable, Hashable, Sendable {
         case serviceTier = "service_tier", serviceTiers = "service_tiers"
         case modelPick = "model_pick"
         case pendingSwitch = "pending_switch", engineHistory = "engine_history"
+        case pendingModel = "pending_model"
         case canFork = "can_fork"
         case sourceKind = "source_kind", sourceThreadID = "source_thread_id", sourceInstanceID = "source_instance_id",
              parentThreadID = "parent_thread_id", readOnlyReason = "read_only_reason"
@@ -2567,6 +2617,7 @@ nonisolated struct Session: Codable, Identifiable, Hashable, Sendable {
         // The conversation's own pick (#5033): an odd one never drops the session, which then follows its default.
         modelPick = (try? c.decodeIfPresent(ModelPick.self, forKey: .modelPick)).flatMap { $0 }
         pendingSwitch = (try? c.decodeIfPresent(AgentPendingSwitchFields.self, forKey: .pendingSwitch)).flatMap { $0 }
+        pendingModel = (try? c.decodeIfPresent(QueuedModel.self, forKey: .pendingModel)).flatMap { $0 } // an odd one never drops the session
         engineHistory = (try? c.decodeIfPresent([AgentEngineLegFields].self, forKey: .engineHistory)).flatMap { $0.isEmpty ? nil : $0 }
         contextTokens = try? c.decodeIfPresent(Int.self, forKey: .contextTokens) // an odd one never drops the session
         contextWindow = try? c.decodeIfPresent(Int.self, forKey: .contextWindow)
@@ -3479,6 +3530,7 @@ nonisolated extension Session {
         row.compaction = old.compaction
         row.asks = old.asks
         if row.pendingSwitch == nil { row.pendingSwitch = old.pendingSwitch }
+        if row.pendingModel == nil { row.pendingModel = old.pendingModel }
         if row.engineHistory == nil { row.engineHistory = old.engineHistory }
         return row
     }
@@ -5426,11 +5478,12 @@ nonisolated struct MailAccount: Codable, Identifiable, Hashable, Sendable {
     var smtpSecurity: String?
     var status: String?
     var error: String?
+    var webURL: String? = nil
 
     enum CodingKeys: String, CodingKey {
         case id, name, email, provider, auth, username, status, error
         case imapHost = "imap_host", imapPort = "imap_port", smtpHost = "smtp_host", smtpPort = "smtp_port",
-             smtpSecurity = "smtp_security"
+             smtpSecurity = "smtp_security", webURL = "web_url"
     }
 }
 
@@ -5473,6 +5526,7 @@ nonisolated struct MailSummary: Codable, Identifiable, Hashable, Sendable {
 }
 
 nonisolated struct MailAttachment: Codable, Hashable, Sendable {
+    var id: String? = nil
     var filename: String?
     var mime: String?
     var size: Int?
@@ -5495,10 +5549,11 @@ nonisolated struct MailMessage: Codable, Hashable, Sendable {
     var references: [String]?
     var seen: Bool?
     var flagged: Bool?
+    var openURL: String? = nil
 
     enum CodingKeys: String, CodingKey {
         case mailbox, uid, subject, from, to, cc, date, text, html, attachments, references, seen, flagged
-        case accountID = "account_id", messageID = "message_id", inReplyTo = "in_reply_to"
+        case accountID = "account_id", messageID = "message_id", inReplyTo = "in_reply_to", openURL = "open_url"
     }
 }
 

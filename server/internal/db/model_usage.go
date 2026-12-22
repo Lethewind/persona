@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"encoding/json"
 	"sort"
 	"time"
 )
@@ -13,6 +14,7 @@ const ModelUsageKeep = 60
 
 // ModelCall is one finished model call of a purpose and what it spent.
 type ModelCall struct {
+	Judge                           JudgeSample
 	Purpose, Route, Provider, Model string
 	Failed                          bool
 	InputTokens                     int64
@@ -39,6 +41,7 @@ func utcDay(t time.Time) time.Time {
 // ModelUsageDelta is a batch of finished calls for one UTC day and usage key.
 type ModelUsageDelta struct {
 	At                              time.Time
+	Judge                           JudgeSample
 	Purpose, Route, Provider, Model string
 	Calls, Failures                 int64
 	InputTokens                     int64
@@ -55,7 +58,7 @@ func (d *DB) AddModelCall(ctx context.Context, at time.Time, c ModelCall) error 
 		failed = 1
 	}
 	return d.AddModelUsage(ctx, []ModelUsageDelta{{
-		At: at, Purpose: c.Purpose, Route: c.Route, Provider: c.Provider, Model: c.Model,
+		At: at, Judge: c.Judge, Purpose: c.Purpose, Route: c.Route, Provider: c.Provider, Model: c.Model,
 		Calls: 1, Failures: failed, InputTokens: c.InputTokens, OutputTokens: c.OutputTokens,
 		CacheReadInputTokens: c.CacheReadInputTokens, CacheCreationInputTokens: c.CacheCreationInputTokens,
 	}})
@@ -72,10 +75,15 @@ func (d *DB) AddModelUsage(ctx context.Context, rows []ModelUsageDelta) error {
 	}
 	merged := make(map[key]ModelUsageDelta, len(rows))
 	var newest time.Time
+	var samples []judgeRow
 	for _, r := range rows {
 		if r.Calls == 0 && r.Failures == 0 && r.InputTokens == 0 && r.OutputTokens == 0 &&
 			r.CacheReadInputTokens == 0 && r.CacheCreationInputTokens == 0 {
 			continue
+		}
+		if r.Purpose == "inbox.judge" && r.Calls > 0 {
+			r.Judge.Stage, r.Judge.State = "call", "counted"
+			samples = append(samples, r.Judge.row(r.At, r.Calls, r.Failures))
 		}
 		r.At = utcDay(r.At)
 		k := key{day: r.At, purpose: r.Purpose, route: r.Route, provider: r.Provider, model: r.Model}
@@ -124,7 +132,19 @@ func (d *DB) AddModelUsage(ctx context.Context, rows []ModelUsageDelta) error {
 		calls[i], failures[i] = r.Calls, r.Failures
 		input[i], output[i], cacheRead[i], cacheCreate[i] = r.InputTokens, r.OutputTokens, r.CacheReadInputTokens, r.CacheCreationInputTokens
 	}
-	return d.execNonReplayableWrite(ctx, `WITH gone AS (DELETE FROM model_usage WHERE day < $1)
+	args := []any{newest.AddDate(0, 0, -ModelUsageKeep), days, purposes, routes, providers, models, calls, failures,
+		input, output, cacheRead, cacheCreate}
+	prefix := `WITH gone AS (DELETE FROM model_usage WHERE day < $1)`
+	if len(samples) > 0 {
+		// The hourly breakdown and daily counts must either both commit or both fail.
+		encoded, err := json.Marshal(samples)
+		if err != nil {
+			return err
+		}
+		args = append(args, encoded)
+		prefix += `, samples AS (SELECT * FROM jsonb_to_recordset($13::jsonb)` + judgeColumns + judgeUpsert
+	}
+	return d.execNonReplayableWrite(ctx, prefix+`
 		INSERT INTO model_usage (day, purpose, route, provider, model, calls, failures, input_tokens, output_tokens,
 			cache_read_input_tokens, cache_creation_input_tokens)
 		SELECT v.day, v.purpose, v.route, v.provider, v.model, v.calls, v.failures, v.input_tokens, v.output_tokens,
@@ -140,9 +160,7 @@ func (d *DB) AddModelUsage(ctx context.Context, rows []ModelUsageDelta) error {
 			input_tokens = model_usage.input_tokens + EXCLUDED.input_tokens,
 			output_tokens = model_usage.output_tokens + EXCLUDED.output_tokens,
 			cache_read_input_tokens = model_usage.cache_read_input_tokens + EXCLUDED.cache_read_input_tokens,
-			cache_creation_input_tokens = model_usage.cache_creation_input_tokens + EXCLUDED.cache_creation_input_tokens`,
-		newest.AddDate(0, 0, -ModelUsageKeep), days, purposes, routes, providers, models, calls, failures,
-		input, output, cacheRead, cacheCreate)
+			cache_creation_input_tokens = model_usage.cache_creation_input_tokens + EXCLUDED.cache_creation_input_tokens`, args...)
 }
 
 // ModelUsageByPurpose adds up each purpose's calls over the last days UTC days up to now's (today included).

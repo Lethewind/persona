@@ -83,16 +83,19 @@ func GuestSafeToolName(name string) string {
 	return out
 }
 
-// guestPath matches an absolute path under a home or temp root, up to the next whitespace or closing bracket or quote.
-var guestPath = lazyre.New(`(?:~[/\\]|(?:[A-Za-z]:)?(?:\\|/)+(?:Users|home|root|private|var[/\\]+folders|tmp|opt|etc|Volumes)[/\\])[^\s"'\])>]*`)
+// i18n-ignore: the full-width brackets and punctuation of CJK prose that end a path or URL; matched in messages, never shown.
+const guestCJKDelim = `（）【】，。；：、！？「」『』《》`
+
+// guestPath matches an absolute path under a home or temp root case-insensitively, up to the next whitespace,
+// closing bracket, quote, backtick, or CJK punctuation.
+var guestPath = lazyre.New(`(?i)(?:~[/\\]|(?:[A-Za-z]:)?(?:\\|/)+(?:Users|home|root|private|var[/\\]+folders|tmp|opt|etc|Volumes)[/\\])[^\s"'\])>` + "`" + guestCJKDelim + `]*`)
 
 // guestAt matches a Lark mention tag, opening or closing.
 var guestAt = lazyre.New(`(?i)<\s*/?\s*at\b[^>]*>`)
 
 // guestURL matches a URL with a scheme (including bracketed IPv6 hosts) and stops at prose delimiters.
 // Its host is checked afterwards: only the owner's own are replaced.
-// i18n-ignore: the full-width brackets and punctuation of CJK prose that end a URL; matched in messages, never shown.
-var guestURL = lazyre.New(`[A-Za-z][A-Za-z0-9+.-]*://(?:(?:[^\s"'<>()\[\]` + "`" + `/?#]*@)?\[[^\]\s"'<>]+\])?[^\s"'\[\])><` + "`" + `（）【】，。；：、！？「」『』《》]*`)
+var guestURL = lazyre.New(`[A-Za-z][A-Za-z0-9+.-]*://(?:(?:[^\s"'<>()\[\]` + "`" + `/?#]*@)?\[[^\]\s"'<>]+\])?[^\s"'\[\])><` + "`" + guestCJKDelim + `]*`)
 
 // guestURLPrivate says whether the URL is one a guest must not see: the owner's hub, a machine on the local network,
 // or the app's own deep link.

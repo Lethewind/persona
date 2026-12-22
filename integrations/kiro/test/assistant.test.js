@@ -316,6 +316,10 @@ test('any tool input carrying a command meets the gates, whatever its kind', asy
   assert.equal(f.node.asked.length, 0, 'an inspected, ungated command still runs on its own')
   await sendAndReply(f, sessionID, { text: 'permission mixed printf hi', mode: 'bypassPermissions' }, 'once')
   assert.equal(f.node.asked.length, 1, 'two different commands in one input go to the phone, whatever the kind')
+  await sendAndReply(f, sessionID, { text: 'permission argv mail-gate send', mode: 'bypassPermissions' }, 'once')
+  assert.equal(f.node.asked.length, 2, 'a non-string argv command field cannot bypass the shell gate')
+  await sendAndReply(f, sessionID, { text: 'permission mixed-argv printf hi', mode: 'bypassPermissions' }, 'once')
+  assert.equal(f.node.asked.length, 3, 'a string command paired with a non-string cmd payload goes to the phone')
 })
 
 test('a memory write that also carries a patch body is asked on the phone', async (t) => {

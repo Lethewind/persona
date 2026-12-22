@@ -114,3 +114,27 @@ test('entryItems, imageOf and lastText tolerate invalid timestamps and non-array
   }), 4)
   assert.equal(mixed[0].text, 'valid line')
 })
+
+test('branchKey distinguishes secondary root branches and empty root selection from the original root branch', () => {
+  const firstBranch = [
+    msg('u1', null, { role: 'user', content: 'first root' }),
+    msg('a1', 'u1', { role: 'assistant', content: [{ type: 'text', text: 'first reply' }] }),
+  ]
+  const withSecondRoot = [
+    ...firstBranch,
+    msg('u2', null, { role: 'user', content: 'second root' }),
+  ]
+  assert.equal(branchKey(withSecondRoot, firstBranch), 'root')
+  assert.equal(branchKey(withSecondRoot, [withSecondRoot[2]]), 'u2', 'a new root branch after earlier entries must not collide with root')
+
+  // Appending to the secondary root branch keeps its key stable.
+  const grown = [
+    ...withSecondRoot,
+    msg('a2', 'u2', { role: 'assistant', content: [{ type: 'text', text: 'second reply' }] }),
+  ]
+  assert.equal(branchKey(grown, [grown[2], grown[3]]), 'u2')
+
+  // Jumping to an empty root on a non-empty file must not collide with the original root branch.
+  assert.notEqual(branchKey(firstBranch, []), branchKey(firstBranch, firstBranch))
+  assert.equal(branchKey([], []), 'root')
+})

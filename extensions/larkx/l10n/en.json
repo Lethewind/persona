@@ -1,0 +1,59 @@
+{
+  "configuration": {
+    "guest_dm_owner_note": {
+      "title": "Owner instructions for the guest assistant",
+      "description": "Up to 2000 characters, optional. A global default boundary for every private-DM guest; it grants no data or permission by itself. A per-visitor rule, when present, takes precedence."
+    },
+    "guest_dm_readonly_tools": {
+      "title": "Enable the standard read-only tool tier",
+      "description": "When on, allowed visitors can query the live knowledge base (kb_list/kb_get/kb_search), tasks and to-dos (task_list/task_get/todo_list/todo_get), and the owner's Agents (agents_list/agent_read). Every tool is read-only; write, execute, outbound, mail, settings and secret tools are never exposed. Project scope and answer boundaries stay enforced by the prompt and visitor rules."
+    },
+    "guest_dm_full_session": {
+      "title": "Use a full Persona conversation for DM guests",
+      "description": "Off by default (uses an isolated guest session). When on, allowed private-DM visitors open or reuse an ordinary Persona conversation with access to the knowledge base, tasks and cross-conversation collaboration. Replies still exit only through larkx_guest_reply and the configured review policy (recommended with model_and_rules and all_confirm first). Turning this off returns the next request to an isolated guest session."
+    },
+    "guest_dm_visitor_rules": {
+      "title": "Per-visitor rules",
+      "description": "Up to 32 entries, each matching one exact sender ID (and optionally one direct-chat ID). Rules is that visitor's answer boundary, up to 2000 characters; it overrides the global owner note. Visitors without an entry keep using the global note. An empty chat ID applies the rules to all direct chats of that sender.",
+      "properties": {
+        "sender_id": {
+          "title": "Visitor sender ID"
+        },
+        "chat_id": {
+          "title": "Direct chat ID (optional)"
+        },
+        "rules": {
+          "title": "Rules text for this visitor"
+        }
+      }
+    },
+    "guest_dm_review_prompt": {
+      "title": "Extra review prompt for guest replies",
+      "description": "Up to 4000 characters, optional. Used only when guest mode is Auto and the reply review is Model + rules; rules-only, all-confirm and shadow modes never call the model, so this text has no effect there. It adds guidance about business boundaries that may be answered directly; empty keeps the built-in prompt. Credential and privacy regex rules run before the model and hold a draft on a hit, so they cannot be changed by this text; the prompt only shapes the model's judgment, and ambiguous boundaries are still routed to the owner."
+    },
+    "guest_dm_prompt": {
+      "title": "Guest reply safety protocol",
+      "description": "Up to 4000 characters, optional. The generation-model protocol for guest replies, folded into the leading Context block of the message while the visitor's actual question stays in the bubble body. Empty keeps the compressed built-in protocol: the full rules on a new conversation and a short core reminder on later turns of the same visitor. Custom text replaces only the protocol body; the fixed Request ID and the mandatory larkx_guest_reply routing floor are always appended and cannot be removed, so a misconfiguration cannot break reply delivery."
+    },
+    "guest_dm_hold_notice": {
+      "title": "Visitor notice while a reply is held",
+      "description": "Up to 500 characters, optional. Sent once to the visitor whenever a draft is routed to owner confirmation: in Auto mode only when rules or the model hold it, while All-confirm sends it for every request (the built-in wording is neutral there). Empty uses the built-in notice in the visitor's language. At most one notice per request; owner approval or dropping the draft is unaffected."
+    },
+    "inbox_exclude_chats": {
+      "title": "Excluded chats (skip Inbox and KB)",
+      "description": "Up to 100 chat IDs from larkx_chats. Listed direct chats or groups are excluded from the Inbox, live snapshot, knowledge-base archive, history import and automatic reactions."
+    },
+    "inbox_exclude_direct_chats": {
+      "title": "Exclude all direct chats from Inbox and KB",
+      "description": "Off by default. When on, all one-to-one direct chats are skipped by the Inbox, live snapshot, knowledge-base archive and history import (/agent and allowlisted guest DMs still work)."
+    },
+    "auto_react_enabled": {
+      "title": "Auto-react on incoming DMs and @mentions",
+      "description": "Off by default. When on, fresh live incoming direct messages or group @mentions receive one reaction using the configured emoji key (history backfill and excluded chats never react; at most once per message)."
+    },
+    "auto_react_emoji": {
+      "title": "Auto-reaction emoji key",
+      "description": "Feishu reaction key used when auto-react is enabled (default OK, e.g. OK, THUMBSUP, OnIt, DONE). Invalid keys fall back to OK."
+    }
+  }
+}

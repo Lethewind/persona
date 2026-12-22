@@ -433,11 +433,25 @@ func (s *Service) healthStrengthUI(w http.ResponseWriter, r *http.Request, req w
 		}
 		// A submit can overtake a debounced control action. Reconcile every submitted
 		// value before saving or changing the working copy's row indexes.
-		if applyStrengthWorkValues(p.Work, req.Values) != nil || checkDraftSets(p.Work, es) != nil {
+		prevExercises := make([]string, len(p.Work))
+		for i := range p.Work {
+			prevExercises[i] = strings.ToLower(p.Work[i].Exercise)
+		}
+		if applyStrengthWorkValues(p.Work, req.Values) != nil || checkDraftSetValues(p.Work) != nil {
 			bad()
 			return
 		}
+		for i := range p.Work {
+			if strings.ToLower(p.Work[i].Exercise) != prevExercises[i] && checkDraftSetExercise(p.Work[i].Exercise, es) != nil {
+				bad()
+				return
+			}
+		}
 		if action == "save" {
+			if checkDraftSets(p.Work, es) != nil {
+				bad()
+				return
+			}
 			_, err = s.editStrengthDraft(ctx, p.Draft, p.Rev, p.Work)
 			if errors.Is(err, assistantwire.ErrHealthStrengthDraftStale) || errors.Is(err, assistantwire.ErrHealthStrengthDraftSettled) {
 				p.Work = nil
@@ -455,6 +469,10 @@ func (s *Service) healthStrengthUI(w http.ResponseWriter, r *http.Request, req w
 				return
 			}
 			last := p.Work[len(p.Work)-1]
+			if checkDraftSetExercise(last.Exercise, es) != nil {
+				bad()
+				return
+			}
 			if last.Weight != nil {
 				v := *last.Weight
 				last.Weight = &v

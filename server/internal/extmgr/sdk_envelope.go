@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/telemetry"
 )
 
@@ -32,7 +33,8 @@ var errEnvelopeTooBig = errors.New("body: one Sentry envelope, at most 6 MiB as 
 // postSDKEnvelope is POST /api/v1/telemetry/envelope: one Sentry envelope as its body, plain or with
 // Content-Encoding gzip, at most telemetry.EnvelopeSentMost bytes as sent and telemetry.EnvelopeMost decompressed. 200 {"enabled": true} when it was
 // forwarded or had nothing to forward; 200 {"enabled": false} while no backend is configured; 400 for a body that is
-// not an envelope; 413 for one too big; 415 for another encoding; 422 when the backend refused it for good (any 4xx
+// not an envelope; 413 for one too big; 408 for a body that did not arrive whole (499 when the app left); 415 for
+// another encoding; 422 when the backend refused it for good (any 4xx
 // but 429: sending it again would not help); 429, with Retry-After and X-Sentry-Rate-Limits, when the device sent too
 // much this minute or the backend says so; 502 only when it was not forwarded because the backend could not be
 // reached or failed (5xx), so an SDK that keeps such an envelope to try again is right to.
@@ -57,7 +59,7 @@ func (h *Manager) postSDKEnvelope(w http.ResponseWriter, r *http.Request) {
 	}
 	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, telemetry.EnvelopeSentMost))
 	if err != nil {
-		writeErr(w, http.StatusRequestEntityTooLarge, errEnvelopeTooBig)
+		writeEnvelopeReadErr(w, r, err)
 		return
 	}
 	if wait := h.sdkEnvelopes.take(who.Hub+"/"+who.ID, len(raw), time.Now()); wait > 0 {
@@ -92,6 +94,22 @@ func (h *Manager) postSDKEnvelope(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusUnprocessableEntity, errors.New("the Sentry-compatible backend refused the envelope"))
 	default:
 		writeJSON(w, map[string]bool{"enabled": true})
+	}
+}
+
+// writeEnvelopeReadErr answers a body that could not be read in full (#38076): 413 only when it was over
+// telemetry.EnvelopeSentMost; apierr.StatusClientClosedRequest (499) when the app left, which nobody reads but the
+// traffic log tells apart; else 408, a body cut short that the app may send again (an app reads 413 as "too big, drop
+// it").
+func writeEnvelopeReadErr(w http.ResponseWriter, r *http.Request, err error) {
+	var tooBig *http.MaxBytesError
+	switch {
+	case errors.As(err, &tooBig):
+		writeErr(w, http.StatusRequestEntityTooLarge, errEnvelopeTooBig)
+	case r.Context().Err() != nil:
+		writeErr(w, apierr.StatusClientClosedRequest, errors.New("body: the app left before sending it all"))
+	default:
+		writeErr(w, http.StatusRequestTimeout, errors.New("body: the envelope did not arrive whole; send it again"))
 	}
 }
 

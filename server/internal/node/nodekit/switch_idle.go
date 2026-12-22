@@ -8,7 +8,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/dialogwire"
+	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/nodeproto"
+	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
@@ -102,4 +105,18 @@ func (a *SwitchAdmission) Check(ctx context.Context, params json.RawMessage, uid
 		return map[string]bool{"held": ok}, nil
 	}
 	return map[string]string{"proof": a.inspect(ctx, verify)}, nil
+}
+
+// TerminalBlocksSwitch checks the host observation before the display merge.
+// A new pane can already be working while it waits for a session binding.
+func TerminalBlocksSwitch(a host.Agent) bool {
+	quiet := func(status string) bool {
+		return status == proto.StatusIdle || status == proto.StatusDone || status == proto.StatusOffline
+	}
+	if a.Agent == "" || a.PaneID == "" || a.RestoreFailed || a.Attention != "" || !quiet(a.AgentStatus) ||
+		(a.TurnStatus != "" && !quiet(a.TurnStatus)) {
+		return true
+	}
+	p := a.OSC7501
+	return p != nil && p.State != dialogwire.OSC7501Idle && p.State != dialogwire.OSC7501Done
 }

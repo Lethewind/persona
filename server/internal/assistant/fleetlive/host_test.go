@@ -2,13 +2,16 @@ package fleetlive
 
 import (
 	"context"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
 	"github.com/nwverse/persona/server/internal/assistant/ports"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/domainkit/opt"
+	"github.com/nwverse/persona/server/internal/link"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -161,4 +164,93 @@ func TestRoundReadsOneOwnershipView(t *testing.T) {
 			t.Fatalf("round %d: cards %v told %v, want %q", i, cards, told, want)
 		}
 	}
+}
+
+type stubHub struct {
+	ports.Hub
+	tells   atomic.Int32
+	onFirst func()
+}
+
+func (h *stubHub) Tell(event string, _ any) error {
+	if event == assistantwire.EventFleetLive {
+		if h.tells.Add(1) == 1 && h.onFirst != nil {
+			h.onFirst()
+		}
+	}
+	return nil
+}
+
+type stubDevices struct {
+	ports.Devices
+}
+
+func (stubDevices) Usage() assistantwire.UsageSummary { return assistantwire.UsageSummary{} }
+func (stubDevices) SetAttention(link.Attention)       {}
+
+type liveTestHost struct {
+	*fakeHost
+	hub  ports.Hub
+	devs ports.Devices
+}
+
+func (*liveTestHost) FleetOn() bool              { return true }
+func (h *liveTestHost) Hub() ports.Hub           { return h.hub }
+func (h *liveTestHost) Computers() ports.Devices { return h.devs }
+
+// A forced LiveChanged(true) arriving while Hub().Tell is in flight must not be erased when
+// that Tell returns, so the reconnected hub still receives the next identical EventFleetLive.
+func TestTellLiveForceDuringInFlightTellResendsToReconnectedHub(t *testing.T) {
+	hub := &stubHub{}
+	h := &liveTestHost{
+		fakeHost: &fakeHost{FakeBase: platformtest.NewBase(t)},
+		hub:      hub,
+		devs:     stubDevices{},
+	}
+	c := New(h)
+	hub.onFirst = func() { c.LiveChanged(true) }
+
+	st := assistantwire.FleetState{Phase: assistantwire.FleetPhaseWorking, Working: 1}
+	c.tellLive(st)
+	c.tellLive(st)
+	if got := hub.tells.Load(); got != 2 {
+		t.Fatalf("EventFleetLive tells = %d, want 2 after concurrent LiveChanged(true)", got)
+	}
+}
+
+// Canceling Loop's context during the 100 ms signal debounce must stop immediately without
+// waiting out the sleep or running an extra fleet round after shutdown.
+func TestLoopStopsPromptlyWhenCanceledDuringSignalDebounce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		hub := &stubHub{}
+		h := &liveTestHost{
+			fakeHost: &fakeHost{
+				FakeBase: platformtest.NewBase(t),
+				sessions: []proto.Session{{MachineID: "mac", SessionID: "s-1", State: proto.StateWorking}},
+			},
+			hub:  hub,
+			devs: stubDevices{},
+		}
+		c := New(h)
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			c.Loop(ctx)
+		}()
+		synctest.Wait()
+
+		c.LiveChanged(false)
+		<-time.After(50 * time.Millisecond)
+		canceledAt := time.Now()
+		cancel()
+		<-done
+
+		if waited := time.Since(canceledAt); waited != 0 {
+			t.Fatalf("Loop waited %v past cancellation", waited)
+		}
+		if got := hub.tells.Load(); got != 0 {
+			t.Fatalf("Loop sent %d EventFleetLive messages after cancellation, want 0", got)
+		}
+	})
 }

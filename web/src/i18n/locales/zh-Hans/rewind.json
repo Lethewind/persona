@@ -21,6 +21,8 @@
   "checkpoint_snapshot": "已保存安全快照：{ref}",
   "checkpoint_not_found": "这一回合没有可用的检查点，什么都没有改动。",
   "checkpoint_restore_failed": "对话已回退，但文件没能恢复。回退之后磁盘上的文件没有变化。",
+  "checkpoints_unreadable": "读不到检查点",
+  "checkpoints_unreadable_failed": "读不到这个对话的检查点，什么都没有改动。",
   "fork_from_checkpoint": "从检查点分叉",
   "fork_hub_unsupported": "当前 Persona 服务器暂不支持从检查点分叉，请先更新 Persona 服务器。",
   "fork_needs_full_device": "分叉操作需要在具备完整权限的设备上执行。",

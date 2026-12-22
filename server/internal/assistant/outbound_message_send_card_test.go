@@ -865,7 +865,7 @@ func TestMessageSendClarifyFlows(t *testing.T) {
 		if !ok || !card.CanClarify {
 			t.Fatalf("missing clarifiable card: %+v", card)
 		}
-		// Let approvalInitialWait elapse so detachPreparedGen releases the turn.
+		// Let approvalInitialWait elapse so clarifyFlow.DetachPreparedGen releases the turn.
 		select {
 		case res := <-done:
 			if res.err != nil || !strings.HasPrefix(res.out, approvalops.WaitingText+" ") || !strings.Contains(res.out, card.ID) {

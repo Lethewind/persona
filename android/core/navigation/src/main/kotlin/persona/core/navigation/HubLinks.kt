@@ -133,16 +133,17 @@ object HubLinks {
             .filter { (_, base) -> path == base.path || path.startsWith("${base.path}/") }
             .maxByOrNull { (_, base) -> base.path.length } ?: return rejected(Reason.External)
         val (hub, base) = match
-        val parts = segments(path.removePrefix(base.path)) ?: return rejected(Reason.NotAPage)
+        val routePath = path.removePrefix(base.path)
+        val parts = segments(routePath) ?: return rejected(Reason.NotAPage)
         val query = query(link.rawQuery) ?: return rejected(Reason.NotAPage)
-        val page = route(parts, query) ?: return rejected(Reason.NotAPage)
+        val page = route(parts, query, routePath) ?: return rejected(Reason.NotAPage)
         return Result.Page(page, hub.id)
     }
 
     /** The three forms behind `persona://open`: a path, the desktop's route=, and the Live Activity's typed ids. */
     private fun openPage(link: URI, parts: List<String>, query: Query): HubPage? {
         if (link.rawPath.orEmpty().startsWith("//") || parts.any { it == "." || it == ".." }) return null
-        if (parts.isNotEmpty()) return route(parts, query)
+        if (parts.isNotEmpty()) return route(parts, query, link.rawPath)
         if (!link.rawPath.isNullOrEmpty()) return null
         query.value("route")?.let { return routePage(it) }
         val machine = query.value("machine")
@@ -165,10 +166,10 @@ object HubLinks {
         val parts = segments(link.rawPath) ?: return null
         if (parts.any { it == "." || it == ".." || it.unsafeSegment() }) return null
         val query = query(link.rawQuery) ?: return null
-        return route(parts, query)
+        return route(parts, query, link.rawPath)
     }
 
-    private fun route(p: List<String>, query: Query): HubPage? {
+    private fun route(p: List<String>, query: Query, rawPath: String?): HubPage? {
         if (p.any { it.isBlank() }) return null
         return when (ProtocolCompatibility.canonicalAssistantPath(p.firstOrNull())) {
             null -> HubPage.Conversation(null)
@@ -211,6 +212,7 @@ object HubLinks {
                     ?: if (query.value("view") == "calendar") HubPage.Screen(PersonalTodosRoute) else HubPage.Screen(TodosRoute)
                 else -> null
             }
+            "report" -> taskReport(p, query, rawPath)
             "personal-todos" -> personalTodos(p, query)
             "tasks" -> when {
                 p.size == 2 -> query.value("manager")?.let { HubPage.Screen(CoreTaskDetailRoute(it, p[1])) }
@@ -283,6 +285,20 @@ object HubLinks {
 
     private fun extension(extension: String, ui: String, query: Query) =
         HubPage.Screen(ExtensionUiRoute(extension, ui, "", state = query.value("state")))
+
+    /** Exact `/report/<todo>/<report>` segments; unlike a knowledge id, neither id may contain an escaped slash. */
+    private fun taskReport(p: List<String>, query: Query, rawPath: String?): HubPage? {
+        val raw = rawPath?.split('/') ?: return null
+        if (p.size != 3 || raw.size != 4 || raw[0].isNotEmpty() || raw[1] != "report" ||
+            raw[2].isEmpty() || raw[3].isEmpty() || !p[1].safeReportId() || !p[2].safeReportId()) return null
+        val managerValue = query.value("manager")
+        if (managerValue?.any { it.isISOControl() } == true) return null
+        val manager = managerValue?.trim()?.takeIf { it.isNotEmpty() }
+        return HubPage.Screen(TaskReportRoute(p[1], p[2], manager))
+    }
+
+    private fun String.safeReportId(): Boolean = isNotEmpty() && this == trim() && this != "." && this != ".." &&
+        none { it == '/' || it == '\\' || it.isISOControl() }
 
     /**
      * Parses tokenless `/file?...` links copied from web conversations (`web/src/views/FileOpenPage.tsx`),

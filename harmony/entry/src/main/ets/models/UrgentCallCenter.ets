@@ -120,6 +120,12 @@ export class UrgentCallCenter {
   private dictation: NativeDictation | undefined = undefined;
   private lastReportHttpStatus: number = 0;
   private speechSequence: number = 0;
+  private callEpoch: number = 0;
+  private ringRequestSeq: number = 0;
+  private pendingRingCallId: string = '';
+  private answeringEpoch: number = -1;
+  private endingEpoch: number = -1;
+  private liveCallsSeq: number = 0;
   private onOpenReviewCall: ((reviewId: string, callId: string) => void) | undefined = undefined;
   private onRemoteEndVoiceCall: ((callIds: string[]) => void) | undefined = undefined;
   private onStartOutboundRealtime: ((mid: string, sid: string, outbound: OutboundVoiceStartRequest, onEnded: (sec: number, transcript: string) => void) => void) | undefined = undefined;
@@ -220,16 +226,24 @@ export class UrgentCallCenter {
     if (!ev) return;
     this.ownerModel = model;
     if (ev.state === 'ringing') {
-      if (this.activeCall && this.activeCall.id === ev.id && this.phase !== 'idle' && this.phase !== 'ended') {
+      if ((this.activeCall && this.activeCall.id === ev.id && this.phase !== 'idle' && this.phase !== 'ended') ||
+        this.pendingRingCallId === ev.id) {
         return;
       }
       await this.ringIncoming(model, ev.id);
       return;
     }
+    if (this.pendingRingCallId === ev.id) {
+      this.ringRequestSeq++;
+      this.pendingRingCallId = '';
+    }
     if (this.activeCall && this.activeCall.id === ev.id && this.phase === 'ringing') {
+      const epoch = this.callEpoch;
       this.clearTimers();
       await nativeVoipCall.reportCallStateChange(ev.id, 'disconnected');
-      this.resetCallState();
+      if (epoch === this.callEpoch) {
+        this.resetCallState();
+      }
     }
   }
 
@@ -251,8 +265,12 @@ export class UrgentCallCenter {
   async refreshLiveCalls(model?: ClientModel): Promise<void> {
     const owner = model || this.ownerModel;
     if (!owner || (!owner.connected && !owner.demo)) return;
+    const seq = ++this.liveCallsSeq;
+    const generation = owner.connectionGeneration();
+    const scope = owner.scope();
     try {
       const raw = await owner.repo().call('/api/v1/assistant/live-calls', 'GET');
+      if (seq !== this.liveCallsSeq || (this.ownerModel && owner !== this.ownerModel) || !owner.owns(generation, scope)) return;
       this.liveCalls = parseLiveCallsList(raw);
     } catch (_) {}
   }
@@ -310,16 +328,26 @@ export class UrgentCallCenter {
   async ringIncoming(model: ClientModel, callId: string, prefetched?: UrgentCallInfo): Promise<boolean> {
     this.ownerModel = model;
     this.error = '';
+    const ringSeq = ++this.ringRequestSeq;
+    this.pendingRingCallId = callId;
     let info = prefetched;
     if (!info) {
       try {
         info = await this.fetchUrgentCall(model, callId);
       } catch (_) {
+        if (this.pendingRingCallId === callId && ringSeq === this.ringRequestSeq) {
+          this.pendingRingCallId = '';
+        }
         return false;
       }
     }
+    if (ringSeq !== this.ringRequestSeq) return false;
+    this.pendingRingCallId = '';
     if (!info) return false;
 
+    const epoch = ++this.callEpoch;
+    this.answeringEpoch = -1;
+    this.endingEpoch = -1;
     this.clearTimers();
     this.stopDictation();
     this.activeCall = info;
@@ -337,6 +365,9 @@ export class UrgentCallCenter {
       ? (info.title || tr('weekly_review_call_title'))
       : (info.title ? tr('urgent_call_ring_prefix').replace('{title}', info.title) : tr('urgent_call_default_caller'));
     const nativeResult = await nativeVoipCall.reportIncomingCall(this.abilityContext, info.id, callerTitle);
+    if (epoch !== this.callEpoch || this.endingEpoch === epoch || !this.activeCall || this.activeCall.id !== info.id || this.phase !== 'ringing') {
+      return false;
+    }
     this.systemCallUiActive = nativeResult.systemCallUiShown;
     try { UrgentCallCenter.onUrgentCallLifecycle?.(true, callerTitle); } catch (_) {}
     // Always show the in-app overlay so emulator / non-CallUI devices and active app sessions can answer immediately.
@@ -344,8 +375,8 @@ export class UrgentCallCenter {
 
     const ringingId = info.id;
     this.ringTimer = setTimeout(() => {
-      if (this.activeCall && this.activeCall.id === ringingId && this.phase === 'ringing') {
-        void this.handleMissedTimeout(ringingId);
+      if (epoch === this.callEpoch && this.activeCall && this.activeCall.id === ringingId && this.phase === 'ringing') {
+        void this.handleMissedTimeout(ringingId, epoch);
       }
     }, URGENT_CALL_RING_TIMEOUT_MS);
     return true;
@@ -363,20 +394,26 @@ export class UrgentCallCenter {
     this.machine.attachCard(extractCardInput(found));
   }
 
-  private async handleMissedTimeout(callId: string): Promise<void> {
+  private async handleMissedTimeout(callId: string, expectedEpoch: number): Promise<void> {
+    if (expectedEpoch !== this.callEpoch || this.endingEpoch === expectedEpoch) return;
+    this.endingEpoch = expectedEpoch;
     const model = this.ownerModel;
     this.clearTimers();
     await nativeVoipCall.reportCallStateChange(callId, 'disconnected');
     if (model) {
       await this.reportCallState(model, callId, 'missed');
     }
-    this.resetCallState();
+    if (expectedEpoch === this.callEpoch) {
+      this.resetCallState();
+    }
   }
 
   async answerCall(): Promise<void> {
     const info = this.activeCall;
     const model = this.ownerModel;
-    if (!info || !model || this.phase === 'ended') return;
+    const epoch = this.callEpoch;
+    if (!info || !model || this.phase === 'ended' || this.answeringEpoch === epoch || this.endingEpoch === epoch) return;
+    this.answeringEpoch = epoch;
     if (this.ringTimer !== -1) { clearTimeout(this.ringTimer); this.ringTimer = -1; }
 
     this.machine.answer(Date.now());
@@ -385,23 +422,31 @@ export class UrgentCallCenter {
     this.minimized = false;
 
     await nativeVoipCall.reportCallStateChange(info.id, 'active');
+    if (epoch !== this.callEpoch || this.endingEpoch === epoch || !this.activeCall || this.activeCall.id !== info.id || !this.hasActiveCall()) {
+      return;
+    }
     const reported = await this.reportCallState(model, info.id, 'answered');
+    if (epoch !== this.callEpoch || this.endingEpoch === epoch || !this.activeCall || this.activeCall.id !== info.id || !this.hasActiveCall()) {
+      return;
+    }
     if (!reported && this.lastReportHttpStatus === 409) {
       await nativeVoipCall.reportCallStateChange(info.id, 'disconnected');
-      this.resetCallState();
+      if (epoch === this.callEpoch) {
+        this.resetCallState();
+      }
       return;
     }
 
     this.elapsedSeconds = 0;
     this.elapsedTimer = setInterval(() => {
-      if (this.machine.answeredAtMs > 0 && this.phase !== 'ended') {
+      if (epoch === this.callEpoch && this.machine.answeredAtMs > 0 && this.phase !== 'ended') {
         this.elapsedSeconds = Math.max(0, Math.floor((Date.now() - this.machine.answeredAtMs) / 1000));
       }
     }, 1000);
 
     if (info.max_seconds > 0) {
       this.maxDurationTimer = setTimeout(() => {
-        if (this.activeCall && this.activeCall.id === info.id && this.hasActiveCall()) {
+        if (epoch === this.callEpoch && this.activeCall && this.activeCall.id === info.id && this.hasActiveCall()) {
           this.speakPersonaLine(tr('urgent_call_time_up'));
           void this.hangUp();
         }
@@ -429,14 +474,14 @@ export class UrgentCallCenter {
         timeoutMs: info.context_packet?.fallback_after_ms ?? DEFAULT_REALTIME_FALLBACK_MS,
         requestRealtime: (mid: string, sid: string, outbound: OutboundVoiceStartRequest): void => {
           startRealtime(mid, sid, outbound, (seconds: number, transcript: string): void => {
-            if (this.activeCall && this.activeCall.id === callId) {
+            if (epoch === this.callEpoch && this.activeCall && this.activeCall.id === callId) {
               this.reportCallState(model, callId, 'ended', seconds, '', transcript).catch(() => {});
               this.resetCallState();
             }
           });
         }
       });
-      if (!this.activeCall || this.activeCall.id !== callId || !this.hasActiveCall()) {
+      if (epoch !== this.callEpoch || this.endingEpoch === epoch || !this.activeCall || this.activeCall.id !== callId || !this.hasActiveCall()) {
         return;
       }
       this.callMode = mode;
@@ -454,14 +499,18 @@ export class UrgentCallCenter {
   async declineCall(): Promise<void> {
     const info = this.activeCall;
     const model = this.ownerModel;
-    if (!info) return;
+    const epoch = this.callEpoch;
+    if (!info || this.endingEpoch === epoch) return;
+    this.endingEpoch = epoch;
     this.clearTimers();
     this.stopDictation();
     await nativeVoipCall.reportCallStateChange(info.id, 'disconnected');
     if (model) {
       await this.reportCallState(model, info.id, 'declined');
     }
-    this.resetCallState();
+    if (epoch === this.callEpoch) {
+      this.resetCallState();
+    }
   }
 
   setMuted(muted: boolean): void {
@@ -723,10 +772,13 @@ export class UrgentCallCenter {
   async hangUp(): Promise<void> {
     const info = this.activeCall;
     const model = this.ownerModel;
+    const epoch = this.callEpoch;
     if (!info) {
       this.resetCallState();
       return;
     }
+    if (this.endingEpoch === epoch) return;
+    this.endingEpoch = epoch;
     const wasRinging = this.phase === 'ringing';
     this.clearTimers();
     this.stopDictation();
@@ -744,11 +796,16 @@ export class UrgentCallCenter {
         await this.reportCallState(model, info.id, 'ended', seconds, outcome, transcript);
       }
     }
-    this.resetCallState();
+    if (epoch === this.callEpoch) {
+      this.resetCallState();
+    }
   }
 
   private resetCallState(): void {
     const wasActive = !!this.activeCall;
+    this.callEpoch++;
+    this.answeringEpoch = -1;
+    this.endingEpoch = -1;
     this.clearTimers();
     this.stopDictation();
     this.activeCall = undefined;

@@ -442,6 +442,51 @@ func TestFoldBackgroundFoldWorkIdentityIsolation(t *testing.T) {
 			t.Fatal("fold_work=0 must not reuse a fold_work=1 background entry (unexpected nested work folds)")
 		}
 	})
+
+	t.Run("fold_background=1&fold_work=1 entry does not serve fold_work=1 without fold_background", func(t *testing.T) {
+		var c Cache
+		k := keyOf("m", "s")
+		s := Session{rev: 1}
+		bgWithWork := Query{turns: 2, foldBackground: true, foldWork: true}
+		workOnly := Query{turns: 2, foldWork: true}
+		c.Store(k, s, bgWithWork, page)
+		if _, ok := c.Lookup(k, s, bgWithWork); !ok {
+			t.Fatal("exact fold_background=1&fold_work=1 query must hit")
+		}
+		if got, ok := c.Lookup(k, s, workOnly); ok {
+			t.Fatalf("fold_work=1 without fold_background must not reuse a fold_background=1&fold_work=1 entry: %+v", got.Items())
+		}
+		if got, ok := c.Stale(k, s, workOnly); ok {
+			t.Fatalf("stale fold_work=1 without fold_background must not reuse a fold_background=1&fold_work=1 entry: %+v", got.Items())
+		}
+	})
+
+	t.Run("non-latest or non-turns fold_background=1 does not hit or overwrite raw entry", func(t *testing.T) {
+		var c Cache
+		k := keyOf("m", "s")
+		s := Session{rev: 1}
+		rawItems := []proto.Item{
+			userItem(1, "q1"),
+			assistantItem(2, "a1"),
+			userItem(3, "q2"),
+			assistantItem(4, "a2"),
+		}
+		rawQuery := Query{turns: 2}
+		c.Store(k, s, rawQuery, latestPage("h", false, rawItems...))
+
+		// Scrolling up with fold_background=1 (before_seq > 0) must miss to the node so the node can fold background rounds.
+		if got, ok := c.Lookup(k, s, Query{turns: 2, beforeSeq: 4, foldBackground: true}); ok {
+			t.Fatalf("before_seq fold_background=1 query must not reuse raw entry: %+v", got.Items())
+		}
+		// A limit-based fold_background=1 query is not a supported backgroundFoldQuery and must neither hit raw nor clobber it.
+		if got, ok := c.Lookup(k, s, Query{limit: 80, foldBackground: true}); ok {
+			t.Fatalf("limit fold_background=1 query must not reuse raw entry: %+v", got.Items())
+		}
+		c.Store(k, s, Query{limit: 80, foldBackground: true, foldWork: true}, page)
+		if _, ok := c.Lookup(k, s, rawQuery); !ok {
+			t.Fatal("storing an unsupported non-turns fold_background=1 page must not evict an existing raw entry")
+		}
+	})
 }
 
 func TestQueryFromFoldBackground(t *testing.T) {

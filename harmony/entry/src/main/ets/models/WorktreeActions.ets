@@ -825,11 +825,14 @@ export class WorktreeActions {
   ): Promise<AgentWorktreeRemoved> {
     if (!owner.connected || !machineId || !worktreePath.trim()) throw new Error('offline');
     const path = '/api/v1/machines/' + encodeURIComponent(machineId) + '/worktree/remove';
+    const generation = owner.connectionGeneration(), scope = owner.scope();
+    const current = (): boolean => owner.connected && owner.owns(generation, scope);
     const body = buildWorktreeRemoveBody(worktreePath, deleteBranch, force, kind);
     let attempts = 0;
     while (true) {
+      if (!current()) throw new Error('request_updated');
       try {
-        const raw = await owner.repo().call(path, 'POST', body, util.generateRandomUUID());
+        const raw = await owner.repo().call(path, 'POST', body, util.generateRandomUUID(), current);
         return parseWorktreeRemoved(raw);
       } catch (err) {
         const failure = err as Object as Record<string, Object>;

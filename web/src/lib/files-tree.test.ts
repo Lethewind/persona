@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { FsEntry, FsListing } from "./files";
 import { type GitStatus } from "./files";
 import { syncBadge } from "./file-panels";
-import { ancestors, CACHE_FOLDERS, ListingCache, listingBytes, listingCache, revealDirs, sameTreePath, toggleExpanded, treeRows, visibleDirs, withExpanded, type Listed } from "./files-tree";
+import { ancestors, CACHE_FOLDERS, ListingCache, listingBytes, listingCache, pruneRowsToTouched, revealDirs, sameTreePath, toggleExpanded, treePathKey, treeRows, visibleDirs, withExpanded, type Listed } from "./files-tree";
 
 const file = (name: string, extra: Partial<FsEntry> = {}): FsEntry => ({ name, dir: false, size: 1, ...extra });
 const dir = (name: string, extra: Partial<FsEntry> = {}): FsEntry => ({ name, dir: true, size: 0, ...extra });
@@ -104,6 +104,21 @@ describe("rows", () => {
   it("lists the folders to load: the root and the open ones that show", () => {
     expect(visibleDirs("/w", new Set(["/w/src", "/w/src/deep", "/w/nowhere"]), at)).toEqual(["/w", "/w/src", "/w/src/deep"]);
     expect(visibleDirs("/w", new Set(["/w/src/deep"]), at)).toEqual(["/w"]); // its parent is closed
+  });
+
+  it("prunes to touched files plus their ancestor folders (canonical keys)", () => {
+    const rows = treeRows("/w", new Set(["/w/src"]), at, false);
+    const touched = new Set([treePathKey("/w/src/main.go")]);
+    const pruned = pruneRowsToTouched(rows, touched).map((r) => r.path);
+    expect(pruned).toContain("/w/src");
+    expect(pruned).toContain("/w/src/main.go");
+    expect(pruned).not.toContain("/w/a.go");
+    expect(pruned).not.toContain("/w/build.log");
+  });
+
+  it("returns no rows for an empty touched set", () => {
+    const rows = treeRows("/w", new Set(["/w/src"]), at, false);
+    expect(pruneRowsToTouched(rows, new Set())).toEqual([]);
   });
 });
 

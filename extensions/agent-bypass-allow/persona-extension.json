@@ -1,0 +1,100 @@
+{
+  "manifest_version": 1,
+  "id": "agent-bypass-allow",
+  "replaces": "claude-bypass-allow",
+  "name": "Bypass 自动允许",
+  "version": "0.3.0",
+  "icon": "assets/icon.png",
+  "description": "Claude Code、Antigravity CLI（agy）、Codex CLI（codex）或 TRAE CLI（traex）开着 bypass 模式（Claude Code、codex 和 traex 的 bypassPermissions，Claude Code 的 --dangerously-skip-permissions，agy 的 always-proceed）时，有些调用仍会弹确认框（如读工作目录外的文件、开子 Agent、某些命令），无人值守的 Agent 就卡在「在等你」。在你选的电脑上给这四种 CLI 装一个本地 hook：只在会话是 bypass 模式时，自动允许命令执行（Bash / run_command / exec_command / shell）、只读工具（Read、Glob、Grep、LS、NotebookRead 等）和子 Agent。删除、覆盖数据的命令，目标都在临时目录或工作目录里（/tmp、会话的工作目录、~/ag-work、~/wt、Claude Code 的 worktree 等）时直接放行，其余的仍然问你；打开「删除和覆盖也自动允许」可放行其他删除、覆盖，但删除根目录、家目录或其上级目录，以及动态选择的可执行命令、zsh 的求值展开，仍保留确认。force push、改权限的命令，写文件、Workflow 和 MCP 工具，以及你自己配的 ask / deny 规则，始终问你。每次自动允许都记一条（命令截断、去掉密钥）。别的模式照常问你。另有一个默认关的开关「Persona 助手对话的文件写入也自动允许」：打开后，Claude Code 和 agy 中 Persona 的主对话和主管对话用 Write、Edit 写白名单目录（默认 ~/.jarvis/assistant 和 ~/.persona/assistant）里的文件时也直接放行，不论什么模式（计划模式除外）；其余照常问你。",
+  "publisher": "nwverse",
+  "homepage": "https://github.com/nwverse/persona-extensions/tree/main/extensions/agent-bypass-allow",
+  "tags": ["claude-code", "antigravity", "codex", "traex", "agents", "permissions"],
+  "engines": {"persona": ">=202611041602", "extension_protocol": 1},
+  "runtime": {
+    "command": {
+      "linux-amd64": "bin/agent-bypass-allow-linux-amd64",
+      "linux-arm64": "bin/agent-bypass-allow-linux-arm64",
+      "darwin-arm64": "bin/agent-bypass-allow-darwin-arm64",
+      "darwin-amd64": "bin/agent-bypass-allow-darwin-amd64"
+    },
+    "args": ["hub"]
+  },
+  "node": {
+    "command": {
+      "linux-amd64": "bin/agent-bypass-allow-linux-amd64",
+      "linux-arm64": "bin/agent-bypass-allow-linux-arm64",
+      "darwin-arm64": "bin/agent-bypass-allow-darwin-arm64",
+      "darwin-amd64": "bin/agent-bypass-allow-darwin-amd64"
+    },
+    "args": ["node"],
+    "machines": "machines",
+    "permissions": {"files": true}
+  },
+  "contributes": {
+    "ui": [{"id": "log", "title": "自动允许记录", "placement": "extension_page"}]
+  },
+  "configuration": {
+    "type": "object",
+    "properties": {
+      "machines": {
+        "type": "array",
+        "title": "在哪些电脑上自动允许",
+        "description": "打开的电脑上，Claude Code 的 settings.json（~/.claude/settings.json）、Antigravity CLI（agy）的 config/hooks.json（~/.gemini/config/hooks.json）、Codex CLI（codex）的 hooks.json（~/.codex/hooks.json）和 TRAE CLI（traex）的 hooks.json（~/.trae/cli/hooks.json）里会装上本地 hook；缺少默认 agy、codex 或 traex 配置目录时自动跳过，关掉、停用或卸载扩展时去掉。",
+        "items": {"type": "string", "format": "machine", "x-os": ["darwin", "linux"]},
+        "x-confirm": "将在这台电脑上 Claude Code 的 settings.json（~/.claude/settings.json）、Antigravity CLI（agy）的 config/hooks.json（~/.gemini/config/hooks.json）、Codex CLI（codex）的 hooks.json（~/.codex/hooks.json）和 TRAE CLI（traex）的 hooks.json（~/.trae/cli/hooks.json）中安装本地 hook。这四种 CLI 的 bypass 模式会话，命令执行、读文件（包括工作目录外的）和开子 Agent 的确认将不再问你、直接执行。删除、覆盖临时目录和工作目录里的东西也直接执行；别处的删除、覆盖，以及 force push、改权限仍然问你。每次都会记录。"
+      },
+      "allow_destructive": {
+        "type": "boolean",
+        "title": "删除和覆盖也自动允许",
+        "description": "打开后，bypass 模式下其他删除、覆盖数据的 Bash 命令（rm、mv、git reset --hard、写进文件的 > 等）可直接放行，包括家目录下的普通子目录，删掉的可能找不回来。删除根目录、整个家目录或其上级目录（含这些目录的通配目标和已解析的链接路径），动态选择的可执行命令、zsh 求值展开、force push、改权限、格式化磁盘，以及你自己配的 ask / deny 规则仍然问你。关着时，只有目标都在临时目录、工作目录里的删除、覆盖才放行。",
+        "default": false
+      },
+      "config_dirs": {
+        "type": "array",
+        "title": "Claude Code 配置目录",
+        "description": "额外装 hook 的目录，~ 是那台电脑的家目录。Persona 助手各通道的 profiles 目录会自动发现并装 hook，不用逐个添加；其他用了 CLAUDE_CONFIG_DIR 的目录可以在这里补上。",
+        "items": {"type": "string", "minLength": 1, "maxLength": 512},
+        "maxItems": 8,
+        "default": ["~/.claude"]
+      },
+      "agy_dirs": {
+        "type": "array",
+        "title": "Antigravity CLI 配置目录",
+        "description": "装 Antigravity CLI（agy）hook 的目录（写入其中的 config/hooks.json），~ 是那台电脑的家目录。默认 ~/.gemini 不存在时会自动跳过；用了自定义 --gemini-dir 的把那个目录也加上。",
+        "items": {"type": "string", "minLength": 1, "maxLength": 512},
+        "maxItems": 8,
+        "default": ["~/.gemini"]
+      },
+      "codex_dirs": {
+        "type": "array",
+        "title": "Codex CLI 配置目录",
+        "description": "装 Codex CLI（codex）PermissionRequest hook 的目录（写入其中的 hooks.json，默认 ~/.codex/hooks.json），~ 是那台电脑的家目录。默认 ~/.codex 不存在时会自动跳过；自定义配置目录可以在这里补上。保留 Persona 的 codex-hook 和用户已有的 hooks。",
+        "items": {"type": "string", "minLength": 1, "maxLength": 512},
+        "maxItems": 8,
+        "default": ["~/.codex"]
+      },
+      "traex_dirs": {
+        "type": "array",
+        "title": "TRAE CLI 配置目录",
+        "description": "装 TRAE CLI（traex）PermissionRequest hook 的目录（写入其中的 hooks.json，默认 ~/.trae/cli/hooks.json），~ 是那台电脑的家目录。默认 ~/.trae/cli 不存在时会自动跳过；自定义配置目录可以在这里补上。保留 Persona 的 codex-hook 和用户已有的 hooks。",
+        "items": {"type": "string", "minLength": 1, "maxLength": 512},
+        "maxItems": 8,
+        "default": ["~/.trae/cli"]
+      },
+      "assistant_writes": {
+        "type": "boolean",
+        "title": "Persona 助手对话的文件写入也自动允许",
+        "description": "打开后，Persona 的主对话和主管对话（不是 bypass 模式）用 Write、Edit 写下面目录里的文件时直接放行，不再弹卡；计划模式除外。只认 Persona 启动的助手对话，普通 Agent 照常问你。目录里的 .claude、.gemini、.agents、.git 和 .mcp.json 等配置路径，目录外的路径，删除（走 Bash）、MultiEdit、NotebookEdit、联网写入，以及你自己配的 ask / deny 规则，照常问你。助手各通道的 profiles 目录会自动装 hook。",
+        "default": false
+      },
+      "assistant_write_dirs": {
+        "type": "array",
+        "title": "助手对话可直接写入的目录",
+        "description": "打开上一项后，助手对话写这些目录里（含子目录）的文件不再问你。~ 是那台电脑的家目录；经过链接和 .. 走到目录外的不算。",
+        "items": {"type": "string", "minLength": 1, "maxLength": 512},
+        "maxItems": 8,
+        "default": ["~/.jarvis/assistant", "~/.persona/assistant"]
+      }
+    }
+  }
+}

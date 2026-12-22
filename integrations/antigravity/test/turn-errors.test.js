@@ -1254,3 +1254,76 @@ test('an execution failure prefers a specific native cause and recognises a stan
   }
   assert.equal(streamedErrorInfo(generic), null)
 })
+
+test('unexpected agy acp exit (code=2) preserves turn_error across late USER_INPUT export and resolves unknown states to idle', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'agy-crash-error-'))
+  const config = join(home, 'config')
+  const logs = join(config, 'brain', RAW, '.system_generated/logs')
+  mkdirSync(logs, { recursive: true })
+  const transcript = join(logs, 'transcript_full.jsonl')
+  const writeSteps = (steps) => writeFileSync(transcript, steps.map((s) => JSON.stringify(s)).join('\n') + '\n')
+  writeSteps([input])
+
+  const crashFake = join(home, 'fake-crash-acp.mjs')
+  writeFileSync(crashFake, `
+import { createInterface } from 'node:readline'
+if (process.argv.includes('models')) { console.log('test-model\\tTest Model'); process.exit(0) }
+const send = (v) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...v }) + '\\n')
+createInterface({ input: process.stdin }).on('line', (line) => {
+  const req = JSON.parse(line)
+  if (req.method === 'initialize') return send({ id: req.id, result: { agentInfo: { version: '1.6.0' }, agentCapabilities: { sessionCapabilities: {} } } })
+  if (req.method === 'session/resume' || req.method === 'session/new') {
+    return send({ id: req.id, result: { sessionId: req.params?.sessionId || '${RAW}', modes: { currentModeId: 'default', availableModes: [{ id: 'default', name: 'Default' }] }, models: { currentModelId: 'test-model', availableModels: [{ modelId: 'test-model', name: 'Test Model' }] } } })
+  }
+  if (req.method === 'session/prompt') process.exit(2)
+  if (req.id !== undefined) send({ id: req.id, result: {} })
+})
+`)
+  const binary = join(home, 'agy')
+  writeFileSync(binary, `#!/bin/sh\nexec '${process.execPath}' '${crashFake}' "$@"\n`)
+  chmodSync(binary, 0o700)
+
+  const node = await startFakeNode(t)
+  // No conversation_summaries.db exists (no_summary): crashed session must still resolve to idle with turn_error.
+  const runtime = createAgyRuntime({ home, agyDir: config, agyBin: binary, personadBin: binary, socketPath: node.path, log: () => {} })
+  t.after(async () => { await runtime.stop(); rmSync(home, { recursive: true, force: true }) })
+  runtime.start()
+  await node.ready
+  const row = () => node.last('runtime.sessions')?.sessions.find((entry) => entry.session_id === SESSION)
+  await until('session listed', row)
+
+  await node.peer.call('session.send', { session_id: SESSION, text: 'Crash on this prompt', client_msg_id: 'crash-msg-1' })
+  await until('crash error published in idle state', () => runtime.idle() && row()?.turn_error === 'agy acp exited (2)')
+  assert.equal(row().status, 'idle', 'crashed session with no_summary must resolve to idle, not unknown')
+  assert.equal(row().turn_error_kind, 'transient')
+
+  // Simulate the crashed turn's own USER_INPUT finishing export after catch ran, alongside a behind summary DB.
+  const db = new DatabaseSync(join(config, 'conversation_summaries.db'))
+  t.after(() => db.close())
+  db.exec('CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, status TEXT, not_fully_idle INTEGER, killed INTEGER, step_count INTEGER, title TEXT, workspace_uris TEXT, last_modified_time TEXT)')
+  db.prepare('INSERT INTO conversation_summaries VALUES (?, ?, 0, 0, ?, ?, ?, ?)')
+    .run(RAW, 'CASCADE_RUN_STATUS_IDLE', 1, 'Crash error example', JSON.stringify([`file://${home}`]), new Date().toISOString())
+  const crashedInput = {
+    step_index: 1, type: 'USER_INPUT', source: 'USER_EXPLICIT', status: 'DONE',
+    created_at: new Date().toISOString(), content: 'Crash on this prompt',
+  }
+  writeSteps([input, crashedInput])
+
+  const beforeLate = node.all('runtime.sessions').length
+  await node.peer.call('session.rename', { session_id: SESSION, title: 'After late USER_INPUT export' })
+  await until('refreshed after late export', () => node.all('runtime.sessions').length > beforeLate && row()?.title === 'After late USER_INPUT export')
+  assert.equal(row().status, 'idle', 'crashed session with summary_behind must stay idle, not unknown')
+  assert.equal(row().turn_error, 'agy acp exited (2)', 'late export of the crashed turn USER_INPUT must not evict turn_error')
+  assert.equal(row().turn_error_kind, 'transient')
+
+  // A genuinely newer unrelated user input still clears the stale prompt failure.
+  writeSteps([input, crashedInput, {
+    step_index: 2, type: 'USER_INPUT', source: 'USER_EXPLICIT', status: 'DONE',
+    created_at: new Date(Date.now() + 2000).toISOString(), content: 'Unrelated newer prompt',
+  }])
+  db.prepare('UPDATE conversation_summaries SET step_count = 3 WHERE conversation_id = ?').run(RAW)
+  const beforeNewer = node.all('runtime.sessions').length
+  await node.peer.call('session.rename', { session_id: SESSION, title: 'After newer prompt' })
+  await until('refreshed after newer input', () => node.all('runtime.sessions').length > beforeNewer && row()?.title === 'After newer prompt')
+  assert.equal(row().turn_error, undefined)
+})

@@ -16,13 +16,15 @@ func TestAssistantSegmentsFollowTheDefaultManager(t *testing.T) {
 		t.Helper()
 		caps := []string{assistantwire.CapabilityConfigOwn}
 		if search {
-			caps = append(caps, assistantwire.CapabilityAssistantSegments)
+			caps = append(caps, assistantwire.CapabilityAssistantSegments, assistantwire.CapabilityAssistantTimelineV1)
 		}
 		if err := m.call(t, busHello, map[string]any{"id": m.id, "capabilities": caps}, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
-	listed := func() bool { return slices.Contains(h.features(), assistantwire.CapabilityAssistantSegments) }
+	listed := func() bool {
+		return slices.Contains(h.features(), assistantwire.CapabilityAssistantSegments) && slices.Contains(h.features(), assistantwire.CapabilityAssistantTimelineV1)
+	}
 	if listed() {
 		t.Fatal("listed before any manager named it")
 	}
@@ -34,15 +36,13 @@ func TestAssistantSegmentsFollowTheDefaultManager(t *testing.T) {
 	if !listed() {
 		t.Fatal("the default manager names it, and it is not listed")
 	}
-
 	// An extension's report cannot add it, though it adds its own features.
 	hello(a, false)
-	a.notify(t, extwire.EventReport, extwire.Report{Features: []string{assistantwire.CapabilityAssistantSegments, "fc"}})
+	a.notify(t, extwire.EventReport, extwire.Report{Features: []string{assistantwire.CapabilityAssistantSegments, assistantwire.CapabilityAssistantTimelineV1, "fc"}})
 	eventually(t, 5*time.Second, "the report", func() bool { return slices.Contains(h.features(), "fc") })
 	if listed() {
 		t.Fatal("an extension's report added it")
 	}
-
 	hello(a, true)
 	if err := a.ws.CloseNow(); err != nil {
 		t.Fatal(err)

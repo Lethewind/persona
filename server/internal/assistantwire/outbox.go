@@ -30,7 +30,25 @@ type OutboxItem struct {
 	Message      json.RawMessage `json:"message,omitempty"`
 }
 
-// OutboxResult are the ids the hub took (now, or before): the manager forgets them.
+// OutboxResult is the per-item acknowledgment for manager.outbox. An older hub omits Notifications, so its absence
+// is not evidence that any notification was released.
 type OutboxResult struct {
-	Done []string `json:"done"`
+	Done          []string                   `json:"done"`
+	Notifications []OutboxNotificationResult `json:"notifications,omitempty"`
+}
+
+// OutboxNotificationResult is the final notify.request result for one outbox ID. Result.Unknown is set when a duplicate
+// was already accepted but this hub cannot recover the original result.
+type OutboxNotificationResult struct {
+	ID     NotificationID `json:"id"`
+	Result NotifyResult   `json:"result"`
+}
+
+// LegacyOutboxNotification converts a one-by-one replay answer. A bare OK from an old hub is explicitly unknown because
+// it cannot distinguish an allowed delivery from an already-seen duplicate.
+func LegacyOutboxNotification(id string, result NotifyResult) OutboxNotificationResult {
+	if !result.Held && !result.Unknown && result.Reason == "" && result.Devices == nil {
+		result.Unknown = true
+	}
+	return OutboxNotificationResult{ID: NotificationID(id), Result: result}
 }

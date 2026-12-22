@@ -109,6 +109,7 @@ func SummarizeTurn(steps []AgyStep) AgyTurnEvidence {
 	var out AgyTurnEvidence
 	var actStep *AgyStep
 	var actCall *AgyToolCall
+	var silentFinish silentFinishTracker
 	clearActivity := func() { actStep, actCall = nil, nil }
 	for i := range steps {
 		step := &steps[i]
@@ -128,12 +129,14 @@ func SummarizeTurn(steps []AgyStep) AgyTurnEvidence {
 				inCompactTurn = true
 				input, final, turnErrStep, promptErrStep, cancelledSeq = step, nil, nil, nil, 0
 				afterWork, turnErrAfterWork = false, false
+				silentFinish.reset()
 				clearActivity()
 				continue
 			}
 			inCompactTurn = false
 			input, reply, final, turnErrStep, promptErrStep, cancelledSeq = nil, nil, nil, nil, nil, 0
 			afterWork, turnErrAfterWork = false, false
+			silentFinish.reset()
 			clearActivity()
 			if explicit {
 				input = step
@@ -145,6 +148,10 @@ func SummarizeTurn(steps []AgyStep) AgyTurnEvidence {
 			final, turnErrStep, turnErrAfterWork, cancelledSeq = nil, nil, false, 0
 			if failure := promptnotice.PlannerFailure(step.status, step.error, step.content); failure.Kind() != "" {
 				clearActivity()
+				silentFinish.clearPending()
+				if silentFinish.suppressFailure(failure.Kind(), failure.Text()) {
+					continue
+				}
 				if failure.Kind() == promptnotice.FailureError {
 					turnErrStep, turnErrAfterWork = step, afterWork
 				} else {
@@ -152,6 +159,7 @@ func SummarizeTurn(steps []AgyStep) AgyTurnEvidence {
 				}
 				continue
 			}
+			silentFinish.observePlanner(*step)
 			if strings.TrimSpace(step.content) != "" {
 				if !inCompactTurn {
 					reply = step
@@ -174,11 +182,22 @@ func SummarizeTurn(steps []AgyStep) AgyTurnEvidence {
 		case "GENERIC":
 			final, cancelledSeq = nil, 0
 			afterWork = true
+			silentFinish.observeGeneric(*step)
 		case "ERROR_MESSAGE":
 			final = nil
 			clearActivity()
+			silentFinish.clearPending()
+			errText := step.error
+			if errText == "" {
+				errText = step.content
+			}
 			if CancelledErrorStep(*step) || InterruptedErrorStep(*step) {
-				cancelledSeq = step.seq
+				if !silentFinish.suppressFailure(promptnotice.FailureInterrupted, errText) {
+					cancelledSeq = step.seq
+				}
+				continue
+			}
+			if silentFinish.suppressFailure(promptnotice.FailureError, errText) {
 				continue
 			}
 			turnErrStep = step
@@ -206,10 +225,12 @@ func SummarizeTurn(steps []AgyStep) AgyTurnEvidence {
 	}
 	if turnErrStep == nil && promptErrStep != nil {
 		e := promptErrStep.promptNotice.Err()
-		turnErrStep = &AgyStep{error: e.TurnError(), turnError: &AgyStepTurnError{turnError: e.TurnError(),
-			turnErrorKind: e.TurnErrorKind(), turnErrorCode: e.TurnErrorCode(), turnErrorResetsAt: e.TurnErrorResetsAt(),
-			turnErrorAfterWork: e.TurnErrorAfterWork(), turnErrorResumes: e.TurnErrorResumes()}}
-		turnErrAfterWork = afterWork
+		if !silentFinish.suppressFailure(promptnotice.FailureError, e.TurnError()) {
+			turnErrStep = &AgyStep{error: e.TurnError(), turnError: &AgyStepTurnError{turnError: e.TurnError(),
+				turnErrorKind: e.TurnErrorKind(), turnErrorCode: e.TurnErrorCode(), turnErrorResetsAt: e.TurnErrorResetsAt(),
+				turnErrorAfterWork: e.TurnErrorAfterWork(), turnErrorResumes: e.TurnErrorResumes()}}
+			turnErrAfterWork = afterWork
+		}
 	}
 	if turnErrStep != nil {
 		out.NoteTurnError(turnErrStep, turnErrAfterWork)

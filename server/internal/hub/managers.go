@@ -567,6 +567,9 @@ func (h *Hub) refusePlaintext(w http.ResponseWriter, r *http.Request, code strin
 // not answering counts nothing (as on the bus: an outage must not lock an address out), and is logged at most once
 // a minute.
 func (h *Hub) voidPlaintextCode(ctx context.Context, key, code string) {
+	if h.drQuarantined() {
+		return
+	}
 	s := h.managerStore()
 	if s == nil || code == "" {
 		return
@@ -1008,7 +1011,11 @@ func (h *Hub) managerJoinRoutes(mux *http.ServeMux) {
 			return
 		}
 		// Trading a code issues a bus token in the hub's database, before the
-		// code is spent: refused while a snapshot pauses writes.
+		// code is spent: refused while in DR quarantine safe mode or paused for a snapshot.
+		if h.drQuarantined() {
+			writeErrCode(w, http.StatusServiceUnavailable, h.admin.dr.ErrorCode(), errors.New("hub is in disaster-recovery quarantine safe mode"))
+			return
+		}
 		if !h.quiesce.begin() {
 			writeErr(w, http.StatusServiceUnavailable, i18n.Err("hub-selfupdate.err_quiesced"))
 			return

@@ -14,6 +14,79 @@ import kotlin.math.ceil
  * ultracode's quota line shares (window lengths, live accounts, the caution line) are in core/domain's usage/UsageRules.kt.
  */
 
+/**
+ * How a quota window's numbers and bars read (#36013): [Used] is the share already consumed (the historical default),
+ * [Remaining] the share still available. The web's Meter has the same two scales; the Android default stays [Used] so the
+ * existing reading and bar geometry are unchanged.
+ */
+internal enum class UsagePercentScale(val key: String) {
+    Used("used"),
+    Remaining("remaining");
+
+    companion object {
+        /** Unknown, null or an older value falls back to the historical [Used] view. */
+        fun fromKey(raw: String?): UsagePercentScale = entries.firstOrNull { it.key == raw } ?: Used
+    }
+}
+
+/** Clamp a percentage reading to 0..100; a NaN reading becomes 0 so it can never produce NaN geometry. */
+private fun clampUsagePercent(value: Double): Double = if (value.isNaN()) 0.0 else value.coerceIn(0.0, 100.0)
+
+/**
+ * The whole-percent number a window's value label shows under [scale]. [Used] is the consumed percent; [Remaining] is
+ * 100 minus it. Both derive from the same truncated used value, so the two always add up to exactly 100.
+ */
+internal fun displayedPercent(usedPercent: Double, scale: UsagePercentScale): Int {
+    val used = clampUsagePercent(usedPercent).toInt()
+    return when (scale) {
+        UsagePercentScale.Used -> used
+        UsagePercentScale.Remaining -> (100 - used).coerceIn(0, 100)
+    }
+}
+
+/** The value label for a window under [scale], formatted like [usagePercent] (`42%`). */
+internal fun usagePercent(percent: Double, scale: UsagePercentScale): String = "${displayedPercent(percent, scale)}%"
+
+/** The bar's fill fraction (0..1) under [scale]: used fills the consumed share, remaining fills the headroom. */
+internal fun barFillFraction(usedPercent: Double, scale: UsagePercentScale): Float {
+    val clamped = clampUsagePercent(usedPercent)
+    return when (scale) {
+        UsagePercentScale.Used -> (clamped / 100.0).toFloat()
+        UsagePercentScale.Remaining -> ((100.0 - clamped) / 100.0).toFloat()
+    }
+}
+
+/**
+ * The even-pace tick fraction (0..1) under [scale]. [elapsed] is the elapsed share of the window (0..1) from
+ * [persona.core.domain.usage.elapsedFraction]; in remaining mode the tick mirrors to the expected headroom. Null stays null.
+ */
+internal fun barElapsedFraction(elapsed: Double?, scale: UsagePercentScale): Float? {
+    if (elapsed == null) return null
+    val clamped = if (elapsed.isNaN()) 0.0 else elapsed.coerceIn(0.0, 1.0)
+    return when (scale) {
+        UsagePercentScale.Used -> clamped.toFloat()
+        UsagePercentScale.Remaining -> (1.0 - clamped).toFloat()
+    }
+}
+
+/** The protection line's position as a 0..1 bar fraction under [scale]: used keeps the stop point, remaining the reserve. */
+internal fun protectBarFraction(protectPercent: Double, scale: UsagePercentScale): Float {
+    val clamped = clampUsagePercent(protectPercent)
+    return when (scale) {
+        UsagePercentScale.Used -> (clamped / 100.0).toFloat()
+        UsagePercentScale.Remaining -> ((100.0 - clamped) / 100.0).toFloat()
+    }
+}
+
+/** The protection flag's whole-percent text under [scale]: used names the stop point, remaining names the reserve left. */
+internal fun protectDisplayPercent(protectPercent: Double, scale: UsagePercentScale): Int {
+    val clamped = clampUsagePercent(protectPercent).toInt()
+    return when (scale) {
+        UsagePercentScale.Used -> clamped
+        UsagePercentScale.Remaining -> (100 - clamped).coerceIn(0, 100)
+    }
+}
+
 private const val PACE_QUIET_FRACTION = 0.05
 private const val PACE_TOLERANCE = 5.0
 

@@ -59,6 +59,9 @@ type Component struct {
 	claims map[string]bool
 	// pendingFailures are push.delivery_failed events that came before their record (pendingDeliveryFailureMaxAge).
 	pendingFailures map[string]pendingDeliveryFailure
+	// pendingOutbox holds final replay outcomes that arrived before their notification record.
+	pendingOutbox map[string]pendingOutboxResult
+	outboxDirty   bool // an updated receipt still needs a successful ledger write
 	// view is the log as of its last change, for readers that must not wait on mu while a Postgres write holds it
 	// (View). nil until the log has been read once.
 	view atomic.Pointer[notificationView]

@@ -162,10 +162,12 @@ test('Agents share their own worker; a foreground handoff or crash leaves Assist
   await call('modes', otherAgent, { model: 'test-model' })
   assert.equal(request('session/set_model', otherAgent).worker, shared)
   process.kill(shared, 'SIGKILL')
+  // A model change while the Agent's turn is still settling waits for it to rest (#38181) and then goes to the new worker.
   await until('crashed Agent worker replaced', async () => {
     try {
       await call('modes', agent, { model: 'test-model' })
-      return request('session/set_model', agent).worker !== shared
+      const set = request('session/set_model', agent)
+      return !!set && set.worker !== shared
     } catch (error) {
       if (!/agy acp (exited|process|stdin)|write EPIPE|Antigravity session is busy/.test(error.message)) throw error
       return false

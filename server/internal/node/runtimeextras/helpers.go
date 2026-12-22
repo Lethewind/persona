@@ -2,6 +2,7 @@ package runtimeextras
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"strings"
 	"time"
@@ -50,6 +51,15 @@ func CanSelfUpdateExternalAgy(pkgName, pkgHash, builtinHash, targetPkg string) b
 		return false
 	}
 	return pkgHash != "" && pkgHash != builtinHash
+}
+
+// CancelsQueuedModel reports whether a session.modes request drops the session's queued model change
+// ({"cancel_queued_model": true}, docs/protocol/protocol.md "Queuing a model change"), for a runtime that queues its own.
+func CancelsQueuedModel(params json.RawMessage) bool {
+	var p struct {
+		Cancel bool `json:"cancel_queued_model"`
+	}
+	return json.Unmarshal(params, &p) == nil && p.Cancel
 }
 
 // RuntimeModesResult builds the node's session.modes reply for a runtime call,
@@ -112,4 +122,66 @@ func IsRuntimeAutoModeUnavailableErr(agent, cursorAgent string, err error) bool 
 		return false
 	}
 	return strings.Contains(strings.ToLower(err.Error()), "unsupported permission mode: auto")
+}
+
+// PkgHash formats a package hash prefix for logging ("none" when empty).
+func PkgHash(hash string) string {
+	if len(hash) > 12 {
+		return hash[:12]
+	}
+	if hash == "" {
+		return "none"
+	}
+	return hash
+}
+
+// EncodePackageFiles converts runtime package files to base64 wire entries.
+func EncodePackageFiles(files []runtimepkg.File) []map[string]string {
+	out := make([]map[string]string, len(files))
+	for i, f := range files {
+		out[i] = map[string]string{"path": f.Path, "data": base64.StdEncoding.EncodeToString(f.Data)}
+	}
+	return out
+}
+
+// HasPathOrCommandInput reports whether raw tool input is malformed or carries
+// any path-like or command-like field, checked case-insensitively across nested
+// JSON objects, causing unrecognized tools to fail closed.
+func HasPathOrCommandInput(raw json.RawMessage) bool {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return false
+	}
+	var v any
+	if json.Unmarshal(raw, &v) != nil {
+		return true
+	}
+	return valueHasPathOrCommandKey(v, 0)
+}
+
+func valueHasPathOrCommandKey(v any, depth int) bool {
+	if depth > 8 {
+		return true
+	}
+	switch x := v.(type) {
+	case map[string]any:
+		for k, val := range x {
+			switch strings.ReplaceAll(strings.ToLower(k), "_", "") {
+			case "filepath", "path", "targetfile", "absolutepath", "directorypath", "searchpath",
+				"notebookpath", "source", "destination", "target",
+				"command", "commandline", "cmd", "script":
+				return true
+			}
+			if valueHasPathOrCommandKey(val, depth+1) {
+				return true
+			}
+		}
+	case []any:
+		for _, item := range x {
+			if valueHasPathOrCommandKey(item, depth+1) {
+				return true
+			}
+		}
+	}
+	return false
 }

@@ -64,6 +64,15 @@ func snapshotChannel(l proto.Launcher, runtime string) (string, proto.ChannelKin
 	return proto.ShellChannel(l.Name), proto.ChannelExternalShell
 }
 
+// wrapsOwnRuntime reports whether l, a launcher a computer listed, is the computer's own command for runtime behind a
+// wrapper of its own: named as the runtime, with a Base URL the computer's shell or a PATH script sets. snapshotChannel
+// keeps it on its shell channel, yet it is still what the computer runs for runtime by default, with no gateway
+// Persona injects, so it also serves native:<runtime>.
+func wrapsOwnRuntime(l proto.Launcher, runtime string) bool {
+	_, kind := snapshotChannel(l, runtime)
+	return kind != proto.ChannelNative && l.Name == runtime
+}
+
 // execAdd is list with v added at its end unless it is there.
 func execAdd(list []string, v string) []string {
 	if v == "" || slices.Contains(list, v) {
@@ -408,6 +417,18 @@ func (s *Component) ExecDeclOf(ctx context.Context, computers bool, purpose stri
 				}
 				d.Channels[channel] = ch
 				learnModels(ch, runtime, l.Name)
+				// A wrapper named as its runtime keeps its shell channel and alias for what already names them, and
+				// also serves native:<runtime>, unless a Persona-managed launcher owns the name.
+				if _, managed := storedByName[l.Name]; !managed && wrapsOwnRuntime(l, runtime) {
+					native := proto.NativeChannel(runtime)
+					mr.Channels = execAdd(mr.Channels, native)
+					nch, ok := d.Channels[native]
+					if !ok {
+						nch = proto.ChannelSupply{Name: native, Kind: proto.ChannelNative, Runtime: runtime}
+					}
+					d.Channels[native] = nch
+					learnModels(nch, runtime, l.Name)
+				}
 				if _, taken := aliases[l.Name]; !taken {
 					aliases[l.Name] = ExecAlias{Name: l.Name, Spec: proto.ExecutionSpec{Runtime: runtime, Channel: channel,
 						Model: l.Model}}
@@ -549,7 +570,7 @@ func (d *ExecDecl) foldDispatchHealth(rec LauncherHealth, now time.Time) {
 		if rec.CheckedAt.IsZero() || age < 0 || age >= HealthStale {
 			return
 		}
-	} else if !rec.Failing() {
+	} else if !rec.Failing() || rec.AgyQuota() {
 		return
 	}
 	if d.unhealthyPairs == nil {

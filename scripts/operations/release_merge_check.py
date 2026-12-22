@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -75,17 +76,34 @@ def pending(repository, commit, pr, token, runner=subprocess.run):
     return check_id
 
 
-def conclude(repository, check_run_id, conclusion, token, runner=subprocess.run):
+def receipt(plan_path, run_id, artifact_id, digest):
+    """Keep the large per-file digest list in the plan. Seal its exact bytes in the check."""
+    raw = plan_path.read_bytes()
+    plan = json.loads(raw)
+    # Normalize the upload digest once to match the GitHub artifacts API.
+    digest = digest.removeprefix("sha256:")
+    if not plan["artifacts"] or not re.fullmatch(r"[0-9a-f]{64}", digest):
+        raise CheckError("a successful check requires an uploaded verified artifact")
+    result = {key: plan[key] for key in ("repository", "pr", "source_commit", "merge_commit", "commit",
+                                         "version", "channel", "bridge", "build", "policy_sha256")}
+    result.update(run_id=int(run_id), artifact_id=int(artifact_id), digest="sha256:" + digest,
+                  plan_sha256=hashlib.sha256(raw).hexdigest())
+    return result
+
+
+def conclude(repository, check_run_id, conclusion, token, runner=subprocess.run, evidence=None):
     if not REPOSITORY.fullmatch(repository):
         raise CheckError("release repository must be owner/name")
     if type(check_run_id) is not int or check_run_id < 1:
         raise CheckError("release check-run ID must be positive")
     if conclusion not in ("success", "failure"):
         raise CheckError("release check conclusion must be success or failure")
+    if conclusion == "success" and not evidence:
+        raise CheckError("cannot report success before artifact upload")
     title = "All required platforms passed" if conclusion == "success" else "Release verification failed"
     gh_api(["-X", "PATCH", f"repos/{repository}/check-runs/{check_run_id}"], token, {
         "status": "completed", "conclusion": conclusion,
-        "output": {"title": title, "summary": "This result belongs to the exact proposed merge result."},
+        "output": {"title": title, "summary": json.dumps(evidence) if evidence else "Release verification failed."},
     }, runner)
 
 
@@ -99,12 +117,20 @@ def main(argv=None):
     finish = sub.add_parser("conclude")
     finish.add_argument("--check-run-id", type=int, required=True)
     finish.add_argument("--conclusion", choices=("success", "failure"), required=True)
+    finish.add_argument("--plan", type=Path)
+    finish.add_argument("--artifact-id", type=int)
+    finish.add_argument("--digest")
     args = parser.parse_args(argv)
     token = os.environ.get("GH_TOKEN", "")
     if args.command == "pending":
         print(pending(args.repository, args.commit, args.pr, token))
     else:
-        conclude(args.repository, args.check_run_id, args.conclusion, token)
+        evidence = None
+        if args.conclusion == "success":
+            if not (args.plan and args.artifact_id and args.digest):
+                raise CheckError("missing uploaded artifact receipt")
+            evidence = receipt(args.plan, os.environ["GITHUB_RUN_ID"], args.artifact_id, args.digest)
+        conclude(args.repository, args.check_run_id, args.conclusion, token, evidence=evidence)
 
 
 if __name__ == "__main__":

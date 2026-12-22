@@ -417,12 +417,19 @@ function resolveZoneName(zone?: string): string {
   const trimmed = (zone || '').trim();
   if (!trimmed || trimmed === 'Local') {
     try {
-      return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+      const localTz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+      getZonedFormatter(localTz);
+      return localTz;
     } catch (_) {
       return 'UTC';
     }
   }
-  return trimmed;
+  try {
+    getZonedFormatter(trimmed);
+    return trimmed;
+  } catch (_) {
+    return 'UTC';
+  }
 }
 
 function zonedPartsAt(utcMs: number, timeZone: string): ZonedCivilParts {
@@ -455,7 +462,9 @@ function zonedOffsetMinutes(utcMs: number, timeZone: string): number {
 export function calendarDisplayTime(day: string, dueAt: string, zone: string): number {
   const cell = new Date(day + 'T00:00:00');
   if (!dueAt) return cell.getTime();
-  const time = zonedPartsAt(Date.parse(dueAt), resolveZoneName(zone));
+  const parsedMs = Date.parse(dueAt);
+  if (!Number.isFinite(parsedMs)) return cell.getTime();
+  const time = zonedPartsAt(parsedMs, resolveZoneName(zone));
   return cell.setHours(time.hour, time.minute, time.second, 0);
 }
 
@@ -466,20 +475,42 @@ export function calendarSlotInstant(day: number, minute: number, second: number,
     date.setHours(0, minute, second, 0);
     return date.toISOString();
   }
+  const tz = resolveZoneName(zone);
   const wall = Date.UTC(date.getFullYear(), date.getMonth(), date.getDate(), 0, minute, second);
-  const first = wall - zonedOffsetMinutes(wall, zone) * 60000;
-  const corrected = wall - zonedOffsetMinutes(first, zone) * 60000;
-  const matches = corrected + zonedOffsetMinutes(corrected, zone) * 60000 === wall;
+  const first = wall - zonedOffsetMinutes(wall, tz) * 60000;
+  const corrected = wall - zonedOffsetMinutes(first, tz) * 60000;
+  const matches = corrected + zonedOffsetMinutes(corrected, tz) * 60000 === wall;
   // A skipped clock slot advances by the size of the daylight-saving gap.
   return new Date(matches ? corrected : Math.max(first, corrected)).toISOString();
 }
 
 function zonedMidnightUtcMs(year: number, month: number, day: number, timeZone: string): number {
   const approx = Date.UTC(year, month - 1, day, 0, 0, 0);
-  const firstOffset = zonedOffsetMinutes(approx, timeZone);
-  const candidate = approx - firstOffset * 60000;
-  const secondOffset = zonedOffsetMinutes(candidate, timeZone);
-  return approx - secondOffset * 60000;
+  const first = approx - zonedOffsetMinutes(approx, timeZone) * 60000;
+  const second = approx - zonedOffsetMinutes(first, timeZone) * 60000;
+  const isTargetMidnight = (ms: number): boolean => {
+    const p = zonedPartsAt(ms, timeZone);
+    return p.year === year && p.month === month && p.day === day && p.hour === 0 && p.minute === 0 && p.second === 0;
+  };
+  const earlier = approx - zonedOffsetMinutes(second - 2 * 3600000, timeZone) * 60000;
+  if (isTargetMidnight(earlier) && earlier <= second) return earlier;
+  if (isTargetMidnight(second)) return second;
+  if (isTargetMidnight(first)) return first;
+  const targetOrd = civilDayNumber(year, month, day);
+  const ordOf = (ms: number): number => {
+    const p = zonedPartsAt(ms, timeZone);
+    return civilDayNumber(p.year, p.month, p.day);
+  };
+  const hi = Math.max(first, second);
+  if (ordOf(hi) === targetOrd && ordOf(hi - 1000) < targetOrd) return hi;
+  let lo = hi - 2 * 3600000;
+  let right = hi + 2 * 3600000;
+  while (lo + 1000 < right) {
+    const mid = Math.floor((lo + right) / 2000) * 1000;
+    if (ordOf(mid) < targetOrd) lo = mid;
+    else right = mid;
+  }
+  return right;
 }
 
 function civilDayNumber(year: number, month: number, day: number): number {
@@ -517,7 +548,7 @@ export function computeDueGroups(
   zone: string = 'UTC'
 ): DueGroupsWireOutput {
   const tz = resolveZoneName(zone);
-  const outZone = zone === 'Local' ? tz : (zone || 'UTC');
+  const outZone = zone === 'Local' ? tz : (!zone ? 'UTC' : tz);
   const nowParts = zonedPartsAt(nowMs, tz);
   const todayOrd = civilDayNumber(nowParts.year, nowParts.month, nowParts.day);
 

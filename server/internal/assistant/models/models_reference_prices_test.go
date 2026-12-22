@@ -18,6 +18,9 @@ import (
 
 type priceTestHostStub struct{ Host }
 
+// PhysicalDeviceLayer is absent from this lightweight test host.
+func (priceTestHostStub) PhysicalDeviceLayer() DeviceLayer { return nil }
+
 type priceTestHost struct {
 	priceTestHostStub
 	*platformtest.FakeBase

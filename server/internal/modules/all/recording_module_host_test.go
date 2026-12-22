@@ -191,13 +191,14 @@ func (m *recordingModule) AppLang(_ context.Context, lang string) i18n.Lang {
 
 func (m *recordingModule) Hello(context.Context) assistantwire.Hello                { return assistantwire.Hello{} }
 func (m *recordingModule) OriginsOf(context.Context, string) []recordinghost.Origin { return nil }
-func (m *recordingModule) Notify(_ context.Context, n assistantwire.Notification) error {
+func (m *recordingModule) Notify(_ context.Context, n assistantwire.Notification) (assistantwire.NotifyResult, error) {
 	m.pushes = append(m.pushes, n)
-	return nil
+	return assistantwire.NotifyResult{OK: true, Devices: new(1)}, nil
 }
 
-func (m *recordingModule) NoteCard(context.Context, string, assistantwire.Notification) {}
-func (m *recordingModule) ChannelsPushed(string, string, string, string)                { m.channels++ }
+func (m *recordingModule) NoteCard(context.Context, string, assistantwire.Notification, assistantwire.NotifyResult) {
+}
+func (m *recordingModule) ChannelsPushed(string, string, string, string) { m.channels++ }
 func (m *recordingModule) Event(_ context.Context, ev map[string]any) {
 	if ev["type"] != "meeting_live" {
 		return

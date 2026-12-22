@@ -1,0 +1,373 @@
+{
+  "abstract_counts": {
+    "abstract_calls": 1,
+    "abstract_extended": 1,
+    "abstract_new": 1,
+    "abstract_proposed": 2,
+    "review_calls": 1,
+    "review_refused": 0,
+    "status_candidate": 5
+  },
+  "abstract_entries": [
+    {
+      "id": "abs-ext",
+      "grain": "abstract",
+      "facet": "judgement",
+      "text": "Prefer reversible validation steps before broad rollout",
+      "status": "candidate",
+      "members": [
+        "cls-j1",
+        "cls-j4",
+        "cls-j3",
+        "cls-j2"
+      ],
+      "scopes": [
+        {
+          "kind": "global"
+        }
+      ],
+      "scope_defaulted": true,
+      "impact": {
+        "moment": "",
+        "action": ""
+      }
+    },
+    {
+      "id": "cls-j1",
+      "grain": "class",
+      "facet": "judgement",
+      "text": "Run a narrow pilot before full rollout",
+      "situation": "Release planning",
+      "status": "candidate",
+      "parent": "j-2a77404977",
+      "scopes": [
+        {
+          "kind": "project",
+          "name": "ProjectAlpha"
+        }
+      ],
+      "impact": {
+        "moment": "",
+        "action": ""
+      }
+    },
+    {
+      "id": "cls-j2",
+      "grain": "class",
+      "facet": "judgement",
+      "text": "Verify staging telemetry before wide deployment",
+      "situation": "Release verification",
+      "status": "candidate",
+      "parent": "abs-ext",
+      "scopes": [
+        {
+          "kind": "project",
+          "name": "ProjectBeta"
+        }
+      ],
+      "impact": {
+        "moment": "",
+        "action": ""
+      }
+    },
+    {
+      "id": "cls-j3",
+      "grain": "class",
+      "facet": "judgement",
+      "text": "Stage configuration changes on one node first",
+      "situation": "Config updates",
+      "status": "candidate",
+      "parent": "j-2a77404977",
+      "scopes": [
+        {
+          "kind": "project",
+          "name": "ProjectAlpha"
+        }
+      ],
+      "impact": {
+        "moment": "",
+        "action": ""
+      }
+    },
+    {
+      "id": "cls-j4",
+      "grain": "class",
+      "facet": "judgement",
+      "text": "Verify rollback checklist before production rollout",
+      "situation": "Production deploy",
+      "status": "candidate",
+      "parent": "j-2a77404977",
+      "scopes": [
+        {
+          "kind": "global"
+        }
+      ],
+      "scope_defaulted": true,
+      "impact": {
+        "moment": "",
+        "action": ""
+      }
+    },
+    {
+      "id": "j-2a77404977",
+      "grain": "abstract",
+      "facet": "judgement",
+      "text": "Validate assumptions with small reversible pilots before broad changes",
+      "exception": "Emergency security patches bypass staged pilots",
+      "status": "candidate",
+      "members": [
+        "cls-j4",
+        "cls-j3",
+        "cls-j1"
+      ],
+      "scopes": [
+        {
+          "kind": "global"
+        }
+      ],
+      "scope_defaulted": true,
+      "impact": {
+        "moment": "every_turn",
+        "action": ""
+      }
+    }
+  ],
+  "class_merge_entries": [
+    {
+      "id": "abs-ref",
+      "grain": "abstract",
+      "facet": "interaction",
+      "text": "Always explain changes before applying",
+      "status": "stable",
+      "members": [
+        "cls-into"
+      ],
+      "impact": {
+        "moment": "",
+        "action": ""
+      }
+    },
+    {
+      "id": "act-cnt",
+      "grain": "action",
+      "facet": "interaction",
+      "text": "Skipped diff summary once",
+      "status": "candidate",
+      "impact": {
+        "moment": "",
+        "action": ""
+      }
+    },
+    {
+      "id": "act-m1",
+      "grain": "action",
+      "facet": "interaction",
+      "text": "Show diff summary first in alpha",
+      "status": "stable",
+      "parent": "cls-into",
+      "scopes": [
+        {
+          "kind": "project",
+          "name": "ProjectAlpha"
+        }
+      ],
+      "impact": {
+        "moment": "",
+        "action": ""
+      }
+    },
+    {
+      "id": "act-m2",
+      "grain": "action",
+      "facet": "interaction",
+      "text": "Show diff summary first general",
+      "status": "stable",
+      "parent": "cls-into",
+      "scopes": [
+        {
+          "kind": "global"
+        }
+      ],
+      "scope_defaulted": true,
+      "impact": {
+        "moment": "",
+        "action": ""
+      }
+    },
+    {
+      "id": "cls-from",
+      "grain": "class",
+      "facet": "interaction",
+      "text": "Present diff summary before edits",
+      "status": "retired",
+      "members": [
+        "act-m2"
+      ],
+      "merged_into": "cls-into",
+      "scopes": [
+        {
+          "kind": "global"
+        }
+      ],
+      "scope_defaulted": true,
+      "impact": {
+        "moment": "",
+        "action": ""
+      },
+      "flags": [
+        "merged_status:stable"
+      ]
+    },
+    {
+      "id": "cls-into",
+      "grain": "class",
+      "facet": "interaction",
+      "text": "Show diff summary before edits",
+      "status": "stable",
+      "members": [
+        "act-m1",
+        "act-m2"
+      ],
+      "scopes": [
+        {
+          "kind": "global"
+        }
+      ],
+      "scope_defaulted": true,
+      "impact": {
+        "moment": "",
+        "action": ""
+      }
+    }
+  ],
+  "after_wrong_counts": {
+    "consolidate_after_wrong": 1,
+    "consolidate_filed": 1
+  },
+  "after_wrong_entries": [
+    {
+      "id": "act-after",
+      "grain": "action",
+      "facet": "interaction",
+      "text": "Label the tomato seedlings by row",
+      "status": "candidate",
+      "parent": "i-c6ebcf61b3",
+      "scopes": [
+        {
+          "kind": "project",
+          "name": "ProjectAlpha"
+        }
+      ],
+      "impact": {
+        "moment": "",
+        "action": ""
+      }
+    },
+    {
+      "id": "cls-wrong",
+      "grain": "class",
+      "facet": "interaction",
+      "text": "Use verbose status logs",
+      "status": "candidate",
+      "impact": {
+        "moment": "",
+        "action": ""
+      }
+    },
+    {
+      "id": "i-c6ebcf61b3",
+      "grain": "class",
+      "facet": "interaction",
+      "text": "Label the tomato seedlings by row",
+      "status": "candidate",
+      "members": [
+        "act-after"
+      ],
+      "scopes": [
+        {
+          "kind": "project",
+          "name": "ProjectAlpha"
+        }
+      ],
+      "impact": {
+        "moment": "",
+        "action": ""
+      },
+      "flags": [
+        "once_wrong:cls-wrong"
+      ]
+    }
+  ],
+  "new_class_counts": {
+    "consolidate_filed": 1,
+    "consolidate_new_class": 1
+  },
+  "new_class_entries": [
+    {
+      "id": "act-new",
+      "grain": "action",
+      "facet": "workflow",
+      "text": "Run verification before deploy",
+      "situation": "Before deploying",
+      "status": "candidate",
+      "parent": "w-4fbef49812",
+      "scopes": [
+        {
+          "kind": "global"
+        }
+      ],
+      "scope_defaulted": true,
+      "impact": {
+        "moment": "",
+        "action": ""
+      }
+    },
+    {
+      "id": "w-4fbef49812",
+      "grain": "class",
+      "facet": "workflow",
+      "text": "Run verification checks before deploying",
+      "situation": "Before deploying",
+      "status": "candidate",
+      "members": [
+        "act-new"
+      ],
+      "scopes": [
+        {
+          "kind": "global"
+        }
+      ],
+      "scope_defaulted": true,
+      "impact": {
+        "moment": "",
+        "action": ""
+      }
+    }
+  ],
+  "needs_recount_pre": true,
+  "needs_recount_post": false,
+  "settle_subset_counts": {
+    "status_stable": 1
+  },
+  "settle_subset_entry": {
+    "id": "cls-rec",
+    "grain": "class",
+    "facet": "interaction",
+    "text": "Attach rollback plan before edits",
+    "status": "stable",
+    "members": [
+      "act-r1",
+      "act-r2"
+    ],
+    "scopes": [
+      {
+        "kind": "global"
+      }
+    ],
+    "scope_defaulted": true,
+    "impact": {
+      "moment": "",
+      "action": ""
+    }
+  }
+}

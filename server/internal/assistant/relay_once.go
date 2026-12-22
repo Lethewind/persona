@@ -124,6 +124,32 @@ func (msg relayMsg) attemptWaitKey() string {
 // transcript-confirmation cycles without matching in the destination transcript.
 var errSupervisionConfirmExhausted = errors.New("supervision send unconfirmed after retry limit")
 
+func (s *Service) targetIdleParkedRuntimeQueue(machine, to string) bool {
+	if machine == "" || to == "" {
+		return false
+	}
+	c, ok := s.session(context.Background(), machine, to)
+	return ok && supervisequeue.IdleParkedRuntimeQueue(c)
+}
+
+// A delayed queue receipt cannot retire an owner turn that started after this attempt.
+func (s *Service) releaseStaleQueuedOwnerTurn(machine, to string, tried time.Time) {
+	if machine == "" || to == "" || tried.IsZero() {
+		return
+	}
+	c, ok := s.session(context.Background(), machine, to)
+	if !ok || c.Starting || (c.Status != proto.StatusIdle && c.Status != proto.StatusDone) {
+		return
+	}
+	b := &s.relays
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if turn, ok := b.ownerTurns[to]; ok && turn.at.Before(tried) &&
+		(supervisequeue.IdleParkedRuntimeQueue(c) || !turn.working && tried.Sub(turn.at) > b.timings().start) {
+		delete(b.ownerTurns, to)
+	}
+}
+
 // lookForRelay notes a match as delivered. Otherwise it advances the relay's look schedule and returns the wait
 // before the next transcript check.
 func (s *Service) lookForRelay(machine, to string, msg *relayMsg) (bool, time.Duration) {
@@ -136,12 +162,24 @@ func (s *Service) lookForRelay(machine, to string, msg *relayMsg) (bool, time.Du
 	if err != nil {
 		s.logf("relay to %s: transcript check failed: %v", short(to), err)
 	}
-	return false, s.advanceRelayLook(to, msg)
+	return false, s.advanceRelayLookFor(machine, to, msg)
 }
 
 func (s *Service) advanceRelayLook(to string, msg *relayMsg) time.Duration {
+	return s.advanceRelayLookFor("", to, msg)
+}
+
+func (s *Service) advanceRelayLookFor(machine, to string, msg *relayMsg) time.Duration {
+	now := s.relays.clock().UTC()
+	if msg.DeliveryQueued && supervisequeue.DeliveryQueuedExpired(
+		supervisequeue.DeliveryQueuedSince(msg.TriedAt, msg.DoubtedAt, msg.QueuedAt, msg.At), now, relayDeliveryQueuedMaxWait) &&
+		s.targetIdleParkedRuntimeQueue(machine, to) {
+		wait := supervisequeue.ParkedDeliveryQueuedRecheckWait(relayLookGap, relayDeliveryQueuedMaxWait)
+		msg.LookAfter = now.Add(wait)
+		return wait
+	}
 	wait, elapsed, released := supervisequeue.AdvanceRelayLook(&msg.DeliveryQueued, &msg.Looks, &msg.LookAfter,
-		msg.TriedAt, msg.DoubtedAt, msg.QueuedAt, msg.At, s.relays.clock().UTC(), relayLookGap, relayDeliveryQueuedMaxWait, relayLookLimit)
+		msg.TriedAt, msg.DoubtedAt, msg.QueuedAt, msg.At, now, relayLookGap, relayDeliveryQueuedMaxWait, relayLookLimit)
 	if released {
 		s.logf("relay to %s: queued delivery unconfirmed after %s; releasing queued wait", short(to), elapsed.Truncate(time.Second))
 	}
@@ -159,7 +197,7 @@ func (s *Service) confirmSupervisionRelay(ctx context.Context, machine, to strin
 			return true, 0
 		}
 		msg.DeliveryQueued = true
-		return false, s.advanceRelayLook(to, msg)
+		return false, s.advanceRelayLookFor(machine, to, msg)
 	}
 	check := func() (bool, error) {
 		landed, err := s.relayArrived(machine, to, *msg)
@@ -187,7 +225,7 @@ func (s *Service) confirmSupervisionRelay(ctx context.Context, machine, to strin
 		s.logf("relay to %s: transcript check failed: %v", short(to), err)
 	}
 	msg.DeliveryQueued = res.Queued || msg.DeliveryQueued
-	return false, s.advanceRelayLook(to, msg)
+	return false, s.advanceRelayLookFor(machine, to, msg)
 }
 
 func (s *Service) noteDoubt(to string, msg relayMsg, tried time.Time) {
@@ -244,11 +282,11 @@ func (s *Service) tryDirectRelay(ctx context.Context, machine, to string, msg *r
 }
 
 func (s *Service) tryDirectRelayWithHold(ctx context.Context, machine, to string, msg *relayMsg) (kept bool, err error) {
+	if held, err := s.holdMainBackground(ctx, to, *msg); held {
+		return err == nil, err
+	}
 	if _, hold, _ := s.maybeCompactMainBeforeRelay(ctx, machine, to, *msg, false); hold {
 		return false, &rpc.Error{Code: assistantwire.CodeConversationCompacting, Message: i18n.T(s.lang(ctx), "assistant-start.compacting")}
-	}
-	if s.holdMainBackground(ctx, to, *msg) {
-		return true, nil
 	}
 	tried := s.relays.clock().UTC()
 	if msg.Tool == superviseTool && msg.OnceID == "" {
@@ -264,6 +302,7 @@ func (s *Service) tryDirectRelayWithHold(ctx context.Context, machine, to string
 			msg.LookAfter = s.relays.clock().Add(relayLookGap)
 			err = errRelayQueued
 			s.deferSupervisionHoldLease(to, res.holdLease, true)
+			s.releaseStaleQueuedOwnerTurn(machine, to, msg.TriedAt)
 		case relayInDoubt(err):
 			msg.TriedAt = tried // a session update can confirm a lost reply immediately
 			s.deferSupervisionHoldLease(to, res.holdLease, false)
@@ -280,6 +319,9 @@ func (s *Service) tryDirectRelayWithHold(ctx context.Context, machine, to string
 	msg.DoubtedAt = tried
 	s.noteDoubt(to, *msg, tried)
 	s.deferSupervisionHoldLease(to, res.holdLease, res.Queued)
+	if res.Queued {
+		s.releaseStaleQueuedOwnerTurn(machine, to, msg.TriedAt)
+	}
 	if err == nil {
 		err = errSupervisionRelayUnconfirmed
 	}
@@ -307,7 +349,6 @@ func (s *Service) tryQueuedRelayText(ctx context.Context, machine, to string, he
 	}
 	previous := msg
 	if supervisequeue.PrepareRetryAttempt(&msg.TriedAt, &msg.DoubtedAt, s.relays.clock().UTC()) {
-		s.logf("relay to %s: no match after %d transcript checks; trying again", short(to), relayLookLimit)
 		s.handoverRetried(msg.Handover)
 	}
 	msg.Looks, msg.LookAfter, msg.DeliveryQueued = 0, time.Time{}, false
@@ -326,15 +367,23 @@ func (s *Service) tryQueuedRelayText(ctx context.Context, machine, to string, he
 	if err != nil {
 		q[0] = queued
 	}
+	current := b.st.Queue[to]
+	owned := len(current) > 0 && sameRelayValue(current[0], msg)
 	b.mu.Unlock()
-	if err != nil {
-		return queued, relayRetryGap, err
+	if err != nil || !owned {
+		return queued, relayRetryGap, err // CAS may have saved a newer head, not this attempt
 	}
 	*head = msg
-	if s.holdMainBackground(ctx, to, msg) {
-		return msg, 0, nil // kept beside the main chat: it goes in with the owner's own next message there
+	if held, err := s.holdMainBackground(ctx, to, msg); held {
+		if err != nil {
+			return msg, relayRetryGap, err
+		}
+		return msg, 0, nil
 	}
 	res, round, err := s.sendRelay(ctx, machine, to, msg)
+	if !previous.TriedAt.IsZero() && !supervisequeue.OriginUnavailable(err) {
+		s.logf("relay to %s: no match after %d transcript checks; retried", short(to), relayLookLimit)
+	}
 	if err != nil && !relayInDoubt(err) {
 		if relayFailureOf(err) == relayFailedSetup && sendNotTaken(err) {
 			previous.clearAttemptState()
@@ -349,6 +398,9 @@ func (s *Service) tryQueuedRelayText(ctx context.Context, machine, to string, he
 			return msg, 0, nil
 		}
 		msg.DeliveryQueued = res.Queued
+		if res.Queued {
+			s.releaseStaleQueuedOwnerTurn(machine, to, msg.TriedAt)
+		}
 		if landed, wait := s.lookForRelay(machine, to, &msg); !landed {
 			s.recordQueuedDoubt(to, &msg)
 			s.deferSupervisionHoldLease(to, res.holdLease, res.Queued)
@@ -370,6 +422,9 @@ func (s *Service) tryQueuedRelayText(ctx context.Context, machine, to string, he
 	}
 	s.recordQueuedDoubt(to, &msg)
 	s.deferSupervisionHoldLease(to, res.holdLease, res.Queued)
+	if res.Queued {
+		s.releaseStaleQueuedOwnerTurn(machine, to, msg.TriedAt)
+	}
 	return msg, wait, nil
 }
 

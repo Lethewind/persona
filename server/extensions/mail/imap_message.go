@@ -109,6 +109,7 @@ func MessageFrom(a *MailAccount, mailbox string, m *imapclient.FetchMessageBuffe
 		raw = m.BodySection[0].Bytes
 	}
 	ParseMessage(raw, msg)
+	msg.OpenURL = MessageOpenURL(a, msg.MessageID)
 	msg.HasAttach = len(msg.Attachments) > 0
 	msg.Snippet = TruncateRunes(strings.Join(strings.Fields(msg.Text), " "), SnippetRunes)
 	if msg.Snippet == "" {
@@ -252,12 +253,16 @@ func (w *bodyWalk) entity(e *gomessage.Entity, depth int) mailBody {
 		return mailBody{}
 	}
 	var decoded bytes.Buffer
-	_, err := io.CopyN(&decoded, e.Body, int64(max(w.left, 0)))
+	n, err := io.CopyN(&decoded, e.Body, int64(max(w.left, 0)))
 	if err != nil && err != io.EOF {
 		w.degraded = true
+	} else if err == nil {
+		if extra, peekErr := io.CopyN(io.Discard, e.Body, 1); extra > 0 || (peekErr != nil && peekErr != io.EOF) {
+			w.degraded = true
+		}
 	}
 	body := decoded.String()
-	w.left -= len(body)
+	w.left -= int(n)
 	if strings.TrimSpace(body) == "" {
 		return mailBody{} // Apple Mail ends with an empty text part after a file
 	}

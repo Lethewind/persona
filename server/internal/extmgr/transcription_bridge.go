@@ -47,13 +47,6 @@ const (
 	transcriptionBridgeTokenEnv  = "PERSONA_TRANSCRIPTION_BRIDGE_TOKEN"
 )
 
-// transcriptionBridgeConsumerIDs is the allowlist of extension ids permitted to
-// receive a grant. Wave C2c approves exactly the recording standard extension.
-// It stays narrow until a second independent production domain exists.
-var transcriptionBridgeConsumerIDs = map[string]struct{}{
-	"recording": {},
-}
-
 // Limits. The frame read limit mirrors transcriptionReadMost. The per-frame
 // write timeout bounds a stalled downstream consumer: coder applies the context
 // deadline to the write and closes the connection when it fires, so a slow
@@ -75,10 +68,11 @@ var ErrBridgeInstallMismatch = errors.New("transcription bridge: chosen transcri
 // transcriptionBridge is the host side of the seam. Its HTTP server listens on a
 // 0600 Unix socket; every request presents a live per-run token.
 type transcriptionBridge struct {
-	h    *Manager
-	path string
-	ln   net.Listener
-	srv  *http.Server
+	h         *Manager
+	path      string
+	ln        net.Listener
+	srv       *http.Server
+	consumers bridgeConsumers
 
 	// frameWriteWait bounds one downstream frame; tests shorten it to force the
 	// slow-consumer disconnect deterministically.
@@ -90,6 +84,25 @@ type transcriptionBridge struct {
 	active   int                     // live proxy sessions
 	change   chan struct{}           // closed and replaced on every active change
 	closed   bool
+}
+
+// bridgeConsumers is the set of extension ids a local bridge may serve. The
+// composition root supplies it at construction; an empty set denies everyone.
+type bridgeConsumers map[string]struct{}
+
+func newBridgeConsumers(allowed ...string) bridgeConsumers {
+	consumers := make(bridgeConsumers, len(allowed))
+	for _, id := range allowed {
+		if id = strings.TrimSpace(id); id != "" {
+			consumers[id] = struct{}{}
+		}
+	}
+	return consumers
+}
+
+func (c bridgeConsumers) allows(extID string) bool {
+	_, ok := c[extID]
+	return ok
 }
 
 // bridgeGrant is one authorized run instance. Revoking it closes every session
@@ -155,7 +168,7 @@ func (g *bridgeGrant) isRevoked() bool {
 // directory). It is idempotent: a second call returns the running bridge. The
 // composition root assembles it for the controlled wiring; the production
 // recording cutover (later Wave C PRs) is what makes the extension use it.
-func (h *Manager) StartTranscriptionBridge(path string) (*transcriptionBridge, error) {
+func (h *Manager) StartTranscriptionBridge(path string, allowedConsumers ...string) (*transcriptionBridge, error) {
 	if h.transcriptionBridge != nil {
 		return h.transcriptionBridge, nil
 	}
@@ -177,6 +190,7 @@ func (h *Manager) StartTranscriptionBridge(path string) (*transcriptionBridge, e
 		h:              h,
 		path:           path,
 		ln:             ln,
+		consumers:      newBridgeConsumers(allowedConsumers...),
 		frameWriteWait: transcriptionBridgeFrameWait,
 		grants:         map[string]*bridgeGrant{},
 		seqByExt:       map[string]uint64{},
@@ -293,7 +307,7 @@ func (h *Manager) bindTranscriptionBridge(id string, spec *host.Spec) {
 	if b == nil {
 		return
 	}
-	if _, ok := transcriptionBridgeConsumerIDs[id]; !ok {
+	if !b.consumers.allows(id) {
 		return
 	}
 	prevStart := spec.StartEnv

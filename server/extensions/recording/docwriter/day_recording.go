@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona/sdk/go/kbdoc"
+	sdktextfmt "github.com/nwverse/persona/sdk/go/textfmt"
 	"github.com/nwverse/persona/server/extensions/recording/materialalgo"
 )
 
@@ -43,6 +44,17 @@ func (s *Service) AppendDay(ctx context.Context, req AppendDayRequest) (*WriteOu
 		}
 		if !exists {
 			return kbdoc.Commit{}, ErrNotFound
+		}
+		if cur.Trimmed() {
+			out.Status = StatusExpired
+			out.Revision = baseRev
+			out.Base = cur.Base
+			out.Next = cur.Next
+			out.Complete = cur.Complete
+			out.Stopped = cur.Stopped()
+			out.DayRecapDue = false
+			out.Changed = false
+			return kbdoc.Commit{}, errAppendExpired
 		}
 		if cur.Kind != KindDay {
 			return kbdoc.Commit{}, ErrNotDay
@@ -105,7 +117,9 @@ func (s *Service) AppendDay(ctx context.Context, req AppendDayRequest) (*WriteOu
 				m.EndedAt = normalizeEnded(req.EndedAt)
 			}
 			if req.Title != nil {
-				m.Title = strings.Join(strings.Fields(*req.Title), " ")
+				// Legacy oneLine: fold whitespace and clip to 200 runes with
+				// the same ellipsis helper the upload title uses.
+				m.Title = sdktextfmt.Clip(strings.Join(strings.Fields(*req.Title), " "), materialalgo.MaxOneLineRunes)
 			}
 			if a.Bookmarks != nil {
 				bms := make([]Bookmark, len(*a.Bookmarks))
@@ -134,6 +148,8 @@ func (s *Service) AppendDay(ctx context.Context, req AppendDayRequest) (*WriteOu
 			out.Base = m.Base
 			out.Next = m.Next
 			out.Complete = m.Complete
+			out.Stopped = m.Stopped()
+			out.DayRecapDue = false
 			out.Changed = false
 			return kbdoc.Commit{}, errAppendNoop
 		}
@@ -183,7 +199,7 @@ func (s *Service) AppendDay(ctx context.Context, req AppendDayRequest) (*WriteOu
 
 	receipt, replayed, err := s.commitWithRetry(ctx, req.IdempotencyKey, build)
 	if err != nil {
-		if errors.Is(err, errAppendNoop) {
+		if errors.Is(err, errAppendNoop) || errors.Is(err, errAppendExpired) {
 			return out, nil
 		}
 		return nil, err
@@ -198,6 +214,10 @@ func (s *Service) AppendDay(ctx context.Context, req AppendDayRequest) (*WriteOu
 // errAppendNoop is an internal signal that the positional append changed
 // nothing and no commit is needed.
 var errAppendNoop = errors.New("append stored nothing")
+
+// errAppendExpired is an internal signal that the recording's transcript was
+// trimmed by retention; AppendDay maps it to StatusExpired with nil error.
+var errAppendExpired = errors.New("append recording transcript expired")
 
 // sortDaySegments orders by start then position, matching SortDaySegments.
 func sortDaySegments(segs []Segment) {

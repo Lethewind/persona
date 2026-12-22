@@ -110,6 +110,21 @@ func TestAutonomousApprovalEligible(t *testing.T) {
 			},
 			DefaultSender: "larkcli:bot",
 		}},
+		{"sender_options_enabled_bot_invite_default", Interaction{
+			Kind: IxPermission, ToolName: "message_send",
+			SenderOptions: []SenderOption{
+				{Key: "larkcli:bot", Identity: OutboundIdentityBot, Disabled: true},
+				{Key: "larkcli:bot_invite", Identity: OutboundIdentityBot},
+			},
+			DefaultSender: "larkcli:bot_invite",
+		}},
+		{"sender_options_bare_bot_invite_default", Interaction{
+			Kind: IxPermission, ToolName: "message_send",
+			SenderOptions: []SenderOption{
+				{Key: "bot_invite", Identity: OutboundIdentityBot},
+			},
+			DefaultSender: "bot_invite",
+		}},
 	}
 	for _, tc := range denied {
 		t.Run("deny_"+tc.name, func(t *testing.T) {
@@ -166,6 +181,7 @@ func TestAutonomousAllowed(t *testing.T) {
 		"dismissed":       {Allow: &yes, AnsweredBy: AnsweredByAssistant, Reason: "autonomous", Dismiss: true},
 		"late":            {Allow: &yes, AnsweredBy: AnsweredByAssistant, Reason: "autonomous", Late: true},
 		"remembered":      {Allow: &yes, AnsweredBy: AnsweredByAssistant, Reason: "autonomous", Remembered: true},
+		"bot_invite_sel":  {Allow: &yes, AnsweredBy: AnsweredByAssistant, Reason: "autonomous", SelectedSender: "larkcli:bot_invite"},
 	} {
 		t.Run("bad_resolution_"+name, func(t *testing.T) {
 			if AutonomousAllowed(ix, r, now) {
@@ -180,11 +196,33 @@ func TestAutonomousAllowed(t *testing.T) {
 		"secret":             {Kind: IxPermission, ToolName: "mail_send", Secret: true, ExpiresAt: now.Add(time.Minute)},
 		"decision_in_person": {Kind: IxPermission, ToolName: "computer_run", DecisionClass: DecisionInPerson, ExpiresAt: now.Add(time.Minute)},
 		"owner_proposal":     {Kind: IxPermission, ToolName: "confirm_outbound", OwnerProposal: true, ExpiresAt: now.Add(time.Minute)},
+		"bot_invite_default": {
+			Kind: IxPermission, ToolName: "message_send", ExpiresAt: now.Add(time.Minute),
+			SenderOptions: []SenderOption{{Key: "larkcli:bot_invite", Identity: OutboundIdentityBot}},
+			DefaultSender: "larkcli:bot_invite",
+		},
 	} {
 		t.Run("bad_ix_"+name, func(t *testing.T) {
 			if AutonomousAllowed(badIx, validRes, now) {
 				t.Fatalf("expected AutonomousAllowed=false for %s", name)
 			}
 		})
+	}
+
+	for _, tc := range []struct {
+		key  SenderKey
+		want bool
+	}{
+		{"larkcli:bot_invite", true},
+		{"LARKCLI:BOT_INVITE", true},
+		{"bot_invite", true},
+		{"larkcli:bot_invite:extra", true},
+		{"larkcli:bot", false},
+		{"larkcli:user", false},
+		{"", false},
+	} {
+		if got := IsBotInviteSenderKey(tc.key); got != tc.want {
+			t.Errorf("IsBotInviteSenderKey(%q) = %v, want %v", tc.key, got, tc.want)
+		}
 	}
 }

@@ -73,25 +73,28 @@ func SearchItemsForHits(f *transcript.File, items []proto.Item, words []string, 
 		if !ok {
 			continue
 		}
-		if !searchtext.Matches(text, words) {
-			continue
-		}
 		if it.FullSize > 0 {
+			if f == nil {
+				continue
+			}
 			full, err := f.Full(it.ID)
 			if err != nil {
 				continue // the line changed since the page copy was read: no hit, never a stale one
 			}
 			text, role, ok = SearchItemText(full, includeTools)
-			if !ok || !searchtext.Matches(text, words) {
+			if !ok {
 				continue
 			}
 		}
-		if len(hits) >= max {
-			more++
+		if !searchtext.Matches(text, words) {
 			continue
 		}
 		snippet, ranges, ok := SearchHitFor(text, words)
 		if !ok {
+			continue
+		}
+		if len(hits) >= max {
+			more++
 			continue
 		}
 		hits = append(hits, devicewire.SearchHit{ItemID: devicewire.SearchItemID(it.ID), Seq: it.Seq, Role: devicewire.SearchHitRole(role), TS: it.TS, Snippet: snippet, Ranges: ranges})

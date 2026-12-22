@@ -87,8 +87,13 @@ func TestRedactArgs(t *testing.T) {
 		{`{"headers":{"Authorization":"fake-1"},"private_key":{"pem":"fake-2"}}`, `{"headers":"***","private_key":"***"}`},
 		{`{"author":"bob","keyword":"go"}`, `{"author":"bob","keyword":"go"}`},
 		{`{}`, `{}`},
+		{"{\"repo\":\"demo\"} \n\t", `{"repo":"demo"}`},
 		{``, ``},
 		{`{bad`, ``},
+		{`{"repo":"demo"}{"password":"fake"}`, ``},
+		{`{"repo":"demo"} null`, ``},
+		{`{"repo":"demo"} trailing`, ``},
+		{`{"repo":"demo"},`, ``},
 	}
 	for _, c := range cases {
 		if got := RedactArgs(json.RawMessage(c.input)); got != c.want {

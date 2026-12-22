@@ -111,7 +111,8 @@ func (s *Service) Stop(ctx context.Context, req StopRequest) (*WriteOutcome, err
 			out.Revision = baseRev
 			out.Changed = false
 			out.Complete = m.Complete
-			out.Stopped = true
+			out.Stopped = m.Stopped()
+			out.MinutesDue = false
 			return kbdoc.Commit{}, errStopAlreadyClosed
 		}
 

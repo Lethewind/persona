@@ -119,6 +119,34 @@ func TestRuntimeSessionModesLauncher(t *testing.T) {
 	}
 }
 
+// A runtime that queues its own model changes (Antigravity, #38181) gets queue and cancel_queued_model: the Claude
+// terminal queue, which would answer that the session has no terminal, is not asked.
+func TestRuntimeQueuedModelGoesToRuntime(t *testing.T) {
+	n, _ := runtimeNode(t)
+	hello := assistantRuntimeHello()
+	hello["caps"].(map[string]any)["modes"], hello["caps"].(map[string]any)["model"] = true, true
+	runtime := dialRuntime(t, n, hello)
+	const id = "session-queue-1"
+	if err := runtime.peer.Notify("runtime.sessions", map[string]any{"sessions": []proto.Session{{SessionID: id, Cwd: n.home, Status: proto.StatusWorking}}}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "runtime row", func() bool { _, _, ok := n.runtimes.rowOf(id); return ok })
+	for _, p := range []map[string]any{{"model": "next-model", "queue": true}, {"cancel_queued_model": true}} {
+		p["session_id"] = id
+		if _, err := nodeCall(t, n, "session.modes", p); err != nil {
+			t.Fatalf("session.modes %v: %v", p, err)
+		}
+	}
+	var queued, cancel struct {
+		Model  string `json:"model"`
+		Cancel bool   `json:"cancel_queued_model"`
+	}
+	if got := runtime.got("session.modes"); len(got) != 2 || json.Unmarshal(got[0], &queued) != nil || queued.Model != "next-model" ||
+		json.Unmarshal(got[1], &cancel) != nil || !cancel.Cancel || cancel.Model != "" {
+		t.Fatalf("runtime got %s", got)
+	}
+}
+
 func TestRuntimeInboxAssistantWithoutModes(t *testing.T) {
 	n, _ := runtimeNode(t)
 	host, conn := dialBuiltinAgyForInbox(t, n, "inbox-without-modes", map[string]any{"modes": false})

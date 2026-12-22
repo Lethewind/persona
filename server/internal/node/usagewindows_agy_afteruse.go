@@ -7,28 +7,23 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/agentexec/agy/usagedir"
+	"github.com/nwverse/persona/server/internal/agentexec/usagequota/orchestrator"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// After-use reads of a managed Antigravity profile's quota. The agy runtime reads its own account's quota when a turn
-// ends, but skips profile channels, so a profile account that has just worked keeps the reading of the last polling
-// round (usageWindowsEvery, and its own agyUsageMinInterval) while the manager ranks a cross-account pool by it. The node
-// therefore reads that one account again shortly after it was used:
-//
-//   - a profile session's turn that this node saw end (working, then not), or a model request on a profile, queues the
-//     profile's launcher; a launcher already queued stays queued once, so uses close together share one read;
-//   - the read runs agyUsageAfterUseDelay later, alone: one at a time and never during a polling round;
-//   - it is skipped while usage windows are off, during the account's error backoff, and when the account was read less
-//     than agyUsageAfterUseGap ago. Its result sets the account's next scheduled read the way a polling round's does, so
-//     a busy account is read at most once per agyUsageAfterUseGap and an idle one exactly as before.
+// After-use reads of a managed Antigravity profile's quota. The queue/throttle
+// state machine lives in agentexec/usagequota/orchestrator.AfterUseQueue; the
+// root keeps the *Node probe binding, the shared agyProbes scheduling map and
+// the runtime session tracking. The historical constants and thin methods are
+// preserved as white-box call sites.
 
 // agyUsageAfterUseGap is the least time between two reads of one account when the second is an after-use read.
-const agyUsageAfterUseGap = 2 * time.Minute
+const agyUsageAfterUseGap = orchestrator.AgyAfterUseGap
 
 var (
 	// agyUsageAfterUseDelay is how long after a use its read runs: the quota service has caught up by then, and uses
 	// close together share the read.
-	agyUsageAfterUseDelay = time.Minute
+	agyUsageAfterUseDelay = orchestrator.AgyAfterUseDelay
 	// agyAfterUseProbe reads one profile account; tests replace it.
 	agyAfterUseProbe = (*Node).probeAgyProfileUsage
 )
@@ -39,46 +34,30 @@ type agyWorkingSession struct {
 	launcher string
 }
 
-// afterUseDue reports whether an after-use read may run at now given the account's last probe: never during its error
-// backoff, and never sooner than agyUsageAfterUseGap after its last successful read (which set next to that read's
-// start plus agyUsageMinInterval).
+// afterUseDue reports whether an after-use read may run at now given the account's last probe.
 func (p agyUsageProbe) afterUseDue(now time.Time) bool {
-	if p.next.IsZero() {
-		return true
-	}
-	if p.failed {
-		return !now.Before(p.next)
-	}
-	return !now.Before(p.next.Add(agyUsageAfterUseGap - agyUsageMinInterval))
+	return orchestrator.AfterUseDue(p.next, p.failed, now)
 }
 
-// wakeAgyAfterUse is the channel that tells runAgyAfterUse its queue changed. st.mu is held.
-func (st *usageWindowsState) wakeAgyAfterUse() chan struct{} {
-	if st.agyAfterUseWake == nil {
-		st.agyAfterUseWake = make(chan struct{}, 1)
-	}
-	return st.agyAfterUseWake
+// afterUseQueue lazily builds the orchestrator queue owned by the root state. The runner goroutine starts before the
+// first profile-use note or hub disable can arrive, so one-time publication keeps the pointer initialization
+// race-free; the queue's own mutex protects its contents afterwards.
+func (st *usageWindowsState) afterUseQueue() *orchestrator.AfterUseQueue {
+	st.afterUseOnce.Do(func() {
+		st.afterUse = orchestrator.NewAfterUseQueue()
+	})
+	return st.afterUse
+}
+
+// wakeAgyAfterUse is the channel that tells runAgyAfterUse its queue changed.
+func (st *usageWindowsState) wakeAgyAfterUse() <-chan struct{} {
+	return st.afterUseQueue().Wake()
 }
 
 // takeAgyAfterUse removes and returns the queued launcher whose read is due at now; otherwise how long until the next
 // one is due, and ok false when nothing is queued.
 func (st *usageWindowsState) takeAgyAfterUse(now time.Time) (launcher string, wait time.Duration, ok bool) {
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	var first time.Time
-	for name, due := range st.agyAfterUse {
-		if launcher == "" || due.Before(first) || due.Equal(first) && name < launcher {
-			launcher, first = name, due
-		}
-	}
-	if launcher == "" {
-		return "", 0, false
-	}
-	if wait = first.Sub(now); wait > 0 {
-		return "", wait, true
-	}
-	delete(st.agyAfterUse, launcher)
-	return launcher, 0, true
+	return st.afterUseQueue().TakeDue(now)
 }
 
 // noteAgyProfileUse queues an after-use read of launcher's account when launcher is a managed profile.
@@ -89,21 +68,12 @@ func (n *Node) noteAgyProfileUse(launcher string) {
 	}
 	st := &n.usageWin
 	st.mu.Lock()
-	defer st.mu.Unlock()
-	if st.off {
+	off := st.off
+	st.mu.Unlock()
+	if off {
 		return
 	}
-	if _, queued := st.agyAfterUse[launcher]; queued {
-		return
-	}
-	if st.agyAfterUse == nil {
-		st.agyAfterUse = map[string]time.Time{}
-	}
-	st.agyAfterUse[launcher] = agyUsageNow().Add(agyUsageAfterUseDelay)
-	select {
-	case st.wakeAgyAfterUse() <- struct{}{}:
-	default:
-	}
+	st.afterUseQueue().QueueUse(launcher, agyUsageNow())
 }
 
 // noteAgyProfileTurns queues an after-use read for every profile session in h's list that this node saw working and
@@ -149,9 +119,7 @@ func (n *Node) noteAgyProfileTurns(h *runtimeConn, list []proto.Session) {
 // runAgyAfterUse runs the queued after-use reads as they fall due, until ctx ends.
 func (n *Node) runAgyAfterUse(ctx context.Context) {
 	st := &n.usageWin
-	st.mu.Lock()
-	wake := st.wakeAgyAfterUse()
-	st.mu.Unlock()
+	wake := st.afterUseQueue().Wake()
 	timer := time.NewTimer(time.Hour)
 	defer timer.Stop()
 	for ctx.Err() == nil {

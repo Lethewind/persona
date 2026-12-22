@@ -96,21 +96,44 @@ func parseModelReview(rawText string, lang string) (string, string, []finding, [
 
 func extractJSONPayload(raw string) string {
 	s := strings.TrimSpace(raw)
-	if strings.HasPrefix(s, "```") {
-		if nl := strings.IndexByte(s, '\n'); nl >= 0 {
-			s = s[nl+1:]
-		}
-		if end := strings.LastIndex(s, "```"); end >= 0 {
-			s = s[:end]
-		}
-		s = strings.TrimSpace(s)
+	if strings.HasPrefix(s, "{") && json.Valid([]byte(s)) {
+		return s
 	}
-	start := strings.IndexByte(s, '{')
-	end := strings.LastIndexByte(s, '}')
-	if start >= 0 && end > start {
-		return s[start : end+1]
+	var fallback string
+	for i := 0; i < len(s); i++ {
+		if s[i] != '{' {
+			continue
+		}
+		dec := json.NewDecoder(strings.NewReader(s[i:]))
+		var obj map[string]json.RawMessage
+		if err := dec.Decode(&obj); err != nil {
+			continue
+		}
+		end := i + int(dec.InputOffset())
+		candidate := strings.TrimSpace(s[i:end])
+		if hasReviewKey(obj) {
+			return candidate
+		}
+		if fallback == "" {
+			fallback = candidate
+		}
+		if end > i {
+			i = end - 1
+		}
+	}
+	if fallback != "" {
+		return fallback
 	}
 	return s
+}
+
+func hasReviewKey(obj map[string]json.RawMessage) bool {
+	for _, k := range []string{"outcome", "summary", "findings", "uncovered_scope"} {
+		if _, ok := obj[k]; ok {
+			return true
+		}
+	}
+	return false
 }
 
 func normalizeSeverity(raw string) string {

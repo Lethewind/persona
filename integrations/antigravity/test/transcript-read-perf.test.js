@@ -32,6 +32,7 @@ import {
   readTranscriptAsync,
   rememberObservedWake,
   stepsToItems,
+  stepsToItemsAsync,
 } from '../lib/map.js'
 import { createAgyRuntime } from '../lib/runtime.js'
 
@@ -1351,7 +1352,8 @@ async function sampleMappingCPU(run) {
       for (const child of node.children ?? []) include(nodes.get(child))
     }
     for (const node of nodes.values()) {
-      if (node.callFrame.functionName === 'stepsToItemsAsync' && node.callFrame.url.endsWith('/lib/map.js')) include(node)
+      // stepsToItemsAsync as lib/map.js names it once built (src/map.js is minified)
+      if (node.callFrame.functionName === stepsToItemsAsync.name && node.callFrame.url.endsWith('/lib/map.js')) include(node)
     }
     const mappingMs = profile.samples.reduce((sum, sample, i) =>
       mapping.has(sample) ? sum + profile.timeDeltas[i] / 1_000 : sum, 0)

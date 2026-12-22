@@ -1,0 +1,183 @@
+name: Extensions CI
+
+# Incremental CI for top-level marketplace extensions (extensions/, pluginkit/, tools/, catalog/, scripts/extensions/).
+# Runs only when extension-ecosystem paths change so unrelated server/client PRs are unaffected.
+on:
+  pull_request:
+    paths:
+      - 'extensions/**'
+      - 'pluginkit/**'
+      - 'tools/**'
+      - 'catalog/**'
+      - 'scripts/extensions/**'
+      - 'schema/extension/author.schema.json'
+      - 'sdk/go/**'
+      - 'sdk/ts/**'
+      - '.github/workflows/extensions-ci.yml'
+  workflow_dispatch:
+    inputs:
+      extension:
+        description: 'Optional extension id to test (empty = repository-wide extension guards only)'
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: extensions-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  select:
+    name: Select changed extensions
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      extensions: ${{ steps.pick.outputs.extensions }}
+      has_extensions: ${{ steps.pick.outputs.has_extensions }}
+      shared_changed: ${{ steps.pick.outputs.shared_changed }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - id: pick
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          MANUAL_EXT: ${{ inputs.extension }}
+        run: |
+          python3 -I - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os, subprocess
+          from pathlib import Path
+
+          event = os.environ["EVENT_NAME"]
+          manual = os.environ.get("MANUAL_EXT", "").strip()
+          exts = set()
+          shared = False
+
+          if event == "workflow_dispatch":
+              if manual:
+                  if not (Path("extensions") / manual).is_dir():
+                      raise SystemExit(f"extensions/{manual} does not exist")
+                  exts.add(manual)
+              shared = True
+          else:
+              base = os.environ["BASE_SHA"]
+              head = os.environ["HEAD_SHA"]
+              raw = subprocess.check_output(
+                  ["git", "diff", "--name-only", "-z", f"{base}...{head}"]
+              )
+              for entry in raw.split(b"\0"):
+                  if not entry:
+                      continue
+                  path = entry.decode("utf-8", "replace")
+                  if path.startswith("extensions/"):
+                      parts = path.split("/")
+                      if len(parts) >= 2 and (Path("extensions") / parts[1]).is_dir():
+                          exts.add(parts[1])
+                  elif path.startswith((
+                      "pluginkit/",
+                      "tools/",
+                      "catalog/",
+                      "scripts/extensions/",
+                      "sdk/go/",
+                      "sdk/ts/",
+                      "schema/extension/author.schema.json",
+                      ".github/workflows/extensions-ci.yml",
+                  )):
+                      shared = True
+
+          ordered = sorted(exts)
+          print(f"extensions={json.dumps(ordered)}")
+          print(f"has_extensions={'true' if ordered else 'false'}")
+          print(f"shared_changed={'true' if shared else 'false'}")
+          PY
+
+  guards:
+    name: Extension repository guards
+    needs: [select]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: pluginkit/go.mod
+          cache-dependency-path: |
+            pluginkit/go.sum
+            tools/go.sum
+            sdk/go/go.sum
+      - name: Layout, isolation, manifest, hub-tools, l10n, and icon checks
+        run: |
+          python3 -I scripts/extensions/check-layout.py
+          python3 -I scripts/extensions/check-isolation.py
+          python3 -I scripts/extensions/test-isolation.py
+          python3 -I scripts/extensions/manifest.py check
+          python3 -I scripts/extensions/hub_tools.py check
+          python3 -I scripts/extensions/catalog_l10n.py check
+          python3 -I scripts/extensions/source-rebuild.py plan
+          python3 -I scripts/extensions/test-icons.py
+          python3 -I scripts/extensions/test-catalog-l10n.py
+          python3 -I scripts/extensions/test-hub-tools.py
+          python3 -I scripts/extensions/test-config-form.py
+          python3 -I scripts/extensions/test-downloads.py
+          python3 -I scripts/extensions/test-oci.py
+      - name: Validate tools and pluginkit Go modules
+        run: |
+          go -C tools vet ./...
+          go -C tools test -race -count=1 ./...
+          go -C pluginkit vet ./...
+          go -C pluginkit test -race -count=1 ./...
+
+  test-extension:
+    name: Extension (${{ matrix.id }})
+    needs: [select, guards]
+    if: needs.select.outputs.has_extensions == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        id: ${{ fromJSON(needs.select.outputs.extensions) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: pluginkit/go.mod
+          cache-dependency-path: |
+            pluginkit/go.sum
+            extensions/${{ matrix.id }}/go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.11.1'
+      - name: Test and package extension
+        env:
+          EXT_ID: ${{ matrix.id }}
+        run: |
+          set -euo pipefail
+          ext_dir="extensions/$EXT_ID"
+          if [ -f "$ext_dir/go.mod" ]; then
+            bad=$(gofmt -l "$ext_dir")
+            if [ -n "$bad" ]; then
+              echo "Not gofmt'ed:"
+              echo "$bad"
+              exit 1
+            fi
+            go -C "$ext_dir" mod tidy -diff
+            go -C "$ext_dir" vet ./...
+            go -C "$ext_dir" test -race -count=1 -timeout=20m ./...
+          fi
+          if [ -f "$ext_dir/requirements.txt" ] && [ -d "$ext_dir/tests" ]; then
+            (cd "$ext_dir" && python3 -I -B -m unittest discover -s tests)
+          fi
+          bash scripts/extensions/package.sh "$EXT_ID" >/dev/null
+          echo "$EXT_ID $(python3 -I scripts/extensions/manifest.py version "$EXT_ID"): ok"

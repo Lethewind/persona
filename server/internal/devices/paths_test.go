@@ -192,6 +192,50 @@ func BenchmarkBetterPathSteady(b *testing.B) {
 	}
 }
 
+// A link entry that reaches the hub's own computer (its node reports the local node's machine_uid) is that computer:
+// HubOwn, though it is listed under the link entry hub.json names first. A link entry elsewhere is not (#36529).
+func TestSummaryHubOwnFollowsTheLocalPath(t *testing.T) {
+	d := New(Options{Hub: &fakeHost{}})
+	link := newMachine(d, MachineConfig{ID: "box", Kind: "link"})
+	local := newMachine(d, MachineConfig{ID: "box-local", Kind: "local"})
+	other := newMachine(d, MachineConfig{ID: "mac", Kind: "link"})
+	d.addEntry(link)
+	d.addEntry(local)
+	d.addEntry(other)
+	hubOwn := func(id string) (string, bool) {
+		s, ok := d.Summary(id)
+		if !ok {
+			t.Fatalf("no summary for %s", id)
+		}
+		return s.Kind, s.HubOwn
+	}
+	// Before any node said which computer it is: only the local entry is the hub's own.
+	for id, want := range map[string]bool{"box": false, "box-local": true, "mac": false} {
+		if _, got := hubOwn(id); got != want {
+			t.Fatalf("before the uids: %s HubOwn %v, want %v", id, got, want)
+		}
+	}
+	d.learnUID(cfgPath(link), "uid-hub")
+	d.learnUID(cfgPath(local), "uid-hub")
+	d.learnUID(cfgPath(other), "uid-mac")
+	for id, want := range map[string]bool{"box": true, "box-local": true, "mac": false} {
+		kind, got := hubOwn(id)
+		if got != want {
+			t.Fatalf("merged: %s (kind %s) HubOwn %v, want %v", id, kind, got, want)
+		}
+		if id != "mac" && kind != "link" {
+			t.Fatalf("merged: %s is listed as kind %q, want the first entry's (link)", id, kind)
+		}
+	}
+	var listed []string
+	for _, s := range d.List() {
+		listed = append(listed, fmt.Sprintf("%s:%v", s.ID, s.HubOwn))
+	}
+	if got := strings.Join(listed, ","); got != "box:true,mac:false" {
+		t.Fatalf("List: %s", got)
+	}
+}
+
 // An entry that waits to be confirmed stays a computer of its own whatever uid its node reports, and its card carries
 // no uid: merged, its connection would carry a confirmed computer's calls, and the hub lists one card a uid, so the
 // apps would have none to confirm it on. It merges once the handover no longer lists it.

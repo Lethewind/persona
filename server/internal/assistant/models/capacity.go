@@ -40,19 +40,18 @@ func (c *Component) LauncherProvider(ctx context.Context, machine, launcher stri
 	if r, ok := c.LauncherHealth(ctx, machine, launcher); ok && r.Agent != "" {
 		return r.Agent
 	}
-	for _, l := range c.StoredLaunchers(ctx) {
-		if l.Name != launcher {
-			continue
-		}
-		if l.Agent != "" {
-			return l.Agent
-		}
-		if l.Kind != "api" && (l.ChannelAlias != "" || strings.TrimSpace(l.BaseURL) != "") {
-			return l.AgentType()
-		}
+	view, _ := c.managedLaunchersView(ctx)
+	return c.launcherProviderWith(ctx, view, nil, machine, launcher)
+}
+
+func (c *Component) launcherProviderWith(ctx context.Context, view managedLaunchersView, zshrc *zshrcLookupCache, machine, launcher string) string {
+	if r, ok := c.LauncherHealth(ctx, machine, launcher); ok && r.Agent != "" {
+		return r.Agent
 	}
-	seen, _ := c.ZshrcLaunchersLastSeen(ctx)
-	if l, ok := launcherInSnapshot(seen, machine, launcher); ok {
+	if agent := view.findAgent(launcher); agent != "" {
+		return agent
+	}
+	if l, ok := c.zshrcLauncherFor(ctx, zshrc, machine, launcher); ok {
 		if agent := namedAgent(l.Name, l.Agent); agent != "" {
 			return agent
 		}
@@ -66,21 +65,21 @@ func (c *Component) LauncherProvider(ctx context.Context, machine, launcher stri
 // launcherBaseURL returns the launcher's configured gateway address from managed launchers or the machine's
 // last-seen rc-file/PATH launchers (where ANTHROPIC_BASE_URL populates BaseURL), or "" when none is set.
 func (c *Component) launcherBaseURL(ctx context.Context, machine, launcher string) string {
-	for _, l := range c.StoredLaunchers(ctx) {
-		if l.Name == launcher {
-			if u := strings.TrimSpace(l.BaseURL); u != "" {
-				return u
-			}
-			break
-		}
+	view, _ := c.managedLaunchersView(ctx)
+	u, _ := c.launcherBaseURLWith(ctx, view, nil, machine, launcher)
+	return u
+}
+
+func (c *Component) launcherBaseURLWith(ctx context.Context, view managedLaunchersView, zshrc *zshrcLookupCache, machine, launcher string) (baseURL, endpoint string) {
+	if u, ep := view.findBaseURL(launcher); u != "" {
+		return u, ep
 	}
-	seen, _ := c.ZshrcLaunchersLastSeen(ctx)
-	if l, ok := launcherInSnapshot(seen, machine, launcher); ok {
+	if l, ok := c.zshrcLauncherFor(ctx, zshrc, machine, launcher); ok {
 		if u := strings.TrimSpace(l.BaseURL); u != "" {
-			return u
+			return u, ""
 		}
 	}
-	return ""
+	return "", ""
 }
 
 // NormalGatewayEndpoint normalizes a gateway base URL for matching across managed launchers, execution channels,

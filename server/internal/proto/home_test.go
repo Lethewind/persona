@@ -79,3 +79,23 @@ func TestHomeNamedWindowsNodePaths(t *testing.T) {
 		}
 	}
 }
+
+func TestHomeNamedPOSIXPaths(t *testing.T) {
+	for _, c := range []struct {
+		dir, home, real, want string
+	}{
+		{"/data/home/me", "/home/me", "/data/home/me", "/home/me"},
+		{"/data/home/me/work/app/", "/home/me", "/data/home/me", "/home/me/work/app"},
+		{"/data/home/meow/work", "/home/me", "/data/home/me", "/data/home/meow/work"},
+		{"/", "/home/me", "/", "/home/me"},
+		{"/sub", "/home/me", "/", "/home/me/sub"},
+		{"//sub/a/", "/home/me", "/", "/home/me/sub/a"},
+		{"sub", "/home/me", "/", "sub"},
+		{"", "/home/me", "/", ""},
+		{"/home/me/work", "/", "/home/me", "/work"},
+	} {
+		if got := HomeNamed(c.dir, c.home, c.real); got != c.want {
+			t.Errorf("HomeNamed(%q, %q, %q) = %q, want %q", c.dir, c.home, c.real, got, c.want)
+		}
+	}
+}

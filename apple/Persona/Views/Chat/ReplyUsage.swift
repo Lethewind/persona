@@ -222,7 +222,8 @@ struct ReplyUsageLoader: ViewModifier {
 
     /// The latest inputs, read when a price is asked and when the lines change. Not called from `body`.
     private func prepare() {
-        box.catalog = catalog
+        box.group = group
+        ReplyPriceBooks.use(group, ask: catalog)
         box.timings = ReplyUsageText.timings(lines)
         box.persona = persona
         box.hide = hideAnswerID
@@ -246,16 +247,40 @@ struct ReplyUsageLoader: ViewModifier {
 
 /// The latest inputs the one price book reads. A trailing closure on `PriceBook` would bind to the clock.
 private final class ReplyUsageBox {
-    var catalog: @MainActor ([String]) async throws -> [String: ModelPrice?] = { _ in throw CancellationError() }
+    /// The chat's hub group, whose prices `book` holds.
+    var group = ""
     var timings: [ReplyTiming] = []
     var persona = false
     var hide: String?
     var durationText = UsageDurationText.english
     var exchanges: [ExchangeUsage] = []
-    lazy var book: PriceBook = PriceBook(ask: { [weak self] ids in
-        guard let self else { throw CancellationError() }
-        return try await self.catalog(ids)
-    })
+    var book: PriceBook { ReplyPriceBooks.book(group) }
+}
+
+/// Each hub group's catalog prices, shared by every chat that shows its replies' usage. A chat page's loader is made
+/// again once or twice as its transcript arrives, its state with it; with a book of its own it cancelled the prices it
+/// had just asked for and asked again (`POST /api/v1/launchers/catalog`, 18 cancelled in a quarter of an hour on a
+/// phone, #36584). Shared, the page made again finds them answered or in flight, and the request runs in a task of its
+/// own, which a page going away does not cancel.
+enum ReplyPriceBooks {
+    private static var books: [String: PriceBook] = [:]
+    private static var asks: [String: @MainActor ([String]) async throws -> [String: ModelPrice?]] = [:]
+
+    /// The group's book, made on first use.
+    static func book(_ group: String) -> PriceBook {
+        if let book = books[group] { return book }
+        let book = PriceBook(ask: { ids in
+            guard let ask = asks[group] else { throw CancellationError() }
+            return try await Task { try await ask(ids) }.value
+        })
+        books[group] = book
+        return book
+    }
+
+    /// How the group's prices are asked for now (the latest chat's `catalog`).
+    static func use(_ group: String, ask: @escaping @MainActor ([String]) async throws -> [String: ModelPrice?]) {
+        asks[group] = ask
+    }
 }
 
 /// The label and the card, from the same strings the web uses.

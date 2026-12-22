@@ -1,0 +1,104 @@
+{
+  "source": "6e581a463e623605a64cbe4cf56f731aa97c26e6",
+  "imports": {
+    "github.com/nwverse/persona/server/internal/lazyre": "github.com/nwverse/persona-extensions/extensions/office/internal/lazyre"
+  },
+  "files": [
+    {
+      "src": "server/internal/modules/office/office/check.go",
+      "dst": "internal/office/check.go"
+    },
+    {
+      "src": "server/internal/modules/office/office/csv_number.go",
+      "dst": "internal/office/csv_number.go"
+    },
+    {
+      "src": "server/internal/modules/office/office/csv_number_test.go",
+      "dst": "internal/office/csv_number_test.go"
+    },
+    {
+      "src": "server/internal/modules/office/office/docx.go",
+      "dst": "internal/office/docx.go"
+    },
+    {
+      "src": "server/internal/modules/office/office/formula.go",
+      "dst": "internal/office/formula.go"
+    },
+    {
+      "src": "server/internal/modules/office/office/formula_range_bound_test.go",
+      "dst": "internal/office/formula_range_bound_test.go"
+    },
+    {
+      "src": "server/internal/modules/office/office/formula_round_test.go",
+      "dst": "internal/office/formula_round_test.go"
+    },
+    {
+      "src": "server/internal/modules/office/office/formula_text_test.go",
+      "dst": "internal/office/formula_text_test.go"
+    },
+    {
+      "src": "server/internal/modules/office/office/markdown.go",
+      "dst": "internal/office/markdown.go"
+    },
+    {
+      "src": "server/internal/modules/office/office/office.go",
+      "dst": "internal/office/office.go"
+    },
+    {
+      "src": "server/internal/modules/office/office/office_test.go",
+      "dst": "internal/office/office_test.go"
+    },
+    {
+      "src": "server/internal/modules/office/office/office_write_linux_test.go",
+      "dst": "internal/office/office_write_linux_test.go"
+    },
+    {
+      "src": "server/internal/modules/office/office/pptx.go",
+      "dst": "internal/office/pptx.go"
+    },
+    {
+      "src": "server/internal/modules/office/office/pptx_layout_test.go",
+      "dst": "internal/office/pptx_layout_test.go"
+    },
+    {
+      "src": "server/internal/modules/office/office/xlsx.go",
+      "dst": "internal/office/xlsx.go"
+    },
+    {
+      "src": "server/internal/modules/office/office/xlsx_date_test.go",
+      "dst": "internal/office/xlsx_date_test.go"
+    },
+    {
+      "src": "server/internal/modules/office/office/xlsx_phonetic_test.go",
+      "dst": "internal/office/xlsx_phonetic_test.go"
+    },
+    {
+      "src": "server/internal/lazyre/gate.go",
+      "dst": "internal/lazyre/gate.go"
+    },
+    {
+      "src": "server/internal/lazyre/gate_test.go",
+      "dst": "internal/lazyre/gate_test.go"
+    },
+    {
+      "src": "server/internal/lazyre/lazyre.go",
+      "dst": "internal/lazyre/lazyre.go"
+    }
+  ],
+  "new": [
+    {
+      "dst": "main.go",
+      "why": "The program the persona-office skill runs: office.Main with the process's arguments, in place of personad's `office` subcommand."
+    },
+    {
+      "dst": "internal/office/parity_test.go",
+      "why": "Output parity with the built-in: the fixtures in testdata/parity give the outputs and check results personad office gave at the source commit (testdata/parity/golden.json)."
+    }
+  ],
+  "dropped": [
+    {
+      "src": "server/internal/lazyre/guard_test.go",
+      "why": "It walks personad's own tree (internal/ and cmd/) for package-level regexp.MustCompile; this module is a program of its own."
+    }
+  ]
+}

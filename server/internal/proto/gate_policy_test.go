@@ -508,3 +508,78 @@ func TestApprovalInlinePreviewClosedSet(t *testing.T) {
 		t.Fatal("a value this side does not know must read as the default, shown")
 	}
 }
+
+func TestCommandGatePolicyModeUnattendedAndTrustedCLIs(t *testing.T) {
+	// Zero value still omits policy on the wire.
+	zero := CommandGatePolicy{}
+	if !zero.IsZero() {
+		t.Fatal("empty CommandGatePolicy must be IsZero")
+	}
+	if err := zero.Validate(); err != nil {
+		t.Fatalf("empty policy Validate() = %v", err)
+	}
+	if zero.TrustsCLI("lark-cli") {
+		t.Fatal("empty policy must not trust lark-cli")
+	}
+
+	for _, mode := range []CommandGateMode{CommandGateModeDefault, CommandGateModeConnectorsOnly, CommandGateModeOff} {
+		if !mode.Valid() {
+			t.Fatalf("mode %q should be valid", mode)
+		}
+		p := CommandGatePolicy{Mode: mode}
+		if p.IsZero() {
+			t.Fatalf("policy with mode %q must not be IsZero", mode)
+		}
+		if err := p.Validate(); err != nil {
+			t.Fatalf("policy with mode %q Validate() = %v", mode, err)
+		}
+	}
+	if CommandGateMode("bogus").Valid() {
+		t.Fatal("bogus mode must not be valid")
+	}
+	if err := (CommandGatePolicy{Mode: "bogus"}).Validate(); err == nil {
+		t.Fatal("expected error for invalid mode")
+	}
+
+	p := CommandGatePolicy{
+		Mode:                 CommandGateModeOff,
+		UnattendedFullAccess: true,
+		TrustedCLIs:          []string{"lark-cli", "/usr/local/bin/gh"},
+	}
+	if err := p.Validate(); err != nil {
+		t.Fatalf("valid unattended policy Validate() = %v", err)
+	}
+	if !p.TrustsCLI("lark-cli") || !p.TrustsCLI("/opt/bin/lark-cli") || !p.TrustsCLI("gh") || p.TrustsCLI("curl") {
+		t.Fatal("TrustsCLI matching failed")
+	}
+	cloned := p.Clone()
+	if !p.Equal(cloned) {
+		t.Fatal("Clone() must Equal() original")
+	}
+	cloned.TrustedCLIs[0] = "changed"
+	if p.Equal(cloned) {
+		t.Fatal("Clone() must not alias TrustedCLIs slice")
+	}
+	raw, err := json.Marshal(AssistantLark{Policy: p})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var roundTrip AssistantLark
+	if err := json.Unmarshal(raw, &roundTrip); err != nil {
+		t.Fatal(err)
+	}
+	if !p.Equal(roundTrip.Policy) {
+		t.Fatalf("JSON round-trip mismatch: got %+v, want %+v", roundTrip.Policy, p)
+	}
+
+	// Invalid TrustedCLIs rejected fail-closed.
+	if err := (CommandGatePolicy{TrustedCLIs: []string{"lark-cli*"}}).Validate(); err == nil {
+		t.Fatal("wildcard in trusted_clis must fail Validate()")
+	}
+	if err := (CommandGatePolicy{TrustedCLIs: []string{"bad cli"}}).Validate(); err == nil {
+		t.Fatal("whitespace in trusted_clis must fail Validate()")
+	}
+	if err := (CommandGatePolicy{TrustedCLIs: make([]string, MaxCommandGateTrustedCLIs+1)}).Validate(); err == nil {
+		t.Fatal("oversized trusted_clis must fail Validate()")
+	}
+}

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/connectorwire"
+	"github.com/nwverse/persona/server/internal/i18n"
 
 	adapter "github.com/nwverse/persona/server/internal/modules/lark/larkcli"
 )
@@ -522,6 +523,106 @@ func TestInFlightDocumentPollDropsStaleResultsAfterSetOptions(t *testing.T) {
 		c.docs.mu.Unlock()
 		if ownedCount != 0 {
 			t.Fatalf("disabled owned_all_comments kept %d owned docs", ownedCount)
+		}
+	})
+}
+
+func TestConsumeCommentPreservesAuthorSelfReplyWhenContentPresent(t *testing.T) {
+	newDoc := func(ownedAll bool) (*Connector, *watchedDocument) {
+		c := &Connector{docs: newDocumentInbox()}
+		c.docs.options.OwnedAllComments = ownedAll
+		doc := &watchedDocument{
+			URL:    "https://example.feishu.cn/docx/doc_example",
+			Title:  "Example doc",
+			Type:   "docx",
+			Owner:  "ou_me",
+			Seen:   map[string]string{},
+			Things: map[string]connectorwire.InboxThing{},
+		}
+		c.docs.docs[doc.URL] = doc
+		return c, doc
+	}
+
+	t.Run("distinct author self-reply mentioning me is collected", func(t *testing.T) {
+		c, doc := newDoc(false)
+		comment := adapter.Comment{
+			ID:         "comment_self",
+			UserID:     "ou_peer",
+			CreateTime: json.RawMessage(`"2030-01-02T10:00:00Z"`),
+			UpdateTime: json.RawMessage(`"2030-01-02T10:05:00Z"`),
+			Quote:      "Rollout checklist",
+			Content:    json.RawMessage(`{"elements":[{"type":"text_run","text":"Initial note without mention"}]}`),
+		}
+		replies := []adapter.Reply{
+			{
+				ID:         "reply_self_followup",
+				UserID:     "ou_peer",
+				CreateTime: json.RawMessage(`"2030-01-02T10:05:00Z"`),
+				Content:    json.RawMessage(`{"elements":[{"type":"text_run","text":"Please review this section"},{"type":"mention","mention_user":{"open_id":"ou_me"}}]}`),
+			},
+		}
+		moved, _ := c.consumeComment(doc, comment, replies, "ou_me", "", i18n.En, c.docs.gen)
+		if !moved {
+			t.Fatal("author self-reply with mention was dropped")
+		}
+		thread := "doc:" + doc.URL + ":" + comment.ID
+		thing, ok := c.docs.things[thread]
+		if !ok {
+			t.Fatalf("expected inbox thing for thread %q, got %+v", thread, c.docs.things)
+		}
+		if !strings.Contains(thing.Preview, "Please review this section") {
+			t.Fatalf("preview = %q, want self-reply text", thing.Preview)
+		}
+	})
+
+	t.Run("duplicate root echo with identical content is still skipped", func(t *testing.T) {
+		c, doc := newDoc(true)
+		body := json.RawMessage(`{"elements":[{"type":"text_run","text":"Initial note"}]}`)
+		comment := adapter.Comment{
+			ID:         "comment_echo",
+			UserID:     "ou_peer",
+			CreateTime: json.RawMessage(`"2030-01-02T10:00:00Z"`),
+			Content:    body,
+		}
+		replies := []adapter.Reply{
+			{
+				ID:         "reply_echo_root",
+				UserID:     "ou_peer",
+				CreateTime: json.RawMessage(`"2030-01-02T10:00:00Z"`),
+				Content:    body,
+			},
+		}
+		moved, _ := c.consumeComment(doc, comment, replies, "ou_me", "", i18n.En, c.docs.gen)
+		if !moved {
+			t.Fatal("root comment was not collected")
+		}
+		if _, dup := doc.Seen["reply_echo_root"]; dup {
+			t.Fatalf("duplicate root echo reply was recorded in Seen: %+v", doc.Seen)
+		}
+	})
+
+	t.Run("non-nil empty comment content still skips first reply used as root", func(t *testing.T) {
+		c, doc := newDoc(false)
+		comment := adapter.Comment{
+			ID:         "comment_empty_slice",
+			UserID:     "ou_peer",
+			CreateTime: json.RawMessage(`"2030-01-02T10:00:00Z"`),
+			Content:    json.RawMessage{},
+		}
+		replies := []adapter.Reply{
+			{
+				ID:         "reply_used_as_root",
+				UserID:     "ou_other",
+				CreateTime: json.RawMessage(`"2030-01-02T10:00:00Z"`),
+				Content:    json.RawMessage(`{"elements":[{"type":"text_run","text":"Ping"},{"type":"mention","mention_user":{"open_id":"ou_me"}}]}`),
+			},
+		}
+		moved, _ := c.consumeComment(doc, comment, replies, "ou_me", "", i18n.En, c.docs.gen)
+		if !moved {
+			t.Fatal("root fallback comment was not collected")
+		}
+		if _, dup := doc.Seen["reply_used_as_root"]; dup {
+			t.Fatalf("first reply used as root content was recorded twice in Seen: %+v", doc.Seen)
 		}
 	})
 }

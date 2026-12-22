@@ -36,19 +36,12 @@ func (s *Service) screenMechanicalSignals(ctx context.Context, list []superviseS
 	}
 	var kept []superviseSignal
 	for _, g := range list {
-		if actionable[g.Todo] {
-			// An actionable sibling keeps the to-do out of mechanical parking, but its idle still needs the read-only wake check.
-			if g.Kind == sigIdle {
-				if _, retry := s.mechanicalCheck(ctx, g, now, true); !retry.IsZero() {
-					g.hold = g.hold.Defer(now, retry, "")
-					s.restoreScreened(g, now, prev)
-					continue
-				}
-			}
+		// An actionable sibling permits only a read-only idle check, never automatic parking.
+		if actionable[g.Todo] && g.Kind != sigIdle {
 			kept = append(kept, g)
 			continue
 		}
-		handled, retry := s.mechanicalSignal(ctx, g, now)
+		handled, retry := s.mechanicalCheckAt(ctx, &g, now, actionable[g.Todo], "first")
 		switch {
 		case !retry.IsZero():
 			g.hold = g.hold.Defer(now, retry, "")
@@ -57,7 +50,7 @@ func (s *Service) screenMechanicalSignals(ctx context.Context, list []superviseS
 			s.turnsTold(ctx, []superviseSignal{g})
 			s.logf("supervise: task %s %s handled without a model", g.Todo, g.Kind)
 		default:
-			if t, ok := s.todoNow(g.Todo); ok {
+			if t, ok := s.todoNow(g.Todo); ok && !actionable[g.Todo] {
 				if a := lastAutomatic(t.Supervision); a != nil && a.Count >= maxAutomaticParks {
 					g.Detail += " Automatic-parking limit reached (three unchanged attempts)."
 				}
@@ -91,7 +84,7 @@ func (s *Service) partitionFinalWakeSignals(ctx context.Context, list []supervis
 	kept = list[:0]
 	for _, g := range list {
 		if g.Kind == sigIdle {
-			if _, retry := s.mechanicalCheckAt(ctx, g, now, true, boundary); !retry.IsZero() {
+			if _, retry := s.mechanicalCheckAt(ctx, &g, now, true, boundary); !retry.IsZero() {
 				g.hold = g.hold.Defer(now, retry, "")
 				deferred = append(deferred, g)
 				continue
@@ -110,20 +103,16 @@ func (s *Service) restoreScreened(g superviseSignal, now, prev time.Time) {
 
 // Unknown, actionable and conflicting evidence deliberately falls through to ordinary supervision.
 func (s *Service) mechanicalSignal(ctx context.Context, g superviseSignal, now time.Time) (bool, time.Time) {
-	return s.mechanicalCheckAt(ctx, g, now, false, "first")
+	return s.mechanicalCheckAt(ctx, &g, now, false, "first")
 }
 
-// mechanicalCheck is the first-boundary form used by mixed actionable batches.
-func (s *Service) mechanicalCheck(ctx context.Context, g superviseSignal, now time.Time, wakeOnly bool) (bool, time.Time) {
-	return s.mechanicalCheckAt(ctx, g, now, wakeOnly, "first")
-}
-
-func (s *Service) logWakeWithheld(g superviseSignal, boundary string, wake time.Time, conflict string) {
+func (s *Service) logWakeWithheld(g *superviseSignal, boundary string, wake time.Time, conflict string) {
 	s.logf("supervise: idle withheld task=%s boundary=%s wake=%s conflict=%s", g.Todo, boundary, wake.Format(time.RFC3339Nano), conflict)
 }
 
 // mechanicalCheckAt is mechanicalSignal; wakeOnly stops before delivery reads, writes or automatic parking.
-func (s *Service) mechanicalCheckAt(ctx context.Context, g superviseSignal, now time.Time, wakeOnly bool, boundary string) (bool, time.Time) {
+func (s *Service) mechanicalCheckAt(ctx context.Context, g *superviseSignal, now time.Time, wakeOnly bool, boundary string) (bool, time.Time) {
+	g.stalledShell = ""
 	switch g.Kind {
 	case sigIdle, sigStalled, sigOrphaned, sigAllStopped:
 	default:
@@ -145,15 +134,19 @@ func (s *Service) mechanicalCheckAt(ctx context.Context, g superviseSignal, now 
 	if !reached {
 		return false, time.Time{}
 	}
-	agents = currentTaskAgents(agents, supersededAgents(t, agents))
-	if c, ok := supervisequeue.RunningWakeup(agents); ok && g.Kind == sigIdle {
-		s.logWakeWithheld(g, boundary, c.Loop.NextAt, supervisequeue.NativeWakeConflict(c))
-		return false, now
-	}
+	gone := supersededAgents(t, agents)
+	agents = currentTaskAgents(agents, gone)
 	if g.Kind == sigIdle {
-		if wake, conflict, ok := supervisequeue.FutureNativeWake(agents, now); ok {
+		if retry, wake, conflict := supervisequeue.NativeIdleRetry(agents, now); !retry.IsZero() {
 			s.logWakeWithheld(g, boundary, wake, conflict)
-			return false, wake
+			return false, retry
+		}
+		if g.Unfinished && !g.UserStopped && !g.P0 && len(agents) == 1 && len(activeUnsupersededAgents(t, gone)) == 1 && !stoppedOnPerson(agents[0]) {
+			stalled, live := supervisequeue.IdleShell(agents[0], g.At)
+			if live {
+				return false, now
+			}
+			g.stalledShell = stalled
 		}
 	}
 	agents, wake, ok := s.mechanicalAgents(ctx, t, agents, now)

@@ -1,0 +1,41 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["rulers"],
+  "properties": {
+    "rulers": {
+      "type": "array",
+      "maxItems": 6,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["domain", "principle", "failure_boundary", "supporting_frames"],
+        "properties": {
+          "domain": {
+            "type": "string",
+            "enum": ["work", "life"]
+          },
+          "principle": {
+            "type": "string",
+            "minLength": 10,
+            "maxLength": 240
+          },
+          "failure_boundary": {
+            "type": "string",
+            "minLength": 8,
+            "maxLength": 240
+          },
+          "supporting_frames": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 16,
+            "items": {
+              "type": "string",
+              "minLength": 4
+            }
+          }
+        }
+      }
+    }
+  }
+}

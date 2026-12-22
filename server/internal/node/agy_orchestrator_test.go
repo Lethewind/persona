@@ -34,40 +34,109 @@ func agyOrchestratorFixtureCatalog() []proto.AgentModel {
 	}
 }
 
-func TestAgyCatalogOrchestratorSpecAndLocalDefault(t *testing.T) {
-	t.Setenv("ANTIGRAVITY_CLI_CONFIG_DIR", "")
-	raw := strings.Join([]string{
-		"gemini-4-neon-high\tGemini 4 Neon (High)\t262144",
-		"gemini-4-neon-xhigh\tGemini 4 Neon (XHigh)",
-		"gemini-4-hydrogen-medium\tGemini 4 Hydrogen (Medium)",
-		"gemini-4-hydrogen-high\tGemini 4 Hydrogen (High)",
-		"gemini-pro-orchestrator-neon\tOrchestrator (Neon)",
-	}, "\n")
-	models, windows, err := agyModelListWithWindows(strings.NewReader(raw))
-	if err != nil {
-		t.Fatalf("agyModelListWithWindows: %v", err)
+func TestAgyOwnerSendPreservesOrchestratorChoice(t *testing.T) {
+	for _, assistant := range []bool{true, false} {
+		name := "agent"
+		if assistant {
+			name = "assistant"
+		}
+		t.Run(name, func(t *testing.T) {
+			n, hub := runtimeNode(t)
+			assistantHub(hub)
+			hello := agyCompanionHello()
+			hello["caps"].(map[string]any)["model"] = true
+			companion := dialRuntime(t, n, hello)
+			const sid = "agy-11111111-2222-4333-8444-555555555555"
+			n.state.put(sid, sessionState{Cwd: n.home, Launcher: agyAgent, RuntimeAssistant: assistant})
+			if err := companion.peer.Notify("runtime.sessions", map[string]any{"sessions": []proto.Session{{
+				SessionID: sid, Cwd: n.home, Status: proto.StatusIdle, Model: "gemini-pro-orchestrator-neon",
+			}}}); err != nil {
+				t.Fatal(err)
+			}
+			waitFor(t, "Antigravity session listed", func() bool { _, ok := listed(t, n)[sid]; return ok })
+
+			roles := &proto.OrchestratorConfig{Planner: "gemini-4-neon-xhigh", Executor: "gemini-4-hydrogen-medium"}
+			if _, err := nodeCall(t, n, "session.send", map[string]any{
+				"session_id": sid, "text": "Continue", "model": "gemini-4-neon-high", "orchestrator": roles,
+			}); rpcCode(err) != "orchestrator_requires_orchestrator_model" {
+				t.Fatalf("incompatible model error = %v", err)
+			}
+			choices := []struct {
+				model string
+				roles *proto.OrchestratorConfig
+			}{
+				{model: "gemini-pro-orchestrator-neon"},
+				{model: "gemini-pro-orchestrator-neon", roles: roles},
+				{roles: roles}, // Use the session's existing base model.
+			}
+			for _, choice := range choices {
+				params := map[string]any{"session_id": sid, "text": "Continue"}
+				if choice.model != "" {
+					params["model"] = choice.model
+				}
+				if choice.roles != nil {
+					params["orchestrator"] = choice.roles
+				}
+				if _, err := nodeCall(t, n, "session.send", params); err != nil {
+					t.Fatal(err)
+				}
+			}
+			sends := companion.got("session.send")
+			if len(sends) != len(choices) {
+				t.Fatalf("companion sends = %d, want %d", len(sends), len(choices))
+			}
+			for i, choice := range choices {
+				var sent struct {
+					Orchestrator *proto.OrchestratorConfig `json:"orchestrator"`
+				}
+				if err := json.Unmarshal(sends[i], &sent); err != nil {
+					t.Fatal(err)
+				}
+				if !sent.Orchestrator.Equal(choice.roles) {
+					t.Errorf("companion send %d roles = %+v, want %+v", i+1, sent.Orchestrator, choice.roles)
+				}
+			}
+		})
 	}
-	if windows["gemini-4-neon-high"] != 262144 {
-		t.Fatalf("unexpected context window map: %v", windows)
+}
+
+func TestAgyLauncherOrchestratorCheckUsesOwningRuntime(t *testing.T) {
+	n, _ := runtimeNode(t)
+	companion := dialRuntime(t, n, agyCompanionHello())
+	const sid = "agy-11111111-2222-4333-8444-555555555551"
+	if err := companion.peer.Notify("runtime.sessions", map[string]any{
+		"sessions": []proto.Session{{SessionID: sid, Status: proto.StatusIdle}},
+	}); err != nil {
+		t.Fatal(err)
 	}
-	var orchModel, regModel *proto.AgentModel
-	for i := range models {
-		if models[i].ID == "gemini-pro-orchestrator-neon" {
-			orchModel = &models[i]
-		} else if models[i].ID == "gemini-4-neon-high" {
-			regModel = &models[i]
+	waitFor(t, "Antigravity session listed", func() bool { _, ok := listed(t, n)[sid]; return ok })
+
+	const method = "launchers.orchestrator.check"
+	companion.mu.Lock()
+	companion.answer = func(m string, _ json.RawMessage) (any, error) {
+		return map[string]bool{"orchestrator_checked": m == method}, nil
+	}
+	companion.mu.Unlock()
+	for _, session := range []string{sid + "-other", sid} {
+		raw, err := nodeCall(t, n, "launchers.model.check", map[string]any{
+			"name": agyAgent, "purpose": "assistant", "session_id": session,
+			"orchestrator": map[string]string{"executor": "gemini-helium-high"},
+		})
+		var result struct {
+			Checked bool `json:"orchestrator_checked"`
+		}
+		if err != nil || json.Unmarshal(raw, &result) != nil || result.Checked != (session == sid) {
+			t.Fatalf("owner check %q: %s, %v", session, raw, err)
 		}
 	}
-	if orchModel == nil || orchModel.Orchestrator == nil ||
-		orchModel.Orchestrator.DefaultPlanner != "gemini-4-neon-high" ||
-		orchModel.Orchestrator.DefaultExecutor != "gemini-4-hydrogen-high" ||
-		len(orchModel.Efforts) != 0 || orchModel.DefaultEffort != "" {
-		t.Fatalf("unexpected orchestrator catalog row: %+v", orchModel)
+	if got := len(companion.got(method)); got != 1 {
+		t.Fatalf("got %d checks, want only the owning session", got)
 	}
-	if regModel == nil || regModel.Orchestrator != nil || !slices.Equal(regModel.Efforts, []string{"high", "xhigh"}) {
-		t.Fatalf("unexpected regular model row: %+v", regModel)
-	}
+}
 
+func TestAgyCatalogOrchestratorSpecAndLocalDefault(t *testing.T) {
+	t.Setenv("ANTIGRAVITY_CLI_CONFIG_DIR", "")
+	models := agyOrchestratorFixtureCatalog()
 	n, home := testNode(t)
 	writeFile(t, filepath.Join(home, ".gemini", "antigravity-cli", "settings.json"), `{
   "model": "Orchestrator (Neon)",

@@ -140,17 +140,13 @@ function localPoolSummaries(windows: readonly UsageWindow[]): QuotaPoolSummary[]
   return summaries.length > 1 ? summaries : undefined;
 }
 
-/** Converts an unambiguous live local subscription account for `provider` ("codex" | "claude" | "antigravity") on
- *  `machineName` into a `LauncherQuotaAnswer` for the model panel rail. When `options` supplies `(machineId, launcherName)`
- *  and accounts advertise server-owned `machine_launchers` bindings, prefers an unambiguous launcher binding before
- *  falling back to the single-account rule. For Antigravity per-model pools, matches `options.model` when provided
- *  and falls back to the healthiest pool for unknowns. Never guesses when multiple local accounts match. */
-export function localSubscriptionQuota(
+/** Bind to a single live account, preferring the hub's machine and launcher mapping. */
+export function localSubscriptionAccount(
   accounts: readonly UsageAccount[],
   provider: string,
   machineName?: string,
-  options?: { machineId?: string; launcherName?: string; model?: string },
-): LauncherQuotaAnswer | undefined {
+  options?: { machineId?: string; launcherName?: string },
+): UsageAccount | undefined {
   const canonical = canonicalLocalProvider(provider);
   if (canonical !== "codex" && canonical !== "claude" && canonical !== "antigravity") return undefined;
   const live = accounts.filter((a) => a.local && !a.stale && canonicalUsageProvider(a.provider) === canonical);
@@ -165,7 +161,23 @@ export function localSubscriptionQuota(
     ? bound
     : live.filter((a) => !machineName || !a.machines?.length || a.machines.includes(machineName));
   if (matched.length !== 1) return undefined;
-  const acct = matched[0];
+  return matched[0];
+}
+
+/** Converts an unambiguous live local subscription account for `provider` ("codex" | "claude" | "antigravity") on
+ *  `machineName` into a `LauncherQuotaAnswer` for the model panel rail. When `options` supplies `(machineId, launcherName)`
+ *  and accounts advertise server-owned `machine_launchers` bindings, prefers an unambiguous launcher binding before
+ *  falling back to the single-account rule. For Antigravity per-model pools, matches `options.model` when provided
+ *  and falls back to the healthiest pool for unknowns. Never guesses when multiple local accounts match. */
+export function localSubscriptionQuota(
+  accounts: readonly UsageAccount[],
+  provider: string,
+  machineName?: string,
+  options?: { machineId?: string; launcherName?: string; model?: string },
+): LauncherQuotaAnswer | undefined {
+  const acct = localSubscriptionAccount(accounts, provider, machineName, options);
+  if (!acct) return undefined;
+  const canonical = canonicalLocalProvider(provider);
   const selected = selectLocalWindows(acct.windows, canonical === "antigravity" ? options?.model : undefined);
   const budget = selected.map((w) => ({
     label: w.label,

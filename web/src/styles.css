@@ -1101,6 +1101,49 @@ a.path-link { text-decoration-color: transparent; }
 .path-link-start { white-space: nowrap; }
 .path-link-glyph { display: inline-block; width: 1em; height: 1em; margin-inline-end: .18em; vertical-align: -.15em; opacity: .85; }
 .prose-j strong { font-weight: 600; }
+
+:root {
+  --reply-highlight-strong: #c50e36;
+  --reply-highlight-h2: #a84207;
+  --reply-highlight-heading: #8a5812;
+  --reply-highlight-code: #2d701e;
+  --reply-highlight-link: #1a5ad8;
+  --reply-highlight-marker: #116e73;
+  --reply-highlight-quote: #91497e;
+}
+.dark {
+  --reply-highlight-strong: #f38ba8;
+  --reply-highlight-h2: #fab387;
+  --reply-highlight-heading: #f9e2af;
+  --reply-highlight-code: #a6e3a1;
+  --reply-highlight-link: #89b4fa;
+  --reply-highlight-marker: #94e2d5;
+  --reply-highlight-quote: #f5c2e7;
+}
+/* Codex's Markdown scope colors, adjusted only where Persona's smaller text needs a higher contrast floor. All bold
+   spans share one color; H1/H2 have their own scopes and H3–H6 use the common heading fallback. Extension content
+   themes own their prose. File links, code blocks, cards and work details keep their existing styles. */
+@media (forced-colors: none) {
+  :where(
+    :root[data-reply-highlight="auto"]:not([data-extension-theme], :has(> head > style[data-extension-theme-tokens])) [data-chat-scroll],
+    [data-reply-highlight-preview="after"]
+  ) {
+    & :is([data-answer]:not(:where([data-work-detail] *)) > .prose-j, [data-reply-preview-prose]) {
+      & strong:not(:where(a *, code *, pre *, blockquote *, mark *, [data-assistant-card] *)) { color: var(--reply-highlight-strong); }
+      & h1:not(:where(blockquote *, mark *, [data-assistant-card] *)) { color: var(--reply-highlight-strong); }
+      & h2:not(:where(blockquote *, mark *, [data-assistant-card] *)) { color: var(--reply-highlight-h2); }
+      & :is(h3, h4, h5, h6):not(:where(blockquote *, mark *, [data-assistant-card] *)) { color: var(--reply-highlight-heading); }
+      & code:not(:where(a *, pre *, blockquote *, mark *, [data-assistant-card] *)) { color: var(--reply-highlight-code); }
+      & a:not(.path-link, .entity-link, :has(code), :where(blockquote *, mark *, [data-assistant-card] *)) {
+        color: var(--reply-highlight-link);
+        text-decoration-color: currentColor;
+      }
+      & li:not(:where(blockquote *, mark *, [data-assistant-card] *))::marker { color: var(--reply-highlight-marker); }
+      & ol > li:not(:where(blockquote *, mark *, [data-assistant-card] *))::marker { color: var(--reply-highlight-link); }
+      & blockquote { color: var(--reply-highlight-quote); }
+    }
+  }
+}
 /* Keep the accent rule square and reserve the right gutter for the copy and fold controls. */
 .prose-j blockquote { margin: .7em 0; padding: .45em 2em .45em .85em; border-left: 3px solid var(--accent); color: var(--ink-2); }
 .prose-j :is(blockquote, blockquote *)::selection { background-color: var(--accent-ink); color: var(--page); }

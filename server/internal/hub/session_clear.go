@@ -45,7 +45,7 @@ func (h *Hub) clearSession(w http.ResponseWriter, r *http.Request, m *Machine) {
 	if err == nil && result.Title != "" {
 		p.Title = result.Title
 	}
-	out, ok := h.callNode(w, r, m, nodeproto.MethodSessionClear, p, 7*time.Minute, "rpc-errors.node_outdated", nil)
+	out, ok := h.carry(w, r, m, nodeproto.MethodSessionClear, p, 7*time.Minute, "rpc-errors.node_outdated", true) // a new session, from this one
 	if ok {
 		h.sessionCache.Invalidate(m.cfg.ID, sid)
 		writeRawJSON(w, out)

@@ -54,9 +54,11 @@ nonisolated extension APIClient {
                       query: ["path": path, "cwd": cwd ?? "", "offset": offset > 0 ? String(offset) : "", "stream": stream ? "1" : ""])
     }
 
-    /// A whole file's bytes (`/file/download`), for what is drawn from memory (images, PDFs).
-    func fileBytes(machine: String, path: String, cwd: String?) async throws -> Data {
-        try await request("GET", "/api/v1/machines/\(machine)/file/download", query: ["path": path, "cwd": cwd ?? ""], timeout: 120)
+    /// A whole file's bytes (`/file/download`), for what is drawn from memory (images, PDFs); `maxBytes`: a bigger file
+    /// stops downloading there and fails.
+    func fileBytes(machine: String, path: String, cwd: String?, maxBytes: Int? = nil) async throws -> Data {
+        try await request("GET", "/api/v1/machines/\(machine)/file/download", query: ["path": path, "cwd": cwd ?? ""], timeout: 120,
+                          maxResponseBytes: maxBytes)
     }
 }
 
@@ -226,8 +228,9 @@ struct FileViewer: View {
                 }
                 .safeAreaInset(edge: .bottom) {
                     if let p = saver.progress {
-                        AttachmentRow(symbol: Theme.Icon.save, name: p.name, status: "\(p.done.storageText) / \(p.total.storageText)",
-                                      progress: p.total > 0 ? Double(min(p.done, p.total)) / Double(p.total) : 0,
+                        AttachmentRow(symbol: Theme.Icon.save, name: p.name,
+                                      status: p.total > 0 ? "\(p.done.storageText) / \(p.total.storageText)" : p.done.storageText,
+                                      progress: p.total > 0 ? Double(min(p.done, p.total)) / Double(p.total) : nil,
                                       removeLabel: String(localized: "Cancel download of \(p.name)")) { saver.cancel() }
                             .padding(.horizontal, Theme.Space.l)
                             .padding(.bottom, Theme.Space.s)
@@ -426,7 +429,7 @@ struct FileViewer: View {
                 }
                 .themedPage()
             case .html where !page.showSource:
-                HTMLFileView(html: page.text ?? "", dir: (file.path as NSString).deletingLastPathComponent, fetch: page.fetch,
+                HTMLFileView(html: page.text ?? "", path: file.path, fetch: page.fetch,
                              scripts: page.htmlScripts, network: page.htmlNetwork, onLink: openLink)
             case .notebook where !page.showSource && page.notebook != nil:
                 if let notebook = page.notebook { NotebookFileView(notebook: notebook) }
@@ -908,9 +911,12 @@ final class FileViewerModel {
     private(set) var table: TableFileModel?
     /// An .ipynb read and parsed (`NotebookFileView`); nil while it loads or when it cannot be read (then the text).
     private(set) var notebook: Notebook?
-    /// An .html preview's switches (the ⋯ menu): both off by default.
-    var htmlScripts = false
-    var htmlNetwork = false
+    /// An .html preview's switches (the ⋯ menu): both off until the user turns them on for this file, then kept for it on
+    /// this device (`HTMLPreviewChoices`, #38241), so Refresh and opening it again show it as it was left.
+    var htmlScripts = false { didSet { keepHTMLChoice() } }
+    var htmlNetwork = false { didSet { keepHTMLChoice() } }
+    /// Set while the kept choice is put back, which is not a new choice to keep.
+    @ObservationIgnored private var restoringHTML = false
     /// The source as text (code, Markdown's source, JSON before its outline or when it is not JSON).
     private(set) var code: CodeFileSource?
     private(set) var outline: JSONOutlineSource?
@@ -956,11 +962,27 @@ final class FileViewerModel {
     }
 
     var text: String? { text_.isEmpty ? nil : text_.joined() }
-    /// A file on the same machine by its absolute path (an HTML page's pictures and style sheets, `HTMLResources`).
+    /// A file on the same machine by its absolute path (an HTML page's pictures and style sheets, `HTMLResources`, and
+    /// what its script asks for, `HTMLPageServer`), up to `HTMLResources.maxFileBytes`.
     var fetch: HTMLResources.Fetch {
         let api = api, machine = ref.machineID, cwd = ref.cwd, inArchive = ref.entry != nil
         // A page from an archive: what it refers to is in the archive, not on the computer.
-        return { path in inArchive ? nil : try? await api?.fileBytes(machine: machine, path: path, cwd: cwd) }
+        return { path in
+            inArchive ? nil : try? await api?.fileBytes(machine: machine, path: path, cwd: cwd, maxBytes: HTMLResources.maxFileBytes)
+        }
+    }
+
+    /// The .html preview's switches changed (the ⋯ menu): kept for this file.
+    private func keepHTMLChoice() {
+        guard !restoringHTML, let htmlKey else { return }
+        HTMLPreviewChoices.shared.set(.init(scripts: htmlScripts, network: htmlNetwork), for: htmlKey)
+    }
+
+    /// The file the switches are kept for: its full path, so the same file from another session's folder is the same. A
+    /// page in an archive: `file.path` is its path inside the archive, so the archive's own path names the file.
+    private var htmlKey: String? {
+        guard kind == .html, let path = file?.path else { return nil }
+        return HTMLPreviewChoices.file(group: ref.group, machine: ref.machineID, path: ref.entry?.archive ?? path, entry: ref.entry?.path)
     }
 
     /// The file as downloaded for its player or QuickLook, to share.
@@ -1079,7 +1101,13 @@ final class FileViewerModel {
             table = TableFileModel(ref: ref, file: f, api: api)
         }
         if ext == "ipynb" { kind = .notebook }
-        if ext == "html" || ext == "htm" { kind = .html }
+        if ext == "html" || ext == "htm" {
+            kind = .html
+            let kept = htmlKey.map(HTMLPreviewChoices.shared.choice(for:)) ?? .off
+            restoringHTML = true
+            (htmlScripts, htmlNetwork) = (kept.scripts, kept.network)
+            restoringHTML = false
+        }
         let doc = await Task.detached(priority: .userInitiated) { CodeDocument(text: text, language: lang) }.value
         setCode(CodeFileSource(doc))
         if let line = ref.line, line > 0 { await goTo(line) }
@@ -1423,4 +1451,15 @@ struct MachineMarkdownImage: View {
             }
         }
     }
+}
+
+extension HTMLPreviewChoices {
+    /// This device's choices (`-forgetHTMLPreviewChoices YES` in a debug build: none, for UI tests that start clean).
+    @MainActor static let shared: HTMLPreviewChoices = {
+        let choices = HTMLPreviewChoices(defaults: .standard)
+        #if DEBUG
+        if UserDefaults.standard.bool(forKey: "forgetHTMLPreviewChoices") { choices.forgetAll() }
+        #endif
+        return choices
+    }()
 }

@@ -24,9 +24,6 @@
   "background_tasks_fallback_no_desc_other": "Waiting for {count} background tasks — will send when they end",
   "stop_background_and_send": "Stop background tasks and send",
   "send_now": "Send now",
-  "confirm_send_now_title": "Send this message now?",
-  "confirm_send_now_body": "The current turn is interrupted first (a running command stops too), then this message is sent right away.",
-  "confirm_send_now_label": "Interrupt and send",
   "wait_activity": "{activity} for {duration}",
   "waited": "Waiting for {duration}"
 }

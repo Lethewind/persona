@@ -95,6 +95,7 @@ export function createOpencodeHost(deps, options = {}) {
   let catalog = []
   let gateShellRules = []
   let gateShellRulesReady = false
+  let gateShellRulesEpoch = 0
   let primary // the location whose context reads the event stream
   let started = false
   let stopped = false
@@ -109,8 +110,9 @@ export function createOpencodeHost(deps, options = {}) {
   const mcpProxy = createMcpProxy({
     tools: async (binding) => {
       const asst = binding?.assistant === true
+      const epoch = gateShellRulesEpoch
       const list = await rt.tools({ assistant: asst })
-      if (asst) {
+      if (asst && rt.hubConnected && gateShellRulesEpoch === epoch) {
         gateShellRules = extractShellGates(list)
         gateShellRulesReady = true
       }
@@ -169,10 +171,10 @@ export function createOpencodeHost(deps, options = {}) {
     retryMs: options.retryMs,
     pushDelayMs: options.pushDelayMs,
     onHub: (connected) => {
-      if (!connected) {
-        gateShellRulesReady = false
-        return
-      }
+      gateShellRulesEpoch++
+      gateShellRules = []
+      gateShellRulesReady = false
+      if (!connected) return
       if (assistantEnabled) void refreshGateRules()
     },
   })
@@ -184,14 +186,19 @@ export function createOpencodeHost(deps, options = {}) {
   }
 
   async function refreshGateRules({ throwOnError = false } = {}) {
+    const epoch = gateShellRulesEpoch
     try {
       if (!rt.hubConnected) throw new Error('Persona tool rules are unavailable')
       const list = await rt.tools({ assistant: true })
       if (!rt.hubConnected) throw new Error('Persona tool rules are unavailable')
+      if (gateShellRulesEpoch !== epoch) return
       gateShellRules = extractShellGates(list)
       gateShellRulesReady = true
     } catch (err) {
-      gateShellRulesReady = false
+      if (gateShellRulesEpoch === epoch) {
+        gateShellRules = []
+        gateShellRulesReady = false
+      }
       log(`persona: opencode assistant tools: ${err.message}`)
       if (throwOnError) {
         throw new RpcError(`获取助手工具策略失败：${err.message}`, 'opencode')
@@ -959,6 +966,7 @@ export function createOpencodeHost(deps, options = {}) {
     onSessionId?.(id)
 
     const s = st(id)
+    if (s.lastSeq === undefined) s.lastSeq = 0
     s.startedByPersona = true
     if (chosenModel) s.model = chosenModel.id
     if (reqEffort) s.effort = reqEffort
@@ -1042,9 +1050,8 @@ export function createOpencodeHost(deps, options = {}) {
     if (isAsst) {
       await ensureGateRules()
       const prev = assistants.get(id) ?? { cwd: await directoryOf(id), mode: 'default', memoryDir: '' }
-      const nextMode = params.mode || params.permission_mode || prev.mode || 'default'
       const nextMemoryDir = typeof params.memory_dir === 'string' && params.memory_dir ? params.memory_dir : prev.memoryDir
-      assistants.set(id, { cwd: prev.cwd, mode: nextMode, memoryDir: nextMemoryDir, activeAt: now() })
+      assistants.set(id, { cwd: prev.cwd, mode: prev.mode || 'default', memoryDir: nextMemoryDir, activeAt: now() })
       if (typeof params.context === 'string' && params.context.trim()) {
         text = promptWithContext(rawText, params.context)
       }
@@ -1223,12 +1230,20 @@ export function createOpencodeHost(deps, options = {}) {
     const rawResources = Array.isArray(data.resources) ? data.resources : []
     const asst = isAssistant(root)
     const mode = s.mode || assistants.get(root)?.mode || 'default'
-    const isShell = action === 'shell' || action === 'bash'
+    const meta = data.metadata && typeof data.metadata === 'object' && !Array.isArray(data.metadata) ? data.metadata : null
+    const metaHasCommand = Boolean(meta && ['command', 'cmd'].some((key) => {
+      if (!Object.prototype.hasOwnProperty.call(meta, key) || meta[key] === undefined || meta[key] === null) return false
+      return typeof meta[key] !== 'string' || Boolean(meta[key].trim())
+    }))
+    const isShell = action === 'shell' || action === 'bash' || action === 'execute' || action === 'terminal' || metaHasCommand
 
     // Assistant safety & mode rules (docs/integrations/runtimes.md "Assistant").
     if (asst) {
       if (isShell) {
-        if (!gateShellRulesReady) await refreshGateRules()
+        if (!gateShellRulesReady) {
+          await refreshGateRules()
+          if (stopped || ac.signal.aborted || !s.blocked.has(data.id)) return
+        }
         const shellCommands = []
         let hasBadResource = false
         for (let i = 0; i < rawResources.length; i++) {
@@ -1238,10 +1253,9 @@ export function createOpencodeHost(deps, options = {}) {
           }
           if (rawResources[i].trim()) shellCommands.push(rawResources[i])
         }
-        const meta = data.metadata
-        if (meta && typeof meta === 'object' && !Array.isArray(meta)) {
+        if (meta) {
           for (const key of ['command', 'cmd']) {
-            if (!Object.prototype.hasOwnProperty.call(meta, key) || meta[key] === undefined) continue
+            if (!Object.prototype.hasOwnProperty.call(meta, key) || meta[key] === undefined || meta[key] === null) continue
             if (typeof meta[key] !== 'string') {
               hasBadResource = true
               continue

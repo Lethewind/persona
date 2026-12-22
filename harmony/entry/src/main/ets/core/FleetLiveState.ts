@@ -4,6 +4,22 @@
  * Pure TypeScript so every state transition, privacy masking rule, and payload mapping
  * is verified in host unit tests.
  */
+import { conflictingCardUris, parseCardUri, validCardId } from './CardRoutes.ts';
+export { buildCardUri } from './CardRoutes.ts';
+import { countdownMs, elapsedSinceMs } from './WidgetSnapshot.ts';
+import { requiresLockRedaction } from './LockScreenLiveFormState.ts';
+export { MeetingEventFence } from './LockScreenLiveFormState.ts';
+
+interface LivePrivacy {
+  locked?: boolean;
+  lockScreenRedacted?: boolean;
+  redacted?: boolean;
+}
+
+export function allowLiveDetails(state: LivePrivacy): boolean {
+  return state.locked !== true && state.lockScreenRedacted !== true && state.redacted !== true;
+}
+
 export type FleetPhase = 'needsYou' | 'working' | 'done' | 'none';
 export type FleetItemKind = 'permission' | 'plan' | 'question' | 'screen' | 'working' | 'unread';
 export type FleetLifecycleStep = 'start' | 'update' | 'endSoon' | 'nothing';
@@ -31,7 +47,7 @@ export interface FleetStats {
   requests: number;
 }
 
-export interface FleetLiveState {
+export interface FleetLiveState extends LivePrivacy {
   phase: FleetPhase;
   needsYou: number;
   working: number;
@@ -116,7 +132,8 @@ export interface FleetLiveViewSpec {
 
 export type MeetingLivePhase = 'upcoming' | 'starting_soon' | 'live' | 'ended' | 'none';
 
-export interface MeetingLiveState {
+export interface MeetingLiveState extends LivePrivacy {
+  revision?: number;
   phase: MeetingLivePhase;
   meetingId: string;
   title: string;
@@ -142,7 +159,7 @@ export interface MeetingLiveStrings {
 
 export type SwarmLivePhase = 'active' | 'waiting' | 'done' | 'none';
 
-export interface SwarmLiveState {
+export interface SwarmLiveState extends LivePrivacy {
   phase: SwarmLivePhase;
   swarmId: string;
   title: string;
@@ -172,7 +189,7 @@ export interface LiveViewOpenRouteDecision {
   readonly routeJson: string;
 }
 
-export interface MeetingLiveScheduleEntry {
+export interface MeetingLiveScheduleEntry extends LivePrivacy {
   readonly id: string;
   readonly title: string;
   readonly provider: string;
@@ -208,7 +225,7 @@ export interface SwarmSessionLiveInput {
 
 export type RecordingLivePhase = 'recording' | 'paused' | 'uploading' | 'none';
 
-export interface RecordingLiveState {
+export interface RecordingLiveState extends LivePrivacy {
   phase: RecordingLivePhase;
   recordingId: string;
   topic: string;
@@ -287,6 +304,8 @@ export function fleetItemProgressPercent(item: FleetItem): number {
 /** Lenient decoder matching Swift `FleetState.init(from:)` and Go `hub.FleetState`. */
 export function decodeFleetState(raw: Record<string, Object>, lockDetails: boolean): FleetLiveState {
   const source = readObject(raw, 'fleet') || raw;
+  const locked = requiresLockRedaction(raw) || requiresLockRedaction(source);
+  lockDetails = lockDetails && !locked;
   const rawPhase = readString(source, 'phase', '');
   const needsYou = Math.max(0, Math.floor(readNumber(source, 'needsYou', 0)));
   const working = Math.max(0, Math.floor(readNumber(source, 'working', 0)));
@@ -336,6 +355,7 @@ export function decodeFleetState(raw: Record<string, Object>, lockDetails: boole
     items: items.slice(0, 3),
     workingSince: Math.max(0, readNumber(source, 'workingSince', 0)),
     assistant: readBool(source, 'assistant', false),
+    locked: locked,
     details: lockDetails,
     stats: stats
   };
@@ -512,6 +532,7 @@ function detailedLine(item: FleetItem, strings: FleetStrings): string {
  * - none:     #FF0071E3 (Persona blue)
  */
 export function buildFleetLiveViewSpec(state: FleetLiveState, strings: FleetStrings, nowMs: number = Date.now()): FleetLiveViewSpec {
+  const details = state.details && allowLiveDetails(state);
   const totalActive = state.needsYou + state.working + state.unread;
   const first = state.items[0];
   const second = state.items[1];
@@ -556,9 +577,9 @@ export function buildFleetLiveViewSpec(state: FleetLiveState, strings: FleetStri
 
   const content: LiveViewRichSegment[] = [];
   if (first) {
-    const primaryLine = state.details ? detailedLine(first, strings) : anonymousLine(first, strings);
+    const primaryLine = details ? detailedLine(first, strings) : anonymousLine(first, strings);
     const lines: string[] = [primaryLine.slice(0, 120)];
-    if (state.details && second) {
+    if (details && second) {
       const extra = hidden > 0 ? ' ' + strings.moreSuffix.replace('{count}', String(hidden)) : '';
       lines.push((detailedLine(second, strings) + extra).slice(0, 120));
     } else if (hidden > 0) {
@@ -572,7 +593,7 @@ export function buildFleetLiveViewSpec(state: FleetLiveState, strings: FleetStri
   }
 
   const progressPct = first ? fleetItemProgressPercent(first) : -1;
-  const elapsedMs = state.workingSince > 0 ? Math.max(0, Math.floor(nowMs - state.workingSince * 1000)) : 0;
+  const elapsedMs = elapsedSinceMs(state.workingSince * 1000, nowMs);
 
   let capsuleKind: 'text' | 'timer' | 'progress' = 'text';
   let layoutKind: 'default' | 'progress' | 'pickup' = 'default';
@@ -585,12 +606,12 @@ export function buildFleetLiveViewSpec(state: FleetLiveState, strings: FleetStri
   } else if (state.phase === 'working' && state.workingSince > 0) {
     capsuleKind = 'timer';
     layoutKind = 'pickup';
-    pickupTitle = state.details && first?.title ? first.title.slice(0, 64) : strings.workingCount.replace('{count}', String(state.working));
+    pickupTitle = details && first?.title ? first.title.slice(0, 64) : strings.workingCount.replace('{count}', String(state.working));
     pickupContent = '${placeholder.timer}';
   } else if (state.phase === 'needsYou' && first) {
     layoutKind = 'pickup';
-    pickupTitle = state.details && first.title ? first.title.slice(0, 64) : title;
-    pickupContent = (state.details && first.detail ? first.detail : anonymousLine(first, strings)).slice(0, 96);
+    pickupTitle = details && first.title ? first.title.slice(0, 64) : title;
+    pickupContent = (details && first.detail ? first.detail : anonymousLine(first, strings)).slice(0, 96);
   }
 
   // Deep-link directly when there is a single active agent OR a single urgent Needs-You agent
@@ -633,6 +654,7 @@ export function buildCustomLiveViewParams(
   subtitle: string,
   strings: FleetStrings
 ): Record<string, string> {
+  const details = state.details && allowLiveDetails(state);
   const params: Record<string, string> = {
     mode: 'fleet',
     phase: state.phase,
@@ -641,12 +663,12 @@ export function buildCustomLiveViewParams(
     needsYou: String(state.needsYou),
     working: String(state.working),
     unread: String(state.unread),
-    details: state.details ? '1' : '0'
+    details: details ? '1' : '0'
   };
   const visibleItems = state.items.slice(0, 3);
   for (let i = 0; i < visibleItems.length; i++) {
     const item = visibleItems[i];
-    const line = state.details ? detailedLine(item, strings) : anonymousLine(item, strings);
+    const line = details ? detailedLine(item, strings) : anonymousLine(item, strings);
     params['item' + String(i)] = line.slice(0, 120);
     params['itemKind' + String(i)] = item.kind;
   }
@@ -670,12 +692,10 @@ export function buildRecordingLiveViewSpec(
   strings: RecordingLiveStrings,
   nowMs: number = Date.now()
 ): FleetLiveViewSpec {
-  const topic = (state.topic || '').trim() || strings.defaultTopic;
-  const elapsedMs = state.elapsedMs > 0
-    ? Math.floor(state.elapsedMs)
-    : state.startedAtMs > 0
-      ? Math.max(0, Math.floor(nowMs - state.startedAtMs))
-      : 0;
+  const details = allowLiveDetails(state);
+  const topic = (details ? (state.topic || '').trim() : '') || strings.defaultTopic;
+  const elapsedMs = state.phase === 'recording' && state.startedAtMs > 0
+    ? elapsedSinceMs(state.startedAtMs, nowMs) : nonNegativeInt(state.elapsedMs);
 
   let title = strings.recordingTitle;
   let capsuleBg = '#FFD93A3A';
@@ -691,7 +711,7 @@ export function buildRecordingLiveViewSpec(
     capsuleTitle = strings.capsuleUploading;
   }
 
-  const statusLine = (state.statusText || '').trim();
+  const statusLine = details ? (state.statusText || '').trim() : '';
   const body = statusLine ? (topic + ' · ' + statusLine).slice(0, 120) : topic.slice(0, 120);
   const customParams: Record<string, string> = {
     mode: 'recording',
@@ -699,7 +719,8 @@ export function buildRecordingLiveViewSpec(
     title: title.slice(0, 120),
     topic: topic.slice(0, 120),
     status: (statusLine || title).slice(0, 120),
-    recordingId: state.recordingId.slice(0, 64),
+    recordingId: details ? sanitizeLiveViewRouteId(state.recordingId, 64) : '',
+    startedAtEpochMs: String(nonNegativeInt(state.startedAtMs)),
     participant: state.participantMode ? '1' : '0'
   };
 
@@ -722,6 +743,7 @@ export function buildRecordingLiveViewSpec(
     pickupContent: '${placeholder.timer}',
     targetMachine: '',
     targetSession: '',
+    targetDest: 'recording',
     keepTimeSec: state.phase === 'none' ? 0 : 15,
     isMute: true,
     customAbilityName: state.phase === 'none' ? undefined : LIVE_VIEW_CARD_ABILITY_NAME,
@@ -857,7 +879,7 @@ function sanitizeLiveViewLabel(raw: string, maxChars: number): LiveViewSanitized
 
 function sanitizeLiveViewRouteId(raw: string, maxLen: number = 256): string {
   const value = raw || '';
-  if (!value || value.length > maxLen) return '';
+  if (!value || value.length > maxLen || !validCardId(value, 'meetingId')) return '';
   if (value !== value.trim()) return '';
   if (ROUTE_ID_FORBIDDEN_RE.test(value)) return '';
   if (isLiveViewSensitive(value)) return '';
@@ -895,8 +917,8 @@ export function buildMeetingLiveViewSpec(
   nowMs: number = Date.now()
 ): FleetLiveViewSpec {
   const alive = state.phase === 'upcoming' || state.phase === 'starting_soon' || state.phase === 'live';
-  const safeTitle = state.lockDetails ? sanitizeLiveViewLabel(state.title, 64) : { text: '', redacted: false };
-  const safeProvider = state.lockDetails ? sanitizeLiveViewLabel(state.provider, 32) : { text: '', redacted: false };
+  const safeTitle = state.lockDetails && allowLiveDetails(state) ? sanitizeLiveViewLabel(state.title, 64) : { text: '', redacted: false };
+  const safeProvider = state.lockDetails && allowLiveDetails(state) ? sanitizeLiveViewLabel(state.provider, 32) : { text: '', redacted: false };
   const topic = state.lockDetails && !safeTitle.redacted && !safeProvider.redacted && safeTitle.text
     ? safeTitle.text
     : strings.redactedTopic;
@@ -908,24 +930,19 @@ export function buildMeetingLiveViewSpec(
   let capsuleBg = '#FF4F46E5';
   let capsuleTitle = strings.capsuleUpcoming;
   let isCountdown = true;
-  let timerMs = state.startsAtMs > 0 ? Math.max(0, Math.floor(state.startsAtMs - nowMs)) : 0;
+  let timerMs = countdownMs(state.startsAtMs, nowMs);
 
   if (state.phase === 'starting_soon') {
     title = strings.startingSoonTitle;
     capsuleBg = '#FFB35400';
     capsuleTitle = strings.capsuleUpcoming;
     isCountdown = true;
-    timerMs = state.startsAtMs > 0 ? Math.max(0, Math.floor(state.startsAtMs - nowMs)) : 0;
   } else if (state.phase === 'live') {
     title = strings.liveTitle;
     capsuleBg = '#FF1F8F54';
     capsuleTitle = strings.capsuleLive;
     isCountdown = false;
-    timerMs = state.elapsedMs > 0
-      ? Math.floor(state.elapsedMs)
-      : state.startsAtMs > 0
-        ? Math.max(0, Math.floor(nowMs - state.startsAtMs))
-        : 0;
+    timerMs = state.startsAtMs > 0 ? elapsedSinceMs(state.startsAtMs, nowMs) : nonNegativeInt(state.elapsedMs);
   }
 
   const statusParts: string[] = [];
@@ -945,6 +962,8 @@ export function buildMeetingLiveViewSpec(
     topic: safeTopic,
     status: safeStatus,
     autoJoin: state.autoJoinEnabled ? '1' : '0',
+    targetEpochMs: isCountdown ? String(nonNegativeInt(state.startsAtMs)) : '0',
+    startedAtEpochMs: isCountdown ? '0' : String(nonNegativeInt(state.startsAtMs)),
     meetingId: safeMeetingId
   };
 
@@ -1016,7 +1035,7 @@ export function buildSwarmLiveViewSpec(
   const doneThreads = Math.min(nonNegativeInt(state.doneThreads), totalThreads);
   const progress = computeSwarmProgressPercent(state);
 
-  const safeTitle = state.lockDetails ? sanitizeLiveViewLabel(state.title, 64) : { text: '', redacted: false };
+  const safeTitle = state.lockDetails && allowLiveDetails(state) ? sanitizeLiveViewLabel(state.title, 64) : { text: '', redacted: false };
   const displayName = state.lockDetails && !safeTitle.redacted && safeTitle.text
     ? safeTitle.text
     : strings.redactedTitle;
@@ -1146,7 +1165,7 @@ export function deriveMeetingLiveStateFromSchedule(
   const restrictedIds = new Set<string>();
   for (let i = 0; i < entries.length; i++) {
     const entry = entries[i];
-    if (entry.isPrivate !== false) {
+    if (entry.isPrivate !== false || !allowLiveDetails(entry)) {
       restrictedIds.add(entry.id);
     }
   }
@@ -1191,7 +1210,7 @@ export function deriveMeetingLiveStateFromSchedule(
       provider: livePick.provider,
       startsAtMs: startMs,
       endsAtMs: Math.floor(liveEffectiveEndMs),
-      elapsedMs: Math.max(0, Math.floor(nowMs - startMs)),
+      elapsedMs: elapsedSinceMs(startMs, nowMs),
       autoJoinEnabled: livePick.autoJoinEnabled,
       participantCount: 0,
       lockDetails: lockDetails && livePick.isPrivate === false && !restrictedIds.has(livePick.id)
@@ -1255,10 +1274,10 @@ export function reconcileMeetingStateAtTime(
         provider: state.provider,
         startsAtMs: state.startsAtMs,
         endsAtMs: state.endsAtMs,
-        elapsedMs: Math.max(0, Math.floor(effectiveNow - state.startsAtMs)),
+        elapsedMs: elapsedSinceMs(state.startsAtMs, effectiveNow),
         autoJoinEnabled: state.autoJoinEnabled,
         participantCount: state.participantCount,
-        lockDetails: state.lockDetails
+        lockDetails: state.lockDetails && allowLiveDetails(state)
       };
     }
     if (state.phase === 'upcoming' && state.startsAtMs - effectiveNow <= MEETING_STARTING_SOON_WINDOW_MS) {
@@ -1272,17 +1291,14 @@ export function reconcileMeetingStateAtTime(
         elapsedMs: state.elapsedMs,
         autoJoinEnabled: state.autoJoinEnabled,
         participantCount: state.participantCount,
-        lockDetails: state.lockDetails
+        lockDetails: state.lockDetails && allowLiveDetails(state)
       };
     }
     return state;
   }
   if (state.phase === 'live') {
-    const nextElapsedMs = state.elapsedMs > 0
-      ? state.elapsedMs + Math.max(0, Math.floor(queueDelayMs))
-      : state.startsAtMs > 0
-        ? Math.max(0, Math.floor(effectiveNow - state.startsAtMs))
-        : Math.max(0, Math.floor(queueDelayMs));
+    const nextElapsedMs = state.startsAtMs > 0 ? elapsedSinceMs(state.startsAtMs, effectiveNow)
+      : nonNegativeInt(state.elapsedMs) + nonNegativeInt(queueDelayMs);
     return {
       phase: state.phase,
       meetingId: state.meetingId,
@@ -1293,7 +1309,7 @@ export function reconcileMeetingStateAtTime(
       elapsedMs: nextElapsedMs,
       autoJoinEnabled: state.autoJoinEnabled,
       participantCount: state.participantCount,
-      lockDetails: state.lockDetails
+      lockDetails: state.lockDetails && allowLiveDetails(state)
     };
   }
   return state;
@@ -1307,7 +1323,8 @@ export function sameMeetingOccurrence(a: MeetingLiveState, b: MeetingLiveState):
 
 export function normalizeMeetingRolloverSchedule(
   entries: readonly MeetingLiveScheduleEntry[],
-  nowMs: number = Date.now()
+  nowMs: number = Date.now(),
+  isEnded?: (id: string, start: number) => boolean
 ): MeetingLiveScheduleEntry[] {
   const safeNow = Number.isFinite(nowMs) && nowMs > 0 ? nowMs : Date.now();
   const maxStartMs = safeNow + MEETING_ROLLOVER_HORIZON_MS;
@@ -1315,7 +1332,7 @@ export function normalizeMeetingRolloverSchedule(
   const restrictedIds = new Set<string>();
   for (let i = 0; i < entries.length; i++) {
     const entry = entries[i];
-    if (entry.isPrivate !== false) {
+    if (entry.isPrivate !== false || !allowLiveDetails(entry)) {
       restrictedIds.add(entry.id);
     }
   }
@@ -1324,7 +1341,7 @@ export function normalizeMeetingRolloverSchedule(
     const entry = entries[i];
     if (entry.allDay || entry.startMs === null || !Number.isFinite(entry.startMs)) continue;
     const startMs = Math.floor(entry.startMs);
-    if (startMs <= 0 || startMs > maxStartMs) continue;
+    if (startMs <= 0 || startMs > maxStartMs || isEnded?.(entry.id, startMs)) continue;
     if (entry.endMs !== null && entry.endMs !== undefined && (!Number.isFinite(entry.endMs) || Math.floor(entry.endMs) <= startMs)) {
       continue;
     }
@@ -1539,10 +1556,29 @@ export function deriveSwarmLiveStateFromSessions(
 }
 
 export function parseLiveViewOpenRoute(
-  params: Record<string, Object> | undefined | null
+  params: Record<string, Object> | undefined | null,
+  wantUri: string = ''
 ): LiveViewOpenRouteDecision {
-  if (!params || typeof params !== 'object' || Array.isArray(params)) {
+  if (!params || typeof params !== 'object' || Array.isArray(params) || conflictingCardUris(wantUri, params)) {
     return { kind: 'none', routeJson: '' };
+  }
+  const rejected: LiveViewOpenRouteDecision = { kind: 'none', routeJson: '' };
+  const uri = params['personaCardUri'] ?? params['uri'] ?? params['deep_link'] ?? params['personaXiaoYiUri'] ?? (wantUri || undefined);
+  if (uri !== undefined) {
+    if (typeof uri !== 'string' || (params['uri'] !== undefined && uri !== params['uri']) ||
+      (params['deep_link'] !== undefined && uri !== params['deep_link'])) return rejected;
+    if (params['personaWidgetDest'] !== undefined || params['autoStart'] !== undefined || params['todoId'] !== undefined) return rejected;
+    const route = parseCardUri(uri, 'liveview');
+    if (!route || (params['dest'] !== undefined && route.dest !== params['dest']) ||
+      (params['profile'] !== undefined && route.profile !== params['profile']) ||
+      (params['manager'] !== undefined && route.manager !== params['manager']) ||
+      (params['meetingId'] !== undefined && route.meetingId !== params['meetingId']) ||
+      (params['machine'] !== undefined && route.machine !== params['machine']) ||
+      (params['session'] !== undefined && route.session !== params['session'])) return rejected;
+    return { kind: 'route', routeJson: JSON.stringify(route) };
+  }
+  for (const key of ['dest', 'profile', 'manager', 'machine', 'session', 'meetingId']) {
+    if (!validCardId(params[key], key)) return rejected;
   }
   const dest = readString(params, 'dest');
   const profile = readString(params, 'profile');
@@ -1550,13 +1586,10 @@ export function parseLiveViewOpenRoute(
   const machine = readString(params, 'machine');
   const session = readString(params, 'session');
   const meetingId = readString(params, 'meetingId');
-  const fields: string[] = [dest, profile, manager, machine, session, meetingId];
-  for (let i = 0; i < fields.length; i++) {
-    const v = fields[i];
-    if (v.length > 256 || v !== v.trim() || ROUTE_ID_FORBIDDEN_RE.test(v)) {
-      return { kind: 'none', routeJson: '' };
-    }
-  }
+  if (manager && !profile) return rejected;
+  if (dest && dest !== 'session' && (machine || session)) return rejected;
+  if (dest !== 'meetings' && meetingId) return rejected;
+  if (dest === 'recording') return { kind: 'route', routeJson: JSON.stringify({ dest, profile, manager }) };
   if (dest === 'meetings') {
     const safeMeetingId = meetingId ? sanitizeLiveViewRouteId(meetingId, 256) : '';
     return {

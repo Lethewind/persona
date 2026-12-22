@@ -241,16 +241,6 @@ func larkxComponent(s *Service) *larkxdm.Service {
 	return &s.guests.dm
 }
 
-// startLarkxDMGuest accepts one manager-admitted private-DM request.
-func startLarkxDMGuest(s *Service, ctx context.Context, turn assistantwire.LarkxDMGuestTurn) error {
-	return larkxComponent(s).Start(ctx, turn)
-}
-
-// larkxDMDecisionDecided delivers or drops an approved draft.
-func larkxDMDecisionDecided(s *Service, ctx context.Context, ref, option string) {
-	larkxComponent(s).DecisionDecided(ctx, ref, option)
-}
-
 // groupGuestOf is the chat and thread machine's conversation session answers; false when it is none; an error when
 // that cannot be told.
 func (s *Service) groupGuestOf(ctx context.Context, machine, session string) (string, bool, error) {
@@ -295,7 +285,7 @@ func (h larkxDMHost) MemoryContents(ctx context.Context, names []string) (map[st
 func (h larkxDMHost) StartGuest(ctx context.Context, machine, id, key, prompt string, tools []string, purpose string, fullSession bool) (string, error) {
 	s := h.s
 	if fullSession {
-		sess, err := s.Start(ctx, StartParams{Text: prompt, MachineID: machine, NewSessionID: id, Origin: OriginChannel, OriginRef: "larkx", Visitor: true, Purpose: purpose})
+		sess, err := s.Start(ctx, StartParams{Text: prompt, MachineID: machine, NewSessionID: id, Origin: OriginChannel, OriginRef: "larkx", Visitor: true, Purpose: purpose, DMVisitor: id})
 		return sess.SessionID, err
 	}
 	if len(tools) == 0 {

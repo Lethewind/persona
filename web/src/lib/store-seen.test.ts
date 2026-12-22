@@ -83,7 +83,7 @@ describe("viewing a chat marks it seen", () => {
     const s = online();
     const release = viewSession("mac", "s1");
     expect(shown()).toBe("idle");
-    expect(s.seen()).toEqual([{ type: "seen", machine_id: "mac", session_id: "s1" }]);
+    expect(s.seen()).toEqual([{ type: "seen", machine_id: "mac", session_id: "s1", observed_at: "2025-12-31T23:59:00Z" }]);
     release();
   });
 
@@ -165,7 +165,7 @@ describe("viewing a chat marks it seen", () => {
     // the turn ends: the push that says unread is shown seen in the same update
     s.push({ type: "sessions_delta", machine_id: "mac", upsert: [unread({ updated_at: "2026-01-01T00:01:00Z" })], remove: [] });
     expect(shown()).toBe("idle");
-    expect(s.seen()).toEqual([{ type: "seen", machine_id: "mac", session_id: "s1" }]);
+    expect(s.seen()).toEqual([{ type: "seen", machine_id: "mac", session_id: "s1", observed_at: "2026-01-01T00:01:00Z" }]);
     // once the chat is closed, the next finished turn is unread as before
     release();
     s.push({ type: "sessions_delta", machine_id: "mac", upsert: [unread({ state: "working", status: "working", updated_at: "2026-01-01T00:02:00Z" })], remove: [] });

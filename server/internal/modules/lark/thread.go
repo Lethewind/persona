@@ -65,7 +65,7 @@ func (s core) threadMessage(ctx context.Context, ev botcard.MessageEvent, st Fei
 		return
 	}
 	// Who gets it is settled before anything is written; with no one, the words are still recorded and the user is told so.
-	routes, routeErr := s.threadRoutes(ctx, t.ID, st.Features)
+	routes, routeErr := s.threadRoutes(ctx, t.ID, st.Features, t.Isolated)
 	var pinned *modelDelivery
 	if len(routes) > 0 && routes[0].Kind == targetPersona {
 		d, matched := s.prepareModel(ctx, ev, content, routes[0], topic, st.Features)
@@ -155,7 +155,7 @@ func (s core) unboundTopicMessage(ctx context.Context, ev botcard.MessageEvent, 
 	}
 	// A topic already bound to a conversation (space-bound topic group or scheduled-task thread delivery)
 	// routes follow-up replies back to that conversation without creating a to-do or disturbing main chat.
-	if boundTarget, ok := s.topicSession(ctx, topic.Chat, topic.Thread); ok {
+	if boundTarget, ok := s.topicSession(ctx, topic.Chat, topic.Thread, ev.Message.RootID, ev.Message.ParentID); ok {
 		if content.Forward {
 			note(i18n.T(l, "assistant-feishu.cannot_read"))
 			return

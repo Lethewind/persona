@@ -132,7 +132,7 @@ func (s *Service) toolTodoListFor(ctx context.Context, self string, args json.Ra
 	list, err := projectBookRows(ctx, &s.todos, nil, func(t *Todo) bool {
 		return !(status == "open" && t.DoneAt != nil && t.StartError == "" || status == "done" && t.DoneAt == nil) &&
 			(project == "" || t.Project == project) && (waitingKind == "" || t.WaitingKind == waitingKind) &&
-			(kind == "" || (kind == db.KindConcern) == t.isConcern())
+			(kind == "" || (kind == db.KindConcern) == t.isConcern()) && (t.ItemType != db.ItemTypePersonal || !isOutwardReader(ctx)) // the owner's own: not a visitor's
 	}, formatOwnedTodo)
 	if err != nil {
 		return "", err
@@ -194,7 +194,7 @@ func (s *Service) toolTodoGet(ctx context.Context, machine, self string, args js
 					fmt.Fprintf(&b, "placement: pending on %s (no session started yet)\n", target)
 				}
 			case placementStatusFailed:
-				if t.StartError == "" {
+				if t.StartError == "" && !isOutwardReader(ctx) { // an outward reader's, as task_get: no start errors
 					if target := task.Placement.attemptedMachine(); target != "" {
 						fmt.Fprintf(&b, "placement: failed on %s (%s)\n", target, firstNonEmpty(task.Placement.Error, task.Placement.Reason, "start failed"))
 					} else {
@@ -222,7 +222,7 @@ func (s *Service) toolTodoGet(ctx context.Context, machine, self string, args js
 		}
 		b.WriteString("\n")
 	}
-	if t.StartError != "" {
+	if t.StartError != "" && !isOutwardReader(ctx) {
 		fmt.Fprintf(&b, "failed to start: %s\n", clip(oneLine(t.StartError), 200))
 	}
 	if t.ExternalRun != nil {
@@ -366,7 +366,7 @@ func (s *Service) toolTodoGet(ctx context.Context, machine, self string, args js
 			}
 		}
 	}
-	if st := s.todoDB(); st != nil {
+	if st := s.todoDB(); st != nil && !isOutwardReader(ctx) { // an outward reader's: none of the owner's decisions
 		if ds, err := st.ListTodoDecisions(ctx, t.ID, false); err == nil && len(ds) > 0 {
 			b.WriteString("decisions in force:\n")
 			for _, d := range ds {
@@ -390,7 +390,7 @@ func (s *Service) toolTodoGet(ctx context.Context, machine, self string, args js
 			}
 		}
 	}
-	if _, ok := s.store().(todoRepositoryStore); ok {
+	if _, ok := s.store().(todoRepositoryStore); ok && !isOutwardReader(ctx) { // nor the repositories and their links
 		set, err := s.readTodoRepositoriesForTool(ctx, machine, self, t.ID)
 		if err != nil {
 			return "", err
@@ -461,7 +461,7 @@ func (s *Service) toolTodoCreate(ctx context.Context, machine, self string, args
 	if err := s.resolveCreateBindings(ctx, bindings); err != nil { // before the store, outside todos.writing
 		return "", s.taskRepositoryToolError(ctx, err)
 	}
-	kind, err := todoKind(a.Kind)
+	kind, err := tododir.Kind(a.Kind)
 	if err != nil {
 		return "", err
 	}
@@ -1055,11 +1055,11 @@ func todoCompleteCrossSession(t Todo, self string) bool {
 }
 
 // todoManageGuard is autonomy.TodoGuard over the to-dos now: a to-do todoPolicyBlocked keeps behind the owner is private,
-// one with a live Agent or an active external run is active, and one that is gone is both.
+// one with a live Agent is active, one with an active external run sets externalRun, and one that is gone sets all three.
 func (s *Service) todoManageGuard(ctx context.Context, hintMachine string) autonomy.TodoGuard {
-	return func(id string) (bool, bool) {
+	return func(id string) (bool, bool, bool) {
 		t, ok := s.todoNow(id)
-		return !ok || s.todoPolicyBlocked(ctx, hintMachine, t), !ok || externalRunActive(t.ExternalRun) || s.todoHasActiveAgents(ctx, t)
+		return !ok || s.todoPolicyBlocked(ctx, hintMachine, t), !ok || s.todoHasActiveAgents(ctx, t), !ok || externalRunActive(t.ExternalRun)
 	}
 }
 

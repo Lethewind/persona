@@ -59,8 +59,8 @@ type SettingsPort interface {
 
 // NotifyPort is pushes, cards and channels.
 type NotifyPort interface {
-	Notify(ctx context.Context, n assistantwire.Notification) error
-	NoteCard(ctx context.Context, source string, n assistantwire.Notification)
+	Notify(ctx context.Context, n assistantwire.Notification) (assistantwire.NotifyResult, error)
+	NoteCard(ctx context.Context, source string, n assistantwire.Notification, result assistantwire.NotifyResult)
 	ChannelsPushed(machine, session, title, body string)
 	FeishuPushKeyed(ctx context.Context, machine, session, title, body, key string) error
 	ChannelPushTo(ctx context.Context, machine, session, title, body, ref string, took func(id string) bool) (map[string]error, error)

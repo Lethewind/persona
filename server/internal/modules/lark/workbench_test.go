@@ -3,13 +3,16 @@ package lark
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/botcard"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // A card names where an item came from in words: a connector's label for it, else its source's name (a subscription's
@@ -332,4 +335,132 @@ func TestWorkbenchHomeAndTodayPassZeroProjectLimit(t *testing.T) {
 	if limits := sToday.wb().inboxLimits; len(limits) != 1 || limits[0] != 0 {
 		t.Fatalf("todayCard must call WorkbenchInbox once with projectLimit=0, got %v", limits)
 	}
+}
+
+func TestWorkbenchBringCardRetiresAllMessagesAndGuardsPrivateAndInFlight(t *testing.T) {
+	t.Run("recalls original and nudge cards and closes un-recallable cards", func(t *testing.T) {
+		ctx := context.Background()
+		f := newFakeHub()
+		recalled := map[string]int{}
+		f.answerApp(AppFeishu, assistantwire.FeishuRecall, func(raw json.RawMessage) (any, error) {
+			var req struct {
+				MessageID string `json:"message_id"`
+			}
+			_ = json.Unmarshal(raw, &req)
+			recalled[req.MessageID]++
+			if req.MessageID == "om_orig" {
+				return nil, errors.New("recall window expired")
+			}
+			return map[string]any{}, nil
+		})
+		updated := map[string]int{}
+		f.answerApp(AppFeishu, FeishuUpdateCard, func(raw json.RawMessage) (any, error) {
+			var req struct {
+				MessageID string `json:"message_id"`
+			}
+			_ = json.Unmarshal(raw, &req)
+			updated[req.MessageID]++
+			return map[string]any{}, nil
+		})
+		posts := 0
+		f.answerApp(AppFeishu, FeishuPost, func(json.RawMessage) (any, error) {
+			posts++
+			return map[string]any{"message_id": "om_reposted"}, nil
+		})
+
+		s := newTestService(t, f)
+		ix := proto.Interaction{
+			ID:        "ix_bring_1",
+			MachineID: "box",
+			SessionID: "sess_1",
+			Kind:      proto.IxPermission,
+			ToolName:  "Bash",
+			CreatedAt: time.Date(2027, time.January, 2, 10, 0, 0, 0, time.UTC),
+		}
+		s.ch().pending = []proto.Interaction{ix}
+		s.chat().book(ctx, func(b chatBook) {
+			b.KeepCard(ix.ID, &botCard{
+				MessageID:      "om_orig",
+				NudgeMessageID: "om_nudge_ord",
+				DeadlineNudge:  nudgeProgress{MessageID: "om_nudge_dl"},
+				Ix:             ix,
+			})
+		})
+
+		s.chat().workbenchBringCard(ctx, ix.ID)
+
+		for _, mid := range []string{"om_orig", "om_nudge_ord", "om_nudge_dl"} {
+			if recalled[mid] != 1 {
+				t.Errorf("recall count for %s = %d, want 1 (all=%v)", mid, recalled[mid], recalled)
+			}
+		}
+		if updated["om_orig"] != 1 {
+			t.Errorf("un-recallable card om_orig update count = %d, want 1 (closed via botCardDone)", updated["om_orig"])
+		}
+		if posts != 1 {
+			t.Errorf("repost count = %d, want 1", posts)
+		}
+	})
+
+	t.Run("skips private interaction", func(t *testing.T) {
+		ctx := context.Background()
+		f := newFakeHub()
+		posts := 0
+		f.answerApp(AppFeishu, FeishuPost, func(json.RawMessage) (any, error) {
+			posts++
+			return map[string]any{"message_id": "om_priv"}, nil
+		})
+		s := newTestService(t, f)
+		s.ch().pending = []proto.Interaction{{
+			ID:        "ix_priv",
+			MachineID: "box",
+			SessionID: "sess_priv",
+			Kind:      proto.IxQuestion,
+			Private:   true,
+			Questions: []proto.Question{{Question: "Private?"}},
+		}}
+
+		s.chat().workbenchBringCard(ctx, "ix_priv")
+		if posts != 0 {
+			t.Fatalf("private interaction posted %d times, want 0", posts)
+		}
+	})
+
+	t.Run("does not drop an in-flight postInteractionCard claim", func(t *testing.T) {
+		ctx := context.Background()
+		f := newFakeHub()
+		posts := 0
+		f.answerApp(AppFeishu, FeishuPost, func(json.RawMessage) (any, error) {
+			posts++
+			return map[string]any{"message_id": "om_dup"}, nil
+		})
+		s := newTestService(t, f)
+		ix := proto.Interaction{
+			ID:        "ix_inflight",
+			MachineID: "box",
+			SessionID: "sess_1",
+			Kind:      proto.IxQuestion,
+			Questions: []proto.Question{{Question: "Wait?"}},
+		}
+		s.ch().pending = []proto.Interaction{ix}
+		dc := &s.layer.turns.detached
+		dc.mu.Lock()
+		dc.posting = map[string]*botCardPost{ix.ID: {done: make(chan struct{}), card: botCard{Ix: ix}}}
+		s.chat().book(ctx, func(b chatBook) {
+			b.KeepCard(ix.ID, &botCard{Ix: ix})
+		})
+		dc.mu.Unlock()
+
+		s.chat().workbenchBringCard(ctx, ix.ID)
+		if posts != 0 {
+			t.Fatalf("workbenchBringCard posted %d duplicate cards while post was in flight, want 0", posts)
+		}
+		kept := false
+		s.chat().book(ctx, func(b chatBook) {
+			_, kept = b.Card(ix.ID)
+		})
+		if !kept {
+			t.Fatal("workbenchBringCard erased the in-flight claim from chatBook")
+		}
+	})
 }

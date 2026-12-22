@@ -54,20 +54,28 @@ def stable_tags_with_commits():
     return [(tag, git("rev-parse", tag + "^{commit}").stdout.strip()) for tag in tags]
 
 
+def remove_container(name):
+    subprocess.run([DOCKER, "rm", "-f", name], capture_output=True, timeout=120)
+
+
 def start_postgres(name):
     subprocess.run([DOCKER, "run", "--detach", "--name", name, "-e", "POSTGRES_USER=persona",
                     "-e", "POSTGRES_PASSWORD=n1-only", "-e", "POSTGRES_DB=persona", "-p", "127.0.0.1::5432",
                     "postgres:18-alpine", "-c", "fsync=off", "-c", "synchronous_commit=off"],
                    check=True, capture_output=True, text=True, timeout=180)
-    deadline = time.monotonic() + 90
-    while subprocess.run([DOCKER, "exec", name, "psql", "-h", "127.0.0.1", "-U", "persona", "-d", "persona",
-                          "-c", "select 1"], capture_output=True, timeout=30).returncode != 0:
-        if time.monotonic() > deadline:
-            raise Failed("Postgres readiness timed out")
-        time.sleep(1)
-    port = subprocess.run([DOCKER, "port", name, "5432/tcp"], capture_output=True, text=True,
-                          check=True, timeout=30).stdout.strip().splitlines()[0].rsplit(":", 1)[1]
-    return "postgres://persona:n1-only@127.0.0.1:{0}/persona?sslmode=disable".format(port)
+    try:
+        deadline = time.monotonic() + 90
+        while subprocess.run([DOCKER, "exec", name, "psql", "-h", "127.0.0.1", "-U", "persona", "-d", "persona",
+                              "-c", "select 1"], capture_output=True, timeout=30).returncode != 0:
+            if time.monotonic() > deadline:
+                raise Failed("Postgres readiness timed out")
+            time.sleep(1)
+        port = subprocess.run([DOCKER, "port", name, "5432/tcp"], capture_output=True, text=True,
+                              check=True, timeout=30).stdout.strip().splitlines()[0].rsplit(":", 1)[1]
+        return "postgres://persona:n1-only@127.0.0.1:{0}/persona?sslmode=disable".format(port)
+    except BaseException:
+        remove_container(name)
+        raise
 
 
 def go_test(server_dir, pattern, env, label, package="db"):
@@ -102,14 +110,17 @@ def main():
     print("n1-compat: previous release {0} at HEAD {1}".format(previous, head[:12]))
 
     container = None
+    temp = None
+    worktree = None
     url = os.environ.get("PERSONA_N1_DATABASE_URL")
-    if not url:
-        container = "persona-n1-{0}".format(os.getpid())
-        url = start_postgres(container)
-    env = clean_environment(os.environ)
-    temp = Path(tempfile.mkdtemp(prefix="persona-n1-"))
-    worktree = temp / "previous"
     try:
+        if not url:
+            name = "persona-n1-{0}".format(os.getpid())
+            url = start_postgres(name)
+            container = name
+        env = clean_environment(os.environ)
+        temp = Path(tempfile.mkdtemp(prefix="persona-n1-"))
+        worktree = temp / "previous"
         git("worktree", "add", "--detach", str(worktree), previous)
         check_wire(previous, worktree, env)
         go_test(ROOT / "server", "^TestN1CompatMigrate$", {**env, "PERSONA_N1_MIGRATE_URL": url}, "HEAD migrations")
@@ -118,10 +129,12 @@ def main():
                 "previous release reading the migrated database")
         print("n1-compat: OK ({0} opens and reads the database migrated by HEAD)".format(previous))
     finally:
-        git("worktree", "remove", "--force", str(worktree), check=False)
-        shutil.rmtree(temp, ignore_errors=True)
+        if worktree is not None:
+            git("worktree", "remove", "--force", str(worktree), check=False)
+        if temp is not None:
+            shutil.rmtree(temp, ignore_errors=True)
         if container:
-            subprocess.run([DOCKER, "rm", "-f", container], capture_output=True, timeout=120)
+            remove_container(container)
 
 
 if __name__ == "__main__":

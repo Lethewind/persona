@@ -1,0 +1,182 @@
+[
+  {
+    "name": "list_ok_launchd",
+    "answer": {
+      "connectors": [
+        {
+          "id": "imessage",
+          "status": "ok",
+          "via": "launchd"
+        }
+      ]
+    },
+    "status": {
+      "state": "ok",
+      "account": "Studio Mac",
+      "via": "Studio Mac 上的「信息」",
+      "last_sync": "0001-01-01T00:00:00Z",
+      "last_event": "0001-01-01T00:00:00Z"
+    },
+    "detail": {
+      "machine": "Studio Mac",
+      "status": "ok",
+      "via": "launchd",
+      "ai": true
+    }
+  },
+  {
+    "name": "list_no_permission_ssh",
+    "answer": {
+      "connectors": [
+        {
+          "id": "imessage",
+          "status": "no_permission",
+          "error": "macOS 不让 Persona 读这台 Mac 上的「信息」：要给它「完全磁盘访问权限」",
+          "guide": [
+            "在这台 Mac 上打开「系统设置 › 通用 › 共享」",
+            "点「远程登录」右边的 ⓘ，打开「允许远程用户完全访问磁盘」",
+            "回到 Persona 刷新。注意：这样经 ssh 登录这台 Mac 的任何会话都能读整个磁盘"
+          ],
+          "via": "ssh"
+        }
+      ]
+    },
+    "status": {
+      "state": "no_permission",
+      "account": "Studio Mac",
+      "via": "Studio Mac 上的「信息」",
+      "error": "macOS 不让 Persona 读这台 Mac 上的「信息」：要给它「完全磁盘访问权限」",
+      "guide": [
+        "在这台 Mac 上打开「系统设置 › 通用 › 共享」",
+        "点「远程登录」右边的 ⓘ，打开「允许远程用户完全访问磁盘」",
+        "回到 Persona 刷新。注意：这样经 ssh 登录这台 Mac 的任何会话都能读整个磁盘"
+      ],
+      "last_sync": "0001-01-01T00:00:00Z",
+      "last_event": "0001-01-01T00:00:00Z"
+    },
+    "detail": {
+      "machine": "Studio Mac",
+      "status": "no_permission",
+      "error": "macOS 不让 Persona 读这台 Mac 上的「信息」：要给它「完全磁盘访问权限」",
+      "guide": [
+        "在这台 Mac 上打开「系统设置 › 通用 › 共享」",
+        "点「远程登录」右边的 ⓘ，打开「允许远程用户完全访问磁盘」",
+        "回到 Persona 刷新。注意：这样经 ssh 登录这台 Mac 的任何会话都能读整个磁盘"
+      ],
+      "via": "ssh",
+      "ai": true
+    }
+  },
+  {
+    "name": "list_empty_not_mac",
+    "answer": {
+      "connectors": []
+    },
+    "status": {
+      "state": "not_configured",
+      "account": "Studio Mac",
+      "via": "Studio Mac 上的「信息」",
+      "error": "Studio Mac 不是 Mac，或者上面没有「信息」的数据",
+      "last_sync": "0001-01-01T00:00:00Z",
+      "last_event": "0001-01-01T00:00:00Z"
+    },
+    "detail": {
+      "machine": "Studio Mac",
+      "status": "not_configured",
+      "error": "Studio Mac 不是 Mac，或者上面没有「信息」的数据",
+      "ai": true
+    }
+  },
+  {
+    "name": "caller_offline",
+    "answer": {
+      "error": {
+        "kind": "offline",
+        "message": "the Mac is offline"
+      }
+    },
+    "status": {
+      "state": "error",
+      "account": "Studio Mac",
+      "via": "Studio Mac 上的「信息」",
+      "error": "Studio Mac 不在线",
+      "last_sync": "0001-01-01T00:00:00Z",
+      "last_event": "0001-01-01T00:00:00Z"
+    },
+    "detail": {
+      "machine": "Studio Mac",
+      "status": "error",
+      "error": "Studio Mac 不在线",
+      "ai": true
+    }
+  },
+  {
+    "name": "caller_node_too_old",
+    "answer": {
+      "error": {
+        "kind": "node_too_old",
+        "message": "the Mac's personad is too old"
+      }
+    },
+    "status": {
+      "state": "error",
+      "account": "Studio Mac",
+      "via": "Studio Mac 上的「信息」",
+      "error": "Studio Mac 上的 personad 太旧，更新后才能读「信息」",
+      "last_sync": "0001-01-01T00:00:00Z",
+      "last_event": "0001-01-01T00:00:00Z"
+    },
+    "detail": {
+      "machine": "Studio Mac",
+      "status": "error",
+      "error": "Studio Mac 上的 personad 太旧，更新后才能读「信息」",
+      "ai": true
+    }
+  },
+  {
+    "name": "caller_no_permission",
+    "answer": {
+      "error": {
+        "kind": "no_permission",
+        "message": "no permission to read the Messages data"
+      }
+    },
+    "status": {
+      "state": "error",
+      "account": "Studio Mac",
+      "via": "Studio Mac 上的「信息」",
+      "error": "macOS 不让 Persona 读 Studio Mac 上的「信息」：要给它「完全磁盘访问权限」",
+      "last_sync": "0001-01-01T00:00:00Z",
+      "last_event": "0001-01-01T00:00:00Z"
+    },
+    "detail": {
+      "machine": "Studio Mac",
+      "status": "error",
+      "error": "macOS 不让 Persona 读 Studio Mac 上的「信息」：要给它「完全磁盘访问权限」",
+      "ai": true
+    }
+  },
+  {
+    "name": "caller_plain_error",
+    "answer": {
+      "error": {
+        "kind": "plain",
+        "message": "simulated node call failure"
+      }
+    },
+    "status": {
+      "state": "error",
+      "account": "Studio Mac",
+      "via": "Studio Mac 上的「信息」",
+      "error": "读不了 Studio Mac 上的「信息」：simulated node call failure",
+      "last_sync": "0001-01-01T00:00:00Z",
+      "last_event": "0001-01-01T00:00:00Z"
+    },
+    "detail": {
+      "machine": "Studio Mac",
+      "status": "error",
+      "error": "读不了 Studio Mac 上的「信息」：simulated node call failure",
+      "ai": true
+    }
+  }
+]

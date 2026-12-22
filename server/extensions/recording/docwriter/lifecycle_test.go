@@ -110,8 +110,40 @@ func TestStopClosureEquivalence(t *testing.T) {
 	if again.Changed {
 		t.Fatal("already-closed stop must be Changed=false")
 	}
+	if !again.Stopped {
+		t.Fatalf("repeat stop on hub-stopped recording: out.Stopped = false, want true")
+	}
 	if st.commitCalls != calls {
 		t.Fatalf("repeat stop committed: calls %d -> %d", calls, st.commitCalls)
+	}
+}
+
+func TestStopOnRecorderCompletedMeetingReportsNotHubStopped(t *testing.T) {
+	ctx := context.Background()
+	st, svc := newMemService(t)
+
+	start := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	end := start.Add(15 * time.Minute)
+	if _, err := svc.PutRecording(ctx, docwriter.PutRecordingRequest{
+		ID:       testDomain,
+		Upload:   meetingUpload(),
+		Complete: true,
+		EndedAt:  end,
+		Duration: 900,
+	}); err != nil {
+		t.Fatalf("PutRecording: %v", err)
+	}
+
+	calls := st.commitCalls
+	out, err := svc.Stop(ctx, docwriter.StopRequest{ID: testDomain, At: end.Add(time.Minute)})
+	if err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	if out.Changed || !out.Complete || out.Stopped {
+		t.Fatalf("Stop on recorder-completed meeting = %+v, want Changed=false Complete=true Stopped=false", out)
+	}
+	if st.commitCalls != calls {
+		t.Fatalf("Stop on recorder-completed meeting committed: calls %d -> %d", calls, st.commitCalls)
 	}
 }
 
@@ -150,4 +182,65 @@ func TestStopTrimmedRejected(t *testing.T) {
 	if _, err := svc.Stop(ctx, docwriter.StopRequest{ID: testDomain, At: fixedClock}); !errors.Is(err, docwriter.ErrTranscriptExpired) {
 		t.Fatalf("trimmed stop want ErrTranscriptExpired, got %v", err)
 	}
+}
+
+func TestStopCASRetryIntoClosedClearsMinutesDue(t *testing.T) {
+	t.Run("concurrent Stop closes first", func(t *testing.T) {
+		ctx := context.Background()
+		base := NewMemStore()
+		peer := newTestService(t, base)
+		seedMeeting(t, ctx, peer, testDomain)
+
+		stopAt := fixedClock.Add(5 * time.Minute)
+		racer := &createRaceStore{
+			memKBStore: base,
+			armed:      true,
+			onFirstRace: func(ctx context.Context) error {
+				_, err := peer.Stop(ctx, docwriter.StopRequest{ID: testDomain, At: stopAt})
+				return err
+			},
+		}
+		svc := newTestService(t, racer)
+
+		out, err := svc.Stop(ctx, docwriter.StopRequest{ID: testDomain, At: stopAt.Add(time.Second)})
+		if err != nil {
+			t.Fatalf("Stop after CAS race: %v", err)
+		}
+		if out.Changed || !out.Complete || !out.Stopped || out.MinutesDue {
+			t.Fatalf("losing Stop outcome = %+v, want Changed=false Complete=true Stopped=true MinutesDue=false", out)
+		}
+	})
+
+	t.Run("concurrent recorder completion closes first", func(t *testing.T) {
+		ctx := context.Background()
+		base := NewMemStore()
+		peer := newTestService(t, base)
+		seedMeeting(t, ctx, peer, testDomain)
+
+		racer := &createRaceStore{
+			memKBStore: base,
+			armed:      true,
+			onFirstRace: func(ctx context.Context) error {
+				u := meetingUpload()
+				u.Revision = 2
+				_, err := peer.PutRecording(ctx, docwriter.PutRecordingRequest{
+					ID:       testDomain,
+					Upload:   u,
+					Duration: 60,
+					EndedAt:  u.StartedAt.Add(time.Minute),
+					Complete: true,
+				})
+				return err
+			},
+		}
+		svc := newTestService(t, racer)
+
+		out, err := svc.Stop(ctx, docwriter.StopRequest{ID: testDomain, At: fixedClock.Add(5 * time.Minute)})
+		if err != nil {
+			t.Fatalf("Stop after recorder completion race: %v", err)
+		}
+		if out.Changed || !out.Complete || out.Stopped || out.MinutesDue {
+			t.Fatalf("losing Stop outcome = %+v, want Changed=false Complete=true Stopped=false MinutesDue=false", out)
+		}
+	})
 }

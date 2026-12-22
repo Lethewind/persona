@@ -13,7 +13,7 @@ export interface UIPlace {
   extension_name?: string;
   id: string;
   title: string;
-  placement: "plugin_page" | "launcher_section" | "nav_page" | "overview_card" | "machine_section" | "inbox_item" | "side_panel" | string;
+  placement: "plugin_page" | "launcher_section" | "nav_page" | "overview_card" | "machine_section" | "inbox_item" | "side_panel" | "meetings_section" | string;
   /** compact (a card) or full (a page, a section). */
   size?: "compact" | "full" | string;
   /** A nav_page's icon, from UI_ICONS (the row icons). */
@@ -105,8 +105,9 @@ export type UIIcon = (typeof UI_ICONS)[number];
 export const uiIcon = (name?: string): UIIcon => ((UI_ICONS as readonly string[]).includes(name ?? "") ? (name as UIIcon) : "extension");
 
 /** The slots the web draws, besides an extension's own pages in its settings. `side_panel`: a page opened in the
- *  right-hand panel beside any page (docs/extensions/extensions.md "Side panel pages"), kept open across pages. */
-export const SLOTS = ["nav_page", "overview_card", "machine_section", "inbox_item", "side_panel"] as const;
+ *  right-hand panel beside any page (docs/extensions/extensions.md "Side panel pages"), kept open across pages.
+ *  `meetings_section`: a section on the Meetings page (docs/extensions/extensions.md "UI slots"). */
+export const SLOTS = ["nav_page", "overview_card", "machine_section", "inbox_item", "side_panel", "meetings_section"] as const;
 export type SlotName = (typeof SLOTS)[number];
 
 /** The places of one placement, in the hub's order; a placement the web does not know is never asked for. */

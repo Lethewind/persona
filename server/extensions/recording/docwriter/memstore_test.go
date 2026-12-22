@@ -398,6 +398,15 @@ func (s *memKBStore) PutAsset(ctx context.Context, id kbdoc.DomainID, a kbdoc.As
 	if !ok || d.tombstone {
 		return kbdoc.AssetRef{}, &kbdoc.Error{Code: kbdoc.CodeNotFound, Field: "domain_id", Message: "domain does not exist"}
 	}
+	// Mirror Core putAsset: a logical asset id already holding different
+	// content is a conflict and the stored bytes are never overwritten.
+	sum := a.SHA256
+	if sum == "" {
+		sum = sha256Hex(a.Data)
+	}
+	if existing, ok := d.assets[a.ID]; ok && existing.ref.SHA256 != sum {
+		return kbdoc.AssetRef{}, &kbdoc.Error{Code: kbdoc.CodeConflict, Field: "id", Message: "asset id already holds different content"}
+	}
 	return s.storeAssetLocked(id, a), nil
 }
 

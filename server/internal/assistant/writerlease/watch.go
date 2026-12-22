@@ -14,15 +14,116 @@ import (
 
 // Watch is one service's watch over its writer lease. The zero Watch has no handler and is ready to use.
 type Watch struct {
-	fence      atomic.Pointer[Fence]
-	onLost     atomic.Pointer[func()]
-	lostOnce   sync.Once
-	reclaiming atomic.Bool
-	handover   HandoverRegistry
+	fence           atomic.Pointer[Fence]
+	onLost          atomic.Pointer[func()]
+	lostOnce        sync.Once
+	reclaiming      atomic.Bool
+	handover        HandoverRegistry
+	plannedHandover atomic.Bool
+	renewPaused     atomic.Pointer[atomic.Bool]
+	d3Mu            sync.Mutex
+	d3Closed        bool
+	d3Active        int
 }
 
 // Handover returns the service's Class-C handover snapshot participant registry.
 func (w *Watch) Handover() *HandoverRegistry { return &w.handover }
+
+// SetPlannedHandover marks whether this manager is in a planned hot-handover transition so
+// transient node disconnects during the switch do not trip machine_fallbacks.
+func (w *Watch) SetPlannedHandover(on bool) {
+	if w != nil {
+		w.plannedHandover.Store(on)
+	}
+}
+
+// InPlannedHandover reports whether a planned manager hot-handover transition is active.
+func (w *Watch) InPlannedHandover() bool {
+	return w != nil && w.plannedHandover.Load()
+}
+
+// EnterAudioStream admits a new D3 real-time audio stream (voice/dictation/meeting audio)
+// unless hot-handover freeze has closed admission. Call the returned release func when the stream ends.
+func (w *Watch) EnterAudioStream() (release func(), ok bool) {
+	if w == nil {
+		return func() {}, true
+	}
+	w.d3Mu.Lock()
+	if w.d3Closed {
+		w.d3Mu.Unlock()
+		return nil, false
+	}
+	w.d3Active++
+	w.d3Mu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			w.d3Mu.Lock()
+			if w.d3Active > 0 {
+				w.d3Active--
+			}
+			w.d3Mu.Unlock()
+		})
+	}, true
+}
+
+// CloseD3Admission stops admitting new real-time audio streams prior to hot-handover freeze.
+func (w *Watch) CloseD3Admission() {
+	if w == nil {
+		return
+	}
+	w.d3Mu.Lock()
+	w.d3Closed = true
+	w.d3Mu.Unlock()
+}
+
+// ReopenD3Admission resumes admitting real-time audio streams after an aborted or rolled-back handover.
+func (w *Watch) ReopenD3Admission() {
+	if w == nil {
+		return
+	}
+	w.d3Mu.Lock()
+	w.d3Closed = false
+	w.d3Mu.Unlock()
+}
+
+// SetRenewPaused binds the writer-lease session's renewPaused atomic flag so write-error reclaim checks
+// skip during a paused hot-handover transition.
+func (w *Watch) SetRenewPaused(p *atomic.Bool) {
+	if w != nil {
+		w.renewPaused.Store(p)
+	}
+}
+
+// RenewPaused returns the bound renewPaused atomic flag (nil when unbound).
+func (w *Watch) RenewPaused() *atomic.Bool {
+	if w == nil {
+		return nil
+	}
+	return w.renewPaused.Load()
+}
+
+// D3Closed reports whether D3 real-time audio stream admission is currently closed for handover.
+func (w *Watch) D3Closed() bool {
+	if w == nil {
+		return false
+	}
+	w.d3Mu.Lock()
+	closed := w.d3Closed
+	w.d3Mu.Unlock()
+	return closed
+}
+
+// ActiveAudioStreams returns the number of currently tracked D3 audio streams.
+func (w *Watch) ActiveAudioStreams() int {
+	if w == nil {
+		return 0
+	}
+	w.d3Mu.Lock()
+	n := w.d3Active
+	w.d3Mu.Unlock()
+	return n
+}
 
 // SetOnLost sets the handler a confirmed lease loss calls; nil removes it.
 func (w *Watch) SetOnLost(fn func()) {

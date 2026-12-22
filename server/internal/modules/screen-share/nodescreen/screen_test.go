@@ -136,6 +136,107 @@ func TestScreenLoginObserveTee(t *testing.T) {
 	}
 }
 
+func TestScreenLoginObserveReconnectIsolation(t *testing.T) {
+	serverOK := bytesJoin(rfbVersion, []byte{1}, []byte{rfbSecNone}, u32(0))
+	clientOK := bytesJoin(rfbVersion, []byte{rfbSecNone})
+
+	t.Run("closing superseded stream keeps replacement pair and closes old video once", func(t *testing.T) {
+		logins := newScreenLogins()
+		first := logins.observe("K", &scriptConn{r: bytes.NewReader(serverOK)})
+		_, _ = io.Copy(io.Discard, first)
+		if _, err := first.Write(clientOK); err != nil {
+			t.Fatalf("write first: %v", err)
+		}
+		waitWithin(t, 2*time.Second, "first pair to sign in", func() bool { return logins.signedIn("K") })
+
+		oldVideo := &recCloser{}
+		if !logins.attach("K", oldVideo) {
+			t.Fatal("attach old video to signed-in first pair")
+		}
+
+		// Reconnect observes the replacement connection before closing the old one (ports.go order).
+		second := logins.observe("K", &scriptConn{r: bytes.NewReader(serverOK)})
+		if err := first.Close(); err != nil {
+			t.Fatalf("close first: %v", err)
+		}
+		if oldVideo.closes != 1 {
+			t.Fatalf("old video closed %d times, want 1", oldVideo.closes)
+		}
+
+		_, _ = io.Copy(io.Discard, second)
+		if _, err := second.Write(clientOK); err != nil {
+			t.Fatalf("write second: %v", err)
+		}
+		waitWithin(t, 2*time.Second, "replacement pair to sign in", func() bool { return logins.signedIn("K") })
+
+		newVideo := &recCloser{}
+		if !logins.attach("K", newVideo) {
+			t.Fatal("attach new video to signed-in replacement pair")
+		}
+		if err := second.Close(); err != nil {
+			t.Fatalf("close second: %v", err)
+		}
+		if newVideo.closes != 1 {
+			t.Fatalf("new video closed %d times, want 1", newVideo.closes)
+		}
+		if oldVideo.closes != 1 {
+			t.Fatalf("old video closed %d times after second close, want 1", oldVideo.closes)
+		}
+		if logins.signedIn("K") {
+			t.Fatal("replacement pair still signed in after close")
+		}
+	})
+
+	t.Run("late handshake on superseded stream does not authenticate replacement pair", func(t *testing.T) {
+		logins := newScreenLogins()
+		first := logins.observe("K", &scriptConn{r: bytes.NewReader(serverOK)})
+		logins.mu.Lock()
+		old := logins.byID["K"]
+		logins.mu.Unlock()
+
+		second := logins.observe("K", &scriptConn{r: bytes.NewReader(nil)})
+		logins.mu.Lock()
+		cur := logins.byID["K"]
+		logins.mu.Unlock()
+
+		// Complete the handshake only on the superseded stream.
+		_, _ = io.Copy(io.Discard, first)
+		if _, err := first.Write(clientOK); err != nil {
+			t.Fatalf("write first: %v", err)
+		}
+		waitWithin(t, 2*time.Second, "superseded observer to decide", func() bool {
+			logins.mu.Lock()
+			defer logins.mu.Unlock()
+			return old.result != rfbLoginUnknown || cur.result != rfbLoginUnknown
+		})
+		if logins.signedIn("K") {
+			t.Fatal("superseded handshake marked unauthenticated replacement pair signed in")
+		}
+		_ = first.Close()
+		_ = second.Close()
+	})
+
+	t.Run("close after endAll does not double-close video stream", func(t *testing.T) {
+		logins := newScreenLogins()
+		conn := logins.observe("K", &scriptConn{r: bytes.NewReader(serverOK)})
+		_, _ = io.Copy(io.Discard, conn)
+		if _, err := conn.Write(clientOK); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+		waitWithin(t, 2*time.Second, "pair to sign in", func() bool { return logins.signedIn("K") })
+
+		video := &recCloser{}
+		if !logins.attach("K", video) {
+			t.Fatal("attach video")
+		}
+		logins.endAll()
+		_ = conn.Close()
+		if video.closes != 1 {
+			t.Fatalf("video closed %d times after endAll + close, want 1", video.closes)
+		}
+	})
+}
+
 // fakeSession stands in for the node core's screenport.Session.
 type fakeSession struct {
 	hasVideo      bool

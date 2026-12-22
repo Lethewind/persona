@@ -77,6 +77,15 @@ func (a *PortAdapter) SessionJustMeMark(machine, session string) func() {
 	return a.svc.JustMeMark(machine, session)
 }
 
+// SessionJustMeMarkE is the fail-closed mark used by the recording bridge. A missing resident book or a persistence
+// error is returned before the extension starts a private send.
+func (a *PortAdapter) SessionJustMeMarkE(machine, session string) (func(), error) {
+	if a.svc == nil {
+		return nil, ErrPortServiceUnavailable
+	}
+	return a.svc.JustMeMarkE(machine, session)
+}
+
 func (a *PortAdapter) GuestOf(ctx context.Context, machine, session string) ([]string, bool, error) {
 	if a.svc == nil {
 		return nil, false, ErrPortServiceUnavailable

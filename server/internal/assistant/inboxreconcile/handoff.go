@@ -162,7 +162,9 @@ func (v HandoffView) status(ctx context.Context, row proto.Session, filed bool) 
 	if row.ReadOnlyReason != "" || raw.ReadOnlyReason != "" || !relaypriority.A2ACanSendCapability(row) || !relaypriority.A2ACanSendCapability(raw) {
 		return false, "read_only"
 	}
-	if row.Status == proto.StatusOffline || row.State == proto.StateOffline {
+	// A restart left a resumable conversation. The wake-only path is
+	// for an ordinary offline terminal and requires status=offline.
+	if row.Status == proto.StatusOffline || (row.State == proto.StateOffline && row.Status != proto.StatusInterrupted) {
 		return row.Cwd != "" && row.PaneID == "" && relaypriority.A2AAssistantWakeAllowed(row, true), ""
 	}
 	return true, ""

@@ -101,6 +101,7 @@
   "codex_first_placeholder": "Codex への最初のメッセージ",
   "team": "コラボ",
   "team_needs_you": "コラボ：対応を待っている Worker があります",
+  "terminal_unsupported": "このセッションではターミナルを利用できません。",
   "terminal_waits_you": "ターミナルが対応を待っています",
   "more_actions": "その他の操作",
   "more_actions_needs_you": "その他の操作：別のセッションが対応を待っています",

@@ -49,6 +49,17 @@ func TestCommandPrinted(t *testing.T) {
 		relayLink + "X":                     false,
 		relayLink + ".evil":                 false,
 		strings.TrimSuffix(relayLink, "GH"): false,
+		"\x1b[4m" + relayLink + "\x1b[0m":   true,
+		"Open \x1b[36m" + relayLink + "\x1b[0m to authorize":        true,
+		"\x1b[36m" + relayLink + "\x1b[0m.":                         true,
+		"\x1b[36m" + relayLink + ".\x1b[0m":                         true,
+		"\x1b]8;;" + relayLink + "\x1b\\Authorize\x1b]8;;\x1b\\":    true,
+		"\x1b]8;;" + relayLink + "\x07Authorize\x1b]8;;\x07":        true,
+		"\x1b[4m" + relayLink + "X\x1b[0m":                          false,
+		"\x1b[4m" + relayLink + ".evil\x1b[0m":                      false,
+		"\x1b[4m" + relayLink + "\x1b[0m/extra":                     false,
+		"\x1b]8;;" + relayLink + "X\x1b\\Authorize\x1b]8;;\x1b\\":   false,
+		"\x1b[4m" + strings.TrimSuffix(relayLink, "GH") + "\x1b[0m": false,
 	} {
 		if got := commandPrinted(printedBy("Bash", text), relayLink, nil); got != want {
 			t.Errorf("%q: %v, want %v", text, got, want)

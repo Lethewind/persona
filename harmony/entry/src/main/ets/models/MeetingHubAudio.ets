@@ -1,6 +1,7 @@
 import type {ClientModel} from './ClientModel';
 import {Wire} from './Wire';
 import { parseMeetingReminderFrame } from '../core/SupervisionFleet';
+import { MeetingFeedSpeakState } from '../core/VoiceAudioResilience';
 import { uploadGapResponseRequestsStop } from '../core/MeetingGuard';
 
 type Fields=Record<string,Object>;
@@ -88,6 +89,11 @@ export class MeetingHubAudio {
   @Trace phase:string='device';
   @Trace caption:string='';
   @Trace latestLine:string='';
+  @Trace canSpeak:boolean=false;
+  @Trace fallbackActive:boolean=false;
+  @Trace speakRefusalReason:string='';
+  onRoomCleared?:()=>void;
+  private readonly feed:MeetingFeedSpeakState=new MeetingFeedSpeakState();
   @Trace problem:string='';
   @Trace ackSeconds:number=0;
   @Trace liveNext:number=0;
@@ -99,6 +105,7 @@ export class MeetingHubAudio {
   private socket:MeetingAudioPipe|undefined;
   private epoch:number=0;
   private socketEpoch:number=0;
+  private roomRevision:number=0;
   private networkKey:string='';
   private total:number=0;
   private next:number=0;
@@ -133,8 +140,18 @@ export class MeetingHubAudio {
     this.stopped=false;this.ready=false;this.endedOnWire=false;this.ackedMode=false;this.connecting=false;this.draining=false;
     this.wake=false;this.fallback=false;this.role='off';this.speakingAt=-1;this.speakingText='';this.gaps=[];this.reading=false;this.pollDue=0;this.nextAuth=0;this.delay=500;this.restoreOnly=false;this.repairUntil=0;
   }
+  private publishFeed():void {
+    this.caption=this.feed.caption;this.latestLine=this.feed.latestLine;
+    this.fallbackActive=this.feed.fallbackActive;
+    this.canSpeak=this.feed.canSpeak;this.speakRefusalReason=this.feed.speakRefusalReason;
+  }
   private dropSocket():void {
-    this.socketEpoch++;const socket=this.socket;this.socket=undefined;this.ready=false;this.networkKey='';if(socket)socket.close();
+    const change=this.feed.detachFeed(this.socketEpoch);
+    this.socketEpoch++;this.reading=false;this.pollDue=0;
+    const socket=this.socket;this.socket=undefined;this.ready=false;this.networkKey='';
+    this.publishFeed();
+    if(socket)socket.close();
+    if(change.shouldEmitRoomCleared)this.onRoomCleared?.();
   }
   effective(response:Fields):void {
     if (!this.io || this.fallback || this.phase==='revoked' || this.phase==='final' || this.phase==='failed') return;
@@ -157,9 +174,9 @@ export class MeetingHubAudio {
   }
   seconds():number {return this.total/rate;}
   usePhoneLines(role:string):boolean {
-    return this.phase!=='live' || role==='off' || !!this.problem && this.problem!=='no_interim';
+    return this.phase!=='live' || this.fallbackActive || role==='off' || !!this.problem && this.problem!=='no_interim';
   }
-  showCaption():boolean {return this.phase==='live' && !this.problem;}
+  showCaption():boolean {return this.phase==='live' && !this.fallbackActive && !this.problem;}
   clearReminder():void {
     this.reminderReason='';this.reminderMinutes=0;
   }
@@ -218,17 +235,19 @@ export class MeetingHubAudio {
     }
   }
   private async validate(io:MeetingAudioIO,n:number):Promise<void>{
+    const s=this.socketEpoch;
     this.connecting=true;this.nextAuth=Date.now()+15000;
-    try{const allowed=await io.authorize();if(this.owned(io,n)&&!allowed)this.fail('provider_changed');}
-    catch(_){if(this.owned(io,n)){this.dropSocket();this.phase='reconnecting';this.later(this.delay);}}
-    finally{if(this.epoch===n){this.connecting=false;if(this.owned(io,n)&&this.ready)this.pump();}}
+    try{const allowed=await io.authorize();if(this.route(io,n,s)&&!allowed)this.fail('provider_changed');}
+    catch(_){if(this.route(io,n,s))this.disconnect(io,n,s);}
+    finally{if(this.epoch===n && this.socketEpoch===s){this.connecting=false;if(this.owned(io,n)&&this.ready)this.pump();}}
   }
   private async open(io:MeetingAudioIO,n:number,network:string):Promise<void> {
-    const serial=++this.socketEpoch;this.connecting=true;this.phase=this.ackSeconds>0 ? 'reconnecting' : 'connecting';
+    const serial=++this.socketEpoch;this.reading=false;this.connecting=true;this.phase=this.ackSeconds>0 ? 'reconnecting' : 'connecting';
     try{
       if(!await io.authorize()){if(this.owned(io,n)&&serial===this.socketEpoch)this.fail('provider_changed');return;}
       if(!this.owned(io,n)||serial!==this.socketEpoch||io.network()!==network)return;
       const pipe=io.pipe(network);this.socket=pipe;this.networkKey=network;this.ready=false;this.endedOnWire=false;
+      this.feed.attachFeed(serial);this.publishFeed();
       let established=false;
       await pipe.connect((raw:string)=>this.frame(io,n,serial,raw),(state:string)=>{
         if(state==='ready'){established=true;return;}
@@ -256,11 +275,24 @@ export class MeetingHubAudio {
     this.phase=ended ? 'finishing':'reconnecting';this.later(ended ? 200:this.delay);
     if(!ended)this.delay=Math.min(15000,this.delay*2);
   }
+  private updateSpeakState(s:number,data:Fields):void {
+    if(!s || s!==this.feed.activeFeedId)return;
+    const room=Wire.object(data,'room');
+    const permission=Wire.has(room,'can_speak') ? room : data;
+    const refusal=Wire.has(room,'speak_unavailable') ? room : data;
+    if(!Wire.has(permission,'can_speak') && !Wire.has(refusal,'speak_unavailable'))return;
+    // Even an unchanged socket decision supersedes a poll that started before it.
+    this.roomRevision++;
+    if(this.feed.setSpeakState(s,Wire.bool(permission,'can_speak'),Wire.text(refusal,'speak_unavailable'))){
+      this.publishFeed();
+    }
+  }
   private frame(io:MeetingAudioIO,n:number,s:number,raw:string):void {
     if(!this.route(io,n,s)||raw.length>2*1024*1024)return;
     const data=Wire.parse(raw),type=Wire.text(data,'type');
+    if(type==='room' || type==='ready')this.updateSpeakState(s,data);
+    if(type==='ready' && this.ready)return;
     if(type==='ready'){
-      if(this.ready)return;
       const from=sample(data,'from'),next=Wire.number(data,'next',-1);
       if(from<0||from>this.total||next<0||!Number.isInteger(next)){this.fail('bad_frame');return;}
       this.wireAt=from;this.next=this.restoreOnly ? this.total:Math.max(from,this.stopped ? 0 : this.total-ringSamples);
@@ -289,48 +321,55 @@ export class MeetingHubAudio {
       }else this.fail(code);
       return;
     }
-    if(type==='problem'){this.problem=Wire.text(data,'code');if(this.problem)this.caption='';return;}
+    if(type==='problem'){this.problem=Wire.text(data,'code');if(this.problem){this.feed.setCaption(s,'');this.publishFeed();}return;}
     if(!this.ready)return;
     if(type==='ack'){const at=sample(data,'at');if(at>=0&&at<=this.total)this.ackSeconds=at/rate;}
-    if(type==='interim' && !this.problem)this.caption=Wire.text(data,'text');
+    if(type==='interim' && !this.problem){this.feed.setCaption(s,Wire.text(data,'text'));this.publishFeed();}
     if(type==='line'){
       const position=Wire.number(data,'n',-1),t=Wire.text(data,'text');
       if(t && Number.isInteger(position) && position>=this.liveNext){
         if(position>this.liveNext)this.readLive();
-        else {this.latestLine=t;this.liveNext=position+1;this.caption='';}
+        else if(this.feed.setLatestLine(s,t)){this.liveNext=position+1;this.feed.setCaption(s,'');this.publishFeed();}
       }
     }
   }
   private async readLive():Promise<void> {
     const io=this.io,n=this.epoch;if(!io||this.reading||!this.owned(io,n))return;
+    const s=this.socketEpoch,roomRevision=this.roomRevision;
     this.reading=true;this.pollDue=Date.now()+1200;
     try{
       const info=await io.live(this.liveNext);
-      if(!this.owned(io,n))return;
+      if(!this.owned(io,n) || this.socketEpoch!==s)return;
+      if(this.socket && !this.route(io,n,s))return;
+      if(roomRevision===this.roomRevision)this.updateSpeakState(s,info);
       const block=Wire.object(info,'transcription'),state=Wire.text(block,'state'),lines=Wire.rows(info,'lines');
+      // A detached poll can still finish or repair the recording, but cannot consume a feed's lines.
       for (const line of lines) {
-        const at=Wire.number(line,'n',-1);
-        if(at!==this.liveNext)continue;
-        this.latestLine=Wire.text(line,'text')||this.latestLine;this.liveNext++;
+        if(Wire.number(line,'n',-1)!==this.liveNext)continue;
+        if(!this.feed.setLatestLine(s,Wire.text(line,'text')))break;
+        this.liveNext++;
       }
+      this.publishFeed();
       if(state==='final'||state==='failed'){
         this.phase=state;this.caption='';this.dropSocket();clearTimeout(this.retry);this.retry=-1;io.retire?.();
       }else if(this.stopped && !this.socket && state==='finishing' && Wire.text(block,'mode')==='hub'){
         const gaps=gapRanges(block).filter((gap:AudioRange)=>gap.first<this.total);
         if(gaps.length)await this.repair(io,n,gaps[0]);
       }else if(this.restoreOnly && Wire.text(block,'mode')==='device'){this.fail('device');}
-    }catch(_){}finally{if(this.epoch===n)this.reading=false;}
+    }catch(_){}finally{if(this.epoch===n && this.socketEpoch===s)this.reading=false;}
   }
   private async repair(io:MeetingAudioIO,n:number,gap:AudioRange):Promise<void>{
-    const key=io.network();
+    const key=io.network(),s=this.socketEpoch;
     if(!key || !this.owned(io,n))return;
     if(!await io.authorize()){
-      if(this.owned(io,n))this.fail('provider_changed');
+      if(this.owned(io,n)&&this.socketEpoch===s)this.fail('provider_changed');
       return;
     }
+    // HTTP gap PUTs and remote stop acknowledgements belong to the recording, not its live feed.
     const admit=():boolean=>this.owned(io,n) && io.network()===key;
     if(!admit())return;
     if(key.startsWith('wifi:') || !io.uploadGap){
+      if(s!==this.socketEpoch)return;
       // RCP cannot bind an HTTP request to an unmetered path. The official audio socket also accepts earlier ranges.
       this.restoreOnly=true;this.endedOnWire=false;await this.open(io,n,key);return;
     }

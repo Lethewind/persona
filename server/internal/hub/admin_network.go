@@ -24,10 +24,6 @@ func editNetworkSection(o *jsonObject, section string, fields []networkField) er
 	return httpauth.EditNetworkSection(o, section, fields)
 }
 
-func (h *Hub) adminNetworkView(r *http.Request) map[string]any {
-	return h.adminCore().NetworkView(r)
-}
-
 func (h *Hub) adminNetworkRoutes(mux *http.ServeMux) {
 	a := h.adminCore()
 	mux.HandleFunc("GET /api/v1/admin/network", a.HandleNetwork)

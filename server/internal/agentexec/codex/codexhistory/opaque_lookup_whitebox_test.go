@@ -145,6 +145,110 @@ func TestOldCodexOpaqueTranscriptHitCacheBoundsRepeatedScans(t *testing.T) {
 	}
 }
 
+func TestResolveCacheDisabledBypassesReadsAndStillRemembersPositiveHit(t *testing.T) {
+	legacy, home := opaqueTestHomes(t)
+	old := time.Now().AddDate(0, 0, -30)
+	writeOpaqueRollout(t, home, opaqueRemoteRaw, "/wanted", old, old)
+	path := opaqueRolloutPath(t, home, opaqueRemoteRaw)
+	if path == "" {
+		t.Fatal("written rollout not globbed")
+	}
+	id := codexhome.SourceID(home, opaqueRemoteRaw, legacy)
+
+	calls := 0
+	realGlob := filepath.Glob
+	lookup, cache := newOpaqueTestLookup(nil, func(pattern string) ([]string, error) {
+		calls++
+		return realGlob(pattern)
+	})
+	scan := func(h string) ([]string, bool) { return lookup.ScanPatterns(h), false }
+
+	if got := lookup.Resolve(id, legacy, []string{home}, scan, true); got != path {
+		t.Fatalf("warm-up lookup = %q, want %q", got, path)
+	}
+	warm := calls
+	if got := lookup.Resolve(id, legacy, []string{home}, scan, false); got != path {
+		t.Fatalf("lookup with cache reads disabled = %q, want %q", got, path)
+	}
+	if calls == warm {
+		t.Fatal("cacheEnabled=false reused the cached positive answer")
+	}
+	if _, ok := cache[id]; !ok {
+		t.Fatal("a positive hit must be remembered even when cache reads are disabled")
+	}
+	afterDisabled := calls
+	if got := lookup.Resolve(id, legacy, []string{home}, scan, true); got != path {
+		t.Fatalf("lookup after the disabled-cache hit = %q, want %q", got, path)
+	}
+	if calls != afterDisabled {
+		t.Fatal("the positive entry written while cache was disabled was not reused")
+	}
+
+	missing := codexhome.SourceID(home, "aaaaaaaa-0000-4000-8000-000000000000", legacy)
+	if got := lookup.Resolve(missing, legacy, []string{home}, scan, false); got != "" {
+		t.Fatalf("missing lookup with cache disabled = %q", got)
+	}
+	if _, ok := cache[missing]; ok {
+		t.Fatal("cacheEnabled=false stored a negative answer")
+	}
+}
+
+func TestResolveUnavailableHomeSuppressesMissButRemembersLaterPositiveHit(t *testing.T) {
+	legacy, good := opaqueTestHomes(t)
+	bad := t.TempDir()
+	old := time.Now().AddDate(0, 0, -30)
+	writeOpaqueRollout(t, good, opaqueRemoteRaw, "/wanted", old, old)
+	path := opaqueRolloutPath(t, good, opaqueRemoteRaw)
+	if path == "" {
+		t.Fatal("written rollout not globbed")
+	}
+	id := codexhome.SourceID(good, opaqueRemoteRaw, legacy)
+	missing := codexhome.SourceID(good, "aaaaaaaa-0000-4000-8000-000000000000", legacy)
+
+	cases := []struct {
+		name       string
+		homes      []string
+		enabled    bool
+		failInScan bool
+	}{
+		// The node omits a home it skipped before the lookup, so only the later
+		// available home remains and cacheEnabled is false.
+		{name: "skipped before scan", homes: []string{good}, enabled: false},
+		// A home can also fail while the scanner probes it; later homes are
+		// still searched.
+		{name: "fails during scan", homes: []string{bad, good}, enabled: true, failInScan: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			lookup, cache := newOpaqueTestLookup(nil, nil)
+			badScanned := false
+			scan := func(h string) ([]string, bool) {
+				if tc.failInScan && h == bad {
+					badScanned = true
+					return nil, true
+				}
+				return lookup.ScanPatterns(h), false
+			}
+
+			if got := lookup.Resolve(id, legacy, tc.homes, scan, tc.enabled); got != path {
+				t.Fatalf("later-home hit = %q, want %q", got, path)
+			}
+			if _, ok := cache[id]; !ok {
+				t.Fatal("the later-home positive hit was not cached")
+			}
+			if got := lookup.Resolve(missing, legacy, tc.homes, scan, tc.enabled); got != "" {
+				t.Fatalf("missing lookup = %q", got)
+			}
+			if _, ok := cache[missing]; ok {
+				t.Fatal("a home was unavailable, so the negative answer must not be cached")
+			}
+			if tc.failInScan && !badScanned {
+				t.Fatal("the unavailable home was not scanned")
+			}
+		})
+	}
+}
+
 func TestOldCodexOpaqueTranscriptMissCacheBoundsRepeatedScans(t *testing.T) {
 	legacy, home := opaqueTestHomes(t)
 	id := codexhome.SourceID(home, opaqueRemoteRaw, legacy)

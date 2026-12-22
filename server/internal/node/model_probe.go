@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/agentexec/modelswitch"
+	"github.com/nwverse/persona/server/internal/node/runtimeextras"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -71,6 +72,31 @@ func (n *Node) launcherModelCheck(ctx context.Context, name, model string) (stri
 	modelProbeCache.results[key] = modelProbeResult{at: time.Now(), agent: agent, err: err}
 	modelProbeCache.Unlock()
 	return agent, err
+}
+
+// launcherOrchestratorCheck queries the runtime that would run this Assistant binding.
+// An absent owner or an older companion leaves the configuration unverified.
+func (n *Node) launcherOrchestratorCheck(ctx context.Context, name, model, sessionID string, roles *proto.OrchestratorConfig) (bool, error) {
+	if err := runtimeextras.ValidateRuntimeOrchestratorModel(model, roles, refusal); err != nil {
+		return false, err
+	}
+	if !assistantLauncherPurpose(ctx) {
+		return false, nil
+	}
+	h := n.assistantRuntime(name)
+	if h == nil || h.agent() != agyAgent {
+		return false, nil
+	}
+	if sessionID != "" && !n.runtimes.owns(h, sessionID) {
+		return false, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	channel, err := n.agyChannelForRuntime(ctx, h, name)
+	if err != nil {
+		return false, nil
+	}
+	return runtimeextras.CheckAgyOrchestrator(ctx, h.peer, channel, model, sessionID, roles)
 }
 
 func forwardedModel(probe Probe, model string) error {

@@ -362,9 +362,9 @@ func TestRuntimeRowNarrowsModesAndModel(t *testing.T) {
 	hello["caps"].(map[string]any)["modes"] = true
 	hello["caps"].(map[string]any)["model"] = true
 	h := dialRuntime(t, n, hello)
-	archived := map[string]any{"rewind": false, "rewind_code": false, "modes": false, "model": false}
+	archived := map[string]any{"rewind": false, "rewind_code": false, "modes": false, "model": false, "model_queue": true}
 	_ = h.peer.Notify("runtime.sessions", map[string]any{"sessions": []map[string]any{
-		{"session_id": "live-claude", "status": "idle", "agent": "claude", "capabilities": map[string]any{"rewind": true}},
+		{"session_id": "live-claude", "status": "idle", "agent": "claude", "capabilities": map[string]any{"rewind": true, "model_queue": true}},
 		{"session_id": "archived-claude", "status": "offline", "agent": "claude", "capabilities": archived},
 		{"session_id": "live-grok", "status": "idle", "agent": "paseo", "efforts": []string{"low", "high"}},
 		{"session_id": "archived-grok", "status": "offline", "agent": "paseo", "efforts": []string{"low"}, "capabilities": archived},
@@ -380,18 +380,18 @@ func TestRuntimeRowNarrowsModesAndModel(t *testing.T) {
 		return *c.Modes, *c.Model
 	}
 	for _, c := range []struct {
-		id           string
-		modes, model bool
-		efforts      []string
+		id                  string
+		modes, model, queue bool // queue: the row's own model_queue (#38181), kept only where the model can switch
+		efforts             []string
 	}{
-		{"live-claude", true, true, nil},
-		{"archived-claude", false, false, nil},
-		{"live-grok", false, true, []string{"low", "high"}}, // Paseo's catch-all takes no Claude modes, its efforts all the same
-		{"archived-grok", false, false, nil},
-		{"older-bridge", true, true, nil},
+		{"live-claude", true, true, true, nil},
+		{"archived-claude", false, false, false, nil},
+		{"live-grok", false, true, false, []string{"low", "high"}}, // Paseo's catch-all takes no Claude modes, its efforts all the same
+		{"archived-grok", false, false, false, nil},
+		{"older-bridge", true, true, false, nil},
 	} {
-		if modes, model := caps(c.id); modes != c.modes || model != c.model || !slices.Equal(rows[c.id].Efforts, c.efforts) {
-			t.Errorf("%s: modes %v model %v efforts %v, want %v %v %v", c.id, modes, model, rows[c.id].Efforts, c.modes, c.model, c.efforts)
+		if modes, model := caps(c.id); modes != c.modes || model != c.model || rows[c.id].Capabilities.ModelQueue != c.queue || !slices.Equal(rows[c.id].Efforts, c.efforts) {
+			t.Errorf("%s: modes %v model %v queue %v efforts %v, want %v %v %v %v", c.id, modes, model, rows[c.id].Capabilities.ModelQueue, rows[c.id].Efforts, c.modes, c.model, c.queue, c.efforts)
 		}
 	}
 	// A runtime that declared no modes: the node refuses session.modes for its sessions, so none lists efforts.

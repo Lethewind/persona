@@ -5,6 +5,7 @@
   "result_id_required": "現在の結果を選んでください。",
   "result_changed": "この結果はもう送信できません。",
   "result_retryable": "結果を送信できませんでした。もう一度お試しください。",
+  "result_model_conflict": "結果が出ました。確認先のチャットでは選択したモデルを使えません。Antigravity と同じ設定にするか、モデルを切り替えてから再試行してください。",
   "delivery_floor": "completion_mode={mode} は納品の最低条件（{gate}）を満たしません。inherit を指定するか、completion_mode を省略してください。",
   "delivery_commitment": "このタスクにはすでに {mode} が必要です。条件を維持するには completion_mode を省略してください。",
   "delivery_pr_unlinked": "納品 PR が未関連付け",

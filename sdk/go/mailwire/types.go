@@ -108,6 +108,8 @@ type MailAccount struct {
 
 	Status MailAccountStatus `json:"status"` // ok | error
 	Error  string            `json:"error"`
+	// WebURL is the provider's webmail URL for this account when known.
+	WebURL string `json:"web_url,omitempty"`
 
 	// Secrets. Never marshalled into API responses.
 	Password string      `json:"-"`
@@ -183,6 +185,8 @@ type MailMessage struct {
 	Attachments []Attachment `json:"attachments"`
 	InReplyTo   string       `json:"in_reply_to"`
 	References  []string     `json:"references"`
+	// OpenURL is a browser link to open this message (or its mailbox when the provider has no message-level deep link).
+	OpenURL string `json:"open_url,omitempty"`
 	// BodyDegraded reports a partial or unreadable MIME body to in-process consumers.
 	BodyDegraded bool `json:"-"`
 }

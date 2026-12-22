@@ -13,7 +13,7 @@ import { inboxWorkRoute, type InboxWorkKind, type InboxWorkScope } from "./inbox
 import type { ContextRef } from "./links";
 import { larkPath } from "./lark-accounts";
 import { mailReading } from "./mail";
-import { uuid } from "./format";
+import { tightCJK, uuid } from "./format";
 import { displayInteractionTitle } from "./interaction-title";
 import type { Route } from "./router";
 import { getSession, getState } from "./store";
@@ -124,14 +124,6 @@ export function openTitle(it: InboxItem): string {
   const url = it.connector?.open_url;
   if (url?.startsWith("sms:")) return t("lib-inbox.reply_in_messages");
   return connectorOpenTitle(it.source) ?? (url ? tightCJK(t("lib-inbox.open_in", { name: it.account_name || it.source })) : t("lib-inbox.open"));
-}
-
-/**
- * Drops template spaces between adjacent Chinese characters. Spaces around Latin product names remain;
- * other scripts are left alone.
- */
-export function tightCJK(text: string): string {
-  return text.replace(/(?<=\p{Script=Han}) (?=\p{Script=Han})/gu, "");
 }
 
 /** A connector item's `open_url` as the browser opens it; an sms: one carries the reply as its body (the kept edit, or

@@ -132,7 +132,7 @@ func (f ClarifyFlow) DetachPreparedGen(p ClarifyPort, card ClarifyCard, gen uint
 	for {
 		p.FleetLock()
 		a := card.Prepared()
-		if a == nil || a.Terminal || card.Claimed() || !p.CardCurrent(card) || a.Clarified || a.Paused ||
+		if a == nil || a.OneShot || a.Terminal || card.Claimed() || !p.CardCurrent(card) || a.Clarified || a.Paused ||
 			a.DecisionGen != gen || a.Caller.Err() != nil {
 			p.FleetUnlock()
 			return false
@@ -290,11 +290,14 @@ func (f ClarifyFlow) StartPreparedTimer(p ClarifyPort, card ClarifyCard) {
 	}
 	a.DecisionGen++
 	gen := a.DecisionGen
-	wait := min(max(0, time.Until(a.DecisionDeadline)), a.Op.InitialWaitOr(p.InitialWait()))
+	wait := max(0, time.Until(a.DecisionDeadline))
+	if !a.OneShot {
+		wait = min(wait, a.Op.InitialWaitOr(p.InitialWait()))
+	}
 	a.DecisionTimer = time.AfterFunc(wait, func() {
 		f.ExpirePreparedGen(p, card, gen)
 	})
-	detachNow := a.OwnerSpoke && ix.Detachable && !card.Orphaned() && a.Caller.Err() == nil
+	detachNow := !a.OneShot && a.OwnerSpoke && ix.Detachable && !card.Orphaned() && a.Caller.Err() == nil
 	a.OwnerSpoke = false
 	p.FleetUnlock()
 	if detachNow {

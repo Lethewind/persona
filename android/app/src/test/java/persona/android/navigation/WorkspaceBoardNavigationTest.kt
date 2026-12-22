@@ -5,6 +5,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.navigation3.runtime.NavKey
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -17,7 +18,9 @@ import persona.android.ui.ShellTopNavigationPages
 import persona.core.designsystem.JHue
 import persona.core.designsystem.PersonaTheme
 import persona.core.designsystem.SidebarIconColors
+import persona.core.navigation.AppTab
 import persona.core.navigation.AssistantRoute
+import persona.core.navigation.TaskReportRoute
 import persona.core.navigation.TodoDetailRoute
 import persona.core.navigation.WorkspaceBoardRoute
 
@@ -48,6 +51,20 @@ class WorkspaceBoardNavigationTest {
 
         hosts.foldOntoConversation()
         assertEquals(listOf<NavKey>(AssistantRoute, WorkspaceBoardRoute, TodoDetailRoute("t-9")), hosts.current.toList())
+    }
+
+    @Test fun taskReportKeepsTheAssistantSecondaryPaneContract() {
+        val route = TaskReportRoute("t1", "r1")
+        val policy = assistantPanePolicy(AppTab.Persona, listOf(AssistantRoute, route), regular = true, widePhone = false)
+        assertTrue(policy.keepSharedSidebar)
+        assertTrue(policy.singleRightStack)
+        assertTrue(isSidebarPlaceRoot(route))
+        assertFalse(retainsSidebarComposition(route))
+        assertEquals("task-report:0::2:t1:r1", sidebarHostId(route))
+        assertTrue(sidebarHostId(route) != sidebarHostId(route.copy(manager = "work")))
+        val evidence = assistantStackEvidence(route)
+        assertEquals("todos/report", evidence.route)
+        assertEquals("r1", evidence.selectedKey)
     }
 
     @Test fun shellTopNavigationPagesEmitsWorkspaceBoardEntryWithCanonicalYellowHue() {

@@ -3,6 +3,7 @@
 <resources>
     <string name="voice_title">Voice</string>
     <string name="voice_connecting">Connecting…</string>
+    <string name="voice_reconnecting">Reconnecting…</string>
     <string name="voice_listening">Listening</string>
     <string name="voice_speaking">Speaking. Just talk to interrupt.</string>
     <string name="voice_muted">Muted</string>

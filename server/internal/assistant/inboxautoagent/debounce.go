@@ -251,6 +251,7 @@ type WakeAlarm struct {
 	mu     sync.Mutex
 	timer  *time.Timer
 	wakeAt time.Time
+	gen    uint64
 }
 
 // Sync aligns the single timer to fire at earliest (relative to now), stopping any stale timer when earliest is zero.
@@ -277,14 +278,17 @@ func (a *WakeAlarm) Sync(earliest, now time.Time, onFire func()) {
 	if a.timer != nil {
 		a.timer.Stop()
 	}
+	a.gen++
+	gen := a.gen
 	a.wakeAt = earliest
-	target := earliest
 	a.timer = time.AfterFunc(wait, func() {
 		a.mu.Lock()
-		if a.wakeAt.Equal(target) {
-			a.wakeAt = time.Time{}
-			a.timer = nil
+		if a.gen != gen {
+			a.mu.Unlock()
+			return
 		}
+		a.wakeAt = time.Time{}
+		a.timer = nil
 		a.mu.Unlock()
 		onFire()
 	})
@@ -296,6 +300,7 @@ func (a *WakeAlarm) Stop() {
 		return
 	}
 	a.mu.Lock()
+	a.gen++
 	if a.timer != nil {
 		a.timer.Stop()
 		a.timer = nil

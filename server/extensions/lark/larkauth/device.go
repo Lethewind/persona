@@ -54,7 +54,11 @@ func (u *Client) DeviceBegin(ctx context.Context, scopes []string) (DeviceChalle
 	page := verificationPage(out.VerificationURIComplete, out.VerificationURI, userCode)
 	if status/100 != 2 || out.Code != 0 || out.Error != "" || strings.TrimSpace(out.DeviceCode) == "" || page == "" {
 		e := u.statusError("device", status, h, out.Code)
-		e.Msg = cmp.Or(oauthDiagnostic(out.Error), "no device code or page in the answer")
+		if msg := oauthDiagnosticWithCode(out.Error, out.Code); msg != "" {
+			e.Msg = msg
+		} else if status/100 == 2 && out.Code == 0 && out.Error == "" {
+			e.Msg = "no device code or page in the answer"
+		}
 		if e.Kind == wire.ErrKindOther && out.Error == "invalid_scope" {
 			e.Kind = wire.ErrKindScope
 		}

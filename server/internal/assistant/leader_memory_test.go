@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/sdk/go/wire"
+	"github.com/nwverse/persona/server/internal/assistant/memrecall"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -33,7 +34,7 @@ func TestLeaderMemoryInjectsProjectExtensionAndUserDecisions(t *testing.T) {
 					Extension: "qa-proj-ext",
 					Name:      "ProjectExt",
 					Project:   slug,
-					Text:      "- Weather release branch freezes every Friday",
+					Text:      "- Weather release branch freezes every Friday\n- QA: STANDING PREFERENCE",
 				})
 			}
 		}
@@ -62,7 +63,7 @@ func TestLeaderMemoryInjectsProjectExtensionAndUserDecisions(t *testing.T) {
 	}}
 
 	// Leader context on start / resume / compaction carries both project extension memory and scoped user decisions.
-	got := s.Context(ctx, ContextParams{MachineID: "server", SessionID: "conv_lead"}).Text
+	got, direct := s.Context(ctx, ContextParams{MachineID: "server", SessionID: "conv_lead"}).Text, s.leaderProjectMemorySectionWith(ctx, "server", "conv_lead", nil)
 	for _, want := range []string{
 		"Weather release branch freezes every Friday",
 		"qa: 天气 App 打包前先检查签名证书",
@@ -78,8 +79,8 @@ func TestLeaderMemoryInjectsProjectExtensionAndUserDecisions(t *testing.T) {
 			t.Errorf("leader context leaked %q:\n%s", bad, got)
 		}
 	}
-	if strings.Count(got, "qa: standing preference") != 1 {
-		t.Errorf("standing entry duplicated in leader context:\n%s", got)
+	if strings.Count(strings.ToLower(got), "qa: standing preference") != 1 || strings.Contains(strings.ToLower(direct), "qa: standing preference") {
+		t.Errorf("standing entry duplicated in leader context or direct project memory:\n%s\n%s", got, direct)
 	}
 	setSettings(t, s, func(v *Settings) { v.Main = "conv1" }) // conv1's card answer stayed out above; as main chat's it is global
 	// Compaction recovery for leader deterministically restores direction notes, project extension block, and scoped user decisions.
@@ -113,12 +114,11 @@ func TestLeaderMemoryInjectsProjectExtensionAndUserDecisions(t *testing.T) {
 func TestLeaderProjectProvenanceTailAndWholeLineBudget(t *testing.T) {
 	ctx := context.Background()
 	s, _ := notesEnv(t)
-	on := true
+	on, dedup := true, memrecall.NewTurnDedup()
 	setSettings(t, s, func(v *Settings) { v.MemoryApplicability = &on })
 	where := &wire.MemoryWhere{Mode: "unstated", Places: []wire.MemoryPlaceRef{{Kind: "project", ID: "qa-origin", Name: "QA Origin"}}}
 	setEntry := func(text string) {
-		s.memoryExtension = &memExtensionSource{batch: memoryExtensionBatchOf([]wire.MemoryEntriesResult{{Tagged: true,
-			Entries: []wire.MemoryEntry{{ID: "qa-tail", Text: text, Subjects: []string{"天气-app"}, Status: "active", Where: where}}}})}
+		s.memoryExtension = &memExtensionSource{batch: memoryExtensionBatchOf([]wire.MemoryEntriesResult{{Tagged: true, Entries: []wire.MemoryEntry{{ID: "qa-tail", Text: text, Subjects: []string{"天气-app"}, Status: "active", Where: where}}}})}
 	}
 	setEntry("qa leader rule")
 	_, entries := s.leaderProjectMemoryEntriesWith(ctx, "server", "conv_lead", nil)
@@ -126,9 +126,9 @@ func TestLeaderProjectProvenanceTailAndWholeLineBudget(t *testing.T) {
 		t.Fatalf("leader provenance tail missing: %+v", entries)
 	}
 	setEntry(strings.Repeat("x", 1520))
-	_, entries = s.leaderProjectMemoryEntriesWith(ctx, "server", "conv_lead", nil)
-	if len(entries) != 0 {
-		t.Fatalf("over-budget leader line was clipped or carried: %+v", entries)
+	_, entries = s.leaderProjectMemoryEntriesWith(ctx, "server", "conv_lead", dedup)
+	if len(entries) != 0 || dedup.Has(memoryExtensionIDPrefix+"qa-tail", normalizeMemoryLine(strings.Repeat("x", 1520))) {
+		t.Fatalf("over-budget leader line was clipped, carried, or recorded: %+v", entries)
 	}
 }
 

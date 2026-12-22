@@ -21,8 +21,13 @@ type LastTurnPort interface {
 // false when there is no answer or the watched mirror already covered the
 // turn. It is the moved body of the root channelLastTurnOf.
 func LastTurnOf(ctx context.Context, p LastTurnPort, machine, session string) (asked, answer, turn string, ok bool) {
+	return LastTurnMatching(ctx, p, machine, session, nil)
+}
+
+// LastTurnMatching checks eligibility on the same transcript used to assemble the answer.
+func LastTurnMatching(ctx context.Context, p LastTurnPort, machine, session string, accept func([]proto.Item) bool) (asked, answer, turn string, ok bool) {
 	items, err := p.Items(ctx, machine, session)
-	if err != nil {
+	if err != nil || accept != nil && !accept(items) {
 		return "", "", "", false
 	}
 	if p.WatchedMirror(ctx, items, machine, session) {

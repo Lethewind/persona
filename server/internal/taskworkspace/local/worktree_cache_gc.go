@@ -23,7 +23,10 @@ const (
 	targetCacheSweepInterval           = 6 * time.Hour
 )
 
-var worktreeCacheRegistryMu sync.Mutex
+var (
+	worktreeCacheRegistryMu           sync.Mutex
+	beforeWorktreeCacheRegistryCommit func()
+)
 
 type cacheEntryRecord struct {
 	root      string
@@ -90,6 +93,46 @@ func (n *Service) removeWorktreeCacheRoot(cacheRoot string) {
 		}
 	}
 	writeWorktreeCacheRootsLocked(regPath, out)
+}
+
+func containsCacheRoot(roots []string, target string) bool {
+	for _, r := range roots {
+		if sameCacheRootPath(r, target) {
+			return true
+		}
+	}
+	return false
+}
+
+// reconcileWorktreeCacheRootsLocked merges sweep results against the current on-disk registry so roots
+// concurrently added via RecordWorktreeCacheRoot or still populated on disk (for example, entries locked
+// during a toggle-off purge) are not lost, while roots concurrently removed are not resurrected.
+func reconcileWorktreeCacheRootsLocked(regPath string, swept []string, surviving []string) {
+	current := readWorktreeCacheRootsLocked(regPath)
+	merged := make([]string, 0, min(len(current), targetCacheMaxRoots))
+	appendUnique := func(r string) {
+		rc := filepath.Clean(r)
+		if rc == "" || filepath.Base(rc) != TargetCacheDirName || containsCacheRoot(merged, rc) {
+			return
+		}
+		if len(merged) < targetCacheMaxRoots {
+			merged = append(merged, rc)
+		}
+	}
+	for _, r := range current {
+		rc := filepath.Clean(r)
+		if rc == "" || filepath.Base(rc) != TargetCacheDirName {
+			continue
+		}
+		if !containsCacheRoot(swept, rc) {
+			appendUnique(rc)
+			continue
+		}
+		if containsCacheRoot(surviving, rc) || hasAnyCacheEntries(rc) {
+			appendUnique(rc)
+		}
+	}
+	writeWorktreeCacheRootsLocked(regPath, merged)
 }
 
 func readWorktreeCacheRootsLocked(regPath string) []string {
@@ -174,6 +217,7 @@ func (n *Service) SweepWorktreeCachesWithBudget(ctx context.Context, now time.Ti
 	}
 
 	if !n.state.buildCache.Load() {
+		var surviving []string
 		for _, cacheRoot := range roots {
 			if ctx.Err() != nil {
 				return
@@ -183,9 +227,15 @@ func (n *Service) SweepWorktreeCachesWithBudget(ctx context.Context, now time.Ti
 				continue
 			}
 			purgeEntireCacheRoot(cleanRoot)
+			if hasAnyCacheEntries(cleanRoot) {
+				surviving = append(surviving, cleanRoot)
+			}
+		}
+		if beforeWorktreeCacheRegistryCommit != nil {
+			beforeWorktreeCacheRegistryCommit()
 		}
 		worktreeCacheRegistryMu.Lock()
-		writeWorktreeCacheRootsLocked(regPath, []string{})
+		reconcileWorktreeCacheRootsLocked(regPath, roots, surviving)
 		worktreeCacheRegistryMu.Unlock()
 		return
 	}
@@ -286,8 +336,11 @@ func (n *Service) SweepWorktreeCachesWithBudget(ctx context.Context, now time.Ti
 			removeEmptyCacheRootIfIdle(root)
 		}
 	}
+	if beforeWorktreeCacheRegistryCommit != nil {
+		beforeWorktreeCacheRegistryCommit()
+	}
 	worktreeCacheRegistryMu.Lock()
-	writeWorktreeCacheRootsLocked(regPath, survivingRoots)
+	reconcileWorktreeCacheRootsLocked(regPath, roots, survivingRoots)
 	worktreeCacheRegistryMu.Unlock()
 }
 

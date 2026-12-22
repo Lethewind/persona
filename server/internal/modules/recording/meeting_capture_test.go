@@ -717,3 +717,128 @@ func TestCaptureFeedSpeakingOffSuppliesFinalTextForEchoAndTimeline(t *testing.T)
 		t.Fatalf("spoken span = %+v, want Start=1.8 End=3.2 Text=%q", gotSpan, finalSpoken)
 	}
 }
+
+// A feed replaced while it is still attached takes its speak state and its caption with it (#37739): its own detach
+// comes after the replacement and finds another feed, so it cannot clear them. The live view's room part is told
+// once when the replaced feed had said whether it can speak, and not at all when it had not; a same feed attached
+// again keeps its state, and the replaced feed's late detach leaves the new feed's alone.
+func TestCaptureReplacedFeedLeavesNoSpeakState(t *testing.T) {
+	ctx := context.Background()
+	// roomEvents counts the room events a feed's speak state sends, which carry no revisions (the batched events of
+	// meetingLiveFlush, which a stored change of meeting.json may send at any time, all do).
+	roomEvents := func(h *hubFixture) int {
+		n := 0
+		for _, ev := range h.f.liveEventsOf(meetingRec) {
+			if _, batched := ev["revs"]; batched {
+				continue
+			}
+			if changed, _ := ev["changed"].([]any); slices.Contains(changed, any(recordingwire.PartRoom)) {
+				n++
+			}
+		}
+		return n
+	}
+	// open puts the recording in hub mode (once) and opens a started feed: the feed and its peer on the run.
+	open := func(h *hubFixture) (recordingwire.CaptureFeed, audioPeer) {
+		t.Helper()
+		cap := h.s.Capture()
+		if h.s.hubRunOf(meetingRec) == nil {
+			if _, err := cap.Put(ctx, meetingRec, larkUpload(1, time.Now().UTC().Add(-time.Minute), false)); err != nil {
+				t.Fatalf("Put: %v", err)
+			}
+		}
+		f, err := cap.OpenFeed(ctx, meetingRec, (&captureCollector{}).callbacks())
+		if err != nil {
+			t.Fatalf("OpenFeed: %v", err)
+		}
+		t.Cleanup(func() { _ = f.Close() })
+		if err := f.Start(nil); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		r := h.s.hubRunOf(meetingRec)
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		return f, r.phone
+	}
+	state := func(h *hubFixture) (canSpeak bool, why recordingwire.SpeakUnavailable, interim bool) {
+		r := h.s.hubRunOf(meetingRec)
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		return r.canSpeak, r.speakWhy, r.interim != nil
+	}
+
+	t.Run("speaking feed", func(t *testing.T) {
+		h := newHubFixture(t)
+		f1, p1 := open(h)
+		f1.SetCanSpeak(true)
+		r := h.s.hubRunOf(meetingRec)
+		r.mu.Lock()
+		r.interimLocked(0.5, "a caption of the first feed")
+		r.mu.Unlock()
+
+		before := roomEvents(h)
+		if code := r.attach(p1); code != "" { // the same feed again: nothing of it goes
+			t.Fatalf("attach the same feed: %q", code)
+		}
+		if can, _, interim := state(h); !can || !interim || roomEvents(h) != before {
+			t.Fatalf("the same feed attached again: can speak %v, caption %v, room events %d → %d", can, interim, before, roomEvents(h))
+		}
+
+		f2, p2 := open(h)
+		if can, why := r.speakState(); can || why != "" {
+			t.Fatalf("after the replacement the run says can speak %v (%q)", can, why)
+		}
+		if can, why, interim := state(h); can || why != "" || interim {
+			t.Fatalf("after the replacement: can speak %v, why %q, caption %v", can, why, interim)
+		}
+		if got := roomEvents(h); got != before+1 {
+			t.Fatalf("room events %d → %d, want one for the replaced feed's speak state", before, got)
+		}
+
+		f2.SetSpeakUnavailable(recordingwire.SpeakVoiceOutdated)
+		r.detach(p1, false) // the replaced feed's late detach
+		if can, why := r.speakState(); can || why != recordingwire.SpeakVoiceOutdated {
+			t.Fatalf("the new feed's state after the old one's detach: %v %q", can, why)
+		}
+		if r.phone != p2 {
+			t.Fatal("the old feed's detach took the new feed off the run")
+		}
+	})
+
+	t.Run("refused feed", func(t *testing.T) {
+		h := newHubFixture(t)
+		f1, _ := open(h)
+		f1.SetSpeakUnavailable(recordingwire.SpeakRealtimeRefused)
+		if !h.runHas(meetingRec, func(r *hubRun) bool { return r.fallback }) {
+			t.Fatal("a refused feed starts the fallback")
+		}
+		before := roomEvents(h)
+		open(h)
+		if got := roomEvents(h); got != before+1 {
+			t.Fatalf("room events %d → %d, want one for the replaced feed's refusal", before, got)
+		}
+		if can, why := h.s.hubRunOf(meetingRec).speakState(); can || why != "" {
+			t.Fatalf("the new feed inherits the refusal: %v %q", can, why)
+		}
+		// The hub's sentences end the fallback; the next check must not start it again for a refusal that went.
+		r := h.s.hubRunOf(meetingRec)
+		r.mu.Lock()
+		r.setFallbackLocked(false)
+		r.fallbackCheckLocked(time.Now())
+		fallback := r.fallback
+		r.mu.Unlock()
+		if fallback {
+			t.Fatal("the replaced feed's refusal started the fallback on the new feed")
+		}
+	})
+
+	t.Run("feed that said nothing", func(t *testing.T) {
+		h := newHubFixture(t)
+		open(h)
+		before := roomEvents(h)
+		open(h)
+		if got := roomEvents(h); got != before {
+			t.Fatalf("room events %d → %d, want none: the replaced feed had no speak state", before, got)
+		}
+	})
+}

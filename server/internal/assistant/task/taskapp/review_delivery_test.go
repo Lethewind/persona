@@ -93,3 +93,18 @@ func TestPrepareReviewChecksPreservesDeployEvidence(t *testing.T) {
 		t.Fatalf("retained and fresh evidence: %+v, err=%v", got, err)
 	}
 }
+
+func TestCodeDeliveryAskedReadsCodeWordsOnly(t *testing.T) {
+	for _, text := range []string{"Open a PR for the fix", "PR 合并到 master", "Merged into main", "Push the branch",
+		"Commit the change", "Update the repository", "修改代码", "合入上游", "コードを修正する", "Review the merge request"} {
+		if !CodeDeliveryAsked("Retire the standby instance", text) {
+			t.Errorf("%q was not read as a code delivery", text)
+		}
+	}
+	for _, text := range []string{"Remove the standby service", "Check the data disk and the cold backup", "核查数据盘和冷备",
+		"Mr. Example approves the numbers", "Merge the two spreadsheets", "下线备用实例", "Report the status code"} {
+		if CodeDeliveryAsked(text) {
+			t.Errorf("%q was read as a code delivery", text)
+		}
+	}
+}

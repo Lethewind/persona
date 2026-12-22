@@ -753,3 +753,130 @@ test('4-locale inbox_history_redesign.json parity, zero collisions/kana, and Ass
     assert.doesNotMatch(commentLines, /[\u3040-\u9fff]/, `${rel} comments must be English-only`);
   }
 });
+
+test('AssistantNotifications excludes pending/duplicate related_key items from History, guards intercept dedup, and clears ok on unconfirmed fallback runs', () => {
+  const nowMs = Date.parse('2026-12-06T12:00:00Z');
+  const at1 = '2026-12-06T11:59:00Z';
+  const at2 = '2026-12-06T11:59:30Z';
+
+  // 1. Pending open interaction intercept & prefixed/related_key needs_user entries must not leak into History
+  const mergedWithPending = notifCore.mergeNotificationsAndIntercepts({
+    notifications: [
+      {
+        id: 'n-need-prefixed',
+        kind: 'needs_user',
+        title: 'Pending todo decision',
+        related_key: 'todo:todo-open-1@mac-1',
+        at: at1,
+        ack: { state: 'handled' }
+      },
+      {
+        id: 'n-need-dup-decided',
+        kind: 'needs_user',
+        title: 'Already decided todo',
+        related_key: 'todo:todo-decided-2',
+        at: at1,
+        ack: { state: 'handled' }
+      }
+    ],
+    intercepts: [
+      {
+        at: at2,
+        level: 'P1',
+        reason: 'attn_quiet_held',
+        title: 'Waiting approval',
+        body: 'Approve deploy?',
+        related_key: 'interaction:ix-open-7@mac-1'
+      },
+      {
+        at: at2,
+        level: 'P1',
+        reason: 'attn_quiet_held',
+        title: 'Deploy blocked',
+        summary: 'Staging check failed',
+        body: ''
+      }
+    ],
+    includeIntercepts: true,
+    nowMs,
+    sameDay: () => true
+  });
+
+  // 4. Intercept summary is preserved when title is present and body is empty
+  const summaryEntry = mergedWithPending.find((e) => e.title === 'Deploy blocked');
+  assert.ok(summaryEntry, 'intercept with title + summary must be present');
+  assert.equal(summaryEntry.summary, 'Staging check failed');
+
+  const history = notifCore.buildUnifiedHistoryItems({
+    entries: mergedWithPending,
+    todos: [
+      {
+        id: 'todo-decided-2',
+        title: 'Already decided todo',
+        done_at: at2,
+        supervision: { state: 'accepted', reviews: [{ verdict: 'needs_user', at: at1 }, { verdict: 'accepted', at: at2 }] }
+      }
+    ],
+    pendingIds: new Set(['ix:ix-open-7', 'decision:todo-open-1']),
+    defaultMachineId: 'mac-1',
+    locale: 'en',
+    translate: trMock
+  });
+  assert.equal(history.some((i) => i.title === 'Waiting approval'), false, 'pending interaction intercept must not leak into History');
+  assert.equal(history.some((i) => i.id === 'n-need-prefixed'), false, 'pending todo via related_key + decision: prefix must not leak into History');
+  assert.equal(history.some((i) => i.id === 'n-need-dup-decided'), false, 'duplicate needs_user via related_key must not duplicate todo decision');
+  assert.equal(history.some((i) => i.id === 'todo:todo-decided-2'), true);
+
+  // 2. isInterceptCovered matches held notifications via related_key todo id and does not match lone ellipsis
+  const dedupMerged = notifCore.mergeNotificationsAndIntercepts({
+    notifications: [
+      {
+        id: 'n-held-todo',
+        kind: 'notify_user',
+        title: 'Notification header',
+        body: 'Task review is waiting for input.',
+        related_key: 'todo:todo-55@mac-1',
+        at: at1,
+        held: true,
+        held_reason: 'attn_quiet_held',
+        ack: { state: 'unhandled' }
+      }
+    ],
+    intercepts: [
+      {
+        at: at2,
+        level: 'P1',
+        reason: 'attn_quiet_held',
+        title: 'Different title',
+        body: 'Task review is waiting for input.',
+        todo_id: 'todo-55'
+      },
+      {
+        at: at2,
+        level: 'P1',
+        reason: 'attn_quiet_held',
+        title: 'Unrelated notice',
+        body: '…',
+        todo_id: 'todo-55'
+      }
+    ],
+    includeIntercepts: true,
+    nowMs,
+    sameDay: () => true
+  });
+  assert.equal(dedupMerged.some((e) => e.intercept && e.title === 'Different title'), false, 'matching todo via notification related_key must dedupe intercept');
+  assert.equal(dedupMerged.some((e) => e.intercept && e.title === 'Unrelated notice'), true, 'lone ellipsis body must not falsely dedupe unrelated intercept');
+
+  // 3. runsToFallbackNotifications clears run_status="ok" on delivery_unknown or non-succeeded phase
+  const fallback = notifCore.runsToFallbackNotifications({
+    run_states: [
+      { id: 'r-unk', title: 'Uncertain run', status: 'ok', delivery_unknown: true, session_id: 's1', last_phase_at: at1 },
+      { id: 'r-run', title: 'Running run', status: 'ok', phase: 'running', session_id: 's1', last_phase_at: at2 },
+      { id: 'r-done', title: 'Done run', status: 'ok', phase: 'succeeded', session_id: 's1', last_phase_at: at2 }
+    ]
+  });
+  const byId = new Map(fallback.map((r) => [r.id, r]));
+  assert.equal(byId.get('run:r-unk')?.run_status, '', 'delivery_unknown run must not keep run_status ok');
+  assert.equal(byId.get('run:r-run')?.run_status, '', 'non-succeeded phase run must not keep run_status ok');
+  assert.equal(byId.get('run:r-done')?.run_status, 'ok', 'succeeded run keeps run_status ok');
+});

@@ -376,3 +376,76 @@ test('positive fractional timeouts expire and cancel while zero keeps waiting', 
   assert.equal(await result, 'ok')
   assert.equal(peer.pending.size, 0)
 })
+
+test('oversized handler replies return an internal RpcError instead of killing the peer connection', async (t) => {
+  const [served, client] = await socketPair(t)
+  const server = new Peer(served, {
+    maxLine: 256,
+    onRequest: async (method) => {
+      if (method === 'big.result') return { data: 'x'.repeat(512) }
+      if (method === 'big.error') throw new RpcError('e'.repeat(512), 'bad')
+      return { ok: true }
+    },
+  })
+  const caller = new Peer(client, { prefix: 'n', maxLine: 256 })
+  t.after(() => {
+    server.close()
+    caller.close()
+  })
+
+  for (const method of ['big.result', 'big.error']) {
+    await assert.rejects(caller.call(method, {}, { timeoutMs: 2000 }), (err) => {
+      assert.ok(err instanceof RpcError, `${method}: ${err}`)
+      assert.equal(err.code, 'internal')
+      assert.match(err.message, /outgoing frame exceeds 256 bytes/)
+      return true
+    })
+  }
+  assert.equal(server.closed, false)
+  assert.equal(caller.closed, false)
+  assert.deepEqual(await caller.call('ok', {}, { timeoutMs: 2000 }), { ok: true })
+})
+
+test('oversized outbound call() and notify() reject locally without closing the healthy connection', async (t) => {
+  const [served, client] = await socketPair(t)
+  const server = new Peer(served, {
+    maxLine: 256,
+    onRequest: async (_method, params) => ({ echo: params.data }),
+  })
+  const caller = new Peer(client, { prefix: 'n', maxLine: 256 })
+  t.after(() => {
+    server.close()
+    caller.close()
+  })
+
+  await assert.rejects(caller.call('echo', { data: 'a'.repeat(512) }, { timeoutMs: 2000 }), (err) => {
+    assert.ok(err instanceof RpcError, String(err))
+    assert.equal(err.code, 'internal')
+    assert.match(err.message, /^echo: outgoing frame exceeds 256 bytes/)
+    return true
+  })
+  assert.equal(caller.pending.size, 0)
+  assert.equal(caller.notify('e', { data: 'b'.repeat(512) }), false)
+  assert.equal(caller.notify('e', { n: 1n }), false)
+  assert.equal(server.closed, false)
+  assert.equal(caller.closed, false)
+  assert.deepEqual(await caller.call('echo', { data: 'alive' }, { timeoutMs: 2000 }), { echo: 'alive' })
+})
+
+test('inbound maxLine is enforced in UTF-8 bytes, not UTF-16 code units', async () => {
+  // 30 3-byte UTF-8 characters fit under 64 UTF-16 code units (length 61) but take 121 UTF-8 bytes.
+  const multibyte = eventLine({ s: '\u4e2d'.repeat(30) }) + '\n'
+  assert.ok(multibyte.length <= 64)
+  assert.ok(Buffer.byteLength(multibyte, 'utf8') > 64)
+
+  for (const chunks of [[multibyte], [multibyte.slice(0, 20), multibyte.slice(20)]]) {
+    const sock = fakeSocket()
+    const seen = []
+    const peer = new Peer(sock, { maxLine: 64, onEvent: (_event, params) => seen.push(params.s) })
+    for (const chunk of chunks) sock.emit('data', chunk)
+    assert.deepEqual(seen, [])
+    assert.equal(peer.closed, true)
+    assert.equal((await peer.done).message, 'line too long')
+    assert.equal(sock.destroyed, true)
+  }
+})

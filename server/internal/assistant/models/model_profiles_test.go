@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -69,6 +70,38 @@ func TestCheckModelProfileEffortVocabulary(t *testing.T) {
 			if !tc.ok && err == nil {
 				t.Fatal("accepted an effort the launcher does not take")
 			}
+		})
+	}
+}
+
+func TestCheckModelProfileQuotedCategory(t *testing.T) {
+	p := ModelProfile{ID: "work", Name: "Work", Purposes: map[string]assistantwire.ModelBinding{`"inbox.triage"`: {}}}
+	err := CheckModelProfile(&p, nil)
+	for _, lang := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {
+		if got := i18n.Localize(err, lang); !strings.Contains(got, `"\"inbox.triage\""`) || !strings.Contains(got, ", inbox.triage,") {
+			t.Errorf("%s: %s", lang, got)
+		}
+	}
+}
+
+func TestModelBatchWriteLock(t *testing.T) {
+	for _, key := range []string{ModelProfilesKey, ModelRecordKey("inbox.triage"), ModelRecordKey("assistant"), ModelRecordKey(PurposeLarkAgent), "assistant"} {
+		t.Run(key, func(t *testing.T) {
+			c := &Component{}
+			unlock := c.LockBatchWrites(map[string]any{key: 1, "tasks.trust": []string{}})
+			// The switch holds this mutex from its last validation through PutSettings.
+			free := c.models.Mu.TryLock()
+			if free {
+				c.models.Mu.Unlock()
+			}
+			unlock()
+			if free != (key == "assistant") {
+				t.Errorf("switch mutex free during %s write: %v", key, free)
+			}
+			if !c.models.Mu.TryLock() {
+				t.Fatal("switch mutex stayed locked after commit")
+			}
+			c.models.Mu.Unlock()
 		})
 	}
 }

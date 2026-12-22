@@ -361,6 +361,23 @@ func TestModelAliasChannels(t *testing.T) {
 	}
 }
 
+func TestModelAgyAlias(t *testing.T) {
+	cat := sampleCatalog()
+	cat.Aliases = append(cat.Aliases, assistantwire.ChatModelAlias{
+		Name: "agy",
+		Spec: proto.ExecutionSpec{Runtime: "agy", Channel: proto.NativeChannel("agy"), Model: "gemini-4-neon-high"},
+	})
+	for _, text := range []string{"/agy do the task", "/AGY do the task"} {
+		c, ok := modelCommandFor(text, cat)
+		if !ok || c.problem != "" {
+			t.Fatalf("%s: ok=%v problem=%q", text, ok, c.problem)
+		}
+		if c.patch.Runtime != "agy" || c.patch.Model != "gemini-4-neon-high" || c.body != "do the task" {
+			t.Fatalf("%s: %+v", text, c)
+		}
+	}
+}
+
 func TestModelBodyBoundary(t *testing.T) {
 	cat := sampleCatalog()
 	for text, body := range map[string]string{

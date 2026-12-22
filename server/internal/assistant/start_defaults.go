@@ -69,7 +69,6 @@ const (
 	startDefaultsMaxExpiry         = startdefaults.MaxExpiry
 	startDefaultsBodyLimit         = startdefaults.BodyLimit
 
-	agyModeIgnoredInvalid      = startdefaults.AgyModeIgnoredInvalid
 	agyModeIgnoredNonAgy       = startdefaults.AgyModeIgnoredNonAgy
 	agyModeIgnoredOriginInbox  = startdefaults.AgyModeIgnoredOriginInbox
 	agyModeIgnoredGuestSession = startdefaults.AgyModeIgnoredGuestSession

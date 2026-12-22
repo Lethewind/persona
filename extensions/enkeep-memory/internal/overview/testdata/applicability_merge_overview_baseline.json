@@ -1,0 +1,199 @@
+{
+  "contracts_prompt_sha256": "ef8f76ee4d3b3f921aaeaa78ec00ead6c8f3ca80d22fb59d75f7e3875f81f705",
+  "contracts_prompt_bytes": 3585,
+  "gate_cases": {
+    "cross_scene_contract": "",
+    "single_scene_2_entries_contract": "",
+    "single_scene_2_weeks_contract": "",
+    "single_scene_hard_contract": "",
+    "single_scene_user_owned_contract": "",
+    "single_scene_user_owned_principle": ""
+  },
+  "weekly_patterns": [
+    {
+      "id": "ov:exist-c",
+      "facet": "interaction",
+      "kind": "contract",
+      "perspective": "cross_source",
+      "lifecycle": "scoped",
+      "text": "Consolidated universal summary rule from reconcile pass",
+      "situation": "Shared configuration edits",
+      "choice": "Show rollback risks first",
+      "exception": "Skip when user explicitly authorizes direct edit",
+      "dimension": "decision",
+      "polarity": "check",
+      "evidence_ids": [
+        "i1",
+        "i2",
+        "j1",
+        "j2",
+        "j3",
+        "j4"
+      ],
+      "scenes_count": 5,
+      "sources_count": 6,
+      "unique_quotes": 6,
+      "active_weeks": [
+        "2026-W46",
+        "2026-W48",
+        "2026-W49"
+      ],
+      "reason": "synthetic reconcile merge",
+      "subjects": [
+        "ProjectAlpha",
+        "ProjectBeta"
+      ],
+      "last_evidence": "2026-12-01",
+      "created": "2026-11-20T00:00:00Z",
+      "updated_at": "2026-12-06T12:00:00Z"
+    },
+    {
+      "id": "ov:exist-p",
+      "facet": "judgement",
+      "kind": "principle",
+      "perspective": "cross_source",
+      "lifecycle": "retired",
+      "text": "Validate changes via small pilots before broad rollouts",
+      "situation": "Choosing rollout scope for a system change",
+      "choice": "Run a narrow pilot first",
+      "rejected": "Full rollout without staging proof",
+      "exception": "Skip pilot for urgent security hotfixes",
+      "default_contrast": "Roll out directly to all targets",
+      "dimension": "decision",
+      "evidence_ids": [
+        "j1",
+        "j2",
+        "j3",
+        "j4"
+      ],
+      "scenes_count": 5,
+      "sources_count": 4,
+      "unique_quotes": 4,
+      "active_weeks": [
+        "2026-W46",
+        "2026-W48",
+        "2026-W49"
+      ],
+      "reason": "reconciled: merged into ov:exist-c",
+      "subjects": [
+        "ProjectAlpha",
+        "ProjectBeta"
+      ],
+      "last_evidence": "2026-12-01",
+      "created": "2026-11-20T00:00:00Z",
+      "updated_at": "2026-12-06T12:00:00Z"
+    }
+  ],
+  "weekly_counts": {
+    "contract_batches": 1,
+    "contract_candidates": 2,
+    "contract_ops_diverted": 0,
+    "contract_universal_candidates": 2,
+    "contracts_synced": 1,
+    "items_judgement": 4,
+    "items_persona": 0,
+    "items_workflow": 0,
+    "items_world": 0,
+    "lifecycle_retired": 1,
+    "lifecycle_scoped": 1,
+    "profile_core_candidates": 0,
+    "proposed": 1,
+    "reconcile_merged": 1,
+    "window_days": 28
+  },
+  "monthly_patterns": [
+    {
+      "id": "ov:m-dup",
+      "facet": "interaction",
+      "kind": "contract",
+      "perspective": "cross_source",
+      "lifecycle": "core_stable",
+      "text": "Consolidated universal summary rule from reconcile pass",
+      "rooted": true,
+      "evidence_ids": [
+        "m1",
+        "m2",
+        "m3",
+        "mold",
+        "mold2",
+        "mold3"
+      ],
+      "scenes_count": 6,
+      "sources_count": 6,
+      "unique_quotes": 6,
+      "active_weeks": [
+        "2026-W27",
+        "2026-W28",
+        "2026-W29",
+        "2026-W46",
+        "2026-W47"
+      ],
+      "reason": "synthetic reconcile merge",
+      "subjects": [
+        "ProjectAlpha",
+        "ProjectBeta",
+        "ProjectLegacy"
+      ],
+      "last_evidence": "2026-11-20",
+      "created": "2026-11-05T00:00:00Z",
+      "updated_at": "2026-12-06T12:00:00Z"
+    },
+    {
+      "id": "ov:m-era",
+      "facet": "judgement",
+      "kind": "principle",
+      "perspective": "cross_source",
+      "lifecycle": "retired",
+      "text": "Follow legacy project convention",
+      "default_contrast": "Ignore convention",
+      "evidence_ids": [
+        "mold",
+        "mold2",
+        "mold3"
+      ],
+      "scenes_count": 4,
+      "sources_count": 3,
+      "unique_quotes": 3,
+      "active_weeks": [
+        "2026-W27",
+        "2026-W28",
+        "2026-W29"
+      ],
+      "reason": "reconciled: merged into ov:m-dup",
+      "subjects": [
+        "ProjectLegacy",
+        "scope:project:projectlegacy"
+      ],
+      "last_evidence": "2026-07-15",
+      "created": "2026-07-20T00:00:00Z",
+      "updated_at": "2026-12-06T12:00:00Z"
+    },
+    {
+      "id": "ov:m-keep",
+      "facet": "interaction",
+      "kind": "contract",
+      "perspective": "",
+      "lifecycle": "retired",
+      "text": "Summarize risks before edits",
+      "evidence_ids": [
+        "m1",
+        "m2"
+      ],
+      "scenes_count": 0,
+      "sources_count": 0,
+      "reason": "merged into ov:m-dup",
+      "created": "2026-11-01T00:00:00Z",
+      "updated_at": "2026-12-06T12:00:00Z"
+    }
+  ],
+  "monthly_counts": {
+    "lifecycle_core_stable": 1,
+    "lifecycle_retired": 2,
+    "merged": 1,
+    "reconcile_merged": 1,
+    "rescue_items_judgement": 0,
+    "rescue_items_persona": 0,
+    "rescue_items_workflow": 0,
+    "rescue_items_world": 0
+  }
+}

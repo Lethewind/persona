@@ -323,36 +323,61 @@ func numbered(lines []string) *Dialog {
 			detail = append(detail, t)
 		}
 		o.Detail = joinWrapped(detail)
-		switch lower := strings.ToLower(o.Label); {
-		case strings.HasPrefix(lower, "type something"):
-			o.Kind = KindTypeSomething
-		case strings.HasPrefix(lower, "chat about this"):
-			o.Kind = KindChat
-		}
 		d.Options = append(d.Options, o)
 	}
-	typedOption(d)
+	freeText(d, lines, block[0].i, block[len(block)-1].i)
 	describe(d, lines, block[0].i)
 	return d
 }
 
-// typedOption: text typed into AskUserQuestion's free-text field shows in place of its "Type something" label (and
-// checks it, in a multi-select question). The field is the option above "Chat about this": it keeps its label and
-// kind, the text goes in Text, so the dialog's revision does not change with what is typed.
-func typedOption(d *Dialog) {
-	for k, o := range d.Options {
-		if o.Kind != KindChat || k == 0 {
-			continue
-		}
-		if f := &d.Options[k-1]; f.Kind == "" {
-			// As Claude labels it when empty: "Type something." under a single choice.
-			label := "Type something"
-			if !d.Multi {
-				label += "."
-			}
-			f.Text, f.Label, f.Kind = f.Label, label, KindTypeSomething
-		}
+// editHintRE is the hint Claude Code shows under a dialog that has a text field: "ctrl+g to edit in Vim" (the editor's
+// name varies). A narrow pane may wrap it, so it is looked for in the rows under the choices joined into one.
+var editHintRE = lazyre.New(`(?i)\bctrl[+-]g to edit\b`)
+
+// freeText marks "Chat about this" and AskUserQuestion's free-text field among d's choices, whose rows in lines are
+// first to last (#38023). Claude Code draws "Chat about this" as the last choice, and the field as the choice above it,
+// labelled "Type something." ("Type something" in a multi-select question) until something is typed into it; then the
+// typed text shows in its place (and checks it, in a multi-select question). Claude Code also asks questions of its
+// own with the same picker and no field (Turn on the plugin …?: Not now, Turn it on, Chat about this), so that place
+// alone does not make a choice the field: a choice there that is not labelled as the field holds typed text only on a
+// dialog that shows it has one. That is check boxes (a multi-select question) or the tab bar (several questions), which
+// only AskUserQuestion draws, every question of it with the field, or the edit hint under the choices, which only a
+// dialog with a text field shows. A choice labelled like either anywhere else is one of the agent's choices. The field
+// keeps its label and kind, the typed text goes in Text, so the dialog's revision does not change with what is typed.
+func freeText(d *Dialog, lines []string, first, last int) {
+	n := len(d.Options)
+	chat := n > 0 && strings.EqualFold(d.Options[n-1].Label, "Chat about this")
+	if chat {
+		d.Options[n-1].Kind = KindChat
 	}
+	at := n - 1 // the field's place
+	if chat {
+		at--
+	}
+	if at < 0 {
+		return
+	}
+	f := &d.Options[at]
+	if l := strings.ToLower(f.Label); l == "type something" || l == "type something." {
+		f.Kind = KindTypeSomething
+		return
+	}
+	if !chat || at == 0 {
+		return
+	}
+	shows := d.Multi || editHintRE.MatchString(strings.Join(lines[last+1:], " "))
+	for i := first - 1; i >= 0 && !shows && !isRule(lines[i]); i-- {
+		shows = tabsRE.MatchString(strings.TrimSpace(lines[i]))
+	}
+	if !shows {
+		return
+	}
+	// As Claude labels it when empty: "Type something." under a single choice.
+	label := "Type something"
+	if !d.Multi {
+		label += "."
+	}
+	f.Text, f.Label, f.Kind = f.Label, label, KindTypeSomething
 }
 
 // unnumbered reads a list without numbers whose cursor row is `❯ label` and whose other rows line up with it, under

@@ -163,3 +163,62 @@ func TestReaderEmpty(t *testing.T) {
 		t.Fatalf("empty err=%v", err)
 	}
 }
+
+func TestReaderObservesAppendsAfterCleanEOF(t *testing.T) {
+	dir := t.TempDir()
+	path := dir + "/tail.jsonl"
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = f.Close() })
+
+	r, err := NewAt(seekFile(t, path), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Catch up on an empty file (clean EOF at offset 0).
+	if _, err := r.Next(); !errors.Is(err, io.EOF) {
+		t.Fatalf("initial empty Next err = %v, want io.EOF", err)
+	}
+
+	// Writer appends a complete line, reader consumes it and catches up to clean EOF again.
+	if _, err := f.WriteString("first\n"); err != nil {
+		t.Fatal(err)
+	}
+	line, err := r.Next()
+	if err != nil || string(line) != "first" {
+		t.Fatalf("after first append: line=%q err=%v", line, err)
+	}
+	if _, err := r.Next(); !errors.Is(err, io.EOF) {
+		t.Fatalf("post-first EOF err = %v, want io.EOF", err)
+	}
+
+	// Writer appends a second complete line and a partial line after clean EOF.
+	if _, err := f.WriteString("second\npart"); err != nil {
+		t.Fatal(err)
+	}
+	line, err = r.Next()
+	if err != nil || string(line) != "second" {
+		t.Fatalf("after second append: line=%q err=%v", line, err)
+	}
+	if got := r.LastStart(); got != int64(len("first\n")) {
+		t.Fatalf("second LastStart = %d, want %d", got, len("first\n"))
+	}
+	if _, err := r.Next(); !errors.Is(err, ErrPartialLine) {
+		t.Fatalf("partial after second append err = %v, want ErrPartialLine", err)
+	}
+
+	// Complete the partial line and verify clean EOF still stops without spinning.
+	if _, err := f.WriteString("ial\n"); err != nil {
+		t.Fatal(err)
+	}
+	line, err = r.Next()
+	if err != nil || string(line) != "partial" {
+		t.Fatalf("completed partial: line=%q err=%v", line, err)
+	}
+	if _, err := r.Next(); !errors.Is(err, io.EOF) {
+		t.Fatalf("final EOF err = %v, want io.EOF", err)
+	}
+}

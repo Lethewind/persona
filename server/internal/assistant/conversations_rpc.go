@@ -32,7 +32,6 @@ const (
 	messagesLimitMost      = 500
 	// messagesScanPages bounds the node pages (500 items each) one call reads before returning next_seq.
 	messagesScanPages = 8
-	messagesNodePage  = 500
 )
 
 // conversationsRequest answers assistant.conversations and assistant.messages; false for any other method.

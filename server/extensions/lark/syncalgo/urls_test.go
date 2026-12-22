@@ -3,6 +3,7 @@ package syncalgo
 import (
 	"regexp"
 	"testing"
+	"time"
 )
 
 const (
@@ -108,5 +109,53 @@ func TestMessageLinkPatternIncludesUnicodeEllipsis(t *testing.T) {
 		if _, _, ok := DocLinkFromURL(TrimLinkURL(raw)); ok {
 			t.Fatalf("truncated link from %q was accepted (raw %q)", text, raw)
 		}
+	}
+}
+
+func TestRejectsNonHTTPSchemes(t *testing.T) {
+	rejected := []struct {
+		name string
+		url  string
+	}{
+		{"javascript", "javascript://tenant.feishu.cn/docx/" + validDocxToken},
+		{"uppercase javascript", "JAVASCRIPT://tenant.feishu.cn/docx/" + validDocxToken},
+		{"ftp", "ftp://tenant.feishu.cn/docx/" + validDocxToken},
+		{"file", "file://tenant.feishu.cn/docx/" + validDocxToken},
+		{"data", "data://tenant.feishu.cn/wiki/" + validWikiToken},
+		{"custom scheme", "lark://tenant.feishu.cn/base/" + validBaseToken},
+	}
+	now := time.Date(2026, 4, 1, 12, 0, 0, 0, time.UTC)
+	for _, tc := range rejected {
+		t.Run("reject_"+tc.name, func(t *testing.T) {
+			if kind, tok := TokenFromURL(tc.url); kind != "" || tok != "" {
+				t.Errorf("TokenFromURL(%q) = (%q, %q), want empty", tc.url, kind, tok)
+			}
+			if typ, tok, ok := DocLinkFromURL(tc.url); ok || typ != "" || tok != "" {
+				t.Errorf("DocLinkFromURL(%q) = (%q, %q, %v), want false", tc.url, typ, tok, ok)
+			}
+			if got := ExternalLinks([]LinkReference{{URL: tc.url, At: now}}); len(got) != 0 {
+				t.Errorf("ExternalLinks(%q) = %+v, want empty", tc.url, got)
+			}
+		})
+	}
+
+	accepted := []struct {
+		name string
+		url  string
+	}{
+		{"http", "http://tenant.feishu.cn/docx/" + validDocxToken},
+		{"uppercase http", "HTTP://tenant.feishu.cn/docx/" + validDocxToken},
+		{"https", "https://tenant.feishu.cn/docx/" + validDocxToken},
+		{"schemeless", "tenant.feishu.cn/docx/" + validDocxToken},
+	}
+	for _, tc := range accepted {
+		t.Run("accept_"+tc.name, func(t *testing.T) {
+			if kind, tok := TokenFromURL(tc.url); kind != "doc" || tok != validDocxToken {
+				t.Errorf("TokenFromURL(%q) = (%q, %q), want (doc, %q)", tc.url, kind, tok, validDocxToken)
+			}
+			if typ, tok, ok := DocLinkFromURL(tc.url); !ok || typ != ObjDocx || tok != validDocxToken {
+				t.Errorf("DocLinkFromURL(%q) = (%q, %q, %v), want (%q, %q, true)", tc.url, typ, tok, ok, ObjDocx, validDocxToken)
+			}
+		})
 	}
 }

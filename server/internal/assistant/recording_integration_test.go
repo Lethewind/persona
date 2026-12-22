@@ -70,15 +70,13 @@ func TestEveningFactsDayIsBounded(t *testing.T) {
 	}
 }
 
-// The day's push is done only once the phone, the Lark bot and every channel with pushes on took it (day-recap.md
-// "The push"): one that failed leaves it due in the knowledge base, and telling it again (with those that took it,
-// which the knowledge base keeps) sends it to the others, with the same id and keys; a refusal that sending again
-// cannot help counts as taken: the hub's, a channel with nowhere to send it, a channel's own coded refusal.
+// The hub must release the day recap before copies go out. Then retries keep the same keys and only send to
+// destinations that have neither taken the recap nor refused it permanently.
 func TestDayRecapPushTakenByAll(t *testing.T) {
 	needsLarkLayer(t) // the chat is the lark module's
 	d := newDayFixture(t)
 	setEvening(t, d.s, "06:30", true)
-	larkFails, chanFails := 1, 1 // the answers run under d.f.mu
+	larkFails := 1 // the answers run under d.f.mu
 	var chanErr error
 	d.f.answerApp(AppFeishu, FeishuStatusGet, func(json.RawMessage) (any, error) {
 		return FeishuStatus{Ready: true, Enabled: true, Owner: "ou_owner", PairedAt: time.Unix(100, 0), Features: FeishuFeatures{Pushes: true}}, nil
@@ -95,10 +93,6 @@ func TestDayRecapPushTakenByAll(t *testing.T) {
 			Installed: true, Enabled: true, State: channel.StateConnected, Capabilities: channel.Capabilities{Push: true}}}}, nil
 	})
 	d.f.answerApp(AppChannels, ChannelsSend, func(json.RawMessage) (any, error) {
-		if chanFails > 0 {
-			chanFails--
-			return nil, errors.New("the channel's program restarts")
-		}
 		return map[string]any{}, chanErr
 	})
 	d.s.chans.mu.Lock()
@@ -116,7 +110,7 @@ func TestDayRecapPushTakenByAll(t *testing.T) {
 	e := d.engine()
 	r, _ := e.Store.Recording(dayRec)
 	posts, sends := d.f.appParams(AppFeishu, FeishuPost), d.f.appParams(AppChannels, ChannelsSend)
-	if !r.RecapPush || r.RecapPushed || r.RecapPushTries != 1 || r.RecapPushTook != nil || len(d.f.pushed()) != 0 || len(posts) != 1 || len(sends) != 1 {
+	if !r.RecapPush || r.RecapPushed || r.RecapPushTries != 1 || r.RecapPushTook != nil || len(d.f.pushed()) != 0 || len(posts) != 0 || len(sends) != 0 {
 		t.Fatalf("a push nobody took: %d posts, %d sends, %+v", len(posts), len(sends), r)
 	}
 	took := r.RecapPushTook
@@ -129,13 +123,10 @@ func TestDayRecapPushTakenByAll(t *testing.T) {
 		return err
 	}
 	// Told again: the phone and the channel take it, the Lark bot not yet.
-	d.f.mu.Lock()
-	larkFails = 1
-	d.f.mu.Unlock()
 	if err := tell(); err == nil {
 		t.Fatal("done before the Lark bot took it")
 	}
-	if slices.Sort(took); !slices.Equal(took, []string{channel.App, "examplechat"}) {
+	if slices.Sort(took); !slices.Equal(took, []string{channel.App, channel.App + ":copies_released", "examplechat"}) {
 		t.Fatalf("took it: %v", took)
 	}
 	// Once more: only the Lark bot gets it again, and takes it.
@@ -145,7 +136,7 @@ func TestDayRecapPushTakenByAll(t *testing.T) {
 	id := "ntf_dayrecap_" + rc.Day
 	pushes := d.f.pushed()
 	posts, sends = d.f.appParams(AppFeishu, FeishuPost), d.f.appParams(AppChannels, ChannelsSend)
-	if len(pushes) != 1 || pushes[0].ID != id || len(posts) != 3 || len(sends) != 2 || len(took) != 3 || took[2] != channel.Feishu {
+	if len(pushes) != 1 || pushes[0].ID != id || len(posts) != 2 || len(sends) != 1 || len(took) != 4 || took[3] != channel.Feishu {
 		t.Fatalf("sent again to those that took it: %d pushes, %d posts, %d sends, took %v", len(pushes), len(posts), len(sends), took)
 	}
 	for _, p := range posts {
@@ -158,23 +149,25 @@ func TestDayRecapPushTakenByAll(t *testing.T) {
 			t.Errorf("the channel's copy %v", p)
 		}
 	}
-	// Told afresh, nothing taken yet, everything goes again: the hub refusing the phone's and the channel having
-	// nowhere to send it, or refusing it with a code of its own, are taken as they are, not sent again and again.
+	// A hub refusal is terminal and does not authorize any copies, even with channels enabled.
+	took = nil
+	d.f.mu.Lock()
+	d.f.refuseNotify = &rpc.Error{Code: "no_device", Message: "another manager's"}
+	d.f.mu.Unlock()
+	if err := tell(); err != nil || len(took) != 0 || len(d.f.appParams(AppFeishu, FeishuPost)) != 2 || len(d.f.appParams(AppChannels, ChannelsSend)) != 1 {
+		t.Fatalf("hub refusal did not suppress copies: %v, %v", took, err)
+	}
 	for _, refusal := range []error{&rpc.Error{Code: CodeCannotSend, Message: "no conversation yet"}, &rpc.Error{Code: "bot_blocked", Message: "the user blocked the bot"}} {
 		took = nil
 		d.f.mu.Lock()
-		d.f.refuseNotify = &rpc.Error{Code: "no_device", Message: "another manager's"}
-		chanErr = refusal
+		d.f.refuseNotify, chanErr = nil, refusal
 		d.f.mu.Unlock()
 		if err := tell(); err != nil {
-			t.Fatalf("a refusal is sent again: %v", err)
+			t.Fatalf("a channel refusal was not terminal: %v", err)
 		}
-		if slices.Sort(took); !slices.Equal(took, []string{channel.App, "examplechat", channel.Feishu}) {
+		if !slices.Contains(took, "examplechat") || !slices.Contains(took, channel.Feishu) {
 			t.Errorf("refused, taken: %v", took)
 		}
-	}
-	if posts := d.f.appParams(AppFeishu, FeishuPost); len(posts) != 5 || posts[4]["uuid"] != id+"_0" {
-		t.Fatalf("the Lark bot's copy again: %v", posts)
 	}
 	// A send that got no answer (no code: a time-out, the program not running) is not a refusal: sent again.
 	took = nil
@@ -218,7 +211,7 @@ func TestDayRecapPushAfterRestart(t *testing.T) {
 	rc := d.recap(dayRec)
 	e := d.engine()
 	r, _ := e.Store.Recording(dayRec)
-	if !r.RecapPush || !slices.Equal(r.RecapPushTook, []string{channel.App, "examplechat"}) || len(d.f.pushed()) != 1 {
+	if !r.RecapPush || !slices.Equal(r.RecapPushTook, []string{channel.App, channel.App + ":copies_released", "examplechat"}) || len(d.f.pushed()) != 1 {
 		t.Fatalf("the phone and the channel took it, the Lark bot not: %+v", r)
 	}
 	// Restarted: told with the recording as stored.

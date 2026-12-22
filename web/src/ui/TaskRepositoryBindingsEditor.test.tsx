@@ -600,7 +600,8 @@ it("creates the Todo and association draft in one request, preserving old defaul
   const context = repositoryRequestContext("assistant", credentialOwner(), () => true);
   const pending = createTodoWithRepositories(context, " New work ", " Details ", undefined, { catalog_revision: 4, repositories: [{ repo_id: "web", requested_ref: { kind: "default" }, links: [{ url: identity.canonical_url + "/pull/7" }, { url: identity.canonical_url + "/pull/8" }, { url: "" }] }] }, new Map([["web", identity]]));
   expect(calls).toHaveLength(1);
-  expect(calls[0].path).toBe("/todos");
+  // Repository-bound creation is a Core Task create: canonical /tasks first (strict N-1 fallback lives in apiTaskTwin).
+  expect(calls[0].path).toBe("/tasks");
   const body = JSON.parse(calls[0].init.body as string);
   expect(body).toMatchObject({ title: "New work", notes: "Details", repository_bindings: { catalog_revision: 4, repositories: [{ repo_id: "web", requested_ref: { kind: "default" }, links: [{ url: identity.canonical_url + "/pull/7" }, { url: identity.canonical_url + "/pull/8" }] }] } });
   expect(body.workspace).toBeUndefined();

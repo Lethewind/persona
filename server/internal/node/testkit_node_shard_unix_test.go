@@ -4,14 +4,17 @@ package node
 
 import (
 	"bufio"
+	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/codex/codexhome"
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -109,4 +112,33 @@ func shortenKeeperStop(t *testing.T, grace, kill time.Duration) {
 	oldGrace, oldKill := keeperStopGrace, keeperKillWait
 	keeperStopGrace, keeperKillWait = grace, kill
 	t.Cleanup(func() { keeperStopGrace, keeperKillWait = oldGrace, oldKill })
+}
+
+// --- W10-1e5 codex cluster shared helpers (Refs #33387) ---
+// Moved, not copied, from codex* shard-tagged test files so every shard compiles them.
+
+// listenFakeCodexBus serves a fake App bus where the App on macOS does: a socket in the home's ipc directory.
+func listenFakeCodexBus(t *testing.T) (home string, l net.Listener) {
+	t.Helper()
+	// A short path: a unix socket path over ~104 bytes (macOS's t.TempDir()) cannot be bound.
+	root, err := os.MkdirTemp("/tmp", codexhome.TempFixturePrefix("cxbus"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(root) })
+	home = filepath.Join(root, ".codex")
+	os.MkdirAll(filepath.Join(home, "ipc"), 0o700)
+	l, err = net.Listen("unix", codexDesktopSocket(home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return home, l
+}
+
+// noFakeCodexBus: no bus is served where the test looks (each test home has its own socket path).
+func noFakeCodexBus(t *testing.T) {
+	t.Helper()
+	old := codexDesktopQueueCLI
+	codexDesktopQueueCLI = func(string) string { return "" }
+	t.Cleanup(func() { codexDesktopQueueCLI = old })
 }

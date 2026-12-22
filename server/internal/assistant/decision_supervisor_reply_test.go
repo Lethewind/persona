@@ -93,17 +93,18 @@ func TestSupervisorConversationFreeTextHandsBack(t *testing.T) {
 func TestSupervisorConversationProvenanceIgnored(t *testing.T) {
 	s, f, todo := decisionAgentReplyService(t)
 	before := askOf(s, todo.ID)
-	s.userSpokeText(context.Background(), supervisorRef(),
-		prompts.RenderSideConversation("an unrelated request from another conversation"))
+	for _, msg := range []string{
+		prompts.RenderSideConversation("an unrelated request from another conversation"),
+		"/compact",
+		"Persona has 4 bugs we need to review and fix",
+		"Persona 有 4 个 bug 需要我们排查并修复", // i18n-ignore: CJK test fixture
+	} {
+		s.userSpokeText(context.Background(), supervisorRef(), msg)
+	}
 	got := askOf(s, todo.ID)
-	if got == nil || got.AgentReply != nil || !got.DueAt.Equal(before.DueAt) || got.Chosen != "" {
-		t.Fatalf("a side conversation changed the supervisor's pending decision: %+v", got)
-	}
-	if signalled(s, f, todo.ID, sigDecisionReply, "task_decided") {
-		t.Fatal("a side conversation emitted a decision_reply signal")
-	}
-	if todoNow(s, todo.ID).Supervision.State != reviewNeedsUser {
-		t.Fatal("the pending decision left needs_user")
+	if got == nil || got.AgentReply != nil || !got.DueAt.Equal(before.DueAt) || got.Chosen != "" ||
+		signalled(s, f, todo.ID, sigDecisionReply, "task_decided") || todoNow(s, todo.ID).Supervision.State != reviewNeedsUser {
+		t.Fatalf("provenance/unrelated message mutated waiting decision: %+v", got)
 	}
 	// A genuine owner message right after still settles the card.
 	deliveredSupervisorChoice(t, s, supervisorRef(), askOf(s, todo.ID).Options[0].Label, "choice-after-relay")
@@ -157,28 +158,23 @@ func addSecondSupervisedTodo(t *testing.T, s *Service) Todo {
 }
 
 // When the same supervisor conversation holds several open cards, even a label that exactly
-// matches one card is not applied silently: every open card is handed back for an explicit,
-// unambiguous choice, and none is settled.
+// matches one card is not applied silently: only the matched card is handed back for an
+// explicit, unambiguous choice, while unrelated open cards stay untouched.
 func TestSupervisorConversationMultipleCardsNotSilentlySettled(t *testing.T) {
 	s, f, todo := decisionAgentReplyService(t)
 	second := addSecondSupervisedTodo(t, s)
-	first := askOf(s, todo.ID)
-	// The message exactly names the first card's non-recommended option.
-	msg := first.Options[1].Label
-	s.userSpokeText(context.Background(), supervisorRef(), msg)
-	for _, id := range []string{todo.ID, second.ID} {
-		got := askOf(s, id)
-		if got == nil || got.AgentReply == nil || !got.AcceptedAt.IsZero() || got.Chosen != "" {
-			t.Fatalf("card %s was silently settled instead of handed back: %+v", id, got)
-		}
-		if todoNow(s, id).Supervision.State != reviewNeedsUser {
-			t.Fatalf("card %s left needs_user", id)
-		}
+	first, secondBefore := askOf(s, todo.ID), askOf(s, second.ID)
+	s.userSpokeText(context.Background(), supervisorRef(), first.Options[1].Label)
+	gotFirst := askOf(s, todo.ID)
+	if gotFirst == nil || gotFirst.AgentReply == nil || !gotFirst.AcceptedAt.IsZero() || gotFirst.Chosen != "" || todoNow(s, todo.ID).Supervision.State != reviewNeedsUser {
+		t.Fatalf("matched card %s was silently settled instead of handed back: %+v", todo.ID, gotFirst)
 	}
-	waitFor(t, "both hand-offs", func() bool {
-		return signalled(s, f, todo.ID, sigDecisionReply, "task_decided") &&
-			signalled(s, f, second.ID, sigDecisionReply, "task_decided")
-	})
+	waitFor(t, "matched card hand-off", func() bool { return signalled(s, f, todo.ID, sigDecisionReply, "task_decided") })
+	gotSecond := askOf(s, second.ID)
+	if gotSecond == nil || gotSecond.AgentReply != nil || !gotSecond.AcceptedAt.IsZero() || gotSecond.Chosen != "" ||
+		!gotSecond.DueAt.Equal(secondBefore.DueAt) || todoNow(s, second.ID).Supervision.State != reviewNeedsUser || signalled(s, f, second.ID, sigDecisionReply, "task_decided") {
+		t.Fatalf("unrelated card %s was modified by card 1's option label: %+v", second.ID, gotSecond)
+	}
 }
 
 // leaderRef is an independent direction conversation distinct from the main chat (conv1).

@@ -694,9 +694,10 @@ export function overlayLocalHighlights<T extends { readonly id: string; readonly
   const fingerprintMatches = (entry: LocalStarOverlayEntry): boolean => {
     if (!isPositionalId(entry.itemId)) return true;
     const proof = (entry.proof || '').trim().toLowerCase();
+    if (!hasValidHexFingerprint(proof)) return false;
     const fp = itemFingerprint.get(entry.itemId) || '';
     if (fp) return proof === fp;
-    return proof.length > 0;
+    return true;
   };
 
   const lineStarAdd = new Set<string>();
@@ -805,6 +806,8 @@ const NON_OWNER_DECISION_NEEDLES: readonly string[] = [
   'the assistant answered your questions',
   'answered by the assistant',
   'answered_by_assistant',
+  '助手按我的规则先替我答了', // i18n-ignore: matches agents/answer.md assistant-answered header
+  'アシスタントが私のルールに従って先に回答しました', // i18n-ignore: matches agents/answer.md assistant-answered header
   'taken by default',
   'nobody answered by the deadline',
   'answered_by_default',
@@ -819,6 +822,8 @@ const NON_OWNER_DECISION_NEEDLES: readonly string[] = [
   'did not answer',
   'did not pick an option',
   'nobody answered',
+  '分钟内没有人回答', // i18n-ignore: matches agents/question_timed_out.md (zh-Hans)
+  '分以内に誰も回答しませんでした', // i18n-ignore: matches agents/question_timed_out.md (ja)
   'did not wait for the answer',
   'no longer holds this turn',
   'ended without a supervisor answer'
@@ -854,8 +859,13 @@ function turnOriginForItem(it: HighlightClassifierItem, isLoop: boolean): string
   return 'system';
 }
 
+const AGY_TS_HEADER_RE: RegExp = /^(?:Created At: \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})\r?\nCompleted At: \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})(?:\r?\n|$))+/;
+
 function stripToolResultTimestamp(text: string): string {
-  return text.replace(/^\[[^\]]*\]\s*/g, '').trim();
+  const withoutHeader = AGY_TS_HEADER_RE.test(text)
+    ? text.replace(AGY_TS_HEADER_RE, '').replace(/^Output:\r?\n/, '')
+    : text;
+  return withoutHeader.replace(/^\[[^\]]*\]\s*/g, '').trim();
 }
 
 function isOwnerAnsweredDecision(useItem: HighlightClassifierItem, resItem: HighlightClassifierItem): boolean {
@@ -1025,14 +1035,14 @@ export function classifyItemsTimelineHighlights(
       if (!res || res.is_error) return;
       if (isOwnerAnsweredDecision(use, res)) hasDecision = true;
       const { supervisionTool } = bareToolName(use.tool_name);
-      if (supervisionTool === 'notify_user') {
+      if (supervisionTool === 'notify_user' || supervisionTool === 'urgent_call') {
         promoted = true;
       } else if (supervisionTool === 'ask_user') {
         promoted = true;
         if (isOwnerAnsweredDecision(use, res)) hasDecision = true;
       } else if (supervisionTool === 'supervision_finish') {
         try {
-          const parsed = JSON.parse((res.text || '').trim()) as Record<string, Object>;
+          const parsed = JSON.parse(stripToolResultTimestamp(res.text || '')) as Record<string, Object>;
           if (parsed['visibility'] === 'user') promoted = true;
           else if (parsed['visibility'] === 'silent') silentFinish = true;
         } catch (_) {}
@@ -1043,11 +1053,11 @@ export function classifyItemsTimelineHighlights(
         const userCheck = Boolean(use.tool_input && use.tool_input['user_check'] === true);
         let bg = false;
         try {
-          const parsed = JSON.parse((res.text || '').trim()) as Record<string, Object>;
+          const parsed = JSON.parse(stripToolResultTimestamp(res.text || '')) as Record<string, Object>;
           bg = parsed['background'] === true;
         } catch (_) {}
         const internalAccepted = verdict === 'accepted' && !userCheck && bg;
-        if (!internalAccepted && verdict === 'needs_user') promoted = true;
+        if (!internalAccepted && (verdict === 'accepted' || verdict === 'needs_user')) promoted = true;
       }
     });
 

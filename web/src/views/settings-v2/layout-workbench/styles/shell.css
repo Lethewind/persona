@@ -72,6 +72,60 @@
   cursor: not-allowed;
 }
 
+/* Overall layout recommendation update discovery banner (#38412) */
+.uil-overall-adopt-banner {
+  border-color: color-mix(in srgb, var(--accent) 28%, var(--line));
+  background: color-mix(in srgb, var(--accent-tint) 38%, var(--surface));
+  color: var(--ink);
+}
+
+.uil-overall-adopt-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 220px;
+}
+
+.uil-overall-adopt-title {
+  font-size: var(--text-label);
+  font-weight: 600;
+  color: var(--ink);
+  line-height: 1.35;
+}
+
+.uil-overall-adopt-meta {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  font-size: var(--text-submeta);
+  color: var(--ink-2);
+}
+
+.uil-overall-adopt-actions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.uil-overall-adopt-dismiss-btn {
+  height: 26px;
+  padding: 0 9px;
+  font-size: var(--text-submeta);
+  white-space: nowrap;
+}
+
+@media (max-width: 40rem) {
+  .uil-overall-adopt-actions {
+    margin-left: 0;
+    width: 100%;
+    justify-content: flex-end;
+  }
+}
+
 /* Fullscreen Figma-style zero-scroll side-by-side shell
  * z-index 45 sits cleanly above Settings v2 (z-10) while remaining BELOW portaled Menu (z-50) and FloatBar (z-130). */
 .uil-root[data-uil-fullscreen="true"] {

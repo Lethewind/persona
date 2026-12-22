@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 
-	"github.com/nwverse/persona/server/internal/assistant/fleetinventory"
 	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
 	"github.com/nwverse/persona/server/internal/assistant/sessionauth"
 	"github.com/nwverse/persona/server/internal/devices"
@@ -25,7 +24,7 @@ type fleetMachine struct {
 
 // assistantCwd is this manager's assistant directory on the machine, or "" while it has not reported its home.
 func (m fleetMachine) assistantCwd() string {
-	return stateDirOn(m.Home, m.DataDir, identity.AssistantDirName(m.manager))
+	return identity.StateDirOn(m.Home, m.DataDir, identity.AssistantDirName(m.manager))
 }
 
 // isAssistant: sess is one of this manager's assistant's conversations on the machine (isAssistantSession).
@@ -155,22 +154,8 @@ func (s *Service) nodeSessions(machine string, buf []proto.Session, useLastGood 
 }
 
 func nodeSessionsSnapshot(s *Service, machine string, buf []proto.Session, useLastGood bool) ([]proto.Session, bool, bool) {
-	if s.devs == nil {
-		return buf[:0], true, true
-	}
-	if d, ok := s.devs.(*logicalhistory.LogicalDevices); ok {
-		list, found, complete, err := d.ReadSessionsSnapshot(buf[:0], machine, useLastGood)
-		if err != nil {
-			return buf[:0], false, false
-		}
-		return list, found || !d.Devices.Has(machine), complete
-	}
-	var dst []proto.Session
-	if buf != nil {
-		dst = buf[:0]
-	}
-	list, found, complete := fleetinventory.SnapshotDeviceSessions(s.devs, dst, machine)
-	return list, found || !s.devs.Has(machine), complete
+	list, known, complete, _ := logicalhistory.ReadSnapshot(s.devs, machine, buf, useLastGood, nil)
+	return list, known, complete
 }
 
 // nodeSessionsWhere are those of a machine's sessions keep accepts, copied out without the rest (Devices.SessionsWhere:

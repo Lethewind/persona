@@ -67,7 +67,7 @@ describe("marking fallback-only sessions seen", () => {
     const fresh = row("new-turn", { waiting: false, updated_at: "2025-12-31T00:00:00Z" });
     upsertSession(row("new-turn", { state: "working", updated_at: "2025-12-29T00:00:00Z", seen_at: previousSeenAt, agent_name: "Retained name" }));
     markRowSeen(fresh);
-    expect(api).toHaveBeenCalledExactlyOnceWith("/sessions/demo/new-turn/seen", { method: "POST", json: { manual: true } });
+    expect(api).toHaveBeenCalledExactlyOnceWith("/sessions/demo/new-turn/seen", { method: "POST", json: { manual: true, observed_at: "2025-12-31T00:00:00Z" } });
     const detail = getState().sessions.demo[0];
     expect(detail.state).toBe("idle");
     expect(detail).toMatchObject({ agent_name: "Retained name", seen_at: "2026-01-01T00:00:00.000Z" });
@@ -150,7 +150,7 @@ describe("marking fallback-only sessions seen", () => {
     upsertSession(row("updated", { state: "idle", updated_at: "2025-12-30T00:00:00Z", seen_at: "2025-12-30T01:00:00Z" }));
     const latest = row("updated", { title: "Latest result", updated_at: "2025-12-31T00:00:00Z", state_since: "2025-12-31T00:00:01Z" });
     markSeen([latest]);
-    expect(vi.mocked(api).mock.calls).toEqual([["/sessions/demo/updated/seen", { method: "POST", json: { manual: true } }]]);
+    expect(vi.mocked(api).mock.calls).toEqual([["/sessions/demo/updated/seen", { method: "POST", json: { manual: true, observed_at: "2025-12-31T00:00:00Z" } }]]);
     expect(getState().sessions.demo[0]).toEqual({ ...latest, state: "idle", seen_at: "2026-01-01T00:00:00.000Z" });
   });
 });

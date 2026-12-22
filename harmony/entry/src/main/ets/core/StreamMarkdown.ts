@@ -322,6 +322,54 @@ function isMarkersOnlyLine(line: string): boolean {
   return false;
 }
 
+function hasUnclosedBoldOutsideCode(line: string): boolean {
+  let boldOpen = false;
+  let lastOpenPos = -1;
+  let i = 0;
+  while (i < line.length) {
+    const ch = line[i];
+    if (ch === '\\' && i + 1 < line.length) {
+      i += 2;
+      continue;
+    }
+    if (ch === '`') {
+      let ticks = 0;
+      while (i + ticks < line.length && line[i + ticks] === '`') ticks++;
+      let j = i + ticks;
+      let closed = false;
+      while (j < line.length) {
+        if (line[j] === '`') {
+          let closeTicks = 0;
+          while (j + closeTicks < line.length && line[j + closeTicks] === '`') closeTicks++;
+          if (closeTicks === ticks) {
+            i = j + closeTicks;
+            closed = true;
+            break;
+          }
+          j += closeTicks;
+        } else {
+          j++;
+        }
+      }
+      if (!closed) return false;
+      continue;
+    }
+    if (ch === '*' && i + 1 < line.length && line[i + 1] === '*') {
+      if (!boldOpen) {
+        boldOpen = true;
+        lastOpenPos = i;
+      } else {
+        boldOpen = false;
+        lastOpenPos = -1;
+      }
+      i += 2;
+      continue;
+    }
+    i++;
+  }
+  return boldOpen && lastOpenPos >= 0 && line.slice(lastOpenPos + 2).trim().length > 0;
+}
+
 function repairStreamingMarkdownFallback(text: string): StreamRepairResult {
   if (!text) return { repaired: '', end: 'text' };
   const endsWithNewline = text.endsWith('\n');
@@ -433,13 +481,9 @@ function repairStreamingMarkdownFallback(text: string): StreamRepairResult {
       const head = lines.slice(0, lines.length - 1).join('\n');
       return { repaired: lines.length > 1 ? head + '\n' : '', end: 'text' };
     }
-    // Close simple dangling bold `**text` on the growing line.
-    const starMatches = lastLine.match(/\*\*/g);
-    if (starMatches && starMatches.length % 2 === 1 && !lastLine.endsWith('**')) {
-      const lastOpen = lastLine.lastIndexOf('**');
-      if (lastOpen >= 0 && lastLine.slice(lastOpen + 2).trim().length > 0) {
-        return { repaired: text + '**', end: 'text' };
-      }
+    // Close simple dangling bold `**text` on the growing line outside inline code spans and escapes.
+    if (!lastLine.endsWith('**') && hasUnclosedBoldOutsideCode(lastLine)) {
+      return { repaired: text + '**', end: 'text' };
     }
   }
 
@@ -595,6 +639,8 @@ export class IncrementalMarkdownCache {
   private lastRepairTail: boolean = false;
   private doneChunks: CachedChunk[] = [];
   private tailSource: string = '';
+  private tailChunkIndex: number = -1;
+  private tailBlocks: MarkdownBlock[] = [];
   private tailEntries: KeyedMarkdownBlock[] = [];
   private flattened: KeyedMarkdownBlock[] = [];
   private parseCountValue: number = 0;
@@ -610,6 +656,8 @@ export class IncrementalMarkdownCache {
     if (!text) {
       this.doneChunks = [];
       this.tailSource = '';
+      this.tailChunkIndex = -1;
+      this.tailBlocks = [];
       this.tailEntries = [];
       this.flattened = [];
       return this.flattened;
@@ -634,12 +682,20 @@ export class IncrementalMarkdownCache {
       : split.tail;
     if (effectiveTail !== this.tailSource) {
       this.tailSource = effectiveTail;
+      this.tailChunkIndex = nextDone.length;
       if (effectiveTail) {
         this.parseCountValue++;
-        this.tailEntries = keyedBlocks('t' + String(nextDone.length), parseMarkdown(effectiveTail), false);
+        this.tailBlocks = parseMarkdown(effectiveTail);
+        this.tailEntries = keyedBlocks('t' + String(nextDone.length), this.tailBlocks, false);
       } else {
+        this.tailBlocks = [];
         this.tailEntries = [];
       }
+    } else if (this.tailChunkIndex !== nextDone.length) {
+      this.tailChunkIndex = nextDone.length;
+      this.tailEntries = this.tailBlocks.length > 0
+        ? keyedBlocks('t' + String(nextDone.length), this.tailBlocks, false)
+        : [];
     }
 
     const merged: KeyedMarkdownBlock[] = [];
@@ -656,6 +712,8 @@ export class IncrementalMarkdownCache {
     this.lastRepairTail = false;
     this.doneChunks = [];
     this.tailSource = '';
+    this.tailChunkIndex = -1;
+    this.tailBlocks = [];
     this.tailEntries = [];
     this.flattened = [];
   }

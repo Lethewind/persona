@@ -100,29 +100,39 @@ type Driver struct {
 	descMu sync.RWMutex
 	desc   runtimesdk.DriverDescriptor
 
-	approverMu sync.RWMutex
-	approver   Approver
+	approverMu      sync.RWMutex
+	approver        Approver
+	useNodeApproval bool
 
-	appMu sync.Mutex
-	app   *apprun.Server
+	appMu     sync.Mutex
+	app       *apprun.Server
+	appClosed bool
 
-	mu       sync.Mutex
-	sessions map[string]*sessionState
+	mu           sync.Mutex
+	sessions     map[string]*sessionState
+	pendingFiles map[pendingFileKey][]string
 
 	watchMu sync.Mutex
 	watches map[string]watchState
 
 	// imageDir holds materialized inbound images for the app-server. It is
-	// created lazily with 0700 and removed on Close.
-	imageDirOnce sync.Once
-	imageDir     string
-	imageDirErr  error
+	// created lazily with 0700 and removed on Close under imageDirMu.
+	imageDirMu     sync.Mutex
+	imageDir       string
+	imageDirClosed bool
 
 	closeOnce sync.Once
 	closed    chan struct{}
 	ctx       context.Context
 	cancel    context.CancelFunc
 	wg        sync.WaitGroup
+}
+
+// pendingFileKey scopes an in-flight item/started fileChange path list to its
+// thread and item id.
+type pendingFileKey struct {
+	threadID string
+	itemID   string
 }
 
 // watchState is the idempotent session.watch registration for one node
@@ -152,6 +162,11 @@ type sessionState struct {
 	// rollout backs the session (fake/test app-servers or not-yet-flushed
 	// threads). Disk-backed sessions page from the store instead.
 	log []runtimesdk.SessionItem
+	// logHistory binds log to one rollout source generation (HistoryToken). A
+	// generation change (truncation, in-place rewrite, or atomic replace)
+	// discards pre-rewrite live items instead of merging them into the new
+	// rollout.
+	logHistory string
 	// diskKnown reports that a rollout projection has been seeded for this
 	// state; once true the store is the paging authority.
 	diskKnown bool
@@ -184,15 +199,16 @@ func New(cfg Config) (*Driver, error) {
 	store.SetOwnership(identity.IsOwned)
 
 	d := &Driver{
-		cfg:      cfg,
-		home:     home,
-		store:    store,
-		identity: identity,
-		turns:    newTurnTracker(),
-		sessions: map[string]*sessionState{},
-		watches:  map[string]watchState{},
-		closed:   make(chan struct{}),
-		approver: cfg.Approver,
+		cfg:          cfg,
+		home:         home,
+		store:        store,
+		identity:     identity,
+		turns:        newTurnTracker(),
+		sessions:     map[string]*sessionState{},
+		pendingFiles: map[pendingFileKey][]string{},
+		watches:      map[string]watchState{},
+		closed:       make(chan struct{}),
+		approver:     cfg.Approver,
 	}
 	d.desc = descriptor.Build(descriptor.Options{Version: cfg.Version, CLIVersion: cfg.CLIVersion, Available: cfg.CLIVersion != ""})
 
@@ -242,6 +258,7 @@ func New(cfg Config) (*Driver, error) {
 func (d *Driver) SetApprover(a Approver) {
 	d.approverMu.Lock()
 	d.approver = a
+	d.useNodeApproval = false
 	d.approverMu.Unlock()
 }
 
@@ -279,15 +296,24 @@ func (d *Driver) Close() error {
 	}
 	_ = d.rt.Close()
 	d.appMu.Lock()
+	d.appClosed = true
 	app := d.app
 	d.app = nil
 	d.appMu.Unlock()
 	if app != nil {
 		_ = app.Close()
 	}
-	if d.imageDir != "" {
-		_ = os.RemoveAll(d.imageDir)
+	d.imageDirMu.Lock()
+	d.imageDirClosed = true
+	imageDir := d.imageDir
+	d.imageDir = ""
+	d.imageDirMu.Unlock()
+	if imageDir != "" {
+		_ = os.RemoveAll(imageDir)
 	}
+	d.mu.Lock()
+	clear(d.pendingFiles)
+	d.mu.Unlock()
 	d.wg.Wait()
 	return nil
 }

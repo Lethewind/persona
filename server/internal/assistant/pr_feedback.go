@@ -14,6 +14,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/coalesce"
 	"github.com/nwverse/persona/server/internal/assistant/inboxview"
+	"github.com/nwverse/persona/server/internal/assistant/prfacts"
 )
 
 const (
@@ -399,7 +400,7 @@ func (f *prFeedback) candidates(ctx context.Context, status TodoPRStatus, g gith
 	for _, item := range items {
 		author := strings.TrimSpace(item.User.Login)
 		if reviews && item.commitID != status.HeadOID || author == "" || strings.EqualFold(author, f.author) ||
-			isBotReviewAuthor(author, item.User.Type) || !reviewAuthorHasWriteAssociation(item.AuthorAssociation) {
+			prfacts.BotReviewAuthor(author, item.User.Type) || !prfacts.WriteAssociation(item.AuthorAssociation) {
 			continue
 		}
 		body := strings.TrimSpace(item.Body)

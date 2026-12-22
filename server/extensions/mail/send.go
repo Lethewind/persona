@@ -396,12 +396,18 @@ func (s *IMAP) SentMailbox(ctx context.Context, a *MailAccount) (string, error) 
 			return err
 		}
 		for _, ld := range data {
+			if !isSelectableMailbox(ld) {
+				continue
+			}
 			if HasAttr(ld.Attrs, imap.MailboxAttrSent) {
 				out = ld.Mailbox
 				return nil
 			}
 		}
 		for _, ld := range data {
+			if !isSelectableMailbox(ld) {
+				continue
+			}
 			if RoleOf(ld.Mailbox, ld.Attrs) == RoleSent {
 				out = ld.Mailbox
 				return nil

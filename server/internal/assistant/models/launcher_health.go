@@ -1007,7 +1007,7 @@ func (c *Component) pruneRemovedMachinesLocked(ctx context.Context, inv healthDe
 		}
 		delete(b.Recs, key)
 		delete(b.RecheckAt, key)
-		delete(b.RecheckAt, HealthKey(r.Machine, r.Launcher))
+		b.deleteRecheckAtLocked(r.Machine, r.Launcher)
 		delete(b.online, r.Machine)
 		delete(b.reconnectPending, r.Machine)
 		removed++

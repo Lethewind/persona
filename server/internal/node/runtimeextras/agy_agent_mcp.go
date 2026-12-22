@@ -2,6 +2,7 @@ package runtimeextras
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +10,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/nodeclient"
 )
@@ -330,6 +333,130 @@ func (a AgyAgentAuth) WithLineage(peerLine []int, envOfPID func(int) map[string]
 func (a AgyAgentAuth) WithOwnedPane(ownedPane func(string) bool) AgyAgentAuth {
 	a.ownedPane = ownedPane
 	return a
+}
+
+// AgyLivePaneProbeTimeout bounds the fallback host query used when cached node state does not yet list a pane.
+const AgyLivePaneProbeTimeout = 1500 * time.Millisecond
+
+// AgyStartPanes tracks Persona-started interactive agy panes while startWorkAgent is in flight so agy's
+// immediate MCP initialize/tools/list requests pass fail-closed authorization before waitWorkAgent's first poll.
+type AgyStartPanes struct {
+	mu     sync.Mutex
+	counts map[string]int
+}
+
+// Begin marks pane as an active Persona-owned agy launch and returns an idempotent release function.
+func (p *AgyStartPanes) Begin(pane string) func() {
+	pane = strings.TrimSpace(pane)
+	if p == nil || pane == "" {
+		return func() {}
+	}
+	p.mu.Lock()
+	if p.counts == nil {
+		p.counts = map[string]int{}
+	}
+	p.counts[pane]++
+	p.mu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			p.mu.Lock()
+			if n := p.counts[pane]; n <= 1 {
+				delete(p.counts, pane)
+			} else {
+				p.counts[pane] = n - 1
+			}
+			p.mu.Unlock()
+		})
+	}
+}
+
+// Has reports whether pane currently has an in-flight Persona-owned agy start.
+func (p *AgyStartPanes) Has(pane string) bool {
+	if p == nil || pane == "" {
+		return false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.counts[pane] > 0
+}
+
+// ProbeOwnedAgyPane runs liveCheck with a short bounded timeout when cached ownership checks miss.
+func ProbeOwnedAgyPane(ctx context.Context, timeout time.Duration, liveCheck func(context.Context) bool) bool {
+	if liveCheck == nil {
+		return false
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if timeout <= 0 {
+		timeout = AgyLivePaneProbeTimeout
+	}
+	pctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	return liveCheck(pctx)
+}
+
+// StableAgyHookBin prefers the stable persona-node binary under baseDir/bin when it is executable and matches bin
+// (or is a sibling of a daemon program when split binaries are enabled).
+func StableAgyHookBin(bin, dir, home, execName string, siblingDaemon bool, isExec func(os.FileInfo) bool) string {
+	baseDir := dir
+	if baseDir == "" {
+		baseDir = filepath.Join(home, ".persona")
+	}
+	stable := filepath.Join(baseDir, "bin", execName)
+	st, err := os.Stat(stable)
+	if err != nil || (isExec != nil && !isExec(st)) {
+		return bin
+	}
+	if bin == "" {
+		return stable
+	}
+	current, err := os.Stat(bin)
+	if err != nil {
+		return bin
+	}
+	if os.SameFile(st, current) {
+		return stable
+	}
+	if siblingDaemon {
+		dirA, errA := os.Stat(filepath.Dir(bin))
+		dirB, errB := os.Stat(filepath.Dir(stable))
+		if errA == nil && errB == nil && os.SameFile(dirA, dirB) {
+			return stable
+		}
+	}
+	return bin
+}
+
+// PathUnder reports whether path is inside dir after resolving the deepest existing ancestor symlink of each.
+func PathUnder(dir, path string) bool {
+	if dir == "" || path == "" {
+		return false
+	}
+	real := func(p string) string {
+		p = filepath.Clean(p)
+		if r, err := filepath.EvalSymlinks(p); err == nil {
+			return r
+		}
+		cur := p
+		var tail []string
+		for {
+			parent := filepath.Dir(cur)
+			if parent == cur {
+				return p
+			}
+			tail = append(tail, filepath.Base(cur))
+			cur = parent
+			if r, err := filepath.EvalSymlinks(cur); err == nil {
+				slices.Reverse(tail)
+				return filepath.Join(append([]string{r}, tail...)...)
+			}
+		}
+	}
+	d, p := real(dir), real(path)
+	rel, err := filepath.Rel(d, p)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
 }
 
 // AuthorizeAgyAgentMCP verifies fail-closed that an MCPScopeAgyAgent request belongs to a Persona-started

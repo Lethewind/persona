@@ -117,8 +117,12 @@ func TestLCUInstallVerifiesTheArchiveAndDoesNotRegisterAHarness(t *testing.T) {
 	t.Cleanup(func() {
 		lcuReleaseAPI, lcuBin, chatgptApp, installOS, installArch, lcuInstallRun = oldAPI, oldBin, oldApp, oldOS, oldArch, oldRun
 	})
-	if err := installLCU(context.Background(), func(string) {}); err != nil {
+	t.Cleanup(cuaJob.Reset)
+	if _, err := Install(t.Context(), json.RawMessage(`{"backend":"lcu"}`), "install"); err != nil {
 		t.Fatal(err)
+	}
+	if job := waitJob(t, "install"); job.State != "done" {
+		t.Fatalf("expected a completed LCU install without a Cua grant: %+v", job)
 	}
 	if root == "" {
 		t.Fatal("installer did not run")

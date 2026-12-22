@@ -611,7 +611,7 @@ test('5. #22695 One-tap in-chat live computer screen panel on wide split and sla
   assert.match(indexSrc, /in_chat_screen\.split/);
   assert.match(indexSrc, /in_chat_screen\.sheet/);
   assert.match(indexSrc, /in_chat_screen\.back_to_chat/);
-  assert.match(indexSrc, /resolveInChatScreenMode\(this\.wide\(\)\)/);
+  assert.match(readEts('models/ShellRoutes.ets'), /resolveInChatScreenMode\(this\.wide\(\)\)/);
 
   const convSrc = readEts('components/Conversation.ets');
   assert.match(convSrc, /chat\.diagnostics\.screen/);
@@ -705,9 +705,9 @@ test('7. Review regression: Blocking #1-#4 and Polish #1-#7 invariants', async (
 
   // Blocking #3: Index.ets in-chat screen monitor, route gating, same-machine session switch guard
   const indexSrc = readEts('pages/Index.ets');
-  assert.match(indexSrc, /@Monitor\('detailModel', 'detailModel\.selected', 'detailModel\.connected', 'shownName'\)\s+inChatScreenContextChanged/);
+  assert.match(indexSrc, /@Monitor\('routes\.detailModel', 'routes\.detailModel\.selected', 'routes\.detailModel\.connected', 'routes\.shownName'\)\s+inChatScreenContextChanged/);
   assert.match(indexSrc, /this\.detailModel\.selected\.key\(\) !== this\.inChatScreenSession\.key\(\)/);
-  assert.match(indexSrc, /showInChatSplitScreen\(\): boolean[\s\S]*this\.shownName === 'session' \|\| this\.shownName === 'conversation'/);
+  assert.match(readEts('models/ShellRoutes.ets'), /showInChatSplitScreen\(\): boolean[\s\S]*this\.shownName === 'session' \|\| this\.shownName === 'conversation'/);
 
   // Blocking #4 + Polish #1, #6: KnowledgeWorkspacePage guards activeRecordings by !this.row || initialKind === 'recordings', touch target, and ownership check
   const kwSrc = readEts('components/KnowledgeWorkspacePage.ets');
@@ -720,7 +720,8 @@ test('7. Review regression: Blocking #1-#4 and Polish #1-#7 invariants', async (
   const stopBtnSlice = kwSrc.slice(Math.max(0, stopBtnIdx - 700), stopBtnIdx + 30);
   assert.match(stopBtnSlice, /\.responseRegion\(ButtonStyles\.barTouchRegion\(Tokens\.controlCompact\)\)/);
   assert.match(kwSrc, /confirmStopActiveRecording[\s\S]*owner\.owns\(generation, scope\)/);
-  assert.match(indexSrc, /confirmStopWorkspaceRecording[\s\S]*owner\.owns\(generation, scope\)/);
+  assert.match(indexSrc, /confirmStopWorkspaceRecording\(this\.getUIContext\(\), this\.model, this\.activeRecordings, rec\)/);
+  assert.match(readEts('components/ShellBannerOverlayHost.ets'), /confirmStopWorkspaceRecording[\s\S]*owner\.owns\(generation, scope\)/);
 
   // Polish #2: extractCardProvenance uses fallbackResolution for already: true responses
   const fallbackProv = fleet.extractCardProvenance({ interaction: { id: 'ix1' } }, { answered_by: 'assistant' });

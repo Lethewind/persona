@@ -105,6 +105,8 @@ func (h *Hub) sessionModes(w http.ResponseWriter, r *http.Request, m *Machine) {
 	if launcher, _ := p["launcher"].(string); strings.TrimSpace(launcher) != "" && !m.switchesLaunchers() {
 		writeCode(w, http.StatusConflict, proto.CodeNodeOutdated, i18n.T(h.requestLang(r), "hub-machine.node_no_launcher_switch"), nil)
 		return
+	} else if strings.TrimSpace(launcher) != "" && !h.forks(w, r, m, "") { // the other engine's carries it on (session_side.go)
+		return
 	}
 	sid := r.PathValue("sid")
 	p["session_id"] = sid

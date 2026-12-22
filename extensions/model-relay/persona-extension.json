@@ -1,0 +1,84 @@
+{
+  "manifest_version": 1,
+  "id": "model-relay",
+  "name": "Model Relay",
+  "version": "0.1.0",
+  "description": "Streaming reverse proxy that exposes an upstream model API (Anthropic Messages by default, optional OpenAI-compatible routes) to Persona devices behind the hub's full-role authentication, an optional device allowlist, and a hub-sealed upstream key.",
+  "publisher": "nwverse",
+  "homepage": "https://github.com/nwverse/persona-extensions/blob/main/docs/extensions/model-relay.md",
+  "icon": "assets/icon.png",
+  "tags": ["models", "relay", "proxy", "api"],
+  "engines": {
+    "extension_protocol": 1
+  },
+  "runtime": {
+    "command": {
+      "linux-amd64": "bin/model-relay-linux-amd64",
+      "linux-arm64": "bin/model-relay-linux-arm64",
+      "darwin-arm64": "bin/model-relay-darwin-arm64",
+      "darwin-amd64": "bin/model-relay-darwin-amd64"
+    },
+    "http": true
+  },
+  "activation_events": ["on_startup"],
+  "permissions": {
+    "network": ["config:upstream_base_url"]
+  },
+  "contributes": {
+    "ui": [
+      {
+        "id": "status",
+        "title": "Model Relay",
+        "placement": "extension_page"
+      }
+    ]
+  },
+  "configuration": {
+    "type": "object",
+    "properties": {
+      "upstream_base_url": {
+        "type": "string",
+        "title": "Upstream base URL",
+        "description": "Base URL of the upstream model API, for example https://api.example.com. A trailing /v1 is accepted and normalized; do not include a path such as /v1/messages.",
+        "format": "uri"
+      },
+      "auth_mode": {
+        "type": "string",
+        "title": "Upstream authentication mode",
+        "description": "How the sealed upstream key is sent: as the x-api-key header or as an Authorization: Bearer header.",
+        "enum": ["x-api-key", "bearer"],
+        "default": "x-api-key"
+      },
+      "allowed_devices": {
+        "type": "string",
+        "title": "Allowed devices",
+        "description": "Optional comma- or newline-separated Persona device IDs allowed to use the relay. Empty allows every authenticated full-role caller. Use master to also allow master-token calls while an allowlist is set.",
+        "default": ""
+      },
+      "enable_openai_routes": {
+        "type": "boolean",
+        "title": "Enable OpenAI-compatible routes",
+        "description": "Also relay POST /v1/chat/completions and POST /v1/responses.",
+        "default": false
+      },
+      "upstream_timeout_seconds": {
+        "type": "integer",
+        "title": "Upstream header timeout (seconds)",
+        "description": "Maximum time to wait for the upstream response headers. Streaming bodies are not capped by this timeout.",
+        "default": 300,
+        "minimum": 10,
+        "maximum": 600
+      }
+    },
+    "required": ["upstream_base_url"]
+  },
+  "secrets": [
+    {
+      "name": "upstream_api_key",
+      "title": "Upstream API Key",
+      "description": "The upstream API key. It is encrypted and stored by the hub, sent only to the configured upstream base URL, and never exposed to remote clients.",
+      "required": true,
+      "hint": "last4"
+    }
+  ]
+}

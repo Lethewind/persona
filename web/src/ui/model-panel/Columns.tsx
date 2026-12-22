@@ -238,7 +238,7 @@ export function LauncherColumn({
   );
 }
 
-export function LevelColumn({ row, disabled, onLevel, all, showPrice }: {
+export function LevelColumn({ row, disabled, onLevel, all, showPrice, waiting }: {
   /** The model under the pointer, else the one that runs, else the list's first; none: nothing to show. */
   row?: PanelRow;
   disabled: boolean;
@@ -247,6 +247,8 @@ export function LevelColumn({ row, disabled, onLevel, all, showPrice }: {
   all?: readonly string[];
   /** Under the levels, the model's reference price or that it is unknown (an Agents panel's; Price.tsx). */
   showPrice?: boolean;
+  /** The level that waits to run (a model picked while the Agent works, #38181): a clock beside it. */
+  waiting?: string;
 }) {
   const model = row?.model;
   const own = model?.efforts ?? [];
@@ -300,11 +302,12 @@ export function LevelColumn({ row, disabled, onLevel, all, showPrice }: {
               className={cx(ENTRY, "flex-wrap", unavailable ? "text-ink-3" : "disabled:opacity-50", off && !unavailable && "cursor-not-allowed text-ink-3 opacity-60")}
             >
               <span className="shrink-0">{effortTitle(e)}</span>
-              {((e === model.defaultEffort && !model.variants) || e === now) && (
+              {((e === model.defaultEffort && !model.variants) || e === now || (e === waiting && e !== now)) && (
                 <span className="ml-auto flex shrink-0 items-center gap-1.5">
                   {e === model.defaultEffort && !model.variants && (
                     <span title={t("ui-modelpanel.recommended")} className="truncate text-submeta text-ink-3">{t("ui-modelpanel.recommended")}</span>
                   )}
+                  {e === waiting && e !== now && <span role="img" data-panel-level-waiting aria-label={t("ui-modelpanel.waiting")} title={t("ui-modelpanel.waiting")} className="flex shrink-0 text-ink-3"><Icon name="clock" size={12} stroke={2} /></span>}
                   {e === now && <Icon name="check" size={13} stroke={2.5} className="shrink-0 text-ink" />}
                 </span>
               )}

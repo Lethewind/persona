@@ -5,6 +5,7 @@ import type { ClientModel } from './ClientModel';
 import { ResourceRow, Wire } from './Wire';
 import type { MeetingJournal, MeetingRoomIO } from './MeetingRoom';
 import { MeetingRoom, newMeetingJournal } from './MeetingRoom';
+import { widgetRecordingClock } from '../platform/WidgetRecordingClock';
 import { NativeRecording } from '../platform/NativeRecording';
 import type { NativeRecordingStop } from '../platform/NativeRecording';
 import { shouldRemoteStopCapture } from '../core/MeetingGuard';
@@ -758,6 +759,7 @@ export class KnowledgeRecording {
       this.captureState = 'recording';
       try {
         const startedMs = Date.parse(entry.startedAt);
+        widgetRecordingClock.set(entry.profileId, entry.managerId, startedMs);
         KnowledgeRecording.onRecordingLiveEvent?.(true, entry.id, entry.title, 'recording', Number.isFinite(startedMs) ? startedMs : Date.now(), invitedRole === 'participant' && invited);
       } catch (_) {}
       if (entry.roomRole) this.room.sync().catch(() => {}); return true;
@@ -830,6 +832,7 @@ export class KnowledgeRecording {
     const stopped = copyEntry(current);
     let result: NativeRecordingStop = stoppedResult || { path: '', bytes: stopped.audioBytes, duration: stopped.duration };
     if (!stoppedResult) { try { result = await this.platform.stop(); } catch (_) { } }
+    widgetRecordingClock.set('', '', 0);
     try { KnowledgeRecording.onRecordingLiveEvent?.(false, current.id, current.title, 'none', 0, false); } catch (_) {}
     stopped.audioBytes = Math.max(0, Math.min(result.bytes, 115200000));
     stopped.duration = Math.max(0, Math.min(result.duration, MAX_DURATION_SECONDS));

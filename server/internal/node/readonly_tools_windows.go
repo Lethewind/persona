@@ -3,11 +3,8 @@
 package node
 
 import (
-	"bufio"
 	"context"
-	"encoding/json"
 	"errors"
-	"io"
 	"net"
 	"path/filepath"
 	"slices"
@@ -15,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/link"
+	"github.com/nwverse/persona/server/internal/nodeclient"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -114,29 +112,37 @@ func readonlySocketRestricted(c net.Conn) (bool, error) {
 	return len(sids) > 0, nil
 }
 
-func readonlyToolName(name string) bool {
-	switch name {
-	case "report_to_supervisor", "task_spawn", "todo_decisions", "todo_decision_add":
-		return true
+func (n *Node) submitPlatformWorkerReport(ctx context.Context, c net.Conn, req sockRequest) (proto.ToolResult, bool) {
+	pid, err := ccPluginPeerPID(c)
+	if err != nil {
+		return reportRefused(), true
 	}
-	return false
+	session, pane, thread := n.readonlyAgentBinding(pid, req)
+	if session == "" {
+		return reportRefused(), true
+	}
+	return n.acceptWorkerReport(ctx, session, pane, thread, req.OpID, req.Args), true
+}
+
+func (n *Node) readonlyAgentCaller(pid int, req sockRequest) string {
+	session, _, _ := n.readonlyAgentBinding(pid, req)
+	return session
 }
 
 // Ownership comes from the kernel peer and a discovered, still-current Codex
 // process for the same pane and thread, never from the request's environment.
-func (n *Node) readonlyAgentCaller(pid int, req sockRequest) string {
+func (n *Node) readonlyAgentBinding(pid int, req sockRequest) (session, pane, thread string) {
 	if pid <= 1 || n.codices == nil {
-		return ""
+		return "", "", ""
 	}
 	type root struct {
-		pane  string
-		pid   int
-		start string
+		pane, start string
+		pid         int
 	}
 	var roots []root
 	n.codices.mu.Lock()
 	for pane, pid := range n.codices.byPanePID {
-		roots = append(roots, root{pane, pid, n.codices.byPanePIDStart[pane]})
+		roots = append(roots, root{pane, n.codices.byPanePIDStart[pane], pid})
 	}
 	n.codices.mu.Unlock()
 	for _, ancestor := range readonlyProcessLineage(pid) {
@@ -145,46 +151,20 @@ func (n *Node) readonlyAgentCaller(pid int, req sockRequest) string {
 				continue
 			}
 			id := n.paneCaller(root.pane)
-			if id == "" || n.isAssistantSession(id) {
-				return ""
+			if id == "" || n.isAssistantSession(id) ||
+				(req.CodexThreadID != "" && !n.codexSessionMatchesThread(id, req.CodexThreadID)) ||
+				(req.Pane != "" && req.Pane != root.pane) {
+				return "", "", ""
 			}
-			if req.CodexThreadID != "" && !n.codexSessionMatchesThread(id, req.CodexThreadID) {
-				return ""
+			if req.CodexThreadID != "" && n.taskCodexCaller(req.CodexThreadID) == id {
+				return id, "", req.CodexThreadID
 			}
-			if req.Pane != "" && req.Pane != root.pane {
-				return ""
-			}
-			return id
+			return id, root.pane, ""
 		}
 	}
-	return ""
+	return "", "", ""
 }
 
 func (n *Node) serveReadonlyTool(ctx context.Context, c net.Conn) {
-	defer c.Close()
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	stop := context.AfterFunc(ctx, func() { c.Close() })
-	defer stop()
-	_ = c.SetReadDeadline(time.Now().Add(10 * time.Second))
-	r := bufio.NewReader(io.LimitReader(c, (1<<20)+1))
-	line, err := r.ReadBytes('\n')
-	if err != nil || len(line) > 1<<20 {
-		return
-	}
-	_ = c.SetReadDeadline(time.Time{})
-	var req sockRequest
-	var result proto.ToolResult
-	pid, peerErr := ccPluginPeerPID(c)
-	decodeErr := json.Unmarshal(line, &req)
-	req.Pane = n.ownPane(req.Pane)
-	if decodeErr != nil || req.Kind != "cli.call" || !readonlyToolName(req.Name) {
-		result = proto.ErrorResult(proto.ToolErrorDeclined, "read-only socket accepts only Agent task coordination tools", 0)
-	} else if peerErr != nil || n.readonlyAgentCaller(pid, req) == "" {
-		result = proto.ErrorResult(proto.ToolErrorDeclined, "read-only tool requires the verified process of this Persona Agent session", 0)
-	} else {
-		go func() { _, _ = r.ReadByte(); cancel() }()
-		result = n.cliCall(ctx, c, req)
-	}
-	_ = json.NewEncoder(c).Encode(result)
+	nodeclient.ServeReadonlyToolConn(ctx, c, n.ownPane, ccPluginPeerPID, n.readonlyAgentBinding, n.acceptWorkerReport, n.cliCall)
 }

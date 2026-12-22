@@ -584,6 +584,79 @@ test('LocalRagEngine: vision scope <=32 alphanumeric, 4000-byte bound, secret re
   assert.equal(rankedVisual.some((h) => h.imagePath.includes('/cache/b/')), false);
 });
 
+test('LocalRagEngine redacts quoted multi-word/JSON secrets, keeps peak VisionKit scores, and avoids UTF-16 surrogate splits', () => {
+  // 1. Quoted multi-word secrets and JSON key-value secrets must be redacted without swallowing sibling JSON fields
+  const redacted = ragCore.redactSecretsForLocalInference(
+    'password="correct horse battery" secret=\'two words here\' {"api_key": "my secret value", "ok": true}'
+  );
+  assert.equal(redacted.redactedText.includes('correct horse battery'), false);
+  assert.equal(redacted.redactedText.includes('two words here'), false);
+  assert.equal(redacted.redactedText.includes('my secret value'), false);
+  assert.equal(redacted.redactedText.includes('"ok": true'), true);
+  assert.equal(redacted.redactionCount, 3);
+
+  // synthesizeExtractiveAnswer must scrub secrets from the returned query field too
+  const scopeA = archiveCore.buildArchiveScope('hubA', 'mgrA', 0);
+  const ans = ragCore.synthesizeExtractiveAnswer({
+    query: 'deploy password="my secret passphrase"',
+    hits: [
+      {
+        scope: scopeA,
+        kind: 'message',
+        refId: 'm-sec',
+        chatKey: archiveCore.encodeArchiveChatKey('conversation', 'm1', 'chat-1'),
+        title: 'a'.repeat(78) + '🚀' + 'tail',
+        body: 'deploy checklist ' + 'b'.repeat(302) + '🚀' + 'tail',
+        timestamp: 2000,
+        score: 80,
+        snippet: 'deploy checklist',
+        ranges: []
+      }
+    ],
+    hubId: 'hubA',
+    managerId: 'mgrA',
+    expectedEpoch: 0
+  });
+  assert.equal(ans.query.includes('my secret passphrase'), false);
+  // Title (max 80) and excerpt (max 320) must not end in a lone high surrogate before '…'
+  const loneHigh = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])/;
+  assert.equal(loneHigh.test(ans.citations[0].title), false);
+  assert.equal(loneHigh.test(ans.citations[0].excerpt), false);
+
+  // normalizeVisualQuery must not split a surrogate pair at index 100
+  const normQuery = ragCore.normalizeVisualQuery('a'.repeat(99) + '🚀tail');
+  assert.equal(loneHigh.test(normQuery), false);
+  assert.ok(normQuery.length <= 100);
+
+  // 2. Duplicate visionHits for the same imagePath must keep the highest similarity score
+  const vScope = ragCore.toAlphanumericVisionScope('hubA', 'mgrA');
+  const rankedDup = ragCore.rankVisualSearchHits({
+    query: 'diagram',
+    visionHits: [
+      { imagePath: '/cache/a/arch.jpg', scope: vScope, similarity: 0.91 },
+      { imagePath: '/cache/a/arch.jpg', scope: vScope, similarity: 0.35 }
+    ],
+    manifestEntries: [
+      {
+        imagePath: '/cache/a/arch.jpg',
+        scope: vScope,
+        hubId: 'hubA',
+        managerId: 'mgrA',
+        sessionId: 'chat-1',
+        machineId: 'm1',
+        itemId: 'item-1',
+        title: 'Arch',
+        caption: 'diagram',
+        updatedAt: 1000
+      }
+    ],
+    hubId: 'hubA',
+    managerId: 'mgrA'
+  });
+  assert.equal(rankedDup.length, 1);
+  assert.equal(rankedDup[0].similarity, 0.91);
+});
+
 test('LocalAiBridge: 2in1 localChatModel/rag vs phone/tablet extractive fallback + per-hub vision deleteImage (never clearData)', async () => {
   mockEnv.prefsStore.clear();
   globalThis.__w34bClearDataCalls = 0;

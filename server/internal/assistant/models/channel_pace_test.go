@@ -159,6 +159,9 @@ type channelPaceTestHost struct {
 	pools map[string]GatewayQuotaPool
 }
 
+// PhysicalDeviceLayer is absent from this lightweight test host.
+func (channelPaceTestHost) PhysicalDeviceLayer() DeviceLayer { return nil }
+
 func (h channelPaceTestHost) GatewayPool(_ context.Context, launcher string) (GatewayQuotaPool, bool) {
 	p, ok := h.pools[launcher]
 	return p, ok

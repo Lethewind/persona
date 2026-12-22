@@ -123,7 +123,10 @@ func (e *Engine) PutExtensionRecording(w RecordingWrite, extension string, now t
 	// was, and spends no model call of the user's.
 	r.MatchedRev, r.SummarizedRev = r.Revision, r.Revision
 	if w.Meeting != nil {
-		it, _ := st.Item(string(w.Meeting.Kind), string(w.Meeting.ID))
+		it, ok := st.Item(string(w.Meeting.Kind), string(w.Meeting.ID))
+		if !ok {
+			return RecordingWriteResult{ID: recordingwire.ID(id)}, badRecording("no %s item %q", w.Meeting.Kind, w.Meeting.ID)
+		}
 		for _, old := range []*recordingwire.MeetingRef{r.Meeting, r.ImportedMeeting} {
 			if old != nil {
 				r.Items = removeStrings(r.Items, []string{string(old.Kind) + "/" + string(old.ID)})

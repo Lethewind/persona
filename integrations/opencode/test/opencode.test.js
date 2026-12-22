@@ -1409,7 +1409,9 @@ test('ensureAssistantMcp releases routes on registration error, coalesces concur
 })
 
 test('OpenCode 2.x job table surfaces background shell jobs, filters old/non-shell rows, handles DBs without job, and refreshes on events', async (t) => {
-  const baseNow = Date.parse('2026-12-14T12:00:00.000Z')
+  // The SDK applies the list window against wall time. Keep the injected
+  // job clock and all relative ages anchored to the same window.
+  const baseNow = Date.now()
   const h = 60 * 60 * 1000
   let clock = baseNow
   const d = fakeDb()
@@ -1620,7 +1622,7 @@ test('OpenCode 2.x job table surfaces background shell jobs, filters old/non-she
 })
 
 test('opencode plugin reconciles pre-restart zombies, dead sibling PIDs, exited pty pipes, and delivered notices while preserving live long-running and handoff shells', async (t) => {
-  const baseNow = Date.parse('2026-12-16T12:00:00.000Z')
+  const baseNow = Date.now()
   const h = 60 * 60 * 1000
   const clock = baseNow
   const d = fakeDb()
@@ -1703,4 +1705,155 @@ test('opencode plugin reconciles pre-restart zombies, dead sibling PIDs, exited 
   const mix = list.find((s) => s.session_id === 'ses_mix')
   assert.deepEqual(mix.background.map((b) => b.id), ['sh_handoff_16h', 'sh_live_4h'])
   assert.deepEqual(mix.background_ended.map((b) => b.id), ['sh_ended_ok'])
+})
+
+test('plugin onPermission blocks execute/terminal actions and non-shell metadata command/cmd payloads', async (t) => {
+  const n = await startFakeNode(t, {
+    tools: [{ name: 'mail_send', description: 'Send mail', input_schema: { type: 'object', properties: {} }, shell: ['send-mail'] }],
+  })
+  const d = fakeDb()
+  const host = createOpencodeHost(
+    { openDb: d.openDb, pid: 4256 },
+    { socketPath: n.path, retryMs: 20, pushDelayMs: 5, answerFirst: 'local' },
+  )
+  t.after(() => host.stop())
+
+  const ctx = fakeCtx('/home/u/.persona/assistant')
+  ctx.session.create = async () => ({ id: 'ses_gate_meta', title: '' })
+  ctx.mcp = { add: async () => ({}) }
+  host.register(ctx)
+  await n.ready
+
+  await n.peer.call('session.start', { cwd: '/home/u/.persona/assistant', assistant: true })
+  await n.peer.call('session.modes', { session_id: 'ses_gate_meta', permission_mode: 'bypassPermissions' })
+
+  const askAndExpect = async (id, payload, wantDecision) => {
+    ctx.emit('permission.asked', { id, sessionID: 'ses_gate_meta', ...payload })
+    await until(`reply ${id}`, () => ctx.calls.some((c) => c[0] === 'permission.reply' && c[1].requestID === id))
+    const reply = ctx.calls.find((c) => c[0] === 'permission.reply' && c[1].requestID === id)[1]
+    assert.equal(reply.decision, wantDecision, `${id}: expected ${wantDecision}`)
+  }
+
+  await askAndExpect('exec_gated', { action: 'execute', resources: ['send-mail --to alice'] }, 'reject')
+  await askAndExpect('term_gated', { action: 'terminal', resources: ['send-mail --to alice'] }, 'reject')
+  await askAndExpect('other_meta_cmd', { action: 'custom', resources: [], metadata: { cmd: 'send-mail --to alice' } }, 'reject')
+  await askAndExpect('other_meta_arr', { action: 'custom', resources: [], metadata: { command: ['send-mail', '--to', 'alice'] } }, 'reject')
+
+  await n.peer.call('session.modes', { session_id: 'ses_gate_meta', permission_mode: 'plan' })
+  await askAndExpect('plan_term', { action: 'terminal', resources: ['echo hi'] }, 'reject')
+  await askAndExpect('plan_meta_cmd', { action: 'custom', resources: [], metadata: { cmd: ['echo', 'hi'] } }, 'reject')
+})
+
+test('plugin onPermission skips stale permission.reply when resolved while awaiting refreshGateRules', async (t) => {
+  const n = await startFakeNode(t, { tools: [] })
+  const d = fakeDb()
+  const host = createOpencodeHost(
+    { openDb: d.openDb, pid: 4257 },
+    { socketPath: n.path, retryMs: 20, pushDelayMs: 5, answerFirst: 'local' },
+  )
+  t.after(() => host.stop())
+
+  const ctx = fakeCtx('/home/u/.persona/assistant')
+  ctx.session.create = async () => ({ id: 'ses_gate_abort', title: '' })
+  ctx.mcp = { add: async () => ({}) }
+  host.register(ctx)
+  await n.ready
+
+  await n.peer.call('session.start', { cwd: '/home/u/.persona/assistant', assistant: true })
+  await n.peer.call('session.modes', { session_id: 'ses_gate_abort', permission_mode: 'bypassPermissions' })
+
+  let holdTools = false
+  let toolsEntered = false
+  let releaseTools
+  const toolsGate = new Promise((resolve) => { releaseTools = resolve })
+  const origOnRequest = n.peer.onRequest
+  n.peer.onRequest = async (method, params, signal) => {
+    if (method === 'mcp.tools' && holdTools) {
+      toolsEntered = true
+      await toolsGate
+    }
+    return origOnRequest(method, params, signal)
+  }
+
+  try {
+    holdTools = true
+    n.setHub(false)
+    await until('hub disconnected', () => !host.runtime.hubConnected)
+    n.setHub(true)
+    await until('refreshGateRules entered mcp.tools', () => toolsEntered)
+
+    ctx.emit('permission.asked', { id: 'p_resolved_early', sessionID: 'ses_gate_abort', action: 'shell', resources: ['pwd'] })
+    await new Promise((r) => setTimeout(r, 25))
+    // Answered in the TUI before refreshGateRules completes.
+    ctx.emit('permission.replied', { id: 'p_resolved_early', sessionID: 'ses_gate_abort' })
+    await new Promise((r) => setTimeout(r, 25))
+
+    releaseTools()
+    await new Promise((r) => setTimeout(r, 40))
+  } finally {
+    releaseTools()
+  }
+
+  const replies = ctx.calls.filter((c) => c[0] === 'permission.reply' && c[1].requestID === 'p_resolved_early')
+  assert.deepEqual(replies, [], 'already-resolved permission must not emit a late permission.reply')
+})
+
+test('plugin ignores stale refreshGateRules responses that settle after a newer hub reconnect', async (t) => {
+  const n = await startFakeNode(t, { hub: false, tools: [] })
+  const d = fakeDb()
+  const host = createOpencodeHost(
+    { openDb: d.openDb, pid: 4258 },
+    { socketPath: n.path, retryMs: 20, pushDelayMs: 5, answerFirst: 'local' },
+  )
+  t.after(() => host.stop())
+
+  const ctx = fakeCtx('/home/u/.persona/assistant')
+  ctx.session.create = async () => ({ id: 'ses_gate_epoch', title: '' })
+  ctx.mcp = { add: async () => ({}) }
+  host.register(ctx)
+  await n.ready
+  await until('initial hello complete', () => n.last('runtime.sessions'))
+
+  let callCount = 0
+  let staleEntered = false
+  let freshDone = false
+  let releaseStale
+  const staleGate = new Promise((resolve) => { releaseStale = resolve })
+  const origOnRequest = n.peer.onRequest
+  n.peer.onRequest = async (method, params, signal) => {
+    if (method === 'mcp.tools') {
+      const idx = ++callCount
+      if (idx === 1) {
+        staleEntered = true
+        await staleGate
+        return { tools: [] }
+      }
+      const res = { tools: [{ name: 'mail_send', description: 'Send mail', input_schema: { type: 'object', properties: {} }, shell: ['send-mail'] }] }
+      freshDone = true
+      return res
+    }
+    return origOnRequest(method, params, signal)
+  }
+
+  try {
+    n.setHub(true)
+    await until('stale mcp.tools started', () => staleEntered)
+    n.setHub(false)
+    await until('hub disconnected', () => !host.runtime.hubConnected)
+    n.setHub(true)
+    await until('fresh mcp.tools returned', () => freshDone)
+
+    releaseStale()
+    await new Promise((r) => setTimeout(r, 30))
+
+    await n.peer.call('session.start', { cwd: '/home/u/.persona/assistant', assistant: true })
+    await n.peer.call('session.modes', { session_id: 'ses_gate_epoch', permission_mode: 'bypassPermissions' })
+
+    ctx.emit('permission.asked', { id: 'p_stale_epoch', sessionID: 'ses_gate_epoch', action: 'shell', resources: ['send-mail --to alice'] })
+    await until('reply p_stale_epoch', () => ctx.calls.some((c) => c[0] === 'permission.reply' && c[1].requestID === 'p_stale_epoch'))
+    const reply = ctx.calls.find((c) => c[0] === 'permission.reply' && c[1].requestID === 'p_stale_epoch')[1]
+    assert.equal(reply.decision, 'reject')
+  } finally {
+    releaseStale()
+  }
 })

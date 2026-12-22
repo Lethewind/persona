@@ -6,7 +6,7 @@
     { "name": "pushkit_diag_status_token_ready", "value": "トークン準備完了（ローカル）" },
     { "name": "pushkit_diag_status_unavailable", "value": "利用不可" },
     { "name": "pushkit_diag_status_idle", "value": "待機中" },
-    { "name": "pushkit_diag_token_preview", "value": "トークン: {masked} · FP {fingerprint} · {length} 文字 · {messages} 件" },
+    { "name": "pushkit_diag_token_preview", "value": "トークン: {masked} · {length} 文字 · {messages} 件" },
     { "name": "pushkit_diag_no_token", "value": "ローカルの PushKit トークンはまだありません。「トークンを確認」をタップして端末内の状態を取得してください。" },
     { "name": "pushkit_diag_privacy_note", "value": "端末内にのみ保持され、Hub への自動送信やログ記録は行いません。" },
     { "name": "pushkit_diag_inspect_button", "value": "トークンを確認" },

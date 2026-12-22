@@ -154,10 +154,12 @@ struct MorePage: View {
         .padding(.bottom, Theme.Space.s)
     }
 
+    /// Two columns of cards in rows, each row as tall as its taller card and both cards offered that height, so the two
+    /// end together (#38461): in a `LazyVGrid` each card kept its own height at the top of its row. Not lazy: a page
+    /// has a few dozen cards at most.
     private func grid(_ list: [Card], pins: [Card]) -> some View {
-        let columns = Array(repeating: GridItem(.flexible(), spacing: Theme.Space.m, alignment: .top), count: 2)
         let pinned = Set(pins.map(\.id))
-        return LazyVGrid(columns: columns, spacing: Theme.Space.m) {
+        return ExtensionColumnsLayout(most: 2) {
             ForEach(list) { card in
                 MoreCard(card: card, pinned: pinned.contains(card.id), action: { go(card.target) },
                          pin: { if !TabPins.pin(card.id, model: model) { replacing = card } },
@@ -301,7 +303,8 @@ struct MorePage: View {
 }
 
 /// A card of More: the page's name at the top leading corner, its symbol in its color at the bottom leading one, its count
-/// at the top trailing one (`CountBadge`, needs-you while it waits on the user).
+/// at the top trailing one (`CountBadge`, needs-you while it waits on the user). As tall as its row (`MorePage.grid`);
+/// neither its symbol nor its count changes its height, so with one-line names every card is one height (#38461).
 private struct MoreCard: View {
     let card: MorePage.Card
     var pinned = false
@@ -315,7 +318,7 @@ private struct MoreCard: View {
             Haptics.tap()
             action()
         } label: {
-            VStack(alignment: .leading, spacing: Theme.Space.xl) {
+            VStack(alignment: .leading, spacing: 0) {
                 HStack(alignment: .firstTextBaseline, spacing: Theme.Space.xs) {
                     Text(card.title)
                         .font(Theme.Font.bodyStrong)
@@ -323,13 +326,21 @@ private struct MoreCard: View {
                         .lineLimit(2)
                         .multilineTextAlignment(.leading)
                     Spacer(minLength: 0)
-                    if card.count > 0 { CountBadge(count: card.count, look: card.needs ? .needs : .neutral) }
+                    if card.count > 0 {
+                        // Its capsule hangs over the name's line, so the line is as tall as without it.
+                        CountBadge(count: card.count, look: card.needs ? .needs : .neutral)
+                            .padding(.vertical, -Theme.Space.xxs)
+                    }
                 }
+                // The symbol at the foot of a card its row made taller.
+                Spacer(minLength: Theme.Space.xl)
+                // One height for every symbol, larger with the text: a round or a tall one would make its card taller.
                 ThemedIcon(card.symbol)
                     .font(Theme.Font.title)
                     .foregroundStyle(card.color)
+                    .scaledFrame(height: Theme.Size.wellS, alignment: .leading)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .padding(Theme.Space.l)
             .background(Theme.card, in: .rect(cornerRadius: Theme.Radius.panel, style: .continuous))
             .contentShape(.rect(cornerRadius: Theme.Radius.panel, style: .continuous))

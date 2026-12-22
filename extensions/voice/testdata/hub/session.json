@@ -1,0 +1,485 @@
+{
+  "tool_loop": {
+    "tool": "session.ToolLoop.Tool",
+    "count": 22,
+    "since": "2026-11-28T16:13:22Z"
+  },
+  "manager": "session.Manager",
+  "machine_id": "session.MachineID",
+  "session_id": "session.SessionID",
+  "source_kind": "session.SourceKind",
+  "source_thread_id": "session.SourceThreadID",
+  "source_instance_id": "session.SourceInstanceID",
+  "parent_thread_id": "session.ParentThreadID",
+  "parent_session_id": "session.ParentSessionID",
+  "root_session_id": "session.RootSessionID",
+  "read_only_reason": "session.ReadOnlyReason",
+  "capabilities": {
+    "read": true,
+    "send": true,
+    "interrupt": true,
+    "approve": true,
+    "terminal": true,
+    "attach": true,
+    "plugin_input": true,
+    "permission_modes": [
+      "plan"
+    ],
+    "stop_cause": "session.Capabilities.StopCause",
+    "a2a_wake_on_send": true,
+    "supervision_policy": true,
+    "fork": true,
+    "answer_questions": true,
+    "edit_in_place": true,
+    "close": true,
+    "rename": true,
+    "modes": true,
+    "model": true,
+    "queue_edit": true,
+    "queue_send_now": true,
+    "rewind": true,
+    "rewind_code": true,
+    "takeover": {
+      "running": true,
+      "can_resume": true,
+      "reason": "session.Capabilities.Takeover.Reason",
+      "app_owned": true
+    },
+    "claude_takeover": {
+      "running": true,
+      "can_resume": true,
+      "reason": "session.Capabilities.ClaudeTakeover.Reason"
+    }
+  },
+  "is_subagent": true,
+  "attached": true,
+  "can_fork": true,
+  "started_by_persona": true,
+  "assistant": true,
+  "archived": true,
+  "title_manual": true,
+  "bypass_available": true,
+  "tags": [
+    "session.Tags[0]"
+  ],
+  "title": "session.Title",
+  "cwd": "session.Cwd",
+  "workspace_cwd": "session.WorkspaceCwd",
+  "repo_root": "session.RepoRoot",
+  "worktree": "session.Worktree",
+  "branch": "session.Branch",
+  "status": "session.Status",
+  "pane_id": "session.PaneID",
+  "tab_id": "session.TabID",
+  "workspace_id": "session.WorkspaceID",
+  "agent_name": "session.AgentName",
+  "codex_route": "session.CodexRoute",
+  "codex_route_note": "session.CodexRouteNote",
+  "agent": "session.Agent",
+  "agent_label": "session.AgentLabel",
+  "agent_surface": "session.AgentSurface",
+  "launcher": "session.Launcher",
+  "model": "session.Model",
+  "requested_model": "session.RequestedModel",
+  "permission_mode": "session.PermissionMode",
+  "effort": "session.Effort",
+  "pending_effort": "session.PendingEffort",
+  "effort_change_failed": true,
+  "context_restart_recommended": true,
+  "off_launcher": true,
+  "native_turn_verified": true,
+  "auto_degraded": true,
+  "unseen_result": true,
+  "space_role": "",
+  "background_stalled_since": "1970-01-01T00:00:30Z",
+  "foreground_stalled_since": "1970-01-01T00:00:30Z",
+  "ultracode": true,
+  "ultracode_note": "session.UltracodeNote",
+  "ultracode_lost_at": "2026-11-28T16:13:23Z",
+  "pending_switch": {
+    "launcher": "session.PendingSwitch.Launcher",
+    "model": "session.PendingSwitch.Model",
+    "effort": "session.PendingSwitch.Effort",
+    "agent": "session.PendingSwitch.Agent",
+    "at": "2026-11-28T16:13:24Z"
+  },
+  "context_tokens": 21,
+  "context_window": 21,
+  "efforts": [
+    "session.Efforts[0]"
+  ],
+  "service_tier": "session.ServiceTier",
+  "service_tiers": [
+    {
+      "id": "session.ServiceTiers[0].ID",
+      "name": "session.ServiceTiers[0].Name",
+      "description": "session.ServiceTiers[0].Description"
+    }
+  ],
+  "space": "session.Space",
+  "model_pick": {
+    "launcher": "session.ModelPick.Launcher",
+    "model": "session.ModelPick.Model",
+    "effort": "session.ModelPick.Effort",
+    "runtime": "session.ModelPick.Runtime",
+    "channel": "session.ModelPick.Channel"
+  },
+  "archive_changed_at": "2026-11-28T16:13:24Z",
+  "native_archive": {
+    "archived": true,
+    "state": "session.NativeArchive.State",
+    "error": "session.NativeArchive.Error"
+  },
+  "origin": "session.Origin",
+  "origin_ref": "session.OriginRef",
+  "opened_by": "session.OpenedBy",
+  "compaction": {
+    "state": "session.Compaction.State",
+    "error": "session.Compaction.Error",
+    "started_at": "2026-11-28T16:13:28Z",
+    "finished_at": "2026-11-28T16:13:29Z"
+  },
+  "channels": [
+    "session.Channels[0]"
+  ],
+  "space_kind": "session.SpaceKind",
+  "space_id": "session.SpaceID",
+  "space_name": "session.SpaceName",
+  "space_index": 18,
+  "slot_index": 17,
+  "parent_space_id": "session.ParentSpaceID",
+  "slot_id": "session.SlotID",
+  "slot_name": "session.SlotName",
+  "pane_index": 17,
+  "state": "session.State",
+  "background_working": true,
+  "background_waiting": true,
+  "woke_by_task": true,
+  "starting": true,
+  "quiet": true,
+  "awaiting_first_message": true,
+  "queued_relayed": 21,
+  "seen_at": "2026-11-28T16:13:14Z",
+  "state_since": "2026-11-28T16:13:18Z",
+  "queued": [
+    "session.Queued[0]"
+  ],
+  "undelivered": [
+    {
+      "id": "session.Undelivered[0].ID",
+      "text": "session.Undelivered[0].Text",
+      "images": 29,
+      "at": "2026-11-28T16:13:25Z",
+      "state": "session.Undelivered[0].State",
+      "attempts": 31,
+      "next_at": "2026-11-28T16:13:29Z",
+      "error": "session.Undelivered[0].Error",
+      "delete_only": true,
+      "queued": true,
+      "computer": "session.Undelivered[0].Computer",
+      "reason": "session.Undelivered[0].Reason",
+      "since": "2026-11-28T16:13:28Z",
+      "deadline": "2026-11-28T16:13:31Z",
+      "ahead": 28,
+      "behind": 29,
+      "blocked_by": "session.Undelivered[0].BlockedBy",
+      "blocker": "session.Undelivered[0].Blocker",
+      "background_tasks": [
+        {
+          "description": "session.Undelivered[0].BackgroundTasks[0].Description",
+          "started_at": "2026-11-28T16:13:51Z"
+        }
+      ],
+      "background_tasks_count": 43
+    }
+  ],
+  "background": [
+    {
+      "id": "session.Background[0].ID",
+      "kind": "session.Background[0].Kind",
+      "description": "session.Background[0].Description",
+      "command": "session.Background[0].Command",
+      "output_file": "session.Background[0].OutputFile",
+      "started_at": "2026-11-28T16:13:31Z",
+      "expires_at": "2026-11-28T16:13:31Z",
+      "run_id": "session.Background[0].RunID",
+      "status": "session.Background[0].Status",
+      "ended_at": "2026-11-28T16:13:29Z",
+      "exit_code": 30,
+      "moved_from_foreground": true
+    }
+  ],
+  "subagents": [
+    {
+      "id": "session.Subagents[0].ID",
+      "session_id": "session.Subagents[0].SessionID",
+      "type": "session.Subagents[0].Type",
+      "description": "session.Subagents[0].Description",
+      "tool_use_id": "session.Subagents[0].ToolUseID",
+      "parent_id": "session.Subagents[0].ParentID",
+      "fork": true,
+      "running": true,
+      "background": true,
+      "started_at": "2026-11-28T16:13:30Z",
+      "updated_at": "2026-11-28T16:13:30Z",
+      "last_text": "session.Subagents[0].LastText",
+      "steps": 26,
+      "last_tool": {
+        "id": "session.Subagents[0].LastTool.ID",
+        "name": "session.Subagents[0].LastTool.Name",
+        "summary": "session.Subagents[0].LastTool.Summary"
+      },
+      "model": "session.Subagents[0].Model",
+      "tokens": 27
+    }
+  ],
+  "workflows": [
+    {
+      "task_id": "session.Workflows[0].TaskID",
+      "run_id": "session.Workflows[0].RunID",
+      "name": "session.Workflows[0].Name",
+      "summary": "session.Workflows[0].Summary",
+      "status": "session.Workflows[0].Status",
+      "running": true,
+      "phases": [
+        "session.Workflows[0].Phases[0]"
+      ],
+      "phase": "session.Workflows[0].Phase",
+      "phase_index": 31,
+      "phase_count": 31,
+      "tool_use_id": "session.Workflows[0].ToolUseID",
+      "phase_stats": [
+        {
+          "title": "session.Workflows[0].PhaseStats[0].Title",
+          "started": 42,
+          "done": 39,
+          "failed": 41,
+          "running": 42
+        }
+      ],
+      "agents_started": 34,
+      "agents_done": 31,
+      "agents_failed": 33,
+      "agents_running": 34,
+      "tokens": 27,
+      "calls": 26,
+      "started_at": "2026-11-28T16:13:30Z",
+      "ended_at": "2026-11-28T16:13:28Z",
+      "updated_at": "2026-11-28T16:13:30Z",
+      "error": "session.Workflows[0].Error",
+      "agents": [
+        {
+          "id": "session.Workflows[0].Agents[0].ID",
+          "session_id": "session.Workflows[0].Agents[0].SessionID",
+          "label": "session.Workflows[0].Agents[0].Label",
+          "phase": "session.Workflows[0].Agents[0].Phase",
+          "running": true,
+          "status": "session.Workflows[0].Agents[0].Status",
+          "started_at": "2026-11-28T16:13:40Z",
+          "ended_at": "2026-11-28T16:13:38Z",
+          "updated_at": "2026-11-28T16:13:40Z",
+          "last_text": "session.Workflows[0].Agents[0].LastText",
+          "model": "session.Workflows[0].Agents[0].Model",
+          "latest_tool": {
+            "id": "session.Workflows[0].Agents[0].LatestTool.ID",
+            "name": "session.Workflows[0].Agents[0].LatestTool.Name",
+            "summary": "session.Workflows[0].Agents[0].LatestTool.Summary"
+          },
+          "tokens": 37,
+          "calls": 36
+        }
+      ]
+    }
+  ],
+  "loop": {
+    "kind": "session.Loop.Kind",
+    "prompt": "session.Loop.Prompt",
+    "reason": "session.Loop.Reason",
+    "interval_seconds": 28,
+    "next_at": "2026-11-28T16:13:19Z",
+    "cron": "session.Loop.Cron",
+    "ticks": 18
+  },
+  "goal": {
+    "objective": "session.Goal.Objective",
+    "status": "session.Goal.Status",
+    "reason": "session.Goal.Reason",
+    "tokens_used": 23,
+    "token_budget": 24,
+    "seconds": 20,
+    "updated_at": "2026-11-28T16:13:22Z"
+  },
+  "plan": {
+    "done": 17,
+    "total": 18,
+    "current": "session.Plan.Current",
+    "at": "2026-11-28T16:13:15Z",
+    "items": [
+      {
+        "text": "session.Plan.Items[0].Text",
+        "status": "session.Plan.Items[0].Status"
+      }
+    ]
+  },
+  "ports": [
+    {
+      "port": 21,
+      "addr": "session.Ports[0].Addr",
+      "pid": 20,
+      "process": "session.Ports[0].Process",
+      "title": "session.Ports[0].Title"
+    }
+  ],
+  "updated_at": "2026-11-28T16:13:17Z",
+  "last_text": "session.LastText",
+  "asks": "session.Asks",
+  "ultracode_pending": true,
+  "asks_read": true,
+  "awaits_reply": true,
+  "turn_error_resumes": true,
+  "turn_error_after_work": true,
+  "title_source": "",
+  "suggestion_risky": true,
+  "bypass_pending": true,
+  "turn_error": "session.TurnError",
+  "turn_error_kind": "session.TurnErrorKind",
+  "turn_error_resets_at": "2026-11-28T16:13:25Z",
+  "turn_error_code": "session.TurnErrorCode",
+  "model_fallback": {
+    "subtype": "session.ModelFallback.Subtype",
+    "original_model": "session.ModelFallback.OriginalModel",
+    "fallback_model": "session.ModelFallback.FallbackModel",
+    "category": "session.ModelFallback.Category",
+    "scope": "session.ModelFallback.Scope",
+    "explanation": "session.ModelFallback.Explanation",
+    "text": "session.ModelFallback.Text",
+    "recovery_reset": "2026-11-28T16:13:35Z",
+    "recovery_exhausted": true,
+    "recovery_returning": true,
+    "recovery_tried": "session.ModelFallback.RecoveryTried",
+    "fallback_answered": true
+  },
+  "model_restore": {
+    "state": "session.ModelRestore.State",
+    "to": "session.ModelRestore.To",
+    "at": "2026-11-28T16:13:23Z"
+  },
+  "work": {
+    "phase": "session.Work.Phase",
+    "running": 20,
+    "needs_you": 21,
+    "failed": 19,
+    "done_recent": 23,
+    "on": "session.Work.On",
+    "line": "session.Work.Line",
+    "wait": "session.Work.Wait",
+    "then": "session.Work.Then",
+    "every_minutes": 18,
+    "wake_at": "2026-11-28T16:13:19Z",
+    "resets_at": "2026-11-28T16:13:21Z",
+    "attempts": 21,
+    "max": 16,
+    "agent": {
+      "machine_id": "session.Work.Agent.MachineID",
+      "session_id": "session.Work.Agent.SessionID",
+      "label": "session.Work.Agent.Label"
+    },
+    "link": {
+      "url": "session.Work.Link.URL",
+      "expires_at": "2026-11-28T16:13:27Z"
+    },
+    "artifacts": [
+      {
+        "kind": "session.Work.Artifacts[0].Kind",
+        "ref": "session.Work.Artifacts[0].Ref"
+      }
+    ],
+    "closeout": {
+      "delivery": "session.Work.Closeout.Delivery",
+      "unblock": "session.Work.Closeout.Unblock",
+      "status": "session.Work.Closeout.Status",
+      "waiting": "session.Work.Closeout.Waiting",
+      "did": [
+        "session.Work.Closeout.Did[0]"
+      ],
+      "merged": "session.Work.Closeout.Merged",
+      "deployed": "session.Work.Closeout.Deployed",
+      "verified": "session.Work.Closeout.Verified",
+      "next": "session.Work.Closeout.Next",
+      "missing": "session.Work.Closeout.Missing",
+      "checked": {
+        "merged": "session.Work.Closeout.Checked.Merged",
+        "deployed": "session.Work.Closeout.Checked.Deployed",
+        "local_deployment": true
+      }
+    },
+    "ci": {
+      "repo": "session.Work.CI.Repo",
+      "number": 22,
+      "fallback_at": "2026-11-28T16:13:26Z",
+      "polls": 21,
+      "source_errors": 28,
+      "observed": "session.Work.CI.Observed",
+      "observed_at": "2026-11-28T16:13:26Z",
+      "todo_proof": "session.Work.CI.TodoProof",
+      "message": "session.Work.CI.Message"
+    },
+    "retired_at": "2026-11-28T16:13:22Z",
+    "retired_turn_at": "2026-11-28T16:13:26Z",
+    "closeout_ask": "session.Work.CloseoutAsk",
+    "questions": [
+      {
+        "question": "session.Work.Questions[0].Question",
+        "header": "session.Work.Questions[0].Header",
+        "multi_select": true,
+        "options": [
+          {
+            "label": "session.Work.Questions[0].Options[0].Label",
+            "description": "session.Work.Questions[0].Options[0].Description",
+            "action": "session.Work.Questions[0].Options[0].Action",
+            "preview": "session.Work.Questions[0].Options[0].Preview"
+          }
+        ],
+        "body": "session.Work.Questions[0].Body",
+        "body_format": "session.Work.Questions[0].BodyFormat",
+        "recommend": "session.Work.Questions[0].Recommend"
+      }
+    ],
+    "interaction_id": "session.Work.InteractionID",
+    "deferred": true,
+    "just_finished": true,
+    "turn_at": "2026-11-28T16:13:19Z",
+    "at": "2026-11-28T16:13:15Z",
+    "by": "session.Work.By"
+  },
+  "activity": "session.Activity",
+  "activity_at": "2026-11-28T16:13:18Z",
+  "rev": 11,
+  "pending_interactions": 27,
+  "suggestion": "session.Suggestion",
+  "start_error": "session.StartError",
+  "start_error_code": "session.StartErrorCode",
+  "start_error_args": {
+    "session.StartErrorArgs.key": "session.StartErrorArgs.value"
+  },
+  "todo": {
+    "id": "session.Todo.ID",
+    "title": "session.Todo.Title",
+    "cancelled": true,
+    "supervised": true
+  },
+  "spawn_from": "session.SpawnFrom",
+  "attention_reason": "session.AttentionReason",
+  "failure_reason": "session.FailureReason",
+  "external_url": "session.ExternalURL",
+  "chat": "session.Chat",
+  "topic": "session.Topic",
+  "dispatched": [
+    "session.Dispatched[0]"
+  ],
+  "also_open_in": [
+    "session.AlsoOpenIn[0]"
+  ],
+  "host": "session.Host",
+  "started_by_jarvis": true
+}

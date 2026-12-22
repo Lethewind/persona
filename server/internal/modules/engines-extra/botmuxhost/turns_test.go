@@ -610,3 +610,210 @@ func TestBotmuxSessionTurnsBackoffAndRecency(t *testing.T) {
 		}
 	})
 }
+
+func TestBotmuxStaleDashboardDoesNotPoisonLiveCapsOrBackoff(t *testing.T) {
+	ctx := context.Background()
+
+	switchToLive := func(h *Host, live *fakeBotmuxTurnsServer, liveTurn transcript.BotmuxTurn) {
+		h.mu.Lock()
+		h.base, h.token = live.srv.URL, live.token
+		h.caps = caps{
+			known:      true,
+			turnsAPI:   true,
+			ownerActor: true,
+			base:       live.srv.URL,
+			token:      live.token,
+			at:         time.Now(),
+		}
+		h.turnsCache = map[string]*sessionTurnsCache{
+			bmxSIDa: {
+				base:      live.srv.URL,
+				token:     live.token,
+				fetchedAt: time.Now(),
+				usedAt:    time.Now(),
+				turns:     []transcript.BotmuxTurn{liveTurn},
+				byID:      map[string]int{liveTurn.TurnID: 0},
+			},
+		}
+		h.mu.Unlock()
+	}
+
+	t.Run("probeCaps_does_not_clobber_live_caps", func(t *testing.T) {
+		for _, status := range []int{http.StatusOK, http.StatusNotFound} {
+			t.Run(fmt.Sprintf("status=%d", status), func(t *testing.T) {
+				oldSrv := newFakeBotmuxTurnsServer(t)
+				oldSrv.turnsStatus = status
+				liveSrv := newFakeBotmuxTurnsServer(t)
+				liveSrv.token = "tok-live"
+				liveTurn := transcript.BotmuxTurn{TurnID: "live-1", Seq: 1}
+				h := oldSrv.makeHost("")
+				oldSrv.onTurnsGet = func() { switchToLive(h, liveSrv, liveTurn) }
+
+				_ = h.probeCaps(ctx, bmxSIDa)
+
+				h.mu.Lock()
+				gotCaps := h.caps
+				h.mu.Unlock()
+				if gotCaps.base != liveSrv.srv.URL || gotCaps.token != liveSrv.token || !gotCaps.turnsAPI || !gotCaps.ownerActor {
+					t.Fatalf("stale probeCaps(%d) clobbered live caps: %+v", status, gotCaps)
+				}
+				if got := h.CachedSessionTurns(bmxSIDa); len(got) != 1 || got[0].TurnID != liveTurn.TurnID {
+					t.Fatalf("stale probeCaps(%d) broke CachedSessionTurns for live dashboard: %+v", status, got)
+				}
+			})
+		}
+	})
+
+	t.Run("sessionTurns_stale_responses_do_not_clobber_caps_or_backoff", func(t *testing.T) {
+		cases := []struct {
+			name    string
+			status  int
+			errCode string
+			schema  string
+		}{
+			{name: "404_unsupported", status: http.StatusNotFound},
+			{name: "404_unknown_session", status: http.StatusNotFound, errCode: "unknown_session"},
+			{name: "503_error", status: http.StatusServiceUnavailable},
+			{name: "bad_schema", status: http.StatusOK, schema: "unsupported"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				oldSrv := newFakeBotmuxTurnsServer(t)
+				oldSrv.turnsStatus = tc.status
+				oldSrv.turnsErrCode = tc.errCode
+				if tc.schema != "" {
+					oldSrv.schema = tc.schema
+				}
+				liveSrv := newFakeBotmuxTurnsServer(t)
+				liveSrv.token = "tok-live"
+				liveTurn := transcript.BotmuxTurn{TurnID: "live-1", Seq: 1}
+				h := oldSrv.makeHost("")
+				oldSrv.onTurnsGet = func() { switchToLive(h, liveSrv, liveTurn) }
+
+				got, noticeChanged := h.SessionTurns(ctx, bmxSIDa)
+				if noticeChanged {
+					t.Fatalf("stale %s unexpectedly reported noticeChanged", tc.name)
+				}
+				if len(got) != 1 || got[0].TurnID != liveTurn.TurnID {
+					t.Fatalf("stale %s lost live cached turns: %+v", tc.name, got)
+				}
+				h.mu.Lock()
+				gotCaps := h.caps
+				globalBackoff := h.turnsBackoffUntil
+				sessBackoff := h.unknownBackoff[bmxSIDa]
+				h.mu.Unlock()
+				if gotCaps.base != liveSrv.srv.URL || gotCaps.token != liveSrv.token || !gotCaps.turnsAPI || !gotCaps.ownerActor {
+					t.Fatalf("stale %s clobbered live caps: %+v", tc.name, gotCaps)
+				}
+				if !globalBackoff.IsZero() {
+					t.Fatalf("stale %s poisoned global turnsBackoffUntil=%v", tc.name, globalBackoff)
+				}
+				if !sessBackoff.IsZero() {
+					t.Fatalf("stale %s poisoned unknownBackoff[%s]=%v", tc.name, bmxSIDa, sessBackoff)
+				}
+			})
+		}
+	})
+
+	t.Run("sessionTurns_stale_transport_error_does_not_backoff_live_dashboard", func(t *testing.T) {
+		liveSrv := newFakeBotmuxTurnsServer(t)
+		liveSrv.token = "tok-live"
+		liveTurn := transcript.BotmuxTurn{TurnID: "live-1", Seq: 1}
+
+		var h *Host
+		oldSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switchToLive(h, liveSrv, liveTurn)
+			hj, ok := w.(http.Hijacker)
+			if !ok {
+				t.Error("expected http.Hijacker")
+				return
+			}
+			conn, _, err := hj.Hijack()
+			if err != nil {
+				t.Errorf("hijack: %v", err)
+				return
+			}
+			_ = conn.Close()
+		}))
+		defer oldSrv.Close()
+
+		h = newHost("", nil)
+		h.SetOwner(bmxOwner)
+		h.base, h.token = oldSrv.URL, "tok-old"
+
+		got, _ := h.SessionTurns(ctx, bmxSIDa)
+		if len(got) != 1 || got[0].TurnID != liveTurn.TurnID {
+			t.Fatalf("stale transport error lost live cached turns: %+v", got)
+		}
+		h.mu.Lock()
+		globalBackoff := h.turnsBackoffUntil
+		h.mu.Unlock()
+		if !globalBackoff.IsZero() {
+			t.Fatalf("stale transport error poisoned global turnsBackoffUntil=%v", globalBackoff)
+		}
+	})
+
+	t.Run("sessionTurns_stale_dashboard_lookup_failure_does_not_backoff_live_dashboard", func(t *testing.T) {
+		liveSrv := newFakeBotmuxTurnsServer(t)
+		liveSrv.token = "tok-live"
+		liveTurn := transcript.BotmuxTurn{TurnID: "live-1", Seq: 1}
+
+		h := newHost("", nil)
+		h.SetOwner(bmxOwner)
+		h.run = func(_ context.Context, _ ...string) ([]byte, error) {
+			switchToLive(h, liveSrv, liveTurn)
+			return nil, errors.New("stale dashboard lookup failed")
+		}
+
+		got, _ := h.SessionTurns(ctx, bmxSIDa)
+		if len(got) != 1 || got[0].TurnID != liveTurn.TurnID {
+			t.Fatalf("stale dashboard lookup failure lost live cached turns: %+v", got)
+		}
+		h.mu.Lock()
+		globalBackoff := h.turnsBackoffUntil
+		h.mu.Unlock()
+		if !globalBackoff.IsZero() {
+			t.Fatalf("stale dashboard lookup failure poisoned global turnsBackoffUntil=%v", globalBackoff)
+		}
+	})
+
+	t.Run("sessionTurns_stale_auth_refresh_lookup_failure_does_not_backoff_live_dashboard", func(t *testing.T) {
+		oldSrv := newFakeBotmuxTurnsServer(t)
+		oldSrv.turnsStatus = http.StatusUnauthorized
+		liveSrv := newFakeBotmuxTurnsServer(t)
+		liveSrv.token = "tok-live"
+		liveTurn := transcript.BotmuxTurn{TurnID: "live-1", Seq: 1}
+
+		h := oldSrv.makeHost("")
+		h.base, h.token = oldSrv.srv.URL, oldSrv.token
+		h.run = func(_ context.Context, _ ...string) ([]byte, error) {
+			switchToLive(h, liveSrv, liveTurn)
+			return nil, errors.New("stale dashboard refresh failed")
+		}
+
+		got, _ := h.SessionTurns(ctx, bmxSIDa)
+		if len(got) != 1 || got[0].TurnID != liveTurn.TurnID {
+			t.Fatalf("stale auth refresh lookup failure lost live cached turns: %+v", got)
+		}
+		h.mu.Lock()
+		globalBackoff := h.turnsBackoffUntil
+		h.mu.Unlock()
+		if !globalBackoff.IsZero() {
+			t.Fatalf("stale auth refresh lookup failure poisoned global turnsBackoffUntil=%v", globalBackoff)
+		}
+	})
+
+	t.Run("sessionTurns_cold_dashboard_lookup_failure_still_backs_off", func(t *testing.T) {
+		h := newHost("", nil)
+		h.run = func(_ context.Context, _ ...string) ([]byte, error) {
+			return nil, errors.New("botmux not running")
+		}
+		_, _ = h.SessionTurns(ctx, bmxSIDa)
+		h.mu.Lock()
+		globalBackoff := h.turnsBackoffUntil
+		h.mu.Unlock()
+		if globalBackoff.IsZero() {
+			t.Fatal("cold dashboard lookup failure with unchanged empty state did not set turnsBackoffUntil")
+		}
+	})
+}

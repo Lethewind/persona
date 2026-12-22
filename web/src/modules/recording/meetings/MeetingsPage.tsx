@@ -34,6 +34,7 @@ import { LiveAsk, useJustMeOn } from "./LiveAsk";
 import { LarkJoinCard, LarkPicker, larkPickReady, useLark, useLarkJoinOn } from "./LarkJoin";
 import { joinLark, leaveLark, meetingDigits } from "./lark-join";
 import { MeetingReminder } from "./MeetingReminder";
+import { MeetingsExtensionSections } from "./MeetingsExtensionSections";
 import { OnlineMeetings, useOnlineMeetingsShown } from "./OnlineMeetings";
 import { PhotoButton, PhotoStrip, usePhotosOn } from "./LivePhotos";
 
@@ -90,6 +91,7 @@ export function MeetingsPage() {
         <div className="mx-auto flex w-full max-w-xl flex-col gap-4 px-4 py-5">
           <FinishingNotices />
           <ElsewhereRows list={others} />
+          <MeetingsExtensionSections />
           {live ? <LiveMeeting rec={rec} /> : rec && rec.phase !== "failed" ? <EndedMeeting rec={rec} /> : <QuickStart failed={rec?.phase === "failed" ? rec.error : null} others={others} />}
           {placed.shown && <OnlineMeetings data-ui-placement={ONLINE_MEETINGS} />}
           <MeetingList />

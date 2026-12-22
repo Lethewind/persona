@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // TaskBriefRow is a task's brief (#3822): Brief is what was asked when the work was handed out, written once and never
@@ -157,6 +159,19 @@ func (d *DB) CreateTaskBrief(ctx context.Context, r TaskBriefRow) (bool, error) 
 // PutTaskBriefState writes what happened to brief id since it was made (its log, overdue mark and result), never the
 // brief itself; false when there is no such brief.
 func (d *DB) PutTaskBriefState(ctx context.Context, id string, state json.RawMessage, at time.Time) (bool, error) {
+	if w, ok := ctx.Value(dispatchWriter{}).(dispatchWriter); ok {
+		var updated bool
+		err := d.Transaction(ctx, func(tx pgx.Tx) error {
+			if err := checkDispatchWriter(ctx, tx, w.todo, w.machine, w.session); err != nil {
+				return err
+			}
+			tag, err := tx.Exec(ctx, `UPDATE task_briefs SET state=$2,updated_at=$3 WHERE id=$1 AND EXISTS (
+ SELECT 1 FROM task_brief_todos WHERE todo_id=$4 AND brief_id=$1)`, id, []byte(state), at, w.todo)
+			updated = tag.RowsAffected() == 1
+			return err
+		})
+		return updated, err
+	}
 	tag, err := d.pool.Exec(ctx, `UPDATE task_briefs SET state = $2, updated_at = $3 WHERE id = $1`, id, []byte(state), at)
 	if err != nil {
 		return false, err

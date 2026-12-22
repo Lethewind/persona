@@ -179,11 +179,42 @@ func CancelCapturedConfirmations(pending []proto.Interaction, machineID, sid str
 	}
 }
 
-// CancelPendingConfirmations rejects pending confirmable interactions for a stopped session, reporting whether any resolved.
+// InterruptConfirmed requires evidence from the original terminal when an
+// interrupt was not acknowledged. Idle history cannot speak for a live pane.
+func InterruptConfirmed(target, current proto.Session) bool {
+	if target.Agent == "codex" {
+		if current.Agent != target.Agent || current.Rev < target.Rev || current.SourceKind == "codex_history" || current.PaneID != target.PaneID {
+			return false
+		}
+		if target.PaneID == "" {
+			if current.SourceKind != target.SourceKind || current.SourceInstanceID != target.SourceInstanceID {
+				return false
+			}
+		} else {
+			if current.SourceKind != "" && (current.Capabilities == nil || !current.Capabilities.Terminal) {
+				return false
+			}
+			// A terminal waiting on a prompt can briefly read idle or offline
+			// while the same turn and screen are still present.
+			if (target.Status == proto.StatusBlocked || target.Status == proto.StatusUnknown) && current.Status != proto.StatusInterrupted && current.Rev <= target.Rev {
+				return false
+			}
+		}
+	}
+	switch current.Status {
+	case proto.StatusIdle, proto.StatusDone, proto.StatusOffline, proto.StatusInterrupted:
+		return true
+	}
+	return false
+}
+
+// CancelPendingConfirmations rejects requests before interrupting a turn. Dismissing
+// a screen only hands it back to the computer. It sends no key and cannot settle
+// the interrupt. Leave that card until the terminal actually moves on.
 func CancelPendingConfirmations(pending []proto.Interaction, sameMachine func(string) bool, sid string, resolve func(string, proto.Resolution) error, onErr func(string, error)) bool {
 	rejected := false
 	for _, ix := range pending {
-		if !sameMachine(ix.MachineID) || ix.SessionID != sid {
+		if !sameMachine(ix.MachineID) || ix.SessionID != sid || ix.Kind == proto.IxScreen {
 			continue
 		}
 		r, ok := CancelResolution(ix.Kind)

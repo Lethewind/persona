@@ -129,6 +129,7 @@ func TestPlainStartRefusalLocalization(t *testing.T) {
 	for _, code := range []string{
 		"readonly_unsupported", "directory_untypable", "directory_missing", "directory_unavailable", "omp_options", proto.CodeAgyCompanionOffline,
 		proto.CodeAgyPoolFull, proto.CodeAgyUpgrading, proto.CodeAgyColdStartTimeout, proto.CodeAgyIncompatible,
+		proto.CodeOrchestratorOverrideUnsupported,
 		proto.CodeWorkspaceStartInFlight, proto.CodeWorkspaceSessionActive,
 	} {
 		for _, lang := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {
@@ -140,6 +141,19 @@ func TestPlainStartRefusalLocalization(t *testing.T) {
 			if body["error"] != want {
 				t.Fatalf("%s %s HTTP refusal = %v, want %q", lang, code, body, want)
 			}
+		}
+	}
+}
+
+func TestCallExplainsOrchestratorOverrideRefusal(t *testing.T) {
+	const code = proto.CodeOrchestratorOverrideUnsupported
+	for _, lang := range []i18n.Lang{"", i18n.En, i18n.ZhHans, i18n.Ja} {
+		refusal := &rpc.Error{Code: code, Message: "ACP diagnostic", Data: json.RawMessage(`{"delivered":"none","retryable":false}`)}
+		rec := httptest.NewRecorder()
+		body := call(t, WithMachine(langWriter{rec, lang}, "Studio"), rec, OnMachine(refusal, "Studio"))
+		if rec.Code != http.StatusConflict || body["code"] != code || body["error"] != i18n.T(lang, "rpc-errors."+code) ||
+			body["delivered"] != "none" || body["retryable"] != false || body["detail"] != refusal.Message {
+			t.Errorf("%s: %d %v", lang, rec.Code, body)
 		}
 	}
 }
@@ -489,6 +503,8 @@ func TestRPCFailureLocalePreservesOutcomeAndDiagnostics(t *testing.T) {
 		{"not loaded", &rpc.Error{Code: proto.CodeNotLoaded, Message: "the runtime's own words"}, "rpc-errors.not_loaded"},
 		// an Antigravity send refused because agy could not reach Google to load the Persona tools (#31745)
 		{"agy google unreachable", &rpc.Error{Code: proto.CodeAgyMCPUnavailable, Message: "the runtime's own words", Data: json.RawMessage(`{"delivered":"none","retryable":true,"reason":"google_unreachable"}`)}, "rpc-errors.agy_google_unreachable"},
+		// a model or thinking effort change refused while Antigravity replies (#37054)
+		{"agy turn running", &rpc.Error{Code: "busy", Message: "Antigravity session is busy", Data: json.RawMessage(`{"delivered":"none","retryable":true,"reason":"agy_turn_running"}`)}, "assistant-conversation_segments.agy_turn_running"},
 		{"agy mcp unavailable", &rpc.Error{Code: proto.CodeAgyMCPUnavailable, Message: "Antigravity could not load Persona tools. Try again.", Data: json.RawMessage(`{"delivered":"none","retryable":true,"reason":"receipt_unavailable"}`)}, "rpc-errors.agy_mcp_unavailable"},
 		// an owner's message to an Agent with older ones held for it (devices held.go, #10661)
 		{"held ahead", &rpc.Error{Code: "held_ahead", Message: "the manager's own words", Data: json.RawMessage(`{"delivered":"none"}`)}, "rpc-errors.held_ahead"},
@@ -1153,5 +1169,16 @@ func TestAgyEligibilityRefusalLocalization(t *testing.T) {
 		if body["error"] != i18n.T(lang, "rpc-errors.agy_eligibility") || body["delivered"] != "none" || body["retryable"] != false {
 			t.Errorf("%s: %d %v", lang, rec.Code, body)
 		}
+	}
+}
+
+func TestTerminalUnsupportedCall(t *testing.T) {
+	w := langWriter{httptest.NewRecorder(), "en"}
+	Call(w, &rpc.Error{Code: "unsupported", Message: "unsupported: messages only",
+		Data: json.RawMessage(`{"reason":"terminal_unsupported","retryable":false}`)})
+	var body map[string]any
+	if json.Unmarshal(w.Body.Bytes(), &body) != nil || w.Code != http.StatusConflict || body["code"] != "unsupported" ||
+		body["retryable"] != false || body["detail"] != "unsupported: messages only" || !strings.Contains(fmt.Sprint(body["error"]), "terminal") {
+		t.Fatalf("terminal refusal: %d %s", w.Code, w.Body)
 	}
 }

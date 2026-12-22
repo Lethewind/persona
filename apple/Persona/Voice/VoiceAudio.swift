@@ -108,6 +108,9 @@ nonisolated enum VoiceCapture: Equatable, Sendable {
     /// Where the avatar's timeline is being heard now: nil while none of its voice plays (between replies, before the
     /// first, an audio without a player of its own).
     var playhead: VoiceMediaStamp? { get }
+    /// Seconds of what `play` was given not heard yet: held, queued, or on its way to the speaker (`playout` reports,
+    /// #33179); nil where nothing is measured, and then nothing is reported.
+    var pending: TimeInterval? { get }
     /// A short sound of the app's own (PCM16 at the output rate) through the same player, so echo cancellation takes it
     /// out of the microphone too; it does not count as the voice speaking.
     func cue(_ pcm: Data)
@@ -137,6 +140,7 @@ extension VoiceAudio {
     /// The avatar's voice plays as any voice where there is no clock to keep (the Mac's, a meeting's, the tests').
     func play(_ pcm: Data, at stamp: VoiceMediaStamp, after pause: TimeInterval) { play(pcm) }
     var playhead: VoiceMediaStamp? { nil }
+    var pending: TimeInterval? { nil }
     /// No jitter buffer by default (the Mac's, the samples, `-openVoice silent`).
     func reply(_ open: Bool) {}
     var lead: VoiceLead { VoiceLead() }

@@ -29,6 +29,7 @@ func (s *Service) briefTaskInfo(ctx context.Context, t schedule.Task) modapi.Bri
 		ID:            t.ID,
 		Label:         label,
 		FallbackLabel: fallbackLabel,
+		HasDelivery:   t.Delivery != nil,
 		Contributions: t.RoutineContributions,
 		Facts:         t.Facts,
 		Report:        t.Report,

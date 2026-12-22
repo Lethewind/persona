@@ -60,7 +60,7 @@ nonisolated struct TaskSupervision: Codable, Hashable, Sendable {
         }
     }
 
-    /// Server-projected review actions for one criterion (`POST /api/v1/todos/{id}/criteria/review`).
+    /// Read-only acceptance evidence for one criterion; the retired criterion-review route is no longer written.
     nonisolated struct CriterionReview: Codable, Hashable, Sendable {
         var revision: String
         var actions: [String]

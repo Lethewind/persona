@@ -142,3 +142,30 @@ func TestGroupCapAndMatcher(t *testing.T) {
 		t.Fatal("matcher with empty canonicalized machine set allowed a machine")
 	}
 }
+
+// A pool group counts its own work and work no pool started, never work another pool started; a global launcher
+// group counts every owner.
+func TestGroupCapOwnedByLeavesOutOtherPools(t *testing.T) {
+	base := PoolGroupCap("pool:deploy", []string{"claude"}, []string{"m1"}, true, 1)
+	if base.Pool() != "" || !base.Matcher(nil).AllowsOwner("general") {
+		t.Fatal("a group with no pool must count every owner")
+	}
+	g := base.OwnedBy(" deploy ")
+	if g.Pool() != "deploy" || g.Name() != "pool:deploy" || g.Cap() != 1 || !g.MachineScoped() || !slices.Equal(g.Machines(), []string{"m1"}) {
+		t.Fatalf("OwnedBy changed the group: pool=%q name=%q cap=%d scoped=%v machines=%v", g.Pool(), g.Name(), g.Cap(), g.MachineScoped(), g.Machines())
+	}
+	m := g.Matcher(nil)
+	if !m.AllowsOwner("deploy") || !m.AllowsOwner("") || !m.AllowsOwner(" ") {
+		t.Fatal("a pool group must count its own work and work no pool started")
+	}
+	if m.AllowsOwner("general") {
+		t.Fatal("a pool group counted work another pool started")
+	}
+	if !m.AllowsMachine("m1") || m.AllowsMachine("m2") || !m.AllowsLauncher("claude") {
+		t.Fatal("OwnedBy must keep the machine scope and launchers")
+	}
+	global := GroupCapOf(assistantwire.LauncherGroup{Name: "global", Launchers: []string{"claude"}, Cap: 2})
+	if !global.Matcher(nil).AllowsOwner("general") || !global.Matcher(nil).AllowsOwner("deploy") {
+		t.Fatal("a global launcher group must count every pool's work")
+	}
+}

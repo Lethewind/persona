@@ -19,18 +19,24 @@ own Chromium.
 """
 import os
 from pathlib import Path
+import re
 import sys
 
 from playwright.sync_api import expect
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from web_e2e_common import TODO_SIZES as SIZES, call, ok, run_todo_suite, until  # noqa: E402
+from web_e2e_common import TODO_SIZES as SIZES, call, ok, run_todo_suite, todo_item_path, todo_rows, until  # noqa: E402
 
 HOUR = 48  # px an hour on the axis (views/TodoCalendar.tsx)
 
+# Matches the seeded weather item on either the strict Core domain or the legacy merged one. The web client is
+# capability-gated (#34745): a contract-advertising hub cuts to /tasks/{id}; the default mock and N-1 hubs keep
+# /todos/{id} (the strict pre-handler fallback). Both must be intercepted for the failed-save assertion.
+WEATHER_ITEM_RE = re.compile(r".*/api/v1/(?:tasks|todos)/todo_weather$")
+
 
 def todos(hub, token):
-    return call(hub, token, "GET", "/api/v1/todos")["todos"]
+    return todo_rows(hub, token)
 
 
 def local_time(page, iso):
@@ -103,15 +109,22 @@ def drag_checks(page, hub, token, size, theme, shot, tag):
         ok(f"{tag}: a swipe that starts on a to-do still scrolls")
         page.evaluate(f"document.querySelector('[data-testid=\"todo-calendar-axis\"] .overflow-y-auto').scrollTop = {12 * HOUR}")
 
-    # a failed save says so and puts it back
-    page.route("**/api/v1/todos/todo_weather", lambda route: route.fulfill(status=500, content_type="application/json", body='{"error": "the hub could not save it"}')
-               if route.request.method == "PATCH" else route.fallback())
+    # a failed save says so and puts it back. Intercept both domain prefixes: the cut client PATCHes /tasks/{id} on a
+    # contract hub and falls back to /todos/{id} only on a provable route absence (the mock answers both here).
+    def fail_weather_patch(route):
+        if route.request.method == "PATCH" and WEATHER_ITEM_RE.match(route.request.url):
+            route.fulfill(status=500, content_type="application/json", body='{"error": "the hub could not save it"}')
+        else:
+            route.fallback()
+    page.route("**/api/v1/tasks/todo_weather", fail_weather_patch)
+    page.route("**/api/v1/todos/todo_weather", fail_weather_patch)
     box, col = weather.bounding_box(), column.bounding_box()
     drag(page, cdp, size, (box["x"] + box["width"] / 2, box["y"] + 10), (box["x"] + box["width"] / 2, col["y"] + 17 * HOUR + 10))
     expect(page.get_by_text("没能改期")).to_be_visible()
     shot("drag-failed")
     expect(weather).to_be_visible()
     assert abs(weather.bounding_box()["y"] - (col["y"] + 14.25 * HOUR + 1)) < 3, "back where it was"
+    page.unroute("**/api/v1/tasks/todo_weather")
     page.unroute("**/api/v1/todos/todo_weather")
     ok(f"{tag}: a failed save says so and the to-do goes back")
 
@@ -153,7 +166,7 @@ def drag_checks(page, hub, token, size, theme, shot, tag):
     expect(cell.locator('[data-testid="todo-calendar-entry"][data-todo-id="todo_weather"]')).to_be_visible()
     ok(f"{tag}: in the month it moves to the day it is dropped on")
 
-    call(hub, token, "PATCH", "/api/v1/todos/todo_weather", {"due_at": original})
+    call(hub, token, "PATCH", todo_item_path(hub, token, "todo_weather"), {"due_at": original})
     page.get_by_role("radio", name="日", exact=True).click()
     expect(page.locator('[data-testid="todo-calendar"]')).to_have_attribute("data-mode", "day")
     cdp.detach()
@@ -227,7 +240,7 @@ def run(browser, base, hub, token, size, theme, shots):
     until(lambda: any(t["title"] == title and t.get("due_at") for t in todos(hub, token)), "the new to-do due at 13:00 on the hub")
     new = next(t for t in todos(hub, token) if t["title"] == title)
     expect(page.locator(f'[data-testid="todo-calendar-entry"][data-todo-id="{new["id"]}"]')).to_be_visible()
-    call(hub, token, "DELETE", f"/api/v1/todos/{new['id']}")
+    call(hub, token, "DELETE", todo_item_path(hub, token, new["id"]))
     ok(f"{tag}: a click on the axis makes a to-do due there")
 
     drag_checks(page, hub, token, size, theme, shot, tag)

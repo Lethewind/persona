@@ -1,3 +1,4 @@
+import { widgetRouteParams } from '../../core/CardRoutes';
 import { Tokens } from '../../design/Tokens';
 
 const cardStorage: LocalStorage = LocalStorage.getShared();
@@ -5,18 +6,15 @@ const cardStorage: LocalStorage = LocalStorage.getShared();
 @Entry(cardStorage)
 @Component
 struct QuickRecordWidget {
+  @LocalStorageProp('profileId') profileId: string = '';
+  @LocalStorageProp('managerId') managerId: string = '';
   @LocalStorageProp('needsYouCount') needsYouCount: number = 0;
 
   private launchAction(dest: string, autoStart: boolean = false): void {
-    const params: Record<string, Object> = {};
-    params['personaWidgetDest'] = dest;
-    if (autoStart) {
-      params['autoStart'] = '1';
-    }
     postCardAction(this, {
       action: 'router',
       abilityName: 'EntryAbility',
-      params: params
+      params: widgetRouteParams('QuickRecordWidget', dest, this.profileId, this.managerId, '', '', '', autoStart)
     });
   }
 

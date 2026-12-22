@@ -1,6 +1,6 @@
 import { InsightIntentEntry, InsightIntentEntryExecutor, insightIntent } from '@kit.AbilityKit';
-import { XiaoYiRuntimeContext } from '../XiaoYiRuntimeContext';
-import { PersonaActionResultEntity, errorIntentResult, okIntentResult } from './PersonaIntentEntities';
+import { HeadlessHubService } from '../HeadlessHubService';
+import { PersonaActionResultEntity, okIntentResult, runPersonaIntent } from './PersonaIntentEntities';
 
 @InsightIntentEntry({
   intentName: 'CheckSwarmStatus',
@@ -20,6 +20,7 @@ import { PersonaActionResultEntity, errorIntentResult, okIntentResult } from './
     type: 'object',
     properties: {
       entityId: { type: 'string' },
+      choices: { type: 'array', items: { type: 'string' } },
       summary: { type: 'string' },
       status: { type: 'string' },
       deepLinkUri: { type: 'string' }
@@ -28,20 +29,15 @@ import { PersonaActionResultEntity, errorIntentResult, okIntentResult } from './
 })
 export default class CheckSwarmStatusIntent extends InsightIntentEntryExecutor<PersonaActionResultEntity> {
   async onExecute(): Promise<insightIntent.IntentResult<PersonaActionResultEntity>> {
-    const hub = XiaoYiRuntimeContext.openHub();
-    try {
-      const result = await hub.checkSwarmStatus();
+    return runPersonaIntent('CheckSwarmStatus', 'persona://open?dest=agents', async (hub: HeadlessHubService, locked: boolean) => {
+      const result = await hub.checkSwarmStatus(locked);
+      if (!result.profileId) return okIntentResult('redacted', result.summary.headline, 'redacted');
       return okIntentResult(
         result.summary.activeCount > 0 ? 'swarm:active' : 'swarm:idle',
         result.summary.spokenText,
         result.summary.redacted ? 'redacted' : 'ok',
         result.deepLinkUri
       );
-    } catch (error) {
-      const errUri = await hub.scopedErrorDeepLink('agents');
-      return errorIntentResult('swarm:error', error as Error, errUri);
-    } finally {
-      await hub.close();
-    }
+    });
   }
 }

@@ -65,6 +65,9 @@ func (s *Service) recordInboxAgentStops(ctx context.Context, sess proto.Session)
 	if !settled {
 		return false
 	}
+	if key := inboxreconcile.SessionUpstreamFailureReasonKey(sess); failed && key != "" {
+		detail = i18n.T(s.lang(ctx), key)
+	}
 	agentCfg := s.inboxConfig(ctx).Agent
 	b := &s.inbox
 	now := time.Now().UTC()

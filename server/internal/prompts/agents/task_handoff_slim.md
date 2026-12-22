@@ -13,7 +13,7 @@
 {{end -}}
 {{if .HasTodo}}`report_to_supervisor` で進捗、障害、結果と証拠を監督者に報告してください（`kind`: `progress|question|blocked|done`、`text`、`evidence`: `["..."]`）。決定は `todo_decisions` で確認し、`todo_decision_add` で記録してください。自分の作業が済み、外部の対応待ちなら `phase: "waiting"` と `wait_state`（`{"waiting_on":"user|external|dependency|date","wait_target":{"ref":"..."},"reason":"..."}`）を報告して、このターンを終了してください。{{if .DeliveryPRHint}}`delivery_pr` には本タスク自身の交付 PR の完全な URL だけを入れ、他 PR は除外してください。{{end}}結果(`text`/要約)は平易に保ち、生内部ID/裸MR・PR番号/4段ビルド版/大文字コード・DB列挙値を避け、機械ID/URL/版は`evidence`/構造化参照へ。
 {{end -}}
-{{if .Investigation}}調査報告には、未解決の各指摘の固定 ID、要約、次の対応、出典を `findings` に入れてください。該当がなければ空の配列を渡してください。
+{{if .Investigation}}調査報告には、未解決の各指摘の固定 `id`、要約 `summary`、次の対応 `next`、出典 `source`を `findings` に入れてください。該当がなければ空の配列を渡してください。
 {{end -}}
 {{if and .MCP (not .Readonly)}}To-do のリポジトリとリビジョンは `todo_repositories_get` で確認し、検証したタイトルと URL の組を `todo_repository_links_add` で登録してください。このタスクの成果は `delivery`、参照先は `reference` を使ってください。更新や削除にはリビジョンを確認するツールを使い、完了の証拠は別途報告してください。{{end -}}
 {{- else if .Language -}}
@@ -30,7 +30,7 @@ Reply in {{.Language}}. Keep temporary files outside the checkout. Use only Pers
 {{end -}}
 {{if .HasTodo}}Use `report_to_supervisor` with `kind` (`progress|question|blocked|done`), `text` and `evidence` (`["..."]`) for progress, blockers and results. Read decisions with `todo_decisions` and record them with `todo_decision_add`. Once your work is ready and only an external step remains, report `phase: "waiting"` and `wait_state` (`{"waiting_on":"user|external|dependency|date","wait_target":{"ref":"..."},"reason":"..."}`), then end the turn.{{if .DeliveryPRHint}} Put the full URL of this task's own delivery PR only in `delivery_pr`; omit tested/reference PRs.{{end}} Keep human-facing outcome prose (`text` / summary) plain and free of raw internal IDs, bare MR/PR numbers, 4-part build versions, or ALL-CAPS code/DB enum tokens; put machine IDs, links, and versions in `evidence` (or structured refs).
 {{end -}}
-{{if .Investigation}}Report each unresolved finding with a stable ID, summary, next action and source in `findings`, or send an empty list.
+{{if .Investigation}}Report each unresolved finding with a stable `id`, `summary`, `next` (the action) and `source` in `findings`, or send an empty list.
 {{end -}}
 {{if and .MCP (not .Readonly)}}Use `todo_repositories_get` for the to-do's repositories and revision. Add verified titles and URLs with `todo_repository_links_add`, using `delivery` for this task's output and `reference` for sources. Use revision-checked tools for edits and removals. Report completion evidence separately.{{end -}}
 {{- else -}}
@@ -47,7 +47,7 @@ Reply in {{.Language}}. Keep temporary files outside the checkout. Use only Pers
 {{end -}}
 {{if .HasTodo}}用 `report_to_supervisor` 向主管报告进度、阻塞、结果和证据（`kind`: `progress|question|blocked|done`、`text`、`evidence`: `["..."]`）。用 `todo_decisions` 读取决定，用 `todo_decision_add` 记录决定。自己的工作已完成且只剩外部步骤时，报告 `phase: "waiting"` 及 `wait_state`（`{"waiting_on":"user|external|dependency|date","wait_target":{"ref":"..."},"reason":"..."}`），随后结束本轮。{{if .DeliveryPRHint}}`delivery_pr` 只填本任务自己交付 PR 的完整链接；受测/参考 PR 不填。{{end}}汇报正文（`text`/摘要）保持白话易读，勿塞入原始内部 ID、裸 MR/PR 编号、4 段构建版本号或全大写代码/DB 枚举值；机器 ID、链接和版本号放入 `evidence` 或结构化引用。
 {{end -}}
-{{if .Investigation}}把每条未解决的问题及其稳定 ID、摘要、下一步和来源写入 `findings`。没有待跟进的问题时提交空列表。
+{{if .Investigation}}把每条未解决的问题及其稳定 `id`、摘要 `summary`、下一步 `next` 和来源 `source`写入 `findings`。没有待跟进的问题时提交空列表。
 {{end -}}
 {{if and .MCP (not .Readonly)}}用 `todo_repositories_get` 查询待办的仓库关联和版本，用 `todo_repository_links_add` 登记已核实的标题和链接。此任务的交付用 `delivery`，引用用 `reference`。修改或删除时使用校验版本的工具，另行提交完成证据。{{end -}}
 {{- end -}}

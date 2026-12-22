@@ -124,6 +124,7 @@ it("fills a legacy scoped board and rejects its reply after an atomic projection
   await act(async () => root.render(<BoardProbe id="assistant" />));
   await act(async () => vi.waitFor(() => expect(getState().scopedTodoBoard?.board?.counts.todo).toBe(1)));
   const scoped = reads.mock.calls.find(([, init]) => new Headers(init?.headers).has(MANAGER_HEADER));
+  // Without the task-workspace module feature the scoped read keeps the legacy /todos transport.
   expect(scoped?.[0]).toBe("/api/v1/todos?closed_limit=20&fields=list");
   expect(rendered.at(-1)).toEqual({ id: "assistant", rows: [a.id], entries: [a.id] });
 
@@ -133,10 +134,33 @@ it("fills a legacy scoped board and rejects its reply after an atomic projection
   expect(rendered.at(-1)).toEqual({ id: "assistant", rows: [a.id], entries: [a.id] });
   reply = combined("atomic", [a, b], board([a, b]), { assistant: board([a, b]) });
   await act(async () => refreshTodos());
-  await act(async () => pending?.resolve(combined("legacy-scope", [a], board([a]))));
+  await act(async () => pending?.resolve(Response.json(board([a]))));
   expect(rendered.at(-1)).toEqual({ id: "assistant", rows: [a.id, b.id], entries: [a.id, b.id] });
   expect(getState().scopedTodoBoard).toBeUndefined();
   expect(reads).toHaveBeenCalledTimes(5);
+});
+
+it("reads the scoped board from the task-workspace module endpoint when advertised", async () => {
+  const a = row("primary");
+  const reads = vi.fn(async (url: string, init?: RequestInit) => {
+    const path = new URL(url, "http://hub").pathname;
+    if (path === "/api/v1/modules/task-workspace/board" && new Headers(init?.headers).has(MANAGER_HEADER)) {
+      return Response.json(board([a]));
+    }
+    return combined("legacy", [a], board([a]));
+  });
+  vi.stubGlobal("fetch", reads);
+  getState().features = ["module.task-workspace"];
+  await refreshTodos();
+  selected("assistant");
+  await act(async () => root.render(<BoardProbe id="assistant" />));
+  await act(async () => vi.waitFor(() => expect(getState().scopedTodoBoard?.board?.counts.todo).toBe(1)));
+  const moduleCall = reads.mock.calls.find(([url, init]) =>
+    new URL(String(url), "http://hub").pathname === "/api/v1/modules/task-workspace/board"
+    && new Headers(init?.headers).get(MANAGER_HEADER) === "assistant");
+  expect(moduleCall).toBeDefined();
+  expect(rendered.at(-1)?.entries).toEqual([a.id]);
+  getState().features = [];
 });
 
 it("advances write counts for the owning assistant and merged board only once per revision", async () => {

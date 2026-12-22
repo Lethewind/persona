@@ -231,28 +231,20 @@ func TestAcceptedIsRefusedWhileTheWorkWaitsOnTheOwner(t *testing.T) {
 		t.Fatalf("snapshot health = %q", health)
 	}
 
-	raw, _ := json.Marshal(map[string]any{"todo_id": todo.ID, "verdict": "accepted", "note": "草稿写好了"})
-	_, err := s.runTool(ctx, "server", "conv1", "task_review", raw)
-	if err == nil || !strings.Contains(err.Error(), "needs_user") || !strings.Contains(err.Error(), "两版草稿等用户挑一版再发") {
-		t.Fatalf("accepted while the work waits on the owner: %v", err)
-	}
+	_, err := reviewErr(s, todo.ID, map[string]any{"verdict": "accepted", "note": "草稿写好了"})
+	failSupervisionIf(t, err == nil || !strings.Contains(err.Error(), "needs_user") || !strings.Contains(err.Error(), w.Reason),
+		"accepted while the work waits on the owner: %v", err)
 	now := todoNow(s, todo.ID)
-	if now.DoneAt != nil || len(now.Supervision.Reviews) != 0 || now.Supervision.Waits == nil {
-		t.Fatalf("a refused review changed the task: done %v, %+v", now.DoneAt, now.Supervision)
-	}
-	// user_check does not get round it either.
-	raw, _ = json.Marshal(map[string]any{"todo_id": todo.ID, "verdict": "accepted", "user_check": true})
-	if _, err := s.runTool(ctx, "server", "conv1", "task_review", raw); err == nil {
-		t.Fatal("accepted with user_check while the work waits on the owner")
-	}
+	failSupervisionIf(t, now.DoneAt != nil || len(now.Supervision.Reviews) != 0 || now.Supervision.Waits == nil,
+		"a refused review changed the task: done %v, %+v", now.DoneAt, now.Supervision)
+	_, err = reviewErr(s, todo.ID, map[string]any{"verdict": "accepted", "user_check": true})
+	failSupervisionIf(t, err == nil, "accepted with user_check while the work waits on the owner")
 
 	// The decision goes to the owner: allowed, and the wait is answered.
-	if res, err := s.runTool(ctx, "server", "conv1", "task_review", ownerDecision(todo.ID)); err != nil {
-		t.Fatalf("needs_user: %s %v", res, err)
-	}
-	if v := todoNow(s, todo.ID).Supervision; v.State != reviewNeedsUser || v.Waits != nil {
-		t.Fatalf("after the decision went to the owner: %+v", v)
-	}
+	_, err = s.runTool(ctx, "server", "conv1", "task_review", ownerDecision(todo.ID))
+	requireSupervisionOK(t, err)
+	v := todoNow(s, todo.ID).Supervision
+	failSupervisionIf(t, v.State != reviewNeedsUser || v.Waits != nil, "after the decision went to the owner: %+v", v)
 }
 
 // A review writes its terminal ledger before it closes the todo. A late needs_user judgment from the reviewed work
@@ -402,6 +394,8 @@ func TestReportedUserWaitFollowUp(t *testing.T) {
 		want         assistantwire.TaskPhase
 	}{
 		{"done", `{"kind":"done","text":"Finished and verified"}`, assistantwire.TaskPhaseDone},
+		{"done before judgment", `{"kind":"done","text":"Verified","criteria":[{"number":1,"state":"met","evidence":"Version A shipped"}]}`, assistantwire.TaskPhaseDone},
+		{"pending owner question", `{"kind":"done","text":"Version A verified"}`, assistantwire.TaskPhaseDone},
 		{"progress", `{"kind":"progress","text":"Applying the chosen option"}`, assistantwire.TaskPhaseWorking},
 		{"ordinary turn without report", "", assistantwire.TaskPhaseWorking},
 		{"still waiting", `{"kind":"done","text":"Still need a choice","phase":"waiting"}`, assistantwire.TaskPhaseWaiting},
@@ -420,40 +414,46 @@ func TestReportedUserWaitFollowUp(t *testing.T) {
 			reportAs(t, s, `{"kind":"blocked","phase":"waiting","text":"Choose a version","wait_state":{"waiting_on":"user","wait_target":{"ref":"version"},"reason":"Choose a version"}}`)
 			endTurn("Choose a version")
 			waitFor(t, "initial owner wait", func() bool { return todoNow(s, todo.ID).Supervision.Waits != nil })
-			if _, err := runJSON(t, s, "conv1", "agent_send", map[string]any{
-				"machine": "box", "session_id": "s1abcdef", "text": "Use version A",
-			}); err != nil {
-				t.Fatal(err)
-			}
+			_, err := runJSON(t, s, "conv1", "agent_send", map[string]any{"machine": "box", "session_id": "s1abcdef", "text": "Use version A"})
+			requireSupervisionOK(t, err)
+			failSupervisionIf(t, todoNow(s, todo.ID).Supervision.Waits == nil, "send alone cleared the wait")
 			// A goal continuation retains the wait at start until the agent reports what changed.
 			s.taskWorking(ctx, "box", "s1abcdef", startRow{GoalTurn: tc.report != ""})
+			question := tc.name == "pending owner question"
+			if question {
+				_, err = s.toolAskUser(ctx, "server", "conv1", json.RawMessage(`{"todo_id":"`+todo.ID+`","decision_scope":"owner",`+askLaterArgs[1:]))
+				requireSupervisionOK(t, err)
+			}
 			if tc.report != "" {
 				reportAs(t, s, tc.report)
 			}
 			cur := todoNow(s, todo.ID)
-			if cur.Phase != tc.want || (cur.WaitState != nil) != (tc.want == assistantwire.TaskPhaseWaiting) ||
-				tc.want != assistantwire.TaskPhaseWaiting && cur.runtimeBlock != nil {
-				t.Fatalf("phase=%s wait=%+v block=%+v", cur.Phase, cur.WaitState, cur.runtimeBlock)
+			wantWait := question || tc.report != "" && tc.want != assistantwire.TaskPhaseDone
+			failSupervisionIf(t, (cur.Supervision.Waits != nil) != wantWait, "wait before judgment: %+v, want wait=%t", cur.Supervision.Waits, wantWait)
+			failSupervisionIf(t, cur.Phase != tc.want || (cur.WaitState != nil) != (tc.want == assistantwire.TaskPhaseWaiting) ||
+				tc.want != assistantwire.TaskPhaseWaiting && cur.runtimeBlock != nil, "phase=%s wait=%+v block=%+v", cur.Phase, cur.WaitState, cur.runtimeBlock)
+			if question {
+				s.superviseJudged(ctx, cur, taskWorkingSince(s, todo.ID), taskDoneCheck{Verdict: verdictDone}, nil)
+			} else if tc.name != "done before judgment" {
+				endTurn("Version A shipped and verified")
+				if tc.want == assistantwire.TaskPhaseWaiting {
+					waitFor(t, "current owner wait", func() bool {
+						w := todoNow(s, todo.ID).Supervision.Waits
+						return w != nil && w.Reason == cur.WaitState.Reason && w.At.After(cur.runtimeAt)
+					})
+				} else {
+					waitFor(t, "pending review", func() bool { return todoNow(s, todo.ID).Supervision.State == reviewPending })
+				}
 			}
-			endTurn("Version A shipped and verified")
-			if tc.want == assistantwire.TaskPhaseWaiting {
-				waitFor(t, "current owner wait", func() bool {
-					w := todoNow(s, todo.ID).Supervision.Waits
-					return w != nil && w.Reason == cur.WaitState.Reason && w.At.After(cur.runtimeAt)
-				})
-			} else {
-				waitFor(t, "pending review", func() bool { return todoNow(s, todo.ID).Supervision.State == reviewPending })
-			}
-			_, err := runJSON(t, s, "conv1", "task_review", map[string]any{
+			_, err = runJSON(t, s, "conv1", "task_review", map[string]any{
 				"todo_id": todo.ID, "verdict": "accepted", "note": "Verified version A", "checks": completeReviewChecks(todoNow(s, todo.ID)),
 			})
 			after := todoNow(s, todo.ID)
-			if tc.want == assistantwire.TaskPhaseWaiting {
-				if err == nil || !strings.Contains(err.Error(), "needs_user") || after.DoneAt != nil || after.Supervision.Waits == nil {
-					t.Fatalf("owner wait lost: %v, %+v", err, after.Supervision)
-				}
-			} else if err != nil || after.DoneAt == nil || after.Supervision.Waits != nil {
-				t.Fatalf("acceptance: %v, %+v", err, after.Supervision)
+			if question || tc.want == assistantwire.TaskPhaseWaiting {
+				failSupervisionIf(t, err == nil || !strings.Contains(err.Error(), "withdraw_needs_user=true") ||
+					after.DoneAt != nil || after.Supervision.Waits == nil, "owner wait lost: %v, %+v", err, after.Supervision)
+			} else {
+				failSupervisionIf(t, err != nil || after.DoneAt == nil || after.Supervision.Waits != nil, "acceptance: %v, %+v", err, after.Supervision)
 			}
 		})
 	}

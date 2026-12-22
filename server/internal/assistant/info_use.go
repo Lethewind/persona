@@ -132,9 +132,9 @@ func (s *Service) exitUse(ctx context.Context, text, sid, space string) infoUse 
 
 // exitUseTagged is exitUse together with whether text tagging timed out or failed (privacy.Tag).
 func (s *Service) exitUseTagged(ctx context.Context, text, sid, space string) (infoUse, privacy.Tag) {
-	cats, known, tagged, _ := infoTagOf(s).ExitTag(ctx, text, sid, space, s.infoTagExitBudget(ctx), !s.noInfoTag)
+	cats, known, cliSkipped, tagErr := infoTagOf(s).ExitTag(ctx, text, sid, space, s.infoTagExitBudget(ctx), !s.noInfoTag)
 	info := infoUse{Categories: cats, Known: known, SourceTrack: space, Rules: s.trackRules(ctx, space)}
-	if !tagged {
+	if cliSkipped || tagErr != nil {
 		return info, privacy.TagTimedOut()
 	}
 	return info, privacy.TagTagged()

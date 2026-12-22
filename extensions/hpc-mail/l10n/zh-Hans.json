@@ -1,0 +1,57 @@
+{
+  "name": "HPC Mail",
+  "description": "只读接入 HPC Mail 多域名邮箱：使用加密保存在 hub 的 hpcm_ API Key（需 mail.read；默认关闭共享邮箱时必须具备 mailbox.read 以核验归属，开启 include_shared 时仅需 mail.read），通过长轮询 /v1/messages/wait 与游标补偿增量同步新邮件进入收件箱并应用分拣规则；支持按账号与地址隔离的邮件列表、搜索、正文阅读和按需附件下载，默认脱敏验证码与验证链接，不提供发信或邮箱修改。",
+  "tags": ["邮箱", "HPC Mail", "收件箱", "只读"],
+  "configuration": {
+    "triage_rules": {
+      "title": "分拣规则",
+      "description": "HPC Mail的条目按什么分「需要你 / 知悉即可 / 噪音」，用你自己的话写；填了就只用它、不用收件箱的全局规则（只管HPC Mail）。一般不在这里改：和助手说（比如「验证码和账单邮件归为需要你，营销通知归为噪音」），它来改。写 \\n 换行；空着用全局规则"
+    },
+    "base_url": {
+      "title": "HPC Mail 站点地址",
+      "description": "HPC Mail 实例的 HTTPS 地址（例如 https://hpc.email 或自部署实例 origin），不要在 URL 中携带凭据、查询参数或片段。首次配置请先单独保存本地址，确认扩展已运行且站点域名无误后再保存 API Key；更换站点前请先清除旧 API Key。"
+    },
+    "allowed_addresses": {
+      "title": "隔离允许的收件地址",
+      "description": "填写后仅同步和查询这些完整收件地址（最多 20 个）；当关闭共享邮箱时，仍需 API Key 具备 mailbox.read 权限以核验邮箱归属。"
+    },
+    "allowed_domains": {
+      "title": "隔离允许的域名",
+      "description": "填写后仅同步和查询这些域名下的地址（最多 20 个）；若同时填写了收件地址，两者取交集。"
+    },
+    "include_shared": {
+      "title": "包含共享给我的只读邮箱",
+      "description": "默认关闭以保持账号与地址隔离；开启后允许读取共享给当前账号的只读邮箱来信。"
+    },
+    "initial_sync_strategy": {
+      "title": "首次连接同步策略",
+      "description": "首次连接当前账号或新隔离范围时的基线策略：默认仅记录当前最新游标，避免历史邮件洪水涌入收件箱。",
+      "choices": {
+        "latest_only": "仅记录最新游标（不回溯历史，推荐）",
+        "recent_window": "回溯最近 24 小时有限条数"
+      }
+    },
+    "initial_backfill_limit": {
+      "title": "首次回溯条数上限",
+      "description": "仅在首次连接同步策略选择「回溯最近 24 小时有限条数」时生效，最多拉取多少封历史来信（1–50）。"
+    },
+    "wait_timeout_seconds": {
+      "title": "长轮询等待秒数",
+      "description": "调用 /v1/messages/wait 的单次长轮询等待时长（5–50 秒，默认 25）。"
+    },
+    "max_attachment_bytes": {
+      "title": "单附件下载上限（字节）",
+      "description": "按需下载单个附件时允许的最大字节数（默认 10 MiB，最大 25 MiB），超出即拒绝。"
+    },
+    "redact_sensitive_fields": {
+      "title": "默认脱敏验证码与验证链接",
+      "description": "开启后，列表、搜索与收件箱摘要默认遮蔽验证码与验证链接查询参数；读取单封正文时需显式请求才会揭示。"
+    }
+  },
+  "secrets": {
+    "api_key": {
+      "title": "HPC Mail API Key",
+      "description": "在 HPC Mail 网页端生成的只读 API Key（hpcm_ 开头），需 mail.read；默认关闭共享邮箱时必须同时具备 mailbox.read 以核验邮箱归属（或显式开启 include_shared）。密钥非必填，首次配置请先单独保存 base_url 并确认扩展运行后再保存本密钥（校验仅读取已保存站点、忽略未保存草稿，且首次设置阶段可能跳过校验）；换站前请先移除旧密钥。密钥加密保存在 hub 数据库中，不写入代码或日志。"
+    }
+  }
+}

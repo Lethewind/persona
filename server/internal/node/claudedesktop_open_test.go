@@ -51,15 +51,6 @@ func waitSend(t *testing.T, done <-chan error) error {
 	}
 }
 
-func herdrAsked(f *fakeHerdr) string {
-	for _, c := range f.trace() {
-		if strings.Contains(c, "workspace") || strings.Contains(c, "tab.create") || strings.Contains(c, "pane.") {
-			return c
-		}
-	}
-	return ""
-}
-
 func shortDesktopWaits(t *testing.T, open, grace time.Duration) {
 	t.Helper()
 	oldOpen, oldGrace := desktopOpenWait, desktopInboxGrace
@@ -174,17 +165,18 @@ func TestADesktopClaudeThatNamesItsInboxLateIsWaitedFor(t *testing.T) {
 	}
 }
 
-// Another claude has the session open (a terminal's without an inbox, a program's): refused as before, the app not
-// asked to start a second one.
+// Another claude has the session open (a terminal's without an inbox, a program's, a terminal's spare, #37657): refused
+// as before, the app not asked to start a second one.
 func TestADesktopSessionAnotherClaudeHasIsNotOpened(t *testing.T) {
-	for _, entrypoint := range []string{"cli", "sdk-ts"} {
+	for _, entrypoint := range []string{"cli", "sdk-ts", "cli spare"} {
 		t.Run(entrypoint, func(t *testing.T) {
+			entrypoint, spare := strings.CutSuffix(entrypoint, " spare")
 			n, f, home := herdrNode(t)
 			noPaneEnv(t)
 			first, _ := useDesktopDirs(t)
 			bgTranscript(t, home, home, sidA, "plan")
 			writeDesktopEntry(t, first, desktopLocal, sidA, false, nil, "")
-			writeOutsideClaude(t, home, sidA, entrypoint, "idle", nil, nil)
+			writeOutsideClaude(t, home, sidA, entrypoint, "idle", nil, map[string]any{"spare": spare})
 			links := recordDesktopLinks(t, nil, nil)
 			f.reply("session.snapshot", snapshot(nil, nil, nil, nil))
 			err := waitSend(t, sendWithin(context.Background(), n, sidA, "go on"))

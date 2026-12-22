@@ -87,6 +87,33 @@ func TestSetupTrackerFakeClockAndClear(t *testing.T) {
 	}
 }
 
+// A conversation that refuses every message (channel_required, #36759) is pushed about once until a message goes in
+// again; other refusals are pushed each time, as before, and the push says why in plain words.
+func TestRefusalNoticeFoldsChannelRequiredUntilClear(t *testing.T) {
+	var tr supervisequeue.SetupTracker
+	code := proto.CodeAgyChannelRequired
+	if !tr.RefusalNoticeDue("conv-a", code) || tr.RefusalNoticeDue("conv-a", code) || tr.RefusalNoticeDue("conv-a", code) {
+		t.Fatal("channel_required must be pushed once per conversation")
+	}
+	if !tr.RefusalNoticeDue("conv-b", code) {
+		t.Fatal("another conversation's refusal is news")
+	}
+	if !tr.RefusalNoticeDue("conv-a", "not_allowed") || !tr.RefusalNoticeDue("conv-a", "not_allowed") {
+		t.Fatal("a refusal that does not refuse every message is pushed each time")
+	}
+	if tr.Clear("conv-a") || !tr.RefusalNoticeDue("conv-a", code) {
+		t.Fatal("after a message went in (Clear), the next channel_required is pushed again; Clear reports setup state only")
+	}
+	if key := supervisequeue.RefusedBodyKey("task_notice", "supervise", code, false); key != "assistant-conversations.relay_sign_in_changed" {
+		t.Fatalf("body key = %q", key)
+	}
+	for _, lang := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {
+		if body := i18n.T(lang, "assistant-conversations.relay_sign_in_changed"); !strings.Contains(body, "Antigravity") {
+			t.Fatalf("%s body = %q", lang, body)
+		}
+	}
+}
+
 func TestClassifyRelayFailureLauncherAndClaudeMissing(t *testing.T) {
 	for _, code := range []string{proto.CodeLauncherMissing, proto.CodeClaudeMissing, proto.CodeNodeOutdated} {
 		errWithDelivered := &rpc.Error{

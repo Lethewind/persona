@@ -73,6 +73,7 @@ import persona.core.contracts.api.TaskRepositorySet
 import persona.core.contracts.api.TodoAnswerDeliveryRecord
 import persona.core.contracts.api.TodoAnswerDeliveryStatus
 import persona.core.contracts.api.TodoHistoryCursor
+import persona.core.contracts.api.TodoReportContent
 import persona.core.contracts.api.TodoSendReceiptSource
 import persona.core.contracts.api.hubCodedFailure
 import persona.core.contracts.api.TasksApi
@@ -719,6 +720,9 @@ class TasksStore(
 
     override suspend fun todoImageBytes(todoId: String, imageId: String, manager: String?): ByteArray =
         api.todoImageBytes(todoId, imageId, manager)
+
+    suspend fun todoReport(todoId: String, reportId: String, manager: String?): TodoReportContent =
+        api.todoReport(todoId, reportId, manager)
 
     override suspend fun causalTrace(todoId: String, manager: String?): TodoCausalTraceResponse? = try {
         api.todoCausalTrace(todoId, manager)
@@ -1478,6 +1482,13 @@ class TasksStore(
         _todos.update { list -> list.map { if (it.id == t.id) t else it } }
         reloadTodos()
     }
+
+    /** Hot-swaps the active role of a running role-orchestration pipeline and reloads todos. */
+    fun hotSwapRolePipeline(todo: Todo, role: String, reason: String? = null, onError: (Throwable) -> Unit) =
+        act("pipeline-swap:${todo.id}", onError) {
+            withManager(todo.manager) { api.hotSwapRolePipeline(todo.id, todo.manager, role, reason) }
+            reloadTodos()
+        }
 
     /** The current plan/feature-backed launcher suggestion, including a taken-over to-do without `plan_id`. */
     fun launcherForRetry(todo: Todo): String? =

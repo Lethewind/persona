@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"runtime/debug"
 	"slices"
@@ -413,6 +414,38 @@ func TestFingerprintFoldsIDsDurationsAndRoutes(t *testing.T) {
 	}
 }
 
+// A request log line's id and duration leave the message for the tags, so two times of one problem read the same to a
+// backend that groups by the message (Luxray); the rest of the line, and any other line, stays as it was.
+func TestLineTagsWhatVaries(t *testing.T) {
+	b := Build{Source: "hub", Release: "r1"}
+	one := b.Line(`[slot b] 2026/12/21 09:06:41 [e66e2838] POST /api/v1/telemetry/envelope -> 502 (10.004s) client="web/1" trace_id=0af7`)
+	two := b.Line(`[slot b] 2026/12/21 09:06:53 [574641c9] POST /api/v1/telemetry/envelope -> 502 (10.002s) client="web/1" trace_id=0af7`)
+	if one.Message != `POST /api/v1/telemetry/envelope -> 502 client="web/1" trace_id=0af7` || one.Message != two.Message {
+		t.Fatalf("messages:\n%q\n%q", one.Message, two.Message)
+	}
+	if one.Tags["request_id"] != "e66e2838" || one.Tags["duration"] != "10.004s" || two.Tags["request_id"] != "574641c9" || len(one.Tags) != 2 {
+		t.Fatalf("tags: %v %v", one.Tags, two.Tags)
+	}
+	if Fingerprint(&one) != Fingerprint(&two) {
+		t.Fatal("one problem, two fingerprints")
+	}
+	for _, tc := range []struct {
+		line, message string
+		tags          map[string]string
+	}{
+		// a duration in parentheses varies in any line; a component's prefix stays
+		{"assistant: 2026/12/21 04:01:08 todo list cache lookup took (3s)", "assistant: todo list cache lookup took", map[string]string{"duration": "3s"}},
+		{"2026/12/21 04:07:12 rpc call method=launchers.models result=deadline took=3s via=local", "rpc call method=launchers.models result=deadline took=3s via=local", nil},
+		// a bracket that is no request id stays
+		{"[slot a] 2026/12/21 04:07:12 [not-an-id] GET /x -> 500", "[not-an-id] GET /x -> 500", nil},
+	} {
+		r := b.Line(tc.line)
+		if r.Message != tc.message || !maps.Equal(r.Tags, tc.tags) {
+			t.Errorf("%q: %q %v, want %q %v", tc.line, r.Message, r.Tags, tc.message, tc.tags)
+		}
+	}
+}
+
 func TestFingerprintAndGate(t *testing.T) {
 	a := wire.ErrorReport{Source: "hub", Kind: "log", Message: "2026/11/06 09:00:00 dial timeout after 31s (conn 7)"}
 	b := wire.ErrorReport{Source: "hub", Kind: "log", Message: "2026/11/06 09:05:00 dial timeout after 2s (conn 12)"}
@@ -704,16 +737,16 @@ func TestTee(t *testing.T) {
 		Sink: func(r wire.ErrorReport) { mu.Lock(); got = append(got, r); mu.Unlock() }}
 	_, _ = tee.Write([]byte("2026/11/06 09:00:00 inbox: round failed: x\n"))
 	on = true
-	_, _ = tee.Write([]byte("2026/11/06 09:00:00 all good\n2026/11/06 09:00:01 [abc] GET /api/v1/x -> 502 (3ms)\n"))
+	_, _ = tee.Write([]byte("2026/11/06 09:00:00 all good\n2026/11/06 09:00:01 [17387d82] GET /api/v1/x -> 502 (3ms)\n"))
 	_, _ = tee.Write([]byte("2026/11/06 09:00:02 mail: sync error: "))
 	_, _ = tee.Write([]byte("refused\n"))
 	_, _ = tee.Write([]byte(Reported + " handler GET /x: panic\nstack error\n"))
 	if !strings.Contains(buf.String(), "all good") || !strings.Contains(buf.String(), "round failed") {
 		t.Fatal("every line goes on")
 	}
-	if len(got) != 2 || got[0].Message != "[abc] GET /api/v1/x -> 502 (3ms)" || got[1].Message != "mail: sync error: refused" ||
-		got[0].Kind != "log" || got[0].Release != "v1" {
-		t.Fatalf("only error lines while on, whole, without the time; a reported write skipped: %+v", got)
+	if len(got) != 2 || got[0].Message != "GET /api/v1/x -> 502" || got[1].Message != "mail: sync error: refused" ||
+		got[0].Tags["request_id"] != "17387d82" || got[0].Tags["duration"] != "3ms" || got[0].Kind != "log" || got[0].Release != "v1" {
+		t.Fatalf("only error lines while on, without the time, the request's id and duration in tags; a reported write skipped: %+v", got)
 	}
 }
 
@@ -938,5 +971,106 @@ func TestStderrFollowsOsStderr(t *testing.T) {
 	got, _ := io.ReadAll(r)
 	if string(got) != "node: hello\n" {
 		t.Errorf("os.Stderr got %q", got)
+	}
+}
+
+func TestScrubIPv6EmbeddedIPv4AndLeadingDoubleColon(t *testing.T) {
+	s := NewScrubber()
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{
+			name: "nat64_bracketed_with_port",
+			in:   "dial tcp [64:ff9b::198.51.100.20]:443: i/o timeout",
+			want: "dial tcp <ip>:443: i/o timeout",
+		},
+		{
+			name: "nat64_unbracketed",
+			in:   "dial tcp 64:ff9b::198.51.100.20: i/o timeout",
+			want: "dial tcp <ip>: i/o timeout",
+		},
+		{
+			name: "compressed_ipv4_embedded_bracketed",
+			in:   "connect [2001:db8::192.0.2.5]:8443 failed",
+			want: "connect <ip>:8443 failed",
+		},
+		{
+			name: "full_six_group_ipv4_embedded",
+			in:   "peer 2001:db8:0:0:0:ffff:198.51.100.20 refused",
+			want: "peer <ip> refused",
+		},
+		{
+			name: "ipv4_translated_leading_double_colon",
+			in:   "dial [::ffff:0:198.51.100.20]:443 failed",
+			want: "dial <ip>:443 failed",
+		},
+		{
+			name: "ipv4_compatible_leading_double_colon",
+			in:   "peer ::198.51.100.20 refused",
+			want: "peer <ip> refused",
+		},
+		{
+			name: "ipv4_embedded_leading_double_colon_after_word_chars",
+			in:   "host::ffff:1.2.3.4 x::ffff:0:1.2.3.4 x::198.51.100.20",
+			want: "host<ip> x<ip> x<ip>",
+		},
+		{
+			name: "leading_double_colon_bracketed_with_port",
+			in:   "dial tcp [::2001:db8:1]:443: connection refused",
+			want: "dial tcp <ip>:443: connection refused",
+		},
+		{
+			name: "leading_double_colon_unbracketed",
+			in:   "peer ::2001:db8:1 refused",
+			want: "peer <ip> refused",
+		},
+		{
+			name: "unspecified_bracketed_with_port",
+			in:   "listen tcp [::]:5180: address already in use",
+			want: "listen tcp <ip>:5180: address already in use",
+		},
+		{
+			name: "loopback_unbracketed",
+			in:   "dial tcp ::1: connection refused and peer=::1 failed",
+			want: "dial tcp <ip>: connection refused and peer=<ip> failed",
+		},
+		{
+			name: "cpp_and_rust_scopes_untouched",
+			in:   "std::bad_alloc in foo::dead:beef and foo::1 via ::std::io ::cafe at 12:30:45",
+			want: "std::bad_alloc in foo::dead:beef and foo::1 via ::std::io ::cafe at 12:30:45",
+		},
+		{
+			name: "surrounding_brackets_preserved",
+			in:   "[note 2001:db8::1]",
+			want: "[note <ip>]",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := s.Text(tc.in); got != tc.want {
+				t.Errorf("Text(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestScrubHostnameFirstLabelGenericAndRuneMinimum(t *testing.T) {
+	s := NewScrubber("iPhone.local", "iPad.lan", "\u2603.local", "åä.local", "åäö.local")
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"crash on iPhone and iPad", "crash on iPhone and iPad"},
+		{"peer iPhone.local and iPad.lan", "peer <machine> and <machine>"},
+		{"\u2603 and åä stayed", "\u2603 and åä stayed"},
+		{"host \u2603.local and åä.local", "host <machine> and <machine>"},
+		{"host åäö.local and åäö", "host <machine> and <machine>"},
+	}
+	for _, tc := range cases {
+		if got := s.Text(tc.in); got != tc.want {
+			t.Errorf("Text(%q) = %q, want %q", tc.in, got, tc.want)
+		}
 	}
 }

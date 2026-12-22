@@ -18,11 +18,16 @@ state error = ""
 func open(t) = t.done_at == nil || t.done_at == ""
 func shown() = filter(todos, t => showDone || open(t))
 func due(t) = t.due_date ?? t.due_at ?? ""
+func asTask(t) = [...t, "domain": "task", "notes_preview": t.notes_preview ?? "", "manager": t.manager ?? ""]
+func asPersonal(t) = [...t, "domain": "personal", "notes_preview": t.notes_preview ?? t.notes ?? "", "manager": t.manager ?? ""]
+func personalRows(taskRows, items) = map(filter(items, t => t.schedule_only != true && !contains(map(taskRows, x => x.id), t.id)), t => asPersonal(t))
 
 on appear() {
     try {
-        let r = await hub.get("/api/v1/todos")
-        todos = r.todos ?? []
+        let r = await hub.get("/api/v1/tasks")
+        let taskRows = map(r?.tasks ?? [], t => asTask(t))
+        let p = await hub.get("/api/v1/modules/personal-todos/items")
+        todos = taskRows + personalRows(taskRows, p?.items ?? [])
         error = ""
     } catch err {
         error = str(err)
@@ -37,7 +42,7 @@ exclusive on add() {
     let title = trim(draft)
     if title != "" {
         try {
-            let r = await hub.post("/api/v1/todos", ["title": title])
+            let r = await hub.post("/api/v1/modules/personal-todos/items", ["title": title])
             draft = ""
             emit("appear")
         } catch err {
@@ -47,8 +52,15 @@ exclusive on add() {
 }
 
 exclusive on complete(id) {
+    let row = first(filter(todos, t => t.id == id))
+    let domain = row?.domain ?? "personal"
+    let manager = row?.manager ?? ""
     try {
-        let r = await hub.patch("/api/v1/todos/\(seg(id))", ["done": true])
+        if domain == "task" {
+            let r = await hub.patch("/api/v1/tasks/\(seg(id))", ["done": true], manager)
+        } else {
+            let r = await hub.patch("/api/v1/modules/personal-todos/items/\(seg(id))", ["done": true], manager)
+        }
         emit("appear")
     } catch err {
         error = str(err)

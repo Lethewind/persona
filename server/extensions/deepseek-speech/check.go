@@ -171,7 +171,7 @@ func (pl *Plugin) checkSettings(ctx context.Context, f settingsForm, key string,
 	if key == "" {
 		return wire.SettingsCheckResult{Ok: true}
 	}
-	_, tts := pl.board.get()
+	asr, tts := pl.board.get()
 	sameKey := key == pl.key
 	needTTS := !(sameKey && f.voice() == pl.form.voice() && tts != nil && tts.OK)
 	print := fingerprint(key, f)
@@ -183,7 +183,12 @@ func (pl *Plugin) checkSettings(ctx context.Context, f settingsForm, key string,
 	ctx, cancel := context.WithTimeout(ctx, checkMost)
 	defer cancel()
 	lat, err := probeTTS(ctx, client, key, f.voice())
-	pl.board.record(print, serviceTTS, err, lat, sourceTest)
+	if err == nil || print == pl.board.currentPrint() {
+		if err == nil && sameKey && asr != nil && print != pl.board.currentPrint() {
+			pl.board.put(print, serviceASR, asr)
+		}
+		pl.board.record(print, serviceTTS, err, lat, sourceTest)
+	}
 	pl.logf("settings check: synthesis %s", outcomeOf(err, lat))
 	if err != nil {
 		return wire.SettingsCheckResult{Ok: false, Error: pl.failureText(pl.lang, err)}

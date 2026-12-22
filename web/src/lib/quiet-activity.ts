@@ -1,4 +1,7 @@
-import type { FeedItem } from "./feed";
+import type { FeedItem, TaskPlan } from "./feed";
+import { isConfirmedInboxAutoForward, isInboxAutoForwardFeed } from "./feed";
+import { isSettledDispatchedFeed } from "./dispatched-feed";
+import type { Todo } from "./todos";
 import type { ChatLine } from "./turns";
 import { timeNs, timeOrNaN as time } from "./times";
 
@@ -6,6 +9,13 @@ type QuietRound = Extract<ChatLine, { kind: "supervision" }>;
 export interface BackgroundActivityRound {
   line: QuietRound;
   feed: FeedItem[];
+}
+
+/** Live settlement evidence for task/plan cards. Without it a lifecycle card cannot be proven terminal and stays on
+ *  the main timeline. */
+export interface BackgroundActivitySettlement {
+  plans?: Readonly<Record<string, TaskPlan>>;
+  todos?: readonly Todo[];
 }
 
 const ROUND_FEED: ReadonlySet<FeedItem["kind"]> = new Set(["task", "routed", "answered"]);
@@ -53,9 +63,14 @@ function roundTaskEvidence(line: QuietRound, ref?: string): { hasTools: boolean;
 }
 
 /** Feed written during a background round: [its first input, the next real input). Owner answer relays and other cards never move. */
-function inRound(item: FeedItem, line: QuietRound): boolean {
+function inRound(item: FeedItem, line: QuietRound, settlement: BackgroundActivitySettlement): boolean {
   if (!ROUND_FEED.has(item.kind)) return false;
   if (item.kind === "routed" && item.body?.relay === "answer") return false;
+  // A task card may move only after its live to-do/plan proves terminal settlement. Running, waiting, failed,
+  // interrupted or unknown cards stay on the main timeline even when their timestamp falls inside this round (#37329).
+  if (item.kind === "task" && !isSettledDispatchedFeed(item, settlement.plans, settlement.todos)) return false;
+  // Failed, fallback and unconfirmed Inbox delivery audits are recoverable owner-visible receipts, not routine noise.
+  if (item.kind === "routed" && isInboxAutoForwardFeed(item) && !isConfirmedInboxAutoForward(item)) return false;
   if (line.detached === true) {
     if (item.kind === "answered") return false;
     if (item.kind === "routed" && item.body?.from !== "assistant") return false;
@@ -85,7 +100,12 @@ function inRound(item: FeedItem, line: QuietRound): boolean {
 }
 
 /** Split before disclosure or day dividers: hidden rounds and their cards never create an empty main-timeline row/day. */
-export function splitBackgroundActivity(lines: ChatLine[], feed: FeedItem[], from?: number): {
+export function splitBackgroundActivity(
+  lines: ChatLine[],
+  feed: FeedItem[],
+  from?: number,
+  settlement: BackgroundActivitySettlement = {},
+): {
   timeline: ChatLine[];
   timelineFeed: FeedItem[];
   activity: BackgroundActivityRound[];
@@ -98,7 +118,7 @@ export function splitBackgroundActivity(lines: ChatLine[], feed: FeedItem[], fro
       timeline.push(line);
       continue;
     }
-    const cards = feed.filter((item) => (from === undefined || time(item.at) >= from) && inRound(item, line));
+    const cards = feed.filter((item) => (from === undefined || time(item.at) >= from) && inRound(item, line, settlement));
     for (const item of cards) hidden.add(item.id);
     activity.push({ line, feed: cards });
   }

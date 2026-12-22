@@ -134,6 +134,7 @@ public final class HubSocket: NSObject, URLSessionWebSocketDelegate {
     public func stop() {
         stopped = true
         admitted = false
+        client.noteHello(features: [])
         incompatibility = nil
         awaitingRejectionError = false
         lastHello = nil
@@ -157,6 +158,8 @@ public final class HubSocket: NSObject, URLSessionWebSocketDelegate {
 
     private func connect() {
         guard !stopped, incompatibility == nil, let request = client.socketRequest(features: MacClientFeatures.socket) else { return }
+        // Until this connection's hello lists capabilities, use the legacy routes every hub serves.
+        client.noteHello(features: [])
         cancelPendingRetry()
         onLink?(.connecting)
         admitted = false
@@ -219,6 +222,7 @@ public final class HubSocket: NSObject, URLSessionWebSocketDelegate {
                 blockForIncompatibility(issue, closeConnection: false)
                 return
             }
+            client.noteHello(features: contract.features)
             delay = 1
             if let currentPins = pinSet {
                 let rotated = currentPins.applyingAnnouncement(fp: contract.fp, fpNext: contract.fpNext)
@@ -254,6 +258,7 @@ public final class HubSocket: NSObject, URLSessionWebSocketDelegate {
     /// The connection dropped: the next one waits for `hello` admission again before subscribing.
     func connectionLost() {
         admitted = false
+        client.noteHello(features: [])
         lastHello = nil
         awaitingRejectionError = false
     }

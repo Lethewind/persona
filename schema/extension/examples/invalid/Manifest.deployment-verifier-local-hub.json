@@ -1,0 +1,16 @@
+{
+  "manifest_version": 1,
+  "id": "acme-deploy",
+  "name": "Acme Deploy Verifier",
+  "version": "1.0.0",
+  "engines": {"extension_protocol": 1},
+  "runtime": {"command": "bin/acme-deploy"},
+  "contributes": {
+    "deployment_verifiers": [{
+      "id": "bad-local",
+      "name": "Local Hub",
+      "environments": ["local_hub"],
+      "hosts": ["code.acme.test"]
+    }]
+  }
+}

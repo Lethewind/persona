@@ -16,26 +16,19 @@ import (
 
 // Wire code constants the node Git tests assert on.
 const (
-	gitCodeAuth             = gitops.GitCodeAuth
-	gitCodeBusy             = gitops.GitCodeBusy
-	gitCodeConflict         = gitops.GitCodeConflict
-	gitCodeDetached         = gitops.GitCodeDetached
-	gitCodeFailed           = gitops.GitCodeFailed
-	gitCodeHook             = gitops.GitCodeHook
-	gitCodeIdentity         = gitops.GitCodeIdentity
-	gitCodeNoBranch         = gitops.GitCodeNoBranch
-	gitCodeNoPR             = gitops.GitCodeNoPR
-	gitCodeNoRemote         = gitops.GitCodeNoRemote
-	gitCodeNoStash          = gitops.GitCodeNoStash
-	gitCodeNotGitHub        = gitops.GitCodeNotGitHub
-	gitCodeNothingStaged    = gitops.GitCodeNothingStaged
-	gitCodeNotPushed        = gitops.GitCodeNotPushed
-	gitCodeNotRepo          = gitops.GitCodeNotRepo
-	gitCodeNoUpstream       = gitops.GitCodeNoUpstream
-	gitCodeRejected         = gitops.GitCodeRejected
-	gitCodeStashConflicted  = gitops.GitCodeStashConflicted
-	gitCodeStashStale       = gitops.GitCodeStashStale
-	gitCodeStashUnsupported = gitops.GitCodeStashUnsupported
+	gitCodeConflict        = gitops.GitCodeConflict
+	gitCodeDetached        = gitops.GitCodeDetached
+	gitCodeHook            = gitops.GitCodeHook
+	gitCodeNoBranch        = gitops.GitCodeNoBranch
+	gitCodeNoStash         = gitops.GitCodeNoStash
+	gitCodeNotGitHub       = gitops.GitCodeNotGitHub
+	gitCodeNothingStaged   = gitops.GitCodeNothingStaged
+	gitCodeNotPushed       = gitops.GitCodeNotPushed
+	gitCodeNotRepo         = gitops.GitCodeNotRepo
+	gitCodeNoUpstream      = gitops.GitCodeNoUpstream
+	gitCodeRejected        = gitops.GitCodeRejected
+	gitCodeStashConflicted = gitops.GitCodeStashConflicted
+	gitCodeStashStale      = gitops.GitCodeStashStale
 )
 
 const maxDiffBytes = gitops.MaxDiffBytes

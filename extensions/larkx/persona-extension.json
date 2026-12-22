@@ -1,0 +1,515 @@
+{
+  "manifest_version": 1,
+  "id": "larkx",
+  "name": "飞书（LarkAgentX）",
+  "version": "0.7.2",
+  "description": "用 LarkAgentX 以你本人的身份接飞书：扫码登录即可同步现有会话和未读消息，全部历史聊天、实时消息与云文档/Wiki 可进知识库并抓事件进收件箱（支持隐私排除会话、自动表情确认、飞书已读自动结单与实时快照），支持在 Persona 内原生打开飞书文档（docx/wiki/docs）与助手读取文档正文，经手机确认后以你的身份发送、编辑或撤回；支持消息/文档搜索、上下文与完整话题回溯、已读状态查询、在任意会话里以触发前缀（默认 /agent）或 @自己交给助手，以及按白名单授权访客私聊代答。走逆向的网页版协议，不是官方接口。",
+  "publisher": "nwverse",
+  "homepage": "https://github.com/cv-cat/LarkAgentX",
+  "icon": "assets/icon.png",
+  "tags": [
+    "飞书",
+    "消息"
+  ],
+  "engines": {
+    "persona": ">=202611250000",
+    "plugin_protocol": 1
+  },
+  "runtime": {
+    "command": "bin/larkx",
+    "http": true
+  },
+  "activation_events": [
+    "on_startup"
+  ],
+  "contributes": {
+    "api": [
+      {
+        "id": "lark",
+        "prefix": "lark",
+        "features": [
+          "lark_docs"
+        ]
+      }
+    ],
+    "messaging": [
+      {
+        "id": "larkx",
+        "name": "飞书",
+        "icon": "chat",
+        "capabilities": ["send", "attachments", "reactions", "documents"],
+        "links": [
+          {
+            "hosts": ["*.feishu.cn", "*.larkoffice.com", "*.larksuite.com"],
+            "paths": ["/docx/", "/docs/", "/doc/", "/wiki/"],
+            "opens": "document"
+          }
+        ]
+      }
+    ],
+    "connectors": [
+      {
+        "id": "larkx",
+        "name": "飞书（LarkAgentX）",
+        "capabilities": [
+          "status",
+          "tools",
+          "actions",
+          "recall",
+          "events",
+          "inbox",
+          "settle",
+          "snapshot",
+          "archive",
+          "items",
+          "history",
+          "history_anchors",
+          "history_local_anchors",
+          "login",
+          "threads",
+          "outbound_send",
+          "fallback"
+        ],
+        "confirm_always": [
+          "larkx_*"
+        ],
+        "poll_seconds": 60,
+        "kinds": [
+          "dm",
+          "mention",
+          "group",
+          "bot"
+        ],
+        "kind_descriptions": {
+          "dm": "飞书私聊：对方发来消息，用户最后没有回复。",
+          "mention": "飞书群里有人 @ 了用户，用户之后没有回复。",
+          "group": "飞书群里的新消息，没有 @ 用户。",
+          "bot": "飞书机器人或应用发来的消息。"
+        }
+      }
+    ],
+    "assistant": [
+      {
+        "id": "larkx",
+        "instructions": "assistant/instructions.md"
+      }
+    ],
+    "channel": [
+      {
+        "id": "larkx",
+        "name": "飞书 /agent",
+        "kind": "im",
+        "connector": "larkx",
+        "description": "在任意飞书会话里以配置的触发前缀（默认 /agent，如「/agent 要做的事」）发消息，或在本人消息里 @自己，交给助手；助手以你的身份回复在那条消息下面，末尾标明 AI 代答。默认在群聊与私聊中按请求/话题各开一段助手对话（可在设置里关闭）。打开「推送也发到这里」或「同步主对话」后，这些消息只发到你和自己的飞书私聊，不进群。",
+        "capabilities": {
+          "format": "markdown",
+          "max_text": 4000,
+          "asks": "none",
+          "threads": true,
+          "push": true
+        }
+      }
+    ]
+  },
+  "configuration": {
+    "type": "object",
+    "properties": {
+      "region": {
+        "type": "string",
+        "title": "站点",
+        "section": "connection",
+        "description": "改了要重新扫码：登录凭据只对所属站点有效。",
+        "default": "feishu",
+        "oneOf": [
+          {
+            "const": "feishu",
+            "title": "飞书"
+          },
+          {
+            "const": "lark",
+            "title": "Lark（国际版）"
+          }
+        ]
+      },
+      "triage_rules": {
+        "type": "string",
+        "title": "分拣规则",
+        "section": "inbox",
+        "description": "用你自己的话写飞书消息怎么分拣，比如「直属领导的私聊都要处理」「某某群只看 @ 我的」。留空用 hub 的全局规则。",
+        "maxLength": 4000,
+        "default": ""
+      },
+      "agent_prefix": {
+        "type": "string",
+        "title": "/agent 触发前缀",
+        "section": "channel",
+        "description": "在飞书会话里以这个前缀发消息给助手（默认 /agent，不区分大小写，后面跟空格、冒号或换行）。必须以 / 开头（不能是 //），2–32 个字符，不能包含空白、控制字符或冒号；留空或不合法时回退默认 /agent。",
+        "maxLength": 32,
+        "default": "/agent"
+      },
+      "agent_command_threads": {
+        "type": "array",
+        "title": "自定义命令独立对话",
+        "section": "channel",
+        "items": {"type": "string", "pattern": "^(/[A-Za-z0-9][A-Za-z0-9_-]{0,31}|\\{[^\\r\\n]*\\})$"},
+        "maxItems": 20,
+        "uniqueItems": true,
+        "default": [],
+        "description": "每项填 /work 这样的命令，或单行 JSON 规则，例如 {\"command\":\"/work\",\"mode\":\"per_chat_ttl\",\"ttl_hours\":72,\"group\":\"work\",\"reset_flag\":\"--new\",\"ack_text\":\"收到\"}。普通命令和 global 跨聊天共享历史；per_chat_ttl 按飞书聊天隔离，从创建起定长到期；per_message 每条消息新开会话。命令不区分大小写，已启用的命令 Hook 优先，保留命令不能配置。Hub 显式设为 channel_default 时使用频道目标。留空关闭。"
+      },
+      "inbox_triage_chats": {
+        "type": "array",
+        "title": "分拣普通群消息",
+        "section": "inbox",
+        "description": "填写 larkx_chats 返回的群 ID。这些群里没有 @ 你的消息也按收件箱规则分拣，即使群已静音。模型不可用时归为噪声。",
+        "items": {"type": "string"},
+        "default": []
+      },
+      "inbox_exclude_chats": {
+        "type": "array",
+        "title": "排除的会话（不进收件箱与知识库）",
+        "section": "inbox",
+        "description": "最多 100 个会话 ID（来自 larkx_chats）。列入这里的私聊或群聊不会进入收件箱、实时快照、知识库归档和历史导入，也不会触发自动表情回复。",
+        "items": {"type": "string"},
+        "maxItems": 100,
+        "uniqueItems": true,
+        "default": []
+      },
+      "inbox_exclude_direct_chats": {
+        "type": "boolean",
+        "title": "全部私聊不进收件箱与知识库",
+        "section": "inbox",
+        "description": "默认关闭。开启后，所有 1:1 私聊都不会进入收件箱、实时快照、知识库归档和历史导入（不影响 /agent 与白名单访客私聊）。",
+        "default": false
+      },
+      "auto_react_enabled": {
+        "type": "boolean",
+        "title": "收到私聊或 @我 时自动点表情",
+        "section": "inbox",
+        "description": "默认关闭。开启后，收到新鲜的实时私聊或群内 @我 消息时，以本人身份自动点一次下面配置的表情（历史补拉和排除会话不触发，每条消息最多点一次）。",
+        "default": false
+      },
+      "auto_react_emoji": {
+        "type": "string",
+        "title": "自动回复的表情 Key",
+        "section": "inbox",
+        "description": "开启「收到私聊或 @我 时自动点表情」时使用的飞书表情 Key，默认 OK（常见如 OK、THUMBSUP、OnIt、DONE）。格式无效时回退为 OK。",
+        "maxLength": 64,
+        "default": "OK"
+      },
+      "agent_reply_suffix": {
+        "type": "string",
+        "title": "/agent 回复末尾",
+        "section": "channel",
+        "description": "助手以你的身份回复触发请求（配置的触发前缀，默认 /agent，或 @自己）时加在末尾、标明 AI 代答的一句话。留空或不到 4 个字时用默认的这句，不能去掉。你自己发的消息以这句结尾时不会再次触发助手。",
+        "maxLength": 100,
+        "default": "🤖 AI 代答，仅供参考"
+      },
+      "agent_mention": {
+        "type": "boolean",
+        "title": "@自己唤起助手",
+        "section": "channel",
+        "description": "默认开启。本人发的消息里用飞书 at 标签 @登录账号本人，也交给助手，请求中去掉这个 @；规则和触发前缀一致，只认本人发的新鲜消息，别人 @你、助手自己的回复都不算。只 @自己没有内容时结合上下文处理。关闭后，触发前缀（默认 /agent）仍可用，已配置的独立对话命令（agent_command_threads）仍按命令固定路由。",
+        "default": true
+      },
+      "guest_dm_enabled": {
+        "type": "boolean",
+        "title": "允许指定访客私聊唤起助手",
+        "section": "channel",
+        "description": "默认关闭。开启后，下面名单里的非本人私聊消息使用配置的触发前缀（默认 /agent）或真实 @登录账号本人时，才作为访客请求上报；一对一私聊话题内的回复也可触发，回答回到原话题，但不会携带话题历史。群聊、历史消息、普通引用及无法确认的话题消息不触发。这里只减少无效上报，Hub 的访客策略仍决定是否处理以及回答是否需要确认。",
+        "default": false
+      },
+      "guest_dm_allowed_senders": {
+        "type": "array",
+        "title": "访客发送者 ID 白名单",
+        "section": "channel",
+        "description": "最多 32 个稳定的发送者 ID，必须填写 larkx 消息里的 sender ID，不使用显示名。仅在「允许指定访客私聊唤起助手」开启时生效；留空不接受任何访客。Hub 会再次校验，本地名单不是权限边界。",
+        "items": {"type": "string"},
+        "maxItems": 32,
+        "uniqueItems": true,
+        "default": []
+      },
+      "guest_dm_allowed_chats": {
+        "type": "array",
+        "title": "访客私聊 ID 白名单",
+        "section": "channel",
+        "description": "最多 32 个私聊 chat ID，可留空。填写后只接受这些私聊中的访客请求；留空表示不额外限制会话，发送者白名单仍然必需。",
+        "items": {"type": "string"},
+        "maxItems": 32,
+        "uniqueItems": true,
+        "default": []
+      },
+      "guest_dm_mode": {
+        "type": "string",
+        "title": "访客处理模式",
+        "section": "advanced",
+        "description": "默认 off，不运行访客回合。shadow 只记录草稿、不发送；all_confirm 的每条回复都先请本人确认；auto 仅发送通过审阅且允许自动发出的回复。需同时开启访客总开关并配置发送者白名单。",
+        "enum": ["off", "shadow", "all_confirm", "auto"],
+        "default": "off"
+      },
+      "guest_dm_project_summaries": {
+        "type": "array",
+        "title": "访客可用项目摘要",
+        "section": "advanced",
+        "description": "最多 32 项，每项是明确允许访客使用的项目摘要标识，留空表示不提供任何项目摘要。不会开放整个项目或读取未选择的内容。",
+        "items": {"type": "string", "maxLength": 200},
+        "maxItems": 32,
+        "default": []
+      },
+      "guest_dm_topic_summaries": {
+        "type": "array",
+        "title": "访客可用话题摘要",
+        "section": "advanced",
+        "description": "最多 32 项，每项是明确允许访客使用的话题摘要标识，留空表示不提供任何话题摘要。",
+        "items": {"type": "string", "maxLength": 200},
+        "maxItems": 32,
+        "default": []
+      },
+      "guest_dm_memory_files": {
+        "type": "array",
+        "title": "访客可用记忆文件",
+        "section": "advanced",
+        "description": "最多 32 项，每项是明确允许访客使用的记忆文件标识，留空表示不提供任何记忆文件。",
+        "items": {"type": "string", "maxLength": 200},
+        "maxItems": 32,
+        "default": []
+      },
+      "guest_dm_main_chat_summaries": {
+        "type": "array",
+        "title": "允许访客使用的主对话摘要",
+        "section": "advanced",
+        "description": "最多 8 项，每项最多 12000 字。只应填写本人明确发布、可让访客看到的主对话摘要；留空不提供主对话内容，也不会开放实时聊天记录。",
+        "items": {"type": "string", "maxLength": 12000},
+        "maxItems": 8,
+        "default": []
+      },
+      "guest_dm_owner_note": {
+        "type": "string",
+        "title": "给访客助手的本人说明",
+        "section": "advanced",
+        "description": "最多 2000 字，可选。全局默认规则，仅作为这项访客会话的附加规则或说明，不会开放其他数据或权限；某位访客另有规则时以访客规则为准。",
+        "maxLength": 2000,
+        "default": ""
+      },
+      "guest_dm_readonly_tools": {
+        "type": "boolean",
+        "title": "开放普通只读工具档",
+        "section": "channel",
+        "description": "开启后，获准访客可以实时查询知识库（kb_list/kb_get/kb_search）、任务与待办（task_list/task_get/todo_list/todo_get）以及 Agent 列表和详情（agents_list/agent_read）。这些工具全部只读；写入、执行、外发、邮件、设置和密钥工具一律不开放。项目范围与回答边界仍由提示词和访客规则约束。",
+        "default": false
+      },
+      "guest_dm_full_session": {
+        "type": "boolean",
+        "title": "访客私聊使用普通 Persona 会话",
+        "section": "advanced",
+        "description": "默认关闭（走隔离访客会话）。开启后，获准私聊访客改为新开或复用普通 Persona 会话，可使用知识库、待办与跨对话协作能力整理答复；回复仍须经 larkx_guest_reply 与现有审核策略（建议配合 model_and_rules 与先确认模式使用）。关闭后下一条请求立即切回隔离会话。",
+        "default": false
+      },
+      "guest_dm_visitor_rules": {
+        "type": "array",
+        "title": "按访客的规则文本",
+        "section": "advanced",
+        "description": "最多 32 条，每条精确对应一个发送者 ID（可再限定私聊 ID）。rules 为该访客专属的回答规则，最多 2000 字；匹配时优先于全局“给访客助手的本人说明”，未配置的访客仍使用全局说明。chat_id 留空表示对该发送者的所有私聊生效。",
+        "maxItems": 32,
+        "items": {
+          "type": "object",
+          "required": ["sender_id", "rules"],
+          "properties": {
+            "sender_id": {"type": "string", "title": "访客发送者 ID", "maxLength": 128},
+            "chat_id": {"type": "string", "title": "私聊 ID（可留空）", "maxLength": 128},
+            "rules": {"type": "string", "title": "该访客的规则文本", "maxLength": 2000}
+          }
+        },
+        "default": []
+      },
+      "guest_dm_review": {
+        "type": "string",
+        "title": "访客回复审阅",
+        "section": "advanced",
+        "description": "model_and_rules 默认同时使用模型与规则审阅；rules 只使用规则。审阅决定自动回复、请本人确认或阻止。",
+        "enum": ["rules", "model_and_rules"],
+        "default": "model_and_rules"
+      },
+      "guest_dm_on_review_error": {
+        "type": "string",
+        "title": "访客回复审阅失败时",
+        "section": "advanced",
+        "description": "confirm 默认在审阅不可用或失败时转本人确认；block 直接阻止自动发送。任何情况下都不应把未通过审阅的内容当作已批准回复。",
+        "enum": ["confirm", "block"],
+        "default": "confirm"
+      },
+      "guest_dm_review_prompt": {
+        "type": "string",
+        "title": "访客回复审核补充提示词",
+        "section": "advanced",
+        "description": "最多 4000 字，可选。仅在访客处理模式为自动、且回复审阅为「模型+规则」时附加给审核模型；仅规则、全部确认或影子模式不调用模型，此文本不生效。作为补充指导说明哪些业务边界可以直接放行，留空使用内置提示词。凭据与隐私的正则规则在模型之前强制执行、命中即转确认，不受本提示词影响；提示词只作用于模型判断，边界不明时仍转本人确认。",
+        "maxLength": 4000,
+        "default": ""
+      },
+      "guest_dm_prompt": {
+        "type": "string",
+        "title": "访客代答安全协议提示词",
+        "section": "advanced",
+        "description": "最多 4000 字，可选。发给代答模型的访客对话协议正文，会折叠在消息开头的「上下文」块中，访客实际提问直接显示在气泡正文。留空使用压缩后的内置安全协议（首轮完整规则，同一访客续聊自动精简为核心提醒）。自定义文本只替换协议正文；请求 ID 与必须通过 larkx_guest_reply 工具回传的硬路由底线始终追加，无法被删除，避免配置错误导致回复断链。",
+        "maxLength": 4000,
+        "default": ""
+      },
+      "guest_dm_hold_notice": {
+        "type": "string",
+        "title": "转人工确认时给访客的提示",
+        "section": "advanced",
+        "description": "最多 500 字，可选。草稿转本人确认时自动给访客发一次的占位说明：自动模式下仅规则或模型拦下时发送，全部确认模式下每个请求都会发送（内置文案为中性表述）；留空使用按访客语言选择的内置文案。同一条访客请求最多发送一次，本人批准发送或丢弃都不受影响。",
+        "maxLength": 500,
+        "default": ""
+      },
+      "guest_dm_per_sender_hourly": {
+        "type": "integer",
+        "title": "每位访客每小时请求上限",
+        "section": "advanced",
+        "description": "每个发送者与私聊组合每小时最多接受的新请求数，1 到 60，默认 8。重复消息和正在处理的回合也会被去重或暂缓。",
+        "default": 8,
+        "minimum": 1,
+        "maximum": 60
+      },
+      "guest_dm_per_sender_daily": {
+        "type": "integer",
+        "title": "每位访客每日请求上限",
+        "section": "advanced",
+        "description": "每个发送者与私聊组合每天最多接受的新请求数，1 到 200，默认 30。",
+        "default": 30,
+        "minimum": 1,
+        "maximum": 200
+      },
+      "guest_dm_question_max_chars": {
+        "type": "integer",
+        "title": "访客问题最大长度",
+        "section": "advanced",
+        "description": "单条访客请求最多接受的字符数，200 到 4000，默认 2000。超长或空请求由 Hub 拒绝。",
+        "default": 2000,
+        "minimum": 200,
+        "maximum": 4000
+      },
+      "guest_dm_max_answer_chars": {
+        "type": "integer",
+        "title": "访客回答最大长度",
+        "section": "advanced",
+        "description": "访客回答的最大字符数，200 到 3500，默认 3000。",
+        "default": 3000,
+        "minimum": 200,
+        "maximum": 3500
+      },
+      "guest_dm_conversation_idle_hours": {
+        "type": "integer",
+        "title": "访客会话空闲保留时间",
+        "section": "advanced",
+        "description": "访客私聊会话的空闲小时数，1 到 168，默认 24。超时后的新请求开启新的独立会话，不继承之前的对话。",
+        "default": 24,
+        "minimum": 1,
+        "maximum": 168
+      },
+      "agent_group_topics": {
+        "type": "boolean",
+        "title": "群聊与私聊各开对话",
+        "section": "channel",
+        "description": "默认开启，同时作用于群聊与私聊（配置键名保留 agent_group_topics 以保持兼容）。在旧版路由下（或开启 integrations_v2 但频道未单独设置 thread_mode 时），群聊与私聊里新发起的助手请求（配置的触发前缀，默认 /agent，或 @自己）都会各开一段新的助手对话，之后在对应话题或回复链里追问接着这段对话；频道显式设置了对话路由模式（thread_mode）后由它决定：「按会话与话题」（per_chat_and_topic，需要较新的 Hub）让每个群聊、每个私聊各一段对话，群聊与私聊里的每个话题再各一段；其他模式下私聊仍归入频道默认目标。关闭后，通过触发前缀或 @自己 发起的请求进入频道默认目标（默认主对话），已配置的独立对话命令（agent_command_threads）仍使用各自的 thread。",
+        "default": true
+      },
+      "agent_reply_in_thread": {
+        "type": "boolean",
+        "title": "/agent 话题回复",
+        "section": "channel",
+        "description": "默认开启。回复不在话题里的助手请求（配置的触发前缀，默认 /agent，或 @自己）时，在该消息下开启话题回复（话题群仍按原生话题回复）。关闭后，不在话题里的请求改在主消息流里引用原消息回复，不新开话题；本身已在话题里的请求仍回进原话题。此项只控制飞书里的回复形式，不影响「群聊与私聊各开对话」（agent_group_topics）或频道路由模式决定的助手对话归属。",
+        "default": true
+      },
+      "agent_quoted_reply_target": {
+        "type": "string",
+        "section": "channel",
+        "title": "/agent 引用回复落点",
+        "default": "request",
+        "oneOf": [
+          {"const": "request", "title": "回复到我的消息下"},
+          {"const": "quoted", "title": "回复到被引用消息下"}
+        ],
+        "description": "默认回复到我的消息下。在主消息流里引用其他消息发起助手请求（配置的触发前缀，默认 /agent，或 @自己）并开启「/agent 话题回复」时，决定回复落在自己这条请求消息下还是被引用消息下。本身已在话题里的请求仍回进原话题；关闭「/agent 话题回复」时始终在主消息流引用自己的请求消息。此项只控制飞书里的回复落点，不影响会话路由（agent_group_topics）。"
+      },
+      "command_hooks": {
+        "type": "array",
+        "title": "/命令 Hook",
+        "section": "advanced",
+        "description": "每项一个命令，比如 /todo、/note。本人发的、以这些命令开头的新鲜消息不交给助手，改为签名 POST 到下面的 Hook 地址；规则和 /agent 一致，别人发的、历史消息、AI 代答都不算，每条消息只发一次。/agent 留给助手，不能用。留空就不开。",
+        "items": {
+          "type": "string",
+          "pattern": "^/[A-Za-z0-9][A-Za-z0-9_-]{0,31}$"
+        },
+        "maxItems": 20,
+        "uniqueItems": true,
+        "default": []
+      },
+      "command_hook_url": {
+        "type": "string",
+        "title": "Hook 地址",
+        "section": "advanced",
+        "description": "接收 /命令 的 https 地址；同一台机器上的服务可以写 http://127.0.0.1:端口、http://localhost:端口 或 http://[::1]:端口（沙盒里会自动改成 host.persona.internal）。不跟随重定向。没填时 /命令 Hook 不生效。",
+        "format": "uri",
+        "maxLength": 2000
+      },
+      "command_hook_targets": {
+        "type": "array",
+        "title": "按命令的 Hook 地址",
+        "section": "advanced",
+        "description": "给某条命令单独指定同一台机器上的接收地址。每项写一行 JSON，例如 {\"command\":\"/weather\",\"url\":\"http://127.0.0.1:8080/hook\",\"reply\":true}。地址只能是 http://127.0.0.1、http://localhost 或 http://[::1] 加端口（沙盒里会自动改成 host.persona.internal）。请求格式和签名与上面的 /命令 Hook 相同；reply 为 true 时只发一次，等对方在 20 秒内回复，再把回复的文字发回原会话（不带 AI 代答后缀），对方回 204 或空内容就不回；reply 为 false 或不写时只投递，失败会重试。同一条命令同时写在 /命令 Hook 里时，以这里为准。留空不开。",
+        "items": {"type": "string", "pattern": "^\\{[^\\r\\n]*\\}$"},
+        "maxItems": 20,
+        "uniqueItems": true,
+        "default": []
+      },
+      "command_hook_context": {
+        "type": "integer",
+        "title": "Hook 附带上文",
+        "section": "advanced",
+        "description": "随 Hook 一起发出这个会话里命令之前的几条消息，0 到 20，默认 0 不带。上文里可能有别人的消息，只会发到你自己填的 Hook 地址。",
+        "default": 0,
+        "minimum": 0,
+        "maximum": 20
+      },
+      "command_hook_quote": {
+        "type": "boolean",
+        "title": "Hook 附带引用",
+        "section": "advanced",
+        "description": "默认开启。命令是回复某条消息时，随 Hook 一起发出被回复的那条消息。",
+        "default": true
+      },
+      "message_retention_days": {
+        "type": "integer",
+        "title": "本地消息保留天数",
+        "section": "advanced",
+        "description": "本地缓存（larkx.db）里保留收到的消息的天数，1 到 365 天，默认 30 天。独立于知识库归档生效：即使关闭知识库归档，超过该天数的本地消息也会定期自动删除；开启知识库归档时，未归档消息会等归档读取后再按此天数清理。删除本地缓存不影响发消息，翻看更早会话时仍按需向飞书拉取。",
+        "default": 30,
+        "minimum": 1,
+        "maximum": 365
+      }
+    }
+  },
+  "secrets": [
+    {
+      "name": "command_hook_secret",
+      "title": "Hook 签名密钥",
+      "description": "填了之后每次 Hook 请求都带 X-Larkx-Signature: sha256=<HMAC-SHA256(密钥, 时间戳.请求体) 的十六进制>，时间戳在 X-Larkx-Timestamp 里；接收方用它确认请求来自这里。留空不签名。",
+      "required": false
+    }
+  ],
+  "permissions": {
+    "network": [
+      "*.feishu.cn",
+      "*.larksuite.com",
+      "*.larkoffice.com",
+      "*.feishucdn.com",
+      "*.larksuitecdn.com",
+      "codeload.github.com",
+      "pypi.org",
+      "files.pythonhosted.org",
+      "config:command_hook_url",
+      "host.persona.internal"
+    ]
+  }
+}

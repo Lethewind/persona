@@ -6,6 +6,7 @@ import { agentsDirectoryPlacementBinding } from "../views/agents/agents-director
 import { agentsHistoryPlacementBinding } from "../views/agents/agents-history-placements";
 import { routinesAttentionPlacementBinding } from "../views/assistant/routines-attention-placements";
 import { schedulesAutomationToolbarPlacementBinding } from "../views/assistant/schedules-automation-placements";
+import { taskOutcomesPlacementBinding } from "../views/assistant/task-outcomes-placements";
 import { attachmentsMenuPlacementBinding, composerTrailingPlacementBinding, headerActionsPlacementBinding, headerOverflowPlacementBinding } from "../views/chat/fixed-chat-placements";
 import { backgroundActivityPlacementBinding } from "../views/chat/background-activity-placements";
 import { composerActionsPlacementBinding } from "../views/chat/composer-actions-placements";
@@ -21,6 +22,7 @@ import { inboxDetailToolbarPlacementBinding } from "../views/inbox/inbox-detail-
 import { inboxListToolbarPlacementBinding } from "../views/inbox/inbox-list-toolbar-placements";
 import { onlineMeetingsPlacementBinding } from "../views/meetings/online-meetings-placements";
 import { workspaceNewTabPlacementBinding } from "../views/workspace-new-tab-placements";
+import { healthStarterPlacementBinding } from "../views/health-starter-placements";
 import { webPreviewToolbarPlacementBinding } from "../views/link/web-preview-toolbar-placements";
 import { devicesActionsPlacementBinding } from "../views/machines/devices-actions-placements";
 import { messagesWorkspaceToolbarPlacementBinding } from "../views/messages/messages-workspace-placements";
@@ -121,6 +123,7 @@ const boundHosts: Readonly<Record<string, { region: string; entries: Readonly<Re
   "core/media.online-meetings:web/src/modules/recording/meetings/OnlineMeetings.tsx": onlineMeetingsPlacementBinding,
   "core/messages.workspace-toolbar:web/src/views/messages/CollabThread.tsx": messagesWorkspaceToolbarPlacementBinding,
   "core/shell.side-workspace:web/src/views/WorkspaceRow.tsx": workspaceNewTabPlacementBinding,
+  "core/media.health-starter:web/src/modules/health/HealthWorkspace.tsx": healthStarterPlacementBinding,
   "core/settings.meeting-auto-join:web/src/views/settings/integrations/FeishuBotSection.tsx": meetingAutoJoinPlacementBinding,
   "core/settings.meeting-auto-join:web/src/views/settings/integrations/MeetingRules.tsx": meetingAutoJoinPlacementBinding,
   "core/messages.workspace-toolbar:web/src/views/messages/Messages.tsx": messagesWorkspaceToolbarPlacementBinding,
@@ -148,8 +151,10 @@ const boundHosts: Readonly<Record<string, { region: string; entries: Readonly<Re
   "core/schedules.attention:web/src/views/assistant/RoutinesAttentionSection.tsx": routinesAttentionPlacementBinding,
   "core/schedules.automation-toolbar:web/src/views/assistant/ExternalWatches.tsx": schedulesAutomationToolbarPlacementBinding,
   "core/schedules.automation-toolbar:web/src/views/assistant/Routines.tsx": schedulesAutomationToolbarPlacementBinding,
+  "core/schedules.automation-toolbar:web/src/views/settings-v2/AutomationPage.tsx": schedulesAutomationToolbarPlacementBinding,
   "core/schedules.automation-toolbar:web/src/views/subscriptions/SourcesGraph.tsx": schedulesAutomationToolbarPlacementBinding,
   "core/schedules.automation-toolbar:web/src/views/subscriptions/SubscriptionsPage.tsx": schedulesAutomationToolbarPlacementBinding,
+  "core/usage.task-outcomes:web/src/views/assistant/TaskOutcomesSection.tsx": taskOutcomesPlacementBinding,
   "core/tasks.board-toolbar:web/src/core/TasksSlots.tsx": tasksBoardToolbarPlacementBinding,
   "core/tasks.board-toolbar:web/src/views/assistant/TaskPanel.tsx": tasksBoardToolbarPlacementBinding,
   "core/tasks.board-toolbar:web/src/views/assistant/TaskWorkspace.tsx": tasksBoardToolbarPlacementBinding,

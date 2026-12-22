@@ -110,6 +110,7 @@ func gatedTask(t *testing.T, judgeReply string, st func(*db.DB) assistant.Store,
 	if err := database.PutSetting(t.Context(), "assistant", conf); err != nil {
 		t.Fatal(err)
 	}
+	rr5BackdateLedger(t, database) // before the service reads it: a ledger written behind a live service is another service's
 	hub := newGatedHub(t, judgeReply)
 	hub.setSessions("server", proto.Session{SessionID: "main0001", MachineID: "server", Assistant: true,
 		Status: proto.StatusIdle, State: proto.StateIdle, Cwd: "/home/u/.persona/assistant"})
@@ -139,7 +140,6 @@ func gatedTask(t *testing.T, judgeReply string, st func(*db.DB) assistant.Store,
 	if code != http.StatusOK || json.Unmarshal(body, &list) != nil || len(list.Todos) != 1 {
 		t.Fatalf("GET /api/v1/todos = %d: %s", code, body)
 	}
-	rr5BackdateLedger(t, database)
 	return s, hub, database, list.Todos[0].ID
 }
 
@@ -326,6 +326,22 @@ type outageStore struct {
 }
 
 func (w *outageStore) PutSetting(ctx context.Context, key string, v any) error {
+	if err := w.refuse(key, v); err != nil {
+		return err
+	}
+	return w.DB.PutSetting(ctx, key, v)
+}
+
+// CompareSettingRevision is how the turn ledger is written: it is refused as PutSetting is.
+func (w *outageStore) CompareSettingRevision(ctx context.Context, key string, rev int64, v any) (int64, bool, error) {
+	if err := w.refuse(key, v); err != nil {
+		return 0, false, err
+	}
+	return w.DB.CompareSettingRevision(ctx, key, rev, v)
+}
+
+// refuse is the error a write of v under key is refused with, nil when it is stored.
+func (w *outageStore) refuse(key string, v any) error {
 	if key == db.TodoStagesKey && w.armed.Load() {
 		if raw, err := json.Marshal(v); err == nil && strings.Contains(string(raw), `"check":{`) && w.armed.CompareAndSwap(true, false) {
 			w.down.Store(true)
@@ -335,7 +351,7 @@ func (w *outageStore) PutSetting(ctx context.Context, key string, v any) error {
 		w.refused.Add(1)
 		return errors.New("simulated transient database write outage")
 	}
-	return w.DB.PutSetting(ctx, key, v)
+	return nil
 }
 
 func (w *outageStore) PutTodoSupervision(ctx context.Context, r db.TodoSupervisionRow) error {

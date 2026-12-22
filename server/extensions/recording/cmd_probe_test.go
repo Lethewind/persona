@@ -16,6 +16,7 @@ import (
 // spawning the process, and a clean EOF shutdown of the stdio loop. This proves
 // the nested module builds independently and the entry point is runnable.
 func TestCmdRecordingBuildAndProbe(t *testing.T) {
+	setRecordingBridgeEnv(t)
 	goBin, err := exec.LookPath("go")
 	if err != nil {
 		t.Skip("go toolchain not available")
@@ -43,6 +44,7 @@ func TestCmdRecordingBuildAndProbe(t *testing.T) {
 	defer cancelProbe()
 	probe := exec.CommandContext(probeCtx, bin, "manifest")
 	probe.Dir = moduleRoot
+	probe.Env = withoutRecordingHostEnv(os.Environ())
 	out, err := probe.CombinedOutput()
 	if err != nil {
 		t.Fatalf("recording manifest: %v\n%s", err, out)

@@ -111,24 +111,28 @@ func (s *Component) saveCall(ctx context.Context, st CallStore, c db.UrgentCall)
 // falls back to a P0 push and reminders. Test calls and meetings just end.
 func (s *Component) urgentMissed(ctx context.Context, st CallStore, c db.UrgentCall, now time.Time) {
 	c.State = CallMissed
+	var saved bool
 	switch {
 	case !usesUrgentPolicy(c.Why):
 		c.NextAt, c.Step = nil, ""
-		s.saveCall(ctx, st, c)
+		saved = s.saveCall(ctx, st, c)
 	case c.Attempt == 1:
 		set, _ := s.Settings(ctx)
 		at := now.Add(time.Duration(max(set.RetryMinutes, 1)) * time.Minute)
 		c.NextAt, c.Step = &at, StepRetry
-		s.saveCall(ctx, st, c)
+		saved = s.saveCall(ctx, st, c)
 	default:
 		at := now.Add(urgentRemindFirst)
 		c.NextAt, c.Step = &at, StepRemind
-		if s.saveCall(ctx, st, c) {
+		saved = s.saveCall(ctx, st, c)
+		if saved {
 			title, body := missedText(s.host.Lang(ctx), c)
 			s.urgentPush(ctx, c, title, body)
 		}
 	}
-	s.urgentBroadcast(ctx, c)
+	if saved {
+		s.urgentBroadcast(ctx, c)
+	}
 }
 
 // urgentRetry rings a missed matter once more, unless it was settled meanwhile (its card answered) or the owner
@@ -137,8 +141,9 @@ func (s *Component) urgentRetry(ctx context.Context, st CallStore, c db.UrgentCa
 	if c.InteractionID != "" {
 		if _, pending := s.host.PendingIx(c.InteractionID); !pending {
 			c.State, c.NextAt, c.Step = CallCancelled, nil, ""
-			s.saveCall(ctx, st, c)
-			s.urgentBroadcast(ctx, c)
+			if s.saveCall(ctx, st, c) {
+				s.urgentBroadcast(ctx, c)
+			}
 			return
 		}
 	}

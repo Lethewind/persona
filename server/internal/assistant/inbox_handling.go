@@ -11,9 +11,6 @@ import (
 // InboxMention binds an exact @name in a reply suggestion or reply attempt to a verified external user ID.
 type InboxMention = connector.InboxMention
 
-// InboxMentionUserID is the verified external user ID an InboxMention binds.
-type InboxMentionUserID = connector.MentionUserID
-
 // InboxSuggestionLink is one structured external artifact link shown on a suggestion card.
 type InboxSuggestionLink = assistantwire.InboxSuggestionLink
 

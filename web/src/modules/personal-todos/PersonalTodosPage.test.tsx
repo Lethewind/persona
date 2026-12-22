@@ -5,6 +5,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { DUE_BOUNDARY_GRACE_MS } from "../../features/tasks/due-groups";
 import { addCatalogs, initI18n, t } from "../../i18n";
 import { machineID, sessionID } from "../../lib/ids-wire";
 import { chooseManager, MANAGER_HEADER, shownManager } from "../../lib/manager-choice";
@@ -211,6 +212,61 @@ describe("PersonalTodosPage", () => {
     await settle();
     expect(keys()).toEqual([]);
     expect(host.querySelector('[data-testid="personal-todos-list-section"][data-section="Health"]')?.textContent).toContain("Dentist appointment");
+  });
+
+  it("reloads an all-Someday Active list when due.next_boundary wakes a snoozed item", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-08T14:59:50Z"));
+    const wakeAt = "2026-12-08T15:00:00Z";
+    const snoozed = makeItem({
+      id: "todo_snoozed",
+      title: "Call the dentist",
+      notes: "",
+      due_date: "2026-12-08",
+      someday_until: wakeAt,
+    });
+    const beforeDue = {
+      groups: [
+        { key: "overdue", total_count: 0, visible_count: 0, todo_ids: [] },
+        { key: "due_today", total_count: 0, visible_count: 0, todo_ids: [] },
+        { key: "later", total_count: 0, visible_count: 0, todo_ids: [] },
+      ],
+      next_boundary: wakeAt,
+      zone: "UTC",
+    };
+    const afterDue = {
+      groups: [
+        { key: "overdue", total_count: 0, visible_count: 0, todo_ids: [] },
+        { key: "due_today", total_count: 1, visible_count: 1, todo_ids: [snoozed.id] },
+        { key: "later", total_count: 0, visible_count: 0, todo_ids: [] },
+      ],
+      next_boundary: "2026-12-09T00:00:00Z",
+      zone: "UTC",
+    };
+    let reads = 0;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+      reads++;
+      return Response.json({ items: [snoozed], due: Date.now() < Date.parse(wakeAt) ? beforeDue : afterDue });
+    });
+
+    await act(async () => root.render(<PersonalTodosPage path={[]} />));
+    await settle();
+
+    expect(reads).toBe(1);
+    expect(host.textContent).toContain(`${t("personal-todos.filter_active")} (0)`);
+    expect(host.textContent).toContain(`${t("personal-todos.filter_someday")} (1)`);
+    expect(host.querySelectorAll('[data-testid="personal-todos-due-section"]').length).toBe(0);
+
+    // Advance past wakeAt + DUE_BOUNDARY_GRACE_MS + readDueAgain's 400 ms debounce (well under useNow's 60 s tick).
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000 + DUE_BOUNDARY_GRACE_MS + 500);
+    });
+    await settle();
+
+    expect(reads).toBe(2);
+    expect(host.textContent).toContain(`${t("personal-todos.filter_active")} (1)`);
+    expect(host.textContent).toContain(`${t("personal-todos.filter_someday")} (0)`);
+    expect(host.querySelector('[data-due="due_today"]')?.textContent).toContain("Call the dentist");
   });
 
   it("shows a Settings action when a direct visit reaches an assistant without the collection route", async () => {

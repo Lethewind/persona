@@ -723,7 +723,7 @@ func TestCodexStartScopesOrcaHooksWithoutChangingExplicitLaunchers(t *testing.T)
 		{"Orca local", "--no-daemon", true, nil, []string{"--no-daemon"}},
 		{"older CLI", "other options", true, nil, nil},
 		{"other host", "--no-daemon", false, nil, nil},
-		{"explicit remote", "--no-daemon", true, []string{"--remote", "unix:///server"}, []string{"--remote", "unix:///server"}},
+		{"explicit remote", "--no-daemon", true, []string{"--remote", "unix:///server"}, []string{"--config=check_for_update_on_startup=false", "--remote", "unix:///server"}},
 		{"already isolated", "--no-daemon", true, []string{"-c", "model=example"}, []string{"-c", "model=example"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

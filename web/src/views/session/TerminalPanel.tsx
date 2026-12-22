@@ -52,7 +52,7 @@ import { PaneActions } from "./terminal/PaneActions";
 import { ModeToggle } from "./terminal/ModeToggle";
 import { ShortcutsEditor, ShortcutsPopover } from "./terminal/Shortcuts";
 import { Surface } from "./terminal/Surface";
-import { TerminalLabsDialog, TerminalOptions } from "./terminal/TerminalOptions";
+import { TerminalOptions } from "./terminal/TerminalOptions";
 import { UploadStatus } from "./terminal/UploadStatus";
 import { t } from "../../i18n";
 import { useSidePanelHeader } from "../../lib/panel";
@@ -87,6 +87,7 @@ export function PaneTerminal({
   live,
   resumable,
   onOffline,
+  onUnsupported,
   compact,
   watchFirst,
   fullSupported,
@@ -109,6 +110,7 @@ export function PaneTerminal({
   resumable?: boolean;
   /** Whether the stream says the session is not running (the panel's Resume line says the terminal is gone). */
   onOffline?: (offline: boolean) => void;
+  onUnsupported?: () => void;
   /** Compact standalone header: fold secondary actions into a single overflow menu. */
   compact?: boolean;
   /** Start watching (the workspace's Terminal tab, #30419; TerminalFeed `watch`). */
@@ -143,12 +145,12 @@ export function PaneTerminal({
   const overflowAnchor = useRef<HTMLElement | null>(null);
   const [feed, setFeed] = useState<TerminalFeed | null>(null);
   const panelShown = useKeptPanelShown();
-  const v = useFeed(feed, panelShown);
+  const snapshot = useFeed(feed, panelShown);
+  const v = snapshot?.unavailable ? null : snapshot;
   const [keyBar, setKeyBar] = useState(savedKeyBar);
   const [options, setOptions] = useState<HTMLElement | null>(null);
   const [editing, setEditing] = useState(false);
   const [headerShortcuts, setHeaderShortcuts] = useState(false);
-  const [labs, setLabs] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const [find, dispatchFind] = useReducer(findReducer, FIND_CLOSED);
   const [menu, setMenu] = useState<{ x: number; y: number; selection: boolean } | null>(null);
@@ -185,6 +187,9 @@ export function PaneTerminal({
   // again at once instead of after the back-off.
   const offline = Boolean(v?.offline);
   useEffect(() => onOffline?.(offline), [offline, onOffline]);
+  useEffect(() => {
+    if (snapshot?.unavailable) onUnsupported?.();
+  }, [snapshot?.unavailable, onUnsupported]);
   const resumedAt = useResume(mid, sid);
   const back = resumedAt.phase === "done" ? resumedAt.at : 0;
   const stopped = isStoppedAgent(session);
@@ -524,6 +529,7 @@ export function PaneTerminal({
             v?.dropping && "ring-2 ring-inset ring-accent",
           )}
         >
+          {snapshot?.unavailable && <p role="status" className="p-4 text-center text-ink-2">{t("chat-chatview.terminal_unsupported")}</p>}
           {v && older.length > 0 && (
             <div className={cx("font-mono", !drawn && "w-max min-w-full")} style={rowsStyle(v.palette, v.fontFamily, v.fontSize)}>
               <DrawnRows rows={older} fold={drawn} fromEnd marks={v.marks} />
@@ -614,7 +620,6 @@ export function PaneTerminal({
           keyBar={keyBar}
           onKeyBar={chooseKeyBar}
           onEditShortcuts={() => setEditing(true)}
-          onOpenLabs={() => setLabs(true)}
           onClose={() => setOptions(null)}
         />
       )}
@@ -631,7 +636,6 @@ export function PaneTerminal({
           width={176}
         />
       )}
-      <TerminalLabsDialog open={labs} onClose={() => setLabs(false)} />
       <ShortcutsEditor
         open={editing}
         defaults={shortcutDefaults}
@@ -713,6 +717,7 @@ export function TerminalPanel({
   onFiles,
   onClose,
   embedded,
+  onUnsupported,
   standalone,
   onToggleSidebar,
 }: {
@@ -728,6 +733,7 @@ export function TerminalPanel({
   onClose: () => void;
   /** Shown under a header of the page's own (a session's terminal view): this panel's header shrinks to a toolbar of its controls. */
   embedded?: boolean;
+  onUnsupported?: () => void;
   /** Standalone terminal workspace card (/terminal/<mid>/<id>): collapses header and toolbar into one compact 44px bar. */
   standalone?: boolean;
   /** Narrow-screen sidebar drawer button inside the compact standalone bar. */
@@ -856,6 +862,7 @@ export function TerminalPanel({
                   live={!leaving}
                   resumable={resumable}
                   onOffline={setPaneOffline}
+                  onUnsupported={onUnsupported}
                   compact={standalone}
                   watchFirst={side}
                   fullSupported={supported}

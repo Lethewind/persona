@@ -196,11 +196,15 @@ test('a message sent mid-turn moves the unfinished plan under it, above the work
 test('the pinned plan says where it is from and keeps its progress mark running', () => {
   const read = (path) => readFileSync(new URL(path, import.meta.url), 'utf8');
   const page = read('../entry/src/main/ets/components/Conversation.ets');
-  assert.ok(page.includes("card.planPinned = planPinned(lines, plan, this.model.turnWorking());"));
-  assert.ok(page.includes("planPosition(lines, plan.sourceId, card.planPinned)"));
-  assert.ok(page.includes("(line.plan && !line.planPinned ? planOwner?.id || '' : '')"), 'it does not fold with the earlier turn');
-  assert.ok(page.includes("running: this.planRunning(entry.item.plan!, entry.item.planPinned)"));
-  assert.ok(page.includes("note: entry.item.planPinned ? tr('plan_before_last_message') : ''"));
+  assert.ok(page.includes('this.messages.syncTimeline()'));
+  const messages = read('../entry/src/main/ets/models/ConversationMessages.ets');
+  assert.ok(messages.includes('if (plan) this.insertTimelinePlan(lines, plan)'));
+  assert.ok(messages.includes("card.planPinned = planPinned(lines, plan, this.model.turnWorking());"));
+  assert.ok(messages.includes("planPosition(lines, plan.sourceId, card.planPinned)"));
+  assert.ok(messages.includes("(line.plan && !line.planPinned ? planOwner?.id || '' : '')"), 'it does not fold with the earlier turn');
+  const list = read('../entry/src/main/ets/components/ConversationTranscriptList.ets');
+  assert.ok(list.includes("running: this.planRunning(entry.item.plan!, entry.item.planPinned)"));
+  assert.ok(list.includes("note: entry.item.planPinned ? tr('plan_before_last_message') : ''"));
   const card = read('../entry/src/main/ets/components/ConversationPlanCard.ets');
   assert.ok(card.includes(".id('chat.plan.note')"));
   for (const [locale, text] of [['base', 'Plan from before your last message'], ['zh_CN', '你最新消息之前的计划'], ['ja_JP', '最新のメッセージより前の計画']]) {

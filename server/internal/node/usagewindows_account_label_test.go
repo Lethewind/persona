@@ -14,7 +14,7 @@ import (
 )
 
 func TestCodexUsageLabelPersistsWithoutCredentials(t *testing.T) {
-	useFakeCodexUsageApp(t)
+	codexCLI := useFakeCodexUsageApp(t)
 	home := t.TempDir()
 	payload := base64.RawURLEncoding.EncodeToString([]byte(`{"email":"seat@example.com"}`))
 	auth := `{"tokens":{"account_id":"account-a","id_token":"header.` + payload + `.signature","access_token":"secret-access","refresh_token":"secret-refresh"}}`
@@ -22,11 +22,12 @@ func TestCodexUsageLabelPersistsWithoutCredentials(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeCodexUsageReply(t, home, `{"accountId":"account-a","rateLimits":{"planType":"prolite","primary":{"usedPercent":25,"windowDurationMins":300}}}`)
-	cli, err := codexUsageCLI()
+	cli, err := codexCLI()
 	if err != nil {
 		t.Fatal(err)
 	}
-	a := readCodexAppUsage(t.Context(), cli, home)
+	ctx := t.Context()
+	a := readCodexAppUsageWithEnv(ctx, cli, home, codexUsageProxyEnv(ctx))
 	if a.Name != "Codex Prolite" || a.AccountLabel != "seat@example.com" || a.AccountKey != codexUsageKey("account-a") {
 		t.Fatalf("unexpected account: %+v", a)
 	}

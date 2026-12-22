@@ -1,0 +1,60 @@
+{
+  "manifest_version": 1,
+  "id": "feishu-sidebar",
+  "name": "飞书侧边栏",
+  "version": "0.1.4",
+  "icon": "assets/icon.png",
+  "description": "在桌面端飞书的左侧主导航打开 Persona 网页版：在飞书里点开本扩展生成的链接，就会打开一个标签页。不用建飞书网页应用、不向飞书发请求、不存任何凭证；助手也能用工具拼出链接。",
+  "publisher": "nwverse",
+  "tags": ["飞书", "侧边栏", "工具"],
+  "engines": {
+    "plugin_protocol": 1
+  },
+  "runtime": {
+    "command": {
+      "linux-amd64": "bin/feishu-sidebar-linux-amd64",
+      "linux-arm64": "bin/feishu-sidebar-linux-arm64",
+      "darwin-arm64": "bin/feishu-sidebar-darwin-arm64",
+      "darwin-amd64": "bin/feishu-sidebar-darwin-amd64"
+    }
+  },
+  "contributes": {
+    "connectors": [
+      {
+        "id": "feishu",
+        "name": "飞书侧边栏",
+        "capabilities": [
+          "status",
+          "tools"
+        ]
+      }
+    ],
+    "ui": [
+      {
+        "id": "feishu-sidebar",
+        "title": "飞书侧边栏",
+        "placement": "nav_page",
+        "icon": "link"
+      }
+    ]
+  },
+  "configuration": {
+    "type": "object",
+    "required": [
+      "hub_url"
+    ],
+    "properties": {
+      "hub_url": {
+        "type": "string",
+        "title": "hub 对外地址",
+        "description": "飞书内置浏览器能访问到的 hub 地址，如 https://persona.example.com。必填。"
+      },
+      "path": {
+        "type": "string",
+        "title": "默认打开哪个页面",
+        "description": "站内相对路径，以 / 开头，如 / 或 /j/<对话id>；不填就是 /。",
+        "default": "/"
+      }
+    }
+  }
+}

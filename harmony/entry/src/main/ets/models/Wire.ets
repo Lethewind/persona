@@ -542,6 +542,7 @@ export class DecisionField {
 }
 
 export class HubProfile {
+  debugMock: boolean = false;
   id: string = '';
   name: string = '';
   baseUrl: string = '';

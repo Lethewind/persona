@@ -1,0 +1,8 @@
+
+{"id":"corr-malformed-ok-1","at":"2026-12-05T10:00:00Z","type":"tombstone","slot":"self|loc.city","value_fp":"fp-synth-city-x","ref":{"source":"S1","ref":"chats/synth-malformed-1","day":"2026-12-05","n":1},"by":"tool"}
+
+{this is not json
+{"id":"corr-malformed-bad-type","at":"2026-12-05T10:01:00Z","type":"delete","slot":"self|loc.city","ref":{"ref":"chats/synth-malformed-2","day":"2026-12-05"},"by":"user"}
+{"at":"2026-12-05T10:02:00Z","type":"tombstone","slot":"self|loc.city","ref":{"ref":"chats/synth-malformed-3","day":"2026-12-05"},"by":"user"}
+{"id":"corr-malformed-long-quote","at":"2026-12-05T10:03:00Z","type":"tombstone","slot":"self|loc.city","quote":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","ref":{"ref":"chats/synth-malformed-4","day":"2026-12-05"},"by":"user"}
+{"id":"corr-malformed-ok-2","at":"2026-12-05T10:04:00Z","type":"correct","slot":"self|career.role","new_value":"synth-role-final","quote":"synthetic valid correction","ref":{"source":"S1","ref":"chats/synth-malformed-5","day":"2026-12-05","n":8},"by":"user"}

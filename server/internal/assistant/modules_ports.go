@@ -509,7 +509,7 @@ func (p briefDeliveryPort) SendFallback(ctx context.Context, req modapi.BriefFal
 	ready := err == nil && st.Ready
 	s.larkModule().WorkbenchOn(st.Features, ready)
 	_, delivery := s.schedule().TaskDeliveryForConversation(ctx, req.Device.ID, req.Run.SessionID)
-	if ready && (st.Features.Pushes || schedule.IsFeishuThreadDelivery(delivery)) {
+	if ready && (schedule.IsFeishuDelivery(delivery) || st.Features.Pushes && !req.Task.HasDelivery) {
 		// The fallback has no assistant answer of its own. Track the failed turn that is actually last, so a transient
 		// Feishu failure can retry, but a newer answer still makes this old occurrence too late to post.
 		_, answer, turn, _ := s.channelLastTurnOf(ctx, req.Device.ID, req.Run.SessionID)

@@ -34,11 +34,12 @@ func TestChannelsListsTheFeaturesTheManagerDecides(t *testing.T) {
 		first.Source != "channel" {
 		t.Fatalf("first feature %+v, want sidebar_keep_place, beta, off by the channel", first)
 	}
-	if webgl := decision(t, view, "terminal_webgl"); !webgl.Effective || webgl.Stage != "stable" {
-		t.Fatalf("terminal_webgl %+v, want a stable feature that stable turns on", webgl)
-	}
 	for _, d := range view.Features {
-		if slices.Contains([]string{"tasks_kernel", "memory_dreaming", "sota_tool_surface", "attention_decay"}, d.Feature) {
+		if d.Stage == "stable" && !d.Effective {
+			t.Errorf("%s %+v, want a stable feature that stable turns on", d.Feature, d)
+		}
+		// removed features (terminal_webgl graduated, todo_detail_layout withdrawn, #36568) are not listed
+		if slices.Contains([]string{"tasks_kernel", "terminal_webgl", "todo_detail_layout", "memory_dreaming", "sota_tool_surface", "attention_decay"}, d.Feature) {
 			t.Errorf("Channels lists %s", d.Feature)
 		}
 	}

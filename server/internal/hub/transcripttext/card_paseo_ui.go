@@ -363,6 +363,7 @@ func (c *paseoCard) chart(kind string) bool {
 	}
 	unit := c.p.Unit.String()
 	var out []wire.ChartSeries
+	usedColors := map[string]bool{}
 	for n, s := range series {
 		name := s.Name.String()
 		if name == "" && len(series) > 1 {
@@ -370,6 +371,13 @@ func (c *paseoCard) chart(kind string) bool {
 		}
 		cs := wire.ChartSeries{Name: cut(name, 40)}
 		cs.Tone, cs.Color = paseoTone(s.Tone)
+		if cs.Color != "" {
+			if usedColors[cs.Color] {
+				cs.Color = ""
+			} else {
+				usedColors[cs.Color] = true
+			}
+		}
 		var line []string
 		for _, i := range keep {
 			v := s.Values[i]
@@ -475,7 +483,7 @@ func (c *paseoCard) stats() bool {
 		if json.Unmarshal(raw, &it) != nil || it.Label.String() == "" {
 			continue
 		}
-		st := wire.Stat{Label: it.Label.String(), Value: firstOf(it.Value.String(), "—")}
+		st := wire.Stat{Label: cut(it.Label.String(), 400), Value: cut(firstOf(it.Value.String(), "—"), 400)}
 		delta := it.Delta.String()
 		var detail []string
 		if delta != "" {
@@ -504,17 +512,18 @@ func (c *paseoCard) stats() bool {
 		if note := it.Note.String(); note != "" {
 			detail = append(detail, note)
 		}
-		st.Detail = strings.Join(detail, " ")
+		st.Detail = cut(strings.Join(detail, " "), 1200)
 		if tone, _ := paseoTone(it.Tone); tone != "" {
 			st.Tone = tone
 		}
 		stats = append(stats, st)
 		c.words = append(c.words, strings.TrimSpace(st.Label+": "+st.Value+" "+st.Detail))
 	}
-	// A grid holds six: more go in two even grids.
+	// A grid holds at most six: split larger sets across the minimum number of even grids.
 	per := len(stats)
 	if per > 6 {
-		per = (per + 1) / 2
+		grids := (len(stats) + 5) / 6
+		per = (len(stats) + grids - 1) / grids
 	}
 	for len(stats) > 0 {
 		n := min(per, len(stats))
@@ -779,10 +788,7 @@ func relaxedJSON(raw []byte) []byte {
 			}
 			i += end + 3
 		case ch == ',':
-			j := i + 1
-			for j < len(raw) && (raw[j] == ' ' || raw[j] == '\t' || raw[j] == '\n' || raw[j] == '\r') {
-				j++
-			}
+			j := skipRelaxedTrivia(raw, i+1)
 			if j < len(raw) && (raw[j] == '}' || raw[j] == ']') {
 				continue
 			}
@@ -792,6 +798,35 @@ func relaxedJSON(raw []byte) []byte {
 		}
 	}
 	return out
+}
+
+func skipRelaxedTrivia(raw []byte, j int) int {
+	for j < len(raw) {
+		switch raw[j] {
+		case ' ', '\t', '\n', '\r':
+			j++
+		case '/':
+			if j+1 < len(raw) && raw[j+1] == '/' {
+				j += 2
+				for j < len(raw) && raw[j] != '\n' {
+					j++
+				}
+				continue
+			}
+			if j+1 < len(raw) && raw[j+1] == '*' {
+				end := bytes.Index(raw[j+2:], []byte("*/"))
+				if end < 0 {
+					return len(raw)
+				}
+				j += end + 4
+				continue
+			}
+			return j
+		default:
+			return j
+		}
+	}
+	return j
 }
 
 // cut is s in at most n characters, the last one an ellipsis when it was longer.

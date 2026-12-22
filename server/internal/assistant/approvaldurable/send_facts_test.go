@@ -798,3 +798,53 @@ func TestTargetAliasesQuerySendFactsAndWatermarkSeam(t *testing.T) {
 		t.Fatalf("CurrentGlobalSeq = %d, want %d", globalSeq, idThreadAcct1)
 	}
 }
+
+// Force a settlement failure without disturbing the write-ahead intent.
+type groupBotClaimStore struct {
+	*sendFactMemStore
+	failRelease bool
+}
+
+func (s *groupBotClaimStore) SettleSend(ctx context.Context, id, state string) error {
+	if state == "" && s.failRelease {
+		return errors.New("claim release failed")
+	}
+	return s.sendFactMemStore.SettleSend(ctx, id, state)
+}
+
+func TestGroupBotOwnerReviewRequiresReleasedClaim(t *testing.T) {
+	for _, tc := range []struct {
+		name, wantState           string
+		recoverFirst, failRelease bool
+	}{
+		{name: "refusal recorded and released"},
+		{name: "recovery already settled the row", recoverFirst: true, wantState: db.SendStateUnknown},
+		{name: "claim release failed", failRelease: true, wantState: db.SendStateSending},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newFakeHost(t)
+			st := &groupBotClaimStore{newSendFactMemStore(), tc.failRelease}
+			h.SetStore(st)
+			c := New(h)
+			const claim = "outbound-audit:send-group"
+			const sender = "larkcli:bot:builtin:0123456789abcdef0123456789abcdef"
+			req := NewAuditedSendRequest("larkcli", "oc_group", "Update", "Update", "send-group", 4000, nil).
+				WithApproval(outboundvoice.NewOutboundEventID(), "grant", "standing_authorization", "", "assistant_message", "bot", "machine", "session", "", "", sender, "", "", "", "", "", false).
+				WithHooks(nil, nil, errors.New("unrecorded"), ErrAlreadyAttempted, nil)
+			_, err := c.ExecuteAuditedSend(t.Context(), req, func(string) (AuditedSendSettlement, error) {
+				if tc.recoverFirst {
+					if _, changed, err := st.ReconcilePendingSentAsUser(t.Context(), st.rows[0].ID, claim); err != nil || !changed {
+						t.Fatalf("recover pending intent: changed=%t err=%v", changed, err)
+					}
+				}
+				return NewAuditedSendSettlement(false, "", "", nil, string(connectorwire.SendFactOutcomeUnavailable), true), errors.New("unavailable")
+			})
+			st.mu.Lock()
+			defer st.mu.Unlock()
+			if err == nil || st.claims[claim] != tc.wantState || errors.Is(err, ErrGroupBotReviewRequired) != (tc.wantState == "") ||
+				errors.Is(err, ErrAlreadyAttempted) != tc.recoverFirst {
+				t.Fatalf("claim=%q err=%v", st.claims[claim], err)
+			}
+		})
+	}
+}

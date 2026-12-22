@@ -6,7 +6,11 @@ import json
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "operations"))
+import release_pr
 
 
 ASSET_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*\Z")
@@ -54,7 +58,7 @@ def download(repository, tag, item, gh):
     return data
 
 
-def prepare(repository, tag, commit, resume, gh):
+def prepare(repository, tag, commit, resume, gh, plan=None):
     assets = release_assets(repository, tag, gh)
     if any(item["name"] in {"latest.json", "SHA256SUMS"} for item in assets):
         resume.parent.mkdir(parents=True, exist_ok=True)
@@ -63,7 +67,8 @@ def prepare(repository, tag, commit, resume, gh):
         return 0, True, True
     descriptor = next((item for item in assets if item["name"] == "ci-latest.json"), None)
     if descriptor is not None:
-        build = _validate_ci_manifest(download(repository, tag, descriptor, gh), commit)
+        raw = download(repository, tag, descriptor, gh)
+        build = _validate_ci_manifest(raw, commit)
         has_manifest = True
     else:
         data = json.loads(subprocess.check_output(
@@ -73,7 +78,13 @@ def prepare(repository, tag, commit, resume, gh):
         build = release_build_timestamp(data.get("createdAt"))
         has_manifest = False
     resume.parent.mkdir(parents=True, exist_ok=True)
-    resume.write_text(json.dumps({"build": build, "has_manifest": has_manifest, "coordinated": False}) + "\n")
+    state = {"build": build, "has_manifest": has_manifest, "coordinated": False}
+    if plan is not None:
+        release_pr.standalone_plan(plan, repository, tag, commit, build, Path.cwd(), gh)
+        state["plan_sha256"] = hashlib.sha256(plan.read_bytes()).hexdigest()
+        if has_manifest:
+            state["manifest_sha256"] = hashlib.sha256(raw).hexdigest()
+    resume.write_text(json.dumps(state) + "\n")
     resume.chmod(0o600)
     return build, has_manifest, False
 
@@ -87,21 +98,33 @@ def release_build_timestamp(value):
     return int("".join(match.groups()))
 
 
-def restore(repository, tag, directory, gh, resume=None, commit=None):
+def restore(repository, tag, directory, gh, resume=None, commit=None, plan=None):
+    if plan is not None and resume is None:
+        raise ResumeError("the release plan needs its original resume state")
     if resume is not None:
         state = json.loads(resume.read_text())
         if not isinstance(state, dict):
             raise ResumeError("resume state file is not a JSON object")
         if state.get("coordinated") is True:
             return
+        if plan is not None:
+            release_pr.verify_plan_digest(plan, state["plan_sha256"])
+            data = release_pr.load_plan(plan, repository, "beta" if release_pr.BETA.fullmatch(tag) else "release", commit)
+            if data["tag"] != tag or data["build"] != state["build"]:
+                raise ResumeError("release plan changed during signing")
+            release_pr.check_baseline(data, gh)
     assets = release_assets(repository, tag, gh)
     if any(item["name"] in {"latest.json", "SHA256SUMS"} for item in assets):
+        if plan is not None:
+            raise ResumeError("the hub publisher took ownership during signing")
         return
     cached = {}
     descriptor = next((item for item in assets if item["name"] == "ci-latest.json"), None)
     if descriptor is not None:
         manifest_bytes = download(repository, tag, descriptor, gh)
         _validate_ci_manifest(manifest_bytes, commit)
+        if plan is not None and hashlib.sha256(manifest_bytes).hexdigest() != state.get("manifest_sha256"):
+            raise ResumeError("existing signed manifest changed during signing")
         cached["ci-latest.json"] = manifest_bytes
     directory = Path(directory)
     for item in assets:
@@ -123,19 +146,20 @@ def main():
     parser.add_argument("--tag", required=True)
     parser.add_argument("--commit", required=True)
     parser.add_argument("--directory", type=Path)
+    parser.add_argument("--plan", type=Path)
     parser.add_argument("--resume", type=Path, required=True)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--gh", default="gh")
     args = parser.parse_args()
     if args.action == "prepare":
-        build, has_manifest, coordinated = prepare(args.repository, args.tag, args.commit, args.resume, args.gh)
+        build, has_manifest, coordinated = prepare(args.repository, args.tag, args.commit, args.resume, args.gh, args.plan)
         if args.output:
             args.output.write_text("number=%d\nmanifest=%s\ncoordinated=%s\n" %
                                    (build, "true" if has_manifest else "false", "true" if coordinated else "false"))
     else:
         if args.directory is None:
             parser.error("restore requires --directory")
-        restore(args.repository, args.tag, args.directory, args.gh, args.resume, commit=args.commit)
+        restore(args.repository, args.tag, args.directory, args.gh, args.resume, commit=args.commit, plan=args.plan)
 
 
 if __name__ == "__main__":

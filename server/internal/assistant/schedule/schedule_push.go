@@ -53,11 +53,13 @@ func pushIn(raw map[string]json.RawMessage) (string, bool, error) { return sched
 
 // isolateScheduledConversation keeps quiet runs and recurring runs out of the main chat.
 // A quiet run needs its own delivery policy, and a recurring run keeps its own history.
-// A task carrying a Feishu thread delivery anchor is isolated too: even a default-push
-// one-off created from the main chat must run in its own conversation so its result can be
-// delivered back to the source topic without ever redirecting the main chat's DM mirror (#25018).
+// Group-wide posts need a dedicated execution conversation even for a one-off. Otherwise
+// unrelated turns in the scheduling conversation could be broadcast to the group.
+// A specific topic keeps its existing source conversation unless it could be main (#25018).
 func isolateScheduledConversation(t *Task, mayBeMain func(string) bool) {
-	if t.SessionID != "" && (t.PushesOnlyAsked() || t.Repeat != RepeatOnce || IsFeishuThreadDelivery(t.Delivery)) && mayBeMain(t.SessionID) {
+	group := IsFeishuDelivery(t.Delivery)
+	topLevel := group && t.Delivery.ThreadID == ""
+	if topLevel || t.SessionID != "" && (t.PushesOnlyAsked() || t.Repeat != RepeatOnce || group) && mayBeMain(t.SessionID) {
 		t.SessionID = ""
 	}
 }

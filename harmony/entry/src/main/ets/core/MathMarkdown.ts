@@ -43,6 +43,10 @@ function isDigitChar(ch: string): boolean {
 
 function findCharPair(value: string, first: string, second: string, from: number): number {
   for (let i = from; i + 1 < value.length; i++) {
+    if (first === '\\' && value[i] === '\\' && value[i + 1] === '\\') {
+      i++;
+      continue;
+    }
     if (value[i] === first && value[i + 1] === second) return i;
   }
   return -1;
@@ -146,8 +150,34 @@ function escapeMathLabel(tex: string): string {
   return tex.replace(/\[/g, '(').replace(/\]/g, ')').replace(/\n/g, ' ');
 }
 
+function replaceLoneSurrogates(value: string): string {
+  let out = '';
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      if (i + 1 < value.length) {
+        const next = value.charCodeAt(i + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          out += value[i] + value[i + 1];
+          i++;
+          continue;
+        }
+      }
+      out += '\uFFFD';
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      out += '\uFFFD';
+    } else {
+      out += value[i];
+    }
+  }
+  return out;
+}
+
 export function mathUriForTex(tex: string): string {
-  return MATH_SCHEME + ':' + encodeURIComponent(tex);
+  const encoded = encodeURIComponent(replaceLoneSurrogates(tex))
+    .replace(/\(/g, '%28')
+    .replace(/\)/g, '%29');
+  return MATH_SCHEME + ':' + encoded;
 }
 
 export function texFromMathUri(uri: string): string | undefined {

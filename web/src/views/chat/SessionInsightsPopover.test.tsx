@@ -586,23 +586,77 @@ describe("progressive context inspector", () => {
     { id: "result", seq: 3, role: "user", kind: "tool_result", tool_use_id: "c", text: "<script>bad()</script>" + "x".repeat(20000) },
   ];
   const click = async (selector: string) => { await act(async () => document.querySelector<HTMLButtonElement>(selector)!.click()); };
+  it("prefetches details when opened, reuses them on expansion, and searches rule bodies, skills, tools and injections in the chat pane", async () => {
+    host.setAttribute("data-chat-pane", "");
+    const session: Session = { ...baseSession, context_breakdown: {
+      source: "estimated", system_and_rules: 400, tools_and_mcp: 100, conversation: 200, tool_outputs: 300,
+    } };
+    const doc = { id: "global", label: "AGENTS.md", scope: "global", estimated_tokens: 120, preview: "Project guidance" };
+    mocks.api.mockResolvedValue({
+      rules: [doc], skills: [{ ...doc, id: "user", scope: "user", name: "Plan", description: "Plan ahead", preview: "Plan details" }],
+      mcp_servers: [{ name: "docs", eager_tools: 1, lazy_tools: 1, estimated_tokens: 60, eager_tool_names: ["write"], lazy_tool_names: ["find_notes"] }],
+      memory_index: { ...doc, id: "memory", label: "MEMORY.md", preview: "Remember this" },
+    });
+    const close = vi.fn();
+    await mount(<SessionInsightsPopover anchor={{ current: host }} session={session} items={visible} onClose={close} />);
+    expect(mocks.api).toHaveBeenCalledWith("/sessions/m1/s1/context-detail", expect.objectContaining({ signal: expect.any(AbortSignal) }));
+    await click("[data-insights-expand]");
+    expect(mocks.api).toHaveBeenCalledOnce();
+    expect(document.querySelector("[data-session-insights]")).toBeNull();
+    const view = host.querySelector("[data-context-inspector]")!;
+    expect(view.querySelectorAll("[data-inspector-group] > button[aria-expanded=true]")).toHaveLength(4);
+    expect(view.querySelector('[data-inspector-group="turns_and_outputs"] > button')?.getAttribute("aria-expanded")).toBe("false");
+    const payload = () => view.querySelector("[data-inspector-payload]")?.textContent;
+    expect(payload()).toContain("Project guidance");
+    const input = view.querySelector("input")!;
+    for (const [query, text] of [["ahead", "Plan details"], ["FIND_NOTES", "write"], ["Remember", "MEMORY.md"], ["Only real", "Saved facts"], ["guidance", "AGENTS.md"]]) {
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, query);
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      expect(payload()).toContain(text);
+    }
+    await click('[data-breakdown-segment="tools_and_mcp"]');
+    expect(payload()).toContain("find_notes");
+    expect(mocks.api).toHaveBeenCalledOnce();
+    await click("[data-insights-back]");
+    expect(close).toHaveBeenCalledOnce();
+  });
+
+  it("falls back to the existing catalog and injected text on an older node", async () => {
+    mocks.api.mockRejectedValue({ status: 404 });
+    const session: Session = { ...baseSession, context_breakdown: {
+      source: "estimated", system_and_rules: 400, tools_and_mcp: 100,
+      mcp_servers: [{ name: "docs", eager_tools: 0, lazy_tools: 24, estimated_tokens: 60 }],
+      rule_sources: [{ label: "AGENTS.md", estimated_tokens: 120 }, { label: "skills", estimated_tokens: 30 }],
+    } };
+    await mount(<SessionInsightsPopover anchor={{ current: host }} session={session} items={visible} onClose={() => {}} />);
+    await click('[data-breakdown-row="tools_and_mcp"] button');
+    expect(document.querySelector("[data-inspector-payload]")?.textContent).toContain("docs");
+    expect(document.querySelector("[data-inspector-tree]")?.textContent).toContain("AGENTS.md");
+    expect(document.querySelector("[data-inspector-tree]")?.textContent).toContain("250");
+    await click('[data-inspector-segment="context"]');
+    expect(document.querySelector("[data-inspector-payload]")?.textContent).toContain("Only real text");
+    expect(mocks.toast).not.toHaveBeenCalled();
+  });
+
   it("does not show unreported categories as zero or label a partial total as dominant", async () => {
     const session: Session = { ...baseSession, context_tokens: 40_000, context_window: 100_000,
       context_breakdown: { source: "estimated", conversation: 3_000, tool_outputs: 37_000, free: 60_000 } };
     await mount(<SessionInsightsPopover anchor={{ current: host }} session={session}
       items={[{ id: "s", seq: 1, role: "system", kind: "text", text: "Recorded event" }]} onClose={() => {}} />);
-    for (const key of ["system_and_rules", "tools_and_mcp", "persona_context"]) {
+    for (const key of ["system_and_rules", "skills", "tools_and_mcp", "injections"]) {
       const row = document.querySelector(`[data-breakdown-row="${key}"]`)!;
       expect(row.textContent).toContain(t("chat-sessioninsights.breakdown_not_reported"));
       expect(row.textContent).not.toContain("0%");
     }
     expect(document.querySelector("[data-breakdown-top-consumer]")).toBeNull();
     await click('[data-breakdown-row="system_and_rules"] button');
-    expect(document.querySelector("[data-inspector-unavailable]")).not.toBeNull();
+    expect(document.querySelector('[data-inspector-group="system_and_rules"]')?.textContent).toContain("—");
     expect(document.querySelector('[data-inspector-segment="system"]')?.textContent).not.toContain("0%");
   });
 
-  it("opens tool output separately in Labs and returns to the originating control on Escape", async () => {
+  it("opens tool output separately in Labs and returns to chat on Escape", async () => {
     localStorage.setItem(SESSION_INSIGHTS_LAB_KEY, "1");
     const close = vi.fn();
     try {
@@ -612,15 +666,12 @@ describe("progressive context inspector", () => {
       expect(document.querySelector('[data-breakdown-row="system_and_rules"]')?.textContent).toContain("0%");
       expect(document.querySelector('[data-breakdown-row="tool_outputs"]')?.textContent).toContain("37K");
       await click('[data-breakdown-row="tool_outputs"] button');
-      expect(document.activeElement).toBe(document.querySelector("[data-insights-back]"));
-      await click('[data-inspector-segment="tool"] button');
+      expect(document.activeElement).toBe(document.querySelector("[data-context-inspector]"));
+      await click('[data-inspector-segment="tool"]');
       const payload = document.querySelector("[data-inspector-payload]")!;
       expect(payload.textContent).toContain("<script>bad()</script>");
       expect(payload.textContent).not.toContain("notes.txt");
       expect(payload.querySelector("script")).toBeNull();
-      await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })); });
-      expect(close).not.toHaveBeenCalled();
-      expect(document.activeElement).toBe(document.querySelector('[data-breakdown-row="tool_outputs"] button'));
       await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })); });
       expect(close).toHaveBeenCalledOnce();
     } finally {
@@ -628,26 +679,15 @@ describe("progressive context inspector", () => {
     }
   });
 
-  it("drills down from rows, switches all four categories, previews real text, and returns to the compact overview", async () => {
-    await mount(<SessionInsightsPopover anchor={{ current: host }} session={baseSession} items={visible} onClose={() => {}} />);
-    expect(document.querySelector("[data-context-inspector]")).toBeNull();
-    await click('[data-breakdown-row="persona_context"] button');
-    expect(document.querySelector("[data-context-inspector]")).not.toBeNull();
-    expect(document.querySelector("[data-insights-tokens]")).toBeNull();
-    expect(document.querySelector("[data-inspector-payload]")).toBeNull();
-    await click('[data-inspector-segment="context"] button');
+  it("opens the injection reader directly and returns to chat from the meter", async () => {
+    await mount(<ContextMeter session={baseSession} items={visible} />);
+    await act(async () => host.querySelector("button")!.click());
+    await waitForPopover();
+    await click('[data-breakdown-row="injections"] button');
     expect(document.querySelector("[data-inspector-payload]")?.textContent).toContain("Only real text");
-    const switches = [...document.querySelectorAll<HTMLButtonElement>('[data-context-inspector] [aria-pressed]')];
-    expect(switches).toHaveLength(4);
-    for (const button of switches) {
-      await act(async () => button.click());
-      expect(button.getAttribute("aria-pressed")).toBe("true");
-      expect(document.querySelectorAll('[data-context-inspector] [aria-pressed="true"]')).toHaveLength(1);
-      expect(document.querySelector("[data-inspector-payload]")).toBeNull();
-    }
-    await act(async () => document.querySelector<HTMLButtonElement>("[data-context-inspector] button")!.click());
+    await click("[data-insights-back]");
     expect(document.querySelector("[data-context-inspector]")).toBeNull();
-    expect(document.querySelector("[data-insights-breakdown]")).not.toBeNull();
+    expect(document.querySelector("[data-session-insights]")).toBeNull();
   });
   it("opens from a bar, truncates unsafe large output as text, and closes before jumping to the actual call", async () => {
     const events: string[] = [];
@@ -655,12 +695,12 @@ describe("progressive context inspector", () => {
     await act(async () => host.querySelector<HTMLButtonElement>("button")!.click());
     await waitForPopover();
     await click('[data-breakdown-segment="turns_and_outputs"]');
-    await click('[data-inspector-top] [data-inspector-segment="tool"] button');
-    const payload = document.querySelector<HTMLElement>("[data-inspector-top] [data-inspector-payload]")!;
+    await click('[data-inspector-top] [data-inspector-segment="tool"]');
+    const payload = document.querySelector<HTMLElement>("[data-inspector-payload]")!;
     expect(payload.querySelector("pre")!.textContent!.length).toBeLessThanOrEqual(6000);
     expect(payload.querySelector("script")).toBeNull();
     expect(payload.textContent).toContain(t("chat-sessioninsights.inspector_truncated"));
-    await click('[data-inspector-top] [data-inspector-payload] button');
+    await click('[data-inspector-payload] button');
     expect(events).toEqual(["close", "call"]);
     expect(document.querySelector("[data-session-insights]")).toBeNull();
   });
@@ -668,17 +708,15 @@ describe("progressive context inspector", () => {
     const onClose = vi.fn();
     await mount(<SessionInsightsPopover anchor={{ current: host }} session={{ ...baseSession, context_breakdown: { source: "estimated", system_and_rules: 100, tools_and_mcp: 200, conversation: 300, tool_outputs: 0 } }} items={[]} onClose={onClose} />);
     await click('[data-breakdown-row="system_and_rules"] button');
-    await click('[data-inspector-segment="runtime"] button');
+    await click('[data-inspector-segment="runtime"]');
     expect(document.querySelector("[data-inspector-payload]")?.textContent).toContain(t("chat-sessioninsights.inspector_runtime_missing"));
     expect(document.querySelector("[data-inspector-payload] pre")).toBeNull();
-    const buttons = document.querySelectorAll<HTMLButtonElement>('[data-context-inspector] [aria-pressed]');
-    await act(async () => buttons[2].click());
     expect(document.querySelector("[data-context-inspector]")?.textContent).toContain(t("chat-sessioninsights.inspector_empty"));
     await act(async () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
     expect(onClose).toHaveBeenCalledTimes(1);
     await mount(<SessionInsightsPopover anchor={{ current: host }} session={baseSession} items={visible} onClose={onClose} />);
-    await act(async () => document.querySelectorAll<HTMLButtonElement>('[data-context-inspector] [aria-pressed]')[3].click());
-    await click('[data-inspector-top] [data-inspector-segment="tool"] button');
+    await click('[data-inspector-group="turns_and_outputs"] > button');
+    await click('[data-inspector-top] [data-inspector-segment="tool"]');
     expect(document.querySelector("[data-inspector-payload] button")).toBeNull();
   });
 });
@@ -691,19 +729,23 @@ describe("context inspector review regressions", () => {
     expect(document.querySelector('[role="progressbar"]')?.getAttribute("aria-valuenow")).toBe("95");
     expect(document.querySelector('[data-breakdown-row="free"]')).toBeNull();
     expect(document.querySelector('[data-breakdown-source="estimated"]')).not.toBeNull();
+    await act(async () => document.querySelector<HTMLButtonElement>("[data-insights-expand]")!.click());
+    const bar = document.querySelector("[data-context-inspector] [data-insights-stacked-bar]")!;
+    const filled = [...bar.querySelectorAll<HTMLElement>("[data-breakdown-segment], [data-inspector-unattributed]")];
+    expect(filled.reduce((sum, item) => sum + parseFloat(item.style.width), 0)).toBeCloseTo(95);
   });
-  it("preserves exact overview telemetry while labeling the opened attribution as estimated", async () => {
+  it("marks the split of exact totals into transcript estimates and keeps headroom", async () => {
     const items: Item[] = [{ id: "u", seq: 1, role: "user", kind: "text", text: '<persona-context kind="memory">visible</persona-context>hi' }];
     await mount(<SessionInsightsPopover anchor={{ current: host }} session={{ ...baseSession, context_breakdown: {
       source: "exact", system_and_rules: 1000, tools_and_mcp: 2000, conversation: 3000, tool_outputs: 4000,
     } }} items={items} onClose={() => {}} />);
-    expect(document.querySelector('[data-breakdown-source="exact"]')).not.toBeNull();
-    expect(document.querySelector('[data-breakdown-row="conversation"]')?.textContent).toContain("3K");
-    expect(document.querySelector('[data-breakdown-row="conversation"]')?.textContent).not.toContain("~");
+    expect(document.querySelector('[data-breakdown-source="estimated"]')).not.toBeNull();
+    expect(document.querySelector('[data-breakdown-row="injections"]')?.textContent).toContain("~");
+    expect(document.querySelector('[data-breakdown-row="conversation"]')?.textContent).toContain("~");
     expect(document.querySelector('[data-breakdown-row="free"]')?.textContent).toContain("190K");
     await act(async () => document.querySelector<HTMLButtonElement>('[data-breakdown-segment="conversation"]')!.click());
     expect(document.querySelector('[data-context-inspector]')?.textContent).toContain(t("chat-sessioninsights.inspector_scope"));
-    expect(document.querySelectorAll('[data-context-inspector] [aria-pressed]')).toHaveLength(4);
+    expect(document.querySelectorAll("[data-inspector-group]")).toHaveLength(6);
   });
   it("keeps Assistant segment labels plain and category labels on one line", async () => {
     await mount(<SessionInsightsPopover anchor={{ current: host }} session={{ ...baseSession, assistant: true }}
@@ -712,7 +754,7 @@ describe("context inspector review regressions", () => {
     const inspector = document.querySelector('[data-context-inspector]')!;
     expect(inspector.textContent).not.toMatch(/R--|INJ|RW\+/);
     expect(inspector.textContent).toContain(t("chat-sessioninsights.inspector_label_RW+"));
-    expect(inspector.querySelectorAll('[aria-pressed] .truncate')).toHaveLength(4);
+    expect(inspector.querySelectorAll("[data-inspector-group] > button .truncate")).toHaveLength(5);
   });
   it("leaves initial focus to the modal hook and refocuses only when the category changes", async () => {
     const focus = vi.spyOn(HTMLElement.prototype, "focus");
@@ -721,8 +763,7 @@ describe("context inspector review regressions", () => {
       const dialog = document.querySelector('[data-session-insights]')!;
       expect(focus.mock.contexts.filter(el => el === dialog)).toHaveLength(1);
       await act(async () => document.querySelector<HTMLButtonElement>('[data-breakdown-row="turns_and_outputs"] button')!.click());
-      expect(focus.mock.contexts.filter(el => el === dialog)).toHaveLength(2);
-      expect(document.activeElement).toBe(dialog);
+      expect(document.activeElement).toBe(document.querySelector("[data-context-inspector]"));
     } finally { focus.mockRestore(); }
   });
 });

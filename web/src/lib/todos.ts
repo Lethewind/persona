@@ -1,7 +1,7 @@
 import type { TodoGoalReview } from "./criterion-evidence-wire";
 import type { DeliveryVerification } from "./delivery-verification";
 import { formatDate, t } from "../i18n";
-import { currentHeaders, noteItemManager, sameManager } from "./manager-choice";
+import { currentHeaders, noteItemManager, sameManager, MANAGER_HEADER } from "./manager-choice";
 import { acceptanceStands, decisionDismissed, linkedParkInteraction, linkedParkOwnerAsk, parkInteractionID, reviewState, type Supervision } from "./supervision";
 import type { LineageStep, TaskBrief } from "./brief";
 import type { TodoPrimaryWait, TodoWait } from "./todo-wait-wire";
@@ -19,6 +19,7 @@ import { api, ApiError, credentialOwner, enc } from "./api";
 import { getState, acceptTodoWrite } from "./store";
 import { normalizeTaskWriteReply } from "./task-write-ack";
 import { apiTaskTwin, taskOwnerHeaders } from "./task-twin";
+import { taskDomainBackboneEnabled, personalItemToTodo, type PersonalItemLike, splitTodoPatchByDomain, isPersonalDomainRow } from "./todo-domain-wire";
 import { parseAPIError, retryable, unrecoverableError } from "./api-errors";
 import { activityOf, stateOf } from "./format";
 import { foldedState } from "./child-sessions";
@@ -120,6 +121,14 @@ export interface TodoCreateOptions {
     direction_id?: string;
     priority?: string;
   };
+  /**
+   * Explicit creation domain for the strict split (#34745). `task` (default for Agent/AI association creates) posts
+   * to Core `/tasks`; `personal` posts to the Personal To-dos module. When omitted the capability gate and
+   * `plan.item_type` decide, with the legacy `/todos` transport as the N-1 fallback.
+   */
+  domain?: "task" | "personal";
+  /** Owning manager selector (same manager the create and its image rollback use). */
+  manager?: string;
 }
 
 /** What the hub last read of a PR on GitHub (pr_status.go). */
@@ -1183,7 +1192,9 @@ export interface TodoMergeTrainResponse {
 
 /** Fetch read-only same-repo merge-train queue positions; only call when todos_v2 === true (#16433). */
 export async function fetchTodoMergeTrain(signal?: AbortSignal): Promise<TodoMergeTrainResponse> {
-  const res = await api<TodoMergeTrainResponse>("/todos/mergetrain", {
+  // W2-S5c: the task-workspace module twin is byte-equal to the legacy projection (locked by
+  // modules_task_workspace_orchestration_test.go); strict pre-handler-only fallback for N-1 hubs.
+  const res = await apiTaskTwin<TodoMergeTrainResponse>("/modules/task-workspace/mergetrain", "/todos/mergetrain", {
     headers: currentHeaders(),
     signal,
   });
@@ -1218,8 +1229,15 @@ export interface TodoCausalTraceResponse {
 type TodoCreateResponse = { todo?: Todo; state?: string };
 
 /** A 202 receipt is not a created to-do. An older manager may also accept the request while ignoring its new image
- * field; never call that a success or leave its image-less to-do behind (#11084). */
-export async function confirmTodoCreate(result: TodoCreateResponse, images: TodoCreateOptions["images"], request: Parameters<typeof api>[1]): Promise<Todo> {
+ * field; never call that a success or leave its image-less to-do behind (#11084). `domain` names the route the create
+ * actually used, so the image-mismatch compensation DELETE goes to the same domain (Core `/tasks` twin or the
+ * Personal module item), reusing the same manager/auth request options. */
+export async function confirmTodoCreate(
+  result: TodoCreateResponse,
+  images: TodoCreateOptions["images"],
+  request: Parameters<typeof api>[1],
+  domain: "task" | "personal" = "task",
+): Promise<Todo> {
   if (request?.isAuthContextCurrent && !request.isAuthContextCurrent()) throw new Error("The editor connection changed");
   if (result.state === "pending" || result.state === "unknown") throw new Error(t("lib-todos.create_unconfirmed"));
   const todo = result.todo;
@@ -1229,7 +1247,15 @@ export async function confirmTodoCreate(result: TodoCreateResponse, images: Todo
     const matches = stored.length === images.length && images.every((wanted) => stored.some((image) => image.id === wanted.id && image.mime === wanted.mime));
     if (!matches) {
       try {
-        await api(`/todos/${enc(todo.id)}`, { ...request, method: "DELETE" });
+        // W2-S5c / PR-W1: the image-less row is rolled back through the created domain. Core uses the canonical
+        // /tasks delete twin first with the strict pre-handler /todos fallback; the Personal module deletes its item
+        // route directly. The request's manager/auth-context options are reused unchanged.
+        const encoded = enc(todo.id);
+        if (domain === "personal") {
+          await api(`/modules/personal-todos/items/${encoded}`, { ...request, method: "DELETE" });
+        } else {
+          await apiTaskTwin(`/tasks/${encoded}`, `/todos/${encoded}`, { ...request, method: "DELETE" });
+        }
       } catch {
         throw new Error(t("lib-todos.images_cleanup_failed"));
       }
@@ -1239,24 +1265,57 @@ export async function confirmTodoCreate(result: TodoCreateResponse, images: Todo
   return todo;
 }
 
+/** Whether the strict domain backbone should create through Core `/tasks` (advertised contract or kernel). */
+function taskCreateDomainEnabled(): boolean {
+  return taskDomainBackboneEnabled(getState().features, getState().assistant?.tasks_kernel);
+}
+
+/** Fold a Core `{task: TaskWritten}` create reply (or a legacy `{todo}` reply) into the wide Todo cache row. */
+function createdTodoFromReply(raw: unknown): Todo | undefined {
+  const normalized = normalizeTaskWriteReply(raw);
+  if (normalized.todo) return normalized.todo as Todo;
+  const legacy = raw as TodoCreateResponse | null;
+  return legacy?.todo;
+}
+
 export async function createTodo(title: string, notes?: string, due?: { due_at?: string; due_date?: string }, options?: TodoCreateOptions): Promise<Todo> {
   const withImages = Boolean(options?.images?.length);
-  const headers = withImages ? { ...currentHeaders(), "X-Persona-Op-Id": options!.operationId! } : currentHeaders();
+  const managerHeaders = options?.manager ? { [MANAGER_HEADER]: options.manager } : currentHeaders();
+  const headers = withImages ? { ...managerHeaders, "X-Persona-Op-Id": options!.operationId! } : managerHeaders;
   const plan = options?.plan;
-  // a to-do made here is the current assistant's (the list shows only its own)
-  const r = await api<TodoCreateResponse>("/todos", {
-    method: "POST",
-    headers,
-    json: {
-      title: title.trim(),
-      notes: notes?.trim() || undefined,
-      ...due,
-      ...(plan?.item_type ? { item_type: plan.item_type } : {}),
-      ...(plan?.direction_id ? { direction_id: plan.direction_id } : {}),
-      ...(plan?.priority ? { priority: plan.priority } : {}),
-      ...(withImages ? { images: options!.images } : {}),
-    },
-  });
+  // Domain dispatch (#34745): an explicit domain wins; otherwise a personal plan is personal, and the AI/Agent
+  // association default is the Core task domain. Ungated/N-1 hubs use the legacy /todos transport below.
+  const domain: "task" | "personal" = options?.domain ?? (plan?.item_type === "personal" ? "personal" : "task");
+  const body = {
+    title: title.trim(),
+    notes: notes?.trim() || undefined,
+    ...due,
+    ...(plan?.item_type ? { item_type: plan.item_type } : {}),
+    ...(plan?.direction_id ? { direction_id: plan.direction_id } : {}),
+    ...(plan?.priority ? { priority: plan.priority } : {}),
+    ...(withImages ? { images: options!.images } : {}),
+  };
+
+  if (domain === "personal") {
+    const raw = await api<{ item?: unknown }>(`/modules/personal-todos/items`, { method: "POST", headers, json: body });
+    const item = raw?.item as PersonalItemLike | undefined;
+    const todo = item ? personalItemToTodo(item, options?.manager) : undefined;
+    return confirmTodoCreate({ todo }, options?.images, { headers }, "personal");
+  }
+
+  // An explicit task domain (AI/Agent association creates such as LinkTodoDialog) always tries Core /tasks first;
+  // the strict pre-handler twin falls back once to /todos on an N-1 hub. The ungated default keeps the legacy
+  // transport until the hub advertises the contract.
+  if (options?.domain === "task" || taskCreateDomainEnabled()) {
+    // Canonical Core create first; a strict pre-handler absence replays the identical create once at /todos. A genuine
+    // handler refusal is never replayed.
+    const raw = await apiTaskTwin<unknown>("/tasks", "/todos", { method: "POST", headers, json: body });
+    const todo = createdTodoFromReply(raw);
+    return confirmTodoCreate({ todo }, options?.images, { headers }, "task");
+  }
+
+  // Legacy merged transport for pre-contract hubs.
+  const r = await api<TodoCreateResponse>("/todos", { method: "POST", headers, json: body });
   return confirmTodoCreate(r, options?.images, { headers });
 }
 
@@ -1324,10 +1383,32 @@ function taskWriteTwin<T>(
 /** updateTodo with what the task's Agent still runs when the owner's Done closed it (#25811, lib/still-running.ts). */
 export async function updateTodoReply(id: string, patch: TodoPatch, manager?: string): Promise<{ todo: Todo; stillRunning?: TodoStillRunning | null }> {
   const owner = credentialOwner();
-  const raw = await taskWriteTwin<unknown>(id, manager, "", "PATCH", { json: patch });
+  const known = currentTodoForAck(id, manager);
+  const domainSplit = splitTodoPatchByDomain(patch as unknown as Record<string, unknown>);
+
+  // Personal-domain rows write through the Personal To-dos module item route. The module owns the day/reminder
+  // schedule fields; its `{item}` reply is adapted back to the wide Todo cache shape.
+  if (taskDomainBackboneEnabled(getState().features, getState().assistant?.tasks_kernel) && isPersonalDomainRow(known)) {
+    const headers = manager ? { [MANAGER_HEADER]: manager } : taskOwnerHeaders(enc(id), manager);
+    const res = await api<{ item?: PersonalItemLike }>(`/modules/personal-todos/items/${enc(id)}`, {
+      method: "PATCH",
+      headers,
+      json: patch,
+    });
+    const todo = res.item ? personalItemToTodo(res.item, manager ?? known?.manager) : known;
+    // The module replies with the full item (no board count delta); callers fold the returned row and refresh.
+    return { todo: todo as Todo };
+  }
+
+  // Core path: never forward personal-only schedule scalars (`due_date`, `remind_at`) into PATCH /tasks/{id}. Those
+  // keys are split out; the legacy /todos twin below still accepts the full patch for N-1 hubs.
+  const corePatch = taskDomainBackboneEnabled(getState().features, getState().assistant?.tasks_kernel)
+    ? domainSplit.core as TodoPatch
+    : patch;
+  const raw = await taskWriteTwin<unknown>(id, manager, "", "PATCH", { json: corePatch });
   // The requested done transition drives invalidation of done_by/done_reason/start_error/cancellation in the narrow
   // scalar receipt (W2-S5b review P2). Other patches carry no lifecycle transition.
-  const r = normalizeTaskWriteReply(raw, currentTodoForAck(id, manager), patch.done === undefined ? undefined : { done: patch.done });
+  const r = normalizeTaskWriteReply(raw, known, corePatch.done === undefined ? undefined : { done: corePatch.done });
   // A successful PATCH always commits a row: the scalar receipt folds one and the legacy reply carries `todo`.
   const todo = confirmedTodoWrite(r, owner, manager);
   return { todo: todo as Todo, stillRunning: r?.still_running };

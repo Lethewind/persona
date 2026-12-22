@@ -90,7 +90,7 @@ func TestAssistantOpen(t *testing.T) {
 			t.Errorf("%s: %v", target, err)
 		}
 	}
-	for _, target := range []string{"javascript:alert(1)", "http://example.com", "https://user:pass@example.com", "https://:443", "https://example.com\n", "persona://settings", "persona://session/a", "persona://session/a/b/c", "persona://task/a?x=1", "persona://kb/../secret", "persona://kb/%2e%2e/secret", "persona://kb/a%2Fb", "persona://kb/%E0%", "persona://file/machine/relative", "persona://file/a%2Fb/%2Ftmp", "persona://task/%0a"} {
+	for _, target := range []string{"javascript:alert(1)", "http://example.com", "https://user:pass@example.com", "https://:443", "https://example.com\n", "persona://settings", "persona://session/a", "persona://session/a/b/c", "persona://task/a?x=1", "persona://kb/../secret", "persona://kb/%2e%2e/secret", "persona://kb/a%2Fb", "persona://kb/%E0%", "persona://file/machine/relative", "persona://file/a%2Fb/%2Ftmp", "persona://file/example-machine/%2Ftmp%2F..%2Fetc%2Fpasswd", "persona://file/example-machine/%2F..%2Fetc%2Fpasswd", "persona://file/example-machine/%2Ftmp%2F.%2Fsecret", "persona://file/example-machine/%2Ftmp%2F..", "persona://task/%0a"} {
 		if err := CheckAssistantOpen(target); err == nil {
 			t.Errorf("accepted %q", target)
 		}

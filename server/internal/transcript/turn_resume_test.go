@@ -119,6 +119,52 @@ func TestAssessTurnResumeOwnerTextHashAfterRestart(t *testing.T) {
 	}
 }
 
+func TestAssessTurnResumeAbsorbedOwnerInput(t *testing.T) {
+	const text = "check these results"
+	hash := sha256.Sum256([]byte(text))
+	owner := proto.Item{ID: "u1#0", Seq: 10, Role: "user", Kind: proto.KindText, Text: text, Queued: true}
+	image := proto.Item{ID: "u1#1", Seq: 10, Role: "user", Kind: proto.KindImage, Queued: true}
+	answer := proto.Item{ID: "a1#0", Seq: 11, Role: "assistant", Kind: proto.KindText, Text: "Results checked."}
+	stop := proto.Item{ID: "stop#0", Seq: 11, Role: "system", Kind: proto.KindNotice, Text: InterruptedNotice}
+	newer := proto.Item{ID: "u2#0", Seq: 11, Role: "user", Kind: proto.KindText, ClientMsgID: "owner-2", Queued: true}
+	withdrawn := owner
+	withdrawn.Withdrawn = true
+	unrelated := owner
+	unrelated.ClientMsgID = "owner-2"
+	relay := owner
+	relay.Source = &proto.MessageSource{Kind: proto.SourceConversation}
+
+	for _, tc := range []struct {
+		name  string
+		items []proto.Item
+		want  TurnResumeReason
+	}{
+		{"unanswered multipart", []proto.Item{owner, image}, TurnResumeEligible},
+		{"answered multipart", []proto.Item{owner, image, answer}, TurnResumeAlreadyAnswered},
+		{"stopped", []proto.Item{owner, image, stop}, TurnResumeStopped},
+		{"newer owner input", []proto.Item{owner, newer}, TurnResumeNewInput},
+		{"withdrawn", []proto.Item{withdrawn}, TurnResumeNoOwner},
+		{"belongs to another delivery", []proto.Item{unrelated}, TurnResumeNoOwner},
+		{"relay with the same text", []proto.Item{relay}, TurnResumeNoOwner},
+		{"only visible outside the transcript", []proto.Item{answer}, TurnResumeNoOwner},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			boundary, reason := AssessTurnResume(tc.items, false, "owner-1", hash[:])
+			if reason != tc.want {
+				t.Fatalf("resume reason = %q, want %q", reason, tc.want)
+			}
+			if reason == TurnResumeEligible && (boundary.OwnerItemID() != owner.ID || boundary.LastItemID() != image.ID) {
+				t.Fatalf("multipart checkpoint = %q / %q, want %q / %q", boundary.OwnerItemID(), boundary.LastItemID(), owner.ID, image.ID)
+			}
+		})
+	}
+	t.Run("absorbed system input", func(t *testing.T) {
+		if _, reason := AssessTurnResume([]proto.Item{owner}, false, SystemTurnClientIDPrefix+"schedule-1", hash[:]); reason != TurnResumeNoOwner {
+			t.Fatalf("system input reason = %q, want %q", reason, TurnResumeNoOwner)
+		}
+	})
+}
+
 func TestAssessTurnResumeSettledAcceptsOneContinuationThenAnswer(t *testing.T) {
 	items := resumeToolBatch(resumeOwnerItems(), "mcp__persona__kb_search")
 	checkpoint := items[len(items)-1].Seq

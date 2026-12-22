@@ -292,6 +292,49 @@ test('CronSchedule enforces strict 5-field server rules, rejects forbidden synta
   assert.equal('tz' in payload, false, 'MUST NEVER emit tz');
 });
 
+test('CronSchedule matches server cronrule 7-7 Sunday range and DST wall-clock next-run semantics', () => {
+  // Server sundaySeven() accepts 7-7 as Sunday (0) while rejecting stepped 7-7/2
+  assert.equal(validateCronExpression('0 9 * * 7-7').valid, true);
+  assert.equal(validateCronExpression('0 9 * * 7-7/2').valid, false);
+
+  const prevTz = process.env.TZ;
+  process.env.TZ = 'America/New_York';
+  try {
+    // Verify host ICU/V8 applied America/New_York dynamically
+    assert.equal(new Date(Date.UTC(2025, 0, 15, 12, 0)).getTimezoneOffset(), 300);
+    assert.equal(new Date(Date.UTC(2025, 6, 15, 12, 0)).getTimezoneOffset(), 240);
+
+    // Fall-back DST (2025-11-02): 59 1 * * * must fire once at first pass (01:59 EDT = 05:59Z), never twice
+    assert.deepEqual(
+      computeLocalNextRuns('59 1 * * *', 2, Date.parse('2025-11-02T04:50:00Z')),
+      ['2025-11-02T05:59:00.000Z', '2025-11-03T06:59:00.000Z']
+    );
+    // Starting inside second pass (01:05 EST = 06:05Z) must not re-fire 01:30 that already ran in EDT
+    assert.deepEqual(
+      computeLocalNextRuns('30 1 * * *', 1, Date.parse('2025-11-02T06:05:00Z')),
+      ['2025-11-03T06:30:00.000Z']
+    );
+
+    // Spring-forward DST (2025-03-09): skipped 02:30 shifts forward by the 1h gap to 03:30 EDT (07:30Z)
+    assert.deepEqual(
+      computeLocalNextRuns('30 2 * * *', 2, Date.parse('2025-03-09T06:00:00Z')),
+      ['2025-03-09T07:30:00.000Z', '2025-03-10T06:30:00.000Z']
+    );
+    // When both skipped 02:30 and 03:30 are scheduled, 03:30 EDT runs at most once
+    assert.deepEqual(
+      computeLocalNextRuns('30 2,3 * * *', 2, Date.parse('2025-03-09T06:00:00Z')),
+      ['2025-03-09T07:30:00.000Z', '2025-03-10T06:30:00.000Z']
+    );
+  } finally {
+    if (prevTz === undefined) delete process.env.TZ;
+    else process.env.TZ = prevTz;
+  }
+
+  // Non-finite count must not loop unboundedly
+  assert.deepEqual(computeLocalNextRuns('0 9 * * *', Number.NaN, Date.UTC(2026, 0, 1)), []);
+  assert.deepEqual(computeLocalNextRuns('0 9 * * *', Number.POSITIVE_INFINITY, Date.UTC(2026, 0, 1)), []);
+});
+
 // ============================================================================
 // 2. Task Workspace v2 Kanban Board & Directions UI
 // ============================================================================
@@ -353,6 +396,59 @@ test('TodoKanban builds Status (read-only) and Directions (movable) boards with 
   assert.equal(unassignedCol.cards.length, 0);
   assert.equal(releaseCol.cards.length, 2);
   assert.equal(releaseCol.doneCount, 1);
+});
+
+test('TodoKanban enforces allowedTodoIds in local fallback, merges aliased status groups, and avoids surrogate splits in notes', () => {
+  const visibleOrder = TODO_BOARD_SECTION_KEYS.slice(0, 8);
+  const emojiNote = 'a'.repeat(94) + '🚀tail\r\nsecond line';
+  const lookups = [
+    { id: 't1', title: 'Work open', notes: emojiNote, done: false, statusKey: 'in_progress', directionId: 'dir_a', directionName: 'Dir A', partOf: '', priority: '', dueLabel: '', updatedAt: '', hasPendingDecision: false },
+    { id: 't2', title: 'Personal open', notes: 'private note', done: false, statusKey: 'todo', directionId: 'dir_b', directionName: 'Dir B', partOf: '', priority: '', dueLabel: '', updatedAt: '', hasPendingDecision: false },
+    { id: 't3', title: 'Personal done', notes: '', done: true, statusKey: 'done', directionId: 'dir_b', directionName: 'Dir B', partOf: '', priority: '', dueLabel: '', updatedAt: '', hasPendingDecision: false }
+  ];
+
+  // 1. Local fallback (rawBoard = null) must honor allowedTodoIds scope filter
+  const fallbackScoped = buildKanbanBoardData(
+    null,
+    visibleOrder,
+    lookups,
+    new Map([['dir_a', 'Dir A'], ['dir_b', 'Dir B']]),
+    {},
+    'Unassigned',
+    (k) => kanbanStatusLabelKey(k),
+    new Set(['t1'])
+  );
+  assert.equal(fallbackScoped.fromServerBoard, false);
+  assert.equal(fallbackScoped.counts.openTotal, 1);
+  assert.equal(fallbackScoped.counts.done, 0);
+  const dirBCol = fallbackScoped.directionColumns.find((c) => c.directionId === 'dir_b');
+  assert.equal(dirBCol.cards.length, 0);
+  assert.equal(dirBCol.doneCount, 0);
+  const inProgCard = fallbackScoped.statusColumns.find((c) => c.key === 'in_progress').cards[0];
+  assert.equal(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(inProgCard.notesPreview), false);
+  assert.equal(inProgCard.notesPreview.includes('\r'), false);
+
+  // 2. Aliased server status_groups normalizing to the same column must merge instead of overwriting
+  const aliasedBoard = {
+    status_groups: [
+      { key: 'working', total_count: 1, visible_count: 1, entries: [{ todo_id: 't1' }] },
+      { key: 'in_progress', total_count: 1, visible_count: 1, entries: [{ todo_id: 't2' }] }
+    ],
+    direction_groups: []
+  };
+  const merged = buildKanbanBoardData(
+    aliasedBoard,
+    visibleOrder,
+    lookups,
+    new Map(),
+    {},
+    'Unassigned',
+    (k) => kanbanStatusLabelKey(k)
+  );
+  const inProgCol = merged.statusColumns.find((c) => c.key === 'in_progress');
+  assert.deepEqual(inProgCol.cards.map((c) => c.id), ['t1', 't2']);
+  assert.equal(inProgCol.totalCount, 2);
+  assert.equal(inProgCol.visibleCount, 2);
 });
 
 // ============================================================================
@@ -605,6 +701,81 @@ test('MeetingTapes supports 1x/1.5x/2x/4x speeds, 4x mute, scrubbing, remote dis
   }
 });
 
+test('MeetingTapes blocks remote listing path traversal, guards rolling-erase NaN/accounting, and clamps advanceTapePosition', () => {
+  // 1. Remote directory listing must reject path separators, NUL bytes, and traversal names.
+  const listed = parseRemoteTapeListing({
+    path: '~/.persona/meeting-tapes',
+    entries: [
+      { name: 'valid-tape', dir: true, mtime: '2026-11-27T09:00:00Z' },
+      { name: 'foo/../../etc', dir: true, mtime: '2026-11-27T10:00:00Z' },
+      { name: 'nested/sub', dir: true, mtime: '2026-11-27T10:00:00Z' },
+      { name: 'win\\sub', dir: true, mtime: '2026-11-27T10:00:00Z' },
+      { name: 'nul\0dir', dir: true, mtime: '2026-11-27T10:00:00Z' },
+      { name: '..', dir: true, mtime: '2026-11-27T10:00:00Z' }
+    ]
+  }, 'm1', 'My Mac');
+  assert.deepEqual(listed.map((e) => e.name), ['valid-tape']);
+
+  // 2. Rolling erase must not wipe the buffer on non-finite nowMs/eraseWindowMs, must account full dropped duration, and must preserve lastErasedAtMs on no-op.
+  const now = Date.UTC(2026, 10, 27, 12, 0, 0);
+  const prevErasedAt = now - 60000;
+  const baseState = {
+    enabled: true,
+    startedAtMs: now - 30 * 60000,
+    windowMs: ROLLING_WINDOW_MS,
+    segments: [
+      { id: 'old-keep', index: 1, startedAtMs: now - 25 * 60000, endedAtMs: now - 20 * 60000, audioBytes: 300000, text: 'keep', kept: false, filePath: '/rec/keep.pcm' }
+    ],
+    erasedCount: 1,
+    lastErasedAtMs: prevErasedAt
+  };
+
+  const nanNow = eraseTrailingRollingWindow(baseState, Number.NaN, ROLLING_ERASE_MS);
+  assert.equal(nanNow.state.segments.length, 1);
+  assert.equal(nanNow.removedSegments.length, 0);
+  assert.equal(nanNow.trimmedBytes, 0);
+  assert.equal(nanNow.erasedDurationSec, 0);
+  assert.equal(nanNow.state.lastErasedAtMs, prevErasedAt);
+
+  const nanWindow = eraseTrailingRollingWindow(baseState, now, Number.NaN);
+  assert.equal(nanWindow.state.segments.length, 1);
+  assert.equal(nanWindow.removedSegments.length, 0);
+  assert.equal(nanWindow.trimmedBytes, 0);
+  assert.equal(nanWindow.state.lastErasedAtMs, prevErasedAt);
+
+  const infWindow = eraseTrailingRollingWindow(baseState, now, Number.POSITIVE_INFINITY);
+  assert.equal(infWindow.state.segments.length, 1);
+  assert.equal(infWindow.removedSegments.length, 0);
+  assert.equal(infWindow.state.lastErasedAtMs, prevErasedAt);
+
+  // Straddling segment dropped entirely (keptBytes=0, keptSpan=900ms < 1000ms) must count full 2000ms dropped duration (2s), not just 1100ms (1s).
+  const cutoff = now - ROLLING_ERASE_MS;
+  const dropState = {
+    enabled: true,
+    startedAtMs: cutoff - 900,
+    windowMs: ROLLING_WINDOW_MS,
+    segments: [
+      { id: 'tiny-straddle', index: 1, startedAtMs: cutoff - 900, endedAtMs: cutoff + 1100, audioBytes: 2, text: 'short', kept: false, filePath: '/rec/short.pcm' }
+    ],
+    erasedCount: 0,
+    lastErasedAtMs: 0
+  };
+  const dropped = eraseTrailingRollingWindow(dropState, now, ROLLING_ERASE_MS);
+  assert.equal(dropped.removedSegments.length, 1);
+  assert.equal(dropped.state.segments.length, 0);
+  assert.equal(dropped.trimmedBytes, 2);
+  assert.equal(dropped.erasedDurationSec, 2);
+
+  // 3. advanceTapePosition must clamp non-finite currentSec / deltaSec instead of propagating NaN.
+  const sample = createBundledSampleMeetingTape();
+  const nanCurrent = advanceTapePosition(sample, Number.NaN, 5, 1);
+  assert.equal(nanCurrent.position, 5);
+  assert.equal(nanCurrent.ended, false);
+  const nanDelta = advanceTapePosition(sample, 10, Number.NaN, 1);
+  assert.equal(nanDelta.position, 10);
+  assert.equal(nanDelta.ended, false);
+});
+
 // ============================================================================
 // 7. DemoRepository end-to-end Wave 29D routes
 // ============================================================================
@@ -772,11 +943,11 @@ test('Blocking #1, #2, #3 & Polish #9: CF Access origin includes :443, candidate
   assert.equal(validateHubAddressInput('https://nine.example.com', [], 8).status, 'limit_reached');
   assert.equal(validateHubAddressInput('https://eight.example.com', [], 7).status, 'ready');
 
-  const clientSrc = readEts('models/ClientModel.ets');
-  const updateBlock = clientSrc.slice(clientSrc.indexOf('async updateHubAddresses('), clientSrc.indexOf('async readHubAccessSummary('));
+  const connectionSrc = readEts('models/ClientConnectionController.ets');
+  const updateBlock = connectionSrc.slice(connectionSrc.indexOf('async updateHubAddresses('), connectionSrc.indexOf('async readHubAccessSummary('));
   assert.match(updateBlock, /normalizeCandidateHubUrl/);
   assert.match(updateBlock, /deduped\.length\s*>=\s*8/);
-  assert.match(updateBlock, /this\.selectProfile\(this\.profile,\s*true\)/);
+  assert.match(updateBlock, /this\.model\.selectProfile\(this\.model\.profile,\s*true\)/);
 
   // Blocking #3: trailing-slash mismatch never breaks Reorder / Remove / enabled checks
   const storedWithSlash = ['https://alt1.hub.local/', 'https://alt2.hub.local:8443/'];

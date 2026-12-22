@@ -40,10 +40,18 @@ func (m *Machine) installSessionsSnapshot(snapshot *sessionSnapshot, list []prot
 		return false, false
 	}
 	if m.sessionRevision != snapshot.revision {
-		// The sessions.list RPC succeeded on this peer even though a newer sessions.changed already advanced the list.
+		// An event can arrive before any successful list response. Whichever
+		// caller opens the initial gate must publish that event once, even
+		// if the caller itself only wanted to observe the list. A forwarding
+		// caller can also drain a newer probe's unpublished list once.
+		first := !m.initialListDone
 		m.initialListDone = true
+		forwardCurrent := (first || (forward && m.sessionsUnforwarded)) && m.currentConnectionListCompleteLocked(time.Now())
+		if forwardCurrent {
+			m.sessionsUnforwarded = false
+		}
 		m.mu.Unlock()
-		return false, false
+		return false, forwardCurrent
 	}
 	if snapshot.seq != 0 && snapshot.seq <= m.appliedListSeq {
 		m.initialListDone = true

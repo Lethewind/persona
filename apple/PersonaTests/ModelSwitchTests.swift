@@ -47,6 +47,132 @@ struct ModelSwitchTests {
         #expect(SessionModes.modelBusy(try session(state: "offline")) != nil)
     }
 
+    /// An Antigravity conversation on a node that keeps a model picked while it works (#38346, `capabilities.model_queue`).
+    private func queuing(state: String = "working", caps: String = #","model_queue":true"#, _ extra: String = "") throws -> Session {
+        try JSON.decoder.decode(Session.self, from: Data(
+            #"{"machine_id":"box","session_id":"s1","status":"idle","state":"\#(state)","source_kind":"runtime","agent":"agy","launcher":"agy","model":"gemini-4-neon-high","capabilities":{"read":true,"send":true,"modes":true,"model":true\#(caps)}\#(extra)}"#.utf8))
+    }
+
+    private let variants = [AgentModel(id: "gemini-4-neon-low", name: "Gemini 4 Neon (Low)"),
+                            AgentModel(id: "gemini-4-neon-high", name: "Gemini 4 Neon (High)"),
+                            AgentModel(id: "gemini-4-neon-xhigh", name: "Gemini 4 Neon (XHigh)")]
+
+    /// Where the node keeps the pick, the model rows stay open while it works or asks, and the pick waits for the turn to
+    /// end; at rest, or from a node that does not say so, picks apply as before (and wait for the turn there, as before).
+    @MainActor @Test func aPickWaitsForTheTurnWhereTheNodeKeepsIt() throws {
+        for state in ["working", "needs_you"] {
+            #expect(SessionModes.modelBusy(try queuing(state: state)) == nil)
+            #expect(SessionModes.queuesModelNow(try queuing(state: state)))
+            #expect(SessionModes.queuedPick(try queuing(state: state), model: "gemini-4-neon-xhigh", list: variants)
+                    == .queue(model: "gemini-4-neon-xhigh", effort: nil))
+        }
+        #expect(SessionModes.modelBusy(try queuing(caps: "")) != nil)
+        #expect(SessionModes.queuedPick(try queuing(caps: ""), model: "gemini-4-neon-xhigh", list: variants) == nil)
+        #expect(SessionModes.queuedPick(try queuing(caps: #","model_queue":false"#), model: "gemini-4-neon-xhigh", list: variants) == nil)
+        #expect(SessionModes.queuedPick(try queuing(state: "idle"), model: "gemini-4-neon-xhigh", list: variants) == nil)
+        #expect(SessionModes.queuedPick(nil, model: "gemini-4-neon-xhigh", list: variants) == nil)
+        // an Antigravity model carries its effort in its ID; Claude Code's pick takes the effort to run it with, never an empty one
+        #expect(SessionModes.queuedPick(try queuing(), model: "gemini-4-neon-low", effort: "high", list: variants) == .queue(model: "gemini-4-neon-low", effort: nil))
+        let claude = try session(#","agent":"claude","model":"claude-opus-5-5","capabilities":{"read":true,"send":true,"modes":true,"model_queue":true}"#, state: "working")
+        #expect(SessionModes.queuedPick(claude, model: "sonnet", effort: "high", list: nil) == .queue(model: "sonnet", effort: "high"))
+        #expect(SessionModes.queuedPick(claude, model: "sonnet", effort: "", list: nil) == .queue(model: "sonnet", effort: nil))
+    }
+
+    /// An engine switch that waits for the next message does not stop a pick from waiting for the turn (the switch is
+    /// dropped first, `AppModel.applyQueuedPick`): a plain model request would be refused while the Agent works.
+    @MainActor @Test func aPickWaitsEvenWhileAnEngineSwitchWaits() throws {
+        let s = try queuing(#","pending_switch":{"launcher":"cx","agent":"codex","at":"2026-12-22T03:00:00Z"}"#)
+        #expect(s.pendingSwitch != nil)
+        #expect(SessionModes.queuedPick(s, model: "gemini-4-neon-xhigh", list: variants) == .queue(model: "gemini-4-neon-xhigh", effort: nil))
+        #expect(SessionModes.queuedPick(s, model: "gemini-4-neon-high", list: variants) == .keep)
+    }
+
+    /// The model it runs drops a pick that waits (or failed); the pick that waits already sends nothing; another replaces it.
+    @MainActor @Test func theRunningModelDropsTheWaitingPick() throws {
+        let waiting = try queuing(#","pending_model":{"model":"gemini-4-neon-xhigh","at":"2026-12-22T03:00:00Z"}"#)
+        #expect(SessionModes.queuedPick(try queuing(), model: "gemini-4-neon-high", list: variants) == .keep)
+        #expect(SessionModes.queuedPick(waiting, model: "gemini-4-neon-high", list: variants) == .cancel)
+        #expect(SessionModes.queuedPick(waiting, model: "gemini-4-neon-xhigh", list: variants) == .keep)
+        #expect(SessionModes.queuedPick(waiting, model: "gemini-4-neon-low", list: variants) == .queue(model: "gemini-4-neon-low", effort: nil))
+        let failed = try queuing(#","pending_model":{"model":"gemini-4-neon-xhigh","at":"2026-12-22T03:00:00Z","error":"not offered"}"#)
+        #expect(SessionModes.queuedPick(failed, model: "gemini-4-neon-xhigh", list: variants) == .queue(model: "gemini-4-neon-xhigh", effort: nil))
+        #expect(SessionModes.queuedPick(failed, model: "gemini-4-neon-high", list: variants) == .cancel)
+    }
+
+    /// On Antigravity an effort is its model's variant: picked while it works, the variant waits like a model.
+    @MainActor @Test func anAntigravityEffortWaitsAsItsVariant() throws {
+        #expect(SessionModes.queuedEffortPick(try queuing(), effort: "xhigh", list: variants) == .queue(model: "gemini-4-neon-xhigh", effort: nil))
+        #expect(SessionModes.queuedEffortPick(try queuing(), effort: "high", list: variants) == .keep)
+        let waiting = try queuing(#","pending_model":{"model":"gemini-4-neon-xhigh","at":"2026-12-22T03:00:00Z"}"#)
+        #expect(SessionModes.queuedEffortPick(waiting, effort: "high", list: variants) == .cancel)
+        #expect(SessionModes.queuedEffortPick(try queuing(state: "idle"), effort: "xhigh", list: variants) == nil)
+        #expect(SessionModes.queuedEffortPick(try queuing(caps: ""), effort: "xhigh", list: variants) == nil)
+        // Claude Code keeps its own effort queue (`queue_effort`)
+        let claude = try session(#","agent":"claude","capabilities":{"read":true,"send":true,"modes":true,"model_queue":true}"#, state: "working")
+        #expect(SessionModes.queuedEffortPick(claude, effort: "high", list: nil) == nil)
+    }
+
+    /// The menu names the pick that waits by its list name, and a failed one with the model it still runs.
+    @Test func theMenuSaysWhatWaits() throws {
+        #expect(SessionModes.queuedNote(try queuing(), list: variants) == nil)
+        let waiting = try queuing(#","pending_model":{"model":"gemini-4-neon-xhigh","effort":"","at":"2026-12-22T03:00:00Z"}"#)
+        #expect(SessionModes.queuedNote(waiting, list: variants) == String(localized: "After this reply: \("Gemini 4 Neon (XHigh)")"))
+        let failed = try queuing(#","pending_model":{"model":"gemini-4-neon-xhigh","at":"2026-12-22T03:00:00Z","error":"not offered"}"#)
+        #expect(SessionModes.queuedNote(failed, list: variants)
+                == String(localized: "Couldn't switch to \("Gemini 4 Neon (XHigh)"); still using \("Gemini 4 Neon (High)")"))
+    }
+
+    /// The clock marks the model row and the effort that wait, never the ones that run, nor a failed pick.
+    @MainActor @Test func theRowsThatWaitAreMarked() throws {
+        let at = #""at":"2026-12-22T03:00:00Z""#
+        let list = variants + [AgentModel(id: "claude-sonnet-5-5", name: "Claude Sonnet 5.5")]
+        let other = try queuing(#","pending_model":{"model":"claude-sonnet-5-5",\#(at)}"#)
+        #expect(SessionModes.waitingModelID(other, list: list) == "claude-sonnet-5-5")
+        #expect(SessionModes.waitingEffort(other) == nil)
+        let variant = try queuing(#","pending_model":{"model":"gemini-4-neon-xhigh",\#(at)}"#)
+        #expect(SessionModes.waitingModelID(variant, list: variants) == "gemini-4-neon-xhigh")
+        #expect(SessionModes.waitingEffort(variant) == "xhigh")
+        #expect(SessionModes.waitingModelID(try queuing(), list: variants) == nil)
+        let failed = try queuing(#","pending_model":{"model":"gemini-4-neon-xhigh",\#(at),"error":"not offered"}"#)
+        #expect(SessionModes.waitingModelID(failed, list: variants) == nil)
+        #expect(SessionModes.waitingEffort(failed) == nil)
+        // Claude Code: the effort picked with the model, unless it is the one that runs
+        let claude = { (effort: String) in
+            try self.session(#","agent":"claude","model":"claude-opus-5-5","effort":"high","capabilities":{"read":true,"send":true,"modes":true,"model_queue":true},"pending_model":{"model":"sonnet","effort":"\#(effort)",\#(at)}"#, state: "working")
+        }
+        #expect(SessionModes.waitingEffort(try claude("low")) == "low")
+        #expect(SessionModes.waitingEffort(try claude("high")) == nil)
+    }
+
+    /// `pending_model` and `capabilities.model_queue` decode; an odd pending pick never drops the session.
+    @Test func decodesTheWaitingPick() throws {
+        let s = try queuing(#","pending_model":{"model":"gemini-4-neon-xhigh","effort":"xhigh","at":"2026-12-22T03:00:00Z","error":""}"#)
+        #expect(s.capabilities?.modelQueue == true)
+        #expect(s.pendingModel == QueuedModel(model: "gemini-4-neon-xhigh", effort: "xhigh"))
+        #expect(s.pendingModel?.error == nil)
+        #expect(try queuing(caps: "").capabilities?.modelQueue == nil)
+        #expect(try queuing(#","pending_model":5"#).pendingModel == nil)
+        #expect(try queuing(#","pending_model":{"model":""}"#).pendingModel == nil)
+        let pick = QueuedModel(model: "gemini-4-neon-xhigh", effort: "xhigh", error: "not offered")
+        #expect(try JSON.decoder.decode(QueuedModel.self, from: JSONEncoder().encode(pick)) == pick)
+    }
+
+    /// What goes to the hub (docs/protocol/protocol.md "Queuing a model change") and how its answer reads.
+    @Test func theQueueRequestAndItsAnswer() throws {
+        func body(_ b: APIClient.ModesBody) throws -> String {
+            let e = JSONEncoder()
+            e.outputFormatting = .sortedKeys
+            return String(decoding: try e.encode(b), as: UTF8.self)
+        }
+        #expect(try body(.init(permissionMode: nil, effort: nil, model: "gemini-4-neon-xhigh", queue: true)) == #"{"model":"gemini-4-neon-xhigh","queue":true}"#)
+        #expect(try body(.init(permissionMode: nil, effort: nil, cancelQueuedModel: true)) == #"{"cancel_queued_model":true}"#)
+        #expect(APIClient.queuedModelAnswer(Data(#"{"ok":true,"queued":true}"#.utf8)) == .queued)
+        #expect(APIClient.queuedModelAnswer(Data(#"{"ok":true,"cancelled":true}"#.utf8)) == .cancelled)
+        #expect(APIClient.queuedModelAnswer(Data(#"{"ok":true,"applied":true}"#.utf8)) == .applied)
+        #expect(APIClient.queuedModelAnswer(Data(#"{"ok":true}"#.utf8)) == .applied)
+        #expect(APIClient.queuedModelAnswer(Data()) == .applied)
+    }
+
     @MainActor @Test func thePickItRunsSendsNothing() {
         #expect(SessionModes.modelPatch("opus", current: "claude-opus-5-5-20260101") == nil)
         #expect(SessionModes.modelPatch("sonnet", current: "claude-opus-5-5-20260101") == "sonnet")

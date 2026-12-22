@@ -5,10 +5,12 @@ import {
   UIPLACEMENT_VISIBILITIES,
   uIPlacementPresetID,
   uIPlacementScope,
-  type UIPlacementAdoptRecommendation, type UIPlacementBucket, type UIPlacementConfirmation,
+  type UIPlacementAdoptRecommendation, type UIPlacementAdoptTimelineBaseline, type UIPlacementBucket,
+  type UIPlacementClearTimelineOverride, type UIPlacementConfirmation,
   type UIPlacementEntry, type UIPlacementEntryChoices, type UIPlacementID, type UIPlacementIndent,
   type UIPlacementLeaf, type UIPlacementOp, type UIPlacementPresetID, type UIPlacementRegionID,
-  type UIPlacementRevision, type UIPlacementScope, type UIPlacementTarget, type UIPlacementUndoGroupedAdoption,
+  type UIPlacementRevision, type UIPlacementScope, type UIPlacementSetTimelinePosition,
+  type UIPlacementSetTimelineScene, type UIPlacementTarget, type UIPlacementUndoGroupedAdoption,
 } from "./ui-placements-wire";
 
 type LocalTarget = Omit<UIPlacementTarget, "scope"> & { scope?: UIPlacementScope };
@@ -121,7 +123,10 @@ export function placementOrderEdits(
   return operations;
 }
 
-type LeafEdit = Exclude<UIPlacementOp, UIPlacementAdoptRecommendation | UIPlacementUndoGroupedAdoption>;
+type LeafEdit = Exclude<UIPlacementOp,
+  UIPlacementAdoptRecommendation | UIPlacementUndoGroupedAdoption |
+  UIPlacementAdoptTimelineBaseline | UIPlacementSetTimelinePosition |
+  UIPlacementSetTimelineScene | UIPlacementClearTimelineOverride>;
 const editedLeaf = {
   set_visibility: "visibility", move_before: "order", set_limit: "limit", set_variant: "variant",
   set_slot: "slot", set_entry_variant: "entry_variant", set_indent: "indent",
@@ -166,7 +171,9 @@ function observedLeaf(state: PublicPlacements, edit: LeafEdit, leaf: UIPlacement
 
 export function canReplayPlacementEdits(previous: PublicPlacements, latest: PublicPlacements, operations: readonly UIPlacementOp[]) {
   return operations.every((edit) => {
-    if (edit.op === "adopt_recommendation" || edit.op === "undo_grouped_adoption") return false;
+    if (edit.op === "adopt_recommendation" || edit.op === "undo_grouped_adoption" ||
+        edit.op === "adopt_timeline_baseline" || edit.op === "set_timeline_position" ||
+        edit.op === "set_timeline_scene" || edit.op === "clear_timeline_override") return false;
     const leaf = edit.op === "clear_override" ? edit.leaf : editedLeaf[edit.op];
     if (leaf === "slot" || leaf === "entry_variant") return false;
     const before = observedLeaf(previous, edit, leaf);
@@ -728,6 +735,109 @@ export function planRegionGroupedAdopt(
   };
 }
 
+/** Server PATCH upper bounds (`server/internal/assistant/uiplacements/uiplacementshttp/routes.go`). */
+export const MAX_UI_PLACEMENT_OPERATIONS = 64;
+export const MAX_UI_PLACEMENT_CONFIRMED_LEAVES = 256;
+
+export interface OverallAdoptionRegionGroup {
+  regionId: UIPlacementRegionID;
+  plan: RegionAdoptionPlan;
+  changes: readonly RegionAdoptionChange[];
+  safeCount: number;
+  overrideCount: number;
+}
+
+export interface OverallAdoptionPlan {
+  scope: UIPlacementScope;
+  revision: UIPlacementRevision;
+  recommendationDigest: string;
+  regions: readonly OverallAdoptionRegionGroup[];
+  totalChanges: number;
+  safeCount: number;
+  overrideCount: number;
+}
+
+export interface OverallAdoptionPlanOptions {
+  /** Optional per-region planning options (e.g. host-protected / visibility-locked entries). */
+  regionOptions?: (regionId: UIPlacementRegionID) => RegionAdoptionPlanOptions | undefined;
+}
+
+export interface AdoptOperationsBatchResult {
+  /** Atomic batch: one `adopt_recommendation` followed by `clear_override` ops for opted-in user overrides. */
+  operations: readonly UIPlacementEdit[];
+  /** Number of confirmed leaf entries inside `adopt_recommendation`. */
+  confirmedCount: number;
+  /** Number of explicit `clear_override` operations appended for opted-in user overrides. */
+  clearOverrideCount: number;
+  /** True when the batch breaches server `maxOperations` (64) or `maxConfirmedLeaves` (256). */
+  exceedsLimit: boolean;
+  /** Specific server limit exceeded when `exceedsLimit` is true. */
+  limitReason?: "max_operations" | "max_confirmed_leaves";
+}
+
+function buildAdoptOperationsFromChanges(
+  revision: UIPlacementRevision,
+  recommendationDigest: string,
+  changes: readonly RegionAdoptionChange[],
+  selectedKeys: ReadonlySet<string>,
+): AdoptOperationsBatchResult {
+  const confirmed: RegionAdoptionConfirmation[] = [];
+  const clearOps: UIPlacementEdit[] = [];
+  const seenClear = new Set<string>();
+
+  for (const change of changes) {
+    if (!selectedKeys.has(change.key)) continue;
+    confirmed.push(...change.confirmations);
+    if (!change.overwritesUserOverride) continue;
+    for (const conf of change.confirmations) {
+      // `binding` is never a clear_override leaf; only clear concrete override leaves at the exact scope.
+      if (conf.leaf === "binding") continue;
+      const dedupeKey = `${conf.target.scope ?? ""}\u001f${conf.target.region_id}\u001f${conf.target.id ?? ""}\u001f${conf.leaf}`;
+      if (seenClear.has(dedupeKey)) continue;
+      seenClear.add(dedupeKey);
+      clearOps.push({
+        op: "clear_override",
+        target: conf.target,
+        leaf: conf.leaf,
+      });
+    }
+  }
+
+  if (!confirmed.length) {
+    return {
+      operations: [],
+      confirmedCount: 0,
+      clearOverrideCount: 0,
+      exceedsLimit: false,
+    };
+  }
+
+  const operations: UIPlacementEdit[] = [
+    {
+      op: "adopt_recommendation",
+      revision,
+      recommendation_digest: recommendationDigest,
+      confirmed,
+    },
+    ...clearOps,
+  ];
+
+  const limitReason =
+    confirmed.length > MAX_UI_PLACEMENT_CONFIRMED_LEAVES
+      ? "max_confirmed_leaves"
+      : operations.length > MAX_UI_PLACEMENT_OPERATIONS
+        ? "max_operations"
+        : undefined;
+
+  return {
+    operations,
+    confirmedCount: confirmed.length,
+    clearOverrideCount: clearOps.length,
+    exceedsLimit: limitReason !== undefined,
+    limitReason,
+  };
+}
+
 /** Build one atomic `adopt_recommendation` edit for the user's selected changes in a region plan. */
 export function buildGroupedAdoptEdit(
   plan: RegionAdoptionPlan,
@@ -745,6 +855,115 @@ export function buildGroupedAdoptEdit(
     recommendation_digest: plan.recommendationDigest,
     confirmed,
   };
+}
+
+/**
+ * Build the atomic PATCH operation list for a single region's selected recommendation updates:
+ * 1. One `adopt_recommendation` containing every selected confirmation.
+ * 2. One trailing `clear_override` per opted-in `overwritesUserOverride` leaf (excluding `binding`)
+ *    so existing exact-scope overrides never mask the newly adopted baseline and the entire batch
+ *    remains covered by a single server `protected_undo` checkpoint.
+ */
+export function buildGroupedAdoptOperations(
+  plan: RegionAdoptionPlan,
+  selectedKeys: ReadonlySet<string>,
+): AdoptOperationsBatchResult {
+  return buildAdoptOperationsFromChanges(
+    plan.revision,
+    plan.recommendationDigest,
+    plan.changes,
+    selectedKeys,
+  );
+}
+
+/**
+ * Plan effective recommendation updates across all writable regions at `scope`.
+ * - Reuses `planRegionGroupedAdopt` per region (all 8 leaf kinds) so single-region and overall previews agree 1:1.
+ * - Omits regions with zero effective diffs; returns `totalChanges: 0` when everything already matches.
+ * - When `regionIds` is omitted, derives candidate regions deterministically from `recommendation.baseline` along `scopeLayers(scope)`.
+ */
+export function planOverallLayoutAdoption(
+  snapshot: PublicPlacements | undefined,
+  scope: UIPlacementScope,
+  regionIds?: readonly UIPlacementRegionID[],
+  options?: OverallAdoptionPlanOptions,
+): OverallAdoptionPlan {
+  const empty: OverallAdoptionPlan = {
+    scope,
+    revision: snapshot?.layout.revision ?? ("" as UIPlacementRevision),
+    recommendationDigest: snapshot?.recommendation.digest ?? "",
+    regions: [],
+    totalChanges: 0,
+    safeCount: 0,
+    overrideCount: 0,
+  };
+  if (!snapshot) return empty;
+  const scopes = scopeLayers(scope);
+  if (!scopes.length) return empty;
+
+  const candidates: UIPlacementRegionID[] = [];
+  const seen = new Set<string>();
+  if (regionIds !== undefined) {
+    for (const regionId of regionIds) {
+      if (seen.has(regionId)) continue;
+      seen.add(regionId);
+      candidates.push(regionId);
+    }
+  } else {
+    for (const bucket of snapshot.recommendation.baseline) {
+      if (!scopes.includes(bucket.scope) || seen.has(bucket.region_id)) continue;
+      seen.add(bucket.region_id);
+      candidates.push(bucket.region_id);
+    }
+  }
+
+  const regions: OverallAdoptionRegionGroup[] = [];
+  let totalChanges = 0;
+  let safeCount = 0;
+  let overrideCount = 0;
+
+  for (const regionId of candidates) {
+    const plan = planRegionGroupedAdopt(snapshot, regionId, scope, options?.regionOptions?.(regionId));
+    if (!plan.changes.length) continue;
+    regions.push({
+      regionId,
+      plan,
+      changes: plan.changes,
+      safeCount: plan.safeCount,
+      overrideCount: plan.overrideCount,
+    });
+    totalChanges += plan.changes.length;
+    safeCount += plan.safeCount;
+    overrideCount += plan.overrideCount;
+  }
+
+  return {
+    scope,
+    revision: snapshot.layout.revision,
+    recommendationDigest: snapshot.recommendation.digest,
+    regions,
+    totalChanges,
+    safeCount,
+    overrideCount,
+  };
+}
+
+/**
+ * Build one atomic PATCH operation list across all selected regions/changes in an `OverallAdoptionPlan`.
+ * Emits 1 `adopt_recommendation` followed by exact-scope `clear_override` operations for any opted-in
+ * `overwritesUserOverride` leaves (excluding `binding`), while enforcing server batch bounds without silent drops.
+ */
+export function buildOverallAdoptOperations(
+  plan: OverallAdoptionPlan,
+  selectedKeys: ReadonlySet<string>,
+): AdoptOperationsBatchResult {
+  const allChanges = plan.regions.flatMap((group) => group.changes);
+  return buildAdoptOperationsFromChanges(
+    plan.revision,
+    plan.recommendationDigest,
+    allChanges,
+    selectedKeys,
+  );
 }
 
 export const COMPACT_FOCUS_PRESET_ID = uIPlacementPresetID("compact_focus");

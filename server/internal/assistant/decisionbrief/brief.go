@@ -23,18 +23,20 @@ func AskUserRequired(decisionScope, ownerAction string) bool {
 }
 
 type askUserWire struct {
-	Scope         string `json:"decision_scope"`
-	Action        string `json:"owner_action"`
-	Reason        string `json:"reason"`
-	PriorDecision string `json:"prior_decision"`
-	NewContext    string `json:"new_context"`
-	Questions     []struct {
-		Question  string `json:"question"`
-		Recommend string `json:"recommend"`
-		Options   []struct {
-			Label string `json:"label"`
-		} `json:"options"`
-	} `json:"questions"`
+	Scope         string        `json:"decision_scope"`
+	Action        string        `json:"owner_action"`
+	Reason        string        `json:"reason"`
+	PriorDecision string        `json:"prior_decision"`
+	NewContext    string        `json:"new_context"`
+	Questions     []askQuestion `json:"questions"`
+}
+
+type askQuestion struct {
+	Question  string `json:"question"`
+	Recommend string `json:"recommend"`
+	Options   []struct {
+		Label string `json:"label"`
+	} `json:"options"`
 }
 
 // CheckAskUser validates the raw arguments of an owner-decision ask_user call. Exempt calls pass.
@@ -93,7 +95,49 @@ func (p Policy) CheckAskUserFindings(raw []byte, decisionScope, ownerAction stri
 			errs = append(errs, err)
 		}
 	}
-	for i, q := range a.Questions {
+	return append(errs, p.recommendationFindings(a.Questions)...)
+}
+
+// CheckRoutineAskFindings checks an ordinary owner decision after scope and personal-action exemptions.
+// Raw fields distinguish omission from explicit empty strings and null, which carry no context.
+func (p Policy) CheckRoutineAskFindings(raw []byte) []error {
+	var a struct {
+		PriorDecision json.RawMessage `json:"prior_decision"`
+		NewContext    json.RawMessage `json:"new_context"`
+		Questions     []askQuestion   `json:"questions"`
+	}
+	var prior, changed string
+	if json.Unmarshal(raw, &a) != nil ||
+		a.PriorDecision != nil && json.Unmarshal(a.PriorDecision, &prior) != nil ||
+		a.NewContext != nil && json.Unmarshal(a.NewContext, &changed) != nil {
+		return []error{p.Required(fmt.Errorf("invalid decision brief: use text for prior_decision, new_context and recommend"))}
+	}
+	var missing []string
+	if a.PriorDecision != nil && invalidPriorDecision(prior) {
+		missing = append(missing, priorHint)
+	}
+	if a.NewContext != nil {
+		if invalidContext(prior, changed) {
+			missing = append(missing, changeHint)
+		} else {
+			for i, q := range a.Questions {
+				if repeats(changed, q.Question) {
+					missing = append(missing, fmt.Sprintf("new_context (add facts beyond questions[%d].question)", i))
+					break
+				}
+			}
+		}
+	}
+	var errs []error
+	if len(missing) > 0 {
+		errs = append(errs, p.Required(refuse(missing)))
+	}
+	return append(errs, p.recommendationFindings(a.Questions)...)
+}
+
+func (p Policy) recommendationFindings(questions []askQuestion) []error {
+	var errs []error
+	for i, q := range questions {
 		rec := strings.TrimSpace(q.Recommend)
 		if rec == "" || len(q.Options) == 0 {
 			continue
@@ -146,19 +190,28 @@ func refuse(missing []string) error {
 	return fmt.Errorf("owner decision is missing required context: %s. Supply every listed field and retry", strings.Join(missing, "; "))
 }
 
+const (
+	priorHint  = `prior_decision (the owner's earlier decision or position and its date; say "none" or "not previously discussed" when there is none)`
+	changeHint = `new_context (what changed, or why the earlier decision does not cover this; e.g. "this request now covers production data")`
+)
+
+func invalidPriorDecision(prior string) bool {
+	return isNoSubstanceContext(prior) && !noHistory(prior)
+}
+
 func invalidContext(prior, changed string) bool {
 	return isNoSubstanceContext(changed) || repeats(changed, prior)
 }
 
 func (p Policy) missing(priorDecision, newContext string, recommends []string, questions, label bool) []string {
 	out := []string{}
-	badPrior := isNoSubstanceContext(priorDecision) && !noHistory(priorDecision)
+	badPrior := invalidPriorDecision(priorDecision)
 	badChange := invalidContext(priorDecision, newContext)
 	if badPrior {
-		out = append(out, `prior_decision (the owner's earlier decision or position and its date; say "none" or "not previously discussed" when there is none)`)
+		out = append(out, priorHint)
 	}
 	if badChange {
-		out = append(out, `new_context (what changed, or why the earlier decision does not cover this; e.g. "this request now covers production data")`)
+		out = append(out, changeHint)
 	}
 	// A stale schema can omit the new fields. Supplied placeholders are still invalid.
 	invalidPrior := priorDecision != "" && badPrior

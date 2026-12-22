@@ -275,6 +275,9 @@ func (s *Service) supervisionAlreadyToldTarget(ctx context.Context, from, target
 	return false
 }
 func (s *Service) recheckQueuedDigestAtDetailed(ctx context.Context, to string, msg relayMsg, anywhere bool, change func(superviseSignal) (superviseSignal, bool), merged *bool) (relayMsg, bool, bool, bool) {
+	if msg.ReviewRefusal != "" {
+		return msg, false, true, false // only the ledger write can retire this receipt
+	}
 	var signals []superviseSignal
 	if msg.Signals == "" {
 		if legacySuperviseEntryIDRe.MatchString(msg.Text) {
@@ -345,7 +348,7 @@ func (s *Service) recheckQueuedDigestAtDetailed(ctx context.Context, to string, 
 		if s.externalRunFollowUpPaused(ctx, g) {
 			continue // the outbox still owns the follow-up
 		}
-		if g.TaskResultID != "" {
+		if g.TaskResultID != "" || g.ordinaryTaskReview() {
 			if current, err := s.taskResultSignalCurrent(ctx, g); err != nil {
 				return msg, false, true, false
 			} else if !current {

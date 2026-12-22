@@ -495,6 +495,108 @@ func TestAdminDRHandlersReviewRegressions(t *testing.T) {
 	}
 }
 
+type hookedDRStore struct {
+	*memDRStore
+	onSetHub func(db.DRQuarantine) error
+}
+
+func (s *hookedDRStore) SetHubDRQuarantine(ctx context.Context, q db.DRQuarantine) error {
+	if s.onSetHub != nil {
+		if err := s.onSetHub(q); err != nil {
+			return err
+		}
+	}
+	return s.memDRStore.SetHubDRQuarantine(ctx, q)
+}
+
+func TestServeDRUnquarantineRollbackOnHubFailureAndSelfFenceRace(t *testing.T) {
+	t.Run("stonith_self_fence_race_restores_manager_quarantine", func(t *testing.T) {
+		base := newMemDRStore()
+		base.hubQ = db.DRQuarantine{Active: true, Cause: db.DRQuarantineCausePromote, PromoteRef: "dr-race", LocalTerm: 10}
+		base.mgrQ = db.DRQuarantine{Active: true, Cause: db.DRQuarantineCausePromote, PromoteRef: "dr-race", LocalTerm: 10}
+		var rt DRRuntime
+		rt.LoadStartup(t.Context(), base, nil)
+
+		raced := false
+		store := &hookedDRStore{
+			memDRStore: base,
+			onSetHub: func(q db.DRQuarantine) error {
+				if !raced && !q.Active {
+					raced = true
+					// Concurrent STONITH self-fence arrives after manager quarantine was cleared.
+					rt.EnterSelfFence(t.Context(), base, 10, 20, "hub-peer", "higher_term_observed", nil)
+				}
+				return nil
+			},
+		}
+		callbacks := 0
+		deps := DRHandlerDeps{
+			Runtime: &rt, Store: store, ManagerStore: store,
+			OnUnquarantine: func() { callbacks++ },
+		}
+
+		rec := httptest.NewRecorder()
+		ServeDRUnquarantine(rec, httptest.NewRequest(http.MethodPost, "/api/v1/admin/dr/unquarantine", bytes.NewBufferString(`{"confirm":true,"operator":"ops"}`)), deps)
+		if rec.Code != http.StatusConflict {
+			t.Fatalf("expected 409 on STONITH race, got %d: %s", rec.Code, rec.Body.String())
+		}
+		if !rt.Quarantined() || !rt.SelfFenced() || callbacks != 0 {
+			t.Fatalf("runtime must remain self-fenced without callback: q=%t sf=%t cb=%d", rt.Quarantined(), rt.SelfFenced(), callbacks)
+		}
+		if !base.hubQ.Active || base.hubQ.Cause != db.DRQuarantineCauseSelfFenced {
+			t.Fatalf("hub DR quarantine must be restored to self_fenced, got %+v", base.hubQ)
+		}
+		if !base.mgrQ.Active || base.mgrQ.Cause != db.DRQuarantineCausePromote || base.mgrQ.PromoteRef != "dr-race" {
+			t.Fatalf("manager DR quarantine must be rolled back to active on STONITH race, got %+v", base.mgrQ)
+		}
+		for _, ev := range base.events["manager"] {
+			if ev.Event == db.DREventKindUnquarantine {
+				t.Fatalf("must not record manager unquarantine/ok event when STONITH rejected unquarantine: %+v", base.events["manager"])
+			}
+		}
+		for _, ev := range base.events["hub"] {
+			if ev.Event == db.DREventKindUnquarantine {
+				t.Fatalf("must not record hub unquarantine/ok event when STONITH rejected unquarantine: %+v", base.events["hub"])
+			}
+		}
+	})
+
+	t.Run("hub_store_write_error_restores_manager_quarantine", func(t *testing.T) {
+		base := newMemDRStore()
+		base.hubQ = db.DRQuarantine{Active: true, Cause: db.DRQuarantineCausePromote, PromoteRef: "dr-hub-err", LocalTerm: 12}
+		base.mgrQ = db.DRQuarantine{Active: true, Cause: db.DRQuarantineCausePromote, PromoteRef: "dr-hub-err", LocalTerm: 12}
+		var rt DRRuntime
+		rt.LoadStartup(t.Context(), base, nil)
+
+		store := &hookedDRStore{
+			memDRStore: base,
+			onSetHub: func(db.DRQuarantine) error {
+				return errors.New("hub db write timeout")
+			},
+		}
+		callbacks := 0
+		deps := DRHandlerDeps{
+			Runtime: &rt, Store: store, ManagerStore: store,
+			OnUnquarantine: func() { callbacks++ },
+		}
+
+		rec := httptest.NewRecorder()
+		ServeDRUnquarantine(rec, httptest.NewRequest(http.MethodPost, "/api/v1/admin/dr/unquarantine", bytes.NewBufferString(`{"confirm":true,"operator":"ops"}`)), deps)
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("expected 503 on hub store write failure, got %d: %s", rec.Code, rec.Body.String())
+		}
+		if !rt.Quarantined() || !base.hubQ.Active || callbacks != 0 {
+			t.Fatalf("hub must remain quarantined: rt=%t db=%t cb=%d", rt.Quarantined(), base.hubQ.Active, callbacks)
+		}
+		if !base.mgrQ.Active || base.mgrQ.Cause != db.DRQuarantineCausePromote || base.mgrQ.PromoteRef != "dr-hub-err" {
+			t.Fatalf("manager DR quarantine must be rolled back when hub unquarantine fails, got %+v", base.mgrQ)
+		}
+		if len(base.events["manager"]) != 0 {
+			t.Fatalf("must not record manager unquarantine event when hub write fails: %+v", base.events["manager"])
+		}
+	})
+}
+
 func TestAdminDRHandlersSplitDBHubServerModeRealPG(t *testing.T) {
 	baseURL := os.Getenv("PERSONA_TEST_DATABASE_URL")
 	if baseURL == "" {

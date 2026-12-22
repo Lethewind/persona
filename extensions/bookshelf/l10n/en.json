@@ -1,0 +1,23 @@
+{
+  "name": "Bookshelf",
+  "description": "Read the local e-books (EPUB, TXT) on the hub's machine in the Persona apps: a Bookshelf page on the main navigation lists them, shows a book's chapters and pages through it, and remembers where you left off. On the web, open the book you are reading in the side panel while you work. Import EPUB and TXT files from your computer into the books folder from the Bookshelf page or the side panel. An overview card shows the book you are reading. Books already there are never changed or deleted, and nothing goes over the network.",
+  "configuration": {
+    "books_dir": {
+      "title": "Books folder",
+      "description": "The folder of e-books on the hub's machine, subfolders included; .epub and .txt are read. ~ is the hub user's home directory."
+    },
+    "page_chars": {
+      "title": "Characters per page",
+      "description": "About how many characters a reading page holds. Pages are laid out in lines (a CJK character takes one cell, a Latin letter half of one), so a page of short paragraphs holds fewer characters at the same height. The side panel has its own setting."
+    },
+    "panel_lines": {
+      "title": "Side panel lines per page",
+      "description": "How many lines (about 30 characters each) a page holds when reading in the web side panel; adjust it to the panel's height. Less text / More text on the table of contents, while reading, takes precedence."
+    }
+  },
+  "ui": {
+    "shelf": "Bookshelf",
+    "reader": "Reader",
+    "reading": "Reading now"
+  }
+}

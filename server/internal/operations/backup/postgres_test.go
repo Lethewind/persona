@@ -542,3 +542,63 @@ func TestClientServiceFileModesAndRefusals(t *testing.T) {
 		cleanup()
 	}
 }
+
+// Host pg_dump/pg_restore must use only the libpq settings derived from target.URL,
+// never ambient PG* variables such as PGHOSTADDR (which libpq prioritizes over PGHOST
+// while pgx ignores it), PGSERVICE, PGOPTIONS, or TLS/passfile overrides.
+func TestRunClientStripsAmbientLibpqEnvironment(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		skip(t, "POSIX test executable")
+	}
+	directory := t.TempDir()
+	captureFile := filepath.Join(directory, "captured")
+	serviceFile := filepath.Join(directory, "ambient_pg_service.conf")
+	if err := os.WriteFile(serviceFile, []byte("[ambient-service]\nhost=wrong.example\nsslmode=verify-full\n"), 0o600); err != nil {
+		fatal(t, err)
+	}
+	script := "#!/bin/sh\nprintf 'PGHOST=%s\\nPGHOSTADDR=%s\\nPGSERVICE=%s\\nPGSERVICEFILE=%s\\nPGOPTIONS=%s\\nPGSSLMODE=%s\\nPGSSLCERT=%s\\nPGSSLKEY=%s\\nPGSSLROOTCERT=%s\\nPGPASSFILE=%s\\nPGREQUIRESSL=%s\\nPGCLIENTENCODING=%s\\nCUSTOM_KEEP=%s\\n' " +
+		"\"$PGHOST\" \"$PGHOSTADDR\" \"$PGSERVICE\" \"$PGSERVICEFILE\" \"$PGOPTIONS\" \"$PGSSLMODE\" \"$PGSSLCERT\" \"$PGSSLKEY\" \"$PGSSLROOTCERT\" \"$PGPASSFILE\" \"$PGREQUIRESSL\" \"$PGCLIENTENCODING\" \"$CUSTOM_KEEP\" >\"$CAPTURE_FILE\"\n"
+	if err := os.WriteFile(filepath.Join(directory, "pg_dump"), []byte(script), 0o700); err != nil {
+		fatal(t, err)
+	}
+
+	t.Setenv("PATH", directory)
+	t.Setenv("CAPTURE_FILE", captureFile)
+	t.Setenv("CUSTOM_KEEP", "keep-me")
+	t.Setenv("PGHOSTADDR", "192.0.2.99")
+	t.Setenv("PGSERVICE", "ambient-service")
+	t.Setenv("PGSERVICEFILE", serviceFile)
+	t.Setenv("PGOPTIONS", "-c default_transaction_read_only=on")
+	t.Setenv("PGSSLMODE", "verify-full")
+	t.Setenv("PGSSLCERT", "/ambient/client.crt")
+	t.Setenv("PGSSLKEY", "/ambient/client.key")
+	t.Setenv("PGSSLROOTCERT", "/ambient/ca.crt")
+	t.Setenv("PGPASSFILE", "/ambient/pgpass")
+	t.Setenv("PGREQUIRESSL", "1")
+	t.Setenv("PGCLIENTENCODING", "LATIN1")
+
+	backend := newPostgresBackend()
+	target := Target{URL: "postgres://persona:process-secret@db.example:5432/persona?sslmode=disable"}
+	if err := backend.runClient(context.Background(), target, "persona", nil, io.Discard, "pg_dump"); err != nil {
+		fatal(t, err)
+	}
+	raw, err := os.ReadFile(captureFile)
+	if err != nil {
+		fatal(t, err)
+	}
+	got := map[string]string{}
+	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+		k, v, ok := strings.Cut(line, "=")
+		if ok {
+			got[k] = v
+		}
+	}
+	if got["PGHOST"] != "db.example" || got["PGSSLMODE"] != "disable" || got["CUSTOM_KEEP"] != "keep-me" {
+		fatalf(t, "expected target settings and non-libpq env preserved: got PGHOST=%q PGSSLMODE=%q CUSTOM_KEEP=%q", got["PGHOST"], got["PGSSLMODE"], got["CUSTOM_KEEP"])
+	}
+	for _, leaked := range []string{"PGHOSTADDR", "PGSERVICE", "PGSERVICEFILE", "PGOPTIONS", "PGSSLCERT", "PGSSLKEY", "PGSSLROOTCERT", "PGPASSFILE", "PGREQUIRESSL", "PGCLIENTENCODING"} {
+		if got[leaked] != "" {
+			errorf(t, "ambient %s leaked into pg_dump: %q", leaked, got[leaked])
+		}
+	}
+}

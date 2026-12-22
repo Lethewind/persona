@@ -24,10 +24,11 @@ import (
 // screen with a search field and a Pay button, screenshots written to out_file (or inline), inputs taken.
 type bridgePhone struct {
 	fakeIPhones
-	inline bool             // answer screenshots inline rather than in out_file
-	fail   map[string]error // the session's error for an op
-	tree   string           // ax_tree's answer ("" bridgePhoneTree)
-	apps   string           // list_apps's answer ("" bridgePhoneApps)
+	inline bool                                       // answer screenshots inline rather than in out_file
+	fail   map[string]error                           // the session's error for an op
+	onCall func(ctx context.Context, op string) error // optional hook before op handling
+	tree   string                                     // ax_tree's answer ("" bridgePhoneTree)
+	apps   string                                     // list_apps's answer ("" bridgePhoneApps)
 	mu     sync.Mutex
 	ops    []string
 }
@@ -55,12 +56,18 @@ func newBridgePhone() *bridgePhone {
 	return &bridgePhone{fakeIPhones: fakeIPhones{installed: true, links: []iphoneLink{{ID: "d1", Paired: true, State: "connected"}}}}
 }
 
-func (b *bridgePhone) Call(_ context.Context, device, op string, args json.RawMessage) (json.RawMessage, error) {
+func (b *bridgePhone) Call(ctx context.Context, device, op string, args json.RawMessage) (json.RawMessage, error) {
 	b.mu.Lock()
 	b.ops = append(b.ops, op)
+	hook := b.onCall
 	b.mu.Unlock()
 	if device != "d1" {
 		return nil, &rpc.Error{Code: "not_paired", Message: "no record"}
+	}
+	if hook != nil {
+		if err := hook(ctx, op); err != nil {
+			return nil, err
+		}
 	}
 	if err := b.fail[op]; err != nil {
 		return nil, err
@@ -494,6 +501,105 @@ func TestIPhoneCoreResolvesLaterSelfNamesAgainstCachedApps(t *testing.T) {
 	if len(b.inputs()) != 0 {
 		t.Fatalf("operated refreshed Persona app: %v", b.inputs())
 	}
+}
+
+func TestIPhoneCoreConcurrentCallWaitsForInFlightListApps(t *testing.T) {
+	t.Run("concurrent do waits for initial list_apps and refuses Persona launch", func(t *testing.T) {
+		b := newBridgePhone()
+		listEntered := make(chan struct{})
+		releaseList := make(chan struct{})
+		var enterOnce, releaseOnce sync.Once
+		release := func() { releaseOnce.Do(func() { close(releaseList) }) }
+		t.Cleanup(release)
+		b.onCall = func(ctx context.Context, op string) error {
+			if op == "list_apps" {
+				enterOnce.Do(func() { close(listEntered) })
+				select {
+				case <-releaseList:
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}
+			return nil
+		}
+		useCore(t, b)
+
+		lookDone := make(chan error, 1)
+		go func() {
+			_, err := Call(context.Background(), json.RawMessage(`{"device":"d1","session":"s1","op":"look","args":{"screenshot":false}}`))
+			lookDone <- err
+		}()
+		select {
+		case <-listEntered:
+		case <-time.After(2 * time.Second):
+			t.Fatal("look did not start list_apps")
+		}
+
+		type doOut struct {
+			res *proto.IPhoneResult
+			err error
+		}
+		doDone := make(chan doOut, 1)
+		go func() {
+			res, err := Call(context.Background(), json.RawMessage(`{"device":"d1","session":"s2","op":"do","args":{"steps":[{"action":"launch","app":"com.example.persona-build"}]}}`))
+			doDone <- doOut{res, err}
+		}()
+
+		// Give the concurrent do call a brief window to either bypass (bug) or block waiting for list_apps.
+		waitTimer := time.NewTimer(50 * time.Millisecond)
+		defer waitTimer.Stop()
+		select {
+		case got := <-doDone:
+			release()
+			<-lookDone
+			t.Fatalf("concurrent do bypassed in-flight list_apps: err=%v inputs=%v text=%v", got.err, b.inputs(), got.res)
+		case <-waitTimer.C:
+		}
+
+		release()
+		if err := <-lookDone; err != nil {
+			t.Fatalf("look: %v", err)
+		}
+		got := <-doDone
+		if got.err != nil {
+			t.Fatalf("concurrent do: %v", got.err)
+		}
+		var out iphonectl.DoResult
+		if err := json.Unmarshal(got.res.Output, &out); err != nil {
+			t.Fatalf("decode do output: %v", err)
+		}
+		if !refusedAsPersonas(out.Steps) {
+			t.Fatalf("concurrent do was not refused as Persona's own app: %+v", out.Steps)
+		}
+		if len(b.inputs()) != 0 {
+			t.Fatalf("operated Persona's app: %v", b.inputs())
+		}
+		if n := b.count("list_apps"); n != 1 {
+			t.Fatalf("list_apps %d times, want 1", n)
+		}
+	})
+
+	t.Run("canceled caller context does not poison list_apps cache", func(t *testing.T) {
+		b := newBridgePhone()
+		b.onCall = func(ctx context.Context, op string) error {
+			if op == "list_apps" && ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return nil
+		}
+		useCore(t, b)
+
+		canceledCtx, cancel := context.WithCancel(context.Background())
+		cancel()
+		_, _ = Call(canceledCtx, json.RawMessage(`{"device":"d1","session":"s1","op":"look","args":{"screenshot":false}}`))
+
+		if s := doSteps(t, `{"device":"d1","session":"s2","op":"do","args":{"steps":[{"action":"launch","app":"com.example.persona-build"}]}}`); !refusedAsPersonas(s) {
+			t.Fatalf("healthy call after canceled caller did not refuse Persona launch: %+v", s)
+		}
+		if len(b.inputs()) != 0 {
+			t.Fatalf("operated Persona's app after canceled caller: %v", b.inputs())
+		}
+	})
 }
 
 // What a type step types goes into no log, no error and no result text of the node: only the action and its length.

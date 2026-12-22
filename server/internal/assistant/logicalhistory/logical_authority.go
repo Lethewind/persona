@@ -278,7 +278,7 @@ func (c *Component) NodeRequest(ctx context.Context, machine, method string, par
 	// (#22440), reads the filing of (#33333) or references (#22439), never the calling conversation, so it is not
 	// remapped or refused as a logical caller.
 	if method == "direction.create" || method == "direction.progress" || method == "direction.file" ||
-		method == assistantwire.MethodDirectionFiling || method == "conversation.quiet_send" {
+		method == assistantwire.MethodDirectionFiling || method == "conversation.quiet_send" || method == assistantwire.MethodConversationDaemonAlert {
 		return c.w.NodeRequest(ctx, machine, method, params)
 	}
 	return c.LogicalNodeRequest(ctx, machine, method, params, c.w.NodeRequest)

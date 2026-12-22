@@ -349,7 +349,7 @@ func (s *Service) workWake(ctx context.Context, v *workView, k [2]string, now ti
 			e.Work.Line = ""
 			s.putWork(ctx, e)
 			s.logf("work %s/%s: auto-continue suppressed by softfail guard", k[0], short(k[1]))
-			s.afterSettle(context.WithoutCancel(ctx), s.taskTurnSettled, e.MachineID, e.SessionID)
+			s.scheduleTaskTurnSettle(context.WithoutCancel(ctx), e.MachineID, e.SessionID) // a settle timer: disarmed by the stop
 			return
 		}
 		e.Retries++

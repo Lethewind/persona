@@ -9,8 +9,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
-	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/agentexec/agy/panebind"
@@ -69,35 +67,7 @@ func stableAgyHookBin(bin, home string) string {
 }
 
 func stableAgyHookBinIn(bin, dir, home string) string {
-	baseDir := dir
-	if baseDir == "" {
-		baseDir = filepath.Join(home, ".persona")
-	}
-	stable := filepath.Join(baseDir, "bin", execName(nodeproto.ProgramPersonaNode))
-	st, err := os.Stat(stable)
-	if err != nil || !isExecutableFileInfo(st) {
-		return bin
-	}
-	if bin == "" {
-		return stable
-	}
-	current, err := os.Stat(bin)
-	if err != nil {
-		return bin
-	}
-	if os.SameFile(st, current) {
-		return stable
-	}
-	// On split-binary installs, personad and persona-node are distinct regular executables in the same bin directory.
-	// Resolve sibling personad to persona-node so doctor and agy-hooks match what the running persona-node writes.
-	if !splitProgramsDisabled() && isDaemonProgram(bin) {
-		dirA, errA := os.Stat(filepath.Dir(bin))
-		dirB, errB := os.Stat(filepath.Dir(stable))
-		if errA == nil && errB == nil && os.SameFile(dirA, dirB) {
-			return stable
-		}
-	}
-	return bin
+	return runtimeextras.StableAgyHookBin(bin, dir, home, execName(nodeproto.ProgramPersonaNode), !splitProgramsDisabled() && isDaemonProgram(bin), isExecutableFileInfo)
 }
 
 func agyHooksWanted(bin, dir, home string) (json.RawMessage, error) {
@@ -135,9 +105,12 @@ func agyAgentMCPWanted(bin, dir, home string) (json.RawMessage, error) {
 	return runtimeextras.AgyAgentMCPWanted(stableAgyHookBinIn(bin, dir, home), dir, identity.DataDir(home))
 }
 
-func (n *Node) isPersonaOwnedAgyPane(pane string) bool {
+func (n *Node) isPersonaOwnedAgyPane(ctx context.Context, pane string) bool {
 	if n == nil || pane == "" {
 		return false
+	}
+	if n.agyStarting.Has(pane) {
+		return true
 	}
 	if sid := n.paneCaller(pane); sid != "" && n.state != nil && n.state.ownsLaunch(sid) {
 		if a, ok := n.agent(sid); !ok || a.Agent == agyAgent {
@@ -145,21 +118,67 @@ func (n *Node) isPersonaOwnedAgyPane(pane string) bool {
 		}
 	}
 	n.mu.Lock()
-	defer n.mu.Unlock()
 	if n.agentTerms[pane] != "" || n.herdrTabMarks[pane].id != "" {
+		n.mu.Unlock()
 		return true
 	}
 	for _, list := range n.hostAgents {
 		for _, p := range list {
-			if p.PaneID == pane && n.personaTabLocked(p) != "" && (p.Agent == "" || p.Agent == agyAgent) {
+			if p.PaneID != pane {
+				continue
+			}
+			if p.Agent != "" && p.Agent != agyAgent {
+				n.mu.Unlock()
+				return false
+			}
+			if !p.RestoreFailed && n.personaTabLocked(p) != "" {
+				n.mu.Unlock()
 				return true
 			}
 		}
 	}
-	return false
+	for _, l := range n.layouts {
+		for _, p := range l.panes {
+			if p.PaneID != pane {
+				continue
+			}
+			if p.Agent != "" && p.Agent != agyAgent {
+				n.mu.Unlock()
+				return false
+			}
+			if !p.RestoreFailed && n.personaTabLocked(p) != "" {
+				n.mu.Unlock()
+				return true
+			}
+		}
+	}
+	n.mu.Unlock()
+	return n.probePersonaOwnedAgyPane(ctx, pane)
 }
 
-func (n *Node) authorizeAgyAgentMCP(c net.Conn, peerLine []int, req sockRequest, isDesktop bool) bool {
+func (n *Node) probePersonaOwnedAgyPane(ctx context.Context, pane string) bool {
+	if n.hosts == nil {
+		return false
+	}
+	h, ref, err := n.paneHost(pane)
+	if err != nil || h == nil {
+		return false
+	}
+	return runtimeextras.ProbeOwnedAgyPane(ctx, 0, func(pctx context.Context) bool {
+		var (
+			a   *host.Agent
+			err error
+		)
+		if hh, ok := h.(*herdrHost); ok {
+			a, err = hh.Pane(pctx, ref)
+		} else {
+			a, err = h.Agent(pctx, ref)
+		}
+		return err == nil && a != nil && !a.RestoreFailed && a.Tokens[personaTabToken] != "" && (a.Agent == "" || a.Agent == agyAgent)
+	})
+}
+
+func (n *Node) authorizeAgyAgentMCP(ctx context.Context, c net.Conn, peerLine []int, req sockRequest, isDesktop bool) bool {
 	if n == nil {
 		return false
 	}
@@ -168,7 +187,7 @@ func (n *Node) authorizeAgyAgentMCP(c net.Conn, peerLine []int, req sockRequest,
 	return runtimeextras.AuthorizeAgyAgentMCP(
 		runtimeextras.NewAgyAgentAuth(req.Pane, isDesktop, req.Assistant, req.Guest, inRuntime, isAsst).
 			WithLineage(peerLine, paneEnvOfPID, n.enginePaneRefs).
-			WithOwnedPane(n.isPersonaOwnedAgyPane),
+			WithOwnedPane(func(p string) bool { return n.isPersonaOwnedAgyPane(ctx, p) }),
 	)
 }
 
@@ -278,36 +297,7 @@ type agyHookReport struct {
 // agyReportBytes bounds one report's input; the fields are a few hundred bytes.
 const agyReportBytes = 8 << 10
 
-// pathUnder says path is inside dir (both made real via their deepest existing ancestor, so macOS /var vs /private/var
-// or a symlinked data directory still matches when path's leaf file does not exist yet).
-func pathUnder(dir, path string) bool {
-	if dir == "" || path == "" {
-		return false
-	}
-	real := func(p string) string {
-		p = filepath.Clean(p)
-		if r, err := filepath.EvalSymlinks(p); err == nil {
-			return r
-		}
-		cur := p
-		var tail []string
-		for {
-			parent := filepath.Dir(cur)
-			if parent == cur {
-				return p
-			}
-			tail = append(tail, filepath.Base(cur))
-			cur = parent
-			if r, err := filepath.EvalSymlinks(cur); err == nil {
-				slices.Reverse(tail)
-				return filepath.Join(append([]string{r}, tail...)...)
-			}
-		}
-	}
-	d, p := real(dir), real(path)
-	rel, err := filepath.Rel(d, p)
-	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
-}
+func pathUnder(dir, path string) bool { return runtimeextras.PathUnder(dir, path) }
 
 // agyHookClearedLocked checks whether conversation (or extraParent) is excluded by session.clear on pane,
 // temporarily dropping n.mu only to probe unchecked cleared parents' subagent chains. Returns with n.mu held.

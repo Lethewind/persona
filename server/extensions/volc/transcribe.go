@@ -256,6 +256,7 @@ type job struct {
 	sessions  []*sess // open (dialing included), oldest first
 	cur       *sess   // the one new audio goes to
 	dialing   *sess
+	tail      *sess // remaining non-speaker replay range queued after speaker downgrade
 	n         int
 	fails     int     // dials or drops in a row
 	retry     []*sess // sessions to open again (their at, until and tries), each when its due passes, in failure order
@@ -312,7 +313,8 @@ func (j *job) run() {
 			j.c.Close(websocket.StatusNormalClosure, "")
 			return
 		}
-		if j.ended && len(j.sessions) == 0 && j.dialing == nil && len(j.retry) == 0 {
+		j.advanceTail()
+		if j.ended && len(j.sessions) == 0 && j.dialing == nil && len(j.retry) == 0 && j.tail == nil {
 			j.release()
 			j.sendUsage()
 			_ = j.send(wire.TranscriptionFrame{Type: wire.TFDone})
@@ -421,6 +423,9 @@ func (j *job) onFrame(raw []byte) {
 		}
 	case wire.TFEnd:
 		j.ended = true
+		if j.tail != nil && j.tail.until < 0 {
+			j.tail.until = j.ring.end()
+		}
 		j.endCurrent()
 		j.release()
 	}
@@ -515,7 +520,7 @@ func (j *job) onAudio(pcm []byte) {
 	j.ring.add(pcm)
 	j.q.add(pcm)
 	j.inPos = j.ring.end()
-	if j.cur == nil && j.dialing == nil {
+	if j.cur == nil && j.dialing == nil && j.tail == nil {
 		open := len(j.retry) == 0
 		if !j.live() && len(j.retry) > 0 {
 			// A pending unbounded retry still owns new audio. Otherwise start after every bounded retry and window,
@@ -613,7 +618,9 @@ func (j *job) onDialed(d dialed) {
 				j.speakers = false
 				j.logf("no speakers from here: the service refused them")
 			}
-			j.open(&sess{at: ss.at, until: ss.until, why: ss.why, tries: ss.tries}, false)
+			next := &sess{at: ss.at, until: ss.until, why: ss.why, tries: ss.tries}
+			j.splitWindow(next)
+			j.open(next, false)
 			return
 		}
 		switch kindOf(d.err) {
@@ -684,6 +691,9 @@ func (j *job) again(ss *sess, err error) {
 		}
 		if from := j.ring.from(next.at); next.at < from && (next.until < 0 || from <= next.until) { // in a hole: from the audio after it
 			next.at = from
+		}
+		if !j.speakers {
+			j.splitWindow(next)
 		}
 		next.due = time.Now().Add(retryDelays[min(max(j.fails-1, 0), len(retryDelays)-1)])
 		j.retry = append(j.retry, next)
@@ -769,6 +779,45 @@ func (j *job) forward(ss *sess) {
 	case j.evs <- sessEv{ss: ss, closed: true}:
 	case <-j.ctx.Done():
 	}
+}
+
+// splitWindow bounds a non-speaker replay session to replayWindow when its bounded or buffered span exceeds
+// replayWindowMost, queuing the rest in j.tail so each window opens in turn without advancing TFAck past the active
+// window.
+func (j *job) splitWindow(ss *sess) {
+	if j.live() || j.speakers {
+		return
+	}
+	stop := ss.end(j.ring.end())
+	if ss.until >= 0 && stop-ss.at <= replayWindowMost.Seconds()+0.0001 {
+		return
+	}
+	if ss.until < 0 && stop-ss.at < replayWindowMost.Seconds()-0.0001 {
+		return
+	}
+	cut := ss.at + replayWindow.Seconds()
+	j.tail = &sess{at: cut, until: ss.until, why: "window"}
+	ss.until = cut
+}
+
+// advanceTail opens the next queued non-speaker replay window once earlier windows have finished and released.
+func (j *job) advanceTail() {
+	if j.tail == nil || len(j.sessions) > 0 || j.dialing != nil || len(j.retry) > 0 {
+		return
+	}
+	next := j.tail
+	j.tail = nil
+	if from := j.ring.from(next.at); next.at < from {
+		if next.until >= 0 && from >= next.until-0.0001 {
+			return
+		}
+		next.at = from
+	}
+	if next.until >= 0 && next.until <= next.at+0.0001 {
+		return
+	}
+	j.splitWindow(next)
+	j.open(next, false)
 }
 
 // endCurrent ends the session new audio goes to where the audio ends now: it is sent the rest and finished.
@@ -1199,7 +1248,7 @@ func (j *job) release() {
 		if len(j.sessions) > 0 && j.sessions[0].at < at-0.0001 {
 			break
 		}
-		if j.dialing != nil && j.dialing.at < at-0.0001 || j.retried(at) {
+		if j.dialing != nil && j.dialing.at < at-0.0001 || j.tail != nil && j.tail.at < at-0.0001 || j.retried(at) {
 			break
 		}
 		j.flushes = j.flushes[1:]
@@ -1243,7 +1292,9 @@ func (j *job) onTick() {
 			}
 			j.speakers, j.speakersOff = false, "no sentence in the first minutes"
 			j.fails = 0
-			j.open(&sess{at: ss.at, until: ss.until, why: "windows"}, false)
+			next := &sess{at: ss.at, until: ss.until, why: "windows"}
+			j.splitWindow(next)
+			j.open(next, false)
 		case !ss.waitT.IsZero() && now.Sub(ss.waitT) > answerWait:
 			ss.failed = true
 			ss.s.close()

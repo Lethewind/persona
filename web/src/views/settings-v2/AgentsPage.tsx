@@ -48,7 +48,7 @@ export function AgentsPage({ section, manager }: AgentsPageProps) {
       <DefaultLauncherHealthBanner />
       <AgentPreferencesCard />
 
-      <Group title={t("settings-v2.section_list_display")} anchor="agents-display">
+      <Group title={t("settings-v2.section_list_display")} anchor="agents-display" collapsible>
         <AgentsDisplayRow />
         <SettledFeatureSetting target="agents.highlights" manager={manager} />
       </Group>
@@ -167,7 +167,7 @@ function AgentEnginesCard({ section }: { section: SettingsSection | null }) {
   }, [section]);
 
   return (
-    <Group title={t("settings-v2.section_cli_engines")} anchor="agent-engines">
+    <Group title={t("settings-v2.section_cli_engines")} anchor="agent-engines" collapsible reveal={isAgentTab(section)}>
       <div className="sv2-engine-bar">
         {/* the engines' settings, one panel at a time; the tabs keep their ids, which Settings search and links go to */}
         <Tabs

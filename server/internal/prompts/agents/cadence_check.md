@@ -1,1 +1,1 @@
-{{if or (eq .Language "en") (eq .Language "English")}}A recurring follow-up lacks a matching schedule. Check the frequency and reconcile it within existing permission.{{else if or (eq .Language "ja") (eq .Language "日本語")}}定期フォローに合う予定がありません。頻度を確認し、許可の範囲で対応してください。{{else}}周期跟进承诺没有匹配的排期。请核对频率，在已有授权范围内处理。{{end}}
+A recurring follow-up lacks a matching schedule. Check the frequency and reconcile it within existing permission. Write any user-facing reply in {{outputLanguage .Language}}.

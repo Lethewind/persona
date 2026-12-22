@@ -90,10 +90,25 @@ function isValidDisplayMode(mode: string): boolean {
   return mode === '' || mode === 'inline' || mode === 'side_panel' || mode === 'fullscreen';
 }
 
+function itemContainsSecretField(item: Record<string, Object>, depth: number = 0): boolean {
+  if (depth > 16) return false;
+  if (text(item, 'type') === 'field' && text(item, 'kind') === 'secret') return true;
+  const nestedKeys: readonly string[] = ['items', 'children'];
+  for (let k = 0; k < nestedKeys.length; k++) {
+    const rawNested = item[nestedKeys[k]];
+    if (!Array.isArray(rawNested)) continue;
+    const list = rawNested as Object[];
+    for (let i = 0; i < list.length; i++) {
+      const child = asRecord(list[i]);
+      if (child && itemContainsSecretField(child, depth + 1)) return true;
+    }
+  }
+  return false;
+}
+
 function containsSecretField(items: Record<string, Object>[]): boolean {
   for (let i = 0; i < items.length; i++) {
-    const item = items[i];
-    if (text(item, 'type') === 'field' && text(item, 'kind') === 'secret') return true;
+    if (itemContainsSecretField(items[i])) return true;
   }
   return false;
 }
@@ -136,11 +151,26 @@ export class SurfaceStreamReducer {
    */
   canExecuteAction(action: Record<string, Object> | undefined): boolean {
     if (!action || this.state === 'idle' || this.state === 'aborted') return false;
+    const hasReply = text(action, 'reply').length > 0;
+    const hasOpen = text(action, 'open').length > 0;
+    const hasPush = asRecord(action['push']) !== undefined;
+    const hasPop = bool(action, 'pop');
     const setObj = asRecord(action['set']);
-    if (setObj && Object.keys(setObj).length > 0) {
-      return true;
+    const hasSet = setObj !== undefined && Object.keys(setObj).length > 0;
+    let kinds = 0;
+    if (hasReply) kinds++;
+    if (hasOpen) kinds++;
+    if (hasPush) kinds++;
+    if (hasPop) kinds++;
+    if (hasSet) kinds++;
+    if (kinds !== 1) return false;
+    const hasSubmit = bool(action, 'submit');
+    const hasConfirm = text(action, 'confirm').length > 0;
+    if (hasSet) {
+      return !hasSubmit && !hasConfirm;
     }
-    if (text(action, 'reply') || text(action, 'open')) {
+    if (hasSubmit && !hasReply) return false;
+    if (hasReply || hasOpen) {
       return !this.isReadOnly();
     }
     return this.state === 'committed';
@@ -354,21 +384,12 @@ export class SurfaceStreamReducer {
         return this.result(false, 'surface stream: valid section_key and item_key are required');
       }
       let secIdx = this.findSectionIndex(sectionKey);
-      if (secIdx < 0) {
-        if (bool(frame, 'remove')) {
-          this.lastSeq = seq;
-          return this.result(true);
-        }
-        if (this.sections.length >= SURFACE_STREAM_MAX_SECTIONS) {
-          return this.result(false, 'surface stream: section limit exceeded');
-        }
-        this.sections.push({ key: sectionKey, title: '', footer: '', items: [] });
-        secIdx = this.sections.length - 1;
-      }
-      const sec = this.sections[secIdx];
-      const itemIdx = sec.items.findIndex((it: Record<string, Object>) => text(it, 'key') === itemKey);
       if (bool(frame, 'remove')) {
-        if (itemIdx >= 0) sec.items.splice(itemIdx, 1);
+        if (secIdx >= 0) {
+          const sec = this.sections[secIdx];
+          const itemIdx = sec.items.findIndex((it: Record<string, Object>) => text(it, 'key') === itemKey);
+          if (itemIdx >= 0) sec.items.splice(itemIdx, 1);
+        }
         this.lastSeq = seq;
         return this.result(true);
       }
@@ -376,7 +397,7 @@ export class SurfaceStreamReducer {
       if (!rawItem || !text(rawItem, 'type')) {
         return this.result(false, 'surface stream: patch_item requires valid item with type');
       }
-      if (text(rawItem, 'type') === 'field' && text(rawItem, 'kind') === 'secret') {
+      if (itemContainsSecretField(rawItem)) {
         return this.result(false, 'surface stream: secret fields are forbidden in assistant views');
       }
       const itemCopy = cloneJson(rawItem);
@@ -385,6 +406,16 @@ export class SurfaceStreamReducer {
         return this.result(false, 'surface stream: item.key does not match item_key');
       }
       itemCopy['key'] = itemKey;
+
+      if (secIdx < 0) {
+        if (this.sections.length >= SURFACE_STREAM_MAX_SECTIONS) {
+          return this.result(false, 'surface stream: section limit exceeded');
+        }
+        this.sections.push({ key: sectionKey, title: '', footer: '', items: [] });
+        secIdx = this.sections.length - 1;
+      }
+      const sec = this.sections[secIdx];
+      const itemIdx = sec.items.findIndex((it: Record<string, Object>) => text(it, 'key') === itemKey);
 
       if (itemIdx >= 0) {
         sec.items[itemIdx] = itemCopy;

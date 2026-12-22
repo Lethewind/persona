@@ -91,16 +91,15 @@ func (s *Service) custodyReleaseStop(ctx context.Context, req custodyReleaseRequ
 	err := s.call(ctx, am.ID, "session.interrupt", map[string]any{"session_id": c.SessionID}, &callRes)
 	var re *rpc.Error
 	res.Over = errors.As(err, &re) && re.Code == proto.CodeTurnOverBackground
+	// Rejecting a pending request does not confirm that the turn stopped.
 	if err != nil && !res.Over {
-		if !res.BlockedRejected {
-			return custodyReleaseResult{}, fmt.Errorf("stop: %w", err)
-		}
-		res.Settled = true
-	} else if !res.Over {
-		if callRes.NotRunning && !res.BlockedRejected {
+		return res, fmt.Errorf("stop: %w", err)
+	}
+	if !res.Over {
+		if callRes.NotRunning {
 			res.Active = false
 		} else {
-			res.Settled = callRes.Settled || res.BlockedRejected || s.interruptLanded(ctx, am.ID, c.SessionID)
+			res.Settled = callRes.Settled || s.interruptLanded(ctx, am.ID, c)
 		}
 	}
 	s.logf("custody release stop %s on %s (from %s, tool=%s)", short(c.SessionID), am.ID, short(req.CallerSession), req.Tool)

@@ -14,6 +14,7 @@ import { getState } from "../../lib/store";
 import type { Session } from "../../lib/types";
 import { toast } from "../../ui/atoms";
 import { t } from "../../i18n";
+import { canMoveConversationToAgents } from "../../lib/conversation-placement";
 
 /** How long the pointer stays down and still before the row lifts; how far it may wander meanwhile. */
 export const HOLD_MS = 300;
@@ -23,6 +24,7 @@ const SLOP = 5;
 export type GroupDrop = (group: string) => void;
 
 const TARGET = "[data-arrange-row], [data-arrange-group-head]";
+const AGENTS_DROP = "[data-sidebar-agents-dropzone]";
 const groupAround = (el: HTMLElement) => el.closest<HTMLElement>("[data-arrange-group]")?.dataset.arrangeGroup;
 
 export function armHold(list: HTMLElement, row: HTMLElement, down: PointerEvent, rows: () => readonly Session[], onGroup?: GroupDrop) {
@@ -32,7 +34,14 @@ export function armHold(list: HTMLElement, row: HTMLElement, down: PointerEvent,
   let lifted = false;
   let cancelled = false;
   let over: HTMLElement | null = null;
+  let overAgents: HTMLElement | null = null;
   const capture = { capture: true } as const;
+  const markAgents = (next: HTMLElement | null) => {
+    if (overAgents === next) return;
+    if (overAgents) delete overAgents.dataset.placementOver;
+    overAgents = next;
+    if (overAgents) overAgents.dataset.placementOver = "true";
+  };
   const mark = (next: HTMLElement | null) => {
     if (over === next) return;
     if (over) delete over.dataset.arrangeOver;
@@ -50,6 +59,7 @@ export function armHold(list: HTMLElement, row: HTMLElement, down: PointerEvent,
   const settle = () => {
     delete row.dataset.arrangeLifted;
     mark(null);
+    markAgents(null);
     delete document.documentElement.dataset.arranging;
   };
   const lift = () => {
@@ -68,6 +78,11 @@ export function armHold(list: HTMLElement, row: HTMLElement, down: PointerEvent,
     window.removeEventListener("dragstart", noDrag, capture);
     settle();
   };
+  const eligibleForAgents = () => {
+    const st = getState();
+    const session = rows().find((c) => c.session_id === id);
+    return canMoveConversationToAgents(session, st.assistant, st.readOnlySession) ? session : undefined;
+  };
   function move(e: PointerEvent) {
     if (e.pointerId !== down.pointerId) return;
     if (!lifted) {
@@ -76,7 +91,15 @@ export function armHold(list: HTMLElement, row: HTMLElement, down: PointerEvent,
     }
     e.preventDefault();
     if (cancelled) return;
-    const target = document.elementFromPoint(e.clientX, e.clientY)?.closest<HTMLElement>(TARGET);
+    const hit = document.elementFromPoint(e.clientX, e.clientY);
+    const agentsZone = hit?.closest<HTMLElement>(AGENTS_DROP) ?? null;
+    if (agentsZone && eligibleForAgents()) {
+      mark(null);
+      markAgents(agentsZone);
+      return;
+    }
+    markAgents(null);
+    const target = hit?.closest<HTMLElement>(TARGET);
     const head = target?.dataset.arrangeGroupHead;
     // a capsule is a target only for a group it is not in already, and only when the sidebar moves chats between groups
     const usable = target && target !== row && list.contains(target) && (head === undefined || (onGroup && head !== from));
@@ -84,6 +107,7 @@ export function armHold(list: HTMLElement, row: HTMLElement, down: PointerEvent,
   }
   function up(e: PointerEvent) {
     if (e.pointerId !== down.pointerId) return;
+    const landedAgents = lifted && !cancelled && overAgents && overAgents.isConnected ? overAgents : null;
     const landed = lifted && !cancelled && over && list.contains(over) ? over : null;
     const to = landed?.dataset.arrangeRow;
     const into = landed ? (landed.dataset.arrangeGroupHead ?? groupAround(landed) ?? "") : undefined;
@@ -91,6 +115,13 @@ export function armHold(list: HTMLElement, row: HTMLElement, down: PointerEvent,
     end();
     // A sidebar update can move the source out of its group or make it temporary while the pointer is held.
     const held = id!;
+    if (landedAgents) {
+      const session = eligibleForAgents();
+      if (session) {
+        void import("../../lib/conversation-placement-save").then((m) => m.moveConversationPlacement(session, "agents"));
+      }
+      return;
+    }
     if (!landed || !row.isConnected || !list.contains(row) || row.dataset.arrangeRow !== held) return;
     if ((groupAround(row) ?? "") !== from) return;
     // Crossing groups is one conditional operation, never a second unconditional chat-order write.

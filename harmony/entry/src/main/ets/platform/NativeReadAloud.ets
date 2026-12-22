@@ -14,6 +14,8 @@ export class NativeReadAloudController {
 
   private readerInitialized: boolean = false;
   private readerAlignment: EffectiveHandSide | '' = '';
+  private readerEpoch: number = 0;
+  private textReaderOwnerEpoch: number = 0;
   private ttsEngine: textToSpeech.TextToSpeechEngine | undefined = undefined;
   private ttsLocale: string = '';
   private ttsQueue: SpeechChunk[] = [];
@@ -41,6 +43,8 @@ export class NativeReadAloudController {
   }
 
   private async releaseTextReader(): Promise<void> {
+    this.readerEpoch++;
+    this.textReaderOwnerEpoch = 0;
     if (!this.readerInitialized) return;
     try { TextReader.off('stop'); } catch (_) {}
     try { TextReader.off('release'); } catch (_) {}
@@ -50,12 +54,18 @@ export class NativeReadAloudController {
     this.readerAlignment = '';
   }
 
-  private async ensureTextReader(context: common.Context, side: EffectiveHandSide): Promise<boolean> {
+  private async ensureTextReader(
+    context: common.Context,
+    side: EffectiveHandSide,
+    expectedEpoch: number
+  ): Promise<boolean> {
     if (!this.isTextReaderSupported()) return false;
     if (this.readerInitialized && this.readerAlignment !== side) {
       await this.releaseTextReader();
+      if (expectedEpoch !== this.speakEpoch) return false;
     }
     if (this.readerInitialized) return true;
+    const rEpoch = this.readerEpoch;
     try {
       await TextReader.init(context as common.BaseContext, {
         isVoiceBrandVisible: false,
@@ -65,6 +75,12 @@ export class NativeReadAloudController {
           defaultAlignment: this.minibarAlignment(side)
         }
       });
+      if (this.readerEpoch !== rEpoch) {
+        try { await TextReader.release(); } catch (_) {}
+        this.readerInitialized = false;
+        this.readerAlignment = '';
+        return false;
+      }
       TextReader.on('stop', () => {
         this.active = false;
         this.activeArticleId = '';
@@ -115,7 +131,7 @@ export class NativeReadAloudController {
         this.shutdownTtsEngine();
       }
       if (!this.ttsEngine) {
-        this.ttsEngine = await textToSpeech.createEngine({
+        const created = await textToSpeech.createEngine({
           language: primaryLocale,
           person: person,
           online: 1,
@@ -126,6 +142,15 @@ export class NativeReadAloudController {
             isBackStage: true
           }
         });
+        if (epoch !== this.speakEpoch) {
+          try { created.stop(); } catch (_) {}
+          try { created.shutdown(); } catch (_) {}
+          return false;
+        }
+        if (this.ttsEngine) {
+          this.shutdownTtsEngine();
+        }
+        this.ttsEngine = created;
         this.ttsLocale = primaryLocale;
       }
       if (epoch !== this.speakEpoch || !this.ttsEngine) return false;
@@ -167,7 +192,9 @@ export class NativeReadAloudController {
       this.speakNextTtsChunk(epoch);
       return true;
     } catch (_) {
-      this.shutdownTtsEngine();
+      if (epoch === this.speakEpoch) {
+        this.shutdownTtsEngine();
+      }
       return false;
     }
   }
@@ -211,12 +238,13 @@ export class NativeReadAloudController {
     }
     const epoch = ++this.speakEpoch;
     await this.stopInternal(false);
+    if (epoch !== this.speakEpoch) return false;
 
     const cleanTitle = (title || tr('persona')).trim().slice(0, 80) || 'Persona';
     const side = nativeHandPreference.effectiveSide;
     this.activeArticleId = articleId;
 
-    if (context && await this.ensureTextReader(context, side)) {
+    if (context && await this.ensureTextReader(context, side, epoch)) {
       if (epoch !== this.speakEpoch) return false;
       try {
         const readInfo: TextReader.ReadInfo = {
@@ -224,11 +252,20 @@ export class NativeReadAloudController {
           title: { text: cleanTitle, isClickable: false },
           bodyInfo: body
         };
+        this.textReaderOwnerEpoch = epoch;
         await TextReader.start([readInfo], articleId);
-        if (epoch !== this.speakEpoch) return false;
+        if (epoch !== this.speakEpoch) {
+          if (this.textReaderOwnerEpoch === 0 || this.textReaderOwnerEpoch === epoch) {
+            this.textReaderOwnerEpoch = 0;
+            try { await TextReader.stop(); } catch (_) {}
+          }
+          return false;
+        }
         this.active = true;
         return true;
-      } catch (_) {}
+      } catch (_) {
+        if (this.textReaderOwnerEpoch === epoch) this.textReaderOwnerEpoch = 0;
+      }
     }
 
     if (epoch !== this.speakEpoch) return false;
@@ -256,6 +293,7 @@ export class NativeReadAloudController {
 
   private async stopInternal(bumpEpoch: boolean): Promise<void> {
     if (bumpEpoch) this.speakEpoch++;
+    this.textReaderOwnerEpoch = 0;
     this.active = false;
     this.activeArticleId = '';
     if (this.readerInitialized) {
@@ -271,6 +309,7 @@ export class NativeReadAloudController {
   }
 
   async shutdown(): Promise<void> {
+    this.readerEpoch++;
     await this.stopInternal(true);
     await this.releaseTextReader();
   }

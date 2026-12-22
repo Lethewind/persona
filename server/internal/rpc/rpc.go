@@ -184,6 +184,9 @@ type Peer struct {
 	// LineFilter rewrites at dispatch. LineWritten receives the original line after the whole write succeeds.
 	LineFilter  func([]byte) []byte
 	LineWritten func([]byte)
+	// BufferNotify optionally intercepts outbound notifications before writing to the transport
+	// (e.g. during a planned manager handover hold). It calls encode only when buffering is active.
+	BufferNotify func(event string, encode func() ([]byte, error)) bool
 	// OnLanes runs when output switches, including after a late negotiation reply.
 	OnLanes func()
 	// AcceptLanes optionally gates incoming upgrade offers. A nil gate accepts offers when lanes are enabled.
@@ -810,11 +813,23 @@ func (p *Peer) call(ctx context.Context, method string, params, out any, grace t
 		return err
 	}
 	var writing <-chan error
-	defer func() { p.retireAfter(id, writing, nil) }()
+	afterDispatched := afterDispatchedOf(ctx)
+	dispatched := false
+	fireDispatched := func() {
+		if afterDispatched != nil && !dispatched {
+			dispatched = true
+			afterDispatched()
+		}
+	}
+	defer func() {
+		fireDispatched()
+		p.retireAfter(id, writing, nil)
+	}()
 	label := (message{ID: MessageID(id), Method: method}).writeLabel(detail)
 	obs, writeErr := p.sendPrepared(ctx, p.lanes.request(method), label, true, func() ([]byte, error) {
 		return p.prepareCallWithHeader(id, method, traceOf(ctx), lineageOf(ctx), p.outboundEpoch(ctx), params)
 	})
+	fireDispatched()
 	writing = obs.completion
 	if writeErr != nil {
 		cause := ctx.Err()
@@ -1092,6 +1107,29 @@ func await[T any](ctx context.Context, closed <-chan struct{}, ready <-chan T) (
 }
 
 type replyKey struct{}
+type afterDispatchedKey struct{}
+
+// WithAfterDispatched attaches a callback invoked once immediately after an outbound Call writes its
+// request frame to the peer (or before Call returns on earlier failure), without waiting for the reply.
+// Stacking multiple calls chains them so outer callers' callbacks are never overwritten.
+func WithAfterDispatched(ctx context.Context, fn func()) context.Context {
+	if fn == nil {
+		return ctx
+	}
+	if prev := afterDispatchedOf(ctx); prev != nil {
+		return context.WithValue(ctx, afterDispatchedKey{}, func() { fn(); prev() })
+	}
+	return context.WithValue(ctx, afterDispatchedKey{}, fn)
+}
+
+func afterDispatchedOf(ctx context.Context) func() {
+	if ctx == nil {
+		return nil
+	}
+	fn, _ := ctx.Value(afterDispatchedKey{}).(func())
+	return fn
+}
+
 type replyHooks struct {
 	mu        sync.Mutex
 	callbacks []func()

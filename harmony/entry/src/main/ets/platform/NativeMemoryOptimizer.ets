@@ -25,6 +25,7 @@ export interface MemoryTrimReport {
 }
 
 export type MemoryTrimListener = (level: number) => void;
+type ReportListener = (report: MemoryTrimReport) => void;
 
 /** Per `@ohos.app.ability.appMemoryOptimizer.d.ts` (error 16000163), only `.so`, `.hap`, and `.hsp` names are legal. */
 export function isValidEvictableFileName(fileName: string): boolean {
@@ -80,6 +81,7 @@ function buildDefaultBackend(): MemoryOptimizerBackend {
 export class NativeMemoryOptimizer {
   private readonly backend: MemoryOptimizerBackend;
   private readonly listeners: Set<MemoryTrimListener> = new Set<MemoryTrimListener>();
+  private readonly observers = new Map<ReportListener, MemoryTrimListener>();
   private readonly evictableFiles: readonly string[];
   private readonly evictableModules: readonly string[];
   private trimCountValue: number = 0;
@@ -111,6 +113,16 @@ export class NativeMemoryOptimizer {
     };
   }
 
+  get reportListenerCount(): number { return this.observers.size; }
+
+  // Observers do not count as cache trimmers. Reports describe submitted eviction
+  // requests, not asynchronous OS completion.
+  subscribeReport(listener: ReportListener, before: MemoryTrimListener = (): void => {}): () => void {
+    if (this.disposed) return (): void => {};
+    this.observers.set(listener, before);
+    return (): void => { this.observers.delete(listener); };
+  }
+
   isCapabilitySupported(): boolean {
     try {
       const check = this.backend.canUseCapability ?? defaultCanUseCapability;
@@ -136,6 +148,9 @@ export class NativeMemoryOptimizer {
     }
 
     this.trimCountValue++;
+    this.observers.forEach((before: MemoryTrimListener): void => {
+      try { before(level); } catch (_) {}
+    });
     let invoked = 0;
     this.listeners.forEach((listener: MemoryTrimListener): void => {
       try {
@@ -178,19 +193,24 @@ export class NativeMemoryOptimizer {
       }
     }
 
-    return {
+    const report: MemoryTrimReport = {
       level,
       trimListenersInvoked: invoked,
       evictedFiles,
       evictedModules,
       capabilitySupported: supported
     };
+    this.observers.forEach((_before: MemoryTrimListener, listener: ReportListener): void => {
+      try { listener(report); } catch (_) {}
+    });
+    return report;
   }
 
   /** Clears all listeners and marks this instance disposed so no callbacks or closures are retained. */
   dispose(): void {
     this.disposed = true;
     this.listeners.clear();
+    this.observers.clear();
   }
 }
 

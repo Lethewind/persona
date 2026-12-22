@@ -300,3 +300,71 @@ func TestAScrollTheHelperCantTakeBecomesNotches(t *testing.T) {
 		t.Errorf("closed twice: the session closed %d times", sink.closed)
 	}
 }
+
+func TestNonFiniteScrollDeltasAreDroppedWithoutPoisoningFallback(t *testing.T) {
+	nan := float32(math.NaN())
+	posInf := float32(math.Inf(1))
+	negInf := float32(math.Inf(-1))
+
+	bad := []struct {
+		name   string
+		dy, dx float32
+	}{
+		{"dy NaN", nan, 0},
+		{"dy +Inf", posInf, 0},
+		{"dy -Inf", negInf, 0},
+		{"dx NaN", 0, nan},
+		{"dx +Inf", 0, posInf},
+		{"dx -Inf", 0, negInf},
+	}
+	for _, tc := range bad {
+		if _, err := decodeInputRecord(record(inputKindScroll, 2, 0, tc.dy, tc.dx)); err != (inputRecordError{check: "delta"}) {
+			t.Errorf("%s: decodeInputRecord err = %v, want bad delta", tc.name, err)
+		}
+	}
+
+	// Fallback notches: non-finite records must be dropped and must not poison c.rest with NaN.
+	s, sink := &screenSide{}, &fakeSink{takes: false}
+	c := newRFBInputConn(s, sink)
+	signIn(t, c, s, rfbSecAppleDH, 128)
+	_, _ = c.Write([]byte{5, 0, 1, 44, 1, 144})
+	s.reset()
+
+	notch := func(n int, bit byte) []byte {
+		var b []byte
+		for range n {
+			b = append(b, 5, bit, 1, 44, 1, 144, 5, 0, 1, 44, 1, 144)
+		}
+		return b
+	}
+
+	_, _ = c.Write(record(inputKindScroll, 1, 0, 2.5, 0)) // 2 notches, 0.5 carried
+	if got := s.got(); !bytes.Equal(got, notch(2, 8)) {
+		t.Fatalf("initial scroll: got %d bytes, want %d", len(got), len(notch(2, 8)))
+	}
+	s.reset()
+
+	for _, tc := range bad {
+		_, _ = c.Write(record(inputKindScroll, 2, 0, tc.dy, tc.dx))
+		if got := s.got(); len(got) != 0 {
+			t.Errorf("%s fallback emitted %d bytes, want 0", tc.name, len(got))
+		}
+		s.reset()
+	}
+
+	_, _ = c.Write(record(inputKindScroll, 2, 0, 2.5, 0)) // 2.5 + 0.5 = 3 notches
+	if got := s.got(); !bytes.Equal(got, notch(3, 8)) {
+		t.Fatalf("valid scroll after non-finite records: got %d bytes, want %d", len(got), len(notch(3, 8)))
+	}
+
+	// Sink path: non-finite records must not be forwarded to the input helper.
+	s2, sink2 := &screenSide{}, &fakeSink{takes: true}
+	c2 := newRFBInputConn(s2, sink2)
+	signIn(t, c2, s2, rfbSecAppleDH, 128)
+	for _, tc := range bad {
+		_, _ = c2.Write(record(inputKindScroll, 2, 0, tc.dy, tc.dx))
+	}
+	if len(sink2.records) != 0 {
+		t.Fatalf("forwarded %d non-finite records to sink, want 0", len(sink2.records))
+	}
+}

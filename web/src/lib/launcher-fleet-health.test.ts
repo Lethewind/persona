@@ -252,6 +252,153 @@ describe("evaluateDefaultLauncherHealth and K1 forward compatibility", () => {
     expect(launcherUnavailableMachines(explicit)).toBe(7);
   });
 
+  it.each([
+    { total: 10, failing: 3, healthy: 3, blocked: 4 },
+    { total: 10, failing: 0, healthy: 4, blocked: 6 },
+    { total: 5, failing: 2, healthy: 3, blocked: 0 },
+  ])("excludes healthy machines from the derived blocked remainder", ({ total, failing, healthy, blocked }) => {
+    const fleet = aggregateLauncherFleetHealth({
+      k1: {
+        blocked_launchers: [{
+          launcher: "l1",
+          total_machines: total,
+          failing_machines: failing,
+          healthy_machines: healthy,
+        }],
+      },
+    });
+    const summary = fleet.get("l1")!;
+
+    expect(summary).toMatchObject({
+      totalMachines: total,
+      blockedMachines: blocked,
+      failingMachines: failing,
+      healthyMachines: healthy,
+    });
+    expect(summary.healthyMachines + summary.blockedMachines + summary.failingMachines).toBeLessThanOrEqual(total);
+    expect(launcherUnavailableMachines(summary)).toBe(blocked + failing);
+    expect(isLauncherAllBlocked(summary)).toBe(false);
+    expect(evaluateDefaultLauncherHealth({ currentLauncher: "l1", fleet })?.state).toBe("partial_blocked");
+  });
+
+  it("preserves the blocked remainder when healthy_machines is omitted", () => {
+    const fleet = aggregateLauncherFleetHealth({
+      k1: {
+        blocked_launchers: [{ launcher: "l1", total_machines: 10, failing_machines: 3 }],
+      },
+    });
+    const summary = fleet.get("l1")!;
+
+    expect(summary).toMatchObject({ blockedMachines: 7, failingMachines: 3, healthyMachines: 0 });
+    expect(launcherUnavailableMachines(summary)).toBe(10);
+    expect(isLauncherAllBlocked(summary)).toBe(true);
+  });
+
+  it.each([
+    { total: 10, failing: 12, healthy: 3, wantFailing: 7, wantHealthy: 3, wantBlocked: 0, state: "partial_blocked" },
+    { total: 10, failing: 8, healthy: 5, wantFailing: 5, wantHealthy: 5, wantBlocked: 0, state: "partial_blocked" },
+    { total: 10, failing: 4, healthy: 12, wantFailing: 0, wantHealthy: 10, wantBlocked: 0, state: "healthy" },
+  ])("keeps contradictory derived counts bounded by the total", ({ total, failing, healthy, wantFailing, wantHealthy, wantBlocked, state }) => {
+    const fleet = aggregateLauncherFleetHealth({
+      k1: {
+        blocked_launchers: [{
+          launcher: "l1",
+          total_machines: total,
+          failing_machines: failing,
+          healthy_machines: healthy,
+        }],
+      },
+    });
+    const summary = fleet.get("l1")!;
+
+    expect(summary).toMatchObject({
+      totalMachines: total,
+      blockedMachines: wantBlocked,
+      failingMachines: wantFailing,
+      healthyMachines: wantHealthy,
+    });
+    expect(summary.healthyMachines + summary.blockedMachines + summary.failingMachines).toBeLessThanOrEqual(total);
+    expect(launcherUnavailableMachines(summary)).toBeLessThan(total);
+    expect(evaluateDefaultLauncherHealth({ currentLauncher: "l1", fleet })?.state).toBe(state);
+  });
+
+  it.each([
+    { total: 10, failing: -2, healthy: -3, wantTotal: 10, wantFailing: 0, wantHealthy: 0, wantBlocked: 10 },
+    { total: 10, failing: NaN, healthy: NaN, wantTotal: 10, wantFailing: 0, wantHealthy: 0, wantBlocked: 10 },
+    { total: 10, failing: Infinity, healthy: 3, wantTotal: 10, wantFailing: 0, wantHealthy: 3, wantBlocked: 7 },
+    { total: 10.9, failing: 2.9, healthy: 3.9, wantTotal: 10, wantFailing: 2, wantHealthy: 3, wantBlocked: 5 },
+    { total: 0, failing: 4, healthy: 2, wantTotal: 0, wantFailing: 0, wantHealthy: 0, wantBlocked: 0 },
+  ])("normalizes invalid and fractional K1 counts safely", ({ total, failing, healthy, wantTotal, wantFailing, wantHealthy, wantBlocked }) => {
+    const summary = aggregateLauncherFleetHealth({
+      k1: {
+        blocked_launchers: [{
+          launcher: "l1",
+          total_machines: total,
+          failing_machines: failing,
+          healthy_machines: healthy,
+        }],
+      },
+    }).get("l1")!;
+
+    expect(summary).toMatchObject({
+      totalMachines: wantTotal,
+      blockedMachines: wantBlocked,
+      failingMachines: wantFailing,
+      healthyMachines: wantHealthy,
+    });
+    for (const count of [summary.totalMachines, summary.blockedMachines, summary.failingMachines, summary.healthyMachines]) {
+      expect(Number.isSafeInteger(count)).toBe(true);
+      expect(count).toBeGreaterThanOrEqual(0);
+    }
+    expect(summary.healthyMachines + summary.blockedMachines + summary.failingMachines).toBeLessThanOrEqual(summary.totalMachines);
+  });
+
+  it("keeps K1-only launchers independent and preserves verified local health", () => {
+    const now = Date.parse("2026-12-16T10:00:00Z");
+    const fleet = aggregateLauncherFleetHealth({
+      machines: [machine("m1")],
+      records: [{ machine: "m1", launcher: "l2", state: "ok", checked_at: "2026-12-16T09:55:00Z" }],
+      k1: {
+        blocked_launchers: [
+          { launcher: "l1", total_machines: 10, failing_machines: 3, healthy_machines: 3 },
+          { launcher: "l2", total_machines: 10, failing_machines: 10, healthy_machines: 0 },
+          { launcher: "l3", total_machines: 4, failing_machines: 1, healthy_machines: 1 },
+        ],
+      },
+      now,
+    });
+
+    expect(fleet.get("l1")).toMatchObject({ totalMachines: 10, blockedMachines: 4, failingMachines: 3, healthyMachines: 3 });
+    expect(fleet.get("l2")).toMatchObject({ totalMachines: 1, blockedMachines: 0, failingMachines: 0, healthyMachines: 1 });
+    expect(fleet.get("l3")).toMatchObject({ totalMachines: 4, blockedMachines: 2, failingMachines: 1, healthyMachines: 1 });
+    expect(evaluateDefaultLauncherHealth({ currentLauncher: "l1", fleet })?.state).toBe("partial_blocked");
+    expect(evaluateDefaultLauncherHealth({ currentLauncher: "l2", fleet })?.state).toBe("healthy");
+    expect(evaluateDefaultLauncherHealth({ currentLauncher: "l3", fleet })?.state).toBe("partial_blocked");
+  });
+
+  it("trusts K1 healthy counts over inferred provider health", () => {
+    const machines = [machine("m1"), machine("m2")];
+    const providers: ModelProvider[] = [
+      { id: "launcher.l1", name: "L1", kind: "launcher", machines: ["m1", "m2"] },
+    ];
+    const k1 = {
+      default_agent_launcher_healthy: false,
+      blocked_launchers: [{ launcher: "l1", total_machines: 2, failing_machines: 1, healthy_machines: 1 }],
+    };
+    const fleet = aggregateLauncherFleetHealth({ machines, providers, k1 });
+    const report = evaluateDefaultLauncherHealth({ currentLauncher: "l1", fleet, providers, k1 });
+
+    expect(report?.summary).toMatchObject({
+      totalMachines: 2,
+      blockedMachines: 0,
+      failingMachines: 1,
+      healthyMachines: 1,
+      inferredOnly: false,
+    });
+    expect(report?.state).toBe("partial_blocked");
+    expect(launcherUnavailableMachines(report?.summary ?? undefined)).toBeLessThan(2);
+  });
+
   it("rejects unknown or disabled K1 recommendations and unknown local candidates", () => {
     const now = Date.parse("2026-12-16T10:00:00Z");
     const fresh = "2026-12-16T09:55:00Z";

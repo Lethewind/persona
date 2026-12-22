@@ -116,11 +116,10 @@
       },
       "delivery": {
         "type": "object",
-        "description": "Feishu result thread (ids from context); omit=DM",
+        "description": "Opted-in Feishu group (oc_). Omit thread_id for a new card or reply to an omt_ thread or om_ root.",
         "required": [
           "channel",
-          "chat_id",
-          "thread_id"
+          "chat_id"
         ],
         "properties": {
           "channel": {
@@ -130,12 +129,10 @@
             ]
           },
           "chat_id": {
-            "type": "string",
-            "description": "oc_ chat id"
+            "type": "string"
           },
           "thread_id": {
-            "type": "string",
-            "description": "omt_ thread or om_ root"
+            "type": "string"
           }
         }
       },

@@ -13,6 +13,8 @@ import (
 )
 
 var errSupervisor = errors.New(`supervisor: a conversation id ("" for none), without spaces`)
+var errListScopeSlug = errors.New("invalid space slug")
+var errListScopeExcluded = errors.New("space is outside list scope")
 
 // Record is one space profile's configuration data as plain text fields.
 type Record struct {
@@ -149,6 +151,18 @@ func DefaultScope(space string) spaceprofile.ListScope {
 		slug = spaceprofile.SlugMain()
 	}
 	return spaceprofile.DefaultListScope(slug)
+}
+
+// CheckListScope rejects an invalid slug or one outside scope.
+func CheckListScope(scope spaceprofile.ListScope, raw string) error {
+	slug, f := outcome.Unpack(SlugOf(raw))
+	if f != nil {
+		return errListScopeSlug
+	}
+	if !scope.Includes(slug) {
+		return errListScopeExcluded
+	}
+	return nil
 }
 
 // ResolveListScope resolves a list tool's scope and optional explicit space filter for callerSpace.

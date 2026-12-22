@@ -424,10 +424,12 @@ func (s *Service) setOrchestrationPolicy(ctx context.Context, raw json.RawMessag
 	if unchanged {
 		return &ownChange{summary: note}, nil
 	}
+	assign := func(v *Settings) error { v.OrchestrationPolicy = policy; return nil }
 	return &ownChange{
-		cardText: cardFn,
+		batchProfile: &reversibleSetting{assign: assign},
+		cardText:     cardFn,
 		apply: func(ctx context.Context) (string, error) {
-			if _, err := s.updateSettings(ctx, func(v *Settings) error { v.OrchestrationPolicy = policy; return nil }); err != nil {
+			if _, err := s.updateSettings(ctx, assign); err != nil {
 				return "", err
 			}
 			s.settingsChanged(ctx)

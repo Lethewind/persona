@@ -302,7 +302,12 @@ internal fun AgentsOverlaysHost(
     requestDetail?.let { selected ->
         // Every group's requests: a notification's card may belong to a group the list is not showing (#4808).
         val current = everyRequest.firstOrNull { it.id == selected.id && it.sessionKey == selected.sessionKey }
-        val request = current ?: selected.copy(answerDelivery = null)
+        val request = current ?: selected.copy(
+            answerDelivery = null,
+            answerQueuedAt = null,
+            answerWaitReason = null,
+            canInterruptAnswer = null,
+        )
         // Answered here: the sheet goes once the answer is delivered, and the page's notice says what was answered.
         val openedWith = remember(selected.id, selected.sessionKey) { delivery[selected.id] }
         val openedPending = remember(selected.id, selected.sessionKey) { current != null }
@@ -321,6 +326,7 @@ internal fun AgentsOverlaysHost(
                 navigator.navigate(TerminalRoute(request.machineId, request.sessionId))
             }), machine = machine,
             blockedReason = session?.takeIf { !it.canAnswerInteraction(request) }?.let { approveBlocked },
-            terminalHelp = session?.canTerminal != false, refusal = commandInputErrors[request.id]?.notice(resources, request))
+            terminalHelp = session?.canTerminal != false, refusal = commandInputErrors[request.id]?.notice(resources, request),
+            onInterrupt = model::interruptQueuedAnswer)
     }
 }

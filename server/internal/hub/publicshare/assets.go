@@ -317,7 +317,11 @@ func SanitizeAssetFilename(name, ref string) string {
 		return "asset"
 	}
 	if len(base) > 120 {
-		base = base[:120]
+		cut := 120
+		for cut > 0 && !utf8.RuneStart(base[cut]) {
+			cut--
+		}
+		base = base[:cut]
 	}
 	return base
 }

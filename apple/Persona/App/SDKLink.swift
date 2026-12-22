@@ -14,7 +14,12 @@ import UIKit
 ///   back, unless the app was in the background meanwhile (it hears nothing there).
 /// - A dropped socket is a `ws.drop` transaction (op `network.reconnect`) from the drop to the socket's next hello
 ///   (`LiveConnection.dropEnded`), with `attempts`, `cause` (`restart`: the hub said so; `offline`: the path was down
-///   in it; `other`) and `offline_ms`. A drop the app ended itself (the background) is not one.
+///   in it; `other`), `offline_ms`, and how it ended: `close_code` (when a close frame came) and `error_code` (#38434).
+///   A drop the app ended itself (the background) is not one.
+/// - A connected socket the app replaced itself (`LiveConnection.switchEnded`: a better route, a stalled link, another
+///   address) is a `ws.switch` transaction (op `network.reroute`) to the new socket's hello, with its `reason` and
+///   `offline_ms`: the app had no socket meanwhile, and the old one, on a network that is gone, may die at the hub
+///   unclosed (#38434).
 ///
 /// Words and numbers only: never an address, a network's name or an interface's name.
 enum SDKLink {
@@ -104,6 +109,7 @@ enum SDKLink {
         #if os(iOS) && canImport(Sentry)
         if let path { apply(path) }
         LiveConnection.dropEnded = { drop, attempts in SDKLink.dropEnded(drop, attempts: attempts) }
+        LiveConnection.switchEnded = { replaced in SDKLink.switchEnded(replaced) }
         observers = [NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil,
                                                             queue: .main) { _ in
             MainActor.assumeIsolated { SDKLink.backgrounded = .now }
@@ -115,6 +121,7 @@ enum SDKLink {
     static func stopped() {
         running = false
         LiveConnection.dropEnded = nil
+        LiveConnection.switchEnded = nil
         for observer in observers { NotificationCenter.default.removeObserver(observer) }
         observers = []
     }
@@ -124,9 +131,30 @@ enum SDKLink {
         #if os(iOS) && canImport(Sentry)
         guard running, SentrySDK.isEnabled, now > drop.at else { return }
         let offline = overlap(down, from: drop.at, to: now)
-        record(name: "ws.drop", operation: "network.reconnect", from: drop.at, to: now, data: [
+        record(name: "ws.drop", operation: "network.reconnect", from: drop.at, to: now, data: dropData(drop, attempts: attempts,
+                                                                                                         offline: offline, now: now))
+        #endif
+    }
+
+    /// What a drop's transaction says: its attempts, cause and lengths, and the close and error codes it ended with.
+    nonisolated static func dropData(_ drop: LinkDrop, attempts: Int, offline: TimeInterval, now: Date) -> [String: Any] {
+        var data: [String: Any] = [
             "attempts": attempts, "cause": cause(restart: drop.restart, offline: offline),
             "offline_ms": Int(offline * 1000), "down_ms": Int(now.timeIntervalSince(drop.at) * 1000),
+        ]
+        if let code = drop.closeCode { data["close_code"] = code }
+        if let code = drop.errorCode { data["error_code"] = code }
+        return data
+    }
+
+    /// A socket the app replaced itself said hello on its new connection.
+    static func switchEnded(_ replaced: LinkSwitch, at now: Date = .now) {
+        #if os(iOS) && canImport(Sentry)
+        guard running, SentrySDK.isEnabled, now > replaced.at else { return }
+        let offline = overlap(down, from: replaced.at, to: now)
+        record(name: "ws.switch", operation: "network.reroute", from: replaced.at, to: now, data: [
+            "reason": replaced.reason.rawValue, "offline_ms": Int(offline * 1000),
+            "down_ms": Int(now.timeIntervalSince(replaced.at) * 1000),
         ])
         #endif
     }

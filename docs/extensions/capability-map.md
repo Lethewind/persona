@@ -87,7 +87,7 @@ unix socket.
 
 | Point | Use it when… | Runtime |
 | --- | --- | --- |
-| `ui` | Pages, cards, sections, widgets and watch faces. Placements: `extension_page`, `nav_page`, `launcher_section`, `overview_card`, `capsule_card`, `machine_section`, `inbox_item`, `widget`, `side_panel` (UI v18) | RPC (or static web bundle) |
+| `ui` | Pages, cards, sections, widgets and watch faces. Placements: `extension_page`, `nav_page`, `launcher_section`, `overview_card`, `capsule_card`, `machine_section`, `inbox_item`, `widget`, `side_panel`, `meetings_section` (UI v18) | RPC (or static web bundle) |
 | `themes` | Ship light/dark role colors and optional Settings v2 tokens | D |
 | `looks` | Add a Persona avatar/identity package (images, colors, dot, app icon) | D |
 | `web_shells` | Provide a custom full web/desktop shell as a bounded static `index.html` bundle | D |

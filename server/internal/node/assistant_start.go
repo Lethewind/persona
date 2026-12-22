@@ -161,7 +161,11 @@ func assistantStartupRefusal(err error) error {
 	if errors.As(err, &coded) && coded.Code != "" {
 		return err
 	}
-	return host.Mark(refusal(assistantwire.CodeAssistantStartFailed, err.Error(), nil), err)
+	var data map[string]any
+	if errors.Is(err, errAssistantOriginUnknown) {
+		data = map[string]any{"reason": assistantwire.ReasonOriginUnavailable}
+	}
+	return host.Mark(refusal(assistantwire.CodeAssistantStartFailed, err.Error(), data), err)
 }
 
 // zshNotFound and bashNotFound find the command a shell could not find: zsh's "zsh:1: command not found: x", bash's
@@ -285,7 +289,7 @@ func (n *Node) claudeAssistantMCPFlags(id, cwd string, legacyMCP bool, toolSet s
 		return n.guestMCPAndTools(id, kind, guestTools, meetingWebReadAllowed(kind, st.GuestWebRead), legacyMCP), false
 	}
 	// Per-process MCP config: the assistant-only tools (ask_user, agents_*, lark_*…) and the conversation they act for.
-	env := assistantMCPEnv(id, n.dir)
+	env := nodekit.AssistantMCPEnv(id, n.dir)
 	if toolSet != "" {
 		env["PERSONA_TOOL_SET"] = toolSet
 	}

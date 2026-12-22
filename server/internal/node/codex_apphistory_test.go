@@ -1,3 +1,5 @@
+//go:build !node_shard || node_codex
+
 package node
 
 import (
@@ -14,69 +16,6 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
-
-type historyTurn struct {
-	thread, id, status string
-	ordinal            int
-	errJSON            string
-	items              [][2]string // kind, JSON
-}
-
-// writeCodexHistory inserts items in reverse order to exercise ordinal-based reads.
-func writeCodexHistory(t *testing.T, home string, turns []historyTurn) {
-	t.Helper()
-	q := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
-	var b strings.Builder
-	b.WriteString(`CREATE TABLE IF NOT EXISTS thread_turns (thread_id TEXT NOT NULL, turn_id TEXT NOT NULL, rollout_ordinal INTEGER NOT NULL,
-		status TEXT NOT NULL, error_json TEXT, duration_ms INTEGER, PRIMARY KEY (thread_id, turn_id));
-		CREATE TABLE IF NOT EXISTS thread_items (thread_id TEXT NOT NULL, turn_id TEXT NOT NULL, item_id TEXT NOT NULL,
-		rollout_ordinal INTEGER NOT NULL, created_at_ms INTEGER NOT NULL, item_json TEXT NOT NULL, item_type TEXT NOT NULL DEFAULT '',
-		PRIMARY KEY (thread_id, turn_id, item_id)); DELETE FROM thread_turns; DELETE FROM thread_items;`)
-	n := 0
-	var rows []string
-	for _, turn := range turns {
-		errJSON := "NULL"
-		if turn.errJSON != "" {
-			errJSON = q(turn.errJSON)
-		}
-		fmt.Fprintf(&b, "INSERT INTO thread_turns VALUES (%s, %s, %d, %s, %s, 1200);", q(turn.thread), q(turn.id), turn.ordinal, q(turn.status), errJSON)
-		for _, it := range turn.items {
-			// Item ids sort against their ordinals (z…a): neither the rows' order nor the key's is the history's.
-			rows = append(rows, fmt.Sprintf("INSERT INTO thread_items VALUES (%s, %s, 'i%04d', %d, %d, %s, %s);", q(turn.thread), q(turn.id), 9999-n, n,
-				time.Date(2026, 11, 1, 10, 0, n, 0, time.UTC).UnixMilli(), q(it[1]), q(it[0])))
-			n++
-		}
-	}
-	for i := len(rows) - 1; i >= 0; i-- {
-		b.WriteString(rows[i])
-	}
-	sqliteWrite(t, filepath.Join(home, "thread_history_1.sqlite"), b.String())
-}
-
-func userItem(id, text string) [2]string {
-	return [2]string{"userMessage", fmt.Sprintf(`{"type":"userMessage","id":%q,"content":[{"type":"text","text":%q,"text_elements":[]}]}`, id, text)}
-}
-
-func answerItem(id, text string) [2]string {
-	return [2]string{"agentMessage", fmt.Sprintf(`{"type":"agentMessage","id":%q,"text":%q,"phase":"final_answer"}`, id, text)}
-}
-
-func historyText(list []proto.Item) string {
-	var parts []string
-	for _, it := range list {
-		parts = append(parts, it.Role+":"+string(it.Kind)+":"+it.Text)
-	}
-	return strings.Join(parts, " | ")
-}
-
-func statOf(t *testing.T, p string) os.FileInfo {
-	t.Helper()
-	st, err := os.Stat(p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return st
-}
 
 func TestCodexAppHistoryDistinguishesRecordedAndInheritedQuestionTimes(t *testing.T) {
 	n := remoteTestNode(t)
@@ -572,26 +511,6 @@ func TestCodexAppChatFailedTurnAndRunningOnly(t *testing.T) {
 	waitFor(t, "live text before the first transcript exists", func() bool {
 		return slices.Contains(hub.liveTextEvents(), "Checking it now")
 	})
-}
-
-// readChat lists the chats and reads one's transcript afresh.
-func readChat(t *testing.T, n *Node, thread string) (string, string) {
-	t.Helper()
-	var id string
-	for _, s := range n.codexSessions(map[string]bool{}) {
-		if s.SourceThreadID == thread {
-			id = s.SessionID
-		}
-	}
-	f, err := n.file(id)
-	if err != nil {
-		return id, ""
-	}
-	got, err := f.Refresh()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return id, historyText(got)
 }
 
 // A turn left "in progress" (the App quit during it) is over once a later turn comes: written as interrupted, it does not

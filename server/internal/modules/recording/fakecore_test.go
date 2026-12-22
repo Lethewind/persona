@@ -72,6 +72,7 @@ type Service struct {
 	todos             map[string]string // ActionTodos' to-dos: id → title
 	channelsPushedCnt int
 	channelPushToCnt  int
+	feishuPushCnt     int
 	knobs             *recordingwire.Knobs
 
 	trans        transcribers
@@ -599,11 +600,10 @@ func doubleTerminalStatus(status string) bool {
 	return false
 }
 
-func (s *Service) Notify(ctx context.Context, n assistantwire.Notification) error {
-	_, err := s.f.NotifyRequest(ctx, NotifyRequest{Notification: n})
-	return err
+func (s *Service) Notify(ctx context.Context, n assistantwire.Notification) (NotifyResult, error) {
+	return s.f.NotifyRequest(ctx, NotifyRequest{Notification: n})
 }
-func (s *Service) NoteCard(_ context.Context, source string, _ assistantwire.Notification) {
+func (s *Service) NoteCard(_ context.Context, source string, _ assistantwire.Notification, _ NotifyResult) {
 	s.mu.Lock()
 	s.cards = append(s.cards, source)
 	s.mu.Unlock()
@@ -614,6 +614,9 @@ func (s *Service) ChannelsPushed(machine, session, title, body string) {
 	s.mu.Unlock()
 }
 func (s *Service) FeishuPushKeyed(context.Context, string, string, string, string, string) error {
+	s.mu.Lock()
+	s.feishuPushCnt++
+	s.mu.Unlock()
 	return nil
 }
 func (s *Service) ChannelPushTo(context.Context, string, string, string, string, string, func(string) bool) (map[string]error, error) {

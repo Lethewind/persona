@@ -1,0 +1,4 @@
+{
+  "name": "Office ファイル",
+  "description": "Markdown、JSON、CSV から Word、PowerPoint、Excel のファイルを作り、Office ファイルの中身も確認できます。アシスタントとコンピュータ上の Agent が使えます。Office、Python、Node は不要です。"
+}

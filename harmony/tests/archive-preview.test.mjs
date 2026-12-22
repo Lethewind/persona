@@ -519,3 +519,64 @@ test('Archive preview 4-locale resources and UI sources comply with design syste
   assert.match(sessionToolsSrc, /ArchivePreviewView\(/);
   assert.match(remoteDocPageSrc, /ArchivePreviewView\(/);
 });
+
+test('FileArchive handles malformed UTF-8 sequences, unpaired surrogates, >53-bit numeric sort, and colliding/relative paths', () => {
+  const nativeDecoder = new TextDecoder('utf-8');
+  const malformedSamples = [
+    new Uint8Array([0xc3, 0x41]), // truncated 2-byte followed by 'A'
+    new Uint8Array([0xe2, 0x41, 0x42]), // bad 3-byte followed by 'AB'
+    new Uint8Array([0xe2, 0x82, 0x41]), // truncated 3-byte (valid prefix) followed by 'A'
+    new Uint8Array([0xe0, 0x80, 0x41]), // overlong 3-byte prefix followed by 'A'
+    new Uint8Array([0xed, 0xa0, 0x80, 0x41]), // UTF-8 surrogate bytes followed by 'A'
+    new Uint8Array([0xf0, 0x9f, 0x41, 0x42]), // truncated 4-byte followed by 'AB'
+    new Uint8Array([0xf0, 0x80, 0x80, 0x41]), // overlong 4-byte prefix followed by 'A'
+    new Uint8Array([0xf4, 0x90, 0x80, 0x41]) // out-of-range > U+10FFFF followed by 'A'
+  ];
+  for (const sample of malformedSamples) {
+    assert.equal(
+      archiveMod.decodeUtf8Bytes(sample),
+      nativeDecoder.decode(sample),
+      `decodeUtf8Bytes mismatch for [${Array.from(sample).map((b) => b.toString(16)).join(',')}]`
+    );
+  }
+
+  // encodeUtf8Bytes must replace unpaired UTF-16 surrogates with U+FFFD (EF BF BD), matching TextEncoder
+  const unpaired = 'A\uD800B\uDC00C🚀';
+  assert.deepEqual(
+    Array.from(archiveMod.encodeUtf8Bytes(unpaired)),
+    Array.from(new TextEncoder().encode(unpaired))
+  );
+
+  // compareArchiveNames must preserve exact ordering above Number.MAX_SAFE_INTEGER
+  assert.equal(
+    archiveMod.compareArchiveNames('event-9007199254740992.log', 'event-9007199254740993.log'),
+    -1
+  );
+  assert.equal(
+    archiveMod.compareArchiveNames('event-9007199254740993.log', 'event-9007199254740992.log'),
+    1
+  );
+  assert.equal(
+    archiveMod.compareArchiveNames('id-009007199254740992', 'id-9007199254740993'),
+    -1
+  );
+
+  // normalizeArchiveEntryPath collapses ./ and // and rejects .. or NUL
+  assert.equal(archiveMod.normalizeArchiveEntryPath('./src//app.ts'), 'src/app.ts');
+  assert.equal(archiveMod.normalizeArchiveEntryPath('./.'), '');
+  assert.equal(archiveMod.normalizeArchiveEntryPath('../etc/passwd'), '');
+  assert.equal(archiveMod.normalizeArchiveEntryPath('src/../secret.txt'), '');
+  assert.equal(archiveMod.normalizeArchiveEntryPath('src/bad\u0000name.txt'), '');
+
+  // buildArchiveTree must not hide children when a non-dir entry precedes a child under the same path
+  const tree = archiveMod.buildArchiveTree([
+    { path: 'pkg', name: 'pkg', dir: false, size: 10, sizeKnown: true, mtime: '', mode: '', symlink: false, linkTarget: '', encrypted: false, mime: '' },
+    { path: './pkg//index.ts', name: 'index.ts', dir: false, size: 20, sizeKnown: true, mtime: '', mode: '', symlink: false, linkTarget: '', encrypted: false, mime: '' }
+  ]);
+  assert.equal(tree.length, 1);
+  assert.equal(tree[0].dir, true);
+  assert.equal(tree[0].childCount, 1);
+  assert.equal(tree[0].children[0].path, 'pkg/index.ts');
+  const rows = archiveMod.flattenArchiveTree(tree, archiveMod.allFolderPaths(tree), '');
+  assert.deepEqual(rows.map((r) => r.node.path), ['pkg', 'pkg/index.ts']);
+});

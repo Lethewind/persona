@@ -1,0 +1,142 @@
+{
+  "manifest_version": 1,
+  "id": "quickpick",
+  "name": "Quick Pick",
+  "version": "0.1.1",
+  "icon": "assets/icon.png",
+  "description": "Proactive quick-decision deck initiated by Persona with minimal three-way actions (approve with undo window, skip, or defer to chat) and adaptive taste calibration.",
+  "publisher": "nwverse",
+  "tags": [
+    "assistant",
+    "triage",
+    "proactive",
+    "productivity"
+  ],
+  "engines": {
+    "extension_protocol": 1
+  },
+  "runtime": {
+    "command": {
+      "linux-amd64": "bin/quickpick-linux-amd64",
+      "linux-arm64": "bin/quickpick-linux-arm64",
+      "darwin-amd64": "bin/quickpick-darwin-amd64",
+      "darwin-arm64": "bin/quickpick-darwin-arm64"
+    },
+    "http": true
+  },
+  "activation_events": [
+    "on_startup"
+  ],
+  "permissions": {
+    "hub": [
+      "notify",
+      "assistant.events",
+      "agents.read"
+    ]
+  },
+  "contributes": {
+    "ui": [
+      {
+        "id": "quickpick",
+        "title": "Quick Pick",
+        "placement": "nav_page",
+        "icon": "bolt"
+      },
+      {
+        "id": "quickpick-card",
+        "title": "Quick Pick",
+        "placement": "overview_card",
+        "opens": "quickpick"
+      }
+    ],
+    "api": [
+      {
+        "id": "quickpick",
+        "prefix": "quickpick",
+        "features": [
+          "quickpick"
+        ]
+      }
+    ],
+    "connectors": [
+      {
+        "id": "quickpick",
+        "name": "Quick Pick",
+        "capabilities": [
+          "status",
+          "tools"
+        ],
+        "agent_tools": [
+          "quickpick_propose",
+          "quickpick_taste_summary"
+        ]
+      }
+    ],
+    "skills": [
+      {
+        "id": "quickpick",
+        "dir": "skills/quickpick"
+      }
+    ],
+    "events": [
+      {
+        "id": "quickpick-events",
+        "subscribe": [
+          "inbox.changed",
+          "agent.changed"
+        ]
+      }
+    ]
+  },
+  "configuration": {
+    "type": "object",
+    "properties": {
+      "undo_window_seconds": {
+        "type": "integer",
+        "title": "撤销窗口（秒）",
+        "description": "记录选择后可撤销的时间。设为 0 表示不可撤销。",
+        "default": 5,
+        "minimum": 0,
+        "maximum": 30
+      },
+      "max_pending": {
+        "type": "integer",
+        "title": "待选牌堆上限",
+        "description": "牌堆最多保留的待决策卡片数，超出时优先淘汰低置信度或已过期的旧提案。",
+        "default": 12,
+        "minimum": 3,
+        "maximum": 50
+      },
+      "cooldown_skip_threshold": {
+        "type": "integer",
+        "title": "连续跳过触发冷静期次数",
+        "description": "同一类别连续跳过达到该次数后，自动进入冷静期降低主动打扰。",
+        "default": 3,
+        "minimum": 1,
+        "maximum": 10
+      },
+      "cooldown_days": {
+        "type": "integer",
+        "title": "冷静期天数",
+        "description": "触发冷静期后暂缓该类别主动提案的天数。",
+        "default": 7,
+        "minimum": 1,
+        "maximum": 30
+      },
+      "digest_enabled": {
+        "type": "boolean",
+        "title": "开启定时主动巡检",
+        "description": "按配置时段定期汇总高确定性提案到快选牌堆。",
+        "default": true
+      },
+      "digest_interval_minutes": {
+        "type": "integer",
+        "title": "巡检间隔（分钟）",
+        "description": "后台主动巡检的时间间隔。",
+        "default": 360,
+        "minimum": 15,
+        "maximum": 1440
+      }
+    }
+  }
+}

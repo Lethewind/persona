@@ -98,7 +98,7 @@ func ExtractOptionAccount(optionKey string) string {
 		return ""
 	}
 	switch strings.ToLower(key) {
-	case "user", "bot", "unavailable", "default":
+	case "user", "bot", "bot_invite", "unavailable", "default":
 		return ""
 	default:
 		return key

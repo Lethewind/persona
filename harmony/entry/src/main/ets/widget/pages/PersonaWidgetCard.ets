@@ -1,3 +1,4 @@
+import { widgetRouteParams } from '../../core/CardRoutes';
 import { Tokens } from '../../design/Tokens';
 
 const cardStorage: LocalStorage = LocalStorage.getShared();
@@ -42,17 +43,10 @@ struct PersonaWidgetCard {
 
   private openHeroTarget(): void {
     if (this.hasMeeting()) {
-      const params: Record<string, Object> = {};
-      params['personaWidgetDest'] = 'meetings';
-      if (this.nextMeetingId) {
-        params['meetingId'] = this.nextMeetingId;
-        if (this.profileId) params['profile'] = this.profileId;
-        if (this.managerId) params['manager'] = this.managerId;
-      }
       postCardAction(this, {
         action: 'router',
         abilityName: 'EntryAbility',
-        params: params
+        params: widgetRouteParams('PersonaWidgetCard', 'meetings', this.profileId, this.managerId, this.nextMeetingId)
       });
       return;
     }
@@ -74,9 +68,7 @@ struct PersonaWidgetCard {
     postCardAction(this, {
       action: 'router',
       abilityName: 'EntryAbility',
-      params: {
-        personaWidgetDest: dest
-      }
+      params: widgetRouteParams('PersonaWidgetCard', dest, this.profileId, this.managerId)
     });
   }
 

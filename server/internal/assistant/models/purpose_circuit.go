@@ -37,18 +37,23 @@ import (
 //     circuit for another cooldown window.
 
 const (
-	PurposeFallbacksKey         = "assistant.purpose_fallbacks"
-	PurposeCircuitWindow        = 20
-	PurposeCircuitMinSamples    = 10
-	PurposeCircuitFailNum       = 1
-	PurposeCircuitFailDen       = 5 // strictly > 20% (failures * 5 > count)
-	PurposeCircuitCooldown      = 15 * time.Minute
-	purposeCircuitAlertCooldown = 30 * time.Minute
-	purposeCircuitProbeTimeout  = 5 * time.Minute
-	purposeCircuitAlertCap      = 64
-	purposeHealthMaxEntries     = 256
-	MaxPurposeFallbackKeys      = 64
-	maxPurposeFallbacks         = 8
+	PurposeFallbacksKey            = "assistant.purpose_fallbacks"
+	PurposeCircuitWindow           = 20
+	PurposeCircuitMinSamples       = 10
+	PurposeCircuitFailNum          = 1
+	PurposeCircuitFailDen          = 5 // strictly > 20% (failures * 5 > count)
+	PurposeCircuitCooldown         = 15 * time.Minute
+	purposeCircuitAlertCooldown    = 30 * time.Minute
+	purposeCircuitProbeTimeout     = 5 * time.Minute
+	purposeCircuitAlertCap         = 64
+	purposeHealthMaxEntries        = 256
+	MaxPurposeFallbackKeys         = 64
+	maxPurposeFallbacks            = 8
+	LauncherCooldownInitial        = 30 * time.Second
+	LauncherCooldownMax            = 5 * time.Minute
+	launcherCooldownStreakWindow   = 15 * time.Minute
+	launcherProbeTimeoutDefault    = 2 * time.Minute
+	launcherRateLimitTripThreshold = 2
 )
 
 const (
@@ -87,20 +92,33 @@ type PurposeHealthEntry struct {
 	lastFailedAt     time.Time
 	lastAlertAt      time.Time
 	suppressedAlerts int
+	seenObserved     map[string]struct{}
+	observedStreak   int
+	observedRateHits int
+	observedCooldown bool
+}
+
+type providerModelKey struct {
+	provider string
+	model    string
 }
 
 type PurposeHealthBook struct {
-	Mu            sync.Mutex                               `json:"-"`
-	Entries       map[PurposeHealthKey]*PurposeHealthEntry `json:"-"`
-	alerts        []assistantwire.PurposeHealthAlert
-	Now           func() time.Time                       `json:"-"`
-	WindowSize    int                                    `json:"-"`
-	MinSamples    int                                    `json:"-"`
-	MaxEntries    int                                    `json:"-"`
-	Cooldown      time.Duration                          `json:"-"`
-	AlertCooldown time.Duration                          `json:"-"`
-	ProbeTimeout  time.Duration                          `json:"-"`
-	OnAlert       func(assistantwire.PurposeHealthAlert) `json:"-"`
+	Mu                   sync.Mutex                               `json:"-"`
+	Entries              map[PurposeHealthKey]*PurposeHealthEntry `json:"-"`
+	providerRecoveredAt  map[providerModelKey]time.Time
+	alerts               []assistantwire.PurposeHealthAlert
+	Now                  func() time.Time                       `json:"-"`
+	WindowSize           int                                    `json:"-"`
+	MinSamples           int                                    `json:"-"`
+	MaxEntries           int                                    `json:"-"`
+	Cooldown             time.Duration                          `json:"-"`
+	AlertCooldown        time.Duration                          `json:"-"`
+	ProbeTimeout         time.Duration                          `json:"-"`
+	LauncherCooldown     time.Duration                          `json:"-"`
+	LauncherCooldownMax  time.Duration                          `json:"-"`
+	LauncherProbeTimeout time.Duration                          `json:"-"`
+	OnAlert              func(assistantwire.PurposeHealthAlert) `json:"-"`
 }
 
 func (b *PurposeHealthBook) clock() time.Time {
@@ -150,6 +168,53 @@ func (b *PurposeHealthBook) maxProbeDuration() time.Duration {
 		return b.ProbeTimeout
 	}
 	return purposeCircuitProbeTimeout
+}
+
+func (b *PurposeHealthBook) launcherCooldown() time.Duration {
+	if b.LauncherCooldown > 0 {
+		return b.LauncherCooldown
+	}
+	return LauncherCooldownInitial
+}
+
+func (b *PurposeHealthBook) launcherCooldownCap() time.Duration {
+	capDur := LauncherCooldownMax
+	if b.LauncherCooldownMax > 0 {
+		capDur = b.LauncherCooldownMax
+	}
+	if initial := b.launcherCooldown(); capDur < initial {
+		return initial
+	}
+	return capDur
+}
+
+func (b *PurposeHealthBook) launcherCooldownDelay(streak int) time.Duration {
+	delay := b.launcherCooldown()
+	capDur := b.launcherCooldownCap()
+	for n := 1; n < streak && delay < capDur; n++ {
+		if delay > capDur/2 {
+			return capDur
+		}
+		delay *= 2
+	}
+	return min(delay, capDur)
+}
+
+func (b *PurposeHealthBook) launcherProbeLimit() time.Duration {
+	if b.LauncherProbeTimeout > 0 {
+		return b.LauncherProbeTimeout
+	}
+	if b.ProbeTimeout > 0 {
+		return b.ProbeTimeout
+	}
+	return launcherProbeTimeoutDefault
+}
+
+func (b *PurposeHealthBook) probeDurationFor(e *PurposeHealthEntry) time.Duration {
+	if e != nil && e.observedCooldown {
+		return b.launcherProbeLimit()
+	}
+	return b.maxProbeDuration()
 }
 
 func (b *PurposeHealthBook) evictOldestLocked() {
@@ -260,6 +325,9 @@ func (e *PurposeHealthEntry) resetRecovered(now time.Time) {
 	e.recoveredAt = now
 	e.lastAlertAt = time.Time{}
 	e.suppressedAlerts = 0
+	e.observedStreak = 0
+	e.observedRateHits = 0
+	e.observedCooldown = false
 }
 
 func (e *PurposeHealthEntry) snapshot(key PurposeHealthKey) assistantwire.PurposeModelHealth {
@@ -340,7 +408,7 @@ func (b *PurposeHealthBook) Acquire(key PurposeHealthKey) (int, uint64) {
 		}
 		return purposeRouteFallback, 0
 	case assistantwire.PurposeCircuitHalfOpen:
-		if !e.Probing || (!e.probeStartedAt.IsZero() && now.Sub(e.probeStartedAt) >= b.maxProbeDuration()) {
+		if !e.Probing || (!e.probeStartedAt.IsZero() && now.Sub(e.probeStartedAt) >= b.probeDurationFor(e)) {
 			e.Probing = true
 			e.probeStartedAt = now
 			e.probeSeq++
@@ -379,7 +447,7 @@ func (b *PurposeHealthBook) isCoolingDown(key PurposeHealthKey) bool {
 	case assistantwire.PurposeCircuitOpen:
 		return now.Before(e.OpenUntil)
 	case assistantwire.PurposeCircuitHalfOpen:
-		return e.Probing && !e.probeStartedAt.IsZero() && now.Sub(e.probeStartedAt) < b.maxProbeDuration()
+		return e.Probing && !e.probeStartedAt.IsZero() && now.Sub(e.probeStartedAt) < b.probeDurationFor(e)
 	default:
 		return false
 	}
@@ -415,7 +483,11 @@ func (b *PurposeHealthBook) deferProbeUntil(key PurposeHealthKey, probeToken uin
 	e.lastUsedAt = now
 	nextUntil := until.UTC()
 	if nextUntil.IsZero() || !nextUntil.After(now) {
-		nextUntil = now.Add(b.openDuration())
+		if e.observedCooldown {
+			nextUntil = now.Add(b.launcherCooldown())
+		} else {
+			nextUntil = now.Add(b.openDuration())
+		}
 	}
 	if nextUntil.After(e.OpenUntil) {
 		e.OpenUntil = nextUntil
@@ -587,16 +659,447 @@ func (b *PurposeHealthBook) Record(key PurposeHealthKey, err error, isProbe bool
 	}
 }
 
+const maxObservedDedupKeys = 64
+
+const (
+	observedCooldownNone = iota
+	observedCooldownImmediate
+	observedCooldownRateLimit
+)
+
+func isAPIPurposeID(id string) bool {
+	if isExtensionPurpose(id) {
+		return true
+	}
+	if p, ok := builtinModelPurpose(id); ok {
+		return p.Kind == "api"
+	}
+	return false
+}
+
+func isASCIIAlphaNum(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+}
+
+func containsStatusToken(s, code string) bool {
+	for i := 0; i < len(s); {
+		j := strings.Index(s[i:], code)
+		if j < 0 {
+			return false
+		}
+		start := i + j
+		end := start + len(code)
+		leftOK := start == 0 || !isASCIIAlphaNum(s[start-1])
+		rightOK := end == len(s) || !isASCIIAlphaNum(s[end])
+		if leftOK && rightOK {
+			return true
+		}
+		i = end
+	}
+	return false
+}
+
+func observedCooldownClass(kind assistantwire.PurposeFailureKind, reason string) int {
+	if kind != assistantwire.PurposeFailureUpstream && kind != assistantwire.PurposeFailureRateLimit {
+		return observedCooldownNone
+	}
+	low := strings.ToLower(reason)
+	if kind == assistantwire.PurposeFailureUpstream ||
+		strings.Contains(low, "no_account") ||
+		strings.Contains(low, "no eligible upstream account") ||
+		containsStatusToken(low, "529") ||
+		strings.Contains(low, "overloaded") ||
+		strings.Contains(low, "no capacity") {
+		return observedCooldownImmediate
+	}
+	return observedCooldownRateLimit
+}
+
+func launcherModelMatches(a, b string) bool {
+	if a == "" || b == "" {
+		return a == b
+	}
+	return strings.EqualFold(a, b) || proto.SameLauncherModel(a, b)
+}
+
+func (b *PurposeHealthBook) noteProviderRecoveredLocked(provider, model string, at time.Time) {
+	if provider == "" || at.IsZero() {
+		return
+	}
+	key := providerModelKey{provider: provider, model: strings.ToLower(strings.TrimSpace(model))}
+	if b.providerRecoveredAt == nil {
+		b.providerRecoveredAt = map[providerModelKey]time.Time{}
+	}
+	if cur, ok := b.providerRecoveredAt[key]; ok {
+		if at.After(cur) {
+			b.providerRecoveredAt[key] = at
+		}
+		return
+	}
+	if len(b.providerRecoveredAt) >= b.entryCap() {
+		var oldestKey providerModelKey
+		var oldestAt time.Time
+		first := true
+		for k, ts := range b.providerRecoveredAt {
+			if first || ts.Before(oldestAt) {
+				oldestKey, oldestAt, first = k, ts, false
+			}
+		}
+		if !first {
+			delete(b.providerRecoveredAt, oldestKey)
+		}
+	}
+	b.providerRecoveredAt[key] = at
+}
+
+// ProviderRecoveredAt returns the latest recorded launcher recovery timestamp for (provider, model)
+// across all launcher purposes, keeping empty-model and explicit-model entries strictly isolated.
+func (b *PurposeHealthBook) ProviderRecoveredAt(provider, model string) time.Time {
+	if b == nil || provider == "" {
+		return time.Time{}
+	}
+	b.Mu.Lock()
+	defer b.Mu.Unlock()
+	if len(b.providerRecoveredAt) == 0 {
+		return time.Time{}
+	}
+	norm := strings.ToLower(strings.TrimSpace(model))
+	if norm == "" {
+		return b.providerRecoveredAt[providerModelKey{provider: provider}]
+	}
+	best := b.providerRecoveredAt[providerModelKey{provider: provider, model: norm}]
+	for k, ts := range b.providerRecoveredAt {
+		if k.provider == provider && k.model != "" && launcherModelMatches(k.model, norm) && ts.After(best) {
+			best = ts
+		}
+	}
+	return best
+}
+
+// RecordObservedFailure records an upstream failure observed outside direct ai.Client calls
+// (for example, a launcher session turn or start failure) into the purpose health book.
+// For API-kind purposes it only records telemetry without opening an API circuit breaker.
+// For launcher-kind purposes it applies a short, bounded per-(purpose, provider, model) cooldown
+// immediately on 503 no_account / 529 overloaded / failed half-open probes, and after repeated
+// consecutive 429 rate-limit observations within the streak window. When dedupKey is non-empty,
+// repeated observations of the same turn are ignored so sweeps cannot double-count one failure.
+func (b *PurposeHealthBook) RecordObservedFailure(key PurposeHealthKey, kind assistantwire.PurposeFailureKind, reason, dedupKey string, at time.Time, logf func(string, ...any)) bool {
+	if b == nil || key.Purpose == "" || key.Provider == "" || reason == "" {
+		return false
+	}
+	b.Mu.Lock()
+	now := b.clock()
+	if at.IsZero() {
+		at = now
+	} else {
+		at = at.UTC()
+	}
+	usedAt := now
+	if at.After(usedAt) {
+		usedAt = at
+	}
+	e := b.entryLocked(key, usedAt)
+	if dedupKey != "" {
+		if e.seenObserved == nil {
+			e.seenObserved = map[string]struct{}{}
+		}
+		if _, seen := e.seenObserved[dedupKey]; seen {
+			b.Mu.Unlock()
+			return false
+		}
+		if len(e.seenObserved) >= maxObservedDedupKeys {
+			clear(e.seenObserved)
+		}
+		e.seenObserved[dedupKey] = struct{}{}
+	}
+	prevFailedAt := e.lastFailedAt
+	e.totalCalls++
+	e.totalFailures++
+	e.push(true)
+	if e.lastFailedAt.IsZero() || !at.Before(e.lastFailedAt) {
+		e.lastFailedAt = at
+		e.lastFailure = textfmt.Clip(textfmt.OneLine(reason), 240)
+		e.lastFailureKind = kind
+	}
+	if !isAPIPurposeID(key.Purpose) && (e.recoveredAt.IsZero() || at.After(e.recoveredAt)) {
+		class := observedCooldownClass(kind, reason)
+		staleBeforeProbe := e.State == assistantwire.PurposeCircuitHalfOpen && e.Probing &&
+			!e.probeStartedAt.IsZero() && at.Before(e.probeStartedAt)
+		if !staleBeforeProbe && class != observedCooldownNone {
+			wasProbing := e.State == assistantwire.PurposeCircuitHalfOpen && e.Probing &&
+				(e.probeStartedAt.IsZero() || !at.Before(e.probeStartedAt))
+			alreadyActiveOpen := e.State == assistantwire.PurposeCircuitOpen && now.Before(e.OpenUntil)
+			shouldTrip := false
+			switch {
+			case wasProbing:
+				shouldTrip = true
+			case class == observedCooldownImmediate:
+				e.observedRateHits = 0
+				shouldTrip = true
+			case class == observedCooldownRateLimit:
+				if !prevFailedAt.IsZero() && now.Sub(prevFailedAt) > launcherCooldownStreakWindow {
+					e.observedRateHits = 0
+				}
+				e.observedRateHits++
+				if e.observedRateHits >= launcherRateLimitTripThreshold || alreadyActiveOpen {
+					shouldTrip = true
+				}
+			}
+			if shouldTrip {
+				nextStreak := e.observedStreak
+				if !alreadyActiveOpen {
+					if (e.State == assistantwire.PurposeCircuitClosed && !e.openedAt.IsZero() && now.Sub(e.openedAt) > launcherCooldownStreakWindow) ||
+						((e.State == assistantwire.PurposeCircuitOpen || e.State == assistantwire.PurposeCircuitHalfOpen) && !e.OpenUntil.IsZero() && now.Sub(e.OpenUntil) > launcherCooldownStreakWindow) {
+						nextStreak = 0
+					}
+					nextStreak++
+				}
+				delay := b.launcherCooldownDelay(max(nextStreak, 1))
+				base := now
+				if !at.IsZero() && at.Before(now) {
+					base = at
+				}
+				until := base.Add(delay)
+				if until.After(now) {
+					e.observedStreak = nextStreak
+					e.State = assistantwire.PurposeCircuitOpen
+					e.observedCooldown = true
+					e.Probing = false
+					e.probeStartedAt = time.Time{}
+					if !alreadyActiveOpen {
+						e.openedAt = now
+						e.TripCount++
+						e.fallbackLogged = false
+					}
+					if until.After(e.OpenUntil) {
+						e.OpenUntil = until
+					}
+				}
+			}
+		}
+	}
+	b.Mu.Unlock()
+	if logf != nil {
+		logf("purpose_health observed_failure purpose=%q provider=%q model=%q kind=%s error=%q",
+			key.Purpose, key.Provider, key.Model, kind, reason)
+	}
+	return true
+}
+
+// RecordObservedSuccess records a healthy completion for a launcher (purpose, provider, model) entry,
+// closing any open or half-open short cooldown whose failure predates at and resetting backoff streaks.
+// Empty-model and explicit-model entries remain strictly isolated.
+func (b *PurposeHealthBook) RecordObservedSuccess(key PurposeHealthKey, at time.Time, logf func(string, ...any)) bool {
+	if b == nil || key.Purpose == "" || key.Provider == "" || isAPIPurposeID(key.Purpose) {
+		return false
+	}
+	var recoveredKeys []PurposeHealthKey
+	b.Mu.Lock()
+	now := b.clock()
+	if at.IsZero() {
+		at = now
+	} else {
+		at = at.UTC()
+	}
+	newerFailure := false
+	recoverEntry := func(k PurposeHealthKey, e *PurposeHealthEntry, recordEvenIfClosed bool) {
+		if e == nil {
+			return
+		}
+		if !e.lastFailedAt.IsZero() && e.lastFailedAt.After(at) {
+			newerFailure = true
+			return
+		}
+		wasOpen := e.State != assistantwire.PurposeCircuitClosed || e.Probing
+		if wasOpen || e.observedStreak > 0 || e.observedRateHits > 0 {
+			e.totalCalls++
+			e.lastUsedAt = now
+			e.resetRecovered(at)
+			if wasOpen {
+				recoveredKeys = append(recoveredKeys, k)
+			}
+		} else if recordEvenIfClosed {
+			e.totalCalls++
+			e.push(false)
+			e.lastUsedAt = now
+			if at.After(e.recoveredAt) {
+				e.recoveredAt = at
+			}
+		}
+	}
+	if key.Model == "" {
+		if e := b.Entries[key]; e != nil {
+			recoverEntry(key, e, true)
+		}
+	} else {
+		for k, e := range b.Entries {
+			if k.Purpose == key.Purpose && k.Provider == key.Provider && k.Model != "" && launcherModelMatches(k.Model, key.Model) {
+				recoverEntry(k, e, k == key)
+			}
+		}
+	}
+	if !newerFailure {
+		b.noteProviderRecoveredLocked(key.Provider, key.Model, at)
+	}
+	b.Mu.Unlock()
+	if logf != nil {
+		for _, k := range recoveredKeys {
+			logf("purpose_health recovered purpose=%q provider=%q model=%q", k.Purpose, k.Provider, k.Model)
+		}
+	}
+	return len(recoveredKeys) > 0
+}
+
+// RecordObservedProviderSuccess closes any open or half-open launcher-purpose cooldown entries matching
+// (provider, model) whose recorded failure predates at. Direct-API circuit entries are never modified,
+// and empty-model entries stay strictly isolated from explicit-model entries.
+func (b *PurposeHealthBook) RecordObservedProviderSuccess(provider, model string, at time.Time, logf func(string, ...any)) int {
+	if b == nil || provider == "" {
+		return 0
+	}
+	var recoveredKeys []PurposeHealthKey
+	b.Mu.Lock()
+	now := b.clock()
+	if at.IsZero() {
+		at = now
+	} else {
+		at = at.UTC()
+	}
+	newerFailure := false
+	for k, e := range b.Entries {
+		if isAPIPurposeID(k.Purpose) || k.Provider != provider {
+			continue
+		}
+		if !launcherModelMatches(k.Model, model) {
+			continue
+		}
+		if !e.lastFailedAt.IsZero() && e.lastFailedAt.After(at) {
+			newerFailure = true
+			continue
+		}
+		wasOpen := e.State != assistantwire.PurposeCircuitClosed || e.Probing
+		if wasOpen || e.observedStreak > 0 || e.observedRateHits > 0 {
+			e.totalCalls++
+			e.lastUsedAt = now
+			e.resetRecovered(at)
+			if wasOpen {
+				recoveredKeys = append(recoveredKeys, k)
+			}
+		}
+	}
+	if !newerFailure {
+		b.noteProviderRecoveredLocked(provider, model, at)
+	}
+	b.Mu.Unlock()
+	if logf != nil {
+		for _, k := range recoveredKeys {
+			logf("purpose_health recovered purpose=%q provider=%q model=%q", k.Purpose, k.Provider, k.Model)
+		}
+	}
+	return len(recoveredKeys)
+}
+
+// AcquireLauncher decides whether a launcher purpose candidate should run directly (purposeRoutePrimary),
+// run as the single bounded half-open recovery probe (PurposeRouteProbe), or fail over to a backup
+// (purposeRouteFallback). When model is empty (launcher default), it falls back to any active tripped
+// entry for (purpose, provider) whose model is not claimed explicitly by excludedModels.
+func (b *PurposeHealthBook) AcquireLauncher(purpose, provider, model string, excludedModels []string) (decision int, probeToken uint64, resolvedKey PurposeHealthKey, recoveredAt, openUntil, lastFailedAt time.Time) {
+	return b.acquireLauncher(purpose, provider, model, excludedModels, true)
+}
+
+// PeekLauncher evaluates AcquireLauncher without mutating circuit or half-open probe state.
+func (b *PurposeHealthBook) PeekLauncher(purpose, provider, model string, excludedModels []string) (decision int, resolvedKey PurposeHealthKey, recoveredAt, openUntil, lastFailedAt time.Time) {
+	decision, _, resolvedKey, recoveredAt, openUntil, lastFailedAt = b.acquireLauncher(purpose, provider, model, excludedModels, false)
+	return decision, resolvedKey, recoveredAt, openUntil, lastFailedAt
+}
+
+func (b *PurposeHealthBook) acquireLauncher(purpose, provider, model string, excludedModels []string, claimProbe bool) (decision int, probeToken uint64, resolvedKey PurposeHealthKey, recoveredAt, openUntil, lastFailedAt time.Time) {
+	exact := PurposeHealthKey{Purpose: purpose, Provider: provider, Model: model}
+	if b == nil || purpose == "" || provider == "" {
+		return purposeRoutePrimary, 0, exact, time.Time{}, time.Time{}, time.Time{}
+	}
+	b.Mu.Lock()
+	defer b.Mu.Unlock()
+	now := b.clock()
+	resolvedKey = exact
+	e := b.Entries[exact]
+	if model == "" && (e == nil || e.State == assistantwire.PurposeCircuitClosed) {
+		var bestKey PurposeHealthKey
+		var best *PurposeHealthEntry
+		for k, cand := range b.Entries {
+			if k.Purpose != purpose || k.Provider != provider || k.Model == "" || cand.State == assistantwire.PurposeCircuitClosed {
+				continue
+			}
+			if slices.ContainsFunc(excludedModels, func(m string) bool { return m != "" && launcherModelMatches(m, k.Model) }) {
+				continue
+			}
+			if best == nil || cand.lastFailedAt.After(best.lastFailedAt) ||
+				(cand.lastFailedAt.Equal(best.lastFailedAt) && purposeHealthKeyLess(k, bestKey)) {
+				bestKey, best = k, cand
+			}
+		}
+		if best != nil {
+			resolvedKey, e = bestKey, best
+		}
+	}
+	if e == nil {
+		return purposeRoutePrimary, 0, resolvedKey, time.Time{}, time.Time{}, time.Time{}
+	}
+	if claimProbe {
+		e.lastUsedAt = now
+	}
+	recoveredAt, openUntil, lastFailedAt = e.recoveredAt, e.OpenUntil, e.lastFailedAt
+	switch e.State {
+	case assistantwire.PurposeCircuitClosed:
+		return purposeRoutePrimary, 0, resolvedKey, recoveredAt, time.Time{}, lastFailedAt
+	case assistantwire.PurposeCircuitOpen:
+		if !now.Before(e.OpenUntil) {
+			if !claimProbe {
+				return PurposeRouteProbe, 0, resolvedKey, recoveredAt, e.OpenUntil, lastFailedAt
+			}
+			e.State = assistantwire.PurposeCircuitHalfOpen
+			e.Probing = true
+			e.probeStartedAt = now
+			e.probeSeq++
+			return PurposeRouteProbe, e.probeSeq, resolvedKey, recoveredAt, e.OpenUntil, lastFailedAt
+		}
+		return purposeRouteFallback, 0, resolvedKey, recoveredAt, e.OpenUntil, lastFailedAt
+	case assistantwire.PurposeCircuitHalfOpen:
+		probeLimit := b.probeDurationFor(e)
+		if !e.Probing || (!e.probeStartedAt.IsZero() && now.Sub(e.probeStartedAt) >= probeLimit) {
+			if !claimProbe {
+				return PurposeRouteProbe, 0, resolvedKey, recoveredAt, e.OpenUntil, lastFailedAt
+			}
+			e.Probing = true
+			e.probeStartedAt = now
+			e.probeSeq++
+			return PurposeRouteProbe, e.probeSeq, resolvedKey, recoveredAt, e.OpenUntil, lastFailedAt
+		}
+		probeEnd := e.probeStartedAt.Add(probeLimit)
+		if probeEnd.After(openUntil) {
+			openUntil = probeEnd
+		}
+		return purposeRouteFallback, 0, resolvedKey, recoveredAt, openUntil, lastFailedAt
+	default:
+		return purposeRoutePrimary, 0, resolvedKey, recoveredAt, time.Time{}, lastFailedAt
+	}
+}
+
 // NoteFallbackRouted records that a tripped or held primary routed a call to a healthy configured fallback.
 func (b *PurposeHealthBook) NoteFallbackRouted(primary PurposeHealthKey, fallbackLabel string, logf func(string, ...any)) {
-	var shouldLog bool
+	var (
+		shouldLog bool
+		alert     *assistantwire.PurposeHealthAlert
+		hook      func(assistantwire.PurposeHealthAlert)
+	)
 	b.Mu.Lock()
+	now := b.clock()
 	var e *PurposeHealthEntry
 	if primary.Purpose != "" && primary.Provider != "" {
-		e = b.entryLocked(primary, b.clock())
+		e = b.entryLocked(primary, now)
 	}
 	if e != nil {
-		e.lastUsedAt = b.clock()
+		e.lastUsedAt = now
 		e.fallbackRoutes++
 		if e.activeFallback != fallbackLabel {
 			e.activeFallback = fallbackLabel
@@ -607,7 +1110,9 @@ func (b *PurposeHealthBook) NoteFallbackRouted(primary PurposeHealthKey, fallbac
 			shouldLog = true
 		}
 		if e.State != assistantwire.PurposeCircuitClosed {
-			if n := len(b.alerts); n > 0 {
+			if e.observedCooldown {
+				alert, hook = b.emitAlertLocked(primary, e, now)
+			} else if n := len(b.alerts); n > 0 {
 				last := &b.alerts[n-1]
 				if last.Purpose == primary.Purpose && last.Provider == primary.Provider && last.Model == primary.Model && last.Fallback == "" {
 					last.Fallback = fallbackLabel
@@ -618,6 +1123,16 @@ func (b *PurposeHealthBook) NoteFallbackRouted(primary PurposeHealthKey, fallbac
 	b.Mu.Unlock()
 	if shouldLog && logf != nil {
 		logf("purpose_health fallback purpose=%q primary=%q model=%q fallback=%q", primary.Purpose, primary.Provider, primary.Model, fallbackLabel)
+	}
+	if alert != nil {
+		if logf != nil {
+			logf("purpose_health alert purpose=%q provider=%q model=%q state=%s failures=%d/%d rate=%.1f%% fallback=%q suppressed=%d error=%q",
+				alert.Purpose, alert.Provider, alert.Model, alert.State, alert.WindowFailures, alert.WindowCalls,
+				alert.FailureRate*100, alert.Fallback, alert.Suppressed, alert.LastFailure)
+		}
+		if hook != nil {
+			hook(*alert)
+		}
 	}
 }
 
@@ -637,7 +1152,7 @@ func (b *PurposeHealthBook) hasProviderModelCooling(provider, model string) bool
 		if k.Provider != provider {
 			continue
 		}
-		if model != "" && k.Model != "" && k.Model != model {
+		if model != "" && k.Model != "" && !launcherModelMatches(k.Model, model) {
 			continue
 		}
 		switch e.State {
@@ -646,7 +1161,7 @@ func (b *PurposeHealthBook) hasProviderModelCooling(provider, model string) bool
 				return true
 			}
 		case assistantwire.PurposeCircuitHalfOpen:
-			if e.Probing && !e.probeStartedAt.IsZero() && now.Sub(e.probeStartedAt) < b.maxProbeDuration() {
+			if e.Probing && !e.probeStartedAt.IsZero() && now.Sub(e.probeStartedAt) < b.probeDurationFor(e) {
 				return true
 			}
 		}
@@ -727,6 +1242,54 @@ func (b *PurposeHealthBook) PurposeSnapshot(purpose, provider, model string) *as
 		return &snap
 	}
 	return nil
+}
+
+// LauncherPurposeSnapshot returns the latest recorded health snapshot for a launcher purpose.
+// When model is non-empty, it delegates to PurposeSnapshot; when model is empty (launcher default),
+// it scans all matching (purpose, provider) entries (including empty-model entries) excluding any
+// explicit backup models listed in excludedModels, preferring non-closed circuits and then the most
+// recently failed entry.
+func (b *PurposeHealthBook) LauncherPurposeSnapshot(purpose, provider, model string, excludedModels ...string) *assistantwire.PurposeModelHealth {
+	if b == nil || purpose == "" || provider == "" {
+		return nil
+	}
+	if model != "" {
+		return b.PurposeSnapshot(purpose, provider, model)
+	}
+	b.Mu.Lock()
+	defer b.Mu.Unlock()
+	var bestKey PurposeHealthKey
+	var best *PurposeHealthEntry
+	for k, e := range b.Entries {
+		if k.Purpose != purpose || k.Provider != provider || (e.totalCalls == 0 && e.fallbackRoutes == 0) {
+			continue
+		}
+		if k.Model != "" && slices.ContainsFunc(excludedModels, func(m string) bool { return m != "" && launcherModelMatches(m, k.Model) }) {
+			continue
+		}
+		if best == nil {
+			bestKey, best = k, e
+			continue
+		}
+		curOpen := e.State != assistantwire.PurposeCircuitClosed
+		bestOpen := best.State != assistantwire.PurposeCircuitClosed
+		if curOpen != bestOpen {
+			if curOpen {
+				bestKey, best = k, e
+			}
+			continue
+		}
+		if e.lastFailedAt.After(best.lastFailedAt) ||
+			(e.lastFailedAt.Equal(best.lastFailedAt) && (e.lastUsedAt.After(best.lastUsedAt) ||
+				(e.lastUsedAt.Equal(best.lastUsedAt) && purposeHealthKeyLess(k, bestKey)))) {
+			bestKey, best = k, e
+		}
+	}
+	if best == nil {
+		return nil
+	}
+	snap := best.snapshot(bestKey)
+	return &snap
 }
 
 // ---- configured fallback resolution ----
@@ -859,9 +1422,12 @@ func (s *Component) resolvePurposeClientMode(ctx context.Context, id, operation 
 		// Switched off by the owner (triage_operations.go): nothing is sent, counted or fed to the circuit.
 		return nil, ai.Config{}, purposeDisabledError{}
 	}
-	b, err := s.ResolveModel(ctx, id)
+	b, record, err := s.resolveModelRecord(ctx, id, nil)
 	if err != nil {
 		return nil, ai.Config{}, err
+	}
+	if !isExtensionPurpose(id) && record.Candidates != nil && record.Candidates.Mode == CandidatesCustom && len(record.Candidates.Custom) > 0 {
+		return s.resolvePurposeCandidateClient(ctx, id, operation, b, record.Candidates.Custom, directOnly, failFastOnOpen, requireImages)
 	}
 	if name, ok := strings.CutPrefix(b.Provider, "launcher."); ok {
 		stored := s.StoredLaunchers(ctx)
@@ -1029,7 +1595,8 @@ func (c *Component) resolveHealthyPurposeFallback(ctx context.Context, purpose s
 	}
 
 	hidden := c.HiddenLaunchers(ctx)
-	candidates = fallback.ExpandBindings(managedLaunchersOf(c.StoredLaunchers(ctx)), candidates)
+	stored := c.StoredLaunchers(ctx)
+	candidates = fallback.ExpandBindings(managedLaunchersOf(stored), candidates)
 	primaryModel := cmp.Or(primaryCfg.Model, primary.Model)
 	seen := map[PurposeHealthKey]bool{}
 
@@ -1041,6 +1608,9 @@ func (c *Component) resolveHealthyPurposeFallback(ctx context.Context, purpose s
 		}
 		launcherName, isLauncher := strings.CutPrefix(cand.Provider, "launcher.")
 		if isLauncher && (proto.IsExternalLauncher(launcherName) || slices.Contains(hidden, launcherName)) {
+			continue
+		}
+		if _, unlisted := unlistedFallbackTarget(stored, proto.FallbackTarget{Provider: cand.Provider, Model: cand.Model}, ""); unlisted {
 			continue
 		}
 		cfg, err := c.ApiConfig(ctx, cand)
@@ -1087,22 +1657,67 @@ func (c *Component) resolveHealthyPurposeFallback(ctx context.Context, purpose s
 	return "", ai.Config{}, false, 0, false
 }
 
-func (s *Component) resolveFallbackProviderClient(ctx context.Context, id, operation string, b assistantwire.ModelBinding, stored []StoredLauncher, name string, directOnly, failFastOnOpen, requireImages bool) (*ai.Client, ai.Config, error) {
+func (s *Component) purposeFallbackBindings(ctx context.Context, id string) []assistantwire.ModelBinding {
 	pf := s.purposeFallbacks(ctx)
-	var extras []assistantwire.ModelBinding
+	var out []assistantwire.ModelBinding
 	for _, key := range []string{id, ModelCategoryID(id), "*"} {
-		extras = append(extras, toModelBindings(pf[key])...)
+		out = append(out, toModelBindings(pf[key])...)
 	}
-	rawTargets := fallback.ExpandWithExtras(managedLaunchersOf(stored), name, b.Model, b.Effort, extras)
+	return out
+}
+
+// fallbackChainTarget keeps the configured binding that produced a concrete target. Sorting's shared-circuit check
+// needs that pre-expansion identity, while independent custom and purpose fallbacks keep their own binding.
+type fallbackChainTarget struct {
+	target proto.FallbackTarget
+	source assistantwire.ModelBinding
+}
+
+func expandFallbackChainTargets(stored []StoredLauncher, bindings []assistantwire.ModelBinding) []fallbackChainTarget {
+	providers := managedLaunchersOf(stored)
+	var out []fallbackChainTarget
+	for _, source := range bindings {
+		targets := fallback.ExpandWithExtras(providers, "", "", "", []assistantwire.ModelBinding{source})
+		for _, target := range targets {
+			out = append(out, fallbackChainTarget{target: target, source: source})
+		}
+	}
+	return out
+}
+
+func (s *Component) resolveFallbackProviderClient(ctx context.Context, id, operation string, b assistantwire.ModelBinding, stored []StoredLauncher, name string, directOnly, failFastOnOpen, requireImages bool) (*ai.Client, ai.Config, error) {
+	bindings := append([]assistantwire.ModelBinding{b}, s.purposeFallbackBindings(ctx, id)...)
+	rawTargets := expandFallbackChainTargets(stored, bindings)
+	primaryKey := PurposeHealthKey{Purpose: id, Provider: b.Provider, Model: cmp.Or(b.Model, name)}
+	return s.resolveFallbackChainClient(ctx, id, operation, name, primaryKey, rawTargets, stored, b.Model, directOnly, failFastOnOpen, requireImages)
+}
+
+// resolvePurposeCandidateClient puts the evaluated binding first and its custom fallbacks after it. Shared purposes
+// inherit the owner record through resolveModelRecord; the separately configured purpose fallbacks remain last.
+func (s *Component) resolvePurposeCandidateClient(ctx context.Context, id, operation string, primary assistantwire.ModelBinding, custom []assistantwire.ModelBinding, directOnly, failFastOnOpen, requireImages bool) (*ai.Client, ai.Config, error) {
+	stored := s.StoredLaunchers(ctx)
+	bindings := append([]assistantwire.ModelBinding{primary}, custom...)
+	bindings = append(bindings, s.purposeFallbackBindings(ctx, id)...)
+	rawTargets := expandFallbackChainTargets(stored, bindings)
+	primaryKey := PurposeHealthKey{Purpose: id, Provider: primary.Provider, Model: primary.Model}
+	return s.resolveFallbackChainClient(ctx, id, operation, ModelRecordKey(id), primaryKey, rawTargets, stored, primary.Model, directOnly, failFastOnOpen, requireImages)
+}
+
+func (s *Component) resolveFallbackChainClient(ctx context.Context, id, operation, name string, primaryKey PurposeHealthKey, rawTargets []fallbackChainTarget, stored []StoredLauncher, forcedModel string, directOnly, failFastOnOpen, requireImages bool) (*ai.Client, ai.Config, error) {
 	hidden := s.HiddenLaunchers(ctx)
 	type resolvedTarget struct {
 		target proto.FallbackTarget
+		source assistantwire.ModelBinding
 		cfg    ai.Config
 	}
 	seen := map[PurposeHealthKey]bool{}
 	var ready []resolvedTarget
-	for _, t := range rawTargets {
+	for _, raw := range rawTargets {
+		t := raw.target
 		if t.Provider == "" {
+			continue
+		}
+		if _, unlisted := unlistedFallbackTarget(stored, t, forcedModel); unlisted {
 			continue
 		}
 		if ln, ok := strings.CutPrefix(t.Provider, "launcher."); ok && (proto.IsExternalLauncher(ln) || slices.Contains(hidden, ln)) {
@@ -1119,7 +1734,7 @@ func (s *Component) resolveFallbackProviderClient(ctx context.Context, id, opera
 		}
 		seen[k] = true
 		t.Model = model
-		ready = append(ready, resolvedTarget{target: t, cfg: cfg})
+		ready = append(ready, resolvedTarget{target: t, source: raw.source, cfg: cfg})
 	}
 	if len(ready) == 0 {
 		if directOnly {
@@ -1142,7 +1757,7 @@ func (s *Component) resolveFallbackProviderClient(ctx context.Context, id, opera
 			s.purposeHealth.isCoolingDown(key) {
 			continue
 		}
-		if sortingKey, shares := s.sortingCircuitKey(ctx, id, b, key); shares && s.purposeHealth.isCoolingDown(sortingKey) {
+		if sortingKey, shares := s.sortingCircuitKey(ctx, id, rt.source, key); shares && s.purposeHealth.isCoolingDown(sortingKey) {
 			continue
 		}
 		firstCfg = rt.cfg
@@ -1152,7 +1767,14 @@ func (s *Component) resolveFallbackProviderClient(ctx context.Context, id, opera
 	if failFastOnOpen && !anyEligible {
 		return nil, ai.Config{}, ErrPurposeCircuitOpen
 	}
-	primaryKey := PurposeHealthKey{Purpose: id, Provider: b.Provider, Model: cmp.Or(b.Model, name)}
+	if primaryKey.Model == "" {
+		for _, rt := range ready {
+			if rt.target.Provider == primaryKey.Provider {
+				primaryKey.Model = rt.target.Model
+				break
+			}
+		}
+	}
 	client := ai.NewDelegate(firstCfg, func(callCtx context.Context, req ai.Request) (ai.Reply, error) {
 		return fallback.RunChain(callCtx, req, targets, func(callCtx context.Context, idx int, target proto.FallbackTarget, callReq ai.Request) (ai.Reply, error) {
 			cfg := ready[idx].cfg
@@ -1177,7 +1799,7 @@ func (s *Component) resolveFallbackProviderClient(ctx context.Context, id, opera
 					s.terminalCooldown.DeferProbeUntil(termKey, termToken, until)
 				}
 			}
-			sorting, through, sharesSorting := s.acquireSorting(callCtx, id, b, cfg, key)
+			sorting, through, sharesSorting := s.acquireSorting(callCtx, id, ready[idx].source, cfg, key)
 			if sharesSorting && !through {
 				releaseTerm(time.Time{})
 				return ai.Reply{}, fallback.WrapSkip(ErrPurposeCircuitOpen)
@@ -1216,7 +1838,7 @@ func (s *Component) resolveFallbackProviderClient(ctx context.Context, id, opera
 			}
 			return reply, err
 		}, func(from, to proto.FallbackTarget, err error) {
-			s.host.Logf("fallback provider %s (%s): %s/%s failed (%s); degrading to %s/%s",
+			s.host.Logf("model fallback %s (%s): %s/%s failed (%s); degrading to %s/%s",
 				name, id, from.Provider, from.Model, ai.LogReason(err), to.Provider, to.Model)
 		})
 	})
@@ -1247,6 +1869,11 @@ func (c *Component) PurposeHealthRoutes() {
 				filtered["*"] = list
 			}
 			fallbacks = filtered
+		}
+		for k, list := range c.launcherPurposeFallbacksMap(r.Context(), purposeFilter) {
+			if len(list) > 0 {
+				fallbacks[k] = list
+			}
 		}
 		apierr.WriteJSON(w, assistantwire.PurposeHealthResponse{
 			Records:   c.purposeHealth.Snapshots(purposeFilter),

@@ -1,0 +1,8 @@
+{"v":1,"id":"ac-synth-0101","at":"2026-12-06T11:00:00Z","type":"not_applicable_here","group":"synth-g2","dimension":"place","place":{"system":"persona","project":"project-alpha"},"by":"reading","basis":{"kind":"draft_ruling","ref":"draft/synth-row-101","day":"2026-12-06"}}
+{"v":1,"id":
+{"v":2,"id":"ac-synth-0103","at":"2026-12-06T11:02:00Z","type":"not_applicable_here","group":"synth-g2","dimension":"place","place":{"system":"persona"},"by":"user","basis":{"kind":"user_said","ref":"chats/synth-said-103","day":"2026-12-06"}}
+{"v":1,"id":"ac-synth-0104","at":"2026-12-06T11:03:00Z","type":"applies_elsewhere","group":"synth-g2","dimension":"place","place":{"system":"persona"},"by":"user","basis":{"kind":"user_said","ref":"chats/synth-said-104","day":"2026-12-06"}}
+
+{"v":1,"id":"ac-synth-0106","at":"2026-12-06T11:05:00Z","type":"not_applicable_here","group":"synth-g2","dimension":"place","place":{"system":"persona"},"by":"tool","basis":{"kind":"user_said","ref":"chats/synth-said-106","day":"2026-12-06"}}
+{"v":1,"id":"ac-synth-0107","at":"2026-12-06T11:06:00Z","type":"not_applicable_here","group":"synth-g2","dimension":"actor","actor":"main","by":"periodic","basis":{"kind":"periodic_suggestion","ref":"suggestions/synth-107","day":"2026-12-06"}}
+{"v":1,"id":"ac-synth-0108","at":"2026-12-06T11:07:00Z","type":"applies_here_too","group":"synth-g2","dimension":"place","place":{"system":"persona","project":"project-alpha"},"by":"user","basis":{"kind":"user_said","source":"S1","ref":"chats/synth-said-108","day":"2026-12-06","n":2}}

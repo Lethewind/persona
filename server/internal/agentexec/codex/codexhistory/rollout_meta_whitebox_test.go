@@ -9,12 +9,15 @@ import (
 	"github.com/klauspost/compress/zstd"
 
 	"github.com/nwverse/persona/server/internal/agentexec/codex/codexrewrite"
+	"github.com/nwverse/persona/server/internal/agentexec/codex/codexstart"
 )
+
+const metaTestSettle = 2 * time.Second // nodekit.PollExistsSettle
 
 // writeMetaRollout writes a made-up Codex rollout under <home>/.codex (the
 // node root's writeRollout layout) started on day in cwd, last written at
-// written.
-func writeMetaRollout(t *testing.T, home, id, cwd string, day, written time.Time) {
+// written, and returns its path.
+func writeMetaRollout(t *testing.T, home, id, cwd string, day, written time.Time) string {
 	t.Helper()
 	codex := filepath.Join(home, ".codex")
 	dir := filepath.Join(codex, "sessions", day.Format("2006"), day.Format("01"), day.Format("02"))
@@ -29,14 +32,31 @@ func writeMetaRollout(t *testing.T, home, id, cwd string, day, written time.Time
 	if err := os.Chtimes(p, written, written); err != nil {
 		t.Fatal(err)
 	}
+	return p
 }
 
-// These three tests are the exact-name move of the node-root
-// codex_rollouts_test.go suite. The *Node rollout cache assembly is replaced by
-// the node-free MetaCache; every assertion and scenario is retained.
+func inspectMeta(t *testing.T, cache *MetaCache, path, id string) (Meta, string, bool) {
+	t.Helper()
+	st, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cache.Inspect(path, id, st, time.Now(), metaTestSettle)
+}
 
-// A rollout listed before its first line is written (Codex 0.167 creates it empty and writes session_meta some
-// milliseconds later) gets its directory once the line is there: what an empty or half-written line said is not kept.
+func cachedMetaPaths(cache *MetaCache) map[string]bool {
+	cache.mu.RLock()
+	defer cache.mu.RUnlock()
+	paths := make(map[string]bool, len(cache.metas))
+	for path := range cache.metas {
+		paths[path] = true
+	}
+	return paths
+}
+
+// A rollout inspected before its first line is written (Codex 0.167 creates it
+// empty and writes session_meta some milliseconds later) is not negatively
+// cached while active, so the completed header is read on the next scan.
 func TestRolloutsMetaAfterTheFileIsWritten(t *testing.T) {
 	codex := filepath.Join(t.TempDir(), ".codex")
 	const id = "d1111111-1111-1111-1111-111111111111"
@@ -52,32 +72,31 @@ func TestRolloutsMetaAfterTheFileIsWritten(t *testing.T) {
 		if err := os.WriteFile(p, part, 0o644); err != nil {
 			t.Fatal(err)
 		}
-		cache.Expire(true)
-		got := cache.List(codex)
-		if len(got) != 1 || got[0].meta.cwd != "" {
-			t.Fatalf("%d bytes written: %+v", len(part), got)
+		meta, _, ok := inspectMeta(t, cache, p, id)
+		if !ok || meta.Cwd() != "" {
+			t.Fatalf("%d bytes written: meta %+v, ok %v", len(part), meta, ok)
 		}
-		if m := cache.MetaOf(p); m.cwd != "" {
-			t.Fatalf("%d bytes written: metaOf %+v", len(part), m)
+		if _, cached := cache.Get(p); cached {
+			t.Fatalf("%d bytes written: an active partial header was cached", len(part))
 		}
 	}
 	if err := os.WriteFile(p, whole, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	cache.Expire(true)
-	if got := cache.List(codex); len(got) != 1 || got[0].meta.cwd != "/w" {
-		t.Fatalf("written: %+v", got)
+	meta, _, ok := inspectMeta(t, cache, p, id)
+	if !ok || !meta.Valid() || meta.Cwd() != "/w" {
+		t.Fatalf("written: meta %+v, ok %v", meta, ok)
 	}
-	if m := cache.MetaOf(p); m.cwd != "/w" {
-		t.Fatalf("written: metaOf %+v", m)
+	if got := cache.MetaCount(); got != 1 {
+		t.Fatalf("metas after the header completed: %d, want 1", got)
 	}
 }
 
-// The session_meta cache keeps only rollouts still on disk: once the older days are listed again, deleted threads
-// (recent, or older ones resumed lately) leave it, while a rollout outside the window read on demand stays.
+// The shared metadata cache keeps only rollouts still present in the recent
+// and older directory listings. Deleted recent and resumed-older files leave
+// it at the next relist; a file outside the window read on demand remains.
 func TestRolloutsMetasPruned(t *testing.T) {
 	home := t.TempDir()
-	codex := filepath.Join(home, ".codex")
 	now := time.Now()
 	older := now.AddDate(0, 0, -40)
 	const (
@@ -87,42 +106,44 @@ func TestRolloutsMetasPruned(t *testing.T) {
 		resumedGone   = "b2222222-2222-2222-2222-222222222222"
 		outsideWindow = "c1111111-1111-1111-1111-111111111111"
 	)
-	writeMetaRollout(t, home, recentKept, "/w", now, now)
-	writeMetaRollout(t, home, recentGone, "/w", now, now)
-	writeMetaRollout(t, home, resumedKept, "/w", older, now)
-	writeMetaRollout(t, home, resumedGone, "/w", older, now)
-	writeMetaRollout(t, home, outsideWindow, "/w", older.AddDate(0, 0, -1), older)
+	paths := map[string]string{
+		recentKept:    writeMetaRollout(t, home, recentKept, "/w", now, now),
+		recentGone:    writeMetaRollout(t, home, recentGone, "/w", now, now),
+		resumedKept:   writeMetaRollout(t, home, resumedKept, "/w", older, now),
+		resumedGone:   writeMetaRollout(t, home, resumedGone, "/w", older, now),
+		outsideWindow: writeMetaRollout(t, home, outsideWindow, "/w", older.AddDate(0, 0, -1), older),
+	}
 
 	cache := NewMetaCache()
-	if got := len(cache.List(codex)); got != 4 {
-		t.Fatalf("rollouts in the window: %d, want 4", got)
-	}
-	p := cache.Path(codex, outsideWindow)
-	if p == "" || cache.MetaOf(p).cwd != "/w" {
-		t.Fatalf("rollout outside the window: %q", p)
+	for _, id := range []string{recentKept, recentGone, resumedKept, resumedGone, outsideWindow} {
+		if meta, _, ok := inspectMeta(t, cache, paths[id], id); !ok || meta.Cwd() != "/w" {
+			t.Fatalf("rollout %s: meta %+v, ok %v", id, meta, ok)
+		}
 	}
 	if got := cache.MetaCount(); got != 5 {
 		t.Fatalf("metas before: %d, want 5", got)
 	}
 
 	for _, id := range []string{recentGone, resumedGone} {
-		if err := os.Remove(cache.Path(codex, id)); err != nil {
+		if err := os.Remove(paths[id]); err != nil {
 			t.Fatal(err)
 		}
 	}
-	cache.Expire(true)
-	got := cache.List(codex)
-	if len(got) != 2 || got[0].id == got[1].id {
-		t.Fatalf("rollouts after deleting two: %+v", got)
-	}
-	for _, r := range got {
-		if r.id != recentKept && r.id != resumedKept {
-			t.Fatalf("unexpected rollout %q", r.id)
-		}
-	}
-	// The two kept rollouts and the one outside the window, still on disk.
+	// The node passes the paths from its new recent scan and older relist.
+	cache.Prune([]string{paths[recentKept], paths[resumedKept], paths[outsideWindow]})
 	if n := cache.MetaCount(); n != 3 {
 		t.Fatalf("metas after the older days are listed again: %d, want 3", n)
+	}
+	retained := cachedMetaPaths(cache)
+	for _, id := range []string{recentKept, resumedKept, outsideWindow} {
+		if !retained[paths[id]] {
+			t.Fatalf("kept rollout %s lost its meta", id)
+		}
+	}
+	for _, id := range []string{recentGone, resumedGone} {
+		if retained[paths[id]] {
+			t.Fatalf("deleted rollout %s kept its meta", id)
+		}
 	}
 }
 
@@ -156,14 +177,56 @@ func TestCodexRolloutCompressedMetadataAndStart(t *testing.T) {
 				t.Fatal("compressed rollout identity")
 			}
 			cache := NewMetaCache()
-			if got := cache.Path(home, id); got != path {
-				t.Fatalf("path = %q, want %q", got, path)
-			}
-			if meta, whole := cache.ReadMeta(path); !whole || meta.cwd != "/w" || meta.threadID != id {
+			if meta, whole := cache.ReadMeta(path); !whole || meta.Cwd() != "/w" || meta.ThreadID() != id {
 				t.Fatalf("metadata = %+v, whole = %v", meta, whole)
 			}
-			if began, first := cache.ThreadStart(path); !began.Equal(old) || first != "hello" {
+			if began, first := codexstart.ThreadStart(path, codexstart.RolloutOpener(defaultOpen)); !began.Equal(old) || first != "hello" {
 				t.Fatalf("start = %v, %q", began, first)
+			}
+		})
+	}
+}
+
+// A complete session_meta JSON object at EOF without a trailing newline is
+// whole in both plain and compressed rollouts, and a valid header is reused.
+func TestRolloutMetaWithoutTrailingNewlineConsistent(t *testing.T) {
+	home := t.TempDir()
+	const (
+		plainID = "019e2222-2222-7222-8222-222222222222"
+		zstID   = "019e3333-3333-7333-8333-333333333333"
+	)
+	dayDir := filepath.Join(home, "sessions", "2026", "02", "03")
+	if err := os.MkdirAll(dayDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	plainPath := filepath.Join(dayDir, "rollout-2026-02-03T00-00-00-"+plainID+".jsonl")
+	plainMeta := `{"timestamp":"2026-02-03T00:00:00Z","type":"session_meta","payload":{"id":"` + plainID + `","cwd":"/work/no-nl"}}`
+	if err := os.WriteFile(plainPath, []byte(plainMeta), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	zstPath := filepath.Join(dayDir, "rollout-2026-02-03T00-00-00-"+zstID+".jsonl.zst")
+	zstMeta := `{"timestamp":"2026-02-03T00:00:00Z","type":"session_meta","payload":{"id":"` + zstID + `","cwd":"/work/zst-no-nl"}}`
+	encoder, err := zstd.NewWriter(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer encoder.Close()
+	if err := os.WriteFile(zstPath, encoder.EncodeAll([]byte(zstMeta), nil), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cache := NewMetaCache()
+	for _, tc := range []struct {
+		name, path, id, cwd string
+	}{
+		{"plain", plainPath, plainID, "/work/no-nl"},
+		{"zst", zstPath, zstID, "/work/zst-no-nl"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			first, _, ok := inspectMeta(t, cache, tc.path, tc.id)
+			second, _, ok2 := inspectMeta(t, cache, tc.path, tc.id)
+			if !ok || !ok2 || first != second || !first.Valid() || first.ThreadID() != tc.id || first.Cwd() != tc.cwd {
+				t.Fatalf("meta first=%+v second=%+v, ok=%v/%v", first, second, ok, ok2)
 			}
 		})
 	}

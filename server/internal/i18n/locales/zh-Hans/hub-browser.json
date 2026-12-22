@@ -1,11 +1,12 @@
 {
-  "manifest_description": "让助手在你的 Mac 上用 ego lite 打开网页、点按、填表、截图，用的是你在 ego 里登录过的网站。要在那台 Mac 上装好 ego lite 并做完它的首次设置。",
+  "manifest_description": "让助手在你的电脑上通过浏览器打开网页、点按、填表和截图（Mac 使用 ego lite，Linux 使用本地回环 Chromium CDP），复用你已登录的网站。Mac 需安装 ego lite 并完成首次设置；Linux 需配置 PERSONA_BROWSER_CDP_PORT 或 PERSONA_BROWSER_CDP_URL。",
   "manifest_name": "浏览器（ego lite）",
   "note_outdated": "这台电脑上的 Persona 太旧，还不会用 ego lite：重新部署它",
-  "err_off": "浏览器扩展没打开，或这台不是 Mac",
+  "err_off": "浏览器扩展没打开，或这台电脑未配置可用的浏览器",
   "err_not_enabled": "浏览器扩展没有对这台打开",
   "err_offline": "机器离线",
   "err_outdated_install": "这台电脑上的 Persona 太旧，还不会装 ego lite：重新部署它",
+  "err_linux_cdp_jobs": "Linux 节点连接本地回环 Chromium CDP 浏览器（PERSONA_BROWSER_CDP_PORT），不支持 macOS 版 ego lite 的安装、打开或取消操作",
   "confirm_script": "在「{machine}」的浏览器里运行脚本：{line}",
   "confirm_download": "从「{source}」的浏览器下载目录获取「{filename}」，供「{destination}」使用",
   "fill_agent": "浏览器",
@@ -27,8 +28,12 @@
   "rpc_notarization": "没有通过公证检查：{detail}",
   "rpc_open_step": "在那台 Mac 上打开 ego lite",
   "rpc_open": "打不开 ego lite：{detail}",
+  "rpc_linux_cdp_unconfigured": "Linux Chromium CDP 尚未配置或尚未就绪。请将 PERSONA_BROWSER_CDP_PORT 或 PERSONA_BROWSER_CDP_URL 设为本地回环 Chromium 端点后重试。",
+  "rpc_linux_cdp_unreachable": "本地 Chromium CDP（{url}）无法连接（{detail}）。请使用 --remote-debugging-port={port} --remote-debugging-address=127.0.0.1 启动 Chromium 后重试。",
+  "rpc_linux_cdp_config": "Linux Chromium CDP 配置无效：{detail}",
+  "rpc_linux_cdp_lifecycle": "Linux 节点通过 PERSONA_BROWSER_CDP_PORT 或 PERSONA_BROWSER_CDP_URL 连接本地回环 Chromium CDP 浏览器，不支持 ego lite 安装流程",
   "cfg_machines_title": "能用的浏览器",
-  "cfg_machines_description": "打开的 Mac 上，助手才能用 ego lite。开关即时生效，和它机器页上的「允许助手用这台的浏览器」是同一个",
+  "cfg_machines_description": "只有在这里打开的电脑上，助手才能使用浏览器（Mac 用 ego lite，Linux 用本地回环 Chromium CDP）。开关即时生效，和该电脑机器页上的「允许助手用这台的浏览器」是同一个。",
   "cfg_confirm_title": "操作前在手机上确认",
   "cfg_confirm_description": "打开后，助手每次在浏览器里跑脚本（打开网页、点按、填表）之前先在手机上问你；关着时直接做，记进 Persona 服务器的日志"
 }

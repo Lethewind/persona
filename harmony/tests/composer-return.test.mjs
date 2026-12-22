@@ -3,8 +3,8 @@ import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import test from 'node:test';
 
-const source = readFileSync(new URL('../entry/src/main/ets/components/Conversation.ets', import.meta.url), 'utf8');
-const handlers = source.slice(source.indexOf('  private returnActive():'), source.indexOf('  @Builder replyGlow()'));
+const source = readFileSync(new URL('../entry/src/main/ets/models/ConversationDecisionDockModel.ets', import.meta.url), 'utf8');
+const handlers = source.slice(source.indexOf('  private returnActive():'), source.indexOf('  private syncMentionForDraft('));
 const codes = { KEYCODE_ENTER: 2054, KEYCODE_NUMPAD_ENTER: 2119 };
 const types = { Down: 0, Up: 1 };
 function fixture(subtype={id:'InputZhService',language:'chinese',mode:'lower'}) {

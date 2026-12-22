@@ -334,4 +334,41 @@ describe.each(["agents", "assistant"] as const)("%s: the timeline", (style) => {
     act(() => undoReveals());
     expect(head(outer()).getAttribute("aria-expanded")).toBe("false");
   });
+
+  it("does not duplicate intermediate narration or leave an overlapping answer slot when a stale live preview matches persisted narration", async () => {
+    const narrationText = "抱歉让你反复追问，我先核对一下现有状态。";
+    const steps = [tool(1), words(3, narrationText), tool(4, false)];
+    live.thinking = true;
+
+    // Collapsed state: header is collapsed and the intermediate narration appears once below it.
+    draw(seg(steps), true, style, narrationText);
+    expect(head(outer()).getAttribute("aria-expanded")).toBe("false");
+    expect(slot()?.textContent).toContain(narrationText);
+    expect(occurrences(narrationText)).toBe(1);
+    expect(head(outer()).compareDocumentPosition(slot()!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    // Expanded state: narration stays once inside the timeline between tool steps, with no duplicate slot below.
+    tap(head(outer()));
+    await loaded();
+    expect(head(outer()).getAttribute("aria-expanded")).toBe("true");
+    expect(slot()).toBeNull();
+    expect(occurrences(narrationText)).toBe(1);
+    const expandedDetail = detail()!;
+    expect(head(outer()).compareDocumentPosition(expandedDetail) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(expandedDetail.textContent).toContain(narrationText);
+    expect(expandedDetail.textContent).toContain("正在思考");
+
+    // Collapsing restores the single preview slot cleanly below the status bar.
+    tap(head(outer()));
+    expect(head(outer()).getAttribute("aria-expanded")).toBe("false");
+    expect(slot()?.textContent).toContain(narrationText);
+    expect(occurrences(narrationText)).toBe(1);
+
+    // Re-expanding and receiving genuinely newer streaming words keeps both distinct without duplication.
+    tap(head(outer()));
+    draw(seg(steps), true, style, "已经查到根因，正在验证修复。");
+    expect(occurrences(narrationText)).toBe(1);
+    expect(occurrences("已经查到根因，正在验证修复。")).toBe(1);
+    expect(detail()?.contains(slot())).toBe(true);
+  });
 });

@@ -260,3 +260,55 @@ func TestPrecheckPass1HardeningRegressions(t *testing.T) {
 		}
 	})
 }
+
+func TestPrecheckSiblingDecisionItemsDoNotMergeAcrossRepeatedLabels(t *testing.T) {
+	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+
+	t.Run("consecutive Decision bullets split cleanly", func(t *testing.T) {
+		doc := "## Decisions\n" +
+			"- Decision: Use Postgres for primary storage\n" +
+			"- Rationale: Strong ACID guarantees for billing transactions\n" +
+			"- Decision: Switch search backend to Elasticsearch\n"
+		rep := PrecheckProposalDoc(doc, nil, nil, now)
+		if rep.MissingRationaleCount() != 1 {
+			t.Fatalf("MissingRationaleCount = %d, want 1 (findings=%+v)", rep.MissingRationaleCount(), rep.Findings())
+		}
+	})
+
+	t.Run("consecutive Options/Recommendation groups split cleanly", func(t *testing.T) {
+		doc := "## Decisions\n" +
+			"- **Options**: Postgres vs SQLite\n" +
+			"- **Recommendation**: Use Postgres\n" +
+			"- **Rationale**: ACID transactions for billing\n" +
+			"- **Options**: Redis vs Memcached\n" +
+			"- **Recommendation**: Use Redis\n"
+		rep := PrecheckProposalDoc(doc, nil, nil, now)
+		if rep.MissingRationaleCount() != 1 {
+			t.Fatalf("MissingRationaleCount = %d, want 1 (findings=%+v)", rep.MissingRationaleCount(), rep.Findings())
+		}
+	})
+
+	t.Run("consecutive CJK decision bullets split cleanly", func(t *testing.T) {
+		doc := "## 待拍板\n" +
+			"- 结论：启用 7 天双写\n" +
+			"- 理由：便于对比新旧链路差异\n" +
+			"- 结论：下线旧版导出接口\n"
+		rep := PrecheckProposalDoc(doc, nil, nil, now)
+		if rep.MissingRationaleCount() != 1 {
+			t.Fatalf("MissingRationaleCount = %d, want 1 (findings=%+v)", rep.MissingRationaleCount(), rep.Findings())
+		}
+	})
+
+	t.Run("distinct attributes including Risk and Cost stay in one decision block", func(t *testing.T) {
+		doc := "## Decisions\n" +
+			"- Question: Enable 7-day dual-write?\n" +
+			"- Options: Dual-write vs direct cutover\n" +
+			"- Decision: Enable 7-day dual-write\n" +
+			"- Risk: Extra database write load\n" +
+			"- Cost: 15% temporary write overhead\n"
+		rep := PrecheckProposalDoc(doc, nil, nil, now)
+		if rep.MissingRationaleCount() != 0 {
+			t.Fatalf("MissingRationaleCount = %d, want 0 (findings=%+v)", rep.MissingRationaleCount(), rep.Findings())
+		}
+	})
+}

@@ -459,6 +459,89 @@ func TestScorePoolGuardrailDecisionAndReasons(t *testing.T) {
 	}
 }
 
+func TestScorePoolGuardrailScope(t *testing.T) {
+	snap := parseGuardrailDoc(t, `{"schema":"quota/1","pools":[
+		{"id":"dedicated","provider":"example","pool_kind":"unlimited","guardrail":{"mode":"hard_pool","level":"blocked"}},
+		{"id":"shared","provider":"example","pool_kind":"unlimited"},
+		{"id":"override","provider":"example","pool_kind":"unlimited","guardrail":{"id":"hard","mode":"soft_tiered","level":"normal"}}
+	],"model_guardrails":[
+		{"id":"foreign","provider":"other","mode":"hard_pool","level":"blocked","models":["*"]},
+		{"id":"hard","provider":"example","mode":"hard_pool","level":"blocked","models":["large-*"]},
+		{"id":"soft","provider":"example","mode":"soft_tiered","level":"pause_background","models":["small-?","large-*"],
+		 "paused_workloads":["background_routine"]}
+	],"guardrails":[
+		{"id":"wide","provider":"example","mode":"soft_tiered","level":"normal","warning":true}
+	]}`)
+	// A reader that only consumes the original fields still sees the provider rule.
+	shared := snap.Pools()[1]
+	if g, ok := snap.PoolGuardrail(shared); !ok || g.ID() != "wide" {
+		t.Fatalf("model-free lookup = %+v, want provider rule", g)
+	}
+	if got := ScorePool(shared, query("large-one").WithGuardrails(snap.Guardrails())); got.State() != StateOK {
+		t.Fatal("model guardrail leaked into the legacy provider list")
+	}
+	for _, tc := range []struct {
+		pool                int
+		model, scope, state string
+		soft, warning       bool
+	}{
+		{0, "other", "pool", StateBlocked, false, false},
+		{2, "large-one", "pool", StateOK, false, false},
+		{1, "LARGE-one", "model:hard", StateBlocked, false, false},
+		{1, "small-a", "model:soft", StateBlocked, true, false},
+		{1, "small-ab", "doc:wide", StateOK, false, true},
+		{1, "other", "doc:wide", StateOK, false, true},
+		{1, "", "doc:wide", StateOK, false, true},
+	} {
+		pool := snap.Pools()[tc.pool]
+		g, ok := snap.PoolGuardrailForModel(pool, tc.model)
+		if !ok || g.ScopeKey() != tc.scope {
+			t.Errorf("pool %s model %q: guardrail %q, want %q", pool.ID(), tc.model, g.ScopeKey(), tc.scope)
+		}
+		q := query(tc.model).ForWorkload(WorkloadBackgroundRoutine).
+			WithGuardrails(snap.Guardrails()).WithModelGuardrails(snap.ModelGuardrails())
+		got := ScorePool(pool, q)
+		d, ok := got.Guardrail()
+		if !ok || got.State() != tc.state || d.Soft() != tc.soft || d.Warning() != tc.warning {
+			t.Errorf("pool %s model %q: state %s, decision %+v", pool.ID(), tc.model, got.State(), d)
+		}
+	}
+}
+
+func TestProviderHardLimitKeepsLegacyScope(t *testing.T) {
+	for _, extra := range []string{``, `,"models":["other-*"]`, `,"models":false`} {
+		snap := parseGuardrailDoc(t, `{"schema":"quota/1","pools":[
+			{"id":"shared","provider":"example","pool_kind":"unlimited"}
+		],"guardrails":[
+			{"id":"first","provider":"example","mode":"hard_pool","level":"blocked"`+extra+`},
+			{"id":"later","provider":"example","mode":"soft_tiered","level":"normal"}
+		]}`)
+		pool := snap.Pools()[0]
+		if g, ok := snap.ProviderGuardrail("example"); !ok || g.ID() != "first" || len(g.Models()) != 0 {
+			t.Fatalf("provider rule changed with %q: %+v", extra, g)
+		}
+		if g, ok := snap.PoolGuardrail(pool); !ok || g.ID() != "first" {
+			t.Fatalf("pool fallback changed with %q: %+v", extra, g)
+		}
+		for _, model := range []string{"sample", ""} {
+			if got := ScorePool(pool, query(model).WithGuardrails(snap.Guardrails())); got.State() != StateBlocked {
+				t.Errorf("model %q escaped the provider hard limit with %q", model, extra)
+			}
+		}
+	}
+}
+
+func TestGuardrailUsesQueryMatcherOnlyForNamedModels(t *testing.T) {
+	g := guardrailForTest(GuardrailModeHardPool, GuardrailLevelBlocked)
+	g.models = []string{"family-*"}
+	for _, model := range []string{"alias", "", "  "} {
+		q := query(model).WithModelGuardrails([]Guardrail{g}).MatchedBy(func([]string, string) bool { return true })
+		if _, ok := ScorePool(guardrailPool("shared"), q).Guardrail(); ok != (model == "alias") {
+			t.Errorf("model %q: guardrail present = %v", model, ok)
+		}
+	}
+}
+
 func TestScorePoolGuardrailFallbackAndCompatibility(t *testing.T) {
 	pool := guardrailPool("example-pool", bucket("example-account", win(week, 20, 0.5)))
 	doc := []Guardrail{

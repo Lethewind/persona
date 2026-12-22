@@ -187,13 +187,18 @@ func runWithDeps(ctx context.Context, args []string, stdout io.Writer, deps runD
 	var client *hubclient.Client
 	var tokenForScrub string
 	var configErr error
+	allowLocalFallback := true
 
 	if !opts.offline {
-		client, tokenForScrub, configErr = resolveHubClient(opts, deps)
+		client, tokenForScrub, allowLocalFallback, configErr = resolveHubClient(opts, deps)
 		if configErr != nil {
-			// Explicit credential errors (--token-file invalid/unreadable or remote --hub missing token)
+			// Explicit hub/token configuration (flags or env) and non-loopback targets
 			// must fail directly instead of silently hiding misconfiguration.
-			if opts.tokenFile != "" || opts.hub != "" {
+			explicitConfig := opts.tokenFile != "" || opts.hub != "" ||
+				strings.TrimSpace(deps.getenv("PERSONA_HUB_URL")) != "" ||
+				strings.TrimSpace(deps.getenv("PERSONA_QUOTA_TOKEN")) != "" ||
+				strings.TrimSpace(deps.getenv("PERSONA_HUB_TOKEN")) != ""
+			if explicitConfig || !allowLocalFallback {
 				return errors.New(scrubToken(configErr.Error(), tokenForScrub))
 			}
 		}
@@ -204,7 +209,7 @@ func runWithDeps(ctx context.Context, args []string, stdout io.Writer, deps runD
 		endpoint = usageDetailsPath
 	}
 
-	snap, err := fetchSnapshot(ctx, client, tokenForScrub, configErr, opts, deps, now, endpoint)
+	snap, err := fetchSnapshot(ctx, client, tokenForScrub, configErr, allowLocalFallback, opts, deps, now, endpoint)
 	if err != nil {
 		return errors.New(scrubToken(err.Error(), tokenForScrub))
 	}
@@ -444,7 +449,7 @@ func subcommandUsageText(subcmd string) string {
 	}
 }
 
-func resolveHubClient(opts commonOptions, deps runDeps) (*hubclient.Client, string, error) {
+func resolveHubClient(opts commonOptions, deps runDeps) (*hubclient.Client, string, bool, error) {
 	rawHub := strings.TrimSpace(opts.hub)
 	if rawHub == "" {
 		rawHub = strings.TrimSpace(deps.getenv("PERSONA_HUB_URL"))
@@ -455,7 +460,7 @@ func resolveHubClient(opts commonOptions, deps runDeps) (*hubclient.Client, stri
 	if rawHub != "" {
 		base, err = hubclient.BaseURL(rawHub)
 		if err != nil {
-			return nil, "", fmt.Errorf("invalid hub URL: %w", err)
+			return nil, "", false, fmt.Errorf("invalid hub URL: %w", err)
 		}
 	}
 
@@ -463,50 +468,50 @@ func resolveHubClient(opts commonOptions, deps runDeps) (*hubclient.Client, stri
 	if opts.tokenFile != "" {
 		token, err = hubclient.Token(opts.tokenFile, "")
 		if err != nil {
-			return nil, "", errors.New("cannot read the hub token file")
+			return nil, "", false, errors.New("cannot read the hub token file")
 		}
 	} else {
 		for _, envName := range []string{"PERSONA_QUOTA_TOKEN", "PERSONA_HUB_TOKEN"} {
 			if strings.TrimSpace(deps.getenv(envName)) != "" {
 				token, err = parseBoundedToken(deps.getenv(envName))
 				if err != nil {
-					return nil, "", fmt.Errorf("invalid token in %s", envName)
+					return nil, "", false, fmt.Errorf("invalid token in %s", envName)
 				}
 				break
 			}
 		}
 	}
 
-	// Only read local hub.json when URL is unset or points to loopback, so a local
-	// master token is never sent to an arbitrary remote --hub URL.
+	// Only read local hub.json or fall back to the local cache when URL is unset or points
+	// to loopback, so a remote --hub never borrows local credentials or local cached quota.
 	allowLocalConfig := base == nil || isLoopbackURL(base)
 	if (base == nil || token == "") && allowLocalConfig {
 		cfg, cfgErr := readLocalHubConfig(deps.homeDir())
 		if cfgErr != nil {
-			return nil, token, cfgErr
+			return nil, token, allowLocalConfig, cfgErr
 		}
 		if base == nil {
 			base, err = resolveLocalHubURL(cfg.Listen)
 			if err != nil {
-				return nil, token, err
+				return nil, token, allowLocalConfig, err
 			}
 		}
 		if token == "" {
 			token, err = parseBoundedToken(cfg.Token)
 			if err != nil {
-				return nil, "", errors.New("local hub.json has no valid token")
+				return nil, "", allowLocalConfig, errors.New("local hub.json has no valid token")
 			}
 		}
 	}
 
 	if base == nil {
-		return nil, token, errors.New("missing hub URL (pass --hub or configure ~/.persona/hub.json)")
+		return nil, token, allowLocalConfig, errors.New("missing hub URL (pass --hub or configure ~/.persona/hub.json)")
 	}
 	if token == "" {
-		return nil, "", errors.New("missing hub token (pass --token-file or set PERSONA_QUOTA_TOKEN)")
+		return nil, "", allowLocalConfig, errors.New("missing hub token (pass --token-file or set PERSONA_QUOTA_TOKEN)")
 	}
 
-	return hubclient.New(base, token, i18n.Terminal(), requestTimeout), token, nil
+	return hubclient.New(base, token, i18n.Terminal(), requestTimeout), token, allowLocalConfig, nil
 }
 
 type localHubConfig struct {
@@ -581,6 +586,7 @@ func fetchSnapshot(
 	client *hubclient.Client,
 	token string,
 	configErr error,
+	allowLocalFallback bool,
 	opts commonOptions,
 	deps runDeps,
 	now time.Time,
@@ -604,6 +610,12 @@ func fetchSnapshot(
 	}
 
 	if client == nil {
+		if !allowLocalFallback {
+			if configErr != nil {
+				return snap, errors.New(scrubToken(configErr.Error(), token))
+			}
+			return snap, errors.New("hub client unavailable")
+		}
 		usage, cacheErr := loadOfflineUsageCache(deps, now)
 		if cacheErr != nil {
 			if configErr != nil {
@@ -624,6 +636,9 @@ func fetchSnapshot(
 		var httpErr *hubclient.HTTPError
 		switch {
 		case errors.Is(err, hubclient.ErrTransport):
+			if !allowLocalFallback {
+				return snap, formatHubError(endpoint, err, token)
+			}
 			fallback, cacheErr := loadOfflineUsageCache(deps, now)
 			if cacheErr != nil {
 				return snap, fmt.Errorf("hub unreachable (%v); offline cache unavailable (%v)", err, cacheErr)
@@ -646,6 +661,9 @@ func fetchSnapshot(
 			_, fbErr := client.JSON(ctx, http.MethodGet, usageWindowsPath, nil, maxResponseBytes, &fallbackUsage)
 			if fbErr != nil {
 				if errors.Is(fbErr, hubclient.ErrTransport) {
+					if !allowLocalFallback {
+						return snap, formatHubError(usageWindowsPath, fbErr, token)
+					}
 					offlineUsage, cacheErr := loadOfflineUsageCache(deps, now)
 					if cacheErr != nil {
 						return snap, fmt.Errorf("hub unreachable (%v); offline cache unavailable (%v)", fbErr, cacheErr)
@@ -665,7 +683,7 @@ func fetchSnapshot(
 		}
 	}
 
-	if len(usage.Accounts) == 0 {
+	if len(usage.Accounts) == 0 && allowLocalFallback {
 		if fallback, cacheErr := loadOfflineUsageCache(deps, now); cacheErr == nil && len(fallback.Accounts) > 0 {
 			usage = fallback
 			snap.source = "offline_cache"

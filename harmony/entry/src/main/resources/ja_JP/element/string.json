@@ -9046,7 +9046,11 @@
     },
     {
       "name": "xiaoyi_unlock_required",
-      "value": "承認を実行する前に端末のロックを解除してください。"
+      "value": "続けるには端末のロックを解除してください。"
+    },
+    {
+      "name": "xiaoyi_ambiguous",
+      "value": "複数の候補があります。Persona で選んでください。"
     },
     {
       "name": "xiaoyi_offline",

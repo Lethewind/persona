@@ -10,6 +10,11 @@ import {
   WIDGET_STORE_SNAPSHOT_KEY,
   applyOptimisticTodoToggle,
   normalizeWidgetFormName,
+  WIDGET_FORM_LIMIT,
+  validFormId,
+  parseFormIds,
+  parseFormDims,
+  parseFormNames,
   parsePendingTodoToggles,
   parseWidgetCardsSnapshot,
   parseWidgetFormEvent,
@@ -43,55 +48,6 @@ function dimensionLabel(rawDimension: Object | undefined): string {
   return '2*4';
 }
 
-function parseFormIds(raw: string): string[] {
-  if (!raw) return [];
-  try {
-    const parsed = JSON.parse(raw) as Object;
-    if (!Array.isArray(parsed)) return [];
-    const items = parsed as Object[];
-    const ids: string[] = [];
-    for (const item of items) {
-      if (typeof item === 'string' && item.trim().length > 0 && !ids.includes(item.trim())) {
-        ids.push(item.trim());
-      }
-    }
-    return ids;
-  } catch (_) {
-    return [];
-  }
-}
-
-function parseFormDims(raw: string): Record<string, string> {
-  const dims: Record<string, string> = {};
-  if (!raw) return dims;
-  try {
-    const parsed = JSON.parse(raw) as Object;
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return dims;
-    const rec = parsed as Record<string, Object>;
-    for (const key of Object.keys(rec)) {
-      const value = rec[key];
-      if (value === '2*2' || value === '2*4' || value === '4*4') {
-        dims[key] = value as string;
-      }
-    }
-  } catch (_) {}
-  return dims;
-}
-
-function parseFormNames(raw: string): Record<string, WidgetFormName> {
-  const names: Record<string, WidgetFormName> = {};
-  if (!raw) return names;
-  try {
-    const parsed = JSON.parse(raw) as Object;
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return names;
-    const rec = parsed as Record<string, Object>;
-    for (const key of Object.keys(rec)) {
-      names[key] = normalizeWidgetFormName(rec[key]);
-    }
-  } catch (_) {}
-  return names;
-}
-
 interface ToggleCommitOutput {
   changed: boolean;
   legacy: WidgetSnapshot;
@@ -115,7 +71,7 @@ export default class PersonaFormAbility extends FormExtensionAbility {
   }
 
   private async recordForm(formId: string, dimension?: string, formName?: WidgetFormName): Promise<void> {
-    if (!formId) return;
+    if (!validFormId(formId)) return;
     try {
       await widgetSharedStore.update<void>(
         this.context,
@@ -126,6 +82,7 @@ export default class PersonaFormAbility extends FormExtensionAbility {
           const names = parseFormNames(current[WIDGET_FORM_NAMES_KEY] || '');
           const writes: Record<string, string> = {};
           if (!ids.includes(formId)) {
+            if (ids.length >= WIDGET_FORM_LIMIT) return { writes: writes, result: undefined };
             ids.push(formId);
             writes[WIDGET_FORM_IDS_KEY] = JSON.stringify(ids);
           }
@@ -145,7 +102,7 @@ export default class PersonaFormAbility extends FormExtensionAbility {
   }
 
   private async forgetForm(formId: string): Promise<void> {
-    if (!formId) return;
+    if (!validFormId(formId)) return;
     try {
       await widgetSharedStore.update<void>(
         this.context,
@@ -174,7 +131,7 @@ export default class PersonaFormAbility extends FormExtensionAbility {
   }
 
   private async pushFormUpdate(formId: string, dimension?: string, formNameOverride?: WidgetFormName): Promise<void> {
-    if (!formId) return;
+    if (!validFormId(formId)) return;
     try {
       const data = await widgetSharedStore.getMany(
         this.context,
@@ -309,6 +266,7 @@ export default class PersonaFormAbility extends FormExtensionAbility {
   }
 
   onFormEvent(formId: string, message: string): void {
+    if (!validFormId(formId)) return;
     const parsed = parseWidgetFormEvent(message);
     if (parsed.op === 'toggle_todo' && parsed.todoId) {
       void this.handleInteractiveTodoToggle(formId, parsed.todoId);

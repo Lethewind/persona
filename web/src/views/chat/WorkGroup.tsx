@@ -293,7 +293,9 @@ export const WorkGroup = memo(function WorkGroup({ g, p, limit, liveAnswerTarget
   }, [foldKey, expandFold, attempt]);
   const compactHeader = !p.nested && !g.live;
   // An opened outermost summary's header stays at the top of the chat while its steps scroll (#32808, work-head.ts);
-  // pinned until its fold has run, so it holds its place while the steps go.
+  // pinned until its fold has run, so it holds its place while the steps go. The mark and its stuck watch follow the
+  // pin, not the open state: a header folded while stuck stays pinned through the fold's run and keeps its opaque
+  // stuck fill over the steps going away.
   const outermostOpen = open && !p.nested;
   const [pinned, setPinned] = useState(outermostOpen);
   if (outermostOpen && !pinned) setPinned(true);
@@ -305,12 +307,12 @@ export const WorkGroup = memo(function WorkGroup({ g, p, limit, liveAnswerTarget
   const box = useRef<HTMLDivElement>(null);
   const mark = useRef<HTMLSpanElement>(null);
   useEffect(() => {
-    if (!outermostOpen) return;
+    if (!pinned) return;
     let stop: (() => void) | undefined;
     let gone = false;
     headWatch.load().then((m) => { if (!gone && mark.current && box.current) stop = m.watchWorkHead(mark.current, box.current); }, () => {});
     return () => { gone = true; stop?.(); };
-  }, [outermostOpen]);
+  }, [pinned]);
   const chevron = <Icon name="chevronRight" size={14} stroke={2.2} className={cx("shrink-0 transition-transform duration-150 motion-reduce:transition-none", p.nested ? "text-ink-3" : "text-tool-ink")} style={{ transform: open ? "rotate(90deg)" : "none" }} />;
   const disclosure = opens && chevron;
   const leadingIcon = p.nested && actions?.text && actions.icon
@@ -328,7 +330,7 @@ export const WorkGroup = memo(function WorkGroup({ g, p, limit, liveAnswerTarget
       data-group-id={g.id}
       data-ui-placement={!p.nested ? (p.thinkingBlock ? "core/message.thinking-block" : "core/message.work-steps") : undefined}
     >
-      {outermostOpen && <span aria-hidden className="relative block h-0"><span ref={mark} className="pointer-events-none absolute left-0 h-px w-px" /></span>}
+      {pinned && <span aria-hidden className="relative block h-0"><span ref={mark} className="pointer-events-none absolute left-0 h-px w-px" /></span>}
       {planSlot(
         !p.nested && p.plan,
         topLiveCapsule ? (

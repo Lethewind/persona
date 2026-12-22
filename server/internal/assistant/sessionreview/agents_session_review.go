@@ -86,10 +86,33 @@ type sessionReviewDocument struct {
 }
 
 type sessionReviewBook struct {
-	mu     sync.Mutex
-	loaded bool
-	doc    sessionReviewDocument
-	taking map[string]bool
+	mu           sync.Mutex
+	loaded       bool
+	doc          sessionReviewDocument
+	rev          uint64
+	reviewerKeys map[[2]string]bool
+	taking       map[string]bool
+}
+
+func (b *sessionReviewBook) bumpRevLocked() {
+	if b.rev < 2 {
+		b.rev = 2
+		return
+	}
+	b.rev++
+}
+
+func buildReviewerKeys(reviews []Review) map[[2]string]bool {
+	var out map[[2]string]bool
+	for _, e := range reviews {
+		if e.ReviewerID != "" {
+			if out == nil {
+				out = map[[2]string]bool{}
+			}
+			out[[2]string{e.MachineID, e.ReviewerID}] = true
+		}
+	}
+	return out
 }
 
 // take marks run id as being finished by one turn end; false when another turn end already holds it.
@@ -144,8 +167,39 @@ func (s *Component) Records(ctx context.Context) ([]Review, error) {
 		}
 		doc.Reviews = slices.Clone(doc.Reviews)
 		b.doc, b.loaded = doc, true
+		b.reviewerKeys = buildReviewerKeys(doc.Reviews)
+		b.bumpRevLocked()
 	}
 	return slices.Clone(b.doc.Reviews), nil
+}
+
+// ReviewerKeys returns a monotonic revision and read-only set of (machine, reviewer_session_id) pairs
+// from the review book. A zero revision signals a transient read failure that callers must not cache.
+func (s *Component) ReviewerKeys(ctx context.Context) (uint64, map[[2]string]bool) {
+	if !s.host.StoreInstalled() {
+		return 1, nil
+	}
+	b := &s.sessionReviews
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !b.loaded {
+		st := s.host.Store()
+		if st == nil {
+			return 1, nil
+		}
+		var doc sessionReviewDocument
+		if _, err := st.Setting(ctx, sessionReviewSetting, &doc); err != nil {
+			return 0, buildReviewerKeys(b.doc.Reviews)
+		}
+		doc.Reviews = slices.Clone(doc.Reviews)
+		b.doc, b.loaded = doc, true
+		b.reviewerKeys = buildReviewerKeys(doc.Reviews)
+		b.bumpRevLocked()
+	} else if b.rev < 2 {
+		b.reviewerKeys = buildReviewerKeys(b.doc.Reviews)
+		b.bumpRevLocked()
+	}
+	return b.rev, b.reviewerKeys
 }
 
 // changeSessionReviews serializes local writers, uses acknowledged CAS on the real store, and updates memory only
@@ -201,12 +255,16 @@ func (s *Component) changeSessionReviews(ctx context.Context, change func(*sessi
 		}
 		if !saved {
 			b.loaded = false
+			b.reviewerKeys = nil
+			b.bumpRevLocked()
 			return errSessionReviewConflict
 		}
 	} else if err := st.PutSetting(ctx, sessionReviewSetting, doc); err != nil {
 		return err
 	}
 	b.doc = doc
+	b.reviewerKeys = buildReviewerKeys(doc.Reviews)
+	b.bumpRevLocked()
 	return nil
 }
 

@@ -500,6 +500,45 @@ class SelectionRuleTests(unittest.TestCase):
             }), encoding="utf-8")
             self.assertEqual(gfc.load_base_failures_cache(tmp, "e" * 40), {})
 
+    def test_go_failure_compare_detects_fatal_errors_multiline_panics_and_uses_unique_cache_temp_files(self):
+        with self.subTest("has_test_panic_fatal_error"):
+            self.assertTrue(gfc.has_test_panic("fatal error: concurrent map writes\n"))
+
+        with self.subTest("panicked_outside_tests_fatal_and_multiline"):
+            for output in (
+                "fatal error: all goroutines are asleep - deadlock!\n",
+                "setup log\npanic: TestMain boom\n",
+                "setup log\nfatal error: runtime: out of memory\n",
+            ):
+                payload = "\n".join([
+                    json.dumps({"Action": "output", "Package": "ex/p", "Output": output}),
+                    json.dumps({"Action": "fail", "Package": "ex/p"}),
+                ]) + "\n"
+                self.assertTrue(gfc.GoTestJSONRun(payload).panicked_outside_tests(), output)
+            benign = "\n".join([
+                json.dumps({"Action": "output", "Package": "ex/p", "Output": "note: not a panic: ok\n"}),
+                json.dumps({"Action": "fail", "Package": "ex/p"}),
+            ]) + "\n"
+            self.assertFalse(gfc.GoTestJSONRun(benign).panicked_outside_tests())
+
+        with self.subTest("unique_temp_file_per_cache_save"), tempfile.TemporaryDirectory() as tmp:
+            from unittest.mock import patch
+            entry = {"sig": "abc", "full": ["TestRed"], "lines": {"k1": 1}}
+            seen_temps = []
+            orig_replace = Path.replace
+
+            def record_replace(self_path, target):
+                seen_temps.append(self_path.name)
+                return orig_replace(self_path, target)
+
+            with patch.object(Path, "replace", record_replace):
+                gfc.save_base_failures_cache(tmp, "f" * 40, {"server:./a": {"TestRed": entry}})
+                gfc.save_base_failures_cache(tmp, "f" * 40, {"server:./a": {"TestRed": entry}})
+            self.assertEqual(len(seen_temps), 2)
+            self.assertNotEqual(seen_temps[0], seen_temps[1])
+            self.assertEqual([p.name for p in Path(tmp).iterdir()], ["f" * 40 + ".json"])
+            self.assertEqual(gfc.load_base_failures_cache(tmp, "f" * 40)["server:./a"]["TestRed"]["sig"], "abc")
+
 
 class MergeVerifyRepoTests(unittest.TestCase):
     """End-to-end tests of scripts/ci/merge_verify.py on temporary Git repositories."""

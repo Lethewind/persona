@@ -23,6 +23,7 @@ import {
   NavRailSideRow,
   PhoneNavRow,
   RecentChatsRow,
+  ReplyHighlightRow,
   SidebarConversationTreeRow,
   SidebarIconsRow,
   SidebarTimeSortRow,
@@ -72,6 +73,7 @@ export function AppearancePage({ onOpenInterfaceLayout }: { onOpenInterfaceLayou
         </div>
         <ToneRow />
         <ThemeColorPicker />
+        <ReplyHighlightRow />
         <ExtensionThemePicker />
         <SurfaceStyleRow />
         <WebShellPicker />

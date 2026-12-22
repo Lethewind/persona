@@ -16,10 +16,11 @@ import { launcherBlock } from "./launcher-health";
 import { validModelId } from "./model-id";
 import { modelRowDescription } from "./model-copy";
 import { cleanSetup, followDefaultRow, type PanelConfig, type PanelModel, type PanelProvider, type PanelState } from "./model-panel";
-import { canSwitchModel, isCurrentModel, modelBusy, sessionLauncher, stoppedClaudeModes } from "./model-switch";
+import { canSwitchModel, isCurrentModel, modelBusy, modelQueuedNow, sessionLauncher, stoppedClaudeModes } from "./model-switch";
 import { launcherTitle } from "./provider-titles";
 import { modelQuotaReason } from "./quota";
-import { currentModelRow, defaultRunsName, modelLabel, pendingEngine, sessionDisplayModel, sessionEngine, sessionSwitches, type ModelList } from "./session-models";
+import { currentModelRow, defaultRunsName, modelLabel, pendingEngine, pillModel, sessionDisplayModel, sessionEngine, sessionSwitches, type ModelList } from "./session-models";
+import { effortTitle } from "./session-actions";
 import { engineSwitchable } from "./session-model-more";
 import { speedId, speedOptions, speedTier } from "./session-speed";
 import type { Launcher, Session } from "./types";
@@ -169,7 +170,18 @@ export function sessionPanel(s: Session, launchers: Launcher[] | undefined, list
     recommended: modelSwitch ? [own] : [],
   };
   const ps = s.pending_switch;
-  if (ps?.launcher && ps.launcher !== own) {
+  const queued = s.pending_model;
+  if (queued && !ps?.launcher) {
+    // a model picked while it works (#38181): drawn as the pick that waits, its words on top; a failed one only says so
+    if (!queued.error) state.pending = cleanSetup({ provider: own, model: queued.model, effort: queued.effort });
+    // each model as the pill names it: its list's name, with the effort an Antigravity variant's id carries
+    const named = (id: string): string => {
+      const p = pillModel(currentModelRow(listOf(own).list?.models ?? [], id), id);
+      return [p.model ?? modelLabel(id), p.effort && effortTitle(p.effort)].filter(Boolean).join(" ");
+    };
+    if (queued.error) state.note = t("chat-modelpanel.queued_failed", { model: named(queued.model), current: named(shownModel ?? "") });
+    else state.hint = t("chat-modelpanel.queued_note");
+  } else if (ps?.launcher && ps.launcher !== own) {
     state.pending = cleanSetup({ provider: ps.launcher, model: ps.model || defaultModel(listOf(ps.launcher).list?.models ?? [])?.id || "", effort: ps.effort });
     // to the other engine: Cindy's warning, only while such a switch waits (model-selector-unified.md 1.6)
     state.note = pendingEngine(s) ? t("chat-modelpanel.engine_note") : t("chat-modelpanel.pending_note", { provider: ps.launcher });
@@ -183,7 +195,11 @@ export function sessionPanel(s: Session, launchers: Launcher[] | undefined, list
 
 /** One POST …/modes of a pick. `launcher`: a switch to another launcher with the user's next message (#5035), or the
  *  session's own to drop one that waits; `from` the launcher the session runs on as the panel saw it. */
-export type ModeStep = { model: string } | { effort: string } | { service_tier: string } | { launcher: string; from: string; model?: string; effort?: string };
+export type ModeStep = { model: string } | { effort: string } | { service_tier: string } | { launcher: string; from: string; model?: string; effort?: string } | QueueStep;
+
+/** A model picked while the session works, kept for after its turn (docs/protocol/protocol.md "Queuing a model
+ *  change", #38181): the model with its effort, or dropping the one that waits. */
+export type QueueStep = { model: string; effort?: string; queue: true } | { cancel_queued_model: true };
 
 /** What applying `config` sends, in order. On the session's own launcher: a switch that waits is dropped first, then the
  *  model (the efforts a model takes depend on it), then the effort, then the speed; each only when it differs from the
@@ -206,6 +222,17 @@ export function pickPlan(s: Session, config: PanelConfig, listOf: (launcher: str
   if (!same && (!canSwitchModel(s) || (!row && !validModelId(config.model)))) return null;
   const steps: ModeStep[] = [];
   if (s.pending_switch?.launcher && s.pending_switch.launcher !== own) steps.push({ launcher: own, from: own });
+  if (modelQueuedNow(s)) {
+    // while it works (#38384): another model waits for the turn to end, also once a launcher switch that waited is
+    // dropped; the model it runs drops a pick that waits or failed, then takes the effort and speed picked with it
+    if (!same) {
+      const queued = s.pending_model && !s.pending_model.error ? s.pending_model : undefined;
+      const waiting = queued && (row ? isCurrentModel(row, queued.model) : queued.model === config.model) && (queued.effort || undefined) === (config.effort || undefined);
+      if (!waiting) steps.push({ model: config.model, ...(config.effort ? { effort: config.effort } : {}), queue: true });
+      return steps;
+    }
+    if (s.pending_model) steps.push({ cancel_queued_model: true });
+  }
   if (!same) steps.push({ model: config.model });
   const effortAfterModel = (!same && sessionEngine(s) === "agy" ? row?.default_effort : undefined) || s.effort;
   if (config.effort && config.effort !== effortAfterModel) steps.push({ effort: config.effort });

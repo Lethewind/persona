@@ -2,6 +2,7 @@
 pptx and rtf that QuickLook and the table viewer open, built with the standard library only. All text is invented."""
 import datetime
 import io
+import json
 import zipfile
 from xml.sax.saxutils import escape
 
@@ -255,6 +256,60 @@ def tone_wav(seconds=6, rate=22050):
     return buf.getvalue()
 
 
+# A made-up redesign comparison its script builds (#38241). Each line under the heading says what the script could do.
+COMPARE_PAGE = """<!doctype html><html lang="zh"><head><meta charset="utf-8"><title>改版对比</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>body{font:16px -apple-system,sans-serif;margin:20px;color:#1c1c1e}h1{font-size:22px}.checks p{margin:4px 0}
+.tabs button{font:inherit;padding:6px 14px;border:1px solid #c7c7cc;border-radius:8px;background:#fff;color:inherit}
+.tabs button[aria-pressed=true]{background:#0a84ff;border-color:#0a84ff;color:#fff}
+table{border-collapse:collapse;margin-top:12px}td,th{border:1px solid #c7c7cc;padding:6px;text-align:left}
+td img{display:block;width:96px;height:48px}body[data-mode=单图] .before{display:none}
+@media (prefers-color-scheme: dark){body{color:#eee;background:#111}.tabs button{background:#1c1c1e;border-color:#48484a}}</style></head>
+<body><h1>改版对比</h1><p id="state">脚本没有运行</p>
+<div class="checks"><p id="storage">本地存储：没有检查</p><p id="data">数据文件：没有读取</p><p id="images">图片：没有加载</p>
+<p id="module">模块：没有加载</p><p id="outside">目录外的文件：没有检查</p></div>
+<div class="tabs"><button data-mode="并排">并排</button> <button data-mode="单图">单图</button></div><p id="mode">当前：没有选择</p>
+<table id="rows"><thead><tr><th>页面</th><th class="before">改前</th><th>改后</th></tr></thead><tbody></tbody></table>
+<script src="改版对比/app.js"></script>
+<script type="module">import { note } from "./改版对比/note.js"; document.getElementById("module").textContent = note;</script>
+</body></html>
+"""
+COMPARE_SCRIPT = """const say = (id, text) => { document.getElementById(id).textContent = text; };
+say("state", "脚本运行了");
+let mode = "并排";
+try { mode = localStorage.getItem("mode") || mode; say("storage", "本地存储：可用"); } catch (e) { say("storage", "本地存储：不可用"); }
+function show(m) {
+  try { localStorage.setItem("mode", m); } catch (e) {}
+  document.body.dataset.mode = m;
+  say("mode", "当前：" + m);
+  for (const b of document.querySelectorAll(".tabs button")) b.setAttribute("aria-pressed", String(b.dataset.mode === m));
+}
+for (const b of document.querySelectorAll(".tabs button")) b.addEventListener("click", () => show(b.dataset.mode));
+show(mode);
+let loaded = 0, failed = 0;
+const counted = () => say("images", "图片：加载了 " + loaded + " 张" + (failed ? "，" + failed + " 张失败" : ""));
+fetch("改版对比/pages.json").then(r => { if (!r.ok) throw Error(r.status); return r.json(); }).then(pages => {
+  say("data", "数据文件：读到 " + pages.length + " 页");
+  const body = document.querySelector("#rows tbody");
+  for (const p of pages) {
+    const row = body.insertRow(), name = row.insertCell();
+    name.textContent = p.name;
+    for (const [side, src] of [["before", p.before], ["after", p.after]]) {
+      const cell = row.insertCell(), img = new Image();
+      cell.className = side;
+      img.alt = p.name;
+      img.onload = () => { loaded++; counted(); };
+      img.onerror = () => { failed++; counted(); };
+      img.src = "改版对比/" + src;
+      cell.append(img);
+    }
+  }
+}).catch(() => say("data", "数据文件：读不到"));
+fetch("../README.md").then(r => say("outside", r.ok ? "目录外的文件：读到了" : "目录外的文件：读不到"),
+                           () => say("outside", "目录外的文件：读不到"));
+"""
+
+
 # The weather app's sample documents (docs/ is where the tree keeps them).
 SAMPLES = {
     "季度报告.docx": lambda: docx("天气 App 第四季度报告", [
@@ -291,6 +346,17 @@ SAMPLES = {
                          '<p><img src="https://example.com/chart.png" alt="远程图片（不会加载）" width="160" height="80"></p>'
                          '<p><a href="https://example.com/rain">详细数据</a></p>'
                          '<script>document.getElementById("state").textContent = "脚本运行了";</script></body></html>'),
+    # A page its script builds (#38241): the rows from a JSON file, pictures set by the script, a module's relative import,
+    # the chosen tab kept in localStorage; one check reads a file outside the page's folder, which must stay unreadable.
+    "改版对比.html": lambda: COMPARE_PAGE,
+    "改版对比/app.js": lambda: COMPARE_SCRIPT,
+    "改版对比/note.js": lambda: 'export const note = "模块：已加载";\n',
+    "改版对比/pages.json": lambda: json.dumps([{"name": n, "before": "shots/%s-改前.png" % n, "after": "shots/%s-改后.png" % n}
+                                              for n in ("首页", "逐小时", "设置")], ensure_ascii=False),
+    **{"改版对比/shots/%s-%s.png" % (n, side): (lambda rgb=rgb: _png(96, 48, rgb))
+       for n, colors in (("首页", ((142, 142, 147), (10, 132, 255))), ("逐小时", ((142, 142, 147), (48, 176, 199))),
+                         ("设置", ((142, 142, 147), (52, 199, 89))))
+       for side, rgb in zip(("改前", "改后"), colors)},
     "发布说明.rtf": lambda: rtf("天气 App 4.2 发布说明", [
         "新增：主屏幕小组件，显示当前温度和接下来 6 小时的降雨。", "改进：后台刷新更省电。", "修复：深色模式下标题的对比度。"]),
 }

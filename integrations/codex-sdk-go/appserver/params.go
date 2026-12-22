@@ -324,7 +324,9 @@ type ExecPolicyAmendment struct {
 // AcceptWithExecAmendment accepts and persists the command prefix rule.
 func AcceptWithExecAmendment(prefix []string) ApprovalDecision {
 	return ApprovalDecision{Decision: map[string]any{
-		"acceptWithExecpolicyAmendment": ExecPolicyAmendment{ExecpolicyAmendment: prefix},
+		"decision": map[string]any{
+			"acceptWithExecpolicyAmendment": ExecPolicyAmendment{ExecpolicyAmendment: prefix},
+		},
 	}}
 }
 
@@ -342,7 +344,9 @@ type NetworkPolicyAmendment struct {
 // AcceptWithNetworkAmendment accepts and persists a network rule.
 func AcceptWithNetworkAmendment(rule NetworkAmendment) ApprovalDecision {
 	return ApprovalDecision{Decision: map[string]any{
-		"applyNetworkPolicyAmendment": NetworkPolicyAmendment{NetworkPolicyAmendment: rule},
+		"decision": map[string]any{
+			"applyNetworkPolicyAmendment": NetworkPolicyAmendment{NetworkPolicyAmendment: rule},
+		},
 	}}
 }
 

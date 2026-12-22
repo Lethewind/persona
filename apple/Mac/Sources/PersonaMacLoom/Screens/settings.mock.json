@@ -11,7 +11,14 @@
     "app.signOut": {"value": true, "delayMs": 2},
     "app.dictationPermissions": {"value": {"microphone": "granted", "speech": "granted", "accessibility": false}, "delayMs": 2},
     "app.requestDictationPermission": {"value": {"microphone": "granted", "speech": "granted", "accessibility": true}, "delayMs": 2},
-    "app.openWeb": null
+    "app.openWeb": null,
+    "app.openRecommendationReview": null,
+    "app.closeRecommendationReview": null,
+    "app.approveRecommendationChange": null,
+    "app.cancelRecommendationChange": null,
+    "app.ignoreRecommendation": null,
+    "app.applyRecommendationSelection": {"value": true, "delayMs": 2},
+    "app.undoProtectedChange": {"value": null, "delayMs": 2}
   },
   "scenarios": {
     "loaded": {"actions": [{"handle": "appear"}, {"advance": 20}]},

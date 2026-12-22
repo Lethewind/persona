@@ -84,7 +84,10 @@ export class PaseoClient extends EventEmitter {
   stop() {
     this.stopped = true
     this.epoch++
+    this.lastError = ''
     clearTimeout(this.retryTimer)
+    this.clearTimers?.()
+    this.clearTimers = undefined
     const ws = this.ws
     this.ws = undefined
     ws?.close(1000, 'bye')
@@ -94,6 +97,7 @@ export class PaseoClient extends EventEmitter {
   async connect() {
     if (this.stopped) return
     const gen = ++this.epoch
+    this.lastError = ''
     const { target, listen, running } = daemonTarget(this.home)
     if (!target) {
       return this.again(running ? `Paseo in ${this.home} is starting (no address in its paseo.pid yet)` : `Paseo is not running (no paseo.pid in ${this.home})`, running)
@@ -112,8 +116,36 @@ export class PaseoClient extends EventEmitter {
     this.ws = ws
     let heard = Date.now()
     let ticked = heard
+    let pinger
     let helloTimer
-    const pinger = setInterval(() => {
+    const clearTimers = () => {
+      clearInterval(pinger)
+      clearTimeout(helloTimer)
+    }
+    const onClose = (code = 1006, reason = '') => {
+      clearTimers()
+      if (this.ws !== ws) return
+      this.ws = undefined
+      this.clearTimers = undefined
+      const was = this.connected
+      const what = `${code}${reason ? ` ${reason}` : ''}`
+      this.drop(new PaseoError('Paseo 的连接断了', 'disconnected'))
+      if (was) this.emit('disconnected', what)
+      if (code === 4401 || code === 4003) this.lastError ||= `Paseo refused the connection (${code} ${reason})`
+      const refused = code === 4401 || code === 4003 || code === 4002
+      // Who ended it: the bridge (no answer to its pings, no server_info, its setup failed, a frame it refused), Paseo
+      // (its close frame), or nobody said: a socket that ended without a close frame (1006) dropped, as when Paseo is
+      // killed.
+      const ended = ws.local ? `the bridge closed the connection (${what})`
+        : code === 1006 ? 'the connection to Paseo dropped (1006)' : `Paseo closed the connection (${what})`
+      this.again(this.lastError || ended, !refused && daemonTarget(this.home).running)
+    }
+    if (ws.closed) {
+      onClose(ws.code ?? 1006, ws.reason ?? '')
+      return
+    }
+    this.clearTimers = clearTimers
+    pinger = setInterval(() => {
       if (this.ws !== ws) {
         clearInterval(pinger)
         return
@@ -159,24 +191,7 @@ export class PaseoClient extends EventEmitter {
       }
       this.route(inner)
     })
-    ws.on('close', (code, reason) => {
-      clearInterval(pinger)
-      clearTimeout(helloTimer)
-      if (this.ws !== ws) return
-      this.ws = undefined
-      const was = this.connected
-      const what = `${code}${reason ? ` ${reason}` : ''}`
-      this.drop(new PaseoError('Paseo 的连接断了', 'disconnected'))
-      if (was) this.emit('disconnected', what)
-      if (code === 4401 || code === 4003) this.lastError ||= `Paseo refused the connection (${code} ${reason})`
-      const refused = code === 4401 || code === 4003 || code === 4002
-      // Who ended it: the bridge (no answer to its pings, no server_info, its setup failed, a frame it refused), Paseo
-      // (its close frame), or nobody said: a socket that ended without a close frame (1006) dropped, as when Paseo is
-      // killed.
-      const ended = ws.local ? `the bridge closed the connection (${what})`
-        : code === 1006 ? 'the connection to Paseo dropped (1006)' : `Paseo closed the connection (${what})`
-      this.again(this.lastError || ended, !refused && daemonTarget(this.home).running)
-    })
+    ws.on('close', onClose)
     ws.on('error', () => {}) // 'close' follows
     helloTimer = setTimeout(() => { if (this.ws === ws) ws.close(4000, 'no server_info') }, HELLO_WAIT)
     helloTimer.unref?.()
@@ -186,7 +201,10 @@ export class PaseoClient extends EventEmitter {
     // Checked only when the daemon has a password; then the local credential is what Paseo's own CLI shows.
     const token = localCredential(this.home)
     if (token) hello.auth = { kind: 'localCredential', token }
-    ws.send(JSON.stringify(hello))
+    if (ws.send(JSON.stringify(hello)) === false && this.ws === ws) {
+      ws.close(1006, 'hello send failed')
+      if (this.ws === ws) onClose(ws.code ?? 1006, ws.reason ?? '')
+    }
   }
 
   /**

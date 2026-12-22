@@ -251,6 +251,36 @@ test('busy role change is refused without altering disk policy; same policy whil
   assert.equal(readPolicy(env.policyRoot, raw), policyV1)
 })
 
+test('ordinary Assistant turns omit optional memory on ACP without directory support', async (t) => {
+  const env = setupAgy(t, { acpFlags: ['--no-additional-dirs'] })
+  const { n, rt } = await startRuntime(t, env)
+  const dir = join(env.dir, 'memory')
+  mkdirSync(dir)
+  const params = { assistant: true, memory_dir: dir, memory_instructions: 'private-memory-guidance' }
+  const { session } = await n.peer.call('session.start', { ...params, cwd: env.assistantDir })
+  const id = session.session_id
+  const raw = toAgyId(id)
+  const index = join(dir, 'MEMORY.md')
+  writeFileSync(index, 'private-memory-index')
+  await n.peer.call('session.send', { ...params, session_id: id, text: 'ordinary message', client_msg_id: 'ordinary-memory' })
+  await until('ordinary turn completed', () => received(env.record).some(m => m.ended === raw), SLOW)
+  const calls = received(env.record)
+  assert.ok(calls.some(m => m.method === 'session/prompt'))
+  assert.ok(calls.every(m => !m.params?.additionalDirectories?.length))
+  assert.doesNotMatch(JSON.stringify(calls), /private-memory-(guidance|index)/)
+  assert.equal(readFileSync(env.baseAgentsPath, 'utf8'), env.baseAgentsContent)
+  const permission = await rt._debugAcp(raw).onPermissionRequest({
+    sessionId: raw,
+    toolCall: { _meta: { toolName: 'view_file' }, rawInput: { AbsolutePath: index } },
+    options: [{ kind: 'allow_once', optionId: 'once' }, { kind: 'allow_always', optionId: 'always' }],
+  })
+  assert.ok(!['once', 'always'].includes(permission?.outcome?.optionId))
+  await assert.rejects(n.peer.call('session.send', {
+    ...params, session_id: id, text: 'supervised', supervision_instructions: 'required', client_msg_id: 'required-policy',
+  }), err => err.code === SUPERVISION_ERROR_CODE)
+  assert.equal(received(env.record).filter(m => m.method === 'session/prompt').length, 1)
+})
+
 test('fail closed when agy acp does not advertise additionalDirectories; ordinary chats still work', async (t) => {
   const env = setupAgy(t, { acpFlags: ['--no-additional-dirs'] })
   const { n } = await startRuntime(t, env)
@@ -703,4 +733,102 @@ test('policy metadata tracks version/hash, refreshes stale templates on !hasPoli
   assert.equal(existsSync(policyDirOf(env2.policyRoot, orphanId)), false, 'startup sweep removes orphaned policy dir')
   assert.equal(existsSync(policyDirOf(env2.policyRoot, closedId)), false, 'startup sweep removes closed session policy dir')
   assert.equal(existsSync(policyDirOf(env2.policyRoot, liveId)), true, 'startup sweep keeps live session policy dir')
+})
+
+test('Assistant memory stays in a private rule through /compact and grants only direct notes', async (t) => {
+  const env = setupAgy(t)
+  const { n, rt } = await startRuntime(t, env)
+  assert.equal(n.hello.caps.standing_memory, true)
+  const dir = join(env.dir, 'memory')
+  mkdirSync(dir)
+  const index = join(dir, 'MEMORY.md')
+  writeFileSync(index, 'private-entry' + '📚'.repeat(8000))
+  const params = { assistant: true, memory_dir: dir, supervision_instructions: 'role' }
+  const { session } = await n.peer.call('session.start', { ...params, cwd: env.assistantDir, permission_mode: 'default' })
+  const id = session.session_id
+  const raw = toAgyId(id)
+  const dirs = received(env.record).find(m => m.method === 'session/resume').params.additionalDirectories
+  assert.equal(dirs.length, 2)
+  assert.equal(dirs[0], policyDirOf(env.policyRoot, raw))
+  assert.notEqual(dirs[1], dir)
+  const rule = () => readFileSync(join(dirs[1], 'AGENTS.md'), 'utf8')
+  assert.ok(rule().includes(index) && rule().includes('private-entry'))
+  assert.ok(Buffer.byteLength(rule()) <= AGY_RULE_MAX_BYTES && !rule().includes('�'))
+  assert.equal(readPolicy(env.policyRoot, raw), 'role')
+  assert.equal(readFileSync(env.baseAgentsPath, 'utf8'), env.baseAgentsContent)
+
+  let turns = 0
+  const send = async (text, override) => {
+    await n.peer.call('session.send', { ...params, session_id: id, text, client_msg_id: text, ...override })
+    turns++
+    await until('prompt ended', () => received(env.record).filter(m => m.ended === raw).length === turns, SLOW)
+  }
+  await send('/compact', { memory_dir: undefined })
+  assert.ok(rule().includes('private-entry'))
+  writeFileSync(index, 'refreshed')
+  await send('continue')
+  assert.ok(received(env.record).filter(m => m.method === 'session/resume').length >= 2)
+  assert.ok(rule().includes('refreshed') && !rule().includes('private-entry'))
+  for (const m of received(env.record).filter(m => m.method === 'session/prompt'))
+    assert.doesNotMatch(JSON.stringify(m.params.prompt), /private-entry|refreshed|MEMORY\.md/)
+
+  const other = await n.peer.call('session.start', { cwd: env.dir, assistant: false, memory_dir: dir })
+  const otherRaw = toAgyId(other.session.session_id)
+  await n.peer.call('session.send', { assistant: false, memory_dir: dir, session_id: other.session.session_id, text: 'ordinary' })
+  await until('ordinary prompt ended', () => received(env.record).some(m => m.ended === otherRaw), SLOW)
+  for (const m of received(env.record).filter(m => m.params?.sessionId === otherRaw))
+    assert.equal(m.params.additionalDirectories, undefined)
+  assert.equal(existsSync(join(env.agyDir, 'persona-memory', otherRaw)), false)
+
+  const acp = rt._debugAcp(raw)
+  const permit = async (toolName, rawInput) => acp.onPermissionRequest({
+    sessionId: raw,
+    toolCall: { _meta: { toolName }, rawInput },
+    options: [{ kind: 'allow_once', optionId: 'once' }, { kind: 'allow_always', optionId: 'always' }],
+  })
+  const once = { outcome: { outcome: 'selected', optionId: 'once' } }
+  assert.deepEqual(await permit('view_file', { AbsolutePath: index }), once)
+  assert.deepEqual(await permit('write_to_file', { TargetFile: join(dir, 'note.md') }), once)
+  if (process.platform !== 'win32') symlinkSync(env.baseAgentsPath, join(dir, 'escape.md'))
+  for (const path of [env.baseAgentsPath, ...(process.platform === 'win32' ? [] : [join(dir, 'escape.md')]), join(dir, 'x.js'), join(dir, 'nested', 'x.md')])
+    assert.notDeepEqual(await permit('write_to_file', { TargetFile: path }), once)
+  assert.notDeepEqual(await permit('write_to_file', { TargetFile: index, Path: env.baseAgentsPath }), once)
+  await n.peer.call('session.modes', { session_id: id, permission_mode: 'plan', assistant: true })
+  assert.notDeepEqual(await permit('write_to_file', { TargetFile: index }), once)
+  await n.peer.call('session.modes', { session_id: id, permission_mode: 'default', assistant: true })
+  await send('off', { memory_dir: '' })
+  assert.equal(existsSync(dirs[1]), false)
+  assert.notDeepEqual(await permit('view_file', { AbsolutePath: index }), once)
+  assert.equal(readPolicy(env.policyRoot, raw), 'role')
+})
+
+test('losing optional directory support retires the previous Assistant memory grant', async (t) => {
+  const env = setupAgy(t)
+  const { n, rt } = await startRuntime(t, env)
+  const dir = join(env.dir, 'memory')
+  mkdirSync(dir)
+  const index = join(dir, 'MEMORY.md')
+  writeFileSync(index, 'optional index')
+  const params = { assistant: true, memory_dir: dir }
+  const { session } = await n.peer.call('session.start', { ...params, cwd: env.assistantDir, permission_mode: 'default' })
+  const id = session.session_id
+  const raw = toAgyId(id)
+  const resumes = () => received(env.record).filter(m => m.method === 'session/resume')
+  const [rule] = resumes().at(-1).params.additionalDirectories
+  assert.ok(existsSync(join(rule, 'AGENTS.md')))
+  const acp = rt._debugAcp(raw)
+  const readIndex = async () => (await acp.onPermissionRequest({
+    sessionId: raw,
+    toolCall: { _meta: { toolName: 'view_file' }, rawInput: { AbsolutePath: index } },
+    options: [{ kind: 'allow_once', optionId: 'once' }, { kind: 'allow_always', optionId: 'always' }],
+  }))?.outcome?.optionId
+  assert.equal(await readIndex(), 'once')
+  const before = resumes().length
+  Object.defineProperty(acp, 'supportsAdditionalDirectories', { value: false, configurable: true })
+  await n.peer.call('session.send', { ...params, session_id: id, text: 'continue', client_msg_id: 'lost-capability' })
+  await until('turn after capability change', () => received(env.record).some(m => m.ended === raw), SLOW)
+  assert.ok(resumes().length > before)
+  assert.equal(resumes().at(-1).params.additionalDirectories, undefined)
+  assert.equal(existsSync(rule), false)
+  assert.ok(!['once', 'always'].includes(await readIndex()))
 })

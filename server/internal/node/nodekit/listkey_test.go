@@ -563,3 +563,15 @@ func TestListKeyLateTurnError(t *testing.T) {
 		t.Fatal("clearing the error must restore the original list key")
 	}
 }
+
+func TestListKeyContextInventory(t *testing.T) {
+	bd := &proto.ContextBreakdown{Source: proto.ContextBreakdownEstimated, SystemAndRules: proto.Int(50)}
+	rows := []proto.Session{{Hierarchy: &proto.SessionHierarchy{ContextBreakdown: bd}}}
+	before := listKey(rows)
+	bd.MCPServers = []proto.ContextMCPServer{{Name: "docs", LazyTools: 1}}
+	after := listKey(rows)
+	bd.RuleSources = []proto.ContextRuleSource{{Label: "AGENTS.md", EstimatedTokens: 20}}
+	if before == after || after == listKey(rows) {
+		t.Fatal("inventory changes must publish even at constant totals")
+	}
+}

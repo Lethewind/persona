@@ -37,7 +37,7 @@ type inputRecord struct {
 	dy, dx                float32
 }
 
-// inputRecordError names the check a record failed: length, type, version, kind, phase or momentum.
+// inputRecordError names the check a record failed: length, type, version, kind, phase, momentum or delta.
 type inputRecordError struct{ check string }
 
 func (e inputRecordError) Error() string { return "screen input record: bad " + e.check }
@@ -61,8 +61,12 @@ func decodeInputRecord(b []byte) (inputRecord, error) {
 	if b[4] > 3 {
 		return inputRecord{}, inputRecordError{"momentum"}
 	}
-	return inputRecord{kind: b[2], phase: b[3], momentum: b[4],
-		dy: math.Float32frombits(binary.BigEndian.Uint32(b[8:12])), dx: math.Float32frombits(binary.BigEndian.Uint32(b[12:16]))}, nil
+	dy := math.Float32frombits(binary.BigEndian.Uint32(b[8:12]))
+	dx := math.Float32frombits(binary.BigEndian.Uint32(b[12:16]))
+	if math.IsNaN(float64(dy)) || math.IsInf(float64(dy), 0) || math.IsNaN(float64(dx)) || math.IsInf(float64(dx), 0) {
+		return inputRecord{}, inputRecordError{"delta"}
+	}
+	return inputRecord{kind: b[2], phase: b[3], momentum: b[4], dy: dy, dx: dx}, nil
 }
 
 // Where rfbInputConn is on Screen Sharing's side of the handshake.

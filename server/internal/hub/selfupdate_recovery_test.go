@@ -1,3 +1,5 @@
+//go:build !hub_shard || hub_update
+
 package hub
 
 import (
@@ -464,14 +466,4 @@ func TestDevelopmentCrashRecoveryFailureBlocksAttemptedBuild(t *testing.T) {
 			}
 		})
 	}
-}
-
-// Most startup fixtures expect recovery to complete without an error.
-func bootUpdater(t *testing.T, u *updater) bool {
-	t.Helper()
-	pending, err := u.boot()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return pending
 }

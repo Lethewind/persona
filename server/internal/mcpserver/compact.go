@@ -99,7 +99,8 @@ func (s toolSnapshot) withPromotion(clientBytes int, requested []string, startup
 
 func stageFoldPromotion(ctx context.Context, snap toolSnapshot, query string, names []string, limit int, render func([]string) map[string]any) bool {
 	stage, _ := ctx.Value(sotaPromotionKey{}).(func(sotaPromotion))
-	if stage == nil || snap.SOTA == nil || snap.Session == "" || len(names) == 0 && strings.TrimSpace(query) == "" {
+	if stage == nil || snap.SOTA == nil || snap.Session == "" || len(names) == 0 && strings.TrimSpace(query) == "" ||
+		sotaState(ctx).keepsListStatic() {
 		return false
 	}
 	// Search may return another result later, but only the current expansion is

@@ -1,3 +1,5 @@
+//go:build !node_shard || node_codex
+
 package node
 
 import (
@@ -12,43 +14,18 @@ import (
 )
 
 func TestCodexResolveRolloutPathStripsWinExtended(t *testing.T) {
-	const (
-		plain    = `C:\Users\dev\.codex\sessions\2026\12\14\rollout-2026-12-14T10-00-00-01961234-5678-7000-8000-000000000002.jsonl`
-		verbatim = `\\?\` + plain
-		zst      = plain + ".zst"
-	)
-
-	tmp := filepath.Join(t.TempDir(), "rollout.jsonl")
-	if err := os.WriteFile(tmp, []byte("{}\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	info, err := os.Stat(tmp)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	pass := newCodexListPass()
-	pass.statPath = func(p string) (os.FileInfo, error) {
-		if p == plain {
-			return info, nil
+	const plain = `C:\Users\dev\.codex\sessions\rollout-01961234-5678-7000-8000-000000000002.jsonl`
+	for _, want := range []string{plain, plain + ".zst"} {
+		pass := newCodexListPass()
+		pass.statPath = func(p string) (os.FileInfo, error) {
+			if p == want {
+				return os.Stat(".")
+			}
+			return nil, os.ErrNotExist
 		}
-		return nil, os.ErrNotExist
-	}
-	got, err := resolveCodexRolloutPath(verbatim, pass)
-	if err != nil || got != plain {
-		t.Fatalf("resolveCodexRolloutPath(%q) = (%q, %v), want (%q, nil)", verbatim, got, err, plain)
-	}
-
-	zstPass := newCodexListPass()
-	zstPass.statPath = func(p string) (os.FileInfo, error) {
-		if p == zst {
-			return info, nil
+		if got, err := resolveCodexRolloutPath(`\\?\`+plain, pass); err != nil || got != want {
+			t.Fatalf("got %q, %v, want %q", got, err, want)
 		}
-		return nil, os.ErrNotExist
-	}
-	got, err = resolveCodexRolloutPath(verbatim, zstPass)
-	if err != nil || got != zst {
-		t.Fatalf("resolveCodexRolloutPath(%q) compressed = (%q, %v), want (%q, nil)", verbatim, got, err, zst)
 	}
 }
 

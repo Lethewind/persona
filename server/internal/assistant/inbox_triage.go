@@ -2,6 +2,7 @@ package assistant
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -144,6 +145,7 @@ func WaitInbox(s *Service) {
 // (a connector's thing its rules leave to the model) keeps what it shows until a pass gets an answer. It returns the
 // change, settled (inbox_rollback.go); nil when the item was left as it was.
 func (s *Service) triage(ctx context.Context, it *InboxItem, onlyLast ...string) *inboxWrite {
+	started := time.Now()
 	last, v := s.askTriage(ctx, it, 90*time.Second, onlyLast...)
 	if ctx.Err() != nil || v.state == triageExcluded || (len(onlyLast) > 0 && last != onlyLast[0]) {
 		return nil
@@ -221,6 +223,7 @@ func (s *Service) triage(ctx context.Context, it *InboxItem, onlyLast ...string)
 	} else {
 		it.TriagedAt = last
 	}
+	it.timing.Triaged(last, started)
 	b.noteTriaged(it)
 	// Triage can settle an item read elsewhere while it was still untriaged (not one filed while the model thought).
 	if it.Read && it.Tier != TierAction && it.open() && currentSuggestion(it) == nil {
@@ -334,16 +337,8 @@ func (s *Service) triageModelIn(ctx context.Context, input, rules string, timeou
 // noise; a connector's item has the tier its rules gave, else noise; a plugin's connector's none ("": only the model
 // sorts it, inbox_admit.go), nor one's whose source is not known yet to be built in (the manager just started).
 func (b *inboxBook) ruleTier(it *InboxItem) string {
-	connRule, docNotice, momentNotice := "", "", ""
-	if it.Connector != nil {
-		connRule = it.Connector.RuleTier
-	}
-	if it.Doc != nil {
-		docNotice = it.Doc.Notice
-	}
-	if it.Moment != nil {
-		momentNotice = it.Moment.Notice
-	}
+	connRule := cmp.Or(it.Connector, &InboxConnector{}).RuleTier
+	docNotice, momentNotice := cmp.Or(it.Doc, &InboxDoc{}).Notice, cmp.Or(it.Moment, &InboxMoment{}).Notice
 	return inboxcontext.RuleTier(it.Connector != nil, connRule, b.fromExtension(it.Source), b.builtinSource(it.Source),
 		it.Kind, it.Lark != nil && it.Lark.AtMe, docNotice, momentNotice, it.Mail != nil && it.Mail.Direct)
 }

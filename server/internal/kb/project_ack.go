@@ -63,6 +63,8 @@ func (e *Engine) ackStandaloneLocked(kind, id string, uu UserUpdate) (string, er
 		id = uu.Name
 	}
 	uu.AckTimelineThrough, uu.AckTimelineHash, uu.Name = nil, "", ""
+	// Caller metadata is not part of the standalone acknowledgment payload.
+	uu.NotOwner, uu.SensitiveCategories = false, nil
 	if !reflect.ValueOf(uu).IsZero() {
 		return "", errAckOtherFields
 	}

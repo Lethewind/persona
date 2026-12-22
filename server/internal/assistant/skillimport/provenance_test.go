@@ -26,6 +26,7 @@ import (
 	"github.com/nwverse/persona/server/internal/node/localext"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 type skillProvStore struct {
@@ -58,6 +59,7 @@ func (s *skillProvStore) AppendArtifactProvenanceVersion(_ context.Context, in d
 		Source:        in.Source,
 		PinnedOwner:   in.PinnedOwner || in.Source.IsOwner(),
 		Author:        in.Author,
+		MachineID:     in.MachineID,
 		ContentDigest: db.ArtifactContentDigest(in.ContentText),
 		ContentText:   in.ContentText,
 	}
@@ -215,8 +217,9 @@ func TestSkillImportRealImporterProvenanceGuardAndRollback(t *testing.T) {
 	if instW.Code != http.StatusOK {
 		t.Fatalf("install v1 status=%d body=%s", instW.Code, instW.Body.String())
 	}
-	artID := assistantwire.BuildProvenanceArtifactID(assistantwire.ArtifactKindSharedSkill, "", "shared-tool")
-	if vers := pStore.versions[artID]; len(vers) != 1 || vers[0].Source != assistantwire.ProvenanceSourceOwnerManual || vers[0].Author != "owner" {
+	skillScope := assistantwire.MachineArtifactScope("server", h.AssistantCwd(assistantwire.Device{ID: "server", Home: cwd}), "")
+	artID := assistantwire.BuildProvenanceArtifactID(assistantwire.ArtifactKindSharedSkill, skillScope, "shared-tool")
+	if vers := pStore.versions[artID]; len(vers) != 1 || vers[0].Source != assistantwire.ProvenanceSourceOwnerManual || vers[0].Author != "owner" || vers[0].MachineID != "server" {
 		t.Fatalf("recorded v1 = %+v", vers)
 	}
 	diskFile := filepath.Join(userSkillsDir, "shared-tool", "payload.txt")
@@ -250,7 +253,7 @@ func TestSkillImportRealImporterProvenanceGuardAndRollback(t *testing.T) {
 	}
 
 	// 4. RestoreArchive rejects archive whose SKILL.md name != expectedName without touching disk.
-	if err := c.RestoreArchive(t.Context(), "default", "shared-tool", b64Other); err == nil {
+	if err := c.RestoreArchive(t.Context(), "server", skillScope, "shared-tool", b64Other); err == nil {
 		t.Fatal("expected mismatched skill archive name to fail")
 	}
 	if cur, err := os.ReadFile(diskFile); err != nil || string(cur) != "v2-sync-bytes" {
@@ -258,7 +261,7 @@ func TestSkillImportRealImporterProvenanceGuardAndRollback(t *testing.T) {
 	}
 
 	// 5. RestoreArchive rolls back v2 -> v1 against REAL assistantskills.Importer with exact SHA-256 parity.
-	if err := c.RestoreArchive(t.Context(), "default", "shared-tool", b64V1); err != nil {
+	if err := c.RestoreArchive(t.Context(), "server", skillScope, "shared-tool", b64V1); err != nil {
 		t.Fatalf("RestoreArchive v1 over v2: %v", err)
 	}
 	restoredV1, err := os.ReadFile(diskFile)
@@ -284,8 +287,170 @@ func TestSkillImportRealImporterProvenanceGuardAndRollback(t *testing.T) {
 	if _, err := c.Tool(t.Context(), "server", "sess-tool", json.RawMessage(`{"op":"install","archive":"`+toolB64+`","reference":"`+prevTool.Reference+`","environment":"`+prevTool.Environment+`"}`)); err != nil {
 		t.Fatalf("tool install: %v", err)
 	}
-	toolArtID := assistantwire.BuildProvenanceArtifactID(assistantwire.ArtifactKindSharedSkill, "", "tool-skill")
+	toolArtID := assistantwire.BuildProvenanceArtifactID(assistantwire.ArtifactKindSharedSkill, skillScope, "tool-skill")
 	if vers := pStore.versions[toolArtID]; len(vers) != 1 || vers[0].Source != assistantwire.ProvenanceSourceOwnerManual || vers[0].Author != "skill_import_tool" {
 		t.Fatalf("tool install provenance = %+v", vers)
+	}
+}
+
+func TestSkillImportMachineScopedIsolationAndTargetedRestore(t *testing.T) {
+	base := platformtest.NewBase(t)
+	h := &fakeHost{FakeBase: base, machine: "machine-A", id: "example"}
+	h.SetDevices(
+		assistantwire.Device{ID: "machine-A", Home: "/home/a", Name: "Machine A"},
+		assistantwire.Device{ID: "machine-B", Home: "/home/b", Name: "Machine B"},
+	)
+	var calledMachines []string
+	h.HandleCalls(func(_ context.Context, machine, method string, params any) (any, error) {
+		if method != methodSkillsImport {
+			return nil, errors.New("unexpected method " + method)
+		}
+		calledMachines = append(calledMachines, machine)
+		return assistantskills.ImportResult{Status: "installed", Name: "shared-tool"}, nil
+	})
+	pStore := newSkillProvStore(base.MemStore())
+	c := New(&skillProvHost{fakeHost: h, pStore: pStore})
+
+	zipA := buildTestSkillZIP(t, "shared-tool", "machine-a-v1")
+	zipB := buildTestSkillZIP(t, "shared-tool", "machine-b-v1")
+	b64A := base64.StdEncoding.EncodeToString(zipA)
+
+	// Sync on machine-A -> records machine-A scoped artifact.
+	t.Setenv(provenance.EnvGuardMode, "observe")
+	if _, err := c.SyncSkillArchive(t.Context(), "s1", "shared-tool", zipA); err != nil {
+		t.Fatalf("sync machine-A: %v", err)
+	}
+	// Switch assistant to machine-B -> sync creates a SEPARATE artifact_id!
+	h.machine = "machine-B"
+	if _, err := c.SyncSkillArchive(t.Context(), "s2", "shared-tool", zipB); err != nil {
+		t.Fatalf("sync machine-B: %v", err)
+	}
+	scopeA := assistantwire.MachineArtifactScope("machine-A", h.AssistantCwd(assistantwire.Device{ID: "machine-A", Home: "/home/a"}), "")
+	scopeB := assistantwire.MachineArtifactScope("machine-B", h.AssistantCwd(assistantwire.Device{ID: "machine-B", Home: "/home/b"}), "")
+	idA := assistantwire.BuildProvenanceArtifactID(assistantwire.ArtifactKindSharedSkill, scopeA, "shared-tool")
+	idB := assistantwire.BuildProvenanceArtifactID(assistantwire.ArtifactKindSharedSkill, scopeB, "shared-tool")
+	if idA == idB {
+		t.Fatalf("machine-A and machine-B collided on shared_skill artifact_id: %s", idA)
+	}
+	if len(pStore.versions[idA]) != 1 || len(pStore.versions[idB]) != 1 {
+		t.Fatalf("expected 1 version per machine: A=%d B=%d", len(pStore.versions[idA]), len(pStore.versions[idB]))
+	}
+
+	// RestoreArchive for machine-A while assistant is on machine-B MUST route to machine-A, NOT machine-B!
+	calledMachines = nil
+	if err := c.RestoreArchive(t.Context(), wireids.MachineID("machine-A"), scopeA, "shared-tool", b64A); err != nil {
+		t.Fatalf("RestoreArchive machine-A while on machine-B: %v", err)
+	}
+	if len(calledMachines) != 1 || calledMachines[0] != "machine-A" {
+		t.Fatalf("RestoreArchive targeted wrong machine: %v, want [machine-A]", calledMachines)
+	}
+
+	// Scope mismatch (e.g. machine-A's home/cwd changed) MUST fail with ErrConflict without calling any machine!
+	calledMachines = nil
+	if err := c.RestoreArchive(t.Context(), wireids.MachineID("machine-A"), scopeB, "shared-tool", b64A); !errors.Is(err, provenance.ErrConflict) {
+		t.Fatalf("mismatched scope RestoreArchive: err=%v, want ErrConflict", err)
+	}
+	if len(calledMachines) != 0 {
+		t.Fatalf("mismatched scope must not call node: %v", calledMachines)
+	}
+
+	// Offline/missing machine-A MUST fail with ErrNoDevice without touching machine-B!
+	h.SetDevices(assistantwire.Device{ID: "machine-B", Home: "/home/b", Name: "Machine B"})
+	if err := c.RestoreArchive(t.Context(), wireids.MachineID("machine-A"), scopeA, "shared-tool", b64A); !errors.Is(err, assistantwire.ErrNoDevice) {
+		t.Fatalf("offline machine-A RestoreArchive: err=%v, want ErrNoDevice", err)
+	}
+	if len(calledMachines) != 0 {
+		t.Fatalf("offline machine-A must not touch machine-B: %v", calledMachines)
+	}
+}
+
+func TestSkillImportHTTPInstallHoldsArtifactLockAgainstSync(t *testing.T) {
+	skillsRoot, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	userSkillsDir := filepath.Join(skillsRoot, "user-skills")
+	t.Setenv("PERSONA_SKILLS_DIR", userSkillsDir)
+	t.Setenv("PERSONA_PLUGIN_SKILLS_DIR", t.TempDir())
+	cwd := t.TempDir()
+
+	realImporter := &assistantskills.Importer{}
+	base := platformtest.NewBase(t)
+	h := &fakeHost{FakeBase: base, machine: "server", id: "example"}
+	h.SetDevices(assistantwire.Device{ID: "server", Home: cwd, Name: "Example computer"})
+
+	installStarted := make(chan struct{})
+	releaseInstall := make(chan struct{})
+	h.HandleCalls(func(ctx context.Context, _ string, method string, params any) (any, error) {
+		if method != methodSkillsImport {
+			return nil, errors.New("unexpected method " + method)
+		}
+		raw, err := json.Marshal(params)
+		if err != nil {
+			return nil, err
+		}
+		req, _, scope, err := localext.ParseSkillImport(raw)
+		if err != nil {
+			return nil, &rpc.Error{Code: localext.SkillImportErrorCode(err), Message: err.Error()}
+		}
+		if req.Op == "install" {
+			close(installStarted)
+			<-releaseInstall
+		}
+		out, err := realImporter.Import(ctx, assistantskills.ImportTarget{Scope: scope, Cwd: cwd}, req)
+		var ie *assistantskills.ImportError
+		if errors.As(err, &ie) {
+			return nil, &rpc.Error{Code: ie.Code, Message: ie.Code}
+		}
+		return out, err
+	})
+	pStore := newSkillProvStore(base.MemStore())
+	c := New(&skillProvHost{fakeHost: h, pStore: pStore})
+
+	zipV1 := buildTestSkillZIP(t, "lock-skill", "owner-v1")
+	zipSync := buildTestSkillZIP(t, "lock-skill", "auto-sync-v2")
+	b64V1 := base64.StdEncoding.EncodeToString(zipV1)
+
+	prevW := post(c, `{"op":"preview","archive":"`+b64V1+`"}`, "")
+	if prevW.Code != http.StatusOK {
+		t.Fatalf("preview: %d %s", prevW.Code, prevW.Body.String())
+	}
+	var prevOut skillImportOutput
+	if err := json.Unmarshal(prevW.Body.Bytes(), &prevOut); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv(provenance.EnvGuardMode, "enforce")
+	var installCode int
+	var syncDec provenance.GuardDecision
+	var syncErr error
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		w := post(c, `{"op":"install","archive":"`+b64V1+`","reference":"`+prevOut.Reference+`","environment":"`+prevOut.Environment+`"}`, "")
+		installCode = w.Code
+	})
+
+	// Wait until HTTP install is inside the node RPC (holding ArtifactLock), then launch concurrent SyncSkillArchive.
+	<-installStarted
+	syncDone := make(chan struct{})
+	wg.Go(func() {
+		defer close(syncDone)
+		syncDec, syncErr = c.SyncSkillArchive(t.Context(), "sess-sync", "lock-skill", zipSync)
+	})
+
+	// SyncSkillArchive must block on ArtifactLock until HTTP install finishes BOTH disk write AND provenance record.
+	close(releaseInstall)
+	<-syncDone
+	wg.Wait()
+
+	if installCode != http.StatusOK {
+		t.Fatalf("HTTP install status=%d, want 200", installCode)
+	}
+	if syncErr != nil || syncDec.Allowed() || syncDec.Staged().StageID == "" {
+		t.Fatalf("SyncSkillArchive bypassed enforce guard during HTTP install! dec=%+v err=%v", syncDec, syncErr)
+	}
+	diskData, err := os.ReadFile(filepath.Join(userSkillsDir, "lock-skill", "payload.txt"))
+	if err != nil || string(diskData) != "owner-v1" {
+		t.Fatalf("disk content = %q err=%v, want owner-v1", string(diskData), err)
 	}
 }

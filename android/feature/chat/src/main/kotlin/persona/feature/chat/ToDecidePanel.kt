@@ -38,6 +38,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import kotlinx.coroutines.delay
 import persona.core.contracts.Machine
+import persona.core.contracts.AnswerDelivery
 import persona.core.contracts.Interaction
 import persona.core.contracts.Resolution
 import persona.core.domain.answer.AnswerAction
@@ -114,8 +115,12 @@ internal fun ToDecidePanel(
                 onResolve = currentAnswer,
             )
         } else {
+            val onInterrupt = if (requestBlock == null) ({
+                currentAnswer(Resolution(action = AnswerDelivery.INTERRUPT_AND_DELIVER_ACTION))
+            }) else null
             RequestEditor(request, machine, busy, uncertain, full = fullPage, linkVisible = linkVisible,
-                blockedReason = requestBlock, onExpand = { full = true }, terminalHelp = false) { action, draft, read ->
+                blockedReason = requestBlock, onExpand = { full = true }, terminalHelp = false,
+                onInterrupt = onInterrupt) { action, draft, read ->
                 AnswerBuilder.build(request, action, draft, AnswerContext(fullPlanRead = read)).resolution?.let(currentAnswer)
             }
         }

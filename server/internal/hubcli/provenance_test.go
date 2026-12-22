@@ -129,3 +129,58 @@ func TestProvenanceCLICommandsAndInertOutput(t *testing.T) {
 		t.Fatal("expected usage error for blank rollback artifact id")
 	}
 }
+
+func TestProvenanceCLIMachineScopedArtifactIDs(t *testing.T) {
+	scope := assistantwire.MachineArtifactScope("mac-a", "/Users/alice/.persona/assistant", "")
+	artID := string(assistantwire.BuildProvenanceArtifactID(assistantwire.ArtifactKindMemoryFile, scope, "dreaming.md"))
+	now := time.Date(2026, 12, 21, 1, 0, 0, 0, time.UTC)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/assistant/provenance/"+artID+"/history":
+			_ = json.NewEncoder(w).Encode(assistantwire.ProvenanceHistoryResponse{
+				ArtifactID: assistantwire.ProvenanceArtifactID(artID),
+				GuardMode:  assistantwire.ProvenanceGuardEnforce,
+				Versions: []assistantwire.ArtifactProvenanceVersion{{
+					ArtifactID:    assistantwire.ProvenanceArtifactID(artID),
+					Version:       1,
+					Source:        assistantwire.ProvenanceSourceOwnerManual,
+					PinnedOwner:   true,
+					Author:        "owner",
+					MachineID:     "mac-a",
+					ContentDigest: "sha256:1234567890abcdef",
+					CreatedAt:     now,
+				}},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/assistant/provenance/"+artID+"/rollback":
+			_ = json.NewEncoder(w).Encode(assistantwire.ProvenanceRollbackResponse{
+				Version: assistantwire.ArtifactProvenanceVersion{
+					ArtifactID:          assistantwire.ProvenanceArtifactID(artID),
+					Version:             2,
+					MachineID:           "mac-a",
+					RestoredFromVersion: 1,
+					ContentDigest:       "sha256:1234567890abcdef",
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	target := &provenanceCallTarget{baseURL: srv.URL, token: "tok", transport: srv.Client().Transport}
+	var histBuf bytes.Buffer
+	if err := provenanceWithTarget(t.Context(), "hub ", []string{"history", artID}, &histBuf, target); err != nil {
+		t.Fatalf("history machine-scoped: %v", err)
+	}
+	if !strings.Contains(histBuf.String(), artID) || !strings.Contains(histBuf.String(), "machine=mac-a") {
+		t.Fatalf("history output missing machine-scoped id/machine: %q", histBuf.String())
+	}
+	var rbBuf bytes.Buffer
+	if err := provenanceWithTarget(t.Context(), "hub ", []string{"rollback", artID, "--expected", "1", "--target", "1"}, &rbBuf, target); err != nil {
+		t.Fatalf("rollback machine-scoped: %v", err)
+	}
+	if !strings.Contains(rbBuf.String(), artID) {
+		t.Fatalf("rollback output missing machine-scoped id: %q", rbBuf.String())
+	}
+}

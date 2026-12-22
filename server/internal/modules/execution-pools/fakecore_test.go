@@ -173,6 +173,9 @@ type fakeHost struct {
 	claimsMu   sync.Mutex
 	claims     map[string]int
 	claimFreed chan string
+
+	ownersMu sync.Mutex
+	owners   map[[2]string]string // (machine, session) -> pool that started it
 }
 
 func newFakeHost(t testing.TB) *fakeHost {
@@ -264,6 +267,21 @@ func (h *fakeHost) TryClaimGroup(group string, active, capVal int) (func(), int,
 		default:
 		}
 	}, inFlight, true
+}
+func (h *fakeHost) PoolOwner(_ context.Context) func(machineID, sessionID string) string {
+	return func(machineID, sessionID string) string {
+		h.ownersMu.Lock()
+		defer h.ownersMu.Unlock()
+		return h.owners[[2]string{machineID, sessionID}]
+	}
+}
+func (h *fakeHost) NotePoolSession(_ context.Context, machineID, sessionID, poolID string) {
+	h.ownersMu.Lock()
+	defer h.ownersMu.Unlock()
+	if h.owners == nil {
+		h.owners = map[[2]string]string{}
+	}
+	h.owners[[2]string{machineID, sessionID}] = poolID
 }
 func (h *fakeHost) RequestLang(_ *http.Request) i18n.Lang         { return i18n.En }
 func (h *fakeHost) AppLang(_ context.Context, _ string) i18n.Lang { return i18n.En }

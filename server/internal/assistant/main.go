@@ -78,6 +78,9 @@ type MainHooks struct {
 	HubVersion func(func() string)
 	// PreferManagerPackage lets an opted-in standalone cutover own the switch even on a shared launcher.
 	PreferManagerPackage func(func() bool)
+	// Handover receives the hot-handover runner once the manager is ready so service/standalone restarts can
+	// execute Freeze -> Drain -> Snapshot -> Lease Handover -> execChild -> automatic TakeBack on failure.
+	Handover func(func(ctx context.Context, execChild func(ctx context.Context, handoverSpec string) error) (tookBack, canContinue bool, err error))
 	// HostDataDir is the host's Persona data directory (~/.persona) captured before PERSONA_HOME is redirected to an
 	// independent manager's directory, so manager.hello can read the co-located node's machine-uid.
 	HostDataDir string
@@ -113,7 +116,7 @@ func MainWith(ctx context.Context, build update.Build, stdin io.Reader, h MainHo
 		if fingerprint != "" {
 			client = pinnedHTTPClient(fingerprint, fingerprintNext)
 		}
-		if err := tokenTaken(ctx, hub, token, client, logger.Printf); err != nil {
+		if err := managerhost.TokenTaken(ctx, hub, token, client, logger.Printf); err != nil {
 			return err
 		}
 	} else {
@@ -158,7 +161,7 @@ func MainWith(ctx context.Context, build update.Build, stdin io.Reader, h MainHo
 	o.StopWhenRevoked, o.TokenFirst = deploy == DeployService, deploy == DeployService
 	o.RotateSecretKey = true
 	o.Logf, o.ExtConfig, o.Ready, o.PendingRestart = logger.Printf, ext, h.Ready, h.PendingRestart
-	o.HubVersion = h.HubVersion
+	o.HubVersion, o.Handover = h.HubVersion, h.Handover
 	o.HostDataDir = h.HostDataDir
 	if o.HostDataDir == "" {
 		o.HostDataDir = home
@@ -190,52 +193,19 @@ func builtinFiles(home string) runOptions {
 		KBDir:      managerconf.KBDir(home)}
 }
 
-// moveFiles copies the built-in manager's keys from the data directory into its own directory, once
-// (managerconf.MoveFiles), and says what it did; one it could not copy is read where it was (managerconf.OwnFile).
-func moveFiles(home string, logf func(string, ...any)) {
-	copied, err := managerconf.MoveFiles(home)
-	if len(copied) > 0 {
-		logf("files: copied %s from %s into %s (once; the data directory keeps them for an older build)",
-			strings.Join(copied, ", "), home, managerconf.DefaultDir(home))
-	}
-	if err != nil {
-		logf("files: %s: %v (a key not copied is read where it was)", managerconf.DefaultDir(home), err)
-	}
-}
+// moveFiles copies the built-in manager's keys from the data directory into its own directory, once.
+func moveFiles(home string, logf func(string, ...any)) { managerhost.MoveFiles(home, logf) }
 
-// moveConfig takes the manager's sections out of the hub.json in hubDir into its manager.json, once
-// (managerconf.MoveExcept), says what it did, and reads the configuration the extensions, connectors and bots run with
-// (extmgr.LoadConfig), which run hands on as it is. A failed move, or a configuration that does not read, is an error
-// the manager does not start with: it would run without its sections, the user's gate rules (lark_gate,
-// connector_gate) among them, and the node would fall back to its own, which let every read through. Whatever starts
-// it again (the hub's backoff for the built-in manager, the service for one made in the app) has it say why again,
-// until the file is fixed.
+// moveConfig takes the manager's sections out of hub.json into manager.json, once, and loads them.
 func moveConfig(hubDir, file string, drop []string, logf func(string, ...any)) (*extmgr.Config, error) {
-	rep, err := managerconf.MoveExcept(hubDir, file, drop)
-	if err != nil {
-		return nil, fmt.Errorf("configuration: %w (%s)", err, notStarting)
-	}
-	if len(rep.Moved) > 0 {
-		logf("configuration: moved %s from hub.json into %s (once; hub.json keeps its copy for an older build, "+
-			"which nothing here reads; the sections as they were are in %s)", strings.Join(rep.Moved, ", "), file, rep.Backup)
-	}
-	if len(rep.Ignored) > 0 {
-		logf("configuration: %s: hub.json's copy differs from %s's, which is the one read; hub.json's is not used "+
-			"(kept in %s)", strings.Join(rep.Ignored, ", "), file, rep.Backup)
-	}
-	if len(rep.Stale) > 0 {
-		logf("configuration: hub.json's %s changed after they moved to %s, which is the one read: make the change there",
-			strings.Join(rep.Stale, ", "), file)
-	}
-	for _, u := range rep.Untrimmed {
-		logf("configuration: could not cut a copy of hub.json down to the moved sections (it may still hold "+
-			"hub.json's secrets): %s", u)
+	if err := managerhost.MoveConfigReport(hubDir, file, drop, notStarting, logf); err != nil {
+		return nil, err
 	}
 	cfg, err := extmgr.LoadConfig(hubDir, file)
 	if err != nil {
 		return nil, fmt.Errorf("configuration: %w (%s)", err, notStarting)
 	}
-	if _, err := readOwnConfig(file); err != nil { // the hello's sections (owner, Agents, kb, models: ownconfig)
+	if _, err := readOwnConfig(file); err != nil {
 		return nil, fmt.Errorf("configuration: %s: %w (%s)", file, err, notStarting)
 	}
 	return cfg, nil
@@ -281,6 +251,7 @@ type runOptions struct {
 	PendingRestart       func(func(bool))
 	HubVersion           func(func() string)
 	PreferManagerPackage func(func() bool)
+	Handover             func(func(ctx context.Context, execChild func(ctx context.Context, handoverSpec string) error) (tookBack, canContinue bool, err error))
 	BeforeDatabaseClose  func(*db.DB)
 	// HostDataDir is the host's Persona data directory (~/.persona) used to read machine-uid for manager.hello.
 	HostDataDir string
@@ -349,33 +320,28 @@ func run(ctx context.Context, build update.Build, o runOptions) error {
 		database.Close()
 	}()
 	poolLimits.CheckCapacity(ctx, database, logf)
-	leaseSession, err := dbpools.StartWriterLeaseSession(ctx, database, writerLeaseHolderID(o.ID), defaultWriterLeaseTTL, defaultWriterLeaseRetry, defaultWriterLeaseReleaseTimeout, stop, logf)
+	holder := writerLeaseHolderID(o.ID)
+	leaseStart, err := dbpools.StartMainWriterLeaseSession(ctx, database, database, holder, defaultWriterLeaseTTL, defaultWriterLeaseRetry, defaultWriterLeaseReleaseTimeout, stop, logf)
 	if err != nil {
 		return fmt.Errorf("writer lease: %w", err)
 	}
+	leaseSession, handoverGen, inProbation, isTakeBack := leaseStart.Session(), leaseStart.HandoverGen(), leaseStart.InProbation(), leaseStart.TakeBack()
 	defer leaseSession.StopAndRelease()
 	defer func() {
 		_ = spendcap.Default().ShutdownWithTimeout(3 * time.Second)
 		spendcap.Default().Configure(spendcap.WithWindowStore(nil))
 	}()
-	// Its own secret.key (keyrotate.go), before anything of it reads a secret; the old key's watcher, if any, stops
-	// before the database closes.
-	keyDone := make(chan struct{})
-	if o.RotateSecretKey && !o.OnHubDatabase {
-		pending, err := models.RotateSecretKey(ctx, database, home, o.SecretKey, logf)
-		if err != nil {
-			return err
-		}
-		if pending {
-			go func() {
-				defer close(keyDone)
-				models.KeepDroppingOldKey(ctx, database, home, o.SecretKey, logf)
-			}()
-		} else {
-			close(keyDone)
-		}
-	} else {
-		close(keyDone)
+	var stageBReady chan struct{}
+	if inProbation {
+		stageBReady = make(chan struct{})
+	}
+	keyDone, err := managerhost.StartSecretKeyRotation(ctx, o.RotateSecretKey && !o.OnHubDatabase, stageBReady,
+		func(rctx context.Context) (bool, error) {
+			return models.RotateSecretKey(rctx, database, home, o.SecretKey, logf)
+		},
+		func(rctx context.Context) { models.KeepDroppingOldKey(rctx, database, home, o.SecretKey, logf) }, logf)
+	if err != nil {
+		return err
 	}
 	defer func() {
 		stop()
@@ -455,21 +421,40 @@ func run(ctx context.Context, build update.Build, o runOptions) error {
 		// The official DeepSeek launchers' prepaid balances (#11825): the manager holds their sealed keys.
 		LauncherBalances:    func(ctx context.Context) ([]proto.UsageAccount, bool) { return svc.models().LauncherBalances(ctx) },
 		WriterEpoch:         leaseSession.Epoch,
+		IsProbation:         func() bool { l := leaseSession.Handle().Current(); return l != nil && l.Probation },
 		SideEffectGate:      leaseSession.Gate(),
 		OnStaleManagerEpoch: func() { svc.observeStoreWriteErr(db.ErrWriterLeaseLost) },
 		Hub:                 lazyHost{c: func() *bus.Client { return bh.Client() }, devicesChanged: func() { svc.invalidateDevicesList() }}}, report)
-	// The run-time module switch (the modules settings row), read once here, before the extensions: the kernel and every
-	// provider seam (moduleswitch) get the same list, so a module switched off is absent as one built out.
+	if stageBReady != nil {
+		peers.SetStartGate(stageBReady)
+	}
 	assistantStore := repositorystore.New(database)
 	modulesOff := ReadModuleSwitch(ctx, assistantStore, logf)
 	var stopForRestart func()
 	if managerRestartSupervised(o.ID, deploy, os.Getpid()) {
 		stopForRestart = stop
 	}
+	var restoredHandoverGen atomic.Int64
+	var onProbationReady func(context.Context) error
+	var onStageBReady func()
+	var onFirstHello func(context.Context)
+	if inProbation {
+		onProbationReady = func(cctx context.Context) error {
+			return dbpools.ConfirmMainProbation(cctx, database, leaseSession, handoverGen, restoredHandoverGen.Load(),
+				func(sctx context.Context, g int64) error { return ConfirmHandoverSnapshot(sctx, svc, g) },
+				bh.SendManagerHandover, bh.CloseConn, devs.BroadcastHandover, logf)
+		}
+		onStageBReady = func() { close(stageBReady) }
+	} else if isTakeBack {
+		onFirstHello = func(fctx context.Context) {
+			dbpools.NotifyTakeBackAborted(fctx, leaseSession, handoverGen, bh.SendManagerHandover, devs.BroadcastHandover, logf)
+		}
+	}
 	bh = NewBusHub(BusOptions{ID: o.ID, Hub: hub, Token: token, HTTPClient: httpClient, OnHubPins: onHubPins, Version: version, Deploy: deploy,
 		HostDataDir: o.HostDataDir, ConfigFile: o.ConfigFile, Outbox: database,
 		Logf: logf, Devices: devs, StopWhenRevoked: o.StopWhenRevoked, StopWhenRejected: o.TokenFirst,
-		StopForRestart: stopForRestart, OnWake: leaseSession.VerifyWake, SideEffectGate: leaseSession.Gate()})
+		StopForRestart: stopForRestart, OnWake: leaseSession.VerifyWake, SideEffectGate: leaseSession.Gate(),
+		HandoverGen: handoverGen, OnProbationReady: onProbationReady, OnStageBReady: onStageBReady, OnFirstHello: onFirstHello})
 	bh.initDRQuarantine(ctx)
 	svc = New(Options{Hub: bh, Store: func() Store { return assistantStore }, Logf: logf, Devices: devs,
 		ModulesOff: modulesOff,
@@ -541,19 +526,35 @@ func run(ctx context.Context, build update.Build, o runOptions) error {
 	}
 	svc.running.Store(&ctx)
 	svc.setWriterLeaseLostHandler(leaseSession.TriggerLost)
-	svc.writerLease.SetFence(leaseSession.Fence()) // its sends stop when the lease is no longer certainly its own
-	if gen, rerr := RestoreHandoverSnapshot(ctx, svc); rerr != nil {
-		logf("handover snapshot restore skipped: %v", rerr)
-	} else if gen > 0 {
-		logf("handover snapshot restored (generation %d)", gen)
-		if l := database.WriterLease(); l == nil || !l.Probation {
-			if cerr := ConfirmHandoverSnapshot(ctx, svc, gen); cerr != nil {
-				logf("handover snapshot confirm (generation %d): %v", gen, cerr)
+	svc.writerLease.SetFence(leaseSession.Fence())
+	svc.writerLease.SetRenewPaused(leaseSession.RenewPaused())
+	handoverCtrl := newServiceHandoverController(database, database, leaseSession, bh, svc, devs, holder, logf)
+	bh.SetHandoverController(handoverCtrl)
+	if o.Handover != nil {
+		o.Handover(func(hctx context.Context, execChild func(context.Context, string) error) (bool, bool, error) {
+			out, herr := handoverCtrl.Coordinator().RunParentHandover(hctx, func(cctx context.Context, prep *dbpools.PreparedHandover) error {
+				return execChild(cctx, prep.EnvSpec())
+			})
+			return out.RolledBack(), out.RolledBack() || !errors.Is(herr, dbpools.ErrHandoverTakeBackFailed), herr
+		})
+	}
+	restoredGen, err := dbpools.SettleMainHandoverRestore(ctx, database, database, leaseSession, leaseStart,
+		func(rctx context.Context) (int64, error) { return RestoreHandoverSnapshot(rctx, svc) },
+		func(cctx context.Context, g int64) error { return ConfirmHandoverSnapshot(cctx, svc, g) }, logf)
+	if err != nil {
+		return err
+	}
+	restoredHandoverGen.Store(restoredGen)
+	go func() {
+		if stageBReady != nil {
+			select {
+			case <-stageBReady:
+			case <-ctx.Done():
+				return
 			}
 		}
-	}
-	// When the north star's recording began (northstar/north_star.go).
-	go svc.northStar().RecordingStarted(ctx)
+		svc.northStar().RecordingStarted(ctx)
+	}()
 	if o.Ready != nil {
 		o.Ready(func(ctx context.Context) idleness.Report { return managerIdle(ctx, bh, svc, peers) })
 	}
@@ -584,11 +585,15 @@ func run(ctx context.Context, build update.Build, o runOptions) error {
 		}()
 	}
 	err = peers.Run(ctx, stop, func(ctx context.Context) error { return bh.Run(ctx, svc) })
-	snapCtx, snapCancel := context.WithTimeout(db.Control(context.Background()), defaultWriterLeaseReleaseTimeout)
-	if _, serr := CaptureHandoverSnapshot(snapCtx, svc); serr != nil {
-		logf("handover snapshot capture on stop: %v", serr)
+	if !handoverCtrl.Prepared() {
+		if l := database.WriterLease(); l == nil || !l.Probation {
+			snapCtx, snapCancel := context.WithTimeout(db.Control(context.Background()), defaultWriterLeaseReleaseTimeout)
+			if _, serr := CaptureHandoverSnapshot(snapCtx, svc); serr != nil {
+				logf("handover snapshot capture on stop: %v", serr)
+			}
+			snapCancel()
+		}
 	}
-	snapCancel()
 	if developmentDone != nil {
 		if image := <-developmentDone; image != nil {
 			return image
@@ -649,23 +654,8 @@ func readHubConfig() (hubConfig, error) {
 }
 
 func readHubConfigAt(home string) (hubConfig, error) {
-	cfg := hubConfig{Listen: ":18660"}
-	b, err := os.ReadFile(filepath.Join(home, "hub.json"))
-	switch {
-	case err == nil:
-		if err := json.Unmarshal(b, &cfg); err != nil {
-			return cfg, fmt.Errorf("hub.json: %w", err)
-		}
-	case !os.IsNotExist(err):
-		return cfg, err
-	}
-	if v := identity.Getenv("PERSONA_DATABASE_URL"); v != "" {
-		cfg.DatabaseURL = v
-	}
-	if v := identity.Getenv("PERSONA_LISTEN"); v != "" {
-		cfg.Listen = v
-	}
-	return cfg, nil
+	url, listen, err := managerhost.ReadHubConfigAt(home)
+	return hubConfig{DatabaseURL: url, Listen: listen}, err
 }
 
 func externalHub(deploy, listen string) (hub, fingerprint string, err error) {
@@ -682,18 +672,13 @@ type errorTee struct {
 
 func newErrorTee(build update.Build) *errorTee {
 	ref := &atomic.Pointer[extmgr.Manager]{}
-	return &errorTee{ext: ref, Tee: &errreport.Tee{W: os.Stderr, Build: managerErrorBuild(build),
+	b := errreport.Build{Source: wire.ErrorSourceManager, Release: build.Version, Commit: build.Commit}
+	if build.Number > 0 {
+		b.Build = strconv.FormatInt(build.Number, 10)
+	}
+	return &errorTee{ext: ref, Tee: &errreport.Tee{W: os.Stderr, Build: b,
 		On:   func() bool { return ref.Load().ErrorReportsAsked() },
 		Sink: func(r wire.ErrorReport) { ref.Load().ReportOwn(r) }}}
-}
-
-// managerErrorBuild is what the manager says of itself in its error reports.
-func managerErrorBuild(b update.Build) errreport.Build {
-	out := errreport.Build{Source: wire.ErrorSourceManager, Release: b.Version, Commit: b.Commit}
-	if b.Number > 0 {
-		out.Build = strconv.FormatInt(b.Number, 10)
-	}
-	return out
 }
 
 // usageOwners snapshots the same books the direction tree uses, once per

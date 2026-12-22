@@ -1,3 +1,5 @@
+//go:build !hub_shard || hub_update
+
 package hub
 
 import (
@@ -188,7 +190,7 @@ func TestUpdateDoesNotWaitForUnwaitedCards(t *testing.T) {
 	} {
 		setSessions(m, c.sess)
 		h.takeFleetInteractions(c.cards)
-		if allowed := h.verifyIdleRoster(true); allowed == c.busy {
+		if allowed := h.verifyIdleRoster(true) == nil; allowed == c.busy {
 			t.Errorf("%s: final release allowed=%t", c.name, allowed)
 		}
 		if busy := h.updateBusy(); (len(busy) == 1) != c.busy || len(busy) > 1 {

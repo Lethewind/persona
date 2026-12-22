@@ -16,20 +16,20 @@
     }
   }
 
+  function isEditableElement(node) {
+    if (!node || node.nodeType !== 1) return false;
+    const tag = (node.tagName || "").toUpperCase();
+    return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || Boolean(node.isContentEditable);
+  }
+
   /** True when focus is in a field where keys must keep their native meaning. */
   function isEditableTarget(t) {
-    if (!t || t.nodeType !== 1) return false;
-    const tag = (t.tagName || "").toUpperCase();
-    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
-    if (t.isContentEditable) return true;
-    // Shadow-DOM retargeting can hide the real field behind its host.
+    if (!t) return false;
+    if (isEditableElement(t)) return true;
+    // Shadow-DOM retargeting can hide the real field behind its host; composedPath() lives on Event, not Element.
     try {
-      const path = t.composedPath ? t.composedPath() : [];
-      return path.some((n) => {
-        if (!n || n.nodeType !== 1) return false;
-        const pt = (n.tagName || "").toUpperCase();
-        return pt === "INPUT" || pt === "TEXTAREA" || pt === "SELECT" || n.isContentEditable;
-      });
+      const path = typeof t.composedPath === "function" ? t.composedPath() : [];
+      return path.some(isEditableElement);
     } catch {
       return false;
     }

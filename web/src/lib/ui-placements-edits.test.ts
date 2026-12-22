@@ -1,17 +1,24 @@
 import { describe, expect, it } from "vitest";
 import {
   buildGroupedAdoptEdit,
+  buildGroupedAdoptOperations,
+  buildOverallAdoptOperations,
   buildUndoGroupedAdoptionEdit,
   canReplayPlacementEdits,
   COMPACT_FOCUS_PRESET_ID,
   copyUIPlacementRegion,
+  MAX_UI_PLACEMENT_CONFIRMED_LEAVES,
+  MAX_UI_PLACEMENT_OPERATIONS,
+  planOverallLayoutAdoption,
   planPresetApply,
   planRegionGroupedAdopt,
   scopePlacementEdit,
 } from "./ui-placements-edits";
 import { projectUIPlacements } from "./ui-placements-projection";
 import {
-  uIPlacementID, uIPlacementManagerID, uIPlacementPresetID, uIPlacementRegionID, uIPlacementRevision, uIPlacementScope, uIPlacementVariantID,
+  uIPlacementEntryVariantID,
+  uIPlacementID, uIPlacementManagerID, uIPlacementPresetID, uIPlacementRegionID, uIPlacementRevision, uIPlacementScope,
+  uIPlacementSlotID, uIPlacementVariantID,
   type UIPlacementBucket, type UIPlacementEntry, type UIPlacementID, type UIPlacementLayout, type UIPlacementPreset,
 } from "./ui-placements-wire";
 
@@ -596,5 +603,305 @@ describe("planPresetApply — Compact Focus curated layout preset (#36368)", () 
       confirmed: [{ target: { scope: webCompact, region_id: headerRegion, id: newChatId }, leaf: "binding" }],
     });
     expect(adoptPlan.operations.some((op) => op.op === "set_visibility" && op.target.id === newChatId && op.target.scope === webCompact)).toBe(true);
+  });
+});
+
+describe("overall multi-region adoption planner & atomic override-clear operations (#38412)", () => {
+  const globalScope = uIPlacementScope("global");
+  const webRegular = uIPlacementScope("web:regular");
+  const headerRegion = uIPlacementRegionID("core/conversation.header");
+  const composerRegion = uIPlacementRegionID("core/composer.actions");
+  const sidebarRegion = uIPlacementRegionID("core/navigation.sidebar-conversations");
+  const footerRegion = uIPlacementRegionID("core/message.footer");
+
+  const tasks = uIPlacementID("core/conversation.tasks");
+  const files = uIPlacementID("core/conversation.files");
+  const share = uIPlacementID("core/conversation.share");
+  const ctxMeter = uIPlacementID("core/composer.context-meter");
+  const copyId = uIPlacementID("core/message.copy");
+
+  function multiRegionSnapshot() {
+    const owner = { kind: "hub_public" as const, hub_scope: "example-hub", manager_id: uIPlacementManagerID("shared-owner") };
+    const layout: UIPlacementLayout = {
+      owner,
+      revision: uIPlacementRevision("rev-overall-1"),
+      baseline: [
+        {
+          region_id: headerRegion,
+          scope: globalScope,
+          limit: 3,
+          variant: uIPlacementVariantID("default"),
+          entries: [
+            { id: tasks, visibility: "pinned", binding: { hosts: ["web"] } },
+            { id: files, visibility: "more", binding: { hosts: ["web"] } },
+          ],
+        },
+        {
+          region_id: composerRegion,
+          scope: webRegular,
+          entries: [
+            {
+              id: ctxMeter,
+              visibility: "pinned",
+              slot: uIPlacementSlotID("in-composer"),
+              variant: uIPlacementEntryVariantID("bar"),
+              binding: { hosts: ["web"] },
+            },
+          ],
+        },
+        {
+          region_id: sidebarRegion,
+          scope: webRegular,
+          indent: { heading_units: 3, row_units: 6, anchor: "disclosure" },
+          entries: [],
+        },
+        {
+          region_id: footerRegion,
+          scope: globalScope,
+          entries: [{ id: copyId, visibility: "pinned", binding: { hosts: ["web"] } }],
+        },
+      ],
+      overrides: [
+        {
+          region_id: headerRegion,
+          scope: webRegular,
+          limit: 6,
+          variant: uIPlacementVariantID("status"),
+          order: [files, tasks],
+          entries: [{ id: tasks, visibility: "hidden" }],
+        },
+        {
+          region_id: composerRegion,
+          scope: webRegular,
+          entries: [
+            {
+              id: ctxMeter,
+              slot: uIPlacementSlotID("bottom-bar"),
+              variant: uIPlacementEntryVariantID("ring"),
+            },
+          ],
+        },
+        {
+          region_id: sidebarRegion,
+          scope: webRegular,
+          indent: { heading_units: 1, row_units: 2, anchor: "dot" },
+        },
+      ],
+    };
+
+    const recommendation = {
+      digest: "digest-overall-v2",
+      baseline: [
+        {
+          region_id: headerRegion,
+          scope: globalScope,
+          limit: 4,
+          variant: uIPlacementVariantID("compact"),
+          entries: [
+            { id: tasks, visibility: "pinned" as const, binding: { hosts: ["web"] } },
+            { id: files, visibility: "pinned" as const, binding: { hosts: ["web"] } },
+            { id: share, visibility: "more" as const, binding: { hosts: ["web"] } },
+          ],
+        },
+        {
+          region_id: composerRegion,
+          scope: webRegular,
+          entries: [
+            {
+              id: ctxMeter,
+              visibility: "pinned" as const,
+              slot: uIPlacementSlotID("in-composer"),
+              variant: uIPlacementEntryVariantID("percent"),
+              binding: { hosts: ["web"] },
+            },
+          ],
+        },
+        {
+          region_id: sidebarRegion,
+          scope: webRegular,
+          indent: { heading_units: 2, row_units: 4, anchor: "disclosure" as const },
+          entries: [],
+        },
+        // Footer already matches recommendation -> must be omitted from overall plan.
+        {
+          region_id: footerRegion,
+          scope: globalScope,
+          entries: [{ id: copyId, visibility: "pinned" as const, binding: { hosts: ["web"] } }],
+        },
+      ],
+      entry_choices: [
+        {
+          scope: webRegular,
+          region_id: composerRegion,
+          id: ctxMeter,
+          slots: [uIPlacementSlotID("in-composer"), uIPlacementSlotID("bottom-bar")],
+          variants: [
+            uIPlacementEntryVariantID("bar"),
+            uIPlacementEntryVariantID("ring"),
+            uIPlacementEntryVariantID("percent"),
+          ],
+        },
+      ],
+      indent_choices: [
+        {
+          scope: webRegular,
+          region_id: sidebarRegion,
+          min_heading_units: 0,
+          max_heading_units: 4,
+          default_heading_units: 3,
+          min_row_units: 0,
+          max_row_units: 8,
+          default_row_units: 6,
+          anchors: ["disclosure" as const, "dot" as const],
+          default_anchor: "disclosure" as const,
+        },
+      ],
+    };
+
+    const effective = projectUIPlacements(layout, recommendation, webRegular);
+    return { layout, recommendation, effective };
+  }
+
+  it("aggregates multi-region diffs, omits unchanged regions, and appends clear_override only for opted-in overrides across all 7 clearable leaves", () => {
+    const snap = multiRegionSnapshot();
+    const plan = planOverallLayoutAdoption(snap, webRegular);
+
+    expect(plan.revision).toBe("rev-overall-1");
+    expect(plan.recommendationDigest).toBe("digest-overall-v2");
+    expect(plan.regions.map((g) => g.regionId)).toEqual([headerRegion, composerRegion, sidebarRegion]);
+    expect(plan.regions.some((g) => g.regionId === footerRegion)).toBe(false);
+    expect(plan.totalChanges).toBe(plan.safeCount + plan.overrideCount);
+    expect(plan.safeCount).toBe(2); // header files visibility + share binding
+    expect(plan.overrideCount).toBe(7); // header: tasks visibility, order, limit, variant; composer: slot, entry_variant; sidebar: indent
+
+    // 1. Default safe-only selection emits 1 adopt_recommendation and 0 clear_override ops.
+    const safeKeys = new Set(
+      plan.regions.flatMap((g) => g.changes.filter((c) => c.defaultSelected).map((c) => c.key)),
+    );
+    const safeBatch = buildOverallAdoptOperations(plan, safeKeys);
+    expect(safeBatch.exceedsLimit).toBe(false);
+    expect(safeBatch.clearOverrideCount).toBe(0);
+    expect(safeBatch.operations).toHaveLength(1);
+    expect(safeBatch.operations[0]?.op).toBe("adopt_recommendation");
+
+    // 2. Selecting ALL changes (safe + all 7 overridden leaves) emits 1 adopt_recommendation + 7 clear_override ops (never binding).
+    const allKeys = new Set(plan.regions.flatMap((g) => g.changes.map((c) => c.key)));
+    const allBatch = buildOverallAdoptOperations(plan, allKeys);
+    expect(allBatch.exceedsLimit).toBe(false);
+    expect(allBatch.confirmedCount).toBe(9);
+    expect(allBatch.clearOverrideCount).toBe(7);
+    expect(allBatch.operations).toHaveLength(8);
+    expect(allBatch.operations[0]?.op).toBe("adopt_recommendation");
+
+    const clearOps = allBatch.operations.slice(1);
+    expect(clearOps.every((op) => op.op === "clear_override")).toBe(true);
+    expect(clearOps.some((op) => op.op === "clear_override" && op.leaf === "binding")).toBe(false);
+    expect(clearOps).toEqual([
+      { op: "clear_override", target: { region_id: headerRegion, id: tasks }, leaf: "visibility" },
+      { op: "clear_override", target: { region_id: headerRegion, id: expect.any(String) }, leaf: "order" },
+      { op: "clear_override", target: { region_id: headerRegion }, leaf: "limit" },
+      { op: "clear_override", target: { region_id: headerRegion }, leaf: "variant" },
+      { op: "clear_override", target: { region_id: composerRegion, id: ctxMeter }, leaf: "slot" },
+      { op: "clear_override", target: { region_id: composerRegion, id: ctxMeter }, leaf: "entry_variant" },
+      { op: "clear_override", target: { region_id: sidebarRegion }, leaf: "indent" },
+    ]);
+
+    // Single-region buildGroupedAdoptOperations benefits from the exact same override-clear fix.
+    const headerPlan = plan.regions[0]!.plan;
+    const headerAllKeys = new Set(headerPlan.changes.map((c) => c.key));
+    const headerBatch = buildGroupedAdoptOperations(headerPlan, headerAllKeys);
+    expect(headerBatch.operations[0]?.op).toBe("adopt_recommendation");
+    expect(headerBatch.clearOverrideCount).toBe(4);
+    expect(headerBatch.operations).toHaveLength(5);
+
+    // Scoped atomic batch is never auto-replayed on 409 conflict.
+    const scopedOps = allBatch.operations.map((op) => scopePlacementEdit(op, webRegular));
+    expect(canReplayPlacementEdits(snap, snap, scopedOps)).toBe(false);
+  });
+
+  it("returns an empty overall plan when zero diffs exist or snapshot/scope is unavailable", () => {
+    expect(planOverallLayoutAdoption(undefined, webRegular)).toMatchObject({
+      regions: [],
+      totalChanges: 0,
+      safeCount: 0,
+      overrideCount: 0,
+    });
+    const matched = state();
+    matched.layout.overrides = [];
+    expect(planOverallLayoutAdoption(matched, webRegular)).toMatchObject({
+      regions: [],
+      totalChanges: 0,
+    });
+    expect(planOverallLayoutAdoption(matched, uIPlacementScope("unknown:scope"))).toMatchObject({
+      regions: [],
+      totalChanges: 0,
+    });
+  });
+
+  it("surfaces server maxOperations (64) and maxConfirmedLeaves (256) boundaries without silent drops", () => {
+    const owner = { kind: "hub_public" as const, hub_scope: "example-hub", manager_id: uIPlacementManagerID("shared-owner") };
+    // 64 overridden entries -> 1 adopt_recommendation + 64 clear_override = 65 ops > MAX_UI_PLACEMENT_OPERATIONS (64).
+    const overrideIds = Array.from({ length: MAX_UI_PLACEMENT_OPERATIONS }, (_, i) => uIPlacementID(`core/bulk.item-${i}`));
+    const snap64 = {
+      layout: {
+        owner,
+        revision: uIPlacementRevision("rev-64"),
+        baseline: [{
+          region_id: headerRegion,
+          scope: globalScope,
+          entries: overrideIds.map((id) => ({ id, visibility: "pinned" as const, binding: { hosts: ["web"] } })),
+        }],
+        overrides: [{
+          region_id: headerRegion,
+          scope: webRegular,
+          entries: overrideIds.map((id) => ({ id, visibility: "hidden" as const })),
+        }],
+      },
+      recommendation: {
+        digest: "digest-64",
+        baseline: [{
+          region_id: headerRegion,
+          scope: globalScope,
+          entries: overrideIds.map((id) => ({ id, visibility: "pinned" as const, binding: { hosts: ["web"] } })),
+        }],
+      },
+    };
+    const plan64 = planOverallLayoutAdoption(snap64, webRegular);
+    const all64Keys = new Set(plan64.regions[0]!.changes.map((c) => c.key));
+    const batch64 = buildOverallAdoptOperations(plan64, all64Keys);
+    expect(batch64.operations).toHaveLength(MAX_UI_PLACEMENT_OPERATIONS + 1);
+    expect(batch64.exceedsLimit).toBe(true);
+    expect(batch64.limitReason).toBe("max_operations");
+
+    // 63 overridden entries -> 1 + 63 = 64 ops -> exactly within limit.
+    const keys63 = new Set([...all64Keys].slice(0, MAX_UI_PLACEMENT_OPERATIONS - 1));
+    const batch63 = buildOverallAdoptOperations(plan64, keys63);
+    expect(batch63.operations).toHaveLength(MAX_UI_PLACEMENT_OPERATIONS);
+    expect(batch63.exceedsLimit).toBe(false);
+
+    // 257 safe unadopted entries -> 1 op with 257 confirmed leaves > MAX_UI_PLACEMENT_CONFIRMED_LEAVES (256).
+    const safeIds = Array.from({ length: MAX_UI_PLACEMENT_CONFIRMED_LEAVES + 1 }, (_, i) => uIPlacementID(`core/bulk.safe-${i}`));
+    const snap257 = {
+      layout: {
+        owner,
+        revision: uIPlacementRevision("rev-257"),
+        baseline: [{ region_id: headerRegion, scope: globalScope, entries: [] }],
+        overrides: [],
+      },
+      recommendation: {
+        digest: "digest-257",
+        baseline: [{
+          region_id: headerRegion,
+          scope: globalScope,
+          entries: safeIds.map((id) => ({ id, visibility: "more" as const, binding: { hosts: ["web"] } })),
+        }],
+      },
+    };
+    const plan257 = planOverallLayoutAdoption(snap257, webRegular);
+    const all257Keys = new Set(plan257.regions[0]!.changes.map((c) => c.key));
+    const batch257 = buildOverallAdoptOperations(plan257, all257Keys);
+    expect(batch257.confirmedCount).toBe(MAX_UI_PLACEMENT_CONFIRMED_LEAVES + 1);
+    expect(batch257.exceedsLimit).toBe(true);
+    expect(batch257.limitReason).toBe("max_confirmed_leaves");
   });
 });

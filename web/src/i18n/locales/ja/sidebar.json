@@ -273,5 +273,11 @@
   "locate_hidden_by_filter": "現在の会話はサイドバーのフィルターで非表示になっています",
   "conversation_menu": "Personaのチャットのオプション",
   "open_backing_todo": "ToDo を開く: {title}",
-  "derived_open": "派生チャットとタスクを開く（{count}）"
+  "derived_open": "派生チャットとタスクを開く（{count}）",
+  "drop_to_agents": "ドロップして Agents に移動",
+  "drop_to_persona_chats": "ドロップして Persona チャットに戻す",
+  "moved_to_agents": "Agents に移動しました",
+  "moved_to_persona_chats": "Persona チャットに戻しました",
+  "move_to_agents_failed": "Agents に移動できませんでした：{error}",
+  "move_to_persona_chats_failed": "Persona チャットに戻せませんでした：{error}"
 }

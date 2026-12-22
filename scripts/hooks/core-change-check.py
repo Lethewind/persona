@@ -32,13 +32,14 @@ PLACEHOLDER = re.compile(r"(|n/?a|none|nothing|no|tbd|todo|to do|-+|\.+|…|x|\?
 # Extension-first triage (#34326). The check stays advisory (#17195): these questions guide the human reviewer and the PR author,
 # they are not parsed into a hard gate. They mirror the PR template and docs/extensions/extensions.md "Extension admission".
 TRIAGE_LADDER = (
-    "triage ladder, first fit wins: (1) external extension in nwverse/persona-extensions, the default for every new vertical feature; "
-    "(2) thinnest generic or explicitly experimental Core seam with the business still in the marketplace extension; "
+    "triage ladder, first fit wins: (1) standalone extension under top-level extensions/<id>/ "
+    "(published to github:nwverse/persona-extensions), the default for every new vertical feature; "
+    "(2) thinnest generic or explicitly experimental Core seam with the business still in extensions/<id>/; "
     "(3) bundled server/extensions/<id>, only for a hard offline-first / startup-before-install / existing-install migration constraint "
     "with Core approval and a builtin_standard entry; (4) Persona Core change."
 )
 CORE_REASON_QUESTIONS = (
-    "Q1 Why can this not be an external extension in nwverse/persona-extensions using the existing extension points and scopes?",
+    "Q1 Why can this not be a standalone extension under top-level extensions/<id>/ using the existing extension points and scopes?",
     "Q2 Why can it not be split into a minimal generic Core seam (an experimental single-domain seam is allowed) plus the business logic in an extension?",
     "Q3 Confirm the change does not hardcode one channel, one vendor or one vertical workflow into Core; name the domain-neutral capability.",
 )

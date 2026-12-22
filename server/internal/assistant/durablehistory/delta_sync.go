@@ -162,7 +162,7 @@ func (c *Component) runHistoryDelta(ctx context.Context, st PageStore, machine, 
 	kept, capThrough, fullyCommitted := committedPersistPrefix(items, commit, through)
 	commitPending := commit != nil && !fullyCommitted
 	fromSeq, toSeq := tail, capThrough
-	if commit != nil && (len(kept) == 0 || capThrough <= tail) {
+	if commit != nil && !fullyCommitted && (len(kept) == 0 || capThrough <= tail) {
 		// Nothing newly committed in this catch-up: do not write, and leave the conversation pending.
 		return deltaResult{kind: deltaPersisted, end: tail, commitPending: true}
 	}

@@ -91,6 +91,9 @@ export class HealthWorkspace {
   private rootScope: string = '';
   private rootManager: string = '';
   private revision: number = 0;
+  private readRevision: number = 0;
+  private memorySelectionSeq: number = 0;
+  private memoryDraftRevision: number = 0;
   private draftWrite: Promise<void> = Promise.resolve();
   private memoryWrite: Promise<void> = Promise.resolve();
   private draftFailure: boolean = false;
@@ -98,7 +101,8 @@ export class HealthWorkspace {
   private memoryDraftFailureTarget: string = '';
 
   async open(client: ClientModel): Promise<void> {
-    const revision = ++this.revision;
+    const revision = ++this.revision, readRev = ++this.readRevision;
+    this.memorySelectionSeq++; this.memoryDraftRevision++;
     this.intake.close();
     this.client = client; this.healthClient = undefined; this.owner = '';
     this.rootGeneration = client.connectionGeneration(); this.rootScope = client.scope(); this.rootManager = client.profile.manager;
@@ -110,19 +114,19 @@ export class HealthWorkspace {
     this.loading = true; this.busy = false;
     try {
       const owner = await this.resolveDefault(client, revision);
-      if (!this.current(owner, revision)) return;
+      if (!this.current(owner, revision) || this.readRevision !== readRev) return;
       this.healthClient = owner.client; this.owner = owner.manager;
       const saved = Wire.parse(await owner.client.loadView('health-workspace'));
-      if (!this.current(owner, revision)) return;
+      if (!this.current(owner, revision) || this.readRevision !== readRev) return;
       this.draft = Wire.text(saved, 'draft');
       this.conversationWriteState = ['pending', 'unknown'].includes(Wire.text(saved, 'write_state')) ? Wire.text(saved, 'write_state') : '';
-      await this.load(owner, revision);
+      await this.load(owner, revision, readRev);
     } catch (failure) {
-      if (this.revision === revision) this.error = this.errorCode(failure as Error);
-    } finally { if (this.revision === revision) this.loading = false; }
+      if (this.revision === revision && this.readRevision === readRev) this.error = this.errorCode(failure as Error);
+    } finally { if (this.revision === revision && this.readRevision === readRev) this.loading = false; }
   }
 
-  hide(): void { this.revision++; this.intake.close(); this.client = undefined; this.healthClient = undefined; this.conversations = []; this.memories = []; this.reports = []; }
+  hide(): void { this.revision++; this.readRevision++; this.memorySelectionSeq++; this.memoryDraftRevision++; this.intake.close(); this.client = undefined; this.healthClient = undefined; this.conversations = []; this.memories = []; this.reports = []; this.selectedMemory = undefined; this.memoryDraft = ''; this.loading = false; }
 
   async refresh(): Promise<void> {
     const client = this.client;
@@ -132,30 +136,31 @@ export class HealthWorkspace {
       return;
     }
     this.rootGeneration = client.connectionGeneration();
-    const revision = this.revision; this.loading = true;
+    const revision = this.revision, readRev = ++this.readRevision; this.loading = true;
     try {
       let owner = await this.resolveDefault(client, revision);
-      if (!this.rootCurrent(client, revision, owner)) return;
+      if (!this.rootCurrent(client, revision, owner) || this.readRevision !== readRev) return;
       if (this.owner !== owner.manager || this.healthClient !== owner.client) {
         this.owner = owner.manager; this.healthClient = owner.client;
         this.selectedMemory = undefined; this.memoryDraft = '';
+        this.memorySelectionSeq++; this.memoryDraftRevision++;
         this.conversations = []; this.memories = []; this.reports = []; this.machine = '';
         this.writeState = ''; this.memoryWriteState = ''; this.reportUploadState = ''; this.reportUploadAllowed = false;
         const saved = Wire.parse(await owner.client.loadView('health-workspace'));
-        if (!this.rootCurrent(client, revision, owner)) return;
+        if (!this.rootCurrent(client, revision, owner) || this.readRevision !== readRev) return;
         this.draft = Wire.text(saved, 'draft');
         this.conversationWriteState = ['pending', 'unknown'].includes(Wire.text(saved, 'write_state')) ? Wire.text(saved, 'write_state') : '';
         owner.target = this.healthTarget(owner.manager);
       }
-      if (!this.current(owner, revision, owner.target)) return;
-      await this.load(owner, revision);
+      if (!this.current(owner, revision, owner.target) || this.readRevision !== readRev) return;
+      await this.load(owner, revision, readRev);
     } catch (failure) {
-      if (this.revision === revision) {
+      if (this.revision === revision && this.readRevision === readRev) {
         this.error = this.errorCode(failure as Error);
         if (['health_default_manager_unavailable', 'request_updated'].includes(this.error)) this.clearOwnerState();
       }
     }
-    finally { if (this.revision === revision) this.loading = false; }
+    finally { if (this.revision === revision && this.readRevision === readRev) this.loading = false; }
   }
 
   setDraft(value: string): void {
@@ -303,9 +308,10 @@ export class HealthWorkspace {
   }
 
   openMemory(file: HealthMemoryFile): void {
+    const selectionSeq = ++this.memorySelectionSeq, draftRev = ++this.memoryDraftRevision;
     this.selectedMemory = file; this.memoryDraft = file.content; this.memoryError = ''; this.memoryWriteState = '';
     this.memoryDraftFailure = false; this.memoryDraftFailureTarget = file.name;
-    if (file.name !== MEMORY_INDEX) this.loadMemoryDraft(file).catch(() => undefined);
+    if (file.name !== MEMORY_INDEX) this.loadMemoryDraft(file, selectionSeq, draftRev).catch(() => undefined);
   }
 
   memoryEntries(): HealthMemoryFile[] { return this.memories.filter((file: HealthMemoryFile) => file.name !== MEMORY_INDEX); }
@@ -322,6 +328,7 @@ export class HealthWorkspace {
 
   setMemoryDraft(value: string): void {
     const file = this.selectedMemory, client = this.healthClient, revision = this.revision;
+    this.memoryDraftRevision++;
     this.memoryDraft = value;
     if (!file || !client || file.name === MEMORY_INDEX) return;
     this.memoryDraftFailure = false; this.memoryDraftFailureTarget = file.name;
@@ -391,6 +398,7 @@ export class HealthWorkspace {
       if (!this.current(owner, revision, target) || this.selectedMemory?.name !== target) return false;
       this.memoryWriteState = 'deleted'; this.memories = this.memories.filter((item: HealthMemoryFile) => item.name !== target);
       this.selectedMemory = undefined; this.memoryDraft = '';
+      this.memorySelectionSeq++; this.memoryDraftRevision++;
       this.clearMemoryDraft(owner, file);
       return true;
     } catch (failure) {
@@ -576,48 +584,52 @@ export class HealthWorkspace {
 
   private clearOwnerState(): void {
     this.intake.close();
+    this.memorySelectionSeq++; this.memoryDraftRevision++;
     this.healthClient = undefined; this.owner = ''; this.machine = '';
     this.conversations = []; this.memories = []; this.reports = []; this.selectedMemory = undefined; this.memoryDraft = '';
     this.writeState = ''; this.conversationWriteState = ''; this.memoryWriteState = ''; this.reportUploadState = ''; this.reportUploadAllowed = false;
   }
 
-  private async load(owner: HealthOwner, revision: number): Promise<void> {
+  private async load(owner: HealthOwner, revision: number, readRev: number = ++this.readRevision): Promise<void> {
     this.intake.bind(owner.client,owner.root.features.includes('health_intake'),() => this.current(owner,revision),
       async ():Promise<boolean> => {
         const checked=await this.ownerSnapshot(owner.root,owner.client,this.healthTarget(owner.manager),revision);
         return this.current(checked,revision) && checked.manager===owner.manager;
       });
-    await Promise.all([this.loadResources(owner,revision),this.intake.refresh()]);
+    await Promise.all([this.loadResources(owner,revision,readRev),this.intake.refresh()]);
   }
-  private async loadResources(owner: HealthOwner, revision: number): Promise<void> {
+  private async loadResources(owner: HealthOwner, revision: number, readRev: number): Promise<void> {
     // The health list itself supplies the manager's configured assistant machine and health cwd.
     const read = ++this.historyReadGeneration;
     const assistant = await owner.repository.call('/api/v1/assistant?space=' + HEALTH_SPACE);
-    if (!this.current(owner, revision, owner.target)) return;
+    if (!this.current(owner, revision, owner.target) || this.readRevision !== readRev) return;
     owner.machine = Wire.text(assistant, 'machine_id'); this.machine = owner.machine;
     if (!owner.machine) throw new Error('health_default_manager_unavailable');
     try {
       const machineList = await owner.repository.call('/api/v1/machines');
-      if (!this.current(owner, revision, owner.target)) return;
+      if (!this.current(owner, revision, owner.target) || this.readRevision !== readRev) return;
       const expectedMachine = owner.machine;
       const machine = Wire.rows(machineList, 'machines').find((item: Record<string, Object>) => Wire.text(item, 'id') === expectedMachine);
       this.reportUploadAllowed = !!machine && this.machineUsable(machine, owner.manager);
-    } catch (_) { this.reportUploadAllowed = false; }
+    } catch (_) {
+      if (!this.current(owner, revision, owner.target) || this.readRevision !== readRev) return;
+      this.reportUploadAllowed = false;
+    }
     if (read === this.historyReadGeneration) this.conversations = this.historyRows(assistant, owner);
     this.error = this.reportUploadAllowed ? '' : 'health_default_manager_unavailable';
 
     let memoryFailure: Error | undefined;
     try {
       const memory = await owner.repository.call('/api/v1/assistant/memory?space=' + HEALTH_SPACE);
-      if (!this.current(owner, revision, owner.target)) return;
+      if (!this.current(owner, revision, owner.target) || this.readRevision !== readRev) return;
       this.memories = Wire.rows(memory, 'files').map((data: Record<string, Object>) => new HealthMemoryFile(
         Wire.text(data, 'name'), Wire.text(data, 'content'), Wire.text(data, 'updated_at'))).filter((file: HealthMemoryFile) => !!file.name);
       this.memoryError = '';
-    } catch (failure) { memoryFailure = failure as Error; if (this.current(owner, revision)) this.memoryError = this.errorCode(failure as Error); }
+    } catch (failure) { memoryFailure = failure as Error; if (this.current(owner, revision) && this.readRevision === readRev) this.memoryError = this.errorCode(failure as Error); }
 
     try {
       const reports = await owner.repository.call('/api/v1/machines/' + segment(owner.machine) + '/health/reports');
-      if (!this.current(owner, revision, owner.target)) return;
+      if (!this.current(owner, revision, owner.target) || this.readRevision !== readRev) return;
       this.reports = Wire.rows(reports, 'reports').map((data: Record<string, Object>) => {
         const report = new HealthReport(); report.name = Wire.text(data, 'name'); report.title = Wire.text(data, 'title', report.name);
         report.path = Wire.text(data, 'path'); report.recordPath = Wire.text(data, 'record_path');
@@ -627,18 +639,24 @@ export class HealthWorkspace {
         return report;
       }).filter((report: HealthReport) => !!report.name);
       if (!memoryFailure && this.reportUploadAllowed) this.error = '';
-    } catch (failure) { if (this.current(owner, revision)) this.error = this.errorCode(failure as Error); }
+    } catch (failure) { if (this.current(owner, revision) && this.readRevision === readRev) this.error = this.errorCode(failure as Error); }
   }
 
-  private async loadMemoryDraft(file: HealthMemoryFile): Promise<void> {
+  private async loadMemoryDraft(file: HealthMemoryFile, selectionSeq: number, draftRev: number): Promise<void> {
     const client = this.healthClient, revision = this.revision;
     if (!client) return;
     const generation = client.connectionGeneration(), scope = client.scope(), manager = client.profile.manager;
     try {
       const raw = await client.loadView(this.memoryDraftKey(file.name));
-      if (!this.storageCurrent(client, generation, scope, manager, revision) || this.selectedMemory?.name !== file.name || !raw) return;
+      if (!this.storageCurrent(client, generation, scope, manager, revision) ||
+        this.memorySelectionSeq !== selectionSeq || this.memoryDraftRevision !== draftRev ||
+        this.selectedMemory?.name !== file.name || !raw) return;
       this.memoryDraft = Wire.text(Wire.parse(raw), 'content', file.content);
-    } catch (_) { if (this.revision === revision) this.memoryError = 'health_storage_unavailable'; }
+    } catch (_) {
+      if (this.revision === revision && this.memorySelectionSeq === selectionSeq && this.selectedMemory?.name === file.name) {
+        this.memoryError = 'health_storage_unavailable';
+      }
+    }
   }
 
   private memoryDraftKey(name: string): string { return 'health-memory-draft:' + JSON.stringify([this.owner, name]); }

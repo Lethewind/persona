@@ -16,6 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connectorwire"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/outboundhookwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -693,6 +694,260 @@ func TestAutonomousMessageSendSenderGuardE2E(t *testing.T) {
 			t.Fatalf("privacy model calls = %d, want 1 (must not screen identical WireText twice)", got)
 		}
 	})
+}
+
+func TestBotInviteAutonomyAndDelegationRedlineE2E(t *testing.T) {
+	ctx := context.Background()
+
+	botDisabledPlusInvite := func(withUser bool) []assistantwire.InboxOutboundOption {
+		opts := []assistantwire.InboxOutboundOption{
+			{
+				Key:               "larkcli:bot",
+				Connector:         "larkcli",
+				OptionKey:         "bot",
+				Label:             "Bot (lark-cli)",
+				Identity:          connectorwire.OutboundIdentityBot,
+				ChatScope:         connectorwire.OutboundChatScopeGroup,
+				ResolvedName:      "Project Group",
+				Disabled:          true,
+				UnavailableReason: "The bot is not in this chat and cannot send as the bot.",
+			},
+			{
+				Key:          "larkcli:bot_invite",
+				Connector:    "larkcli",
+				OptionKey:    "bot_invite",
+				Label:        "Invite bot & send as bot",
+				Identity:     connectorwire.OutboundIdentityBot,
+				ChatScope:    connectorwire.OutboundChatScopeGroup,
+				ResolvedName: "Project Group",
+			},
+		}
+		if withUser {
+			opts = append(opts, assistantwire.InboxOutboundOption{
+				Key:          "larkcli:user",
+				Connector:    "larkcli",
+				OptionKey:    "user",
+				Label:        "Me (lark-cli)",
+				Identity:     connectorwire.OutboundIdentityUser,
+				ChatScope:    connectorwire.OutboundChatScopeGroup,
+				ResolvedName: "Project Group",
+			})
+		}
+		return opts
+	}
+
+	t.Run("agent_communication_standing_delegation_never_silently_invites_bot", func(t *testing.T) {
+		svc, hub, st := seedTrustedService(t, settings.OrchestrationAutonomous)
+		if err := st.PutSetting(ctx, "assistant.agent_communication", true); err != nil {
+			t.Fatal(err)
+		}
+		now := time.Now().UTC()
+		if err := st.PutSetting(ctx, "assistant.standing_authorizations", map[string]any{
+			"revision": 1,
+			"authorizations": []map[string]any{{
+				"id":         "sa_bot_delegate_1",
+				"granted_at": now.Add(-time.Minute).Format(time.RFC3339),
+				"actions":    []string{"send"},
+				"reversible": true,
+				"messages": map[string]any{
+					"channel":  "larkcli",
+					"target":   "agent_communication",
+					"scenario": "assistant_message",
+					"identity": "bot",
+					"delegation": map[string]any{
+						"machine_id":   "server",
+						"session_id":   "worker-sess",
+						"recipients":   []string{"oc_delegate_grp"},
+						"topic":        "Release status",
+						"expires_at":   now.Add(time.Hour).Format(time.RFC3339),
+						"allow_groups": true,
+					},
+				},
+			}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		hub.mu.Lock()
+		hub.inboxPrepare = func(p assistantwire.InboxOutboundPrepareParams) (assistantwire.InboxOutboundPrepareResult, error) {
+			return assistantwire.InboxOutboundPrepareResult{
+				HasCapOutboundSend: true,
+				Options:            botDisabledPlusInvite(false),
+			}, nil
+		}
+		hub.mu.Unlock()
+
+		res := svc.Tool(ctx, assistant.ToolCall{
+			Name:      "agent_communication",
+			MachineID: "server",
+			SessionID: "worker-sess",
+			Arguments: json.RawMessage(`{"action":"send","authorization_id":"sa_bot_delegate_1","target":"oc_delegate_grp","text":"Update from worker","idempotency_key":"del-bot-invite-1"}`),
+		})
+		if !res.IsError {
+			t.Fatalf("agent_communication silently accepted bot_invite under standing delegation: %+v", res)
+		}
+		if sends := hub.sentOutboundList(); len(sends) != 0 {
+			t.Fatalf("agent_communication dispatched %d sends when only bot_invite was enabled: %+v", len(sends), sends)
+		}
+		st.casMu.Lock()
+		auditCount := len(st.sentAudit)
+		st.casMu.Unlock()
+		if auditCount != 0 {
+			t.Fatalf("expected 0 sent_as_user rows on refused delegation, got %d", auditCount)
+		}
+	})
+
+	for _, withUser := range []bool{false, true} {
+		name := "autonomous_message_send_falls_back_to_card_without_user_option"
+		if withUser {
+			name = "autonomous_message_send_falls_back_to_card_with_user_option"
+		}
+		t.Run(name, func(t *testing.T) {
+			svc, hub, st := seedTrustedService(t, settings.OrchestrationAutonomous)
+			hub.mu.Lock()
+			hub.inboxPrepare = func(p assistantwire.InboxOutboundPrepareParams) (assistantwire.InboxOutboundPrepareResult, error) {
+				return assistantwire.InboxOutboundPrepareResult{
+					HasCapOutboundSend: true,
+					Options:            botDisabledPlusInvite(withUser),
+				}, nil
+			}
+			hub.inboxSend = func(p assistantwire.InboxOutboundSendParams) (assistantwire.InboxOutboundSendResult, error) {
+				if p.OptionKey != "bot_invite" {
+					t.Errorf("unexpected OptionKey = %q, want bot_invite", p.OptionKey)
+				}
+				return assistantwire.InboxOutboundSendResult{
+					Outcome:      connectorwire.OutboundOutcomeSent,
+					MessageRef:   "om_bot_invited_1",
+					RecallAction: "message_send",
+					Target: map[string]string{
+						"chat":     p.Target,
+						"identity": "bot",
+					},
+				}, nil
+			}
+			hub.mu.Unlock()
+
+			// Run 3 sequential explicit owner approvals of bot_invite on the same group:
+			// 1) Each attempt MUST fall back to an owner approval card (never auto-invite/send);
+			// 2) Approving SelectedSender="larkcli:bot_invite" succeeds with im_bot isolation + Target.identity=="bot" + recall metadata;
+			// 3) Repeating 3 times NEVER increments standing rule streak or triggers self_check bot-rule recommendations.
+			for i := 1; i <= 3; i++ {
+				key := "e2e-bot-invite-" + string(rune('0'+i))
+				done := make(chan proto.ToolResult, 1)
+				go func() {
+					done <- svc.Tool(ctx, assistant.ToolCall{
+						Name:      "message_send",
+						MachineID: "server",
+						SessionID: "main-sess",
+						Arguments: json.RawMessage(`{"channel":"larkcli","target":"oc_invite_grp","text":"Deploy update","idempotency_key":"` + key + `"}`),
+					})
+				}()
+
+				card := waitForCard(t, hub)
+				if card.ToolName != "message_send" {
+					t.Fatalf("attempt %d: unexpected card tool=%q", i, card.ToolName)
+				}
+				if proto.IsBotInviteSenderKey(card.DefaultSender) {
+					t.Fatalf("attempt %d: card auto-selected bot_invite as DefaultSender: %q", i, card.DefaultSender)
+				}
+				if card.Suggestion != nil {
+					t.Fatalf("attempt %d: card must never suggest standing rule for disabled bot / bot_invite: %+v", i, card.Suggestion)
+				}
+				if got := len(hub.sentOutboundList()); got != i-1 {
+					t.Fatalf("attempt %d: autonomous path sent before owner approval (sends=%d, want %d)", i, got, i-1)
+				}
+				list, _ := autonomousAuditList(t, svc)
+				if list.Total != 0 {
+					t.Fatalf("attempt %d: expected 0 autonomous audit entries, got %+v", i, list)
+				}
+
+				approveCard(t, ctx, svc, card.ID, "larkcli:bot_invite")
+				res := <-done
+				if res.IsError || !strings.Contains(toolResultText(res), `"sent":true`) {
+					t.Fatalf("attempt %d: owner-approved bot_invite failed: %+v", i, res)
+				}
+			}
+
+			sends := hub.sentOutboundList()
+			if len(sends) != 3 {
+				t.Fatalf("sentOutboundList len = %d, want 3", len(sends))
+			}
+			for i, s := range sends {
+				if s.Connector != "larkcli" || s.OptionKey != "bot_invite" {
+					t.Fatalf("send[%d] = %+v, want larkcli/bot_invite", i, s)
+				}
+			}
+
+			st.casMu.Lock()
+			rows := append([]db.SentAsUser(nil), st.sentAudit...)
+			st.casMu.Unlock()
+			if len(rows) != 3 {
+				t.Fatalf("sent_as_user rows = %d, want 3", len(rows))
+			}
+			for i, row := range rows {
+				if row.MessageRef != "om_bot_invited_1" || row.Action != "message_send" {
+					t.Fatalf("row[%d] recall metadata = (ref=%q, action=%q), want (om_bot_invited_1, message_send)", i, row.MessageRef, row.Action)
+				}
+				if row.VoiceTier != "" || row.PipelineVersion != "" || row.LintHits != nil || row.EditReason != "" {
+					t.Fatalf("row[%d] leaked user voice pipeline fields on bot_invite: %+v", i, row)
+				}
+				var tgt map[string]string
+				if err := json.Unmarshal(row.Target, &tgt); err != nil || tgt["identity"] != "bot" {
+					t.Fatalf("row[%d] Target = %s (err=%v), want identity=bot", i, string(row.Target), err)
+				}
+				var through struct {
+					Kind           string `json:"kind"`
+					SelectedSender string `json:"selected_sender"`
+				}
+				if err := json.Unmarshal(row.LetThrough, &through); err != nil || through.SelectedSender != "larkcli:bot_invite" || through.Kind != "card" {
+					t.Fatalf("row[%d] LetThrough = %s (err=%v), want selected_sender=larkcli:bot_invite, kind=card", i, string(row.LetThrough), err)
+				}
+			}
+
+			// Verify self-check does NOT recommend a standing bot rule after 3 bot_invite sends
+			// (nor when verifyBotGroupCandidate only sees disabled bot + enabled bot_invite).
+			rec := doHTTP(t, svc, http.MethodGet, "/api/v1/assistant/self-check?hours=24&lang=en", "full", "")
+			if rec.Code != http.StatusOK {
+				t.Fatalf("GET self-check = %d: %s", rec.Code, rec.Body.String())
+			}
+			var selfCheck struct {
+				BotRuleCandidates []json.RawMessage `json:"bot_rule_candidates"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &selfCheck); err != nil {
+				t.Fatalf("unmarshal self-check: %v body=%s", err, rec.Body.String())
+			}
+			if len(selfCheck.BotRuleCandidates) != 0 {
+				t.Fatalf("self-check unexpectedly recommended standing bot rule for bot_invite sends: %s", rec.Body.String())
+			}
+
+			// Even with 3 historical plain larkcli:bot rows, verifyBotGroupCandidate MUST reject
+			// recommending a standing bot rule when the bot is currently absent and only bot_invite is enabled.
+			now := time.Now().UTC()
+			for j := 0; j < 3; j++ {
+				if _, err := st.RecordSentAsUser(ctx, db.SentAsUser{
+					At:         now.Add(-time.Duration(j+1) * time.Minute),
+					Connector:  "larkcli",
+					Action:     "message_send",
+					Target:     json.RawMessage(`{"chat":"oc_invite_grp","identity":"bot"}`),
+					LetThrough: json.RawMessage(`{"kind":"card","scenario":"assistant_message","outcome":"sent","selected_sender":"larkcli:bot"}`),
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			rec2 := doHTTP(t, svc, http.MethodGet, "/api/v1/assistant/self-check?hours=24&lang=en", "full", "")
+			if rec2.Code != http.StatusOK {
+				t.Fatalf("GET self-check (absent bot) = %d: %s", rec2.Code, rec2.Body.String())
+			}
+			var selfCheck2 struct {
+				BotRuleCandidates []json.RawMessage `json:"bot_rule_candidates"`
+			}
+			if err := json.Unmarshal(rec2.Body.Bytes(), &selfCheck2); err != nil {
+				t.Fatalf("unmarshal self-check (absent bot): %v body=%s", err, rec2.Body.String())
+			}
+			if len(selfCheck2.BotRuleCandidates) != 0 {
+				t.Fatalf("verifyBotGroupCandidate accepted bot_invite for absent bot: %s", rec2.Body.String())
+			}
+		})
+	}
 }
 
 // outboundStyleProvider is the message-surface outbound hook provider (outbound-style in production). Every

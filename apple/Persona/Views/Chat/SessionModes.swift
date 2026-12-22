@@ -376,14 +376,86 @@ nonisolated enum SessionModes {
         switchesModel(s) && (s?.picksModelByModes != true || list != nil)
     }
 
-    /// Why the model cannot be switched right now (nil when it can): the node refuses the same cases.
+    /// Why the model cannot be switched right now (nil when it can): the node refuses the same cases. A session that
+    /// keeps a model picked while it works takes the pick for after its turn (`queuesModelNow`).
     static func modelBusy(_ s: Session?) -> String? {
-        switch s?.state {
+        if queuesModelNow(s) { return nil }
+        return switch s?.state {
         case .working?: String(localized: "Working. Switch models after it stops.")
         case .needsYou?: String(localized: "Waiting for your answer. Switch models after you reply.")
         case .offline?: StateName.notRunning.text
         default: s?.starting == true ? String(localized: "Starting [Session Modes 087739]") : nil
         }
+    }
+
+    /// What a model pick sends while the session works, on a node that keeps it for after the turn (#38346;
+    /// docs/protocol/protocol.md "Queuing a model change"; the web's `pickPlan`).
+    enum QueuedPick: Equatable {
+        /// The model waits for the turn to end, with the effort to run it with.
+        case queue(model: String, effort: String?)
+        /// The model it runs: the pick that waits (or failed) goes.
+        case cancel
+        /// Nothing to send: that pick waits already, or it is the model it runs and none waits.
+        case keep
+    }
+
+    /// Whether a model picked now waits for the turn to end: the node says it keeps one (`capabilities.model_queue`: a
+    /// Claude Code terminal, an Antigravity conversation) and the session works or waits for an answer.
+    static func queuesModelNow(_ s: Session?) -> Bool {
+        guard let s, s.capabilities?.modelQueue == true else { return false }
+        return s.state == .working || s.state == .needsYou
+    }
+
+    /// What picking the model `id` (run with `effort`) sends now; nil where the pick applies as before (at rest, an older
+    /// node, another agent). An engine switch that waits is dropped before the model queues (`AppModel.applyQueuedPick`).
+    @MainActor static func queuedPick(_ s: Session?, model id: String, effort: String? = nil, list: [AgentModel]?) -> QueuedPick? {
+        guard queuesModelNow(s) else { return nil }
+        if id == PromptItems.runningModelID(s?.shownModel, list: list) { return s?.pendingModel == nil ? .keep : .cancel }
+        // An Antigravity model carries its effort in its ID (`queuedEffortPick`): only the model goes.
+        let effort = s?.isAgy == true ? nil : effort.flatMap { $0.isEmpty ? nil : $0 }
+        if let waiting = s?.pendingModel, waiting.error == nil, waiting.model == id, waiting.effort == effort { return .keep }
+        return .queue(model: id, effort: effort)
+    }
+
+    /// An Antigravity conversation's thinking effort is part of its model (`gemini-…-high`): an effort picked while it works
+    /// is that model's variant, which waits the same way, since an effort alone would change the reply that runs. Nil where
+    /// the effort applies as before.
+    @MainActor static func queuedEffortPick(_ s: Session?, effort: String, list: [AgentModel]?) -> QueuedPick? {
+        guard let s, s.isAgy, let variant = ModelNames.resolveAgyEffortVariant(s.shownModel, effort: effort) else { return nil }
+        return queuedPick(s, model: variant, list: list)
+    }
+
+    /// The menu's words on a pick that waits ("After this reply: …") or failed; nil when none does.
+    static func queuedNote(_ s: Session?, list: [AgentModel]?) -> String? {
+        guard let p = s?.pendingModel else { return nil }
+        func name(_ id: String?) -> String? {
+            guard let id else { return nil }
+            return list?.first(where: { $0.id.caseInsensitiveCompare(id) == .orderedSame })?.name ?? modelName(id)
+        }
+        let next = name(p.model) ?? p.model
+        guard p.error == nil else {
+            let current = name(s?.shownModel) ?? String(localized: "Unknown model")
+            return String(localized: "Couldn't switch to \(next); still using \(current)")
+        }
+        return String(localized: "After this reply: \(next)")
+    }
+
+    /// The model row (by its list ID) that waits for the turn to end, for its clock (#38346): nil when none waits, it
+    /// failed, or it is the model that runs (an Antigravity effort variant of it: `waitingEffort`).
+    @MainActor static func waitingModelID(_ s: Session?, list: [AgentModel]?) -> String? {
+        guard let p = s?.pendingModel, p.error == nil else { return nil }
+        let id = list?.first(where: { $0.id.caseInsensitiveCompare(p.model) == .orderedSame })?.id ?? p.model
+        return id == PromptItems.runningModelID(s?.shownModel, list: list) ? nil : id
+    }
+
+    /// The thinking effort that waits for the turn to end (#38346): the one picked with the model, or the level of an
+    /// Antigravity variant of the model that runs. Nil when none waits or it is the one that runs.
+    static func waitingEffort(_ s: Session?) -> String? {
+        guard let s, let p = s.pendingModel, p.error == nil else { return nil }
+        if let e = p.effort { return e == s.effort ? nil : e }
+        guard s.isAgy, let waiting = ModelNames.splitAgyEffortVariant(p.model), let running = ModelNames.splitAgyEffortVariant(s.shownModel),
+              waiting.base == running.base, waiting.effort != running.effort else { return nil }
+        return waiting.effort
     }
 
     /// Use a named launcher's own catalog. A manually started Codex may report only its engine and surface.
@@ -572,8 +644,9 @@ struct SessionModeBar: View {
                 // the menu lists its items the other way round, `UltracodeMenuSection.leadsEffort`).
                 if UltracodeMenuSection.leadsEffort { UltracodeMenuSection(key: key, session: session) }
                 Picker("Thinking Effort", selection: Binding(get: { effort ?? "" }, set: { new in change(effort: new) })) {
+                    let waitingEffort = SessionModes.waitingEffort(session)
                     ForEach(SessionModes.effortOptions(session)) { o in
-                        Label { Text(o.title); Text(o.detail) } icon: { ThemedIcon(o.symbol) }.tag(o.id)
+                        Label { Text(o.title); Text(o.id == waitingEffort ? String(localized: "Waiting to switch") : o.detail) } icon: { ThemedIcon(o.symbol) }.tag(o.id)
                     }
                 }
                 .pickerStyle(.inline)
@@ -593,7 +666,11 @@ struct SessionModeBar: View {
                         // A typed model (#1644) is a row of its own, by its ID: no alias is ticked for it.
                         Picker("Model [Assistant View c98e11]", selection: Binding(get: { PromptItems.runningModelID(session?.shownModel, list: list) }, set: { id in change(model: id) })) {
                             ForEach(PromptItems.runningModels(session?.shownModel, list: list), id: \.id) { m in
-                                Text(m.name).tag(m.id)
+                                if m.id == SessionModes.waitingModelID(session, list: list) {
+                                    Label { Text(m.name); Text("Waiting to switch") } icon: { ThemedIcon(Theme.Icon.time) }.tag(m.id)
+                                } else {
+                                    Text(m.name).tag(m.id)
+                                }
                             }
                         }
                         .pickerStyle(.inline)
@@ -602,7 +679,8 @@ struct SessionModeBar: View {
                             .disabled(busy != nil)
                             .accessibilityIdentifier("sessionModes.otherModel")
                         // A menu draws no section footers: the note is a row of its own (not tappable).
-                        Text(busy ?? String(localized: "The model you pick also becomes the default for new sessions"))
+                        Text(busy ?? SessionModes.queuedNote(session, list: list) ?? String(localized: "The model you pick also becomes the default for new sessions"))
+                        QueuedModelKeep(key: key, session: session)
                     }
                 }
                 #if canImport(PersonaAgentSwitch)
@@ -660,6 +738,18 @@ struct SessionModeBar: View {
             return
         }
         let list = RunningModelLists.shared.models(key, session)
+        // While it works, on a node that keeps the pick for after the turn (#38346): the model, or an Antigravity effort.
+        let queued = picked.flatMap { SessionModes.queuedPick(session, model: $0, effort: SessionModes.keptEffort(current: session?.effort, targetID: $0, list: list), list: list) }
+            ?? effort.flatMap { SessionModes.queuedEffortPick(session, effort: $0, list: list) }
+        if let queued, mode == nil {
+            guard !changing else { return }
+            changing = true
+            Task {
+                await model.applyQueuedPick(key, queued)
+                changing = false
+            }
+            return
+        }
         let newModel = picked.flatMap { SessionModes.modelPatch($0, current: session?.shownModel, list: list) }
         if picked != nil, newModel == nil { return } // the model it runs already
         let modeChanged = mode.map { SessionModes.appliesPick(session, to: $0) } ?? false
@@ -854,10 +944,16 @@ struct SessionModesMenu: View, Equatable {
                 // A typed model (#1644) is a row of its own, by its ID: no alias is ticked for it, and Default switches back.
                 // Switches, not an inline picker, so the section's title is drawn over them (#4322, `MenuChoice`).
                 let running = PromptItems.runningModelID(session?.shownModel, list: list)
+                let waiting = SessionModes.waitingModelID(session, list: list)
                 ForEach(PromptItems.runningModels(session?.shownModel, list: list), id: \.id) { m in
                     MenuChoice(id: m.id, selected: running, pick: { id in
-                        guard case .send(let text) = PromptItems.modelPick(id, running: session?.shownModel, list: list) else { return }
                         let keptEffort = SessionModes.keptEffort(current: session?.effort, targetID: id, list: list)
+                        // While it works, on a node that keeps the pick for after the turn (#38346).
+                        if let queued = SessionModes.queuedPick(session, model: id, effort: keptEffort, list: list) {
+                            Task { await model.applyQueuedPick(key, queued) }
+                            return
+                        }
+                        guard case .send(let text) = PromptItems.modelPick(id, running: session?.shownModel, list: list) else { return }
                         Task {
                             #if canImport(PersonaAgentSwitch)
                             if model.agentSwitch.viewState(for: key)?.canCancel == true {
@@ -875,8 +971,18 @@ struct SessionModesMenu: View, Equatable {
                             }
                         }
                     }) {
-                        Text(m.name)
+                        if m.id == waiting {
+                            Label { Text(m.name); Text("Waiting to switch") } icon: { ThemedIcon(Theme.Icon.time) }
+                        } else {
+                            Text(m.name)
+                        }
                     }
+                }
+                // A pick that waits for the turn to end, or failed (#38346): a row of its own, as menus draw no footers.
+                // This menu lists its items from the button up, so Keep Current Model comes first to sit under the note.
+                if let note = SessionModes.queuedNote(session, list: list) {
+                    QueuedModelKeep(key: key, session: session)
+                    Text(note)
                 }
             } else if let assistantPick {
                 // The current Assistant conversation (#6542): this row opens its own model sheet (#5033).
@@ -951,9 +1057,10 @@ struct SessionModesMenu: View, Equatable {
                 if let effort, effortChange != nil || shown.keepsEffort {
                     Button("Keep Current Effort") { Task { await model.keepCurrentEffort(key, effort: effort) } }
                 }
+                let waitingEffort = SessionModes.waitingEffort(session)
                 ForEach(SessionModes.effortOptions(session)) { o in
                     MenuChoice(id: o.id, selected: effort ?? "", pick: { change(effort: $0) }) {
-                        Label { Text(o.title); Text(o.detail) } icon: { ThemedIcon(o.symbol) }
+                        Label { Text(o.title); Text(o.id == waitingEffort ? String(localized: "Waiting to switch") : o.detail) } icon: { ThemedIcon(o.symbol) }
                     }
                 }
             }
@@ -999,11 +1106,35 @@ struct SessionModesMenu: View, Equatable {
             if SessionModes.appliesPick(session, to: mode) { pick(mode) }
             return
         }
+        // An Antigravity effort picked while it works is its model's variant, which waits for the turn (#38346).
+        if mode == nil, let effort, let queued = SessionModes.queuedEffortPick(session, effort: effort, list: shown.models) {
+            Task { await model.applyQueuedPick(key, queued) }
+            return
+        }
         let modeChanged = mode.map { SessionModes.appliesPick(session, to: $0) } ?? false
         let effortChanged = effort.map { $0 != session?.effort || session?.pendingEffort != nil } ?? false
         guard modeChanged || effortChanged else { return }
         Task { await model.setModes(key, permissionMode: mode, effort: effort) }
     }
+}
+
+/// Keep Current Model while a picked model waits for the turn to end, or after it failed (#38346): drops it
+/// (`cancel_queued_model`). Nothing when none waits.
+struct QueuedModelKeep: View {
+    @Environment(AppModel.self) private var model
+    let key: SessionKey
+    var session: Session?
+
+    var body: some View {
+        if session?.pendingModel != nil {
+            Button("Keep Current Model", action: cancel)
+                .accessibilityIdentifier("sessionModes.keepCurrentModel")
+        }
+    }
+
+    /// Cancels the pick that waits (`cancel_queued_model`): an atomic cancellation, not a new entry
+    /// (docs/architecture/core-ui-governance.md "Atomic operation names").
+    private func cancel() { Task { await model.applyQueuedPick(key, .cancel) } }
 }
 
 /// "Other Model…" for a running Claude Code session (#1644): a model ID typed by hand, with the IDs typed before for its
@@ -1020,6 +1151,11 @@ struct SessionTypedModelSheet: View {
                         initial: PromptItems.unlistedModel(session?.shownModel, list: list) ?? "",
                         note: String(localized: "The model you pick also becomes the default for new sessions")) { id in
             let keptEffort = SessionModes.keptEffort(current: session?.effort, targetID: id, list: list)
+            // While it works, on a node that keeps the pick for after the turn (#38346).
+            if let queued = SessionModes.queuedPick(model.session(key), model: id, effort: keptEffort, list: list) {
+                Task { await model.applyQueuedPick(key, queued) }
+                return
+            }
             Task {
                 let applied = await model.setModes(key, model: id)
                 if applied, let keptEffort {

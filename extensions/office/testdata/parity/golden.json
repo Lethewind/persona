@@ -1,0 +1,519 @@
+{
+  "source": "6e581a463e623605a64cbe4cf56f731aa97c26e6",
+  "cases": [
+    {
+      "name": "docx from Markdown",
+      "args": [
+        "docx",
+        "{in}/report.md",
+        "-o",
+        "{out}/report.docx"
+      ],
+      "output": "report.docx",
+      "exit": 0,
+      "stdout": {
+        "check": {
+          "characters": 308,
+          "headings": [
+            "Quarterly report",
+            "Summary",
+            "Numbers",
+            "Appendix"
+          ],
+          "list_items": 6,
+          "paragraphs": 4,
+          "pictures": 1,
+          "tables": 1,
+          "type": "docx"
+        }
+      },
+      "entries": [
+        {
+          "name": "[Content_Types].xml",
+          "sha256": "d75c938a9f36e5a117231a996bf2d09d31b4f144ff44b4011e49bf805dc73659"
+        },
+        {
+          "name": "_rels/.rels",
+          "sha256": "d6f21829c0081670bdb417d3e3f644b81134a121e074fb153c7686faaa8b167b"
+        },
+        {
+          "name": "docProps/core.xml",
+          "sha256": "27dcf1311594748741f9c05bfdc1a1121043bd1b81d27df0e710d701475851e8"
+        },
+        {
+          "name": "docProps/app.xml",
+          "sha256": "e7ccb4e46371c44d5c1ad70f8fa956f2c7ce5ca474c61c30c5781a24175ce102"
+        },
+        {
+          "name": "word/document.xml",
+          "sha256": "55e8590b03a6a8570c202831f18d3d0cdade6792273f9cc371b27754fce34ebe"
+        },
+        {
+          "name": "word/_rels/document.xml.rels",
+          "sha256": "4341d079d5dfd148a1d3ea5027ff141d3c294eceba10569e104d4f4825017f00"
+        },
+        {
+          "name": "word/styles.xml",
+          "sha256": "29c70217b00313da4daa5b409c53f96e293dcc576850ce12a5bedbe83635be5b"
+        },
+        {
+          "name": "word/numbering.xml",
+          "sha256": "266d04f308a0d9fad0b454c0fc0687bd6365956f142ba064e633c3ba96c15ff7"
+        },
+        {
+          "name": "word/media/image1.png",
+          "sha256": "7b62553105cd055bc4ae5a6e76203411371829338c2154285bf88273756be7b0"
+        }
+      ]
+    },
+    {
+      "name": "pptx from Markdown",
+      "args": [
+        "pptx",
+        "{in}/deck.md",
+        "-o",
+        "{out}/deck.pptx"
+      ],
+      "output": "deck.pptx",
+      "exit": 0,
+      "stdout": {
+        "check": {
+          "slides": [
+            {
+              "paragraphs": 1,
+              "pictures": 0,
+              "tables": 0,
+              "title": "Parity deck"
+            },
+            {
+              "paragraphs": 4,
+              "pictures": 0,
+              "tables": 0,
+              "title": "Plan"
+            },
+            {
+              "paragraphs": 1,
+              "pictures": 1,
+              "tables": 1,
+              "title": "Results"
+            }
+          ],
+          "type": "pptx"
+        }
+      },
+      "entries": [
+        {
+          "name": "[Content_Types].xml",
+          "sha256": "8b9210a51abcea128fadaabcc1c9aef2e169647705e8b55cfd65c644617c66e1"
+        },
+        {
+          "name": "_rels/.rels",
+          "sha256": "b565c9400b93135bbb5ec294b47b8785b74bdbb1b69239415ca89565577acde7"
+        },
+        {
+          "name": "docProps/core.xml",
+          "sha256": "2d2ada26a5f9832e38677c821352cd27a6d6c082154803f9e975bfc2ae5b05e8"
+        },
+        {
+          "name": "docProps/app.xml",
+          "sha256": "f6b0a713a9f6e2cf30156464261a628b8fd4aa3f1f23133aa63fe43e2e024142"
+        },
+        {
+          "name": "ppt/presentation.xml",
+          "sha256": "58e208217d86739269fabe5975382e62fc12e9a69cda63820cf39684ca3d7efa"
+        },
+        {
+          "name": "ppt/_rels/presentation.xml.rels",
+          "sha256": "8c3304d7b0bb65f6758655250db31b9b87559cc72be4e947fd041c99a8b8dd60"
+        },
+        {
+          "name": "ppt/presProps.xml",
+          "sha256": "781276961ba9c221e7b040df9eeff4de2743f96927a095d5a50eda8b77ec21af"
+        },
+        {
+          "name": "ppt/viewProps.xml",
+          "sha256": "366477157bf86cdf4ca35862ae5f98ba339671c6fb6a4d23fcb558ed9d3e1a01"
+        },
+        {
+          "name": "ppt/tableStyles.xml",
+          "sha256": "725acba2a910ac79f676c0ed4e94b1a274484de816b4a175ee3a92202a36e484"
+        },
+        {
+          "name": "ppt/slideMasters/slideMaster1.xml",
+          "sha256": "fb85da6689fc21ee0701a30f74a134fe053428d099780c06ff6d1bbd5bbe74dd"
+        },
+        {
+          "name": "ppt/slideMasters/_rels/slideMaster1.xml.rels",
+          "sha256": "ad5a8086867e22527e68df483b70efb14f92ca11aceff45fb1beb7caf9673311"
+        },
+        {
+          "name": "ppt/slideLayouts/slideLayout1.xml",
+          "sha256": "314813820dce00d43704f83597861d4330491751459d278371b8aa1b9c9a5a88"
+        },
+        {
+          "name": "ppt/slideLayouts/_rels/slideLayout1.xml.rels",
+          "sha256": "661facc4260c5e3dced3f8f470814019803454684902d6fc7a1f33b90c28be3d"
+        },
+        {
+          "name": "ppt/slideLayouts/slideLayout2.xml",
+          "sha256": "7a39981e8acc4ea1fef4afa9635d91a6d2cc37258d97da9d5ffc4735d10d86c8"
+        },
+        {
+          "name": "ppt/slideLayouts/_rels/slideLayout2.xml.rels",
+          "sha256": "661facc4260c5e3dced3f8f470814019803454684902d6fc7a1f33b90c28be3d"
+        },
+        {
+          "name": "ppt/theme/theme1.xml",
+          "sha256": "ae917a1b81f1c9d8ee0a9b5d7e38db73ccab3763234997bd0473f6f7b46ab875"
+        },
+        {
+          "name": "ppt/slides/slide1.xml",
+          "sha256": "7df47574a8e624f7ff30f31164e06f06db1557673da9c87678e39c5816995f50"
+        },
+        {
+          "name": "ppt/slides/_rels/slide1.xml.rels",
+          "sha256": "4603dbf1423124c3ade361d93d92bf369e57701c904107ce24e1b73ba0b549a3"
+        },
+        {
+          "name": "ppt/slides/slide2.xml",
+          "sha256": "a9a17befdcaf9cf7fe2e0896626866ba2f59cdef72a51a71e101f819ed49b8f3"
+        },
+        {
+          "name": "ppt/slides/_rels/slide2.xml.rels",
+          "sha256": "074a1147752f167aab2b22f25a41d01408ca67f5d04b5e5994d4e006bd6d28f7"
+        },
+        {
+          "name": "ppt/media/image1.png",
+          "sha256": "7b62553105cd055bc4ae5a6e76203411371829338c2154285bf88273756be7b0"
+        },
+        {
+          "name": "ppt/slides/slide3.xml",
+          "sha256": "5152e268ee099e42e52312de7d86b7c1c2faae44995e0699a14d045c06ff6ddb"
+        },
+        {
+          "name": "ppt/slides/_rels/slide3.xml.rels",
+          "sha256": "74ab98ebb8938b6c82ace78c4d638d3dfaabde1aa887e937591c92b85b2a36dd"
+        }
+      ]
+    },
+    {
+      "name": "pptx split at headings, with a title",
+      "args": [
+        "pptx",
+        "{in}/report.md",
+        "--title",
+        "Report deck",
+        "-o",
+        "{out}/report.pptx"
+      ],
+      "output": "report.pptx",
+      "exit": 0,
+      "stdout": {
+        "check": {
+          "slides": [
+            {
+              "paragraphs": 11,
+              "pictures": 1,
+              "tables": 1,
+              "title": "Quarterly report"
+            },
+            {
+              "paragraphs": 1,
+              "pictures": 0,
+              "tables": 0,
+              "title": "Appendix"
+            }
+          ],
+          "type": "pptx"
+        }
+      },
+      "entries": [
+        {
+          "name": "[Content_Types].xml",
+          "sha256": "8316031f51c7d231ff6c70d995f25721c5fc3a6c3b734cc25a29405e148f5e12"
+        },
+        {
+          "name": "_rels/.rels",
+          "sha256": "b565c9400b93135bbb5ec294b47b8785b74bdbb1b69239415ca89565577acde7"
+        },
+        {
+          "name": "docProps/core.xml",
+          "sha256": "f9428715cc37c119da419f316b83f73a3f1c442db7e5d9deefa9e03f1248c01f"
+        },
+        {
+          "name": "docProps/app.xml",
+          "sha256": "3ae695b39f01a79b1495ee24f9572bee09f12e83fb39d845d1bafab450595784"
+        },
+        {
+          "name": "ppt/presentation.xml",
+          "sha256": "49812b481bb0b0d74ef2c028e8902ad11b67b9c00ef3764724e92d2e2ee29a9c"
+        },
+        {
+          "name": "ppt/_rels/presentation.xml.rels",
+          "sha256": "67d6f7a124611c3d690ebf4411592ed69076c4d5d85c120e408bc68c21421432"
+        },
+        {
+          "name": "ppt/presProps.xml",
+          "sha256": "781276961ba9c221e7b040df9eeff4de2743f96927a095d5a50eda8b77ec21af"
+        },
+        {
+          "name": "ppt/viewProps.xml",
+          "sha256": "366477157bf86cdf4ca35862ae5f98ba339671c6fb6a4d23fcb558ed9d3e1a01"
+        },
+        {
+          "name": "ppt/tableStyles.xml",
+          "sha256": "725acba2a910ac79f676c0ed4e94b1a274484de816b4a175ee3a92202a36e484"
+        },
+        {
+          "name": "ppt/slideMasters/slideMaster1.xml",
+          "sha256": "fb85da6689fc21ee0701a30f74a134fe053428d099780c06ff6d1bbd5bbe74dd"
+        },
+        {
+          "name": "ppt/slideMasters/_rels/slideMaster1.xml.rels",
+          "sha256": "ad5a8086867e22527e68df483b70efb14f92ca11aceff45fb1beb7caf9673311"
+        },
+        {
+          "name": "ppt/slideLayouts/slideLayout1.xml",
+          "sha256": "314813820dce00d43704f83597861d4330491751459d278371b8aa1b9c9a5a88"
+        },
+        {
+          "name": "ppt/slideLayouts/_rels/slideLayout1.xml.rels",
+          "sha256": "661facc4260c5e3dced3f8f470814019803454684902d6fc7a1f33b90c28be3d"
+        },
+        {
+          "name": "ppt/slideLayouts/slideLayout2.xml",
+          "sha256": "7a39981e8acc4ea1fef4afa9635d91a6d2cc37258d97da9d5ffc4735d10d86c8"
+        },
+        {
+          "name": "ppt/slideLayouts/_rels/slideLayout2.xml.rels",
+          "sha256": "661facc4260c5e3dced3f8f470814019803454684902d6fc7a1f33b90c28be3d"
+        },
+        {
+          "name": "ppt/theme/theme1.xml",
+          "sha256": "ae917a1b81f1c9d8ee0a9b5d7e38db73ccab3763234997bd0473f6f7b46ab875"
+        },
+        {
+          "name": "ppt/media/image1.png",
+          "sha256": "7b62553105cd055bc4ae5a6e76203411371829338c2154285bf88273756be7b0"
+        },
+        {
+          "name": "ppt/slides/slide1.xml",
+          "sha256": "8ac84ab7733bfa0789995734e1357eb3ca6e87c4637f14c543b640f82532383f"
+        },
+        {
+          "name": "ppt/slides/_rels/slide1.xml.rels",
+          "sha256": "bf344f892a4ec17b0775283a6823240da54e7ee18bc4b00d0aa6ae4f109e4be6"
+        },
+        {
+          "name": "ppt/slides/slide2.xml",
+          "sha256": "831c8982a3c41a78325a422861461e07d0f9d2459587494c41736383304e8e98"
+        },
+        {
+          "name": "ppt/slides/_rels/slide2.xml.rels",
+          "sha256": "074a1147752f167aab2b22f25a41d01408ca67f5d04b5e5994d4e006bd6d28f7"
+        }
+      ]
+    },
+    {
+      "name": "xlsx from JSON",
+      "args": [
+        "xlsx",
+        "{in}/book.json",
+        "-o",
+        "{out}/book.xlsx"
+      ],
+      "output": "book.xlsx",
+      "exit": 0,
+      "stdout": {
+        "check": {
+          "sheets": [
+            {
+              "cells": 25,
+              "first_row": [
+                "Month",
+                "Date",
+                "Revenue",
+                "Cost",
+                "Margin"
+              ],
+              "formulas": 6,
+              "name": "Sales",
+              "range": "A1:E5"
+            },
+            {
+              "cells": 18,
+              "first_row": [
+                "Key",
+                "Value",
+                "Flag"
+              ],
+              "formulas": 1,
+              "name": "Notes",
+              "range": "A1:C6"
+            }
+          ],
+          "type": "xlsx"
+        }
+      },
+      "entries": [
+        {
+          "name": "[Content_Types].xml",
+          "sha256": "d2b80f160d191674f55dcc8745dfa447ece6baa620913743dc49d0023a58299e"
+        },
+        {
+          "name": "_rels/.rels",
+          "sha256": "1285b20099c64699001f9d90ea040ca1c177fa99bc3ae8a841128874820f01a4"
+        },
+        {
+          "name": "docProps/core.xml",
+          "sha256": "c39210dde1c1babcf23ebee073a85026fa8bf5446d2b85e9cf1c23efb09f778e"
+        },
+        {
+          "name": "docProps/app.xml",
+          "sha256": "e7ccb4e46371c44d5c1ad70f8fa956f2c7ce5ca474c61c30c5781a24175ce102"
+        },
+        {
+          "name": "xl/workbook.xml",
+          "sha256": "6763d8a409c4cb1d8cac7b24f3ef2824af17b71adc52cafec95d5a40869c2ec6"
+        },
+        {
+          "name": "xl/_rels/workbook.xml.rels",
+          "sha256": "2a97d1a56a4698cb1e2290e1a7a60392e23e65adae18ab2d99e2e682486ecf3a"
+        },
+        {
+          "name": "xl/styles.xml",
+          "sha256": "efb6261d429f7b729533d00e1d7f864129cfda5c911339e4c94baa8a7448fc3b"
+        },
+        {
+          "name": "xl/worksheets/sheet1.xml",
+          "sha256": "fde10043e700c2014fdae3f97f0752689d96d562579978b2a652be34624a8ecb"
+        },
+        {
+          "name": "xl/worksheets/sheet2.xml",
+          "sha256": "c3d28172adc25bb30a4559d6b5a7c9b0785f7314721d94c3721c80478889c7c3"
+        }
+      ]
+    },
+    {
+      "name": "xlsx from CSV",
+      "args": [
+        "xlsx",
+        "{in}/table.csv",
+        "-o",
+        "{out}/table.xlsx"
+      ],
+      "output": "table.xlsx",
+      "exit": 0,
+      "stdout": {
+        "check": {
+          "sheets": [
+            {
+              "cells": 20,
+              "first_row": [
+                "Name",
+                "Count",
+                "Share",
+                "Code",
+                "When"
+              ],
+              "formulas": 0,
+              "name": "table",
+              "range": "A1:E4"
+            }
+          ],
+          "type": "xlsx"
+        }
+      },
+      "entries": [
+        {
+          "name": "[Content_Types].xml",
+          "sha256": "911270c2fbcbdb0691b5d7dfa6e010b6c343f5f67fcacae8bdd686085f1187db"
+        },
+        {
+          "name": "_rels/.rels",
+          "sha256": "1285b20099c64699001f9d90ea040ca1c177fa99bc3ae8a841128874820f01a4"
+        },
+        {
+          "name": "docProps/core.xml",
+          "sha256": "4f548d1e2e5fbf5c5cb8efbb59d6b984b9e3bc4c1f02bb4fbc3c71f53933701d"
+        },
+        {
+          "name": "docProps/app.xml",
+          "sha256": "e7ccb4e46371c44d5c1ad70f8fa956f2c7ce5ca474c61c30c5781a24175ce102"
+        },
+        {
+          "name": "xl/workbook.xml",
+          "sha256": "c0a0ae20b171e9f9da8b7ef58ad94e0e40834121ff1754acecf9ce458b3a2239"
+        },
+        {
+          "name": "xl/_rels/workbook.xml.rels",
+          "sha256": "1b2fc82d18a622c89e94093d1d5a256857ac9641b8ee51a8290ea82796b1060f"
+        },
+        {
+          "name": "xl/styles.xml",
+          "sha256": "796e6ecf2552026d21bce445abc0889f89fb978015269ada9094c1408be49f60"
+        },
+        {
+          "name": "xl/worksheets/sheet1.xml",
+          "sha256": "f95c91553b458c1a77686baca4542a4ca503a51dbaf7055bb3edaa1d47f5298f"
+        }
+      ]
+    },
+    {
+      "name": "check a workbook made elsewhere",
+      "args": [
+        "check",
+        "{in}/elsewhere.xlsx"
+      ],
+      "exit": 0,
+      "stdout": {
+        "sheets": [
+          {
+            "cells": 8,
+            "first_row": [
+              "Name",
+              "Kitchen",
+              "東京",
+              "",
+              "Inline"
+            ],
+            "formulas": 1,
+            "name": "Items",
+            "range": "A1:E4"
+          },
+          {
+            "cells": 2,
+            "first_row": [
+              "7",
+              "1"
+            ],
+            "formulas": 1,
+            "name": "Sums",
+            "range": "A1:B1"
+          }
+        ],
+        "type": "xlsx"
+      }
+    },
+    {
+      "name": "an Office file as the input",
+      "args": [
+        "docx",
+        "{in}/elsewhere.xlsx",
+        "-o",
+        "{out}/elsewhere.docx"
+      ],
+      "exit": 2
+    },
+    {
+      "name": "-o of another kind",
+      "args": [
+        "docx",
+        "{in}/report.md",
+        "-o",
+        "{out}/report.txt"
+      ],
+      "exit": 2
+    }
+  ]
+}

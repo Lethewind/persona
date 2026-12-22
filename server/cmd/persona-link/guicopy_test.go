@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/binary"
 	"os"
 	"path/filepath"
@@ -94,5 +95,45 @@ func TestGUICopyOfAGoProgram(t *testing.T) {
 	b, _ := os.ReadFile(dst)
 	if subsystemOf(t, b) != peSubsystemGUI {
 		t.Fatal("not GUI")
+	}
+}
+
+func TestInstallProgramCopies(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		install   func(string, string) error
+		subsystem uint16
+	}{
+		{"copyExecutable", copyExecutable, peSubsystemConsole},
+		{"guiCopy", guiCopy, peSubsystemGUI},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			src, dst := filepath.Join(dir, "new.exe"), filepath.Join(dir, "installed.exe")
+			for _, build := range []string{"first", "upgrade"} {
+				if err := os.WriteFile(src, append(fakePE(peSubsystemConsole), build...), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := tc.install(src, dst); err != nil {
+					t.Fatalf("%s: %v", build, err)
+				}
+				want := append(fakePE(tc.subsystem), build...)
+				if got, err := os.ReadFile(dst); err != nil || !bytes.Equal(got, want) {
+					t.Fatalf("%s: wrong installed image, err=%v", build, err)
+				}
+			}
+
+			// A directory must stay in place and the failed copy must leave no staging file.
+			blocked := filepath.Join(dir, "blocked.exe")
+			if err := os.Mkdir(blocked, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := tc.install(src, blocked); err == nil {
+				t.Fatal("replaced a directory")
+			}
+			if _, err := os.Stat(blocked + ".tmp"); !os.IsNotExist(err) {
+				t.Fatalf("staging file after failed install: %v", err)
+			}
+		})
 	}
 }

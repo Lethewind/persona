@@ -53,9 +53,9 @@ var sessionIDRe = lazyre.New(`^[A-Za-z0-9._-]{1,128}$`)
 // validSessionID: id is a session id a request may name (the root's conversations.go).
 func validSessionID(id string) bool { return sessionIDRe.MatchString(id) }
 
-// preservePermissionMode runs fn against an existing conversation's send params without letting a purpose's
+// PreservePermissionMode runs fn against an existing conversation's send params without letting a purpose's
 // configured permission_mode be injected into or overwrite the session's active permission mode. The root's start.go.
-func preservePermissionMode(p map[string]any, fn func() error) error {
+func PreservePermissionMode(p map[string]any, fn func() error) error {
 	prevMode, hadMode := p["permission_mode"]
 	if err := fn(); err != nil {
 		return err
@@ -71,8 +71,8 @@ func preservePermissionMode(p map[string]any, fn func() error) error {
 // rateLimited: a turn error that says the requests came too fast or used up a limit (the root's fleet.go).
 var rateLimited = lazyre.New(`(?i)\b429\b|rate[ _-]?limit|too many requests|usage limit`)
 
-// modelPaused: the model's connection is held; quota: its quota is used up (rather than busy). The root's inbox_hub.go.
-func modelPaused(err error) (paused, quota bool) {
+// ModelPaused: the model's connection is held; quota: its quota is used up (rather than busy). The root's inbox_hub.go.
+func ModelPaused(err error) (paused, quota bool) {
 	var p *ai.PausedError
 	if !errors.As(err, &p) {
 		return false, false

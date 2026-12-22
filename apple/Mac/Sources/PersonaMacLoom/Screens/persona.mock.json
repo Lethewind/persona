@@ -93,6 +93,12 @@
             "has_more": false
           },
           "delayMs": 5
+        },
+        {
+          "value": {
+            "collaboration_roles": false
+          },
+          "delayMs": 5
         }
       ]
     },

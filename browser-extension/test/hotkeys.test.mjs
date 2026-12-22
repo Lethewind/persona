@@ -54,6 +54,43 @@ test("resolveHotkeyAction never hijacks typing in fields or contenteditable", ()
   );
 });
 
+test("resolveHotkeyAction inspects event.composedPath() for Shadow DOM editable fields", () => {
+  const shadowHost = { nodeType: 1, tagName: "DIV", isContentEditable: false };
+  const shadowTextarea = { nodeType: 1, tagName: "TEXTAREA", isContentEditable: false };
+  const shadowInput = { nodeType: 1, tagName: "INPUT", isContentEditable: false };
+  const shadowEditable = { nodeType: 1, tagName: "DIV", isContentEditable: true };
+  const shadowButton = { nodeType: 1, tagName: "BUTTON", isContentEditable: false };
+
+  assert.equal(
+    H.resolveHotkeyAction(
+      evt({ ctrlKey: true, target: shadowHost, composedPath: () => [shadowTextarea, shadowHost] }),
+      { isMac: false },
+    ),
+    null,
+  );
+  assert.equal(
+    H.resolveHotkeyAction(
+      evt({ metaKey: true, target: shadowHost, composedPath: () => [shadowInput, shadowHost] }),
+      { isMac: true },
+    ),
+    null,
+  );
+  assert.equal(
+    H.resolveHotkeyAction(
+      evt({ ctrlKey: true, target: shadowHost, composedPath: () => [shadowEditable, shadowHost] }),
+      { isMac: false },
+    ),
+    null,
+  );
+  assert.equal(
+    H.resolveHotkeyAction(
+      evt({ ctrlKey: true, target: shadowHost, composedPath: () => [shadowButton, shadowHost] }),
+      { isMac: false },
+    ),
+    "annotate",
+  );
+});
+
 test("enabled:false disables the fallback entirely", () => {
   assert.equal(H.resolveHotkeyAction(evt({ ctrlKey: true }), { isMac: false, enabled: false }), null);
 });

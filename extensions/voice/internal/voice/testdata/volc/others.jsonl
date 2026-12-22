@@ -1,0 +1,4 @@
+{"type": "response.function_call_arguments.done", "event_id": "event_20", "response_id": "resp_2", "items": [{"type": "function_call", "call_id": "call_1", "name": "delegate_task", "arguments": "{\"task\":\"book a room\"}"}]}
+{"type": "response.canceled", "event_id": "event_21", "response_id": "resp_3"}
+{"type": "error", "event_id": "event_22", "error": {"code": 55000001, "message": "ExceededConcurrentDurationLimit"}}
+{"type": "error", "event_id": "event_23", "code": 45000003, "message": "no interaction for 10 minutes"}

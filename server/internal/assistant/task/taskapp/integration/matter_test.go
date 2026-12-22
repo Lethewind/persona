@@ -179,7 +179,7 @@ func TestMatterReadonlyReport(t *testing.T) {
 	for _, clean := range []bool{true, false} {
 		database, store := openTerminalTestDB(t)
 		ctx, now := t.Context(), time.Now().UTC()
-		mustSeedSetting(t, store.PutSetting(ctx, "assistant", map[string]any{"machine_id": "dev-box", "main": "owner", "tasks_kernel": true, "handoff_requires_structure": true}))
+		mustSeedSetting(t, store.PutSetting(ctx, "assistant", map[string]any{"machine_id": "dev-box", "main": "owner", "tasks_kernel": true}))
 		mustSeedSetting(t, database.CreateTodo(ctx, db.TodoRow{ID: "audit", Title: "Audit", Origin: "owner", ItemType: db.ItemTypeTask, CreatedAt: now, UpdatedAt: now}))
 		mustSeedSetting(t, database.PutTodoSupervision(ctx, db.TodoSupervisionRow{TodoID: "audit", Supervisor: "owner", UpdatedAt: now}))
 		_, err := store.LinkTodoAgent(ctx, "audit", "dev-box", "worker", "Worker", "/repo", "claude", "", now)
@@ -210,9 +210,6 @@ func TestMatterReadonlyReport(t *testing.T) {
 			if r := report(`,"findings":[]`); r.IsError {
 				t.Fatalf("repeat: %+v", r)
 			}
-		}
-		if clean {
-			matterReview(t, svc, `{"todo_id":"audit","verdict":"accepted","note":"The PR and CI will be handled by the main conversation"}`, "cross-conversation handoff")
 		}
 		want := ""
 		if !clean {

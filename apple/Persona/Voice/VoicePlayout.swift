@@ -9,9 +9,10 @@ import Foundation
 /// The lead grows when the voice stalls (#12922). The measured service sends a reply in 384 ms pieces, about four times
 /// faster than it plays, so `lead` costs nothing on a link that keeps up; but a single piece is more than the lead, so
 /// on a link that carries a little less than the voice every piece played on its own with a gap after it. A player that
-/// runs dry mid-reply (the next piece comes within `stallWindow` of the last one finishing) raises the lead for the rest
-/// of the call, step by step (`raisedLeads`): a few longer pauses instead of one per piece, and the next replies start
-/// with that much in hand. While a raised lead gathers, what is held plays once nothing more has come for `quiet`, so a
+/// runs dry mid-reply (the next piece comes within `stallWindow` of the last one finishing) raises the lead step by step
+/// (`raisedLeads`): a few longer pauses instead of one per piece, and the next replies start with that much in hand.
+/// It comes down again a step at a time (#33179): after `calmToLower` replies in a row that neither ran dry nor came slow
+/// and never needed the part of the lead above the step below (`calm`), a link that recovered stops paying for it. While a raised lead gathers, what is held plays once nothing more has come for `quiet`, so a
 /// short reply or the tail of one does not wait out the whole lead.
 ///
 /// Whether the player ran dry is read off its render position (`VoicePlayerClock`, #13963), never its completions:
@@ -63,6 +64,8 @@ nonisolated struct VoicePlayout<Piece> {
     static var playThrough: TimeInterval { 8.0 }
     /// The longest a raised lead waits for a slow voice to gather it (#14933).
     static var longestWait: TimeInterval { 8.0 }
+    /// Replies in a row that would have played as well on the step below the lead in use before it comes down (#33179).
+    static var calmToLower: Int { 3 }
     /// Less than this left in the player as a piece comes counts as run dry: the render position it is read from is up to
     /// a render cycle old, and the piece still has to be scheduled.
     static var floor: TimeInterval { 0.05 }
@@ -79,6 +82,8 @@ nonisolated struct VoicePlayout<Piece> {
     private var heldFrames = 0
     private var firstHeldAt: TimeInterval = 0
     private var lastHeldAt: TimeInterval = 0
+    /// Replies in a row since the lead last moved that could have done with the step below it (`calmToLower`).
+    private(set) var calm = 0
     /// The reply arriving now (nil: none since the start or the last `clear`).
     private(set) var reply: VoiceReply?
     /// The reply that ended last, until `takeEnded` hands it on.
@@ -103,6 +108,7 @@ nonisolated struct VoicePlayout<Piece> {
         var next = VoicePlayout(rate: rate, level: level)
         next.lastSpeed = lastSpeed
         next.cameSlow = cameSlow
+        next.calm = calm
         return next
     }
 
@@ -118,7 +124,13 @@ nonisolated struct VoicePlayout<Piece> {
     }
 
     /// How much to gather before playing now.
-    var leadNow: TimeInterval { level == 0 ? Self.lead : Self.raisedLeads[level - 1] }
+    var leadNow: TimeInterval { Self.stepLead(level) }
+
+    /// The lead at `level`: `lead` at 0, else that step of `raisedLeads`.
+    static func stepLead(_ level: Int) -> TimeInterval { level == 0 ? Self.lead : raisedLeads[level - 1] }
+
+    /// Seconds of the voice held, waiting for the lead or for `due` (`playout` reports, #33179).
+    var heldSeconds: TimeInterval { Double(heldFrames) / Double(rate) }
 
     /// `leadNow` in frames at the voice's rate.
     var leadFrames: Int { max(1, Int(Double(rate) * leadNow)) }
@@ -171,6 +183,7 @@ nonisolated struct VoicePlayout<Piece> {
                 // voice's reply is no slow voice.
                 let measured = reply?.speed != nil
                 stalls += 1
+                calm = 0
                 lastGap = max(0, -left)
                 reply?.stalls += 1
                 arrived(seconds, at: now, left: left)
@@ -246,9 +259,28 @@ nonisolated struct VoicePlayout<Piece> {
         cameSlow = Self.judged(cameSlow, reply)
         if reply.stalls == 0, reply.isSlow, level < Self.guessedTop {
             level += 1
+            calm = 0
             reply.raisedLead = true
+        } else if !cut {
+            lowerIfCalm(&reply)
         }
         ended = reply
+    }
+
+    /// A reply that was over, not cut off (#33179): one that neither ran dry nor came slow, and whose player never had
+    /// less left than the part of the lead above the step below (so that step would have kept it playing too), counts
+    /// towards bringing the lead down; `calmToLower` of them in a row bring it down a step. Any other resets the count.
+    private mutating func lowerIfCalm(_ reply: inout VoiceReply) {
+        guard level > 0, reply.stalls == 0, !reply.isSlow, (reply.lowest ?? .infinity) >= leadNow - Self.stepLead(level - 1)
+        else {
+            calm = 0
+            return
+        }
+        calm += 1
+        guard calm >= Self.calmToLower else { return }
+        level -= 1
+        calm = 0
+        reply.loweredLead = true
     }
 
     /// The reply that ended since the last call, once (for the call's log).
@@ -299,6 +331,8 @@ nonisolated struct VoiceReply: Equatable, Sendable {
     var cut = false
     /// It came so slowly that the lead was raised for the next one.
     var raisedLead = false
+    /// It was the last of `VoicePlayout.calmToLower` calm replies, and the lead came down a step for the next (#33179).
+    var loweredLead = false
     /// The extension said where it began and ended (`reply` frames, #14933) rather than its silences telling.
     var marked = false
 
@@ -335,6 +369,7 @@ nonisolated struct VoiceReply: Equatable, Sendable {
         return "a reply of \(ms(seconds)) came in \(ms(span)) (\(pace)); the player's lowest cushion \(lowest.map(ms) ?? "not measured"), "
             + "ran dry \(stalls) times, \(cut ? "cut off" : "over")\(marked ? " (marked by the extension)" : ""); the next gathers \(ms(lead))"
             + (raisedLead ? ", raised as it came slower than it plays" : "")
+            + (loweredLead ? ", lowered as the last replies kept up" : "")
     }
 }
 
@@ -399,5 +434,50 @@ nonisolated struct VoicePlayerClock: Equatable, Sendable {
     mutating func restart() {
         end = nil
         marks = []
+    }
+}
+
+/// What the speaker has actually played of the reply arriving now (feature `playout`, #33179): the audio received since
+/// its `reply{start, id}` less what is still held, queued or on its way to the speaker (`VoiceAudio.pending`), which the
+/// extension times the model's speech by instead of guessing from the audio's length. What is still to play of the
+/// reply before it plays first, so it counts as none of this one's. A report goes only when the position moved since the
+/// last (or when forced: before an interrupt or a clear), never for a reply without an id, nor after a `reset`.
+nonisolated struct VoicePlayoutReport: Equatable, Sendable {
+    /// What to send: the reply's id and what of it was played, in milliseconds.
+    nonisolated struct Report: Equatable, Sendable {
+        var replyID: Int
+        var playedMs: Int
+    }
+
+    private var replyID: Int?
+    private var received: TimeInterval = 0
+    private var lastMs: Int?
+
+    /// A reply is being tracked.
+    var active: Bool { replyID != nil }
+
+    /// A `reply{start}` with `id` (nil: an extension without `playout`, or a call with the avatar: nothing is reported).
+    mutating func begin(_ id: Int?) {
+        self = VoicePlayoutReport()
+        replyID = id
+    }
+
+    /// `seconds` of the reply's voice went to the player.
+    mutating func add(_ seconds: TimeInterval) {
+        if replyID != nil, seconds > 0 { received += seconds }
+    }
+
+    /// The report to send now, with `pending` still to be heard; nil without a reply or when nothing moved.
+    mutating func report(pending: TimeInterval, force: Bool = false) -> Report? {
+        guard let replyID else { return nil }
+        let played = max(0, Int(((received - max(0, pending)) * 1000).rounded()))
+        guard force || played != lastMs else { return nil }
+        lastMs = played
+        return Report(replyID: replyID, playedMs: played)
+    }
+
+    /// The reply was cut off, or the connection went: nothing more of it is reported.
+    mutating func reset() {
+        self = VoicePlayoutReport()
     }
 }

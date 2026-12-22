@@ -16,7 +16,7 @@ export const XIAOYI_INTENT_CATALOG: readonly XiaoYiIntentDescriptor[] = [
     intentVersion: '1.0.0',
     srcEntry: './ets/xiaoyi/intents/AskPersonaIntent.ets',
     executeModes: ['background', 'foreground'],
-    requiresUnlock: false
+    requiresUnlock: true
   },
   {
     intentName: 'CheckPersonaStatus',
@@ -32,7 +32,7 @@ export const XIAOYI_INTENT_CATALOG: readonly XiaoYiIntentDescriptor[] = [
     intentVersion: '1.0.0',
     srcEntry: './ets/xiaoyi/intents/SendAgentTaskIntent.ets',
     executeModes: ['background'],
-    requiresUnlock: false
+    requiresUnlock: true
   },
   {
     intentName: 'ApproveFirstPending',
@@ -48,7 +48,7 @@ export const XIAOYI_INTENT_CATALOG: readonly XiaoYiIntentDescriptor[] = [
     intentVersion: '1.0.0',
     srcEntry: './ets/xiaoyi/intents/AddPersonaTodoIntent.ets',
     executeModes: ['background'],
-    requiresUnlock: false
+    requiresUnlock: true
   },
   {
     intentName: 'LogPersonaWater',
@@ -56,7 +56,7 @@ export const XIAOYI_INTENT_CATALOG: readonly XiaoYiIntentDescriptor[] = [
     intentVersion: '1.0.0',
     srcEntry: './ets/xiaoyi/intents/LogPersonaWaterIntent.ets',
     executeModes: ['background'],
-    requiresUnlock: false
+    requiresUnlock: true
   },
   {
     intentName: 'PushPersonaItem',
@@ -64,7 +64,7 @@ export const XIAOYI_INTENT_CATALOG: readonly XiaoYiIntentDescriptor[] = [
     intentVersion: '1.0.0',
     srcEntry: './ets/xiaoyi/intents/PushPersonaItemIntent.ets',
     executeModes: ['background'],
-    requiresUnlock: false
+    requiresUnlock: true
   },
   {
     intentName: 'StartPersonaRecording',
@@ -72,7 +72,7 @@ export const XIAOYI_INTENT_CATALOG: readonly XiaoYiIntentDescriptor[] = [
     intentVersion: '1.0.0',
     srcEntry: './ets/xiaoyi/intents/StartPersonaRecordingIntent.ets',
     executeModes: ['foreground'],
-    requiresUnlock: false
+    requiresUnlock: true
   },
   {
     intentName: 'OpenPersonaDestination',
@@ -80,7 +80,7 @@ export const XIAOYI_INTENT_CATALOG: readonly XiaoYiIntentDescriptor[] = [
     intentVersion: '1.0.0',
     srcEntry: './ets/xiaoyi/intents/OpenPersonaDestinationIntent.ets',
     executeModes: ['foreground'],
-    requiresUnlock: false
+    requiresUnlock: true
   },
   {
     intentName: 'SearchPersonaKnowledge',
@@ -88,7 +88,7 @@ export const XIAOYI_INTENT_CATALOG: readonly XiaoYiIntentDescriptor[] = [
     intentVersion: '1.0.0',
     srcEntry: './ets/xiaoyi/intents/SearchPersonaKnowledgeIntent.ets',
     executeModes: ['background'],
-    requiresUnlock: false
+    requiresUnlock: true
   },
   {
     intentName: 'QueryPersonaWatches',
@@ -223,4 +223,11 @@ export function buildSafeSuggestionSeeds(
 export function isGracefulSuggestionError(code: number): boolean {
   return code === 1000101101 || code === 1000101102 || code === 1000101103 ||
     code === 1000101104 || code === 1000101106 || code === 1000101201;
+}
+
+/** Opaque SDK identifiers double as storage keys. Never admit inherited object properties. */
+export function validA2AId(id: string): boolean {
+  return typeof id === 'string' && id.length <= 128 && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(id) &&
+    !['constructor', 'prototype', 'toString', 'valueOf', 'hasOwnProperty', 'isPrototypeOf',
+      'propertyIsEnumerable', 'toLocaleString'].includes(id);
 }

@@ -14,27 +14,15 @@
 // (pi reads extensions afresh on reload), so the new code runs in this same process. Installed from anywhere else (a
 // checkout), it never updates itself.
 
-import { readFileSync } from 'node:fs'
-import { homedir } from 'node:os'
-import { join } from 'node:path'
 import { SessionManager } from '@earendil-works/pi-coding-agent'
 import { Type } from 'typebox'
 import { envValue } from '../runtime-sdk/lib/identity.js'
 import { selfPackage } from '../runtime-sdk/index.js'
-import { piConfigPath, sharedPiGlobals } from './lib/compat.js'
+import { piHostOptions, piOneShot, readPiConfig, sharedPiGlobals } from './lib/compat.js'
 import { createPiHost, herdrPaneOf, piWebOf } from './lib/pi.js'
 import { usePersonaProviders } from './lib/providers.js'
 
 const SELF = selfPackage(import.meta.url, 'persona-pi-runtime')
-
-function config() {
-  const dir = process.env.PI_CODING_AGENT_DIR || join(homedir(), '.pi', 'agent')
-  try {
-    return JSON.parse(readFileSync(piConfigPath(dir), 'utf8'))
-  } catch {
-    return {}
-  }
-}
 
 // One host per process and version: pi loads this module once and calls the factory once per session; a reload
 // that brings a new version loads it again, and that version's host takes the process over from the one before.
@@ -52,7 +40,8 @@ function host() {
     } catch {}
     globalThis.__personaPiHost = undefined
   }
-  const c = config()
+  const c = readPiConfig()
+  const { askUser, ...hostOptions } = piHostOptions(c)
   const web = piWebOf()
   slot.hash = SELF.hash
   slot.host = createPiHost({
@@ -63,23 +52,21 @@ function host() {
     paneId: web ? undefined : herdrPaneOf(process.env),
     log: (m) => { if (envValue('PERSONA_PI_DEBUG')) console.error(m) },
   }, {
-    socketPath: typeof c.socket === 'string' && c.socket ? c.socket : undefined,
-    answerFirst: ['auto', 'phone', 'local'].includes(c.answerFirst) ? c.answerFirst : 'auto',
-    approve: Array.isArray(c.approve) ? c.approve.filter((t) => typeof t === 'string') : [],
+    ...hostOptions,
     // The same process to the node across versions: the next version's host replaces this connection.
     instance: `pi-${process.pid}`,
     update: SELF.store && c.autoUpdate !== false ? { name: SELF.name, hash: SELF.hash, store: SELF.store } : undefined,
   })
-  globalThis.__personaPiAskUser = c.askUser !== false
+  globalThis.__personaPiAskUser = askUser
   return slot.host
 }
 
 export default async function persona(pi) {
   // Before anything else, one-shot runs too: they need a model as much as a session does.
-  if (config().providers !== false) {
+  if (readPiConfig().providers !== false) {
     await usePersonaProviders(pi, { log: (m) => { if (envValue('PERSONA_PI_DEBUG')) console.error(m) } })
   }
-  // Not for one-shot runs (pi -p, --mode json): nothing to drive from the phone, outside pi-web's server.
-  if (!piWebOf() && process.argv.some((a) => a === '-p' || a === '--print' || a === 'json')) return
+  // Not for one-shot runs (pi -p, --print, --mode json): nothing to drive from the phone, outside pi-web's server.
+  if (!piWebOf() && piOneShot(process.argv)) return
   host().register(pi, { Type: globalThis.__personaPiAskUser ? Type : undefined, A2AType: Type })
 }

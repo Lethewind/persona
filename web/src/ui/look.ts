@@ -25,6 +25,8 @@ export const ACCENT_PRESETS = ["blue", "indigo", "lavender", "rose", "coral", "g
 export type AccentPreset = (typeof ACCENT_PRESETS)[number];
 /** "Default" is the page's own blue (the web has one style, so the app's "Follow interface style" is this); "Match avatar" the persona's accent. */
 export type AccentChoice = "default" | "persona" | AccentPreset;
+/** Markdown highlighting is independent of the interface accent. Auto follows the active light/dark palette. */
+export type ReplyHighlight = "off" | "auto";
 
 /**
  * The app's values. Only the light-text bubbles keep their own ("System blue"'s is the page's default bubble, "Lark blue"'s Lark's):
@@ -79,9 +81,10 @@ export function personaAccent(colors: { light?: Record<string, string>; dark?: R
  * Each scheme's tokens also go on its terminal scope (SCHEME_ATTR), which a terminal of the other scheme reads.
  */
 export function accentCSS(choice: AccentChoice, persona: Pair | null, extension = false): string {
-  const pair = choice === "persona" ? persona : choice === "default" ? null : PRESET_COLORS[choice]?.accent;
+  if (choice === "default") return "";
+  const pair = choice === "persona" ? persona : PRESET_COLORS[choice].accent;
   if (!pair) return "";
-  const bubble = choice === "persona" || choice === "default" ? undefined : PRESET_COLORS[choice].bubble;
+  const bubble = choice === "persona" ? undefined : PRESET_COLORS[choice].bubble;
   const t = accentTokens(pair, bubble);
   if (extension) for (const scheme of ["light", "dark"] as const) delete t[scheme]["--user-bubble"];
   const block = (sel: string, tokens: Record<string, string>) => `${sel} { ${Object.entries(tokens).map(([k, v]) => `${k}: ${v};`).join(" ")} }`;
@@ -148,6 +151,7 @@ const UI_PRESET_TOKENS: Record<Exclude<UiPreset, "default">, readonly [string, s
 // ── the saved choices ─────────────────────────────────────
 
 const PERSONA_ACCENT_KEY = "persona.accent.persona";
+export const REPLY_HIGHLIGHT_KEY = "persona.reply-highlight";
 /** index.html reads this one before the first paint. */
 export const GLASS_TRANSLUCENCY_KEY = "persona.glass-translucency";
 
@@ -184,6 +188,18 @@ export function saveLook(key: string, value: string | null) {
 export function accentChoice(): AccentChoice {
   const v = read(ACCENT_KEY);
   return v === "persona" || (ACCENT_PRESETS as readonly string[]).includes(v ?? "") ? (v as AccentChoice) : DEFAULT_ACCENT;
+}
+
+/** Read the independent Markdown preference; migrate only the old accent-only opt-in once. */
+export function replyHighlight(): ReplyHighlight {
+  const saved = read(REPLY_HIGHLIGHT_KEY);
+  if (saved === "off" || saved === "auto") return saved;
+  if (saved !== null) return "off";
+  if (read(ACCENT_KEY) !== "reply-highlight") return "off";
+  // The old value was a valid accent in the previous draft. Replace it with a real accent state and persist the migration.
+  write(REPLY_HIGHLIGHT_KEY, "auto");
+  write(ACCENT_KEY, null);
+  return "auto";
 }
 
 /** The chosen persona's accent as last seen, so "Match avatar" paints before the hub's list comes. */
@@ -252,7 +268,8 @@ export function setExtensionThemeActive(on: boolean) {
 /** Puts the saved choices on the page (main.tsx, before the first render; again after each change). */
 export function applyLook(doc: Document = document) {
   const root = doc.documentElement;
-  const css = accentCSS(accentChoice(), savedPersonaAccent(), extensionActive);
+  const choice = accentChoice();
+  const css = accentCSS(choice, savedPersonaAccent(), extensionActive);
   let el = doc.getElementById(STYLE_ID);
   if (css) {
     if (!el) {
@@ -261,11 +278,12 @@ export function applyLook(doc: Document = document) {
       doc.head.appendChild(el);
     }
     el.textContent = css;
-    root.dataset.accent = accentChoice();
-  } else {
-    el?.remove();
-    delete root.dataset.accent;
-  }
+  } else el?.remove();
+  if (css) root.dataset.accent = choice;
+  else delete root.dataset.accent;
+  const highlight = replyHighlight() === "auto" && !isSafeUiMode(doc.defaultView?.location.search ?? "");
+  if (highlight) root.dataset.replyHighlight = "auto";
+  else delete root.dataset.replyHighlight;
   const size = textSize();
   if (size === DEFAULT_TEXT_SIZE) delete root.dataset.textSize;
   else root.dataset.textSize = size;
@@ -303,10 +321,14 @@ export function applyLook(doc: Document = document) {
 // (views/theme.ts), and its Settings show the choice it shows.
 if (typeof window !== "undefined")
   addEventListener("storage", (e) => {
-    if (e.key !== null && e.key !== ACCENT_KEY && e.key !== PERSONA_ACCENT_KEY && e.key !== TEXT_SIZE_KEY && e.key !== SURFACE_STYLE_KEY && e.key !== GLASS_TRANSLUCENCY_KEY && e.key !== UI_PRESET_KEY && e.key !== TRAY_HEIGHT_KEY && e.key !== CHAT_WIDTH_KEY && e.key !== CHAT_COMPOSER_WIDTH_KEY) return;
+    if (e.key !== null && e.key !== ACCENT_KEY && e.key !== REPLY_HIGHLIGHT_KEY && e.key !== PERSONA_ACCENT_KEY && e.key !== TEXT_SIZE_KEY && e.key !== SURFACE_STYLE_KEY && e.key !== GLASS_TRANSLUCENCY_KEY && e.key !== UI_PRESET_KEY && e.key !== TRAY_HEIGHT_KEY && e.key !== CHAT_WIDTH_KEY && e.key !== CHAT_COMPOSER_WIDTH_KEY) return;
     applyLook();
     notify();
   });
+
+export function setReplyHighlight(value: ReplyHighlight) {
+  saveLook(REPLY_HIGHLIGHT_KEY, value === "off" ? "off" : "auto");
+}
 
 /** The chosen persona's accent (Persona.tsx, each time the hub's list or the choice changes); null: it brings none. */
 export function setPersonaAccent(p: Pair | null) {
@@ -338,6 +360,7 @@ export function setTextSize(s: TextSize) {
 }
 
 export const useAccentChoice = () => useSyncExternalStore(subscribe, accentChoice);
+export const useReplyHighlight = () => useSyncExternalStore(subscribe, replyHighlight);
 export const useTextSize = () => useSyncExternalStore(subscribe, textSize);
 export const useTrayHeight = () => useSyncExternalStore(subscribe, trayHeight);
 

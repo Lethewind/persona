@@ -745,3 +745,43 @@ func TestQuiescentRejectsBothEndsOfPackageRequest(t *testing.T) {
 		t.Fatal("closed peer declared idle")
 	}
 }
+
+func TestWithAfterDispatchedChainsCallbacksBeforeReply(t *testing.T) {
+	entered := make(chan struct{})
+	releaseReply := make(chan struct{})
+	hub, node := pair(t)
+	node.OnRequest = func(_ context.Context, _ string, _ json.RawMessage) (any, error) {
+		close(entered)
+		<-releaseReply
+		return map[string]any{"ok": true}, nil
+	}
+
+	outerFired := make(chan struct{})
+	innerFired := make(chan struct{})
+	ctx := WithAfterDispatched(testTimeout(t, 5*time.Second), func() { close(outerFired) })
+	ctx = WithAfterDispatched(ctx, func() { close(innerFired) })
+
+	callDone := make(chan error, 1)
+	go func() {
+		callDone <- hub.Call(ctx, "slow.op", map[string]any{}, nil)
+	}()
+
+	// BOTH chained callbacks MUST fire immediately upon request wire dispatch, BEFORE reply is released!
+	for name, ch := range map[string]chan struct{}{"outer": outerFired, "inner": innerFired} {
+		select {
+		case <-ch:
+		case <-time.After(3 * time.Second):
+			close(releaseReply)
+			t.Fatalf("%s WithAfterDispatched callback did not fire before reply", name)
+		}
+	}
+	select {
+	case err := <-callDone:
+		t.Fatalf("Call returned prematurely before reply released: %v", err)
+	default:
+	}
+
+	<-entered
+	close(releaseReply)
+	requireOK(t, <-callDone)
+}

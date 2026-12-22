@@ -168,13 +168,19 @@ export class NewAgentAttachments {
   async pickPhotos(owner: ClientModel, machineId: string, machineKey: string, machineName: string): Promise<void> {
     this.errorKey = '';
     this.note = '';
-    const options = new photoAccessHelper.PhotoSelectOptions();
-    options.MIMEType = photoAccessHelper.PhotoViewMIMETypes.IMAGE_TYPE;
-    options.maxSelectNumber = 4;
-    const result = await new photoAccessHelper.PhotoViewPicker().select(options);
-    if (!result.photoUris.length) return;
     const epoch = this.sessionEpoch;
-    for (const uri of result.photoUris) {
+    let uris: string[];
+    try {
+      const options = new photoAccessHelper.PhotoSelectOptions();
+      options.MIMEType = photoAccessHelper.PhotoViewMIMETypes.IMAGE_TYPE;
+      options.maxSelectNumber = 4;
+      const result = await new photoAccessHelper.PhotoViewPicker().select(options);
+      uris = result.photoUris;
+    } catch (_) {
+      if (epoch === this.sessionEpoch) this.errorKey = 'chat_attachment_pick_failed';
+      return;
+    }
+    for (const uri of uris) {
       if (epoch !== this.sessionEpoch) return;
       try {
         const rawBytes = readUriBytes(uri, MAX_READ_BYTES);
@@ -203,15 +209,20 @@ export class NewAgentAttachments {
       this.errorKey = 'chat_attachment_limit_reached';
       return;
     }
-    const selectOptions = new picker.DocumentSelectOptions();
-    selectOptions.maxSelectNumber = remaining;
-    const uris = await new picker.DocumentViewPicker().select(selectOptions);
-    if (!uris.length) return;
     const epoch = this.sessionEpoch;
+    let uris: string[];
+    try {
+      const selectOptions = new picker.DocumentSelectOptions();
+      selectOptions.maxSelectNumber = remaining;
+      uris = await new picker.DocumentViewPicker().select(selectOptions);
+    } catch (_) {
+      if (epoch === this.sessionEpoch) this.errorKey = 'chat_attachment_pick_failed';
+      return;
+    }
     for (const uri of uris) {
       if (epoch !== this.sessionEpoch) return;
-      const name = fileNameFromUri(uri, 'attachment.bin');
       try {
+        const name = fileNameFromUri(uri, 'attachment.bin');
         const bytes = readUriBytes(uri, NEW_AGENT_MAX_FILE_BYTES);
         await this.uploadRawFile(owner, machineId, machineKey, machineName, name, bytes, epoch);
       } catch (err) {
@@ -257,8 +268,17 @@ export class NewAgentAttachments {
         this.files = this.files.slice();
       }
     } finally {
-      if (this.uploadingCount > 0) this.uploadingCount--;
+      if (epoch === this.sessionEpoch && this.uploadingCount > 0) this.uploadingCount--;
     }
+  }
+
+  // Only ready items can be submitted. Keep their membership independent of
+  // picker cancellation and sheet teardown while the create request is pending.
+  deliveryBatch(): NewAgentAttachments {
+    const batch = new NewAgentAttachments();
+    batch.photos = this.photos.slice();
+    batch.files = this.files.filter((file: StagedAgentFile): boolean => file.status === 'ready');
+    return batch;
   }
 
   needsPostStartDelivery(): boolean {

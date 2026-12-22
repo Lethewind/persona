@@ -570,6 +570,9 @@ func (c *Connector) ReplyRef(ctx context.Context, r connectorwire.InboxReply) (s
 		raw, err = c.runner.SendTextAs(ctx, identity, chatID, sendText, r.ClientID)
 	}
 	if err != nil {
+		if identity == "bot" && adapter.KindOf(err) == adapter.KindBotNotInChat && strings.TrimSpace(chatID) != "" {
+			c.runner.InvalidateChatCache(chatID)
+		}
 		return "", err
 	}
 	ref := adapter.SentMessageID(raw)

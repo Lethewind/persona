@@ -42,6 +42,15 @@ func ProjectCapture(inner recordinghost.Capture, sessionFn func() *meetingsessio
 	}
 }
 
+// ProjectCaptureWithBridge composes lifecycle projection with the current-knowledge and resident-session providers
+// used by the Manager's recording transports.
+func ProjectCaptureWithBridge(inner recordinghost.Capture, sessions func() *meetingsessionapp.Service,
+	knowledge Knowledge, runCtx func() context.Context, roomTools func() []string,
+	target func(context.Context) (string, string, error), transcribers Transcriptions) recordinghost.Capture {
+	ports := newRecordingPorts(knowledge, runCtx, sessions, roomTools, target, transcribers)
+	return wrapRecordingCapture(ProjectCapture(inner, sessions), ports)
+}
+
 // captureCaptionAsker is the structural signature of the Lark meeting bot's local captionAsker
 // (modules/lark/meetingbot/captions_ask.go). meetingbook cannot import the module, so it names the same method set;
 // Go's structural typing makes the consumer's assertion succeed for the production capturePort and the wrapper.

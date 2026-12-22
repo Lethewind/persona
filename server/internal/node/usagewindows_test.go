@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -17,15 +19,6 @@ import (
 
 func init() {
 	agyLocalUserStatus = func() (agyUserIdentity, bool) { return agyUserIdentity{}, false }
-}
-
-func usageFixture(t *testing.T, name string) []byte {
-	t.Helper()
-	b, err := os.ReadFile(filepath.Join("testdata", "usagewindows", name))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return b
 }
 
 // rolloutAt writes a rollout of a Codex home for today, with the given lines.
@@ -133,8 +126,9 @@ func TestUsageSnapshotWithNothingToReadAnswersAnEmptyList(t *testing.T) {
 }
 
 func TestCodexUsageRefreshPrefersAccountBoundWindowsAndFallsBackBySource(t *testing.T) {
-	useFakeCodexUsageApp(t)
+	codexCLI := useFakeCodexUsageApp(t)
 	n, _ := testNode(t)
+	n.usageWin.codexCLI = codexCLI
 	n.dir = t.TempDir()
 	n.codices = newCodexRegistry()
 	legacyHome := t.TempDir()
@@ -244,10 +238,6 @@ func TestCodexUsageRefreshWithNPMCodex(t *testing.T) {
 	}
 	node := "#!/bin/sh\n[ \"$2\" = app-server ] || exit 1\nexec " + shellQuote(binary) + " -test.run='^TestFakeCodexUsageApp$'\n"
 
-	previous := codexUsageCLI
-	codexUsageCLI = func() (string, error) { return agentExecutable("codex") }
-	t.Cleanup(func() { codexUsageCLI = previous })
-
 	for _, tc := range []struct {
 		name        string
 		serviceNode bool
@@ -284,6 +274,7 @@ func TestCodexUsageRefreshWithNPMCodex(t *testing.T) {
 			t.Setenv("PERSONA_NODEJS", "")
 			t.Setenv("PERSONA_TEST_CODEX_USAGE_APP", "1")
 			n := &Node{home: home, dir: t.TempDir()}
+			n.usageWin.codexCLI = func() (string, error) { return agentExecutable("codex") }
 			mkdir(t, n.codexHome())
 			const accountID = "fixture-npm-account"
 			writeCodexUsageReply(t, n.codexHome(), fmt.Sprintf(`{"accountId":%q,
@@ -306,8 +297,9 @@ func TestCodexUsageRefreshWithNPMCodex(t *testing.T) {
 }
 
 func TestCodexUsageRefreshDoesNotBlockSnapshotsAndDisableCancelsIt(t *testing.T) {
-	useFakeCodexUsageApp(t)
+	codexCLI := useFakeCodexUsageApp(t)
 	n := &Node{home: t.TempDir(), dir: t.TempDir()}
+	n.usageWin.codexCLI = codexCLI
 	now := time.Now()
 	rolloutAt(t, n.codexHome(), now, "44444444-4444-4444-8444-444444444444", tokenCount(now, 7, 300, now.Add(time.Hour)))
 	writeCodexUsageReply(t, n.codexHome(), "block")
@@ -349,7 +341,7 @@ func TestCodexUsageRefreshDoesNotBlockSnapshotsAndDisableCancelsIt(t *testing.T)
 }
 
 func TestCodexUsageRefreshForwardsLoginShellProxyEnv(t *testing.T) {
-	useFakeCodexUsageApp(t)
+	codexCLI := useFakeCodexUsageApp(t)
 	prevShell := detectShellProxy
 	detectShellProxy = func(context.Context) shellProxy {
 		return shellProxy{HTTPSProxy: "http://proxy.example.test:8080", NoProxy: "127.0.0.1,localhost"}
@@ -361,6 +353,7 @@ func TestCodexUsageRefreshForwardsLoginShellProxyEnv(t *testing.T) {
 	}
 
 	n := &Node{home: t.TempDir(), dir: t.TempDir()}
+	n.usageWin.codexCLI = codexCLI
 	mkdir(t, n.codexHome())
 	writeCodexUsageReply(t, n.codexHome(), `{"accountId":"proxy-acct","rateLimits":{"planType":"plus","primary":{"usedPercent":17,"windowDurationMins":10080}}}`)
 
@@ -949,7 +942,44 @@ func TestRuntimeUsageWindowsBuiltinAgySwitchToDisplayNameEvictsOldKey(t *testing
 	}
 }
 
-func useFakeCodexUsageApp(t *testing.T) {
+func TestUsageWindowRefreshKeepsInstanceLookupsAndClocksSeparate(t *testing.T) {
+	nowA := time.Now().UTC().Truncate(time.Second)
+	nowB := nowA.Add(-time.Minute)
+	var callsA, callsB atomic.Int32
+	newNode := func(at time.Time, calls *atomic.Int32) *Node {
+		n := &Node{home: t.TempDir(), dir: t.TempDir()}
+		WithUsageWindowClock(func() time.Time { return at })(n)
+		WithCodexUsageCLI(func() (string, error) {
+			calls.Add(1)
+			return "", os.ErrNotExist
+		})(n)
+		return n
+	}
+	a, b := newNode(nowA, &callsA), newNode(nowB, &callsB)
+	ctx, cancel := context.WithCancel(t.Context())
+	start := make(chan struct{})
+	var rounds sync.WaitGroup
+	for _, n := range []*Node{a, b} {
+		rounds.Add(1)
+		go func(n *Node) {
+			defer rounds.Done()
+			<-start
+			n.refreshUsageWindows(ctx)
+		}(n)
+	}
+	close(start)
+	rounds.Wait()
+	if callsA.Load() != 1 || callsB.Load() != 1 || !a.usageWin.at.Equal(nowA) || !b.usageWin.at.Equal(nowB) {
+		t.Fatalf("instance state crossed: calls A=%d B=%d at A=%s B=%s", callsA.Load(), callsB.Load(), a.usageWin.at, b.usageWin.at)
+	}
+	cancel()
+	a.refreshUsageWindows(ctx)
+	if callsA.Load() != 1 || !a.usageWin.at.Equal(nowA) {
+		t.Fatal("a canceled round must not invoke the lookup or replace the sample time")
+	}
+}
+
+func useFakeCodexUsageApp(t *testing.T) func() (string, error) {
 	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("the fake app-server launcher uses a POSIX shell")
@@ -963,10 +993,8 @@ func useFakeCodexUsageApp(t *testing.T) {
 	if err := os.WriteFile(cli, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	previous := codexUsageCLI
-	codexUsageCLI = func() (string, error) { return cli, nil }
-	t.Cleanup(func() { codexUsageCLI = previous })
 	t.Setenv("PERSONA_TEST_CODEX_USAGE_APP", "1")
+	return func() (string, error) { return cli, nil }
 }
 
 func writeCodexUsageReply(t *testing.T, home, result string) {

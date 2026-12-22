@@ -218,7 +218,12 @@ func (s *Service) saveAcceptErrLocked(ctx context.Context) error {
 	return s.saveOutsideLocked(ctx, "", false)
 }
 
+// saveOutsideLocked writes through the gate of task supervision's writes: none once stopped for good (stopTasks).
 func (s *Service) saveOutsideLocked(ctx context.Context, decisionID string, create bool) error {
+	return s.tasks.turns.judging.Write(ctx, func(ctx context.Context) error { return s.writeOutsideLocked(ctx, decisionID, create) })
+}
+
+func (s *Service) writeOutsideLocked(ctx context.Context, decisionID string, create bool) error {
 	if !s.accept.loaded {
 		return nil
 	}

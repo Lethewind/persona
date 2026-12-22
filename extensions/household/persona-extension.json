@@ -1,0 +1,436 @@
+{
+  "manifest_version": 1,
+  "id": "household",
+  "name": "家庭管家",
+  "version": "0.3.0",
+  "icon": "assets/icon.png",
+  "description": "管家里的库存、采购、家务和餐食：物品少了、快过期或用完时提醒，一键补货，家务到期提醒，按库存推荐今天吃什么。页面和总览卡片在 Persona 里直接用；助手可以查库存、记用量、补货、完成家务和排餐食；把小票、冰箱照片、订单截图或一段文字发给助手，它会整理成一份待确认的导入，你点头后才写进去，记错了可以撤销。页面上也能直接粘贴清单。每天按库存、过期日和家务给出今天的建议：先吃什么、能做什么菜、该买什么、哪些家务到期，每条都写明原因。",
+  "publisher": "nwverse",
+  "homepage": "https://github.com/nwverse/persona-extensions/blob/main/docs/extensions/household.md",
+  "tags": ["家庭", "库存", "采购", "家务", "餐食"],
+  "engines": {"extension_protocol": 1, "persona": ">=202612060546"},
+  "activation_events": ["on_startup"],
+  "runtime": {"command": {
+    "linux-amd64": "bin/household-linux-amd64",
+    "linux-arm64": "bin/household-linux-arm64",
+    "darwin-amd64": "bin/household-darwin-amd64",
+    "darwin-arm64": "bin/household-darwin-arm64"
+  }},
+  "contributes": {
+    "ui": [
+      {"id": "household", "title": "家庭管家", "placement": "nav_page", "icon": "home"},
+      {"id": "household-card", "title": "家庭管家 · 概况", "placement": "overview_card", "opens": "household"}
+    ],
+    "skills": [{"id": "household", "dir": "skills/household"}],
+    "mcp_tools": [
+      {
+        "id": "household_status",
+        "description": "家庭管家总览：需要处理的物品（已过期、已用完、低库存、用量预警、即将过期）、待买的采购、到期的家务、今天和明天计划的餐食，以及汇总数字。",
+        "access": "read",
+        "input_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {}
+        }
+      },
+      {
+        "id": "household_list",
+        "description": "列出一类记录：位置、物品、采购、家务、菜谱或餐食；可以只看标题里有某段文字的。物品带有估算数量、状态和所在位置。",
+        "access": "read",
+        "input_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": ["place", "item", "buy", "chore", "recipe", "meal"],
+              "description": "类型：place 位置、item 物品、buy 采购、chore 家务、recipe 菜谱、meal 餐食"
+            },
+            "text": {
+              "type": "string",
+              "description": "只看标题里含有这段文字的记录"
+            }
+          },
+          "required": ["type"]
+        }
+      },
+      {
+        "id": "household_meal_suggest",
+        "description": "按手上有的食材推荐菜谱，列出缺的食材和应该先用掉的食材。",
+        "access": "read",
+        "input_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "limit": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "最多给几道菜；不填或为 0 时全部给出"
+            }
+          }
+        }
+      },
+      {
+        "id": "household_save",
+        "description": "新建或修改一条记录（位置、物品、采购、家务、菜谱或餐食）。填编号则修改，属性按类型的结构检查。计划餐食用这个工具：类型 meal，带 date、slot 和 recipe。采购的状态改动不会入库，入库请用 household_purchase。",
+        "access": "write",
+        "input_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string",
+              "description": "记录编号：填写则修改这条记录，不填则新建"
+            },
+            "type": {
+              "type": "string",
+              "enum": ["place", "item", "buy", "chore", "recipe", "meal"],
+              "description": "类型（只用于新建）"
+            },
+            "title": {
+              "type": "string",
+              "maxLength": 200,
+              "description": "名称"
+            },
+            "status": {
+              "type": "string",
+              "description": "状态：采购为 待买、已买、不买；餐食为 计划、已做、取消"
+            },
+            "values": {
+              "type": "object",
+              "description": "属性值：键为属性名，合并写入，null 清除。例如物品的 qty、unit、expires、place"
+            }
+          }
+        }
+      },
+      {
+        "id": "household_use",
+        "description": "用掉物品的一部分：估算数量减去这个数量，并把数量的记录日期设为今天。",
+        "access": "write",
+        "input_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string",
+              "description": "物品编号"
+            },
+            "amount": {
+              "type": "number",
+              "exclusiveMinimum": 0,
+              "description": "用掉的数量，与物品的单位相同"
+            }
+          },
+          "required": ["id", "amount"]
+        }
+      },
+      {
+        "id": "household_restock",
+        "description": "一键补货：为每个需要买的物品（已过期、已用完、低库存或用量预警）建一条待买采购；已有待买采购的不重复建。",
+        "access": "write",
+        "input_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {}
+        }
+      },
+      {
+        "id": "household_purchase",
+        "description": "关闭采购：bought 为真（默认）时标为已买，并把物品补进库存（物品已过期的，旧数量作废，只剩这次买的数量，过期日清掉）；为假时标为不买，库存不变。",
+        "access": "write",
+        "input_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "ids": {
+              "type": "array",
+              "minItems": 1,
+              "items": {"type": "string"},
+              "description": "采购记录的编号"
+            },
+            "bought": {
+              "type": "boolean",
+              "description": "true 为已买（默认），false 为不买"
+            }
+          },
+          "required": ["ids"]
+        }
+      },
+      {
+        "id": "household_chore_done",
+        "description": "完成一次家务：记下今天完成，并按周期安排下一次；没有周期的家务完成后不再安排。",
+        "access": "write",
+        "input_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string",
+              "description": "家务编号"
+            }
+          },
+          "required": ["id"]
+        }
+      },
+      {
+        "id": "household_remove",
+        "description": "删除一条记录。指向它的关联会被去掉。不能撤销。",
+        "access": "write",
+        "input_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string",
+              "description": "要删除的记录编号"
+            }
+          },
+          "required": ["id"]
+        }
+      },
+      {
+        "id": "household_import_preview",
+        "description": "把从小票、冰箱或柜子的照片、订单截图或一段文字里读到的东西做成一份导入草稿：只存一份草稿、给出预览，不改任何物品、采购等记录。图片和文字由你自己读：每样东西一行，title 写名称；qty（数量）、unit（单位）、expires（过期日）、bought_on（购买日）、price（这一行的金额）、category、place 只写看得清、用户说过的，看不清的不要猜，先问用户。target 为 stock（记到库存，默认）或 shopping（加到采购清单），可用 default_target 给所有行设。mode 为 add（买回来的，加到现有数量上；小票、订单、文字默认）或 count（看到多少就记成多少；冰箱、柜子照片默认）。注意 count 会把数量改成看到的数，可能比现在记的少（这些行 lowers 为真）；照片可能没拍全时，要把这一点告诉用户并问清楚。工具会和已有记录比对：同名的加到原来的物品上，采购清单上有这一项的顺便标成已买；名字相近、单位对不上、缺数量的列成问题（question），不会自己合并；分类、位置和常见保质期只是推测，列在 inferred 里，可以改。常见保质期只作为提示（usual_days），不会记成过期日。返回 draft_id、revision（这一版预览的编号，写入时要带上）、每一行会怎么处理（says）、问题、合计和一段可以念给用户的 summary。草稿保存 24 小时，用户在家庭管家页面上也能看到、确认或放弃。带 draft_id（可再带 edits）调用则按用户的修改重新预览那份草稿，不用再传 lines；会得到新的 revision，要把新的预览念给用户。用户在页面上粘贴的草稿只能由用户在页面上修改。",
+        "access": "read",
+        "input_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "source": {
+              "type": "string",
+              "enum": ["receipt", "fridge_photo", "shelf_photo", "order_screenshot", "text", "other"],
+              "description": "从哪读到的：receipt 小票、fridge_photo 冰箱照片、shelf_photo 柜子或货架照片、order_screenshot 订单截图、text 文字、other 其他"
+            },
+            "note": {
+              "type": "string",
+              "description": "一句备注，例如「周六超市」；会显示在页面上"
+            },
+            "default_target": {
+              "type": "string",
+              "enum": ["stock", "shopping"],
+              "description": "没写 target 的行记到哪，默认 stock"
+            },
+            "mode": {
+              "type": "string",
+              "enum": ["add", "count"],
+              "description": "add 加到现有数量上，count 按看到的记数量；不填按来源定"
+            },
+            "lines": {
+              "type": "array",
+              "maxItems": 60,
+              "description": "读到的每一样东西，一样一行",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "title": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 100,
+                    "description": "名称，按小票或包装上的写，例如「纯牛奶」"
+                  },
+                  "qty": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "description": "数量；看不清就不填"
+                  },
+                  "unit": {
+                    "type": "string",
+                    "description": "单位，例如 盒、个、瓶、千克"
+                  },
+                  "category": {
+                    "type": "string",
+                    "description": "分类，只能是 食材、调味、日用、清洁、药品、母婴、其他 之一；不确定就不填"
+                  },
+                  "place": {
+                    "type": "string",
+                    "description": "放在哪，例如 冰箱；用户没说就不填"
+                  },
+                  "expires": {
+                    "type": "string",
+                    "format": "date",
+                    "description": "过期日，只填包装或用户给的日期，格式 YYYY-MM-DD"
+                  },
+                  "bought_on": {
+                    "type": "string",
+                    "format": "date",
+                    "description": "购买日，例如小票上的日期，格式 YYYY-MM-DD"
+                  },
+                  "price": {
+                    "type": "number",
+                    "minimum": 0,
+                    "description": "这一行的金额（元），只用来合计，不记到库存"
+                  },
+                  "target": {
+                    "type": "string",
+                    "enum": ["stock", "shopping"],
+                    "description": "这一行记到哪：stock 库存，shopping 采购清单；不填用 default_target"
+                  }
+                },
+                "required": ["title"]
+              }
+            },
+            "draft_id": {
+              "type": "string",
+              "description": "重新预览已有的草稿时填；这时不用 source 和 lines"
+            },
+            "edits": {
+              "type": "array",
+              "description": "重新预览时带上用户的修改、回答和不要的行（skip）",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "line": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "行号，和预览里的 line 一样"
+                  },
+                  "title": {
+                    "type": "string",
+                    "description": "改成的名称"
+                  },
+                  "qty": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "description": "改成的数量"
+                  },
+                  "unit": {
+                    "type": "string",
+                    "description": "改成的单位"
+                  },
+                  "category": {
+                    "type": "string",
+                    "description": "分类，只能是 食材、调味、日用、清洁、药品、母婴、其他 之一；不确定就不填"
+                  },
+                  "place": {
+                    "type": "string",
+                    "description": "改成的位置"
+                  },
+                  "expires": {
+                    "type": "string",
+                    "format": "date",
+                    "description": "改成的过期日，格式 YYYY-MM-DD"
+                  },
+                  "target": {
+                    "type": "string",
+                    "enum": ["stock", "shopping"],
+                    "description": "改记到哪"
+                  },
+                  "match": {
+                    "type": "string",
+                    "description": "回答「是不是同一样」：物品或采购的编号表示就是它，new 表示当新的记"
+                  },
+                  "skip": {
+                    "type": "boolean",
+                    "description": "true 表示这一行不记"
+                  }
+                },
+                "required": ["line"]
+              }
+            }
+          }
+        }
+      },
+      {
+        "id": "household_import_list",
+        "description": "列出等用户确认的导入草稿（包括用户在家庭管家页面上粘贴的清单），以及最近一次写入的导入和它现在能不能撤销。只读。",
+        "access": "read",
+        "input_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {}
+        }
+      },
+      {
+        "id": "household_import_apply",
+        "description": "把一份导入草稿写进记录：新建物品、给已有物品加数量或记数量、把采购标成已买、加到采购清单，一次全部写入，有一步失败就什么都不写。会改数据：必须先把预览念给用户，用户明确同意后才调用。只带 draft_id 和 revision（用户同意的那一版预览的编号），写入的正是那一版预览。用户要改某行、回答问题或不要某行时，不要在这里改：用 household_import_preview 带 draft_id 和 edits（line 为行号；match 填物品或采购的编号表示就是它，new 表示当新的记；skip 为真表示这行不记；也可以改 title、qty、unit、category、place、expires、target），把新的预览念给用户，再按新的 revision 写入。草稿后来又被改过、还有没回答的问题、或预览之后记录变了、结果会和预览不一样时会拒绝，并说明原因。用户在家庭管家页面上粘贴的草稿（made_on_page）不能由你写入或放弃，请让用户在页面上确认。写入后可以用 household_import_undo 撤销。",
+        "access": "write",
+        "input_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "draft_id": {
+              "type": "string",
+              "description": "预览给的草稿编号"
+            },
+            "revision": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "用户同意的那一版预览的 revision"
+            }
+          },
+          "required": ["draft_id", "revision"]
+        }
+      },
+      {
+        "id": "household_import_undo",
+        "description": "撤销最近一次写入的导入：这次新建的记录删掉，改过的物品和采购恢复成导入前的样子。会改数据，先问用户。导入之后这些记录又被改过（例如又记了用量），或者新建的物品已经被别的记录用到时，不撤销，并说明是哪一条挡住了。draft_id 可选：填了就只在最近一次导入正是这份草稿时撤销。",
+        "access": "write",
+        "input_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "draft_id": {
+              "type": "string",
+              "description": "可选：要撤销的那次导入的草稿编号"
+            }
+          }
+        }
+      },
+      {
+        "id": "household_import_discard",
+        "description": "放弃一份导入草稿：草稿删掉，记录没有任何改动。用户说不要这份导入时调用；用户没有确认的草稿 24 小时后也会自己作废。用户在页面上粘贴的草稿只能由用户在页面上放弃。",
+        "access": "write",
+        "input_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "draft_id": {
+              "type": "string",
+              "description": "要放弃的草稿编号"
+            }
+          },
+          "required": ["draft_id"]
+        }
+      },
+      {
+        "id": "household_advise",
+        "description": "今天的建议，只按家里的记录算，不改任何记录：先吃什么（快过期的，最快的在前）、能做什么菜（和 household_meal_suggest 前三道一样，写明用得上哪些快过期的、还缺什么）、哪些家务到期、该买什么以及为什么（已过期、用完了、低于提醒线、按每天用量快用完，已经在采购清单上的会注明），最后是采购清单上其他还没买的东西（kind 为 shopping，不急）。每一条有 rank（先后）、reason（原因）和记录编号（item_id、recipe_id、chore_id、buy_id），可以接着用 household_use、household_save（排一顿饭）、household_restock、household_purchase、household_chore_done 去做。summary 和 household_status 的数字一致。同样的记录和日期，建议总是一样。用户问「今天吃什么」「家里该买什么」「有什么快过期」时先调用它。",
+        "access": "read",
+        "input_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {}
+        }
+      }
+    ]
+  },
+  "permissions": {
+    "hub": ["notify", "todos.write"]
+  },
+  "configuration": {
+    "type": "object",
+    "properties": {
+      "remind": {
+        "type": "string",
+        "title": "提醒方式",
+        "description": "有东西要买、家务到了该做的时候，怎么提醒你：每天发一条通知，把要买的和到期的家务记到待办里，或者两样都要。选「关闭」就只在家庭管家的页面和导航上的数字里显示。要记成待办，得在安装或升级家庭管家时同意「管理待办」这项权限。",
+        "default": "notify",
+        "oneOf": [
+          {"const": "notify", "title": "每日通知"},
+          {"const": "todos", "title": "记成待办"},
+          {"const": "both", "title": "通知和待办"},
+          {"const": "off", "title": "关闭"}
+        ]
+      },
+      "remind_time": {
+        "type": "string",
+        "title": "每日提醒时间",
+        "description": "每天到了这个时间以后才发当天的提醒通知，例如 08:30；用 24 小时制，写成两位数的时和分，例如晚上 9 点写 21:00。按运行 Persona 的那台电脑的时间算。",
+        "default": "08:30",
+        "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$"
+      }
+    }
+  }
+}

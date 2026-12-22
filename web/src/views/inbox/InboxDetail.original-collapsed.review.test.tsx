@@ -160,7 +160,7 @@ describe("the original's expansion belongs to one item", () => {
     expect(chatShown("a1")).toBe(true);
   });
 
-  it.skipIf(!installedMailbox)("a mail chain entry opens its uid from the collapsed state, reading only that message", async () => {
+  it.skipIf(!installedMailbox)("a mail original loads read-only inline by default, collapses cleanly, and a chain entry re-expands at its uid", async () => {
     await preloadMailbox("Body");
     const mail: InboxItem = {
       id: "mail:a1:1", source: "mail", kind: "mail", account: "a1", account_name: "Mail", title: "A thread", preview: "p", count: 1,
@@ -170,14 +170,19 @@ describe("the original's expansion belongs to one item", () => {
     calls.items = [mail];
     await act(async () => root.render(<InboxDetail item={mail} loaded />));
     await flush();
+    expect(host.querySelector('[data-event-body="embedded"]')).not.toBeNull();
+    expect(calls.list.filter((c) => c.path === "/mail/messages/a1/89?mailbox=INBOX")).toHaveLength(1);
+    expect(calls.list.filter((c) => c.path.includes("/flags"))).toEqual([]);
+
+    await act(async () => headerToggle()!.click());
+    await flush();
     expect(host.querySelector('[data-event-body="embedded"]')).toBeNull();
-    expect(calls.list.filter((c) => c.path.startsWith("/mail/messages/"))).toEqual([]);
 
     await act(async () => host.querySelector<HTMLButtonElement>('[data-chain-entry="received"] button')!.click());
     await flush();
     expect(host.querySelector('[data-event-body="embedded"]')).not.toBeNull();
     expect(calls.list.filter((c) => c.path === "/mail/messages/a1/88?mailbox=INBOX")).toHaveLength(1);
-    expect(calls.list.some((c) => c.path === "/mail/messages/a1/89?mailbox=INBOX")).toBe(false); // not the latest too
+    expect(calls.list.filter((c) => c.path.includes("/flags"))).toEqual([]);
   });
 
   it("keeps two managers' items of the same id apart", async () => {

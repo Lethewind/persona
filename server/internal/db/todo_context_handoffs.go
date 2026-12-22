@@ -155,6 +155,12 @@ func (d *DB) UpdateTodoContextHandoffDelivery(ctx context.Context, id, targetMac
 	if at.IsZero() {
 		at = time.Now().UTC()
 	}
+	if token, ok := ctx.Value(dispatchTransferKey{}).(dispatchTransfer); ok {
+		if token.id != id {
+			return nil, ErrTodoRunChanged
+		}
+		return d.settleDispatch(ctx, token, targetMachine, targetSession, targetAgent, status, deliveryError, at)
+	}
 	var deliveredAt *time.Time
 	if status == "accepted" {
 		deliveredAt = &at
@@ -167,7 +173,7 @@ func (d *DB) UpdateTodoContextHandoffDelivery(ctx context.Context, id, targetMac
 		    delivery_error = $6,
 		    updated_at = $7,
 		    delivered_at = COALESCE($8, delivered_at)
-		WHERE id = $1
+		WHERE id = $1 AND NOT metadata ? 'dispatch_epoch'
 		RETURNING `+todoContextHandoffCols,
 		id, targetMachine, targetSession, targetAgent, status, deliveryError, at, deliveredAt))
 	if errors.Is(err, pgx.ErrNoRows) {

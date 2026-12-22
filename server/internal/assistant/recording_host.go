@@ -138,15 +138,11 @@ func (h recordingHost) PutSetting(ctx context.Context, key string, v any) error 
 	return nil
 }
 
-func (h recordingHost) Notify(ctx context.Context, n Notification) error {
-	res, err := h.s.hub.NotifyRequest(ctx, NotifyRequest{Notification: n})
-	if err == nil && n.ID != "" {
-		h.s.rememberNotifyHeld(n.ID, res)
-	}
-	return err
+func (h recordingHost) Notify(ctx context.Context, n Notification) (NotifyResult, error) {
+	return h.s.hub.NotifyRequest(ctx, NotifyRequest{Notification: n})
 }
-func (h recordingHost) NoteCard(ctx context.Context, source string, n Notification) {
-	h.s.noteCardResult(ctx, source, n, h.s.consumeNotifyHeld(n.ID))
+func (h recordingHost) NoteCard(ctx context.Context, source string, n Notification, res NotifyResult) {
+	h.s.noteCardResult(ctx, source, n, res)
 }
 
 func (h recordingHost) ChannelsPushed(machine, session, title, body string) {
@@ -211,7 +207,7 @@ func (h recordingHost) MissingAssistantMachine(ctx context.Context) error {
 	return h.s.missingAssistantMachine(ctx)
 }
 func (h recordingHost) BeginAssistantStart(machine string) func() {
-	return h.s.beginAssistantStart(machine)
+	return h.s.beginAssistantStartSpace(machine, "", "")
 }
 func (h recordingHost) TitleFixed(machine, id string, started time.Time, kind, topic string) {
 	h.s.titleFixed(machine, id, started, kind, topic)

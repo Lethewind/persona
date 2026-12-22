@@ -41,13 +41,22 @@ var claudePromptRe = lazyre.New(`(?m)^[ \t]*❯(?:[ \t].*)?$`)
 
 var claudeTaskRowRe = lazyre.New(`(?m)^\s*[◐◓◑◒]\s+(.+?)\s*$`)
 
+// claudeEffortRowRe matches Claude Code's effort status indicator ("◐ medium · /effort")
+// and model-picker effort row ("◐ Medium effort (default) ←/→ to adjust") that share
+// the circle glyph with background-task rows.
+var claudeEffortRowRe = lazyre.New(`(?i)^(?:[^:\n]*·\s+/effort|/effort|[^:\n]*\beffort\b.*←/→\s+to\s+adjust)$`)
+
 // ClaudeSpinnerRunning reports a spinner line Claude shows while a turn runs
 // ("· Zesting…", "✻ Zesting… (3s · ↓ 120 tokens)"), not the finished line
 // ("✻ Brewed for 4s · done 2:14 AM").
 var ClaudeSpinnerRunning = lazyre.New(`(?m)^\s*[·✢✳✶✻✽*]\s+\S[^\n]*…`)
 
+// maxClaudeBackgroundTasks bounds the task list returned by ClaudeBackgroundTasks so
+// large or overflowing numbers in captured terminal text cannot panic or exhaust memory.
+const maxClaudeBackgroundTasks = 64
+
 // ClaudeBackgroundTasks reads the running background work off a plain screen,
-// nil when the screen shows no mode line.
+// empty when the screen shows no mode line.
 func ClaudeBackgroundTasks(plain string) []string {
 	footer := plain
 	if prompts := claudePromptRe.FindAllStringIndex(plain, -1); len(prompts) > 0 {
@@ -56,15 +65,42 @@ func ClaudeBackgroundTasks(plain string) []string {
 	}
 	count := 0
 	for _, m := range claudeTasksRe.FindAllStringSubmatch(footer, -1) {
-		n, _ := strconv.Atoi(m[1])
+		n, err := strconv.Atoi(m[1])
+		if err != nil {
+			if strings.TrimLeft(m[1], "0") != "" {
+				count = maxClaudeBackgroundTasks
+				break
+			}
+			continue
+		}
+		if n <= 0 {
+			continue
+		}
+		if n >= maxClaudeBackgroundTasks-count {
+			count = maxClaudeBackgroundTasks
+			break
+		}
 		count += n
 	}
-	rows := claudeTaskRowRe.FindAllStringSubmatch(plain, -1)
+	if count == 0 {
+		return []string{}
+	}
+	matches := claudeTaskRowRe.FindAllStringSubmatch(plain, -1)
+	rows := make([]string, 0, len(matches))
+	for _, m := range matches {
+		if claudeEffortRowRe.MatchString(m[1]) {
+			continue
+		}
+		rows = append(rows, m[1])
+	}
+	if len(rows) > count {
+		rows = rows[len(rows)-count:]
+	}
 	tasks := make([]string, 0, count)
 	for i := range count {
 		desc := "background task"
 		if i < len(rows) {
-			desc = rows[i][1]
+			desc = rows[i]
 		}
 		tasks = append(tasks, desc)
 	}

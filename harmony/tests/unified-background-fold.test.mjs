@@ -884,3 +884,60 @@ test('Plan A: one active card inside a continuous background run keeps the whole
   assert.equal(group.collapsed, false);
   assert.equal(group.reason, 'owner');
 });
+
+test('mergeContiguousTailWindow aligns #part boundaries, summarizeServerBackgroundFold merges duplicate categories, ask_escalate fails closed on non-root JSON, and fold paging stays monotonic', () => {
+  // 1. mergeContiguousTailWindow must never split a same-seq #part group across the oldest trim cut.
+  const current = [
+    { id: 'm11#0', seq: 11, kind: 'text', role: 'assistant' },
+    { id: 'm12#0', seq: 12, kind: 'text', role: 'assistant' },
+  ];
+  const older = [
+    { id: 'm10#0', seq: 10, kind: 'text', role: 'assistant' },
+    { id: 'm10#1', seq: 10, kind: 'text', role: 'assistant' },
+    { id: 'm10#2', seq: 10, kind: 'text', role: 'assistant' },
+  ];
+  const trimmed = mergeContiguousTailWindow(current, older, false, 4);
+  assert.deepEqual(trimmed.items.map(i => i.id), ['m11#0', 'm12#0']);
+  assert.equal(trimmed.hasMore, true);
+
+  // 2. summarizeServerBackgroundFold must aggregate duplicate normalized category kinds (e.g. multiple unknown -> notice).
+  const dupFold = item(20, 'fold', 'assistant', {
+    fold: {
+      id: 'f20',
+      kind: 'fold',
+      scope: 'background',
+      rounds: 8,
+      categories: [
+        { kind: 'notice', count: 1 },
+        { kind: 'future_kind_a', count: 2 },
+        { kind: 'future_kind_b', count: 3 },
+        { kind: 'patrol', count: 2 },
+      ],
+    },
+  });
+  const view = summarizeServerBackgroundFold(dupFold);
+  assert.ok(view);
+  assert.deepEqual(view.categories, [
+    { kind: 'patrol', labelKey: 'bg_cat_patrol', count: 2 },
+    { kind: 'notice', labelKey: 'bg_cat_notice', count: 6 },
+  ]);
+
+  // 3. isInternalAskEscalateResult must fail closed on JSON arrays / trailing prose and tolerate trailing newline on legacy text.
+  assert.equal(isInternalAskEscalateResult('[{"background":true}]'), false);
+  assert.equal(isInternalAskEscalateResult('{"background":true} — waiting for owner decision'), false);
+  assert.equal(
+    isInternalAskEscalateResult('The card went one level up its custody chain, to reviewer-2.\n'),
+    true,
+  );
+
+  // 4. reduceBackgroundFoldPage must not emit backward or below-fold nextFrom cursors.
+  const fold = serverFold(10, { scope: 'background', through_seq: 20 });
+  const staleBeforeFold = reduceBackgroundFoldPage(fold, [item(5, 'text', 'assistant')], true);
+  assert.equal(staleBeforeFold.more, false);
+  assert.equal(staleBeforeFold.nextFrom, undefined);
+
+  const cachedPage = { items: [item(14, 'text', 'assistant')], more: true, nextFrom: 15 };
+  const nonMonotonic = reduceBackgroundFoldPage(fold, [item(12, 'text', 'assistant')], true, cachedPage);
+  assert.equal(nonMonotonic.more, false);
+  assert.equal(nonMonotonic.nextFrom, undefined);
+});

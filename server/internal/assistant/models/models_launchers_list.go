@@ -426,6 +426,7 @@ func (c *Component) MachineLaunchersFrom(ctx context.Context, machine string, re
 	agyInboxPolicy := hasAgy(func(l proto.LauncherEnvelope) bool { return l.Assistant && l.BuiltinCompanion && l.InboxPolicy })
 	agyGuestIsolation := hasAgy(func(l proto.LauncherEnvelope) bool { return l.Assistant && l.GuestIsolation })
 	agyEnforceReadonly := !res.HostRuntime && hasAgy(func(l proto.LauncherEnvelope) bool { return l.EnforceReadonly })
+	agyHere := hasAgy(func(l proto.LauncherEnvelope) bool { return l.RunHere })
 	for _, m := range managed {
 		if m.Kind == "api" || m.Kind == proto.KindFallback {
 			continue
@@ -437,7 +438,8 @@ func (c *Component) MachineLaunchersFrom(ctx context.Context, machine string, re
 			Assistant: m.Agent == "agy" && agyAssistant, SupervisionPolicy: m.Agent == "agy" && agyPolicy,
 			BuiltinCompanion: m.Agent == "agy" && agyBuiltin, InboxPolicy: m.Agent == "agy" && agyInboxPolicy,
 			GuestIsolation: m.Agent == "agy" && agyGuestIsolation, EnforceReadonly: m.Agent == "agy" && agyEnforceReadonly,
-			PromptOptional: m.Agent == "codex" && codexOptional, RunHere: m.Agent == "codex" && codexHere, Pi: m.PiAPI() != ""})
+			PromptOptional: m.Agent == "codex" && codexOptional,
+			RunHere:        (m.Agent == "codex" && codexHere) || (m.Agent == "agy" && agyHere), Pi: m.PiAPI() != ""})
 	}
 	return out, res.HostRuntime
 }

@@ -46,8 +46,8 @@ func TestMailAttachmentRequestChecksTheCaller(t *testing.T) {
 			t.Errorf("%s %+v: handed over %+v", refused.machine, refused.req, out)
 		}
 	}
-	if len(ext.attachments) != 0 {
-		t.Fatalf("refused callers reached the extensions: %+v", ext.attachments)
+	if len(ext.Attachments) != 0 {
+		t.Fatalf("refused callers reached the extensions: %+v", ext.Attachments)
 	}
 
 	for _, allowed := range []struct {
@@ -63,7 +63,7 @@ func TestMailAttachmentRequestChecksTheCaller(t *testing.T) {
 			t.Fatalf("%s %+v: %+v %v", allowed.machine, allowed.req, out, err)
 		}
 	}
-	if len(ext.attachments) != 3 || ext.attachments[2].AccountID != "acc1" || !ext.attachments[2].Assistant || ext.attachments[0].Assistant || ext.attachments[1].Assistant {
-		t.Fatalf("asked %+v", ext.attachments)
+	if len(ext.Attachments) != 3 || ext.Attachments[2].AccountID != "acc1" || !ext.Attachments[2].Assistant || ext.Attachments[0].Assistant || ext.Attachments[1].Assistant {
+		t.Fatalf("asked %+v", ext.Attachments)
 	}
 }

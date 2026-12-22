@@ -36,6 +36,15 @@ describe("a restore from Shelved (#25810 D4)", () => {
     expect(JSON.parse(localStorage.getItem("persona.todos.restored")!)).toHaveProperty("old", first + 1);
   });
 
+  it("routes a personal-domain row to the module restore route", async () => {
+    getState().features = ["todo_view"];
+    getState().todos = [todo("p1", { item_type: "personal" })];
+    restoreTodo("p1", Date.parse(at));
+    await vi.waitFor(() => expect(puts).toHaveLength(1));
+    expect(puts[0]).toContain("/modules/personal-todos/items/p1/restored");
+    expect(puts[0]).not.toContain("/todos/");
+  });
+
   it("stays this browser's on a hub without restores", async () => {
     getState().features = ["todos"];
     restoreTodo("old");

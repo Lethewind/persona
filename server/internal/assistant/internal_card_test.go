@@ -141,8 +141,32 @@ func TestAskUserOwnerDecisionSources(t *testing.T) {
 		}
 	}
 	e := newRouteEnv(t, nil, true)
-	if _, err := e.s.toolAskUser(context.Background(), "server", "lead1", json.RawMessage(`{"questions":[{"question":"Unclassified"}]}`)); err == nil {
-		t.Fatal("unclassified ask_user reached a card")
+	askHoldFor = 5 * time.Second
+	if _, err := e.s.toolAskUser(context.Background(), "server", "lead1", json.RawMessage(`{"questions":[{"question":"Please share your 1Password private key"}]}`)); err == nil {
+		t.Fatal("unclassified private-key ask_user reached a card")
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := e.s.toolAskUser(context.Background(), "server", "lead1", json.RawMessage(`{"questions":[{"question":"Unclassified"}]}`))
+		done <- err
+	}()
+	var ix proto.Interaction
+	waitFor(t, "bare execution ask routes internally without owner push", func() bool {
+		qs := e.s.pendingQuestions()
+		if len(qs) != 1 {
+			return false
+		}
+		ix = qs[0]
+		return e.s.internalCard(ix)
+	})
+	if e.pushesOf(ix.ID) != 0 || !isInternalAskUser(ix) {
+		t.Fatalf("bare execution ask pushed or lost internal scope: pushes=%d toolInput=%s", e.pushesOf(ix.ID), string(ix.ToolInput))
+	}
+	if err := e.s.resolve(ix.ID, proto.Resolution{Cancel: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -618,93 +642,55 @@ func TestInternalReviewerRebuildsStaleBackgroundSupervisor(t *testing.T) {
 		}
 	})
 
-	t.Run("missing_supervision_policy", func(t *testing.T) {
-		e := newRouteEnv(t, nil, true)
-		noPolicy := proto.Session{
-			SessionID: "bg-nopolicy", MachineID: "server", Cwd: assistantHome,
-			Assistant: true, Status: proto.StatusIdle, SourceKind: proto.SourceRuntime,
-		}
-		setSettings(t, e.s, func(v *Settings) {
-			v.BackgroundSupervisor = noPolicy.SessionID
-			v.BackgroundSupervisorMachineID = "server"
-			v.BackgroundSupervisorAt = &staleAt
+	for _, tc := range []struct {
+		name, bgID, bgMachine, ixID string
+		bornAgo                     time.Duration
+		extra                       *proto.Session
+		checkMachine                bool
+	}{
+		{
+			name: "missing_supervision_policy", bgID: "bg-nopolicy", bgMachine: "server", ixID: "ix_stale_nopolicy",
+			extra: &proto.Session{SessionID: "bg-nopolicy", MachineID: "server", Cwd: assistantHome, Assistant: true, Status: proto.StatusIdle, SourceKind: proto.SourceRuntime},
+		},
+		{
+			name: "signed_out_before_manager_start", bgID: "bg-signedout", bgMachine: "server", ixID: "ix_stale_signedout", bornAgo: time.Hour,
+			extra: &proto.Session{SessionID: "bg-signedout", MachineID: "server", Cwd: assistantHome, Assistant: true, Status: proto.StatusDone, TurnErrorCode: proto.TurnErrorNotLoggedIn},
+		},
+		{
+			name: "switched_to_new_machine_old_machine_offline", bgID: "bg-old-box", bgMachine: "old-box", ixID: "ix_stale_switched", checkMachine: true,
+		},
+		{
+			name: "logical_placeholder_only_replaced", bgID: "bg-placeholder", bgMachine: "server", ixID: "ix_stale_placeholder",
+			extra: &proto.Session{SessionID: "bg-placeholder", MachineID: "server", Assistant: true, Status: proto.StatusOffline, LogicalPlaceholder: true},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newRouteEnv(t, nil, true)
+			if tc.bornAgo > 0 {
+				e.s.born = time.Now().Add(-tc.bornAgo)
+			}
+			setSettings(t, e.s, func(v *Settings) {
+				v.BackgroundSupervisor, v.BackgroundSupervisorMachineID, v.BackgroundSupervisorAt = tc.bgID, tc.bgMachine, &staleAt
+			})
+			rows := []proto.Session{mainRow}
+			if tc.extra != nil {
+				rows = append(rows, *tc.extra)
+			}
+			e.sessions("server", rows...)
+			e.f.setSessions("server", rows...)
+			ix := askPermission(tc.ixID, "conv1")
+			ix.MachineID = "server"
+			to, home := e.s.internalReviewer(ctx, ix)
+			if to == "" || to == tc.bgID || to == "conv1" || home != "server" {
+				t.Fatalf("internalReviewer = (%q, %q), want rebuilt reviewer on server", to, home)
+			}
+			if tc.checkMachine {
+				if got := e.s.settings(ctx).BackgroundSupervisorMachineID; got != "server" {
+					t.Fatalf("BackgroundSupervisorMachineID = %q, want server", got)
+				}
+			}
 		})
-		e.sessions("server", mainRow, noPolicy)
-		e.f.setSessions("server", mainRow, noPolicy)
-
-		ix := askPermission("ix_stale_nopolicy", "conv1")
-		ix.MachineID = "server"
-		to, home := e.s.internalReviewer(ctx, ix)
-		if to == "" || to == noPolicy.SessionID || to == "conv1" || home != "server" {
-			t.Fatalf("internalReviewer = (%q, %q), want rebuilt reviewer replacing policy-less session", to, home)
-		}
-	})
-
-	t.Run("signed_out_before_manager_start", func(t *testing.T) {
-		e := newRouteEnv(t, nil, true)
-		e.s.born = time.Now().Add(-time.Hour)
-		signedOut := proto.Session{
-			SessionID: "bg-signedout", MachineID: "server", Cwd: assistantHome,
-			Assistant: true, Status: proto.StatusDone, TurnErrorCode: proto.TurnErrorNotLoggedIn,
-		}
-		setSettings(t, e.s, func(v *Settings) {
-			v.BackgroundSupervisor = signedOut.SessionID
-			v.BackgroundSupervisorMachineID = "server"
-			v.BackgroundSupervisorAt = &staleAt
-		})
-		e.sessions("server", mainRow, signedOut)
-		e.f.setSessions("server", mainRow, signedOut)
-
-		ix := askPermission("ix_stale_signedout", "conv1")
-		ix.MachineID = "server"
-		to, home := e.s.internalReviewer(ctx, ix)
-		if to == "" || to == signedOut.SessionID || to == "conv1" || home != "server" {
-			t.Fatalf("internalReviewer = (%q, %q), want rebuilt reviewer replacing signed-out session", to, home)
-		}
-	})
-
-	t.Run("switched_to_new_machine_old_machine_offline", func(t *testing.T) {
-		e := newRouteEnv(t, nil, true)
-		setSettings(t, e.s, func(v *Settings) {
-			v.BackgroundSupervisor = "bg-old-box"
-			v.BackgroundSupervisorMachineID = "old-box"
-			v.BackgroundSupervisorAt = &staleAt
-		})
-		e.sessions("server", mainRow)
-		e.f.setSessions("server", mainRow)
-
-		ix := askPermission("ix_stale_switched", "conv1")
-		ix.MachineID = "server"
-		to, home := e.s.internalReviewer(ctx, ix)
-		if to == "" || to == "bg-old-box" || to == "conv1" || home != "server" {
-			t.Fatalf("internalReviewer = (%q, %q), want rebuilt reviewer on active home server", to, home)
-		}
-		if got := e.s.settings(ctx).BackgroundSupervisorMachineID; got != "server" {
-			t.Fatalf("BackgroundSupervisorMachineID = %q, want server", got)
-		}
-	})
-
-	t.Run("logical_placeholder_only_replaced", func(t *testing.T) {
-		e := newRouteEnv(t, nil, true)
-		placeholder := proto.Session{
-			SessionID: "bg-placeholder", MachineID: "server",
-			Assistant: true, Status: proto.StatusOffline, LogicalPlaceholder: true,
-		}
-		setSettings(t, e.s, func(v *Settings) {
-			v.BackgroundSupervisor = placeholder.SessionID
-			v.BackgroundSupervisorMachineID = "server"
-			v.BackgroundSupervisorAt = &staleAt
-		})
-		e.sessions("server", mainRow, placeholder)
-		e.f.setSessions("server", mainRow, placeholder)
-
-		ix := askPermission("ix_stale_placeholder", "conv1")
-		ix.MachineID = "server"
-		to, home := e.s.internalReviewer(ctx, ix)
-		if to == "" || to == placeholder.SessionID || to == "conv1" || home != "server" {
-			t.Fatalf("internalReviewer = (%q, %q), want rebuilt reviewer replacing placeholder", to, home)
-		}
-	})
+	}
 
 	t.Run("empty_list_before_first_node_inventory_does_not_duplicate", func(t *testing.T) {
 		e := newRouteEnv(t, nil, true)

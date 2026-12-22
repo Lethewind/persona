@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -506,5 +507,37 @@ func TestRunAndFindAnswerFromTheDurableCopy(t *testing.T) {
 	opts.kept = nil
 	if _, err := Find(ctx, opts, nil, "gone-chat"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("without the copy Find(gone-chat) = %v, want ErrNotFound", err)
+	}
+}
+
+func TestConversationReadRuntimePrefix(t *testing.T) {
+	const id = "agy-abcdef12-1111-2222-3333-444444444444"
+	chat := proto.Session{SessionID: id, Assistant: true}
+	hidden := proto.Session{SessionID: "agy-abcdef12-private", Assistant: true, Space: "private"}
+	lookup := func(prefix string, live []proto.Session, read bool) (proto.Session, error) {
+		return Lookup([]string{"server"}, prefix, read, func(c proto.Session) bool { return c.Space == "" },
+			func(string) ([]proto.Session, error) { return live, nil },
+			func(p string) []proto.Session {
+				if strings.HasPrefix(id, p) {
+					return []proto.Session{chat}
+				}
+				return nil
+			}, func(m string) string { return m }, func(rows []proto.Session) []proto.Session { return rows })
+	}
+	for _, prefix := range []string{"abcdef12", "agy-abcdef12", id} {
+		for _, live := range [][]proto.Session{{chat, hidden}, nil} {
+			if c, err := lookup(prefix, live, true); err != nil || c.SessionID != id {
+				t.Fatalf("read %q: %q %v", prefix, c.SessionID, err)
+			}
+		}
+	}
+	if _, err := lookup("abcdef12", []proto.Session{chat, {SessionID: "abcdef12-another", Assistant: true}}, true); err == nil || !strings.Contains(err.Error(), "give more") {
+		t.Fatalf("ambiguous prefix: %v", err)
+	}
+	if _, err := lookup("abcdef1", []proto.Session{chat}, true); err == nil {
+		t.Fatal("accepted a short prefix")
+	}
+	if _, err := lookup("abcdef12", []proto.Session{chat}, false); err == nil {
+		t.Fatal("accepted an alias for a write")
 	}
 }

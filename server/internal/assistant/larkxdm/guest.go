@@ -273,9 +273,17 @@ func (s *Service) Start(ctx context.Context, turn assistantwire.LarkxDMGuestTurn
 	}
 	if err != nil {
 		b.mu.Lock()
-		rec.State, rec.Reason = "failed", "start_or_send_failed"
-		rec.MachineID = ""
-		_ = b.save(ctx, h)
+		if current := b.records[k]; current == rec && current.RequestID == requestID && current.State == stateAsked {
+			current.State, current.Reason = "failed", "start_or_send_failed"
+			// Only unbind a fresh session that never started; an existing bound session may still be live
+			// (for example, SendOnce timed out during a pre-input auto-compact and later delivered the turn).
+			// Keeping MachineID lets HasFullSession and ReplyCallBySession stay valid and lets the next Start
+			// check SessionReusable before deciding whether to reuse or rebind.
+			if isNew {
+				current.MachineID = ""
+			}
+			_ = b.save(ctx, h)
+		}
 		b.mu.Unlock()
 		return err
 	}
@@ -294,7 +302,7 @@ func (s *Service) Start(ctx context.Context, turn assistantwire.LarkxDMGuestTurn
 }
 
 func needsFreshRecord(rec *record, machine string, idleHours int, turn assistantwire.LarkxDMGuestTurn, fullSession bool) bool {
-	return rec == nil || rec.SessionID == "" || time.Since(rec.At) > time.Duration(idleHours)*time.Hour ||
+	return rec == nil || rec.SessionID == "" || rec.MachineID == "" || time.Since(rec.At) > time.Duration(idleHours)*time.Hour ||
 		(rec.MachineID != "" && machine != "" && rec.MachineID != machine) ||
 		turn.WorkspaceRevision != "" || rec.WorkspaceRevision != "" ||
 		turn.ReadOnlyTools != rec.ReadOnly || fullSession != rec.FullSession
@@ -302,21 +310,28 @@ func needsFreshRecord(rec *record, machine string, idleHours int, turn assistant
 
 // HasFullSession reports whether session is an active opt-in full Persona conversation for a private-DM visitor.
 func (s *Service) HasFullSession(ctx context.Context, session string) bool {
-	if session == "" || s.host == nil {
-		return false
+	full, _ := s.FullSession(ctx, session)
+	return full
+}
+
+// FullSession is HasFullSession, and the error when the book cannot be read: a caller keeping the owner's data from a
+// visitor takes the session for one then. Without a store there is no book, and no full session.
+func (s *Service) FullSession(ctx context.Context, session string) (bool, error) {
+	if session == "" || s.host == nil || s.host.Store() == nil {
+		return false, nil
 	}
 	b := s.larkxDMBook()
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if err := b.load(ctx, s.host); err != nil {
-		return false
+		return false, err
 	}
 	for _, rec := range b.records {
 		if rec != nil && rec.FullSession && rec.SessionID == session {
-			return true
+			return true, nil
 		}
 	}
-	return false
+	return false, nil
 }
 
 func (s *Service) supersedeDecision(ctx context.Context, decisionID, oldRequest string, turn assistantwire.LarkxDMGuestTurn, session string) {

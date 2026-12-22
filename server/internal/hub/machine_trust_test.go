@@ -102,19 +102,13 @@ func TestPendingComputer(t *testing.T) {
 	if err := h.markMachinePending(ctx, "trust-new", "dev-1"); err != nil {
 		t.Fatal(err)
 	}
-	if got := h.defaultAssistantMachine(); got != "trust-own" {
-		t.Fatalf("assistant machine %q: not the pending first one", got)
-	}
-	if got := h.machineIDs(); !slices.Equal(got, []string{"trust-own"}) {
-		t.Fatalf("hello machines %v", got)
-	}
+	requireThat(t, h.defaultAssistantMachine() == "trust-own", "assistant machine: not the pending first one")
+	requireThat(t, slices.Equal(h.machineIDs(), []string{"trust-own"}), "hello machines %v", h.machineIDs())
 	// The manager knows which wait from the handover (machine_trust is the hub's table).
 	if c := h.devicesConfig(); !slices.Equal(c.Pending, []string{"trust-new"}) || c.PendingUnknown {
 		t.Fatalf("handover pending %v, unknown %v", c.Pending, c.PendingUnknown)
 	}
-	if got := trustIDs(t, h); !slices.Equal(got, []string{"trust-own"}) {
-		t.Fatalf("devices.list %v", got)
-	}
+	requireThat(t, slices.Equal(trustIDs(t, h), []string{"trust-own"}), "devices.list %v", trustIDs(t, h))
 	_, err := assistantLink{h}.DeviceCall(ctx, assistantwire.DeviceCall{Device: "trust-new", Method: assistantwire.DeviceSessionsList})
 	if !errors.Is(err, assistantwire.ErrNoDevice) {
 		t.Fatalf("a call to it: %v", err)
@@ -149,10 +143,16 @@ func TestPendingComputer(t *testing.T) {
 		!strings.Contains(w.Body.String(), "确认") {
 		t.Fatalf("rejecting a confirmed one: %d %s", w.Code, w.Body.String())
 	}
+	hubJSON := filepath.Join(h.cfg.dir, "hub.json") // broken: the reject fails, and confirming it later works (#37697)
+	good, _ := os.ReadFile(hubJSON)
+	_ = os.WriteFile(hubJSON, []byte("{"), 0o600)
+	w := post("/api/v1/machines/trust-new/reject", device)
+	_ = os.WriteFile(hubJSON, good, 0o600)
+	requireThat(t, w.Code != 200 && h.machinePending("trust-new") && !h.machineLeaving("trust-new"), "reject without hub.json: %d", w.Code)
 	if w := post("/api/v1/machines/trust-new/confirm", device); w.Code != 200 {
 		t.Fatalf("confirm: %d %s", w.Code, w.Body.String())
 	}
-	if h.machinePending("trust-new") || !slices.Contains(trustIDs(t, h), "trust-new") || !slices.Contains(h.machineIDs(), "trust-new") {
+	if h.machineUntrusted("trust-new") || !slices.Contains(trustIDs(t, h), "trust-new") || !slices.Contains(h.machineIDs(), "trust-new") {
 		t.Fatal("confirmed but still left out")
 	}
 	if m, _ := listed(h, "trust-new"); m.Trust != "" || strings.Contains(m.Error, "确认") {
@@ -173,34 +173,28 @@ func TestPendingComputer(t *testing.T) {
 	if w := post("/api/v1/machines/trust-new/reject", device); w.Code != 200 {
 		t.Fatalf("reject: %d %s", w.Code, w.Body.String())
 	}
-	if tok, _ := database.DeviceTokenByHash(ctx, "hash-trust-new-link"); tok != nil {
-		t.Fatal("its credential still works")
-	}
+	tok, _ := database.DeviceTokenByHash(ctx, "hash-trust-new-link")
+	requireThat(t, tok == nil, "its credential still works")
 	b, _ := os.ReadFile(filepath.Join(h.cfg.dir, "hub.json"))
 	if strings.Contains(string(b), "trust-new") || !strings.Contains(string(b), "trust-own") {
 		t.Fatalf("hub.json: %s", b)
 	}
-	if h.machinePending("trust-new") {
-		t.Fatal("still pending")
-	}
+	requireThat(t, !h.machinePending("trust-new"), "still pending")
 	// It has no row now (a confirmed one's state) but the manager has not let it go: it stays out of everything, so
 	// the next hello does not list it as one just confirmed (the assistant would give it the keys).
 	if slices.Contains(h.machineIDs(), "trust-new") || slices.Contains(trustIDs(t, h), "trust-new") ||
 		h.defaultAssistantMachine() == "trust-new" {
 		t.Fatal("rejected, still reported by the manager, and back in the assistant's machines")
 	}
-	if _, ok := listed(h, "trust-new"); ok {
-		t.Fatal("rejected and still in the apps' list")
-	}
+	_, ok = listed(h, "trust-new")
+	requireThat(t, !ok, "rejected and still in the apps' list")
 	rec = httptest.NewRecorder()
 	h.startSession(rec, httptest.NewRequest("POST", "/api/v1/sessions", strings.NewReader(`{"machine_id":"trust-new","cwd":"/"}`)))
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("start on a rejected one: %d %s", rec.Code, rec.Body.String())
 	}
 	h.fleetLeft(func(id string) bool { return id == "trust-own" }) // the manager let it go
-	if h.machineLeaving("trust-new") || h.machineUntrusted("trust-new") {
-		t.Fatal("still kept out after it left")
-	}
+	requireThat(t, !h.machineLeaving("trust-new") && !h.machineUntrusted("trust-new"), "still kept out after it left")
 	audit, err := database.MachineAudits(ctx, "trust-new")
 	if err != nil {
 		t.Fatal(err)
@@ -224,10 +218,15 @@ func TestPendingComputerExpires(t *testing.T) {
 		}
 	}
 	h.setPendingLocal("trust-old", time.Now().Add(-pendingFor-time.Minute), true)
-	h.expirePending(ctx, time.Now())
-	if h.machinePending("trust-old") || !h.machinePending("trust-young") {
-		t.Fatal("the old one stays or the young one went")
+	for _, cause := range []string{db.DRQuarantineCausePromote, db.DRQuarantineCauseSelfFenced} { // no writes (#37697)
+		h.admin.dr.SetMemoryState(db.DRQuarantine{Active: true, Cause: cause}, "")
+		h.expirePending(ctx, time.Now())
+		b, _ := os.ReadFile(filepath.Join(h.cfg.dir, "hub.json"))
+		requireThat(t, h.machinePending("trust-old") && strings.Contains(string(b), "trust-old"), "expired in DR quarantine (%s)", cause)
 	}
+	h.admin.dr.SetMemoryState(db.DRQuarantine{}, "")
+	h.expirePending(ctx, time.Now())
+	requireThat(t, !h.machinePending("trust-old") && h.machinePending("trust-young"), "the old one stays or the young one went")
 	list, err := database.PendingMachines(ctx)
 	if err != nil {
 		t.Fatal(err)

@@ -15,7 +15,9 @@ final class PerfInboxTests: PerfTestCase {
 
     @MainActor private func openItem(_ id: String) {
         launch(["-dev.openChat", "", "-tab", "mail", "-inbox.kind", "", "-inbox.source", "", "-openInboxItem", id] + lark)
-        expandSource()
+        if !id.hasPrefix("mail:") {
+            expandSource()
+        }
     }
 
     @MainActor private func expandSource() {
@@ -182,7 +184,7 @@ final class PerfInboxTests: PerfTestCase {
         let row = inboxRow("下周的分享", "the mail's row")
         measureTransition {
             row.tap()
-            expandSource()
+            wait(text("周四我临时要出差"), timeout: 15)
             sleep(3)
             back()
             wait(row)

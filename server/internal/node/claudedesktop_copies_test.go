@@ -45,10 +45,8 @@ func touchTranscript(t *testing.T, dir, id string, age time.Duration) {
 	}
 }
 
-// rowAliases and rowParent read a row of a map (its methods take a pointer).
+// rowAliases reads a row of a map (its methods take a pointer).
 func rowAliases(s proto.Session) []string { return s.Aliases() }
-
-func rowParent(s proto.Session) string { return s.ParentAgentID() }
 
 // listedRows is the node's list now, by id, its offline scan read again.
 func listedRows(t *testing.T, n *Node) map[string]proto.Session {

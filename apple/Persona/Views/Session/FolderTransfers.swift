@@ -24,6 +24,8 @@ final class FolderTransfers {
         var filesTotal = 0
         var session: SessionKey? // machine page: nil; Chat: the session that owns this item
         var showsProgress = true // remote copy / zip: one second plus a successful operation read
+        /// A download that stopped with its bytes kept (network, hub away): the row stays, a tap goes on (#37542).
+        var stopped = false
         var status = ""
     }
 
@@ -48,7 +50,11 @@ final class FolderTransfers {
             if !files.isEmpty || !bytes.isEmpty { return files + bytes }
             return item.kind == .copy ? String(localized: "Copying on the computer…") : String(localized: "Compressing on the computer…")
         case .upload, .download:
-            return "\(item.done.storageText) / \(item.size.storageText)"
+            if item.stopped {
+                let percent = item.size > 0 ? Int(Double(min(item.done, item.size)) / Double(item.size) * 100) : 0
+                return String(localized: "\(percent)% downloaded · Tap to resume")
+            }
+            return item.size > 0 ? "\(item.done.storageText) / \(item.size.storageText)" : item.done.storageText
         }
     }
 
@@ -94,6 +100,18 @@ final class FolderTransfers {
     @ObservationIgnored private var last: Task<Void, Never>?
     @ObservationIgnored private var pollRequests: [UUID: RemotePoll] = [:]
     @ObservationIgnored private var pollTasks: [UUID: Task<Void, Never>] = [:]
+    /// Downloads the user cancelled with ✕: what they kept goes once they stop.
+    @ObservationIgnored private var forgetting: Set<UUID> = []
+    /// What a stopped download's row goes on with when tapped.
+    private struct Stopped {
+        let ref: FileRef
+        let name: String
+        let model: AppModel
+    }
+    @ObservationIgnored private var stoppedDownloads: [UUID: Stopped] = [:]
+    /// Where a download is written down while it runs, so that one the app is killed in the middle of goes on when
+    /// the app starts again (`SavedDownloads`, #37542).
+    @ObservationIgnored var saveQueue: SaveQueueStore = .shared
 
     /// Queues files picked on this device for the folder `dir` (as the browser knows it, relative to cwd or ~/);
     /// uploaded gets each file's path on the machine. owned: the files are our own temporary copies (from the photo
@@ -280,6 +298,22 @@ final class FolderTransfers {
     }
 
     func cancel(_ id: UUID) {
+        cancel(id, forget: true)
+    }
+
+    /// `forget`: the user gave the download up (✕), so what it kept goes; a page that closes keeps it for a later try.
+    private func cancel(_ id: UUID, forget: Bool) {
+        if let stopped = stoppedDownloads.removeValue(forKey: id) { // nothing runs: give it up here
+            let route = "/api/v1/machines/\(stopped.ref.machineID)/file/download"
+            let query = ["path": stopped.ref.path, "cwd": stopped.ref.cwd ?? ""]
+            let api = stopped.model.api(stopped.ref.group)
+            Task { [saveQueue] in
+                await saveQueue.remove(id)
+                if forget { await api?.forgetDownload(route, query: query) }
+            }
+        } else if forget, items.contains(where: { $0.id == id && $0.kind == .download }) {
+            forgetting.insert(id)
+        }
         pollTasks.removeValue(forKey: id)?.cancel()
         pollRequests[id] = nil
         tasks.removeValue(forKey: id)?.cancel()
@@ -294,7 +328,7 @@ final class FolderTransfers {
     func stop() {
         for question in conflicts { answer(.cancel, to: question.id) }
         pausePolling()
-        for item in items where item.kind == .download { cancel(item.id) }
+        for item in items where item.kind == .download { cancel(item.id, forget: false) }
         if let saving { MachineFileDownload.remove(saving) }
         saving = nil
     }
@@ -318,17 +352,31 @@ final class FolderTransfers {
         item.session = session
         items.append(item)
         syncVisible()
+        schedule(item.id, serial: serial, work)
+    }
+
+    private func schedule(_ id: UUID, serial: Bool = true, _ work: @escaping () async -> Void) {
         let prev = serial ? last : nil
         let task = Task { [weak self] in
             await prev?.value
             guard !Task.isCancelled else { return }
             await work()
-            self?.tasks[item.id] = nil
-            self?.items.removeAll { $0.id == item.id }
+            self?.tasks[id] = nil
+            if self?.stoppedDownloads[id] == nil { self?.items.removeAll { $0.id == id } } // a stopped row stays
             self?.syncVisible()
         }
-        tasks[item.id] = task
+        tasks[id] = task
         if serial { last = task }
+    }
+
+    /// A stopped download's row tapped: it goes on from the bytes it kept.
+    func resume(_ id: UUID) {
+        guard let stopped = stoppedDownloads.removeValue(forKey: id) else { return }
+        update(id) {
+            $0.stopped = false
+            $0.waiting = true
+        }
+        schedule(id) { [weak self] in await self?.fetch(id, ref: stopped.ref, name: stopped.name, model: stopped.model) }
     }
 
     private func send(_ id: UUID, url: URL, dir: String, cwd: String, machine: MachineRef, model: AppModel,
@@ -399,8 +447,14 @@ final class FolderTransfers {
     private func fetch(_ id: UUID, ref: FileRef, name: String, model: AppModel) async {
         update(id) { $0.waiting = false }
         guard let api = model.api(ref.group) else { return }
+        let size = items.first { $0.id == id }?.size ?? 0
+        let entry = SaveEntry(id: id, group: ref.group, machine: ref.machineID, path: ref.path, cwd: ref.cwd ?? "", name: name, size: size)
+        await saveQueue.add(entry)
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("save-" + UUID().uuidString, isDirectory: true)
         let url = directory.appendingPathComponent((name as NSString).lastPathComponent)
+        // The half minute or so iOS gives an app leaving the screen, for the download to go on in (#37542).
+        let lease = BackgroundTaskLease.begin(named: "save-download")
+        defer { lease.end() }
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             try await api.download("/api/v1/machines/\(ref.machineID)/file/download",
@@ -410,14 +464,30 @@ final class FolderTransfers {
                 }
             }
             try Task.checkCancellation()
+            await saveQueue.remove(id)
             Haptics.tap()
             if let saving { MachineFileDownload.remove(saving) } // one at a time: a newer one wins
             saving = url
         } catch {
             try? FileManager.default.removeItem(at: directory)
-            if !error.isCancellation {
-                model.toast = Toast(String(localized: "Couldn’t download “\(name)”: \(error.localizedDescription)"), style: .error)
+            if error.isCancellation {
+                await saveQueue.remove(id)
+                if forgetting.remove(id) != nil { await api.forgetDownload(entry.route, query: entry.query) }
+                return
             }
+            if error is DownloadInterrupted || error.isOffline || error.isTimeout, items.contains(where: { $0.id == id }) {
+                // What came is kept (`APIClient.download`): the row stays and says how far it got, a tap goes on, and
+                // it stays queued so that a relaunch goes on with it too.
+                let kept = (error as? DownloadInterrupted)?.received ?? items.first { $0.id == id }?.done ?? 0
+                stoppedDownloads[id] = Stopped(ref: ref, name: name, model: model)
+                update(id) {
+                    $0.stopped = true
+                    $0.done = kept
+                }
+            } else {
+                await saveQueue.remove(id)
+            }
+            model.toast = Toast(String(localized: "Couldn’t download “\(name)”: \(error.localizedDescription)"), style: .error)
         }
     }
 
@@ -477,8 +547,10 @@ struct FolderTransfersBar: View {
         VStack(spacing: Theme.Space.sm) {
             ForEach(transfers.visibleItems) { item in
                 AttachmentRow(symbol: symbol(item), name: item.name, status: item.status,
-                              progress: item.asking || item.zipping ? nil : item.size > 0 ? Double(min(item.done, item.size)) / Double(item.size) : 0,
+                              progress: item.asking || item.zipping || item.size <= 0 ? nil : Double(min(item.done, item.size)) / Double(item.size),
                               removeLabel: removeLabel(item)) { transfers.cancel(item.id) }
+                    .modifier(ResumesOnTap(stopped: item.stopped, label: "\(item.name), \(item.status)", cancelLabel: removeLabel(item),
+                                           cancel: { transfers.cancel(item.id) }) { transfers.resume(item.id) })
             }
         }
     }
@@ -528,5 +600,33 @@ nonisolated struct PickedLibraryFile: Transferable {
             if let f = try? await item.loadTransferable(type: PickedLibraryFile.self) { urls.append(f.url) } else { failed += 1 }
         }
         return (urls, failed)
+    }
+}
+
+/// A stopped download's row tries again when tapped, going on from the bytes it kept (#37542); its ✕ still gives it up
+/// (the row's own button takes its tap). To VoiceOver the row is one button (#38252): its name and status, the retry as
+/// its default action, the ✕ as a named one.
+private struct ResumesOnTap: ViewModifier {
+    let stopped: Bool
+    /// The file's name and the row's status ("34% downloaded · Tap to resume").
+    let label: String
+    let cancelLabel: String
+    let cancel: () -> Void
+    let retry: () -> Void
+
+    func body(content: Content) -> some View {
+        if stopped {
+            content
+                .contentShape(.rect)
+                .onTapGesture { retry() }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(label)
+                .accessibilityAddTraits(.isButton)
+                .accessibilityHint(String(localized: "Resume download"))
+                .accessibilityAction { retry() }
+                .accessibilityAction(named: Text(cancelLabel)) { cancel() }
+        } else {
+            content
+        }
     }
 }

@@ -44,10 +44,6 @@ func controlledUpdateState(state string, status *proto.HubUpgradeStatus) string 
 	return updateprogram.ControlledUpdateState(state, status)
 }
 
-func publicUpdateImage(view *imageView) *imageView {
-	return (*imageView)(updateprogram.PublicUpdateImage((*updateprogram.ImageView)(view)))
-}
-
 // publicUpdateView is the broadcast allowlist projection. The root DTO is an alias of the package shape.
 func publicUpdateView(v updateView, lang i18n.Lang) updateView {
 	return updateprogram.PublicUpdateView(v, lang)

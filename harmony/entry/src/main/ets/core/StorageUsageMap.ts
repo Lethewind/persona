@@ -125,9 +125,10 @@ export function storageUsagePath(
   waitMs: number = 1500
 ): string {
   const cleanMachine = encodeURIComponent((machineId || '').trim());
+  const safeWaitMs = Number.isFinite(waitMs) ? Math.max(0, Math.floor(waitMs)) : 1500;
   const params: string[] = [
     'path=' + encodeURIComponent(path || ''),
-    'wait_ms=' + String(Math.max(0, Math.floor(waitMs)))
+    'wait_ms=' + String(safeWaitMs)
   ];
   if (rescan) params.push('rescan=1');
   return '/api/v1/machines/' + cleanMachine + '/storage/usage?' + params.join('&');
@@ -182,7 +183,7 @@ export function parseStorageUsageReport(raw: Record<string, Object>): StorageUsa
     return null;
   }
   const volumeRaw = asRecord(raw['volume']);
-  const hasVolume = typeof volumeRaw['total_bytes'] === 'number';
+  const hasVolume = typeof volumeRaw['total_bytes'] === 'number' && Number.isFinite(volumeRaw['total_bytes'] as number);
   const volume: StorageUsageVolume | null = hasVolume
     ? {
       mount: str(volumeRaw, 'mount', '/'),
@@ -362,24 +363,53 @@ export function buildStorageBreadcrumbs(
   homePath: string = ''
 ): StorageBreadcrumb[] {
   const crumbs: StorageBreadcrumb[] = [{ label: rootLabel, path: '' }];
-  const clean = (currentPath || '').trim();
+  const rawCurrent = (currentPath || '').trim();
+  if (!rawCurrent) return crumbs;
+  const rawHome = (homePath || '').trim();
+  const isWindows = rawCurrent.includes('\\') || /^[A-Za-z]:/.test(rawCurrent) ||
+    rawHome.includes('\\') || /^[A-Za-z]:/.test(rawHome);
+  const sep = isWindows ? '\\' : '/';
+  const normalizePath = (p: string): string => {
+    const unified = isWindows ? p.replace(/\//g, '\\') : p;
+    if (isWindows && /^[A-Za-z]:\\+$/.test(unified)) return unified.slice(0, 2) + '\\';
+    if (!isWindows && /^\/+$/.test(unified)) return '/';
+    return unified.replace(/[\\/]+$/, '');
+  };
+  const clean = normalizePath(rawCurrent);
   if (!clean) return crumbs;
-  const cleanHome = (homePath || '').trim().replace(/\/+$/, '');
-  if (cleanHome && (clean === cleanHome || clean.startsWith(cleanHome + '/'))) {
+  const cleanHome = rawHome ? normalizePath(rawHome) : '';
+  const homeMatch = cleanHome.length > 0 && (
+    isWindows
+      ? (clean.toLowerCase() === cleanHome.toLowerCase() ||
+        clean.toLowerCase().startsWith((cleanHome.endsWith('\\') ? cleanHome : cleanHome + '\\').toLowerCase()))
+      : (clean === cleanHome || clean.startsWith(cleanHome === '/' ? '/' : cleanHome + '/'))
+  );
+  if (homeMatch) {
     crumbs.push({ label: '~', path: cleanHome });
-    const rest = clean.slice(cleanHome.length).replace(/^\/+/, '');
+    const rest = clean.slice(cleanHome.length).replace(/^[\\/]+/, '');
     if (rest) {
-      let acc = cleanHome;
-      for (const seg of rest.split('/').filter((s: string) => !!s)) {
-        acc += '/' + seg;
+      let acc = cleanHome.endsWith(sep) ? cleanHome.slice(0, -1) : cleanHome;
+      for (const seg of rest.split(/[\\/]/).filter((s: string) => !!s)) {
+        acc += sep + seg;
         crumbs.push({ label: seg, path: acc });
       }
     }
     return crumbs;
   }
+  const parts = clean.split(/[\\/]/).filter((s: string) => !!s);
+  if (isWindows && parts.length > 0 && /^[A-Za-z]:$/.test(parts[0])) {
+    const drive = parts[0];
+    crumbs.push({ label: drive, path: drive + '\\' });
+    let acc = drive;
+    for (let i = 1; i < parts.length; i++) {
+      acc += '\\' + parts[i];
+      crumbs.push({ label: parts[i], path: acc });
+    }
+    return crumbs;
+  }
   let acc = '';
-  for (const seg of clean.split('/').filter((s: string) => !!s)) {
-    acc += '/' + seg;
+  for (const seg of parts) {
+    acc += sep + seg;
     crumbs.push({ label: seg, path: acc });
   }
   return crumbs;
@@ -412,12 +442,11 @@ export function resolveStorageTargetIndex(
 ): number {
   if (initialRow && initialRow.id) {
     if (initialRow.group || initialRow.manager) {
-      const exact = machines.findIndex((m: StorageMachineRef) =>
+      return machines.findIndex((m: StorageMachineRef) =>
         m.id === initialRow.id &&
         (!initialRow.group || m.group === initialRow.group) &&
         (!initialRow.manager || m.manager === initialRow.manager)
       );
-      if (exact >= 0) return exact;
     }
     const byId = machines.findIndex((m: StorageMachineRef) => m.id === initialRow.id);
     if (byId >= 0) return byId;
@@ -921,19 +950,33 @@ export function extractStorageReclaimCandidates(
   providers: readonly OffloadProvider[] = [],
   limit: number = 5
 ): StorageReclaimCandidate[] {
+  const maxItems = Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : 0;
+  if (maxItems <= 0) return [];
   const found: StorageReclaimCandidate[] = [];
   const seen = new Set<string>();
   const walk = (node: StorageUsageNode): void => {
-    if (node.bytes > 0 && !seen.has(node.id)) {
+    const dedupeKey = node.id || node.path;
+    if (node.bytes > 0) {
       if (node.cache_id) {
-        seen.add(node.id);
-        found.push({ id: node.id, node, action: 'clean' });
-      } else if (node.can_trash && node.path) {
-        seen.add(node.id);
-        found.push({ id: node.id, node, action: 'trash' });
-      } else if (node.can_offload && node.path && providers.some((p: OffloadProvider) => offloadProviderTakes(p, node.kind))) {
-        seen.add(node.id);
-        found.push({ id: node.id, node, action: 'offload' });
+        if (!node.cache_in_use && (!dedupeKey || !seen.has(dedupeKey))) {
+          if (dedupeKey) seen.add(dedupeKey);
+          found.push({ id: node.id, node, action: 'clean' });
+        }
+        return;
+      }
+      if (node.can_trash && node.path) {
+        if (!dedupeKey || !seen.has(dedupeKey)) {
+          if (dedupeKey) seen.add(dedupeKey);
+          found.push({ id: node.id, node, action: 'trash' });
+        }
+        return;
+      }
+      if (node.can_offload && node.path && providers.some((p: OffloadProvider) => offloadProviderTakes(p, node.kind))) {
+        if (!dedupeKey || !seen.has(dedupeKey)) {
+          if (dedupeKey) seen.add(dedupeKey);
+          found.push({ id: node.id, node, action: 'offload' });
+        }
+        return;
       }
     }
     for (const child of node.children) {
@@ -942,7 +985,7 @@ export function extractStorageReclaimCandidates(
   };
   walk(root);
   found.sort((a: StorageReclaimCandidate, b: StorageReclaimCandidate) => b.node.bytes - a.node.bytes);
-  return found.slice(0, Math.max(0, limit));
+  return found.slice(0, maxItems);
 }
 
 export function storageRefusalMessageKey(code: string): string {

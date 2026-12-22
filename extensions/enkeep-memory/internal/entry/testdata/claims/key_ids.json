@@ -1,0 +1,96 @@
+{
+  "how": "canonical strings are hand-written from the encoding rules; ids, conds and seen digests are SHA-256 over the UTF-8 bytes (first 16 hex digits), computed with Python hashlib independently of the Go code. cond inputs follow internal/norm.Q (NFKC, lower case, white space, punctuation, symbols and format characters removed).",
+  "keys": [
+    {
+      "name": "project scope, kind and name normalized",
+      "day": "2026-12-01",
+      "key": {"sc": [{"k": "Project", "n": "  Project-Alpha "}], "ss": "stated", "r": "project"},
+      "canonical": "{\"sc\":[{\"k\":\"project\",\"n\":\"project-alpha\"}],\"ss\":\"stated\",\"r\":\"project\"}",
+      "id": "g1-fca40251e319362b",
+      "names": ["Project-Alpha"]
+    },
+    {
+      "name": "global deduplicated, direct, long-term, start not after the sighting day dropped",
+      "day": "2026-12-01",
+      "key": {"sc": [{"k": "global", "n": "everywhere"}, {"k": "GLOBAL"}], "ss": "stated", "d": true, "t": {"f": "2026-12-01", "lt": true}},
+      "canonical": "{\"sc\":[{\"k\":\"global\"}],\"ss\":\"stated\",\"d\":true,\"t\":{\"lt\":true}}",
+      "id": "g1-261d9914bd528ae3"
+    },
+    {
+      "name": "object name with case and inner white space, unknown kind and non-binding reach dropped",
+      "day": "2026-12-01",
+      "key": {"sc": [{"k": "runtime", "n": "synth-runtime"}, {"k": "object", "n": "  Synth \t Build-Box "}, {"k": "workspace", "n": "synth-ws"}], "ss": "defaulted", "b": "about_me", "r": "cross_project"},
+      "canonical": "{\"sc\":[{\"k\":\"object\",\"n\":\"synth build-box\"},{\"k\":\"runtime\",\"n\":\"synth-runtime\"}],\"ss\":\"defaulted\",\"b\":\"about_me\"}",
+      "id": "g1-517bf3a8b37fdc65",
+      "names": ["Synth \t Build-Box", "synth-runtime"]
+    },
+    {
+      "name": "decomposed accent composed by NFC in the key, kept as written in the names; HTML characters not escaped",
+      "day": "2026-12-01",
+      "key": {"sc": [{"k": "project", "n": "Café <A&B>"}], "ss": "pre21"},
+      "sit": "Before release, check <logs> & notes",
+      "canonical": "{\"sc\":[{\"k\":\"project\",\"n\":\"café <a&b>\"}],\"ss\":\"pre21\",\"c\":\"cd7d34c0a0ccff4e\"}",
+      "id": "g1-98693e13dd02f30e",
+      "names": ["Cafe\u0301 <A&B>"]
+    },
+    {
+      "name": "addressees filtered and sorted, future start kept, dates cut to the day",
+      "day": "2026-12-01",
+      "key": {"sc": [{"k": "global"}], "ss": "stated", "b": "seed_confirmed", "to": ["Worker", " leader ", "worker", "bogus"], "t": {"f": "2027-01-05T09:00:00+08:00", "u": "2027-02-01", "todo": " synth-todo-7 ", "h": "Weeks "}},
+      "sit": "回复用户时：先给结论。",
+      "exc": "Unless asked for detail!",
+      "canonical": "{\"sc\":[{\"k\":\"global\"}],\"ss\":\"stated\",\"b\":\"seed_confirmed\",\"to\":[\"leader\",\"worker\"],\"t\":{\"f\":\"2027-01-05\",\"u\":\"2027-02-01\",\"todo\":\"synth-todo-7\",\"h\":\"weeks\"},\"c\":\"861b75ee01ab091b\"}",
+      "id": "g1-81594640e676c48e"
+    },
+    {
+      "name": "past start dropped, end cut to the day, one-off reach kept",
+      "day": "2026-12-01",
+      "key": {"sc": [{"k": "project", "n": "project-beta"}], "ss": "stated", "r": "one_off", "t": {"f": "2026-11-30", "u": "2026-12-20T18:00:00Z"}},
+      "canonical": "{\"sc\":[{\"k\":\"project\",\"n\":\"project-beta\"}],\"ss\":\"stated\",\"r\":\"one_off\",\"t\":{\"u\":\"2026-12-20\"}}",
+      "id": "g1-815ec5baa95b5cd4"
+    },
+    {
+      "name": "legacy group without scope",
+      "day": "2026-12-01",
+      "key": {"ss": "legacy", "b": "onboarding"},
+      "canonical": "{\"ss\":\"legacy\",\"b\":\"onboarding\"}",
+      "id": "g1-156ccb2ec3bac979"
+    },
+    {
+      "name": "escape table: quote, backslash, backspace, U+0001, U+2028, U+2029, form feed, newline, tab short or \\u00xx; HTML and DEL as they are",
+      "day": "2026-12-01",
+      "key": {"sc": [{"k": "global"}], "ss": "stated", "t": {"todo": "  synth \"q\" \\ \b\u0001\u2028\u2029\f\n\t<x>\u007f end  "}},
+      "canonical": "{\"sc\":[{\"k\":\"global\"}],\"ss\":\"stated\",\"t\":{\"todo\":\"synth \\\"q\\\" \\\\ \\b\\u0001\\u2028\\u2029\\f\\n\\t<x>\u007f end\"}}",
+      "id": "g1-ddbf63d13585792d"
+    },
+    {
+      "name": "a byte that is not valid UTF-8 becomes U+FFFD written as it is; backspace in a scope name",
+      "day": "2026-12-01",
+      "key": {"sc": [{"k": "object", "n": "Synth\bBox"}], "ss": "defaulted"},
+      "todo_hex": "73796e74682dff2dc3a9",
+      "canonical": "{\"sc\":[{\"k\":\"object\",\"n\":\"synth\\bbox\"}],\"ss\":\"defaulted\",\"t\":{\"todo\":\"synth-\ufffd-\u00e9\"}}",
+      "id": "g1-321613da2a004af9",
+      "names": ["Synth\bBox"]
+    }
+  ],
+  "conds": [
+    {"sit": "Before release, check <logs> & notes", "exc": "", "c": "cd7d34c0a0ccff4e"},
+    {"sit": "回复用户时：先给结论。", "exc": "Unless asked for detail!", "c": "861b75ee01ab091b"},
+    {"sit": "回复用户时", "exc": "", "c": "813806c3269a3ce9"},
+    {"sit": " ,。! ", "exc": "", "c": ""}
+  ],
+  "seen": [
+    {"evidence": [], "seen": "e1-e3b0c44298fc1c14"},
+    {"evidence": [
+      {"source": "S1", "ref": "chats/synth-c1", "day": "2026-12-01", "n": 3, "quote": "ignored by the digest"},
+      {"source": "S3", "ref": "agents/synth-a1", "day": "2026-12-02", "seq": 7, "workspace": "project-alpha"}
+    ], "seen": "e1-fa56d8381fc8a9d3"},
+    {"evidence": [
+      {"source": " S3 ", "ref": "agents/synth-a1  ", "day": " 2026-12-02", "seq": 7},
+      {"source": "S1", "ref": " chats/synth-c1", "day": "2026-12-01 ", "n": 3}
+    ], "seen": "e1-fa56d8381fc8a9d3"},
+    {"evidence": [
+      {"source": "S1", "ref": "Chats/synth-c9", "day": "2026-12-05"}
+    ], "seen": "e1-5ea71482e4c93b77"}
+  ]
+}

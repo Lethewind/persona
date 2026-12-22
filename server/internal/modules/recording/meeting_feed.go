@@ -80,8 +80,16 @@ func (s *Recordings) attendNow() time.Time {
 	return s.hostNow()
 }
 
+func canonicalFeedID(id string) string {
+	if canon, ok := recordingwire.RecordingID(id); ok {
+		return canon
+	}
+	return id
+}
+
 // meetingKick: recording id changed in the knowledge base (an upload, new live lines): it is looked at soon.
 func (s *Recordings) meetingKick(id string) {
+	id = canonicalFeedID(id)
 	f := &s.attend.feed
 	f.mu.Lock()
 	at := s.attendNow().Add(feedKickDelay)
@@ -120,6 +128,7 @@ func (s *Recordings) AttendResume(p recordingwire.Provider) {
 
 // attendLookAt has recording id looked at at at, unless a look is due as early already.
 func (s *Recordings) attendLookAt(id string, at time.Time) {
+	id = canonicalFeedID(id)
 	f := &s.attend.feed
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -144,6 +153,7 @@ func (s *Recordings) attendLookAt(id string, at time.Time) {
 
 // attendRun is one look at recording id, and the next one it asks for.
 func (s *Recordings) attendRun(id string) {
+	id = canonicalFeedID(id)
 	f := &s.attend.feed
 	f.mu.Lock()
 	delete(f.timers, id)
@@ -182,6 +192,7 @@ func (s *Recordings) attendRun(id string) {
 // attendLook looks at recording id once: feeds what is due when it can, notes the problem when it cannot; when to look
 // again (zero: when it next changes).
 func (s *Recordings) attendLook(ctx context.Context, id string) time.Time {
+	id = canonicalFeedID(id)
 	now := s.attendNow()
 	if s.hello(ctx).Assistant.Standby { // a mesh member's: the center's knowledge base is the group's
 		return now.Add(feedRetry)

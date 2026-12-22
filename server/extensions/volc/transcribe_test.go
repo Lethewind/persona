@@ -866,6 +866,40 @@ func TestClassify(t *testing.T) {
 	}
 }
 
+func TestClassifySpeakerPrecedence(t *testing.T) {
+	ttsCases := []struct {
+		status, code int
+		msg, want    string
+	}{
+		{429, 0, "speaker quota exceeded", failBusy},
+		{0, 55000031, "speaker concurrency limit exceeded", failBusy},
+		{503, 0, "speaker backend unavailable", failBusy},
+		{401, 0, "invalid api key for speaker", failForbidden},
+		{403, 0, "speaker permission denied", failVoice},
+		{0, 45000000, "speaker permission denied: voice not authorized", failVoice},
+	}
+	for _, c := range ttsCases {
+		if got := classify(c.status, c.code, c.msg); got != c.want {
+			t.Errorf("classify(%d, %d, %q) = %s, want %s", c.status, c.code, c.msg, got, c.want)
+		}
+	}
+	asrCases := []struct {
+		status, code int
+		msg, want    string
+	}{
+		{429, 0, "speaker diarization quota exceeded", failBusy},
+		{0, 55000031, "speaker concurrency limit reached", failBusy},
+		{401, 0, "unauthorized speaker request", failForbidden},
+		{403, 0, "speaker diarization access denied", failForbidden},
+		{0, 45000001, "enable_speaker_info: speaker separation unavailable", failFailed},
+	}
+	for _, c := range asrCases {
+		if got := classifyASR(c.status, c.code, c.msg); got != c.want {
+			t.Errorf("classifyASR(%d, %d, %q) = %s, want %s", c.status, c.code, c.msg, got, c.want)
+		}
+	}
+}
+
 // Each kind's transcription code (#13446): what the manager passes on to the phone, which says why and what to do.
 // A busy service is told apart from one out of reach.
 func TestTranscriptionCodeKeepsTheKind(t *testing.T) {

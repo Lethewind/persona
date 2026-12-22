@@ -222,6 +222,9 @@ func (a *Archive) ReadFolder(ctx context.Context, account MailAccountID, box str
 		}
 		if st.top > 0 && !reached {
 			st.holeFloor, st.holeTop = st.top, res.NextBeforeUID
+			// When every message on the newest page was expunged between search
+			// and fetch, advance top to holeTop so the cursor stays valid.
+			top = max(top, res.NextBeforeUID)
 		}
 		st.top = top
 	}

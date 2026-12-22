@@ -155,3 +155,17 @@ func TestBindPlanPieceUsesRequestRoot(t *testing.T) {
 		t.Fatal("follow-up targeting the request root itself must not set self PartOf")
 	}
 }
+
+func TestInvestigationSuccessorAfterReview(t *testing.T) {
+	const next = "Diagnose the missing log"
+	after := []string{"review"}
+	follow := NewFollowUp("follow", "review", "", "Follow up", "", "", "", nil, nil, after, nil, false, false, true)
+	plan := follow.BindPlanFor(next)
+	if plan.SetPartOf() || !strings.Contains(plan.Note(), next) {
+		t.Fatalf("successor must remain independent and carry the action: %+v", plan)
+	}
+	bound := NewFollowUp("follow", "review", "", "Follow up", plan.Note(), "", "", nil, nil, after, nil, false, false, true)
+	if !bound.OpenCovered(true, next) || bound.OpenCovered(false, next) {
+		t.Fatal("only closing the review releases its successor")
+	}
+}

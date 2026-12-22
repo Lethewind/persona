@@ -3,6 +3,7 @@ package nodeupdate
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -53,6 +54,18 @@ func SpawnRestart(exe string, prepare func() error) error {
 // retired name first, and back when src cannot take its place. MOVEFILE_WRITE_THROUGH returns only once the rename is
 // on disk, which syncDir cannot do here.
 func replaceFile(src, dst string) error {
+	// MoveFileEx can move a directory aside too. Never displace one for a program.
+	info, err := os.Lstat(dst)
+	if errors.Is(err, os.ErrNotExist) {
+		return moveFile(src, dst) // first install
+	}
+	if err != nil {
+		return err
+	}
+	if info.IsDir() {
+		return fmt.Errorf("cannot replace directory %s with a program", dst)
+	}
+
 	aside, err := retiredPath(filepath.Dir(dst))
 	if err != nil {
 		return err

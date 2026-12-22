@@ -38,7 +38,7 @@ func TestNotifyMethodDuplicateHandover(t *testing.T) {
 	h := ringHub(t)
 	handler := busMethods[assistantwire.NotifyMethod.Name]
 	params := json.RawMessage(`{"notification":{"id":"ntf_retry","kind":"assistant","title":"Report ready"}}`)
-	for _, want := range []string{`{"devices":0,"ok":true,"reason":"no_device"}`, `{"ok":true}`} {
+	for _, want := range []string{`{"devices":0,"ok":true,"reason":"no_device"}`, `{"devices":0,"ok":true,"reason":"no_device"}`} {
 		out, err := handler(h, t.Context(), nil, params)
 		if err != nil {
 			t.Fatal(err)

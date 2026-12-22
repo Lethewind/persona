@@ -27,7 +27,6 @@ import { LabsDialog, LabsSettings, type LabsModule } from "./Labs";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const KEY = "persona.terminal.webgl";
 let host: HTMLDivElement;
 let root: Root;
 
@@ -61,9 +60,6 @@ const EXAMPLE_ROSTER = {
 const settle = async () => {
   for (let i = 0; i < 4; i++) await act(async () => {});
 };
-const field = () => host.querySelector<HTMLElement>('[data-configuration-field="renderer"]')!;
-const radios = () => [...field().querySelectorAll<HTMLButtonElement>('[role="radio"]')];
-const chosen = () => radios().find((r) => r.getAttribute("aria-checked") === "true")?.textContent;
 const render = async () => {
   act(() => root.render(<LabsSettings />));
   await settle();
@@ -87,14 +83,14 @@ describe("Settings › Labs", () => {
       [...category.querySelectorAll<HTMLElement>("[data-configuration]")].map((form) => form.dataset.configuration));
     expect(cards).toEqual([
       ["rpg_role_icons", "assistant-visual-answers", "assistant-readable-work-rows", "graph-narrow"],
-      ["focused_directions", "sidebar-keep-place", "code-projects", "sidebar-derived-nav", "side-workspace", "todo-detail-layout", "task_detail_tabs", "verify-drawer"],
+      ["focused_directions", "sidebar-keep-place", "code-projects", "sidebar-derived-nav", "side-workspace", "task_detail_tabs", "verify-drawer"],
       ["assistant-timeline-highlights", "assistant-main-context-menu", "session-insights", "selection-menu", "selection-autofocus"],
       ["kb-topic-tree"],
       ["assistant-collaboration-workspace", "assistant-covered-by-task", "review-report"],
-      ["assistant-agents-highlights", "terminal", "terminal-local-output"],
+      ["assistant-agents-highlights", "terminal-local-output"],
       ["meeting-auto-join", "online-meetings", "health-main-chat", "health-workspace", "health-dashboard", "assistant-health-strength-atlas"],
     ]);
-    expect(host.querySelectorAll("[data-configuration]")).toHaveLength(30);
+    expect(host.querySelectorAll("[data-configuration]")).toHaveLength(28);
     expect(host.querySelectorAll("[data-configuration] h2")).toHaveLength(0);
     expect([...host.querySelectorAll("[data-configuration] h3")].map((heading) => heading.textContent)).toEqual([
       t("settings-labs.visual_answers_group"),
@@ -106,8 +102,9 @@ describe("Settings › Labs", () => {
     }
 
     const disclosures = [...host.querySelectorAll<HTMLElement>("[data-configuration-details]")];
-    // Phase 3B retired the leader-timeline lab card and the hide-leader-view-bar card (#35466), removing two disclosures.
-    expect(disclosures).toHaveLength(34);
+    // Phase 3B retired the leader-timeline lab card and the hide-leader-view-bar card (#35466), removing two disclosures;
+    // #36568 removed the terminal renderer and to-do detail cards, two more.
+    expect(disclosures).toHaveLength(32);
     expect(disclosures.every((item) => item.querySelector('button[aria-expanded="false"]'))).toBe(true);
     expect(host.querySelector("details, [data-configuration] dl")).toBeNull();
     act(() => disclosures.forEach((item) => item.querySelector("button")!.click()));
@@ -261,60 +258,21 @@ describe("Settings › Labs", () => {
       await render();
       expect(host.querySelector('[data-configuration="features"]')).toBeNull();
       await act(async () => root.render(<LabsDialog open onClose={() => {}} />));
-      const terminal = document.querySelector('[data-labs-dialog] [data-configuration="terminal"]')!;
+      const terminal = document.querySelector('[data-labs-dialog] [data-configuration="terminal-local-output"]')!;
       expect(terminal.querySelector("h2")?.textContent).toBe(t("settings-labs.area_agents"));
-      expect(terminal.querySelector("[data-group-title]")?.textContent).toBe(t("settings-labs.terminal_group"));
       expect(document.querySelector('[data-labs-dialog] [data-configuration="features"]')).toBeNull();
     } finally {
       resetModulesForTest();
     }
   });
 
-  it("starts with the labs when the assistant has no feature channel, and shows the terminal renderer under Agents", async () => {
+  it("starts with the labs when the assistant has no feature channel, with no terminal renderer card (#36568)", async () => {
     await render();
     expect(host.querySelector("[data-feature-channel]")).toBeNull();
     expect(host.querySelector('[data-settings-group="labs"]')).not.toBeNull();
-    expect(host.querySelector('#labs-category-agents [data-configuration="terminal"]')).not.toBeNull();
-    expect(field().textContent).toContain(t("settings-labs.terminal_renderer"));
-    expect(field().textContent).toContain(t("settings-labs.terminal_renderer_hint"));
-  });
-
-  it("opens and closes the terminal scope, activation and rollback without changing the choice", async () => {
-    await render();
-    const disclosure = detailsButton(field());
-    expect(disclosure.getAttribute("aria-expanded")).toBe("false");
-    expect(field().querySelector("dl")).toBeNull();
-    await click(disclosure);
-    expect(disclosure.getAttribute("aria-expanded")).toBe("true");
-    expect([...field().querySelectorAll("dt")].map((d) => d.textContent)).toEqual([t("settings-labs.scope"), t("settings-labs.activation"), t("settings-labs.rollback")]);
-    expect([...field().querySelectorAll("dd")].map((d) => d.textContent)).toEqual([
-      t("settings-labs.scope_browser"),
-      t("settings-labs.terminal_renderer_activation"),
-      t("settings-labs.terminal_renderer_rollback"),
-    ]);
-    await click(disclosure);
-    expect(disclosure.getAttribute("aria-expanded")).toBe("false");
-    expect(chosen()).toBe(t("settings-labs.terminal_renderer_webgl"));
-    expect(localStorage.getItem(KEY)).toBeNull();
-  });
-
-  it("offers Standard and WebGL as one named choice, WebGL chosen with nothing saved", async () => {
-    await render();
-    expect(field().querySelector('[role="radiogroup"]')?.getAttribute("aria-label")).toBe(t("settings-labs.terminal_renderer"));
-    expect(radios().map((r) => r.textContent)).toEqual([t("settings-labs.terminal_renderer_standard"), t("settings-labs.terminal_renderer_webgl")]);
-    expect(chosen()).toBe(t("settings-labs.terminal_renderer_webgl"));
-  });
-
-  it("saves Standard as an explicit opt-out and Reset restores the WebGL default", async () => {
-    await render();
-    await click(radios()[0]);
-    expect(localStorage.getItem(KEY)).toBe("0");
-    expect(chosen()).toBe(t("settings-labs.terminal_renderer_standard"));
-    expect(field().textContent).toContain(t("settings-configuration.saved"));
-    const reset = [...field().querySelectorAll("button")].find((b) => b.textContent === t("settings-configuration.reset"))!;
-    await click(reset);
-    expect(localStorage.getItem(KEY)).toBeNull();
-    expect(chosen()).toBe(t("settings-labs.terminal_renderer_webgl"));
+    expect(host.querySelector('#labs-category-agents [data-configuration="terminal-local-output"]')).not.toBeNull();
+    expect(host.querySelector('[data-configuration="terminal"]')).toBeNull();
+    expect(host.querySelector('[data-configuration-field="renderer"]')).toBeNull();
   });
 
   it("offers faster local terminal output as a default-off Desktop trial", async () => {
@@ -333,7 +291,6 @@ describe("Settings › Labs", () => {
     await click(toggle);
     expect(toggle.getAttribute("aria-checked")).toBe("true");
     expect(terminalLocalOutputEnabled()).toBe(true);
-    expect(chosen()).toBe(t("settings-labs.terminal_renderer_webgl"));
     await click(toggle);
     expect(toggle.getAttribute("aria-checked")).toBe("false");
     expect(localStorage.getItem(TERMINAL_LOCAL_OUTPUT_KEY)).toBeNull();
@@ -342,52 +299,6 @@ describe("Settings › Labs", () => {
   it("keeps the sidebar conversation tree switch out of Labs", async () => {
     await render();
     expect(host.querySelector('[data-configuration="sidebar-main-tasks"]')).toBeNull();
-  });
-
-  it("shows WebGL for the WebGL switch saved before Labs", async () => {
-    localStorage.setItem(KEY, "1");
-    await render();
-    expect(chosen()).toBe(t("settings-labs.terminal_renderer_webgl"));
-    expect(field().textContent).not.toContain(t("settings-labs.invalid"));
-  });
-
-  it("names a saved value it doesn't recognize, leaves it, and replaces it once a choice is made", async () => {
-    localStorage.setItem(KEY, "webgl2");
-    await render();
-    expect(chosen()).toBe(t("settings-labs.terminal_renderer_webgl"));
-    expect(field().textContent).toContain(t("settings-labs.invalid"));
-    expect(localStorage.getItem(KEY)).toBe("webgl2");
-    await click(radios()[0]);
-    expect(localStorage.getItem(KEY)).toBe("0");
-    expect(field().textContent).not.toContain(t("settings-labs.invalid"));
-  });
-
-  it("says when the browser won't keep the choice, and shows what is still in effect", async () => {
-    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
-      throw new DOMException("full", "QuotaExceededError");
-    });
-    await render();
-    await click(radios()[0]);
-    expect(field().querySelector('[role="alert"]')?.textContent).toBe(t("settings-labs.save_failed"));
-    expect(chosen()).toBe(t("settings-labs.terminal_renderer_webgl"));
-    expect(field().querySelector("[aria-live]")?.textContent).not.toContain(t("settings-configuration.saved"));
-  });
-
-  it("says when the browser won't let it read what is saved", async () => {
-    vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
-      throw new DOMException("denied", "SecurityError");
-    });
-    await render();
-    expect(field().textContent).toContain(t("settings-labs.unreadable"));
-    expect(chosen()).toBe(t("settings-labs.terminal_renderer_webgl"));
-  });
-
-  it("follows a choice made in another tab", async () => {
-    await render();
-    localStorage.setItem(KEY, "0");
-    act(() => void window.dispatchEvent(new StorageEvent("storage", { key: KEY })));
-    await settle();
-    expect(chosen()).toBe(t("settings-labs.terminal_renderer_standard"));
   });
 
   it.each([false, true])("omits the graduated Integrations, todos_v2, and tasks_kernel cards when their flags are %s", async (enabled) => {

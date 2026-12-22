@@ -118,9 +118,7 @@ func trimHidden(h map[string]int64) {
 // reindex rebuilds the paged index from the cached lists so a hide shows at once, and tells the apps to re-pull.
 func (s *Service) reindex() {
 	for _, src := range s.all() {
-		if list, ok := s.cache.getSessions(src.Name()); ok {
-			s.indexSessions(src.Name(), list)
-		}
+		s.cache.reindex(src.Name())
 	}
 	s.onChange([]string{})
 }

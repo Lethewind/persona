@@ -20,3 +20,14 @@ func TestNotOwnerMark(t *testing.T) {
 		t.Error("a tool that does not read the mark is marked")
 	}
 }
+
+// The outward and visitor marks are set only as asked, and neither implies the other.
+func TestOutwardAndVisitorMarks(t *testing.T) {
+	ctx := context.Background()
+	if Outward(ctx) || !Outward(WithOutward(ctx)) || Visitor(WithOutward(ctx)) != "" {
+		t.Error("WithOutward does not set the outward mark alone")
+	}
+	if Visitor(ctx) != "" || Visitor(WithVisitor(ctx, "")) != "" || Visitor(WithVisitor(ctx, "full")) != "full" || Outward(WithVisitor(ctx, "full")) {
+		t.Error("WithVisitor does not set the visitor mark as asked")
+	}
+}

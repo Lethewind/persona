@@ -71,7 +71,6 @@ func (s *Service) matchPlannedInbox(ctx context.Context, machine, conversation s
 
 func softTaskText(t PlanTask) string { return t.Title + "\n" + t.Prompt + "\n" + t.InboxMatchText }
 
-func softGroupPhrase(text, name string) bool { return inboxread.SoftGroupPhrase(text, name) }
 func softMessages(it *InboxItem) []InboxChainMessage {
 	var out []InboxChainMessage
 	for _, e := range it.Chain {
@@ -127,7 +126,7 @@ func (b *inboxBook) softInboxCandidates(text string, task PlanTask, now time.Tim
 		if it.Kind != KindGroup && it.Kind != KindMention || it.Lark != nil && !it.Lark.IsGroup {
 			continue
 		}
-		if !softGroupPhrase(text, softPlace(it)) {
+		if !inboxread.SoftGroupPhrase(text, softPlace(it)) {
 			continue
 		}
 		if it.Agent != nil && it.Agent.TodoID != "" && it.Agent.TodoID != task.ReuseTodo && it.Agent.TodoID != task.ReservedTodoID && it.Agent.TodoID != task.TodoID {

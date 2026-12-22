@@ -46,7 +46,7 @@ func newAudioBridgeHarness(t *testing.T) *audioBridgeHarness {
 		t.Fatal(err)
 	}
 	path := filepath.Join(t.TempDir(), "audio-bridge.sock")
-	b, err := startAudioBridge(path, st, nil)
+	b, err := startAudioBridge(path, st, nil, "recording")
 	if err != nil {
 		t.Fatalf("startAudioBridge: %v", err)
 	}
@@ -253,6 +253,88 @@ func TestAudioBridgeTypedRoundTrip(t *testing.T) {
 	}
 }
 
+// TestAudioBridgeReadOnlyMapsToNonRetryable is P2-6: a bridge backed by an
+// OpenReadOnly store maps every write/delete refusal to 403 kb_read_only, and
+// the audioport client classifies it as a non-retryable read-only error.
+func TestAudioBridgeReadOnlyMapsToNonRetryable(t *testing.T) {
+	dir := t.TempDir()
+	writable, err := kb.NewStore(dir)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	recDir := writable.Path(kb.KindRecording, audioBridgeTestID)
+	if err := os.MkdirAll(recDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(recDir, "meta.json"), []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Seed one durable chunk so the archive is real and the refusal is not a
+	// missing-directory artifact.
+	if _, err := writable.AudioPutRange(audioBridgeTestID, 0, audioBridgePCM(0, 20)); err != nil {
+		t.Fatal(err)
+	}
+
+	ro, err := kb.OpenReadOnly(dir)
+	if err != nil {
+		t.Fatalf("OpenReadOnly: %v", err)
+	}
+	path := filepath.Join(t.TempDir(), "audio-readonly.sock")
+	b, err := startAudioBridge(path, ro, nil, "recording")
+	if err != nil {
+		t.Fatalf("startAudioBridge: %v", err)
+	}
+	t.Cleanup(b.Close)
+	_, token := b.issue("recording")
+	c, err := audioport.New(path, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+
+	assertReadOnly := func(t *testing.T, err error) {
+		t.Helper()
+		ae := audioport.AsError(err)
+		if ae == nil {
+			t.Fatalf("want *audioport.Error, got %T %v", err, err)
+		}
+		if ae.Status() != http.StatusForbidden || ae.Code() != "kb_read_only" {
+			t.Fatalf("error = status %d code %q, want 403 kb_read_only", ae.Status(), ae.Code())
+		}
+		if !ae.ReadOnly() {
+			t.Fatalf("ReadOnly() = false for %+v", ae)
+		}
+		if ae.Retryable() {
+			t.Fatalf("kb_read_only must not be retryable: %+v", ae)
+		}
+	}
+
+	if _, err := c.Append(ctx, audioBridgeTestID, 40, audioBridgePCM(40, 4)); err == nil {
+		t.Fatal("Append to read-only store succeeded")
+	} else {
+		assertReadOnly(t, err)
+	}
+	if _, err := c.PutRange(ctx, audioBridgeTestID, 40, audioBridgePCM(40, 4)); err == nil {
+		t.Fatal("PutRange to read-only store succeeded")
+	} else {
+		assertReadOnly(t, err)
+	}
+	if err := c.Delete(ctx, audioBridgeTestID); err == nil {
+		t.Fatal("Delete on read-only store succeeded")
+	} else {
+		assertReadOnly(t, err)
+	}
+
+	// The seeded bytes are untouched.
+	read, err := c.ReadRange(ctx, audioBridgeTestID, 0, 40)
+	if err != nil {
+		t.Fatalf("read-only store must still serve reads: %v", err)
+	}
+	if len(read.PCM()) != 40 {
+		t.Fatalf("seeded read returned %d bytes, want 40", len(read.PCM()))
+	}
+}
+
 // fakeAudioBackend lets status-code mapping be asserted per sentinel without
 // driving each lifecycle through the filesystem.
 type fakeAudioBackend struct {
@@ -287,6 +369,7 @@ func TestAudioBridgeErrorMapping(t *testing.T) {
 		{"final", recordingwire.ErrTranscriptionFinal, 409, "final"},
 		{"expired", recordingwire.ErrTranscriptExpired, 409, "expired"},
 		{"deleted", recordingwire.ErrRecordingDeleted, 410, "deleted"},
+		{"read only", kb.ErrReadOnly, 403, "kb_read_only"},
 		{"not found", kb.ErrNotFound, 404, "not_found"},
 		{"offset", kb.ErrAudioRangeOffset, 400, "invalid_request"},
 		{"alignment", recordingwire.ErrBadAudio, 400, "invalid_request"},
@@ -296,7 +379,7 @@ func TestAudioBridgeErrorMapping(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "audio.sock")
-			b, err := startAudioBridge(path, &fakeAudioBackend{err: tc.err}, nil)
+			b, err := startAudioBridge(path, &fakeAudioBackend{err: tc.err}, nil, "recording")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -392,6 +475,21 @@ func TestAudioBridgeBindObserver(t *testing.T) {
 
 	// Nil bridge is a no-op.
 	(&Manager{}).bindAudioBridge("recording", &host.Spec{})
+}
+
+func TestAudioBridgeConsumersFailClosed(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "audio.sock")
+	b, err := startAudioBridge(path, &fakeAudioBackend{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(b.Close)
+
+	spec := &host.Spec{}
+	(&Manager{audioBridge: b}).bindAudioBridge("recording", spec)
+	if spec.StartEnv != nil || spec.Observe != nil {
+		t.Fatal("bridge without allowed consumers granted a token")
+	}
 }
 
 func tokenFromEnv(env []string, key string) string {

@@ -1406,6 +1406,74 @@
       }
     },
     {
+      "name": "confirmed_restart_is_resumable",
+      "description": "An interrupted session whose process is confirmed offline still offers Continue when it is resumable, including on a client receiving no computed view.",
+      "input": {
+        "sessions": [
+          {
+            "machine_id": "studio",
+            "session_id": "s1",
+            "title": "Task s1",
+            "cwd": "/home/user/project",
+            "updated_at": "2026-11-10T08:00:00Z",
+            "state_since": "2026-11-10T08:00:00Z",
+            "status": "interrupted",
+            "state": "offline"
+          },
+          {
+            "machine_id": "studio",
+            "session_id": "s2",
+            "title": "Task s2",
+            "cwd": "/home/user/project",
+            "updated_at": "2026-11-10T08:00:00Z",
+            "state_since": "2026-11-10T08:00:00Z",
+            "status": "interrupted",
+            "state": "offline",
+            "capabilities": {
+              "read": true,
+              "send": false,
+              "interrupt": false,
+              "approve": false,
+              "terminal": false,
+              "attach": false
+            }
+          }
+        ],
+        "interactions": [],
+        "mutes": {
+          "sessions": [],
+          "spaces": [],
+          "allowed": []
+        },
+        "quiet": []
+      },
+      "expected": {
+        "views": [
+          {
+            "id": "studio/s1",
+            "view": {
+              "phase": "error",
+              "reason": {
+                "kind": "restart_interrupted",
+                "resumable": true
+              },
+              "rank": 0
+            }
+          },
+          {
+            "id": "studio/s2",
+            "view": {
+              "phase": "error",
+              "reason": {
+                "kind": "restart_interrupted"
+              },
+              "rank": 0
+            }
+          }
+        ]
+      }
+    },
+    {
       "name": "unknown_is_idle",
       "description": "A session whose host does not say where it stands (state unknown) is idle, host_unknown (D-B); a state from a newer peer reads the same.",
       "input": {

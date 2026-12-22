@@ -68,10 +68,14 @@ type candidateRouting struct {
 	State        string  `json:"state"`
 	RoutingScore float64 `json:"routing_score"`
 	// Total is the candidate's total score, lower is better; absent for one that was not ranked.
-	Total      *float64        `json:"total,omitempty"`
-	Reasons    []string        `json:"reasons,omitempty"`
+	Total   *float64 `json:"total,omitempty"`
+	Reasons []string `json:"reasons,omitempty"`
+	// RecoversAt is, for a blocked pool, when it may take work again; nil when not known.
 	RecoversAt *time.Time      `json:"recovers_at,omitempty"`
 	Buckets    []bucketRouting `json:"buckets,omitempty"`
+	// GuardrailLevel and GuardrailWarning expose the source's coarse protection reading without account identifiers.
+	GuardrailLevel   string `json:"guardrail_level,omitempty"`
+	GuardrailWarning bool   `json:"guardrail_warning,omitempty"`
 }
 
 // bucketRouting is one account bucket of the candidate's pool. The remaining share, days and daily target are of the
@@ -201,8 +205,9 @@ func matchEveryModelBucket([]string, string) bool { return true }
 // room, or nothing known, competes at the base score).
 func (c *Component) candidateQuota(ctx context.Context, in TierRankInput, cand TierCandidate, check TierCandidateCheck,
 	snaps []quotaSnapshot, accounts []proto.UsageAccount, cfg quotaroute.Config, now time.Time) (quotaroute.PoolScore, string) {
-	query := quotaroute.NewQuery(now, cand.Model, in.QuotaClass, cfg.Params())
+	query := quotaroute.NewQuery(now, cand.Model, in.QuotaClass, cfg.Params()).ForWorkload(in.workloadClass())
 	if pool, snap, ok := c.quotaPoolFor(ctx, snaps, in.Machine, cand.Launcher, cand.Model); ok {
+		query = query.WithGuardrails(snap.snap.Guardrails()).WithModelGuardrails(snap.snap.ModelGuardrails())
 		return quotaroute.ScorePool(pool, query.Aged(snap.stale)), quotaSourceDocument
 	}
 	// The launcher with the identity the computer reported for it, as the earlier headroom reads it: a computer's
@@ -229,7 +234,7 @@ type autoQuotaCandidate struct {
 // autoQuotaCandidates are the launchers of fresh, healthy unlimited pools that a tier of this class and policy may
 // add to list: none for a judgment or an ordered tier, none when the setting turns it off, none already listed, at
 // most quotaAutoCandidatesMost. Whether a launcher can start on the computer is judged like any other candidate's.
-func (c *Component) autoQuotaCandidates(ctx context.Context, cfg quotaroute.Config, class, policy, machine string, list []TierCandidate, now time.Time) []autoQuotaCandidate {
+func (c *Component) autoQuotaCandidates(ctx context.Context, cfg quotaroute.Config, class, policy, machine, workload string, list []TierCandidate, now time.Time) []autoQuotaCandidate {
 	if cfg.Mode() == quotaroute.ModeOff || !cfg.AutoIncludeUnlimited() || class != quotaroute.ClassExecution ||
 		policy == CandidatePolicyOrdered || machine == "" {
 		return nil
@@ -239,12 +244,14 @@ func (c *Component) autoQuotaCandidates(ctx context.Context, cfg quotaroute.Conf
 		if s.stale {
 			continue
 		}
+		query := quotaroute.NewQuery(now, "", class, cfg.Params()).ForWorkload(workload).
+			WithGuardrails(s.snap.Guardrails()).WithModelGuardrails(s.snap.ModelGuardrails())
 		for _, pool := range s.snap.Pools() {
 			if !pool.Unlimited() || !pool.Healthy() {
 				continue
 			}
 			// A pool none of whose accounts can take work now (all cooling down or not scheduled) adds nothing.
-			if quotaroute.ScorePool(pool, quotaroute.NewQuery(now, "", class, cfg.Params())).State() == quotaroute.StateBlocked {
+			if quotaroute.ScorePool(pool, query).State() == quotaroute.StateBlocked {
 				continue
 			}
 			for _, launcher := range pool.Launchers() {
@@ -304,6 +311,9 @@ func (c *Component) routeTier(ctx context.Context, in TierRankInput, inputs []Sc
 		cands[i] = quotaroute.NewCandidate(i, check.Available, t*(1+scoreBeta*(1-fp))+ShortagePenalty(stats.N, t), score)
 		line := candidateRouting{Index: i, Launcher: cand.Launcher, Model: cand.Model, Auto: i >= len(in.List) || in.auto[i] != "",
 			Source: source, Pool: score.Pool(), State: score.State(), RoutingScore: score.R(), Reasons: score.Reasons(), RecoversAt: score.RecoversAt()}
+		if decision, ok := score.Guardrail(); ok {
+			line.GuardrailLevel, line.GuardrailWarning = decision.Level(), decision.Warning()
+		}
 		for _, b := range score.Buckets() {
 			if len(line.Buckets) >= quotaRoutingBucketsMost {
 				break

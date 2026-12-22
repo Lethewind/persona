@@ -5,10 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/callerror"
@@ -343,6 +346,88 @@ func TestPermanentRPCError(t *testing.T) {
 	} {
 		if code, perm := PermanentRPCError(tc.err); code != tc.wantCode || perm != tc.wantPerm {
 			t.Errorf("PermanentRPCError(%q) = (%q, %v), want (%q, %v)", tc.err, code, perm, tc.wantCode, tc.wantPerm)
+		}
+	}
+}
+
+func TestTaskResultModelRefusalPreservesUncertainty(t *testing.T) {
+	for _, tc := range []struct {
+		name, receipt                string
+		tried, doubted, queued, want bool
+	}{
+		{"confirmed refusal", "none", false, false, false, true},
+		{"previous attempt", "none", true, false, false, false},
+		{"previous doubt", "none", false, true, false, false},
+		{"logical input queue", "none", false, false, true, false},
+		{"missing receipt", "", false, false, false, false},
+		{"unknown receipt", "unknown", false, false, false, false},
+		{"positive receipt", "yes", false, false, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := &rpc.Error{Code: proto.CodeOrchestratorOverrideUnsupported, Message: "model mismatch"}
+			if tc.receipt != "" {
+				err.Data, _ = json.Marshal(map[string]string{"delivered": tc.receipt})
+			}
+			notTaken := SendNotTaken(err, classifyRelayTestError(err), err.Code, assistantwire.CodeMachineOffline)
+			if got := ReviewRefusalRetryable(err.Code, tc.tried, tc.doubted, tc.queued, notTaken); got != tc.want {
+				t.Fatalf("retryable = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestRelayOriginRefusalOverRPC(t *testing.T) {
+	const legacy = "manager origin attestation unavailable; resume refused"
+	for name, refusal := range map[string]error{
+		"legacy":  errors.New(legacy),
+		"generic": &rpc.Error{Code: "internal", Message: legacy},
+		"structured": &rpc.Error{Code: "assistant_start_failed", Message: "changed wording",
+			Data: json.RawMessage(`{"reason":"origin_attestation_unavailable","delivered":"none"}`)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			a, b := net.Pipe()
+			manager, node := rpc.New("m", a), rpc.New("n", b)
+			node.OnRequest = func(context.Context, string, json.RawMessage) (any, error) { return nil, refusal }
+			var wg sync.WaitGroup
+			wg.Go(func() { _ = manager.Serve(ctx, a) })
+			wg.Go(func() { _ = node.Serve(ctx, b) })
+			defer wg.Wait()
+			defer a.Close()
+			defer b.Close()
+			err := manager.Call(ctx, assistantwire.DeviceAssistantSend, nil, nil)
+			code, coded := ErrorCode(err)
+			want, _ := ErrorCode(refusal)
+			if !coded || code != want || callerror.Delivered(err) != callerror.Delivered(refusal) {
+				t.Fatalf("unexpected RPC error code %q, delivery %q", code, callerror.Delivered(err))
+			}
+			wrapped := fmt.Errorf("send: %w", err)
+			failure := classifyRelayTestError(wrapped)
+			if failure != FailureOriginUnavailable || !SendNotTaken(wrapped, failure, code, assistantwire.CodeMachineOffline) {
+				t.Fatalf("origin refusal classified as %d", failure)
+			}
+			if _, permanent := PermanentRPCError(wrapped); permanent {
+				t.Fatal("origin refusal must not consume the permanent failure budget")
+			}
+		})
+	}
+	for _, err := range []error{
+		&rpc.Error{Message: "quoted: " + legacy},
+		&rpc.Error{Code: "busy", Message: legacy},
+		&rpc.Error{Code: "assistant_start_failed", Message: legacy, Data: json.RawMessage(`{"reason":"other"}`)},
+	} {
+		if classifyRelayTestError(err) == FailureOriginUnavailable {
+			t.Fatalf("unrelated failure mistaken for an origin refusal: %v", err)
+		}
+	}
+	for _, err := range []error{
+		errors.Join(errors.New(legacy), rpc.ErrDropped),
+		&rpc.Error{Message: legacy, Data: json.RawMessage(`{"delivered":"yes"}`)},
+		&rpc.Error{Code: "assistant_start_failed", Data: json.RawMessage(`{"reason":"origin_attestation_unavailable","delivered":"unknown"}`)},
+	} {
+		if classifyRelayTestError(err) != FailureInDoubt {
+			t.Fatal("origin refusal overrode uncertain delivery evidence")
 		}
 	}
 }

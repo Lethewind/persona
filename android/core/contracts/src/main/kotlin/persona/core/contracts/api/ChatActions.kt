@@ -55,6 +55,9 @@ val ChatActionResult.modesApplied: String?
 
 /** Scope one instance to the paired hub. Unknown operations must be verified before another of the same kind. */
 interface ChatActions {
+    suspend fun privateOutbox(session: Session, command: OutboxCommand): OutboxView =
+        throw UnsupportedOperationException()
+
     suspend fun isMuted(session: Session): Boolean
     suspend fun execute(session: Session, action: ChatAction): ChatActionResult
     suspend fun verify(session: Session, action: ChatAction): ChatActionResult

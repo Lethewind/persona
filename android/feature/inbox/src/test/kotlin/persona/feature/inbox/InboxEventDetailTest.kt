@@ -138,6 +138,29 @@ class InboxEventDetailTest {
         rule.onNodeWithText("Conversation ›", useUnmergedTree = true).assertDoesNotExist()
     }
 
+    @Test fun replyCardShowsExtensionAttributionOnlyWhenPresent() {
+        val original = record()
+        val suggestion = requireNotNull(original.event.suggestion)
+        fun update(updated: InboxSuggestion) {
+            repository.snapshot.value = InboxSnapshot(records = listOf(
+                original.copy(event = original.event.copy(suggestion = updated))))
+        }
+
+        show(original)
+        rule.onAllNodesWithText("Suggested by", substring = true, useUnmergedTree = true).assertCountEquals(0)
+
+        update(suggestion.copy(publishedByExtension = "calendar-tools", publishedByExtensionName = "Calendar Tools"))
+        rule.onNodeWithText("Suggested by Calendar Tools", useUnmergedTree = true).assertExists()
+        rule.onNodeWithText("Suggested by calendar-tools", useUnmergedTree = true).assertDoesNotExist()
+        rule.onNodeWithText("Friday works", useUnmergedTree = true).assertExists()
+
+        update(suggestion.copy(publishedByExtension = "calendar-tools", publishedByExtensionName = " "))
+        rule.onNodeWithText("Suggested by calendar-tools", useUnmergedTree = true).assertExists()
+
+        update(suggestion.copy(publishedByExtension = " ", publishedByExtensionName = null))
+        rule.onAllNodesWithText("Suggested by", substring = true, useUnmergedTree = true).assertCountEquals(0)
+    }
+
     private class SuggestionRepo(initial: InboxRecord) : InboxRepository {
         override val entries = MutableStateFlow(emptyList<InboxEntry>())
         override val snapshot = MutableStateFlow(InboxSnapshot(records = listOf(initial)))

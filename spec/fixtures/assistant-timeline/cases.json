@@ -1,0 +1,233 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "settled_supervision_round",
+      "input": {
+        "meta": {
+          "id": "transcript:10-12",
+          "class_id": "supervision",
+          "eligibility": "movable",
+          "anchor": {"source_kind": "transcript", "seq": 10, "through_seq": 12, "at": "2026-12-21T08:00:00Z", "source_rank": 10}
+        }
+      }
+    },
+    {
+      "name": "owner_conversation_relay",
+      "input": {
+        "meta": {
+          "id": "transcript:20-21",
+          "class_id": "conversation_relay",
+          "eligibility": "locked_outside",
+          "lock_reason": "owner_content",
+          "anchor": {"source_kind": "transcript", "seq": 20, "through_seq": 21, "at": "2026-12-21T08:05:00Z", "source_rank": 10}
+        }
+      }
+    },
+    {
+      "name": "complete_patrol_followup",
+      "input": {
+        "meta": {
+          "id": "transcript:30-33",
+          "class_id": "patrol_followup",
+          "eligibility": "movable",
+          "anchor": {"source_kind": "transcript", "seq": 30, "through_seq": 33, "at": "2026-12-21T08:10:00Z", "source_rank": 10}
+        }
+      }
+    },
+    {
+      "name": "delivered_scheduled_report",
+      "input": {
+        "meta": {
+          "id": "transcript:40-42",
+          "class_id": "scheduled_task",
+          "eligibility": "movable",
+          "anchor": {"source_kind": "transcript", "seq": 40, "through_seq": 42, "at": "2026-12-21T08:15:00Z", "source_rank": 10}
+        }
+      }
+    },
+    {
+      "name": "settled_dispatch_card",
+      "input": {
+        "meta": {
+          "id": "feed:task-42",
+          "class_id": "settled_dispatch",
+          "eligibility": "movable",
+          "anchor": {"source_kind": "feed", "at": "2026-12-21T08:20:00Z", "item_id": "task-42", "source_rank": 20}
+        }
+      }
+    },
+    {
+      "name": "settled_approval_review",
+      "input": {
+        "meta": {
+          "id": "transcript:50-52",
+          "class_id": "settled_approval",
+          "eligibility": "movable",
+          "anchor": {"source_kind": "transcript", "seq": 50, "through_seq": 52, "at": "2026-12-21T08:25:00Z", "source_rank": 10}
+        }
+      }
+    },
+    {
+      "name": "unconfirmed_inbox_forward",
+      "input": {
+        "meta": {
+          "id": "feed:forward-7",
+          "class_id": "inbox_auto_forward",
+          "eligibility": "locked_outside",
+          "lock_reason": "unconfirmed",
+          "anchor": {"source_kind": "feed", "at": "2026-12-21T08:30:00Z", "item_id": "forward-7", "source_rank": 20}
+        }
+      }
+    },
+    {
+      "name": "informational_extension_event",
+      "input": {
+        "meta": {
+          "id": "transcript:60-60",
+          "class_id": "extension_info",
+          "eligibility": "movable",
+          "anchor": {"source_kind": "transcript", "seq": 60, "through_seq": 60, "at": "2026-12-21T08:35:00Z", "source_rank": 10}
+        }
+      }
+    },
+    {
+      "name": "explicit_task_done_notice",
+      "input": {
+        "meta": {
+          "id": "transcript:70-70",
+          "class_id": "task_done_notice",
+          "eligibility": "movable",
+          "anchor": {"source_kind": "transcript", "seq": 70, "through_seq": 70, "at": "2026-12-21T08:40:00Z", "source_rank": 10}
+        }
+      }
+    },
+    {
+      "name": "automatic_context_rollover",
+      "input": {
+        "meta": {
+          "id": "autofresh:3",
+          "class_id": "auto_rollover",
+          "eligibility": "movable",
+          "anchor": {"source_kind": "autofresh", "at": "2026-12-21T08:45:00Z", "boundary_ordinal": 3, "source_rank": 30}
+        }
+      }
+    },
+    {
+      "name": "briefing_with_active_alert",
+      "input": {
+        "meta": {
+          "id": "feed:briefing-today",
+          "class_id": "today_briefing",
+          "eligibility": "locked_outside",
+          "lock_reason": "failure_or_alert",
+          "anchor": {"source_kind": "feed", "at": "2026-12-21T08:50:00Z", "item_id": "briefing-today", "source_rank": 20}
+        }
+      }
+    },
+    {
+      "name": "task_waiting_for_owner",
+      "input": {
+        "meta": {
+          "id": "feed:task-43",
+          "class_id": "active_task_card",
+          "eligibility": "locked_outside",
+          "lock_reason": "pending",
+          "anchor": {"source_kind": "feed", "at": "2026-12-21T08:55:00Z", "item_id": "task-43", "source_rank": 20}
+        }
+      }
+    },
+    {
+      "name": "confirmed_answered_receipt",
+      "input": {
+        "meta": {
+          "id": "feed:receipt-9",
+          "class_id": "answered_receipt",
+          "eligibility": "movable",
+          "anchor": {"source_kind": "feed", "at": "2026-12-21T09:00:00Z", "item_id": "receipt-9", "source_rank": 20}
+        }
+      }
+    },
+    {
+      "name": "optional_inbox_draft",
+      "input": {
+        "meta": {
+          "id": "feed:draft-11",
+          "class_id": "draft_suggestion",
+          "eligibility": "movable",
+          "anchor": {"source_kind": "feed", "at": "2026-12-21T09:05:00Z", "item_id": "draft-11", "source_rank": 20}
+        }
+      }
+    },
+    {
+      "name": "failed_dynamic_report",
+      "input": {
+        "meta": {
+          "id": "feed:report-12",
+          "class_id": "dynamic_view_report",
+          "eligibility": "locked_outside",
+          "lock_reason": "failure_or_alert",
+          "anchor": {"source_kind": "feed", "at": "2026-12-21T09:10:00Z", "item_id": "report-12", "source_rank": 20}
+        }
+      }
+    },
+    {
+      "name": "compaction_recap_marker",
+      "input": {
+        "meta": {
+          "id": "transcript:compact-8",
+          "class_id": "compaction_recap",
+          "eligibility": "movable",
+          "anchor": {"source_kind": "transcript", "seq": 80, "through_seq": 80, "at": "2026-12-21T09:15:00Z", "boundary_ordinal": 8, "source_rank": 15}
+        }
+      }
+    },
+    {
+      "name": "mode_switch_awaiting_confirmation",
+      "input": {
+        "meta": {
+          "id": "mode:event-5",
+          "class_id": "mode_change",
+          "eligibility": "locked_outside",
+          "lock_reason": "unconfirmed",
+          "anchor": {"source_kind": "mode_change", "at": "2026-12-21T09:20:00Z", "event_id": "event-5", "source_rank": 40}
+        }
+      }
+    },
+    {
+      "name": "completed_device_handoff",
+      "input": {
+        "meta": {
+          "id": "feed:handoff-3",
+          "class_id": "device_handoff",
+          "eligibility": "movable",
+          "anchor": {"source_kind": "feed", "at": "2026-12-21T09:25:00Z", "item_id": "handoff-3", "source_rank": 20}
+        }
+      }
+    },
+    {
+      "name": "protected_owner_record",
+      "input": {
+        "meta": {
+          "id": "transcript:90-91",
+          "class_id": "protected",
+          "eligibility": "locked_outside",
+          "lock_reason": "owner_content",
+          "anchor": {"source_kind": "transcript", "seq": 90, "through_seq": 91, "at": "2026-12-21T09:30:00Z", "source_rank": 10}
+        }
+      }
+    },
+    {
+      "name": "unknown_incomplete_record",
+      "input": {
+        "meta": {
+          "id": "feed:unknown-13",
+          "class_id": "unknown",
+          "eligibility": "locked_outside",
+          "lock_reason": "unknown",
+          "anchor": {"source_kind": "feed", "at": "2026-12-21T09:35:00Z", "item_id": "unknown-13", "source_rank": 20}
+        }
+      }
+    }
+  ]
+}

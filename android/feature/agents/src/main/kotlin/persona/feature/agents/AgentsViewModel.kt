@@ -1233,6 +1233,19 @@ internal class AgentsViewModel(
             finally { _refreshing.value = false }
         }
     }
+    fun interruptQueuedAnswer(interaction: Interaction) {
+        val latest = interactions.pending.value.firstOrNull { it.id == interaction.id } ?: return
+        if (latest != interaction || !latest.canInterruptQueuedAnswer || latest.isSupervisorHeld || latest.expired(Instant.now()) ||
+            RequestDeliveries.locks(_delivery.value[interaction.id])) return
+        if (page.value.sessions.firstOrNull { it.key == latest.sessionKey }?.canAnswerInteraction(latest) == false) {
+            _notice.value = AgentText(R.string.agents_notice_approve_blocked); return
+        }
+        if (hubGroups.groups.value.stateFor(latest.machineId, connection.state.value) != ConnectionState.Online) {
+            _notice.value = AgentText(R.string.agents_notice_answer_offline); _haptics.tryEmit(Haptic.Attention); return
+        }
+        submitResolution(latest, Resolution(action = AnswerDelivery.INTERRUPT_AND_DELIVER_ACTION))
+    }
+
     fun answer(interaction: Interaction, action: AnswerAction, draft: AnswerDraft = AnswerDraft(), fullPlanRead: Boolean = false) {
         val latest = interactions.pending.value.firstOrNull { it.id == interaction.id } ?: return
         if (latest != interaction || latest.answerLocked || latest.isSupervisorHeld || latest.expired(Instant.now()) ||
@@ -1245,6 +1258,11 @@ internal class AgentsViewModel(
         }
         val result = AnswerBuilder.build(latest, action, draft, AnswerContext(fullPlanRead = fullPlanRead))
         val resolution = result.resolution ?: return
+        submitResolution(latest, resolution)
+    }
+
+    private fun submitResolution(latest: Interaction, resolution: Resolution) {
+        val interaction = latest
         _commandInputErrors.update { it - latest.id }
         _delivery.update { it + (interaction.id to RequestDelivery.Sending) }
         viewModelScope.launch {

@@ -158,6 +158,26 @@ func StageSessionFor(p *assistantwire.RolePipeline, index int) (assistantwire.Ro
 	return assistantwire.RolePipelineStageSession{}, false
 }
 
+// IsReleasedReadonlyStageCandidate reports whether a released link belongs to a read-only
+// pipeline stage that no longer owns the active turn and should not wake on owner-answer resume.
+func IsReleasedReadonlyStageCandidate(p *assistantwire.RolePipeline, machine, session string) bool {
+	if p == nil {
+		return false
+	}
+	for i := len(p.StageSessions) - 1; i >= 0; i-- {
+		ss := p.StageSessions[i]
+		if string(ss.MachineID) != machine || string(ss.SessionID) != session {
+			continue
+		}
+		ro := ss.ReadOnly || (ss.StageIndex >= 0 && ss.StageIndex < len(p.Stages) && p.Stages[ss.StageIndex].ReadOnly)
+		if !ro {
+			return false
+		}
+		return p.State == assistantwire.RolePipelineNeedsUser || p.State == assistantwire.RolePipelineCompleted || ss.StageIndex != p.Current
+	}
+	return false
+}
+
 // LiveStageSession is the newest recorded stage session for the Agent currently linked to the to-do, or a synthetic
 // one from the link itself when that session predates stage-session recording.
 func LiveStageSession(p *assistantwire.RolePipeline, machine assistantwire.RolePipelineMachineID, session assistantwire.RolePipelineSessionID, agent, cwd string) assistantwire.RolePipelineStageSession {
@@ -165,6 +185,9 @@ func LiveStageSession(p *assistantwire.RolePipeline, machine assistantwire.RoleP
 		for i := len(p.StageSessions) - 1; i >= 0; i-- {
 			ss := p.StageSessions[i]
 			if ss.MachineID == machine && ss.SessionID == session {
+				if cwd != "" && ss.Cwd != cwd {
+					ss.Cwd, ss.Worktree = cwd, false
+				}
 				return ss
 			}
 		}
@@ -172,41 +195,27 @@ func LiveStageSession(p *assistantwire.RolePipeline, machine assistantwire.RoleP
 	return assistantwire.RolePipelineStageSession{MachineID: machine, SessionID: session, Agent: agent, Cwd: cwd}
 }
 
-// ExistingPipelineWorktree is the worktree a pipeline already created, preferring one recorded for the target stage.
-func ExistingPipelineWorktree(p *assistantwire.RolePipeline, stageIndex int) string {
+// WriterFor returns only the latest writer of this checkout. An older assignment
+// cannot authorize work on a replacement machine or in a different directory.
+func WriterFor(p *assistantwire.RolePipeline, ref assistantwire.RolePipelineStageSession) (assistantwire.RolePipelineStageSession, bool) {
+	for i := len(p.StageSessions) - 1; i >= 0; i-- {
+		ss := p.StageSessions[i]
+		if !ss.ReadOnly && ss.SessionID != "" {
+			return ss, ss.MachineID == ref.MachineID && ss.Cwd != "" && ss.Cwd == ref.Cwd
+		}
+	}
+	return assistantwire.RolePipelineStageSession{}, false
+}
+
+// PriorStageSession follows delivery order. Returning to an earlier stage
+// must not rewind the workspace to a checkout superseded by a newer writer.
+func PriorStageSession(p *assistantwire.RolePipeline) (assistantwire.RolePipelineStageSession, bool) {
 	if p != nil {
 		for i := len(p.StageSessions) - 1; i >= 0; i-- {
 			ss := p.StageSessions[i]
-			if ss.StageIndex == stageIndex && ss.Worktree && ss.Cwd != "" {
-				return ss.Cwd
+			if ss.SessionID != "" {
+				return ss, true
 			}
-		}
-		for i := len(p.StageSessions) - 1; i >= 0; i-- {
-			ss := p.StageSessions[i]
-			if ss.Worktree && ss.Cwd != "" {
-				return ss.Cwd
-			}
-		}
-	}
-	return ""
-}
-
-// PriorStageSession finds the recorded session a stage starts from when no live session is linked: the target
-// stage's own last session (a rework re-enters its worktree), else the latest earlier stage's session.
-func PriorStageSession(p *assistantwire.RolePipeline, stageIndex int) (assistantwire.RolePipelineStageSession, bool) {
-	if p == nil {
-		return assistantwire.RolePipelineStageSession{}, false
-	}
-	for i := len(p.StageSessions) - 1; i >= 0; i-- {
-		ss := p.StageSessions[i]
-		if ss.StageIndex == stageIndex && ss.SessionID != "" {
-			return ss, true
-		}
-	}
-	for i := len(p.StageSessions) - 1; i >= 0; i-- {
-		ss := p.StageSessions[i]
-		if ss.StageIndex < stageIndex && ss.SessionID != "" {
-			return ss, true
 		}
 	}
 	return assistantwire.RolePipelineStageSession{}, false
@@ -345,13 +354,7 @@ func SyncTaskReview(p *assistantwire.RolePipeline, verdict, note string, now tim
 			return false, false
 		}
 		p.ReworkRounds++
-		var findings []string
-		if trimmed := strings.TrimSpace(note); trimmed != "" {
-			if len([]rune(trimmed)) > 300 {
-				trimmed = string([]rune(trimmed)[:300])
-			}
-			findings = append(findings, trimmed)
-		}
+		findings := collectManualReworkFindings(p, from, note)
 		p.Reworks = append(p.Reworks, assistantwire.RolePipelineRework{FromStage: from, ToStage: target, Round: p.ReworkRounds,
 			Findings: findings, Head: LastProducedHead(p), At: now})
 		p.Current, p.State = target, assistantwire.RolePipelineStateRework
@@ -383,9 +386,9 @@ func StageMessage(p *assistantwire.RolePipeline, stageIndex int, locale, title, 
 		Prompt: stage.Prompt, Commit: stage.Contract.Commit, Artifact: stage.Contract.Artifact, Verdict: stage.Contract.Verdict,
 	}
 	if rework != nil {
-		prompt.Rework, prompt.Round, prompt.Findings, prompt.Head = true, rework.Round, strings.Join(rework.Findings, "; "), rework.Head
+		prompt.Rework, prompt.Round, prompt.Findings, prompt.Head = true, rework.Round, formatReworkFindings(rework.Findings), rework.Head
 	}
-	prompt.Title, prompt.Notes = title, textfmt.ClipRunes(notes, 4000)
+	prompt.Title, prompt.Notes = title, clipStageNotes(notes)
 	prompt.ReadOnly = stage.ReadOnly
 	if stage.PersonalAgent != nil && p.PersonalTurn != nil {
 		prompt.Turn = string(p.PersonalTurn.ID)
@@ -396,7 +399,7 @@ func StageMessage(p *assistantwire.RolePipeline, stageIndex int, locale, title, 
 	if n := len(p.Attempts); n > 0 {
 		last := p.Attempts[n-1]
 		if last.Accepted {
-			prompt.Previous = textfmt.ClipRunes(last.Summary, 2000)
+			prompt.Previous = clipWithMarker(last.Summary, 2000, "\n...[truncated; inspect artifact_ref or git log]")
 			prompt.Reference = textfmt.ClipRunes(last.ArtifactRef, 500)
 		}
 	}
@@ -409,6 +412,90 @@ func StageMessage(p *assistantwire.RolePipeline, stageIndex int, locale, title, 
 		}
 	}
 	return rendered
+}
+
+const (
+	stageNotesMaxRunes       = 12000
+	stageNotesHeadRunes      = 7500
+	stageNotesTailRunes      = 4000
+	manualReworkNoteMaxRunes = 2000
+	reworkFallbackSummaryMax = 1000
+)
+
+func clipWithMarker(s string, maxRunes int, marker string) string {
+	r := []rune(s)
+	if len(r) <= maxRunes {
+		return s
+	}
+	return string(r[:maxRunes]) + marker
+}
+
+func clipStageNotes(notes string) string {
+	r := []rune(notes)
+	if len(r) <= stageNotesMaxRunes {
+		return notes
+	}
+	head := strings.TrimSpace(string(r[:stageNotesHeadRunes]))
+	tail := strings.TrimSpace(string(r[len(r)-stageNotesTailRunes:]))
+	omitted := len(r) - stageNotesHeadRunes - stageNotesTailRunes
+	return fmt.Sprintf("%s\n\n...[notes truncated (%d runes omitted); call todo_get for the full task description before changing code]...\n\n%s", head, omitted, tail)
+}
+
+func collectManualReworkFindings(p *assistantwire.RolePipeline, fromStage int, note string) []string {
+	var findings []string
+	seen := make(map[string]struct{})
+	add := func(s string) {
+		trimmed := strings.TrimSpace(s)
+		if trimmed == "" {
+			return
+		}
+		if _, exists := seen[trimmed]; exists {
+			return
+		}
+		seen[trimmed] = struct{}{}
+		findings = append(findings, trimmed)
+	}
+	if trimmed := strings.TrimSpace(note); trimmed != "" {
+		add(clipWithMarker(trimmed, manualReworkNoteMaxRunes, " ...[note truncated]"))
+	}
+	for i := len(p.Attempts) - 1; i >= 0; i-- {
+		att := p.Attempts[i]
+		if att.StageIndex != fromStage {
+			continue
+		}
+		for _, f := range att.Findings {
+			add(f)
+		}
+		if len(att.Findings) == 0 && att.Summary != "" {
+			add(clipWithMarker(att.Summary, reworkFallbackSummaryMax, " ...[summary truncated]"))
+		}
+		break
+	}
+	return findings
+}
+
+func formatReworkFindings(findings []string) string {
+	var clean []string
+	for _, f := range findings {
+		if t := strings.TrimSpace(f); t != "" {
+			clean = append(clean, t)
+		}
+	}
+	switch len(clean) {
+	case 0:
+		return ""
+	case 1:
+		return clean[0]
+	default:
+		var b strings.Builder
+		for i, f := range clean {
+			if i > 0 {
+				b.WriteByte('\n')
+			}
+			fmt.Fprintf(&b, "%d. %s", i+1, f)
+		}
+		return b.String()
+	}
 }
 
 // VerifySeatMessage renders one parallel verification seat's English single-source prompt, naming its @role and the
@@ -493,15 +580,6 @@ func Reporter(p *assistantwire.RolePipeline, machine, session string) (assistant
 	return "", nil
 }
 
-// StagePermission limits normal writing stages to the workspace, even when
-// the originating assistant has full access.
-func StagePermission(stage assistantwire.RolePipelineStage) (string, string) {
-	if stage.ReadOnly {
-		return "readonly", "plan"
-	}
-	return "workspace", ""
-}
-
 // Independent seats may commit concurrently within one review round. A
 // single-worker verdict is valid only for the assignment just checked.
 func ReportRevision(p *assistantwire.RolePipeline, in assistantwire.RolePipelineReceipt) int64 {
@@ -511,10 +589,63 @@ func ReportRevision(p *assistantwire.RolePipeline, in assistantwire.RolePipeline
 	return p.Revision
 }
 
+// WriterMode excludes inferred launcher defaults and read-only sessions
+// whose native mode can still be bypassPermissions.
+func WriterMode(r assistantwire.ResolvedLaunchWire) string {
+	mode := r.EffectiveLegacyMode()
+	if _, ok := dispatchcap.PermissionModeRank(mode); !ok || mode == proto.ModePlan || !dispatchcap.Covers(r.Capability, dispatchcap.ModeRequiredCeiling(mode)) {
+		return ""
+	}
+	return mode
+}
+
+// HandoffDraft follows a confirmed choice or the writer of the current checkout.
+// A review shares the directory, never the writer's authority.
+func HandoffDraft(p *assistantwire.RolePipeline, stage assistantwire.RolePipelineStage, prev assistantwire.RolePipelineStageSession, confirmed, planCap string, lookup func(machine, session string) (assistantwire.ResolvedLaunchWire, bool)) (assistantwire.LaunchDraftInput, assistantwire.RolePipelineStageSession, bool) {
+	launchFor := func(ss assistantwire.RolePipelineStageSession) assistantwire.ResolvedLaunchWire {
+		r, ok := lookup(string(ss.MachineID), string(ss.SessionID))
+		if !ok || r.Todo != string(p.TodoID) || string(r.Machine) != string(ss.MachineID) || ss.Cwd == "" || r.Workdir != ss.Cwd {
+			return assistantwire.ResolvedLaunchWire{}
+		}
+		return r
+	}
+	d := WorkerDraft(p, stage, string(prev.MachineID), prev.Cwd)
+	prior := launchFor(prev)
+	if prior.Runtime != "" {
+		prev.ReadOnly = prev.ReadOnly || prior.Capability == "readonly"
+		prev.Launcher, prev.Model, prev.Channel, prev.Effort = prior.LegacyLauncher, prior.EffectiveModel(), prior.Channel, prior.Effort
+	}
+	if stage.ReadOnly {
+		return d, prev, true
+	}
+	mode := confirmed
+	if mode == "" {
+		if !prev.ReadOnly {
+			mode = WriterMode(prior)
+		} else if ss, ok := WriterFor(p, prev); ok {
+			mode = WriterMode(launchFor(ss))
+		}
+	}
+	if mode != "" {
+		d.Capability, d.LegacyPermissionMode = planCap, mode
+		if stage.Worktree && (confirmed != "" || !prev.ReadOnly && prev.At.IsZero() && len(p.StageSessions) > 0) {
+			prev.Worktree = true
+		}
+	}
+	if mode == proto.ModePlan {
+		return d, prev, !prev.ReadOnly && prior.Capability == planCap && prior.EffectiveLegacyMode() == mode
+	}
+	return d, prev, mode == "" || WriterMode(prior) == mode
+}
+
 // WorkerDraft carries only explicit swap dimensions. Ordinary starts use the live role.
 func WorkerDraft(p *assistantwire.RolePipeline, stage assistantwire.RolePipelineStage, machine, cwd string) assistantwire.LaunchDraftInput {
 	d := assistantwire.LaunchDraftInput{Machine: machine, Workdir: cwd, Preset: string(stage.Role), Todo: string(p.TodoID), ReadonlyWork: stage.ReadOnly}
-	d.Capability, d.LegacyPermissionMode = StagePermission(stage)
+	// An unconfirmed writer without a prior task grant stays workspace-bound.
+	d.Capability = "workspace"
+	if stage.ReadOnly {
+		d.Capability, d.LegacyPermissionMode = "readonly", "plan"
+	}
 	for i := len(p.HotSwaps) - 1; i >= 0; i-- {
 		swap := p.HotSwaps[i]
 		if swap.StageIndex == p.Current && swap.ToRole == stage.Role {

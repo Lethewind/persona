@@ -2,6 +2,7 @@
 <resources>
     <string name="voice_title">语音</string>
     <string name="voice_connecting">正在连接…</string>
+    <string name="voice_reconnecting">重新连接中…</string>
     <string name="voice_listening">聆听中</string>
     <string name="voice_speaking">正在说，直接开口就能打断</string>
     <string name="voice_muted">已静音</string>

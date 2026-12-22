@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/deliveryverify"
 	"github.com/nwverse/persona/server/internal/assistant/matter/truth"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -314,6 +315,9 @@ func (s *Service) signalCardlessWait(ctx context.Context, t Todo, agents []proto
 	}
 	g, ok := cardlessSignal(t, now)
 	if ctx.Err() != nil || !ok {
+		return
+	}
+	if !ownerWaitCardlessClaim(g) && deliveryverify.SuppressAuthBlockedReviewWake(todoDeliveryVerification(t), func() bool { return s.githubAuthReady(ctx) }) {
 		return
 	}
 	// The acceptance book is three-state: "no card found" is not "no card exists". Hold off without stamping so a

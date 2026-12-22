@@ -64,18 +64,22 @@ func (s *Recordings) answerInRoom(ctx context.Context, w *writers.Writers, id st
 // unavailable or over; while it is starting (or about to) it waits. False when ctx ended first.
 func (s *Recordings) roomVia(ctx context.Context, w *writers.Writers, id string) (string, bool) {
 	for {
-		changed := s.room.wait(id)
+		changed, unwait := s.room.wait(id)
 		m, r, err := w.MeetingRead(id)
 		if err != nil || m.Room == nil {
+			unwait()
 			return recordingwire.AskViaMaterial, true
 		}
 		switch m.Room.State {
 		case recordingwire.RoomReady:
+			unwait()
 			return recordingwire.AskViaRoom, true
 		case recordingwire.RoomUnavailable, recordingwire.RoomEnded, recordingwire.RoomDeleted:
+			unwait()
 			return recordingwire.AskViaMaterial, true
 		case "", recordingwire.RoomNone:
 			if !r.Attending() {
+				unwait()
 				return recordingwire.AskViaMaterial, true
 			}
 			s.meetingKick(id) // its room is about to start
@@ -84,11 +88,13 @@ func (s *Recordings) roomVia(ctx context.Context, w *writers.Writers, id string)
 		select {
 		case <-ctx.Done():
 			t.Stop()
+			unwait()
 			return "", false
 		case <-changed:
 		case <-t.C:
 		}
 		t.Stop()
+		unwait()
 	}
 }
 

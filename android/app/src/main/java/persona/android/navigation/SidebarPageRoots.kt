@@ -26,6 +26,7 @@ import persona.core.navigation.CoreTaskDetailRoute
 import persona.core.navigation.CoreTasksRoute
 import persona.core.navigation.PersonalTodoDetailRoute
 import persona.core.navigation.PersonalTodosRoute
+import persona.core.navigation.TaskReportRoute
 import persona.core.navigation.TodoDetailRoute
 import persona.core.navigation.TodosRoute
 import persona.feature.assistant.AssistantSidebarShade
@@ -137,7 +138,7 @@ internal fun retainsSidebarComposition(root: NavKey): Boolean = when (root) {
 internal fun isSidebarPlaceRoot(key: NavKey): Boolean = when (key) {
     OverviewRoute, WorkspaceBoardRoute, PublishedPagesRoute, StarredMessagesRoute, InboxRoute, TodosRoute, CoreTasksRoute, PersonalTodosRoute, KnowledgeRoute, MachinesRoute, LarkMessagesRoute, SidebarScheduleRoute -> true
     is KnowledgeKindRoute -> true
-    is TodoDetailRoute, is CoreTaskDetailRoute, is PersonalTodoDetailRoute -> true
+    is TodoDetailRoute, is TaskReportRoute, is CoreTaskDetailRoute, is PersonalTodoDetailRoute -> true
     is ExtensionUiRoute -> key.depth == 0
     else -> false
 }
@@ -290,6 +291,7 @@ internal fun sidebarHostId(root: NavKey): String = when (root) {
     MachinesRoute -> "machines"
     SidebarScheduleRoute -> "schedule"
     is TodoDetailRoute -> "todo:${root.todoId}"
+    is TaskReportRoute -> "task-report:${root.manager.orEmpty().length}:${root.manager.orEmpty()}:${root.todoId.length}:${root.todoId}:${root.reportId}"
     is CoreTaskDetailRoute -> "core-task:${root.manager}:${root.taskId}"
     is PersonalTodoDetailRoute -> "personal-todo:${root.manager}:${root.todoId}"
     is HomeTerminalRoute -> "home-terminal"

@@ -114,7 +114,7 @@ struct SecondaryLayoutRegionView: View {
     }
 }
 
-private extension SecondaryPlacementRegion {
+extension SecondaryPlacementRegion {
     var title: LocalizedStringResource {
         switch self {
         case .sidebarConversations: "Conversation Rows"
@@ -154,7 +154,7 @@ private extension SecondaryPlacementRegion {
     }
 }
 
-private struct LayoutAction {
+struct LayoutAction {
     let action: any SecondaryPlacementAction
     let title: LocalizedStringResource
 

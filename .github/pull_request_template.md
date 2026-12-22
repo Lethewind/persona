@@ -7,12 +7,12 @@
 ## Why this must change the core
 
 <!-- Only when the PR changes a path in schema/core-paths.txt (tests-only changes excepted): add the label `core-change` and answer all three questions below with falsifiable evidence, not "n/a". Triage in this order, first fit wins:
-  1. External extension in nwverse/persona-extensions — the default for every new vertical feature;
-  2. Thinnest generic or explicitly experimental Core seam, with the business still shipped in the marketplace extension;
+  1. Standalone extension under top-level extensions/<id>/ (published to github:nwverse/persona-extensions) — the default for every new vertical feature;
+  2. Thinnest generic or explicitly experimental Core seam, with the business still shipped in extensions/<id>/;
   3. Bundled server/extensions/<id> — only for a hard offline-first / startup-before-install / existing-install migration constraint, with Core approval and a builtin_standard entry;
   4. Persona Core change — this section, the last resort.
 Answer:
-  Q1. Why can this not be an external extension in nwverse/persona-extensions using the existing extension points and scopes? Name the missing capability or hard requirement.
+  Q1. Why can this not be a standalone extension under top-level extensions/<id>/ using the existing extension points and scopes? Name the missing capability or hard requirement.
   Q2. Why can it not be split into a minimal generic Core seam (an experimental single-domain seam is allowed) plus the business logic in an extension?
   Q3. Confirm the change does not hardcode one channel, one vendor or one vertical workflow into Core; name the domain-neutral capability it adds.
 Otherwise (panel, module, docs or tests only) delete this section. -->

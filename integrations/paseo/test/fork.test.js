@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { startFakeNode, until } from '../../runtime-sdk/testing/fake-node.js'
 import { createPaseoBridge } from '../lib/bridge.js'
-import { projectKey, readHead } from '../lib/lineage.js'
+import { createLineage, projectKey, readHead } from '../lib/lineage.js'
 import { PaseoClient } from '../lib/paseo.js'
 import { agentSnapshot, startFakePaseo } from './fake-paseo.js'
 
@@ -247,4 +247,68 @@ test("a transcript's head: the session it was forked from and when its conversat
   writeFileSync(big, JSON.stringify({ type: 'user', message: { content: 'x'.repeat(9 << 20) }, forkedFrom: { sessionId: A } }) + '\n')
   assert.equal(readHead(big, B), undefined)
   assert.equal(readHead(join(dir, 'missing.jsonl'), B), undefined)
+})
+
+test('readHead and lineage.rootOf find forkedFrom after Claude preamble records', (t) => {
+  const claudeHome = tempDir(t, 'ppfork-preamble-')
+  const claudeDir = join(claudeHome, '.claude')
+  const cwd = tempDir(t, 'ppfork-preamble-work-')
+  const created = Date.now() - 2 * DAY
+  const started = iso(created + 1000)
+  transcript(claudeDir, cwd, A, { started })
+  const folder = join(claudeDir, 'projects', projectKey(cwd))
+  const path = join(folder, `${B}.jsonl`)
+  const lines = [
+    { type: 'mode', mode: 'normal', sessionId: B },
+    { type: 'file-history-snapshot', messageId: randomUUID(), snapshot: { trackedFileBackups: {} }, isSnapshotUpdate: false },
+    {
+      parentUuid: null,
+      type: 'user',
+      message: { role: 'user', content: 'Please go on' },
+      uuid: randomUUID(),
+      timestamp: started,
+      sessionId: B,
+      forkedFrom: { sessionId: A, messageUuid: randomUUID() },
+    },
+  ]
+  writeFileSync(path, lines.map((l) => JSON.stringify(l)).join('\n') + '\n')
+
+  assert.deepEqual(readHead(path, B), { parent: A, startedAt: Date.parse(started) })
+  const lineage = createLineage({ home: claudeHome, env: {} })
+  assert.equal(lineage.rootOf(B, { cwd, createdAt: iso(created) }), A)
+})
+
+test('lineage.rootOf does not poison the plain cache when queried with missing, invalid, or later createdAt', (t) => {
+  const claudeHome = tempDir(t, 'ppfork-plain-cache-')
+  const claudeDir = join(claudeHome, '.claude')
+  const cwd = tempDir(t, 'ppfork-plain-work-')
+  const created = Date.now() - 2 * DAY
+  transcript(claudeDir, cwd, A, { started: iso(created + 1000) })
+  transcript(claudeDir, cwd, B, { from: A, started: iso(created + 1000) })
+
+  const lineage = createLineage({ home: claudeHome, env: {} })
+  // Missing, unparseable, or later createdAt must not mark a forked transcript as plain.
+  assert.equal(lineage.rootOf(B, { cwd }), undefined)
+  assert.equal(lineage.rootOf(B, { cwd, createdAt: 'not-a-date' }), undefined)
+  assert.equal(lineage.rootOf(B, { cwd, createdAt: iso(created + DAY) }), undefined)
+  assert.equal(lineage.rootOf(B, { cwd, createdAt: iso(created) }), A)
+})
+
+test('a newer agent sharing a forked Claude session before the older owner does not hide the line root', async (t) => {
+  const claudeHome = tempDir(t, 'ppfork-order-')
+  const claudeDir = join(claudeHome, '.claude')
+  const cwd = tempDir(t, 'ppfork-order-work-')
+  const t1 = Date.now() - 2 * DAY
+  const t2 = Date.now() - DAY
+  transcript(claudeDir, cwd, A, { started: iso(t1 + 1000) })
+  transcript(claudeDir, cwd, B, { from: A, started: iso(t1 + 1000) })
+
+  const newer = claudeAgent(B, { cwd, title: 'continued', createdAt: iso(t2), updatedAt: iso(t2 + 5000) })
+  const older = claudeAgent(B, { cwd, title: 'original', createdAt: iso(t1), updatedAt: iso(t1 + 5000) })
+  const { fake, rows } = await setupWith(t, claudeHome, { agents: [] })
+  fake.upsert(newer)
+  await until('the newer agent is listed', () => rows().some((r) => r.session_id === B))
+  fake.upsert(older)
+  await until('the conversation resolves to the line root', () => rows().some((r) => r.session_id === A), 1000)
+  assert.equal(rows().find((r) => r.transcript === B)?.session_id, A)
 })

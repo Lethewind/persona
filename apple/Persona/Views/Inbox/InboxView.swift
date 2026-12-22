@@ -177,7 +177,10 @@ struct InboxPage: View {
     @State private var ruling: InboxPolicyTarget? // a row's Rule for This Chat / Sender / Repository…
     @State private var todoRequest: InboxTodoRequest? // rows waiting for their to-do's due time (#6480)
     @State private var confirming = false // Clear All over many items asks first
-    @State private var listGeneration = 0 // the list's identity: a new one each time it empties (below the list)
+    @State private var groupClearing: InboxGroupClear? // a group title's Mark All Seen / Clear All: its choices, asked by the page
+    @State private var listGeneration = 0 // the list's identity: a new one after each batch and each time it empties (`batch`)
+    @State private var reopenAt: String? // after a group's batch, the next group's title: the new list's top (`batch`)
+    @State private var scrolled = false // the list is scrolled away from its top
     /// Selecting (#2059): the picked items' keys (`InboxItem.key`); nil when not selecting. Marking stays in Persona (done, with Undo).
     @State private var picked: Set<String>?
     private var store: InboxStore { .shared }
@@ -300,6 +303,19 @@ struct InboxPage: View {
                     Button("Cancel", role: .cancel) {}
                 } message: {
                     Text(InboxBulk.confirmMessage(count: cleanScope.count, filters: filterNames, query: query))
+                }
+                // A group title's choices (#10422) in the page's dialog, as Clean up all's, not in a pull-down in the title:
+                // on an iPhone a list title holding a menu is drawn as floating over the top scroll edge's film, and
+                // after its batch the film stayed (#36577; docs/lessons/ios.md).
+                .accessibleConfirmationDialog(groupClearing?.label ?? "", isPresented: Binding(get: { groupClearing != nil }, set: { if !$0 { groupClearing = nil } }),
+                                              titleVisibility: .visible, hasCancel: true, presenting: groupClearing) { clear in
+                    ForEach(clear.choices) { c in
+                        Button(c.title) { batch(next: c.id == "group" ? nextGroupID(after: clear) : nil) { store.setDone(c.items, true) } }
+                            .accessibilityIdentifier("inbox.groupClear." + c.id)
+                    }
+                    Button("Cancel", role: .cancel) {}
+                } message: { clear in
+                    Text(clear.note)
                 }
                 // Another assistant is current: the list is its inbox now. What was picked, opened or asked of the one
                 // before goes (an item's page, the Muted and Rules lists, a rule's sheet: they read it and would write to
@@ -593,7 +609,7 @@ struct InboxPage: View {
 
     /// A group's title: it opens / closes the group (sticking at the top while its rows scroll by); selecting, its tick
     /// picks or unpicks all of it, folded or not, and "n selected" says what is picked in it.
-    /// `clear`: FYI's and Collapsed's pull-down for the group or the whole section (#10422), none while selecting.
+    /// `clear`: FYI's and Collapsed's choice of the group or the whole section (#10422), none while selecting.
     private func groupHeader(_ section: String, _ g: InboxGroups.Group, count: Int, more: Bool = false, pickable: Bool,
                              clear: InboxGroupClear? = nil) -> some View {
         let open = groupOpen(section, g.key)
@@ -630,33 +646,21 @@ struct InboxPage: View {
             .buttonStyle(.plain)
             .accessibilityIdentifier("inbox.groupTitle")
             if n > 0 { Text("\(n) Picked").font(Theme.Font.caption).foregroundStyle(Theme.accent).lineLimit(1) }
-            if let clear { groupClearMenu(clear) }
+            if let clear { groupClearButton(clear) }
         }
         .textCase(nil)
         .listRowVerticalInsets(Theme.Space.flush) // its buttons are the room above and below (#6576)
         .id(Self.groupID(section, g.key))
     }
 
-    /// A group title's Mark All Seen / Clear All (#10422): a pull-down of the group's items or the whole section's, each
-    /// filed at once with Undo on the toast, as the section's own button. With a filter or a search on, each choice says
-    /// what "all" covers under it.
-    private func groupClearMenu(_ clear: InboxGroupClear) -> some View {
-        Menu {
-            ForEach(clear.choices) { c in
-                Button {
-                    withAnimation(Theme.Motion.standard) { store.setDone(c.items, true) }
-                } label: {
-                    Text(c.title)
-                    if let scope = clear.scope { Text(scope) }
-                }
-                // A menu item's subtitle is drawn but not read out: the spoken name says what it covers too.
-                .accessibilityLabel(clear.scope.map { Text(c.title) + Text(verbatim: String(localized: ", ")) + Text($0) } ?? Text(c.title))
-                .accessibilityIdentifier("inbox.groupClear." + c.id)
-            }
-        } label: {
+    /// A group title's Mark All Seen / Clear All (#10422): the group's items or the whole section's, each filed at once
+    /// with Undo on the toast, as the section's own button. A plain button: its two choices are the page's dialog
+    /// (`groupClearing`), not a `Menu` in the title (#36577); with a filter or a search on, the dialog says what "all" covers.
+    private func groupClearButton(_ clear: InboxGroupClear) -> some View {
+        Button { groupClearing = clear } label: {
             HStack(spacing: Theme.Space.xxs) {
                 Text(clear.label)
-                ThemedIcon(Theme.Icon.pullDown).font(Theme.Font.labelStrong).accessibilityHidden(true) // a menu says so itself
+                ThemedIcon(Theme.Icon.pullDown).font(Theme.Font.labelStrong).accessibilityHidden(true) // the dialog says what follows
             }
             .font(Theme.Font.secondary)
             .lineLimit(1)
@@ -664,7 +668,29 @@ struct InboxPage: View {
             .tapTargetHeight()
             .contentShape(.rect)
         }
+        .buttonStyle(.borderless)
         .accessibilityIdentifier("inbox.groupClear")
+    }
+
+    /// The title after `clear`'s group in its section as the list shows it now (nil after the last): the list's top after
+    /// that group's batch.
+    private func nextGroupID(after clear: InboxGroupClear) -> String? {
+        let groups = groupsOf(share.byTier[clear.tier] ?? [])
+        guard let i = groups.firstIndex(where: { $0.key == clear.group }), i + 1 < groups.count else { return nil }
+        return Self.groupID(clear.tier.rawValue, groups[i + 1].key)
+    }
+
+    /// A batch filed from the list (a group title's choice, a section's own button, Mark as Done on a selection, Clean up
+    /// all; #36577): the rows leave, unanimated, and the list is a new one. On an iPhone the top scroll edge's film from a
+    /// title stuck before a batch could stay over the page, rows or not, until the list was rebuilt (History and back); the
+    /// film is the list's own, so a new list has none. Its place: the next group's title at the top after a group's
+    /// batch from a scrolled list (`next`), else the list's top. Undo only brings rows back and keeps the list.
+    private func batch(next: String? = nil, _ file: () -> Void) {
+        reopenAt = scrolled ? next : nil
+        withTransaction(\.disablesAnimations, true) {
+            file()
+            listGeneration &+= 1
+        }
     }
 
     private func pickGroup(_ items: [InboxItem]) {
@@ -869,17 +895,17 @@ struct InboxPage: View {
     }
 
     /// The bar's three actions. Merge: the picked rows become one row (undoable); Add to To-Dos asks the due time; Mark as Done is
-    /// one request with Undo on the toast (`InboxStore.setDone`). Each ends selecting when it went through.
+    /// one request with Undo on the toast (`InboxStore.setDone`). Each ends selecting when it went through, a batch (`batch`).
     private func pickedBar(words: Bool) -> some View {
         let chosen = chosen(picked ?? [])
         return HStack(spacing: Theme.Space.l) {
             Button("Merge Rows") {
-                store.merge(chosen) { withAnimation(Theme.Motion.standard) { self.picked = nil } }
+                store.merge(chosen) { batch { self.picked = nil } }
             }
             .disabled(!InboxStore.canMerge(chosen))
             .accessibilityIdentifier("inbox.mergePicked")
             Menu {
-                InboxDueButtons(add: { due in addTodos(chosen, due) }, pick: { todoRequest = InboxTodoRequest(items: chosen) { self.picked = nil } })
+                InboxDueButtons(add: { due in addTodos(chosen, due) }, pick: { todoRequest = InboxTodoRequest(items: chosen) { batch { self.picked = nil } } })
             } label: {
                 if words {
                     Text("Add to To-Dos")
@@ -892,7 +918,7 @@ struct InboxPage: View {
             .accessibilityIdentifier("inbox.todoPicked")
             Spacer(minLength: 0)
             Button("Mark as Done") {
-                withAnimation(Theme.Motion.standard) {
+                batch {
                     store.setDone(chosen, true)
                     self.picked = nil
                 }
@@ -906,7 +932,7 @@ struct InboxPage: View {
 
     /// Add to To-Dos with a due: one to-do per row; selecting ends once they were added.
     private func addTodos(_ items: [InboxItem], _ due: InboxDue) {
-        store.addTodos(items, due: due) { withAnimation(Theme.Motion.standard) { self.picked = nil } }
+        store.addTodos(items, due: due) { batch { self.picked = nil } }
     }
 
     private func pick(_ it: InboxItem) {
@@ -969,7 +995,7 @@ struct InboxPage: View {
             confirming = true
             return
         }
-        withAnimation(Theme.Motion.standard) { store.clean(scope) }
+        batch { store.clean(scope) }
     }
 
     // MARK: Nothing open (#7551)
@@ -1202,14 +1228,22 @@ struct InboxPage: View {
                 }
             }
         }
-        // A list that has just emptied is a new one: on an iPhone, Clear All from a group title stuck under the bar left
-        // the top scroll edge's film (#4218's) over the empty page, the section bar, the chips and the empty state, until
-        // the list was rebuilt. The film is the list's own (`ScrollEdgeEffectView` in its collection view), so a new list
-        // has none; with nothing in it there is no place to keep, and it opens at its top as the page does, its search
-        // field showing. Swapped, not cross-faded: a fade would draw the bar and the chips twice (docs/lessons/ios.md).
+        // A list that has just emptied, or that a batch filed rows from (`batch`), is a new one: on an iPhone the top scroll
+        // edge's film (#4218's) from a title stuck before Clear All or a group's Mark All Seen stayed over the page (the
+        // section bar, the chips, the rows left or the empty state) until the list was rebuilt (#36097, #36577). The film
+        // is the list's own (`ScrollEdgeEffectView` in its collection view), so a new list has none. It opens at its top
+        // (its search field showing), or after a group's batch with the next group's title there (`reopenAt`). Swapped,
+        // not cross-faded: a fade would draw the bar and the chips twice (docs/lessons/ios.md).
         .id(listGeneration)
         .onChange(of: empty == nil) { _, hasRows in
             if !hasRows { withTransaction(\.disablesAnimations, true) { listGeneration &+= 1 } }
+        }
+        .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y + $0.contentInsets.top > 1 } action: { _, away in scrolled = away }
+        .task(id: listGeneration) {
+            guard let id = reopenAt else { return }
+            reopenAt = nil
+            await Task.yield() // the new list in place first
+            withTransaction(\.disablesAnimations, true) { proxy.scrollTo(id, anchor: .top) }
         }
         .listStyle(.plain)
         .onScrollPhaseChange { _, phase in if phase == .interacting { jumping?.cancel() } }
@@ -1449,7 +1483,7 @@ struct InboxPage: View {
             .accessibilityIdentifier("inbox.sectionTitle")
             }
             if let clear {
-                Button { withAnimation(Theme.Motion.standard) { clear.1() } } label: {
+                Button { batch { clear.1() } } label: {
                     Text(clear.0).tapTargetHeight().contentShape(.rect)
                 }
                 .font(Theme.Font.secondary)
@@ -2261,7 +2295,8 @@ struct InboxDetailView: View {
             hasDoc: current.doc != nil,
             hasConnector: current.connector != nil,
             hasMoment: current.moment != nil,
-            hasNativeSource: item.larkConversation != nil || item.mailSummary != nil,
+            // Mail reads via BODY.PEEK without marking seen, so only Lark chats collapse to prevent silent read cursors.
+            hasNativeSource: current.larkConversation != nil,
             showsSlotSource: slot.showsSource
         )
     }
@@ -2305,7 +2340,7 @@ struct InboxDetailView: View {
             InboxConnectorDetailView(item: current, manager: model.itemManager(current.manager))
         } else if let m = current.moment {
             LarkMomentsPostView(postID: m.postID, pushed: true, manager: model.linkManager(current.manager)) // the post and its comments, as a shared Moments card opens
-        } else if item.larkConversation != nil || item.mailSummary != nil {
+        } else if current.larkConversation != nil || current.mailSummary != nil {
             #if os(iOS)
             if usesCollapsibleSource {
                 collapsibleSource
@@ -2316,16 +2351,18 @@ struct InboxDetailView: View {
             originalSource
             #endif
         } else {
-            EmptyStateView(symbol: "questionmark", title: item.title, message: item.preview)
+            EmptyStateView(symbol: "questionmark", title: current.title, message: current.preview)
         }
     }
 
     /// The unchanged source, opened directly on other platforms and by an extension, or explicitly expanded on iOS.
     @ViewBuilder private var originalSource: some View {
-        if let c = item.larkConversation {
+        if let c = current.larkConversation {
             LarkChatView(conversation: c, manager: model.linkManager(current.manager))
-        } else if let m = item.mailSummary {
-            MailReaderView(item: item, summary: m, accounts: accounts)
+        } else if let m = current.mailSummary {
+            MailReaderView(item: current, summary: m, accounts: accounts)
+                .navigationTitle(current.title)
+                .navigationBarTitleDisplayMode(.inline)
         }
     }
 

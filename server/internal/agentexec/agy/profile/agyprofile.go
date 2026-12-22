@@ -184,6 +184,33 @@ func ApplyRemove[T any](
 	return nil
 }
 
+// WithLaunchers replaces any native agy@ launchers in list with enabled
+// managed profiles from home, sorted by priority then id. Managed profiles run
+// through the companion and therefore leave RunHere false.
+func WithLaunchers(home string, list []proto.Launcher, canEnforceReadonly bool) []proto.Launcher {
+	profiles, err := loadAgyProfiles(home)
+	if err != nil || len(profiles) == 0 {
+		return list
+	}
+	slices.SortFunc(profiles, func(a, b profile) int {
+		return cmp.Or(cmp.Compare(a.Priority, b.Priority), cmp.Compare(a.ID, b.ID))
+	})
+	out := slices.DeleteFunc(slices.Clone(list), func(l proto.Launcher) bool {
+		return strings.HasPrefix(l.Name, agyProfilePrefix)
+	})
+	for _, p := range profiles {
+		if p.Enabled {
+			out = append(out, proto.Launcher{
+				Name: agyProfilePrefix + p.ID, Agent: "agy", Source: agyProfileSource,
+				DisplayName: p.DisplayName, ProfileID: proto.AgyProfileID(p.ID), IsolationMode: "file",
+				QuotaScope: agyProfileScope(p.ID), Assistant: true, SupervisionPolicy: true, ModelRun: true,
+				EnforceReadonly: canEnforceReadonly,
+			})
+		}
+	}
+	return out
+}
+
 // DrainPeers asks every local Antigravity runtime peer to drain launcher.
 // A nil or failing peer is recorded without skipping remaining healthy peers.
 func DrainPeers(ctx context.Context, peers []*rpc.Peer, launcher string) error {

@@ -13,6 +13,7 @@
   "unavailable": "Extension storage is unavailable. No in-memory replacement was used.",
   "canceled": "The storage request was canceled.",
   "timeout": "The storage request timed out. Its commit outcome may be unknown.",
+  "busy": "Too many concurrent storage requests for this extension. Try again shortly.",
   "permission_queues": "Also use bounded durable queues under those keys.",
   "permission_blobs": "Also store bounded binary blobs under those keys.",
   "permission_title": "Store declared extension business data",

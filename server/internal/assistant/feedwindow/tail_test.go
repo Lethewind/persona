@@ -5,6 +5,9 @@ import (
 	"net/url"
 	"testing"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/timelinewire"
 )
 
 func TestTailRequestSelectors(t *testing.T) {
@@ -64,5 +67,24 @@ func TestTailCursorKeepsLaneConversationAndFloor(t *testing.T) {
 	}
 	if _, err := Resume(older, "chat", &floor, false); !errors.Is(err, ErrCursor) {
 		t.Fatalf("forward cursor accepted older cursor: %v", err)
+	}
+}
+
+func TestTailAddFieldsFiltersTimelineMetaToExposedLanes(t *testing.T) {
+	page := TailPage{lane: "tail", timeline: map[string]bool{"main": true}}
+	items := []assistantwire.FeedItem{
+		{ID: "main", Kind: "report"},
+		{ID: "pending", Kind: "task"},
+		{ID: "answered", Kind: "message", Body: []byte(`{"sent_at":"2026-12-22T09:00:00Z"}`)},
+	}
+	meta := func(id string) timelinewire.TimelineEntryMeta {
+		return timelinewire.TimelineEntryMeta{ID: timelinewire.TimelineEntryID("feed:" + id),
+			Anchor: timelinewire.TimelineAnchor{ItemID: timelinewire.TimelineItemID(id)}}
+	}
+	out := map[string]any{"timeline_entries": []timelinewire.TimelineEntryMeta{meta("main"), meta("pending"), meta("answered")}}
+	page.AddFields(out, items)
+	entries := out["timeline_entries"].([]timelinewire.TimelineEntryMeta)
+	if len(entries) != 2 || string(entries[0].Anchor.ItemID) != "main" || string(entries[1].Anchor.ItemID) != "pending" {
+		t.Fatalf("timeline entries after lane split = %+v, want main and pending only", entries)
 	}
 }

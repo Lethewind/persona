@@ -84,6 +84,12 @@ func (p *drQuarantineResolvePort) KeepAlways(proto.Interaction, proto.Resolution
 func (p *drQuarantineResolvePort) JournalFinished(context.Context, proto.Interaction, string, string, bool) {
 }
 func (p *drQuarantineResolvePort) JournalAborted(context.Context, proto.Interaction) {}
+func (p *drQuarantineResolvePort) EndPreparedIf(card ClarifyCard, status, reason, text string, guard func(*Prepared) bool) bool {
+	return ResolveFlow{}.EndPreparedIfBy(p, card, status, reason, text, guard, "")
+}
+func (p *drQuarantineResolvePort) DispatchConversationScheduled(context.Context, string, string) bool {
+	return false
+}
 
 func TestDRQuarantineRefusesApprovalBeforeTerminalOrClaim(t *testing.T) {
 	h, st := storedHost(t)
@@ -145,5 +151,53 @@ func TestDRQuarantineRefusesApprovalBeforeTerminalOrClaim(t *testing.T) {
 	if applyCalls != 1 || !card.prepared.Terminal || st.rows[ix.ID].state != db.PreparedApprovalCompleted {
 		t.Fatalf("post-unquarantine approval did not complete cleanly: applyCalls=%d terminal=%t state=%q",
 			applyCalls, card.prepared.Terminal, st.rows[ix.ID].state)
+	}
+}
+
+func TestOneShotPreparedDeadlineElapsedRefusesAllowAndNeverDetaches(t *testing.T) {
+	h, _ := storedHost(t)
+	h.SetHello(assistantwire.Hello{})
+	c := New(h)
+
+	past := time.Now().UTC().Add(-time.Second)
+	applyCalls := 0
+	card := &drQuarantineCard{
+		ix: proto.Interaction{
+			ID: "ix-oneshot-expired", Kind: proto.IxPermission, ToolName: "persona_settings",
+			CreatedAt: past.Add(-time.Minute), ExpiresAt: past,
+		},
+		prepared: &Prepared{
+			OneShot:          true,
+			Caller:           t.Context(),
+			Release:          make(chan struct{}),
+			Deliveries:       map[string]ClarifyDelivery{},
+			DecisionDeadline: past,
+			Op: approvalops.Operation{
+				Apply: func(context.Context, proto.Resolution) (string, error) {
+					applyCalls++
+					return "applied", nil
+				},
+			},
+		},
+		done: make(chan proto.Resolution, 1),
+	}
+	port := &drQuarantineResolvePort{base: h, durable: c, card: card}
+
+	var cf ClarifyFlow
+	if cf.DetachPreparedGen(port, card, 0, true) {
+		t.Fatal("one-shot prepared card must never detach into waiting window")
+	}
+
+	yes := true
+	var rf ResolveFlow
+	err := rf.ResolvePreparedAnswerAt(port, t.Context(), card, proto.Resolution{Allow: &yes}, false, false, func(proto.Interaction) bool { return true })
+	if !errors.Is(err, ErrNotPending) {
+		t.Fatalf("expired one-shot Allow err = %v, want ErrNotPending", err)
+	}
+	if applyCalls != 0 {
+		t.Fatalf("expired one-shot Allow called Apply %d times, want 0", applyCalls)
+	}
+	if !card.Expired() || card.Prepared().FinalStatus != "expired" {
+		t.Fatalf("expired one-shot card state: expired=%v finalStatus=%q, want true / expired", card.Expired(), card.Prepared().FinalStatus)
 	}
 }

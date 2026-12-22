@@ -380,10 +380,12 @@ class PythonTests(Failure):
                 verdicts.append(Verdict("ALREADY", subject, "also fails at %s" % at))
             elif code in TIMEOUT_CODES:
                 verdicts.append(Verdict("UNKNOWN", subject, "not compared: the rerun at %s timed out (%s)" % (at, where)))
-            elif self.module in unloaded:
+            elif self.module in unloaded or any(part in unloaded for part in self.module.split(".")):
                 verdicts.append(Verdict("UNKNOWN", subject, "not compared: %s does not load at %s (%s)"
                                         % (self.suite(), at, where)))
-            elif test.rsplit(".", 1)[-1] in unloaded:
+            elif any(part in unloaded for part in (
+                test[len(self.module) + 1:].split(".") if test.startswith(self.module + ".") else test.split(".")[1:]
+            )):
                 verdicts.append(Verdict("UNKNOWN", subject, "not compared: %s has no test %s" % (at, test)))
             elif code and not failed and not unloaded:
                 verdicts.append(Verdict("UNKNOWN", subject, "not compared: the suite failed at %s without naming a "

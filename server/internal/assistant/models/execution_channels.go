@@ -506,6 +506,7 @@ func (c *Component) RuntimeCaps(ctx context.Context) map[string]proto.RuntimeCap
 	caps := MergeRuntimeCaps(BuiltinRuntimeCaps(), c.executionSettings(ctx).Runtimes)
 	b.Mu.Lock()
 	b.caps, b.capsAt = caps, time.Now()
+	b.gen++
 	b.Mu.Unlock()
 	return caps
 }
@@ -537,12 +538,30 @@ type execChannelBook struct {
 	// caps are the runtime declarations read at capsAt (runtimeCaps); never written to by a reader.
 	caps   map[string]proto.RuntimeCapability
 	capsAt time.Time
+	gen    uint64
 }
 
 func (b *execChannelBook) Set(list []StoredChannel) {
 	b.Mu.Lock()
 	b.List, b.At = slices.Clone(list), time.Now()
+	b.gen++
 	b.Mu.Unlock()
+}
+
+func (b *execChannelBook) invalidate() {
+	b.Mu.Lock()
+	b.At = time.Time{}
+	b.List = nil
+	b.gen++
+	b.Mu.Unlock()
+}
+
+func (b *execChannelBook) freshGen() (uint64, bool) {
+	b.Mu.Lock()
+	defer b.Mu.Unlock()
+	fresh := !b.At.IsZero() && time.Since(b.At) < execChannelFresh &&
+		b.caps != nil && time.Since(b.capsAt) < execChannelFresh
+	return b.gen, fresh
 }
 
 // channelCatalog is the managed channels for a read; false when they could not be read.

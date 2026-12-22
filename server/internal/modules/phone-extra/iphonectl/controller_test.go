@@ -549,3 +549,47 @@ func TestTargetBySpokenRoleAndBlankLabel(t *testing.T) {
 		t.Fatalf("blank label/role sent %d tap(s)", h.f.count("tap")-tapsBefore)
 	}
 }
+
+type lockOnButtonBridge struct {
+	*fakeBridge
+}
+
+func (b *lockOnButtonBridge) Button(ctx context.Context, dev, name string, d time.Duration) error {
+	if err := b.fakeBridge.Button(ctx, dev, name, d); err != nil {
+		return err
+	}
+	if name == "lock" {
+		b.mu.Lock()
+		locked := true
+		b.info.Locked = &locked
+		b.mu.Unlock()
+	}
+	return nil
+}
+
+func TestDoRefreshesDeviceInfoAfterTrailingButton(t *testing.T) {
+	h := newHarness(t, Options{}, notes())
+	unlocked := false
+	h.f.info.Locked = &unlocked
+	b := &lockOnButtonBridge{fakeBridge: h.f}
+
+	resp := h.c.Handle(context.Background(), b, Request{
+		Device:  "dev1",
+		Session: "s1",
+		Op:      OpDo,
+		Args:    json.RawMessage(`{"steps":[{"action":"button","button":"lock"}]}`),
+	})
+	var r DoResult
+	if err := json.Unmarshal(resp.Output, &r); err != nil {
+		t.Fatalf("unmarshal do result: %v", err)
+	}
+	if len(r.Steps) != 1 || r.Steps[0].Delivery != DeliverySent {
+		t.Fatalf("steps = %+v", r.Steps)
+	}
+	if r.Screen == nil || !r.Screen.Locked {
+		t.Fatalf("Screen.Locked = false after lock button (stale DeviceInfo):\n%s", resp.Text)
+	}
+	if !strings.Contains(resp.Text, "The phone is locked.") {
+		t.Fatalf("do text missing locked status:\n%s", resp.Text)
+	}
+}

@@ -17,9 +17,6 @@ import (
 // usage.windows.refresh runs a polling round before it answers; usage.windows answers what the last round kept.
 func TestUsageWindowsRefreshAnswersANewRound(t *testing.T) {
 	useFakeClaudeUsageCLI(t)
-	prevCodex := codexUsageCLI
-	codexUsageCLI = func() (string, error) { return "", os.ErrNotExist }
-	t.Cleanup(func() { codexUsageCLI = prevCodex })
 
 	home := t.TempDir()
 	defaultDir := filepath.Join(home, ".claude")

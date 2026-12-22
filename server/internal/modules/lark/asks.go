@@ -29,7 +29,7 @@ func (s core) feishuInteraction(ix proto.Interaction) {
 	if !s.feishuCardWanted(ctx, ix) {
 		return
 	}
-	s.postInteractionCard(ctx, ix)
+	_ = s.postInteractionCard(ctx, ix)
 }
 
 // feishuCardWanted: the bot posts a card for ix (feishuInteraction): it is on with the cards switch, and the chat
@@ -83,9 +83,10 @@ func (s core) interactionEnded(ix proto.Interaction) bool {
 }
 
 // postInteractionCard posts ix's card once, unless it ended meanwhile.
-func (s core) postInteractionCard(ctx context.Context, ix proto.Interaction) {
+// It returns botPostTo's send error unchanged so callers can distinguish pre-send refusals.
+func (s core) postInteractionCard(ctx context.Context, ix proto.Interaction) error {
 	if s.interactionEnded(ix) { // ended while this looked at the bot: not asked (the core's record before the chat, never in it)
-		return
+		return nil
 	}
 	if hook, ok := s.h.(interface{ AskPostHook(proto.Interaction) }); ok {
 		hook.AskPostHook(ix)
@@ -119,7 +120,7 @@ func (s core) postInteractionCard(ctx context.Context, ix proto.Interaction) {
 	}
 	dc.mu.Unlock()
 	if !claimed {
-		return
+		return nil
 	}
 	if replaced != nil {
 		if ids := cardMessageIDs(*replaced, ""); len(ids) > 0 {
@@ -161,7 +162,7 @@ func (s core) postInteractionCard(ctx context.Context, ix proto.Interaction) {
 		// Answered while its card was being made (a program that answers cards at once): nobody needs to look at it,
 		// so nothing is posted and only this occurrence's claim goes (#5430). One that ends during the post is closed after it, below.
 		s.dropClaim(ctx, ix.ID, post)
-		return
+		return nil
 	}
 	// A card for a topic is a reply to its run's message and belongs under it: if that message is gone it would be a
 	// stray card in the group (the hub would send it into the chat), and the owner may not see it there. It goes to the
@@ -182,7 +183,7 @@ func (s core) postInteractionCard(ctx context.Context, ix proto.Interaction) {
 	if err != nil {
 		s.logf("bots: card for %s: %v", ix.ID, err)
 		s.dropClaim(ctx, ix.ID, post)
-		return
+		return err
 	}
 	kept, detached := false, false
 	dc.mu.Lock()
@@ -206,16 +207,15 @@ func (s core) postInteractionCard(ctx context.Context, ix proto.Interaction) {
 	})
 	dc.mu.Unlock()
 	if detached {
-		return
+		return nil
 	}
 	if !kept {
 		s.botCardDone(ctx, mid, ix, i18n.T(s.botLang(ctx), "assistant-feishu_cards.handled"))
-		return
-	}
-	if topic != nil {
+	} else if topic != nil {
 		// The run was asked in a topic and the card went to the DM: the topic is told where it is.
 		s.botNoteTo(ctx, topic.to, topic.reply, i18n.T(s.botLang(ctx), "assistant-feishu_cards.sent_to_dm"))
 	}
+	return nil
 }
 
 // dropClaim forgets card id's claim when its first post ends without a card to keep, unless feishuDetach took the card

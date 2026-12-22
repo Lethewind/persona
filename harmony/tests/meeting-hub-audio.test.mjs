@@ -8,7 +8,7 @@ import {randomUUID} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 
 registerHooks({
- resolve(spec,ctx,next){if(spec==='../platform/NativeRecording')return {url:'data:text/javascript,export class NativeRecording {}',shortCircuit:true};if(spec==='../core/MeetingTapes'||spec==='../core/SupervisionFleet'||spec==='../core/MeetingGuard')return {url:new URL(spec+'.ts',ctx.parentURL).href,shortCircuit:true};if(ctx.parentURL?.endsWith('.ets')&&spec.startsWith('.'))return{url:new URL(spec+'.ets',ctx.parentURL).href,shortCircuit:true};return next(spec,ctx);},
+ resolve(spec,ctx,next){if(spec==='../platform/NativeRecording')return {url:'data:text/javascript,export class NativeRecording {}',shortCircuit:true};if(spec==='../core/MeetingTapes'||spec==='../core/SupervisionFleet'||spec==='../core/MeetingGuard' || spec==='../core/VoiceAudioResilience')return {url:new URL(spec+'.ts',ctx.parentURL).href,shortCircuit:true};if(ctx.parentURL?.endsWith('.ets')&&spec.startsWith('.'))return{url:new URL(spec+'.ets',ctx.parentURL).href,shortCircuit:true};return next(spec,ctx);},
  load(url,ctx,next){if(url.endsWith('.ets'))return{format:'module',shortCircuit:true,source:stripTypeScriptTypes(readFileSync(new URL(url),'utf8').replace(/@ObservedV2\s*/g,'').replace(/@Trace\s*/g,''))};return next(url,ctx);}
 });
 const {KnowledgeRecording}=await import('../entry/src/main/ets/models/KnowledgeRecording.ets');

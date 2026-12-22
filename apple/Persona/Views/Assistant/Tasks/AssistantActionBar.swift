@@ -702,6 +702,13 @@ struct AssistantActionBar: View {
     /// Whether the main conversation's Inbox wrap-up tray is open in the shared tray slot (mutually exclusive with
     /// `open` and `dock`).
     @State private var wrapUpOpen = false
+    /// Whether the role-pipeline dock card is open in the shared tray slot (mutually exclusive with `open`, `wrapUpOpen`, and `dock`).
+    @State private var pipelineOpen = false
+    @State private var pipelineSelectedID: String?
+    @State private var pipelineLingerDeadlines: [String: Date] = [:]
+    @State private var pipelineSeenActive: Set<String> = []
+    @State private var pipelinePrevStages: [String: (index: Int, kind: RolePipelineStageKind)] = [:]
+    @State private var pipelineHandoffFlash: String?
     private var store: TasksStore { .shared }
 
     private var entryRow: AnyLayout { AnyLayout(HStackLayout(spacing: Theme.Space.s)) }
@@ -710,12 +717,52 @@ struct AssistantActionBar: View {
         let _ = minute
         let content = Self.content(conversation, key: key, includeVerificationBatch: open == .verify)
         let row = entryRow
-        let inMain = conversation == AppModel.shared.assistantMain?.sessionID && AppModel.shared.api != nil
+        let model = AppModel.shared
+        let inMain = conversation == model.assistantMain?.sessionID && model.api != nil
+        let rolesOn = model.collaborationRolesEnabled
+        let pipelineManager = model.collaborationRolesManager
+        let pipelineTodos = rolesOn ? Array(store.todos.values) : []
+        let scopedPipelineTodos = rolesOn
+            ? pipelineTodos.filter { RolePipelineDockLogic.belongsToConversation($0, conversation: conversation, isMain: inMain, manager: pipelineManager) }
+            : []
+        let pipelineItems = rolesOn
+            ? RolePipelineDockLogic.visiblePipelines(
+                todos: pipelineTodos,
+                conversation: conversation,
+                isMain: inMain,
+                manager: pipelineManager,
+                lingerIDs: Set(pipelineLingerDeadlines.keys),
+                statusOf: { todo in Self.pipelineTaskStatus(todo, store: store) }
+            )
+            : []
+        let pipelineActiveCount = rolesOn
+            ? RolePipelineDockLogic.activeCount(todos: pipelineTodos, conversation: conversation, isMain: inMain, manager: pipelineManager)
+            : 0
+        let pipelineTrackKey = rolesOn
+            ? scopedPipelineTodos
+                .sorted { $0.id < $1.id }
+                .map { "\($0.id):\($0.rolePipeline?.state.rawValue ?? ""):\($0.rolePipeline?.current ?? -1)" }
+                .joined(separator: "|")
+            : ""
         let dockIDs = dock != nil ? QuestionDock.cards(own: dockOwn, conversation: conversation).map(\.id) : []
         VStack(alignment: .leading, spacing: Theme.Space.s) {
             if let open {
-                tray(open, content)
+                tray(open, content, pipelineActiveCount: pipelineActiveCount)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
+            } else if pipelineOpen, !pipelineItems.isEmpty {
+                MainPipelineDockCard(
+                    items: pipelineItems,
+                    selectedID: pipelineSelectedID,
+                    onSelect: { id in withAnimation(Theme.Motion.state) { pipelineSelectedID = id } },
+                    onOpenTask: { id in
+                        pipelineOpen = false
+                        pipelineSelectedID = nil
+                        store.detailTask = id
+                    },
+                    onSwapRole: { todo, role in await swapPipelineRole(todo: todo, role: role) },
+                    onCollapse: { withAnimation(Theme.Motion.state) { pipelineOpen = false } }
+                )
+                .transition(.move(edge: .bottom).combined(with: .opacity))
             } else if wrapUpOpen, inMain {
                 WrapUpTray(conversation: conversation) { withAnimation(Theme.Motion.state) { wrapUpOpen = false } }
                     .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -734,7 +781,24 @@ struct AssistantActionBar: View {
                                 } else {
                                     open = nil
                                     wrapUpOpen = false
+                                    pipelineOpen = false
                                     dock.show()
+                                }
+                            }
+                        }
+                    }
+                    if rolesOn, !pipelineItems.isEmpty {
+                        MainPipelineDockEntry(
+                            items: pipelineItems,
+                            expanded: pipelineOpen,
+                            handoffFlash: pipelineHandoffFlash
+                        ) {
+                            withAnimation(Theme.Motion.state) {
+                                open = nil
+                                wrapUpOpen = false
+                                pipelineOpen.toggle()
+                                if pipelineOpen, pipelineItems.count == 1 {
+                                    pipelineSelectedID = pipelineItems[0].id
                                 }
                             }
                         }
@@ -745,6 +809,7 @@ struct AssistantActionBar: View {
                         WrapUpEntry(conversation: conversation, open: wrapUpOpen) {
                             withAnimation(Theme.Motion.state) {
                                 open = nil
+                                pipelineOpen = false
                                 wrapUpOpen.toggle()
                             }
                         }
@@ -764,11 +829,13 @@ struct AssistantActionBar: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         // No fade of its own: the chat runs on behind the bar and fades out there (`FooterFog`, #3696).
         .onChange(of: conversation) {
-            open = nil; wrapUpOpen = false; expanded = []; drawn = []; planChoices = [:]
+            open = nil; wrapUpOpen = false; pipelineOpen = false; pipelineSelectedID = nil
+            pipelineLingerDeadlines = [:]; pipelineSeenActive = []; pipelinePrevStages = [:]; pipelineHandoffFlash = nil
+            expanded = []; drawn = []; planChoices = [:]
             acceptAllConfirmation = nil
         }
-        // One tray at a time: Needs You's, In Progress' or Finished's opening closes Wrap Up.
-        .onChange(of: open) { if open == nil { expanded = []; drawn = []; planChoices = [:] } else { wrapUpOpen = false } }
+        // One tray at a time: Needs You's, In Progress' or Finished's opening closes Wrap Up and the pipeline card.
+        .onChange(of: open) { if open == nil { expanded = []; drawn = []; planChoices = [:] } else { wrapUpOpen = false; pipelineOpen = false } }
         // The owner opened the summary (its entry, or its line in the transcript): what it shows no longer needs their look,
         // on every device (#24076); sent only while the hub says it is new.
         .onChange(of: open) { _, tray in
@@ -776,7 +843,29 @@ struct AssistantActionBar: View {
             SummaryCard.opened(Self.summary(conversation, key: key), scope: Self.summaryScope(conversation, key: key))
         }
         // The pager steps aside while a tray is open (#12831).
-        .onChange(of: open != nil || wrapUpOpen, initial: true) { _, tray in dock?.trayOpen = tray }
+        .onChange(of: open != nil || wrapUpOpen || pipelineOpen, initial: true) { _, tray in dock?.trayOpen = tray }
+        .onChange(of: pipelineItems.isEmpty) { _, empty in if empty { pipelineOpen = false; pipelineSelectedID = nil } }
+        .onChange(of: pipelineTrackKey, initial: true) {
+            guard rolesOn else { return }
+            updatePipelineTransitions(todos: scopedPipelineTodos)
+        }
+        .task(id: pipelineHandoffFlash) {
+            guard let flash = pipelineHandoffFlash else { return }
+            try? await Task.sleep(for: .milliseconds(1500))
+            if !Task.isCancelled, pipelineHandoffFlash == flash {
+                withAnimation(Theme.Motion.state) { pipelineHandoffFlash = nil }
+            }
+        }
+        .task(id: pipelineLingerDeadlines) {
+            guard let earliest = pipelineLingerDeadlines.values.min() else { return }
+            let remaining = earliest.timeIntervalSinceNow
+            if remaining > 0 {
+                try? await Task.sleep(for: .seconds(remaining))
+            }
+            guard !Task.isCancelled else { return }
+            let now = Date()
+            pipelineLingerDeadlines = pipelineLingerDeadlines.filter { $0.value > now }
+        }
         // Keeps QuestionDockState synchronized for scroll-collapse and non-occlusion without making ChatView observe TasksStore (#22140).
         .onChange(of: dockIDs, initial: true) { _, ids in dock?.syncCards(ids) }
         .onChange(of: inMain) { _, inMain in if !inMain { wrapUpOpen = false } }
@@ -894,7 +983,10 @@ struct AssistantActionBar: View {
         let look: DockCapsule.Look = selected ? .selected : (!quiet && (tray == .needsYou || tray == .running) ? .active : .plain)
         return Button {
             Haptics.tap()
-            withAnimation(Theme.Motion.state) { open = selected ? nil : tray }
+            withAnimation(Theme.Motion.state) {
+                pipelineOpen = false
+                open = selected ? nil : tray
+            }
         } label: {
             HStack(spacing: Theme.Space.xs) {
                 ActionBarEntryMark(kind: Self.mark(tray), quiet: quiet)
@@ -940,13 +1032,26 @@ struct AssistantActionBar: View {
         }
     }
 
-    @ViewBuilder private func trayHeader(_ title: String, tray: ActionTray, content: ActionTrayContent) -> some View {
+    @ViewBuilder private func trayHeader(_ title: String, tray: ActionTray, content: ActionTrayContent, pipelineActiveCount: Int = 0) -> some View {
         // The count uses the quiet ink that still reads at 4.5:1 (#25573).
-        let heading = (Text(title).foregroundStyle(.primary)
-            + Text(CountBadge.text(content.count(tray)).map { " · \($0)" } ?? "").foregroundStyle(Theme.Reply.secondaryInk))
-            .font(Theme.Font.sectionHeader).monospacedDigit().lineLimit(1)
-            .accessibilityAddTraits(.isHeader)
-            .accessibilityIdentifier("action-tray.title")
+        let heading = HStack(spacing: Theme.Space.xs) {
+            (Text(title).foregroundStyle(.primary)
+                + Text(CountBadge.text(content.count(tray)).map { " · \($0)" } ?? "").foregroundStyle(Theme.Reply.secondaryInk))
+                .font(Theme.Font.sectionHeader).monospacedDigit().lineLimit(1)
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("action-tray.title")
+            if tray == .running, pipelineActiveCount > 0 {
+                Text(String(localized: "\(pipelineActiveCount) pipelines"))
+                    .font(Theme.Font.label)
+                    .foregroundStyle(Theme.accent)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .padding(.horizontal, Theme.Space.xs)
+                    .padding(.vertical, Theme.Space.xxs)
+                    .background(Theme.Fill.chip, in: .capsule)
+                    .accessibilityIdentifier("action-tray.pipeline-pulse")
+            }
+        }
         let finished = finishedLink(tray, content: content)
         let board = Button {
             open = nil
@@ -1055,6 +1160,43 @@ struct AssistantActionBar: View {
         .accessibilityIdentifier("action-tray.accept-all")
     }
 
+    private static func pipelineTaskStatus(_ todo: TodoItem, store: TasksStore) -> AssistantEntries.Status? {
+        let lookup = TodosLogic.makeSessionLookup(store.sessions(todo))
+        return AssistantEntries.status(todo, lookup: lookup, plans: store.plans, view: TodoStore.shared.views[todo.id])
+    }
+
+    private func updatePipelineTransitions(todos: [TodoItem]) {
+        var flashText: String?
+        let now = Date()
+        for todo in todos {
+            guard let rp = todo.rolePipeline else { continue }
+            if RolePipelineDockLogic.isActiveState(rp.state) {
+                pipelineSeenActive.insert(todo.id)
+                let currentKind = RolePipelineDockLogic.currentStage(rp)?.kind ?? .unknown("")
+                if let prev = pipelinePrevStages[todo.id], prev.index != rp.current {
+                    flashText = String(localized: "\(prev.kind.displayName) → \(currentKind.displayName)")
+                }
+                pipelinePrevStages[todo.id] = (rp.current, currentKind)
+            } else if rp.state == .completed, pipelineSeenActive.contains(todo.id), pipelineLingerDeadlines[todo.id] == nil {
+                pipelineSeenActive.remove(todo.id)
+                pipelineLingerDeadlines[todo.id] = now.addingTimeInterval(3)
+            }
+        }
+        if let flashText {
+            withAnimation(Theme.Motion.state) { pipelineHandoffFlash = flashText }
+        }
+    }
+
+    private func swapPipelineRole(todo: TodoItem, role: String) async {
+        guard let api = AppModel.shared.api else { return }
+        do {
+            try await api.hotSwapRolePipeline(todoID: todo.id, manager: todo.manager ?? AppModel.shared.collaborationRolesManager, role: role)
+            await TodoStore.shared.refresh()
+        } catch {
+            AppModel.shared.toast = Toast(error.shown ?? String(localized: "Couldn't swap role"), style: .error)
+        }
+    }
+
     private func acceptAll(_ request: AcceptAllVerifications.Request) async {
         guard acceptingAll == nil else { return }
         let model = AppModel.shared
@@ -1081,13 +1223,13 @@ struct AssistantActionBar: View {
         }
     }
 
-    private func tray(_ tray: ActionTray, _ content: ActionTrayContent) -> some View {
+    private func tray(_ tray: ActionTray, _ content: ActionTrayContent, pipelineActiveCount: Int = 0) -> some View {
         let rows = content.rows(tray)
         // Summary's tray is named by its card (#25535): "While you were away · 3".
         let title = tray == .summary ? content.summary?.view.title.flatMap { $0.isEmpty ? nil : $0 } ?? tray.title : tray.title
         let empty = tray == .summary ? content.summary == nil : rows.isEmpty && (tray != .running || content.shelved.isEmpty)
         return VStack(alignment: .leading, spacing: 0) {
-            trayHeader(title, tray: tray, content: content)
+            trayHeader(title, tray: tray, content: content, pipelineActiveCount: pipelineActiveCount)
                 .tapTargetHeight()
                 .padding(.leading, Theme.Space.m)
                 .padding(.trailing, Theme.Space.s)
@@ -1361,6 +1503,7 @@ struct AssistantActionBar: View {
                                 subtitleLines: TurnErrorReason.invalid(lead) ? nil : 1, keepsSubtitle: true,
                                 mark: { taskMark(status: status, state: state, activity: activity, starting: isStarting) }) {
                             VStack(alignment: .leading, spacing: 0) {
+                                RolePipelineMiniRailIfPresent(todo: todo, status: status)
                                 actions(todo, status: status, lead: lead)
                                 RowStepsView(steps: steps, onOpenTask: {
                                     open = nil
@@ -1389,6 +1532,7 @@ struct AssistantActionBar: View {
                             .buttonStyle(.plain)
                             .accessibilityIdentifier("action-tray.task")
                             .contextMenu { TaskRemoveMenuItem(todo: todo, state: state, pending: $removing) }
+                            RolePipelineMiniRailIfPresent(todo: todo, status: status)
                             actions(todo, status: status, lead: lead)
                         }
                     }

@@ -30,6 +30,7 @@ const (
 // of a queued restart into Full access (#10297). Applied is "" where an older node did not say; who asked is the
 // actor's kind ("device", "hub" for the hub's own token, "extension") with the device's id and name as the hub knew them.
 type SessionModeChange struct {
+	ID         int64     `json:"-"`
 	MachineID  string    `json:"-"`
 	SessionID  string    `json:"-"`
 	Kind       string    `json:"kind"`
@@ -57,7 +58,7 @@ func (d *DB) AddSessionModeChange(ctx context.Context, c SessionModeChange) erro
 
 // SessionModeChanges are a session's latest changes, at most limit, oldest first.
 func (d *DB) SessionModeChanges(ctx context.Context, machine, session string, limit int) ([]SessionModeChange, error) {
-	rows, err := d.pool.Query(ctx, `SELECT kind, from_mode, to_mode, applied, actor_kind, device_id, device_name, reason, at
+	rows, err := d.pool.Query(ctx, `SELECT id, kind, from_mode, to_mode, applied, actor_kind, device_id, device_name, reason, at
 		FROM (SELECT * FROM session_mode_changes WHERE machine_id = $1 AND session_id = $2 ORDER BY at DESC, id DESC LIMIT $3) latest
 		ORDER BY at, id`, machine, session, limit)
 	if err != nil {
@@ -65,7 +66,7 @@ func (d *DB) SessionModeChanges(ctx context.Context, machine, session string, li
 	}
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (SessionModeChange, error) {
 		c := SessionModeChange{MachineID: machine, SessionID: session}
-		err := r.Scan(&c.Kind, &c.From, &c.To, &c.Applied, &c.ActorKind, &c.DeviceID, &c.DeviceName, &c.Reason, &c.At)
+		err := r.Scan(&c.ID, &c.Kind, &c.From, &c.To, &c.Applied, &c.ActorKind, &c.DeviceID, &c.DeviceName, &c.Reason, &c.At)
 		return c, err
 	})
 }

@@ -11,7 +11,10 @@ this table and its resources so the names cannot drift:
 - Web: `web/src/i18n/permission-mode-names.test.ts` checks the picker, answered-plan and planned-task labels, plus
   Full access confirmations.
 - Apple: `scripts/test/test_apple_permission_mode_names.py` resolves the picker, answered-plan and planned-task keys
-  from their call sites, then checks `Localizable.xcstrings` and Full access confirmations. Permission labels must not
+  from their call sites (through `AgentPermissionCopy.modeTitle` where a label comes from it), then checks
+  `Localizable.xcstrings` and Full access confirmations. A planned task set to the `default` mode reads the permission
+  settings' "Ask per request" (checked against web's `settings-agent-permissions.mode_ask`, as on web's plan card);
+  only an unset one falls back to Default permissions. Permission labels must not
   repurpose the generic `Auto` key shared with thinking effort and other features, or an approval-button action key.
 - Android: `android/feature/chat/src/test/kotlin/persona/feature/chat/PermissionModeNamesTest.kt` checks the chat,
   New Agent, assistant, routine, answered-plan and planned-task resources, plus Full access confirmations. An unset

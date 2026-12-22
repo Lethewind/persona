@@ -1,0 +1,559 @@
+{
+  "cases": [
+    {
+      "id": "case-01",
+      "name": "single ASR homophone wrong value vs established typed current: no flip, challenger disputed",
+      "input": {
+        "slot": "self|career.level",
+        "as_of": "2026-12-05",
+        "records": [
+          {
+            "id": "case-01-old-typed",
+            "slot": "self|career.level",
+            "value": "synth-level-b",
+            "kind": "state",
+            "qual": "synthetic placeholder",
+            "evidence": [
+              {"source": "S1", "ref": "chats/synth-case-01-typed", "day": "2026-10-01", "n": 8, "who": "self", "role": "user", "authority": "direct_self_statement", "quote": "synthetic typed statement"}
+            ]
+          },
+          {
+            "id": "case-01-asr-wrong",
+            "slot": "self|career.level",
+            "value": "synth-level-c",
+            "kind": "state",
+            "evidence": [
+              {"source": "S11", "ref": "recordings/synth-case-01-rec", "day": "2026-12-01", "n": 5, "who": "self", "role": "user", "authority": "direct_self_statement", "quote": "synthetic transcript homophone mishear"}
+            ]
+          }
+        ]
+      },
+      "want": {
+        "current_values": ["synth-level-b"],
+        "current_confirmed": [true],
+        "closed": [],
+        "disputed_values": ["synth-level-c"],
+        "dropped": []
+      }
+    },
+    {
+      "id": "case-02",
+      "name": "two independent recordings giving the same wrong value: pure ASR count never flips",
+      "input": {
+        "slot": "self|career.level",
+        "as_of": "2026-12-05",
+        "records": [
+          {
+            "id": "case-02-old-typed",
+            "slot": "self|career.level",
+            "value": "synth-level-b",
+            "kind": "state",
+            "evidence": [
+              {"source": "S1", "ref": "chats/synth-case-02-typed", "day": "2026-10-01", "n": 8, "who": "self", "role": "user", "authority": "direct_self_statement"}
+            ]
+          },
+          {
+            "id": "case-02-asr-a",
+            "slot": "self|career.level",
+            "value": "synth-level-c",
+            "kind": "state",
+            "evidence": [
+              {"source": "S11", "ref": "recordings/synth-case-02-a", "day": "2026-11-05", "n": 2, "who": "self", "role": "user", "authority": "direct_self_statement"}
+            ]
+          },
+          {
+            "id": "case-02-asr-b",
+            "slot": "self|career.level",
+            "value": "synth-level-c",
+            "kind": "state",
+            "evidence": [
+              {"source": "S11", "ref": "recordings/synth-case-02-b", "day": "2026-11-06", "n": 7, "who": "self", "role": "user", "authority": "direct_self_statement"}
+            ]
+          }
+        ]
+      },
+      "want": {
+        "current_values": ["synth-level-b"],
+        "current_confirmed": [true],
+        "closed": [],
+        "disputed_values": ["synth-level-c"],
+        "dropped": []
+      }
+    },
+    {
+      "id": "case-03",
+      "name": "typed lone sentence without change cue vs current: disputed, old stays",
+      "input": {
+        "slot": "self|career.level",
+        "as_of": "2026-12-05",
+        "records": [
+          {
+            "id": "case-03-old",
+            "slot": "self|career.level",
+            "value": "synth-level-b",
+            "kind": "state",
+            "evidence": [
+              {"source": "S1", "ref": "chats/synth-case-03-old", "day": "2026-10-01", "n": 8, "who": "self", "role": "user", "authority": "direct_self_statement"}
+            ]
+          },
+          {
+            "id": "case-03-lone",
+            "slot": "self|career.level",
+            "value": "synth-level-c",
+            "kind": "state",
+            "evidence": [
+              {"source": "S1", "ref": "chats/synth-case-03-new", "day": "2026-12-01", "n": 4, "who": "self", "role": "user", "authority": "direct_self_statement", "quote": "synthetic bare restatement without change wording"}
+            ]
+          }
+        ]
+      },
+      "want": {
+        "current_values": ["synth-level-b"],
+        "current_confirmed": [true],
+        "closed": [],
+        "disputed_values": ["synth-level-c"],
+        "dropped": []
+      }
+    },
+    {
+      "id": "case-04",
+      "name": "same typed sentence with chg=true: flip accepted and old interval closed at new valid-from",
+      "input": {
+        "slot": "self|career.level",
+        "as_of": "2026-12-05",
+        "records": [
+          {
+            "id": "case-04-old",
+            "slot": "self|career.level",
+            "value": "synth-level-b",
+            "kind": "state",
+            "vt": {"f": "2024-06", "p": "month", "b": "stated"},
+            "evidence": [
+              {"source": "S1", "ref": "chats/synth-case-04-old", "day": "2024-06-10", "n": 8, "who": "self", "role": "user", "authority": "direct_self_statement"}
+            ]
+          },
+          {
+            "id": "case-04-change",
+            "slot": "self|career.level",
+            "value": "synth-level-c",
+            "kind": "state",
+            "vt": {"f": "2026-12-01", "p": "day", "b": "stated"},
+            "evidence": [
+              {"source": "S1", "ref": "chats/synth-case-04-change", "day": "2026-12-01", "n": 4, "who": "self", "role": "user", "authority": "direct_self_statement", "chg": true, "quote": "synthetic change statement"}
+            ]
+          }
+        ]
+      },
+      "want": {
+        "current_values": ["synth-level-c"],
+        "current_confirmed": [true],
+        "closed": [{"id": "case-04-old", "valid_to": "2026-12-01"}],
+        "disputed_values": [],
+        "dropped": []
+      }
+    },
+    {
+      "id": "case-05",
+      "name": "two independent typed evidences for the new value: fuse condition 4 flips",
+      "input": {
+        "slot": "self|career.level",
+        "as_of": "2026-12-05",
+        "records": [
+          {
+            "id": "case-05-old",
+            "slot": "self|career.level",
+            "value": "synth-level-b",
+            "kind": "state",
+            "evidence": [
+              {"source": "S1", "ref": "chats/synth-case-05-old", "day": "2026-09-01", "n": 8, "who": "self", "role": "user", "authority": "direct_self_statement"}
+            ]
+          },
+          {
+            "id": "case-05-new-a",
+            "slot": "self|career.level",
+            "value": "synth-level-c",
+            "kind": "state",
+            "evidence": [
+              {"source": "S1", "ref": "chats/synth-case-05-a", "day": "2026-11-10", "n": 3, "who": "self", "role": "user", "authority": "direct_self_statement"}
+            ]
+          },
+          {
+            "id": "case-05-new-b",
+            "slot": "self|career.level",
+            "value": "synth-level-c",
+            "kind": "state",
+            "evidence": [
+              {"source": "S1", "ref": "chats/synth-case-05-b", "day": "2026-11-11", "n": 9, "who": "self", "role": "user", "authority": "direct_self_statement"}
+            ]
+          }
+        ]
+      },
+      "want": {
+        "current_values": ["synth-level-c"],
+        "current_confirmed": [true],
+        "closed": [{"id": "case-05-old", "valid_to": "2026-11-10"}],
+        "disputed_values": [],
+        "dropped": []
+      }
+    },
+    {
+      "id": "case-06",
+      "name": "later relayed/topic-summary value is only a challenger, never closes the typed current",
+      "input": {
+        "slot": "self|career.level",
+        "as_of": "2026-12-05",
+        "records": [
+          {
+            "id": "case-06-self-typed",
+            "slot": "self|career.level",
+            "value": "synth-level-b",
+            "kind": "state",
+            "evidence": [
+              {"source": "S1", "ref": "chats/synth-case-06-self", "day": "2026-09-01", "n": 8, "who": "self", "role": "user", "authority": "direct_self_statement"}
+            ]
+          },
+          {
+            "id": "case-06-topic-summary",
+            "slot": "self|career.level",
+            "value": "synth-level-d",
+            "kind": "state",
+            "evidence": [
+              {"source": "S9", "ref": "topics/synth-case-06-topic", "day": "2026-12-02", "n": 1, "quote": "synthetic derived topic page summary"}
+            ]
+          }
+        ]
+      },
+      "want": {
+        "current_values": ["synth-level-b"],
+        "current_confirmed": [true],
+        "closed": [],
+        "disputed_values": ["synth-level-d"],
+        "dropped": []
+      }
+    },
+    {
+      "id": "case-07",
+      "name": "stated effective date at month precision: before the boundary the old interval is current",
+      "input": {
+        "slot": "self|career.level",
+        "as_of": "2026-02-15",
+        "records": [
+          {
+            "id": "case-25-old",
+            "slot": "self|career.level",
+            "value": "synth-level-b",
+            "kind": "state",
+            "vt": {"f": "2025-01", "t": "2026-03", "p": "month", "b": "stated"},
+            "evidence": [
+              {"source": "S1", "ref": "chats/synth-case-25-old", "day": "2025-01-10", "n": 8, "who": "self", "role": "user", "authority": "direct_self_statement"}
+            ]
+          },
+          {
+            "id": "case-25-new",
+            "slot": "self|career.level",
+            "value": "synth-level-c",
+            "kind": "state",
+            "vt": {"f": "2026-03", "p": "month", "b": "stated"},
+            "evidence": [
+              {"source": "S1", "ref": "chats/synth-case-25-new", "day": "2026-03-02", "n": 4, "who": "self", "role": "user", "authority": "direct_self_statement"}
+            ]
+          }
+        ]
+      },
+      "want": {
+        "current_values": ["synth-level-b"],
+        "current_confirmed": [true],
+        "closed": [],
+        "disputed_values": [],
+        "dropped": []
+      }
+    },
+    {
+      "id": "case-08",
+      "name": "stated effective date at month precision: after the boundary the new interval is current",
+      "input": {
+        "slot": "self|career.level",
+        "as_of": "2026-04-01",
+        "records": [
+          {
+            "id": "case-25-old",
+            "slot": "self|career.level",
+            "value": "synth-level-b",
+            "kind": "state",
+            "vt": {"f": "2025-01", "t": "2026-03", "p": "month", "b": "stated"},
+            "evidence": [
+              {"source": "S1", "ref": "chats/synth-case-25-old", "day": "2025-01-10", "n": 8, "who": "self", "role": "user", "authority": "direct_self_statement"}
+            ]
+          },
+          {
+            "id": "case-25-new",
+            "slot": "self|career.level",
+            "value": "synth-level-c",
+            "kind": "state",
+            "vt": {"f": "2026-03", "p": "month", "b": "stated"},
+            "evidence": [
+              {"source": "S1", "ref": "chats/synth-case-25-new", "day": "2026-03-02", "n": 4, "who": "self", "role": "user", "authority": "direct_self_statement"}
+            ]
+          }
+        ]
+      },
+      "want": {
+        "current_values": ["synth-level-c"],
+        "current_confirmed": [true],
+        "closed": [],
+        "disputed_values": [],
+        "dropped": []
+      }
+    },
+    {
+      "id": "case-09",
+      "name": "in-window same-speaker recast: only the latest line's final wording survives",
+      "input": {
+        "slot": "self|career.employer",
+        "as_of": "2026-12-05",
+        "records": [
+          {
+            "id": "case-09-recast-early",
+            "slot": "self|career.employer",
+            "value": "synth-employer-alpha",
+            "kind": "state",
+            "evidence": [
+              {"source": "S1", "ref": "chats/synth-case-09-window", "day": "2026-12-01", "n": 3, "who": "self", "role": "user", "authority": "direct_self_statement", "quote": "synthetic early wording"}
+            ]
+          },
+          {
+            "id": "case-09-recast-final",
+            "slot": "self|career.employer",
+            "value": "synth-employer-beta",
+            "kind": "state",
+            "evidence": [
+              {"source": "S1", "ref": "chats/synth-case-09-window", "day": "2026-12-01", "n": 9, "who": "self", "role": "user", "authority": "direct_self_statement", "quote": "synthetic final wording"}
+            ]
+          }
+        ]
+      },
+      "want": {
+        "current_values": ["synth-employer-beta"],
+        "current_confirmed": [true],
+        "closed": [],
+        "disputed_values": [],
+        "dropped": [],
+        "absent_ids": ["case-09-recast-early"]
+      }
+    },
+    {
+      "id": "case-10",
+      "name": "hypothetical/quote/test/joke/fiction contexts are all dropped as non_real",
+      "input": {
+        "slot": "self|identity.name",
+        "as_of": "2026-12-05",
+        "records": [
+          {
+            "id": "case-10-hypothetical",
+            "slot": "self|identity.name",
+            "value": "synth-hyp-name",
+            "ctx": "hypothetical",
+            "evidence": [{"source": "S1", "ref": "chats/synth-case-10-hyp", "day": "2026-12-01", "n": 1, "who": "self", "role": "user"}]
+          },
+          {
+            "id": "case-10-quote",
+            "slot": "self|identity.name",
+            "value": "synth-quote-name",
+            "ctx": "quote",
+            "evidence": [{"source": "S1", "ref": "chats/synth-case-10-quote", "day": "2026-12-01", "n": 2, "who": "self", "role": "user"}]
+          },
+          {
+            "id": "case-10-test",
+            "slot": "self|identity.name",
+            "value": "synth-test-name",
+            "ctx": "test",
+            "evidence": [{"source": "S1", "ref": "chats/synth-case-10-test", "day": "2026-12-01", "n": 3, "who": "self", "role": "user"}]
+          },
+          {
+            "id": "case-10-joke",
+            "slot": "self|identity.name",
+            "value": "synth-joke-name",
+            "ctx": "joke",
+            "evidence": [{"source": "S1", "ref": "chats/synth-case-10-joke", "day": "2026-12-01", "n": 4, "who": "self", "role": "user"}]
+          },
+          {
+            "id": "case-10-fiction",
+            "slot": "self|identity.name",
+            "value": "synth-fiction-name",
+            "ctx": "fiction",
+            "evidence": [{"source": "S1", "ref": "chats/synth-case-10-fiction", "day": "2026-12-01", "n": 5, "who": "self", "role": "user"}]
+          }
+        ]
+      },
+      "want": {
+        "current_values": [],
+        "closed": [],
+        "disputed_values": [],
+        "dropped": [
+          {"id": "case-10-fiction", "reason": "non_real"},
+          {"id": "case-10-hypothetical", "reason": "non_real"},
+          {"id": "case-10-joke", "reason": "non_real"},
+          {"id": "case-10-quote", "reason": "non_real"},
+          {"id": "case-10-test", "reason": "non_real"}
+        ]
+      }
+    },
+    {
+      "id": "case-11",
+      "name": "unresolved speaker, other person and meta-dev session do not write the self slot; control self line fills",
+      "input": {
+        "slot": "self|career.level",
+        "as_of": "2026-12-05",
+        "records": [
+          {
+            "id": "case-11-unresolved",
+            "slot": "self|career.level",
+            "value": "synth-level-g",
+            "evidence": [
+              {"source": "S8", "ref": "chats/synth-case-11-group", "day": "2026-12-01", "n": 2, "role": "user"}
+            ]
+          },
+          {
+            "id": "case-11-other",
+            "slot": "self|career.level",
+            "value": "synth-level-f",
+            "evidence": [
+              {"source": "S8", "ref": "chats/synth-case-11-group", "day": "2026-12-01", "n": 5, "who": "person:synth-other", "role": "other", "reported": true, "authority": "reported_by_other"}
+            ]
+          },
+          {
+            "id": "case-11-dev",
+            "slot": "self|career.level",
+            "value": "synth-level-e",
+            "evidence": [
+              {"source": "S1", "ref": "chats/persona-synth-case-11-dev", "day": "2026-12-01", "n": 6, "who": "self", "role": "user", "session_class": "meta_dev", "authority": "direct_self_statement"}
+            ]
+          },
+          {
+            "id": "case-11-control",
+            "slot": "self|career.level",
+            "value": "synth-level-b",
+            "kind": "state",
+            "evidence": [
+              {"source": "S1", "ref": "chats/persona-synth-case-11-ok", "day": "2026-10-01", "n": 10, "who": "self", "role": "user", "authority": "direct_self_statement"}
+            ]
+          }
+        ]
+      },
+      "want": {
+        "current_values": ["synth-level-b"],
+        "current_confirmed": [true],
+        "closed": [],
+        "disputed_values": [],
+        "dropped": [
+          {"id": "case-11-dev", "reason": "unbound"},
+          {"id": "case-11-other", "reason": "unbound"},
+          {"id": "case-11-unresolved", "reason": "unbound"}
+        ]
+      }
+    },
+    {
+      "id": "case-12",
+      "name": "namespace isolation: settling self|career.level never sees team|career.level",
+      "input": {
+        "slot": "self|career.level",
+        "as_of": "2026-12-05",
+        "records": [
+          {
+            "id": "case-26-self",
+            "slot": "self|career.level",
+            "value": "synth-level-b",
+            "kind": "state",
+            "evidence": [{"source": "S1", "ref": "chats/synth-case-26-self", "day": "2026-10-01", "n": 8, "who": "self", "role": "user", "authority": "direct_self_statement"}]
+          },
+          {
+            "id": "case-26-team",
+            "slot": "team|career.level",
+            "value": "synth-level-d",
+            "kind": "state",
+            "evidence": [{"source": "S1", "ref": "chats/synth-case-26-team", "day": "2026-11-01", "n": 8, "who": "self", "role": "user", "authority": "direct_self_statement"}]
+          }
+        ]
+      },
+      "want": {
+        "current_values": ["synth-level-b"],
+        "current_confirmed": [true],
+        "closed": [],
+        "disputed_values": [],
+        "dropped": [],
+        "absent_ids": ["case-26-team"]
+      }
+    },
+    {
+      "id": "case-13",
+      "name": "namespace isolation: settling team|career.level uses the generic multi spec and its own value",
+      "input": {
+        "slot": "team|career.level",
+        "as_of": "2026-12-05",
+        "records": [
+          {
+            "id": "case-26-self",
+            "slot": "self|career.level",
+            "value": "synth-level-b",
+            "kind": "state",
+            "evidence": [{"source": "S1", "ref": "chats/synth-case-26-self", "day": "2026-10-01", "n": 8, "who": "self", "role": "user", "authority": "direct_self_statement"}]
+          },
+          {
+            "id": "case-26-team",
+            "slot": "team|career.level",
+            "value": "synth-level-d",
+            "kind": "state",
+            "evidence": [{"source": "S1", "ref": "chats/synth-case-26-team", "day": "2026-11-01", "n": 8, "who": "self", "role": "user", "authority": "direct_self_statement"}]
+          }
+        ]
+      },
+      "want": {
+        "current_values": ["synth-level-d"],
+        "current_confirmed": [true],
+        "closed": [],
+        "disputed_values": [],
+        "dropped": [],
+        "absent_ids": ["case-26-self"]
+      }
+    },
+    {
+      "id": "case-14",
+      "name": "multi-value core slot coexists: two typed values confirmed and one ASR candidate marked SingleASR",
+      "input": {
+        "slot": "self|family.dependents",
+        "as_of": "2026-12-05",
+        "records": [
+          {
+            "id": "case-14-a",
+            "slot": "self|family.dependents",
+            "value": "synth-dependent-alpha",
+            "kind": "state",
+            "evidence": [{"source": "S1", "ref": "chats/synth-case-14-a", "day": "2026-09-01", "n": 2, "who": "self", "role": "user", "authority": "direct_self_statement"}]
+          },
+          {
+            "id": "case-14-b",
+            "slot": "self|family.dependents",
+            "value": "synth-dependent-beta",
+            "kind": "state",
+            "evidence": [{"source": "S1", "ref": "chats/synth-case-14-b", "day": "2026-09-02", "n": 3, "who": "self", "role": "user", "authority": "direct_self_statement"}]
+          },
+          {
+            "id": "case-14-c-asr",
+            "slot": "self|family.dependents",
+            "value": "synth-dependent-gamma",
+            "kind": "state",
+            "evidence": [{"source": "S11", "ref": "recordings/synth-case-14-c", "day": "2026-12-01", "n": 4, "who": "self", "role": "user", "authority": "direct_self_statement"}]
+          }
+        ]
+      },
+      "want": {
+        "current_values": ["synth-dependent-alpha", "synth-dependent-beta", "synth-dependent-gamma"],
+        "current_confirmed": [true, true, false],
+        "current_single_asr": [false, false, true],
+        "closed": [],
+        "disputed_values": [],
+        "dropped": []
+      }
+    }
+  ]
+}

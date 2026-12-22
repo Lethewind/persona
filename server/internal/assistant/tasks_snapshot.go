@@ -3,7 +3,6 @@ package assistant
 import (
 	"context"
 	"sort"
-	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/livesnapshot"
@@ -62,8 +61,7 @@ func (s *Service) snapshotOpenTodos(ctx context.Context, web string) ([]prompts.
 	})
 	out := make([]prompts.SnapshotOpenTodo, 0, len(list))
 	for _, t := range list {
-		out = append(out, prompts.SnapshotOpenTodo{ID: t.ID, Title: clip(oneLine(t.Title), 40), Link: todoLink(web, t.ID), Owner: todoOwner(t),
-			Failed: t.DoneAt != nil})
+		out = append(out, livesnapshot.SnapshotOpenTodoRow(t.ID, t.Title, todoLink(web, t.ID), todoOwner(t), t.DoneAt != nil))
 	}
 	return out, len(out)
 }
@@ -145,14 +143,7 @@ func (s *Service) snapshotTasksIncludingRecent(ctx context.Context, web string, 
 		}
 		return list[i].CreatedAt.After(list[j].CreatedAt)
 	})
-	type ranked struct {
-		task         prompts.SnapshotTask
-		rank         int
-		open         bool
-		due          time.Time // overdue or due within the next day
-		highPriority bool
-	}
-	var all []ranked
+	var all []livesnapshot.RankedTask
 	now := time.Now()
 	cfg := s.settings(ctx)
 	loc := zoneOf(cfg.Timezone)
@@ -199,6 +190,9 @@ func (s *Service) snapshotTasksIncludingRecent(ctx context.Context, web string, 
 		agents := s.taskAgentsIn(ctx, t, lists)
 		st := taskState(t, agents)
 		if t.DoneAt == nil {
+			if st == "not_started" && len(agents) == 0 && s.taskStartInFlight(t.ID) {
+				st = "starting"
+			}
 			review := ""
 			if t.Supervision != nil {
 				review = t.Supervision.state(t)
@@ -365,76 +359,50 @@ func (s *Service) snapshotTasksIncludingRecent(ctx context.Context, web string, 
 			task.DoneWhen = len(t.Supervision.DoneWhen)
 			if p := t.Supervision.Progress; p != nil && !isCodexRouteProgress(p) {
 				lead := taskLead(st, agents)
-				// A completed round's last reply says more than its earlier progress.
-				// Explicit conclusions, outstanding questions, and progress newer than
-				// the last result timestamp still have their own line.
-				resultReady := st == "done" || st == "auto_done" || st == "awaiting_review" || st == taskStateSeenOpen ||
-					(t.Supervision.state(t) == reviewUserCheck && (st == "owner_wait" || st == "followup"))
-				resultAt := lead.UpdatedAt
-				if t.DoneAt != nil && t.DoneAt.After(resultAt) {
-					resultAt = *t.DoneAt
-				}
-				progressNewer := !p.At.IsZero() && !resultAt.IsZero() && p.At.After(resultAt)
-				if p.Kind != upReportProgress || task.Last == "" || !resultReady || progressNewer {
+				if livesnapshot.ShowProgressReport(st, t.Supervision.state(t), reviewUserCheck, taskStateSeenOpen, p.Kind, upReportProgress, task.Last, p.At, lead.UpdatedAt, t.DoneAt) {
 					reported(&task, p, lead, loc)
 				}
 			}
 		}
-		r := ranked{task: task, rank: rank, open: t.DoneAt == nil}
+		var due time.Time
+		var highPriority bool
 		if task.Unstarted {
-			if due, ok := t.dueBy(loc); ok && !due.After(now.Add(24*time.Hour)) {
-				r.due = due
+			if d, ok := t.dueBy(loc); ok && !d.After(now.Add(24*time.Hour)) {
+				due = d
 			}
-			r.highPriority = t.Priority == db.PriorityHigh
+			highPriority = t.Priority == db.PriorityHigh
 		}
-		all = append(all, r)
+		all = append(all, livesnapshot.NewRankedTask(task, rank, t.DoneAt == nil, due, highPriority))
 	}
-	sort.SliceStable(all, func(i, j int) bool {
-		a, b := all[i], all[j]
-		switch {
-		case a.open != b.open:
-			return a.open
-		case a.task.Unstarted != b.task.Unstarted:
-			return !a.task.Unstarted
-		case !a.due.Equal(b.due):
-			return !a.due.IsZero() && (b.due.IsZero() || a.due.Before(b.due))
-		case a.highPriority != b.highPriority:
-			return a.highPriority
-		default:
-			return a.rank < b.rank // ties keep the newest-first order
-		}
-	})
-	var out []prompts.SnapshotTask
-	for _, r := range all {
-		out = append(out, r.task)
-	}
-	return out
+	return livesnapshot.SortTasks(all)
 }
 
 func snapshotPartOf(t Todo) string {
-	id := strings.TrimSpace(t.PartOf)
-	if id == t.ID || isAskTodo(t.ID) || isOutsideDecisionTodo(t.ID) {
-		return ""
-	}
-	return id
+	return livesnapshot.PartOfParent(t.ID, t.PartOf, isAskTodo(t.ID), isOutsideDecisionTodo(t.ID))
 }
 
-// todoOwner is whose task t is in the snapshot: the conversation that handed it out and the one that supervises it.
 func todoOwner(t Todo) prompts.SnapshotOwner {
-	o := prompts.SnapshotOwner{Origin: t.Origin}
-	if o.Origin == "" && undispatchedExternalWait(t) {
-		o.Origin = t.ConversationID
-	}
+	sup := ""
 	if t.Supervision != nil {
-		o.Supervisor = t.Supervision.Supervisor
+		sup = t.Supervision.Supervisor
 	}
-	return o
+	return livesnapshot.TodoOwner(t.Origin, t.ConversationID, sup, undispatchedExternalWait(t))
 }
 
-// snapshotTask renders the selected Agent's last words and live activity alongside its to-do.
+func (s *Service) taskStartInFlight(id string) bool {
+	if id == "" {
+		return false
+	}
+	if s.taskStartOnWay(id) {
+		return true
+	}
+	s.tasks.mu.Lock()
+	defer s.tasks.mu.Unlock()
+	return s.tasks.planTaskStarting[id] > 0
+}
+
 func snapshotTask(t Todo, st string, agents []proto.Session, now time.Time) prompts.SnapshotTask {
-	task := prompts.SnapshotTask{ID: t.ID, Title: clip(oneLine(t.Title), 60), State: taskStateLabel(st), Owner: todoOwner(t),
-		Unstarted: st == "not_started"}
+	task := prompts.SnapshotTask{ID: t.ID, Title: clip(oneLine(t.Title), 60), State: taskStateLabel(st), Owner: todoOwner(t), Unstarted: st == "not_started"}
 	if st == "done" || st == "auto_done" || st == "cancelled" {
 		task.ClosedAt = t.DoneAt
 	}
@@ -446,38 +414,12 @@ func snapshotTask(t Todo, st string, agents []proto.Session, now time.Time) prom
 	return task
 }
 
-// reported puts the agent's latest report p on task. A report newer than lead's plan says more than the plan's count:
-// it stands alone.
 func reported(task *prompts.SnapshotTask, p *TaskProgress, lead proto.Session, loc *time.Location) {
-	task.Reported = &prompts.SnapshotReport{Kind: p.Kind, Step: p.Step, Steps: p.Steps, Text: clip(oneLine(p.Text), 160),
-		At: p.At.In(loc)}
-	if lead.Plan != nil && p.At.After(lead.Plan.At) {
-		task.Plan = nil
-	}
+	livesnapshot.ApplyReported(task, p.Kind, p.Step, p.Steps, p.Text, p.At, lead, loc)
 }
 
-// taskState follows docs/assistant/todos.md "State calculation rules"(clients compute the same). One more for the
-// assistant: an agent a usage limit stopped until its reset (limitwait) is not interrupted for the user to
-// continue. It waits for the reset (its CLI or the manager goes on then), and a "Continue" before it is refused at once.
 func taskState(t Todo, agents []proto.Session) string {
-	if t.failedStart() {
-		return "failed"
-	}
-	// A cancelled task is closed but did not finish: it reads as "cancelled", never "done", however its agents settle.
-	// Cancelled() is the single source of truth the receipt and auto-completion paths already use (#2272). Reopen
-	// rebuilds the todo row without DoneAt/DoneBy, and Supervision.state masks a stale cancel verdict while the task
-	// is open; re-finished work closes with a non-cancel marker, so Cancelled() is false then and it falls through to
-	// "done" without a separate reopen guard here.
-	if t.DoneAt != nil && t.Cancelled() {
-		return "cancelled"
-	}
-	if t.DoneAt != nil {
-		return "done"
-	}
-	if t.Supervision.state(t) == reviewTimedOut {
-		return reviewTimedOut
-	}
-	return livesnapshot.AgentState(agents, time.Now())
+	return livesnapshot.TaskStatus(t.failedStart(), t.DoneAt != nil, t.Cancelled(), t.Supervision.state(t), reviewTimedOut, agents, time.Now())
 }
 
 // snapshotDoneRule reuses the clients' triage decision table for owner decisions and the two open-at-rest Done
@@ -508,18 +450,8 @@ func snapshotDoneRuleWithConfig(t Todo, agents []proto.Session, ask *todoAsk, de
 	return todoTriageFromProjectionView(lt, view, lookup).Rule, view.CanWait
 }
 
-// deliveryAwaitsReview is the snapshot's unaccepted live state at rest. A new working stretch is still work in
-// progress, not a second delivery; an open concern instead waits for its own report (#3582). taskHealth uses the same
-// predicate so State and Health cannot disagree (#5732).
 func deliveryAwaitsReview(t Todo, agents []proto.Session) bool {
-	if t.DoneAt != nil || t.Kind == db.KindConcern || t.Delivery == nil || t.Delivery.State != deliveryLive {
-		return false
-	}
-	switch taskState(t, agents) {
-	case "followup", "unread", "not_started":
-		return true
-	}
-	return false
+	return livesnapshot.DeliveryAwaitsReview(t.DoneAt != nil, t.Kind == db.KindConcern, t.Delivery != nil && t.Delivery.State == deliveryLive, taskState(t, agents))
 }
 
 // taskStateCanWait is the snapshot state of a deferred owner wait: the list section's own name.

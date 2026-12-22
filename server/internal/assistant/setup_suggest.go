@@ -112,18 +112,6 @@ type setupBlock struct {
 	Suggestions []setupSuggestion
 }
 
-// lines are the block's lines as the model is given them.
-func (b *setupBlock) lines() []string {
-	if b == nil {
-		return nil
-	}
-	out := make([]string, 0, len(b.Suggestions))
-	for _, sg := range b.Suggestions {
-		out = append(out, sg.Text)
-	}
-	return out
-}
-
 // setupWeek names the week of now in loc: its ISO year and week (Monday first).
 func setupWeek(now time.Time, loc *time.Location) string {
 	y, w := now.In(loc).ISOWeek()

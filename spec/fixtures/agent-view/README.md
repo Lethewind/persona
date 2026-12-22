@@ -11,7 +11,7 @@ deriving their own. These cases pin the view, so every client and the hub agree 
 | Every needs-you case (`spec/fixtures/needs-you`) with its input unchanged: a session whose row counts in Needs you has `counted`, exactly as fleetcount's Agents list decides; muted, quiet, held and folded ones are `needs_you` without it. | the cases named as in `spec/fixtures/needs-you` |
 | A session whose task's supervisor holds every card it asked is in no row: `working`, `turn` (D11). | `a_routed_terminal_question_is_held` |
 | A child or side folded under its parent: the parent's row stands for its cards (`needs_you`, `counted`); the child is `needs_you` with its own cards, not counted. | `a_childs_card_counts_under_its_parent`, `a_side_counts_under_its_parent` |
-| An interrupted session (`status: interrupted`) is `error`, `restart_interrupted`, `resumable` unless its capabilities take neither messages nor a terminal (D-C). | `interrupted_is_an_error` |
+| An interrupted session (`status: interrupted`) is `error`, `restart_interrupted`, `resumable` unless its capabilities take neither messages nor a terminal (D-C). | `interrupted_is_an_error`, `confirmed_restart_is_resumable` |
 | A session whose host does not say (`state: unknown`, or a state this hub does not know) is `idle`, `host_unknown` (D-B). | `unknown_is_idle` |
 | Awaiting your reply (`awaits_reply`) is `done`, `asks`, with the question, never counted (D-A). | `awaiting_reply_is_done_and_not_counted` |
 | Working, background work and work that only waits; a muted one sorts last among the working. | `working_and_background` |

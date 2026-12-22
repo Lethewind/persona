@@ -102,7 +102,8 @@ describe("associated subagent reports", () => {
     expect(original?.kind).toBe("segment");
     if (original?.kind !== "segment") throw new Error("Missing original exchange");
     const tool = original.seg.steps.find((step) => step.kind === "tool");
-    expect(tool?.kind === "tool" ? tool.result?.id : undefined).toBe(done.id);
+    // The call keeps its launch receipt; the task index owns the late terminal report.
+    expect(tool?.kind === "tool" ? tool.result?.id : undefined).toBe(receipt.id);
     expect(buildTaskIndex(items).reports.get("launch")?.map((i) => i.id)).toEqual([done.id]);
   });
 

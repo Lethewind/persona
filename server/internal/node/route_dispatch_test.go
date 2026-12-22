@@ -204,9 +204,9 @@ func TestCodexTerminalControlsWithAppServerLease(t *testing.T) {
 	}
 	answer := func(t *testing.T, route proto.SessionRouteRef, epoch string) error {
 		t.Helper()
-		params := map[string]any{"session_id": remoteRaw, "rev": rev, "option": "2"}
+		params := map[string]any{"session_id": remoteRaw, "rev": rev, "option": "3"}
 		if route.Valid() {
-			params["route"], params["route_epoch"] = route, epoch
+			params["route"], params["route_epoch"], params["codex_pane"] = route, epoch, pane
 		}
 		_, err := request(t, n, "session.keys", params)
 		return err
@@ -214,16 +214,12 @@ func TestCodexTerminalControlsWithAppServerLease(t *testing.T) {
 	checkSkip := func(t *testing.T, route proto.SessionRouteRef, epoch string) {
 		t.Helper()
 		h.reset()
-		if err := answer(t, route, epoch); err != nil {
-			t.Fatal(err)
-		}
-		if got := h.trace("pane.send_keys"); !slices.Equal(got, []string{sendKeys(pane, "2")}) {
-			t.Fatalf("Skip should go once to the pane that showed it: %v", got)
+		err := answer(t, route, epoch)
+		if got := h.trace("pane.send_keys"); err != nil || !slices.Equal(got, []string{sendKeys(pane, "3")}) {
+			t.Fatalf("Skip should go once to the pane that showed it: %v, err=%v", got, err)
 		}
 	}
-	t.Run("unleased terminal answer", func(t *testing.T) {
-		checkSkip(t, proto.SessionRouteRef{}, "")
-	})
+	checkSkip(t, proto.SessionRouteRef{}, "") // unleased answer from an older manager
 	t.Run("app-server lease still sends chat to app-server", func(t *testing.T) {
 		h.reset()
 		_, err := request(t, n, "session.send", map[string]any{
@@ -233,21 +229,31 @@ func TestCodexTerminalControlsWithAppServerLease(t *testing.T) {
 			t.Fatalf("chat did not stay on app-server: %v, starts=%d, pane calls=%v", err, remote.count("turn/start"), h.trace())
 		}
 	})
-	t.Run("app-server lease answers the screen", func(t *testing.T) {
+	t.Run("app-server lease answers before and after a scan gap", func(t *testing.T) {
+		checkSkip(t, app, "manager:1")
+		n.setAgents(nil)
 		checkSkip(t, app, "manager:1")
 	})
 	t.Run("an answer cannot select an option on a changed screen", func(t *testing.T) {
 		h.setScreen(pane, strings.Replace(cxUpdate0169, "Skip until next version", "Remind me tomorrow", 1))
 		defer h.setScreen(pane, cxUpdate0169)
 		h.reset()
-		if err := answer(t, app, "manager:1"); refusalCode(err) != screen.PromptChanged {
-			t.Fatalf("changed screen: %v", err)
-		}
-		if got := h.trace("pane.send_keys"); len(got) != 0 {
-			t.Fatalf("a stale answer sent keys: %v", got)
+		err := answer(t, app, "manager:1")
+		if got := h.trace("pane.send_keys"); refusalCode(err) != screen.PromptChanged || len(got) != 0 {
+			t.Fatalf("changed screen: %v, keys=%v", err, got)
 		}
 	})
-	t.Run("lease changes while the same dialog is open", func(t *testing.T) {
+	t.Run("a different pane cannot answer the same prompt", func(t *testing.T) {
+		h.reset()
+		_, err := request(t, n, "session.keys", map[string]any{"session_id": remoteRaw, "codex_pane": "w9:p9", "rev": rev, "option": "3", "route": app, "route_epoch": "manager:1"})
+		if err == nil || len(h.trace("pane.send_keys")) != 0 {
+			t.Fatalf("mismatched pane: %v, %v", err, h.trace())
+		}
+	})
+	t.Run("a runtime claim does not override the new terminal lease", func(t *testing.T) {
+		defer func(previous *runtimeRegistry) { n.runtimes = previous }(n.runtimes)
+		n.runtimes = newRuntimeRegistry()
+		n.runtimes.claim(n.runtimes.add(nil), remoteRaw)
 		n.execution().Routes().Advance(remoteRaw, term, "manager:2")
 		h.reset()
 		assertStaleRouteNone(t, answer(t, app, "manager:1"))
@@ -289,7 +295,7 @@ func TestCodexTerminalControlsWithAppServerLease(t *testing.T) {
 		}
 		h.reset()
 		for _, method := range []string{"session.screen", "session.keys", "session.close"} {
-			payload := map[string]any{"session_id": remoteRaw}
+			payload := map[string]any{"session_id": remoteRaw, "codex_pane": pane, "rev": rev, "option": "3"}
 			if method != "session.screen" {
 				payload["route"], payload["route_epoch"] = app, "manager:4"
 			}

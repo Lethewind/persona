@@ -87,17 +87,16 @@ func (f FollowUp) CompletedMet(next string) bool {
 	return f.doneBy != db.DoneByAuto && taskapp.FindingCriteriaSupervisorMet(f.criteria)
 }
 
-// OpenCovered reports whether an open follow-up may satisfy a finding, with
-// the park-strand guard: a child listed in After strands the parent unless the
-// parent is already done.
-func (f FollowUp) OpenCovered(parentDone bool, next string) bool {
+// OpenCovered counts a successor waiting on the parent only when the
+// transition releases that dependency. Parking leaves the parent open.
+func (f FollowUp) OpenCovered(parentReleased bool, next string) bool {
 	if !f.usable() || !f.HandoffBound(next) {
 		return false
 	}
 	if f.doneAt != nil {
 		return f.CompletedMet(next)
 	}
-	return !containsString(f.after, f.parentID) || parentDone
+	return !containsString(f.after, f.parentID) || parentReleased
 }
 
 // StaleResolved reports whether a follow-up resolves a stale confirmed finding:

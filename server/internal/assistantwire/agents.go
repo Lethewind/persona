@@ -81,8 +81,21 @@ const ScopeA2A = "agents.a2a"
 
 const ReadonlyReportsToolSet = "readonly_reports"
 
+// ReadonlyReportToolNames are the internal reporting and read-only task-context tools
+// permitted for read-only workers across MCP, CLI, and restricted sockets.
+var ReadonlyReportToolNames = []string{
+	"a2a_report",
+	"report_to_supervisor",
+	"a2a_get",
+	"a2a_read",
+	"a2a_sessions",
+	"expand_event",
+	"todo_decisions",
+	"todo_repositories_get",
+}
+
 func IsReadonlyReportTool(name string) bool {
-	return name == "a2a_report" || name == "report_to_supervisor"
+	return slices.Contains(ReadonlyReportToolNames, name)
 }
 
 // A2AToolNames are the A2A tools every session in scope gets, whatever its harness: the node binds their caller
@@ -301,6 +314,9 @@ const (
 	MethodAgentTabName = "agents.tab_name"
 	// MethodAgentManualTitle reads the current user-set title of an Agent.
 	MethodAgentManualTitle = "agents.manual_title"
+	// MethodAgentForks: AgentForksParams → AgentForksResult: whether a new session may carry the session's conversation
+	// (a branch, a side chat or its promotion, a new chat that continues it), asked before the hub sends one.
+	MethodAgentForks = "agents.forks"
 	// MethodAgentExternalOrigin records that a non-owner credential (extension or scoped token) started an Agent session.
 	MethodAgentExternalOrigin = "agents.external_origin"
 	// EventAgentTabNameStarted: AgentTabNameStart, one way: a start has its session, so its model name can finish off the caller's path.
@@ -314,6 +330,28 @@ var AgentTabNameMethod = buswire.Method[AgentTabNameParams, AgentTabNameResult]{
 
 // AgentManualTitleMethod asks the owning manager for an Agent's manual title.
 var AgentManualTitleMethod = buswire.Method[SessionRef, AgentManualTitleResult]{Name: MethodAgentManualTitle}
+
+// AgentForksMethod asks the session's manager whether a new session may carry its conversation.
+var AgentForksMethod = buswire.Method[AgentForksParams, AgentForksResult]{Name: MethodAgentForks}
+
+// AgentForksParams is the session asked of, and the start the hub makes from it once it may (Start: a branch, a side
+// chat, a cleared session; none for a check alone), which the manager notes as the owner's start under way on its
+// computer until the hub's start_ended of that start names the session it made.
+type AgentForksParams struct {
+	SessionRef
+	Start StartKey `json:"start,omitempty"`
+}
+
+// StartKey names one start the hub makes for an app, from agents.start_params (or agents.forks) to its
+// session.start_ended and its to-do's assistant.todo_link, so the manager ends that start alone ("" none: an older
+// hub's, or a link no start of this hub's made).
+type StartKey string
+
+// AgentForksResult says whether a new session may carry a session's conversation: not when it is a private-DM
+// visitor's (their full session, or what it opened or started), nor while whose it is cannot be told.
+type AgentForksResult struct {
+	Forks bool `json:"forks"`
+}
 
 // AgentExternalOriginRole classifies a non-owner token role that started an Agent session.
 type AgentExternalOriginRole string
@@ -370,6 +408,7 @@ type AgentTabNameResult struct {
 // NameFrom supplies the local tab placeholder and Lang localizes refusals.
 type AgentStartParams struct {
 	MachineID string            `json:"machine_id"`
+	Start     StartKey          `json:"start,omitempty"`
 	Params    map[string]any    `json:"params,omitempty"`
 	Plan      *AgentStartIntent `json:"plan,omitempty"`
 	NameFrom  string            `json:"name_from,omitempty"`

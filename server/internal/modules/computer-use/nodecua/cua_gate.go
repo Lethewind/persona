@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/lazyre"
@@ -71,8 +72,24 @@ type cuaCall struct {
 // cuaFlagsWithValue: `cua-driver call` options that take the next word.
 var cuaFlagsWithValue = map[string]bool{"--screenshot-out-file": true, "--socket": true}
 
-// cuaCallText looks like a cua-driver call somewhere in a command: what cannot be followed is refused only then.
-var cuaCallText = lazyre.New(`cua-driver\S*\s+call\b`)
+// cuaCallText looks like a cua-driver call somewhere in a command (including with leading flags before call):
+// what cannot be followed is refused only then.
+var cuaCallText = lazyre.New(`cua-driver\S*(?:[ \t]+-\S+(?:[ \t]+[^-\s]\S*)*)*[ \t]+call\b`)
+
+func skipCuaFlags(words []string) (rest []string, sawFlag, stopped bool) {
+	for len(words) > 0 && strings.HasPrefix(words[0], "-") && words[0] != "-" {
+		if words[0] == "--" {
+			return words[1:], sawFlag, true
+		}
+		sawFlag = true
+		w := words[0]
+		words = words[1:]
+		if cuaFlagsWithValue[w] && len(words) > 0 {
+			words = words[1:]
+		}
+	}
+	return words, sawFlag, false
+}
 
 var cuaQuoteStripper = strings.NewReplacer("\\\n", "", "'", "", "\"", "", "\\", "")
 
@@ -220,22 +237,49 @@ func cuaCallsDepth(cmd string, depth int) (calls []cuaCall, ok bool) {
 			continue
 		}
 		words = words[1:]
-		if len(words) == 0 || words[0] != "call" {
+		var sawLeadingFlag, stopped bool
+		words, sawLeadingFlag, stopped = skipCuaFlags(words)
+		if len(words) == 0 {
+			continue
+		}
+		if words[0] != "call" {
+			if sawLeadingFlag && !stopped && slices.Contains(words[1:], "call") {
+				return nil, false
+			}
 			continue // another subcommand: status, permissions, mcp, …
 		}
 		words = words[1:]
-		for len(words) > 0 && strings.HasPrefix(words[0], "-") {
-			if cuaFlagsWithValue[words[0]] && len(words) > 1 {
+		var positional []string
+		endFlags := false
+		for len(words) > 0 {
+			if !endFlags && strings.HasPrefix(words[0], "-") && words[0] != "-" {
+				if words[0] == "--" {
+					endFlags = true
+					words = words[1:]
+					continue
+				}
+				w := words[0]
 				words = words[1:]
+				if cuaFlagsWithValue[w] {
+					if len(words) == 0 {
+						return nil, false
+					}
+					words = words[1:]
+				}
+				continue
 			}
+			positional = append(positional, words[0])
 			words = words[1:]
 		}
-		if len(words) == 0 {
+		if len(positional) == 0 || len(positional) > 2 {
 			return nil, false
 		}
-		c := cuaCall{tool: words[0]}
-		if len(words) > 1 && json.Valid([]byte(words[1])) {
-			c.args = json.RawMessage(words[1])
+		c := cuaCall{tool: positional[0]}
+		if len(positional) == 2 {
+			if !json.Valid([]byte(positional[1])) {
+				return nil, false
+			}
+			c.args = json.RawMessage(positional[1])
 		}
 		calls = append(calls, c)
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
+	"errors"
 	"fmt"
 	"math/big"
 	"net/http"
@@ -414,9 +415,13 @@ func (h *Hub) browserLoginHandler() http.Handler {
 			writeErrCode(w, http.StatusForbidden, code, err)
 			return
 		}
-		// Approving a sign-in writes a device token in the hub's database: a
-		// snapshot must not see it, and the sign-in works again after the update.
+		// Approving a sign-in writes a device token in the hub's database: refuse
+		// writes while the hub is in DR quarantine safe mode or paused for a snapshot.
 		if isWriteRequest(r) {
+			if h.drQuarantined() {
+				writeErrCode(w, http.StatusServiceUnavailable, h.admin.dr.ErrorCode(), errors.New("hub is in disaster-recovery quarantine safe mode"))
+				return
+			}
 			if !h.quiesce.begin() {
 				writeErr(w, http.StatusServiceUnavailable, i18n.Err("hub-selfupdate.err_quiesced"))
 				return

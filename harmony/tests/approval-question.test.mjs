@@ -28,7 +28,7 @@ test('the request carries only the verbatim question and its message id, never a
 });
 
 test('the card posts to /clarify and keeps Allow and Deny', () => {
-  const model = src('models/ClientModel.ets');
+  const model = src('models/ClientInteractionController.ets');
   assert.match(model, /'\/api\/v1\/interactions\/' \+ encodeURIComponent\(decision\.id\) \+ '\/clarify', 'POST'/);
   assert.match(model, /'X-Persona-Interaction-Created-At': createdAt/);
   assert.match(model, /Wire\.payload\(\['text', 'client_msg_id'\], \[text, clientMsgId\]\)/, 'the same body as approvalQuestionBody');

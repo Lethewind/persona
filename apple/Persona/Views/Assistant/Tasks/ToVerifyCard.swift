@@ -335,6 +335,7 @@ struct ToVerifyCardView: View {
     }
 
     private func returnToggleButton(route: ToVerifyPresentation.ReturnRoute) -> some View {
+        _ = route
         let composerOpen = returns.isOpen(roundKey)
         return Button {
             Haptics.tap()
@@ -343,10 +344,7 @@ struct ToVerifyCardView: View {
                     reasonFocused = false
                     returns.cancel(roundKey)
                 } else {
-                    let firstCriterion: String?
-                    if case .criteria(let options) = route { firstCriterion = options.first?.criterion }
-                    else { firstCriterion = nil }
-                    returns.open(roundKey, defaultCriterion: firstCriterion)
+                    returns.open(roundKey)
                     reasonFocused = true
                 }
             }
@@ -390,35 +388,6 @@ struct ToVerifyCardView: View {
     @ViewBuilder
     private func returnComposer(route: ToVerifyPresentation.ReturnRoute) -> some View {
         VStack(alignment: .leading, spacing: Theme.Space.xs) {
-            if case .criteria(let options) = route, options.count > 1,
-               let selected = returns.selectedCriterion(roundKey, options: options) {
-                Menu {
-                    ForEach(options) { option in
-                        Button {
-                            returns.selectCriterion(option.criterion, for: roundKey)
-                        } label: {
-                            Text(option.criterion)
-                        }
-                    }
-                } label: {
-                    HStack(spacing: Theme.Space.xs) {
-                        Text(selected.criterion)
-                            .font(Theme.Font.caption)
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-                        Spacer(minLength: Theme.Space.xs)
-                        ThemedIcon(Theme.Icon.choices)
-                            .font(Theme.Font.label)
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(.horizontal, Theme.Space.s)
-                    .padding(.vertical, Theme.Space.xs)
-                    .background(Theme.Fill.well, in: .rect(cornerRadius: Theme.Radius.control, style: .continuous))
-                }
-                .disabled(isReturnBusy)
-                .accessibilityIdentifier("to-verify.return.criterion.\(todo.id)")
-            }
-
             TextField(
                 String(localized: "Optional feedback for rework… [To Verify]"),
                 text: Binding(
@@ -473,12 +442,6 @@ struct ToVerifyCardView: View {
                     .font(Theme.Font.caption)
                     .foregroundStyle(.secondary)
                     .accessibilityIdentifier("to-verify.return.sending.\(todo.id)")
-            } else if case .stale(let message)? = returnOutcome {
-                Text(message)
-                    .font(Theme.Font.caption)
-                    .foregroundStyle(Theme.cautionText)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("to-verify.return.error.\(todo.id)")
             } else if case .failed(let message)? = returnOutcome {
                 Text(message)
                     .font(Theme.Font.caption)
@@ -501,7 +464,7 @@ struct ToVerifyCardView: View {
                     : String(localized: "Return recorded; Agent delivery failed. Open the main conversation to continue. [To Verify]")
             case .alreadyHandled:
                 return String(localized: "Already handled")
-            case .busy, .stale, .failed:
+            case .busy, .failed:
                 break
             }
         }

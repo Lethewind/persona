@@ -165,10 +165,15 @@ func (c *Component) Tool(ctx context.Context, name string, args json.RawMessage)
 			MaxBytes    int    `json:"max_bytes"`
 			Offset      int    `json:"offset"`
 		}
-		_ = json.Unmarshal(args, &a)
-		var err error
+		const params = "kind*, id*, section, from, to, recent_chars, limit, max_bytes, offset"
+		if err := knowledge.DecodeParams(name, args, &a); err != nil {
+			return "", fmt.Errorf("%w\nparams: %s", err, params)
+		}
 		if a.Kind, a.ID, a.Section, err = kbGetRef(a.Kind, a.ID, a.Path, a.Section); err != nil {
-			return "", err
+			return "", fmt.Errorf("%w\nparams: %s", err, params)
+		}
+		if a.ID == "" {
+			return "", fmt.Errorf("kb_get requires id\nparams: %s", params)
 		}
 		outward := c.host.OutwardReader(ctx) || meetingtools.IsRoomScope(ctx)
 		allowEntity := meetingtools.KBEntityAllow(ctx, e, a.Kind, outward, knowledge.DocSensitive)

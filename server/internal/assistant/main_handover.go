@@ -219,7 +219,7 @@ func (s *Service) handOverTask(ctx context.Context, t Todo, from, to string, at 
 		if m := s.todos.todos[t.ID]; m != nil {
 			m.Origin = to
 		}
-		s.todos.mu.Unlock()
+		s.todos.unlockMutated()
 		s.todosChanged(ctx)
 		moved = true
 	}

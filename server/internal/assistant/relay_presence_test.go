@@ -564,7 +564,7 @@ func TestQueueWaitOfReRankedMessages(t *testing.T) {
 		order [3]int
 	}{
 		{"ranked before aging", [3]time.Duration{3 * time.Minute, 2 * time.Minute, time.Minute}, [3]int{2, 1, 0}},
-		{"oldest first after aging", [3]time.Duration{30 * time.Minute, 20 * time.Minute, 10 * time.Minute}, [3]int{0, 1, 2}},
+		{"owner answer before aged routine", [3]time.Duration{30 * time.Minute, 20 * time.Minute, 10 * time.Minute}, [3]int{2, 0, 1}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, f := newQuietService(t)
@@ -682,7 +682,7 @@ func TestRelayRankAgingPreventsAutomaticMessageStarvation(t *testing.T) {
 	b := relayBook{st: relayState{Queue: map[string][]relayMsg{}}}
 	for minute := range 8 {
 		at := now.Add(time.Duration(minute) * time.Minute)
-		urgent := relayMsg{Tool: askAnswerTool, At: at, QueuedAt: at}
+		urgent := relayMsg{Tool: noticeTool, State: "done", At: at, QueuedAt: at}
 		b.st.Queue["conv1"] = []relayMsg{urgent, old}
 		want := 0
 		if minute >= 5 {
@@ -697,7 +697,7 @@ func TestRelayRankAgingPreventsAutomaticMessageStarvation(t *testing.T) {
 	if got, _ := b.pickLocked("conv1", false, now.Add(8*time.Minute), false); got != 1 {
 		t.Fatalf("automatic message overtook the owner's answer: picked %d", got)
 	}
-	b.st.Queue["conv1"] = []relayMsg{{Tool: askAnswerTool, At: now.Add(8 * time.Minute)}, old}
+	b.st.Queue["conv1"] = []relayMsg{{Tool: noticeTool, State: "done", At: now.Add(8 * time.Minute)}, old}
 	b.stuck = map[string]relayMsg{"conv1": old}
 	if got, _ := b.pickLocked("conv1", false, now.Add(8*time.Minute), false); got != 1 {
 		t.Fatalf("previous failure starved aged eligible message: picked %d", got)

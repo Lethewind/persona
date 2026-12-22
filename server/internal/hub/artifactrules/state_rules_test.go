@@ -173,6 +173,49 @@ func TestInjectBanner(t *testing.T) {
 	if got := InjectBanner(noBody); !strings.HasSuffix(string(got), BannerHTML) {
 		t.Fatalf("banner without body tag should append: %s", got)
 	}
+
+	// Characters whose UTF-8 byte length changes under Unicode bytes.ToLower
+	// (Turkish dotted 'İ' U+0130 shrinks 2->1 bytes, Kelvin sign 'K' U+212A shrinks
+	// 3->1 bytes, and 'Ⱥ' U+023A expands 2->3 bytes) must not shift the insertion
+	// offset into surrounding markup/text or panic past len(htmlBytes).
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{
+			name: "turkish_single_dotted_I",
+			in:   "<html><body><p>İstanbul</p></body></html>",
+			want: "<html><body><p>İstanbul</p>" + BannerHTML + "</body></html>",
+		},
+		{
+			name: "turkish_many_dotted_I",
+			in:   "<html><body><p>" + strings.Repeat("İstanbul ", 20) + "</p></BODY></html>",
+			want: "<html><body><p>" + strings.Repeat("İstanbul ", 20) + "</p>" + BannerHTML + "</BODY></html>",
+		},
+		{
+			name: "kelvin_sign_shrink_under_tolower",
+			in:   "<html><body><p>5000K</p></body></html>",
+			want: "<html><body><p>5000K</p>" + BannerHTML + "</body></html>",
+		},
+		{
+			name: "expanding_rune_no_panic",
+			in:   "<html><body><p>" + strings.Repeat("Ⱥ", 20) + "</p></body></html>",
+			want: "<html><body><p>" + strings.Repeat("Ⱥ", 20) + "</p>" + BannerHTML + "</body></html>",
+		},
+		{
+			name: "mixed_case_last_body_after_unicode",
+			in:   "<html><body><p>İstanbul</body></p></BoDy></html>",
+			want: "<html><body><p>İstanbul</body></p>" + BannerHTML + "</BoDy></html>",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := string(InjectBanner([]byte(tc.in))); got != tc.want {
+				t.Fatalf("InjectBanner(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
+	}
 }
 
 func TestGuestAppendWireLimits(t *testing.T) {

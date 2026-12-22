@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/attentiondecay"
+	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	w "github.com/nwverse/persona/server/internal/assistantwire"
 )
@@ -207,4 +208,80 @@ func TestAttentionDecayAuditFailureLeavesBaselineDelivery(t *testing.T) {
 	if logs := strings.Join(h.Logs(), "\n"); !strings.Contains(logs, "evaluate attention decay policy") {
 		t.Fatalf("audit failure was not logged: %q", logs)
 	}
+}
+
+type retryDecayStore struct {
+	platform.Store
+	snapshots  []json.RawMessage
+	commitErr  error
+	editResult []json.RawMessage
+}
+
+func (s *retryDecayStore) UpdateSetting(_ context.Context, _ string, edit func(json.RawMessage) (json.RawMessage, error)) (json.RawMessage, error) {
+	var last json.RawMessage
+	for _, snap := range s.snapshots {
+		next, err := edit(snap)
+		if err != nil {
+			return nil, err
+		}
+		s.editResult = append(s.editResult, next)
+		last = next
+	}
+	if s.commitErr != nil {
+		return nil, s.commitErr
+	}
+	return last, nil
+}
+
+func TestDecayEventStoreDeleteBeforeRetryAndCommitError(t *testing.T) {
+	cutoff := decayTestNow
+	expired1 := w.AttentionDecayEvent{SourceKey: w.AttentionDecaySourceAssistant, Kind: w.NotificationKindNotifyUser, Outcome: w.AttentionDecayDismissed, At: cutoff.Add(-2 * time.Hour)}
+	expired2 := w.AttentionDecayEvent{SourceKey: w.AttentionDecaySourceAssistant, Kind: w.NotificationKindNotifyUser, Outcome: w.AttentionDecayDismissed, At: cutoff.Add(-time.Hour)}
+	fresh := w.AttentionDecayEvent{SourceKey: w.AttentionDecaySourceAssistant, Kind: w.NotificationKindNotifyUser, Outcome: w.AttentionDecayActed, At: cutoff.Add(time.Minute)}
+
+	rawTwoExpired, err := json.Marshal([]w.AttentionDecayEvent{expired1, expired2, fresh})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawNoneExpired, err := json.Marshal([]w.AttentionDecayEvent{fresh})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("retry sees same two expired events without double counting", func(t *testing.T) {
+		st := &retryDecayStore{snapshots: []json.RawMessage{rawTwoExpired, rawTwoExpired}}
+		got, err := (decayEventStore{st}).DeleteBefore(t.Context(), cutoff)
+		if err != nil {
+			t.Fatalf("DeleteBefore err = %v", err)
+		}
+		if got != 2 {
+			t.Fatalf("DeleteBefore removed = %d across retry, want 2", got)
+		}
+	})
+
+	t.Run("retry after concurrent prune reports zero and skips write", func(t *testing.T) {
+		st := &retryDecayStore{snapshots: []json.RawMessage{rawTwoExpired, rawNoneExpired}}
+		got, err := (decayEventStore{st}).DeleteBefore(t.Context(), cutoff)
+		if err != nil {
+			t.Fatalf("DeleteBefore err = %v", err)
+		}
+		if got != 0 {
+			t.Fatalf("DeleteBefore removed = %d after concurrent prune, want 0", got)
+		}
+		if len(st.editResult) != 2 || st.editResult[1] != nil {
+			t.Fatalf("second attempt returned %s, want nil no-op", string(st.editResult[1]))
+		}
+	})
+
+	t.Run("commit failure returns zero removed with error", func(t *testing.T) {
+		commitErr := errors.New("tx commit failed")
+		st := &retryDecayStore{snapshots: []json.RawMessage{rawTwoExpired}, commitErr: commitErr}
+		got, err := (decayEventStore{st}).DeleteBefore(t.Context(), cutoff)
+		if !errors.Is(err, commitErr) {
+			t.Fatalf("DeleteBefore err = %v, want %v", err, commitErr)
+		}
+		if got != 0 {
+			t.Fatalf("DeleteBefore removed = %d on commit error, want 0", got)
+		}
+	})
 }

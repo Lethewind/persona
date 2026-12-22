@@ -45,15 +45,18 @@ func normDotted(k string) string {
 // scanTopLevel labels each line well enough for top-level reads and writes.
 func scanTopLevel(lines []string) []tomlLine {
 	out := make([]tomlLine, len(lines))
-	closer := "" // `"""`, `'''` or "]" closing the multi-line value in progress
+	closer := ""   // `"""`, `'''` or "]" closing the multi-line value in progress
+	arrQuote := "" // `"""` or `'''` when inside a multi-line string within an array
 	depth := 0
 	for i, l := range lines {
 		if closer != "" {
 			out[i] = tomlLine{inner: true}
 			if closer == "]" {
-				depth += bracketDelta(l)
+				var d int
+				d, arrQuote = scanArrayLine(l, arrQuote)
+				depth += d
 				if depth <= 0 {
-					closer = ""
+					closer, arrQuote = "", ""
 				}
 			} else if closer == `"""` {
 				if hasUnescapedTripleQuote(l) {
@@ -80,8 +83,8 @@ func scanTopLevel(lines []string) []tomlLine {
 		case strings.HasPrefix(v, `'''`) && !strings.Contains(v[3:], `'''`):
 			closer = `'''`
 		case strings.HasPrefix(v, "["):
-			if d := bracketDelta(v); d > 0 {
-				closer, depth = "]", d
+			if d, q := scanArrayLine(v, ""); d > 0 {
+				closer, depth, arrQuote = "]", d, q
 			}
 		}
 	}
@@ -103,13 +106,36 @@ func hasUnescapedTripleQuote(s string) bool {
 	return false
 }
 
-// bracketDelta counts [ minus ] outside strings and comments.
-func bracketDelta(s string) int {
+// scanArrayLine counts [ minus ] outside strings and comments on one line of a
+// TOML array, carrying multi-line string delimiter state (`"""` or `”'`) across
+// lines so brackets inside multi-line elements are ignored and a closing `]` on
+// the closing triple-quote line ends the array cleanly.
+func scanArrayLine(s, mlQuote string) (int, string) {
 	d := 0
 	var quote byte
 	for i := 0; i < len(s); i++ {
 		c := s[i]
 		switch {
+		case mlQuote != "":
+			delim := mlQuote[0]
+			if delim == '"' && c == '\\' {
+				i++
+				continue
+			}
+			if c == delim {
+				run := 1
+				for i+run < len(s) && s[i+run] == delim {
+					run++
+				}
+				if run >= 3 {
+					// In TOML, 3-5 consecutive quotes close a multi-line string
+					// (up to 2 trailing literal quotes plus the 3 closing quotes).
+					i += min(run, 5) - 1
+					mlQuote = ""
+				} else {
+					i += run - 1
+				}
+			}
 		case quote != 0:
 			if c == '\\' && quote == '"' {
 				i++
@@ -117,16 +143,21 @@ func bracketDelta(s string) int {
 				quote = 0
 			}
 		case c == '"' || c == '\'':
-			quote = c
+			if i+2 < len(s) && s[i+1] == c && s[i+2] == c {
+				mlQuote = s[i : i+3]
+				i += 2
+			} else {
+				quote = c
+			}
 		case c == '#':
-			return d
+			return d, ""
 		case c == '[':
 			d++
 		case c == ']':
 			d--
 		}
 	}
-	return d
+	return d, mlQuote
 }
 
 // TomlEntry is one top-level key/value pair whose scalar value is a string or
@@ -186,6 +217,8 @@ func TomlScalar(raw string) (any, bool) {
 					b.WriteByte('\n')
 				case 't':
 					b.WriteByte('\t')
+				case 'r':
+					b.WriteByte('\r')
 				default:
 					b.WriteByte(raw[i])
 				}

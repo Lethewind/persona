@@ -151,6 +151,33 @@ func TestLarkAvatarPagesAcrossTheRegisteredGateway(t *testing.T) {
 	}
 }
 
+func TestLarkAvatarUsesConcreteMediaRoute(t *testing.T) {
+	fx := newAPIRouteFixture(t, `[{"id":"lark-media","prefix":"lark","routes":["GET /media/{key}"]}]`,
+		func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.EscapedPath() != "/api/v1/lark/media/photo%2Fone" {
+				http.NotFound(w, r)
+				return
+			}
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write(avatarPNG(64, 64))
+		})
+	fx.h.avatars = newAvatars(t.TempDir(), nil, t.Logf)
+	fx.hp.proxy.Transport = roundTripFunc2(func(req *http.Request) (*http.Response, error) {
+		out := req.Clone(req.Context())
+		out.URL.Scheme = "http"
+		out.URL.Host = strings.TrimPrefix(fx.upstream.URL, "http://")
+		return http.DefaultTransport.RoundTrip(out)
+	})
+
+	img, err := fx.h.larkAvatar(t.Context(), "phone-1", "photo/one", "2", 64)
+	if err != nil {
+		t.Fatalf("larkAvatar with GET /media/{key}: %v", err)
+	}
+	if img == nil || len(img.Data) == 0 || fx.hits.Load() != 1 {
+		t.Fatalf("avatar=%+v upstream hits=%d, want one fetched picture", img, fx.hits.Load())
+	}
+}
+
 func TestLarkAvatarProjectsOnlyTypedPictures(t *testing.T) {
 	for _, tt := range []struct{ route, body, want string }{
 		{"conversations/x/members", `{"members":[{"avatar":"a"}]}`, "avatar_url"},

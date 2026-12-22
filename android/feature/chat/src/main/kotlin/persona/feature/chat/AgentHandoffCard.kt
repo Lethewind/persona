@@ -60,6 +60,7 @@ import persona.core.domain.tasks.StartFailurePlain
 import persona.core.domain.tasks.feedWake
 import persona.core.domain.tasks.startFailurePlain
 import persona.core.domain.tasks.taskHandoffs
+import persona.core.domain.tasks.triageStatus
 
 /**
  * The cards of one dispatch (#5110, the web's `HandoffCards`): one per Agent, no heading over them. A card with an
@@ -133,13 +134,18 @@ internal fun AgentHandoffCard(handoff: AgentHandoff, host: AssistantTaskHost, mo
     }
     val agent = !handoff.machineId.isNullOrBlank() && !handoff.sessionId.isNullOrBlank()
     val closed = todo?.doneAt != null
+    val rolePipeline = todo?.rolePipeline?.takeIf { host.collaborationRolesEnabled }
     val interactive = agent || handoff.todoId != null
     val open: (() -> Unit)? = if (!interactive) null else {
         {
-            val mid = handoff.machineId
-            val sid = handoff.sessionId
-            if (!mid.isNullOrBlank() && !sid.isNullOrBlank()) host.onOpen(SessionKey(mid, sid))
-            else handoff.todoId?.let { host.sheet.value = TaskSheet.Task(it) }
+            if (rolePipeline != null && todo != null) {
+                openTask(host, todo)
+            } else {
+                val mid = handoff.machineId
+                val sid = handoff.sessionId
+                if (!mid.isNullOrBlank() && !sid.isNullOrBlank()) host.onOpen(SessionKey(mid, sid))
+                else handoff.todoId?.let { host.sheet.value = TaskSheet.Task(it) }
+            }
         }
     }
     val title = session?.title?.trim()?.takeIf { it.isNotEmpty() }
@@ -159,6 +165,15 @@ internal fun AgentHandoffCard(handoff: AgentHandoff, host: AssistantTaskHost, mo
                 }
                 if (host.collaborationRolesEnabled) HandoffBindingLine(handoff, session)
                 HandoffMeta(handoff, session, agent, closed)
+                if (rolePipeline != null) {
+                    val pipelineStopped = todo?.let { current ->
+                        MainPipelineDockLogic.stoppedState(
+                            rolePipeline.state,
+                            current.triageStatus({ key -> host.sessions.firstOrNull { s -> s.key == key } }),
+                        )
+                    }
+                    PipelineLaunchReceipt(rolePipeline, pipelineStopped)
+                }
             }
             if (interactive) JIcon(PersonaIcons.open, decorative = true, size = Tokens.Size.iconXS, tint = palette.ink2)
         }

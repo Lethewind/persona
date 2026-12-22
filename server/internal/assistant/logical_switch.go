@@ -160,7 +160,7 @@ func (s *Service) logicalSwitchRoutes() {
 			if r.URL.Query().Get("agy_fallback_status") == "1" && s.convswitch().AgyFallbackHandoffPending(ctx, machine, id, epoch) {
 				view["agy_fallback_handoff_pending"] = true
 			}
-			if err := s.autoFresh().AddSessionBoundaries(ctx, c, view); err != nil {
+			if err := s.autoFresh().AddSessionBoundariesNegotiated(ctx, c, view, r.URL.Query().Get("timeline_meta") == "1"); err != nil {
 				apierr.Call(w, err)
 				return
 			}
@@ -1340,7 +1340,7 @@ func (s *Service) drainLogicalInput(ctx context.Context, st logicalhistory.Logic
 		if a.Model == "" && !proto.IsExternalLauncher(a.Launcher) {
 			delete(queued.Params, "model")
 			purpose := s.conversationModelPurpose(ctx, c.MachineID, c.SessionID)
-			if err := preservePermissionMode(queued.Params, func() error { return s.models().ApplyModel(ctx, purpose, queued.Params) }); err != nil {
+			if err := models.PreservePermissionMode(queued.Params, func() error { return s.models().ApplyModel(ctx, purpose, queued.Params) }); err != nil {
 				s.logf("[%s] %s: queued input's segment model: %v", c.MachineID, short(c.SessionID), err)
 			}
 			if _, set := queued.Params["model"]; !set {
@@ -1747,13 +1747,13 @@ func (s *Service) logicalSwitchHandoff(ctx context.Context, st logicalhistory.Lo
 	return boundLogicalHandoff(h), nil
 }
 
-func boundLogicalHandoff(h mainHandoff) mainHandoff {
+func boundLogicalHandoff(h mainHandoff, keepSourcePartial ...bool) mainHandoff {
 	turns := make([]prompts.HandoffTurn, 0, len(h.Recent))
 	for _, t := range h.Recent {
 		turns = append(turns, prompts.HandoffTurn{Role: t.Role, Text: t.Text})
 	}
 	var outRecent []prompts.HandoffTurn
-	h.FromLauncher, h.FromModel, h.Summary, outRecent, h.Partial = segmentrotate.BoundHandoff(h.FromLauncher, h.FromModel, h.Summary, turns, h.Partial)
+	h.FromLauncher, h.FromModel, h.Summary, outRecent, h.Partial = segmentrotate.BoundHandoff(h.FromLauncher, h.FromModel, h.Summary, turns, h.Partial, keepSourcePartial...)
 	h.OpenTodos = segmentrotate.BoundOpenTodos(h.OpenTodos)
 	h.WorkflowProtocols = segmentrotate.BoundWorkflowProtocols(h.WorkflowProtocols)
 	if len(outRecent) == 0 {

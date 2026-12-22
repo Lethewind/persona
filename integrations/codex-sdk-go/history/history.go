@@ -11,6 +11,7 @@
 package history
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -107,35 +108,45 @@ func (r *Reader) Offset() int64 { return r.jl.Offset() }
 // Close closes the file.
 func (r *Reader) Close() error { return r.file.Close() }
 
-// NextEntry reads the next history.jsonl entry. A partial trailing line yields
-// jsonline.ErrPartialLine and stays buffered.
+// NextEntry reads the next history.jsonl entry, skipping blank lines. A
+// partial trailing line yields jsonline.ErrPartialLine and stays buffered.
 func (r *Reader) NextEntry() (*Entry, error) {
-	line, err := r.jl.Next()
-	if err != nil {
-		return nil, err
+	for {
+		line, err := r.jl.Next()
+		if err != nil {
+			return nil, err
+		}
+		if len(bytes.TrimSpace(line)) == 0 {
+			continue
+		}
+		var e Entry
+		if err := json.Unmarshal(line, &e); err != nil {
+			return nil, fmt.Errorf("history: malformed entry at %d: %w", r.jl.LastStart(), err)
+		}
+		return &e, nil
 	}
-	var e Entry
-	if err := json.Unmarshal(line, &e); err != nil {
-		return nil, fmt.Errorf("history: malformed entry at %d: %w", r.jl.LastStart(), err)
-	}
-	return &e, nil
 }
 
-// NextThread reads the next session_index.jsonl row.
+// NextThread reads the next session_index.jsonl row, skipping blank lines.
 func (r *Reader) NextThread() (*ThreadIndex, error) {
-	line, err := r.jl.Next()
-	if err != nil {
-		return nil, err
+	for {
+		line, err := r.jl.Next()
+		if err != nil {
+			return nil, err
+		}
+		if len(bytes.TrimSpace(line)) == 0 {
+			continue
+		}
+		var t ThreadIndex
+		if err := json.Unmarshal(line, &t); err != nil {
+			return nil, fmt.Errorf("history: malformed thread index row at %d: %w", r.jl.LastStart(), err)
+		}
+		return &t, nil
 	}
-	var t ThreadIndex
-	if err := json.Unmarshal(line, &t); err != nil {
-		return nil, fmt.Errorf("history: malformed thread index row at %d: %w", r.jl.LastStart(), err)
-	}
-	return &t, nil
 }
 
-// ReadEntries reads every entry of a closed history.jsonl file, accepting a
-// final line without a newline.
+// ReadEntries reads every valid entry of history.jsonl, accepting a final line
+// without a newline and skipping blank or malformed/half-written lines.
 func ReadEntries(path string) ([]Entry, error) {
 	r, err := NewReader(path)
 	if err != nil {
@@ -151,16 +162,21 @@ func ReadEntries(path string) ([]Entry, error) {
 		if err != nil {
 			return out, err
 		}
+		if len(bytes.TrimSpace(line)) == 0 {
+			continue
+		}
 		var e Entry
 		if err := json.Unmarshal(line, &e); err != nil {
-			return out, fmt.Errorf("history: malformed entry at %d: %w", r.jl.LastStart(), err)
+			continue
 		}
 		out = append(out, e)
 	}
 	return out, nil
 }
 
-// ReadThreadIndex reads every row of a closed session_index.jsonl file.
+// ReadThreadIndex reads every valid row of session_index.jsonl, accepting a
+// final line without a newline and skipping blank or malformed/half-written
+// lines.
 func ReadThreadIndex(path string) ([]ThreadIndex, error) {
 	r, err := NewReader(path)
 	if err != nil {
@@ -176,9 +192,12 @@ func ReadThreadIndex(path string) ([]ThreadIndex, error) {
 		if err != nil {
 			return out, err
 		}
+		if len(bytes.TrimSpace(line)) == 0 {
+			continue
+		}
 		var t ThreadIndex
 		if err := json.Unmarshal(line, &t); err != nil {
-			return out, fmt.Errorf("history: malformed thread index row at %d: %w", r.jl.LastStart(), err)
+			continue
 		}
 		out = append(out, t)
 	}

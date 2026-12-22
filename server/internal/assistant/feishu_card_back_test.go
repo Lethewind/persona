@@ -5,7 +5,6 @@ package assistant
 import (
 	"encoding/json"
 	"strings"
-	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -15,33 +14,20 @@ import (
 
 // feishuCardsOn has ft's Feishu bot take every card, and records the cards it posts and updates (in order).
 func feishuCardsOn(ft *fleetTest) func() (posts int, updates []string) {
-	var mu sync.Mutex
-	posts := 0
-	var updates []string
 	ft.f.answerApp(AppFeishu, FeishuStatusGet, func(json.RawMessage) (any, error) {
 		return FeishuStatus{Ready: true, Enabled: true, Owner: "ou_a", PairedAt: time.Unix(100, 0),
 			Features: FeishuFeatures{Main: true, Cards: true, AllCards: true}}, nil
 	})
 	ft.f.answerApp(AppFeishu, FeishuPost, func(json.RawMessage) (any, error) {
-		mu.Lock()
-		posts++
-		mu.Unlock()
 		return map[string]any{"message_id": "om_card"}, nil
 	})
-	ft.f.answerApp(AppFeishu, FeishuUpdateCard, func(p json.RawMessage) (any, error) {
-		var m struct {
-			Card string `json:"card"`
-		}
-		_ = json.Unmarshal(p, &m)
-		mu.Lock()
-		updates = append(updates, m.Card)
-		mu.Unlock()
-		return map[string]any{}, nil
-	})
+	ft.f.answerApp(AppFeishu, FeishuUpdateCard, func(json.RawMessage) (any, error) { return map[string]any{}, nil })
 	return func() (int, []string) {
-		mu.Lock()
-		defer mu.Unlock()
-		return posts, append([]string(nil), updates...)
+		var updates []string
+		for _, call := range ft.f.appParams(AppFeishu, FeishuUpdateCard) {
+			updates = append(updates, call["card"].(string))
+		}
+		return len(ft.f.appParams(AppFeishu, FeishuPost)), updates
 	}
 }
 
@@ -57,9 +43,7 @@ func waitFeishu(seen func() (int, []string), d time.Duration, ok func(int, []str
 	}
 }
 
-// waitCardKept waits until a card of ft's Feishu bot has its message id: the post is seen by the fake before that, and a
-// node that detaches earlier finds a card with no message to close, which is then closed as answered ("Handled")
-// when its post returns, not as "Ended".
+// Detach only after the post has returned its message ID (#4583).
 func waitCardKept(t *testing.T, ft *fleetTest) {
 	t.Helper()
 	waitFor(t, "the Feishu card's message id kept", func() bool {
@@ -80,13 +64,9 @@ func TestFeishuCardBackAfterTheNodeReconnects(t *testing.T) {
 	seen := feishuCardsOn(ft)
 	n.setScreen(pickModel)
 	blockSession(ft, proto.Session{SessionID: "s1", Agent: "claude"})
-	if p, _ := waitFeishu(seen, 2*time.Second, func(p int, _ []string) bool { return p == 1 }); p != 1 {
-		t.Fatalf("first card: %d posts", p)
-	}
 	waitCardKept(t, ft)
-	s := ft.s
-	s.NodeDetached("mac") // the session still shows blocked: the card comes back at once
-	if back, _ := waitCards(s, 1, 2*time.Second); len(back) != 1 {
+	ft.s.NodeDetached("mac") // the session still shows blocked: the card comes back at once
+	if back, _ := waitCards(ft.s, 1, 2*time.Second); len(back) != 1 {
 		t.Fatalf("the card did not come back: %v", back)
 	}
 	posts, updates := waitFeishu(seen, 2*time.Second, func(_ int, u []string) bool { return len(u) >= 2 })
@@ -110,9 +90,6 @@ func TestFeishuCardThatEndedWhileTheNodeWasAwayStaysClosed(t *testing.T) {
 		seen := feishuCardsOn(ft)
 		n.setScreen(pickModel)
 		blockSession(ft, proto.Session{SessionID: "s1", Agent: "claude"})
-		if p, _ := waitFeishu(seen, 2*time.Second, func(p int, _ []string) bool { return p == 1 }); p != 1 {
-			t.Fatalf("first card: %d posts", p)
-		}
 		waitCardKept(t, ft)
 		ft.d.setSessions("mac", []proto.Session{{SessionID: "s1", Agent: "claude", Status: proto.StatusUnknown}})
 		ft.s.NodeDetached("mac")
@@ -120,6 +97,36 @@ func TestFeishuCardThatEndedWhileTheNodeWasAwayStaysClosed(t *testing.T) {
 		posts, updates := waitFeishu(seen, 500*time.Millisecond, func(_ int, u []string) bool { return len(u) >= 2 })
 		if posts != 1 || len(updates) != 1 || !strings.Contains(updates[0], "已结束") {
 			t.Fatalf("an ended card was asked again: %d posts, updates %q", posts, updates)
+		}
+	})
+}
+
+func TestFeishuCodexScreenSurvivesListGaps(t *testing.T) {
+	needsLarkLayer(t)
+	synctest.Test(t, func(t *testing.T) {
+		ft, n := newCardFleet(t, false)
+		endFleetQueue(t, ft.s)
+		seen := feishuCardsOn(ft)
+		row := proto.Session{SessionID: "s1", Agent: "codex", PaneID: "w1:p1"}
+		n.setScreen(pickModel)
+		blockSession(ft, row)
+		waitCardKept(t, ft)
+		for _, text := range []string{"node-error", "", pickModel} {
+			ft.s.syncScreenInteractions("mac", []proto.Session{{SessionID: "s1", Agent: "codex", SourceKind: "codex_history", Status: proto.StatusOffline}})
+			elapse(5 * time.Second)
+			n.setScreen(text)
+			blockSession(ft, row)
+			elapse(2 * screenCardCodexWait)
+		}
+		if posts, edits := seen(); posts != 1 || len(edits) != 0 {
+			t.Fatalf("one unresolved dialog caused %d posts and %d edits", posts, len(edits))
+		}
+		ft.s.syncScreenInteractions("mac", nil)
+		elapse(30 * time.Second)
+		ft.s.expireLocalInteractions(time.Now())
+		synctest.Wait()
+		if posts, edits := seen(); posts != 1 || len(edits) != 1 || !strings.Contains(edits[0], "已结束") {
+			t.Fatalf("real end: %d posts, edits %q", posts, edits)
 		}
 	})
 }

@@ -1,6 +1,7 @@
 package codexhooks
 
 import (
+	"bytes"
 	"encoding/json"
 	"path/filepath"
 	"strings"
@@ -116,4 +117,137 @@ func TrustIssues(entries []HooksListEntry, home string, lang i18n.Lang, installe
 		issues = append(issues, i18n.T(lang, "node-doctor.codex_hooks_not_loaded", i18n.Args{"path": path}))
 	}
 	return issues
+}
+
+// IsClaudeCodexInit reports whether raw Codex app-server initialize metadata
+// identifies the claude-codex adapter answering expectedClient/expectedVersion
+// rather than native Codex:
+//
+//	<client>/<compatVersion> (<platformOs>; <cpu>) claude-codex (<client>; <clientVersion>)
+//
+// Accepting json.RawMessage keeps non-string or malformed wire fields from
+// breaking initialize decoding while failing closed to native hook checks.
+// Native Codex places the terminal name (which can come from TERM_PROGRAM or
+// TERM) in the originator slot, formats its platform OS with os_info (for
+// example "Mac OS 27.2.1", "Ubuntu 24.04", or "Windows 11") rather than
+// claude-codex's bare lowercase platformOs ("macos", "linux", "windows"), and
+// emits "arm64" on Apple Silicon where claude-codex maps arm64 to "aarch64".
+// Requiring the exact adapter grammar, echoed client identity, balanced
+// parentheses, and claude-codex's platform format prevents native Codex (even
+// when TERM or TERM_PROGRAM is "claude-codex") and malformed strings from
+// matching.
+func IsClaudeCodexInit(rawUserAgent, rawPlatformOs json.RawMessage, expectedClient, expectedVersion string) bool {
+	wantClient := strings.TrimSpace(expectedClient)
+	if wantClient == "" || len(rawUserAgent) == 0 {
+		return false
+	}
+	wantVersion := strings.TrimSpace(expectedVersion)
+	if wantVersion == "" {
+		// claude-codex substitutes "unknown" when clientInfo.version is empty.
+		wantVersion = "unknown"
+	}
+	var userAgent string
+	if json.Unmarshal(rawUserAgent, &userAgent) != nil || userAgent == "" {
+		return false
+	}
+	var platformOs string
+	hasPlatformOs := false
+	if trimmed := bytes.TrimSpace(rawPlatformOs); len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) {
+		if json.Unmarshal(trimmed, &platformOs) != nil || platformOs == "" {
+			return false
+		}
+		hasPlatformOs = true
+	}
+	for i := 0; i < len(userAgent); i++ {
+		if userAgent[i] < 0x20 || userAgent[i] == 0x7f {
+			return false
+		}
+	}
+	prefix, rest, ok := strings.Cut(userAgent, " (")
+	if !ok {
+		return false
+	}
+	clientName, compatVersion, ok := strings.Cut(prefix, "/")
+	if !ok || clientName != wantClient || !isUAToken(clientName) || !isUAToken(compatVersion) {
+		return false
+	}
+	platformPart, clientGroup, ok := strings.Cut(rest, ") claude-codex (")
+	if !ok || strings.ContainsAny(platformPart, "()") {
+		return false
+	}
+	osName, cpu, ok := strings.Cut(platformPart, "; ")
+	if !ok || !isLowerASCIIAlpha(osName) || !isClaudeCodexCPU(cpu) {
+		return false
+	}
+	if hasPlatformOs && osName != platformOs {
+		return false
+	}
+	if !balancedClientGroup(clientGroup) {
+		return false
+	}
+	trailingClient, clientVersion, ok := strings.Cut(clientGroup[:len(clientGroup)-1], "; ")
+	if !ok || trailingClient != wantClient || clientVersion != wantVersion {
+		return false
+	}
+	return true
+}
+
+func isUAToken(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c <= ' ' || c == '(' || c == ')' || c == '/' || c == ';' || c == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
+func isLowerASCIIAlpha(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < 'a' || s[i] > 'z' {
+			return false
+		}
+	}
+	return true
+}
+
+func isClaudeCodexCPU(s string) bool {
+	if s == "" || s == "arm64" || s == "x64" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+// balancedClientGroup checks that clientGroup closes the single '(' opened
+// before it on its final byte, allowing nested balanced parentheses inside
+// clientVersion (for example "persona; 1.0 (dev)").
+func balancedClientGroup(clientGroup string) bool {
+	if clientGroup == "" {
+		return false
+	}
+	depth := 1
+	for i := 0; i < len(clientGroup); i++ {
+		switch clientGroup[i] {
+		case '(':
+			depth++
+		case ')':
+			depth--
+			if depth < 0 || (depth == 0 && i != len(clientGroup)-1) {
+				return false
+			}
+		}
+	}
+	return depth == 0
 }

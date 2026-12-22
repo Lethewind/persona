@@ -30,6 +30,14 @@ data class TaskPermissionPreview(
      */
     val reason: String? = null,
     /**
+     * Why a row whose reason is unverified could not be verified, so the card can say what to do: agent_unknown (its
+     * computer, launcher and workspace resolved but nothing proves which agent the launcher runs), computer_offline
+     * (its computer is not connected), target_unresolved (its computer, folder, launcher or role steps could not be
+     * settled before the start). Omitted for any other reason; a client shows its generic sentence for a value it
+     * does not know.
+     */
+    @SerialName("unverified_cause") val unverifiedCause: String? = null,
+    /**
      * True when reason is unverified only because nothing proves what agent the resolved launcher runs (a shell
      * wrapper of Claude Code, say) while its computer, launcher, agent, host and workspace resolved: the owner may
      * then start this task at its requested mode by confirming it explicitly (permission-start confirm_unverified).

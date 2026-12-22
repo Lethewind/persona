@@ -136,6 +136,25 @@ func TestProgressAwaySetting(t *testing.T) {
 	}
 }
 
+func TestProgressAwaySettingNullUsesDefault(t *testing.T) {
+	s := progressAwaySetting(testPrompts{})
+	for _, raw := range []string{"null", " null "} {
+		msg := json.RawMessage(raw)
+		if _, err := parseProgressAway(msg); err == nil {
+			t.Errorf("parseProgressAway(%s) succeeded; want error", raw)
+		}
+		if got := progressAwayAfter(msg); got != 2*time.Hour {
+			t.Errorf("progressAwayAfter(%s) = %v; want 2h", raw, got)
+		}
+		if got := string(s.Value(msg)); got != "2" {
+			t.Errorf("Value(%s) = %q; want %q", raw, got, "2")
+		}
+		if got, want := s.Describe(msg, "en"), "en:assistant-settings_tool.progress_away_on{hours=2}"; got != want {
+			t.Errorf("Describe(%s) = %q; want %q", raw, got, want)
+		}
+	}
+}
+
 // refuseTarget is a workspace's manager check that refuses every request, as one for another manager is.
 type refuseTarget struct{}
 

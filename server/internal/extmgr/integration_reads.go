@@ -394,7 +394,7 @@ func (h *Manager) IntegrationServiceRegistrations(ctx context.Context) []assista
 	if !h.ready(ctx) {
 		return services
 	}
-	if gateway, _ := h.extensions.apiRoute("/api/v1/lark/status"); gateway != nil {
+	if gateway := h.extensions.apiPrefix("lark"); gateway != nil {
 		services = append(services, assistantwire.IntegrationServiceRegistration{
 			IntegrationServiceRead: assistantwire.IntegrationServiceRead{ID: "lark", Name: i18n.T(l, "hub-self_settings.title_lark"), Connector: "lark",
 				Capability: assistantwire.IntegrationFilterCapabilityData, InboxAndSync: true, ExternalSources: true, LegacyConnectorAlias: true},

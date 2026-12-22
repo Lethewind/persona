@@ -81,6 +81,19 @@ func (e *Engine) ApplyUser(kind, id string, u UserUpdate) (string, error) {
 	}
 	e.Store.applyMu.Lock()
 	defer e.Store.applyMu.Unlock()
+	// A timeline-only caller can explicitly forbid the implicit project
+	// creation that an ordinary update permits. Check before replay binding
+	// as well as unkeyed updates, within the same write lock.
+	if kind == KindProject && u.Create != nil && !*u.Create {
+		project, err := e.findReplayProject(id)
+		if err != nil {
+			return "", err
+		}
+		if project == nil || !project.Live() {
+			return "", ErrNotFound
+		}
+		u.projectTarget = &replayProjectTarget{Slug: project.Slug, MustExist: true}
+	}
 	if u.AckTimelineThrough != nil || u.AckTimelineHash != "" {
 		return e.ackStandaloneLocked(kind, id, u)
 	}

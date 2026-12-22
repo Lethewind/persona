@@ -95,6 +95,8 @@ const ASCTIME_DATE = /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) (Jan|Feb|Mar|Apr|May|Jun|
 
 // Strict RFC 9110 §5.6.7 HTTP-date parser returning UTC milliseconds or NaN.
 function parseHttpDate(raw) {
+  if (typeof raw !== "string") return NaN;
+  raw = raw.trim();
   let day, monthName, year, hour, min, sec;
   let m = IMF_FIXDATE.exec(raw);
   if (m) {
@@ -154,7 +156,7 @@ function headPreconditionStatus(headers, object) {
   } else {
     const ius = headers.get("if-unmodified-since");
     if (ius !== null) {
-      const since = Date.parse(ius);
+      const since = parseHttpDate(ius);
       const uploaded = uploadedMillis(object);
       if (!Number.isNaN(since) && !Number.isNaN(uploaded) && uploaded > since) return 412;
     }
@@ -165,7 +167,7 @@ function headPreconditionStatus(headers, object) {
   } else {
     const ims = headers.get("if-modified-since");
     if (ims !== null) {
-      const since = Date.parse(ims);
+      const since = parseHttpDate(ims);
       const uploaded = uploadedMillis(object);
       if (!Number.isNaN(since) && !Number.isNaN(uploaded) && uploaded <= since) return 304;
     }
@@ -181,7 +183,7 @@ function preconditionStatus(headers, object) {
   } else {
     const ius = headers.get("if-unmodified-since");
     if (ius !== null) {
-      const since = Date.parse(ius);
+      const since = parseHttpDate(ius);
       const uploaded = uploadedMillis(object);
       if (!Number.isNaN(since) && (Number.isNaN(uploaded) || uploaded > since)) return 412;
     }
@@ -222,6 +224,10 @@ async function serveDownload(request, env, name, version) {
   object.writeHttpMetadata(headers);
   if (!headers.has("content-type")) headers.set("content-type", name.endsWith(".json") ? "application/json" : "application/gzip");
   headers.set("etag", object.httpEtag);
+  const uploaded = uploadedMillis(object);
+  if (!headers.has("last-modified") && !Number.isNaN(uploaded)) {
+    headers.set("last-modified", new Date(uploaded).toUTCString());
+  }
   headers.set("accept-ranges", "bytes");
   headers.set("cache-control", "public, max-age=0, must-revalidate");
   if (request.method === "HEAD") {

@@ -76,7 +76,7 @@ func TestRemoteKnowledgeTools(t *testing.T) {
 		return privacyRequest(t, s, "mac", "mcp.call", map[string]any{"name": tool, "args": args, "session_id": session, "assistant": assistant}).(proto.ToolResult)
 	}
 	search := json.RawMessage(`{"source":"notes","query":"synthesis","path":"~/outside"}`)
-	finishStart := s.beginAssistantStart("mac")
+	finishStart := s.beginAssistantStartSpace("mac", "", "")
 	if got := call("", knowledge.FolderSearchTool, true, search); got.IsError || !strings.Contains(got.Content[0].Text, "reference.md") {
 		t.Fatalf("assistant search: %+v", got)
 	}

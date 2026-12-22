@@ -1,0 +1,29 @@
+{
+  "manifest_version": 1,
+  "id": "starter-kit",
+  "name": "入门套件",
+  "version": "0.1.1",
+  "icon": "assets/icon.png",
+  "description": "只有声明、不跑程序：一个周回顾技能、一段回答风格的说明、几条快捷提示、两份收件箱分拣规则模板和一个主题色。",
+  "publisher": "nwverse",
+  "tags": ["入门", "助手", "收件箱", "主题"],
+  "engines": {"persona": ">=202611042338"},
+  "contributes": {
+    "skills": [
+      {"id": "weekly-review", "dir": "skills/weekly-review"}
+    ],
+    "prompts": [
+      {"id": "answer-style", "kind": "instructions", "file": "assistant/answer-style.md"},
+      {"id": "today", "kind": "quick", "title": "今天做了什么", "text": "把我今天在各台电脑上做的事按项目整理成几行，每行一句话。"},
+      {"id": "todo", "kind": "quick", "title": "整理待办", "text": "看一下我最近的收件箱和对话，列出还没做完、需要我决定的事，按急的先后排。"},
+      {"id": "explain", "kind": "quick", "title": "讲给我听", "text": "用三五句话讲清楚这件事是什么、为什么重要、我接下来要做什么："}
+    ],
+    "triage_templates": [
+      {"id": "mentions-only", "title": "群聊只看提到我的", "text": "私聊和提到我的群消息算要处理；需要我决定、回复或审批的算要处理。其余群聊消息、机器人通知、广播算知道就行；营销和自动订阅算噪音。"},
+      {"id": "work-hours", "title": "工作和生活分开", "text": "工作相关、有截止时间、别人在等我回复的算要处理；家人朋友的私聊算要处理；新闻、推广、自动通知算知道就行；广告和重复的提醒算噪音。"}
+    ],
+    "themes": [
+      {"id": "forest", "name": "森林", "light": {"accent": "#2E7D32", "positive": "#1B5E20"}, "dark": {"accent": "#81C784", "positive": "#A5D6A7"}}
+    ]
+  }
+}

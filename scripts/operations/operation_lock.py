@@ -125,14 +125,14 @@ def main():
             if child.poll() is None:
                 try:
                     os.killpg(child.pid, signal.SIGTERM)
-                except ProcessLookupError:
+                except (ProcessLookupError, PermissionError):
                     pass
                 try:
                     child.wait(timeout=3)
                 except subprocess.TimeoutExpired:
                     try:
                         os.killpg(child.pid, signal.SIGKILL)
-                    except ProcessLookupError:
+                    except (ProcessLookupError, PermissionError):
                         pass
                     child.wait()
             raise SystemExit(128 + signum)
@@ -151,12 +151,22 @@ def main():
         return result
     finally:
         if remote:
-            remote.stdin.close()
+            if remote.stdin:
+                try:
+                    remote.stdin.close()
+                except OSError:
+                    pass
             try:
                 remote.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 remote.kill()
                 remote.wait()
+            finally:
+                if remote.stdout:
+                    try:
+                        remote.stdout.close()
+                    except OSError:
+                        pass
         if stream:
             stream.close()
 

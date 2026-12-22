@@ -1,0 +1,36 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["evaluations"],
+  "properties": {
+    "evaluations": {
+      "type": "array",
+      "maxItems": 4,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "frame_id",
+          "pass",
+          "hard_constraint_conflict",
+          "shared_structure",
+          "mismatch_risk",
+          "do_not_transfer_if"
+        ],
+        "properties": {
+          "frame_id": { "type": "string", "minLength": 4, "maxLength": 64 },
+          "pass": { "type": "boolean" },
+          "hard_constraint_conflict": { "type": "boolean" },
+          "shared_structure": { "type": "string", "maxLength": 160 },
+          "mismatch_risk": { "type": "string", "maxLength": 160 },
+          "do_not_transfer_if": { "type": "string", "maxLength": 120 }
+        }
+      }
+    },
+    "open_slots": {
+      "type": "array",
+      "maxItems": 4,
+      "items": { "type": "string", "maxLength": 96 }
+    }
+  }
+}

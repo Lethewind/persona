@@ -80,3 +80,63 @@ test("connected popup retains navigation and explicit comments with every option
   await element(popup.commentForm.elementId).submit({ preventDefault() {} });
   assert.deepEqual(sent, ["persona.getDestination", popup.commentForm.message]);
 });
+
+test("changing URL rules mode within the input debounce window does not cancel saving edited rules", async t => {
+  const elements = new Map();
+  const data = { "persona.hubUrl": "https://hub.example.com", "persona.deviceToken": "fixture" };
+  const element = id => {
+    if (!elements.has(id)) elements.set(id, {
+      classList: { toggle() {} },
+      dataset: {},
+      closest: () => element(id + "-line"),
+      replaceChildren() {},
+      appendChild() {},
+      addEventListener(event, handler) { this[event] = handler; },
+    });
+    return elements.get(id);
+  };
+  globalThis.document = {
+    getElementById: element, querySelector: element, querySelectorAll: () => [],
+    head: { append() {} },
+    createElement: () => ({
+      className: "", textContent: "",
+      setAttribute() {}, addEventListener() {}, append() {},
+    }),
+  };
+  globalThis.window = { addEventListener() {}, close() {} };
+  globalThis.chrome = {
+    storage: { local: { get: async () => data, set: async patch => Object.assign(data, patch) } },
+    i18n: { getUILanguage: () => "en", getMessage: key => key },
+    runtime: {},
+    commands: { getAll: cb => cb([]) },
+    tabs: {
+      create() {},
+      query: (_, callback) => {
+        const tabs = [{ id: 1, url: "https://article.example.com/" }];
+        return callback ? callback(tabs) : Promise.resolve(tabs);
+      },
+      sendMessage: () => ({ ok: true }),
+    },
+  };
+  t.mock.method(globalThis.PersonaDestinationPicker, "create", () => ({ setSelected() {}, setDisabled() {}, dispose() {} }));
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  t.after(() => { delete globalThis.chrome; delete globalThis.document; delete globalThis.window; });
+  await import("../popup.js?url-rules-timer");
+  await setImmediate();
+
+  // Type a new URL rule, then switch mode before the 350ms debounce fires.
+  element("url-rules-list").value = "docs.example.com";
+  element("url-rules-list").input();
+  element("url-rules-mode").value = "whitelist";
+  await element("url-rules-mode").change();
+  assert.equal(data["persona.urlRulesMode"], "whitelist");
+  assert.equal(element("url-rules-saved").hidden, false);
+
+  t.mock.timers.tick(350);
+  await setImmediate();
+  assert.equal(data["persona.urlRulesList"], "docs.example.com", "mode change flash must not cancel pending debounced rulesText save");
+  assert.equal(element("url-rules-saved").hidden, false);
+
+  t.mock.timers.tick(1400);
+  assert.equal(element("url-rules-saved").hidden, true);
+});

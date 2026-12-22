@@ -172,8 +172,8 @@ type roomState struct {
 	photoTries map[string]int                       // by client_msg_id: failed sends of a photo's message (meeting_photos.go)
 }
 
-// wait is a channel closed when recording's room changes (wake).
-func (r *roomState) wait(recording string) <-chan struct{} {
+// wait is a channel closed when recording's room changes (wake), and a cleanup that removes it when no longer waited on.
+func (r *roomState) wait(recording string) (<-chan struct{}, func()) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.waiters == nil {
@@ -181,7 +181,21 @@ func (r *roomState) wait(recording string) <-chan struct{} {
 	}
 	ch := make(chan struct{})
 	r.waiters[recording] = append(r.waiters[recording], ch)
-	return ch
+	return ch, func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		list := r.waiters[recording]
+		i := slices.Index(list, ch)
+		if i < 0 {
+			return
+		}
+		list = slices.Delete(list, i, i+1)
+		if len(list) == 0 {
+			delete(r.waiters, recording)
+		} else {
+			r.waiters[recording] = list
+		}
+	}
 }
 
 // wake: recording's room changed (ready, unavailable, ended).

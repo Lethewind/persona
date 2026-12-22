@@ -53,6 +53,16 @@ type SessionsExistsReply struct {
 	Exists bool `json:"exists"`
 }
 
+// SessionStopCheck is the opt-in session.info response for check_stopped.
+// Only an affirmative reply for the requested ID proves execution has stopped.
+// History is an optional read address for verification of the last turn.
+// Neither field authorizes replacing the session or detaching its links.
+type SessionStopCheck struct {
+	SessionID        wireids.SessionID `json:"session_id"`
+	ConfirmedStopped bool              `json:"confirmed_stopped,omitempty"`
+	History          *proto.Session    `json:"stopped_history,omitempty"`
+}
+
 // SessionWatchParams names the session to watch and the highest item sequence already seen (0 for all).
 type SessionWatchParams struct {
 	SessionID wireids.SessionID `json:"session_id"`

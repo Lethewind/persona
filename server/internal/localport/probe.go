@@ -66,19 +66,35 @@ var titleRe = lazyre.New(`(?is)<title[^>]*>(.*?)</title>`)
 // Probe asks GET / of a listener as a browser on this machine would (Host localhost:port, which dev servers'
 // host checks accept) and reads the page's title.
 func Probe(ctx context.Context, port int, addr string) Result {
-	ctx, cancel := context.WithTimeout(ctx, Wait)
+	waitDeadline := time.Now().Add(Wait)
+	parentDeadline, hasParentDeadline := ctx.Deadline()
+	callerShorter := hasParentDeadline && parentDeadline.Before(waitDeadline)
+	probeCtx, cancel := context.WithDeadline(ctx, waitDeadline)
 	defer cancel()
-	conn, err := Dial(ctx, port, addr)
+	conn, err := Dial(probeCtx, port, addr)
 	if err != nil {
 		return Result{}
 	}
 	defer conn.Close()
-	_ = conn.SetDeadline(time.Now().Add(Wait))
+	if ctx.Err() != nil {
+		return Result{}
+	}
+	deadline, _ := probeCtx.Deadline()
+	_ = conn.SetDeadline(deadline)
+	stop := context.AfterFunc(ctx, func() {
+		_ = conn.SetDeadline(time.Now())
+	})
+	defer stop()
 	host := "localhost:" + strconv.Itoa(port)
-	fmt.Fprintf(conn, "GET / HTTP/1.1\r\nHost: %s\r\nUser-Agent: %s\r\nAccept: text/html\r\nConnection: close\r\n\r\n", host, Agent)
+	if _, err := fmt.Fprintf(conn, "GET / HTTP/1.1\r\nHost: %s\r\nUser-Agent: %s\r\nAccept: text/html\r\nConnection: close\r\n\r\n", host, Agent); err != nil {
+		return Result{}
+	}
 	br := bufio.NewReader(conn)
 	head, err := br.Peek(5)
 	if err != nil {
+		if ctx.Err() != nil || callerShorter {
+			return Result{}
+		}
 		var ne net.Error
 		if errors.As(err, &ne) && ne.Timeout() && len(head) == 0 {
 			return Result{http: true, pending: true} // accepted, still working on it
@@ -90,13 +106,19 @@ func Probe(ctx context.Context, port int, addr string) Result {
 	}
 	res, err := http.ReadResponse(br, nil)
 	if err != nil {
+		if ctx.Err() != nil {
+			return Result{}
+		}
 		return Result{http: true}
 	}
 	defer res.Body.Close()
 	if !strings.Contains(res.Header.Get("Content-Type"), "html") {
 		return Result{http: true}
 	}
-	body, _ := io.ReadAll(io.LimitReader(res.Body, 64<<10))
+	body, err := io.ReadAll(io.LimitReader(res.Body, 64<<10))
+	if err != nil && ctx.Err() != nil {
+		return Result{}
+	}
 	return Result{http: true, title: PageTitle(string(body))}
 }
 

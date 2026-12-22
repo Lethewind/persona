@@ -81,17 +81,11 @@ func (s *Store) recordSnapshot(id string) (map[string][]byte, *Meeting, HubTrans
 	}
 	s.recFilesMu.RLock()
 	defer s.recFilesMu.RUnlock()
-	undo, err := s.readRecordingUndo(id)
+	files, err := s.recordingTripleLocked(id)
 	if err != nil {
 		return nil, nil, HubTranscript{}, err
 	}
-	files := map[string][]byte(nil)
-	if undo != nil {
-		files = undo.Files
-	} else if files, err = s.recordingDiskSnapshot(id); err != nil {
-		return nil, nil, HubTranscript{}, err
-	}
-	m, err := s.readMeeting(id)
+	m, err := s.readMeetingViewLocked(id)
 	if err != nil {
 		m = nil
 	}

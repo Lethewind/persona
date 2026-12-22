@@ -1,98 +1,234 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, enc, errorText, isAbort } from "../../lib/api";
 import { fileOpenRoutePath, onDownloadLinkClick } from "../../lib/url-sign";
-import { bytes, clock, safeWebURL } from "../../lib/format";
-import { isDone, itemKey, withToken, type InboxItem } from "../../lib/inbox";
+import { bytes, clock, safeWebURL, tightCJK } from "../../lib/format";
+import { itemKey, withToken, type InboxItem } from "../../lib/inbox";
 import { defaultManager, itemHeaders, useItemManager, withManager } from "../../lib/manager-choice";
 import { openLink } from "../../lib/links";
 import { useMailAccounts } from "../../lib/mail";
 import { addressText } from "../../lib/mail-stored";
-import { markMailSeen, replyAllDraft, replyDraft, type ComposeDraft, type MailMessage } from "./mail";
+import { isExactMailDeepLink, mailOpenURL, mailProviderName, replyAllDraft, replyDraft, setMailSeen, type ComposeDraft, type MailMessage } from "./mail";
 import { hubTranslation, isForeignCached, languageName, strippedHTML, translateMail, translatesMail, useTranslatePrefs, type MailTranslation } from "../../lib/translate";
 import { t } from "../../i18n";
-import { Button, cx, Loading, Spinner } from "../../ui/atoms";
+import { Button, cx, Loading, Spinner, toast } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { ComposeDialog } from "./ComposeDialog";
 import { Glyph } from "../../views/inbox/InboxParts";
 import { keepHandoffMail } from "../../views/inbox/handoff-content";
+import { StoredMailBody } from "../../views/inbox/StoredMailBody";
 
 export function FullMailBody({ item, onLatest }: { item: InboxItem; onLatest?: () => void }) {
   const m = item.mail!;
-  const uid = m.uids[m.uids.length - 1];
+  const uids = m.uids;
+  const defaultUid = uids.length ? uids[uids.length - 1] : undefined;
+  const [selectedUid, setSelectedUid] = useState<number | null>(null);
+  const [threadKey, setThreadKey] = useState(item.id);
+  if (threadKey !== item.id) {
+    setThreadKey(item.id);
+    setSelectedUid(null);
+  }
+  const uid = selectedUid !== null && uids.includes(selectedUid) ? selectedUid : defaultUid;
+  const uidIndex = uid !== undefined ? uids.indexOf(uid) : -1;
   const mailbox = m.mailbox || "INBOX";
-  const [msg, setMsg] = useState<MailMessage | null>(null);
-  const [error, setError] = useState("");
-  // "Reply" open: its template as it opened, so the dialog stays over a new mail of the thread read under it (#4563)
-  const [replying, setReplying] = useState<{ item: string; mode: "reply" | "reply-all"; initial: ComposeDraft } | null>(null);
+  const manager = useItemManager();
+  const msgKey = uid !== undefined ? `${m.account_id}\u0000${mailbox}\u0000${uid}\u0000${manager ?? ""}` : "";
+  const [loaded, setLoaded] = useState<{ key: string; msg: MailMessage } | null>(null);
+  const [fetchError, setFetchError] = useState<{ key: string; text: string } | null>(null);
+  const [reloadTick, setReloadTick] = useState(0);
+  const [markingSeenKey, setMarkingSeenKey] = useState<string | null>(null);
+  const [markedSeenKeys, setMarkedSeenKeys] = useState<Record<string, boolean>>({});
+  const [preferPlainByKey, setPreferPlainByKey] = useState<Record<string, boolean>>({});
+  // "Reply" open: its template & draft key captured on open so incoming thread updates never discard or reassign it (#4563).
+  const [replying, setReplying] = useState<{ item: string; draftKey: string; initial: ComposeDraft } | null>(null);
   const accounts = useMailAccounts();
   const prefs = useTranslatePrefs();
-  const [translation, setTranslation] = useState<MailTranslation | null>(null);
-  const [translating, setTranslating] = useState(false);
-  const [translateError, setTranslateError] = useState("");
-  const [showOriginal, setShowOriginal] = useState(false);
-  const path = `/mail/messages/${enc(m.account_id)}/${uid}`;
-  const unread = !isDone(item) && item.read !== true;
-  const manager = useItemManager();
+  const [translation, setTranslation] = useState<{ key: string; value: MailTranslation } | null>(null);
+  const [translatingKey, setTranslatingKey] = useState<string | null>(null);
+  const [translateError, setTranslateError] = useState<{ key: string; text: string } | null>(null);
+  const [showOriginalByKey, setShowOriginalByKey] = useState<Record<string, boolean>>({});
+  const path = uid !== undefined ? `/mail/messages/${enc(m.account_id)}/${uid}` : "";
+  const msg = loaded?.key === msgKey ? loaded.msg : null;
+  const error = fetchError?.key === msgKey ? fetchError.text : "";
 
   useEffect(() => {
+    if (uid === undefined || !path) return;
     let live = true;
     let releaseBody: (() => void) | undefined;
     const abort = new AbortController();
-    setMsg(null);
-    setError("");
+    const requestKey = msgKey;
+    const isLatest = uid === defaultUid;
+    setFetchError((prev) => (prev?.key === requestKey ? null : prev));
     api<{ message: MailMessage }>(`${path}?mailbox=${enc(mailbox)}`, { headers: itemHeaders(manager), signal: abort.signal })
       .then((r) => {
         if (!live) return;
-        setMsg(r.message);
-        if (r.message) releaseBody = keepHandoffMail(item, r.message);
-        if (unread && r.message?.seen !== true) void markMailSeen(m.account_id, uid, mailbox, manager);
+        setLoaded({ key: requestKey, msg: r.message });
+        if (typeof r.message?.seen === "boolean") {
+          setMarkedSeenKeys((prev) => ({ ...prev, [requestKey]: r.message.seen === true }));
+        }
+        // Only register the newest thread UID for AI handoff (handoff-content indexes by item.mail.uids.at(-1)).
+        if (r.message && isLatest) releaseBody = keepHandoffMail(item, r.message);
       })
-      .catch((e) => { if (live && !isAbort(e)) setError(errorText(e)); });
+      .catch((e) => { if (live && !isAbort(e)) setFetchError({ key: requestKey, text: errorText(e) }); });
     return () => {
       live = false;
       releaseBody?.();
       abort.abort();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [path, mailbox, manager]);
+  }, [msgKey, path, mailbox, manager, reloadTick]);
 
   // Settings › Translation: a mail in another language than the target is asked of the hub once it is here.
   const wants = translatesMail(prefs);
+  const translationKey = msg && uid !== undefined ? `${msgKey}\u0000${prefs.target}` : "";
   useEffect(() => {
-    setTranslation(null);
-    setTranslateError("");
-    setShowOriginal(false);
-    if (!msg || !wants) return;
+    if (!msg || !wants || uid === undefined) return;
+    const requestKey = translationKey;
     const body = msg.text?.trim() ? msg.text : strippedHTML(msg.html ?? "");
     if (!isForeignCached(`${msg.subject ?? ""}\n${body}`, prefs.target)) return;
     let live = true;
-    setTranslating(true);
+    setTranslatingKey(requestKey);
+    setTranslateError((prev) => (prev?.key === requestKey ? null : prev));
     translateMail(m.account_id, uid, mailbox, prefs.target, manager)
-      .then((tr) => live && setTranslation(tr))
-      .catch((e) => live && setTranslateError(errorText(e)))
-      .finally(() => live && setTranslating(false));
+      .then((tr) => { if (live) setTranslation({ key: requestKey, value: tr }); })
+      .catch((e) => { if (live) setTranslateError({ key: requestKey, text: errorText(e) }); })
+      .finally(() => { if (live) setTranslatingKey((cur) => (cur === requestKey ? null : cur)); });
     return () => {
       live = false;
-      setTranslating(false);
+      setTranslatingKey((cur) => (cur === requestKey ? null : cur));
     };
-  }, [msg, wants, prefs.target, m.account_id, uid, mailbox, manager]);
+  }, [msg, wants, prefs.target, m.account_id, uid, mailbox, manager, translationKey]);
 
-  // kept by the item (the thread): a new mail of it moves `uid` on and reads the body again under the dialog
-  // another item opened in this body: that reply's dialog goes (and keeps what was typed for its own item)
   const replyItem = itemKey({ id: item.id, manager: item.manager || defaultManager() });
-  const replyKey = replying && `${replying.mode}:${replying.item}`;
-  const dialog = replying?.item === replyItem && <ComposeDialog key={replyKey} draftKey={replyKey!} initial={replying.initial} accounts={accounts} onClose={() => setReplying((current) => current === replying ? null : current)} />;
-  if (!msg) return <div className="p-5">{error ? <p className="text-[12.5px] text-red">{error}</p> : <Loading label={t("inbox-inboxbodies.reading_mail")} />}{dialog}</div>;
-  const shown = showOriginal ? null : translation;
+  const dialog = replying?.item === replyItem && (
+    <ComposeDialog
+      key={replying.draftKey}
+      draftKey={replying.draftKey}
+      initial={replying.initial}
+      accounts={accounts}
+      onClose={() => setReplying((current) => (current === replying ? null : current))}
+    />
+  );
+
+  // Empty UID arrays happen after a mailbox generation reset while historical items remain; fall back to stored text.
+  if (uid === undefined) {
+    return <StoredMailBody item={item} onLatest={onLatest} />;
+  }
+
+  const threadBar = uids.length > 1 && (
+    <div className="mb-3 flex items-center justify-between gap-2 rounded-control bg-inset px-2.5 py-1.5 text-xs text-ink-2 shadow-hairline" data-testid="mail-thread-switcher">
+      <span className="truncate font-medium">{t("inbox-inboxbodies.thread_position", { current: uidIndex + 1, total: uids.length })}</span>
+      <div className="flex shrink-0 items-center gap-1">
+        <Button
+          tone="quiet"
+          size="sm"
+          icon="chevronLeft"
+          disabled={uidIndex <= 0}
+          testId="mail-thread-prev"
+          onClick={() => uidIndex > 0 && setSelectedUid(uids[uidIndex - 1])}
+        >
+          {t("inbox-inboxbodies.thread_prev")}
+        </Button>
+        <Button
+          tone="quiet"
+          size="sm"
+          icon="chevronRight"
+          disabled={uidIndex < 0 || uidIndex >= uids.length - 1}
+          testId="mail-thread-next"
+          onClick={() => {
+            if (uidIndex < 0 || uidIndex >= uids.length - 1) return;
+            const nextIndex = uidIndex + 1;
+            setSelectedUid(nextIndex === uids.length - 1 ? null : uids[nextIndex]);
+          }}
+        >
+          {t("inbox-inboxbodies.thread_next")}
+        </Button>
+      </div>
+    </div>
+  );
+
+  if (!msg) {
+    return (
+      <div className="mx-auto max-w-[760px] px-4 py-4 sm:px-6" data-mail-body="live">
+        {onLatest && (
+          <div className="mb-3 flex justify-center">
+            <Button tone="quiet" icon="chevronDown" onClick={onLatest}>{t("inbox-inboxbodies.latest")}</Button>
+          </div>
+        )}
+        {threadBar}
+        {error ? (
+          <div className="flex flex-wrap items-center gap-2 py-2">
+            <p className="text-[12.5px] text-red">{error}</p>
+            <Button tone="quiet" size="sm" icon="retry" testId="mail-retry-fetch" onClick={() => setReloadTick((n) => n + 1)}>
+              {t("inbox-inboxdetail.retry")}
+            </Button>
+          </div>
+        ) : <Loading label={t("inbox-inboxbodies.reading_mail")} />}
+        {dialog}
+      </div>
+    );
+  }
+
+  const activeTranslation = wants && translation?.key === translationKey ? translation.value : null;
+  const activeTranslateError = wants && translateError?.key === translationKey ? translateError.text : "";
+  const translating = wants && translatingKey === translationKey;
+  const showOriginal = Boolean(showOriginalByKey[translationKey]);
+  const shown = showOriginal ? null : activeTranslation;
   const lang = languageName(prefs.target);
-  const allDraft = replyAllDraft(m.account_id, msg, accounts.find((a) => a.id === m.account_id)?.email);
+  const account = accounts.find((a) => a.id === m.account_id);
+  const allDraft = replyAllDraft(m.account_id, msg, account?.email);
+  const openUrl = mailOpenURL(msg, account);
+  const openProvider = openUrl ? mailProviderName(openUrl) : "";
+  const exactOpen = openUrl ? isExactMailDeepLink(openUrl) : false;
+  const hasHTML = Boolean(msg.html?.trim());
+  const hasText = Boolean(msg.text?.trim());
+  const preferPlainText = Boolean(preferPlainByKey[msgKey]);
+  const canToggleFormat = !shown && hasHTML && hasText;
+  const markedSeen = msg.seen === true || Boolean(markedSeenKeys[msgKey]);
+  const showMarkRead = msg.seen === false && !markedSeen;
+  const markingSeen = markingSeenKey === msgKey;
+
+  const markRead = async () => {
+    const targetKey = msgKey;
+    const targetUid = uid;
+    if (markingSeenKey === targetKey) return;
+    setMarkingSeenKey(targetKey);
+    try {
+      await setMailSeen(m.account_id, targetUid, mailbox, true, manager);
+      setMarkedSeenKeys((prev) => ({ ...prev, [targetKey]: true }));
+      toast(t("inbox-inboxbodies.marked_read"), "ok");
+    } catch (e) {
+      toast(t("inbox-inboxbodies.mark_read_failed", { error: errorText(e) }), "error");
+    } finally {
+      setMarkingSeenKey((cur) => (cur === targetKey ? null : cur));
+    }
+  };
+
+  const openReply = (mode: "reply" | "reply-all", initial: ComposeDraft) => {
+    const draftKey = selectedUid !== null
+      ? `${mode}:${replyItem}:${m.account_id}:${mailbox}:${uid}`
+      : `${mode}:${replyItem}`;
+    setReplying({ item: replyItem, draftKey, initial });
+  };
+
+  const copySubject = async () => {
+    const subject = msg.subject?.trim();
+    if (!subject) return;
+    try {
+      await navigator.clipboard.writeText(subject);
+      toast(t("inbox-inboxbodies.subject_copied"), "ok");
+    } catch {
+      toast(t("inbox-inboxbodies.subject_copy_failed"), "error");
+    }
+  };
+
   return (
-    <div className="mx-auto max-w-[760px] px-4 py-4 sm:px-6">
+    <div className="mx-auto max-w-[760px] px-4 py-4 sm:px-6" data-mail-body="live">
       {onLatest && (
         <div className="mb-3 flex justify-center">
           <Button tone="quiet" icon="chevronDown" onClick={onLatest}>{t("inbox-inboxbodies.latest")}</Button>
         </div>
       )}
+      {threadBar}
       <div className="flex flex-col items-start gap-3 sm:flex-row">
         <dl className="grid min-w-0 flex-1 grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-[12.5px]">
           <dt className="text-ink-3">{t("inbox-inboxbodies.from")}</dt>
@@ -101,35 +237,80 @@ export function FullMailBody({ item, onLatest }: { item: InboxItem; onLatest?: (
           {!!msg.cc?.length && (<><dt className="text-ink-3">{t("inbox-inboxbodies.cc")}</dt><dd className="min-w-0 truncate text-ink-2">{msg.cc.map(addressText).join(t("inbox-inboxbodies.address_sep"))}</dd></>)}
           {msg.date && (<><dt className="text-ink-3">{t("inbox-inboxbodies.date")}</dt><dd className="text-ink-2">{clock(msg.date)}</dd></>)}
         </dl>
-        <div className="flex shrink-0 gap-2">
-          <Button tone="secondary" onClick={() => setReplying({ item: replyItem, mode: "reply", initial: replyDraft(m.account_id, msg) })} title={t("inbox-inboxbodies.reply_title")}>
+        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+          {openUrl && (
+            <Button
+              tone="secondary"
+              icon="external"
+              testId="mail-open-platform"
+              onClick={() => window.open(openUrl, "_blank", "noopener,noreferrer")}
+              title={tightCJK(t("inbox-inboxbodies.open_in_mailbox_title", { provider: openProvider }))}
+            >
+              {tightCJK(t("inbox-inboxbodies.open_in_mailbox", { provider: openProvider }))}
+            </Button>
+          )}
+          {openUrl && !exactOpen && msg.subject?.trim() && (
+            <Button
+              tone="quiet"
+              size="sm"
+              icon="copy"
+              testId="mail-copy-subject"
+              onClick={() => void copySubject()}
+              title={t("inbox-inboxbodies.copy_subject_title")}
+            >
+              {t("inbox-inboxbodies.copy_subject")}
+            </Button>
+          )}
+          {showMarkRead && (
+            <Button
+              tone="quiet"
+              size="sm"
+              icon="check"
+              busy={markingSeen}
+              testId="mail-mark-read"
+              onClick={() => void markRead()}
+            >
+              {t("inbox-inboxbodies.mark_read")}
+            </Button>
+          )}
+          {canToggleFormat && (
+            <Button
+              tone="quiet"
+              size="sm"
+              testId="mail-format-toggle"
+              onClick={() => setPreferPlainByKey((prev) => ({ ...prev, [msgKey]: !prev[msgKey] }))}
+            >
+              {preferPlainText ? t("inbox-inboxbodies.view_formatted") : t("inbox-inboxbodies.view_plain_text")}
+            </Button>
+          )}
+          <Button tone="secondary" onClick={() => openReply("reply", replyDraft(m.account_id, msg))} title={t("inbox-inboxbodies.reply_title")}>
             <Glyph name="reply" size={14} stroke={2.1} />
             {t("inbox-inboxbodies.reply")}
           </Button>
-          <Button tone="secondary" disabled={!allDraft} onClick={() => allDraft && setReplying({ item: replyItem, mode: "reply-all", initial: allDraft })} title={t(allDraft ? "inbox-inboxbodies.reply_all_title" : "inbox-inboxbodies.reply_all_unavailable")}>
+          <Button tone="secondary" disabled={!allDraft} onClick={() => allDraft && openReply("reply-all", allDraft)} title={t(allDraft ? "inbox-inboxbodies.reply_all_title" : "inbox-inboxbodies.reply_all_unavailable")}>
             {t("inbox-inboxbodies.reply_all")}
           </Button>
         </div>
       </div>
-      {(translating || translation || translateError) && (
+      {(translating || activeTranslation || activeTranslateError) && (
         <div className="mt-3 flex min-h-8 items-center gap-2 rounded-control bg-inset px-3 py-1.5 text-[12px] text-ink-3 shadow-hairline">
           {translating ? (
             <>
               <Spinner />
               <span className="truncate">{t("inbox-inboxbodies.translating", { language: lang })}</span>
             </>
-          ) : translation ? (
+          ) : activeTranslation ? (
             <>
               <Icon name="translate" size={13} className="shrink-0" />
               <span className="min-w-0 flex-1 truncate">{showOriginal ? t("inbox-inboxbodies.original") : t("inbox-inboxbodies.translated_to", { language: lang })}</span>
-              <button type="button" onClick={() => setShowOriginal((v) => !v)} className="shrink-0 rounded-[6px] px-1.5 py-0.5 font-medium whitespace-nowrap text-accent-ink hover:bg-hover">
+              <button type="button" onClick={() => setShowOriginalByKey((prev) => ({ ...prev, [translationKey]: !prev[translationKey] }))} className="shrink-0 rounded-[6px] px-1.5 py-0.5 font-medium whitespace-nowrap text-accent-ink hover:bg-hover">
                 {showOriginal ? t("inbox-inboxbodies.show_translation") : t("inbox-inboxbodies.show_original")}
               </button>
             </>
           ) : (
             <>
               <Icon name="info" size={13} className="shrink-0" />
-              <span className="min-w-0 flex-1 truncate" title={translateError}>{t("inbox-inboxbodies.translate_failed", { error: translateError })}</span>
+              <span className="min-w-0 flex-1 truncate" title={activeTranslateError}>{t("inbox-inboxbodies.translate_failed", { error: activeTranslateError })}</span>
             </>
           )}
         </div>
@@ -141,7 +322,7 @@ export function FullMailBody({ item, onLatest }: { item: InboxItem; onLatest?: (
             <div className="text-[13.5px] leading-relaxed break-words whitespace-pre-wrap text-ink">{shown.text}</div>
             {shown.clipped && <p className="mt-3 text-[12px] text-ink-3">{t("inbox-inboxbodies.clipped")}</p>}
           </div>
-        ) : msg.html ? <MailFrame html={msg.html} /> : <div className="text-[13.5px] leading-relaxed break-words whitespace-pre-wrap text-ink">{msg.text || t("inbox-inboxbodies.no_body")}</div>}
+        ) : hasHTML && !preferPlainText ? <MailFrame html={msg.html!} /> : <div className="text-[13.5px] leading-relaxed break-words whitespace-pre-wrap text-ink" data-mail-plain-text>{msg.text || t("inbox-inboxbodies.no_body")}</div>}
       </div>
       {!!msg.attachments?.length && (
         <div className="mt-5">

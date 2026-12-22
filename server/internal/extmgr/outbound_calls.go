@@ -122,10 +122,8 @@ func (h *Manager) outboundPrepare(ctx context.Context, p assistantwire.InboxOutb
 			return assistantwire.InboxOutboundPrepareResult{}, errors.New("outbound prepare received invalid source_account")
 		}
 	}
-	if h.connectors == nil {
-		return assistantwire.InboxOutboundPrepareResult{}, nil
-	}
-
+	groupBot := p.IncludeGroupBot && (filterConn == "" || filterConn == "larkcli") &&
+		outboundvoice.GroupBotRequest(p.Channel, p.Target, p.SourceAccount, p.ReplyTo, p.ReplyInThread)
 	var candidates []outboundCandidate
 	for _, c := range h.connectors.All() {
 		if c == nil || !h.connectors.Enabled(c.ID()) {
@@ -134,11 +132,14 @@ func (h *Manager) outboundPrepare(ctx context.Context, p assistantwire.InboxOutb
 		if filterConn != "" && c.ID() != filterConn {
 			continue
 		}
+		if c.ID() == "larkcli" {
+			groupBot = false // an enabled CLI owns its choices, including refusals and legacy replies
+		}
 		if s, ok := connector.OutboundSenderOf(c); ok {
 			candidates = append(candidates, outboundCandidate{conn: c, sender: s})
 		}
 	}
-	if len(candidates) == 0 {
+	if len(candidates) == 0 && !groupBot {
 		return assistantwire.InboxOutboundPrepareResult{}, nil
 	}
 
@@ -160,6 +161,16 @@ func (h *Manager) outboundPrepare(ctx context.Context, p assistantwire.InboxOutb
 
 	results := make([]preparedOutboundConnector, len(candidates))
 	var wg sync.WaitGroup
+	var all []assistantwire.InboxOutboundOption
+	if groupBot {
+		// An empty result still reports a prepared sender path. Falling
+		// through to an unverified legacy connector reply is unsafe.
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			all = h.prepareGroupBot(prepCtx, p)
+		}()
+	}
 	for i, cand := range candidates {
 		wg.Add(1)
 		go func(idx int, cand outboundCandidate) {
@@ -212,7 +223,6 @@ func (h *Manager) outboundPrepare(ctx context.Context, p assistantwire.InboxOutb
 	}
 	h.capturePrepareTargetAliases(ctx, target, sourceAccount, canonicalTarget, conflict, results, phase2Idx)
 
-	var all []assistantwire.InboxOutboundOption
 	previewsByConn := map[string]string{}
 	for _, r := range results {
 		all = append(all, r.options...)
@@ -387,6 +397,9 @@ func (h *Manager) outboundSend(ctx context.Context, p assistantwire.InboxOutboun
 				Reason:  "outbound send received invalid resolved_target",
 			}, nil
 		}
+	}
+	if connID == "larkcli" && strings.HasPrefix(optKey, outboundvoice.GroupBotPrefix) {
+		return h.sendGroupBot(ctx, p), nil
 	}
 	if h.connectors == nil || !h.connectors.Enabled(connID) {
 		return assistantwire.InboxOutboundSendResult{

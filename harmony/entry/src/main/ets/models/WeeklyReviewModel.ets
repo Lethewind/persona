@@ -56,13 +56,73 @@ export class WeeklyReviewModel {
   @Trace boundCallId: string = '';
 
   private ownerModel: ClientModel | undefined = undefined;
+  private boundScope: string = '';
+  private boundGeneration: number = -1;
+  private boundDemo: boolean = false;
+  private scopeEpoch: number = 0;
+  private readSeq: number = 0;
+  private settingsSeq: number = 0;
   private abilityContext: common.UIAbilityContext | undefined = undefined;
   private dictation: NativeDictation | undefined = undefined;
   private nextCaptionId: number = 1;
   private autoAdvanceTimer: number = -1;
 
+  private ensureOwner(model: ClientModel): number {
+    const scope = model.scope();
+    const generation = model.connectionGeneration();
+    const demo = model.demo;
+    if (
+      this.ownerModel !== model ||
+      this.boundScope !== scope ||
+      this.boundGeneration !== generation ||
+      this.boundDemo !== demo
+    ) {
+      this.scopeEpoch++;
+      this.readSeq++;
+      this.settingsSeq++;
+      this.clearAutoAdvance();
+      this.stopDictation();
+      if (this.voicePlaying || this.walkthroughActive) {
+        nativeReadAloud.stop().catch(() => {});
+      }
+      this.voicePlaying = false;
+      this.walkthroughActive = false;
+      this.detourPending = false;
+      this.detourQuestion = '';
+      this.detourAnswer = '';
+      this.captions = [];
+      this.boundCallId = '';
+      this.slideIndex = 0;
+      this.ownerModel = model;
+      this.boundScope = scope;
+      this.boundGeneration = generation;
+      this.boundDemo = demo;
+      this.reviews = [];
+      this.selected = undefined;
+      this.settings = undefined;
+      this.loading = false;
+      this.preparing = false;
+      this.savingSettings = false;
+      this.pickingMeeting = false;
+      this.unsupported = false;
+      this.error = '';
+      this.meetingError = '';
+    }
+    return this.scopeEpoch;
+  }
+
+  private matchesOwner(model: ClientModel, epoch: number, generation: number, scope: string): boolean {
+    return (
+      epoch === this.scopeEpoch &&
+      this.ownerModel === model &&
+      this.boundScope === scope &&
+      this.boundGeneration === generation &&
+      model.owns(generation, scope)
+    );
+  }
+
   bind(model: ClientModel, context?: common.UIAbilityContext): void {
-    this.ownerModel = model;
+    this.ensureOwner(model);
     if (context) this.abilityContext = context;
   }
 
@@ -93,24 +153,31 @@ export class WeeklyReviewModel {
   }
 
   async loadAll(model: ClientModel, preferredReviewId: string = ''): Promise<void> {
-    this.ownerModel = model;
+    const epoch = this.ensureOwner(model);
     if (!model.connected && !model.demo) return;
+    const generation = model.connectionGeneration();
+    const scope = model.scope();
+    const seq = ++this.readSeq;
+    const admit = (): boolean => this.matchesOwner(model, epoch, generation, scope);
     this.loading = true;
     this.error = '';
     this.meetingError = '';
     this.unsupported = false;
     try {
-      const listRaw = await model.repo().call(REVIEWS_PATH, 'GET');
+      const listRaw = await model.repo().call(REVIEWS_PATH, 'GET', {}, '', admit);
+      if (!admit() || seq !== this.readSeq) return;
       this.reviews = parseWeeklyReviewList(listRaw);
       const targetId = preferredReviewId || (this.reviews.length > 0 ? this.reviews[0].id : '');
       if (targetId) {
-        const revRaw = await model.repo().call(REVIEWS_PATH + '/' + encodeURIComponent(targetId), 'GET');
+        const revRaw = await model.repo().call(REVIEWS_PATH + '/' + encodeURIComponent(targetId), 'GET', {}, '', admit);
+        if (!admit() || seq !== this.readSeq) return;
         this.selected = parseWeeklyReview(revRaw);
       } else {
         this.selected = undefined;
       }
       await this.loadSettings(model);
     } catch (err) {
+      if (!admit() || seq !== this.readSeq) return;
       if (err instanceof HttpFailure && err.status === 404) {
         this.unsupported = true;
         this.error = '';
@@ -118,48 +185,68 @@ export class WeeklyReviewModel {
         this.error = err instanceof Error ? err.message : 'failed';
       }
     } finally {
-      this.loading = false;
+      if (epoch === this.scopeEpoch && seq === this.readSeq) {
+        this.loading = false;
+      }
     }
   }
 
   async loadReview(model: ClientModel, id: string): Promise<WeeklyReviewEntry | undefined> {
-    this.ownerModel = model;
+    const epoch = this.ensureOwner(model);
+    const generation = model.connectionGeneration();
+    const scope = model.scope();
+    const seq = ++this.readSeq;
+    const admit = (): boolean => this.matchesOwner(model, epoch, generation, scope);
     this.loading = true;
     this.error = '';
     this.meetingError = '';
     try {
-      const raw = await model.repo().call(REVIEWS_PATH + '/' + encodeURIComponent(id), 'GET');
+      const raw = await model.repo().call(REVIEWS_PATH + '/' + encodeURIComponent(id), 'GET', {}, '', admit);
+      if (!admit() || seq !== this.readSeq) return undefined;
       const parsed = parseWeeklyReview(raw);
       this.selected = parsed;
       this.slideIndex = 0;
       return parsed;
     } catch (err) {
+      if (!admit() || seq !== this.readSeq) return undefined;
       this.error = err instanceof Error ? err.message : 'failed';
       return undefined;
     } finally {
-      this.loading = false;
+      if (epoch === this.scopeEpoch && seq === this.readSeq) {
+        this.loading = false;
+      }
     }
   }
 
   async prepareNow(model: ClientModel): Promise<WeeklyReviewEntry | undefined> {
-    this.ownerModel = model;
+    const epoch = this.ensureOwner(model);
     if (this.preparing) return undefined;
+    const generation = model.connectionGeneration();
+    const scope = model.scope();
+    const admit = (): boolean => this.matchesOwner(model, epoch, generation, scope);
     this.preparing = true;
     this.error = '';
     try {
-      const raw = await model.repo().call(REVIEWS_PATH, 'POST', {});
+      const raw = await model.repo().call(REVIEWS_PATH, 'POST', {}, '', admit);
+      if (!admit()) return undefined;
       const created = parseWeeklyReview(raw);
       if (created) {
+        this.readSeq++;
         this.selected = created;
-        const listRaw = await model.repo().call(REVIEWS_PATH, 'GET');
+        const listRaw = await model.repo().call(REVIEWS_PATH, 'GET', {}, '', admit);
+        if (!admit()) return created;
         this.reviews = parseWeeklyReviewList(listRaw);
       }
       return created;
     } catch (err) {
-      this.error = err instanceof Error ? err.message : 'failed';
+      if (admit()) {
+        this.error = err instanceof Error ? err.message : 'failed';
+      }
       return undefined;
     } finally {
-      this.preparing = false;
+      if (epoch === this.scopeEpoch) {
+        this.preparing = false;
+      }
     }
   }
 
@@ -169,8 +256,11 @@ export class WeeklyReviewModel {
     choice: ReviewMeetingPickChoice,
     at?: string
   ): Promise<boolean> {
-    this.ownerModel = model;
+    const epoch = this.ensureOwner(model);
     if (this.pickingMeeting) return false;
+    const generation = model.connectionGeneration();
+    const scope = model.scope();
+    const admit = (): boolean => this.matchesOwner(model, epoch, generation, scope);
     this.pickingMeeting = true;
     this.meetingError = '';
     try {
@@ -178,10 +268,14 @@ export class WeeklyReviewModel {
       const raw = await model.repo().call(
         REVIEWS_PATH + '/' + encodeURIComponent(reviewId) + '/meeting',
         'POST',
-        payload
+        payload,
+        '',
+        admit
       );
+      if (!admit()) return false;
       const updated = parseWeeklyReview(raw);
       if (updated) {
+        this.readSeq++;
         this.selected = updated;
       }
       // On live hubs, wait for the incoming urgent_call ring to be answered so there is no double audio.
@@ -190,6 +284,7 @@ export class WeeklyReviewModel {
       }
       return true;
     } catch (err) {
+      if (!admit()) return false;
       if (err instanceof HttpFailure) {
         const msg = err.userMessage || err.code || err.message || '';
         this.meetingError = classifyWeeklyReviewMeetingError(err.status, msg);
@@ -201,14 +296,21 @@ export class WeeklyReviewModel {
       }
       return false;
     } finally {
-      this.pickingMeeting = false;
+      if (epoch === this.scopeEpoch) {
+        this.pickingMeeting = false;
+      }
     }
   }
 
   async loadSettings(model: ClientModel): Promise<ReviewSettingsState | undefined> {
-    this.ownerModel = model;
+    const epoch = this.ensureOwner(model);
+    const generation = model.connectionGeneration();
+    const scope = model.scope();
+    const seq = ++this.settingsSeq;
+    const admit = (): boolean => this.matchesOwner(model, epoch, generation, scope);
     try {
-      const raw = await model.repo().call(SETTINGS_PATH, 'GET');
+      const raw = await model.repo().call(SETTINGS_PATH, 'GET', {}, '', admit);
+      if (!admit() || seq !== this.settingsSeq) return undefined;
       const parsed = parseWeeklyReviewSettings(raw);
       this.settings = parsed;
       return parsed;
@@ -218,25 +320,34 @@ export class WeeklyReviewModel {
   }
 
   async saveSettings(model: ClientModel, next: ReviewSettingsState): Promise<boolean> {
-    this.ownerModel = model;
+    const epoch = this.ensureOwner(model);
     if (this.savingSettings) return false;
+    const generation = model.connectionGeneration();
+    const scope = model.scope();
+    const admit = (): boolean => this.matchesOwner(model, epoch, generation, scope);
     this.savingSettings = true;
     this.error = '';
     try {
       const body = serializeWeeklyReviewSettings(next);
-      const raw = await model.repo().call(SETTINGS_PATH, 'PUT', body);
+      const raw = await model.repo().call(SETTINGS_PATH, 'PUT', body, '', admit);
+      if (!admit()) return false;
+      this.settingsSeq++;
       this.settings = parseWeeklyReviewSettings(raw);
       return true;
     } catch (err) {
-      this.error = err instanceof Error ? err.message : 'failed';
+      if (admit()) {
+        this.error = err instanceof Error ? err.message : 'failed';
+      }
       return false;
     } finally {
-      this.savingSettings = false;
+      if (epoch === this.scopeEpoch) {
+        this.savingSettings = false;
+      }
     }
   }
 
   startWalkthrough(model: ClientModel, review: WeeklyReviewEntry, callId: string = ''): void {
-    this.ownerModel = model;
+    this.ensureOwner(model);
     this.selected = review;
     this.boundCallId = callId;
     this.walkthroughActive = true;

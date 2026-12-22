@@ -103,6 +103,7 @@
   "reason_source_pace": "ソースが {seconds} 秒待つよう求めました",
   "reason_transient": "ソースの応答：{code}",
   "reason_slow": "遅い：{method} が {ms} ミリ秒（{limit} ミリ秒超）。間隔 ×{mult}",
+  "reason_slow_deferred_chat": "単一チャットの一時保留応答が遅い：{method} が {ms} ミリ秒（{limit} ミリ秒超）。チャット単位でバックオフ",
   "reason_very_slow": "とても遅い：{method} が {ms} ミリ秒（{limit} ミリ秒超）。{minutes} 分休止",
   "reason_very_slow_list": "とても遅い：{method} が {ms} ミリ秒（{limit} ミリ秒超）",
   "reason_slow_repeated": "直近 {of} 回のうち {count} 回が遅い（{method} が {ms} ミリ秒）。{minutes} 分休止し、その後は最も遅いペース",

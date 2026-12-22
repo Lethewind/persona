@@ -74,11 +74,7 @@ func rosterConn(h *Hub, id string, w interface{ Write([]byte) (int, error) }) *b
 }
 
 // rosterIdle: c's roster sender has written the newest list and ended, so nothing more is on its way to c.
-func rosterIdle(c *busConn) bool {
-	c.roster.mu.Lock()
-	defer c.roster.mu.Unlock()
-	return !c.roster.sending
-}
+func rosterIdle(c *busConn) bool { return c.roster.Idle() }
 
 // A stalled manager must not delay another manager's roster.
 func TestRosterReachesTheOthersPastAStalledManager(t *testing.T) {

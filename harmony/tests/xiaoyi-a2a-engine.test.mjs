@@ -42,6 +42,7 @@ function makeBridge(overrides = {}) {
   const contexts = new Map();
   return {
     calls,
+    async isDeviceLocked() { return false; },
     contexts,
     async askPersona(question, conversationId, machineId, onProgress, isCancelled) {
       calls.push({ op: 'askPersona', question, conversationId, machineId });
@@ -194,7 +195,7 @@ test('Execute transitions to INPUT_REQUIRED for ask_user and approval inspection
   });
   const engine = new XiaoYiA2AEngine(bridge);
   const sink1 = makeSink();
-  await engine.handleMethod('Execute', { taskId: 't-ask', contextId: 'c1', userInput: 'Check branch', parts: [], locale: 'en' }, sink1);
+  await engine.handleMethod('Execute', { taskId: 't-ask', messageId: 'm-ask', contextId: 'c1', userInput: 'Check branch', parts: [], locale: 'en' }, sink1);
   assert.equal(sink1.statuses.at(-1).state, A2ATaskState.INPUT_REQUIRED);
   assert.equal(sink1.artifacts[0].metadata.cardType, 'answer');
 
@@ -377,4 +378,254 @@ test('agent_config.json conforms strictly to HarmonyOS API 26 agentCard.json sch
   assert.equal(card.type, 'APP');
   assert.equal(card.capabilities.streaming, true);
   assert.equal(card.appInfo.abilityName, 'PersonaAgentExtensionAbility');
+});
+
+test('classifyA2AIntent and Execute route "on <Machine>:" send_agent tasks to the named computer', async () => {
+  const scoped = classifyA2AIntent('Send to agent: on Studio: run unit tests');
+  assert.equal(scoped.kind, 'send_agent');
+  assert.equal(scoped.machineName, 'Studio');
+  assert.equal(scoped.arg, 'run unit tests');
+
+  const unscoped = classifyA2AIntent('Send to agent: run unit tests');
+  assert.equal(unscoped.kind, 'send_agent');
+  assert.equal(unscoped.machineName || '', '');
+  assert.equal(unscoped.arg, 'run unit tests');
+
+  const bridge = makeBridge();
+  const engine = new XiaoYiA2AEngine(bridge);
+  const sink = makeSink();
+  await engine.handleMethod('Execute', {
+    taskId: 't-agent-scoped',
+    contextId: '',
+    userInput: 'Send to agent: on Studio: run unit tests',
+    parts: [{ text: 'Send to agent: on Studio: run unit tests' }],
+    locale: 'en'
+  }, sink);
+
+  assert.equal(sink.statuses.at(-1).state, A2ATaskState.COMPLETED);
+  const call = bridge.calls.find((c) => c.op === 'sendAgentTask');
+  assert.deepEqual(call, {
+    op: 'sendAgentTask',
+    prompt: 'run unit tests',
+    machineName: 'Studio',
+    sessionName: ''
+  });
+});
+
+test('Execute flushes unstreamed trailing answer text and closes artifact stream with lastChunk:true', async () => {
+  const bridgeWithTail = makeBridge({
+    async askPersona(_q, _c, _m, onProgress) {
+      onProgress('First half ', false);
+      return {
+        answer: 'First half and final tail.',
+        pending: false,
+        machineId: 'm1',
+        sessionId: 'main-1',
+        deepLinkUri: 'persona://open?dest=session&machine=m1&session=main-1',
+        askUserPrompt: ''
+      };
+    }
+  });
+  const engine1 = new XiaoYiA2AEngine(bridgeWithTail);
+  const sink1 = makeSink();
+  await engine1.handleMethod('Execute', {
+    taskId: 't-tail',
+    contextId: '',
+    userInput: 'Summarize',
+    parts: [{ text: 'Summarize' }],
+    locale: 'en'
+  }, sink1);
+
+  assert.equal(sink1.statuses.at(-1).state, A2ATaskState.COMPLETED);
+  assert.equal(sink1.artifacts.map((a) => a.parts[0].text).join(''), 'First half and final tail.');
+  assert.equal(sink1.artifacts.at(-1).append, true);
+  assert.equal(sink1.artifacts.at(-1).lastChunk, true);
+
+  const bridgeNoDoneFlag = makeBridge({
+    async askPersona(_q, _c, _m, onProgress) {
+      onProgress('Already complete', false);
+      return {
+        answer: 'Already complete',
+        pending: false,
+        machineId: 'm1',
+        sessionId: 'main-1',
+        deepLinkUri: 'persona://open?dest=session&machine=m1&session=main-1',
+        askUserPrompt: ''
+      };
+    }
+  });
+  const engine2 = new XiaoYiA2AEngine(bridgeNoDoneFlag);
+  const sink2 = makeSink();
+  await engine2.handleMethod('Execute', {
+    taskId: 't-close',
+    contextId: '',
+    userInput: 'Quick answer',
+    parts: [{ text: 'Quick answer' }],
+    locale: 'en'
+  }, sink2);
+
+  assert.equal(sink2.artifacts.map((a) => a.parts[0].text).join(''), 'Already complete');
+  assert.equal(sink2.artifacts.at(-1).lastChunk, true);
+});
+
+test('XiaoYiA2AEngine fails closed on recording allowance, handles multiline/water intents, and guards streaming/cancel races', async () => {
+  // 1. Fail-closed recording allowance when isRecordingAllowed is absent, fails, or times out
+  const noRecBridge = makeBridge({ isRecordingAllowed: undefined });
+  const sinkStartNoCap = makeSink();
+  await new XiaoYiA2AEngine(noRecBridge, 50).handleMethod('Execute', {
+    taskId: 't-rec-absent',
+    contextId: '',
+    userInput: 'Start meeting recording',
+    parts: [{ text: 'Start meeting recording' }],
+    locale: 'en'
+  }, sinkStartNoCap);
+  assert.equal(sinkStartNoCap.statuses.at(-1).state, A2ATaskState.REJECTED);
+
+  const errRecBridge = makeBridge({
+    async isRecordingAllowed() { throw new Error('hub_unreachable'); },
+    async checkStatus() {
+      return { workingCount: 0, pendingCount: 0, unreadPersonalCount: 0, headline: 'All clear.', detail: '', spokenText: 'All clear.' };
+    }
+  });
+  const sinkSugErr = makeSink();
+  await new XiaoYiA2AEngine(errRecBridge, 50).handleMethod('PerceptionSuggest', {
+    taskId: 't-sug-rec-err',
+    contextId: '',
+    userInput: '',
+    parts: [],
+    locale: 'en'
+  }, sinkSugErr);
+  const errChips = sinkSugErr.artifacts[0].parts[0].data.suggestions.map((c) => c.id);
+  assert.equal(errChips.includes('start_recording'), false, 'failed isRecordingAllowed must omit start_recording chip');
+
+  // 2. Multiline multimodal intents keep their command kind instead of falling through to ask_persona
+  assert.deepEqual(classifyA2AIntent('Add to-do: Ship release\nCheck metrics'), {
+    kind: 'add_todo',
+    arg: 'Ship release\nCheck metrics'
+  });
+  assert.deepEqual(classifyA2AIntent('Send to agent: on Studio: Run tests\nCheck logs'), {
+    kind: 'send_agent',
+    arg: 'Run tests\nCheck logs',
+    machineName: 'Studio'
+  });
+  assert.deepEqual(classifyA2AIntent('Voice note as draft: Follow up\nAttach spec'), {
+    kind: 'voice_capture',
+    arg: 'Follow up\nAttach spec',
+    captureTarget: 'draft'
+  });
+
+  // 3. log_water parses full integer tokens without 4-digit truncation or negative-sign stripping
+  assert.equal(classifyA2AIntent('Log water 10000 ml').amountMl, undefined);
+  assert.equal(classifyA2AIntent('Log water 25000ml').amountMl, undefined);
+  assert.equal(classifyA2AIntent('Log water -250 ml').amountMl, undefined);
+  assert.equal(classifyA2AIntent('Log water 3000 ml').amountMl, 3000);
+
+  // 4. Non-prefix onProgress text replacement must not slice mid-sentence garbage
+  const rewriteBridge = makeBridge({
+    async askPersona(_q, _c, _m, onProgress) {
+      onProgress('Checking files...', false);
+      onProgress('Build succeeded with zero warnings.', true);
+      return {
+        answer: 'Build succeeded with zero warnings.',
+        pending: false,
+        machineId: 'm1',
+        sessionId: 'main-1',
+        deepLinkUri: 'persona://open?dest=session&machine=m1&session=main-1',
+        askUserPrompt: ''
+      };
+    }
+  });
+  const sinkRewrite = makeSink();
+  await new XiaoYiA2AEngine(rewriteBridge).handleMethod('Execute', {
+    taskId: 't-rewrite',
+    contextId: '',
+    userInput: 'Check build',
+    parts: [],
+    locale: 'en'
+  }, sinkRewrite);
+  const lastAnswerChunk = sinkRewrite.artifacts.at(-1);
+  assert.equal(lastAnswerChunk.append, false, 'non-prefix progress rewrite must replace instead of appending sliced garbage');
+  assert.equal(lastAnswerChunk.parts[0].text, 'Build succeeded with zero warnings.');
+  assert.equal(lastAnswerChunk.lastChunk, true);
+
+  // 5. Partial stream followed by askUserPrompt closes persona_answer before emitting ask_user;
+  //    setContextConversation failure does not discard a completed answer;
+  //    Cancel arriving during setContextConversation prevents post-cancel COMPLETED emission.
+  const askAfterStreamBridge = makeBridge({
+    async askPersona(_q, _c, _m, onProgress) {
+      onProgress('Checking branch... ', false);
+      return {
+        answer: 'Checking branch... ',
+        pending: false,
+        machineId: 'm1',
+        sessionId: 'main-1',
+        deepLinkUri: 'persona://open?dest=session&machine=m1&session=main-1',
+        askUserPrompt: 'Which branch?'
+      };
+    }
+  });
+  const sinkAskAfter = makeSink();
+  await new XiaoYiA2AEngine(askAfterStreamBridge).handleMethod('Execute', {
+    taskId: 't-ask-after',
+    messageId: 'm-ask-after',
+    contextId: 'c-ask-after',
+    userInput: 'Deploy',
+    parts: [],
+    locale: 'en'
+  }, sinkAskAfter);
+  const answerChunks = sinkAskAfter.artifacts.filter((a) => a.name === 'persona_answer');
+  assert.equal(answerChunks.at(-1)?.lastChunk, true, 'open persona_answer artifact must close before ask_user');
+  assert.equal(sinkAskAfter.statuses.at(-1).state, A2ATaskState.INPUT_REQUIRED);
+
+  const failingCtxBridge = makeBridge({
+    async setContextConversation() { throw new Error('disk_full'); }
+  });
+  const sinkCtxErr = makeSink();
+  await new XiaoYiA2AEngine(failingCtxBridge).handleMethod('Execute', {
+    taskId: 't-ctx-err',
+    contextId: 'ctx-fail',
+    userInput: 'Summarize',
+    parts: [],
+    locale: 'en'
+  }, sinkCtxErr);
+  assert.equal(sinkCtxErr.statuses.at(-1).state, A2ATaskState.COMPLETED, 'context persistence failure must not fail completed answer');
+
+  let releaseSetCtx;
+  const cancelDuringCtxBridge = makeBridge({
+    async askPersona() {
+      return {
+        answer: 'Done',
+        pending: false,
+        machineId: 'm1',
+        sessionId: 'main-1',
+        deepLinkUri: 'persona://open?dest=session&machine=m1&session=main-1',
+        askUserPrompt: ''
+      };
+    },
+    async setContextConversation() {
+      await new Promise((r) => { releaseSetCtx = r; });
+    }
+  });
+  const cancelEngine = new XiaoYiA2AEngine(cancelDuringCtxBridge);
+  const sinkCancelExec = makeSink();
+  const sinkCancelCtrl = makeSink();
+  const runPromise = cancelEngine.handleMethod('Execute', {
+    taskId: 't-ctx-cancel',
+    contextId: 'ctx-cancel',
+    userInput: 'Hi',
+    parts: [],
+    locale: 'en'
+  }, sinkCancelExec);
+  for (let i = 0; i < 10 && !releaseSetCtx; i++) await new Promise((r) => setImmediate(r));
+  await cancelEngine.handleMethod('Cancel', {
+    taskId: 't-ctx-cancel',
+    contextId: 'ctx-cancel',
+    userInput: '',
+    parts: [],
+    locale: 'en'
+  }, sinkCancelCtrl);
+  releaseSetCtx();
+  await runPromise;
+  assert.equal(sinkCancelExec.artifacts.length, 0, 'cancelled task must not emit artifacts after Cancel');
+  assert.equal(sinkCancelExec.statuses.some((s) => s.state === A2ATaskState.COMPLETED), false, 'cancelled task must not emit COMPLETED');
 });

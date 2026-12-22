@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"net/http"
@@ -42,6 +43,7 @@ const (
 	// pendingDeliveryFailureMaxAge bounds how long an early push.delivery_failed event waits in memory for its
 	// corresponding Record call before being swept.
 	pendingDeliveryFailureMaxAge = 10 * time.Minute
+	pendingOutboxResultMaxAge    = 10 * time.Minute
 )
 
 var errNotificationsUnavailable = errors.New("assistant notifications unavailable")
@@ -54,6 +56,11 @@ type pendingDeliveryFailure struct {
 	title   string
 	body    string
 	at      time.Time
+}
+
+type pendingOutboxResult struct {
+	result assistantwire.NotifyResult
+	at     time.Time
 }
 
 type persistedNotifications struct {
@@ -212,6 +219,7 @@ func (c *Component) SaveLocked(ctx context.Context, now time.Time) error {
 		}
 	}
 	c.publishedBackgroundSeen = c.backgroundSeen.Clone()
+	c.outboxDirty = false
 	c.publishViewLocked()
 	return nil
 }
@@ -433,6 +441,10 @@ func (c *Component) Record(ctx context.Context, in assistantwire.NotificationRec
 		c.host.Logf("assistant: load notifications: %v", err)
 		return
 	}
+	if pending, ok := c.takePendingOutboxLocked(rec.ID); ok {
+		rec.Held, rec.HeldReason = pending.Held, pending.Reason
+		c.outboxDirty = true
+	}
 	if pending, ok := c.takePendingFailureLocked(rec.ID, rec.PushID, rec.At); ok {
 		if pending.pushID != "" {
 			rec.PushID = pending.pushID
@@ -498,6 +510,86 @@ func (c *Component) Record(ctx context.Context, in assistantwire.NotificationRec
 	if triggerFollowup {
 		c.host.DeliveryFollowUpSoon(ctx, rec.ID)
 	}
+}
+
+// SettleOutbox applies final replay outcomes to records the manager wrote while their pushes were queued. Missing,
+// unknown, and unacknowledged outcomes leave the record unchanged, which is the safe downgrade for an older hub.
+func (c *Component) SettleOutbox(ctx context.Context, results []assistantwire.OutboxNotificationResult) error {
+	c.mu.Lock()
+	if !c.outboxDirty && !slices.ContainsFunc(results, knownReplayOutcome) {
+		c.mu.Unlock()
+		return nil
+	}
+	if err := c.LoadLocked(ctx); err != nil {
+		c.mu.Unlock()
+		return fmt.Errorf("load notifications for outbox settlement: %w", err)
+	}
+	now := time.Now().UTC().Round(0)
+	for _, item := range results {
+		if !knownReplayOutcome(item) {
+			continue
+		}
+		res := item.Result
+		idx := slices.IndexFunc(*c.items, func(rec assistantwire.NotificationRecord) bool { return rec.ID == item.ID })
+		if idx < 0 {
+			c.rememberPendingOutboxLocked(string(item.ID), res, now)
+			continue
+		}
+		rec := &(*c.items)[idx]
+		if rec.Held != res.Held || rec.HeldReason != res.Reason {
+			rec.Held, rec.HeldReason, c.outboxDirty = res.Held, res.Reason, true
+		}
+	}
+	changed := c.outboxDirty
+	if changed {
+		if err := c.SaveLocked(ctx, now); err != nil {
+			c.mu.Unlock()
+			return fmt.Errorf("save notifications after outbox settlement: %w", err)
+		}
+	}
+	c.mu.Unlock()
+	if changed {
+		c.host.NotificationsChanged(ctx)
+	}
+	return nil
+}
+
+func knownReplayOutcome(item assistantwire.OutboxNotificationResult) bool {
+	return item.ID != "" && item.Result.OK && !item.Result.Unknown && !item.Result.Queued
+}
+
+func (c *Component) rememberPendingOutboxLocked(id string, result assistantwire.NotifyResult, now time.Time) {
+	for key, pending := range c.pendingOutbox {
+		if now.Sub(pending.at.Round(0)) > pendingOutboxResultMaxAge {
+			delete(c.pendingOutbox, key)
+		}
+	}
+	if _, exists := c.pendingOutbox[id]; !exists && len(c.pendingOutbox) >= maxNotificationRecords {
+		oldest, oldestAt := "", now
+		for key, pending := range c.pendingOutbox {
+			if oldest == "" || pending.at.Before(oldestAt) {
+				oldest, oldestAt = key, pending.at
+			}
+		}
+		delete(c.pendingOutbox, oldest)
+	}
+	if c.pendingOutbox == nil {
+		c.pendingOutbox = map[string]pendingOutboxResult{}
+	}
+	c.pendingOutbox[id] = pendingOutboxResult{result: result, at: now.Round(0)}
+}
+
+func (c *Component) takePendingOutboxLocked(id assistantwire.NotificationID) (assistantwire.NotifyResult, bool) {
+	key := string(id)
+	pending, ok := c.pendingOutbox[key]
+	if !ok {
+		return assistantwire.NotifyResult{}, false
+	}
+	delete(c.pendingOutbox, key)
+	if time.Now().UTC().Round(0).Sub(pending.at.Round(0)) > pendingOutboxResultMaxAge {
+		return assistantwire.NotifyResult{}, false
+	}
+	return pending.result, true
 }
 
 func pendingFailureKey(prefix, value string) string { return prefix + ":" + value }

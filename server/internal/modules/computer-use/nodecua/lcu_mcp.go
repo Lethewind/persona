@@ -34,6 +34,7 @@ type lcuSession struct {
 	cmd      *exec.Cmd
 	stdin    io.WriteCloser
 	wait     chan struct{}
+	procGen  uint64
 	pending  map[int64]chan mcpMessage
 	next     int64
 	turns    map[string]string
@@ -140,7 +141,7 @@ func (s *lcuSession) call(ctx context.Context, name string, args map[string]any,
 		return nil, err
 	}
 	s.mu.Lock()
-	cmd, wait := s.cmd, s.wait
+	gen, wait := s.procGen, s.wait
 	s.mu.Unlock()
 	if session == "" {
 		session = "persona"
@@ -155,8 +156,8 @@ func (s *lcuSession) call(ctx context.Context, name string, args map[string]any,
 			"x-codex-turn-metadata": map[string]any{"session_id": session, "turn_id": turn},
 		},
 	})
-	if err := s.write(mcpMessage{JSONRPC: "2.0", ID: &id, Method: "tools/call", Params: body}); err != nil {
-		return nil, s.writeFailed(cmd, err)
+	if err := s.write(gen, mcpMessage{JSONRPC: "2.0", ID: &id, Method: "tools/call", Params: body}); err != nil {
+		return nil, s.writeFailed(gen, err)
 	}
 	select {
 	case msg := <-ch:
@@ -232,24 +233,26 @@ func (s *lcuSession) ensure(ctx context.Context) error {
 		s.mu.Unlock()
 		return fmt.Errorf("启动 LCU：%w", err)
 	}
+	s.procGen++
+	gen := s.procGen
 	s.cmd, s.stdin, s.failed = cmd, stdin, nil
 	s.wait = make(chan struct{})
 	wait := s.wait
 	s.mu.Unlock()
 	go func() {
-		s.readLoop(stdout)
+		s.readLoop(stdout, gen)
 		_ = cmd.Wait()
 		s.mu.Lock()
 		// Only the session's current process may mark it failed: a replaced one that exits late must not.
-		if s.cmd == cmd && s.failed == nil {
+		if s.procGen == gen && s.failed == nil {
 			s.failed = errLCUEnded
 		}
 		s.mu.Unlock()
 		close(wait)
 	}()
-	if err := s.initialize(ctx, cmd, wait); err != nil {
+	if err := s.initialize(ctx, gen, wait); err != nil {
 		s.mu.Lock()
-		if s.cmd == cmd {
+		if s.procGen == gen {
 			s.failed = err
 		}
 		s.mu.Unlock()
@@ -281,8 +284,8 @@ func (s *lcuSession) resetLocked() {
 	s.pending = map[int64]chan mcpMessage{}
 }
 
-// initialize is the MCP handshake with cmd, whose exit closes exited.
-func (s *lcuSession) initialize(ctx context.Context, cmd *exec.Cmd, exited <-chan struct{}) error {
+// initialize is the MCP handshake with process generation gen, whose exit closes exited.
+func (s *lcuSession) initialize(ctx context.Context, gen uint64, exited <-chan struct{}) error {
 	s.mu.Lock()
 	s.next++
 	id := s.next
@@ -299,8 +302,8 @@ func (s *lcuSession) initialize(ctx context.Context, cmd *exec.Cmd, exited <-cha
 		"capabilities":    map[string]any{"elicitation": map[string]any{}},
 		"clientInfo":      map[string]any{"name": "persona", "version": "0"},
 	})
-	if err := s.write(mcpMessage{JSONRPC: "2.0", ID: &id, Method: "initialize", Params: params}); err != nil {
-		return s.writeFailed(cmd, err)
+	if err := s.write(gen, mcpMessage{JSONRPC: "2.0", ID: &id, Method: "initialize", Params: params}); err != nil {
+		return s.writeFailed(gen, err)
 	}
 	select {
 	case msg := <-ch:
@@ -314,8 +317,8 @@ func (s *lcuSession) initialize(ctx context.Context, cmd *exec.Cmd, exited <-cha
 	case <-time.After(30 * time.Second):
 		return errors.New("LCU 没有完成 MCP 握手")
 	}
-	if err := s.write(mcpMessage{JSONRPC: "2.0", Method: "notifications/initialized"}); err != nil {
-		return s.writeFailed(cmd, err)
+	if err := s.write(gen, mcpMessage{JSONRPC: "2.0", Method: "notifications/initialized"}); err != nil {
+		return s.writeFailed(gen, err)
 	}
 	return nil
 }
@@ -323,23 +326,23 @@ func (s *lcuSession) initialize(ctx context.Context, cmd *exec.Cmd, exited <-cha
 // errLCUEnded is the error of a call whose lcu process ended.
 var errLCUEnded = errors.New("LCU 的进程结束了")
 
-// writeFailed is the error of a write to cmd's stdin that failed. A closed pipe (a broken pipe, or one cmd.Wait has
-// closed) means the process ended, maybe before its exit is seen (a child of lcu can keep its stdout open): the
-// session counts cmd as ended, so the next call starts a new one, and the error says so at once, wrapping the
-// write's. Any other write error is itself.
-func (s *lcuSession) writeFailed(cmd *exec.Cmd, err error) error {
+// writeFailed is the error of a write to process generation gen's stdin that failed. A closed pipe (a broken pipe, or
+// one cmd.Wait has closed) means the process ended, maybe before its exit is seen (a child of lcu can keep its stdout
+// open): the session counts gen as ended, so the next call starts a new one, and the error says so at once, wrapping
+// the write's. Any other write error is itself.
+func (s *lcuSession) writeFailed(gen uint64, err error) error {
 	if !errors.Is(err, syscall.EPIPE) && !errors.Is(err, os.ErrClosed) && !errors.Is(err, io.ErrClosedPipe) {
 		return err
 	}
 	s.mu.Lock()
-	if s.cmd == cmd && s.failed == nil { // only the session's current process: a replaced one's late write is not
+	if s.procGen == gen && s.failed == nil { // only the session's current process: a replaced one's late write is not
 		s.failed = errLCUEnded
 	}
 	s.mu.Unlock()
 	return fmt.Errorf("%w: %w", errLCUEnded, err)
 }
 
-func (s *lcuSession) readLoop(r io.Reader) {
+func (s *lcuSession) readLoop(r io.Reader, gen uint64) {
 	br := bufio.NewReader(r)
 	for {
 		raw, err := readMCP(br)
@@ -351,7 +354,7 @@ func (s *lcuSession) readLoop(r io.Reader) {
 			continue
 		}
 		if msg.Method != "" && msg.ID != nil {
-			go s.serve(msg)
+			go s.serve(gen, msg)
 			continue
 		}
 		if msg.ID == nil {
@@ -366,29 +369,37 @@ func (s *lcuSession) readLoop(r io.Reader) {
 	}
 }
 
-func (s *lcuSession) serve(msg mcpMessage) {
+func (s *lcuSession) serve(gen uint64, msg mcpMessage) {
 	var result map[string]any
 	if msg.Method == "elicitation/create" {
-		result = s.onElicit(json.RawMessage(msg.Params))
+		var ok bool
+		result, ok = s.onElicit(gen, json.RawMessage(msg.Params))
+		if !ok {
+			return
+		}
 	} else {
 		result = map[string]any{"action": "cancel"}
 	}
 	body, _ := json.Marshal(result)
-	_ = s.write(mcpMessage{JSONRPC: "2.0", ID: msg.ID, Result: body})
+	_ = s.write(gen, mcpMessage{JSONRPC: "2.0", ID: msg.ID, Result: body})
 }
 
-func (s *lcuSession) onElicit(params json.RawMessage) map[string]any {
+func (s *lcuSession) onElicit(gen uint64, params json.RawMessage) (map[string]any, bool) {
 	s.mu.Lock()
+	if s.procGen != gen || s.failed != nil {
+		s.mu.Unlock()
+		return nil, false
+	}
 	ask, conv, ctx := s.ask, s.inflight, s.inCtx
 	s.mu.Unlock()
 	if ask == nil || ctx == nil {
-		return map[string]any{"action": "cancel"}
+		return map[string]any{"action": "cancel"}, true
 	}
 	out, err := ask(ctx, conv, params)
 	if err != nil || out == nil {
-		return map[string]any{"action": "cancel"}
+		return map[string]any{"action": "cancel"}, true
 	}
-	return normalizeElicit(out)
+	return normalizeElicit(out), true
 }
 
 // normalizeElicit forwards accept, decline or cancel and nothing else. A missing action cancels.
@@ -402,7 +413,7 @@ func normalizeElicit(m map[string]any) map[string]any {
 	}
 }
 
-func (s *lcuSession) write(msg mcpMessage) error {
+func (s *lcuSession) write(gen uint64, msg mcpMessage) error {
 	msg.JSONRPC = "2.0"
 	body, err := json.Marshal(msg)
 	if err != nil {
@@ -410,14 +421,15 @@ func (s *lcuSession) write(msg mcpMessage) error {
 	}
 	// LCU MCP stdio is one JSON object per line (newline-delimited), not LSP Content-Length framing.
 	frame := string(body) + "\n"
-	s.mu.Lock()
-	w := s.stdin
-	s.mu.Unlock()
-	if w == nil {
-		return errors.New("LCU 没有连上")
-	}
 	s.wmu.Lock()
 	defer s.wmu.Unlock()
+	s.mu.Lock()
+	w := s.stdin
+	same := s.procGen == gen && s.failed == nil
+	s.mu.Unlock()
+	if w == nil || !same {
+		return errLCUEnded
+	}
 	_, err = io.WriteString(w, frame)
 	return err
 }
@@ -425,14 +437,16 @@ func (s *lcuSession) write(msg mcpMessage) error {
 // attachPipes is the session's stdio for a test, already past process start. The caller speaks MCP on the other ends.
 func (s *lcuSession) attachPipes(stdout io.Reader, stdin io.WriteCloser) {
 	s.mu.Lock()
+	s.procGen++
+	gen := s.procGen
 	s.stdin, s.failed = stdin, nil
 	s.wait = make(chan struct{})
 	wait := s.wait
 	s.mu.Unlock()
 	go func() {
-		s.readLoop(stdout)
+		s.readLoop(stdout, gen)
 		s.mu.Lock()
-		if s.failed == nil {
+		if s.procGen == gen && s.failed == nil {
 			s.failed = errors.New("closed")
 		}
 		s.mu.Unlock()

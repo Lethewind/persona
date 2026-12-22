@@ -59,10 +59,11 @@ type cindyBridge struct {
 }
 
 type cindyAsk struct {
-	cindyID string
-	reqID   string
-	cancel  context.CancelFunc
-	retryAt time.Time
+	cindyID  string
+	reqID    string
+	cancel   context.CancelFunc
+	retryAt  time.Time
+	decision agentjson.Object
 }
 
 type cindyDBRow struct {
@@ -350,25 +351,36 @@ func (b *cindyBridge) refresh(ctx context.Context) error {
 	}
 	cindyOf := map[string]string{}
 	rowByID := map[string]cindyDBRow{}
-	waiting := map[string]string{}
+	livePrompts := map[string]bool{}
+	keepPrompts := map[string]bool{}
 	out := make([]agentjson.Object, 0, len(rows))
 	for _, r := range rows {
 		if r.ID == "" || r.Status == "archived" || r.Status == "deleted" {
 			continue
 		}
 		var pending []cindyPendingInteraction
+		pendingErr := false
 		if b.writable() {
-			_ = b.postJSON(ctx, "/api/interactions/pending", agentjson.Object{"sessionId": r.ID}, &pending)
+			if err := b.postJSON(ctx, "/api/interactions/pending", agentjson.Object{"sessionId": r.ID}, &pending); err != nil {
+				pendingErr = true
+			}
 		}
-		mapped, sid := mapCindySessionRow(r, running[r.ID], len(pending) > 0, aliases)
+		blocked := len(pending) > 0 || (pendingErr && b.hasAsk(r.ID))
+		mapped, sid := mapCindySessionRow(r, running[r.ID], blocked, aliases)
 		if sid == "" {
 			continue
 		}
 		out = append(out, mapped)
 		cindyOf[sid] = r.ID
 		rowByID[r.ID] = r
-		if len(pending) > 0 {
-			waiting[r.ID] = sid
+		if pendingErr {
+			keepPrompts[r.ID] = true
+		} else if len(pending) > 0 {
+			for _, p := range pending {
+				if p.RequestID != "" {
+					livePrompts[r.ID+"/"+p.RequestID] = true
+				}
+			}
 			b.syncPrompts(ctx, r.ID, sid, pending)
 		}
 	}
@@ -381,7 +393,7 @@ func (b *cindyBridge) refresh(ctx context.Context) error {
 			b.pushed = string(raw)
 		}
 	}
-	b.prunePrompts(ctx, waiting)
+	b.prunePrompts(ctx, livePrompts, keepPrompts)
 	return nil
 }
 

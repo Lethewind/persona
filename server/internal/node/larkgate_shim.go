@@ -1,8 +1,8 @@
 package node
 
-import larkgate "github.com/nwverse/persona/server/internal/larkgate"
+import larkgate "github.com/nwverse/persona/server/internal/node/larkgate"
 
-// Thin delegation shims: the Lark gate engine lives in internal/larkgate (#33387 Wave 4-Lark).
+// Thin delegation shims: the Lark gate engine lives in internal/node/larkgate (#33387 Wave 4-Lark).
 
 type larkCall = larkgate.LarkCall
 type larkVerdict = larkgate.LarkVerdict
@@ -22,13 +22,9 @@ var timeoutArg = larkgate.TimeoutArg
 var commandWrappers = larkgate.CommandWrappers
 var commandShells = larkgate.CommandShells
 var larkCardContextTimeout = larkgate.LarkCardContextTimeout
-var larkCLIKnownReads = larkgate.LarkCLIKnownReads
 var larkCLIRe = larkgate.LarkCLIRe
 var classifyLark = larkgate.ClassifyLark
-var classifyLarkWith = larkgate.ClassifyLarkWith
-var classifyLarkRelaxed = larkgate.ClassifyLarkRelaxed
 var classifyLarkRelaxedWithPolicy = larkgate.ClassifyLarkRelaxedWithPolicy
-var larkLoneGateCall = larkgate.LarkLoneGateCall
 var larkReadFormattingPipeline = larkgate.LarkReadFormattingPipeline
 var isAssignment = larkgate.IsAssignment
 var safeRedirect = larkgate.SafeRedirect
@@ -36,14 +32,10 @@ var gateOf = larkgate.GateOf
 var larkShellManaged = larkgate.LarkShellManaged
 var parseGateCall = larkgate.ParseGateCall
 var inspectSortArgs = larkgate.InspectSortArgs
-var readSafeRegularBodyFile = larkgate.ReadSafeRegularBodyFile
 var readBodyFileMeta = larkgate.ReadBodyFileMeta
-var larkTextRuns = larkgate.LarkTextRuns
 var textMentionsGateOrCLI = larkgate.TextMentionsGateOrCLI
 var trustedPATH = larkgate.TrustedPATH
 var sshRemoteCommand = larkgate.SshRemoteCommand
-var larkFileReadLoops = larkgate.LarkFileReadLoops
-var larkLoopCLIArgs = larkgate.LarkLoopCLIArgs
 var larkGateRules = larkgate.LarkGateRules
 var larkDecision = larkgate.LarkDecision
 var larkGateRead = larkgate.LarkGateRead
@@ -55,34 +47,23 @@ var larkPattern = larkgate.LarkPattern
 var gateRawRouteSuspectsOutbound = larkgate.GateRawRouteSuspectsOutbound
 var larkSummary = larkgate.LarkSummary
 var larkSummaryWithContext = larkgate.LarkSummaryWithContext
-var larkMessageSummary = larkgate.LarkMessageSummary
 var prettyBody = larkgate.PrettyBody
 var larkBypassSafe = larkgate.LarkBypassSafe
 var larkCallCanBypass = larkgate.LarkCallCanBypass
 var larkCallOutwardWrite = larkgate.LarkCallOutwardWrite
-var wholeCommandOutwardWrite = larkgate.WholeCommandOutwardWrite
 var isCommandLookupFlag = larkgate.IsCommandLookupFlag
 var unwrapCommand = larkgate.UnwrapCommand
 var shellScriptIndex = larkgate.ShellScriptIndex
 var executionWord = larkgate.ExecutionWord
 var dynamicCommandName = larkgate.DynamicCommandName
-var shellCommandUnknown = larkgate.ShellCommandUnknown
 var summarizeGatedCommand = larkgate.SummarizeGatedCommand
 var describeLarkDownloadApproval = larkgate.DescribeLarkDownloadApproval
-var gatedCommandFallback = larkgate.GatedCommandFallback
 var proveGateReadOnlyArgs = larkgate.ProveGateReadOnlyArgs
 var proveLarkCLIReadOnlyArgs = larkgate.ProveLarkCLIReadOnlyArgs
-var isLarkGateTitle = larkgate.IsLarkGateTitle
-var larkMessageTarget = larkgate.LarkMessageTarget
 var larkInvalidClientIDReason = larkgate.LarkInvalidClientIDReason
-var stripUnsafeDisplay = larkgate.StripUnsafeDisplay
-var parseCleanLarkMessage = larkgate.ParseCleanLarkMessage
-var larkEffectiveTarget = larkgate.LarkEffectiveTarget
 var parseLarkCLIArgs = larkgate.ParseLarkCLIArgs
 var parseLarkCLIWithOpts = larkgate.ParseLarkCLIWithOpts
 var parseLarkCLIArgsWithOpts = larkgate.ParseLarkCLIArgsWithOpts
-var larkCLISafeDownload = larkgate.LarkCLISafeDownload
-var flagOn = larkgate.FlagOn
 var flagValue = larkgate.FlagValue
 var parseLoginPATH = larkgate.ParseLoginPATH
 var larkCLIProfile = larkgate.LarkCLIProfile
@@ -92,3 +73,6 @@ var larkCallFamilyKey = larkgate.LarkCallFamilyKey
 var larkCallUserMessageSend = larkgate.LarkCallUserMessageSend
 var larkCallsHaveUserMessageSend = larkgate.LarkCallsHaveUserMessageSend
 var larkFamilyKeys = larkgate.LarkFamilyKeys
+var larkKnownWrite = larkgate.LarkKnownWrite
+var gateWrite = larkgate.GateWrite
+var callTitle = larkgate.CallTitle

@@ -35,8 +35,9 @@ type quickMeta struct {
 	loop           *proto.LoopInfo
 	goalTurn       bool // latest Codex turn was a goal continuation (transcript.Meta.GoalTurn)
 	toolLoop       toolLoopScan
-	goal           *proto.GoalInfo        // from backgroundTasks too: a goal is often set at the start of a long transcript
-	plan           *proto.PlanInfo        // from the same scan (bgPlan): a TodoWrite is often far back in a long turn
+	goal           *proto.GoalInfo // from backgroundTasks too: a goal is often set at the start of a long transcript
+	plan           *proto.PlanInfo // from the same scan (bgPlan): a TodoWrite is often far back in a long turn
+	codexPlanAt    time.Time
 	bg             []proto.BackgroundTask // from backgroundTasks: the tail alone misses tasks started earlier in a long turn
 	bgEnded        []proto.BackgroundTask // recent shell / Monitor outcomes from the same scan
 	bgWait         bool                   // bg and loop are not known yet (a big first read is running)
@@ -217,7 +218,7 @@ func (n *Node) metaWithBG(path string, st os.FileInfo, withBG bool) quickMeta {
 			m.wf, m.wfScript = n.bgWorkflows(path)
 			m.bgEnded = n.bgEnded(path)
 			m.ultracode, m.ultracodeAt = n.bgUltracode(path)
-			m.plan = n.bgPlan(path)
+			m.plan, m.codexPlanAt = n.bgPlan(path)
 			n.mergeModelFallback(path, &m)
 			n.mergeNamingMetadata(path, &m)
 			n.mu.Lock()
@@ -249,7 +250,7 @@ func (n *Node) metaWithBG(path string, st os.FileInfo, withBG bool) quickMeta {
 		m.wf, m.wfScript = n.bgWorkflows(path)
 		m.bgEnded = n.bgEnded(path)
 		m.ultracode, m.ultracodeAt = n.bgUltracode(path)
-		m.plan = n.bgPlan(path)
+		m.plan, m.codexPlanAt = n.bgPlan(path)
 		n.mergeModelFallback(path, &m)
 		n.mergeNamingMetadata(path, &m)
 	} else {

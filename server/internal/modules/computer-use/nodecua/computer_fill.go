@@ -520,8 +520,12 @@ func (f *computerFill) password(s map[string]any, fs fillStep, runSteps func([]a
 	filled, err := runSteps([]any{step}, false, map[int][]byte{fs.ph: fs.value})
 	after, readErr := read()
 	if readErr != nil || !after.hides(fs.value) {
-		if after.Token != "" {
-			_, _ = runSteps([]any{map[string]any{"set_value": map[string]any{"element_token": after.Token, "value": ""}}}, false, nil)
+		token := after.Token
+		if token == "" {
+			token = el.Token
+		}
+		if token != "" {
+			_, _ = runSteps([]any{map[string]any{"set_value": map[string]any{"element_token": token, "value": ""}}}, false, nil)
 		}
 		return filled, &errFillStopped{why: "the password did not stay hidden in its field (it could be read back or not checked), so Persona emptied the field and stopped"}
 	}

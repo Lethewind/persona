@@ -393,17 +393,15 @@ func (h *Hub) rejectMachine(ctx context.Context, id, actor, action string) error
 	}
 	// Out until the manager has let it go: from ForgetMachineTrust on it has no row, which is a confirmed one.
 	h.setLeaving(id, true)
-	if kept, err := h.removeKeptMachine(ctx, id); kept {
-		if err != nil { // its manager away: tried again (the expiry loop, the user)
-			h.setLeaving(id, false)
-			return err
-		}
-	} else {
-		if h.cfg != nil && h.cfg.dir != "" {
-			if _, err := removeMachineEntry(h.cfg.dir, id); err != nil {
-				return err
-			}
-		}
+	kept, err := h.removeKeptMachine(ctx, id)
+	if !kept && h.cfg != nil && h.cfg.dir != "" {
+		_, err = removeMachineEntry(h.cfg.dir, id)
+	}
+	if err != nil { // its manager away, or hub.json not written: still there, tried again (the expiry loop, the user)
+		h.setLeaving(id, false)
+		return err
+	}
+	if !kept {
 		h.clearKept(ctx, id) // an old record of a manager that kept it (machines_kept.go)
 		h.removeMachineLive(id)
 	}
@@ -472,9 +470,9 @@ func (h *Hub) expirePending(ctx context.Context, now time.Time) {
 	t.mu.Unlock()
 	slices.Sort(due)
 	for _, id := range due {
-		// Rejecting a computer writes the trust rows; its audit, and hub.json's
-		// machine entry: left for the next sweep while a snapshot pauses writes.
-		if !h.quiesce.begin() {
+		// Rejecting a computer writes the trust rows; its audit, and hub.json's machine entry: left
+		// for a later sweep while a snapshot pauses writes or the hub is in DR quarantine (admin.go).
+		if h.drQuarantined() || !h.quiesce.begin() {
 			return
 		}
 		err := h.rejectMachine(ctx, id, "hub", "expire")

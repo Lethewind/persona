@@ -42,7 +42,17 @@ data class InboxSuggestion(
     val handback: Boolean = false,
     @SerialName("machine_id") val machineId: String? = null,
     @WireTime val at: String? = null,
-)
+    @SerialName("published_by_extension") val publishedByExtension: String? = null,
+    @SerialName("published_by_extension_name") val publishedByExtensionName: String? = null,
+) {
+    /** A reply's localized extension name, falling back to its ID; assistant replies have no attribution. */
+    val replyPublisher: String?
+        get() {
+            if (kind != "reply") return null
+            return (publishedByExtensionName?.takeIf { it.isNotBlank() }
+                ?: publishedByExtension?.takeIf { it.isNotBlank() })?.trim()
+        }
+}
 
 /** Who or what a follow-up waits on, what happens next, and when to look again (`follow`). */
 @KeepGeneratedSerializer

@@ -1,0 +1,75 @@
+{
+  "method": "connector.changes",
+  "params": {
+    "cursor": "3",
+    "days": 36500,
+    "id": "imessage",
+    "keep": "contacts",
+    "limit": 3
+  },
+  "mac": true,
+  "result": {
+    "batches": [
+      {
+        "chat": {
+          "id": "imessage-6d07330f7a00",
+          "name": "张三",
+          "members": [
+            {
+              "handle": "+15550100",
+              "name": "张三"
+            }
+          ],
+          "services": [
+            "SMS",
+            "iMessage"
+          ],
+          "last": "2026-10-30T08:00:00Z"
+        },
+        "messages": [
+          {
+            "id": "5",
+            "at": "2026-10-28T02:03:00Z",
+            "kind": "message",
+            "sender": {
+              "handle": "+15550100",
+              "name": "张三"
+            },
+            "text": "好的，我准时到",
+            "service": "iMessage",
+            "reply_to": "示例消息：周五下午三点见"
+          },
+          {
+            "id": "6",
+            "at": "2026-10-28T02:10:00Z",
+            "kind": "message",
+            "sender": {
+              "handle": "+15550100",
+              "name": "张三"
+            },
+            "service": "iMessage",
+            "attachments": [
+              {
+                "kind": "image",
+                "name": "IMG_0001.HEIC",
+                "mime": "image/heic",
+                "size": 1234567
+              }
+            ]
+          },
+          {
+            "id": "7",
+            "at": "2026-10-29T03:00:00Z",
+            "kind": "message",
+            "from_me": true,
+            "text": "改一下：三点半",
+            "service": "iMessage",
+            "edited": true
+          }
+        ]
+      }
+    ],
+    "next": "7",
+    "more": true
+  }
+}

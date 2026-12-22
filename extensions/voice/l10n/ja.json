@@ -1,0 +1,108 @@
+{
+  "name": "リアルタイム音声",
+  "description": "GPT-Live 互換のリアルタイムサービスを通じて、アプリ内で Persona とリアルタイム音声会話ができます。設定でサービスアドレスと Key を入力して有効化します。",
+  "configuration": {
+    "url": {
+      "title": "サービスアドレス",
+      "description": "GPT-Live 互換のセッションアドレス（wss://<ホスト>/v1/live）。ws:// はキーが平文で送信されるため信頼できる LAN でだけ使ってください。"
+    },
+    "name": {
+      "title": "名前",
+      "description": "複数のサービスを設定しているとき、モデル名の後ろに表示されます。"
+    },
+    "dialect": {
+      "title": "プロトコル",
+      "choices": {
+        "live": "GPT-Live",
+        "codex": "Codex（gpt-live-1-codex）",
+        "realtime": "OpenAI Realtime（gpt-realtime）"
+      }
+    },
+    "models": {
+      "title": "モデル",
+      "description": "空欄にするとサービス自体のモデル一覧を読み取ります。"
+    },
+    "default_model": {
+      "title": "既定モデル"
+    },
+    "input_rate": {
+      "title": "マイクのサンプリングレート",
+      "description": "空欄の場合、GPT-Live は 16000、Codex は 24000 を使います。"
+    },
+    "owner": {
+      "title": "音声での呼び名"
+    },
+    "notes": {
+      "title": "音声アシスタントへの追加指示"
+    },
+    "archive_machine": {
+      "title": "通話を保存するコンピューター",
+      "description": "このパッケージはまだ通話を保存しません（拡張機能はまだコンピューターにファイルを書けません）。設定は保持されます。コンピューターを選ぶと、通話が終了するたびに双方の発話を順番とタイムスタンプ付きで1つの Markdown ファイルとしてそのコンピューターに保存します。hub には保存しません。未選択なら保存しません。"
+    },
+    "archive_dir": {
+      "title": "保存ディレクトリ",
+      "description": "このパッケージはまだ通話を保存しません。そのコンピューター上のディレクトリで、~/ 始まりまたは絶対パス。空欄は ~/PersonaCalls です。"
+    },
+    "tts_url": {
+      "title": "TTS エンドポイント",
+      "description": "省略可能な OpenAI 互換ストリーミング TTS アドレス（http:// または https://、ベース URL または完全な …/v1/audio/speech）。空の場合はリアルタイムサービスの声をそのまま使います"
+    },
+    "tts_model": {
+      "title": "TTS モデル",
+      "description": "TTS エンドポイントに送るモデル名。空の場合は \"default\" を送信します"
+    },
+    "tts_default_voice": {
+      "title": "TTS の既定の声",
+      "description": "アプリで声が未選択、または TTS エンドポイントの一覧にない場合に使われる既定の声 ID"
+    },
+    "tts_sample_rate": {
+      "title": "TTS サンプルレート",
+      "description": "TTS エンドポイントがサンプルレートヘッダーを返さない場合の省略可能な PCM サンプルレート（8000〜48000 Hz）"
+    },
+    "avatar_url": {
+      "title": "アバターサービス",
+      "description": "省略可能なトーキングヘッドのアバターサービス（http:// または https://）。通話画面で返答を顔付きで話します。空欄なら音声のみです"
+    },
+    "avatar_dialect": {
+      "title": "アバターサービスの種類",
+      "description": "通話がこのサービスでアバターを開始・終了する方法",
+      "choices": {
+        "generic": "LiveKit アバター（汎用）"
+      }
+    },
+    "avatar_id": {
+      "title": "アバター ID",
+      "description": "サービスのどのアバターを使うか。空欄ならサービスの既定のアバターです"
+    },
+    "avatar_room_url": {
+      "title": "LiveKit サーバー",
+      "description": "通話とアバターが合流する LiveKit サーバー（ws:// または wss://）。クラウドのアバターサービスからも接続できる必要があります"
+    },
+    "avatar_video": {
+      "title": "アバターの映像",
+      "description": "サービスに求める映像の長辺とフレームレート。例: 720@25（既定）"
+    }
+  },
+  "secrets": {
+    "key": {
+      "title": "API Key",
+      "description": "Authorization: Bearer として上記のサービスアドレスに送信されます。"
+    },
+    "tts_key": {
+      "title": "TTS API キー",
+      "description": "省略可能な API キー。Authorization: Bearer として上の TTS アドレスに送信されます"
+    },
+    "avatar_key": {
+      "title": "アバターサービスのキー",
+      "description": "省略可能なキー。Authorization: Bearer として上のアバターサービスにだけ送信されます"
+    },
+    "avatar_room_api_key": {
+      "title": "LiveKit API キー",
+      "description": "LiveKit サーバーの API キー。このマシンで通話ごとのルームへの入室権を署名するだけで、外部には送信されません"
+    },
+    "avatar_room_api_secret": {
+      "title": "LiveKit API シークレット",
+      "description": "LiveKit サーバーの API シークレット。このマシンで通話ごとのルームへの入室権を署名するだけで、外部には送信されません"
+    }
+  }
+}

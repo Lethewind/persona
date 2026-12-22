@@ -13,16 +13,43 @@ import (
 	"testing"
 )
 
-var rootSizeKeys = []string{"src_files", "test_files", "src_lines", "test_lines"}
+var rootSizeKeys = []string{"src_files", "test_files", "src_lines", "test_lines", "testkit_lines"}
+
+// rootSizeIntroducedKeys are metrics added after the original ratchet landed. The merge-base baseline does not
+// carry them, so the first change registers the current count; from the next change onward they are governed by
+// the same no-rise and base-count rules as every other key.
+var rootSizeIntroducedKeys = []string{"testkit_lines"}
+
+// parseRootSizeBaseBaseline parses the merge-base baseline without requiring metrics that did not exist there.
+// An introduced key present in the base is validated and governed normally; one absent from the old file is
+// skipped only for this base comparison, while the head baseline still requires every rootSizeKeys entry.
+func parseRootSizeBaseBaseline(name, text string) (map[string]int, []string) {
+	keys := slices.DeleteFunc(slices.Clone(rootSizeKeys), func(key string) bool {
+		if !slices.Contains(rootSizeIntroducedKeys, key) {
+			return false
+		}
+		for _, line := range strings.Split(text, "\n") {
+			// parseRootBaseline strips comments with listLine; do the same here or an inline # note
+			// makes a present introduced key look absent and parseRootBaseline rejects it as unknown.
+			fields := strings.Fields(listLine(line))
+			if len(fields) == 2 && fields[0] == key {
+				return false
+			}
+		}
+		return true
+	})
+	return parseRootBaseline(name, text, keys)
+}
 
 func rootSizeProblems(counts, limits, baseCounts, baseLimits map[string]int) []string {
 	var problems []string
 	for _, key := range rootSizeKeys {
 		limit := limits[key]
-		if baseLimits != nil && limit > baseLimits[key] {
-			problems = append(problems, fmt.Sprintf("%s baseline rose from %d to %d", key, baseLimits[key], limit))
+		baseLimit, governedAtBase := baseLimits[key]
+		if baseLimits != nil && governedAtBase && limit > baseLimit {
+			problems = append(problems, fmt.Sprintf("%s baseline rose from %d to %d", key, baseLimit, limit))
 		}
-		if baseCounts != nil {
+		if baseCounts != nil && (baseLimits == nil || governedAtBase) {
 			limit = min(limit, baseCounts[key])
 		}
 		if counts[key] > limit {
@@ -41,10 +68,13 @@ func rootSizeProblems(counts, limits, baseCounts, baseLimits map[string]int) []s
 //     no counted line;
 //   - a testkit_*_test.go file that declares no top-level Test/Benchmark/Fuzz/Example
 //     function holds shared helpers every shard compiles (the testkit rule enforced by
-//     TestAssistantShardTags for the assistant root), so it is counted in neither files nor
-//     lines. A testkit file that does declare a test function is still counted.
+//     TestAssistantShardTags for the assistant root), so it is counted in neither the historical
+//     file nor line totals. Its raw size is tracked independently as testkit_lines, which keeps
+//     helper-only fixtures under a separate only-shrinks budget instead of letting the exemption
+//     hide unbounded growth. A testkit file that does declare a test function is still counted.
 //
-// Every other line keeps countGoSourceLines' raw newline rule, comments included.
+// Every other line keeps countGoSourceLines' raw newline rule, comments included. testkit_lines also
+// uses that raw rule, build header included, because it measures the helper file's total bulk.
 func countRootSizeFiles(files map[string][]byte) (map[string]int, map[string][]string) {
 	counts := map[string]int{}
 	names := map[string][]string{}
@@ -55,6 +85,7 @@ func countRootSizeFiles(files map[string][]byte) (map[string]int, map[string][]s
 		src := files[name]
 		isTest := strings.HasSuffix(name, "_test.go")
 		if isTest && isRootSizeTestkitHelper(name, src) {
+			counts["testkit_lines"] += countGoSourceLines(src)
 			continue
 		}
 		kind := "src"
@@ -132,7 +163,11 @@ func TestRootPackageSizeOnlyShrinks(t *testing.T) {
 			if mergeBase != "" {
 				baseCounts, _ = countRootSizeFiles(rootFilesAt(t, mergeBase, "internal/"+pkg, files))
 				if before, ok := testdataAtBase(t, mergeBase, name); ok {
-					baseLimits = parse(before)
+					var baseProblems []string
+					baseLimits, baseProblems = parseRootSizeBaseBaseline(name, before)
+					if len(baseProblems) != 0 {
+						t.Fatal(strings.Join(baseProblems, "; "))
+					}
 				}
 			}
 			if os.Getenv("ROOT_SIZE_UPDATE") != "" {
@@ -152,6 +187,13 @@ func TestRootPackageSizeOnlyShrinks(t *testing.T) {
 
 func TestPlantedRootSizeGrowth(t *testing.T) {
 	counts, _ := countRootFiles(plantedRoot())
+	// The synthetic base baseline contains every governed key; a key absent from the real merge-base
+	// baseline is the one-time introduction case handled by parseRootSizeBaseBaseline.
+	for _, key := range rootSizeKeys {
+		if _, ok := counts[key]; !ok {
+			counts[key] = 0
+		}
+	}
 	for _, key := range rootSizeKeys {
 		higher := maps.Clone(counts)
 		higher[key]++
@@ -164,6 +206,32 @@ func TestPlantedRootSizeGrowth(t *testing.T) {
 				t.Errorf("expected only %s to fail, got %q", key, problems)
 			}
 		}
+	}
+}
+
+func TestRootSizeBaseBaselineInlineComment(t *testing.T) {
+	const introduced = "testkit_lines"
+	base := "# Root Go files. Lower with the baseline tool.\n" +
+		"src_files 10\n" +
+		"test_files 20\n" +
+		"src_lines 100\n" +
+		"test_lines 200\n"
+
+	counts, problems := parseRootSizeBaseBaseline("node_root.txt",
+		base+introduced+" 30 # helper-only fixtures\n")
+	if len(problems) != 0 {
+		t.Fatalf("inline-comment %s row rejected: %s", introduced, strings.Join(problems, "; "))
+	}
+	if counts[introduced] != 30 {
+		t.Fatalf("%s = %d, want 30", introduced, counts[introduced])
+	}
+
+	counts, problems = parseRootSizeBaseBaseline("node_root.txt", base)
+	if len(problems) != 0 {
+		t.Fatalf("baseline without the introduced row rejected: %s", strings.Join(problems, "; "))
+	}
+	if _, ok := counts[introduced]; ok {
+		t.Fatalf("absent introduced %s must stay ungoverned at the base", introduced)
 	}
 }
 
@@ -189,21 +257,31 @@ func TestRootSizeShardExemptions(t *testing.T) {
 		t.Fatalf("header-free file header lines = %d, want 0", got)
 	}
 
-	// A helper-only testkit file is exempt from both counts; one carrying a test is not.
+	// A helper-only testkit file is exempt from the historical file/line counts but feeds the
+	// independent testkit_lines budget; one carrying a test stays in the historical counts.
+	shared := []byte("package node\n\nfunc sharedHelper() {}\n\nfunc (e *env) method() {}\n")
+	domain := []byte("//go:build !windows\n\npackage node\n\nfunc domainHelper() {}\n")
 	files := map[string][]byte{
-		"testkit_node_shard_test.go": []byte("package node\n\nfunc sharedHelper() {}\n\nfunc (e *env) method() {}\n"),
-		"testkit_withtest_test.go":   []byte("package node\n\nfunc helper() {}\n\nfunc TestHidden(t *testing.T) {}\n"),
-		"testkit_bench_test.go":      []byte("package node\n\nfunc BenchmarkX(b *testing.B) {}\n"),
+		"testkit_node_shard_test.go":   shared,
+		"testkit_shard_domain_test.go": domain,
+		"testkit_withtest_test.go":     []byte("package node\n\nfunc helper() {}\n\nfunc TestHidden(t *testing.T) {}\n"),
+		"testkit_bench_test.go":        []byte("package node\n\nfunc BenchmarkX(b *testing.B) {}\n"),
 	}
 	counts, names := countRootSizeFiles(files)
 	if counts["test_files"] != 2 { // the two non-helper-only testkit files
 		t.Fatalf("test_files = %d, want 2 (helper-only testkit exempt): %v", counts["test_files"], names["test_files"])
 	}
-	if slices.Contains(names["test_files"], "testkit_node_shard_test.go") {
+	if slices.Contains(names["test_files"], "testkit_node_shard_test.go") ||
+		slices.Contains(names["test_files"], "testkit_shard_domain_test.go") {
 		t.Fatalf("helper-only testkit must not be counted: %v", names["test_files"])
 	}
 	if !slices.Contains(names["test_files"], "testkit_withtest_test.go") ||
 		!slices.Contains(names["test_files"], "testkit_bench_test.go") {
 		t.Fatalf("testkit files with test functions must be counted: %v", names["test_files"])
+	}
+	wantTestkitLines := countGoSourceLines(shared) + countGoSourceLines(domain)
+	if counts["testkit_lines"] != wantTestkitLines {
+		t.Fatalf("testkit_lines = %d, want %d raw lines from helper-only files (build headers included)",
+			counts["testkit_lines"], wantTestkitLines)
 	}
 }

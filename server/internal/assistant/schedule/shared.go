@@ -101,8 +101,8 @@ func nodeOutdated(err error) bool {
 	return errors.As(err, &re) && re.Code == proto.CodeNodeOutdated
 }
 
-// lastRunes is the end of s, at most n characters, starting with … where it was cut. The root's chat_reply.go.
-func lastRunes(s string, n int) string {
+// LastRunes is the end of s, at most n characters, starting with … where it was cut. The root's chat_reply.go.
+func LastRunes(s string, n int) string {
 	r := []rune(s)
 	if len(r) <= n {
 		return s

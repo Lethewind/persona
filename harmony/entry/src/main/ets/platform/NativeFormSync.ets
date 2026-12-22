@@ -15,7 +15,9 @@ import {
   buildWidgetCardsSnapshot,
   defaultWidgetCardsSnapshot,
   isPermanentFormUpdateError,
-  normalizeWidgetFormName,
+  parseFormIds,
+  parseFormDims,
+  parseFormNames,
   parsePendingTodoToggles,
   parseWidgetCardsSnapshot,
   partitionPendingTodoToggles,
@@ -40,73 +42,89 @@ import {
   WIDGET_PREFS_NAME,
   WIDGET_SNAPSHOT_KEY
 } from '../formability/PersonaFormAbility';
+import { widgetRecordingClock } from './WidgetRecordingClock';
 import { widgetSharedStore } from './WidgetSharedStore';
 import type { WidgetStoreMutation } from './WidgetSharedStore';
 
 const WIDGET_SYNC_DEBOUNCE_MS: number = 600;
 
-function parseFormIds(raw: string): string[] {
-  if (!raw) return [];
-  try {
-    const parsed = JSON.parse(raw) as Object;
-    if (!Array.isArray(parsed)) return [];
-    const items = parsed as Object[];
-    const out: string[] = [];
-    for (const item of items) {
-      if (typeof item === 'string' && item.trim().length > 0 && !out.includes(item.trim())) {
-        out.push(item.trim());
-      }
-    }
-    return out;
-  } catch (_) {
-    return [];
-  }
-}
-
-function parseFormDims(raw: string): Record<string, string> {
-  const dims: Record<string, string> = {};
-  if (!raw) return dims;
-  try {
-    const parsed = JSON.parse(raw) as Object;
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return dims;
-    const rec = parsed as Record<string, Object>;
-    for (const key of Object.keys(rec)) {
-      const value = rec[key];
-      if (value === '2*2' || value === '2*4' || value === '4*4') dims[key] = value as string;
-    }
-  } catch (_) {}
-  return dims;
-}
-
-function parseFormNames(raw: string): Record<string, WidgetFormName> {
-  const names: Record<string, WidgetFormName> = {};
-  if (!raw) return names;
-  try {
-    const parsed = JSON.parse(raw) as Object;
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return names;
-    const rec = parsed as Record<string, Object>;
-    for (const key of Object.keys(rec)) {
-      names[key] = normalizeWidgetFormName(rec[key]);
-    }
-  } catch (_) {}
-  return names;
-}
-
-interface WidgetApplyBatch {
+interface WidgetFormRegistry {
   formIds: string[];
   dims: Record<string, string>;
   names: Record<string, WidgetFormName>;
-  effectiveCards: WidgetCardsSnapshot;
 }
 
-async function applyWidgetSnapshot(
+interface WidgetApplyBatch {
+  registry: WidgetFormRegistry;
+  effectiveCards: WidgetCardsSnapshot;
+  aborted: boolean;
+}
+
+function parseRegistry(raw: Record<string, string>, rendered?: WidgetFormRegistry): WidgetFormRegistry {
+  const formIds = parseFormIds(raw[WIDGET_FORM_IDS_KEY] || '');
+  const dims = parseFormDims(raw[WIDGET_FORM_DIMS_KEY] || '');
+  const names = parseFormNames(raw[WIDGET_STORE_FORM_NAMES_KEY] || '');
+  if (rendered) {
+    for (const id of rendered.formIds) {
+      // Clear the union of two independently bounded registries, even when the current one is full.
+      if (!formIds.includes(id)) formIds.push(id);
+      if (!dims[id] && rendered.dims[id]) dims[id] = rendered.dims[id];
+      if (!names[id] && rendered.names[id]) names[id] = rendered.names[id];
+    }
+  }
+  return { formIds: formIds, dims: dims, names: names };
+}
+
+interface WidgetDelivery {
+  staleIds: string[];
+  retryIds: string[];
+}
+
+async function publishWidgetBindings(registry: WidgetFormRegistry, snapshot: WidgetSnapshot,
+  cards: WidgetCardsSnapshot, isCurrent: () => boolean, settled: (id: string) => void): Promise<WidgetDelivery> {
+  const staleIds: string[] = [];
+  const retryIds: string[] = [];
+  for (const formId of registry.formIds) {
+    if (!isCurrent()) break;
+    try {
+      const dim = registry.dims[formId] || '2*4';
+      const formName = registry.names[formId] || 'PersonaWidgetCard';
+      const payload = formName === 'PersonaWidgetCard'
+        ? toOverviewWidgetBindingObject(snapshot, cards, dim)
+        : toCardFormBindingObject(formName, cards, dim, Date.now(),
+          widgetRecordingClock.startFor(cards.profileId, cards.managerId));
+      const binding = formBindingData.createFormBindingData(payload);
+      await formProvider.updateForm(formId, binding);
+    } catch (err) {
+      // Prune ONLY permanent FormKit errors (16501001 non-existent, 16501003 not owned).
+      if (!isPermanentFormUpdateError(err as Object)) {
+        retryIds.push(formId);
+        continue;
+      }
+      staleIds.push(formId);
+    }
+    settled(formId);
+  }
+  return { staleIds: staleIds, retryIds: retryIds };
+}
+
+interface ResolvedTodoToggle {
+  readonly done: boolean;
+  readonly queuedAt: number;
+}
+
+async function prepareWidgetBatch(
   context: common.Context,
   snapshot: WidgetSnapshot,
-  cardsSnapshot?: WidgetCardsSnapshot
-): Promise<void> {
+  cardsSnapshot: WidgetCardsSnapshot | undefined,
+  isCurrent: () => boolean,
+  persist: boolean,
+  rendered?: WidgetFormRegistry
+): Promise<WidgetApplyBatch | undefined> {
+  if (!isCurrent()) return undefined;
   try {
     const serialized = serializeWidgetSnapshot(snapshot);
-    const batch = await widgetSharedStore.update<WidgetApplyBatch>(
+    return await widgetSharedStore.update<WidgetApplyBatch>(
       context,
       [
         WIDGET_STORE_CARDS_KEY,
@@ -115,43 +133,43 @@ async function applyWidgetSnapshot(
         WIDGET_STORE_FORM_NAMES_KEY
       ],
       (current: Record<string, string>): WidgetStoreMutation<WidgetApplyBatch> => {
+        if (!isCurrent()) {
+          return {
+            writes: {},
+            result: {
+              registry: { formIds: [], dims: {}, names: {} },
+              effectiveCards: defaultWidgetCardsSnapshot(),
+              aborted: true
+            }
+          };
+        }
         const writes: Record<string, string> = {};
-        writes[WIDGET_SNAPSHOT_KEY] = serialized;
-        if (cardsSnapshot) {
+        if (persist) writes[WIDGET_SNAPSHOT_KEY] = serialized;
+        if (persist && cardsSnapshot) {
           writes[WIDGET_STORE_CARDS_KEY] = serializeWidgetCardsSnapshot(cardsSnapshot);
         }
         const effectiveCards = cardsSnapshot || parseWidgetCardsSnapshot(current[WIDGET_STORE_CARDS_KEY] || '');
         return {
           writes: writes,
           result: {
-            formIds: parseFormIds(current[WIDGET_FORM_IDS_KEY] || ''),
-            dims: parseFormDims(current[WIDGET_FORM_DIMS_KEY] || ''),
-            names: parseFormNames(current[WIDGET_STORE_FORM_NAMES_KEY] || ''),
-            effectiveCards: effectiveCards
+            registry: parseRegistry(current, rendered),
+            effectiveCards: effectiveCards,
+            aborted: false
           }
         };
       },
-      WIDGET_PREFS_NAME
+      WIDGET_PREFS_NAME,
+      undefined,
+      false,
+      isCurrent
     );
+  } catch (_) {
+    return undefined;
+  }
+}
 
-    const staleIds: string[] = [];
-    for (const formId of batch.formIds) {
-      try {
-        const dim = batch.dims[formId] || '2*4';
-        const formName = batch.names[formId] || 'PersonaWidgetCard';
-        const payload = formName === 'PersonaWidgetCard'
-          ? toOverviewWidgetBindingObject(snapshot, batch.effectiveCards, dim)
-          : toCardFormBindingObject(formName, batch.effectiveCards, dim);
-        const binding = formBindingData.createFormBindingData(payload);
-        await formProvider.updateForm(formId, binding);
-      } catch (err) {
-        // Prune ONLY permanent FormKit errors (16501001 non-existent, 16501003 not owned).
-        if (isPermanentFormUpdateError(err as Object)) {
-          staleIds.push(formId);
-        }
-      }
-    }
-
+async function pruneStaleForms(context: common.Context, staleIds: string[], isCurrent: () => boolean): Promise<void> {
+  try {
     if (staleIds.length > 0) {
       await widgetSharedStore.update<void>(
         context,
@@ -175,10 +193,15 @@ async function applyWidgetSnapshot(
           writes[WIDGET_STORE_FORM_NAMES_KEY] = JSON.stringify(nextNames);
           return { writes: writes, result: undefined };
         },
-        WIDGET_PREFS_NAME
+        WIDGET_PREFS_NAME,
+        undefined,
+        false,
+        isCurrent
       );
     }
-  } catch (_) {}
+  } catch (_) {
+    // Registry maintenance cannot undo a confirmed FormKit delivery or permanent removal.
+  }
 }
 
 class NativeFormSyncController {
@@ -186,6 +209,111 @@ class NativeFormSyncController {
   private pendingContext: common.Context | undefined;
   private pendingModel: ClientModel | undefined;
   private lastSerialized: string = '';
+  private syncSeq: number = 0;
+  private applying: Promise<boolean> = Promise.resolve(true);
+  private rendered: WidgetFormRegistry | undefined;
+  // A new sync is not proof that a particular desktop form has stopped showing the old owner.
+  private pendingClears: Map<string, number> = new Map();
+  private clearObligationSeq: number = 0;
+
+  private recordClearObligation(seq: number): void {
+    if (seq > this.clearObligationSeq) this.clearObligationSeq = seq;
+    if (this.rendered) {
+      for (const id of this.rendered.formIds) this.pendingClears.set(id, seq);
+    }
+  }
+
+  // A submitted FormKit update cannot be cancelled. Submit the newest batch only after it settles.
+  apply(context: common.Context, legacy: WidgetSnapshot, cards: WidgetCardsSnapshot | undefined,
+    seq: number, mode: 'sync' | 'refresh' | 'clear' = 'sync'): Promise<boolean> {
+    if (mode === 'clear') this.recordClearObligation(seq);
+    const current = (): boolean => seq === this.syncSeq;
+    this.applying = this.applying.then(async (): Promise<boolean> => {
+      const batch = await prepareWidgetBatch(context, legacy, cards, current, mode !== 'refresh',
+        mode === 'clear' ? this.rendered : undefined);
+      if (!current() || batch?.aborted) return false;
+      if (batch) {
+        if (mode !== 'clear') this.rendered = batch.registry;
+        return this.deliver(context, batch.registry, legacy, batch.effectiveCards, current, mode === 'clear' ? 'clear' : 'sync');
+      }
+      if (mode !== 'clear') return false;
+      // Blank already rendered forms without treating the failed WAL clear as persisted.
+      await widgetSharedStore.suppressSnapshots(context, current);
+      if (!current()) return false;
+      const mirror = await widgetSharedStore.readFormRegistryMirror(context);
+      return this.deliver(context, parseRegistry(mirror, this.rendered), legacy, defaultWidgetCardsSnapshot(), current, 'suppressed');
+    });
+    return this.applying;
+  }
+
+  private async deliver(context: common.Context, registry: WidgetFormRegistry, snapshot: WidgetSnapshot,
+    cards: WidgetCardsSnapshot, current: () => boolean, mode: 'sync' | 'clear' | 'suppressed',
+    retryMs: number = 1000, retrySeq?: number): Promise<boolean> {
+    const clearSeq = retrySeq ?? this.syncSeq;
+    // The queue serializes all IPC. Check retry ownership here, after any replacement ahead of us settles.
+    if (mode !== 'sync') {
+      if (retrySeq === undefined) {
+        if (clearSeq >= this.clearObligationSeq) this.clearObligationSeq = 0;
+        for (const id of registry.formIds) this.pendingClears.set(id, clearSeq);
+      } else {
+        registry.formIds = registry.formIds.filter((id: string): boolean => this.pendingClears.get(id) === clearSeq);
+      }
+    } else if (this.clearObligationSeq > 0) {
+      const obligationSeq = this.clearObligationSeq;
+      this.clearObligationSeq = 0;
+      for (const id of registry.formIds) this.pendingClears.set(id, obligationSeq);
+    }
+    const result = await publishWidgetBindings(registry, snapshot, cards, (): boolean => mode !== 'sync' || current(),
+      (id: string): void => { this.pendingClears.delete(id); });
+    if (result.staleIds.length > 0) {
+      for (const id of result.staleIds) this.pendingClears.delete(id);
+      if (this.rendered) {
+        this.rendered.formIds = this.rendered.formIds.filter((id: string): boolean => !result.staleIds.includes(id));
+      }
+      if (mode !== 'suppressed' && current()) await pruneStaleForms(context, result.staleIds, current);
+    }
+    if (result.retryIds.length > 0) {
+      if (mode !== 'sync') {
+        // Retry only missing empty bindings, never the WAL write or a completed form. Keep IPC serialized.
+        const pending: WidgetFormRegistry = { formIds: result.retryIds, dims: registry.dims, names: registry.names };
+        setTimeout((): void => {
+          this.applying = this.applying.then((): Promise<boolean> =>
+            this.deliver(context, pending, snapshot, cards, current, mode, Math.min(30000, retryMs * 2), clearSeq));
+        }, retryMs);
+      } else {
+        // A superseding sync that hits a transient FormKit failure on a form with an undischarged
+        // clear obligation must still schedule an empty-binding retry so old owner data cannot linger.
+        const grouped: Map<number, string[]> = new Map();
+        for (const id of result.retryIds) {
+          const pendingSeq = this.pendingClears.get(id);
+          if (pendingSeq === undefined) continue;
+          const bucket = grouped.get(pendingSeq) || [];
+          bucket.push(id);
+          grouped.set(pendingSeq, bucket);
+        }
+        grouped.forEach((ids: string[], pendingSeq: number): void => {
+          const pending: WidgetFormRegistry = { formIds: ids, dims: registry.dims, names: registry.names };
+          const blankSnap = defaultWidgetSnapshot();
+          const blankCards = defaultWidgetCardsSnapshot();
+          setTimeout((): void => {
+            this.applying = this.applying.then((): Promise<boolean> =>
+              this.deliver(context, pending, blankSnap, blankCards, (): boolean => false, 'suppressed',
+                Math.min(30000, retryMs * 2), pendingSeq));
+          }, retryMs);
+        });
+      }
+      return false;
+    }
+    if (!current()) return false;
+    if (mode === 'clear' && this.pendingClears.size === 0) {
+      this.lastSerialized = serializeWidgetSnapshot(snapshot) + '|' + serializeWidgetCardsSnapshot(cards);
+    }
+    return mode !== 'suppressed';
+  }
+
+  currentSeq(): number {
+    return this.syncSeq;
+  }
 
   scheduleFromModel(context: common.Context, model: ClientModel): void {
     this.pendingContext = context;
@@ -207,18 +335,22 @@ class NativeFormSyncController {
 
   async syncFromModel(context: common.Context, model: ClientModel, force: boolean): Promise<void> {
     if (!model.ready) return;
+    const seq = ++this.syncSeq;
     const rawPending = await widgetSharedStore.get(
       context,
       WIDGET_STORE_PENDING_TOGGLES_KEY,
       WIDGET_PREFS_NAME
     );
+    if (seq !== this.syncSeq) return;
     const pending = parsePendingTodoToggles(rawPending);
     const legacy = buildWidgetSnapshotFromModel(model);
     const cards = buildWidgetCardsSnapshotFromModel(model, pending);
     const serialized = serializeWidgetSnapshot(legacy) + '|' + serializeWidgetCardsSnapshot(cards);
     if (!force && serialized === this.lastSerialized) return;
-    this.lastSerialized = serialized;
-    await applyWidgetSnapshot(context, legacy, cards);
+    const ok = await this.apply(context, legacy, cards, seq);
+    if (ok && seq === this.syncSeq) {
+      this.lastSerialized = serialized;
+    }
   }
 
   async syncNow(context: common.Context, snapshot: WidgetSnapshot, cards?: WidgetCardsSnapshot): Promise<void> {
@@ -228,9 +360,14 @@ class NativeFormSyncController {
     }
     this.pendingContext = undefined;
     this.pendingModel = undefined;
+    const seq = ++this.syncSeq;
     const clean = buildWidgetSnapshot(snapshot);
-    this.lastSerialized = serializeWidgetSnapshot(clean) + '|' + (cards ? serializeWidgetCardsSnapshot(cards) : '');
-    await applyWidgetSnapshot(context, clean, cards);
+    const safeCards = cards ? parseWidgetCardsSnapshot(serializeWidgetCardsSnapshot(cards)) : undefined;
+    const serialized = serializeWidgetSnapshot(clean) + '|' + (safeCards ? serializeWidgetCardsSnapshot(safeCards) : '');
+    const ok = await this.apply(context, clean, safeCards, seq);
+    if (ok && seq === this.syncSeq) {
+      this.lastSerialized = serialized;
+    }
   }
 
   async clear(context: common.Context, forgottenHubId: string = ''): Promise<void> {
@@ -240,9 +377,11 @@ class NativeFormSyncController {
     }
     this.pendingContext = undefined;
     this.pendingModel = undefined;
+    const seq = ++this.syncSeq;
+    this.recordClearObligation(seq);
     const empty = defaultWidgetSnapshot();
     const emptyCards = defaultWidgetCardsSnapshot();
-    this.lastSerialized = serializeWidgetSnapshot(empty) + '|' + serializeWidgetCardsSnapshot(emptyCards);
+    this.lastSerialized = '';
     try {
       await widgetSharedStore.update<void>(
         context,
@@ -259,7 +398,8 @@ class NativeFormSyncController {
         WIDGET_PREFS_NAME
       );
     } catch (_) {}
-    await applyWidgetSnapshot(context, empty, emptyCards);
+    if (seq !== this.syncSeq) return;
+    await this.apply(context, empty, emptyCards, seq, 'clear');
   }
 }
 
@@ -573,17 +713,17 @@ export async function drainPendingWidgetTodoToggles(
     );
     droppedCount += partitioned.droppedCount;
 
-    const resolvedKeys = new Set<string>();
+    const resolvedByKey = new Map<string, ResolvedTodoToggle>();
     for (let i = 0; i < partitioned.toApply.length; i++) {
       const entry = partitioned.toApply[i];
       const status = await model.applyWidgetTodoToggle(entry.todoId, entry.done, entry.managerId);
       const entryKey = `${entry.profileId}\0${entry.managerId}\0${entry.demoMode ? '1' : '0'}\0${entry.todoId}`;
       if (status === 'applied') {
         appliedCount++;
-        resolvedKeys.add(entryKey);
+        resolvedByKey.set(entryKey, { done: entry.done, queuedAt: entry.queuedAt });
       } else if (status === 'drop') {
         droppedCount++;
-        resolvedKeys.add(entryKey);
+        resolvedByKey.set(entryKey, { done: entry.done, queuedAt: entry.queuedAt });
       }
     }
 
@@ -605,7 +745,8 @@ export async function drainPendingWidgetTodoToggles(
         for (let i = 0; i < latestPart.toApply.length; i++) {
           const e = latestPart.toApply[i];
           const k = `${e.profileId}\0${e.managerId}\0${e.demoMode ? '1' : '0'}\0${e.todoId}`;
-          if (!resolvedKeys.has(k)) {
+          const resolved = resolvedByKey.get(k);
+          if (!resolved || e.done !== resolved.done || e.queuedAt > resolved.queuedAt) {
             keptActive.push(e);
           }
         }
@@ -629,16 +770,18 @@ export async function refreshWidgetFromModelNow(context: common.Context, model: 
     await formSyncController.syncFromModel(context, model, true);
     return;
   }
+  const seq = formSyncController.currentSeq();
   try {
     const data = await widgetSharedStore.getMany(
       context,
       [WIDGET_SNAPSHOT_KEY, WIDGET_STORE_CARDS_KEY],
       WIDGET_PREFS_NAME
     );
+    if (seq !== formSyncController.currentSeq()) return;
     const raw = data[WIDGET_SNAPSHOT_KEY] || '';
     const rawCards = data[WIDGET_STORE_CARDS_KEY] || '';
     const snap = buildWidgetSnapshot(raw ? JSON.parse(raw) as Record<string, Object> : defaultWidgetSnapshot());
     const cards = parseWidgetCardsSnapshot(rawCards);
-    await applyWidgetSnapshot(context, snap, cards);
+    await formSyncController.apply(context, snap, cards, seq, 'refresh');
   } catch (_) {}
 }

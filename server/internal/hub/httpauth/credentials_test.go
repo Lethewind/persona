@@ -26,6 +26,7 @@ func TestCredentialPrecedenceAndForwarding(t *testing.T) {
 		{"encoded signature before query", "", "", "%73ig=" + signature + "&token=" + query, "", signature, true},
 		{"empty signature blocks query", "", "", "sig&token=" + query, "", "", true},
 		{"ambiguous signature", "", "", "sig=" + signature + "&sig=" + signature, "", "", true},
+		{"empty socket blocks query", "", "persona-auth.", "token=" + query, "", "", false},
 		{"invalid socket blocks query", "", "persona-auth.!", "token=" + query, "", "", false},
 		{"duplicate socket blocks query", "", protocol + ", " + protocol, "token=" + query, "", "", false},
 		{"query only", "", "", "token=" + query, query, query, false},

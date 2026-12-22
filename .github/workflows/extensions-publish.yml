@@ -1,0 +1,240 @@
+name: Extensions Publish
+
+# Controlled OCI package publication and signed catalog mirroring from the monorepo.
+# Source lives in nwverse/persona (extensions/, pluginkit/, catalog/, scripts/extensions/).
+# Published OCI artifacts stay under ghcr.io/nwverse/persona-extensions/<id>, and the
+# signed persona-extensions.json index is mirrored to the read-only distribution repo
+# nwverse/persona-extensions so existing Hubs upgrade with zero breaking changes.
+on:
+  workflow_dispatch:
+    inputs:
+      phase:
+        type: choice
+        options: [packages, catalog]
+        description: Push OCI packages, or anonymously verify and sign a prior package plan
+        default: packages
+        required: true
+      mode:
+        type: choice
+        options: [versions, bootstrap]
+        description: Publication mode passed to scripts/extensions/publish-oci.py
+        default: versions
+        required: true
+      package_run_id:
+        description: Successful same-checkout-SHA package run id when phase=catalog
+        required: false
+      refresh_metadata:
+        type: boolean
+        description: Refresh signed download counts even when package versions are unchanged
+        default: false
+      confirm_cutover:
+        type: boolean
+        description: Explicit operator confirmation required for OCI publication and catalog signing
+        default: false
+      mirror_to_distribution_repo:
+        type: boolean
+        description: Push signed persona-extensions.json to a catalog-update branch on nwverse/persona-extensions (requires EXTENSION_INDEX_DEPLOY_KEY)
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: persona-extension-oci-publication
+  cancel-in-progress: false
+
+jobs:
+  gate:
+    name: Validate release inputs
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require explicit cutover confirmation on default branch
+        env:
+          CONFIRM: ${{ inputs.confirm_cutover }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          if [ "$CONFIRM" != "true" ]; then
+            echo "Publication requires confirm_cutover=true." >&2
+            exit 1
+          fi
+          if [ "$REF_NAME" != "main" ]; then
+            echo "Publication must run from main, got $REF_NAME." >&2
+            exit 1
+          fi
+
+  packages:
+    name: Build and push OCI packages
+    needs: [gate]
+    if: inputs.phase == 'packages'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: pluginkit/go.mod
+          cache-dependency-path: |
+            pluginkit/go.sum
+            tools/go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.11.1'
+      - name: Fetch current signed catalog from distribution repo
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/nwverse/persona-extensions/main/persona-extensions.json \
+            -o persona-extensions.json
+      - name: Verify extension manifests and layout
+        run: |
+          python3 -I scripts/extensions/check-layout.py
+          python3 -I scripts/extensions/manifest.py check
+          python3 -I scripts/extensions/hub_tools.py check
+          python3 -I scripts/extensions/catalog_l10n.py check
+      - name: Push new or verify existing OCI versions
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GHCR_TOKEN: ${{ github.token }}
+          MODE: ${{ inputs.mode }}
+        run: |
+          python3 -I scripts/extensions/publish-oci.py push \
+            --confirm-cutover \
+            --mode "$MODE" \
+            --output "$RUNNER_TEMP/packages"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          overwrite: true
+          name: oci-package-plan
+          path: |
+            ${{ runner.temp }}/packages/plan.json
+            ${{ runner.temp }}/packages/package-settings.json
+          if-no-files-found: error
+          retention-days: 30
+
+  anonymous:
+    name: Anonymous verification and isolated signing
+    needs: [gate, packages]
+    if: >-
+      !cancelled() &&
+      ((inputs.phase == 'packages' && needs.packages.result == 'success') ||
+      (inputs.phase == 'catalog' && needs.packages.result == 'skipped'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Fetch current signed catalog from distribution repo
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/nwverse/persona-extensions/main/persona-extensions.json \
+            -o persona-extensions.json
+      - name: Resolve package plan run id
+        id: package-run
+        env:
+          PHASE: ${{ inputs.phase }}
+          CURRENT_RUN_ID: ${{ github.run_id }}
+          INPUT_RUN_ID: ${{ inputs.package_run_id }}
+        run: |
+          if [ "$PHASE" = "packages" ]; then
+            echo "run_id=$CURRENT_RUN_ID" >> "$GITHUB_OUTPUT"
+          else
+            if [ -z "$INPUT_RUN_ID" ]; then
+              echo "phase=catalog requires package_run_id." >&2
+              exit 1
+            fi
+            echo "run_id=$INPUT_RUN_ID" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Prepare empty artifact directory
+        run: mkdir "$RUNNER_TEMP/package-plan"
+      - uses: actions/download-artifact@v4
+        with:
+          name: oci-package-plan
+          path: ${{ runner.temp }}/package-plan
+          run-id: ${{ steps.package-run.outputs.run_id }}
+          github-token: ${{ github.token }}
+      - name: Anonymous public gate and unsigned payload generation
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REFRESH_METADATA: ${{ inputs.refresh_metadata }}
+        run: |
+          args=()
+          if [ "$REFRESH_METADATA" = "true" ]; then args+=(--refresh-metadata); fi
+          python3 -I scripts/extensions/publish-oci.py catalog \
+            --confirm-cutover \
+            --plan "$RUNNER_TEMP/package-plan/plan.json" \
+            --output "$RUNNER_TEMP/unsigned" \
+            "${args[@]}"
+      - name: Check whether signed catalog changed
+        id: payload
+        run: |
+          if cmp -s persona-extensions.json "$RUNNER_TEMP/unsigned/catalog.json"; then
+            echo "Signed catalog is already current; no signing needed."
+          else
+            echo "path=$RUNNER_TEMP/unsigned/payload.json" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: steps.payload.outputs.path != ''
+        with:
+          overwrite: true
+          name: verified-unsigned-payload
+          path: ${{ runner.temp }}/unsigned/payload.json
+          if-no-files-found: error
+      - name: Sign raw payload with the official market key
+        if: steps.payload.outputs.path != ''
+        env:
+          EXTENSION_MARKET_SIGNING_KEY: ${{ secrets.EXTENSION_MARKET_SIGNING_KEY }}
+        run: |
+          if [ -z "$EXTENSION_MARKET_SIGNING_KEY" ]; then
+            echo "EXTENSION_MARKET_SIGNING_KEY secret is not configured in nwverse/persona." >&2
+            exit 1
+          fi
+          mkdir "$RUNNER_TEMP/signed"
+          python3 -I scripts/extensions/sign-index.py sign \
+            --payload "$RUNNER_TEMP/unsigned/payload.json" \
+            --output "$RUNNER_TEMP/signed/persona-extensions.json" \
+            --source-commit "$GITHUB_SHA"
+          python3 -I scripts/extensions/sign-index.py verify \
+            --catalog "$RUNNER_TEMP/signed/persona-extensions.json"
+      - uses: actions/upload-artifact@v4
+        if: steps.payload.outputs.path != ''
+        with:
+          overwrite: true
+          name: signed-oci-catalog
+          path: ${{ runner.temp }}/signed/
+          if-no-files-found: error
+          retention-days: 30
+      - name: Mirror signed catalog to distribution repo branch
+        if: steps.payload.outputs.path != '' && inputs.mirror_to_distribution_repo == true
+        env:
+          EXTENSION_INDEX_DEPLOY_KEY: ${{ secrets.EXTENSION_INDEX_DEPLOY_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "$EXTENSION_INDEX_DEPLOY_KEY" ]; then
+            echo "EXTENSION_INDEX_DEPLOY_KEY secret is not configured in nwverse/persona." >&2
+            exit 1
+          fi
+          key_file="$RUNNER_TEMP/deploy_key"
+          printf '%s\n' "$EXTENSION_INDEX_DEPLOY_KEY" > "$key_file"
+          chmod 600 "$key_file"
+          export GIT_SSH_COMMAND="ssh -i $key_file -o StrictHostKeyChecking=accept-new"
+          gh_host="github.com"
+          git clone --depth 1 "ssh://git@${gh_host}/nwverse/persona-extensions.git" "$RUNNER_TEMP/dist-repo"
+          cd "$RUNNER_TEMP/dist-repo"
+          branch="catalog/sync-${GITHUB_SHA:0:10}-${GITHUB_RUN_ID}"
+          git checkout -b "$branch"
+          cp "$RUNNER_TEMP/signed/persona-extensions.json" persona-extensions.json
+          git config user.name "github-actions[bot]"
+          bot_domain="users.noreply.github.com"
+          git config user.email "41898282+github-actions[bot]@${bot_domain}"
+          git add persona-extensions.json
+          git commit -m "chore(catalog): sync signed index from nwverse/persona@${GITHUB_SHA:0:10}"
+          git push origin "$branch"
+          rm -f "$key_file"

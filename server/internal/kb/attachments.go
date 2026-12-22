@@ -341,18 +341,35 @@ func (s *Store) sweepStaleAttachmentTemps() {
 }
 
 // sweepAttachmentPoolFromAllChatsLocked collects pool references across all remaining chats and removes unreferenced
-// blobs (used after ForgetSource deletes chats). Callers hold chatMu and metaMu.
+// blobs (used after ForgetSource deletes chats). Any non-ErrNotExist error listing chats/days or reading a day file
+// fails closed and skips pool blob deletion. Callers hold chatMu and metaMu.
 func (s *Store) sweepAttachmentPoolFromAllChatsLocked() int {
 	poolDir := filepath.Join(s.Dir, attachmentPoolDir, attachmentByHashDir)
 	if _, err := os.Stat(poolDir); errors.Is(err, fs.ErrNotExist) {
 		return 0
 	}
+	chatIDs, err := s.entityIDs(KindChat)
+	if err != nil {
+		s.sweepStaleAttachmentTemps()
+		return 0
+	}
 	live := map[string]bool{}
-	for _, id := range s.IDs(KindChat) {
-		for _, d := range s.Days(id) {
-			if raw, err := os.ReadFile(s.path(KindChat, id, "messages", d+".md")); err == nil {
-				collectPoolRefs(string(raw), live)
+	for _, id := range chatIDs {
+		days, err := s.messageDays(id)
+		if err != nil {
+			s.sweepStaleAttachmentTemps()
+			return 0
+		}
+		for _, d := range days {
+			raw, err := os.ReadFile(s.path(KindChat, id, "messages", d+".md"))
+			if err != nil {
+				if !errors.Is(err, fs.ErrNotExist) {
+					s.sweepStaleAttachmentTemps()
+					return 0
+				}
+				continue
 			}
+			collectPoolRefs(string(raw), live)
 		}
 	}
 	return s.sweepAttachmentPoolLocked(live)

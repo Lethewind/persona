@@ -163,14 +163,19 @@ func (h *Hub) reserveExecutionPool(ctx context.Context, owner string, req proto.
 
 // releaseExecutionPoolSlot releases a pool slot reservation minted by reserveExecutionPool. Best effort: uses a fresh
 // bounded context so client disconnects still free the slot; a lost hub is covered by the manager's reservation TTL.
-func (h *Hub) releaseExecutionPoolSlot(owner string, id assistantwire.ExecutionPoolReservationID) {
+// machine and sid name the session the reservation started ("" none): the manager then counts it as that pool's own.
+func (h *Hub) releaseExecutionPoolSlot(owner string, id assistantwire.ExecutionPoolReservationID, machine, sid string) {
 	if id == "" {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	var out assistantwire.ExecutionPoolReleaseResult
-	err := h.callBus(ctx, owner, assistantwire.MethodExecutionPoolRelease, assistantwire.ExecutionPoolReleaseParams{ReservationID: id}, &out)
+	err := h.callBus(ctx, owner, assistantwire.MethodExecutionPoolRelease, assistantwire.ExecutionPoolReleaseParams{
+		ReservationID: id,
+		MachineID:     wireids.MachineID(machine),
+		SessionID:     wireids.SessionID(sid),
+	}, &out)
 	if err != nil && !errors.Is(err, errBusOffline) {
 		h.logf("pool release %s on %s: %v", id, owner, err)
 	}
@@ -194,7 +199,7 @@ func (h *Hub) settledStart(machine, sid string, wait time.Duration) (proto.Sessi
 
 func (h *Hub) releasePoolSlotOnceSettled(owner, machine, sid string, id assistantwire.ExecutionPoolReservationID) {
 	h.settledStart(machine, sid, poolSlotSettleWait)
-	h.releaseExecutionPoolSlot(owner, id)
+	h.releaseExecutionPoolSlot(owner, id, machine, sid)
 }
 
 // attachSessionLinks has the manager keep the links a start asked for (POST /api/v1/sessions parent and links): all of
@@ -219,7 +224,7 @@ func (h *Hub) attachSessionLinks(ctx context.Context, owner, machineID, sessionI
 
 // agentStartParams selects the protocol once, on the connection that will take
 // the request. The manager cannot replace the admitted input in a typed plan.
-func (h *Hub) agentStartParams(ctx context.Context, owner string, m *Machine, p sessionStartRequest, params map[string]any, nameFrom string) (note string, results *busConn, err error) {
+func (h *Hub) agentStartParams(ctx context.Context, owner string, m *Machine, p sessionStartRequest, params map[string]any, nameFrom string, start assistantwire.StartKey) (note string, results *busConn, err error) {
 	if !h.waitManagerOf(ctx, owner) {
 		return "", nil, errManagerOffline
 	}
@@ -227,7 +232,7 @@ func (h *Hub) agentStartParams(ctx context.Context, owner string, m *Machine, p 
 	if conn == nil || h.machineOwner(m.cfg.ID) != owner {
 		return "", nil, errManagerOffline
 	}
-	req := assistantwire.AgentStartParams{MachineID: m.cfg.ID, NameFrom: nameFrom, Lang: string(h.contextLang(ctx))}
+	req := assistantwire.AgentStartParams{MachineID: m.cfg.ID, Start: start, NameFrom: nameFrom, Lang: string(h.contextLang(ctx))}
 	if p.TodoID == "" && slices.Contains(caps, assistantwire.CapabilityAgentStartPlan) {
 		if slices.Contains(caps, assistantwire.CapabilityAgentStartResults) {
 			results = conn

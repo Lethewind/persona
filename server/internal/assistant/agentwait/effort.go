@@ -104,6 +104,25 @@ func FormatAgentModesChanges(fromPerm, model, effort, perm string) string {
 	return strings.Join(parts, ", ")
 }
 
+// AgentModesNotes says what of an agent_modes change waits, from session.modes' reply: a permission restart (applied
+// "restart"), a stopped session's saved settings ("resume"), a Claude Code effort (pending_effort), a model change the
+// Agent's runtime queued for after its turn (queued: docs/protocol/protocol.md "Queuing a model change").
+func AgentModesNotes(applied, pendingEffort string, queued bool) []string {
+	var notes []string
+	if applied == "restart" {
+		notes = append(notes, "permission_mode restart queued for the end of the current turn")
+	} else if applied == "resume" {
+		notes = append(notes, "saved to take effect on next start")
+	}
+	if pendingEffort != "" {
+		notes = append(notes, fmt.Sprintf("effort %s queued for the end of the current turn", pendingEffort))
+	}
+	if queued {
+		notes = append(notes, "model change queued for the end of the current turn")
+	}
+	return notes
+}
+
 // ValidateEffortValue trims raw and checks that it is empty, "auto", or a known effort level.
 func ValidateEffortValue(raw string) (string, error) {
 	effort := strings.TrimSpace(raw)

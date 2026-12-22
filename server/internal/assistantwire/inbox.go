@@ -260,6 +260,9 @@ type InboxThreadPageParams struct {
 // sender options across enabled CapOutboundSend connectors before showing an
 // outbound approval card or sender picker.
 type InboxOutboundPrepareParams struct {
+	// IncludeGroupBot opts message_send into the paired bot when the CLI connector is absent.
+	// Inbox replies and other callers keep their own sender sets.
+	IncludeGroupBot bool                            `json:"include_group_bot,omitempty"`
 	Connector       string                          `json:"connector,omitempty"`
 	Channel         string                          `json:"channel"`
 	Target          string                          `json:"target"`

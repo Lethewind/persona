@@ -66,6 +66,23 @@ func LogNodeConnectionLost(logf func(string, ...any), err error, resumeWindow ti
 	)
 }
 
+// LogNodeConnectionLostForHandover logs a planned manager handover disconnect at info level so
+// routine hot handovers do not look like unexpected outages, delegating unexpected drops to LogNodeConnectionLost.
+func LogNodeConnectionLostForHandover(logf func(string, ...any), err error, resumeWindow time.Duration, planned bool) {
+	if !planned {
+		LogNodeConnectionLost(logf, err, resumeWindow)
+		return
+	}
+	if logf == nil {
+		return
+	}
+	causaltrace.NewLogfAdapter(logf, "node").Info("connection closed for planned manager handover; holding for resume",
+		slog.String("event", "planned_handover_disconnect"),
+		slog.Duration("resume_window", resumeWindow),
+		slog.Any("reason", err),
+	)
+}
+
 // LogRuntime emits a structured slog line for runtime.sock lifecycle events.
 func LogRuntime(logf func(string, ...any), event, runtimeName string, serial int, detail string, err error) {
 	if logf == nil {

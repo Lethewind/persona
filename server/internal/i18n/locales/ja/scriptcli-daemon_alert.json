@@ -1,0 +1,11 @@
+{
+  "body_invalid_utf8": "アラート本文は有効な UTF-8 テキストで指定してください",
+  "body_required": "--body - には標準入力が必要です",
+  "body_too_long": "アラート本文は 4000 文字の上限を超えています",
+  "id_required": "空でない会話 ID を 1 つだけ指定してください",
+  "invalid_flags": "無効な引数: {reason}",
+  "key_required": "空でない --key <キー> が必要です",
+  "severity_invalid": "--severity は warning または critical を指定してください",
+  "title_required": "空でない --title <タイトル> が必要です",
+  "usage": "使用法: personad daemon-alert <会話 ID> --key <キー> --title <タイトル> [--severity warning|critical] [--source <送信元ラベル>] [--body <本文|->] [--state <状態>]\n  --body - は標準入力から本文または JSON を読みます（最大 4000 文字）\n  終了コード: 0 配信済み / 待機中 / 置換済み / 重複除外（受領 JSON を出力）、1 拒否または失敗、2 使用法または入力エラー、4 利用不可、130 中断"
+}

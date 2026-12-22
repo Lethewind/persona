@@ -18,6 +18,7 @@ const (
 
 type todoListQuery struct {
 	closedLimit, limit  int
+	closedWindow        int64
 	paged               bool
 	fields              string
 	after               todoPageCursor

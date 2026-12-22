@@ -311,9 +311,11 @@ export function advanceTapePosition(
   speed: number
 ): { readonly position: number; readonly ended: boolean } {
   const clampedSpeed = clampTapeSpeed(speed);
-  const next = currentSec + Math.max(0, deltaSec) * clampedSpeed;
+  const basePos = clampTapePosition(tape, currentSec);
+  const safeDelta = Number.isFinite(deltaSec) ? Math.max(0, deltaSec) : 0;
+  const next = basePos + safeDelta * clampedSpeed;
   if (tape.lengthSec <= 0 || next >= tape.lengthSec) {
-    return { position: tape.lengthSec, ended: true };
+    return { position: Math.max(0, tape.lengthSec), ended: true };
   }
   return { position: next, ended: false };
 }
@@ -403,7 +405,7 @@ export function parseRemoteTapeListing(
     if (!obj) continue;
     const isDir = obj['dir'] === true || obj['is_dir'] === true || asStr(obj, 'type') === 'dir';
     const name = asStr(obj, 'name').trim();
-    if (!isDir || !name || name.startsWith('.')) continue;
+    if (!isDir || !name || name.startsWith('.') || name.includes('/') || name.includes('\\') || name.includes('\0')) continue;
     const joined = basePath.endsWith('/') ? basePath + name : basePath + '/' + name;
     out.push({
       id: machineId + '/' + joined,
@@ -502,7 +504,17 @@ export function eraseTrailingRollingWindow(
   nowMs: number = Date.now(),
   eraseWindowMs: number = ROLLING_ERASE_MS
 ): RollingEraseResult {
-  const windowMs = Math.max(1000, eraseWindowMs);
+  if (!Number.isFinite(nowMs)) {
+    return {
+      state,
+      removedSegments: [],
+      trimmedBytes: 0,
+      erasedDurationSec: 0,
+      cutoffMs: 0
+    };
+  }
+  const safeWindowMs = Number.isFinite(eraseWindowMs) ? eraseWindowMs : ROLLING_ERASE_MS;
+  const windowMs = Math.max(1000, safeWindowMs);
   const cutoffMs = nowMs - windowMs;
   const nextSegments: RollingSegment[] = [];
   const removedSegments: RollingSegment[] = [];
@@ -524,12 +536,12 @@ export function eraseTrailingRollingWindow(
     const fullSpan = Math.max(1, seg.endedAtMs - seg.startedAtMs);
     const keptSpan = Math.max(0, cutoffMs - seg.startedAtMs);
     const keepRatio = Math.max(0, Math.min(1, keptSpan / fullSpan));
-    let keptBytes = Math.floor(seg.audioBytes * keepRatio);
+    let keptBytes = Math.floor(Math.max(0, seg.audioBytes) * keepRatio);
     keptBytes -= keptBytes % 2; // Align to 16-bit PCM frame boundary
-    const droppedBytes = Math.max(0, seg.audioBytes - keptBytes);
-    trimmedBytes += droppedBytes;
-    erasedMs += Math.max(0, seg.endedAtMs - cutoffMs);
     if (keptBytes > 0 || keptSpan >= 1000) {
+      const droppedBytes = Math.max(0, seg.audioBytes - keptBytes);
+      trimmedBytes += droppedBytes;
+      erasedMs += Math.max(0, seg.endedAtMs - cutoffMs);
       nextSegments.push({
         id: seg.id,
         index: seg.index,
@@ -541,18 +553,21 @@ export function eraseTrailingRollingWindow(
         filePath: seg.filePath
       });
     } else {
+      trimmedBytes += Math.max(0, seg.audioBytes);
+      erasedMs += Math.max(0, seg.endedAtMs - seg.startedAtMs);
       removedSegments.push(seg);
     }
   }
 
+  const didErase = removedSegments.length > 0 || trimmedBytes > 0;
   return {
     state: {
       enabled: state.enabled,
       startedAtMs: state.startedAtMs,
       windowMs: state.windowMs,
       segments: nextSegments,
-      erasedCount: state.erasedCount + (removedSegments.length > 0 || trimmedBytes > 0 ? 1 : 0),
-      lastErasedAtMs: nowMs
+      erasedCount: state.erasedCount + (didErase ? 1 : 0),
+      lastErasedAtMs: didErase ? nowMs : state.lastErasedAtMs
     },
     removedSegments,
     trimmedBytes,

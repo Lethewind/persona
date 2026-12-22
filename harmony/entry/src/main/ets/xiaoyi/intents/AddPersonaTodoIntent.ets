@@ -1,7 +1,7 @@
 import { InsightIntentEntry, InsightIntentEntryExecutor, insightIntent } from '@kit.AbilityKit';
 import { tr } from '../../design/Strings';
-import { XiaoYiRuntimeContext } from '../XiaoYiRuntimeContext';
-import { PersonaActionResultEntity, errorIntentResult, okIntentResult } from './PersonaIntentEntities';
+import { HeadlessHubService } from '../HeadlessHubService';
+import { PersonaActionResultEntity, okIntentResult, runPersonaIntent } from './PersonaIntentEntities';
 
 @InsightIntentEntry({
   intentName: 'AddPersonaTodo',
@@ -25,6 +25,7 @@ import { PersonaActionResultEntity, errorIntentResult, okIntentResult } from './
     type: 'object',
     properties: {
       entityId: { type: 'string' },
+      choices: { type: 'array', items: { type: 'string' } },
       summary: { type: 'string' },
       status: { type: 'string' },
       deepLinkUri: { type: 'string' }
@@ -36,8 +37,7 @@ export default class AddPersonaTodoIntent extends InsightIntentEntryExecutor<Per
   notes: string = '';
 
   async onExecute(): Promise<insightIntent.IntentResult<PersonaActionResultEntity>> {
-    const hub = XiaoYiRuntimeContext.openHub();
-    try {
+    return runPersonaIntent('AddPersonaTodo', 'persona://open?dest=todos', async (hub: HeadlessHubService) => {
       const created = await hub.addTodo(this.title, this.notes);
       const label = tr('xiaoyi_todo_saved_summary').replace('{title}', created.title);
       return okIntentResult(
@@ -46,10 +46,6 @@ export default class AddPersonaTodoIntent extends InsightIntentEntryExecutor<Per
         'ok',
         created.deepLinkUri
       );
-    } catch (error) {
-      return errorIntentResult('todo:error', error as Error, 'persona://open?dest=todos');
-    } finally {
-      await hub.close();
-    }
+    });
   }
 }

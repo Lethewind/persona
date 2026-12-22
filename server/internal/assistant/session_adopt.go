@@ -1,6 +1,7 @@
 package assistant
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"fmt"
@@ -55,6 +56,35 @@ func (s *Service) knownTodoSessionIDs(ctx context.Context, machine string) (map[
 	return out, true
 }
 
+// knownBefore is what the hub knows of machine's sessions before a visitor's start is sent there (larkxdm KeepAnswer). An
+// error: its list (whole, as its node sent it on this connection) or the to-dos cannot be read, so it is not sent; an
+// id's: it is untold of (origins or custody unread, a list not whole, a switch to another engine listed then or now).
+func (s *Service) knownBefore(ctx context.Context, machine string) (func(id string) (bool, error), error) {
+	m, at, cfg := s.canonical(machine), time.Now(), s.settings(ctx)
+	listed, read, whole := nodeSessionsSnapshot(s, m, nil, false) // not whole yet since a restart or reconnect: unread
+	todos, todosRead := s.knownTodoSessionIDs(ctx, m)
+	origins, noted := s.conversationOrigins()
+	if !read || !whole || !todosRead {
+		return nil, fmt.Errorf("its list %v, the to-dos %v", read && whole, todosRead)
+	}
+	_, switching := larkxComponent(s).Carries(listed, true)("") // one listed now may make its session after the list shows none
+	known, unnoted := map[string]bool{cfg.Main: true, cfg.BackgroundSupervisor: true}, map[bool]error{false: fmt.Errorf("the origins could not be read before it was sent")}[noted]
+	for _, c := range listed {
+		known[c.SessionID] = true
+	}
+	return func(id string) (bool, error) {
+		_, n := origins[id]
+		before, err := false, unnoted // a custody record of id from before (custody_ledger.go); else what is untold
+		if st := s.custodyStore(); st != nil {
+			r, e := st.Custody(ctx, m, id)
+			before, err = r != nil && r.UpdatedAt.Before(at), cmp.Or(e, err)
+		}
+		rows, read, whole := nodeSessionsSnapshot(s, m, nil, false) // as listed now
+		carried, untold := larkxComponent(s).Carries(rows, read && whole)(id)
+		return id == "" || known[id] || todos[id] || n || s.isRoom(id) || before || carried, cmp.Or(err, untold, switching)
+	}, nil
+}
+
 // sessionMatchesTaskDir reports whether sess runs in cwd on the target machine,
 // folding symlinked home spellings through dirKey.
 func sessionMatchesTaskDir(dirKey func(string) string, sess proto.Session, cwd string) bool {
@@ -80,8 +110,8 @@ func sessionMatchesTaskDir(dirKey func(string) string, sess proto.Session, cwd s
 //
 // The heuristic takes a session not in the pre-start snapshot (knownIDs), hub-started, a non-assistant agent of the
 // same launcher and directory, with a fresh sign of life, that no open todo has linked yet; newest wins. It lists
-// twice, since the hub's held sessions can lag the node by a changed event. nil knownIDs (the pre-start list failed)
-// disables only this heuristic: the exact expectID above still needs no snapshot and must keep running (#7772).
+// twice, since the hub's held sessions can lag the node by a changed event. nil knownIDs (the pre-start list failed; a
+// visitor's start, larkxdm AdoptsOnlyByID) disables only this heuristic: the exact expectID above still runs (#7772).
 //
 // Limits of the fallback (only reachable on a node too old to honor session_id): two unanswered starts in the same
 // directory and launcher at the same instant cannot be told apart, so one could adopt the other's session (a
@@ -91,6 +121,7 @@ func sessionMatchesTaskDir(dirKey func(string) string, sess proto.Session, cwd s
 // node is what closes that risk. A session already on an open todo is never taken, so a task can never steal another
 // task's agent; and an unreadable todo book fails closed instead of guessing.
 func (s *Service) adoptStartedSession(ctx context.Context, m Device, launcher, cwd, expectID string, knownIDs map[string]bool, todoID ...string) (proto.Session, bool) {
+	knownIDs = map[bool]map[string]bool{false: knownIDs}[larkxComponent(s).AdoptsOnlyByID(ctx, expectID)] // a visitor's: by its id alone
 	wantTodo := ""
 	if len(todoID) > 0 {
 		wantTodo = todoID[0]

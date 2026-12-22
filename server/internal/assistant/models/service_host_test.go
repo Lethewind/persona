@@ -52,6 +52,9 @@ import (
 // needs panics instead of answering a guess, and whoever moves the next test adds it here the same way.
 type serviceHostStub struct{ Host }
 
+// PhysicalDeviceLayer is absent from this lightweight test host.
+func (serviceHostStub) PhysicalDeviceLayer() DeviceLayer { return nil }
+
 type serviceHost struct {
 	serviceHostStub
 	*platformtest.FakeBase

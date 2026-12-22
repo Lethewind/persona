@@ -411,6 +411,13 @@ nonisolated enum TasksKernelFormat {
         }
     }
 
+    /// The `due.next_boundary` instant to schedule a list reload for: forwarded independently of whether
+    /// `personalDueSections` rendered any rows, so an all-Someday Active list still reloads when a snoozed item
+    /// wakes up.
+    static func personalDueBoundary(_ due: TodoBoardDue?) -> String? {
+        due?.nextBoundary
+    }
+
     /// A day as this device keeps a page's calendar position (#24893): "yyyy-MM-dd" in `calendar`, nil for none or
     /// one it cannot read. Noon, so a daylight-saving midnight never moves it a day.
     static func storedDay(_ text: String, calendar: Calendar = .current) -> Date? {

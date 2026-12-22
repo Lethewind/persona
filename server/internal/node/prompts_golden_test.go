@@ -55,11 +55,12 @@ func TestGoldenRuntimeInstructions(t *testing.T) {
 	mem := t.TempDir()
 	_ = os.WriteFile(filepath.Join(mem, "MEMORY.md"), []byte("- [习惯](habits.md) — 回复先给结论\n"), 0o600)
 	clean := func(s string) string { return strings.ReplaceAll(s, mem, "<dir>") }
-	goldenNode(t, "runtime_instructions", clean(n.runtimeInstructions(cwd, mem)))
+	goldenNode(t, "runtime_instructions", clean(n.runtimeInstructionsWithTools(cwd, mem, false)))
+	goldenNode(t, "runtime_instructions.standing", prompts.RenderRuntimeInstructions(prompts.RuntimeInstructions{Dir: "<dir>", Standing: true}))
 	script := filepath.Join(cwd, ".agents", "skills", "example", "scripts", "ex.sh")
 	_ = os.MkdirAll(filepath.Dir(script), 0o755)
 	_ = os.WriteFile(script, []byte("#!/bin/bash\n"), 0o755)
-	goldenNode(t, "runtime_instructions.gate", clean(n.runtimeInstructions(cwd, mem)))
+	goldenNode(t, "runtime_instructions.gate", clean(n.runtimeInstructionsWithTools(cwd, mem, false)))
 }
 
 func TestGoldenLostTasksNotice(t *testing.T) {

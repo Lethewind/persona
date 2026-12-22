@@ -179,7 +179,7 @@ export function AgentSettings({ agent, hideDefaultLauncherHealth = false }: { ag
 
       <Group title={t("settings-agentsettings.settings_title", { agent: text.name, machine: name(shown) })}>
         {error ? (
-          <div className="flex items-center gap-3 px-4 py-3">
+          <div role="alert" className="flex items-center gap-3 px-4 py-3">
             <p className="min-w-0 flex-1 text-[12.5px] text-red">{t("settings-agentsettings.load_failed", { error })}</p>
             <Button tone="secondary" icon="retry" onClick={() => setReload((n) => n + 1)}>
               {t("settings-agentsettings.retry")}

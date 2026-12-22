@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/aiwire"
@@ -84,22 +85,23 @@ func (s *Service) captureSortConfigured(ctx context.Context) bool {
 }
 
 // captureRound sorts (or files) up to captureBatch captures, captureWorkers at a time; full says a whole batch was
-// taken up and more may be waiting.
+// taken up and at least one capture moved forward, so more may be waiting.
 func (s *Service) captureRound(ctx context.Context, st captureswire.Writer) (full bool) {
-	if !s.captureSortConfigured(ctx) {
-		return false
-	}
+	sortConfigured := s.captureSortConfigured(ctx)
 	rows, err := st.CapturesToSort(ctx, captureMaxAttempts, captureBatch)
 	if err != nil {
 		s.h.Logf("captures: read: %v", err)
 		return false
 	}
 	work := make(chan captureswire.Capture)
+	var progressed atomic.Bool
 	var wg sync.WaitGroup
 	for range captureWorkers {
 		wg.Go(func() {
 			for c := range work {
-				s.sortCapture(ctx, st, c)
+				if s.sortCapture(ctx, st, c, sortConfigured) {
+					progressed.Store(true)
+				}
 			}
 		})
 	}
@@ -108,11 +110,10 @@ func (s *Service) captureRound(ctx context.Context, st captureswire.Writer) (ful
 	}
 	close(work)
 	wg.Wait()
-	// Another round at once only when this one sorted something: captures waiting for their computer would make it
-	// spin.
-	return len(rows) == captureBatch && slices.ContainsFunc(rows, func(c captureswire.Capture) bool {
-		return c.Status == assistantwire.CaptureNew
-	})
+	// Another round at once only when this one moved at least one capture forward:
+	// captures waiting for their computer, a paused/unconfigured model, or transient
+	// errors would otherwise make the loop spin.
+	return len(rows) == captureBatch && progressed.Load()
 }
 
 // captureSortInput is the user message of a sorting call: data, never instructions (prompts/assistant/capture_sort.md).
@@ -182,11 +183,14 @@ func captureSortOf(a captureSortAnswer, targets []Track, hint string) assistantw
 }
 
 // sortCapture sorts capture c and files it when it should be; a capture sorted before to be filed is only filed.
-func (s *Service) sortCapture(ctx context.Context, st captureswire.Writer, c captureswire.Capture) {
+// It reports whether c made forward progress (leaving the active queue or moving to sorted).
+func (s *Service) sortCapture(ctx context.Context, st captureswire.Writer, c captureswire.Capture, sortConfigured bool) bool {
 	var sorted assistantwire.CaptureSort
 	if c.Status == assistantwire.CaptureSorted && json.Unmarshal(c.Sort, &sorted) == nil && sorted.AutoFile {
-		s.fileCapture(ctx, st, c, sorted, s.captureCategories(ctx, []captureswire.Capture{c})[string(c.ID)])
-		return
+		return s.fileCapture(ctx, st, c, sorted, s.captureCategories(ctx, []captureswire.Capture{c})[string(c.ID)])
+	}
+	if !sortConfigured {
+		return false
 	}
 	targets := s.captureTargets(ctx)
 	hint := ""
@@ -204,8 +208,8 @@ func (s *Service) sortCapture(ctx context.Context, st captureswire.Writer, c cap
 	a, err := s.sortCaptureWith(cctx, s.h.Models().PurposeModel("capture.sort"), in)
 	cancel()
 	if err != nil {
-		if aiwire.IsNotConfigured(err) || ctx.Err() != nil {
-			return // stays new: no try counted
+		if aiwire.ModelUnavailable(err) || ctx.Err() != nil {
+			return false // stays new: no try counted
 		}
 		status := assistantwire.CaptureNew
 		if c.Attempts+1 >= captureMaxAttempts {
@@ -215,7 +219,7 @@ func (s *Service) sortCapture(ctx context.Context, st captureswire.Writer, c cap
 		if _, err := st.SetCaptureResult(ctx, c.ID, status, nil, nil, failureText(err), true); err != nil {
 			s.h.Logf("captures: keep %s: %v", c.ID, err)
 		}
-		return
+		return status == assistantwire.CaptureFailed
 	}
 	sorted = captureSortOf(a, targets, hint)
 	sorted.Model, sorted.At = b.Model, time.Now().UTC()
@@ -228,19 +232,20 @@ func (s *Service) sortCapture(ctx context.Context, st captureswire.Writer, c cap
 	tagged := s.keepCaptureTags(ctx, string(c.ID), cats, b.Model)
 	raw, err := json.Marshal(sorted)
 	if err != nil {
-		return
+		return false
 	}
 	changed, err := st.SetCaptureResult(ctx, c.ID, assistantwire.CaptureSorted, raw, nil, "", false)
 	if err != nil || !changed {
 		if err != nil {
 			s.h.Logf("captures: keep %s: %v", c.ID, err)
 		}
-		return
+		return false
 	}
 	c.Status, c.Sort = assistantwire.CaptureSorted, raw
 	if sorted.AutoFile {
 		s.fileCapture(ctx, st, c, sorted, capturetext.NewCats(cats, tagged))
 	}
+	return true
 }
 
 // failureText says why tagging failed, never the text: unconfigured, paused, timeout or the error. It mirrors the
@@ -320,40 +325,44 @@ var errNoTrackInbox = errors.New("the assistant's computer does not file into tr
 
 // fileCapture writes capture c into its track's inbox/ on the assistant's machine and pushes that it did. A track
 // that no longer takes captures leaves it sorted for the user; a write that fails is tried again later.
-func (s *Service) fileCapture(ctx context.Context, st captureswire.Writer, c captureswire.Capture, sorted assistantwire.CaptureSort, cats capturetext.Cats) {
+func (s *Service) fileCapture(ctx context.Context, st captureswire.Writer, c captureswire.Capture, sorted assistantwire.CaptureSort, cats capturetext.Cats) bool {
 	e, ok := s.captureTarget(ctx, sorted.Track)
 	if !ok {
 		sorted.AutoFile = false
 		if raw, err := json.Marshal(sorted); err == nil {
-			if _, err := st.SetCaptureResult(ctx, c.ID, assistantwire.CaptureSorted, raw, nil, "", false); err != nil {
+			changed, err := st.SetCaptureResult(ctx, c.ID, assistantwire.CaptureSorted, raw, nil, "", false)
+			if err != nil {
 				s.h.Logf("captures: keep %s: %v", c.ID, err)
+				return false
 			}
+			return changed
 		}
-		return
+		return false
 	}
 	path, err := s.writeCaptureFile(ctx, c, sorted, e, cats)
-	if errors.Is(err, errNoTrackInbox) {
-		return // not a try: it is filed once the computer can (each capturePoll)
+	if errors.Is(err, errNoTrackInbox) || ctx.Err() != nil {
+		return false // not a try: it is filed once the computer can (each capturePoll)
 	}
 	if err != nil {
 		s.h.Logf("captures: file %s into %q: %v", c.ID, e.Slug(), err)
 		if _, err2 := st.SetCaptureResult(ctx, c.ID, assistantwire.CaptureSorted, nil, nil, err.Error(), true); err2 != nil {
 			s.h.Logf("captures: keep %s: %v", c.ID, err2)
 		}
-		return
+		return c.Attempts+1 >= captureMaxAttempts
 	}
 	raw, err := json.Marshal(assistantwire.CaptureFiledTo{Kind: assistantwire.CaptureFiledKindSpaceFile, Track: e.Slug(), Ref: path})
 	if err != nil {
-		return
+		return false
 	}
 	changed, err := st.SetCaptureResult(ctx, c.ID, assistantwire.CaptureFiled, nil, raw, "", false)
 	if err != nil {
 		s.h.Logf("captures: keep %s: %v", c.ID, err)
-		return
+		return false
 	}
 	if changed {
 		s.pushCaptureFiled(ctx, c, sorted, e, cats)
 	}
+	return changed
 }
 
 // writeCaptureFile writes c as a file in track e's inbox/ on the assistant's machine and answers its path in the

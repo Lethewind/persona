@@ -386,6 +386,7 @@ func (e *Engine) recordLocked(ctx context.Context, st SettingStore, doc auditDoc
 		RecordedAt:      e.nowUTC(),
 		Tier:            settings.NormalizeOrchestrationPolicy(in.caller.Policy()),
 		CallerRole:      in.caller.Role(),
+		OriginTaint:     in.caller.OriginTaint(),
 		CallerMachineID: wireids.MachineID(in.caller.MachineID()),
 		CallerSessionID: wireids.SessionID(in.caller.SessionID()),
 		ActionKind:      in.actionKind,

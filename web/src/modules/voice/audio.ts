@@ -220,6 +220,12 @@ export class BrowserVoiceAudio implements VoiceAudio {
     return null;
   }
 
+  /** Seconds of what `play` was given not yet heard: held for the cushion, and scheduled ahead of the speaker. */
+  pending(): number {
+    if (this.stopped) return 0;
+    return this.heldSeconds + Math.max(0, this.next - (this.player.currentTime - this.outputLatency()));
+  }
+
   /** Marks a protocol-2 reply boundary (`reply{start}` / `reply{end}`): opens jitter buffering, or drains held audio at once. */
   reply(open: boolean): void {
     if (this.stopped) return;

@@ -406,4 +406,74 @@ func TestGateAbortedSSHLeavesLeaseToExpire(t *testing.T) {
 			t.Fatalf("normal failure exit code = %d, want 3", code)
 		}
 	})
+
+	t.Run("ssh_transport_error_255", func(t *testing.T) {
+		dir := t.TempDir()
+		t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+		if err := os.WriteFile(filepath.Join(dir, "ssh"), []byte("#!/bin/sh\necho 'client_loop: send disconnect: Broken pipe' >&2\nexit 255\n"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		old := resourceCall
+		t.Cleanup(func() { resourceCall = old })
+		lease := &rq.Lease{ID: "lease-ssh-255", State: "granted", Token: 13}
+		var releaseCalls atomic.Int32
+		resourceCall = func(_ context.Context, name string, args, out any) error {
+			var result any
+			switch name {
+			case "resource_status":
+				result = map[string]any{"resources": []rq.Status{{Definition: rq.Definition{ID: "ci.example", Capacity: 1, Mirror: rq.Mirror{Target: "runner.example.com"}}}}}
+			case "resource_acquire":
+				result = rq.Reply{Status: "granted", Lease: lease}
+			case "resource_release":
+				releaseCalls.Add(1)
+				result = rq.Reply{Status: "released", Lease: lease}
+			default:
+				return fmt.Errorf("unexpected %s", name)
+			}
+			raw, _ := json.Marshal(result)
+			return json.Unmarshal(raw, out)
+		}
+
+		var stdout, stderr bytes.Buffer
+		code := gateCommand(context.Background(), []string{"example", commit, "web"}, strings.NewReader(""), &stdout, &stderr)
+		if releaseCalls.Load() != 0 {
+			t.Fatalf("ssh transport failure (exit 255) called resource_release %d times, want 0", releaseCalls.Load())
+		}
+		if code != 75 {
+			t.Fatalf("ssh transport failure exit code = %d, want 75 (stderr=%q)", code, stderr.String())
+		}
+	})
+
+	t.Run("ssh_exec_failure", func(t *testing.T) {
+		t.Setenv("PATH", t.TempDir())
+		old := resourceCall
+		t.Cleanup(func() { resourceCall = old })
+		lease := &rq.Lease{ID: "lease-ssh-exec", State: "granted", Token: 14}
+		var releaseCalls atomic.Int32
+		resourceCall = func(_ context.Context, name string, args, out any) error {
+			var result any
+			switch name {
+			case "resource_status":
+				result = map[string]any{"resources": []rq.Status{{Definition: rq.Definition{ID: "ci.example", Capacity: 1, Mirror: rq.Mirror{Target: "runner.example.com"}}}}}
+			case "resource_acquire":
+				result = rq.Reply{Status: "granted", Lease: lease}
+			case "resource_release":
+				releaseCalls.Add(1)
+				result = rq.Reply{Status: "released", Lease: lease}
+			default:
+				return fmt.Errorf("unexpected %s", name)
+			}
+			raw, _ := json.Marshal(result)
+			return json.Unmarshal(raw, out)
+		}
+
+		var stdout, stderr bytes.Buffer
+		code := gateCommand(context.Background(), []string{"example", commit, "web"}, strings.NewReader(""), &stdout, &stderr)
+		if releaseCalls.Load() != 0 {
+			t.Fatalf("ssh exec failure called resource_release %d times, want 0", releaseCalls.Load())
+		}
+		if code != 75 {
+			t.Fatalf("ssh exec failure exit code = %d, want 75 (stderr=%q)", code, stderr.String())
+		}
+	})
 }

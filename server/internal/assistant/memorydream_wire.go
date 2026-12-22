@@ -78,7 +78,7 @@ func (h memoryDreamHost) Binding(ctx context.Context) memorydream.Binding {
 	cfg := s.settings(ctx)
 	return memorydream.NewBinding(cfg.MachineID, cfg.Main, s.memoryDreamingOn(ctx, cfg), func(ctx context.Context) string {
 		return s.confirmedMainMachine(ctx, cfg)
-	})
+	}).WithLeaderSources(s.supervisors(ctx), s.directionMachineNow)
 }
 
 func (h memoryDreamHost) ConversationAvailable(ctx context.Context, machine, id string) error {

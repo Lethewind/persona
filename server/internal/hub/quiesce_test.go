@@ -980,22 +980,15 @@ func TestDevelopmentPauseDefersBusSeenUpdates(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.busSeen(ctx, "mgr-3", &db.BusIdentity{Host: "stale-host"})
-	h.bus.seenMu.Lock()
-	entry := h.bus.seen["mgr-3"]
-	h.bus.seenMu.Unlock()
-	entry.mu.Lock()
+	unlockEntry := h.bus.seen.LockEntry("mgr-3")
 	h.resumeDevelopmentWriters()
 	newerDone := make(chan struct{})
 	go func() {
 		h.busSeen(ctx, "mgr-3", nil)
 		close(newerDone)
 	}()
-	waitFor(t, "newer busSeen queued", func() bool {
-		h.bus.seenMu.Lock()
-		defer h.bus.seenMu.Unlock()
-		return entry.gen >= 2
-	})
-	entry.mu.Unlock()
+	waitFor(t, "newer busSeen queued", func() bool { return h.bus.seen.Gen("mgr-3") >= 2 })
+	unlockEntry()
 	select {
 	case <-newerDone:
 	case <-time.After(2 * time.Second):
@@ -1117,10 +1110,7 @@ func TestBusSeenCoalescedTrailingWriteUsesFreshContext(t *testing.T) {
 				close(secondDone)
 			}()
 			waitFor(t, "second busSeen coalesced behind first write", func() bool {
-				h.bus.seenMu.Lock()
-				defer h.bus.seenMu.Unlock()
-				e := h.bus.seen["mgr-coal"]
-				return e != nil && e.gen >= 2
+				return h.bus.seen.Gen("mgr-coal") >= 2
 			})
 
 			if tc == "canceled-first-caller" {

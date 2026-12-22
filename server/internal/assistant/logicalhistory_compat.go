@@ -16,7 +16,6 @@ type (
 	logicalInteractionStore    = logicalhistory.LogicalInteractionStore
 	logicalSegmentInputStore   = logicalhistory.LogicalSegmentInputStore
 	logicalDevices             = logicalhistory.LogicalDevices
-	heldLease                  = logicalhistory.HeldLease
 	logicalAuthenticated       = logicalhistory.LogicalAuthenticated
 	logicalAuthenticatedKey    = logicalhistory.LogicalAuthenticatedKey
 	logicalQueuedReply         = logicalhistory.LogicalQueuedReply

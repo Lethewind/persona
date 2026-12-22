@@ -1,3 +1,5 @@
+//go:build !node_shard || node_codex
+
 package node
 
 import (
@@ -9,22 +11,6 @@ import (
 
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-// readCounts is how many thread/read calls each thread has had, counted in one pass.
-func (f *remoteFixture) readCounts() map[string]int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	counts := map[string]int{}
-	for _, m := range f.got {
-		var p struct {
-			ThreadID string `json:"threadId"`
-		}
-		if m.Method == "thread/read" && json.Unmarshal(m.Params, &p) == nil {
-			counts[p.ThreadID]++
-		}
-	}
-	return counts
-}
 
 // readsSince is the threads read after before was counted, sorted.
 func readsSince(before, after map[string]int) []string {

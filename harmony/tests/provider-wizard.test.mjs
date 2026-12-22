@@ -8,6 +8,8 @@ import {
   RESERVED_LAUNCHER_NAMES,
   validateLauncherName,
   launcherNameProblem,
+  extractUrlHost,
+  isHttpUrl,
   groupLaunchersForDirectory,
   deriveProxyMode,
   proxyValues,
@@ -153,6 +155,40 @@ test('deriveProxyMode, proxyValues, and validateProxyServer match hub rules and 
     assert.equal(validateProxyServer(good, 'manual').valid, true, `${good} should pass`);
   }
   assert.equal(validateProxyServer('http://user:secret@127.0.0.1:7890', 'follow').valid, true);
+});
+
+test('validateProxyServer, isHttpUrl, and extractUrlHost reject bad IPv6 ports, whitespace/control chars, and malformed hosts', () => {
+  for (const badProxy of [
+    'socks5h://[::1]:0',
+    'socks5h://[::1]:99999',
+    'http://[not-ipv6]:8080',
+    'http://127.0.0.1:7890/bad\nexport X=1',
+    'http://127.0.0.1:7890 extra',
+    'http://127.0.0.1:7890/\u0000',
+    'http://evil.example\\@127.0.0.1:7890'
+  ]) {
+    assert.equal(validateProxyServer(badProxy, 'manual').valid, false, `expected rejected proxy: ${badProxy}`);
+  }
+  assert.equal(validateProxyServer('socks5h://[2001:db8::1]:1080', 'manual').valid, true);
+
+  assert.equal(isHttpUrl('https://api.example.com/v1'), true);
+  assert.equal(isHttpUrl('http://127.0.0.1:8080/v1'), true);
+  assert.equal(isHttpUrl('https://[::1]:8443/v1'), true);
+  assert.equal(extractUrlHost('https://API.Example.com:8443/v1'), 'api.example.com');
+  assert.equal(extractUrlHost('https://[::1]:8443/v1'), '::1');
+
+  for (const badUrl of [
+    'https://example.com bad',
+    'https://example.com\nexport X=1',
+    'https://bad host/v1',
+    'https://:443/v1',
+    'https://example.com:99999/v1',
+    'https://example.com:0/v1',
+    'https://[::1]:99999/v1',
+    'https://example.com\\@evil.example/v1'
+  ]) {
+    assert.equal(isHttpUrl(badUrl), false, `expected rejected HTTP URL: ${badUrl}`);
+  }
 });
 
 test('buildProbePayload, buildPresetSavePayload, and buildLauncherSavePayload construct exact wire payloads', () => {

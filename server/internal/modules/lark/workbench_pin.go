@@ -10,6 +10,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/botcard"
 	"github.com/nwverse/persona/server/internal/botcard/overviewcard"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -210,20 +211,34 @@ func (s core) workbenchBringCard(ctx context.Context, id string) {
 			break
 		}
 	}
-	if ended, _ := s.h.AskState(id); !found || ended {
+	if ended, _ := s.h.AskState(id); !found || ended || ix.Private {
 		return
 	}
-	old := ""
+	var oldCard botCard
+	var oldIDs []string
+	var inFlight bool
+	dc := &s.t.detached
+	dc.mu.Lock()
 	s.book(ctx, func(b chatBook) {
 		if c, ok := b.Card(id); ok {
-			old = c.MessageID
+			if c.MessageID == "" && dc.posting[id] != nil {
+				inFlight = true
+				return
+			}
+			oldCard = c
+			oldIDs = cardMessageIDs(c, "")
 		}
 		b.KeepCard(id, nil)
 	})
-	if old != "" {
-		if err := s.appCall(ctx, assistantwire.FeishuRecall, map[string]any{"message_id": old}, nil); err != nil {
+	dc.mu.Unlock()
+	if inFlight {
+		return
+	}
+	for _, mid := range oldIDs {
+		if err := s.appCall(ctx, assistantwire.FeishuRecall, map[string]any{"message_id": mid}, nil); err != nil {
 			s.logf("bots: workbench: withdraw a card: %v", err)
+			s.botCardDone(ctx, mid, oldCard.Ix, i18n.T(s.botLang(ctx), "assistant-feishu_cards.handled"))
 		}
 	}
-	s.postInteractionCard(ctx, ix)
+	_ = s.postInteractionCard(ctx, ix)
 }

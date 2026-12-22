@@ -101,6 +101,7 @@ func usageText() string {
 ` + recordingcli.Usage + `
 ` + agentsend.Usage + `
 ` + quotacli.Usage + `
+` + hubcli.PoolUsage + `
   personad kb put-doc --id <id> --title <title> --body <text>|--body-file <path|-> [options]
                            write a controlled knowledge-base document as the owner through this machine's Persona node
                            (no token; personad kb put-doc -h; docs/assistant/knowledge.md "Command line")
@@ -205,6 +206,8 @@ func main() {
 		os.Exit(kbcli.Main(ctx, os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
 	case "settings":
 		err = settingscli.Settings(ctx, os.Args[2:], os.Stdout)
+	case "pool": // execution pools over the hub's /api/v1/execution/pools (internal/hubcli/pool.go)
+		err = hubcli.Pool(ctx, os.Args[2:], os.Stdin, os.Stdout)
 	case "backup":
 		err = backup.Run(ctx, os.Args[2:], os.Stdout, os.Stderr)
 	case "dr":

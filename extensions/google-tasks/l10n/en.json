@@ -1,0 +1,25 @@
+{
+  "name": "Google Tasks",
+  "description": "View and manage Google Tasks lists and items (All, Today, Overdue, Upcoming) with one-click Google Personal Mode setup, generic loopback OAuth with graceful fallback for remote and older clients, native routine_facts briefings and zero-token background proactive reminders. Every write runs through the Hub confirmation flow with persistent idempotency receipts; permanent deletion is forced through confirm_always.",
+  "configuration": {
+    "default_tasklist": {
+      "title": "Default task list ID",
+      "description": "Leave empty to use the default Google Tasks list (@default)."
+    },
+    "proactive_reminders": {
+      "title": "Proactive task reminders",
+      "description": "Lightly poll open Google Tasks in the background and notify your main conversation only when newly added imminent tasks or due/overdue tasks enter a reminder window (zero AI tokens when idle; never modifies tasks automatically)."
+    },
+    "poll_interval_minutes": {
+      "title": "Background poll interval (minutes)",
+      "description": "How often to check Google Tasks for changes in the background (5–120 minutes, default 15)."
+    },
+    "quiet_hours": {
+      "title": "Quiet hours",
+      "description": "Local time range during which proactive reminder events are suppressed (24-hour HH:MM-HH:MM, supports crossing midnight, default 22:00-08:30; leave empty to disable)."
+    }
+  },
+  "ui": {
+    "google-tasks": "Google Tasks"
+  }
+}

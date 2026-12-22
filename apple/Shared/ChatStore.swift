@@ -2452,6 +2452,11 @@ nonisolated enum ScreenParser {
         for r in rows[(start + 1)...] where r.n == block.last!.n + 1 { block.append(r) }
         guard block.count >= 2 else { return nil }
 
+        // Claude Code draws "Chat about this" last and the free-text field right above it ("Type something." until
+        // something is typed): a choice of the agent's only named like either stays a choice (#38023).
+        let last = block.count - 1
+        let chat = block[last].label.lowercased() == "chat about this"
+        let fieldAt = chat ? last - 1 : last
         var options: [Dialog.Option] = []
         for (k, r) in block.enumerated() {
             let end = k + 1 < block.count ? block[k + 1].i : min(lines.count, r.i + 6)
@@ -2463,7 +2468,8 @@ nonisolated enum ScreenParser {
                 detail.append(t)
             }
             let lower = r.label.lowercased()
-            let kind: Dialog.Kind = lower.hasPrefix("type something") ? .typeSomething : lower.hasPrefix("chat about this") ? .chat : .plain
+            let kind: Dialog.Kind = k == last && chat ? .chat
+                : k == fieldAt && (lower == "type something" || lower == "type something.") ? .typeSomething : .plain
             options.append(Dialog.Option(key: String(r.n), label: r.label, detail: detail.isEmpty ? nil : joinWrapped(detail), kind: kind))
         }
 

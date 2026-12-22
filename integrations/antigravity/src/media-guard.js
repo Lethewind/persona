@@ -28,7 +28,7 @@ const MAX_TRANSCRIPT_SCAN_BYTES = 2 << 20
 const TRANSCRIPT_CHUNK_BYTES = 64 << 10
 const MAX_EPOCH_LINE_BYTES = 256 << 10
 const BATCH_DENY_WINDOW_MS = 2_000
-const BUDGET_RE = /^(\d+) (\d+)(?: (-|[uc]o?\d+(?::[0-9a-f]{8})?)(?: (\d+))?)?$/
+const BUDGET_RE = /^(\d+) (\d+)(?: (-|[ucs]o?\d+(?::[0-9a-f]{8})?)(?: (\d+))?)?$/
 const LOCK_STALE_MS = 5_000
 const LOCK_WAIT_MS = 150
 const SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4))
@@ -150,8 +150,14 @@ function transcriptPathFor(payload, state, key) {
   }
 }
 
+const WINDOW_MEDIA_OPTIONS = ['VideoOptions', 'AudioOptions', 'DocumentOptions']
+const hasWindowOptions = (args) => WINDOW_MEDIA_OPTIONS.some((k) => {
+  const v = args[k]
+  return Boolean(v) && typeof v === 'object' && !Array.isArray(v)
+})
+
 function stepEpoch(line, lineOff) {
-  if (!line || (!line.includes('USER_INPUT') && !line.includes('CHECKPOINT'))) return null
+  if (!line || (!line.includes('USER_INPUT') && !line.includes('CHECKPOINT') && !line.includes('SYSTEM_MESSAGE'))) return null
   let step
   try { step = JSON.parse(line) } catch { return null }
   if (!step || typeof step !== 'object') return null
@@ -160,10 +166,13 @@ function stepEpoch(line, lineOff) {
   const src = typeof step.source === 'string' ? step.source.trim() : ''
   const isUser = (type === 'USER_INPUT' || type === 'CORTEX_STEP_TYPE_USER_INPUT') &&
     (!src || src === 'USER_EXPLICIT' || src === 'CORTEX_STEP_SOURCE_USER_EXPLICIT')
-  if (!isCompact && !isUser) return null
+  const isSystem = (type === 'SYSTEM_MESSAGE' || type === 'CORTEX_STEP_TYPE_SYSTEM_MESSAGE') &&
+    (!src || src === 'SYSTEM' || src === 'CORTEX_STEP_SOURCE_SYSTEM')
+  if (!isCompact && !isUser && !isSystem) return null
   const posKey = Number.isInteger(step.step_index) && step.step_index >= 0 ? step.step_index : `o${lineOff}`
   const at = typeof step.created_at === 'string' ? step.created_at.trim() : ''
-  return `${isCompact ? 'c' : 'u'}${posKey}${at ? `:${createHash('sha256').update(at).digest('hex').slice(0, 8)}` : ''}`
+  const prefix = isCompact ? 'c' : isSystem ? 's' : 'u'
+  return `${prefix}${posKey}${at ? `:${createHash('sha256').update(at).digest('hex').slice(0, 8)}` : ''}`
 }
 
 function readTurnEpoch(file) {
@@ -262,10 +271,14 @@ function formatBudgetDenial(path, { image, size }, count, bytes, { maxImages, ma
   const remCount = Math.max(0, maxImages - count)
   const remBytes = Math.max(0, maxBytes - bytes)
   const core = `${path} (${size} bytes) exceeds the ${image ? 'image' : 'inline media'} payload budget (${count}/${maxImages} ${unit}, ${bytes}/${maxBytes} bytes; remaining ${unit}: ${remCount}, remaining bytes: ${remBytes}, file bytes: ${size}).`
-  return {
-    decision: 'deny',
-    reason: sameBatch ? `${core} Same-batch limit already reported.` : `${core} Use a contact sheet or a subagent.`,
-  }
+  const guidance = sameBatch
+    ? 'Same-batch limit already reported.'
+    : remCount === 0
+      ? `Limit reached for this turn; read a contact sheet or remaining ${unit} in a new turn or a subagent.`
+      : image
+        ? `Use a smaller contact sheet (within ${remBytes} bytes) or a subagent.`
+        : 'Use windowed options (VideoOptions/AudioOptions/DocumentOptions) or a subagent.'
+  return { decision: 'deny', reason: `${core} ${guidance}` }
 }
 
 function writeBudget(file, count, bytes, epoch, deniedAt) {
@@ -324,6 +337,7 @@ function decide(payload, state, read = readSync, opts) {
     }
     const media = path && readMediaFile(path, read, limits.maxBytes)
     if (!media) return PASS
+    if (!media.image && hasWindowOptions(args)) return PASS
     const { buf } = media
     const found = buf && inspectImage(buf)
     if (!found || found.ok) {

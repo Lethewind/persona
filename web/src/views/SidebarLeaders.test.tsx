@@ -626,7 +626,7 @@ describe("the leader conversations in the sidebar", () => {
     });
   });
 
-  it("have New chat as the compose icon on the section's title, not a row of its own", async () => {
+  it("have New chat as the + icon on the section's title, not a row of its own", async () => {
     await renderSidebar();
     const link = newChat();
     expect(link).not.toBeNull();

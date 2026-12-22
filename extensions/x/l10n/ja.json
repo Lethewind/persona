@@ -1,0 +1,25 @@
+{
+  "configuration": {
+    "auth_mode": {
+      "title": "認証方式",
+      "description": "公開データにはアプリの Bearer Token、ユーザーデータとブックマークには OAuth 2.0 PKCE、既存アプリには OAuth 1.0a を選択してください。",
+      "choices": {
+        "bearer": "アプリの Bearer Token",
+        "oauth2": "OAuth 2.0 PKCE（公開クライアント）",
+        "oauth2_confidential": "OAuth 2.0 PKCE（機密クライアント）",
+        "oauth1": "OAuth 1.0a ユーザーキー"
+      }
+    },
+    "feed_source": {
+      "title": "読む投稿",
+      "description": "指定したアカウントの公開投稿を読みます。Bearer モードではホームタイムラインを読みません。",
+      "choices": {
+        "accounts": "指定アカウントの公開投稿"
+      }
+    },
+    "handles": {
+      "title": "アカウント",
+      "description": "@ 付きまたは @ なしのユーザー名。公開アカウントの検索結果は保存されます。"
+    }
+  }
+}

@@ -1,12 +1,14 @@
 import type { WebglAddon } from "@xterm/addon-webgl";
 import type { Terminal } from "@xterm/xterm";
-import type { TerminalRenderer } from "../../../lib/labs";
 
 export const WEBGL_BUDGET = 8;
 const RETRY_DELAYS = [100, 200] as const;
 const VISIBILITY_SETTLE_MS = 120;
 // Repeated losses just after reattachment belong to the same recovery. A context that stays up gets a fresh budget.
 const STABLE_MS = 1000;
+
+/** How a terminal draws: WebGL, or the standard renderer it falls back to when WebGL cannot start or recover. */
+export type TerminalRenderer = "standard" | "webgl";
 
 export interface TerminalRendererState {
   renderer: TerminalRenderer;

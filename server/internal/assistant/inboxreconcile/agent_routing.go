@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
+	"github.com/nwverse/persona/server/internal/assistant/ownerstyle"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -1003,4 +1004,29 @@ func OwnerReplyInstruction[E any](
 		}
 	}
 	return strings.Join(parts, "\n")
+}
+
+// ProcessingPrompt freezes the item and source at the start of preparation.
+// Reuse and fallback render separate copies of the same snapshot.
+func ProcessingPrompt(turn string, snapshot prompts.InboxAgent, source *proto.MessageSource) func(kbc *prompts.KBContext, richCtx *prompts.InboxAgentRichContext, allowKBContext bool, targets []prompts.InboxHandoffTarget, agents []prompts.InboxLinkedAgent, style ownerstyle.Guidance, suggested []prompts.InboxSuggestedTask, reused bool, prevTitle string) string {
+	return func(kbc *prompts.KBContext, richCtx *prompts.InboxAgentRichContext, allowKBContext bool, targets []prompts.InboxHandoffTarget, agents []prompts.InboxLinkedAgent, style ownerstyle.Guidance, suggested []prompts.InboxSuggestedTask, reused bool, prevTitle string) string {
+		promptAgent := snapshot
+		if allowKBContext {
+			if len(style.Samples) > 0 {
+				promptAgent.OwnerStyleSamples = style.Samples
+				promptAgent.OwnerStyleTag = ownerstyle.NewTag(style.Samples, style.Profile)
+			}
+			if style.Profile != "" {
+				promptAgent.OwnerStyleProfile = style.Profile
+				promptAgent.OwnerStyleProfileTag = ownerstyle.NewProfileTag(promptAgent.OwnerStyleTag, style.Samples, style.Profile)
+			}
+			promptAgent.RichContext = richCtx
+		}
+		promptAgent.KB, promptAgent.ToneCard = kbc, style.Card
+		promptAgent.HandoffTargets = targets
+		promptAgent.LinkedAgents = agents
+		promptAgent.SuggestedTasks = suggested
+		promptAgent.ReusedFromChat, promptAgent.PreviousTitle = reused, prevTitle
+		return FormatProcessingPrompt(turn, prompts.RenderInboxAgent(promptAgent), source)
+	}
 }

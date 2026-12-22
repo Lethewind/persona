@@ -83,8 +83,7 @@ func (m *memConversationTopicStore) MarkAssistantConversationTopicsStale(context
 
 // TestGPTMessagesDisableThinkingSucceedsForAgentTitleAndConversationTopics verifies that when kb
 // uses a non-Claude model through an Anthropic-compatible Messages gateway:
-//   - with declared low..max catalog efforts, agent.title and conversation topics send output_config.effort=low
-//     and never send thinking.disabled;
+//   - with declared low..max efforts and a gateway rejecting thinking.disabled, both fall back to (cached) low;
 //   - without catalog efforts when the gateway rejects thinking.disabled with HTTP 400, agent.title strips thinking
 //     and retries once, caches the rejection for 1h, and conversation topics omits thinking with zero 400 round-trip;
 //   - without catalog efforts when the gateway accepts thinking.disabled, both calls send thinking.type=disabled.
@@ -102,15 +101,13 @@ func TestGPTMessagesDisableThinkingSucceedsForAgentTitleAndConversationTopics(t 
 		wantEffortSent    string // expected output_config.effort, or "" if omitted
 	}{
 		{
-			name:  "with catalog efforts uses lowest supported effort",
-			model: "gpt-6-astra",
-			models: []proto.ProviderModel{{
-				ID:      "gpt-6-astra",
-				Efforts: []string{"low", "medium", "high", "xhigh", "max"},
-			}},
-			rejectThinking: true,
-			wantRequests:   2,
-			wantEffortSent: "low",
+			name:              "with catalog efforts tries thinking.disabled, then the lowest supported effort once rejected",
+			model:             "gpt-6-astra",
+			models:            []proto.ProviderModel{{ID: "gpt-6-astra", Efforts: []string{"low", "medium", "high", "xhigh", "max"}}},
+			rejectThinking:    true,
+			wantRequests:      3, // attempt 1 (thinking.disabled -> 400), retry (low -> 200), call 2 (cached -> low -> 200)
+			wantFirstThinking: true,
+			wantEffortSent:    "low",
 		},
 		{
 			name:              "without catalog efforts retries rejected thinking.disabled and caches for 1h",
@@ -227,7 +224,7 @@ func TestGPTMessagesDisableThinkingSucceedsForAgentTitleAndConversationTopics(t 
 					t.Fatalf("request %d unexpectedly sent thinking: %v", i+1, b)
 				}
 				oc, _ := b["output_config"].(map[string]any)
-				if tc.wantEffortSent == "" {
+				if tc.wantEffortSent == "" || wantThinking {
 					if oc != nil {
 						t.Fatalf("request %d unexpectedly sent output_config: %v", i+1, b)
 					}

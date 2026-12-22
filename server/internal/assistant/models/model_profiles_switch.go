@@ -158,7 +158,7 @@ func (c *Component) modelProfileSwitchLocked(ctx context.Context, id string, by 
 			return sw, false, err
 		}
 		image.Purposes[cat] = before
-		writes[ModelRecordKey(cat)] = ModelRecord{Revision: r.Revision + 1, Binding: b, Pool: r.Pool}
+		writes[ModelRecordKey(cat)] = ModelRecord{Revision: r.Revision + 1, Binding: b, Pool: r.Pool, Candidates: r.Candidates, Fallbacks: r.Fallbacks}
 		sw.Changed = append(sw.Changed, cat)
 	}
 	for _, l := range stored {
@@ -278,7 +278,7 @@ func (c *Component) modelProfileRollbackLocked(ctx context.Context, targetID str
 			continue
 		}
 		undo.Purposes[cat] = liveNormalized
-		writes[ModelRecordKey(cat)] = ModelRecord{Revision: r.Revision + 1, Binding: b, Pool: r.Pool}
+		writes[ModelRecordKey(cat)] = ModelRecord{Revision: r.Revision + 1, Binding: b, Pool: r.Pool, Candidates: r.Candidates, Fallbacks: r.Fallbacks}
 		sw.Changed = append(sw.Changed, cat)
 	}
 	launcherChanges := profileLauncherChangeImage(stored, snapshot, prev.Launchers, undo.Launchers, now)

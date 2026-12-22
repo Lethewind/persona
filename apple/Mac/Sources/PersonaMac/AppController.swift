@@ -45,6 +45,11 @@ final class AppController {
     private var selectedPromptManager: String?
     private var defaultPromptManager: String?
     private var promptManagerNames: [String: String] = [:]
+    private var ignoredRecommendationDigest = UserDefaults.standard.string(
+        forKey: "layoutRecommendation.ignored.macos:regular") ?? ""
+    private var recommendationReviewOpen = false
+    private var recommendationSelection: Set<String> = []
+    private var recommendationReviewKey = ""
 
     lazy var savedPrompts: SavedPromptLayout = {
         let layout = SavedPromptLayout()
@@ -59,6 +64,7 @@ final class AppController {
         reader.onProjectionChanged = { [weak self] in
             guard let self else { return }
             self.window.secondaryLayoutChanged()
+            self.window.recommendationChanged()
             let placement = self.shellPlacements.effectiveHeaderVisibility(.terminal)
             guard placement != self.sessionTerminalPlacement else { return }
             self.sessionTerminalPlacement = placement
@@ -68,6 +74,7 @@ final class AppController {
             guard let self else { return }
             self.window.placementEditorChanged(self.placementEditorValue())
             self.window.secondaryLayoutChanged()
+            self.window.recommendationChanged()
         }
         return reader
     }()
@@ -648,6 +655,260 @@ final class AppController {
         case "restore": await uiPlacements.edit(.restoreDefault, entry: terminal.id)
         default: await uiPlacements.edit(.setVisibility(UIPlacementVisibility(rawValue: choice)), entry: terminal.id)
         }
+    }
+
+    // MARK: Layout recommendation update
+
+    private func recommendationEditor() -> UIPlacementReader.Editor {
+        uiPlacements.editor(in: ConversationHeaderPlacement.region.id)
+    }
+
+    private func recommendationStatusKey(_ editor: UIPlacementReader.Editor) -> String {
+        switch editor.status {
+        case .loading, .saving, .legacyHub, .unavailable, .readOnly:
+            return "Layout.\(editor.status.rawValue)"
+        case .ready:
+            switch editor.feedback {
+            case .conflict: return "Layout.conflict"
+            case .saveFailed: return "Layout.saveFailed"
+            case nil: return ""
+            }
+        }
+    }
+
+    private func recommendationRegionTitle(_ id: UIPlacementRegionID) -> String {
+        if id == ConversationHeaderPlacement.region.id { return l10n("Layout.Header") }
+        if id == MessageProcessBlock.regionID { return l10n("Layout.MessageBlocks") }
+        switch id.rawValue {
+        case SecondaryPlacementRegion.sidebarConversations.id.rawValue: return l10n("Layout.ConversationRows")
+        case SecondaryPlacementRegion.inboxList.id.rawValue: return l10n("Layout.Recommendation.Region.inbox-list")
+        case SecondaryPlacementRegion.agentDirectory.id.rawValue: return l10n("Layout.Recommendation.Region.agent-directory")
+        default: return l10n("Layout.Recommendation.Layout")
+        }
+    }
+
+    private func recommendationEntryTitle(_ id: UIPlacementID, in regionId: UIPlacementRegionID) -> String {
+        if regionId == ConversationHeaderPlacement.region.id, id == ConversationHeaderPlacement.terminal.id {
+            return l10n("Layout.Terminal")
+        }
+        if regionId == MessageProcessBlock.regionID {
+            if id == MessageProcessBlock.answer.id { return l10n("Layout.AssistantReply") }
+            if id == MessageProcessBlock.backgroundActivity.id {
+                return l10n("Layout.Recommendation.Entry.background-activity")
+            }
+        }
+        let secondaryKey = "Layout.Secondary.\(id.rawValue)"
+        let secondaryTitle = l10n(secondaryKey)
+        if secondaryTitle != secondaryKey { return secondaryTitle }
+        return l10n("Layout.Recommendation.Setting")
+    }
+
+    private func recommendationChangeTitle(_ change: UIPlacementRecommendationChange) -> String {
+        if let entryId = change.entryId {
+            return recommendationEntryTitle(entryId, in: change.regionId)
+        }
+        switch change.leaf {
+        case .limit: return l10n("Layout.Recommendation.VisibleLimit")
+        case .variant: return l10n("Layout.Recommendation.Appearance")
+        case .indent: return l10n("Layout.Recommendation.Indent")
+        default: return l10n("Layout.Recommendation.Layout")
+        }
+    }
+
+    private func recommendationFieldLabel(_ change: UIPlacementRecommendationChange) -> String {
+        guard change.entryId != nil else { return "" }
+        switch change.leaf {
+        case .slot: return l10n("Layout.Recommendation.Placement")
+        case .entryVariant: return l10n("Layout.Recommendation.Appearance")
+        case .order: return l10n("Layout.Recommendation.Order")
+        default: return ""
+        }
+    }
+
+    private func recommendationValueText(_ value: UIPlacementRecommendationValue?, leaf: UIPlacementLeaf,
+                                         entryId: UIPlacementID?) -> String {
+        guard let value else {
+            switch leaf {
+            case .binding: return l10n("Layout.Recommendation.NotAdded")
+            case .limit: return l10n("Layout.Recommendation.Unlimited")
+            default: return l10n("Layout.Default")
+            }
+        }
+        switch value {
+        case .visibility(let visibility):
+            switch visibility {
+            case .pinned: return l10n("Layout.Shown")
+            case .more: return l10n("Layout.more")
+            case .hidden: return l10n("Layout.hidden")
+            case .unknown: return l10n("Layout.Default")
+            }
+        case .slot(let slot):
+            switch slot.rawValue {
+            case "in-composer": return l10n("Layout.Recommendation.ComposerRow")
+            case "bottom-bar": return l10n("Layout.Recommendation.BottomBar")
+            default: return l10n("Layout.Recommendation.CustomValue")
+            }
+        case .entryVariant(let variant):
+            if entryId == ComposerActionPlacement.model.id {
+                switch variant.rawValue {
+                case "full": return l10n("Layout.Recommendation.NameAndEffort")
+                case "compact": return l10n("Layout.Recommendation.IconOnly")
+                default: break
+                }
+            }
+            return l10n("Layout.Recommendation.CustomValue")
+        case .order(let position):
+            return l10n("Layout.Recommendation.Position", String(position))
+        case .limit(let limit):
+            return l10n("Layout.Recommendation.Items", String(limit))
+        case .variant(let variant):
+            return variant.rawValue
+        case .indent(let indent):
+            let anchor: String
+            switch indent.anchor {
+            case .disclosure: anchor = l10n("Layout.Recommendation.Disclosure")
+            case .dot: anchor = l10n("Layout.Recommendation.StatusDot")
+            default: anchor = l10n("Layout.Default")
+            }
+            return l10n("Layout.Recommendation.IndentSummary",
+                        String(indent.headingUnits ?? 0), String(indent.rowUnits ?? 0), anchor)
+        }
+    }
+
+    private func syncRecommendationSelection(for plan: UIPlacementRecommendationPlan) {
+        let key = "\(plan.revision.rawValue)|\(plan.recommendationDigest)"
+        if recommendationReviewKey != key {
+            recommendationReviewKey = key
+            recommendationSelection = plan.defaultSelection
+        }
+    }
+
+    func recommendationEditorValue() -> Value {
+        let editor = recommendationEditor()
+        let plan = uiPlacements.recommendationUpdatePlan
+        syncRecommendationSelection(for: plan)
+        let editable = editor.status == .ready
+        let visible = editable && plan.available && !plan.changes.isEmpty
+            && ignoredRecommendationDigest != plan.recommendationDigest
+        var summary = l10n("Layout.Recommendation.Changes", String(plan.changes.count))
+        if plan.safeCount > 0 {
+            summary += " · " + l10n("Layout.Recommendation.Safe", String(plan.safeCount))
+        }
+        if plan.overrideCount > 0 {
+            summary += " · " + l10n("Layout.Recommendation.CustomKept", String(plan.overrideCount))
+        }
+        let regions = plan.regions.map { region in
+            Value.record([
+                "id": .string(region.regionId.rawValue),
+                "title": .string(recommendationRegionTitle(region.regionId)),
+                "changes": .list(region.changes.map { change in
+                    let field = recommendationFieldLabel(change)
+                    let before = recommendationValueText(change.currentValue, leaf: change.leaf, entryId: change.entryId)
+                    let after = recommendationValueText(change.recommendedValue, leaf: change.leaf, entryId: change.entryId)
+                    let diff = field.isEmpty ? "\(before) → \(after)" : "\(field) · \(before) → \(after)"
+                    return .record([
+                        "id": .string(change.id),
+                        "title": .string(recommendationChangeTitle(change)),
+                        "diff": .string(diff),
+                        "custom": .bool(change.overwritesUserOverride),
+                        "customLabel": .string(l10n("Layout.Recommendation.Custom")),
+                        "selected": .bool(recommendationSelection.contains(change.id)),
+                    ])
+                }),
+            ])
+        }
+        let undo = uiPlacements.protectedUndo
+        let undoTitle: String
+        let undoHint: String
+        if undo?.presetId == .compactFocus {
+            undoTitle = l10n("Layout.Recommendation.UndoPreset")
+            undoHint = l10n("Layout.Recommendation.UndoCompactHint")
+        } else if undo?.presetId != nil {
+            undoTitle = l10n("Layout.Recommendation.UndoPreset")
+            undoHint = l10n("Layout.Recommendation.UndoPresetHint")
+        } else {
+            undoTitle = l10n("Layout.Recommendation.UndoGrouped")
+            undoHint = l10n("Layout.Recommendation.UndoGroupedHint")
+        }
+        return .record([
+            "available": .bool(visible),
+            "summary": .string(summary),
+            "reviewing": .bool(recommendationReviewOpen && plan.available && !plan.changes.isEmpty),
+            "regions": .list(regions),
+            "selected": .int(recommendationSelection.count),
+            "reassurance": .string(l10n("Layout.Recommendation.Reassurance")),
+            "customSettings": .string(l10n("Layout.Recommendation.CustomSettings")),
+            "applyTitle": .string(l10n("Layout.Recommendation.Apply")),
+            "title": .string(l10n("Layout.Recommendation.SheetTitle")),
+            "status": .string(recommendationStatusKey(editor)),
+            "busy": .bool(editor.status == .saving),
+            "undoAvailable": .bool(undo != nil),
+            "undoTitle": .string(undoTitle),
+            "undoHint": .string(undoHint),
+            "undoButton": .string(l10n("Layout.Recommendation.Undo")),
+            "undoBusy": .bool(editor.status == .saving),
+            "undoDisabled": .bool(editor.status != .ready),
+        ])
+    }
+
+    func openRecommendationReview() {
+        recommendationReviewOpen = true
+        syncRecommendationSelection(for: uiPlacements.recommendationUpdatePlan)
+        window.recommendationChanged()
+    }
+
+    func closeRecommendationReview() {
+        recommendationReviewOpen = false
+        window.recommendationChanged()
+    }
+
+    func approveRecommendationChange(_ id: String) {
+        setRecommendationSelection(id, selected: true)
+    }
+
+    func cancelRecommendationChange(_ id: String) {
+        setRecommendationSelection(id, selected: false)
+    }
+
+    private func setRecommendationSelection(_ id: String, selected: Bool) {
+        let plan = uiPlacements.recommendationUpdatePlan
+        syncRecommendationSelection(for: plan)
+        guard plan.changes.contains(where: { $0.id == id }) else { return }
+        if selected {
+            recommendationSelection.insert(id)
+        } else {
+            recommendationSelection.remove(id)
+        }
+        window.recommendationChanged()
+    }
+
+    func ignoreRecommendation() {
+        let digest = uiPlacements.recommendationUpdatePlan.recommendationDigest
+        guard !digest.isEmpty else { return }
+        ignoredRecommendationDigest = digest
+        UserDefaults.standard.set(digest, forKey: "layoutRecommendation.ignored.macos:regular")
+        window.recommendationChanged()
+    }
+
+    func applyRecommendationSelection() async -> Bool {
+        let plan = uiPlacements.recommendationUpdatePlan
+        syncRecommendationSelection(for: plan)
+        let selection = recommendationSelection
+        let outcome = await uiPlacements.applyRecommendationUpdate(selecting: selection)
+        switch outcome {
+        case .applied, .noChange:
+            recommendationReviewOpen = false
+            window.recommendationChanged()
+            return true
+        case .conflict, .failed, .readOnly, .unavailable:
+            window.recommendationChanged()
+            return false
+        }
+    }
+
+    func undoProtectedChange() async {
+        _ = await uiPlacements.undoProtectedChange()
+        window.recommendationChanged()
     }
 
     private func applySettings() {

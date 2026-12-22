@@ -49,7 +49,3 @@ func controlledDatabaseTarget(cfg *Config, part string) (backup.Target, error) {
 func exclusiveHubProgram(ctx context.Context, services serviceFinder, target string) bool {
 	return updateprogram.ExclusiveHubProgram(ctx, services, target)
 }
-
-func noDarwinNodeShares(target, processes string) bool {
-	return updateprogram.NoDarwinNodeShares(target, processes)
-}

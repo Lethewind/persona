@@ -72,6 +72,13 @@ func TestManifestSchemaAgreesOnMetadata(t *testing.T) {
 		}, append(slices.Clone(HubScopes), ScopeCallPrefix+"example-other", ScopeDeviceRelayPrefix+"example-channel", ScopeDeviceRelayPrefix+"example_ch"),
 			[]string{"agents", "agents.everything", " kb.read", "KB.read", ScopeCallPrefix, ScopeCallPrefix + "Example",
 				ScopeDeviceRelayPrefix, ScopeDeviceRelayPrefix + "Example", ScopeDeviceRelayPrefix + "-bad", ScopeDeviceRelayPrefix + "bad.ch"}},
+		{"contributes.api[].routes", func(m map[string]any, v string) {
+			m["engines"] = map[string]any{"extension_protocol": 1}
+			m["runtime"] = map[string]any{"command": "bin/example", "http": true}
+			m["activation_events"] = []any{"on_startup"}
+			m["contributes"] = map[string]any{"api": []any{map[string]any{"id": "x", "prefix": "x", "routes": []any{v}}}}
+		}, []string{"GET /", "HEAD /{id}", "POST /{id}/photos"},
+			[]string{"TRACE /x", "GET x", "GET /x?q=1", "GET /a b", "GET /../x", "GET /a..b"}},
 		{"contributes.skills[].title", func(m map[string]any, v string) {
 			m["contributes"] = map[string]any{"skills": []any{map[string]any{"id": "search", "title": v, "dir": "skills/search"}}}
 		}, []string{"", "Search code", strings.Repeat("好", 40)}, []string{strings.Repeat("好", 41)}},

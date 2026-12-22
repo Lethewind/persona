@@ -95,6 +95,8 @@ export interface InboxSuggestion extends InboxSuggestionOffers {
   version: number;
   kind: SuggestionKind | string;
   text: string;
+  published_by_extension?: string;
+  published_by_extension_name?: string;
   mentions?: InboxMention[];
   note?: string;
   /** A to-do suggestion's due: a day (2006-01-02, all day) or a moment (RFC 3339); absent: no due date. */
@@ -209,6 +211,11 @@ export function handlingFailed(it: InboxItem): boolean {
 /** Whether an agent suggestion targets an existing linked Agent session instead of starting a new one. */
 export function isContinueAgentSuggestion(s: Pick<InboxSuggestion, "kind" | "session_id">): boolean {
   return s.kind === "agent" && Boolean(s.session_id?.trim());
+}
+
+export function replyPublisher(s: InboxSuggestion): string | undefined {
+  if (s.kind !== "reply") return undefined;
+  return s.published_by_extension_name?.trim() || s.published_by_extension?.trim() || undefined;
 }
 
 /** The suggestion's name: "Suggested reply" / "Suggested Agent" / "Conclusion" (an unknown kind: "Suggestion"). */

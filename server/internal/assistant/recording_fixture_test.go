@@ -77,6 +77,7 @@ func newMeetingFixtureWithOpts(t *testing.T, opts Options) *meetingFixture {
 	t.Helper()
 	needsRecordingModule(t)
 	f := newFakeHub().withMachine()
+	f.notifyResult = NotifyResult{OK: true, Devices: new(1)}
 	// Background answers may log after a test returns: they log nowhere.
 	s := kbServiceOnOpts(t, f, newKBStore(), t.TempDir(), func(string, ...any) {}, opts)
 	applyShortRec(t, s)

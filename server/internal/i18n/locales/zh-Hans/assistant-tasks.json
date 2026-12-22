@@ -5,6 +5,7 @@
   "result_id_required": "请选择当前可发送的结果。",
   "result_changed": "这份结果已不可用。",
   "result_retryable": "结果发送失败，请重试。",
+  "result_model_conflict": "结果已就绪。负责验收的对话无法使用所选模型。请将模型设置与 Antigravity 保持一致，或切换模型后重试。",
   "delivery_floor": "completion_mode={mode} 低于交付底线（{gate}）。请改用 inherit 或省略 completion_mode。",
   "delivery_commitment": "此任务已承诺交付到 {mode}。请省略 completion_mode，保留原有要求。",
   "delivery_pr_unlinked": "交付 PR 未关联",

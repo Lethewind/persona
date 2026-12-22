@@ -39,7 +39,7 @@ func ParseModelGroupValue(v json.RawMessage, label string) (ModelPatch, error) {
 		if patch.Revision != nil {
 			return ModelPatch{}, errors.New("revision is read from the current setting; read it again and retry")
 		}
-		if patch.PermissionMode != nil || patch.ConfigDir != nil || patch.Runtime != nil || patch.Orchestrator != nil || patch.Candidates != nil {
+		if patch.PermissionMode != nil || patch.ConfigDir != nil || patch.Runtime != nil || patch.Orchestrator != nil || patch.Candidates != nil || patch.Fallbacks != nil {
 			return ModelPatch{}, errors.New("only provider, model and effort belong in this value; use Model Settings for permissions and other options")
 		}
 	case 'n':

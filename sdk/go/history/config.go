@@ -86,6 +86,11 @@ type KBHistorySource struct {
 	// are trimmed; empty and repeated ones are ignored. It changes no approval, selection or checkpoint, only the
 	// order chats get their turn in.
 	RunLast []string `json:"run_last,omitempty"`
+	// DeferChats lists chats (the source's chat ids, or the id after a single "<prefix>-" segment) held in
+	// history-only deferred state without modifying kb.Selection or daily live ingestion. Entries are trimmed; empty
+	// and repeated ones are ignored. While listed, unfinished chats stay deferred with their cursor, positions and
+	// filter intact; removing an entry and requeuing deferred chats resumes from the preserved checkpoint.
+	DeferChats []string `json:"defer_chats,omitempty"`
 
 	IntervalSeconds      *KBRange `json:"interval_seconds,omitempty"`       // between two calls
 	BatchCalls           *KBRange `json:"batch_calls,omitempty"`            // calls between two rests

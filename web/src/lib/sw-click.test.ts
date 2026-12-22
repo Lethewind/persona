@@ -48,6 +48,41 @@ describe("点系统通知", () => {
     await openFromNotification(c2, "/m/s");
     expect(c2.openWindow).toHaveBeenCalledWith("/m/s");
   });
+
+  it("never focuses or navigates /admin tabs, targeting an app window or opening a new one", async () => {
+    const admin = win({ name: "admin", focused: true, visibilityState: "visible", url: "https://hub.example/admin/extensions" });
+    const app = win({ name: "app", visibilityState: "hidden", url: "https://hub.example/overview" });
+    const c = clients([admin, app]);
+    await openFromNotification(c, "/s/m/a");
+    expect(admin.focus).not.toHaveBeenCalled();
+    expect(admin.navigate).not.toHaveBeenCalled();
+    expect(app.focus).toHaveBeenCalled();
+    expect(app.navigate).toHaveBeenCalledWith("/s/m/a");
+    expect(c.openWindow).not.toHaveBeenCalled();
+
+    // When only /admin tabs are open, open a fresh app window instead of hijacking /admin.
+    const adminOnly = win({ name: "admin-only", focused: true, visibilityState: "visible", url: "https://hub.example/admin" });
+    const cOnly = clients([adminOnly]);
+    await openFromNotification(cOnly, "/s/m/a");
+    expect(adminOnly.focus).not.toHaveBeenCalled();
+    expect(adminOnly.navigate).not.toHaveBeenCalled();
+    expect(cOnly.openWindow).toHaveBeenCalledWith("/s/m/a");
+
+    // Without a URL, still never focus /admin; open the app root instead.
+    const adminNoUrl = win({ name: "admin-no-url", focused: true, visibilityState: "visible", url: "https://hub.example/admin/" });
+    const cNoUrl = clients([adminNoUrl]);
+    await openFromNotification(cNoUrl, undefined);
+    expect(adminNoUrl.focus).not.toHaveBeenCalled();
+    expect(cNoUrl.openWindow).toHaveBeenCalledWith("/");
+
+    // App routes with "admin" deeper in the path are still treated as app windows.
+    const namedAdmin = win({ name: "named-admin", focused: true, visibilityState: "visible", url: "https://hub.example/s/m/admin" });
+    const cNamed = clients([namedAdmin]);
+    await openFromNotification(cNamed, "/s/m/b");
+    expect(namedAdmin.focus).toHaveBeenCalled();
+    expect(namedAdmin.navigate).toHaveBeenCalledWith("/s/m/b");
+    expect(cNamed.openWindow).not.toHaveBeenCalled();
+  });
 });
 
 describe("授权通知上的按钮（#4464）", () => {

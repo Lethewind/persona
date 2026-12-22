@@ -48,10 +48,14 @@ func (c *HoldCallbacks) ScheduleLocked(mu *sync.Mutex, m HoldTimers, id string, 
 	t.timer = time.AfterFunc(wait, func() {
 		defer c.active.Done()
 		mu.Lock()
+		current := !c.closed && m[id] == t
 		if m[id] == t {
 			delete(m, id)
 		}
 		mu.Unlock()
+		if !current {
+			return
+		}
 		drain()
 	})
 	m[id] = t

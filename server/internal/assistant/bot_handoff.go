@@ -75,7 +75,7 @@ func (s *Service) WithdrawHandoffDecision(ctx context.Context, id string) {
 // answer, a fixed response) declines. caller is the decision's own caller key.
 func (s *Service) handoffDecided(ctx context.Context, caller, handoff, option string) {
 	if caller == larkxdm.DecisionCallerKey {
-		larkxDMDecisionDecided(s, ctx, handoff, option)
+		larkxComponent(s).DecisionDecided(ctx, handoff, option) // delivers or drops an approved draft
 		return
 	}
 	if caller != botHandoffCaller("").key {

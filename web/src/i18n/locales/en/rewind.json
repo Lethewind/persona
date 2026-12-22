@@ -21,6 +21,8 @@
   "checkpoint_snapshot": "Safety snapshot saved: {ref}",
   "checkpoint_not_found": "No checkpoint was captured for this turn, so nothing was changed.",
   "checkpoint_restore_failed": "The conversation was rewound, but the files could not be restored. The files on disk are unchanged since the rewind.",
+  "checkpoints_unreadable": "Couldn't read checkpoints",
+  "checkpoints_unreadable_failed": "Couldn't read this chat's checkpoints, so nothing was changed.",
   "fork_from_checkpoint": "Fork from checkpoint",
   "fork_hub_unsupported": "This Persona server can't fork checkpoints yet. Update it first.",
   "fork_needs_full_device": "Forking needs a device with full access.",

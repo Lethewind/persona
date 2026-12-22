@@ -484,17 +484,23 @@ func (p *sedParser) skipEscapedUntil(delim byte) bool {
 
 func (c *shellCheck) sed(args []shellWord, state *shellState) {
 	var scripts, paths []shellWord
-	inPlace, options := false, true
+	inPlace, afterEnd, seenPos := false, false, false
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		if arg.dynamic {
 			c.refuse("unverified sed arguments", "sed")
 			return
 		}
-		if options {
+		if !afterEnd && strings.HasPrefix(arg.text, "-") && len(arg.text) > 1 {
+			if seenPos {
+				// GNU sed permutes options after positional operands unless "--" precedes them,
+				// which can activate -i/-e/-f or turn an earlier positional script into a target file.
+				c.refuse("unverified sed arguments", "sed "+arg.text)
+				return
+			}
 			switch {
 			case arg.text == "--":
-				options = false
+				afterEnd = true
 				continue
 			case arg.text == "--quiet" || arg.text == "--silent" || arg.text == "--regexp-extended" || arg.text == "--unbuffered" ||
 				arg.text == "--null-data" || arg.text == "--posix" || arg.text == "--sandbox":
@@ -520,7 +526,7 @@ func (c *shellCheck) sed(args []shellWord, state *shellState) {
 			case strings.HasPrefix(arg.text, "--"):
 				c.refuse("unverified sed arguments", "sed "+arg.text)
 				return
-			case strings.HasPrefix(arg.text, "-") && len(arg.text) > 1:
+			default:
 				flags := arg.text[1:]
 				for j := 0; j < len(flags); j++ {
 					switch flags[j] {
@@ -555,9 +561,9 @@ func (c *shellCheck) sed(args []shellWord, state *shellState) {
 				continue
 			}
 		}
+		seenPos = true
 		if len(scripts) == 0 {
 			scripts = append(scripts, arg)
-			options = false
 		} else {
 			paths = append(paths, arg)
 		}

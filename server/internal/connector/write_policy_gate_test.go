@@ -3,6 +3,7 @@ package connector
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -492,5 +493,315 @@ func TestCheckWritePolicies(t *testing.T) {
 	twice := []WritePolicy{{Action: "example_note_add"}, {Action: "example_note_add"}}
 	if err := connectorwire.CheckWritePolicies("example", twice, connectorwire.KeptVerb); err == nil {
 		t.Error("an action listed twice was accepted")
+	}
+}
+
+type hookedPolicyFake struct {
+	*policyFake
+	describeFn func(ctx context.Context, name string, args json.RawMessage, protocol string) (Action, string, *AutoConfirmGrant, error)
+}
+
+func (f *hookedPolicyFake) Describe(ctx context.Context, name string, args json.RawMessage) (Action, string, error) {
+	act, sum, _, err := f.describeFn(ctx, name, args, "")
+	return act, sum, err
+}
+
+func (f *hookedPolicyFake) DescribeWithApproval(ctx context.Context, name string, args json.RawMessage, protocol string) (Action, string, *AutoConfirmGrant, error) {
+	return f.describeFn(ctx, name, args, protocol)
+}
+
+func (f *hookedPolicyFake) DoWithApproval(ctx context.Context, name string, args json.RawMessage, _ AutoConfirmApproval) (DoResult, error) {
+	text, err := f.Do(ctx, name, args)
+	return DoResult{Text: text}, err
+}
+
+func TestBatchWaitersNotDeclinedWhenLeaderDescribeFails(t *testing.T) {
+	pinBatchClock(t, time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC))
+	waitFor := countWaiters(t)
+	leaderInDescribe := make(chan struct{})
+	releaseLeader := make(chan struct{})
+
+	base := newPolicyFake()
+	c := &hookedPolicyFake{
+		policyFake: base,
+		describeFn: func(_ context.Context, name string, args json.RawMessage, _ string) (Action, string, *AutoConfirmGrant, error) {
+			if strings.Contains(string(args), `"bad"`) {
+				close(leaderInDescribe)
+				<-releaseLeader
+				return Action{}, "", nil, errors.New("invalid note payload")
+			}
+			return Action{Name: name}, "Write " + name, nil, nil
+		},
+	}
+	r, _ := registryWith(t, c, nil)
+	ask := &countingAsk{allow: true}
+
+	var (
+		leaderRes proto.ToolResult
+		waiterRes proto.ToolResult
+		wg        sync.WaitGroup
+	)
+	wg.Go(func() {
+		leaderRes = r.Call(ownerIn("main-1"), exNote, json.RawMessage(`{"list":"a","text":"bad"}`), ask.ask)
+	})
+	<-leaderInDescribe
+	wg.Go(func() {
+		waiterRes = r.Call(ownerIn("main-1"), exNote, json.RawMessage(`{"list":"a","text":"good"}`), ask.ask)
+	})
+	waitFor(1)
+	close(releaseLeader)
+	wg.Wait()
+
+	if !leaderRes.IsError {
+		t.Fatalf("leader should fail Describe, got %+v", leaderRes)
+	}
+	if waiterRes.IsError {
+		t.Fatalf("valid sibling write was falsely declined when leader failed Describe: %+v", waiterRes)
+	}
+	if ask.n.Load() != 1 || base.runs() != 1 {
+		t.Fatalf("cards = %d, runs = %d, want 1 card and 1 execution for the valid sibling", ask.n.Load(), base.runs())
+	}
+}
+
+func TestBatchWaitersNotDeclinedWhenLeaderAutoConfirms(t *testing.T) {
+	now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	pinBatchClock(t, now)
+	oldAC := autoConfirmNow
+	autoConfirmNow = func() time.Time { return now }
+	t.Cleanup(func() { autoConfirmNow = oldAC })
+
+	waitFor := countWaiters(t)
+	leaderInDescribe := make(chan struct{})
+	releaseLeader := make(chan struct{})
+	var leaderEntered atomic.Bool
+
+	base := newPolicyFake()
+	c := &hookedPolicyFake{
+		policyFake: base,
+		describeFn: func(_ context.Context, name string, _ json.RawMessage, _ string) (Action, string, *AutoConfirmGrant, error) {
+			if leaderEntered.CompareAndSwap(false, true) {
+				close(leaderInDescribe)
+				<-releaseLeader
+			}
+			return Action{Name: name}, "Write " + name, &AutoConfirmGrant{
+				Token:     "tok-valid-123",
+				ExpiresAt: now.Add(30 * time.Second),
+			}, nil
+		},
+	}
+	r, _ := registryWith(t, c, nil)
+	if err := r.SetAutoConfirmPolicies([]AutoConfirmPolicy{{
+		Name:      "auto-note",
+		Extension: "example-ext",
+		Connector: "example",
+		Actions:   []string{exNote},
+	}}); err != nil {
+		t.Fatalf("SetAutoConfirmPolicies: %v", err)
+	}
+	ask := &countingAsk{allow: false}
+
+	var (
+		res1 proto.ToolResult
+		res2 proto.ToolResult
+		wg   sync.WaitGroup
+	)
+	wg.Go(func() {
+		res1 = r.Call(ownerIn("main-1"), exNote, json.RawMessage(`{"list":"a","text":"one"}`), ask.ask)
+	})
+	<-leaderInDescribe
+	wg.Go(func() {
+		res2 = r.Call(ownerIn("main-1"), exNote, json.RawMessage(`{"list":"a","text":"two"}`), ask.ask)
+	})
+	waitFor(1)
+	close(releaseLeader)
+	wg.Wait()
+
+	if res1.IsError || res2.IsError {
+		t.Fatalf("concurrent auto-confirmed batchable writes should both succeed: res1=%+v res2=%+v", res1, res2)
+	}
+	if ask.n.Load() != 0 || base.runs() != 2 {
+		t.Fatalf("cards = %d, runs = %d, want 0 cards and 2 executions", ask.n.Load(), base.runs())
+	}
+}
+
+type memBatchGrantStore struct {
+	mu      sync.Mutex
+	grants  []PersistedBatchGrant
+	loadErr error
+	saveErr error
+	saves   int
+}
+
+func (s *memBatchGrantStore) Load(context.Context) ([]PersistedBatchGrant, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.loadErr != nil {
+		return nil, s.loadErr
+	}
+	out := make([]PersistedBatchGrant, len(s.grants))
+	copy(out, s.grants)
+	return out, nil
+}
+
+func (s *memBatchGrantStore) Save(_ context.Context, grants []PersistedBatchGrant) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.saves++
+	if s.saveErr != nil {
+		return s.saveErr
+	}
+	out := make([]PersistedBatchGrant, len(grants))
+	copy(out, grants)
+	s.grants = out
+	return nil
+}
+
+func (s *memBatchGrantStore) snapshot() []PersistedBatchGrant {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]PersistedBatchGrant, len(s.grants))
+	copy(out, s.grants)
+	return out
+}
+
+func TestBatchGrantsPersistAcrossRestartAndFilterInvalid(t *testing.T) {
+	now := pinBatchClock(t, time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC))
+	store := &memBatchGrantStore{}
+
+	c1 := newPolicyFake()
+	r1, _ := registryWith(t, c1, nil)
+	r1.SetBatchGrantStore(store)
+	a1 := &countingAsk{allow: true}
+	if res := r1.Call(ownerIn("main-1"), exNote, json.RawMessage(`{"list":"inbox","text":"one"}`), a1.ask); res.IsError {
+		t.Fatalf("first call: %+v", res)
+	}
+	if res := r1.Call(ownerIn("main-1"), exNote, json.RawMessage(`{"list":"inbox","text":"two"}`), a1.ask); res.IsError {
+		t.Fatalf("second call: %+v", res)
+	}
+	if a1.n.Load() != 1 {
+		t.Fatalf("r1 cards = %d, want 1", a1.n.Load())
+	}
+	saved := store.snapshot()
+	if len(saved) != 1 || saved[0].Conversation != "main-1" || saved[0].Connector != "example" ||
+		saved[0].Action != exNote || saved[0].Resource != "inbox" || saved[0].Left != BatchApprovalMost-2 || saved[0].Card != "ix_1" {
+		t.Fatalf("persisted snapshot = %+v", saved)
+	}
+
+	// Simulate restart: new Registry loads the persisted grant and runs without a card.
+	c2 := newPolicyFake()
+	r2, sent2 := registryWith(t, c2, nil)
+	r2.SetBatchGrantStore(store)
+	a2 := &countingAsk{allow: false}
+	if res := r2.Call(ownerIn("main-1"), exNote, json.RawMessage(`{"list":"inbox","text":"after-restart"}`), a2.ask); res.IsError {
+		t.Fatalf("post-restart call failed: %+v", res)
+	}
+	if a2.n.Load() != 0 || c2.runs() != 1 {
+		t.Fatalf("post-restart cards = %d, runs = %d, want 0 cards and 1 run", a2.n.Load(), c2.runs())
+	}
+	if len(*sent2) != 1 || (*sent2)[0].Through.Kind != ThroughBatch || (*sent2)[0].Through.Card != "ix_1" {
+		t.Fatalf("post-restart ledger = %+v", *sent2)
+	}
+
+	// Red-line callers never reuse a persisted batch grant.
+	if res := r2.Call(ConfirmEach(ownerIn("main-1")), exNote, json.RawMessage(`{"list":"inbox"}`), a2.ask); !res.IsError || a2.n.Load() != 1 {
+		t.Fatalf("ConfirmEach bypassed persisted batch: res=%+v cards=%d", res, a2.n.Load())
+	}
+	guestCtx := WithCallContext(context.Background(), CallContext{ConversationID: "main-1"})
+	if res := r2.Call(guestCtx, exNote, json.RawMessage(`{"list":"inbox"}`), a2.ask); !res.IsError || a2.n.Load() != 2 {
+		t.Fatalf("non-owner bypassed persisted batch: res=%+v cards=%d", res, a2.n.Load())
+	}
+
+	// Expired grant is discarded on load and on take.
+	*now = now.Add(BatchApprovalTTL + time.Second)
+	c3 := newPolicyFake()
+	r3, _ := registryWith(t, c3, nil)
+	r3.SetBatchGrantStore(store)
+	a3 := &countingAsk{allow: false}
+	if res := r3.Call(ownerIn("main-1"), exNote, json.RawMessage(`{"list":"inbox"}`), a3.ask); !res.IsError || a3.n.Load() != 1 {
+		t.Fatalf("expired persisted grant was reused: res=%+v cards=%d", res, a3.n.Load())
+	}
+	// Take on an in-memory expired grant removes it from store too.
+	if res := r2.Call(ownerIn("main-1"), exNote, json.RawMessage(`{"list":"inbox"}`), a3.ask); !res.IsError {
+		t.Fatalf("r2 expired grant was reused: %+v", res)
+	}
+	if got := store.snapshot(); len(got) != 0 {
+		t.Fatalf("expired grant not cleaned from store: %+v", got)
+	}
+
+	// Filtering invalid / red-line / over-cap entries on SetBatchGrantStore.
+	validExp := now.Add(5 * time.Minute)
+	badStore := &memBatchGrantStore{grants: []PersistedBatchGrant{
+		{Conversation: "main-1", Connector: "example", Action: "example_message_send", Resource: "chat", Expires: validExp, Left: 10},
+		{Conversation: "main-1", Connector: "example", Action: "example_token_set", Resource: "slot", Expires: validExp, Left: 10},
+		{Conversation: "main-1", Connector: "example", Action: exNote, Resource: "zero-left", Expires: validExp, Left: 0},
+		{Conversation: "main-1", Connector: "example", Action: exNote, Resource: "over-max", Expires: validExp, Left: BatchApprovalMost + 1},
+		{Conversation: "", Connector: "example", Action: exNote, Resource: "missing-conv", Expires: validExp, Left: 10},
+		{Conversation: "main-1", Connector: "example", Action: exNote, Resource: "expired", Expires: *now, Left: 10},
+	}}
+	for i := range 520 {
+		badStore.grants = append(badStore.grants, PersistedBatchGrant{
+			Conversation: "main-1", Connector: "example", Action: exNote, Resource: fmt.Sprintf("r-%03d", i), Expires: validExp, Left: 5,
+		})
+	}
+	c4 := newPolicyFake()
+	r4, _ := registryWith(t, c4, nil)
+	r4.SetBatchGrantStore(badStore)
+	if got := len(r4.batches.m); got != 500 {
+		t.Fatalf("loaded grants = %d, want 500 cap after filtering invalid/red-line entries", got)
+	}
+	a4 := &countingAsk{allow: false}
+	for _, tc := range []struct{ action, args string }{
+		{"example_message_send", `{"chat":"chat"}`},
+		{"example_token_set", `{"slot":"slot"}`},
+		{exNote, `{"list":"zero-left"}`},
+		{exNote, `{"list":"over-max"}`},
+		{exNote, `{"list":"expired"}`},
+	} {
+		if res := r4.Call(ownerIn("main-1"), tc.action, json.RawMessage(tc.args), a4.ask); !res.IsError {
+			t.Fatalf("filtered entry %s %s was allowed", tc.action, tc.args)
+		}
+	}
+
+	// Store Save failure must not break in-memory batch state.
+	failStore := &memBatchGrantStore{saveErr: errors.New("disk full")}
+	c5 := newPolicyFake()
+	r5, _ := registryWith(t, c5, nil)
+	r5.SetBatchGrantStore(failStore)
+	a5 := &countingAsk{allow: true}
+	for range 3 {
+		if res := r5.Call(ownerIn("main-1"), exNote, json.RawMessage(`{"list":"resilient"}`), a5.ask); res.IsError {
+			t.Fatalf("call failed under save error: %+v", res)
+		}
+	}
+	if a5.n.Load() != 1 || c5.runs() != 3 {
+		t.Fatalf("save error broke in-memory batch: cards=%d runs=%d", a5.n.Load(), c5.runs())
+	}
+}
+
+func TestBatchGrantPersistenceConcurrentRace(t *testing.T) {
+	pinBatchClock(t, time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC))
+	store := &memBatchGrantStore{}
+	c := newPolicyFake()
+	r, _ := registryWith(t, c, nil)
+	r.SetBatchGrantStore(store)
+	a := &countingAsk{allow: true}
+
+	var wg sync.WaitGroup
+	for i := range 8 {
+		wg.Go(func() {
+			for j := range 10 {
+				res := r.Call(ownerIn("main-1"), exNote, json.RawMessage(fmt.Sprintf(`{"list":"list-%d","text":"%d"}`, i%3, j)), a.ask)
+				if res.IsError {
+					t.Errorf("concurrent batch call failed: %+v", res)
+				}
+			}
+		})
+	}
+	wg.Wait()
+	if c.runs() != 80 {
+		t.Fatalf("runs = %d, want 80", c.runs())
+	}
+	if len(store.snapshot()) != 3 {
+		t.Fatalf("persisted batches = %d, want 3", len(store.snapshot()))
 	}
 }

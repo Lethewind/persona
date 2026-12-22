@@ -185,7 +185,7 @@ func (s *Service) saveExecutionTopology(ctx context.Context, in proto.ExecutionT
 }
 
 // resolveProjectPlacement finds a project placement rule matching projectOrPath (exact ID/name first, then path/match
-// substring) and expands its bound zone and explicit machines into a deduplicated allowed machine list.
+// segment-bounded match) and expands its bound zone and explicit machines into a deduplicated allowed machine list.
 func (s *Service) resolveProjectPlacement(ctx context.Context, projectOrPath string) (*proto.ProjectRoute, []string) {
 	needle := strings.ToLower(strings.TrimSpace(projectOrPath))
 	if needle == "" {
@@ -204,13 +204,30 @@ func (s *Service) resolveProjectPlacement(ctx context.Context, projectOrPath str
 		}
 	}
 	if matched == nil {
+		normNeedle := normalizeProjectPath(needle)
 		bestLen := 0
-		for i := range cfg.ProjectRoutes {
-			r := &cfg.ProjectRoutes[i]
-			pattern := strings.ToLower(strings.TrimSpace(cmp.Or(r.Match, r.ID.String())))
-			if len(pattern) > bestLen && strings.Contains(needle, pattern) {
-				matched = r
-				bestLen = len(pattern)
+		if isProjectPath(normNeedle) {
+			for i := range cfg.ProjectRoutes {
+				r := &cfg.ProjectRoutes[i]
+				pattern := normalizeProjectPath(cmp.Or(r.Match, r.ID.String()))
+				if len(pattern) > bestLen && projectPathMatchesPattern(normNeedle, pattern) {
+					matched = r
+					bestLen = len(pattern)
+				}
+			}
+		} else {
+			for i := range cfg.ProjectRoutes {
+				r := &cfg.ProjectRoutes[i]
+				candidates := []string{strings.ToLower(strings.TrimSpace(cmp.Or(r.Match, r.ID.String())))}
+				if name := strings.ToLower(strings.TrimSpace(r.Name)); name != "" {
+					candidates = append(candidates, name)
+				}
+				for _, pattern := range candidates {
+					if !isProjectPath(pattern) && len(pattern) > bestLen && projectNameMatchesPattern(needle, pattern) {
+						matched = r
+						bestLen = len(pattern)
+					}
+				}
 			}
 		}
 	}
@@ -228,6 +245,76 @@ func (s *Service) resolveProjectPlacement(ctx context.Context, projectOrPath str
 	}
 	allowed = append(allowed, matched.Machines...)
 	return matched, cleanUniqueStrings(allowed)
+}
+
+func normalizeProjectPath(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	s = strings.ReplaceAll(s, "\\", "/")
+	for len(s) > 1 && strings.HasSuffix(s, "/") {
+		s = strings.TrimSuffix(s, "/")
+	}
+	return s
+}
+
+func hasWindowsDrivePrefix(s string) bool {
+	return len(s) >= 2 && 'a' <= s[0] && s[0] <= 'z' && s[1] == ':' && (len(s) == 2 || s[2] == '/')
+}
+
+func isWindowsDriveColon(s string, idx int) bool {
+	return idx == 1 && len(s) >= 2 && 'a' <= s[0] && s[0] <= 'z' && s[1] == ':'
+}
+
+func isProjectPath(normalized string) bool {
+	return strings.Contains(normalized, "/") || hasWindowsDrivePrefix(normalized)
+}
+
+func isProjectNameIdentByte(b byte) bool {
+	return ('a' <= b && b <= 'z') || ('0' <= b && b <= '9') || b == '-' || b == '_'
+}
+
+func projectNameMatchesPattern(needle, pattern string) bool {
+	if needle == "" || pattern == "" {
+		return false
+	}
+	for offset := 0; offset <= len(needle)-len(pattern); {
+		idx := strings.Index(needle[offset:], pattern)
+		if idx < 0 {
+			return false
+		}
+		start := offset + idx
+		end := start + len(pattern)
+		beforeOK := start == 0 || !isProjectNameIdentByte(needle[start-1])
+		afterOK := end == len(needle) || !isProjectNameIdentByte(needle[end])
+		if beforeOK && afterOK {
+			return true
+		}
+		offset = start + 1
+	}
+	return false
+}
+
+func projectPathMatchesPattern(needle, pattern string) bool {
+	if needle == "" || pattern == "" {
+		return false
+	}
+	if pattern == "/" {
+		return strings.HasPrefix(needle, "/") || hasWindowsDrivePrefix(needle)
+	}
+	for offset := 0; offset <= len(needle)-len(pattern); {
+		idx := strings.Index(needle[offset:], pattern)
+		if idx < 0 {
+			return false
+		}
+		start := offset + idx
+		end := start + len(pattern)
+		beforeOK := start == 0 || pattern[0] == '/' || needle[start-1] == '/' || isWindowsDriveColon(needle, start-1)
+		afterOK := end == len(needle) || needle[end] == '/'
+		if beforeOK && afterOK {
+			return true
+		}
+		offset = start + 1
+	}
+	return false
 }
 
 func intersectMachineLists(a, b []string) []string {

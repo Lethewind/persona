@@ -6,6 +6,7 @@ vi.mock("../../../lib/use-fs-live", () => ({ useFsLive: () => {} }));
 import { setToken } from "../../../lib/api";
 import { t } from "../../../i18n";
 import { keepOpen, keptOpen } from "../../../lib/panel-memory";
+import type { FileActivity } from "../../../lib/file-activity";
 import { FilesTree } from "./FilesTree";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -208,5 +209,46 @@ describe("FilesTree", () => {
     resolveSubRetry(Response.json({ path: "/work/retry/sub", entries: [{ name: "ok.ts", dir: false, size: 8 }], truncated: false }));
     await flush();
     expect(host.textContent).toContain("ok.ts");
+  });
+
+  it("shows activity tints and filters to touched files with their ancestor folders", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const u = new URL(String(input), "http://local.invalid");
+      const p = u.searchParams.get("path") ?? "";
+      if (p === "/work/demo") {
+        return Response.json({ path: "/work/demo", entries: [{ name: "src", dir: true, size: 0 }, { name: "notes.md", dir: false, size: 3 }], truncated: false });
+      }
+      if (p === "/work/demo/src") {
+        return Response.json({ path: "/work/demo/src", entries: [{ name: "main.ts", dir: false, size: 24 }, { name: "other.ts", dir: false, size: 9 }], truncated: false });
+      }
+      return Response.json({ path: p, entries: [], truncated: false });
+    }));
+    const activityByPath = new Map<string, FileActivity>([
+      ["/work/demo/notes.md", { path: "/work/demo/notes.md", shown: "notes.md", kinds: ["read"], read: 1, write: 0, commit: 0, lastSeq: 3, lastKind: "read" as const }],
+      ["/work/demo/src/main.ts", { path: "/work/demo/src/main.ts", shown: "src/main.ts", kinds: ["write"], read: 0, write: 1, commit: 0, lastSeq: 7, lastKind: "write" as const }],
+    ]);
+
+    await act(async () => {
+      root.render(
+        <FilesTree mid="m1" sid="s1" cwd="/work/demo" root="/work/demo" reveal={[]} showHidden={false} activityByPath={activityByPath} git={null} reloads={0} onOpenFile={() => {}} onShowHidden={() => {}} />,
+      );
+    });
+    await flush();
+    const notes = host.querySelector<HTMLButtonElement>('[data-activity="read"]');
+    expect(notes).not.toBeNull();
+    expect(notes?.textContent).toContain("notes.md");
+
+    // Turn the touched-only filter on: unrelated root file and non-touched nested file disappear.
+    await act(async () => {
+      root.render(
+        <FilesTree mid="m1" sid="s1" cwd="/work/demo" root="/work/demo" reveal={[]} showHidden={false} touchedOnly activityByPath={activityByPath} git={null} reloads={0} onOpenFile={() => {}} onShowHidden={() => {}} />,
+      );
+    });
+    await flush();
+    expect(host.textContent).toContain("notes.md");
+    expect(host.textContent).toContain("main.ts");
+    expect(host.textContent).not.toContain("other.ts");
+    // The ancestor folder is forced open so the touched nested file is visible.
+    expect(host.querySelector('[data-activity="write"]')?.textContent).toContain("main.ts");
   });
 });

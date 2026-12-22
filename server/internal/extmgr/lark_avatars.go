@@ -31,7 +31,14 @@ func (h *Manager) larkAvatar(ctx context.Context, caller, value, account string,
 	if n == 0 || (!extwire.AvatarAddress(value) && !extwire.LarkMediaKey(value)) {
 		return nil, &remoteimage.Error{Status: http.StatusNotFound, Code: remoteimage.CodeBadURL}
 	}
-	hp, _ := h.extensions.apiRoute("/api/v1/lark/media/")
+	var hp *hubExtension
+	if extwire.AvatarAddress(value) {
+		// A public HTTPS avatar is fetched directly; the gateway only supplies the cache namespace.
+		hp = h.extensions.apiPrefix("lark")
+	} else {
+		// Check the concrete media request, not a directory placeholder a narrowed manifest may not declare.
+		hp, _ = h.extensions.apiRoute(http.MethodGet, "/api/v1/lark/media/"+url.PathEscape(value))
+	}
 	if hp == nil {
 		return nil, &remoteimage.Error{Status: http.StatusNotFound, Code: remoteimage.CodeBadURL}
 	}

@@ -393,6 +393,15 @@ nonisolated final class VoiceInputProbe: @unchecked Sendable {
         return clock.playhead(heard: rendered - heardLag)
     }
 
+    /// What of the voice given to `play` is not heard yet (`playout` reports, #33179): held by the jitter buffer, still
+    /// in the player, and on its way to the speaker after the player rendered it.
+    var pending: TimeInterval? {
+        let held = playout.heldSeconds
+        guard !flushing, let player, engine?.isRunning == true, player.isPlaying,
+              let left = clock.left(rendered: player.renderedSeconds), left > 0 else { return held }
+        return held + left + heardLag
+    }
+
     func cue(_ pcm: Data) { schedule(pcm, voice: false) }
 
     /// A reply began, or ended: then what is held plays now, without waiting for `quiet` or the lead (#14933).

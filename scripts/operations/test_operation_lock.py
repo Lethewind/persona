@@ -166,6 +166,66 @@ class OperationLockTests(unittest.TestCase):
                     operation_lock.main()
             self.assertEqual(cm.exception.code, 128 + signal.SIGTERM)
 
+    def test_stop_child_tolerates_eperm_and_finally_waits_remote_when_stdin_close_fails(self):
+        with self.subTest("killpg_eperm"), tempfile.TemporaryDirectory() as home:
+            fake_child = MagicMock()
+            fake_child.pid = 999999
+            fake_child.poll.return_value = None
+            handlers = {}
+
+            def capture_signal(sig, handler):
+                handlers[sig] = handler
+
+            wait_calls = 0
+
+            def fake_wait(**kwargs):
+                nonlocal wait_calls
+                wait_calls += 1
+                if wait_calls == 1:
+                    handlers[signal.SIGTERM](signal.SIGTERM, None)
+                if wait_calls == 2:
+                    raise subprocess.TimeoutExpired(cmd="true", timeout=3)
+                return -signal.SIGKILL
+
+            fake_child.wait.side_effect = fake_wait
+            env = dict(os.environ, HOME=home)
+            env.pop("PERSONA_OPERATION_LOCKS", None)
+            with patch.dict(os.environ, env, clear=True), \
+                    patch.object(sys, "argv", ["operation_lock.py", "release", "--", "true"]), \
+                    patch.object(operation_lock.subprocess, "Popen", return_value=fake_child), \
+                    patch.object(operation_lock.signal, "signal", side_effect=capture_signal), \
+                    patch.object(operation_lock.os, "killpg", side_effect=PermissionError):
+                with self.assertRaises(SystemExit) as cm:
+                    operation_lock.main()
+            self.assertEqual(cm.exception.code, 128 + signal.SIGTERM)
+
+        with self.subTest("remote_stdin_broken_pipe_still_waits_and_closes_stdout"), tempfile.TemporaryDirectory() as home:
+            fake_remote = MagicMock()
+            fake_remote.stdout.readline.return_value = "READY\n"
+            fake_remote.stdin.close.side_effect = BrokenPipeError("ssh exited")
+            fake_remote.poll.return_value = None
+            fake_remote.wait.return_value = 0
+
+            fake_child = MagicMock()
+            fake_child.pid = 999998
+            fake_child.wait.return_value = 0
+
+            cfg = {"hub": {"machine": "remote-hub"}, "machines": [
+                {"id": "remote-hub", "ssh": "hub.example.test", "hostnames": ["other-host.invalid"]},
+            ]}
+            env = dict(os.environ, HOME=home)
+            env.pop("PERSONA_OPERATION_LOCKS", None)
+            with patch.dict(os.environ, env, clear=True), \
+                    patch.object(sys, "argv", ["operation_lock.py", "deploy", "--", "true"]), \
+                    patch.object(operation_lock, "load", return_value=cfg), \
+                    patch.object(operation_lock.subprocess, "check_output", return_value=""), \
+                    patch.object(operation_lock.select, "select", return_value=([fake_remote.stdout], [], [])), \
+                    patch.object(operation_lock.subprocess, "Popen", side_effect=[fake_remote, fake_child]):
+                result = operation_lock.main()
+            self.assertEqual(result, 0)
+            fake_remote.wait.assert_called_once_with(timeout=5)
+            fake_remote.stdout.close.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()

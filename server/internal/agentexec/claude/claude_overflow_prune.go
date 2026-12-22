@@ -45,6 +45,7 @@ const OverflowBackupSuffix = ".overflow.bak"
 // queue-operation prefix included) and whether its last non-sidechain assistant entry is a synthetic overflow.
 type overflowPruneTurn struct {
 	startOffset   int64 // the turn's first line, its queue-operation prefix included
+	afterBarrier  bool  // a main-chain compaction barrier preceded this turn
 	sawAssistant  bool
 	lastSynthetic bool
 	lastOverflow  bool
@@ -162,7 +163,7 @@ func HasTrailingClaudeContextOverflowFile(path string) bool {
 		return false
 	}
 	defer f.Close()
-	turns, err := overflowTurns(f)
+	turns, _, err := overflowTurns(f)
 	if err != nil || len(turns) == 0 {
 		return false
 	}
@@ -171,10 +172,10 @@ func HasTrailingClaudeContextOverflowFile(path string) bool {
 
 // PruneClaudeContextOverflowFile cuts the trailing context-overflow turn(s) of transcript path back to the end of
 // its last clean turn. pruned says whether the file changed; hasCleanTurns says whether a prior valid prompt turn
-// remains after truncation (false when the very first turn overflowed and the file was removed). The full original
-// is copied to path+".overflow.bak" with mode 0600 before anything changes, so a removal is always recoverable.
-// A clean transcript or one ending on another synthetic error (500/429/auth/non-overflow text) is untouched and
-// creates no backup.
+// or compaction barrier remains after truncation (false when the very first turn overflowed and the file was removed).
+// The full original is copied to path+".overflow.bak" with mode 0600 before anything changes, so a removal is always
+// recoverable. A clean transcript or one ending on another synthetic error (500/429/auth/non-overflow text) is
+// untouched and creates no backup.
 func PruneClaudeContextOverflowFile(path string) (pruned bool, hasCleanTurns bool, err error) {
 	f, err := os.OpenFile(path, os.O_RDWR, 0)
 	if err != nil {
@@ -182,12 +183,12 @@ func PruneClaudeContextOverflowFile(path string) (pruned bool, hasCleanTurns boo
 	}
 	defer f.Close()
 
-	turns, err := overflowTurns(f)
+	turns, sawBarrier, err := overflowTurns(f)
 	if err != nil {
-		return false, len(turns) > 0, err
+		return false, len(turns) > 0 || sawBarrier, err
 	}
 	if len(turns) == 0 || !turns[len(turns)-1].terminalOverflow() {
-		return false, len(turns) > 0, nil
+		return false, len(turns) > 0 || sawBarrier, nil
 	}
 	firstOverflow := len(turns) - 1
 	for firstOverflow > 0 && turns[firstOverflow-1].terminalOverflow() {
@@ -196,7 +197,7 @@ func PruneClaudeContextOverflowFile(path string) (pruned bool, hasCleanTurns boo
 	if err := BackupOverflowFile(f, path); err != nil {
 		return false, true, err
 	}
-	if firstOverflow > 0 {
+	if firstOverflow > 0 || turns[firstOverflow].afterBarrier {
 		if err := f.Truncate(turns[firstOverflow].startOffset); err != nil {
 			return false, true, err
 		}
@@ -228,11 +229,12 @@ func PruneClaudeContextOverflowFile(path string) (pruned bool, hasCleanTurns boo
 // synthetic line itself, strictly after the barrier: the prune then removes only that error line and the records
 // following it, while the compact boundary, the summary and all earlier history stay byte-for-byte. A later real
 // prompt after the barrier starts a fresh turn whose own start offset is used for the cut.
-func overflowTurns(f *os.File) ([]overflowPruneTurn, error) {
+func overflowTurns(f *os.File) ([]overflowPruneTurn, bool, error) {
 	var turns []overflowPruneTurn
 	var offset int64
 	queueStart := int64(-1) // the offset of a queue-operation run right before a prompt, -1 when there is none
 	active := -1            // index of the prompt turn assistant records attribute to; -1 right after a barrier
+	sawBarrier := false
 	r := bufio.NewReaderSize(f, 64<<10)
 	for {
 		line, err := r.ReadBytes('\n')
@@ -248,6 +250,7 @@ func overflowTurns(f *os.File) ([]overflowPruneTurn, error) {
 					// next user prompt) must not re-mark a pre-barrier turn as overflow.
 					queueStart = -1
 					active = -1
+					sawBarrier = true
 					for i := range turns {
 						turns[i].lastOverflow = false
 						turns[i].lastSynthetic = false
@@ -257,7 +260,7 @@ func overflowTurns(f *os.File) ([]overflowPruneTurn, error) {
 					if queueStart >= 0 {
 						begin = queueStart
 					}
-					turns = append(turns, overflowPruneTurn{startOffset: begin})
+					turns = append(turns, overflowPruneTurn{startOffset: begin, afterBarrier: sawBarrier})
 					active = len(turns) - 1
 					queueStart = -1
 				case l.Type == "queue-operation":
@@ -279,6 +282,7 @@ func overflowTurns(f *os.File) ([]overflowPruneTurn, error) {
 						if syntheticOverflow {
 							turns = append(turns, overflowPruneTurn{
 								startOffset:   start,
+								afterBarrier:  sawBarrier,
 								sawAssistant:  true,
 								lastSynthetic: true,
 								lastOverflow:  true,
@@ -299,10 +303,10 @@ func overflowTurns(f *os.File) ([]overflowPruneTurn, error) {
 			break
 		}
 		if err != nil {
-			return turns, err
+			return turns, sawBarrier, err
 		}
 	}
-	return turns, nil
+	return turns, sawBarrier, nil
 }
 
 // BackupOverflowFile copies all of f to path+OverflowBackupSuffix with mode 0600, atomically replacing any prior

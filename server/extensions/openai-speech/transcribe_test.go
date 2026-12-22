@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"io"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -478,5 +479,177 @@ func TestLiveDictationKeepsAutomaticLanguageDetection(t *testing.T) {
 				t.Fatalf("language fields %q (sent %v), want %q", langs, had, tc.want)
 			}
 		})
+	}
+}
+
+func TestTranscriptionDisconnectCancelsInFlightAndQueuedWork(t *testing.T) {
+	origDelays := retryDelays
+	retryDelays = []time.Duration{0, 0, 0}
+	t.Cleanup(func() {
+		retryDelays = origDelays
+	})
+
+	reqStarted := make(chan struct{})
+	reqCanceled := make(chan struct{})
+	releaseServer := make(chan struct{})
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(releaseServer) }) }
+	var calls atomic.Int32
+
+	sttSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		if calls.Add(1) == 1 {
+			close(reqStarted)
+			select {
+			case <-r.Context().Done():
+				close(reqCanceled)
+			case <-releaseServer:
+			}
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"text":"late"}`))
+	}))
+	defer func() {
+		release()
+		sttSrv.Close()
+	}()
+
+	pl := newPlugin(settingsForm{
+		STTURL:   sttSrv.URL + "/v1",
+		Advanced: advancedSettings{LiveWindowS: 3},
+	}, "", "en", nil)
+
+	handlerDone := make(chan struct{})
+	baseHandler := pl.Handler()
+	wsSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(handlerDone)
+		baseHandler.ServeHTTP(w, r)
+	}))
+	defer wsSrv.Close()
+	wsURL := "ws" + strings.TrimPrefix(wsSrv.URL, "http") + "/transcription/openai/ws"
+	dialCtx, dialCancel := context.WithTimeout(t.Context(), 5*time.Second)
+	conn, _, err := websocket.Dial(dialCtx, wsURL, nil)
+	dialCancel()
+	if err != nil {
+		t.Fatalf("dial ws: %v", err)
+	}
+	defer conn.CloseNow()
+
+	sendFrame(t, conn, wire.TranscriptionFrame{Type: wire.TFStart, Mode: wire.TranscriptionLive})
+	if f := readFrame(t, conn); f.Type != wire.TFReady {
+		t.Fatalf("expected ready, got %+v", f)
+	}
+
+	// 3.5 s of continuous speech queues chunk 1 (3.0 s) immediately and leaves 0.5 s buffered.
+	sendAudio(t, conn, makeTonePCM(3500*time.Millisecond, 2500))
+	select {
+	case <-reqStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("first STT request did not start")
+	}
+
+	// TFEnd queues chunk 2 (0.5 s) and workEnd, moving run() onto <-j.workDone.
+	sendFrame(t, conn, wire.TranscriptionFrame{Type: wire.TFEnd})
+	// Drop the client connection while chunk 1 is still in flight and chunk 2 is queued.
+	_ = conn.CloseNow()
+
+	select {
+	case <-reqCanceled:
+	case <-time.After(2 * time.Second):
+		release()
+		t.Fatal("in-flight STT request was not canceled after WebSocket disconnect")
+	}
+	select {
+	case <-handlerDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("transcription handler did not exit after WebSocket disconnect")
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("upstream STT calls = %d, want 1 (queued chunk must not run after disconnect)", got)
+	}
+	pl.board.mu.Lock()
+	asrState := pl.board.asr
+	pl.board.mu.Unlock()
+	if asrState != nil {
+		t.Fatalf("disconnect should not record an ASR failure on status board, got %+v", asrState)
+	}
+}
+
+func TestLiveTransientNoiseBlipDiscardedWithoutSTTUpload(t *testing.T) {
+	var calls atomic.Int32
+	sttSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		calls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"text":     "Real speech after blip.",
+			"duration": 0.7,
+			"segments": []map[string]any{{"start": 0.0, "end": 0.5, "text": "Real speech after blip."}},
+		})
+	}))
+	defer sttSrv.Close()
+
+	pl := newPlugin(settingsForm{
+		STTURL:   sttSrv.URL + "/v1",
+		STTModel: "whisper-1",
+		Advanced: advancedSettings{VADSilenceMS: 400, LiveWindowS: 3},
+	}, "", "en", nil)
+
+	conn, closeWS := dialTestWS(t, pl)
+	defer closeWS()
+
+	sendFrame(t, conn, wire.TranscriptionFrame{Type: wire.TFStart, Mode: wire.TranscriptionLive})
+	if f := readFrame(t, conn); f.Type != wire.TFReady {
+		t.Fatalf("expected ready, got %+v", f)
+	}
+
+	// 60 ms non-speech transient (< minLiveSpeech 160 ms) followed by 5.5 s of silence
+	// (longer than LiveWindowS=3s and ackEverySamples=5s).
+	sendAudio(t, conn, makeTonePCM(60*time.Millisecond, 2500))
+	sendAudio(t, conn, makeSilencePCM(5500*time.Millisecond))
+	sendFrame(t, conn, wire.TranscriptionFrame{Type: wire.TFFlush})
+
+	maxAck := 0.0
+	for {
+		f := readFrame(t, conn)
+		if f.Type == wire.TFAck && f.At != nil && *f.At > maxAck {
+			maxAck = *f.At
+		}
+		if f.Type == wire.TFFlushed {
+			break
+		}
+	}
+	if got := calls.Load(); got != 0 {
+		t.Fatalf("STT calls after transient noise blip + silence = %d, want 0", got)
+	}
+	if maxAck < 5.0 {
+		t.Fatalf("max live ack during post-blip silence = %.2f s, want >= 5.0 s", maxAck)
+	}
+
+	// Real speech arriving after the discarded blip must still transcribe normally with pre-roll.
+	sendAudio(t, conn, makeSilencePCM(500*time.Millisecond))
+	sendAudio(t, conn, makeTonePCM(500*time.Millisecond, 2500))
+	sendAudio(t, conn, makeSilencePCM(500*time.Millisecond))
+	sendFrame(t, conn, wire.TranscriptionFrame{Type: wire.TFEnd})
+
+	var sentences []wire.TranscriptionFrame
+	for {
+		f := readFrame(t, conn)
+		if f.Type == wire.TFSentence {
+			sentences = append(sentences, f)
+		}
+		if f.Type == wire.TFDone {
+			break
+		}
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("total STT calls = %d, want 1", got)
+	}
+	if len(sentences) != 1 || sentences[0].Text == nil || *sentences[0].Text != "Real speech after blip." {
+		t.Fatalf("sentences = %+v, want 1 real speech sentence", sentences)
+	}
+	if sentences[0].Start == nil || *sentences[0].Start < 5.7 || *sentences[0].Start > 6.0 {
+		t.Fatalf("sentence start = %v, want ~5.86s (with 0.2s pre-roll)", sentences[0].Start)
 	}
 }

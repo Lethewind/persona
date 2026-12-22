@@ -120,6 +120,7 @@ internal fun ChatAppBindings.inGroup(names: GroupNames): ChatAppBindings {
         recovery = recovery.inGroup(names),
         assistantManagement = assistantManagement.inGroup(names),
         mainSender = mainSender.inGroup(names, coroutineScope),
+        files = files?.inGroup(names),
         draftVersions = { key -> source.draftVersions(names.raw(key)) },
         ports = ports?.inGroup(names),
         // The model panel also uses this provider to read launcher and model lists.
@@ -425,6 +426,8 @@ internal fun ChatActions.inGroup(names: GroupNames): ChatActions {
         override suspend fun restoreModel(session: Session) = source.restoreModel(names.rawSession(session))
         override suspend fun catalogPrices(ids: List<String>) = source.catalogPrices(ids)
         override suspend fun fork(session: Session, atItemId: String) = source.fork(names.rawSession(session), atItemId)
+        override suspend fun privateOutbox(session: Session, command: OutboxCommand) =
+            source.privateOutbox(names.rawSession(session), command)
         override suspend fun rewind(session: Session, target: RewindTarget, restore: RewindRestore) = source.rewind(names.rawSession(session), target, restore)
         override suspend fun sendEditedMessage(
             session: Session,

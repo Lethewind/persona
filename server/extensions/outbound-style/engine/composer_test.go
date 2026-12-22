@@ -256,3 +256,224 @@ func TestComposerUnavailableHistoryDoesNotGrantColdStartBudget(t *testing.T) {
 			res.Composed(), res.Outcome().FallbackReason())
 	}
 }
+
+func TestComposerMintedUndeclaredSlotFailsGuard(t *testing.T) {
+	cases := []struct {
+		name      string
+		draft     string
+		slots     []Slot
+		candidate string
+	}{
+		{
+			name:      "undeclared placeholder added alongside authorized slot",
+			draft:     "Hi ⟦r1⟧ please inspect the report.",
+			slots:     []Slot{{id: "r1", kind: SlotKindMention}},
+			candidate: "Hi ⟦r1⟧ please inspect ⟦r2⟧.",
+		},
+		{
+			name:      "undeclared placeholder minted when no slots declared",
+			draft:     "Hi Alice, please inspect the report.",
+			candidate: "Hi ⟦mention-99⟧, please inspect the report.",
+		},
+		{
+			name:      "unmatched opening delimiter minted",
+			draft:     "Hi Alice, please inspect the report.",
+			candidate: "Hi ⟦r1 please inspect the report.",
+		},
+		{
+			name:      "unmatched closing delimiter minted",
+			draft:     "Hi Alice, please inspect the report.",
+			candidate: "Hi r1⟧ please inspect the report.",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			comp := NewComposer(stubCompleter{fn: func(ctx context.Context, req CompletionRequest) (CompletionResponse, error) {
+				return NewCompletionResponse(tc.candidate, "m", 10, 10), nil
+			}})
+			m := externalMessage(tc.draft)
+			m.slots = tc.slots
+			res := comp.Compose(context.Background(), m, ContextPack{})
+			if res.Composed() {
+				t.Fatalf("undeclared slot token in %q must not be accepted", tc.candidate)
+			}
+			if res.Outcome().FallbackReason() != FallbackGuard {
+				t.Fatalf("reason=%s want %s", res.Outcome().FallbackReason(), FallbackGuard)
+			}
+			found := false
+			for _, code := range res.Outcome().GuardCodes() {
+				if code == DiagUnauthorizedSlot.String() {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatalf("guard codes=%v want %q", res.Outcome().GuardCodes(), DiagUnauthorizedSlot.String())
+			}
+		})
+	}
+}
+
+func TestComposerMutatedOrHallucinatedURLFailsGuard(t *testing.T) {
+	rejectCases := []struct {
+		name     string
+		draft    string
+		cand     string
+		wantCode DiagCode
+	}{
+		{
+			name:     "mutated PR number prefix match",
+			draft:    "Please review https://github.com/org/repo/pull/12 before Friday.",
+			cand:     "Please review https://github.com/org/repo/pull/123 before Friday.",
+			wantCode: DiagUnresolvedReference,
+		},
+		{
+			name:     "appended unexpected path suffix",
+			draft:    "Release notes are at https://example.com/docs/v1.",
+			cand:     "Release notes are at https://example.com/docs/v1/internal.",
+			wantCode: DiagUnresolvedReference,
+		},
+		{
+			name:     "hallucinated extra URL added",
+			draft:    "Please confirm the rollout window and migration checklist before Friday afternoon so the team can proceed.",
+			cand:     "Please confirm the rollout window before Friday: https://docs.example.com/rollout",
+			wantCode: DiagUnauthorizedSlot,
+		},
+		{
+			name:     "hallucinated second URL alongside valid URL",
+			draft:    "The release pull request is ready for your review and signoff before tomorrow: https://github.com/org/repo/pull/12",
+			cand:     "PR is ready: https://github.com/org/repo/pull/12 (see https://evil.example.com/docs)",
+			wantCode: DiagUnauthorizedSlot,
+		},
+	}
+	for _, tc := range rejectCases {
+		t.Run(tc.name, func(t *testing.T) {
+			comp := NewComposer(stubCompleter{fn: func(ctx context.Context, req CompletionRequest) (CompletionResponse, error) {
+				return NewCompletionResponse(tc.cand, "m", 10, 10), nil
+			}})
+			res := comp.Compose(context.Background(), externalMessage(tc.draft), ContextPack{})
+			if res.Composed() {
+				t.Fatalf("mutated/hallucinated URL in %q must not be accepted", tc.cand)
+			}
+			if res.Outcome().FallbackReason() != FallbackGuard {
+				t.Fatalf("reason=%s want %s", res.Outcome().FallbackReason(), FallbackGuard)
+			}
+			found := false
+			for _, code := range res.Outcome().GuardCodes() {
+				if code == tc.wantCode.String() {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatalf("guard codes=%v want %q", res.Outcome().GuardCodes(), tc.wantCode.String())
+			}
+		})
+	}
+
+	t.Run("exact URL preserved with surrounding punctuation still passes", func(t *testing.T) {
+		draft := "Please review https://github.com/org/repo/pull/12."
+		cand := "Could you review [PR 12](https://github.com/org/repo/pull/12) before EOD?"
+		comp := NewComposer(stubCompleter{fn: func(ctx context.Context, req CompletionRequest) (CompletionResponse, error) {
+			return NewCompletionResponse(cand, "m", 10, 10), nil
+		}})
+		res := comp.Compose(context.Background(), externalMessage(draft), ContextPack{})
+		if !res.Composed() {
+			t.Fatalf("valid URL preservation failed: reason=%s guards=%v", res.Outcome().FallbackReason(), res.Outcome().GuardCodes())
+		}
+	})
+}
+
+func TestComposerCanonicalEquivalentURLsPassGuard(t *testing.T) {
+	acceptCases := []struct {
+		name  string
+		draft string
+		cand  string
+	}{
+		{
+			name:  "trailing slash added to bare host",
+			draft: "Please check https://example.com before the release review.",
+			cand:  "Could you check https://example.com/ before the release review?",
+		},
+		{
+			name:  "trailing slash removed from path",
+			draft: "Please check https://example.com/docs/ before the release review.",
+			cand:  "Could you check https://example.com/docs before the release review?",
+		},
+		{
+			name:  "scheme and host case normalized with trailing slash",
+			draft: "Please check HTTPS://Example.COM/Docs/ReleaseNotes before Friday.",
+			cand:  "Could you check https://example.com/Docs/ReleaseNotes/ before Friday?",
+		},
+		{
+			name:  "parenthesized URL escaped for Markdown link",
+			draft: "Reference background at https://en.wikipedia.org/wiki/Go_(programming_language) before the sync.",
+			cand:  "Background reference: [Go](https://en.wikipedia.org/wiki/Go_%28programming_language%29) before the sync.",
+		},
+		{
+			name:  "parenthesized URL kept verbatim inside Markdown link",
+			draft: "Reference background at https://en.wikipedia.org/wiki/Go_(programming_language).",
+			cand:  "Background reference: [Go](https://en.wikipedia.org/wiki/Go_(programming_language)).",
+		},
+		{
+			name:  "Markdown-escaped draft URL rendered with raw balanced parens",
+			draft: "Background reference: [Go](https://en.wikipedia.org/wiki/Go_%28programming_language%29).",
+			cand:  "Reference background at https://en.wikipedia.org/wiki/Go_(programming_language) before the sync.",
+		},
+		{
+			name:  "parenthesized URL wrapped in outer prose parens with trailing punctuation",
+			draft: "Reference background (see https://en.wikipedia.org/wiki/Go_(programming_language).) before the sync.",
+			cand:  "Background reference: [Go](https://en.wikipedia.org/wiki/Go_%28programming_language%29/).",
+		},
+	}
+	for _, tc := range acceptCases {
+		t.Run(tc.name, func(t *testing.T) {
+			comp := NewComposer(stubCompleter{fn: func(ctx context.Context, req CompletionRequest) (CompletionResponse, error) {
+				return NewCompletionResponse(tc.cand, "m", 10, 10), nil
+			}})
+			res := comp.Compose(context.Background(), externalMessage(tc.draft), ContextPack{})
+			if !res.Composed() {
+				t.Fatalf("equivalent URL %q should pass guard: reason=%s guards=%v", tc.cand, res.Outcome().FallbackReason(), res.Outcome().GuardCodes())
+			}
+		})
+	}
+
+	rejectCases := []struct {
+		name  string
+		draft string
+		cand  string
+	}{
+		{
+			name:  "bare host mutated with extra path segment",
+			draft: "Please check https://example.com before the release review.",
+			cand:  "Could you check https://example.com/evil before the release review?",
+		},
+		{
+			name:  "parenthesized URL truncated before paren suffix",
+			draft: "Reference background at https://en.wikipedia.org/wiki/Go_(programming_language).",
+			cand:  "Reference background at https://en.wikipedia.org/wiki/Go_.",
+		},
+		{
+			name:  "parenthesized URL mutated inside parens",
+			draft: "Reference background at https://en.wikipedia.org/wiki/Go_(programming_language).",
+			cand:  "Reference background at [Go](https://en.wikipedia.org/wiki/Go_%28game%29).",
+		},
+		{
+			name:  "path case mutated",
+			draft: "Please check https://example.com/Docs/ReleaseNotes before Friday.",
+			cand:  "Please check https://example.com/docs/releasenotes before Friday.",
+		},
+	}
+	for _, tc := range rejectCases {
+		t.Run(tc.name, func(t *testing.T) {
+			comp := NewComposer(stubCompleter{fn: func(ctx context.Context, req CompletionRequest) (CompletionResponse, error) {
+				return NewCompletionResponse(tc.cand, "m", 10, 10), nil
+			}})
+			res := comp.Compose(context.Background(), externalMessage(tc.draft), ContextPack{})
+			if res.Composed() {
+				t.Fatalf("mutated URL %q must not be accepted", tc.cand)
+			}
+			if res.Outcome().FallbackReason() != FallbackGuard {
+				t.Fatalf("reason=%s want %s", res.Outcome().FallbackReason(), FallbackGuard)
+			}
+		})
+	}
+}

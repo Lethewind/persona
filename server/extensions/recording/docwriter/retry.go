@@ -59,6 +59,7 @@ func (s *Service) commitWithRetry(ctx context.Context, key string, plan commitPl
 		switch {
 		case isCASConflict(err):
 			// Re-plan on the next iteration against the newest revision.
+			replayed = false
 		case kbdoc.ErrorCodeOf(err) == kbdoc.CodeUnavailable:
 			// Resend the identical commit; the key replays it if it landed.
 			replayed = true

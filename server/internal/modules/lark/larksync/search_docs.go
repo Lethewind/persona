@@ -627,13 +627,16 @@ func (r *run) readMinuteSearch(ctx context.Context) error {
 	winEnd := inc.Started
 	if winEnd < winStart {
 		winEnd = winStart
+		inc.Started = winEnd
 	}
 	restarted := false
 	for pages := 0; inc.Phase < phaseCount; {
 		if r.overBudget() || pages >= minuteSearchPages {
 			r.partial = true
-			inc.LastRunAt = r.start.Unix()
-			save(inc)
+			if prog.Started != 0 || inc.Phase > 0 || inc.Page != "" {
+				inc.LastRunAt = r.start.Unix()
+				save(inc)
+			}
 			return nil
 		}
 		items, more, tok, err := r.searchMinutesWindow(ctx, inc.Phase, winStart, winEnd, inc.Page)
@@ -652,8 +655,10 @@ func (r *run) readMinuteSearch(ctx context.Context) error {
 		}
 		if over || r.overBudget() {
 			r.partial = true
-			inc.LastRunAt = r.start.Unix()
-			save(inc)
+			if prog.Started != 0 || inc.Phase > 0 || inc.Page != "" {
+				inc.LastRunAt = r.start.Unix()
+				save(inc)
+			}
 			return nil
 		}
 		inc.PassHits += len(items)

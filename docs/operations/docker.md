@@ -295,7 +295,9 @@ To switch to a new image without refusing client connections:
 4. Activates the standby slot (`personad hub switch --to <idle> --hub-only`); `edge` unholds queued connections as soon as the new slot reports ready.
 5. Automatically unholds or restarts the previous slot if stopping or activation fails.
 
-Add `--with-manager` to also roll the `manager` container gracefully after the hub cutover succeeds.
+Add `--with-manager` to also roll the `manager` container unconditionally after the hub cutover succeeds, or `--manager-if-changed` to roll `manager` only when its running image ID or Compose configuration hash differs from the target (leaving long-running extensions untouched on hub-only or unchanged-manager switches). You can pin the `manager` image independently with `PERSONA_MANAGER_IMAGE` in `.env` or `--manager-image <ref>`, and run `./switch.sh --reload-manager` (alias for `--manager-only`) to drain and recreate `manager` alone.
+
+Every `switch.sh` invocation automatically acquires a per-deployment host maintenance lock (waiting up to `--lock-wait`, default 300 s, printing the active holder while queued, and reclaiming stale locks left by dead same-host processes). Wrap standalone extension upgrades or maintenance commands with `./switch.sh --run-locked --lock-label <name> -- <command...>` so hub cutovers, manager reloads, and extension maintenance serialize automatically without manual handoffs.
 
 ## Upgrading
 

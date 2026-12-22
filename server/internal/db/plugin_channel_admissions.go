@@ -43,22 +43,31 @@ func (d *DB) HasChannelAdmission(ctx context.Context, channel, messageID string)
 // InsertChannelAdmission accepts an input once. Its route and the legacy seen-ID
 // projection commit with it. A duplicate cannot replace an earlier payload.
 func (d *DB) InsertChannelAdmission(ctx context.Context, r ChannelAdmission, settings map[string]any) (int64, error) {
+	if _, blocked := settings[ManagerWriterLeaseKey]; blocked {
+		return 0, ErrWriterLeaseLost
+	}
 	keys, raws, err := encodeSettings(settings)
 	if err != nil {
 		return 0, err
 	}
+	lease := d.writerLease.Load()
 	var seq int64
-	err = pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
-		err := tx.QueryRow(ctx, `INSERT INTO plugin_channel_admissions
+	err = pgx.BeginTxFunc(ctx, d.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		insertErr := tx.QueryRow(ctx, `INSERT INTO plugin_channel_admissions
 			(channel_id, message_id, topic_id, generation, idle_ttl, payload)
 			VALUES ($1, $2, $3, $4, $5, $6)
 			ON CONFLICT (channel_id, message_id) DO NOTHING RETURNING seq`,
 			r.Channel, r.MessageID, r.Topic, r.Generation, int64(r.IdleTTL), r.Payload).Scan(&seq)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil
+		duplicate := errors.Is(insertErr, pgx.ErrNoRows)
+		if insertErr != nil && !duplicate {
+			return insertErr
 		}
-		if err != nil {
+		// Receipt locks precede the lease row and settings, as in the other channel writers.
+		if err := d.checkWriterLeaseTx(ctx, tx, lease); err != nil {
 			return err
+		}
+		if duplicate {
+			return nil
 		}
 		return putSettings(ctx, tx, d.settingsTable(), keys, raws)
 	})
@@ -139,16 +148,23 @@ func (d *DB) CompareSettingsWithPendingAdmissions(ctx context.Context, expected 
 // CancelChannelAdmissions fences inputs and notices for the old account before
 // the channel's unbind reports success.
 func (d *DB) CancelChannelAdmissions(ctx context.Context, channel string, settings map[string]any) error {
+	if _, blocked := settings[ManagerWriterLeaseKey]; blocked {
+		return ErrWriterLeaseLost
+	}
 	keys, raws, err := encodeSettings(settings)
 	if err != nil {
 		return err
 	}
-	return pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `UPDATE plugin_channel_admissions
+	lease := d.writerLease.Load()
+	return pgx.BeginTxFunc(ctx, d.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `UPDATE plugin_channel_admissions
 			SET state = CASE WHEN state = 'accepted' THEN 'failed' ELSE state END, payload = NULL,
 			    checkpoint = NULL, notice = '', revision = revision + 1
-			WHERE channel_id = $1 AND (state = 'accepted' OR notice <> '')`, channel)
-		if err != nil {
+			WHERE channel_id = $1 AND (state = 'accepted' OR notice <> '')`, channel); err != nil {
+			return err
+		}
+		// Receipt locks precede the lease row and settings, as in the other channel writers.
+		if err := d.checkWriterLeaseTx(ctx, tx, lease); err != nil {
 			return err
 		}
 		return putSettings(ctx, tx, d.settingsTable(), keys, raws)
@@ -165,7 +181,12 @@ func (d *DB) ChannelAdmissionNotices(ctx context.Context) ([]ChannelAdmissionNot
 }
 
 func (d *DB) ClearChannelAdmissionNotice(ctx context.Context, seq int64) error {
-	_, err := d.pool.Exec(ctx, `UPDATE plugin_channel_admissions SET notice = ''
-		WHERE seq = $1 AND notice <> ''`, seq)
-	return err
+	lease := d.writerLease.Load()
+	return pgx.BeginTxFunc(ctx, d.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `UPDATE plugin_channel_admissions SET notice = ''
+			WHERE seq = $1 AND notice <> ''`, seq); err != nil {
+			return err
+		}
+		return d.checkWriterLeaseTx(ctx, tx, lease)
+	})
 }

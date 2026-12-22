@@ -119,6 +119,56 @@ const SAMPLE_KB_SELECTION = {
   },
 };
 
+const knowledgeFoldAnchors = ["knowledge-messages", "knowledge-docs"] as const;
+
+function knowledgeGroup(anchor: string) {
+  const group = host.querySelector<HTMLElement>(`[data-settings-group="${anchor}"]`);
+  expect(group, anchor).not.toBeNull();
+  return group!;
+}
+
+function knowledgeGroupToggle(anchor: string) {
+  const toggle = knowledgeGroup(anchor).querySelector<HTMLButtonElement>('[data-group-title] button[aria-expanded]');
+  expect(toggle, anchor).not.toBeNull();
+  return toggle!;
+}
+
+function expectKnowledgeGroupOpen(anchor: string, open: boolean) {
+  expect(knowledgeGroupToggle(anchor).getAttribute("aria-expanded"), anchor).toBe(String(open));
+  const body = knowledgeGroup(anchor).querySelector(".rounded-card");
+  expect(body, anchor).not.toBeNull();
+  expect(body!.closest("[inert]") !== null, anchor).toBe(!open);
+}
+
+async function expandKnowledgeGroup(anchor: string) {
+  const toggle = knowledgeGroupToggle(anchor);
+  if (toggle.getAttribute("aria-expanded") !== "true") {
+    await act(async () => toggle.click());
+    await flush();
+  }
+  expectKnowledgeGroupOpen(anchor, true);
+}
+
+async function settleKnowledgeFold() {
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  });
+  await flush();
+}
+
+async function renderKnowledge(path = "/settings?tab=knowledge") {
+  history.replaceState(null, "", path);
+  await act(async () => {
+    root.render(
+      <Suspense fallback={null}>
+        <SettingsV2Shell onToggleSidebar={() => {}} />
+      </Suspense>,
+    );
+  });
+  await act(async () => vi.dynamicImportSettled());
+  await flush(12);
+}
+
 function installHubFetch() {
   let assistantState = { ...SAMPLE_ASSISTANT };
   let kbSelection = structuredClone(SAMPLE_KB_SELECTION);
@@ -370,6 +420,14 @@ describe("Settings v2 KnowledgePage", () => {
     expect(host.querySelector('[data-settings-group="knowledge-docs"]')).not.toBeNull();
     expect(host.querySelector('[data-settings-group="knowledge-source-overrides"]')).not.toBeNull();
 
+    for (const anchor of ["knowledge-topics", "knowledge-items", "knowledge-source-overrides"]) {
+      const group = knowledgeGroup(anchor);
+      expect(group.querySelector('[data-group-title] button[aria-expanded]'), anchor).toBeNull();
+      expect(group.querySelector(".rounded-card")!.closest("[inert]"), anchor).toBeNull();
+    }
+    for (const anchor of knowledgeFoldAnchors) expectKnowledgeGroupOpen(anchor, false);
+    expect(host.querySelector('[data-settings-row="knowledge-map"]')!.closest("[inert]")).toBeNull();
+
     // SSOT Right-Rail TOC matches all 5 groups 1:1
     const rail = host.querySelector('[data-settings-toc="rail"]');
     expect(rail).not.toBeNull();
@@ -388,7 +446,8 @@ describe("Settings v2 KnowledgePage", () => {
     await flush();
     expect(requests.some((r) => r.method === "PUT" && r.path.endsWith("/assistant") && (r.body as { kb_topics?: boolean })?.kb_topics === false)).toBe(true);
 
-    // Editing a rule enables Save selection and submits PUT /kb/selection
+    // Editing a rule after one outer click enables Save selection and submits PUT /kb/selection
+    await expandKnowledgeGroup("knowledge-messages");
     const dmSwitch = host.querySelector<HTMLButtonElement>('[data-selection-rule="messages/dm"] [role="switch"]')!;
     await act(async () => dmSwitch.click());
     await flush();
@@ -539,5 +598,171 @@ describe("Settings v2 KnowledgePage", () => {
     await act(async () => saveBtn().click());
     await flush();
     expect(puts.at(-1)?.messages.sources ?? null).toBeNull();
+  });
+});
+
+describe("Settings v2 Knowledge expert folds", () => {
+  it("reveals each complete rule matrix with one outer click and supports a manual round trip", async () => {
+    installHubFetch();
+    await renderKnowledge();
+
+    for (const anchor of knowledgeFoldAnchors) {
+      const group = knowledgeGroup(anchor);
+      expectKnowledgeGroupOpen(anchor, false);
+      expect(group.querySelectorAll('[data-group-title] button[aria-expanded]')).toHaveLength(1);
+      expect(group.querySelector("[data-settings-group]")).toBeNull();
+
+      await expandKnowledgeGroup(anchor);
+      const kind = anchor === "knowledge-messages" ? "messages" : "docs";
+      const name = kind === "messages" ? "dm" : "authored";
+      const rule = group.querySelector<HTMLElement>(`[data-selection-rule="${kind}/${name}"]`)!;
+      expect(rule.closest("[inert]"), anchor).toBeNull();
+      expect(rule.querySelector('[data-group-title] button[aria-expanded]'), anchor).toBeNull();
+
+      if (kind === "messages") {
+        const control = rule.querySelector<HTMLButtonElement>('[role="switch"]')!;
+        expect(control.disabled).toBe(false);
+        expect(control.getAttribute("aria-checked")).toBe("false");
+        await act(async () => control.click());
+        expect(control.getAttribute("aria-checked")).toBe("true");
+      } else {
+        const input = rule.querySelector<HTMLInputElement>('input[type="number"]')!;
+        expect(input.disabled).toBe(false);
+        await act(async () => {
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "181");
+          input.dispatchEvent(new Event("input", { bubbles: true }));
+        });
+        expect(input.value).toBe("181");
+      }
+
+      await act(async () => knowledgeGroupToggle(anchor).click());
+      await settleKnowledgeFold();
+      expectKnowledgeGroupOpen(anchor, false);
+    }
+  });
+
+  it.each(knowledgeFoldAnchors)("reveals the rule fields for a direct #%s link", async (anchor) => {
+    installHubFetch();
+    await renderKnowledge(`/settings?tab=knowledge#${anchor}`);
+    expectKnowledgeGroupOpen(anchor, true);
+    const kind = anchor === "knowledge-messages" ? "messages" : "docs";
+    const name = kind === "messages" ? "dm" : "authored";
+    expect(knowledgeGroup(anchor).querySelector(`[data-selection-rule="${kind}/${name}"]`)!.closest("[inert]")).toBeNull();
+  });
+
+  it("reveals Chat rules from a Settings search result", async () => {
+    await initI18n("zh-Hans");
+    installHubFetch();
+    await renderKnowledge("/settings");
+    const search = host.querySelector<HTMLInputElement>("[data-settings-search-input]")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(search, t("settings-knowledge.include_all"));
+      search.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await flush();
+    const results = [...host.querySelectorAll<HTMLButtonElement>(".sv2-search-result")];
+    const result = results
+      .find((button) => button.textContent?.includes(t("settings-knowledge.messages")));
+    expect(result).not.toBeUndefined();
+    await act(async () => result!.click());
+    await act(async () => vi.dynamicImportSettled());
+    await flush();
+
+    expect(location.search + location.hash).toBe("?tab=knowledge#knowledge-messages");
+    expectKnowledgeGroupOpen("knowledge-messages", true);
+    expect(host.querySelector('[data-selection-rule="messages/mentions"]')!.closest("[inert]")).toBeNull();
+  });
+
+  it("reveals both matrices for Modified only without undoing a later manual fold during edit and save", async () => {
+    const { requests } = installHubFetch();
+    await renderKnowledge();
+    for (const anchor of knowledgeFoldAnchors) expectKnowledgeGroupOpen(anchor, false);
+
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-settings-modified-filter]")!.click());
+    await flush();
+    expect(host.querySelector("[data-settings-modified-filter]")?.getAttribute("aria-pressed")).toBe("true");
+    expect(host.querySelector('[data-settings-v2-tab="knowledge"]')).not.toBeNull();
+    for (const anchor of knowledgeFoldAnchors) expectKnowledgeGroupOpen(anchor, true);
+
+    await act(async () => knowledgeGroupToggle("knowledge-messages").click());
+    await settleKnowledgeFold();
+    expectKnowledgeGroupOpen("knowledge-messages", false);
+
+    const itemDays = host.querySelector<HTMLInputElement>("[data-selection-item] input[type=\"number\"]")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(itemDays, "31");
+      itemDays.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await flush();
+    expectKnowledgeGroupOpen("knowledge-messages", false);
+
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-knowledge-actions] button[type="submit"]')!.click());
+    await flush();
+    expect(requests.some((r) => r.method === "PUT" && r.path.endsWith("/kb/selection"))).toBe(true);
+    expectKnowledgeGroupOpen("knowledge-messages", false);
+  });
+
+  it("reveals both matrices for a validation alert and respects a later manual fold during unrelated updates", async () => {
+    installHubFetch();
+    await renderKnowledge();
+    await expandKnowledgeGroup("knowledge-messages");
+    const rule = knowledgeGroup("knowledge-messages").querySelector('[data-selection-rule="messages/dm"]')!;
+    const days = rule.querySelector<HTMLInputElement>('input[type="number"]')!;
+    const setDays = async (value: string) => {
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(days, value);
+        days.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await flush();
+    };
+
+    await setDays("30");
+    await act(async () => knowledgeGroupToggle("knowledge-messages").click());
+    await settleKnowledgeFold();
+    expectKnowledgeGroupOpen("knowledge-messages", false);
+    expectKnowledgeGroupOpen("knowledge-docs", false);
+
+    await setDays("0");
+    const alert = [...host.querySelectorAll<HTMLElement>('[role="alert"]')]
+      .find((element) => element.textContent === t("settings-knowledge.invalid_fields"));
+    expect(alert).not.toBeUndefined();
+    expect(alert!.closest("[inert]")).toBeNull();
+    for (const anchor of knowledgeFoldAnchors) expectKnowledgeGroupOpen(anchor, true);
+
+    for (const anchor of knowledgeFoldAnchors) {
+      await act(async () => knowledgeGroupToggle(anchor).click());
+      await settleKnowledgeFold();
+      expectKnowledgeGroupOpen(anchor, false);
+    }
+
+    const itemDays = host.querySelector<HTMLInputElement>("[data-selection-item] input[type=\"number\"]")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(itemDays, "31");
+      itemDays.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await flush();
+    for (const anchor of knowledgeFoldAnchors) expectKnowledgeGroupOpen(anchor, false);
+  });
+
+  it("keeps a manually folded deep link closed through selection save and an unrelated topic update", async () => {
+    const { requests } = installHubFetch();
+    await renderKnowledge("/settings?tab=knowledge#knowledge-messages");
+    expectKnowledgeGroupOpen("knowledge-messages", true);
+
+    const dmSwitch = host.querySelector<HTMLButtonElement>('[data-selection-rule="messages/dm"] [role="switch"]')!;
+    await act(async () => dmSwitch.click());
+    await flush();
+    await act(async () => knowledgeGroupToggle("knowledge-messages").click());
+    await settleKnowledgeFold();
+    expectKnowledgeGroupOpen("knowledge-messages", false);
+
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-knowledge-actions] button[type="submit"]')!.click());
+    await flush();
+    expect(requests.some((r) => r.method === "PUT" && r.path.endsWith("/kb/selection"))).toBe(true);
+    expectKnowledgeGroupOpen("knowledge-messages", false);
+
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-settings-row="knowledge-topics-switch"] [role="switch"]')!.click());
+    await flush();
+    expectKnowledgeGroupOpen("knowledge-messages", false);
   });
 });

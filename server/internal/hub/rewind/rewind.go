@@ -168,8 +168,8 @@ func Handler(d Port) http.HandlerFunc {
 func checkpoint(d Port, w http.ResponseWriter, r *http.Request, sid string, body request) {
 	// 1. The target exists, before the conversation or a single file moves.
 	listOut, ok := d.CallNode(w, r, assistantwire.DeviceCheckpointList, map[string]any{"session_id": sid}, checkpointListTimeout, "hub-rewind.checkpoints_outdated",
-		func(err error) bool { // a folder outside Git has no checkpoint, as for a turn without one (#35821)
-			if re, ok := errors.AsType[*rpc.Error](err); !ok || re.Code != proto.CodeNotGit {
+		func(err error) bool { // a folder outside Git, gone or unknown has no checkpoint, as for a turn without one (#35821, #36558)
+			if re, ok := errors.AsType[*rpc.Error](err); !ok || (re.Code != proto.CodeNotGit && re.Code != proto.CodeNoFolder) {
 				return false
 			}
 			d.WriteErrCode(w, http.StatusConflict, "checkpoint_not_found", errors.New("no checkpoint was captured for that turn"))

@@ -439,6 +439,13 @@ func TestStaleProjectWritesKeepPacingState(t *testing.T) {
 					t.Fatalf("after the rewrite: dirty=%v refresh_asked=%v", p.Dirty, p.RefreshAsked)
 				}
 				tc.mark(stale)
+				if tc.dirty && !tc.refresh {
+					// Give the stale writer real news. A dirty mark alone can now
+					// settle without a model call when the evidence is unchanged.
+					if err := e.Store.appendProjectLog(slug, clock.Now(), "source", "scope expanded", ""); err != nil {
+						t.Fatal(err)
+					}
+				}
 				if err := e.Store.putEntity(KindProject, stale.Slug, stale, &stale.Tagging, false); err != nil {
 					t.Fatal(err)
 				}

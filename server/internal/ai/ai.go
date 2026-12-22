@@ -285,10 +285,19 @@ type Request struct {
 	// as text can leak cut-off monologue fragments into the answer. It wins over Config.ReasoningEffort for this
 	// request only; protocols and models that cannot express "off" keep ApplyReasoningEffort's compatibility rules.
 	DisableThinking bool
+	lowEffortRetry  bool
+	filteredEffort  bool
+	// thoughtThrough: an earlier attempt of this call spent its whole budget on thinking with no answer, so a catalog
+	// that says the model takes no thinking level (ModelNoEffort) is wrong about it and thinking-off is sent anyway
+	// on Messages and Chat Completions. Responses keeps the catalog: its cut-off replies end as errors, not as text
+	// to retry, and its whole-field refusal of reasoning would need a classifier of its own.
+	thoughtThrough bool
 	// Temperature optionally overrides sampling temperature when non-nil and finite. Nil omits the field
 	// for full backwards compatibility; Anthropic Messages and OpenAI Responses also omit it whenever
 	// extended thinking or non-off reasoning is active.
 	Temperature *float64
+	// OnConfig observes each concrete executor after resolution and delegation.
+	OnConfig func(Config)
 	// OnEffort observes the logical level sent on each HTTP attempt, including
 	// compatibility retries. An empty level means no effort was encoded.
 	OnEffort func(string)
@@ -341,14 +350,56 @@ func effectiveTurnParts(m Message, parts []ContentPart) []ContentPart {
 	return parts
 }
 
+// WithRequestedEffort preserves an explicit choice omitted by capability filtering.
+// In particular, an unsupported off must stay omitted even on a schema retry.
+func (r Request) WithRequestedEffort(requested, resolved string) Request {
+	r.filteredEffort = requested != "" && resolved == ""
+	r.DisableThinking = ChatNoThinking(requested) && !r.filteredEffort
+	return r
+}
+
+// TryLowEffort limits a structured retry to low without changing the connection
+// or requesting thinking.disabled. Unknown catalogs use the usual API negotiation.
+func (r *Request) TryLowEffort(cfg Config) bool {
+	r.lowEffortRetry = !r.DisableThinking && !r.filteredEffort && canLowerEffort(cfg)
+	return r.lowEffortRetry
+}
+
+func canLowerEffort(cfg Config) bool {
+	if strings.TrimSpace(cfg.Model) == "" || cfg.RunLauncher != "" || cfg.ModelNoEffort ||
+		(len(cfg.ModelEfforts) > 0 && !containsEffortFold(cfg.ModelEfforts, "low")) {
+		return false
+	}
+	switch cfg.API {
+	case "", "messages", "chat", "responses":
+		if ConnectionReasoningEffort(cfg.BaseURL, cfg.API, cfg.Model, "low") == "" {
+			return false
+		}
+	default:
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(cfg.ReasoningEffort)) {
+	case "", "medium", "high", "xhigh", "max", "ultra":
+		return true
+	}
+	return false
+}
+
 // effortForRequest is the reasoning effort to encode for one call. Request.DisableThinking forces the generic
 // "off" level, which ApplyReasoningEffort maps to each protocol's own encoding; otherwise the connection's
 // configured effort is used ("" leaves the model/provider default).
-func effortForRequest(configured string, r Request) string {
+func effortForRequest(cfg Config, r Request) string {
 	if r.DisableThinking {
 		return "off"
 	}
-	return configured
+	if r.filteredEffort {
+		return ""
+	}
+	// A retry can reach a different leaf after failover.
+	if r.lowEffortRetry && canLowerEffort(cfg) {
+		return "low"
+	}
+	return cfg.ReasoningEffort
 }
 
 func validTemperatureInRange(t *float64, minVal, maxVal float64) (float64, bool) {
@@ -389,6 +440,12 @@ type Reply struct {
 	Unstructured bool
 }
 
+// TruncatedWithoutText flags a spent output budget with no visible answer.
+// Reasoning may consume the budget even when the provider omits its token count.
+func (r Reply) TruncatedWithoutText() bool {
+	return r.Truncated && strings.TrimSpace(r.Text) == ""
+}
+
 // Chat sends a conversation and returns the reply. A context with a deadline bounds the request by it instead of the
 // client's 60 seconds (a long answer).
 func (c *Client) Chat(ctx context.Context, r Request) (Reply, error) {
@@ -427,6 +484,9 @@ func (c *Client) chat(ctx context.Context, r Request) (Reply, error) {
 	}
 	if c.delegate != nil {
 		return c.delegate(ctx, r)
+	}
+	if r.OnConfig != nil {
+		r.OnConfig(c.cfg)
 	}
 	if c.run != nil {
 		finishCap, capErr := spendcap.BeginModelCall(ctx, c.cfg.Model, "model_cli")
@@ -650,6 +710,11 @@ func (c *Client) messagesWithBreakdown(ctx context.Context, hc *http.Client, key
 	effort := messagesEffortForRequest(c.cfg, r)
 	var effective string
 	droppedEffort := OmitMessagesEffort(c.cfg.BaseURL, key, c.cfg.Model, c.cfg.ViaMachine, effort)
+	// This gateway already refused thinking-off for the model: its weakest declared level is the closest it takes.
+	if fallback := messagesOffFallback(c.cfg); droppedEffort && effort == "off" && fallback != "" &&
+		!OmitMessagesEffort(c.cfg.BaseURL, key, c.cfg.Model, c.cfg.ViaMachine, fallback) {
+		effort, droppedEffort = fallback, false
+	}
 	if !droppedEffort {
 		effective = encodeReasoningEffort(bodyMap, "messages", c.cfg.Model, effort)
 	}
@@ -682,8 +747,13 @@ func (c *Client) messagesWithBreakdown(ctx context.Context, hc *http.Client, key
 			resp.Body.Close()
 			_, hasThinking := bodyMap["thinking"]
 			_, hasOutputConfig := bodyMap["output_config"]
-			// Each retry removes one option still present in the body, in either rejection order.
-			badRequest := readErr == nil && resp.StatusCode == http.StatusBadRequest && !HasRecognizedErrorCode(raw)
+			// Each refusal drops the system prompt's cache mark, narrows a refused thinking-off to the lowest declared
+			// level, or drops the thinking controls, so no attempt repeats a refused one. Without a cache mark that is
+			// at most three attempts; with one a gateway that takes it answers on the second (off refused, then the
+			// level), and four happen only when the cache mark, off and that level are all refused on a cold cache,
+			// which the rejection cache then remembers for an hour.
+			badRequest := readErr == nil && (resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnprocessableEntity) &&
+				!HasRecognizedErrorCode(raw)
 			if _, marked := bodyMap["system"].([]map[string]any); badRequest && marked && messagesRejectsCacheSystem(raw) {
 				systemCacheRejections.rememberMessagesEffortRejection(cacheKey, "cache_control", true)
 				bodyMap["system"] = r.System
@@ -692,11 +762,24 @@ func (c *Client) messagesWithBreakdown(ctx context.Context, hc *http.Client, key
 			if badRequest && !droppedEffort && (hasThinking || hasOutputConfig) {
 				if rejected, fieldOnly := MessagesRejectsEffort(raw); rejected {
 					RememberMessagesEffortRejection(c.cfg.BaseURL, key, c.cfg.Model, c.cfg.ViaMachine, effort, fieldOnly)
-					droppedEffort = true
-					effective = ""
+					// Off sent as a level alone (a model that cannot turn thinking off): that level was refused too.
+					if !fieldOnly && !hasThinking && effective != "" && effective != effort {
+						RememberMessagesEffortRejection(c.cfg.BaseURL, key, c.cfg.Model, c.cfg.ViaMachine, effective, false)
+					}
 					delete(bodyMap, "thinking")
 					delete(bodyMap, "output_config")
 					delete(bodyMap, "temperature")
+					// Only the off value was refused: ask once for the model's weakest declared level, which keeps
+					// its thinking short, rather than for nothing, which leaves the model's default.
+					if fallback := messagesOffFallback(c.cfg); effort == "off" && !fieldOnly && fallback != "" &&
+						fallback != effective && !OmitMessagesEffort(c.cfg.BaseURL, key, c.cfg.Model, c.cfg.ViaMachine, fallback) {
+						effort = fallback
+						effective = encodeReasoningEffort(bodyMap, "messages", c.cfg.Model, effort)
+						logf("ai: messages: gateway rejected thinking-off; retrying once at effort %s", effort)
+						continue
+					}
+					droppedEffort = true
+					effective = ""
 					logf("ai: messages: gateway rejected thinking/output_config; retrying once without it")
 					continue
 				}
@@ -1172,7 +1255,7 @@ func (c *Client) respond(ctx context.Context, hc *http.Client, key string, r Req
 	}
 	var effort string
 	if !c.cfg.ModelNoEffort {
-		effort = ConnectionReasoningEffort(c.cfg.BaseURL, "responses", c.cfg.Model, effortForRequest(c.cfg.ReasoningEffort, r))
+		effort = ConnectionReasoningEffort(c.cfg.BaseURL, "responses", c.cfg.Model, effortForRequest(c.cfg, r))
 		effort = encodeReasoningEffort(req, "responses", c.cfg.Model, effort)
 	}
 	if temp, ok := validTemperatureInRange(r.Temperature, 0.0, 2.0); ok && (effort == "" || ChatNoThinking(effort)) {
@@ -1379,7 +1462,8 @@ func (c *Client) JSON(ctx context.Context, system, user string, out any) error {
 }
 
 // JSONMax is JSON with room for a longer answer (summaries). A reply cut off at maxTokens before its object closed is
-// asked for once more with twice the room; cut off again, the error says so (ErrTruncated) instead of blaming the JSON.
+// asked for once more with twice the room (and thinking off when the thinking took all of it, JSONRequest); cut off
+// again, the error says so (ErrTruncated) instead of blaming the JSON.
 func (c *Client) JSONMax(ctx context.Context, system, user string, maxTokens int, out any) error {
 	return c.JSONRequest(ctx, Request{
 		System:    system,
@@ -1401,7 +1485,11 @@ func (c *Client) JSONMaxNoThinking(ctx context.Context, system, user string, max
 
 // JSONRequest asks for a JSON object using req and decodes the first one in the reply into out.
 // Request options such as DisableThinking and BoundOutput are preserved across the single doubled-budget retry when a
-// reply stops at MaxTokens before closing its object; cut off again, the error wraps ErrTruncated.
+// reply stops at MaxTokens before closing its object; cut off again, the error wraps ErrTruncated. A reply that spent
+// the whole budget on thinking and has no answer text at all is asked for again with thinking off too: a model that
+// thinks before answering would otherwise spend the doubled room the same way. Thinking off is then a guess, so an
+// upstream that refuses it (offGuessRefused) is asked once more with the caller's own settings and the doubled room.
+// A call is therefore at most three Chat calls: the first, the retry, and that one only after a refused guess.
 func (c *Client) JSONRequest(ctx context.Context, req Request, out any) error {
 	// A typed answer can carry its own schema through model decorators that
 	// only forward the output destination. An explicit request takes precedence.
@@ -1414,8 +1502,18 @@ func (c *Client) JSONRequest(ctx context.Context, req Request, out any) error {
 	if req.MaxTokens <= 0 {
 		req.MaxTokens = 1024
 	}
+	// guessedOff: the retry asks for thinking off in the caller's place; these are the caller's own settings.
+	var guessedOff *[2]bool
 	for attempt := 0; ; attempt++ {
 		r, err := c.Chat(ctx, req)
+		if err != nil && guessedOff != nil && offGuessRefused(err) {
+			// The upstream took the caller's request and refused only the guess: ask once more as the caller did,
+			// with the doubled room, so the guess never turns a call that worked before into a failed one.
+			logf("ai: upstream refused thinking off on the retry (%s); retrying once with the caller's settings", LogReason(err))
+			req.DisableThinking, req.thoughtThrough = guessedOff[0], guessedOff[1]
+			guessedOff = nil
+			r, err = c.Chat(ctx, req)
+		}
 		if err != nil {
 			return err
 		}
@@ -1444,8 +1542,26 @@ func (c *Client) JSONRequest(ctx context.Context, req Request, out any) error {
 		if attempt > 0 {
 			return fmt.Errorf("%w (max_tokens %d)", ErrTruncated, req.MaxTokens)
 		}
+		if r.TruncatedWithoutText() && !req.filteredEffort {
+			if req.DisableThinking {
+				logf("ai: reply spent max_tokens %d on thinking with no answer although thinking off was asked; retrying once with twice the room", req.MaxTokens)
+			} else {
+				logf("ai: reply spent max_tokens %d on thinking with no answer; retrying once with thinking off", req.MaxTokens)
+			}
+			guessedOff = &[2]bool{req.DisableThinking, req.thoughtThrough}
+			req.DisableThinking, req.thoughtThrough = true, true
+		}
 		req.MaxTokens *= 2
 	}
+}
+
+// offGuessRefused reports whether err is an upstream's refusal of a request's shape (HTTP 400 or 422) that is not about
+// the conversation itself: not a prompt too long, a model it does not serve or an image it does not take, which the
+// caller's own settings would meet again.
+func offGuessRefused(err error) bool {
+	status := HTTPStatus(err)
+	return (status == http.StatusBadRequest || status == http.StatusUnprocessableEntity) &&
+		!IsContextTooLong(err) && !IsModelUnavailable(err) && !IsImageInputUnsupported(err)
 }
 
 // ErrNoObject: the reply holds no JSON object at all.
@@ -1510,6 +1626,7 @@ func tolerantFirstObject(s string) (string, error) {
 	}
 	data := []byte(s)
 	var stack []jsonFrame
+	var arrayMemo []int8
 	inStr, inKey, esc := false, false, false
 	for i := start; i < len(data); i++ {
 		ch := data[i]
@@ -1522,7 +1639,7 @@ func tolerantFirstObject(s string) (string, error) {
 				esc = true
 				continue
 			}
-			if ch == '"' && closesJSONString(data, i, inKey, stack) {
+			if ch == '"' && closesJSONString(data, i, inKey, stack, &arrayMemo) {
 				inStr = false
 				finishJSONString(&stack, inKey)
 				inKey = false
@@ -1662,36 +1779,219 @@ func looksLikeObjectKeyAt(data []byte, k int) bool {
 	return false
 }
 
-func looksLikeArrayValueOrClose(data []byte, k int) bool {
+// looksLikeArrayValueOrClose reports whether data[k:] starts either `]` or a
+// valid remainder of a JSON array (one or more complete values separated by commas
+// and terminated by `]`), preventing quoted comma-separated prose inside a
+// single element (such as `"a", "b" 说明`) from splitting into separate items.
+// Memo caches validated positions across the array so fixEscapes stays O(N).
+func looksLikeArrayValueOrClose(data []byte, k int, memo *[]int8) bool {
 	if k >= len(data) {
 		return false
 	}
+	if data[k] == ']' {
+		return true
+	}
+	if *memo == nil {
+		*memo = make([]int8, len(data)+1)
+	}
+	var visited []int
+	mark := func(valid bool) bool {
+		val := int8(-1)
+		if valid {
+			val = 1
+		}
+		for _, pos := range visited {
+			(*memo)[pos] = val
+		}
+		return valid
+	}
+	for {
+		if state := (*memo)[k]; state != 0 {
+			return mark(state > 0)
+		}
+		visited = append(visited, k)
+		end, ok := scanJSONValueEnd(data, k)
+		if !ok {
+			return mark(false)
+		}
+		next := skipJSONSpace(data, end)
+		if next >= len(data) {
+			return mark(false)
+		}
+		switch data[next] {
+		case ']':
+			return mark(true)
+		case ',':
+			k = skipJSONSpace(data, next+1)
+			if k >= len(data) {
+				return mark(false)
+			}
+			if data[k] == ']' {
+				return mark(true)
+			}
+		default:
+			return mark(false)
+		}
+	}
+}
+
+func scanJSONValueEnd(data []byte, k int) (int, bool) {
+	if k >= len(data) {
+		return 0, false
+	}
 	switch ch := data[k]; ch {
-	case ']', '"', '{', '[', '-':
-		return true
+	case '"':
+		return scanJSONStringEnd(data, k, ",]")
+	case '{', '[':
+		return scanJSONContainerEnd(data, k)
 	case 't':
-		return bytes.HasPrefix(data[k:], []byte("true")) && isJSONTokenEnd(data, k+4)
+		if bytes.HasPrefix(data[k:], []byte("true")) {
+			return k + 4, true
+		}
+		return 0, false
 	case 'f':
-		return bytes.HasPrefix(data[k:], []byte("false")) && isJSONTokenEnd(data, k+5)
+		if bytes.HasPrefix(data[k:], []byte("false")) {
+			return k + 5, true
+		}
+		return 0, false
 	case 'n':
-		return bytes.HasPrefix(data[k:], []byte("null")) && isJSONTokenEnd(data, k+4)
+		if bytes.HasPrefix(data[k:], []byte("null")) {
+			return k + 4, true
+		}
+		return 0, false
 	default:
-		return ch >= '0' && ch <= '9'
+		if ch == '-' || (ch >= '0' && ch <= '9') {
+			return scanJSONNumberEnd(data, k)
+		}
+		return 0, false
 	}
 }
 
-func isJSONTokenEnd(data []byte, pos int) bool {
-	if pos >= len(data) {
-		return true
+func scanJSONStringEnd(data []byte, k int, delims string) (int, bool) {
+	esc := false
+	interior := 0
+	for i := k + 1; i < len(data); i++ {
+		if esc {
+			esc = false
+			continue
+		}
+		switch data[i] {
+		case '\\':
+			esc = true
+		case '"':
+			next := skipJSONSpace(data, i+1)
+			if next < len(data) && strings.IndexByte(delims, data[next]) >= 0 {
+				if delims != ":" && interior%2 == 1 {
+					return 0, false
+				}
+				return i + 1, true
+			}
+			interior++
+		}
 	}
-	switch data[pos] {
-	case ' ', '\t', '\r', '\n', ',', ']':
-		return true
-	}
-	return false
+	return 0, false
 }
 
-func closesJSONString(data []byte, quoteAt int, inKey bool, stack []jsonFrame) bool {
+func scanJSONNumberEnd(data []byte, k int) (int, bool) {
+	i := k
+	if data[i] == '-' {
+		i++
+	}
+	if i >= len(data) {
+		return 0, false
+	}
+	if data[i] == '0' {
+		i++
+	} else if data[i] >= '1' && data[i] <= '9' {
+		for i < len(data) && data[i] >= '0' && data[i] <= '9' {
+			i++
+		}
+	} else {
+		return 0, false
+	}
+	if i < len(data) && data[i] == '.' {
+		i++
+		if i >= len(data) || data[i] < '0' || data[i] > '9' {
+			return 0, false
+		}
+		for i < len(data) && data[i] >= '0' && data[i] <= '9' {
+			i++
+		}
+	}
+	if i < len(data) && (data[i] == 'e' || data[i] == 'E') {
+		i++
+		if i < len(data) && (data[i] == '+' || data[i] == '-') {
+			i++
+		}
+		if i >= len(data) || data[i] < '0' || data[i] > '9' {
+			return 0, false
+		}
+		for i < len(data) && data[i] >= '0' && data[i] <= '9' {
+			i++
+		}
+	}
+	return i, true
+}
+
+func scanJSONContainerEnd(data []byte, k int) (int, bool) {
+	var stack [32]byte
+	var expectKey [32]bool
+	depth := 1
+	stack[0] = data[k]
+	expectKey[0] = data[k] == '{'
+	for i := k + 1; i < len(data); i++ {
+		switch data[i] {
+		case '"':
+			delims := ",]"
+			if stack[depth-1] == '{' {
+				if expectKey[depth-1] {
+					delims = ":"
+				} else {
+					delims = ",}"
+				}
+			}
+			end, ok := scanJSONStringEnd(data, i, delims)
+			if !ok {
+				return 0, false
+			}
+			i = end - 1
+		case ':':
+			if stack[depth-1] == '{' {
+				expectKey[depth-1] = false
+			}
+		case ',':
+			if stack[depth-1] == '{' {
+				expectKey[depth-1] = true
+			}
+		case '{', '[':
+			if depth >= len(stack) {
+				return 0, false
+			}
+			stack[depth] = data[i]
+			expectKey[depth] = data[i] == '{'
+			depth++
+		case '}':
+			if depth == 0 || stack[depth-1] != '{' {
+				return 0, false
+			}
+			depth--
+			if depth == 0 {
+				return i + 1, true
+			}
+		case ']':
+			if depth == 0 || stack[depth-1] != '[' {
+				return 0, false
+			}
+			depth--
+			if depth == 0 {
+				return i + 1, true
+			}
+		}
+	}
+	return 0, false
+}
+
+func closesJSONString(data []byte, quoteAt int, inKey bool, stack []jsonFrame, arrayMemo *[]int8) bool {
 	j := skipJSONSpace(data, quoteAt+1)
 	if inKey {
 		return j < len(data) && data[j] == ':'
@@ -1717,7 +2017,7 @@ func closesJSONString(data []byte, quoteAt int, inKey bool, stack []jsonFrame) b
 			return true
 		}
 		if data[j] == ',' {
-			return looksLikeArrayValueOrClose(data, skipJSONSpace(data, j+1))
+			return looksLikeArrayValueOrClose(data, skipJSONSpace(data, j+1), arrayMemo)
 		}
 		return false
 	}
@@ -1750,6 +2050,7 @@ func fixEscapes(data []byte) ([]byte, bool) {
 	var b bytes.Buffer
 	b.Grow(len(data) + 16)
 	var stack []jsonFrame
+	var arrayMemo []int8
 	changed, inStr, inKey := false, false, false
 	for i := 0; i < len(data); i++ {
 		ch := data[i]
@@ -1777,7 +2078,7 @@ func fixEscapes(data []byte) ([]byte, bool) {
 		}
 		switch {
 		case ch == '"':
-			if closesJSONString(data, i, inKey, stack) {
+			if closesJSONString(data, i, inKey, stack, &arrayMemo) {
 				inStr = false
 				finishJSONString(&stack, inKey)
 				inKey = false

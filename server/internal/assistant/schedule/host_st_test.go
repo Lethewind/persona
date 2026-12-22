@@ -293,6 +293,9 @@ type modelsHostST struct {
 // Lang is the root's lang, the user's language: the base's.
 func (h *modelsHostST) Lang(ctx context.Context) i18n.Lang { return h.FakeBase.Lang(ctx) }
 
+// PhysicalDeviceLayer is absent from this lightweight fixture; quota documents simply do not exist here.
+func (h *modelsHostST) PhysicalDeviceLayer() models.DeviceLayer { return nil }
+
 // Settings is the root's modelSettings (profile.go): the effective settings, with no main machine, permission mode,
 // limit fallbacks or collaboration roles saved.
 func (h *modelsHostST) Settings(ctx context.Context) models.SettingsView {

@@ -57,3 +57,72 @@ func TestRedactProxyDropsOnlyThePassword(t *testing.T) {
 		}
 	}
 }
+
+func TestRedactProxySpecialCharsInPasswordNeverLeak(t *testing.T) {
+	cases := []struct {
+		name   string
+		raw    string
+		want   string
+		secret string
+	}{
+		{
+			name:   "percent_in_password",
+			raw:    "socks5://alice:100%s3cret@proxy.example:1080",
+			want:   "socks5://alice@proxy.example:1080",
+			secret: "s3cret",
+		},
+		{
+			name:   "hash_in_password",
+			raw:    "socks5://alice:p#s3cret@proxy.example:1080",
+			want:   "socks5://alice@proxy.example:1080",
+			secret: "s3cret",
+		},
+		{
+			name:   "question_mark_in_password",
+			raw:    "socks5://alice:p?s3cret@proxy.example:1080",
+			want:   "socks5://alice@proxy.example:1080",
+			secret: "s3cret",
+		},
+		{
+			name:   "slash_in_password",
+			raw:    "socks5://alice:1234/s3cret@proxy.example:1080",
+			want:   "socks5://alice@proxy.example:1080",
+			secret: "s3cret",
+		},
+		{
+			name:   "at_sign_in_password",
+			raw:    "socks5h://alice:p@s3cret@proxy.example:1080",
+			want:   "socks5h://alice@proxy.example:1080",
+			secret: "s3cret",
+		},
+		{
+			name:   "bracket_in_password",
+			raw:    "socks5://alice:bad[s3cret@proxy.example:1080",
+			want:   "socks5://alice@proxy.example:1080",
+			secret: "s3cret",
+		},
+		{
+			name:   "empty_user_with_percent_password",
+			raw:    "socks5://:100%s3cret@proxy.example:1080",
+			want:   "socks5://proxy.example:1080",
+			secret: "s3cret",
+		},
+		{
+			name:   "schemeless_credentials_with_percent",
+			raw:    "alice:100%s3cret@proxy.example:1080",
+			want:   "alice@proxy.example:1080",
+			secret: "s3cret",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := RedactProxy(tc.raw)
+			if strings.Contains(got, tc.secret) {
+				t.Fatalf("RedactProxy(%q) = %q leaked secret %q", tc.raw, got, tc.secret)
+			}
+			if got != tc.want {
+				t.Fatalf("RedactProxy(%q) = %q, want %q", tc.raw, got, tc.want)
+			}
+		})
+	}
+}

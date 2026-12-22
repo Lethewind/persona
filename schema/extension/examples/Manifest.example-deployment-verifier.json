@@ -1,0 +1,20 @@
+{
+  "manifest_version": 1,
+  "id": "acme-deploy",
+  "name": "Acme Deploy Verifier",
+  "version": "1.0.0",
+  "description": "Read-only deployment verification for Acme production environments.",
+  "engines": {"persona": ">=202611060000", "extension_protocol": 1},
+  "runtime": {"command": {"linux-amd64": "bin/acme-deploy-linux-amd64", "darwin-arm64": "bin/acme-deploy-darwin-arm64"}},
+  "activation_events": ["on_call"],
+  "contributes": {
+    "deployment_verifiers": [{
+      "id": "acme-prod",
+      "name": "Acme Production",
+      "environments": ["prod", "staging"],
+      "hosts": ["code.acme.test"],
+      "repositories": ["github.com/acme/service-api"]
+    }]
+  },
+  "permissions": {"network": ["deploy.acme.test"]}
+}

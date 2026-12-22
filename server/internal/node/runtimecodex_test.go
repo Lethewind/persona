@@ -3,6 +3,8 @@
 package node
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 	"time"
@@ -23,6 +25,16 @@ func TestRuntimeSessionIsItsCodexThread(t *testing.T) {
 		deep:   spawnedBy(sub, thread),
 		other:  {"originator": "codex-tui", "cwd": "/w/else"},
 	})
+	path := filepath.Join(home, thread+".jsonl")
+	rollout, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = rollout.WriteString(`{"timestamp":"2026-12-21T09:00:00Z","type":"event_msg","payload":{"type":"plan_update","plan":[{"step":"Inspect parser","status":"completed"},{"step":"Run tests","status":"in_progress"}]}}` + "\n")
+	closeErr := rollout.Close()
+	if err != nil || closeErr != nil {
+		t.Fatalf("append synthetic plan: %v / %v", err, closeErr)
+	}
 	host := dialRuntime(t, n, paseoHello())
 	if f, _ := host.helloR["features"].([]any); !slices.Contains(f, any("codex_thread")) {
 		t.Fatalf("features %v", host.helloR["features"])
@@ -68,6 +80,9 @@ func TestRuntimeSessionIsItsCodexThread(t *testing.T) {
 	}
 	if s := all["paseo-c1"]; s.SourceKind != proto.SourceRuntime || s.Title != "Review the plan" || s.ParentSessionID != "paseo-o1" || s.RootSessionID != "paseo-o1" {
 		t.Fatalf("the runtime's session: %+v", s)
+	}
+	if plan := all["paseo-c1"].Plan; plan == nil || plan.Done != 1 || plan.Total != 2 || plan.Current != "Run tests" {
+		t.Fatalf("the runtime's Codex plan = %+v", plan)
 	}
 	for id, parent := range map[string]string{sub: "paseo-c1", deep: got[sub].SessionID} {
 		s := got[id]

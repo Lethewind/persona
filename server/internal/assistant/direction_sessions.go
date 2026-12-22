@@ -306,7 +306,7 @@ func (s *Service) directionFilingExtensionGuard(ctx context.Context, machine, si
 		}
 		return proto.Session{}
 	}()) {
-		if s.directionSessionHiddenFromExtension(ctx, machine, id, live) {
+		if s.directionSessionHidden(ctx, id, live, func(sp string) bool { return s.trackPolicy(ctx, sp).HideFromExtensions }) {
 			return &directionRefusal{status: http.StatusNotFound, code: "session_not_found", err: errDirectionSessionNotFound}
 		}
 	}
@@ -330,61 +330,59 @@ func (s *Service) directionFilingExtensionGuard(ctx context.Context, machine, si
 // conversation-backed direction, whether its space cannot be determined). Outside directions without a hidden coding
 // Agent live in the default space and remain visible.
 func (s *Service) directionHiddenFromExtension(ctx context.Context, id string, record direction, known bool) bool {
+	return s.directionHidden(ctx, id, record, known, func(sp string) bool { return s.trackPolicy(ctx, sp).HideFromExtensions })
+}
+
+func (s *Service) directionHidden(ctx context.Context, id string, record direction, known bool, blocked func(string) bool) bool {
 	if known && record.Outside != nil {
 		if record.Outside.MachineID != "" && record.Outside.SessionID != "" {
-			if sp := s.notedSpaces(ctx, []string{record.Outside.SessionID})[record.Outside.SessionID]; sp != "" && s.trackPolicy(ctx, sp).HideFromExtensions {
+			if sp := s.notedSpaces(ctx, []string{record.Outside.SessionID})[record.Outside.SessionID]; sp != "" && blocked(sp) {
 				return true
 			}
 			if c, ok := s.session(ctx, record.Outside.MachineID, record.Outside.SessionID); ok {
-				if s.trackPolicy(ctx, runSpace(c)).HideFromExtensions {
-					return true
-				}
+				return blocked(runSpace(c))
 			}
 		}
 		return false
 	}
-	if sp := s.notedSpaces(ctx, []string{id})[id]; sp != "" && s.trackPolicy(ctx, sp).HideFromExtensions {
+	if sp := s.notedSpaces(ctx, []string{id})[id]; sp != "" && blocked(sp) {
 		return true
 	}
 	if m := cmp.Or(s.conversationMachine(ctx, id, ""), record.MachineID, s.settings(ctx).MachineID); m != "" {
 		if c, ok := s.session(ctx, m, id); ok {
-			if s.trackPolicy(ctx, runSpace(c)).HideFromExtensions {
+			if blocked(runSpace(c)) {
 				return true
 			}
 			if s.logicalHistory().IsLogicalOfflineRow(c) {
 				sp, spKnown := s.logicalHistory().LogicalRowSpace(ctx, c)
-				return !spKnown || s.trackPolicy(ctx, sp).HideFromExtensions
+				return !spKnown || blocked(sp)
 			}
 			return false
 		}
 	}
 	space, spKnown := s.conversationSpace(ctx, id)
-	return !spKnown || s.trackPolicy(ctx, space).HideFromExtensions
+	return !spKnown || blocked(space)
 }
 
-// directionSessionHiddenFromExtension reports whether session (machine, sid) belongs to a space hidden from
-// extensions. When live is non-nil it checks the live session's space/directory first; otherwise it falls back to
-// noted spaces and known conversation spaces.
-func (s *Service) directionSessionHiddenFromExtension(ctx context.Context, machine, sid string, live *proto.Session) bool {
-	if sp := s.notedSpaces(ctx, []string{sid})[sid]; sp != "" && s.trackPolicy(ctx, sp).HideFromExtensions {
+// Check both the recorded space and the live directory, including logical offline rows.
+func (s *Service) directionSessionHidden(ctx context.Context, sid string, live *proto.Session, blocked func(string) bool) bool {
+	if sp := s.notedSpaces(ctx, []string{sid})[sid]; sp != "" && blocked(sp) {
 		return true
 	}
 	if live != nil {
-		if s.trackPolicy(ctx, runSpace(*live)).HideFromExtensions {
+		if blocked(runSpace(*live)) {
 			return true
 		}
 		if s.logicalHistory().IsLogicalOfflineRow(*live) {
 			sp, spKnown := s.logicalHistory().LogicalRowSpace(ctx, *live)
-			if !spKnown || s.trackPolicy(ctx, sp).HideFromExtensions {
+			if !spKnown || blocked(sp) {
 				return true
 			}
 		}
 		return live.Assistant && s.extensionHidesConversation(ctx, *live)
 	}
-	if space, spKnown := s.conversationSpace(ctx, sid); spKnown && s.trackPolicy(ctx, space).HideFromExtensions {
-		return true
-	}
-	return false
+	space, known := s.conversationSpace(ctx, sid)
+	return known && blocked(space)
 }
 
 func directionFileNodeReply(out directionFilingResult, refusal *directionRefusal, err error) map[string]any {
@@ -562,15 +560,24 @@ type taskFollowers map[[2]string]bool
 
 func (s *Service) taskFollowers() taskFollowers {
 	var agents [][2]string
-	s.todos.mu.RLock()
-	for _, t := range s.todos.todos {
+	add := func(t *Todo) {
 		if !openSupervisedTask(t) {
-			continue
+			return
 		}
 		for _, a := range t.Agents {
 			if a.active() {
 				agents = append(agents, [2]string{a.MachineID, a.SessionID})
 			}
+		}
+	}
+	s.todos.mu.RLock()
+	if curGen := s.todos.gen.Load(); curGen != 0 {
+		for _, id := range s.todos.indexCache.SnapshotLocked(curGen, s.buildTodoIndexSnapshotLocked).OpenOrFailedIDs() {
+			add(s.todos.todos[id])
+		}
+	} else {
+		for _, t := range s.todos.todos {
+			add(t)
 		}
 	}
 	s.todos.mu.RUnlock()

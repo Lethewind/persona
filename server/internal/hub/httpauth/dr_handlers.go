@@ -599,6 +599,26 @@ func ServeDRUnquarantine(w http.ResponseWriter, r *http.Request, d DRHandlerDeps
 		Unresolved      int64 `json:"unresolved,omitempty"`
 	}{req.ForceUnresolved, req.ForceSelfFenced, unresolved})
 
+	if d.Runtime.FenceGen() != fenceGen {
+		writeErrCode(w, http.StatusConflict, assistantwire.CodeDRSelfFenced,
+			errors.New("hub entered STONITH self-fencing while lifting quarantine"))
+		return
+	}
+
+	mgrCleared := false
+	restoreManager := func() {
+		if !mgrCleared {
+			return
+		}
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if _, err := withDRManagerStore(rctx, d, func(ms DRManagerStore) error {
+			return ms.SetManagerDRQuarantine(rctx, mgrQ)
+		}); err != nil && d.Logf != nil {
+			d.Logf("dr: restore manager_dr_quarantine after aborted unquarantine: %v", err)
+		}
+	}
+
 	if mgrFound && mgrQ.Active {
 		mqCleared := db.DRQuarantine{
 			Active:       false,
@@ -614,22 +634,13 @@ func ServeDRUnquarantine(w http.ResponseWriter, r *http.Request, d DRHandlerDeps
 			UpdatedAt:    now,
 		}
 		clearedFound, clearErr := withDRManagerStore(ctx, d, func(ms DRManagerStore) error {
-			if err := ms.SetManagerDRQuarantine(ctx, mqCleared); err != nil {
-				return err
-			}
-			_, err := ms.RecordManagerDREvent(ctx, db.DREvent{
-				Event:      db.DREventKindUnquarantine,
-				Outcome:    db.DREventOutcomeOK,
-				PromoteRef: mgrQ.PromoteRef,
-				Operator:   operator,
-				Detail:     detail,
-			})
-			return err
+			return ms.SetManagerDRQuarantine(ctx, mqCleared)
 		})
 		if clearErr != nil || !clearedFound {
 			writeErrCode(w, http.StatusServiceUnavailable, "dr_store_unavailable", errors.New("failed to clear manager DR quarantine"))
 			return
 		}
+		mgrCleared = true
 	}
 
 	lifted := db.DRQuarantine{
@@ -645,11 +656,40 @@ func ServeDRUnquarantine(w http.ResponseWriter, r *http.Request, d DRHandlerDeps
 		LiftedAt:     now,
 		UpdatedAt:    now,
 	}
+	hubCleared := false
 	if hasHubStore && (dbQ.Active || cur.Active) {
 		if err := ds.SetHubDRQuarantine(ctx, lifted); err != nil {
+			restoreManager()
 			writeErrCode(w, http.StatusServiceUnavailable, "dr_store_unavailable", errors.New("failed to clear hub DR quarantine"))
 			return
 		}
+		hubCleared = true
+	}
+
+	if !d.Runtime.ClearIfGen(fenceGen, lifted) {
+		if hasHubStore {
+			rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			_ = ds.SetHubDRQuarantine(rctx, d.Runtime.State())
+			cancel()
+		}
+		restoreManager()
+		writeErrCode(w, http.StatusConflict, assistantwire.CodeDRSelfFenced,
+			errors.New("hub entered STONITH self-fencing while lifting quarantine"))
+		return
+	}
+	if mgrCleared {
+		_, _ = withDRManagerStore(ctx, d, func(ms DRManagerStore) error {
+			_, err := ms.RecordManagerDREvent(ctx, db.DREvent{
+				Event:      db.DREventKindUnquarantine,
+				Outcome:    db.DREventOutcomeOK,
+				PromoteRef: mgrQ.PromoteRef,
+				Operator:   operator,
+				Detail:     detail,
+			})
+			return err
+		})
+	}
+	if hubCleared {
 		_, _ = ds.RecordHubDREvent(ctx, db.DREvent{
 			Event:      db.DREventKindUnquarantine,
 			Outcome:    db.DREventOutcomeOK,
@@ -657,15 +697,6 @@ func ServeDRUnquarantine(w http.ResponseWriter, r *http.Request, d DRHandlerDeps
 			Operator:   operator,
 			Detail:     detail,
 		})
-	}
-
-	if !d.Runtime.ClearIfGen(fenceGen, lifted) {
-		if hasHubStore {
-			_ = ds.SetHubDRQuarantine(ctx, d.Runtime.State())
-		}
-		writeErrCode(w, http.StatusConflict, assistantwire.CodeDRSelfFenced,
-			errors.New("hub entered STONITH self-fencing while lifting quarantine"))
-		return
 	}
 	if d.Logf != nil {
 		d.Logf("dr: quarantine lifted by %s (promote_ref=%s force_unresolved=%t force_self_fenced=%t)",

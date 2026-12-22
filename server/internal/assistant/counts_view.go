@@ -152,8 +152,8 @@ func (t *countsTodos) kept() opt.Option[assistantwire.TodoCounts] {
 // whose counts did not change tells nothing). Counts of to-dos read before the kept ones' last push are older and
 // change nothing.
 func (s *Service) todosCounted(gen uint64, p todoProjection, list []listedTodo) {
-	list = slices.Clone(list)                                          // the HTTP row pass still annotates its slice after this read; the lazy encode reads this copy
-	rows := func() []byte { raw, _ := json.Marshal(list); return raw } // off the list-read path; the teller calls it only for a new generation
+	list = slices.Clone(list)                                   // the HTTP row pass still annotates its slice after this read; the lazy encode reads this copy
+	rows := traytell.CachedRows(&s.fleet.live.trays, gen, list) // one process-wide snapshot per to-do generation
 	t := &s.fleet.live.counts.todos
 	t.mu.Lock()
 	older := gen < t.gen

@@ -170,6 +170,45 @@ class RecoveryIntegrationTests(unittest.TestCase):
         self.assertNotIn(str(companion), state.data["worktree_leases"])
         self.assertNotIn(str(stale), state.data["worktree_leases"])
 
+    def test_orphaned_base_check_worktree_without_main_lease_is_reclaimed(self):
+        companion = self.worktrees / "persona-7-old-base-check"
+        companion.mkdir()
+        (companion / "evidence").write_text("left behind after main worktree removal")
+        state = type("State", (), {"lock": __import__("threading").RLock(),
+                                   "data": {"worktree_leases": {
+                                       str(companion): {"repository": "example/one", "active": False, "heartbeat": 1},
+                                   }}})()
+        removed = []
+
+        def remove(checkout, state_file, path):
+            removed.append(path)
+            (companion / "evidence").unlink(missing_ok=True)
+            path.rmdir()
+
+        with patch.object(pr_watch_recovery, "remove_worktree", side_effect=remove):
+            self.assertEqual(
+                pr_watch_recovery.reclaim_worktrees(self.checkout, self.state, state=state, repo="example/one"),
+                1,
+            )
+        self.assertEqual(removed, [companion])
+        self.assertFalse(companion.exists())
+        self.assertNotIn(str(companion), state.data["worktree_leases"])
+
+    def test_reclaim_worktrees_persists_removed_leases_when_state_is_none(self):
+        stale = self.worktrees / "persona-7-old"
+        stale.mkdir()
+        active = self.worktrees / "persona-8-active"
+        active.mkdir()
+        pr_watch_recovery.atomic_leases(self.state, {"worktree_leases": {
+            str(stale): {"active": False, "heartbeat": 1},
+            str(active): {"active": True, "heartbeat": 1},
+        }})
+        with patch.object(pr_watch_recovery, "remove_worktree", side_effect=lambda c, s, p: p.rmdir()):
+            self.assertEqual(pr_watch_recovery.reclaim_worktrees(self.checkout, self.state), 1)
+        persisted = json.loads(self.state.read_text(encoding="utf-8"))["worktree_leases"]
+        self.assertNotIn(str(stale), persisted)
+        self.assertIn(str(active), persisted)
+
     def test_companion_removal_failure_retains_the_lease(self):
         stale = self.worktrees / "persona-7-old"
         stale.mkdir()

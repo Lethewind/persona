@@ -468,8 +468,28 @@ func (d *DB) CreateArtifactProvenanceStaged(ctx context.Context, in ArtifactProv
 		return assistantwire.ArtifactProvenanceStaged{}, err
 	}
 
+	lineageID := strings.TrimSpace(string(in.LineageID))
+
 	var out assistantwire.ArtifactProvenanceStaged
 	err := d.artifactProvenanceTx(ctx, artifactID, func(tx pgx.Tx) error {
+		if lineageID != "" {
+			existing, qerr := scanArtifactProvenanceStaged(tx.QueryRow(ctx, `
+SELECT `+artifactProvenanceStagedCols+`
+FROM artifact_provenance_staged
+WHERE artifact_id = $1
+  AND status = 'pending'
+  AND lineage_id = $2
+  AND base_version = $3
+ORDER BY created_at DESC, stage_id ASC
+LIMIT 1`, artifactID, lineageID, in.BaseVersion))
+			if qerr == nil {
+				out = existing
+				return nil
+			}
+			if !errors.Is(qerr, pgx.ErrNoRows) {
+				return qerr
+			}
+		}
 		var err error
 		out, err = scanArtifactProvenanceStaged(tx.QueryRow(ctx, `
 INSERT INTO artifact_provenance_staged (
@@ -497,7 +517,7 @@ RETURNING `+artifactProvenanceStagedCols,
 			strings.TrimSpace(in.Author),
 			strings.TrimSpace(string(in.MachineID)),
 			strings.TrimSpace(in.SessionRef),
-			strings.TrimSpace(string(in.LineageID)),
+			lineageID,
 			strings.TrimSpace(in.Reason),
 		))
 		return err

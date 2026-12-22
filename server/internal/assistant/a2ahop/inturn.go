@@ -46,7 +46,7 @@ func (s *Engine) A2AHoldInTurn(ctx context.Context, t *a2aTask, i int, to, from 
 // Ordinary messages stay in the durable queue. Verified quotes also
 // need a book entry to suppress their separate owner notice.
 func (s *Engine) HoldConversationInTurn(ctx context.Context, machine, to string, msg relayMsg) {
-	if msg.Tool != "conversation_send" || to == "" || msg.ContentTaint.Active() {
+	if msg.Tool != "conversation_send" || to == "" || msg.ContentTaint.Active() || relaypriority.QueueTier(msg.Tool, msg.Priority) < 2 {
 		return
 	}
 	if msg.Quote != nil {
@@ -57,7 +57,7 @@ func (s *Engine) HoldConversationInTurn(ctx context.Context, machine, to string,
 }
 
 func (m relayMsg) readyInTurn(now time.Time) bool {
-	return m.Tool == "conversation_send" && m.Quote == nil && !m.ContentTaint.Active() && !m.Due.After(now) && m.TriedAt.IsZero() &&
+	return m.Tool == "conversation_send" && relaypriority.QueueTier(m.Tool, m.Priority) == 2 && m.Quote == nil && !m.ContentTaint.Active() && !m.Due.After(now) && m.TriedAt.IsZero() &&
 		!m.DeliveryQueued && !m.NoWake && !m.DeferredWake && !m.Withdrawn && m.DoubtedAt.IsZero()
 }
 

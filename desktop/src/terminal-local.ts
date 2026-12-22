@@ -67,6 +67,10 @@ function receiveLines(
   receive: (value: Record<string, unknown>, bytes: number) => void,
   stop: (reason: TerminalLocalEnd) => void,
 ): void {
+  if (socket.destroyed) {
+    stop("closed");
+    return;
+  }
   const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
   let fragment: Buffer | undefined;
   let length = 0;
@@ -115,7 +119,10 @@ async function ping(connect: TerminalNodeConnect, signal: AbortSignal): Promise<
     return;
   }
   return new Promise(resolve => {
+    let settled = false;
     const finish = (reply?: Record<string, unknown>) => {
+      if (settled) return;
+      settled = true;
       signal.removeEventListener("abort", aborted);
       socket.destroy();
       resolve(reply);
@@ -123,7 +130,12 @@ async function ping(connect: TerminalNodeConnect, signal: AbortSignal): Promise<
     const aborted = () => finish();
     signal.addEventListener("abort", aborted, { once: true });
     receiveLines(socket, 16 * 1024, reply => finish(reply), () => finish());
-    socket.write('{"kind":"ping"}\n');
+    if (settled) return;
+    try {
+      socket.write('{"kind":"ping"}\n');
+    } catch {
+      finish();
+    }
   });
 }
 
@@ -170,8 +182,10 @@ export class TerminalLocalConnection {
       }
       this.socket = socket;
       receiveLines(socket, MAX_LINE, (message, bytes) => this.receive(message, bytes), reason => this.close(reason));
-      socket.write(JSON.stringify({ kind: "terminal.output.open", input: { nonce } }) + "\n");
-      await this.waitForChange();
+      if (!this.failure) {
+        socket.write(JSON.stringify({ kind: "terminal.output.open", input: { nonce } }) + "\n");
+      }
+      if (!this.failure && this.phase === "opening") await this.waitForChange();
       if (this.failure) return this.failPrepare();
       return { ok: true, handle, nonce, machineId };
     } catch (error) {
@@ -263,6 +277,7 @@ export class TerminalLocalConnection {
   }
 
   private waitForChange(): Promise<void> {
+    if (this.failure) return Promise.resolve();
     return new Promise(resolve => { this.wake = resolve; });
   }
 

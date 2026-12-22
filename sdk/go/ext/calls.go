@@ -70,6 +70,11 @@ const ConnectorNamespace = "connector"
 // contribution. A provider answers them with ext.Methods under this namespace.
 const RepositoryNamespace = "repo"
 
+// DeployNamespace is the deployment_verifiers extension point's: the manager asks deploy.check
+// (schema/extension/deployment.schema.json), with the deployment_verifiers item's id as the contribution.
+// A verifier answers it with ext.Methods under this namespace.
+const DeployNamespace = "deploy"
+
 // OffloadNamespace is the disk_offload extension point's: the manager asks offload.inventory, offload.run, offload.job
 // and the optional offload.cancel (schema/extension/offload.schema.json), with the disk_offload item's id as the
 // contribution. A provider answers them with ext.Methods under this namespace.

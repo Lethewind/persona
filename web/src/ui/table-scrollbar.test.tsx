@@ -93,11 +93,11 @@ function size(table: HTMLTableElement, scrollWidth: number, clientWidth: number)
   Object.defineProperty(table, "clientWidth", { configurable: true, get: () => clientWidth });
 }
 
-/** The table's own ResizeObserver report (TableBlock's), after layout. */
+/** The tables' ResizeObserver report (TableBlock's, one for every table), after layout, naming this table. */
 function laidOut(table: HTMLTableElement) {
   const obs = FakeResize.all.find((o) => o.targets.includes(table));
   expect(obs).toBeDefined();
-  act(() => obs!.report([], obs as unknown as ResizeObserver));
+  act(() => obs!.report([{ target: table } as unknown as ResizeObserverEntry], obs as unknown as ResizeObserver));
 }
 
 function watcher(table: HTMLTableElement) {

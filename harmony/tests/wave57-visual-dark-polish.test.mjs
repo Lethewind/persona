@@ -23,12 +23,12 @@ test('Index.ets applies dark-mode ink tint on header menu symbols and reserves f
   assert.match(indexSrc, /SymbolGlyph\(\)\.attributeModifier\(item\.symbolIcon\)\.fontSize\(Tokens\.symbolFont\)\.fontColor\(\[Colors\.ink\]\)/);
   assert.match(indexSrc, /adminMenus\([\s\S]*?new SymbolGlyphModifier\(\$r\('sys\.symbol\.arrow_clockwise'\)\)\.fontColor\(\[Colors\.ink\]\)/);
   assert.match(indexSrc, /extensionMenus\([\s\S]*?new SymbolGlyphModifier\(\$r\('sys\.symbol\.arrow_clockwise'\)\)\.fontColor\(\[Colors\.ink\]\)/);
-  assert.match(indexSrc, /const pinnedReserve = pinnedCount \* \(action \+ gap\);[\s\S]*?pinnedReserve \+ 8 \+ gap \* 4;/);
+  assert.match(readRepoFile('harmony/entry/src/main/ets/models/ShellPhoneNavigation.ets'), /const pinnedReserve = pinnedCount \* \(action \+ gap\);[\s\S]*?pinnedReserve \+ 8 \+ gap \* 4;/);
 });
 
-test('AssistantCards and dark color.json keep disabled decision pager chevron legible in Dark Mode', () => {
-  const cardsSrc = readRepoFile('harmony/entry/src/main/ets/components/AssistantCards.ets');
-  assert.match(cardsSrc, /PhoneOutlineIcon\(\{name:'decisionChevron',color:this\.canMoveDecision\(next\) \? Colors\.ink :[\s\S]*?Colors\.secondary\)\}\)/);
+test('the decision pager chevron uses the legible disabled color in Dark Mode', () => {
+  const approval = readRepoFile('harmony/entry/src/main/ets/components/AssistantApprovalCard.ets');
+  assert.match(approval, /PhoneOutlineIcon\(\{\s*name:\s*'decisionChevron',\s*color:\s*canMoveDecision\(next\)\s*\?\s*Colors\.ink\s*:\s*\(Colors\.systemControls && Colors\.styleID\s*===\s*'glass'\s*\?\s*\$r\('app\.color\.decision_pager_disabled'\)\s*:\s*Colors\.secondary\)\s*\}\)/);
   const darkColors = JSON.parse(readRepoFile('harmony/entry/src/main/resources/dark/element/color.json'));
   const entry = darkColors.color.find((c) => c.name === 'decision_pager_disabled');
   assert.equal(entry?.value, '#A8A8B0');

@@ -99,32 +99,6 @@ func snapshotSections(text string) []snapshotSection {
 // sectionCount is a count a heading ends with (" 3 个", three of them, in "- Lark unread chats 3": in Chinese).
 var sectionCount = lazyre.New(` \d+ 个$`)
 
-// sectionKey is a line's subject: up to the first full-width colon or parenthesis, cut before the word "today" and
-// without a count at its end, so a section is the same one whatever it says: "Lark calendar today next:" and "Lark
-// calendar: no more meetings today", "Following (3):" and "Following: nothing", "Lark unread chats 3 (…)" and
-// "Lark unread chats 4 (…)" (all in Chinese).
-func sectionKey(line string) string {
-	if head, _, ok := strings.Cut(line, ": "); ok && (head == "- Projects" || head == "- Space activity") {
-		return head
-	}
-	if strings.HasPrefix(line, "- Memory (") {
-		return "- Memory"
-	}
-	if strings.HasPrefix(line, englishTopicsSection+" (") {
-		return englishTopicsSection
-	}
-	if strings.HasPrefix(line, englishLeaderDecisionsSection+" (") {
-		return englishLeaderDecisionsSection
-	}
-	if strings.HasPrefix(line, quotaSection+" (") { // its header note may change wording; the subject does not
-		return quotaSection
-	}
-	k, _, _ := strings.Cut(line, "：")
-	k, _, _ = strings.Cut(k, "（")
-	k, _, _ = strings.Cut(k, "今天")
-	return sectionCount.ReplaceAllString(strings.TrimSpace(k), "")
-}
-
 const (
 	timeSection                    = "- 现在"
 	knowledgeSection               = "- 知识库"
@@ -561,10 +535,6 @@ func ContextDelta(seen map[string]string, snapshot string) (string, map[string]s
 
 // InlineTodo reads the to-do id an inline index item starts with.
 func InlineTodo(item string) string { return inlineTodo(item) }
-
-// RowIDMap exposes the section-key to row-id classifier table to the node root
-// shim and its white-box reader.
-func RowIDMap() map[string]func(row string) string { return rowIDs }
 
 // TopicTrailerID is the synthetic identity of the omitted-topics trailer row.
 const TopicTrailerID = topicTrailerID

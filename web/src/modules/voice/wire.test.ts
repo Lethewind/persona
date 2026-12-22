@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Item } from "../../lib/types";
-import { parseFrame, resendFrame, startFrame, textFrame, INTERRUPT_FRAME, voiceSocketURL } from "./frames";
+import { parseFrame, playoutFrame, resendFrame, startFrame, textFrame, INTERRUPT_FRAME, voiceSocketURL } from "./frames";
 import { cutLine, recentLines, runOpen, stampDate, validExtensionID } from "./wire";
 
 const item = (seq: number, role: Item["role"], text: string, kind: Item["kind"] = "text"): Item => ({ id: `i${seq}`, seq, role, kind, text });
@@ -60,6 +60,12 @@ describe("voice frames from the extension", () => {
     expect(parseFrame('{"type":"reply","state":""}')).toEqual({ type: "other", name: "reply" });
     expect(parseFrame('{"type":"reply"}')).toEqual({ type: "other", name: "reply" });
     expect(parseFrame('{"type":"reply","state":1}')).toEqual({ type: "other", name: "reply" });
+    // playout (#33179): the reply's id, when it is a positive integer
+    expect(parseFrame('{"type":"reply","state":"start","id":7}')).toEqual({ type: "reply", state: "start", id: 7 });
+    expect(parseFrame('{"type":"reply","state":"end","id":7}')).toEqual({ type: "reply", state: "end", id: 7 });
+    expect(parseFrame('{"type":"reply","state":"start","id":0}')).toStrictEqual({ type: "reply", state: "start" });
+    expect(parseFrame('{"type":"reply","state":"start","id":"7"}')).toStrictEqual({ type: "reply", state: "start" });
+    expect(parseFrame('{"type":"reply","state":"start","id":1.5}')).toStrictEqual({ type: "reply", state: "start" });
   });
 
   it("keeps an unknown frame and refuses what is not a frame", () => {
@@ -99,6 +105,7 @@ describe("frames the page sends", () => {
 
   it("writes interrupt, text and resend", () => {
     expect(JSON.parse(INTERRUPT_FRAME)).toEqual({ type: "interrupt" });
+    expect(JSON.parse(playoutFrame(3, 2140))).toEqual({ type: "playout", reply_id: 3, played_ms: 2140 });
     expect(JSON.parse(textFrame("hello"))).toEqual({ type: "text", text: "hello" });
     expect(JSON.parse(resendFrame("voice-1"))).toEqual({ type: "resend", id: "voice-1" });
     expect(JSON.parse(resendFrame("voice-1", "fix it"))).toEqual({ type: "resend", id: "voice-1", clear_draft: "fix it" });

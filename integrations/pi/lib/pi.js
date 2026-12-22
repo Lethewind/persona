@@ -1,4 +1,5 @@
-import { assistantState, recordAssistant, assistantBeforeTurn } from './assistant.js'
+import { ASSISTANT_ENTRY, assistantState, recordAssistant, assistantBeforeTurn } from './assistant.js'
+import { isMemoryNote } from '../../runtime-sdk/lib/assistant-memory.js'
 import { extractShellGates, matchShellGate } from '../../runtime-sdk/lib/shell-gates.js'
 import { wirePackageName } from '../../runtime-sdk/lib/compat.js'
 import { customTypeMatches, legacyCustomType, LEGACY_RELOAD, piHostKind } from './compat.js'
@@ -71,6 +72,17 @@ function isShellToolName(name) {
   return SHELL_TOOLS.has(normalized) || toolName(normalized) === 'Bash'
 }
 
+function memoryFileAllowed(pi, dir, event) {
+  const { toolName, name, input, args } = event
+  if (!['read', 'write', 'edit'].includes(toolName) || (name != null && name !== toolName)) return false
+  if (args != null && args.path !== input?.path) return false
+  // Pi rewrites Unicode spaces before opening a file. Never authorize a different spelling.
+  if (/[\u00a0\u2000-\u200a\u202f\u205f\u3000]/.test(dir) || !isMemoryNote(dir, input?.path)) return false
+  // Extensions can replace a built-in under its original name.
+  const tool = pi.getAllTools?.()?.find(tool => tool.name === toolName)
+  return tool?.sourceInfo?.source === 'builtin'
+}
+
 function inspectShellCommands(e) {
   const commands = []
   for (const container of [e?.input, e?.args]) {
@@ -140,6 +152,7 @@ export function createPiHost(deps, options = {}) {
     version: RUNTIME_VERSION,
     assistant: Boolean(web),
     supervisionPolicy: Boolean(web),
+    standingMemory: Boolean(web),
     ...(listDisk ? {
       launcher: 'pi-web', launcherModel: agent,
       // pi keeps its own model: the display label is not a model argument, so no model/effort is sent.
@@ -306,26 +319,36 @@ export function createPiHost(deps, options = {}) {
     rt.sessionsChanged()
   }
 
-  /** Where the session in file last ran (its last host entry), read once per change of the file. */
-  function hostOfFile(path) {
+  /** Where the session in file last ran and whether an assistant session was closed, read once per file change. */
+  function fileMeta(path) {
     try {
-      const mtime = statSync(path).mtimeMs
+      const st = statSync(path)
+      const stamp = `${st.mtimeMs}:${st.size}`
       const c = hosts.get(path)
-      if (c?.mtime === mtime) return c.host
+      if (c?.stamp === stamp) return c
       let host
+      let closed = false
+      const markers = [HOST_ENTRY, legacyCustomType(HOST_ENTRY), ASSISTANT_ENTRY]
       for (const line of readFileSync(path, 'utf8').split('\n')) {
-        if (![HOST_ENTRY, legacyCustomType(HOST_ENTRY)].some((type) => line.includes(`"${type}"`))) continue
+        if (!markers.some((type) => line.includes(`"${type}"`))) continue
         try {
           const e = JSON.parse(line)
-          if (e.type === 'custom' && customTypeMatches(e.customType, HOST_ENTRY) && typeof e.data?.host === 'string') host = e.data.host
+          if (e.type !== 'custom' || !e.data || typeof e.data !== 'object' || Array.isArray(e.data)) continue
+          if (customTypeMatches(e.customType, HOST_ENTRY) && typeof e.data.host === 'string') host = e.data.host
+          if (e.customType === ASSISTANT_ENTRY) closed = e.data.closed === true
         } catch {}
       }
-      hosts.set(path, { mtime, host })
+      const meta = { stamp, host, closed }
+      hosts.set(path, meta)
       if (hosts.size > 500) hosts.delete(hosts.keys().next().value)
-      return host
+      return meta
     } catch {
-      return undefined
+      return { host: undefined, closed: false }
     }
+  }
+
+  function hostOfFile(path) {
+    return fileMeta(path).host
   }
 
   function modifiedMs(value) {
@@ -338,11 +361,47 @@ export function createPiHost(deps, options = {}) {
     if (listDisk) {
       await refreshDisk()
       // The running ones always; on disk, those the phone touched and the recent ones (the SDK's rule).
-      const off = rt.recent(disk.rows.filter((d) => !live.has(d.id)), { days: listDays, max: Math.max(0, maxSessions - rows.length),
+      // Bound fileMeta() reads strictly to candidates eligible to enter rt.recent() so large disk catalogs
+      // do not stat/read out-of-window or beyond-budget files or thrash the 500-entry metadata cache.
+      const budget = Math.max(0, maxSessions - rows.length)
+      const since = Date.now() - listDays * 24 * 60 * 60 * 1e3
+      const candidates = disk.rows.filter((d) => !live.has(d.id))
+        .sort((a, b) => modifiedMs(b.modified) - modifiedMs(a.modified))
+      const eligible = []
+      const recentPool = []
+      const metaByRow = new Map()
+      const inspect = (d) => {
+        const meta = fileMeta(d.path)
+        metaByRow.set(d, meta)
+        return meta
+      }
+      let alwaysCount = 0
+      for (const d of candidates) {
+        if (rt.kept(d.id)) {
+          if (!inspect(d).closed) eligible.push(d)
+        } else if (rt.touched(d.id)) {
+          if (!inspect(d).closed) {
+            eligible.push(d)
+            alwaysCount += 1
+          }
+        } else if (modifiedMs(d.modified) >= since) {
+          recentPool.push(d)
+        }
+      }
+      const restLimit = Math.max(0, budget - alwaysCount)
+      let restCount = 0
+      for (const d of recentPool) {
+        if (restCount >= restLimit) break
+        if (!inspect(d).closed) {
+          eligible.push(d)
+          restCount += 1
+        }
+      }
+      const off = rt.recent(eligible, { days: listDays, max: budget,
         id: (d) => d.id, updatedAt: (d) => modifiedMs(d.modified) })
       for (const d of off) {
         const mod = modifiedMs(d.modified)
-        const host = hostOfFile(d.path)
+        const host = metaByRow.get(d)?.host ?? hostOfFile(d.path)
         const resume = TERMINAL_HOSTS.has(host) && rt.nodeHas('resume_argv')
         rows.push({
           session_id: d.id,
@@ -434,8 +493,12 @@ export function createPiHost(deps, options = {}) {
     return it
   }
 
+  function normalizeImages(raw) {
+    return (Array.isArray(raw) ? raw : []).filter((i) => i?.data).map((i) => ({ type: 'image', data: i.data, mimeType: i.mime || i.media_type || 'image/jpeg' }))
+  }
+
   function content(params) {
-    const images = (params.images ?? []).filter((i) => i?.data).map((i) => ({ type: 'image', data: i.data, mimeType: i.mime || 'image/jpeg' }))
+    const images = normalizeImages(params.images)
     const text = typeof params.text === 'string' ? params.text : ''
     if (!text.trim() && images.length === 0) throw new RpcError('消息是空的', 'bad_request')
     return { text, images }
@@ -551,7 +614,7 @@ export function createPiHost(deps, options = {}) {
     if (web.password) headers.authorization = 'Basic ' + Buffer.from(`pi:${web.password}`).toString('base64')
     browsers.asking = (async () => {
       try {
-        const res = await doFetch(`http://${web.host}:${web.port}/api/agent/debug`, { method: 'GET', headers, signal: AbortSignal.timeout(5000) })
+        const res = await doFetch(`${webOrigin(web)}/api/agent/debug`, { method: 'GET', headers, signal: AbortSignal.timeout(5000) })
         const data = res.ok ? await res.json() : (await res.body?.cancel?.().catch(() => {}), undefined)
         const rows = Array.isArray(data?.sessions) ? data.sessions : undefined
         browsers.open = rows ? new Set(rows.filter((r) => typeof r?.sessionId === 'string' && r.eventStreams > 0).map((r) => r.sessionId)) : undefined
@@ -575,7 +638,14 @@ export function createPiHost(deps, options = {}) {
     // No prompt is released until assistant state has been durably recorded.
     if (params.assistant === true && (params.model || params.effort || !['', 'default', 'bypassPermissions'].includes(params.permission_mode || ''))) throw new RpcError('This pi configuration is unsupported', 'readonly_unsupported')
     const prompt = typeof params.prompt === 'string' ? params.prompt.trim() : ''
-    const res = await webCall('/api/agent/new', prompt && params.assistant !== true ? { cwd: params.cwd, type: 'prompt', message: prompt } : { cwd: params.cwd, type: 'ensure_session' })
+    const images = normalizeImages(params.images)
+    const hasInitial = Boolean(prompt || images.length)
+    const res = await webCall(
+      '/api/agent/new',
+      hasInitial && params.assistant !== true
+        ? { cwd: params.cwd, type: 'prompt', message: prompt, ...(images.length ? { images } : {}) }
+        : { cwd: params.cwd, type: 'ensure_session' },
+    )
     const id = res?.sessionId
     if (!id) throw new RpcError('pi-web 没有返回会话', 'start_failed')
     if (params.assistant === true) {
@@ -585,7 +655,7 @@ export function createPiHost(deps, options = {}) {
       // No prompt went to pi-web before recording the assistant: the switch rolls back.
       if (!running && !path) throw new RpcError('The prepared pi session is not yet available', 'assistant_supervision_runtime', { delivered: 'none' })
       recordAssistant(running?.ctx.sessionManager || deps.SessionManager.open(path), params)
-      if (prompt) await send({ ...params, session_id: id, text: prompt })
+      if (hasInitial) await send({ ...params, session_id: id, text: prompt })
     }
     // offline: it runs in pi-web, not here (the extension there lists it as running; the node takes that row).
     return { session: { session_id: id, cwd: params.cwd, title: basename(params.cwd), status: 'offline',
@@ -604,7 +674,7 @@ export function createPiHost(deps, options = {}) {
   async function webCall(path, body) {
     const headers = { 'content-type': 'application/json' }
     if (web.password) headers.authorization = 'Basic ' + Buffer.from(`pi:${web.password}`).toString('base64')
-    const res = await doFetch(`http://${web.host}:${web.port}${path}`, { method: 'POST', headers, body: JSON.stringify(body), signal: AbortSignal.timeout(30_000) })
+    const res = await doFetch(`${webOrigin(web)}${path}`, { method: 'POST', headers, body: JSON.stringify(body), signal: AbortSignal.timeout(30_000) })
     const data = await res.json().catch(() => ({}))
     if (!res.ok || data?.success === false || data?.error) {
       throw new RpcError(`pi-web：${data?.error ?? res.status}`, data?.code === 'prompt_rejected' ? 'rejected' : 'pi_web')
@@ -794,6 +864,7 @@ export function createPiHost(deps, options = {}) {
         return { block: true, reason: 'Persona command rules are unavailable. Nothing ran.' }
       }
     }
+    if (asst?.mode === 'default' && asst.memoryDir && memoryFileAllowed(s.pi, asst.memoryDir, e)) return undefined
     if (asst?.mode === 'bypassPermissions') return undefined
     if (!asst && !approve.has(name)) return undefined
     const entries = ctx.sessionManager.getEntries()
@@ -1078,18 +1149,57 @@ export function createPiHost(deps, options = {}) {
   }
 }
 
+function webOrigin(web) {
+  const host = typeof web.host === 'string' && web.host.includes(':') && !web.host.startsWith('[') ? `[${web.host}]` : web.host
+  return `http://${host}:${web.port}`
+}
+
+function parseWebPort(raw) {
+  if (typeof raw !== 'string' && typeof raw !== 'number') return undefined
+  const s = String(raw).trim()
+  if (!/^\d{1,5}$/.test(s)) return undefined
+  const n = Number(s)
+  return n >= 1 && n <= 65535 ? n : undefined
+}
+
 /**
  * Where pi-web's server listens, read from its process (`next start -p <port> -H <host>`, PORT, PI_WEB_HOSTNAME);
  * undefined when this process is not pi-web's server.
  */
 export function piWebOf(argv = process.argv, env = process.env) {
   const hostKind = piHostKind(env)
-  const isWeb = hostKind === 'web' || (hostKind !== 'cli' && argv.some((a) => a.includes('pi-web')) && argv.includes('start'))
+  const isWeb = hostKind === 'web' || (hostKind !== 'cli' && argv.some((a) => typeof a === 'string' && a.includes('pi-web')) && argv.includes('start'))
   if (!isWeb) return undefined
-  const i = argv.indexOf('-p')
-  const port = Number(i >= 0 ? argv[i + 1] : env.PORT) || 30141
-  let host = env.PI_WEB_HOSTNAME || '127.0.0.1'
-  if (host === '0.0.0.0' || host === '::') host = '127.0.0.1'
+  let cliPort
+  let cliHost
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i]
+    if (typeof a !== 'string') continue
+    if (a === '--') break
+    if (a === '-p' || a === '--port') {
+      const next = argv[i + 1]
+      if (typeof next === 'string' && !next.startsWith('-')) {
+        const parsed = parseWebPort(next)
+        if (parsed !== undefined) cliPort = parsed
+        i++
+      }
+    } else if (a.startsWith('-p=') || a.startsWith('--port=')) {
+      const parsed = parseWebPort(a.slice(a.indexOf('=') + 1))
+      if (parsed !== undefined) cliPort = parsed
+    } else if (a === '-H' || a === '--hostname') {
+      const next = argv[i + 1]
+      if (typeof next === 'string' && next.trim() && !next.startsWith('-')) {
+        cliHost = next.trim()
+        i++
+      }
+    } else if (a.startsWith('-H=') || a.startsWith('--hostname=')) {
+      const val = a.slice(a.indexOf('=') + 1).trim()
+      if (val && !val.startsWith('-')) cliHost = val
+    }
+  }
+  const port = cliPort ?? parseWebPort(env.PORT) ?? 30141
+  let host = cliHost || (typeof env.PI_WEB_HOSTNAME === 'string' ? env.PI_WEB_HOSTNAME.trim() : '') || '127.0.0.1'
+  if (host === '0.0.0.0' || host === '::' || host === '[::]') host = '127.0.0.1'
   return { port, host, password: env.PI_WEB_PASSWORD || undefined }
 }
 

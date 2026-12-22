@@ -1,6 +1,9 @@
 package assistantwire
 
-import "github.com/nwverse/persona/server/internal/proto"
+import (
+	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/wireids"
+)
 
 // Entity Graph routes and Execution Pool / Link bus RPCs (docs/assistant/execution-pools.md):
 // Peer ResourceEntity nodes and arbitrary EntityLinks live in Core, allowing Sessions, Resources, and extension-owned
@@ -39,6 +42,10 @@ type ExecutionPoolReserveResult struct {
 // ExecutionPoolReleaseParams is the bus request for MethodExecutionPoolRelease.
 type ExecutionPoolReleaseParams struct {
 	ReservationID ExecutionPoolReservationID `json:"reservation_id"`
+	// MachineID and SessionID name the session the reservation started, when it started one: the pool then counts
+	// that session as its own and no other pool counts it. Older hubs send neither and older managers ignore them.
+	MachineID wireids.MachineID `json:"machine_id,omitempty"`
+	SessionID wireids.SessionID `json:"session_id,omitempty"`
 }
 
 // ExecutionPoolReleaseResult is the bus response for MethodExecutionPoolRelease.

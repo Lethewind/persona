@@ -240,7 +240,7 @@ func (slot Installation) Archive(ctx context.Context, key string, reference func
 	if err != nil || raw == nil {
 		return nil, err
 	}
-	state, err := loadBusinessStorage(raw)
+	state, err := storage.Load(raw)
 	if err != nil {
 		return nil, err
 	}

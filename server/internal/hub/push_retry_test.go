@@ -1,18 +1,14 @@
+//go:build !hub_shard || hub_push
+
 package hub
 
 import (
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
-
-	"github.com/nwverse/persona/server/internal/apns"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -44,18 +40,6 @@ func (f *flakyAPNs) count() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.n
-}
-
-func directHub(t *testing.T, f http.Handler) *Hub {
-	h := newTestHub(t)
-	srv := httptest.NewServer(f)
-	t.Cleanup(srv.Close)
-	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	h.push.direct = apns.NewWithKey(apnsConfig{KeyID: "K", TeamID: "T", Topic: "app.example"}, key)
-	h.push.direct.Base = srv.URL
-	h.push.retryWaits = []time.Duration{time.Millisecond, time.Millisecond}
-	h.push.register(Device{DeviceID: "phone", Name: "phone", APNSToken: "devtok", Topic: "app.example"})
-	return h
 }
 
 func waitCount(t *testing.T, f *flakyAPNs, want int) {

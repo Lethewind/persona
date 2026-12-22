@@ -36,15 +36,6 @@ var residentHandoverGap = func(attempts int) time.Duration {
 // residentHandoverNow is the clock for the receipt throttle. Tests replace it.
 var residentHandoverNow = time.Now
 
-// Keep one receipt per installed program. An alias unit can report the same
-// PID, and an active node can keep draining after the first caller returns.
-// The file's first line is the inode pair. The second line is how many times
-// that pair has been signaled. One-shot sync compares the first line only.
-func reconcileResident(root, target string, proc *os.Process, drift func() (string, error)) error {
-	_, err := signalResident(root, target, proc, drift, false)
-	return err
-}
-
 func signalResident(root, target string, proc *os.Process, drift func() (string, error), repeat bool) (residentHandover, error) {
 	runDir := filepath.Join(root, "run")
 	if err := os.MkdirAll(runDir, 0o700); err != nil {

@@ -94,6 +94,10 @@ func parseDocURL(u string) (seg, token string, ok bool) {
 	if err != nil || p.Host == "" {
 		return "", "", false
 	}
+	scheme := strings.ToLower(p.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return "", "", false
+	}
 	host := strings.ToLower(p.Hostname())
 	known := false
 	for _, h := range docHosts {

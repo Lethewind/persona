@@ -181,6 +181,15 @@ export interface PendingSwitch {
   at?: string;
 }
 
+/** Session.pending_model (docs/protocol/protocol.md "Queuing a model change"): a model, and maybe its effort, picked while
+ *  the session worked, which it switches to once the turn is over; `error` says the switch did not happen. */
+export interface QueuedModel {
+  model: string;
+  effort?: string;
+  at?: string;
+  error?: string;
+}
+
 /** One earlier stretch of a conversation that moved between Claude Code and Codex (Session.engine_history, #5054): the
  *  session that ran it, its engine ("claude" / "codex"), and when the conversation was switched away from it. */
 export interface EngineLeg {
@@ -197,6 +206,8 @@ export interface SessionCapabilities {
   read?: boolean;
   send?: boolean;
   interrupt?: boolean;
+  /** A model picked while it works waits for the turn to end (pending_model) instead of being refused (#38181). */
+  model_queue?: boolean;
   queue_edit?: boolean;
   queue_send_now?: boolean;
   approve?: boolean;
@@ -382,6 +393,8 @@ export interface Session {
    *  with now). `launcher` above stays the one it runs on until then (docs/protocol/protocol.md "Switching a running Agent
    *  to another provider"). */
   pending_switch?: PendingSwitch;
+  /** A model picked while it works, for after this turn (`capabilities.model_queue`, #38181). */
+  pending_model?: QueuedModel;
   /** The model its transcript says answered, which a gateway may name otherwise than the one asked for. */
   model?: string;
   /** A Persona-managed session: the last model ID its process was started with, "" its launcher's default; absent from
@@ -608,6 +621,8 @@ export interface Session {
   /** The extension whose token opened it, by id (docs/protocol/protocol.md "Origin of assistant chats"): noted when it
    *  opened, never backfilled; absent for any other and on older hubs. */
   opened_by?: string;
+  /** Eligible Lark-originated assistant conversation moved from Persona chats into the Agents sidebar section (#37843). */
+  listed_in_agents?: boolean;
   /** The channels messages came into it from, newest first (docs/extensions/channels.md "Source markers"). */
   channels?: string[];
   todo?: { id: string; title: string };
@@ -651,9 +666,24 @@ export interface ConversationTopicSummary {
   version?: number;
 }
 
+export interface ContextMCPServer {
+  name: string;
+  eager_tools: number;
+  lazy_tools: number;
+  estimated_tokens: number;
+  configured_only?: boolean;
+}
+
+export interface ContextRuleSource {
+  label: string;
+  estimated_tokens: number;
+}
+
 /** Structured context window occupancy split with exact/estimated honesty marker (proto.ContextBreakdown, #12542).
  *  Omitted categories are unavailable; explicit 0 means genuinely zero. */
 export interface ContextBreakdown {
+  mcp_servers?: ContextMCPServer[];
+  rule_sources?: ContextRuleSource[];
   source: "exact" | "estimated";
   system_and_rules?: number;
   tools_and_mcp?: number;
@@ -1753,7 +1783,6 @@ export interface AssistantInfo extends TodoReadMetadata {
   /** Opt in to the Sorting model for complex approval explanations. Omitted by older managers. */
   approval_plain_explain?: boolean;
   auto_approve_reversible_settings?: boolean;
-  todo_detail_layout?: UILabChoice;
   verify_drawer?: UILabChoice;
   review_report?: UILabChoice;
   health_main_chat?: UILabChoice;
@@ -1769,6 +1798,8 @@ export interface AssistantInfo extends TodoReadMetadata {
   feature_channel_changes?: Partial<Record<FeatureChannel, { on: string[]; off: string[] }>>;
   /** The manager that answered, including the default whose request carried no manager header. */
   manager?: string;
+  /** Owner switch for the usage page's task outcomes section (#33451); off/absent hides it and issues no queries. */
+  usage_task_outcomes?: boolean;
   dictation_transcription_mode?: "auto" | "hub" | "device";
   dictation_transcription_extension?: string;
   dictation_transcription_ready?: boolean;

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/agentexec"
+	"github.com/nwverse/persona/server/internal/agentexec/modelpool"
 	"github.com/nwverse/persona/server/internal/extension/sandbox"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
@@ -907,7 +908,7 @@ func codexProviderArgs(args, env []string, catalog string) []string {
 	if base == "" {
 		return nil
 	}
-	if codexChoosesProvider(args) {
+	if modelpool.ChoosesProvider(args) { // the same reading as a model run's (#37664)
 		return nil
 	}
 	q := func(s string) string { b, _ := json.Marshal(s); return string(b) } // a JSON string is a TOML basic string
@@ -951,38 +952,6 @@ var codexValueFlags = map[string]bool{"-m": true, "--model": true, "-c": true, "
 	"-s": true, "--sandbox": true, "-a": true, "--ask-for-approval": true, "-C": true, "--cd": true, "-i": true, "--image": true,
 	"--enable": true, "--disable": true, "--add-dir": true, "--local-provider": true, "--output-schema": true, "--color": true,
 	"-o": true, "--output-last-message": true}
-
-// codexChoosesProvider: Codex's options in args pick a model provider or profile themselves (-c model_provider=…, in
-// any spelling, -p / --profile, --oss). Options end at "--": what follows is the prompt, whatever it says.
-func codexChoosesProvider(args []string) bool {
-	for i := 0; i < len(args); i++ {
-		a := args[i]
-		if a == "--" {
-			return false
-		}
-		if !strings.HasPrefix(a, "-") || a == "-" {
-			continue
-		}
-		flag, val, attached := a, "", false
-		if strings.HasPrefix(a, "--") {
-			flag, val, attached = strings.Cut(a, "=")
-		} else if len(a) > 2 { // -cKEY=V, -pNAME: a short option with its value attached
-			flag, val, attached = a[:2], a[2:], true
-		}
-		if !attached && codexValueFlags[flag] && i+1 < len(args) {
-			i++
-			val = args[i]
-		}
-		key, _, _ := strings.Cut(val, "=")
-		switch {
-		case flag == "--oss", flag == "-p", flag == "--profile":
-			return true
-		case (flag == "-c" || flag == "--config") && strings.TrimSpace(key) == "model_provider":
-			return true
-		}
-	}
-	return false
-}
 
 // launchExec is what `personad launch` execs (exe, argv, env; argv[0] is the agent's name): in the agent sandbox when
 // it is on (agentsandbox.go), Claude and Codex only when their own sandbox is sure to be off, another agent not. Not

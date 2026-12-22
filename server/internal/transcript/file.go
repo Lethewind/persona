@@ -159,7 +159,7 @@ func (f *File) refreshSpan(strict bool) ([]proto.Item, Span, error) {
 	f.dropColdScans()
 	f.idx = nil
 	f.coldDiskChecked = false
-	f.tree = &branchTree{manual: manual, marked: f.tree.marked}
+	f.tree = &branchTree{manual: manual, marked: f.tree.marked, told: maps.Clone(f.tree.told)}
 	f.gen++
 	return f.refresh(strict)
 }

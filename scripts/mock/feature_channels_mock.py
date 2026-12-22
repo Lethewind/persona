@@ -18,7 +18,7 @@ HELP = ("MOCK_FEATURE_CHANNELS=1|beta|dev  the default manager names feature_cha
 # view carries as the decision, "device" a browser's own), and whether turning it on makes model calls.
 REGISTRY = (
     ("sidebar_keep_place", "beta", "labs", False), ("verify_drawer", "beta", "labs", False),
-    ("todo_detail_layout", "beta", "labs", False), ("review_report", "beta", "labs", False),
+    ("review_report", "beta", "labs", False),
     ("code_projects", "beta", "labs", False), ("focused_directions", "beta", "labs", False),
     ("task_detail_tabs", "beta", "labs", False), ("rpg_role_icons", "beta", "labs", False),
     ("main_context_menu", "beta", "labs", False),
@@ -26,7 +26,7 @@ REGISTRY = (
     ("collaboration_roles", "beta", "setting", True), ("workspace_checkpoint_rewind", "beta", "setting", False),
     ("worktree_build_cache", "beta", "setting", False), ("readable_work_rows", "beta", "setting", False),
     ("covered_by_task", "beta", "setting", False), ("intelligent_ui_v1", "beta", "setting", False),
-    ("visual_answers_lane2b", "dev", "setting", False), ("terminal_webgl", "stable", "device", False),
+    ("visual_answers_lane2b", "dev", "setting", False),
     ("terminal_local_output", "beta", "device", False), ("graph_narrow", "beta", "device", False),
     ("kb_topic_tree", "beta", "device", False), ("side_workspace", "beta", "device", False),
     ("selection_menu", "beta", "device", False), ("session_insights", "beta", "device", False),

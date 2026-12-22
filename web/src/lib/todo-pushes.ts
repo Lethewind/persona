@@ -12,6 +12,17 @@ type Hooks = [
   inFront: () => boolean,
   request: typeof api,
   refreshDetails: () => void,
+  /**
+   * Revision endpoint for the active backbone. The strict domain backbone uses `GET /tasks/revision`
+   * (`X-Persona-Tasks-Revision`); an N-1 legacy hub keeps `GET /todos/revision`. Defaults to the canonical route.
+   */
+  revisionPath?: () => string,
+  /**
+   * Whether the revision validator covers the whole merged list. The legacy `/todos/revision` does; the strict
+   * `/tasks/revision` covers only the Core snapshot, so a 304 there must still take the coarse merged refresh
+   * (which re-reads the personal domain). Defaults to true (legacy behavior).
+   */
+  revisionCoversWholeList?: () => boolean,
 ];
 
 const TODO_PUSH_SETTLE = 200;
@@ -34,14 +45,20 @@ async function refreshPushedTodos(epoch: number) {
   }
   let status = 0;
   try {
-    await h[3]("/todos/revision", {
+    await h[3](h[5] ? h[5]() : "/tasks/revision", {
       headers: { "If-None-Match": revision },
       onResponse: (_headers, code) => { status = code; },
     });
     if (epoch !== pushedEpoch) return;
     if (status === 304) {
       h[4]();
-      return;
+      // A Core-only revision does not witness the personal domain: keep the coarse merged refresh so a personal
+      // push is never swallowed by a Core 304. Legacy whole-list revisions keep the cheap details-only path.
+      if (h[6] && h[6]() === false) {
+        // fall through to the full read below
+      } else {
+        return;
+      }
     }
   } catch {
     // A manager can become old or unavailable between hello and this request. The original full read is the fallback

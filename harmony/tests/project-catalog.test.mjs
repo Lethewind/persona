@@ -268,8 +268,8 @@ test('a chat without a host space can show its registered project and never inve
 });
 
 test('switching an agent tab replaces only the owning route and a stale tap cannot navigate',async()=>{
-  const source=readFileSync(new URL('../entry/src/main/ets/pages/Index.ets',import.meta.url),'utf8');
-  const code=source.slice(source.indexOf('  @Computed get phoneSessionSpace()'),source.indexOf('  private phoneLargeTitle()')).replace('@Computed ','');
+  const source=readFileSync(new URL('../entry/src/main/ets/models/ShellRoutes.ets',import.meta.url),'utf8');
+  const code=source.slice(source.indexOf('  @Computed get phoneSessionSpace()'),source.indexOf('  returnToPhoneSettings()')).replace('@Computed ','');
   const {Wire}=await import('../entry/src/main/ets/models/Wire.ets');
   const Shell=new Function('SessionSpace','sessionSpace','Wire','return '+stripTypeScriptTypes('class Shell {'+code+'}'))(SessionSpace,sessionSpace,Wire);
   const current=sibling('review',3),next=sibling('tests',2),foreign=sibling('outside',2,{},'other');
@@ -1087,12 +1087,12 @@ test('the newly selected empty terminal checkout appears on its original reposit
 });
 
 test('Agents repository routes stay on the owning stack and refuse stale targets', () => {
-  const source=readFileSync(new URL('../entry/src/main/ets/pages/Index.ets',import.meta.url),'utf8');
-  const method=source.match(/^  private openAgentRepositoryRoute\([\s\S]+?^  \}/m)[0];
+  const source=readFileSync(new URL('../entry/src/main/ets/models/ShellRoutes.ets',import.meta.url),'utf8');
+  const method=source.match(/^  openAgentRepositoryRoute\([\s\S]+?^  \}/m)[0];
   const Page=new Function('return '+stripTypeScriptTypes('class Page {'+method+'}'))();
   const calls=[], tree={key:'workspace',canStart:true};
   const page=Object.assign(new Page(),{model:{section:1},projectCatalog:{tree:k=>k==='workspace'?tree:undefined,
-    projects:[{key:'repository',hostKey:'the-owner'}]},pushPlace:(name,key)=>calls.push([name,key]),prepareAgent:(_,t)=>calls.push(['start',t.key])});
+    projects:[{key:'repository',hostKey:'the-owner'}]},pushPlace:(name,key)=>calls.push([name,key]),host:{prepareAgent:(_,t)=>calls.push(['start',t.key])}});
   for (const [name,key] of [['project','repository'],['project_tree','workspace'],['start','workspace'],['machine_projects','the-owner'],
     ['project_tree','repository'],['project','workspace'],['machine_projects','other-owner']]) page.openAgentRepositoryRoute(name,key);
   page.model.section=4;page.openAgentRepositoryRoute('project','repository');

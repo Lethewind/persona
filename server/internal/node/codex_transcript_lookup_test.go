@@ -1,3 +1,5 @@
+//go:build !node_shard || node_codex
+
 package node
 
 import (
@@ -100,7 +102,7 @@ func TestOldCodexOpaqueTranscriptRejectsOtherHomesAndEscapingSymlinks(t *testing
 func TestOldCodexLookupConcurrentInitSharesMap(t *testing.T) {
 	n := remoteTestNode(t)
 	start, done := make(chan struct{}), make(chan struct{}, 32)
-	write := func(i int) { n.opaqueTranscriptLookup().SetCacheEntry(string(rune('a'+i)), oldCodexLookup{}) }
+	write := func(i int) { n.opaqueTranscriptLookup().Resolve(string(rune('a'+i)), "", nil, nil, true) }
 	for i := range 32 {
 		go func(i int) { <-start; write(i); done <- struct{}{} }(i)
 	}

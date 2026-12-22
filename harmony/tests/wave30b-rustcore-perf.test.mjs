@@ -924,11 +924,11 @@ test('Production wiring and ohosTest benchmark registration maintain all archite
   assert.ok(memOptSrc.includes("typeof appMemoryOptimizer?.evictFilePages === 'function'"));
   assert.ok(memOptSrc.includes("typeof appMemoryOptimizer?.evictModuleFilePages === 'function'"));
 
-  const convSrc = readEts('main/ets/components/Conversation.ets');
+  const transcriptSrc = readEts('main/ets/components/ConversationTranscriptList.ets');
   for (const tpl of ["'message'", "'message_user'", "'message_work'", "'message_event'", "'message_engine_switch'"]) {
-    assert.ok(convSrc.includes(`.template(${tpl}`), `Conversation.ets missing homogeneous template ${tpl}`);
+    assert.ok(transcriptSrc.includes(`.template(${tpl}`), `ConversationTranscriptList.ets missing homogeneous template ${tpl}`);
   }
-  assert.ok(convSrc.includes('RepeatMemOptStrategy.ENABLE_AUTO_CACHE_OPTIMIZATION'));
+  assert.ok(transcriptSrc.includes('RepeatMemOptStrategy.ENABLE_AUTO_CACHE_OPTIMIZATION'));
 
   // B2: Outer Repeat<AgentTaskSection> stays non-virtual with Wave 29B taskSectionKey + hasSessionRow;
   // inner AgentTaskGroupRows filters visibleTaskLines via hasSessionRow and virtualizes ListItems 1:1.

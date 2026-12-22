@@ -141,6 +141,22 @@ describe("a request the model service refused with its bare 400 (upstream_invali
     host.remove();
   });
 
+  it("omits a fabricated request ID from expanded error details", () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    const error = "API Error: transport error (InvalidArgument, HTTP 400): Request contains an invalid argument.: INVALID_ARGUMENT (code 400): Request contains an invalid argument.";
+    act(() => root.render(<ErrorBanner line={line(error)} assistant fix={turnErrorFix("upstream_invalid_argument", "agy")} onRetry={() => {}} onDismiss={() => {}} />));
+    act(() => [...host.querySelectorAll("button")].find((b) => b.textContent === "详情")!.click());
+    const details = host.querySelector("[data-error-details]")!;
+    expect(details.textContent).not.toContain("请求 ID");
+    expect(details.querySelector('[aria-label="复制请求 ID"]')).toBeNull();
+    act(() => [...details.querySelectorAll("button")].find((b) => b.textContent === "原文")!.click());
+    expect(details.querySelector("pre")!.textContent).toBe(error);
+    act(() => root.unmount());
+    host.remove();
+  });
+
   it("is only Persona's own conversations' card; model_route keeps Fix it without Retry", () => {
     expect(banner(bare, false, { fix: turnErrorFix("upstream_invalid_argument") })).not.toContain("换个模型");
     const route = banner("There's an issue with the selected model (x).", true, { fix: turnErrorFix("model_route") });

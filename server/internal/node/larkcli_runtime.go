@@ -153,6 +153,10 @@ func (n *Node) serveLarkCLIApproval(w http.ResponseWriter, r *http.Request, key 
 	if bypass && origin != originInbox && decision != "allow" && !larkCallUserMessageSend(c) {
 		decision = "allow" // Full access means no approval cards (#25228); deny rules and Inbox limits refused above
 	}
+	if decision != "allow" && n.isAssistantSession(key.session) && !n.isDispatchReadonly(key.session) && !n.taintEnforcesSession(key.session) &&
+		larkgateport.AllowsLarkCLIApproval(cfg.Policy, mode, guest, key.remote || n.isRemoteRuntimeSession(key.session), origin == originInbox, larkCallUserMessageSend(c), known && larkCallRead(cfg.Gates, c)) {
+		decision = "allow"
+	}
 	if decision != "allow" {
 		lang := i18n.From(r.Context())
 		v := larkVerdict{Calls: []larkCall{c}, Unknown: !known}

@@ -307,8 +307,8 @@ func streamHelperFileKeyOf(helper string) (streamHelperFileKey, bool) {
 // starts over. A hash or probe that failed is not remembered, so the next answer tries again.
 type streamHelperIdentityCache struct {
 	mu sync.Mutex
-	// gen counts the resets: a hash or probe that started before one must not store what it learned, which is about
-	// the binary that was replaced.
+	// gen counts resets and rekeys: a hash or probe that started before one must not store what it learned, which is
+	// about the binary that was replaced.
 	gen    uint64
 	key    streamHelperFileKey
 	sum    string
@@ -335,6 +335,7 @@ func (c *streamHelperIdentityCache) reset() {
 // rekey forgets what was learned about a different binary; the caller holds the lock.
 func (c *streamHelperIdentityCache) rekey(key streamHelperFileKey) {
 	if !c.key.same(key) {
+		c.gen++
 		c.key, c.sum, c.hashed, c.line, c.probed = key, "", false, "", false
 	}
 }
@@ -356,8 +357,7 @@ func (c *streamHelperIdentityCache) digest(helper string, key streamHelperFileKe
 		return "", false
 	}
 	c.mu.Lock()
-	if c.gen == gen {
-		c.rekey(key)
+	if c.gen == gen && c.key.same(key) {
 		c.sum, c.hashed = sum, true
 	}
 	c.mu.Unlock()
@@ -382,8 +382,7 @@ func (c *streamHelperIdentityCache) version(ctx context.Context, helper string, 
 		return "", false
 	}
 	c.mu.Lock()
-	if c.gen == gen {
-		c.rekey(key)
+	if c.gen == gen && c.key.same(key) {
 		c.line, c.probed = line, true
 	}
 	c.mu.Unlock()

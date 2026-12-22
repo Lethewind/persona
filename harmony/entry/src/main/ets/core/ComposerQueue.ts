@@ -173,7 +173,10 @@ function normalizeSingleLine(text: string, maxLength: number = 140): string {
   const collapsed = text.replace(/\s+/g, ' ').trim();
   if (!collapsed) return '';
   if (collapsed.length <= maxLength) return collapsed;
-  return collapsed.slice(0, maxLength - 1) + '…';
+  let end = maxLength - 1;
+  const last = collapsed.charCodeAt(end - 1);
+  if (last >= 0xd800 && last <= 0xdbff) end--;
+  return collapsed.slice(0, end) + '…';
 }
 
 /**
@@ -314,13 +317,17 @@ export function extractComposerQueue(
 
   const sourceKind = typeof data['source_kind'] === 'string' ? (data['source_kind'] as string).trim() : '';
   const hasSource = sourceKind.length > 0;
+  const readOnly = data['read_only'] === true ||
+    data['archived'] === true ||
+    data['deleted'] === true ||
+    sourceKind === 'identity_conflict';
   const rawCaps = data['capabilities'];
   const caps = rawCaps && typeof rawCaps === 'object' && !Array.isArray(rawCaps)
     ? rawCaps as Record<string, Object>
     : undefined;
-  const canSend = caps && typeof caps['send'] === 'boolean'
+  const canSend = !readOnly && (caps && typeof caps['send'] === 'boolean'
     ? caps['send'] === true
-    : !hasSource;
+    : !hasSource);
   const agent = typeof data['agent'] === 'string' ? (data['agent'] as string).trim().toLowerCase() : '';
   const isCodex = agent === 'codex' || sourceKind === 'codex_app_server' || sourceKind === 'codex_history';
   const isClaude = !isCodex && (agent === '' || agent === 'claude');

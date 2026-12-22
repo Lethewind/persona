@@ -103,8 +103,9 @@ final class FakeVoiceSocket: VoiceSocket, @unchecked Sendable {
     }
 
     /// The extension's `ready`, protocol 2, bound to `key`; `hold`: it takes a system call's hold frames (#9290).
-    @MainActor func ready(_ key: SessionKey, input: Int = 16000, output: Int = 24000, protocolVersion: Int = 2, hold: Bool = false) {
-        deliver(#"{"type":"ready","protocol":\#(protocolVersion),"features":["target","runs","asks","resume","suspend"\#(hold ? #","hold""# : "")],"input_rate":\#(input),"output_rate":\#(output),"target":{"machine_id":"\#(key.machineID)","session_id":"\#(key.sessionID)","kind":"agent","title":"web-api","agent_label":"Claude Code","machine_name":"Mac"}}"#)
+    @MainActor func ready(_ key: SessionKey, input: Int = 16000, output: Int = 24000, protocolVersion: Int = 2, hold: Bool = false,
+                          playout: Bool = false) {
+        deliver(#"{"type":"ready","protocol":\#(protocolVersion),"features":["target","runs","asks","resume","suspend"\#(hold ? #","hold""# : "")\#(playout ? #","reply","playout""# : "")],"input_rate":\#(input),"output_rate":\#(output),"target":{"machine_id":"\#(key.machineID)","session_id":"\#(key.sessionID)","kind":"agent","title":"web-api","agent_label":"Claude Code","machine_name":"Mac"}}"#)
     }
 
     /// The socket goes away from the other side (`status`: the handshake refused with it).
@@ -194,6 +195,8 @@ final class FakeVoiceSocket: VoiceSocket, @unchecked Sendable {
     func clear() { clears += 1 }
 
     /// The extension's reply edges, in order (`true`: began).
+    /// What is still to be heard, as the test sets it (`playout` reports, #33179); nil: not measured.
+    var pending: TimeInterval?
     private(set) var replies: [Bool] = []
     func reply(_ open: Bool) { replies.append(open) }
     /// What the call reads as it ends or changes voice.

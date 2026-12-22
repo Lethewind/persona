@@ -124,4 +124,70 @@ func TestNodeInstallRetriesBootstrapAndRollsBackOnFailure(t *testing.T) {
 			t.Fatalf("expected unit at %s after retry", f.nodeUnitPath())
 		}
 	})
+
+	t.Run("linux_disables_unit_before_removing_when_enable_now_fails", func(t *testing.T) {
+		f := newFakeEnv(t)
+		compatSeed(t, f.personadBin(), "daemon")
+		disableCalled := false
+		unitPresentAtDisable := false
+		f.onCommand = func(call string) (string, error) {
+			if strings.Contains(call, "enable --now") {
+				return "Job for personad-node.service failed.", errors.New("exit 1")
+			}
+			if call == "systemctl --user disable --now "+nodeUnitName {
+				disableCalled = true
+				unitPresentAtDisable = fileExists(f.nodeUnitPath())
+			}
+			return "", nil
+		}
+		if err := nodeInstall(f.env, ""); err == nil {
+			t.Fatal("expected nodeInstall to fail when systemctl enable --now fails")
+		}
+		if !disableCalled {
+			t.Fatalf("expected rollback to run systemctl --user disable --now %s; calls = %q", nodeUnitName, f.calls)
+		}
+		if !unitPresentAtDisable {
+			t.Fatal("rollback removed unit file before running systemctl disable --now")
+		}
+		wantOrder := []string{
+			"systemctl --user daemon-reload",
+			"systemctl --user enable --now " + nodeUnitName,
+			"systemctl --user disable --now " + nodeUnitName,
+			"systemctl --user daemon-reload",
+		}
+		got := strings.Join(f.calls, "\n")
+		want := strings.Join(wantOrder, "\n")
+		if !strings.HasSuffix(got, want) {
+			t.Fatalf("unexpected rollback call order:\ngot:\n%s\nwant suffix:\n%s", got, want)
+		}
+		if _, err := os.Stat(f.nodeUnitPath()); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("failed nodeInstall left unit at %s (stat err = %v)", f.nodeUnitPath(), err)
+		}
+	})
+
+	t.Run("linux_does_not_disable_when_initial_daemon_reload_fails", func(t *testing.T) {
+		f := newFakeEnv(t)
+		compatSeed(t, f.personadBin(), "daemon")
+		reloads := 0
+		f.onCommand = func(call string) (string, error) {
+			if call == "systemctl --user daemon-reload" {
+				reloads++
+				if reloads == 1 {
+					return "Failed to reload daemon", errors.New("exit 1")
+				}
+			}
+			return "", nil
+		}
+		if err := nodeInstall(f.env, ""); err == nil {
+			t.Fatal("expected nodeInstall to fail when daemon-reload fails")
+		}
+		for _, call := range f.calls {
+			if strings.Contains(call, "disable") {
+				t.Fatalf("unexpected disable call when enable never ran: %q", f.calls)
+			}
+		}
+		if _, err := os.Stat(f.nodeUnitPath()); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("failed nodeInstall left unit at %s (stat err = %v)", f.nodeUnitPath(), err)
+		}
+	})
 }

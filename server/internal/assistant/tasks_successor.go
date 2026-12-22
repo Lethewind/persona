@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/agentprompt"
+	"github.com/nwverse/persona/server/internal/assistant/dispatchcap"
+	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -58,8 +60,24 @@ func (s *Service) startTaskSuccessor(ctx context.Context, t Todo, last proto.Ses
 		prior = &prev
 	}
 	runtime, _ := ctx.Value(successorRuntimeKey{}).(string)
-	resolved, pick, err := s.models().ResolveTaskSuccessor(sctx, m, last, t.ID, runtime, prior)
+	var fit models.StartAgent
+	var confirmed *PlanTask
+	if prev.Capability != "readonly" && (last.PermissionMode != proto.ModePlan || prev.Todo == t.ID && dispatchcap.NamedWriteCapability(prev.Capability)) {
+		var err error
+		confirmed, err = s.confirmedExecution(sctx, t)
+		if err != nil {
+			return proto.Session{}, err
+		}
+		if last.PermissionMode == proto.ModePlan && confirmed != nil && confirmed.Permission != proto.ModePlan {
+			confirmed = nil // Keep a later plan phase even if the original launch was writable.
+		}
+	}
+	mode, planCap := confirmed.replacementPermission()
+	resolved, pick, err := s.models().ResolveTaskSuccessor(sctx, m, last, t.ID, runtime, prior, mode, planCap, &fit)
 	if err != nil {
+		return proto.Session{}, err
+	}
+	if err := s.checkReplacement(sctx, confirmed, m, resolved, fit, last.Cwd); err != nil {
 		return proto.Session{}, err
 	}
 	agent := last.Agent
@@ -89,7 +107,7 @@ func (s *Service) startTaskSuccessor(ctx context.Context, t Todo, last proto.Ses
 	}
 	prompt = s.withRoleInstruction(sctx, agent, prompt, pick)
 	params := map[string]any{"cwd": last.Cwd, "tab_name": t.Title, "prompt": prompt}
-	if pick == nil || last.PermissionMode == "" && resolved.Capability == "full" && resolved.Sources.Capability == "launcher_default" {
+	if confirmed == nil && (pick == nil || last.PermissionMode == "" && resolved.Capability == "full" && resolved.Sources.Capability == "launcher_default") {
 		if last.PermissionMode != "" {
 			params["permission_mode"] = last.PermissionMode
 		} else {
@@ -100,7 +118,7 @@ func (s *Service) startTaskSuccessor(ctx context.Context, t Todo, last proto.Ses
 	}
 	sup := supervisorOf(t)
 	c, err := s.startResolved(sctx, resolved, params, launchCustodyMeta{
-		ParentKind: db.CustodyParentConversation, ParentSession: sup, Origin: "task_successor", TodoID: t.ID,
+		ParentKind: db.CustodyParentConversation, ParentSession: sup, Origin: "task_successor", TodoID: t.ID, confirmed: confirmed,
 	})
 	if err != nil {
 		if sendUnknown(err) {

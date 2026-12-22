@@ -600,6 +600,11 @@ internal fun SuggestionCard(repository: InboxRepository, itemId: String, suggest
             JIcon(PhIcons.Sparkle, null, size = Tokens.Space.l, tint = palette.accent, decorative = true)
             Text(stringResource(suggestionKindLabel(suggestion)), style = PersonaTheme.type.caption, color = palette.ink2, maxLines = 1)
         }
+        suggestion.replyPublisher?.let {
+            Spacer(Modifier.padding(top = Tokens.Space.xs))
+            Text(stringResource(R.string.inbox_suggestion_reply_publisher, it), style = PersonaTheme.type.caption,
+                color = palette.ink2, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
         Spacer(Modifier.padding(top = Tokens.Space.xs))
         Text(suggestion.text, style = PersonaTheme.type.body, color = palette.ink)
         suggestion.note?.takeIf { it.isNotBlank() }?.let {

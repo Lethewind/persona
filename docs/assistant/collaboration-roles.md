@@ -187,6 +187,14 @@ addition (default single role); changing the primary role keeps a unique legal s
 full rail, compact rail and direction strip show compact seat state pills only when a stage carries several `verify_seats`, and disable
 hot-swap while the current stage is a parallel group. Everything stays behind the `collaboration_roles` Labs switch.
 
+### Worker replacement
+
+An approved task keeps its selected permission mode and workspace when a writable stage takes over or resumes.
+The manager checks the target again before dispatch. A changed target requires a new decision. Review and
+verification remain read-only. Rework follows the latest producer on the same machine and checkout. A historical
+stage cannot redirect a replacement to an older worktree. The conversation's full access alone does not grant
+a stage full access.
+
 ### In-task role hot-swap
 
 `hot-swap` changes the current stage's role (and optionally its runtime, model or launcher) without opening a session:
@@ -206,6 +214,13 @@ conversation (checkpoint)** beside **Conversation only**. Choosing it sends `che
 Opening a chat does not read them (#36533). The web asks once a message menu that can rewind opens, or when the optional
 **Fork from checkpoint** shortcut shows on the message bar, and the open menu updates when they arrive. It reads once per
 chat and again only after a new prompt; a failed read waits for the next prompt (`web/src/lib/rewind-checkpoints.ts`).
+
+The node types its refusals (`server/internal/node/checkpointrewind`). A folder outside Git (`not_git`), and one that is
+not there or that the node does not know for the session (`no_folder`), mean the session has no checkpoint: the list is
+empty and a checkpoint rewind is 409 `checkpoint_not_found`. A Git command that could not read the checkpoints is 409
+`checkpoints_unreadable`, with the reason as its message (#36558). The menu then keeps the plain code choice and says
+**Couldn't read checkpoints** under it, and a rewind that met it says nothing was changed. An older node's untyped
+failure is still a 502.
 
 The hub makes the order safe:
 
@@ -235,7 +250,9 @@ The manager component `server/internal/assistant/checkpointfork` records each ca
 source session and turn, candidate session, worktree path, branch, optional parent to-do and closed state (`active`,
 `adopted`, `discarded`), so candidates survive restarts. Each resolution atomically claims the candidate row before
 any side effect, so concurrent adopt and discard requests cannot stop or remove an adopted candidate's work. All
-routes require the `workspace_checkpoint_rewind` switch and a full-access device:
+routes require the `workspace_checkpoint_rewind` switch and a full-access device. A fork is the owner's own: a source
+session in a private-chat visitor's tree, or one whose tree cannot be told yet, is refused before anything is asked of
+its node (409 `visitor_session`, assistant.md "Guest conversations"):
 
 | Route | Meaning |
 | --- | --- |

@@ -383,3 +383,51 @@ func TestWithdrawnSyncedAcrossColdScanAndLoadOlder(t *testing.T) {
 		}
 	})
 }
+
+func TestWithdrawSurvivesManualRewindRevocationRebuild(t *testing.T) {
+	l := &tline{}
+	l.user("u1", "", "first", 1)
+	l.reply("a1", "u1", "answer one", 2)
+	l.turnEnd("t1", "a1", 3)
+	l.user("u2", "t1", "second", 4)
+	l.reply("a2", "u2", "answer two", 5)
+	p := writeLines(t, l)
+
+	f := NewFile(p)
+	if _, _, err := f.RefreshSpan(); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := f.RewoundAt("u2"); !ok {
+		t.Fatal("RewoundAt(u2) failed")
+	}
+
+	// A new unanswered message arrives and is marked withdrawn via the node's terminal check.
+	withdrawn := &tline{}
+	withdrawn.user("u3", "", "taken back", 6)
+	withdrawn.attachment("x3", "u3", "environment", 6)
+	appendLines(t, p, withdrawn)
+	if _, _, err := f.RefreshSpan(); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := f.Withdraw("u3"); !ok {
+		t.Fatal("Withdraw(u3) failed")
+	}
+	if !f.IsWithdrawn("u3") {
+		t.Fatal("expected u3 to be withdrawn before revocation")
+	}
+
+	// Claude continues under the manually rewound turn a2, revoking the manual rewind root u2
+	// and forcing File.refreshSpan to rebuild from the beginning.
+	revoked := &tline{}
+	revoked.reply("a2b", "a2", "continued after all", 7)
+	appendLines(t, p, revoked)
+	if _, _, err := f.RefreshSpan(); err != nil {
+		t.Fatal(err)
+	}
+
+	want(t, allItems(f), "first", "answer one", "second", "answer two", "taken back", "continued after all")
+	if !f.IsWithdrawn("u3") {
+		t.Fatal("expected u3 to stay withdrawn after manual rewind revocation rebuild")
+	}
+	wantWithdrawn(t, allItems(f), "taken back")
+}

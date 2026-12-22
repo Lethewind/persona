@@ -41,8 +41,13 @@ func (h *Manager) portAllowed(m *Machine, port int) bool {
 	if c := h.computerOf(m); c != nil && c.Enabled {
 		return true
 	}
-	if b := h.browserOf(m); b != nil && b.Enabled {
-		return true
+	m.mu.Lock()
+	isDarwin := m.info.OS == "darwin"
+	m.mu.Unlock()
+	if isDarwin {
+		if b := h.browserOf(m); b != nil && b.Enabled && b.Backend != CDPBrowserBackend {
+			return true
+		}
 	}
 	return false
 }

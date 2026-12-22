@@ -188,8 +188,12 @@ export function buildReorganizePayload(
 }
 
 function clipNotes(raw: string): string {
-  const firstLine = (raw || '').split('\n').map((s: string) => s.trim()).find((s: string) => s.length > 0) || '';
-  return firstLine.length > 96 ? firstLine.slice(0, 95) + '…' : firstLine;
+  const firstLine = (raw || '').replace(/\r\n?/g, '\n').split('\n').map((s: string) => s.trim()).find((s: string) => s.length > 0) || '';
+  if (firstLine.length <= 96) return firstLine;
+  let end = 95;
+  const code = firstLine.charCodeAt(end - 1);
+  if (code >= 0xd800 && code <= 0xdbff) end--;
+  return firstLine.slice(0, end) + '…';
 }
 
 /**
@@ -337,11 +341,32 @@ export function buildKanbanBoardData(
           else directionDoneCounts.set(dirId, (directionDoneCounts.get(dirId) || 0) + 1);
         }
       }
-      groupsByKey.set(key, {
-        totalCount: allowedTodoIds ? cards.length : Math.max(totalCount, cards.length),
-        visibleCount: allowedTodoIds ? cards.length : Math.max(visibleCount, cards.length),
-        cards
-      });
+      const existingBucket = groupsByKey.get(key);
+      if (existingBucket) {
+        const seenCardIds = new Set<string>(existingBucket.cards.map((c: KanbanCard) => c.id));
+        const mergedCards = existingBucket.cards.slice();
+        for (const card of cards) {
+          if (!seenCardIds.has(card.id)) {
+            seenCardIds.add(card.id);
+            mergedCards.push(card);
+          }
+        }
+        groupsByKey.set(key, {
+          totalCount: allowedTodoIds
+            ? mergedCards.length
+            : Math.max(mergedCards.length, existingBucket.totalCount + Math.max(totalCount, cards.length)),
+          visibleCount: allowedTodoIds
+            ? mergedCards.length
+            : Math.max(mergedCards.length, existingBucket.visibleCount + Math.max(visibleCount, cards.length)),
+          cards: mergedCards
+        });
+      } else {
+        groupsByKey.set(key, {
+          totalCount: allowedTodoIds ? cards.length : Math.max(totalCount, cards.length),
+          visibleCount: allowedTodoIds ? cards.length : Math.max(visibleCount, cards.length),
+          cards
+        });
+      }
     }
 
     for (const statusKey of visibleStatusOrder) {
@@ -363,6 +388,7 @@ export function buildKanbanBoardData(
     const byStatus = new Map<string, KanbanCard[]>();
     for (const k of visibleStatusOrder) byStatus.set(k, []);
     for (const item of items) {
+      if (allowedTodoIds && !allowedTodoIds.has(item.id)) continue;
       const key = item.done ? 'done' : normalizeKanbanStatusKey(item.statusKey, visibleStatusOrder);
       const dirId = effectiveDirectionOf(item.id, item.directionId);
       if (dirId) ensureDirectionOrder(dirId);

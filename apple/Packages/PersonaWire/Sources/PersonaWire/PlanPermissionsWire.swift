@@ -15,6 +15,12 @@ public nonisolated struct TaskPermissionPreview: Codable, Hashable, Sendable {
     public var source: String
     /// Blocking or advisory reason code when the task cannot start as requested; omitted when ready.
     public var reason: String?
+    /// Why a row whose reason is unverified could not be verified, so the card can say what to do: agent_unknown (its
+    /// computer, launcher and workspace resolved but nothing proves which agent the launcher runs), computer_offline
+    /// (its computer is not connected), target_unresolved (its computer, folder, launcher or role steps could not be
+    /// settled before the start). Omitted for any other reason; a client shows its generic sentence for a value it
+    /// does not know.
+    public var unverifiedCause: String?
     /// True when reason is unverified only because nothing proves what agent the resolved launcher runs (a shell
     /// wrapper of Claude Code, say) while its computer, launcher, agent, host and workspace resolved: the owner may
     /// then start this task at its requested mode by confirming it explicitly (permission-start confirm_unverified).
@@ -41,11 +47,12 @@ public nonisolated struct TaskPermissionPreview: Codable, Hashable, Sendable {
     /// Resolved model identifier, when present.
     public var model: String?
 
-    public init(requested: String = "", effective: String = "", source: String = "", reason: String? = nil, ownerConfirmable: Bool? = nil, revision: String = "", allowedModes: [String] = [], machine: String = "", roleId: String? = nil, role: String? = nil, workspace: String = "", launcher: String = "", host: String? = nil, agent: String = "", model: String? = nil) {
+    public init(requested: String = "", effective: String = "", source: String = "", reason: String? = nil, unverifiedCause: String? = nil, ownerConfirmable: Bool? = nil, revision: String = "", allowedModes: [String] = [], machine: String = "", roleId: String? = nil, role: String? = nil, workspace: String = "", launcher: String = "", host: String? = nil, agent: String = "", model: String? = nil) {
         self.requested = requested
         self.effective = effective
         self.source = source
         self.reason = reason
+        self.unverifiedCause = unverifiedCause
         self.ownerConfirmable = ownerConfirmable
         self.revision = revision
         self.allowedModes = allowedModes
@@ -64,6 +71,7 @@ public nonisolated struct TaskPermissionPreview: Codable, Hashable, Sendable {
         case effective
         case source
         case reason
+        case unverifiedCause = "unverified_cause"
         case ownerConfirmable = "owner_confirmable"
         case revision
         case allowedModes = "allowed_modes"
@@ -83,6 +91,7 @@ public nonisolated struct TaskPermissionPreview: Codable, Hashable, Sendable {
         self.effective = (try? c.decodeIfPresent(String.self, forKey: .effective)) ?? ""
         self.source = (try? c.decodeIfPresent(String.self, forKey: .source)) ?? ""
         self.reason = try? c.decodeIfPresent(String.self, forKey: .reason)
+        self.unverifiedCause = try? c.decodeIfPresent(String.self, forKey: .unverifiedCause)
         self.ownerConfirmable = try? c.decodeIfPresent(Bool.self, forKey: .ownerConfirmable)
         self.revision = (try? c.decodeIfPresent(String.self, forKey: .revision)) ?? ""
         self.allowedModes = (try? c.decodeIfPresent([String].self, forKey: .allowedModes)) ?? []

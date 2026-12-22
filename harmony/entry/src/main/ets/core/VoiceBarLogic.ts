@@ -414,6 +414,12 @@ export function formatCallElapsed(seconds: number): string {
   return mm + ':' + ss;
 }
 
+/** Keep the detector armed while the last queued PCM drains after reply.end. */
+export function voicePlaybackActive(ready: boolean, held: boolean, replying: boolean,
+  speaking: boolean, buffered: boolean): boolean {
+  return ready && !held && (replying || speaking || buffered);
+}
+
 /** Normalized RMS audio level (0..1) from signed PCM16 little-endian bytes. */
 export function computeVoiceAudioLevel(pcm: Uint8Array): number {
   const sampleCount = Math.floor(pcm.length / 2);

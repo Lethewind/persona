@@ -188,6 +188,7 @@ func postActionAs(h *Hub, actor principal, path, body string) int {
 
 func TestNodeActionsAreMountedOnTheHTTPRouter(t *testing.T) {
 	tn := newTermNode(t)
+	poolTestManager(t, tn.hub, "assistant", nil) // a manager from before agents.forks: not asked of an Agent run in a pane
 	mux := http.NewServeMux()
 	tn.hub.paneRoutes(mux)
 	for path, body := range actionBodies {
@@ -226,6 +227,7 @@ func TestNodeActionsNeedAFullDevice(t *testing.T) {
 		t.Fatalf("a menu action has no test body: %d bodies for %d routes", len(actionBodies), len(nodeActions))
 	}
 	tn := newTermNode(t)
+	poolTestManager(t, tn.hub, "assistant", nil) // a manager from before agents.forks: not asked of an Agent run in a pane
 	for path, body := range actionBodies {
 		for _, role := range []string{roleAnswer, roleExtension} {
 			if code := postAction(tn.hub, role, path, body); code != http.StatusForbidden {

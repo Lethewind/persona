@@ -1,11 +1,13 @@
 package hub
 
 import (
+	"context"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/hub/httpauth/healthstatus"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -55,11 +57,6 @@ type wsStreamHello struct {
 	Resumed     bool   `json:"resumed"`
 }
 
-// healthCenter is the primary hub reported by a mesh member on GET /api/v1/health.
-type healthCenter struct {
-	HubID string `json:"hub_id"`
-}
-
 // health answers GET /api/v1/health, the one route without authentication.
 func (h *Hub) health(w http.ResponseWriter, r *http.Request) {
 	h.healthWithSource(w, r, h.sourceOf)
@@ -67,24 +64,23 @@ func (h *Hub) health(w http.ResponseWriter, r *http.Request) {
 
 func (h *Hub) healthWithSource(w http.ResponseWriter, r *http.Request, sourceOf func(*http.Request) source) {
 	port, fp, fpNext := h.tlsPins()
-	response := map[string]any{"ok": true, "hub_id": h.hubID(), "hub_name": h.hubName(), "tls_port": port, "fp": fp}
-	if fpNext != "" {
-		response["fp_next"] = fpNext
+	healthstatus.Write(w, r, sourceOf(r) == sourcePublic, healthstatus.NewMetadata(
+		h.hubID(), h.hubName(), h.centerID(), port, fp, fpNext, h.version, h.features(), h.build, h.upd == nil || h.upd.isConfirmed(),
+	), h.authorizeHealthStatus, func(r *http.Request, proof, tok, manager string) bool {
+		return h.extensionProof(r, proof, tok, manager) == proofOK
+	}, h.managerCaller(assistantwire.AssistantID))
+}
+
+func (h *Hub) authorizeHealthStatus(ctx context.Context, tok string) (healthstatus.Principal, bool) {
+	p, ok := h.authenticate(ctx, tok)
+	switch p.Role {
+	case roleFull, roleAnswer, roleScoped, roleExtension:
+	case roleReadOnly:
+		ok = ok && h.readOnlyPrincipalAllowed(p.Kind)
+	default:
+		ok = false
 	}
-	if center := h.centerID(); center != "" && center != h.hubID() {
-		response["center"] = healthCenter{HubID: center}
-	}
-	if sourceOf(r) != sourcePublic {
-		response["version"], response["features"] = h.version, h.features()
-		response["channel"], response["build"] = h.build.Channel, h.build.Number
-		// The commit it was built from ("-dirty" after it with changes not committed; "" when the build did not say):
-		// a task is deployed only once this contains its PR's merge commit (assistant deploy_check.go, #3205).
-		response["commit"] = h.build.Commit
-		response["protocol"], response["min_app_build"] = proto.Protocol, proto.MinAppBuild
-		response["min_client_protocol"] = proto.MinClientProtocol
-		response["update"] = map[string]any{"confirmed": h.upd == nil || h.upd.isConfirmed()} // the watchdog waits for this
-	}
-	writeJSON(w, response)
+	return healthstatus.NewPrincipal(p.ID, p.Role == roleExtension, p.Manager), ok
 }
 
 // hello is the first message on every WebSocket. Fields added here must not reuse a key the iOS app decodes with a

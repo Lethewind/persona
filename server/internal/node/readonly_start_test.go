@@ -109,12 +109,13 @@ func wantReadonlyReports(argv []string, binary string) []string {
 	if runtime.GOOS != "linux" || binary == "" {
 		return argv
 	}
+	enabledTools, _ := json.Marshal(assistantwire.ReadonlyReportToolNames)
 	return append(argv,
 		"-c", fmt.Sprintf("mcp_servers.persona_reports.command=%q", binary),
 		"-c", `mcp_servers.persona_reports.args=["mcp"]`,
 		"-c", `mcp_servers.persona_reports.env={PERSONA_TOOL_SET="readonly_reports",PERSONA_ASSISTANT="0",PERSONA_SESSION_ID="",PERSONA_A2A_TOKEN="",PERSONA_MCP_EXCLUDE_A2A="0"}`,
 		"-c", `mcp_servers.persona_reports.env_vars=["PERSONA_HOME","PERSONA_READONLY_REPORT_TOKEN"]`,
-		"-c", `mcp_servers.persona_reports.enabled_tools=["a2a_report","report_to_supervisor"]`,
+		"-c", `mcp_servers.persona_reports.enabled_tools=`+string(enabledTools),
 		"-c", `shell_environment_policy.set.PERSONA_READONLY_REPORT_TOKEN=""`)
 }
 
@@ -178,8 +179,16 @@ func TestReadonlyReportingSocketToolGate(t *testing.T) {
 	}{
 		{"report with forged session and pane", "mcp.call", "report_to_supervisor", "supervise", token, true},
 		{"A2A without self-reported toolset", "mcp.call", "a2a_report", "", token, true},
+		{"read-only todo_decisions with grant", "mcp.call", "todo_decisions", "", token, true},
+		{"read-only todo_repositories_get with grant", "mcp.call", "todo_repositories_get", "", token, true},
+		{"read-only a2a_read with grant", "mcp.call", "a2a_read", "", token, true},
+		{"read-only a2a_sessions with grant", "mcp.call", "a2a_sessions", "", token, true},
+		{"read-only a2a_get with grant", "mcp.call", "a2a_get", "", token, true},
+		{"read-only expand_event with grant", "mcp.call", "expand_event", "", token, true},
 		{"write with forged toolset", "mcp.call", "task_plan", "supervise", token, false},
 		{"write without toolset", "mcp.call", "kb_update", "", token, false},
+		{"mutating a2a_send blocked", "mcp.call", "a2a_send", "", token, false},
+		{"mutating todo_delete blocked", "mcp.call", "todo_delete", "", token, false},
 		{"different RPC kind", "cli.call", "a2a_report", "", token, false},
 		{"no grant", "mcp.call", "a2a_report", assistantwire.ReadonlyReportsToolSet, "", false},
 		{"fabricated token", "mcp.call", "report_to_supervisor", "", "fabricated", false},
@@ -258,7 +267,9 @@ func TestReadonlyReportingWorkerMCP(t *testing.T) {
 		switch method {
 		case "mcp.tools":
 			return assistantwire.MCPToolsReply{Tools: []proto.Tool{
-				{Name: "a2a_report"}, {Name: "report_to_supervisor"}, {Name: "task_plan"},
+				{Name: "a2a_report"}, {Name: "report_to_supervisor"}, {Name: "todo_decisions"},
+				{Name: "todo_repositories_get"}, {Name: "a2a_read"}, {Name: "a2a_sessions"},
+				{Name: "a2a_get"}, {Name: "expand_event"}, {Name: "task_plan"}, {Name: "a2a_send"},
 			}}, nil, true
 		case "mcp.call":
 			var call struct {
@@ -319,11 +330,10 @@ func TestReadonlyReportingWorkerMCP(t *testing.T) {
 	var discovery struct {
 		Tools []struct{ Name string }
 	}
-	if err := json.Unmarshal(list["result"], &discovery); err != nil || len(discovery.Tools) != 2 ||
-		discovery.Tools[0].Name != "a2a_report" || discovery.Tools[1].Name != "report_to_supervisor" {
+	if err := json.Unmarshal(list["result"], &discovery); err != nil || len(discovery.Tools) != len(assistantwire.ReadonlyReportToolNames) {
 		t.Fatalf("worker MCP tools: %s (%v)", list["result"], err)
 	}
-	for _, tool := range []string{"a2a_report", "report_to_supervisor"} {
+	for _, tool := range []string{"a2a_report", "report_to_supervisor", "todo_decisions", "todo_repositories_get", "a2a_read", "a2a_sessions", "a2a_get", "expand_event"} {
 		reply := request(fmt.Sprintf(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":%q,"arguments":{}}}`, tool))
 		var result proto.ToolResult
 		if err := json.Unmarshal(reply["result"], &result); err != nil || result.IsError || len(relayed) != 1 {
@@ -333,9 +343,11 @@ func TestReadonlyReportingWorkerMCP(t *testing.T) {
 			t.Fatalf("worker MCP caller: %s", caller)
 		}
 	}
-	blocked := request(`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"task_plan","arguments":{}}}`)
-	if blocked["error"] == nil || len(relayed) != 0 {
-		t.Fatalf("worker MCP write call: %v", blocked)
+	for _, blockedTool := range []string{"task_plan", "a2a_send"} {
+		blocked := request(fmt.Sprintf(`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":%q,"arguments":{}}}`, blockedTool))
+		if blocked["error"] == nil || len(relayed) != 0 {
+			t.Fatalf("worker MCP write call %s: %v", blockedTool, blocked)
+		}
 	}
 }
 

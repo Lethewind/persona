@@ -192,6 +192,7 @@ final class MainWindow: NSObject, NSWindowDelegate {
             state["placements"] = controller.placementEditorValue()
             state["secondaryLayout"] = controller.secondaryEditorValue()
             state["savedPromptLayout"] = controller.savedPromptEditorValue()
+            state["recommendation"] = controller.recommendationEditorValue()
         }
         guard let screen = HostedScreen.make(route.name, controller: controller, state: state) else {
             controller.openWeb(path: route.path)
@@ -229,6 +230,11 @@ final class MainWindow: NSObject, NSWindowDelegate {
     func placementEditorChanged(_ editor: Value) {
         guard current?.name == "settings" else { return }
         current?.set("placements", editor)
+    }
+
+    func recommendationChanged() {
+        guard current?.name == "settings" else { return }
+        current?.set("recommendation", controller.recommendationEditorValue())
     }
 
     func secondaryLayoutChanged() {

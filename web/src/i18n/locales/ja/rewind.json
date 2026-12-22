@@ -21,6 +21,8 @@
   "checkpoint_snapshot": "安全スナップショットを保存しました：{ref}",
   "checkpoint_not_found": "このターンのチェックポイントがないため、何も変更していません。",
   "checkpoint_restore_failed": "会話は巻き戻しましたが、ファイルを復元できませんでした。巻き戻し後、ディスク上のファイルは変更されていません。",
+  "checkpoints_unreadable": "チェックポイントを読み取れません",
+  "checkpoints_unreadable_failed": "この会話のチェックポイントを読み取れないため、何も変更していません。",
   "fork_from_checkpoint": "チェックポイントからフォーク",
   "fork_hub_unsupported": "この Persona サーバーはまだチェックポイントからフォークできません。更新してください。",
   "fork_needs_full_device": "フォークにはフルアクセスのデバイスが必要です。",

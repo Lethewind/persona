@@ -743,7 +743,7 @@ func TestReadOnlySuppressesFiveSideEffectsAndFiltersData(t *testing.T) {
 	if _, ok := h.ttft.FirstToken("m1", "s1", t0.Add(220*time.Millisecond)); !ok {
 		t.Fatal("failed to arm pending ttft")
 	}
-	rec = doReadOnlyReq(t, mux, http.MethodGet, "/api/v1/sessions/m1/s1/items", ro.Token, "", "127.0.0.1:42000", nil, nil)
+	rec = doReadOnlyReq(t, mux, http.MethodGet, "/api/v1/sessions/m1/s1/items?timeline_meta=1&fold_classes=patrol_followup", ro.Token, "", "127.0.0.1:42000", nil, nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("readonly items: %d %s", rec.Code, rec.Body.String())
 	}

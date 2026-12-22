@@ -9,6 +9,16 @@ export const WIDGET_SNAPSHOT_VERSION: number = 1;
 export const WIDGET_TOP_TITLE_MAX_LEN: number = 120;
 export const WIDGET_TOKENS_MAX_LEN: number = 32;
 
+/** Re-sample the original epoch on every bind; never add a refresh interval to a previous reading. */
+export function countdownMs(targetEpochMs: number, nowMs: number): number {
+  if (!Number.isFinite(targetEpochMs) || !Number.isFinite(nowMs) || targetEpochMs <= 0 || nowMs < 0) return 0;
+  return Math.max(0, Math.floor(targetEpochMs - nowMs));
+}
+
+export function elapsedSinceMs(startedAtEpochMs: number, nowMs: number): number {
+  return startedAtEpochMs > 0 ? countdownMs(nowMs, startedAtEpochMs) : 0;
+}
+
 export interface WidgetSnapshot {
   version: number;
   needsYouCount: number;

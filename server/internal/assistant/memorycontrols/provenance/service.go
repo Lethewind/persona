@@ -5,13 +5,16 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"reflect"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/wireids"
@@ -19,6 +22,10 @@ import (
 
 // EnvGuardMode configures the unattended overwrite guard ("observe" default, or "enforce").
 const EnvGuardMode = "PERSONA_PROVENANCE_GUARD_MODE"
+
+// DeleteTombstoneNote marks a memory_file provenance version as an explicit deletion tombstone
+// (distinct from a valid 0-byte empty file written via PUT/PATCH).
+const DeleteTombstoneNote = "deleted:owner_tombstone"
 
 var (
 	ErrUnavailable    = errors.New("artifact provenance store is unavailable")
@@ -54,28 +61,39 @@ type Store interface {
 // StoreOf extracts the durable provenance store when raw supports it.
 func StoreOf(raw any) (Store, bool) {
 	st, ok := raw.(Store)
-	return st, ok && st != nil
+	if !ok || st == nil {
+		return nil, false
+	}
+	rv := reflect.ValueOf(st)
+	switch rv.Kind() {
+	case reflect.Pointer, reflect.Interface, reflect.Map, reflect.Slice, reflect.Func, reflect.Chan:
+		if rv.IsNil() {
+			return nil, false
+		}
+	}
+	return st, true
 }
 
 // Host is the narrow set of assistant capabilities provenance needs to serve HTTP routes,
 // persist versions, restore targets, and trigger fleet skill re-sync.
 type Host interface {
+	platform.Base
 	platform.Routes
-	Store() platform.Store
-	Logf(format string, args ...any)
 	MemoryOp(ctx context.Context, op map[string]any, out any) error
-	RestoreSkill(ctx context.Context, scope, name, content string) error
+	ResolveMemoryTarget(ctx context.Context, machine, space string) (resolvedMachine, cwd string, err error)
+	RestoreSkill(ctx context.Context, machine wireids.MachineID, scope, name, content string) error
 	RestoreRulebook(ctx context.Context, slug, content string) (string, error)
 	ResyncSkills(ctx context.Context)
 }
 
 type boundHost struct {
-	base            platform.Base
-	routes          platform.Routes
-	memoryOp        func(context.Context, map[string]any, any) error
-	restoreSkill    func(context.Context, string, string, string) error
-	restoreRulebook func(context.Context, string, string) (string, error)
-	resyncSkills    func(context.Context)
+	platform.Base
+	routes              platform.Routes
+	memoryOp            func(context.Context, map[string]any, any) error
+	resolveMemoryTarget func(context.Context, string, string) (string, string, error)
+	restoreSkill        func(context.Context, wireids.MachineID, string, string, string) error
+	restoreRulebook     func(context.Context, string, string) (string, error)
+	resyncSkills        func(context.Context)
 }
 
 // NewHost binds a platform.Base and narrow restore/resync callbacks to Host.
@@ -83,30 +101,32 @@ func NewHost(
 	base platform.Base,
 	routes platform.Routes,
 	memoryOp func(context.Context, map[string]any, any) error,
-	restoreSkill func(context.Context, string, string, string) error,
+	resolveMemoryTarget func(context.Context, string, string) (string, string, error),
+	restoreSkill func(context.Context, wireids.MachineID, string, string, string) error,
 	restoreRulebook func(context.Context, string, string) (string, error),
 	resyncSkills func(context.Context),
 ) Host {
 	return boundHost{
-		base:            base,
-		routes:          routes,
-		memoryOp:        memoryOp,
-		restoreSkill:    restoreSkill,
-		restoreRulebook: restoreRulebook,
-		resyncSkills:    resyncSkills,
+		Base:                base,
+		routes:              routes,
+		memoryOp:            memoryOp,
+		resolveMemoryTarget: resolveMemoryTarget,
+		restoreSkill:        restoreSkill,
+		restoreRulebook:     restoreRulebook,
+		resyncSkills:        resyncSkills,
 	}
 }
 
 func (h boundHost) Store() platform.Store {
-	if h.base == nil {
+	if h.Base == nil {
 		return nil
 	}
-	return h.base.Store()
+	return h.Base.Store()
 }
 
 func (h boundHost) Logf(format string, args ...any) {
-	if h.base != nil {
-		h.base.Logf(format, args...)
+	if h.Base != nil {
+		h.Base.Logf(format, args...)
 	}
 }
 
@@ -117,11 +137,18 @@ func (h boundHost) MemoryOp(ctx context.Context, op map[string]any, out any) err
 	return h.memoryOp(ctx, op, out)
 }
 
-func (h boundHost) RestoreSkill(ctx context.Context, scope, name, content string) error {
+func (h boundHost) ResolveMemoryTarget(ctx context.Context, machine, space string) (string, string, error) {
+	if h.resolveMemoryTarget == nil {
+		return strings.TrimSpace(machine), "", nil
+	}
+	return h.resolveMemoryTarget(ctx, machine, space)
+}
+
+func (h boundHost) RestoreSkill(ctx context.Context, machine wireids.MachineID, scope, name, content string) error {
 	if h.restoreSkill == nil {
 		return ErrUnavailable
 	}
-	return h.restoreSkill(ctx, scope, name, content)
+	return h.restoreSkill(ctx, machine, scope, name, content)
 }
 
 func (h boundHost) RestoreRulebook(ctx context.Context, slug, content string) (string, error) {
@@ -135,6 +162,64 @@ func (h boundHost) ResyncSkills(ctx context.Context) {
 	if h.resyncSkills != nil {
 		h.resyncSkills(ctx)
 	}
+}
+
+// ResolveMemoryTarget validates space, locates the target machine (explicit or defaultMachine),
+// and returns its device ID and resolved memory cwd without issuing a node RPC.
+func ResolveMemoryTarget(
+	ctx context.Context,
+	base platform.Base,
+	explicitMachine, defaultMachine, space string,
+	trackKnown func(context.Context, string) bool,
+	spaceCwd func(context.Context, assistantwire.Device, string) string,
+	errNoMachine, errOffline error,
+	badReq func(error, ...i18n.Lang) error,
+) (string, string, error) {
+	explicit := strings.TrimSpace(explicitMachine)
+	machine := explicit
+	if machine == "" {
+		machine = strings.TrimSpace(defaultMachine)
+	}
+	d, ok := base.Device(ctx, machine)
+	if !ok {
+		if explicit != "" {
+			return "", "", assistantwire.ErrNoDevice
+		}
+		return "", "", errNoMachine
+	}
+	if !trackKnown(ctx, space) {
+		return "", "", badReq(fmt.Errorf("space %q: not a registered space", space))
+	}
+	cwd := spaceCwd(ctx, d, space)
+	if cwd == "" {
+		return "", "", errOffline
+	}
+	return d.ID, cwd, nil
+}
+
+// RunMemoryOp resolves the target machine (optional op["machine_id"], else defaultMachine)
+// and memory cwd for op, then dispatches DeviceAssistantMemory to that node.
+func RunMemoryOp(
+	ctx context.Context,
+	base platform.Base,
+	op map[string]any,
+	out any,
+	defaultMachine string,
+	trackKnown func(context.Context, string) bool,
+	spaceCwd func(context.Context, assistantwire.Device, string) string,
+	errNoMachine, errOffline error,
+	badReq func(error, ...i18n.Lang) error,
+) error {
+	explicitMachine, _ := op["machine_id"].(string)
+	delete(op, "machine_id")
+	space, _ := op["space"].(string)
+	delete(op, "space")
+	machine, cwd, err := ResolveMemoryTarget(ctx, base, explicitMachine, defaultMachine, space, trackKnown, spaceCwd, errNoMachine, errOffline, badReq)
+	if err != nil {
+		return err
+	}
+	op["cwd"] = cwd
+	return base.Call(ctx, machine, assistantwire.DeviceAssistantMemory, op, out)
 }
 
 type skillResyncer interface {
@@ -227,6 +312,17 @@ func (r WriteRequest) WithNote(note string) WriteRequest {
 	return r
 }
 
+// WithDeleteTombstone marks req as an explicit deletion tombstone (distinct from a 0-byte empty file).
+func (r WriteRequest) WithDeleteTombstone(detail string) WriteRequest {
+	d := strings.TrimSpace(detail)
+	if d == "" {
+		r.note = DeleteTombstoneNote
+		return r
+	}
+	r.note = DeleteTombstoneNote + ": " + d
+	return r
+}
+
 // ArtifactID returns the canonical artifact identifier.
 func (r WriteRequest) ArtifactID() assistantwire.ProvenanceArtifactID { return r.artifactKey }
 
@@ -245,10 +341,20 @@ func (d GuardDecision) BaseVersion() int64                             { return 
 func (d GuardDecision) BaseDigest() string                             { return d.baseDigest }
 func (d GuardDecision) Staged() assistantwire.ArtifactProvenanceStaged { return d.staged }
 
-// GuardAutomatedWrite checks whether an automated write targets an owner-pinned artifact.
-// In observe mode it allows the write and logs a structured would_block warning.
-// In enforce mode it blocks the direct write and persists a pending staged proposal.
+// GuardAutomatedWrite acquires the per-artifact lock for store and evaluates whether an automated
+// write targets an owner-pinned artifact. Callers already holding LockArtifact must call
+// GuardAutomatedWriteLocked instead to avoid re-entrant deadlock.
 func GuardAutomatedWrite(ctx context.Context, store Store, req WriteRequest, logf func(string, ...any)) (GuardDecision, error) {
+	if store == nil || !req.origin.IsStagedSource() {
+		return GuardDecision{allowed: true}, nil
+	}
+	unlock := LockArtifact(store, req.artifactKey)
+	defer unlock()
+	return GuardAutomatedWriteLocked(ctx, store, req, logf)
+}
+
+// GuardAutomatedWriteLocked evaluates the overwrite guard assuming the caller already holds LockArtifact(store, req.ArtifactID()).
+func GuardAutomatedWriteLocked(ctx context.Context, store Store, req WriteRequest, logf func(string, ...any)) (GuardDecision, error) {
 	return guardAutomatedWriteMode(ctx, store, req, GuardMode(), logf)
 }
 
@@ -319,8 +425,19 @@ func guardAutomatedWriteMode(
 	}, nil
 }
 
-// RecordVersion appends an immutable version snapshot for req when store is non-nil.
+// RecordVersion acquires the per-artifact lock for store and appends an immutable version snapshot.
+// Callers already holding LockArtifact must call RecordVersionLocked instead to avoid re-entrant deadlock.
 func RecordVersion(ctx context.Context, store Store, req WriteRequest) (assistantwire.ArtifactProvenanceVersion, error) {
+	if store == nil {
+		return assistantwire.ArtifactProvenanceVersion{}, nil
+	}
+	unlock := LockArtifact(store, req.artifactKey)
+	defer unlock()
+	return RecordVersionLocked(ctx, store, req)
+}
+
+// RecordVersionLocked appends an immutable version snapshot assuming the caller already holds LockArtifact(store, req.ArtifactID()).
+func RecordVersionLocked(ctx context.Context, store Store, req WriteRequest) (assistantwire.ArtifactProvenanceVersion, error) {
 	if store == nil {
 		return assistantwire.ArtifactProvenanceVersion{}, nil
 	}
@@ -340,17 +457,87 @@ func RecordVersion(ctx context.Context, store Store, req WriteRequest) (assistan
 	})
 }
 
+type artifactLockKey struct {
+	store any
+	id    assistantwire.ProvenanceArtifactID
+}
+
 type artifactLockEntry struct {
 	mu   sync.Mutex
 	refs int
+}
+
+type artifactLockTable struct {
+	mu    sync.Mutex
+	locks map[artifactLockKey]*artifactLockEntry
+}
+
+var sharedArtifactLocks artifactLockTable
+
+func (t *artifactLockTable) lock(storeKey any, id assistantwire.ProvenanceArtifactID) func() {
+	key := artifactLockKey{store: storeKey, id: id}
+	t.mu.Lock()
+	if t.locks == nil {
+		t.locks = map[artifactLockKey]*artifactLockEntry{}
+	}
+	entry := t.locks[key]
+	if entry == nil {
+		entry = &artifactLockEntry{}
+		t.locks[key] = entry
+	}
+	entry.refs++
+	t.mu.Unlock()
+
+	entry.mu.Lock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			entry.mu.Unlock()
+			t.mu.Lock()
+			entry.refs--
+			if entry.refs == 0 && t.locks[key] == entry {
+				delete(t.locks, key)
+			}
+			t.mu.Unlock()
+		})
+	}
+}
+
+func storeKeyOf(store Store) any {
+	if store == nil {
+		return nil
+	}
+	rv := reflect.ValueOf(store)
+	if !rv.IsValid() {
+		return nil
+	}
+	if rv.Comparable() {
+		return store
+	}
+	return rv.Type()
+}
+
+// LockArtifact acquires the in-process per-artifact mutex scoped to store so Rollback, ApproveStaged,
+// RejectStaged, HTTP memory writes, MemoryDream, Rulebooks, and SkillImport serialize cleanly per artifact_id.
+func LockArtifact(store Store, id assistantwire.ProvenanceArtifactID) func() {
+	return sharedArtifactLocks.lock(storeKeyOf(store), id)
+}
+
+// WithArtifactLock executes fn while holding the per-artifact lock for (store, id).
+// When store is nil, fn runs directly without blocking.
+func WithArtifactLock(store Store, id assistantwire.ProvenanceArtifactID, fn func() error) error {
+	if store == nil {
+		return fn()
+	}
+	unlock := LockArtifact(store, id)
+	defer unlock()
+	return fn()
 }
 
 // Service orchestrates provenance queries, overwrite guard enforcement, staged approvals, and rollback.
 type Service struct {
 	host   Host
 	modeFn func() assistantwire.ProvenanceGuardMode
-	mu     sync.Mutex
-	locks  map[assistantwire.ProvenanceArtifactID]*artifactLockEntry
 }
 
 // New creates a Service backed by host.
@@ -358,7 +545,6 @@ func New(host Host) *Service {
 	return &Service{
 		host:   host,
 		modeFn: GuardMode,
-		locks:  map[assistantwire.ProvenanceArtifactID]*artifactLockEntry{},
 	}
 }
 
@@ -385,29 +571,23 @@ func (s *Service) store() Store {
 	return st
 }
 
-func (s *Service) lockArtifact(id assistantwire.ProvenanceArtifactID) func() {
-	s.mu.Lock()
-	if s.locks == nil {
-		s.locks = map[assistantwire.ProvenanceArtifactID]*artifactLockEntry{}
-	}
-	entry := s.locks[id]
-	if entry == nil {
-		entry = &artifactLockEntry{}
-		s.locks[id] = entry
-	}
-	entry.refs++
-	s.mu.Unlock()
+// LockArtifact acquires the per-artifact mutex shared across this service's store and all sibling components.
+func (s *Service) LockArtifact(id assistantwire.ProvenanceArtifactID) func() {
+	return s.lockArtifact(id)
+}
 
-	entry.mu.Lock()
-	return func() {
-		entry.mu.Unlock()
-		s.mu.Lock()
-		entry.refs--
-		if entry.refs == 0 && s.locks[id] == entry {
-			delete(s.locks, id)
-		}
-		s.mu.Unlock()
+// WithArtifactLock executes fn while holding this service's per-artifact mutex for id.
+func (s *Service) WithArtifactLock(id assistantwire.ProvenanceArtifactID, fn func() error) error {
+	unlock := s.lockArtifact(id)
+	defer unlock()
+	return fn()
+}
+
+func (s *Service) lockArtifact(id assistantwire.ProvenanceArtifactID) func() {
+	if st := s.store(); st != nil {
+		return LockArtifact(st, id)
 	}
+	return sharedArtifactLocks.lock(s, id)
 }
 
 func validateTextParam(val string, maxLen int, required bool) error {
@@ -526,17 +706,25 @@ func (s *Service) Rollback(ctx context.Context, artifactID assistantwire.Provena
 	if db.ArtifactContentDigest(target.ContentText) != target.ContentDigest {
 		return assistantwire.ProvenanceRollbackResponse{}, ErrDigestMismatch
 	}
-	appliedContent, err := s.applyTarget(ctx, target.ArtifactKind, target.Scope, target.Name, target.ContentText)
+	targetIsTombstone := isDeleteTombstone(target.ArtifactKind, target.ContentText, target.Note)
+	if !targetIsTombstone && isDeleteTombstoneNote(note) {
+		return assistantwire.ProvenanceRollbackResponse{}, ErrInvalidRequest
+	}
+	if targetIsTombstone {
+		if note == "" {
+			note = DeleteTombstoneNote
+		} else if !isDeleteTombstoneNote(note) {
+			note = DeleteTombstoneNote + ": " + note
+			if len(note) > 1024 {
+				return assistantwire.ProvenanceRollbackResponse{}, ErrInvalidRequest
+			}
+		}
+	} else if note == "" {
+		note = "owner rollback"
+	}
+	appliedContent, err := s.applyTarget(ctx, target.ArtifactKind, target.MachineID, target.Scope, target.Name, target.ContentText, target.Note)
 	if err != nil {
 		return assistantwire.ProvenanceRollbackResponse{}, err
-	}
-	resynced := false
-	if target.ArtifactKind == assistantwire.ArtifactKindSharedSkill {
-		s.host.ResyncSkills(ctx)
-		resynced = true
-	}
-	if note == "" {
-		note = "owner rollback"
 	}
 	appended, err := st.AppendArtifactProvenanceVersion(ctx, db.ArtifactProvenanceAppend{
 		ArtifactID:          id,
@@ -546,7 +734,7 @@ func (s *Service) Rollback(ctx context.Context, artifactID assistantwire.Provena
 		Source:              assistantwire.ProvenanceSourceOwnerRollback,
 		PinnedOwner:         true,
 		Author:              "owner",
-		MachineID:           target.MachineID,
+		MachineID:           targetMachineForArtifact(target.MachineID, target.Scope),
 		ContentDigest:       db.ArtifactContentDigest(appliedContent),
 		ContentText:         appliedContent,
 		RestoredFromVersion: target.Version,
@@ -554,10 +742,16 @@ func (s *Service) Rollback(ctx context.Context, artifactID assistantwire.Provena
 		ExpectedVersion:     req.ExpectedVersion,
 	})
 	if errors.Is(err, db.ErrArtifactVersionConflict) {
+		s.compensateTarget(ctx, st, latest)
 		return assistantwire.ProvenanceRollbackResponse{}, ErrConflict
 	}
 	if err != nil {
 		return assistantwire.ProvenanceRollbackResponse{}, err
+	}
+	resynced := false
+	if target.ArtifactKind == assistantwire.ArtifactKindSharedSkill {
+		s.host.ResyncSkills(ctx)
+		resynced = true
 	}
 	return assistantwire.ProvenanceRollbackResponse{Version: appended, Resynced: resynced}, nil
 }
@@ -580,6 +774,9 @@ func (s *Service) ApproveStaged(ctx context.Context, stageID assistantwire.Prove
 	note := strings.TrimSpace(req.Note)
 	if err := validateTextParam(note, 1024, false); err != nil {
 		return assistantwire.ProvenanceStageDecisionResponse{}, err
+	}
+	if isDeleteTombstoneNote(note) {
+		return assistantwire.ProvenanceStageDecisionResponse{}, ErrInvalidRequest
 	}
 	staged, err := st.GetArtifactProvenanceStaged(ctx, id)
 	if errors.Is(err, db.ErrArtifactProvenanceNotFound) {
@@ -610,24 +807,21 @@ func (s *Service) ApproveStaged(ctx context.Context, stageID assistantwire.Prove
 	if err := st.VerifyWriterLease(ctx); err != nil {
 		return assistantwire.ProvenanceStageDecisionResponse{}, err
 	}
+	latest, lerr := st.LatestArtifactProvenanceVersion(ctx, staged.ArtifactID)
+	hasLatest := false
+	if lerr == nil {
+		hasLatest = true
+	} else if !errors.Is(lerr, db.ErrArtifactProvenanceNotFound) {
+		return assistantwire.ProvenanceStageDecisionResponse{}, lerr
+	}
 	if staged.BaseVersion > 0 {
-		latest, lerr := st.LatestArtifactProvenanceVersion(ctx, staged.ArtifactID)
-		if errors.Is(lerr, db.ErrArtifactProvenanceNotFound) {
-			return assistantwire.ProvenanceStageDecisionResponse{}, ErrConflict
-		}
-		if lerr != nil {
-			return assistantwire.ProvenanceStageDecisionResponse{}, lerr
-		}
-		if latest.Version != staged.BaseVersion || (staged.BaseDigest != "" && latest.ContentDigest != staged.BaseDigest) {
+		if !hasLatest || latest.Version != staged.BaseVersion || (staged.BaseDigest != "" && latest.ContentDigest != staged.BaseDigest) {
 			return assistantwire.ProvenanceStageDecisionResponse{}, ErrConflict
 		}
 	}
-	appliedContent, err := s.applyTarget(ctx, staged.ArtifactKind, staged.Scope, staged.Name, staged.ProposedContent)
+	appliedContent, err := s.applyTarget(ctx, staged.ArtifactKind, staged.MachineID, staged.Scope, staged.Name, staged.ProposedContent, "")
 	if err != nil {
 		return assistantwire.ProvenanceStageDecisionResponse{}, err
-	}
-	if staged.ArtifactKind == assistantwire.ArtifactKindSharedSkill {
-		s.host.ResyncSkills(ctx)
 	}
 	if decidedBy == "" {
 		decidedBy = "owner"
@@ -643,7 +837,7 @@ func (s *Service) ApproveStaged(ctx context.Context, stageID assistantwire.Prove
 		Source:          staged.Source,
 		PinnedOwner:     false,
 		Author:          staged.Author,
-		MachineID:       staged.MachineID,
+		MachineID:       targetMachineForArtifact(staged.MachineID, staged.Scope),
 		SessionRef:      staged.SessionRef,
 		LineageID:       staged.LineageID,
 		ContentDigest:   db.ArtifactContentDigest(appliedContent),
@@ -652,6 +846,11 @@ func (s *Service) ApproveStaged(ctx context.Context, stageID assistantwire.Prove
 		ExpectedVersion: staged.BaseVersion,
 	})
 	if errors.Is(err, db.ErrArtifactStagedAlreadyDecided) || errors.Is(err, db.ErrArtifactVersionConflict) {
+		fallback := latest
+		if !hasLatest {
+			fallback = assistantwire.ArtifactProvenanceVersion{ArtifactID: staged.ArtifactID}
+		}
+		s.compensateTarget(ctx, st, fallback)
 		return assistantwire.ProvenanceStageDecisionResponse{}, ErrConflict
 	}
 	if errors.Is(err, db.ErrArtifactProvenanceNotFound) {
@@ -659,6 +858,9 @@ func (s *Service) ApproveStaged(ctx context.Context, stageID assistantwire.Prove
 	}
 	if err != nil {
 		return assistantwire.ProvenanceStageDecisionResponse{}, err
+	}
+	if staged.ArtifactKind == assistantwire.ArtifactKindSharedSkill {
+		s.host.ResyncSkills(ctx)
 	}
 	return assistantwire.ProvenanceStageDecisionResponse{Staged: decided, Applied: &appended}, nil
 }
@@ -711,18 +913,23 @@ func (s *Service) RejectStaged(ctx context.Context, stageID assistantwire.Proven
 
 const dreamIndexEntry = "- [User preferences and corrections](dreaming.md) — Background summary of stable preferences and corrections"
 
-func (s *Service) ensureDreamIndex(ctx context.Context, scope string) error {
+func (s *Service) ensureDreamIndex(ctx context.Context, machine wireids.MachineID, scope string) error {
+	space := spaceForScope(scope)
 	var listed struct {
 		Files []struct {
 			Name    string `json:"name"`
 			Content string `json:"content"`
 		} `json:"files"`
 	}
-	if err := s.host.MemoryOp(ctx, map[string]any{
+	listOp := map[string]any{
 		"op":    "list",
 		"names": []string{"MEMORY.md"},
-		"space": spaceForScope(scope),
-	}, &listed); err != nil {
+		"space": space,
+	}
+	if machine != "" {
+		listOp["machine_id"] = string(machine)
+	}
+	if err := s.host.MemoryOp(ctx, listOp, &listed); err != nil {
 		return err
 	}
 	var current string
@@ -743,46 +950,84 @@ func (s *Service) ensureDreamIndex(ctx context.Context, scope string) error {
 	if len(updated) > 24<<10 {
 		return nil
 	}
-	return s.host.MemoryOp(ctx, map[string]any{
+	writeOp := map[string]any{
 		"op":      "write",
 		"name":    "MEMORY.md",
 		"content": updated,
-		"space":   spaceForScope(scope),
-	}, nil)
+		"space":   space,
+	}
+	if machine != "" {
+		writeOp["machine_id"] = string(machine)
+	}
+	return s.host.MemoryOp(ctx, writeOp, nil)
 }
 
-func (s *Service) applyTarget(ctx context.Context, kind assistantwire.ArtifactKind, scope, name, content string) (string, error) {
+func (s *Service) applyTarget(ctx context.Context, kind assistantwire.ArtifactKind, machineID wireids.MachineID, scope, name, content, note string) (string, error) {
 	switch kind {
 	case assistantwire.ArtifactKindMemoryFile:
-		if content == "" {
-			if err := s.host.MemoryOp(ctx, map[string]any{
+		targetMachine := targetMachineForArtifact(machineID, scope)
+		_, space, wantCwdHash, scoped := assistantwire.ParseMachineArtifactScope(scope)
+		if scoped && targetMachine == "" {
+			return "", ErrInvalidRequest
+		}
+		resolvedMachine, resolvedCwd, err := s.host.ResolveMemoryTarget(ctx, string(targetMachine), space)
+		if err != nil {
+			return "", err
+		}
+		if targetMachine != "" && resolvedMachine != "" && resolvedMachine != string(targetMachine) {
+			return "", ErrConflict
+		}
+		if scoped && wantCwdHash != "" && resolvedMachine != "" && resolvedCwd != "" {
+			if assistantwire.MachineArtifactScope(wireids.MachineID(resolvedMachine), resolvedCwd, space) != scope {
+				return "", ErrConflict
+			}
+		}
+		execMachine := targetMachine
+		if execMachine == "" {
+			execMachine = wireids.MachineID(resolvedMachine)
+		}
+		if isDeleteTombstone(kind, content, note) {
+			op := map[string]any{
 				"op":    "delete",
 				"name":  name,
-				"space": spaceForScope(scope),
-			}, nil); err != nil {
+				"space": space,
+			}
+			if execMachine != "" {
+				op["machine_id"] = string(execMachine)
+			}
+			if err := s.host.MemoryOp(ctx, op, nil); err != nil {
 				return "", err
 			}
 			return "", nil
 		}
-		if name == "dreaming.md" && spaceForScope(scope) == "" {
-			if err := s.ensureDreamIndex(ctx, scope); err != nil {
+		if name == "dreaming.md" && space == "" {
+			if err := s.ensureDreamIndex(ctx, execMachine, scope); err != nil {
 				return "", err
 			}
 		}
-		if err := s.host.MemoryOp(ctx, map[string]any{
+		op := map[string]any{
 			"op":      "write",
 			"name":    name,
 			"content": content,
-			"space":   spaceForScope(scope),
-		}, nil); err != nil {
+			"space":   space,
+		}
+		if execMachine != "" {
+			op["machine_id"] = string(execMachine)
+		}
+		if err := s.host.MemoryOp(ctx, op, nil); err != nil {
 			return "", err
 		}
 		return content, nil
 	case assistantwire.ArtifactKindSharedSkill:
+		targetMachine := targetMachineForArtifact(machineID, scope)
+		_, _, _, scoped := assistantwire.ParseMachineArtifactScope(scope)
+		if scoped && targetMachine == "" {
+			return "", ErrInvalidRequest
+		}
 		if strings.TrimSpace(content) == "" {
 			return "", fmt.Errorf("%w: cannot restore empty shared_skill tombstone version", ErrInvalidRequest)
 		}
-		if err := s.host.RestoreSkill(ctx, scope, name, content); err != nil {
+		if err := s.host.RestoreSkill(ctx, targetMachine, scope, name, content); err != nil {
 			return "", err
 		}
 		return content, nil
@@ -798,6 +1043,63 @@ func (s *Service) applyTarget(ctx context.Context, kind assistantwire.ArtifactKi
 	}
 }
 
+// compensateTarget re-reads the latest committed version from st (falling back to fallback only if
+// the read fails) and restores live state to that authoritative version after an unexpected external
+// CAS conflict so neither the rejected write nor a stale pre-conflict snapshot clobbers the winner.
+func (s *Service) compensateTarget(ctx context.Context, st Store, fallback assistantwire.ArtifactProvenanceVersion) {
+	compCtx := ctx
+	if compCtx.Err() != nil {
+		var cancel context.CancelFunc
+		compCtx, cancel = context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+	}
+	prev := fallback
+	if st != nil && fallback.ArtifactID != "" {
+		if cur, err := st.LatestArtifactProvenanceVersion(compCtx, fallback.ArtifactID); err == nil {
+			prev = cur
+		} else if !errors.Is(err, db.ErrArtifactProvenanceNotFound) {
+			s.host.Logf("provenance: read latest for compensation %s: %v; falling back to v%d", fallback.ArtifactID, err, fallback.Version)
+		}
+	}
+	if prev.Version == 0 || prev.ArtifactKind == assistantwire.ArtifactKindProjectLesson {
+		return
+	}
+	if (prev.ArtifactKind == assistantwire.ArtifactKindSharedSkill || prev.ArtifactKind == assistantwire.ArtifactKindRulebook) &&
+		strings.TrimSpace(prev.ContentText) == "" {
+		return
+	}
+	if prev.ContentDigest != "" && db.ArtifactContentDigest(prev.ContentText) != prev.ContentDigest {
+		s.host.Logf("provenance: skipping compensation for %s v%d: digest mismatch", prev.ArtifactID, prev.Version)
+		return
+	}
+	if _, err := s.applyTarget(compCtx, prev.ArtifactKind, prev.MachineID, prev.Scope, prev.Name, prev.ContentText, prev.Note); err != nil {
+		s.host.Logf("provenance: compensate %s to v%d after conflict: %v", prev.ArtifactID, prev.Version, err)
+		return
+	}
+	if prev.ArtifactKind == assistantwire.ArtifactKindSharedSkill {
+		s.host.ResyncSkills(compCtx)
+	}
+}
+
+func isDeleteTombstoneNote(note string) bool {
+	n := strings.TrimSpace(note)
+	return n == DeleteTombstoneNote || strings.HasPrefix(n, DeleteTombstoneNote+":")
+}
+
+func isDeleteTombstone(kind assistantwire.ArtifactKind, content, note string) bool {
+	return kind == assistantwire.ArtifactKindMemoryFile && content == "" && isDeleteTombstoneNote(note)
+}
+
+func targetMachineForArtifact(recorded wireids.MachineID, scope string) wireids.MachineID {
+	if m := wireids.MachineID(strings.TrimSpace(string(recorded))); m != "" {
+		return m
+	}
+	if m, _, _, ok := assistantwire.ParseMachineArtifactScope(scope); ok && m != "" {
+		return m
+	}
+	return ""
+}
+
 func normalizeScope(scope string) string {
 	s := strings.TrimSpace(scope)
 	if s == "" {
@@ -807,11 +1109,8 @@ func normalizeScope(scope string) string {
 }
 
 func spaceForScope(scope string) string {
-	s := strings.TrimSpace(scope)
-	if s == "" || s == "default" {
-		return ""
-	}
-	return s
+	_, sp, _, _ := assistantwire.ParseMachineArtifactScope(scope)
+	return sp
 }
 
 func isOfflineError(err error) bool {

@@ -154,6 +154,21 @@ class RegistryTests(unittest.TestCase):
         self.assertNotIn("deliver", nokeys["held"])
         self.assertEqual(held.HELD["held"]["from"], "发布指挥")  # each card a copy: the template keeps its sender
 
+    def test_screen_plugin_ask_mock_cards(self):
+        """MOCK_SCREEN_PLUGIN (#38023): the plugin question's card as an older hub and as this one reads it."""
+        import types
+        import screen_plugin_ask_mock as plugin
+        hub = types.SimpleNamespace(REVIEW="review", ago=lambda **_: "then", later=lambda **_: "soon")
+        before = plugin.card(hub, "before")
+        after = plugin.card(hub, "after")
+        self.assertEqual(before["session_id"], "review")
+        self.assertEqual([o.get("kind", "") for o in before["dialog"]["options"]], ["", "type_something", "chat"])
+        self.assertEqual(before["dialog"]["options"][1]["text"], "Turn it on")
+        self.assertEqual([(o["label"], o.get("kind", "")) for o in after["dialog"]["options"]],
+                         [("Not now", ""), ("Turn it on", ""), ("Chat about this", "chat")])
+        self.assertNotEqual(before["id"], after["id"])  # the revisions differ: two cards, never one replacing the other
+        self.assertIn("  2. Turn it on\n", after["screen"])
+
     def test_link_press_mock_items(self):
         """MOCK_LINK_PRESS (#26211): the two messages that end the main conversation, as mock_hub.py appended them."""
         import types
@@ -431,6 +446,58 @@ class RegistryTests(unittest.TestCase):
         for name in mock_domains.DOMAINS:
             self.assertTrue(callable(getattr(importlib.import_module(name), "register", None)), name)
         self.assertEqual(len(set(mock_domains.DOMAINS)), len(mock_domains.DOMAINS))
+
+    def test_swarm_opt_in_paging_and_reset(self):
+        import swarm_mock
+
+        main = '/api/v1/assistant/conversations/main/swarm'
+        worker = '/api/v1/sessions/macbook/widget/swarm'
+        advance = '/mock/swarm/advance'
+        widget = {'machine_id': 'macbook', 'session_id': 'widget'}
+        namespace = {'ASK1': 'main', 'WIDGET': 'widget', 'TESTS': 'tests', 'SESSIONS': [widget]}
+        for env in ({}, {'MOCK_SWARM': '0'}):
+            disabled, domain = registry(namespace)
+            with patch.dict(os.environ, env, clear=True):
+                swarm_mock.register(domain)
+            self.assertTrue(any(line.startswith('MOCK_SWARM=1') for line in disabled.help_lines))
+            for method, path in [('GET', main), ('GET', worker), ('POST', advance)]:
+                self.assertFalse(disabled.http(FakeHandler(path), method, path))
+            disabled.reset()
+            self.assertNotIn('swarm', widget)
+
+        enabled, domain = registry(namespace)
+        with patch.dict(os.environ, {'MOCK_SWARM': '1'}):
+            swarm_mock.register(domain)
+
+        def request(path, method='GET', expected=200):
+            h = FakeHandler(path)
+            self.assertTrue(enabled.http(h, method, path.partition('?')[0]))
+            status, body = h.sent.pop()
+            self.assertEqual(status, expected)
+            return body
+
+        first = request(main + '?machine_id=server')
+        self.assertEqual(first['swarm']['swarm_id'], widget['swarm']['swarm_id'])
+        first['members'].clear()
+        first['messages'][0]['seq'] = -1
+        snapshot = request(worker)
+        self.assertEqual(len(snapshot['members']), 3)
+        self.assertEqual([m['seq'] for m in snapshot['messages']], [1, 2])
+        self.assertEqual(request(main + '?summary=1')['messages'], [])
+        self.assertEqual(request(main + '?limit=0')['messages'], [])
+        self.assertEqual(request(main + '?limit=1')['messages'], snapshot['messages'][1:])
+        request(main + '?machine_id=other', expected=404)
+        for query in ('limit=-1', 'since_seq=invalid', 'summary=maybe'):
+            request(main + '?' + query, expected=400)
+        for _ in range(2):
+            self.assertEqual(request(advance, 'POST')['latest_seq'], 3)
+        self.assertEqual([m['seq'] for m in snapshot['messages']], [1, 2])
+        page = request(worker + '?since_seq=1&limit=1')
+        self.assertTrue(page['has_more'])
+        self.assertEqual(page['messages'], snapshot['messages'][1:])
+        self.assertEqual([m['seq'] for m in request(main + '?since_seq=2')['messages']], [3])
+        enabled.reset()
+        self.assertEqual(request(worker), snapshot)
 
     def test_feishu_group_access_mock_modes_conflict_and_reset(self):
         import feishu_group_access_mock

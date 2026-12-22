@@ -43,17 +43,29 @@ export function askPersonaProviders({ socket = nodeSocketPath(), timeoutMs = 300
       if (done) return
       done = true
       clearTimeout(timer)
-      conn.destroy()
+      conn?.destroy()
       resolve(v)
     }
-    const conn = createConnection(socket)
+    let conn
+    try {
+      conn = createConnection(socket)
+    } catch {
+      resolve(null)
+      return
+    }
     conn.setEncoding('utf8')
     const timer = setTimeout(() => { log('persona providers: the node did not answer in time'); finish(null) }, timeoutMs)
     timer.unref?.()
     conn.on('error', () => finish(null))
     conn.on('end', () => finish(parseAnswer(buf.trim())))
     conn.on('close', () => finish(parseAnswer(buf.trim())))
-    conn.on('connect', () => conn.write(JSON.stringify({ kind: 'launcher.pi', launch_key: key }) + '\n'))
+    conn.on('connect', () => {
+      try {
+        conn.write(JSON.stringify({ kind: 'launcher.pi', launch_key: key }) + '\n')
+      } catch {
+        finish(null)
+      }
+    })
     conn.on('data', (chunk) => {
       buf += chunk
       const nl = buf.indexOf('\n')
@@ -69,7 +81,16 @@ function readJSON(path) {
 
 /** pi's agent directory (PI_CODING_AGENT_DIR, else ~/.pi/agent). */
 export function piAgentDir(env = process.env) {
-  return env.PI_CODING_AGENT_DIR || join(homedir(), '.pi', 'agent')
+  const dir = typeof env.PI_CODING_AGENT_DIR === 'string' ? env.PI_CODING_AGENT_DIR.trim() : ''
+  if (dir === '~') return homedir()
+  if (dir.startsWith('~/') || dir.startsWith('~\\')) {
+    return join(homedir(), ...dir.slice(2).split(/[\\/]+/).filter(Boolean))
+  }
+  return dir || join(homedir(), '.pi', 'agent')
+}
+
+function settingsNameDefaultModel(s) {
+  return !!(s && typeof s === 'object' && !Array.isArray(s) && (s.defaultProvider || s.defaultModel))
 }
 
 /**
@@ -79,8 +100,7 @@ export function piAgentDir(env = process.env) {
 export function userPiConfig({ agentDir = piAgentDir(), cwd = process.cwd() } = {}) {
   const models = readJSON(join(agentDir, 'models.json'))
   const providers = new Set(models?.providers && typeof models.providers === 'object' && !Array.isArray(models.providers) ? Object.keys(models.providers) : [])
-  const names = (s) => !!(s && typeof s === 'object' && !Array.isArray(s) && (s.defaultProvider || s.defaultModel))
-  const defaultModel = names(readJSON(join(agentDir, 'settings.json'))) || names(readJSON(join(cwd, '.pi', 'settings.json')))
+  const defaultModel = settingsNameDefaultModel(readJSON(join(agentDir, 'settings.json'))) || settingsNameDefaultModel(readJSON(join(cwd, '.pi', 'settings.json')))
   return { providers, defaultModel }
 }
 
@@ -121,16 +141,22 @@ const EFFORTS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max']
  */
 export function registerPersonaProviders(pi, answer, user, log = () => {}) {
   const ids = []
-  for (const p of answer?.providers || []) {
-    if (typeof p?.id !== 'string' || !p.id || !p.api_key || !p.models?.length) continue
+  for (const p of Array.isArray(answer?.providers) ? answer.providers : []) {
+    if (typeof p?.id !== 'string' || !p.id || !p.api_key || !Array.isArray(p.models) || p.models.length === 0) continue
     if (user.providers.has(p.id)) {
       log(`persona providers: ${p.id} is in your models.json; yours is used`)
       continue
     }
-    pi.registerProvider(p.id, providerConfig(p))
-    ids.push(p.id)
+    try {
+      pi.registerProvider(p.id, providerConfig(p))
+      ids.push(p.id)
+    } catch (e) {
+      log(`persona providers: ${p.id} failed to register: ${e?.message || e}`)
+    }
   }
-  for (const s of answer?.skipped || []) log(`persona providers: ${s.launcher} not offered: ${s.error}`)
+  for (const s of Array.isArray(answer?.skipped) ? answer.skipped : []) {
+    if (s && typeof s === 'object') log(`persona providers: ${s.launcher} not offered: ${s.error}`)
+  }
   return ids
 }
 
@@ -143,20 +169,36 @@ function sessionHasHistory(ctx) {
   }
 }
 
+function sessionProjectHasDefault(ctx) {
+  let cwd = ''
+  try { cwd = ctx?.sessionManager?.getCwd?.() || '' } catch {}
+  if (typeof cwd !== 'string' || !cwd.trim()) return false
+  return settingsNameDefaultModel(readJSON(join(cwd, '.pi', 'settings.json')))
+}
+
 /**
  * At a new session's start: Persona's Agents model when the user picked none (settings, command line) and pi has no
  * usable model of the user's own selected. Returns whether it switched.
  */
 export async function applyPersonaDefault(pi, ctx, answer, registered, { user, argv = process.argv } = {}) {
   const def = answer?.default
-  if (!def || !registered.includes(def.provider) || user.defaultModel || argvPicksModel(argv) || sessionHasHistory(ctx)) return false
+  if (!def || !registered.includes(def.provider) || user.defaultModel || sessionProjectHasDefault(ctx) || argvPicksModel(argv) || sessionHasHistory(ctx)) return false
   const current = ctx.model
   if (current && !String(current.provider || '').startsWith('persona-')) {
     let own = false
     try { own = !!ctx.modelRegistry?.hasConfiguredAuth?.(current) } catch {}
     if (own) return false // the user's own provider, signed in: theirs
   }
-  if (current?.provider === def.provider && current?.id === def.model) return false
+  if (current?.provider === def.provider && current?.id === def.model) {
+    const currentEffort = pi.getThinkingLevel?.() ?? ctx.thinkingLevel
+    if (EFFORTS.includes(def.effort) && currentEffort !== def.effort && typeof pi.setThinkingLevel === 'function') {
+      try {
+        pi.setThinkingLevel(def.effort)
+        return true
+      } catch {}
+    }
+    return false
+  }
   const model = ctx.modelRegistry?.find?.(def.provider, def.model)
   if (!model) return false
   const ok = await pi.setModel(model)

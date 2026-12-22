@@ -76,11 +76,12 @@ func (h *joinE2ERecordingHost) KBReadOnly(context.Context) bool                 
 func (h *joinE2ERecordingHost) KBConnected() bool                                  { return true }
 func (h *joinE2ERecordingHost) Setting(context.Context, string, any) (bool, error) { return false, nil }
 func (h *joinE2ERecordingHost) PutSetting(context.Context, string, any) error      { return nil }
-func (h *joinE2ERecordingHost) Notify(context.Context, assistantwire.Notification) error {
-	return nil
+func (h *joinE2ERecordingHost) Notify(context.Context, assistantwire.Notification) (assistantwire.NotifyResult, error) {
+	return assistantwire.NotifyResult{}, nil
 }
-func (h *joinE2ERecordingHost) NoteCard(context.Context, string, assistantwire.Notification) {}
-func (h *joinE2ERecordingHost) ChannelsPushed(string, string, string, string)                {}
+func (h *joinE2ERecordingHost) NoteCard(context.Context, string, assistantwire.Notification, assistantwire.NotifyResult) {
+}
+func (h *joinE2ERecordingHost) ChannelsPushed(string, string, string, string) {}
 func (h *joinE2ERecordingHost) FeishuPushKeyed(context.Context, string, string, string, string, string) error {
 	return nil
 }

@@ -23,7 +23,9 @@ func TestManifestIsValidSkeleton(t *testing.T) {
 			HTTP    bool              `json:"http"`
 			Command map[string]string `json:"command"`
 		} `json:"runtime"`
-		Permissions map[string]any  `json:"permissions"`
+		Permissions struct {
+			Hub []string `json:"hub"`
+		} `json:"permissions"`
 		Contributes json.RawMessage `json:"contributes"`
 	}
 	if err := json.Unmarshal(Manifest, &m); err != nil {
@@ -47,12 +49,15 @@ func TestManifestIsValidSkeleton(t *testing.T) {
 	if len(m.Runtime.Command) == 0 {
 		t.Error("runtime.command must name the packed binaries")
 	}
-	// The hub rejects a manifest with no contribution at all
-	// (internal/extension manifest_validate.go "contributes: nothing"), so the
-	// skeleton declares exactly one contribution. It must reuse an already
-	// frozen point/topic/scope and introduce no new public contract ID: the
-	// "events" point, the "kb.changed" topic and the existing kb.read scope.
+	// The process contributes the recording HTTP API and the existing
+	// "kb.changed" event subscription. No model, agent or MCP point is added.
 	var contributes struct {
+		API []struct {
+			ID     string   `json:"id"`
+			Prefix string   `json:"prefix"`
+			Routes []string `json:"routes"`
+			Events []string `json:"events"`
+		} `json:"api"`
 		Events []struct {
 			ID        string   `json:"id"`
 			Subscribe []string `json:"subscribe"`
@@ -75,15 +80,29 @@ func TestManifestIsValidSkeleton(t *testing.T) {
 	if err := json.Unmarshal(m.Contributes, &rawPoints); err != nil {
 		t.Fatal(err)
 	}
-	if len(rawPoints) != 1 {
-		t.Errorf("contributes must reuse exactly one existing point, got %v", mapsKeys(rawPoints))
+	if len(contributes.API) != 1 {
+		t.Fatalf("contributes.api must have exactly one item, got %d", len(contributes.API))
 	}
-	if _, ok := rawPoints["events"]; !ok {
-		t.Errorf("contributes points = %v, want only [events]", mapsKeys(rawPoints))
+	api := contributes.API[0]
+	if api.ID != extensionID || api.Prefix != "recordings" {
+		t.Errorf("api contribution = %+v, want id recording and prefix recordings", api)
 	}
-	hub, _ := m.Permissions["hub"].([]any)
-	if len(hub) != 1 || hub[0] != "kb.read" {
-		t.Errorf("permissions.hub = %v, want [kb.read] (existing frozen scope)", hub)
+	if len(api.Routes) != 25 {
+		t.Errorf("api routes = %d, want 25", len(api.Routes))
+	}
+	if len(api.Events) != 1 || api.Events[0] != "meeting_live" {
+		t.Errorf("api events = %v, want [meeting_live]", api.Events)
+	}
+	if len(rawPoints) != 2 {
+		t.Errorf("contributes points = %v, want [api events]", mapsKeys(rawPoints))
+	}
+	for _, point := range []string{"api", "events"} {
+		if _, ok := rawPoints[point]; !ok {
+			t.Errorf("contributes points = %v, want %s", mapsKeys(rawPoints), point)
+		}
+	}
+	if len(m.Permissions.Hub) != 1 || m.Permissions.Hub[0] != "kb.read" {
+		t.Errorf("permissions.hub = %v, want [kb.read] (existing frozen scope)", m.Permissions.Hub)
 	}
 }
 
@@ -96,6 +115,7 @@ func mapsKeys[V any](m map[string]V) []string {
 }
 
 func TestProgramIdentityAndConformance(t *testing.T) {
+	setRecordingBridgeEnv(t)
 	p := Program()
 	if p.ID != extensionID {
 		t.Fatalf("program id = %q, want %q", p.ID, extensionID)
@@ -108,7 +128,41 @@ func TestProgramIdentityAndConformance(t *testing.T) {
 	}
 	// The skeleton must still pass the in-process protocol handshake, ping and
 	// unknown-method handling with no namespaces declared.
-	exttest.Check(t, Manifest, exttest.Serve(t, Program()))
+	exttest.Check(t, Manifest, exttest.Serve(t, p))
+}
+
+var recordingHostEnvKeys = []string{
+	"PERSONA_EXTENSION_SOCKET",
+	"PERSONA_SESSION_BRIDGE_SOCKET", "PERSONA_AUDIO_BRIDGE_SOCKET",
+	"PERSONA_TRANSCRIPTION_BRIDGE_SOCKET",
+	"PERSONA_SESSION_BRIDGE_TOKEN", "PERSONA_AUDIO_BRIDGE_TOKEN",
+	"PERSONA_TRANSCRIPTION_BRIDGE_TOKEN", captureTokenEnv,
+}
+
+func setRecordingBridgeEnv(t *testing.T) {
+	t.Helper()
+	dir := t.TempDir()
+	for _, key := range recordingHostEnvKeys[1:4] {
+		t.Setenv(key, filepath.Join(dir, strings.ToLower(key)+".sock"))
+	}
+	for _, key := range recordingHostEnvKeys[4:] {
+		t.Setenv(key, "c5c-test-token")
+	}
+}
+
+func withoutRecordingHostEnv(env []string) []string {
+	removed := make(map[string]struct{}, len(recordingHostEnvKeys))
+	for _, key := range recordingHostEnvKeys {
+		removed[key] = struct{}{}
+	}
+	out := make([]string, 0, len(env))
+	for _, entry := range env {
+		key, _, _ := strings.Cut(entry, "=")
+		if _, drop := removed[key]; !drop {
+			out = append(out, entry)
+		}
+	}
+	return out
 }
 
 // TestNoPrivateServerImports locks the standalone-module boundary: production

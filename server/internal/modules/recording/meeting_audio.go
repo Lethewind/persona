@@ -165,10 +165,17 @@ func (s *Recordings) audioSocket(w http.ResponseWriter, r *http.Request) {
 	pos := int64(math.Round(from * recordingwire.AudioRate))
 	var wrote atomic.Bool
 	stopAcks := make(chan struct{})
-	defer close(stopAcks)
+	ackDone := make(chan struct{})
+	var stopAckOnce sync.Once
+	stopAck := func() {
+		stopAckOnce.Do(func() { close(stopAcks) })
+		<-ackDone
+	}
+	defer stopAck()
 	helpers.Add(1)
 	go func() {
 		defer helpers.Done()
+		defer close(ackDone)
 		t := time.NewTicker(s.tm().audioAckEvery)
 		defer t.Stop()
 		for {
@@ -248,6 +255,7 @@ func (s *Recordings) audioSocket(w http.ResponseWriter, r *http.Request) {
 				at = float64(pos) / recordingwire.AudioRate
 			}
 			ended = true
+			stopAck()
 			s.audioEnd(store.writers, run, p, aw, rid, at)
 			return
 		}

@@ -210,3 +210,39 @@ func TestGuestSafeTextRedactionBypasses(t *testing.T) {
 		})
 	}
 }
+
+func TestGuestSafeTextPathCaseAndDelimiters(t *testing.T) {
+	hosts := []string{"https://hub.example.com:8443/"}
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{
+			name: "lowercase_macos_and_windows_users_paths",
+			in:   `a /users/ada/secret.txt b c:\users\ada\notes.txt c C:/USERS/ada/plan.md`,
+			want: "a [path] b [path] c [path]",
+		},
+		{
+			name: "uppercase_system_and_temp_paths",
+			in:   `a /TMP/persona-out.txt b /PRIVATE/var/folders/ab/cd/T/out c /VOLUMES/Data/plan.md d /HOME/ada/secret.txt e /OPT/persona/hub.json f /ETC/hosts g /ROOT/.ssh/id_rsa`,
+			want: "a [path] b [path] c [path] d [path] e [path] f [path] g [path]",
+		},
+		{
+			name: "inline_code_backticks_and_cjk_punctuation_preserved",
+			in:   "请看 `/Users/ada/secret.txt`，文件（/tmp/out.txt）已保存。",
+			want: "请看 `[path]`，文件（[path]）已保存。",
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := GuestSafeText(c.in, hosts)
+			if got != c.want {
+				t.Errorf("GuestSafeText(%q) = %q, want %q", c.in, got, c.want)
+			}
+			if again := GuestSafeText(got, hosts); again != got {
+				t.Errorf("not idempotent: %q -> %q", got, again)
+			}
+		})
+	}
+}

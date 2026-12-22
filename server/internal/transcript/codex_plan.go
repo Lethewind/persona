@@ -33,6 +33,9 @@ func codexTodos(raw json.RawMessage) json.RawMessage {
 		if strings.TrimSpace(step.Step) == "" {
 			return nil
 		}
+		if step.Status == "inProgress" {
+			step.Status = "in_progress"
+		}
 		switch step.Status {
 		case "pending", "in_progress", "completed":
 		default:
@@ -42,6 +45,24 @@ func codexTodos(raw json.RawMessage) json.RawMessage {
 	}
 	data, _ := json.Marshal(map[string]any{"todos": list})
 	return data
+}
+
+// CodexLivePlan reads turn/plan/updated params. A valid empty checklist returns nil, true.
+func CodexLivePlan(params json.RawMessage, at time.Time) (*proto.PlanInfo, bool) {
+	todos := codexTodos(params)
+	if todos == nil {
+		return nil, false
+	}
+	var meta Meta
+	meta.applyCodexTodos(proto.Item{ToolName: "TodoWrite"}, proto.Item{}, todos)
+	meta.countPlan(at)
+	return meta.Plan, true
+}
+
+func (m *Meta) applyCodexTodos(use, result proto.Item, todos json.RawMessage) {
+	if change, ok := taskSnapshot(use, result, taskObject(todos)); ok {
+		m.applyPlan(change, "")
+	}
 }
 
 func (m *Meta) codexPlanResponse(seq int, l codexLine) []proto.Item {
@@ -126,12 +147,9 @@ func (m *Meta) codexPlanRevision(seq int, at time.Time, id string, todos json.Ra
 	items := codexTool(m, func(part int, id, role, kind string) proto.Item {
 		return proto.Item{ID: fmt.Sprintf("%s#%d", id, part), Seq: seq, TS: at, Role: role, Kind: kind}
 	}, id, "TodoWrite", todos, "Plan updated", false)
-	full := items[0]
-	full.ToolInput = todos
-	for _, change := range foldTaskSnapshots(items, map[string]proto.Item{id: full}) {
-		m.applyPlan(change, "")
-	}
-	m.countPlan(at)
+	m.applyCodexTodos(items[0], items[1], todos)
+	m.CodexPlanAt = at
+	items[1].PlanSnapshot = m.planChanged(at)
 	m.codexWorked(items)
 	return m.codexModel(items)
 }

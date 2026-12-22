@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"maps"
 	"slices"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -22,6 +24,33 @@ func (b *HandledBook) NextEpoch() uint64 {
 	return b.epoch
 }
 
+// ObserveEpoch raises the sequence to include an epoch recovered from another manager or snapshot.
+func (b *HandledBook) ObserveEpoch(epoch uint64) {
+	if epoch > b.epoch {
+		b.epoch = epoch
+	}
+}
+
+// ObserveWakeKey includes every numeric epoch in a wake key, including a narrowed suffix.
+func (b *HandledBook) ObserveWakeKey(key string) {
+	parts := strings.FieldsFunc(key, func(r rune) bool { return r == '@' || r == '~' })
+	if len(parts) < 2 {
+		return
+	}
+	for _, part := range parts[1:] {
+		if epoch, err := strconv.ParseUint(part, 10, 64); err == nil {
+			b.ObserveEpoch(epoch)
+		}
+	}
+}
+
+// ObserveWakeKeys includes every epoch in a restored signal-ID to wake-key map.
+func (b *HandledBook) ObserveWakeKeys(keys map[string]string) {
+	for _, key := range keys {
+		b.ObserveWakeKey(key)
+	}
+}
+
 func (b *HandledBook) MarkRetracted(id, key string, at time.Time) {
 	if key == "" {
 		return
@@ -32,7 +61,10 @@ func (b *HandledBook) MarkRetracted(id, key string, at time.Time) {
 	if at.IsZero() {
 		at = time.Now()
 	}
-	b.retracted[[2]string{id, key}] = at
+	k := [2]string{id, key}
+	if prev, ok := b.retracted[k]; !ok || at.After(prev) {
+		b.retracted[k] = at
+	}
 }
 
 func (b *HandledBook) IsRetracted(id, key string) bool {
@@ -137,9 +169,12 @@ func (b *HandledBook) TakePendingRetractTodos() map[string]time.Time {
 
 func (b *HandledBook) RetargetTodo(oldSup, newSup, todo string) {
 	oldKey, newKey := [2]string{oldSup, todo}, [2]string{newSup, todo}
+	if oldKey == newKey {
+		return
+	}
 	if at, ok := b.todoHandledAt[oldKey]; ok {
 		delete(b.todoHandledAt, oldKey)
-		if at.After(b.todoHandledAt[newKey]) {
+		if prev, exists := b.todoHandledAt[newKey]; !exists || at.After(prev) {
 			if b.todoHandledAt == nil {
 				b.todoHandledAt = map[[2]string]time.Time{}
 			}

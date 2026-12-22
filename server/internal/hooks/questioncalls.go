@@ -112,6 +112,9 @@ func (q *Questions) Before(in hookwire.Input, now time.Time) {
 		}
 	}
 	scope := PermissionScope(in)
+	if _, handedBack := q.handedBackIDs[questionCallID{scope, string(in.ToolUseID)}]; handedBack {
+		return
+	}
 	for attemptKey, id := range q.attempts {
 		if id.id == string(in.ToolUseID) && strings.HasPrefix(attemptKey, scope) {
 			return
@@ -135,7 +138,7 @@ func (q *Questions) handingBackLocked(key string) bool {
 	return false
 }
 
-func (q *Questions) markHandBackLocked(attemptKey string, now time.Time) {
+func (q *Questions) markHandBackLocked(scope, attemptKey string, now time.Time) {
 	if attemptKey == "" {
 		return
 	}
@@ -143,6 +146,12 @@ func (q *Questions) markHandBackLocked(attemptKey string, now time.Time) {
 		q.handedBack = map[string]time.Time{}
 	}
 	q.handedBack[attemptKey] = now
+	for _, w := range q.waiting[scope] {
+		if w.attemptKey == attemptKey && !w.answered {
+			w.answered = true
+			w.cancel()
+		}
+	}
 }
 
 // pair returns this PermissionRequest's id. A resumed attempt reuses its assignment and never consumes the next
@@ -165,7 +174,7 @@ func (q *Questions) Pair(in hookwire.Input, attempt string, resume bool, now tim
 	if q.handingBackLocked(key) {
 		// Every call in an ambiguous generation goes to the terminal. Pairing any of them to a new identical id
 		// would leave its eventual PostToolUse unable to release that waiter.
-		q.markHandBackLocked(attemptKey, now)
+		q.markHandBackLocked(scope, attemptKey, now)
 		return ""
 	}
 	if resume {
@@ -257,15 +266,19 @@ func (q *Questions) HandBack(in hookwire.Input, attempt string, outstanding []st
 	} else {
 		q.pending[key] = kept
 	}
-	q.markHandBackLocked(attemptKey, now)
+	q.markHandBackLocked(scope, attemptKey, now)
 	return true
 }
 
 // restore installs a pairing recovered from the transcript after the Node that saw PreToolUse was replaced.
 func (q *Questions) Restore(in hookwire.Input, attempt, id string, completed bool, now time.Time) {
 	key := PermissionKey(in)
-	call := questionCallID{PermissionScope(in), id}
+	scope := PermissionScope(in)
 	attemptKey := questionAttemptKey(key, attempt)
+	if attemptKey == "" || id == "" {
+		return
+	}
+	call := questionCallID{scope, id}
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	q.forget(now)
@@ -273,7 +286,7 @@ func (q *Questions) Restore(in hookwire.Input, attempt, id string, completed boo
 		return
 	}
 	if q.handingBackLocked(key) {
-		q.markHandBackLocked(attemptKey, now)
+		q.markHandBackLocked(scope, attemptKey, now)
 		return
 	}
 	if assigned, ok := q.attempts[attemptKey]; ok {
@@ -281,6 +294,19 @@ func (q *Questions) Restore(in hookwire.Input, attempt, id string, completed boo
 			q.completeLocked(call, now)
 		}
 		return
+	}
+	if ids := q.pending[key]; len(ids) > 0 {
+		kept := ids[:0]
+		for _, pendingID := range ids {
+			if pendingID.id != id {
+				kept = append(kept, pendingID)
+			}
+		}
+		if len(kept) == 0 {
+			delete(q.pending, key)
+		} else {
+			q.pending[key] = kept
+		}
 	}
 	if completed {
 		q.completeLocked(call, now)
@@ -299,14 +325,17 @@ func (q *Questions) Watch(ctx context.Context, in hookwire.Input, attempt string
 	w := &questionWaiter{id: id, attemptKey: attemptKey, cancel: cancel}
 	q.mu.Lock()
 	q.forget(time.Now())
-	if w.id == "" {
+	if w.id == "" && attemptKey != "" {
 		if assigned, ok := q.attempts[attemptKey]; ok { // pair ran before the first request published its assignment
 			w.id = assigned.id
 		}
 	}
-	if _, ok := q.handedBack[attemptKey]; ok {
-		w.answered = true
-	} else if w.id != "" {
+	if attemptKey != "" {
+		if _, ok := q.handedBack[attemptKey]; ok {
+			w.answered = true
+		}
+	}
+	if !w.answered && w.id != "" {
 		if _, ok := q.completed[questionCallID{scope, w.id}]; ok {
 			w.answered = true
 		}

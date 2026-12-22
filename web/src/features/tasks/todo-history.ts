@@ -1,7 +1,6 @@
-import { api, enc } from "../../lib/api";
-import { currentHeaders } from "../../lib/manager-choice";
+import { enc } from "../../lib/api";
 import { apiTaskTwin, taskOwnerHeaders } from "../../lib/task-twin";
-import type { Todo, TodoCausalTraceResponse, TodoDecision } from "../../lib/todos";
+import type { Todo, TodoDecision } from "../../lib/todos";
 
 /** How a to-do's Decisions list is shown (#6447, docs/assistant/todos.md "Decision records"): the first few, the
  *  default each time a to-do opens; every one; or none, folded under its title. */
@@ -61,20 +60,4 @@ export async function setDecisionSupersedes(todoId: string, id: string, supersed
     json: { supersedes_id: supersedesId },
   });
   return r.decision;
-}
-
-/** Fetch on-demand read-only causal audit trace for a to-do; only call when todos_v2 === true (#16433).
- *  No ungated Core /tasks trace twin exists (the only twin is module-prefix and module-gated), so this stays on /todos. */
-export async function fetchTodoCausalTrace(id: string, signal?: AbortSignal): Promise<TodoCausalTraceResponse> {
-  const res = await api<TodoCausalTraceResponse>(`/todos/${enc(id)}/trace`, {
-    headers: currentHeaders(),
-    signal,
-  });
-  const events = Array.isArray(res?.events) ? res.events : [];
-  return {
-    todo_id: typeof res?.todo_id === "string" ? res.todo_id : id,
-    title: typeof res?.title === "string" ? res.title : "",
-    events,
-    count: typeof res?.count === "number" ? res.count : events.length,
-  };
 }

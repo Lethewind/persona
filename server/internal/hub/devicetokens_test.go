@@ -284,7 +284,7 @@ func TestDeviceTokens(t *testing.T) {
 	if code, _ := call(t, mux, "POST", "/api/v1/interactions/ix_x/resolve", watchTok, `{"allow":true}`); code != http.StatusGone {
 		t.Fatalf("watch answer reaches the handler (410: no such card), got %d", code)
 	}
-	for _, p := range []string{"/api/v1/auth/tokens", "/api/v1/machines/m/reconnect", "/api/v1/sessions"} {
+	for _, p := range []string{"/api/v1/auth/tokens", "/api/v1/machines/m/reconnect", "/api/v1/sessions/m/s/focus", "/api/v1/sessions"} {
 		if code, _ := call(t, mux, "POST", p, watchTok, `{}`); code != http.StatusForbidden {
 			t.Fatalf("watch POST %s: %d", p, code)
 		}
@@ -298,6 +298,11 @@ func TestDeviceTokens(t *testing.T) {
 	// Revoking the phone shuts it out at once; the pairing token and the watch keep working.
 	if code, _ := call(t, mux, "DELETE", "/api/v1/auth/tokens/"+phone["id"].(string), master, ""); code != 200 {
 		t.Fatal(code)
+	}
+	for _, token := range []string{"", phoneTok} {
+		if code, _ := call(t, mux, "POST", "/api/v1/sessions/m/s/focus", token, `{"action":"status"}`); code != http.StatusUnauthorized {
+			t.Fatalf("missing or revoked outbox credential: %d", code)
+		}
 	}
 	if code, _ := call(t, mux, "GET", "/api/v1/interactions", phoneTok, ""); code != http.StatusUnauthorized {
 		t.Fatalf("revoked phone: %d", code)

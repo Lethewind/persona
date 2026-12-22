@@ -498,15 +498,36 @@ async function handleA2aRequest(frame, res, { hubClient, taskStore, sessionConte
       });
       return;
     }
-    task.cancelled = true;
-    if (task.machineId && task.sessionId) {
-      await hubClient.interrupt(task.machineId, task.sessionId);
+    const state = task.status?.state;
+    if (state === 'completed' || state === 'failed' || state === 'rejected') {
+      writeJson(res, 200, {
+        jsonrpc: '2.0',
+        id,
+        error: { code: -32002, message: 'Task is not cancelable' }
+      });
+      return;
     }
+    if (state === 'canceled' || task.cancelled) {
+      writeJson(res, 200, {
+        jsonrpc: '2.0',
+        id,
+        result: {
+          id: task.id,
+          contextId: task.contextId,
+          status: task.status
+        }
+      });
+      return;
+    }
+    task.cancelled = true;
     task.status = {
       state: 'canceled',
       timestamp: new Date().toISOString()
     };
     saveTask(taskStore, task);
+    if (task.machineId && task.sessionId) {
+      await hubClient.interrupt(task.machineId, task.sessionId);
+    }
     writeJson(res, 200, {
       jsonrpc: '2.0',
       id,
@@ -541,6 +562,16 @@ async function handleA2aRequest(frame, res, { hubClient, taskStore, sessionConte
   }
 
   const taskId = String(params.id || params.taskId || params.message?.taskId || randomUUID());
+  pruneTasks(taskStore);
+  const existingTask = taskStore.get(taskId);
+  if (existingTask && existingTask.status?.state === 'working') {
+    writeJson(res, 200, {
+      jsonrpc: '2.0',
+      id,
+      error: { code: -32602, message: 'Task already in progress' }
+    });
+    return;
+  }
   const contextId = String(params.contextId || params.sessionId || params.message?.contextId || randomUUID());
   const nowIso = new Date().toISOString();
 
@@ -669,6 +700,8 @@ async function handleA2aRequest(frame, res, { hubClient, taskStore, sessionConte
     });
 
     if (clientClosed) {
+      task.status = { state: 'canceled', timestamp: new Date().toISOString() };
+      saveTask(taskStore, task);
       res.end();
       return;
     }
@@ -730,6 +763,12 @@ async function handleA2aRequest(frame, res, { hubClient, taskStore, sessionConte
     });
     res.end();
   } catch (err) {
+    if (clientClosed || task.cancelled) {
+      task.status = { state: 'canceled', timestamp: new Date().toISOString() };
+      saveTask(taskStore, task);
+      res.end();
+      return;
+    }
     const msg = err?.message || 'Hub request failed';
     task.status = {
       state: 'failed',

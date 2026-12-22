@@ -127,16 +127,40 @@ func canon(b *bytes.Buffer, v any) error {
 	return nil
 }
 
-// jsString writes s as JSON.stringify does: Go's escaping without the HTML escapes and with U+2028 / U+2029 raw.
+// jsString writes s as JavaScript's JSON.stringify does (ECMA-262 QuoteJSONString):
+// no HTML escapes, U+2028 / U+2029 written verbatim without corrupting literal
+// `\u2028` / `\u2029` text, short escapes for standard controls, and \u00xx for
+// remaining ASCII control characters.
 func jsString(b *bytes.Buffer, s string) {
-	var e bytes.Buffer
-	enc := json.NewEncoder(&e)
-	enc.SetEscapeHTML(false)
-	_ = enc.Encode(s)
-	out := bytes.TrimSuffix(e.Bytes(), []byte("\n"))
-	out = bytes.ReplaceAll(out, []byte(`\u2028`), []byte("\u2028"))
-	out = bytes.ReplaceAll(out, []byte(`\u2029`), []byte("\u2029"))
-	b.Write(out)
+	const hexDigits = "0123456789abcdef"
+	b.WriteByte('"')
+	for _, r := range s {
+		switch r {
+		case '"':
+			b.WriteString(`\"`)
+		case '\\':
+			b.WriteString(`\\`)
+		case '\b':
+			b.WriteString(`\b`)
+		case '\f':
+			b.WriteString(`\f`)
+		case '\n':
+			b.WriteString(`\n`)
+		case '\r':
+			b.WriteString(`\r`)
+		case '\t':
+			b.WriteString(`\t`)
+		default:
+			if r >= 0 && r < 0x20 {
+				b.WriteString(`\u00`)
+				b.WriteByte(hexDigits[r>>4])
+				b.WriteByte(hexDigits[r&0x0f])
+			} else {
+				b.WriteRune(r)
+			}
+		}
+	}
+	b.WriteByte('"')
 }
 
 // Write is one agentSession write: the session, its runtime fence (agentSession.history's page.fence) and the

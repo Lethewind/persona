@@ -1,0 +1,66 @@
+{
+  "manifest_version": 1,
+  "id": "imessage",
+  "name": "信息（iMessage）",
+  "version": "1.0.0",
+  "publisher": "nwverse",
+  "homepage": "https://github.com/nwverse/persona-extensions/blob/main/extensions/imessage/README.md",
+  "icon": "assets/icon.png",
+  "description": "读你一台 Mac 上「信息」App 的短信和 iMessage（只读，不发送），交给收件箱、知识库和助手。读哪台 Mac 在这里选；「交给 Persona」和删除已存的数据可在本页的收件箱与连接器设置中管理。",
+  "tags": ["信息", "iMessage", "短信", "Mac"],
+  "engines": {
+    "extension_protocol": 1,
+    "persona": ">=202612060546"
+  },
+  "runtime": {
+    "command": {
+      "linux-amd64": "bin/imessage-linux-amd64",
+      "linux-arm64": "bin/imessage-linux-arm64",
+      "darwin-amd64": "bin/imessage-darwin-amd64",
+      "darwin-arm64": "bin/imessage-darwin-arm64"
+    }
+  },
+  "permissions": {
+    "hub": ["machines.read"]
+  },
+  "contributes": {
+    "connectors": [
+      {
+        "id": "imessage",
+        "name": "信息",
+        "capabilities": ["status", "tools", "events", "inbox", "archive", "machines", "catalog"],
+        "kinds": ["dm", "group"]
+      }
+    ]
+  },
+  "node": {
+    "command": {
+      "darwin-amd64": "bin/imessage-darwin-amd64",
+      "darwin-arm64": "bin/imessage-darwin-arm64"
+    },
+    "args": ["node"],
+    "machines": "machines",
+    "permissions": {
+      "files": true,
+      "macos_privacy": true
+    }
+  },
+  "configuration": {
+    "type": "object",
+    "properties": {
+      "machines": {
+        "type": "array",
+        "title": "读哪台 Mac",
+        "description": "打开的那台 Mac 上的「信息」由 hub 只读读取（只能开一台：同一个 Apple ID 的 Mac 里是同一份）。开关即时生效。请先在该 Mac 上为 personad 开启「完全磁盘访问权限」，详细步骤见本页或对应连接器的状态说明。",
+        "x-confirm": "Persona 会在这台 Mac 上运行「信息」扩展的读取程序：用这台 Mac 已给 Persona 的「完全磁盘访问权限」只读「信息」和通讯录，不发送消息、不标记已读。",
+        "items": {
+          "type": "string",
+          "format": "machine",
+          "x-os": ["darwin"]
+        },
+        "uniqueItems": true,
+        "maxItems": 1
+      }
+    }
+  }
+}

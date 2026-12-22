@@ -44,7 +44,7 @@ type TodoPushBook struct {
 	mu    sync.Mutex
 	next  uint64
 	at    map[string]todoPushEntry
-	cards map[string]todoPushCardEntry
+	cards map[string][]todoPushCardEntry
 }
 
 // StructuredPushKeyParts splits a structured todo/concern key into its kind, id and reason/state.
@@ -91,10 +91,39 @@ func deletePrefixedLocked(b *TodoPushBook, skip string, prefixes ...string) {
 			delete(b.at, k)
 		}
 	}
-	for cid, mapped := range b.cards {
-		if mapped.key != skip && has(mapped.key) {
-			delete(b.cards, cid)
+	for cid, entries := range b.cards {
+		kept := entries[:0]
+		for _, mapped := range entries {
+			if mapped.key == skip || !has(mapped.key) {
+				kept = append(kept, mapped)
+			}
 		}
+		if len(kept) == 0 {
+			delete(b.cards, cid)
+		} else {
+			b.cards[cid] = kept
+		}
+	}
+}
+
+func removeCardTokenLocked(b *TodoPushBook, cardID string, token uint64) {
+	if cardID == "" {
+		return
+	}
+	entries := b.cards[cardID]
+	if len(entries) == 0 {
+		return
+	}
+	kept := entries[:0]
+	for _, mapped := range entries {
+		if mapped.token != token {
+			kept = append(kept, mapped)
+		}
+	}
+	if len(kept) == 0 {
+		delete(b.cards, cardID)
+	} else {
+		b.cards[cardID] = kept
 	}
 }
 
@@ -123,9 +152,17 @@ func (b *TodoPushBook) ReserveCard(now time.Time, key, cardID string) (TodoPushR
 			delete(b.at, k)
 		}
 	}
-	for cid, mapped := range b.cards {
-		if entry, alive := b.at[mapped.key]; !alive || entry.token != mapped.token {
+	for cid, entries := range b.cards {
+		kept := entries[:0]
+		for _, mapped := range entries {
+			if entry, alive := b.at[mapped.key]; alive && entry.token == mapped.token {
+				kept = append(kept, mapped)
+			}
+		}
+		if len(kept) == 0 {
 			delete(b.cards, cid)
+		} else {
+			b.cards[cid] = kept
 		}
 	}
 	if entry, seen := b.at[canonical]; seen && now.Sub(entry.at) < DefaultTodoPushWindow {
@@ -146,9 +183,9 @@ func (b *TodoPushBook) ReserveCard(now time.Time, key, cardID string) (TodoPushR
 	b.at[canonical] = todoPushEntry{at: now, token: res.token}
 	if cid != "" {
 		if b.cards == nil {
-			b.cards = map[string]todoPushCardEntry{}
+			b.cards = map[string][]todoPushCardEntry{}
 		}
-		b.cards[cid] = todoPushCardEntry{key: canonical, token: res.token}
+		b.cards[cid] = append(b.cards[cid], todoPushCardEntry{key: canonical, token: res.token})
 	}
 	return res, true
 }
@@ -163,11 +200,7 @@ func (b *TodoPushBook) Settle(res TodoPushReservation, allowed bool) {
 	defer b.mu.Unlock()
 	cur, ok := b.at[res.canonical]
 	if !ok || cur.token != res.token {
-		if res.cardID != "" {
-			if c, has := b.cards[res.cardID]; has && c.token == res.token {
-				delete(b.cards, res.cardID)
-			}
-		}
+		removeCardTokenLocked(b, res.cardID, res.token)
 		return
 	}
 	if allowed {
@@ -177,11 +210,7 @@ func (b *TodoPushBook) Settle(res TodoPushReservation, allowed bool) {
 		return
 	}
 	delete(b.at, res.canonical)
-	if res.cardID != "" {
-		if c, has := b.cards[res.cardID]; has && c.token == res.token {
-			delete(b.cards, res.cardID)
-		}
-	}
+	removeCardTokenLocked(b, res.cardID, res.token)
 }
 
 // ResolveTodo releases every structured key for one to-do or concern id.
@@ -207,14 +236,16 @@ func (b *TodoPushBook) ResolveCard(cardID string) {
 	if cid == "" {
 		return
 	}
-	mapped, ok := b.cards[cid]
+	entries, ok := b.cards[cid]
 	if !ok {
 		return
 	}
 	delete(b.cards, cid)
-	if kind, id, _, valid := StructuredPushKeyParts(mapped.key); valid {
-		deletePrefixedLocked(b, "", kind+":"+id+":")
-		return
+	for _, mapped := range entries {
+		if kind, id, _, valid := StructuredPushKeyParts(mapped.key); valid {
+			deletePrefixedLocked(b, "", kind+":"+id+":")
+			continue
+		}
+		delete(b.at, mapped.key)
 	}
-	delete(b.at, mapped.key)
 }

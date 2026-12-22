@@ -66,24 +66,21 @@ final class InboxSourceCollapsedTests: XCTestCase {
         try resetMailFixture()
         let baseline = try mailSeenReports().count
         openDetail(Self.mailItem)
-        let toggle = sourceToggle()
-        requireHittable(toggle, "View original on the collapsed mail detail")
-        assertLabel("原文", on: toggle, "the collapsed mail source toggle")
-        assertValue("已折叠", on: toggle, "the collapsed mail source toggle")
+        // Non-event mail opens its read-only body directly (no collapsed disclosure) without silently marking seen.
+        XCTAssertFalse(sourceToggle().exists, "mail detail should render inline without inbox.detail.source disclosure")
         let body = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "议程见附件，有问题随时说")).firstMatch
-        XCTAssertFalse(body.exists, "the mail reader was built before View original")
+        XCTAssertTrue(body.waitForExistence(timeout: 15), "inline mail detail did not load the mail body:\n\(app.debugDescription)")
 
         sleep(2)
         XCTAssertEqual(try mailSeenReports().count, baseline,
-                       "opening the mail detail reported seen before View original")
+                       "opening the inline mail detail silently reported seen before Mark as Read")
 
-        toggle.tap()
-        XCTAssertTrue(body.waitForExistence(timeout: 10), "View original did not load the mail body:\n\(app.debugDescription)")
+        let markRead = element("mail.markRead")
+        requireHittable(markRead, "explicit Mark as Read control on unread inline mail")
+        markRead.tap()
         let reports = try waitForReports(after: baseline, fetch: mailSeenReports)
         XCTAssertGreaterThan(reports.count, baseline,
-                             "View original did not report mail UID \(Self.mailUID) as seen")
-        assertLabel("原文", on: toggle, "the expanded mail source toggle")
-        assertValue("已展开", on: toggle, "the expanded mail source toggle")
+                             "explicit Mark as Read did not report mail UID \(Self.mailUID) as seen")
     }
 
     @MainActor private func openDetail(_ item: String) {

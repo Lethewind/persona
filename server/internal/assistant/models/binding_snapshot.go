@@ -26,9 +26,12 @@ func (b BindingSnapshot) Revisions() map[string]int64           { return maps.Cl
 
 // Each validation gets its own memo. An earlier preview may have populated the caller's memo
 // or installed a prospective launcher list.
+type freshManagedReadKey struct{}
+
 func (c *Component) freshModelRead(ctx context.Context) context.Context {
 	ctx = c.host.WithoutRequestDeviceMemo(ctx)
 	ctx = context.WithValue(ctx, ManagedSnapshotKey{}, nil)
+	ctx = context.WithValue(ctx, freshManagedReadKey{}, true)
 	return WithSettingsMemo(context.WithValue(ctx, SettingsMemoKey{}, nil))
 }
 

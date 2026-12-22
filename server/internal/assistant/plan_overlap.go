@@ -37,6 +37,7 @@ type planOverlapCache struct {
 }
 
 type planStartOptions struct {
+	support             bool // reviewPlanPermissions: only whether each task starts, preparing and reserving nothing (refuseUnstartableCard)
 	skipIndices         []int
 	allowOverlapIndices []int
 	shareDelegation     *devicewire.ShareDelegationRequest
@@ -373,7 +374,9 @@ func (s *Service) deterministicTaskOverlap(ctx context.Context, self, excludePla
 			continue
 		}
 
-		// 4. Same originating user message (conversation, message_id).
+		// 4. Same originating user message (conversation, message_id): only exact title matches
+		// overlap deterministically so splitting one user request into distinct subtasks does not
+		// trigger suspected overlap or require distinct_from declarations.
 		sameReq := false
 		if req != nil && req.Conversation != "" && req.MessageID != "" && todo.DoneAt == nil {
 			if brief, ok := s.briefOfTodo(todo.ID); ok && brief.Request != nil {
@@ -381,14 +384,12 @@ func (s *Service) deterministicTaskOverlap(ctx context.Context, self, excludePla
 			}
 		}
 		sameTitle := dispatchmatch.SameTitle(task.Title, todo.Title)
-		if sameReq && sameTitle && (task.Readonly || !s.todoStages(ctx)[todo.ID].Readonly) {
-			return s.makeOverlapMatch(ctx, taskIndex, assistantwire.PlanOverlapCertaintyConfirmed, false, todo)
-		}
-		if sameReq && dispatchmatch.SameOriginOrDirection(self, task.DirectionID, todo.Origin, todo.DirectionID) {
+		if sameReq && sameTitle {
+			if task.Readonly || !s.todoStages(ctx)[todo.ID].Readonly {
+				return s.makeOverlapMatch(ctx, taskIndex, assistantwire.PlanOverlapCertaintyConfirmed, false, todo)
+			}
 			if suspected == nil {
 				suspected = s.makeOverlapMatch(ctx, taskIndex, assistantwire.PlanOverlapCertaintySuspected, false, todo)
-			} else {
-				suspected.extraTodos = append(suspected.extraTodos, wireids.TodoID(todo.ID))
 			}
 			continue
 		}

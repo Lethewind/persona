@@ -98,17 +98,15 @@ func (s *Service) followStagePRs(ctx context.Context, id string, urls []string) 
 		return
 	}
 	cur.PRs = prs
-	if st := s.store(); st != nil {
-		stages := make(map[string]todoStage, len(b.stages))
-		for k, v := range b.stages {
-			stages[k] = v
-		}
-		stages[id] = cur
-		if err := st.PutSetting(ctx, reportStagesKey, stages); err != nil {
-			b.mu.Unlock()
-			s.logf("task %s: follow linked delivery PRs: %v", id, err)
-			return
-		}
+	stages := make(map[string]todoStage, len(b.stages))
+	for k, v := range b.stages {
+		stages[k] = v
+	}
+	stages[id] = cur
+	if err := s.putStages(ctx, stages); err != nil {
+		b.mu.Unlock()
+		s.logf("task %s: follow linked delivery PRs: %v", id, err)
+		return
 	}
 	b.stages[id] = cur
 	b.mu.Unlock()

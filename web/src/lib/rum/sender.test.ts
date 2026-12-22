@@ -33,6 +33,28 @@ describe("sending spans", () => {
     expect(h.replies).toEqual([{ enabled: true, trace_ratio: 1 }]);
   });
 
+  it("sends what is queued with keepalive while a post is under way, as the page goes", async () => {
+    const sent: { spans: WebSpan[]; keepalive: boolean }[] = [];
+    const sender = new SpanSender({
+      send: (spans, keepalive) => {
+        sent.push({ spans, keepalive });
+        return new Promise<SendReply>(() => {}); // the page is going: no answer comes back
+      },
+      now: () => Date.now(),
+      setTimer: (fn, ms) => setTimeout(fn, ms),
+      clearTimer: (t) => clearTimeout(t as ReturnType<typeof setTimeout>),
+      onReply: () => {},
+    });
+    sender.push(span(1));
+    void sender.flush(true); // pagehide: its post is under way
+    sender.push(span(2));
+    sender.push(span(3));
+    void sender.flush(true); // visibilitychange: the ops ended hidden go too
+    void sender.flush(false); // an ordinary flush still waits for the post under way
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sent.map((s) => [s.spans.map((x) => x.span_id.slice(-1)), s.keepalive])).toEqual([[["1"], true], [["2", "3"], true]]);
+  });
+
   it("sends after FLUSH_MS, at most BATCH a request", async () => {
     const h = harness();
     for (let i = 0; i < BATCH + 5; i++) h.sender.push(span(i));

@@ -11,6 +11,7 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/timelinewire"
 )
 
 // The record of permission mode changes (#10297, docs/protocol/protocol.md「Session mode changes」). A mode picked
@@ -184,7 +185,16 @@ func (d *Devices) getModeChanges(w http.ResponseWriter, r *http.Request, m *Mach
 		}
 		changes = append(changes, list...)
 	}
-	writeJSON(w, map[string]any{"changes": changes})
+	var timelineEntries *[]timelinewire.TimelineEntryMeta
+	if r.URL.Query().Get(timelinewire.MetaQuery) == "1" {
+		entries := timelineModeChanges(changes)
+		timelineEntries = &entries
+	}
+	response := struct {
+		Changes         []db.SessionModeChange            `json:"changes"`
+		TimelineEntries *[]timelinewire.TimelineEntryMeta `json:"timeline_entries,omitempty"`
+	}{Changes: changes, TimelineEntries: timelineEntries}
+	writeJSON(w, response)
 }
 
 // onModeSet keeps a plan hook's returned setMode, using the node's actual plan-then choice.

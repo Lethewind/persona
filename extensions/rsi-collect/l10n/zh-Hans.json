@@ -1,0 +1,40 @@
+{
+  "configuration": {
+    "domain": {
+      "title": "归档域",
+      "description": "写入每个归档的标签。"
+    },
+    "target": {
+      "title": "归档目标",
+      "description": "设置本地目录或可信的上传命令。"
+    },
+    "chat_ids": {
+      "title": "允许归档的群聊",
+      "description": "填写需要归档的群聊 ID。"
+    },
+    "schedule": {
+      "title": "归档频率",
+      "description": "选择每小时、每天、每周或手动归档。定时任务使用 UTC。"
+    },
+    "lookback_days": {
+      "title": "回看天数",
+      "description": "采集最近这些天内更新的记录。"
+    },
+    "case_store_dir": {
+      "title": "案例目录",
+      "description": "存放案例日志的可选本地目录。"
+    },
+    "botmux_trace_root": {
+      "title": "BotMux 追踪目录",
+      "description": "存放本地 BotMux 追踪的可选根目录。"
+    },
+    "enable_larkx": {
+      "title": "包含 larkx 聊天记录",
+      "description": "从本地 larkx 缓存读取最近的群消息。"
+    },
+    "larkx_db_path": {
+      "title": "larkx 缓存路径",
+      "description": "本地 larkx 缓存数据库的路径。"
+    }
+  }
+}

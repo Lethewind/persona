@@ -67,7 +67,6 @@ func TestWave10DualPathExecutionRecognition(t *testing.T) {
 		"internal/node/hooks/hookreceipt",
 		"internal/node/execpolicy",
 		"internal/node/machineops",
-		"internal/node/larkgate",
 	} {
 		if !executionDomain(pkg) {
 			t.Errorf("executionDomain(%q) = false, want true for the Wave 10 node home", pkg)
@@ -84,6 +83,9 @@ func TestWave10DualPathExecutionRecognition(t *testing.T) {
 		}
 	}
 	for _, pkg := range []string{
+		// larkgate is an ordinary node policy domain: nodePart still enforces the four-plane boundary, but it is
+		// not one of the strict execution domains.
+		"internal/node/larkgate",
 		"internal/node/secgate", // ordinary node domain, not an executionDomain root
 		"internal/taskworkspace",
 		"internal/preview",
@@ -92,7 +94,7 @@ func TestWave10DualPathExecutionRecognition(t *testing.T) {
 		"internal/node/agentexecutive", // segment look-alike
 	} {
 		if executionDomain(pkg) {
-			t.Errorf("executionDomain(%q) = true, want false (contract/dual-host/look-alike)", pkg)
+			t.Errorf("executionDomain(%q) = true, want false (ordinary node/contract/dual-host/look-alike)", pkg)
 		}
 	}
 

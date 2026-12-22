@@ -90,7 +90,7 @@ describe("manual mark as read off (the default)", () => {
     viewSession("mac", "s1");
     expect(shown()).toBe("idle");
     expect(unreadCount()).toBe(1);
-    expect(s.seen()).toEqual([{ type: "seen", machine_id: "mac", session_id: "s1" }]);
+    expect(s.seen()).toEqual([{ type: "seen", machine_id: "mac", session_id: "s1", observed_at: "2025-12-31T23:59:00Z" }]);
   });
 });
 
@@ -122,7 +122,7 @@ describe("manual mark as read on", () => {
     markRead("mac", "s1");
     expect(shown()).toBe("idle");
     expect(unreadCount()).toBe(1);
-    expect(s.seen()).toEqual([{ type: "seen", machine_id: "mac", session_id: "s1", manual: true }]);
+    expect(s.seen()).toEqual([{ type: "seen", machine_id: "mac", session_id: "s1", manual: true, observed_at: "2025-12-31T23:59:00Z" }]);
     // a list the hub made before it took the mark: still shown read
     s.push({ type: "sessions", machine_id: "mac", sessions: [unread(), unread({ session_id: "s2" })] });
     expect(shown()).toBe("idle");
@@ -135,7 +135,7 @@ describe("manual mark as read on", () => {
     online();
     markRead("mac", "s1");
     vi.advanceTimersByTime(SEEN_CONFIRM_MS + 10);
-    expect(seenPosts()).toEqual([["/sessions/mac/s1/seen", expect.objectContaining({ method: "POST", json: { manual: true } })]]);
+    expect(seenPosts()).toEqual([["/sessions/mac/s1/seen", expect.objectContaining({ method: "POST", json: { manual: true, observed_at: "2025-12-31T23:59:00Z" } })]]);
   });
 
   it("is Unread again after a new turn, and viewing it still does not clear it", () => {
@@ -185,7 +185,7 @@ describe("turning the switch", () => {
     expect(shown()).toBe("unread");
     setManualReadLocal(false);
     expect(shown()).toBe("idle");
-    expect(s.seen()).toEqual([{ type: "seen", machine_id: "mac", session_id: "s1" }]);
+    expect(s.seen()).toEqual([{ type: "seen", machine_id: "mac", session_id: "s1", observed_at: "2025-12-31T23:59:00Z" }]);
   });
 });
 

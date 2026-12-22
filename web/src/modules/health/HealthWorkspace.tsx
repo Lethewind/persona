@@ -4,15 +4,19 @@ import { api, errorText } from "../../lib/api";
 import { dropPick, NEW_CONVERSATION, pickedEffort, pickedExecutionRoute, pickedLauncher, pickedModel, pickedServiceTier } from "../../lib/assistant-chat";
 import { ASSISTANT_START_SERVICE_TIER_FEATURE } from "../../lib/assistant-models";
 import { COMPOSER_INPUT } from "../../lib/dock-focus";
+import { sendDraft } from "../../lib/drafts";
 import { ago } from "../../lib/format";
 import { chosenManager, defaultManager, noteConversation, onDefaultManager } from "../../lib/manager-choice";
 import { noteSent } from "../../lib/outbox";
 import { navigate } from "../../lib/router";
 import { hubHas, onHubEvent, useStore } from "../../lib/store";
+import { usePublicUIPlacements } from "../../lib/ui-placements-client";
 import { HEALTH_TRACK, listTracks, loadTracks, useTrack, type Track } from "../../lib/tracks";
 import type { AssistantInfo, Session } from "../../lib/types";
 import { Button, Dialog, IconButton, Loading, Menu, toast, useMenu } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
+import { ChatEmptyHead, ChatEmptyNote, STARTER_CHIPS } from "../../views/chat/ChatEmptyState";
+import { HEALTH_STARTER_PROMPTS, HEALTH_STARTER_RETRY, projectHealthStarter } from "../../views/health-starter-placements";
 import { useEscapeClose, useModalFocus } from "../../ui/overlay";
 import { conversationTitle, newestFirst } from "../../views/assistant/conversations";
 import { useChatSurface } from "../../views/chat/chat-surface";
@@ -22,6 +26,7 @@ import { AssistantModelPill } from "../../views/chat/ModelPill";
 import { useHealthDashboardLab } from "../../lib/labs-health-dashboard";
 import { healthRoute } from "./health-route";
 import { HealthDashboard } from "./HealthDashboard";
+import { HEALTH_CHIP, HEALTH_PINK, healthPrompts } from "./health-starter";
 import { HealthSummary } from "./HealthToday";
 import { REPORT_FILES, startHealthConversation, uploadReports } from "./reports";
 import { useHealthIntake } from "./useHealthIntake";
@@ -177,6 +182,9 @@ export function HealthWorkspace({ sid, fresh, at, onToggleSidebar, starterDraftK
     return () => observer.disconnect();
   }, []);
   const phone = width < 768;
+  // the starter's prompts, upload and Retry are placements (#36574): shown by default while this trial is on
+  const placements = usePublicUIPlacements();
+  const placed = useMemo(() => projectHealthStarter(placements, phone ? "compact" : "regular"), [placements, phone]);
   const trial = useHealthDashboardLab();
   const [strengthSummary, setStrengthSummary] = useState<string | null>(null);
   const showTrial = trial && intake.enabled && items.shown?.includes("strength") === true;
@@ -303,6 +311,12 @@ export function HealthWorkspace({ sid, fresh, at, onToggleSidebar, starterDraftK
   );
   const actions = <HealthChatActions key={scope} sid={sid} list={valid ?? []} phone={phone} open={dashboardOpen} toggle={() => setDashboardOpen(!dashboardOpen)} />;
   const ready = fresh || autoReady;
+  const draftKey = starterDraftKey ?? (scope ? `health-new:${defaultManager()}` : "health-new");
+  // a prompt fills the box, as the main chat's do, and is not sent: its example (a weight) is the user's to change
+  const pick = (prompt: string) => {
+    sendDraft(draftKey, { type: "replace", text: prompt });
+    focusComposer();
+  };
   const unavailable = Boolean(sid && list && !valid?.some((s) => s.session_id === sid));
   const chatMid = valid?.find((row) => row.session_id === sid)?.machine_id || mid;
   const showChat = sid && chatMid && !unavailable;
@@ -329,15 +343,40 @@ export function HealthWorkspace({ sid, fresh, at, onToggleSidebar, starterDraftK
                 </header>
                 {ready ? (
                   <div className="health-starter">
-                    {!fresh && valid?.length === 0 && (
-                      <div className="health-empty">
-                        <h2>{t("health.workspace_empty_title")}</h2>
-                        <p>{t("health.workspace_empty_body")}</p>
-                        {uploadButton}
+                    {/* the starter (health-starter.ts), where the main chat's new-conversation screen is (#36574) */}
+                    <div className="min-h-0 shrink overflow-y-auto pt-7">
+                      <div className="flex flex-col items-center py-14 text-center" data-testid="health-starter">
+                        <ChatEmptyHead icon="heart" iconColor={HEALTH_PINK} title={t("health.starter_title")} subtitle={t("health.starter_body")} />
+                        {placed.prompts && (
+                          <div className={STARTER_CHIPS}>
+                            {healthPrompts().map((prompt) => placed.prompts && (
+                              <button key={prompt} type="button" data-ui-placement={HEALTH_STARTER_PROMPTS} onClick={() => pick(prompt)} className={HEALTH_CHIP}>
+                                {prompt}
+                              </button>
+                            ))}
+                            {placed.prompts && (
+                              <button type="button" data-ui-placement={HEALTH_STARTER_PROMPTS} data-testid="health-starter-upload" disabled={!mid || starting}
+                                onClick={() => picker.current?.click()} className={`${HEALTH_CHIP} inline-flex items-center gap-1.5`}>
+                                <Icon name="upload" size={13} className="shrink-0" style={{ color: HEALTH_PINK }} />
+                                {t(uploading ? "health.report_uploading" : "health.report_upload")}
+                              </button>
+                            )}
+                          </div>
+                        )}
+                        <ChatEmptyNote icon="smartphone">{t("health.starter_phone")}</ChatEmptyNote>
+                        {error && !valid && (
+                          <div role="alert" className="mt-3 flex items-center justify-center gap-2 text-xs text-ink-2">
+                            <Icon name="info" size={13} className="shrink-0 text-red" />
+                            {t("health.history_load_failed")}
+                            {placed.retry && (
+                              <Button size="sm" tone="quiet" icon="retry" data-ui-placement={HEALTH_STARTER_RETRY} busy={retrying} onClick={retry}>{t("health.retry")}</Button>
+                            )}
+                          </div>
+                        )}
                       </div>
-                    )}
+                    </div>
                     <Composer
-                      draftKey={starterDraftKey ?? (scope ? `health-new:${defaultManager()}` : "health-new")}
+                      draftKey={draftKey}
                       placeholder={t("health.ask_placeholder")}
                       machineId={mid}
                       uploadDest={HEALTH_SPACE}
@@ -350,20 +389,25 @@ export function HealthWorkspace({ sid, fresh, at, onToggleSidebar, starterDraftK
                     />
                   </div>
                 ) : (
-                  <div className="health-empty" role={error || unavailable ? "alert" : "status"}>
-                    {unavailable ? (
-                      <>
-                        <p>{t("health.conversation_unavailable")}</p>
-                        <Button onClick={() => navigate(healthRoute())}>{t("health.recent")}</Button>
-                      </>
-                    ) : error ? (
-                      <>
-                        <p>{t("health.conversation_load_failed", { error })}</p>
-                        <Button onClick={retry} busy={retrying} icon="retry">{t("health.retry")}</Button>
-                      </>
-                    ) : (
-                      <><Loading /><p>{t("health.restoring_chat")}</p></>
-                    )}
+                  <div className="min-h-0 flex-1 overflow-y-auto pt-7" role={error || unavailable ? "alert" : "status"}>
+                    <div className="flex flex-col items-center py-14 text-center">
+                      {unavailable ? (
+                        <>
+                          <ChatEmptyHead icon="info" title={t("health.conversation_unavailable")} subtitle={t("health.unavailable_body")} />
+                          <Button className="mt-4" onClick={() => navigate(healthRoute())}>{t("health.back_to_health")}</Button>
+                        </>
+                      ) : error ? (
+                        <>
+                          <ChatEmptyHead icon="info" iconColor="var(--red)" title={t("health.list_load_failed")} subtitle={error} />
+                          <Button className="mt-4" onClick={retry} busy={retrying} icon="retry">{t("health.retry")}</Button>
+                        </>
+                      ) : (
+                        <>
+                          <Loading />
+                          <p className="mt-2.5 text-xs text-ink-3">{t("health.restoring_chat")}</p>
+                        </>
+                      )}
+                    </div>
                   </div>
                 )}
               </div>

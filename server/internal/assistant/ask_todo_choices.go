@@ -276,7 +276,7 @@ func (s *Service) commitExpiredQuestionAnswer(ctx context.Context, st todoStore,
 			s.relays.loaded = false
 			s.todos.mu.Lock()
 			s.todos.loaded = false
-			s.todos.mu.Unlock()
+			s.todos.unlockMutated()
 			return errors.Join(errAcceptStore, err)
 		}
 		s.askTodos.SetList(records)

@@ -266,6 +266,38 @@ func TestCandidateGuardAllowsGroundedURL(t *testing.T) {
 	}
 }
 
+func TestCandidateGuardRejectsTruncatedURLPrefixAndAllowsTrailingSlash(t *testing.T) {
+	body := "Proposal with reference https://docs.example.org/proposal-123 in the body."
+	makeBrief := func(url string) string {
+		return strings.Replace(validTestBrief(),
+			"The appendix holds normalization tables and ledger notes; the test rule trace is detail.",
+			"Reference "+url+" is cited from the source.", 1)
+	}
+
+	for _, tc := range []struct {
+		name string
+		url  string
+	}{
+		{"truncated host prefix", "https://docs.example.or"},
+		{"truncated path prefix", "https://docs.example.org/proposal-1"},
+		{"bare origin prefix", "https://docs.example.org"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			codes := validateBriefCandidate(body, "", "", makeBrief(tc.url), DocPrecheckReport{})
+			if !containsCode(codes, "invented_url") {
+				t.Fatalf("truncated URL %q must trigger invented_url, got %v", tc.url, codes)
+			}
+		})
+	}
+
+	t.Run("trailing slash on grounded URL is accepted", func(t *testing.T) {
+		codes := validateBriefCandidate(body, "", "", makeBrief("https://docs.example.org/proposal-123/"), DocPrecheckReport{})
+		if len(codes) != 0 {
+			t.Fatalf("grounded URL with trailing slash should pass, got %v", codes)
+		}
+	})
+}
+
 func containsCode(codes []string, want string) bool {
 	for _, c := range codes {
 		if c == want {

@@ -33,17 +33,7 @@ const (
 )
 
 func machineFallbacksOf(v Settings) []string {
-	return cleanMachineFallbacks(v.MachineFallbacks)
-}
-
-func cleanMachineFallbacks(names []string) []string {
-	var out []string
-	for _, name := range names {
-		if name = strings.TrimSpace(name); name != "" && !slices.Contains(out, name) {
-			out = append(out, name)
-		}
-	}
-	return out
+	return models.CleanLimitFallbacks(v.MachineFallbacks)
 }
 
 func machineFallbackMinutesOf(v Settings) int {
@@ -418,7 +408,7 @@ func (s *Service) setMachineFallbacks(ctx context.Context, raw json.RawMessage) 
 	if err := json.Unmarshal(raw, &names); err != nil {
 		return nil, i18n.Err("assistant-settings_tool.bad_machine_fallbacks")
 	}
-	value := cleanMachineFallbacks(names)
+	value := models.CleanLimitFallbacks(names)
 	if len(value) > maxMachineFallbacks {
 		return nil, i18n.Err("assistant-settings_tool.bad_machine_fallbacks")
 	}

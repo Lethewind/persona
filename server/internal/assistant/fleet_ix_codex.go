@@ -93,7 +93,7 @@ func (s *Service) syncCodexInteractions(machine string, params json.RawMessage) 
 		}
 		pd := s.newCodexPending(machine, ix, intent)
 		for id, old := range m {
-			if coversScreen(pd) && old.ix.Kind == proto.IxScreen && old.ix.MachineID == ix.MachineID && old.ix.SessionID == ix.SessionID {
+			if screencard.CoversScreen(pd.ix, pd.codex) && old.ix.Kind == proto.IxScreen && old.ix.MachineID == ix.MachineID && old.ix.SessionID == ix.SessionID {
 				delete(m, id)
 				screens = append(screens, old)
 			}

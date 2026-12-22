@@ -1,0 +1,58 @@
+{
+  "manifest_version": 1,
+  "id": "bookshelf",
+  "name": "书架",
+  "version": "0.4.0",
+  "icon": "assets/icon.png",
+  "description": "在 Persona App 里读 hub 所在机器上的本地电子书（epub、txt）：主导航「书架」页列书、按章节看目录、分页阅读，自动记住读到哪；网页版可以把正在读的书开在右侧栏，边干活边看；书架页和右侧栏都能从电脑导入 epub、txt 到书的文件夹；总览卡片显示正在读的那本。不改、不删已有的书，不联网。",
+  "publisher": "nwverse",
+  "homepage": "https://github.com/nwverse/persona-extensions/blob/main/extensions/bookshelf/README.md",
+  "tags": ["阅读", "电子书", "EPUB", "TXT"],
+  "engines": {"persona": ">=202612142114", "extension_protocol": 1},
+  "runtime": {
+    "command": {
+      "linux-amd64": "bin/bookshelf-linux-amd64",
+      "linux-arm64": "bin/bookshelf-linux-arm64",
+      "darwin-arm64": "bin/bookshelf-darwin-arm64",
+      "darwin-amd64": "bin/bookshelf-darwin-amd64"
+    }
+  },
+  "activation_events": ["on_call"],
+  "contributes": {
+    "ui": [
+      {"id": "shelf", "title": "书架", "placement": "nav_page", "icon": "doc",
+       "upload": {"accept": [".epub", ".txt"], "max_bytes": 209715200, "max_files": 10}},
+      {"id": "reader", "title": "阅读", "placement": "side_panel",
+       "upload": {"accept": [".epub", ".txt"], "max_bytes": 209715200, "max_files": 10}},
+      {"id": "reading", "title": "正在读", "placement": "overview_card", "opens": "shelf"}
+    ]
+  },
+  "configuration": {
+    "type": "object",
+    "properties": {
+      "books_dir": {
+        "type": "string",
+        "title": "书的文件夹",
+        "description": "hub 所在机器上放电子书的文件夹（含子文件夹），支持 .epub 和 .txt；~ 表示 hub 用户的主目录",
+        "default": "~/Books",
+        "minLength": 1
+      },
+      "page_chars": {
+        "type": "integer",
+        "title": "每页字数",
+        "description": "阅读页每页大约多少字：按行排，中文一字一格、英文字母半格，段落短的页字少一些但页高一样；右侧栏的页长另有一项",
+        "default": 600,
+        "minimum": 200,
+        "maximum": 1500
+      },
+      "panel_lines": {
+        "type": "integer",
+        "title": "右侧栏每页行数",
+        "description": "网页右侧栏阅读时每页排多少行（约 30 字一行）；栏高不同可以调，阅读中也能在目录页点「字多一点 / 字少一点」，那里的选择优先",
+        "default": 24,
+        "minimum": 8,
+        "maximum": 40
+      }
+    }
+  }
+}

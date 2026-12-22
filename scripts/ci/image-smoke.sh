@@ -89,7 +89,30 @@ fi
 [ "$(docker compose exec -T --user 0 hub-blue stat -c %a /home/persona/.persona/hub.json)" = 600 ]
 if [ -x ./switch.sh ]; then
   printf 'Checking blue-green cutover via switch.sh (blue -> green)\n'
-  ./switch.sh --compose-file ./compose.yaml persona-hub:ci
+  # #37044: after #36549 the hold path rejects an empty roster until the carrier
+  # has reported its machines (verifyIdleRoster -> device_roster_unavailable). On
+  # a cold Compose fixture the built-in manager can still be connecting when the
+  # cutover runs, so the gate is closed for a fraction of a second. switch.sh
+  # already rolls the standby back on a failed hold, making the retry safe; only
+  # this exact cold-start refusal is retried, every other cutover error fails at
+  # once. The production idle guard itself is intentionally not weakened.
+  cutover_output=""
+  cutover_ok=0
+  for cutover_attempt in $(seq 1 30); do
+    if cutover_output="$(./switch.sh --compose-file ./compose.yaml persona-hub:ci 2>&1)"; then
+      printf '%s\n' "$cutover_output"
+      cutover_ok=1
+      break
+    fi
+    printf '%s\n' "$cutover_output"
+    if ! printf '%s' "$cutover_output" | grep -q 'device_roster_unavailable'; then
+      printf 'FAIL blue-green cutover with a non-roster error (attempt %s)\n' "$cutover_attempt" >&2
+      exit 1
+    fi
+    printf 'cutover reached the cold-start roster gate before the first device report; retrying in 2s (attempt %s)\n' "$cutover_attempt"
+    sleep 2
+  done
+  [ "$cutover_ok" = 1 ] || { printf 'TIMEOUT waiting for the cold-start roster gate to open\n' >&2; exit 1; }
   healthy
   docker compose exec -T edge personad hub switch --status | holds 'slot green serving '
 fi

@@ -493,6 +493,9 @@ export function encodeUtf8ToBytes(text: string): Uint8Array {
         i++;
       }
     }
+    if (cp >= 0xd800 && cp <= 0xdfff) {
+      cp = 0xfffd;
+    }
     if (cp < 0x80) {
       out.push(cp);
     } else if (cp < 0x800) {
@@ -657,7 +660,58 @@ export function buildReviewInviteCreatePayload(opts: {
 
 export function isSafeExternalReviewUrl(url: string): boolean {
   const clean = (url || '').trim();
-  return /^https?:\/\/[^\s"'<>]+$/i.test(clean);
+  if (!clean) return false;
+  for (let i = 0; i < clean.length; i++) {
+    const code = clean.charCodeAt(i);
+    if (code <= 0x20 || code === 0x7f || code === 0x22 || code === 0x27 || code === 0x3c || code === 0x3e) {
+      return false;
+    }
+  }
+  const lower = clean.toLowerCase();
+  let prefixLen = 0;
+  if (lower.startsWith('https://')) prefixLen = 8;
+  else if (lower.startsWith('http://')) prefixLen = 7;
+  else return false;
+  const afterScheme = clean.slice(prefixLen);
+  if (!afterScheme) return false;
+  let authEnd = afterScheme.length;
+  for (let i = 0; i < afterScheme.length; i++) {
+    const ch = afterScheme.charAt(i);
+    if (ch === '/' || ch === '?' || ch === '#') {
+      authEnd = i;
+      break;
+    }
+  }
+  const authority = afterScheme.slice(0, authEnd);
+  if (!authority || authority.includes('@') || authority.includes('\\')) return false;
+  if (authority.startsWith('[')) {
+    const closeIdx = authority.indexOf(']');
+    if (closeIdx <= 1) return false;
+    const inner = authority.slice(1, closeIdx);
+    if (!inner.includes(':') || !/^[0-9a-fA-F:.]+$/.test(inner)) return false;
+    const tail = authority.slice(closeIdx + 1);
+    if (tail) {
+      if (!/^:\d{1,5}$/.test(tail)) return false;
+      const port = Number(tail.slice(1));
+      if (!Number.isInteger(port) || port < 1 || port > 65535) return false;
+    }
+    return true;
+  }
+  if (authority.includes('[') || authority.includes(']')) return false;
+  const firstColon = authority.indexOf(':');
+  let host = authority;
+  if (firstColon >= 0) {
+    if (authority.indexOf(':', firstColon + 1) >= 0) return false;
+    const portStr = authority.slice(firstColon + 1);
+    if (!/^\d{1,5}$/.test(portStr)) return false;
+    const port = Number(portStr);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return false;
+    host = authority.slice(0, firstColon);
+  }
+  if (!host || host.startsWith('.') || host.endsWith('.') || host.includes('..') || host.includes('%')) {
+    return false;
+  }
+  return /^[A-Za-z0-9.-]+$/.test(host);
 }
 
 /** Extracts `/r/<token>` path cleanly from a hub-returned relative path or full URL. */
@@ -859,7 +913,7 @@ export function rewriteReviewMarkdownAssets(markdown: string, assets: readonly R
       .split(/(`[^`]*`)/g)
       .map((seg: string, idx: number): string => {
         if (idx % 2 === 1) return seg;
-        return seg.replace(
+        const afterMd = seg.replace(
           /(!?\[[^\]]*\]\()\s*(?:<([^>\n]+)>|([^\s)]+))(\s+["'][^"'\n]*["'])?(\s*\))/g,
           (
             full: string,
@@ -874,6 +928,17 @@ export function rewriteReviewMarkdownAssets(markdown: string, assets: readonly R
             const mapped = byRef.get(rawRef);
             if (!mapped) return full;
             return head + mapped + (title || '') + tail;
+          }
+        );
+        return afterMd.replace(
+          /(<img\b[^>]*\bsrc\s*=\s*)(?:"([^"]*)"|'([^']*)')/gi,
+          (full: string, prefix: string, dqRef: string | undefined, sqRef: string | undefined): string => {
+            const quote = dqRef !== undefined ? '"' : "'";
+            const rawRef = (dqRef !== undefined ? dqRef : (sqRef || '')).trim();
+            if (!rawRef || isRemoteOrSpecialRef(rawRef)) return full;
+            const mapped = byRef.get(rawRef);
+            if (!mapped) return full;
+            return prefix + quote + mapped + quote;
           }
         );
       })
@@ -954,14 +1019,46 @@ export function buildReviewThreadGroups(comments: readonly ReviewExternalComment
   const repliesByParent = new Map<string, ReviewExternalComment[]>();
   for (const c of comments) byId.set(c.id, c);
 
+  const rootIdOf = new Map<string, string>();
   for (const c of comments) {
-    const parentId = c.parent_id.trim();
-    if (parentId && byId.has(parentId)) {
-      const bucket = repliesByParent.get(parentId);
-      if (bucket) bucket.push(c);
-      else repliesByParent.set(parentId, [c]);
-    } else {
+    const visited = new Set<string>([c.id]);
+    let cur: ReviewExternalComment = c;
+    let rootId = c.id;
+    while (true) {
+      const pid = cur.parent_id.trim();
+      if (!pid || !byId.has(pid)) {
+        rootId = cur.id;
+        break;
+      }
+      if (visited.has(pid)) {
+        let anchor = cur.id;
+        let walk = byId.get(pid);
+        while (walk && walk.id !== cur.id) {
+          if (walk.id < anchor) anchor = walk.id;
+          walk = byId.get(walk.parent_id.trim());
+        }
+        rootId = anchor;
+        break;
+      }
+      visited.add(pid);
+      const next = byId.get(pid);
+      if (!next) {
+        rootId = cur.id;
+        break;
+      }
+      cur = next;
+    }
+    rootIdOf.set(c.id, rootId);
+  }
+
+  for (const c of comments) {
+    const rootId = rootIdOf.get(c.id) || c.id;
+    if (rootId === c.id) {
       roots.push(c);
+    } else {
+      const bucket = repliesByParent.get(rootId);
+      if (bucket) bucket.push(c);
+      else repliesByParent.set(rootId, [c]);
     }
   }
 

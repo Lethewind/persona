@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/buswire"
+	larkgate "github.com/nwverse/persona/server/internal/node/larkgate"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -143,7 +144,7 @@ func TestLarkBypassScriptPolicyMatrix(t *testing.T) {
 		}
 
 		// Case 14 (Hard Redline 3): origin:inbox strictly blocked (hard DENY via inboxLarkOutbound,
-		// and defense-in-depth false inside canRelaxNonGatedBypassScript) even in ModeBypass.
+		// and defense-in-depth false inside CanRelaxNonGatedBypassScript) even in ModeBypass.
 		for _, mode := range []string{proto.ModeDefault, proto.ModeBypass} {
 			nInbox, fhInbox, _, workInbox := newBypassScriptPolicyTestNode(t, proto.CommandGatePolicy{RelaxNonGatedBypassScripts: true}, mode, false)
 			nInbox.processes.Session(testThread).origin = originInbox
@@ -153,7 +154,7 @@ func TestLarkBypassScriptPolicyMatrix(t *testing.T) {
 				t.Fatalf("origin:inbox mode=%s: decision=%q cards=%d err=%v, want hard DENY", mode, res.decision, len(fhInbox.interactions()), err)
 			}
 		}
-		if canRelaxNonGatedBypassScript(
+		if larkgate.CanRelaxNonGatedBypassScript(
 			proto.CommandGatePolicy{RelaxNonGatedBypassScripts: true},
 			proto.AssistantLark{},
 			larkVerdict{Other: true, Unknown: true, Dynamic: true},

@@ -1,0 +1,37 @@
+{
+  "slot": "self|career.level",
+  "as_of": "2026-12-05",
+  "entity_aliases": {"synth-co": "Synth Company"},
+  "records": [
+    {
+      "id": "case-24-old",
+      "slot": "self|career.level",
+      "value": "synth-level-b",
+      "kind": "state",
+      "qual": "synthetic caliber",
+      "vt": {"f": "2024-06", "p": "month", "b": "stated"},
+      "evidence": [
+        {"source": "S1", "ref": "chats/synth-case-24-old", "day": "2024-06-10", "n": 8, "who": "self", "role": "user", "authority": "direct_self_statement", "quote": "synthetic earlier statement"}
+      ]
+    },
+    {
+      "id": "case-24-change",
+      "slot": "self|career.level",
+      "value": "synth-level-c",
+      "kind": "state",
+      "vt": {"f": "2026-12-01", "p": "day", "b": "stated"},
+      "evidence": [
+        {"source": "S1", "ref": "chats/synth-case-24-change", "day": "2026-12-01", "n": 4, "who": "self", "role": "user", "authority": "direct_self_statement", "chg": true, "quote": "synthetic change wording"}
+      ]
+    },
+    {
+      "id": "case-24-alias-company",
+      "slot": "self|career.employer",
+      "value": "synth-co",
+      "kind": "state",
+      "evidence": [
+        {"source": "S1", "ref": "chats/synth-case-24-employer", "day": "2026-11-20", "n": 2, "who": "self", "role": "user", "authority": "direct_self_statement"}
+      ]
+    }
+  ]
+}

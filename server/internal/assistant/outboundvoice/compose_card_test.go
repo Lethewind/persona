@@ -356,4 +356,30 @@ func TestFormatAsyncPendingMessageSendJSONAndOptionHelpers(t *testing.T) {
 	if proto.AutonomousApprovalEligible(MessageSendAutonomousInteraction(false, nil, "")) {
 		t.Fatal("MessageSendAutonomousInteraction with empty prepOptions must fail AutonomousApprovalEligible")
 	}
+
+	// P0: bot_invite must NEVER pass autonomous approval, composite bot selection, or standing-rule default,
+	// while explicit owner approval (autonomousSend=false) succeeds cleanly.
+	inviteOpts := []assistantwire.InboxOutboundOption{
+		{Key: proto.SenderKey("larkcli:bot"), Connector: "larkcli", OptionKey: "bot", Identity: connectorwire.OutboundIdentityBot, ChatScope: connectorwire.OutboundChatScopeGroup, Disabled: true},
+		{Key: proto.SenderKey("larkcli:bot_invite"), Connector: "larkcli", OptionKey: "bot_invite", Identity: connectorwire.OutboundIdentityBot, ChatScope: connectorwire.OutboundChatScopeGroup},
+		{Key: proto.SenderKey("larkcli:user"), Connector: "larkcli", OptionKey: "user", Identity: connectorwire.OutboundIdentityUser, ChatScope: connectorwire.OutboundChatScopeGroup},
+	}
+	if _, err := ResolveMessageSendOptionForApproval(inviteOpts, "", proto.SenderKey("larkcli:bot_invite"), true, errInvalid); !errors.Is(err, errInvalid) {
+		t.Fatalf("autonomous bot_invite default must be rejected, got %v", err)
+	}
+	if _, err := ResolveMessageSendOptionForApproval(inviteOpts, proto.SenderKey("larkcli:bot_invite"), proto.SenderKey("larkcli:bot"), true, errInvalid); !errors.Is(err, errInvalid) {
+		t.Fatalf("autonomous bot_invite selection must be rejected, got %v", err)
+	}
+	if got, err := ResolveMessageSendOptionForApproval(inviteOpts, proto.SenderKey("larkcli:bot_invite"), proto.SenderKey("larkcli:bot"), false, errInvalid); err != nil || got == nil || got.Key != proto.SenderKey("larkcli:bot_invite") {
+		t.Fatalf("owner-approved bot_invite = (%+v, %v), want larkcli:bot_invite", got, err)
+	}
+	if proto.AutonomousApprovalEligible(MessageSendAutonomousInteraction(false, inviteOpts, proto.SenderKey("larkcli:bot_invite"))) {
+		t.Fatal("MessageSendAutonomousInteraction with bot_invite default must fail AutonomousApprovalEligible")
+	}
+	if opt, ok := CompositeBotOption(inviteOpts, "oc_team"); ok || opt != nil {
+		t.Fatalf("CompositeBotOption must reject bot_invite when bot is disabled: (%+v, %v)", opt, ok)
+	}
+	if IsBotGroupRuleDefault(true, inviteOpts, proto.SenderKey("larkcli:bot_invite"), "oc_team") {
+		t.Fatal("IsBotGroupRuleDefault must return false for bot_invite")
+	}
 }

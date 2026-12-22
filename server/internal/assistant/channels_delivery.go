@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/channelpace"
 	"github.com/nwverse/persona/server/internal/assistant/convtags"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
@@ -23,7 +24,7 @@ import (
 type channelDelivery struct {
 	store      channelAdmissionStore
 	sequence   int64
-	key        threadBindingQueueKey
+	key        channelpace.BindingKey
 	row        db.ChannelAdmission
 	checkpoint channelDeliveryCheckpoint
 	result     *channelDeliveryResult
@@ -81,7 +82,7 @@ func (s *Service) deliverChannelAdmission(ctx context.Context, d *channelDeliver
 	s.loadChannelsLocked(ctx)
 	s.loadChannelStateLocked(ctx)
 	binding := threadBindingRef{
-		channel: d.key.channel, channelGeneration: d.key.channelGeneration, topic: d.key.topic,
+		channel: d.key.Channel(), channelGeneration: d.key.Generation(), topic: d.key.Topic(),
 		generation: row.Generation, idleTTL: row.IdleTTL,
 	}
 	if !c.loaded || !c.stLoaded {
@@ -95,7 +96,7 @@ func (s *Service) deliverChannelAdmission(ctx context.Context, d *channelDeliver
 		binding.generation = topic.Generation
 	}
 	current := c.bindingCurrent(binding)
-	channelCurrent := c.bindings.generation(binding.channel) == binding.channelGeneration
+	channelCurrent := c.bindings.Generation(binding.channel) == binding.channelGeneration
 	c.mu.Unlock()
 	if !current {
 		d.result = &channelDeliveryResult{state: assistantwire.ChannelFailed}
@@ -294,7 +295,7 @@ func (s *Service) commitChannelAdmission(ctx context.Context, binding threadBind
 	next.State, next.Notice, next.Checkpoint = d.result.state, d.result.notice, nil
 	if !c.bindingCurrent(binding) {
 		next.State = assistantwire.ChannelFailed
-		if c.bindings.generation(binding.channel) != binding.channelGeneration {
+		if c.bindings.Generation(binding.channel) != binding.channelGeneration {
 			next.Notice = ""
 		}
 	}

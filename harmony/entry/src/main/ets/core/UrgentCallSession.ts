@@ -237,8 +237,8 @@ const CONFIRM_WORDS: readonly string[] = [
   '確認', 'はい' // i18n-ignore
 ];
 const CANCEL_WORDS: readonly string[] = [
-  '不对', '不是', '取消', '重新', '不要', // i18n-ignore
-  'cancel', 'no', 'wrong', // i18n-ignore
+  '不对', '不是', '取消', '重新', '不要', '不确认', '别确认', // i18n-ignore
+  'cancel', 'no', 'wrong', "don't", 'do not', 'not confirm', 'not correct', // i18n-ignore
   'いいえ', '違う', 'キャンセル' // i18n-ignore
 ];
 const ALLOW_WORDS: readonly string[] = [
@@ -248,7 +248,7 @@ const ALLOW_WORDS: readonly string[] = [
 ];
 const DENY_WORDS: readonly string[] = [
   '不批准', '不同意', '不允许', '拒绝', '不行', // i18n-ignore
-  'deny', 'reject', "don't", // i18n-ignore
+  'deny', 'reject', "don't", 'do not', // i18n-ignore
   '却下', '拒否', 'だめ' // i18n-ignore
 ];
 const HANG_UP_WORDS: readonly string[] = [
@@ -596,7 +596,7 @@ function escapeRegex(text: string): string {
 }
 
 export function urgentSpeechMatchesAny(said: string, words: readonly string[]): boolean {
-  const lower = (said || '').toLowerCase();
+  const lower = (said || '').toLowerCase().replace(/[\u2018\u2019\u02bc]/g, "'");
   const norm = normalizeUrgentSpeech(said);
   if (!norm) return false;
   for (const word of words) {
@@ -676,15 +676,69 @@ export function isStrictConfirmUtterance(said: string): boolean {
   return STRICT_CONFIRM_WORDS.includes(cleaned);
 }
 
+function parseGoDurationMs(raw: string): number {
+  if (!raw) return -1;
+  let idx = 0;
+  let totalMs = 0;
+  while (idx < raw.length) {
+    const rest = raw.slice(idx);
+    const match = /^(\d+(?:\.\d*)?|\.\d+)(ns|us|ms|s|m|h)/.exec(rest);
+    if (!match) return -1;
+    const value = Number(match[1]);
+    if (!Number.isFinite(value)) return -1;
+    const unit = match[2];
+    const scale =
+      unit === 'ns' ? 1e-6 :
+      unit === 'us' ? 1e-3 :
+      unit === 'ms' ? 1 :
+      unit === 's' ? 1000 :
+      unit === 'm' ? 60000 :
+      3600000;
+    totalMs += value * scale;
+    idx += match[0].length;
+  }
+  return totalMs;
+}
+
+function validGoTestFlagValue(name: string, val: string): boolean {
+  if (!val || /[\\/\x00\n\r]/.test(val) || val.includes('..')) return false;
+  if (name === '-count') {
+    if (!/^\d+$/.test(val)) return false;
+    const n = Number(val);
+    return Number.isInteger(n) && n >= 1 && n <= 100;
+  }
+  if (name === '-timeout') {
+    const ms = parseGoDurationMs(val);
+    return ms > 0 && ms <= 3600000;
+  }
+  if (name === '-run') {
+    return !val.startsWith('-');
+  }
+  return false;
+}
+
+function isSafeGoTestPackageArg(pkg: string): boolean {
+  if (pkg === '.' || pkg === './...') return true;
+  if (!pkg.startsWith('./')) return false;
+  const rest = pkg.slice(2);
+  if (!rest || /[\\\x00\n\r]/.test(rest)) return false;
+  const segments = rest.split('/');
+  for (let i = 0; i < segments.length; i++) {
+    const seg = segments[i];
+    if (seg !== '...' && (seg === '' || seg.startsWith('.'))) return false;
+  }
+  return true;
+}
+
 /**
  * Validates whether a permission summary describes a whitelisted read/local-test command eligible
- * for medium-risk voice confirmation (mirrors `server/internal/modules/voice/call_approval.go`):
+ * for medium-risk voice confirmation (mirrors `server/internal/modules/voice/outbound_call.go`):
  * zero-arg `npm test`, `make test`, `cargo test`, or in-workspace `go test` with safe flags only.
  */
 export function isWhitelistedLocalTestCommand(summary: string): boolean {
   const trimmed = (summary || '').trim();
   if (!trimmed || trimmed.length > 260) return false;
-  if (/[;|&$`><\r\n\\]/.test(trimmed)) return false;
+  if (!/^[A-Za-z0-9 ._/=:-]+$/.test(trimmed)) return false;
   const normalized = trimmed.replace(/\s+/g, ' ');
   if (normalized === 'npm test' || normalized === 'make test' || normalized === 'cargo test') {
     return true;
@@ -693,15 +747,12 @@ export function isWhitelistedLocalTestCommand(summary: string): boolean {
   if (tokens.length < 2 || tokens[0] !== 'go' || tokens[1] !== 'test') return false;
   for (let i = 2; i < tokens.length; i++) {
     const tok = tokens[i];
-    if (!tok || /(^|[\\/])\.\.([\\/]|$)/.test(tok) || tok.startsWith('/') || tok.startsWith('~')) return false;
+    if (!tok || tok.startsWith('--')) return false;
     if (tok.startsWith('-')) {
       const eqIdx = tok.indexOf('=');
       const flagName = eqIdx >= 0 ? tok.slice(0, eqIdx) : tok;
       if (SAFE_GO_TEST_BOOL_FLAGS.includes(flagName)) {
-        if (eqIdx >= 0) {
-          const val = tok.slice(eqIdx + 1);
-          if (val !== 'true' && val !== 'false') return false;
-        }
+        if (eqIdx >= 0) return false;
         continue;
       }
       if (SAFE_GO_TEST_VALUE_FLAGS.includes(flagName)) {
@@ -712,11 +763,12 @@ export function isWhitelistedLocalTestCommand(summary: string): boolean {
           if (i + 1 >= tokens.length) return false;
           val = tokens[++i];
         }
-        if (!val || val.includes('/') || /(^|[\\/])\.\.([\\/]|$)/.test(val)) return false;
+        if (!validGoTestFlagValue(flagName, val)) return false;
         continue;
       }
       return false;
     }
+    if (!isSafeGoTestPackageArg(tok)) return false;
   }
   return true;
 }
@@ -787,6 +839,7 @@ export class UrgentCallStateMachine {
   startRinging(info: UrgentCallInfo): void {
     this.info = info;
     this.phase = 'ringing';
+    this.card = undefined;
     this.pending = undefined;
     this.lines = [];
     this.muted = false;
@@ -798,7 +851,30 @@ export class UrgentCallStateMachine {
   }
 
   attachCard(card: UrgentCallCardInput | undefined): void {
-    this.card = card && card.answerableHere ? card : undefined;
+    if (this.phase === 'ended') {
+      this.card = undefined;
+      this.pending = undefined;
+      return;
+    }
+    const nextCard = card && card.answerableHere ? card : undefined;
+    const sameOptions = !!nextCard &&
+      !!this.card &&
+      nextCard.options.length === this.card.options.length &&
+      nextCard.options.every((opt: string, idx: number) => opt === this.card!.options[idx]);
+    const sameCard = !!nextCard &&
+      !!this.card &&
+      nextCard.id === this.card.id &&
+      nextCard.kind === this.card.kind &&
+      nextCard.summary === this.card.summary &&
+      nextCard.question === this.card.question &&
+      sameOptions;
+    this.card = nextCard;
+    if (!sameCard && this.pending) {
+      this.pending = undefined;
+      if (this.phase === 'confirming') {
+        this.phase = 'listening';
+      }
+    }
   }
 
   answer(nowMs: number): void {
@@ -845,6 +921,10 @@ export class UrgentCallStateMachine {
    * Never resolves immediately — requires an explicit `confirm` read-back step.
    */
   offerDecision(reply: UrgentCallReply, fromTap: boolean = false): UrgentCallTurnOutcome {
+    if (this.phase === 'ended') {
+      this.pending = undefined;
+      return { kind: 'noop', prompt: '', forwardedText: '', resolvedCardId: '', resolvedSaid: '' };
+    }
     const card = this.card;
     if (!card || !card.answerableHere) {
       this.pending = undefined;
@@ -919,15 +999,29 @@ export class UrgentCallStateMachine {
    * Handles read-back confirmation (either spoken text or explicit Confirm/Cancel tap).
    */
   handleReadBack(said: string, explicitConfirm?: boolean): UrgentCallTurnOutcome {
-    const pending = this.pending;
-    const card = this.card;
-    if (!pending || !card || !card.answerableHere) {
+    if (this.phase === 'ended') {
       this.pending = undefined;
-      this.phase = 'listening';
       return { kind: 'noop', prompt: '', forwardedText: '', resolvedCardId: '', resolvedSaid: '' };
     }
-    const strictMedium = this.threeTierPolicy && explicitConfirm === undefined &&
-      classifyUrgentApprovalTier(card) === 'medium';
+    const pending = this.pending;
+    const card = this.card;
+    if (!pending || !card || !card.answerableHere || pending.cardId !== card.id || pending.cardKind !== card.kind) {
+      this.pending = undefined;
+      if (this.phase === 'confirming') {
+        this.phase = 'listening';
+      }
+      return { kind: 'noop', prompt: '', forwardedText: '', resolvedCardId: '', resolvedSaid: '' };
+    }
+    const tier = classifyUrgentApprovalTier(card);
+    if (this.threeTierPolicy && explicitConfirm === undefined && tier === 'high') {
+      if (urgentSpeechMatchesAny(said, CANCEL_WORDS)) {
+        this.pending = undefined;
+        this.phase = 'listening';
+        return { kind: 'cancelled', prompt: '', forwardedText: '', resolvedCardId: '', resolvedSaid: '' };
+      }
+      return { kind: 'screen_only', prompt: card.summary || card.question, forwardedText: '', resolvedCardId: '', resolvedSaid: '' };
+    }
+    const strictMedium = this.threeTierPolicy && explicitConfirm === undefined && tier === 'medium';
     const decision = explicitConfirm === true
       ? 'confirm'
       : explicitConfirm === false
@@ -995,6 +1089,7 @@ export class UrgentCallStateMachine {
 
   end(nowMs: number, youLabel: string = 'You'): Record<string, Object> {
     this.phase = 'ended';
+    this.card = undefined;
     this.pending = undefined;
     const elapsedSec = this.answeredAtMs > 0
       ? Math.max(0, Math.floor((nowMs - this.answeredAtMs) / 1000))

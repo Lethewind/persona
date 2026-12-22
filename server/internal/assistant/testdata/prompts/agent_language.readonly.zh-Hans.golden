@@ -2,7 +2,7 @@ Inspect source 原文
 
 本任务只读：不改项目文件、不提交、不对外写入；向监督者做内部汇报（report_to_supervisor）是允许的，不算对外写入。
 
-This assignment investigates several issues. Before returning the report, call report_to_supervisor with each actionable unresolved finding in findings (stable id, summary, next action, and source), or findings: [] if there are none. Keep the same ID for later updates. Findings in the written report alone do not establish an owner or follow-up.
+This assignment investigates several issues. Before returning the report, call report_to_supervisor with each actionable unresolved finding in findings (stable `id`, `summary`, `next` (the action), and `source`), or findings: [] if there are none. Keep the same ID for later updates. Findings in the written report alone do not establish an owner or follow-up.
 
 临时文件和草稿请放在仓库工作区外，例如操作系统的临时目录。
 

@@ -755,8 +755,11 @@ describe("Server-resolved defaults, origins, warnings, and jump links (#18754)",
       model: "gemini-pro-orchestrator-neon",
       orchestrator: { planner: "gemini-pro-orchestrator-neon" },
     });
+    current.effective_resolved = { ...current.effective, orchestrator: { planner: "gemini-4-neon-high" } };
+    const refusal = "Use the planning model configured on this computer.";
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const path = String(input).split("?")[0];
+      if (init?.method === "PATCH") return json({ error: refusal, code: "orchestrator_override_unsupported" }, 400);
       if (path.endsWith("/purposes/agent.new")) {
         return json({ purpose: agents, providers });
       }
@@ -782,6 +785,8 @@ describe("Server-resolved defaults, origins, warnings, and jump links (#18754)",
 
     const plannerSelect = dialog().querySelector<HTMLSelectElement>('[data-testid="orchestrator-planner-model"]')!;
     expect(plannerSelect).not.toBeNull();
+    expect(dialog().textContent).toContain(t("settings-modelconfiguration.orchestrator_configured"));
+    expect(dialog().textContent).toContain(t("settings-modelconfiguration.orchestrator_chat_hint"));
     expect(button(t("common.save"), dialog()).disabled).toBe(true);
 
     await act(async () => {
@@ -790,6 +795,11 @@ describe("Server-resolved defaults, origins, warnings, and jump links (#18754)",
     });
     await flush();
 
+    expect(button(t("common.save"), dialog()).disabled).toBe(false);
+    await act(async () => button(t("common.save"), dialog()).click());
+    await flush();
+    expect(dialog().textContent).toContain(refusal);
+    expect(plannerSelect.value).toBe("gemini-4-neon");
     expect(button(t("common.save"), dialog()).disabled).toBe(false);
   });
 

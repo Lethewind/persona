@@ -64,14 +64,17 @@ type HistoryState struct {
 	DeferredReason string `json:"deferred_reason,omitempty"`
 	DeferredFill   string `json:"deferred_fill,omitempty"`
 	// Retry state belongs to this checkpoint. RetryLast is the previous estimate, Stalls counts
-	// consecutive non-decreases, and Retries bounds oscillation even across process restarts.
-	RetryLast int64     `json:"retry_last,omitempty"`
-	Stalls    int       `json:"stalls,omitempty"`
-	Retries   int       `json:"retries,omitempty"`
-	RetryAt   time.Time `json:"retry_at,omitzero"`
-	State     string    `json:"state"`
-	LastError string    `json:"last_error,omitempty"`
-	UpdatedAt time.Time `json:"updated_at"`
+	// consecutive non-decreases, ZeroYieldRetries counts consecutive deferred retry answers with no
+	// committed message output (bounding empty crawls even when RetryLast keeps decreasing), and
+	// Retries bounds oscillation even across process restarts.
+	RetryLast        int64     `json:"retry_last,omitempty"`
+	Stalls           int       `json:"stalls,omitempty"`
+	ZeroYieldRetries int       `json:"zero_yield_retries,omitempty"`
+	Retries          int       `json:"retries,omitempty"`
+	RetryAt          time.Time `json:"retry_at,omitzero"`
+	State            string    `json:"state"`
+	LastError        string    `json:"last_error,omitempty"`
+	UpdatedAt        time.Time `json:"updated_at"`
 	// Filter: an anchor import's filter between pages (AnchorFilter.State), so it resumes mid-window.
 	Filter *AnchorFilterState `json:"filter,omitempty"`
 	// Positions: an anchor import that reads windows by position around anchors a source's search found.

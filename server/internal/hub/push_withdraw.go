@@ -2,9 +2,6 @@ package hub
 
 import (
 	"cmp"
-	"crypto/sha256"
-	"encoding/binary"
-	"encoding/hex"
 	"encoding/json"
 	"slices"
 	"strings"
@@ -65,7 +62,9 @@ type cardPush struct {
 }
 
 // kept: whether the hub still remembers where it went at now.
-func (c cardPush) kept(now time.Time) bool { return now.Sub(c.at) <= cmp.Or(c.keep, withdrawKept) }
+func (c cardPush) kept(now time.Time) bool {
+	return now.Round(0).Sub(c.at.Round(0)) <= cmp.Or(c.keep, withdrawKept)
+}
 
 type withdrawQueue struct {
 	cards []withdrawCard
@@ -151,18 +150,15 @@ func cardCollapseID(manager, id string) string {
 	if manager == assistantwire.AssistantID && len(id) <= apnsCollapseMax {
 		return id
 	}
-	sum := sha256.New()
-	sum.Write([]byte("card\x00"))
-	sum.Write(binary.AppendUvarint(nil, uint64(len(manager))))
-	sum.Write([]byte(manager))
-	sum.Write([]byte(id))
-	return "card:" + hex.EncodeToString(sum.Sum(nil)[:16])
+	return pushburst.CollapseID("card", manager, id)
 }
 
 // apnsCollapseMax is the longest apns-collapse-id APNs takes, in bytes.
 const apnsCollapseMax = 64
 
-func (p *Pusher) cardPushedTo(id, device string) { p.cardPushedFor(id, device, withdrawKept) }
+func (p *Pusher) cardPushedTo(id, device string) {
+	p.cardPushedFor(id, device, pushburst.ScreenRetention(id, withdrawKept))
+}
 
 // ownerCardPushedTo is cardPushedTo for one of the assistant's own cards (Notification.CardID / TodoAskCardID):
 // remembered for ownerCardKept.

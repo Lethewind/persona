@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -28,9 +29,12 @@ import (
 	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/hub/upgradetest"
+	"github.com/nwverse/persona/server/internal/hubedge"
 	"github.com/nwverse/persona/server/internal/repositorywire"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/taskworkspace"
+	"github.com/nwverse/persona/server/internal/update"
 )
 
 func TestConversationPinsForwarding(t *testing.T) {
@@ -769,8 +773,8 @@ func TestUploadReplayAfterSpoolWriteFailure(t *testing.T) {
 	requireNoError(t, err)
 	name := f.Name()
 	r := httptest.NewRequest(http.MethodPut, "/upload", strings.NewReader("tail"))
-	u := relayUpload{file: f, body: r.Body, size: 10}
-	u.retain([]byte("prefix"))
+	u := bus.NewRelayUpload(r.Body, nil, 10).SetFile(f)
+	u.Retain([]byte("prefix"))
 	// Read-only handles let the existing prefix be read after a failed write.
 	// Use a separate read-only fixture because Unix spools are already unlinked.
 	requireNoError(t, f.Close())
@@ -779,11 +783,11 @@ func TestUploadReplayAfterSpoolWriteFailure(t *testing.T) {
 	}
 	file := filepath.Join(t.TempDir(), "prefix")
 	requireNoError(t, os.WriteFile(file, []byte("prefix"), 0600))
-	u.file, err = os.Open(file)
+	ro, err := os.Open(file)
 	requireNoError(t, err)
-	defer u.file.Close()
-	u.retain([]byte("middle"))
-	b, err := u.replay(t.Context(), httptest.NewRecorder(), r)
+	defer ro.Close()
+	u.SetFile(ro).Retain([]byte("middle"))
+	b, err := u.Replay(t.Context(), httptest.NewRecorder(), relayLimit(r), readRelayBytes)
 	requireNoError(t, err)
 	meshEqual(t, "replayed prefix, fallback and unread tail", string(b), "prefixmiddletail")
 }
@@ -831,4 +835,29 @@ func TestBusImportDiscardsAboveLimitReservationHint(t *testing.T) {
 	got, err := readRelayed(httptest.NewRecorder(), r)
 	requireNoError(t, err)
 	meshEqual(t, "actual body length", len(got), inlineBlock+1)
+}
+
+func TestCallBusHandoverAbortBypassesActiveHold(t *testing.T) {
+	h := newTestHub(t)
+	upgradetest.RunBypassHoldAbortScenario(t,
+		func(p *rpc.Peer) {
+			h.bus.current = map[string]*busConn{busAssistant: {ident: db.BusIdentity{ID: busAssistant, Role: bus.RoleManager}, peer: p}}
+		},
+		&h.bus.handover,
+		func(ctx context.Context, m string, p, out any) error { return h.callBus(ctx, busAssistant, m, p, out) },
+	)
+}
+
+func TestChildModeProbationExitHaltsRespawnAndRollsBackImmediately(t *testing.T) {
+	h := newTestHub(t)
+	h.cfg, h.bus.idents = &Config{Listen: "127.0.0.1:0"}, &memIdents{}
+	upgradetest.RunChildProbationFailFastScenario(t,
+		func(slot *hubedge.Slot, dir string) { h.slot, h.upd = slot, newUpdater(h); h.upd.dir = dir },
+		func(fn func(context.Context) (*exec.Cmd, error)) func() {
+			prev := assistantCommand
+			assistantCommand = fn
+			return func() { assistantCommand = prev }
+		},
+		h.superviseAssistant, func(ctx context.Context, p update.Pending) { h.upd.confirm(ctx, p) }, func() bool { return h.bus.handover.IsHolding(busAssistant) },
+	)
 }

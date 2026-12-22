@@ -11,6 +11,25 @@ export const WORK_SCHEDULER_COOLDOWN_MS: number = 10 * 60 * 1000;
 export const WORK_SCHEDULER_MAX_MUTATION_SCAN: number = 256;
 export const WORK_SCHEDULER_MAX_FAILURE_STREAK: number = 8;
 export const WIDGET_STORE_BG_HEALTH_KEY: string = 'work_bg_health';
+export const WIDGET_REFRESH_WORK_ID: number = 2901;
+export const WORK_SCHEDULER_ABILITY_NAME: string = 'PersonaWorkSchedulerAbility';
+// Leave room for teardown before the platform's two-minute execution limit.
+export const WORK_SCHEDULER_DEADLINE_MS: number = 90_000;
+
+export function isWidgetRefreshWork(workId: number, abilityName: string): boolean {
+  return workId === WIDGET_REFRESH_WORK_ID && abilityName === WORK_SCHEDULER_ABILITY_NAME;
+}
+
+export interface WorkRefreshConstraints {
+  chargingOnly: boolean;
+  wifiOnly: boolean;
+  idleOnly: boolean;
+}
+
+export function workRefreshConstraints(lowBattery: boolean, hasPendingWork: boolean): WorkRefreshConstraints {
+  // Time-sensitive deliveries may run before deep idle, but never lift the power/network gates.
+  return { chargingOnly: lowBattery, wifiOnly: lowBattery, idleOnly: !hasPendingWork };
+}
 
 export interface WorkSchedulerHealthState {
   lastRunAt: number;
@@ -109,6 +128,14 @@ export function computeAdaptiveWorkCycleMs(input: AdaptiveCycleInput = {}): numb
     cycle = Math.max(60 * 60 * 1000, cycle * 2);
   }
   return Math.max(WORK_SCHEDULER_MIN_CYCLE_MS, Math.min(WORK_SCHEDULER_MAX_CYCLE_MS, Math.floor(cycle)));
+}
+
+/** The OS can keep firing an older periodic request until the next foreground reschedule. */
+export function shouldBackOffWork(state: WorkSchedulerHealthState, nowMs: number): boolean {
+  const last = safeNonNegativeInt(state.lastRunAt);
+  const failures = safeNonNegativeInt(state.consecutiveFailures);
+  if (!last || !failures || !Number.isFinite(nowMs) || nowMs < last) return false;
+  return nowMs - last < computeAdaptiveWorkCycleMs({ consecutiveFailures: failures });
 }
 
 /**

@@ -520,6 +520,15 @@ func (c *Client) ChatKind(ctx context.Context, chatID string) (chatMode, groupMe
 	return out.ChatMode, out.GroupMessageType, nil
 }
 
+// InChat asks about the principal of this client's tenant token, the bot.
+func (c *Client) InChat(ctx context.Context, chatID string) (bool, error) {
+	var out struct {
+		InChat bool `json:"is_in_chat"`
+	}
+	err := c.call(ctx, "chat membership", http.MethodGet, "/open-apis/im/v1/chats/"+url.PathEscape(chatID)+"/members/is_in_chat", nil, &out)
+	return err == nil && out.InChat, err
+}
+
 // Recall withdraws a message the bot sent.
 func (c *Client) Recall(ctx context.Context, messageID string) error {
 	return c.call(ctx, "recall", http.MethodDelete, "/open-apis/im/v1/messages/"+url.PathEscape(messageID), nil, nil)

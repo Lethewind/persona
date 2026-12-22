@@ -3,6 +3,7 @@ package integration_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"slices"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant"
+	"github.com/nwverse/persona/server/internal/assistant/approvaldurable"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -274,8 +276,15 @@ func answerCard(t *testing.T, ctx context.Context, s *assistant.Service, cardID 
 
 func answerCardExpectEnded(t *testing.T, ctx context.Context, s *assistant.Service, cardID string, allow bool) {
 	t.Helper()
-	if err := tryAnswerCard(ctx, s, cardID, allow); err == nil {
-		t.Fatalf("answer card %s: expected terminal not-pending error, got nil", cardID)
+	err := tryAnswerCard(ctx, s, cardID, allow)
+	if !errors.Is(err, approvaldurable.ErrNotPending) {
+		t.Fatalf("answer card %s: err = %v, want approvaldurable.ErrNotPending", cardID, err)
+	}
+	got := i18n.Localize(err, i18n.En)
+	wantStale := i18n.T(i18n.En, "assistant-answered.ended_stale")
+	wantConflict := i18n.T(i18n.En, "assistant-models.err_conflict")
+	if got != wantStale && got != wantConflict {
+		t.Fatalf("answer card %s: localized error = %q, want %q or %q (approval_stale)", cardID, got, wantStale, wantConflict)
 	}
 }
 
@@ -541,7 +550,7 @@ func TestPersonaSettingsBatchDeclineAndStaleAtomicity(t *testing.T) {
 	if err := store.PutSetting(ctx, "tasks.trust", []string{"retired|/srv/old/app|edit", "box|/srv/dev/concurrent|edit"}); err != nil {
 		t.Fatal(err)
 	}
-	answerCard(t, ctx, s, card.ID, true)
+	answerCardExpectEnded(t, ctx, s, card.ID, true)
 	res = <-done
 	if res.IsError || !strings.Contains(res.Content[0].Text, "fresh approval") {
 		t.Fatalf("expected stale fresh-approval message, got %+v", res)
@@ -567,7 +576,7 @@ func TestPersonaSettingsBatchDeclineAndStaleAtomicity(t *testing.T) {
 	if err := store.PutSetting(ctx, "assistant", map[string]any{"leader_acceptance_prompt": "Concurrent prompt"}); err != nil {
 		t.Fatal(err)
 	}
-	answerCard(t, ctx, s, card.ID, true)
+	answerCardExpectEnded(t, ctx, s, card.ID, true)
 	res = <-done
 	if res.IsError || !strings.Contains(res.Content[0].Text, "fresh approval") {
 		t.Fatalf("expected stale fresh-approval message on setting race, got %+v", res)
@@ -896,5 +905,103 @@ func TestPersonaSettingsBatchBindingsAgentNewAndMultiTierAtomicApply(t *testing.
 	}
 	if cur := readProfiles(); cur.Profiles[0].Tiers["core"].Model != "old_core" || cur.Profiles[0].Tiers["dev"].Model != "old_coding" {
 		t.Fatalf("stale write=%+v", cur.Profiles[0].Tiers)
+	}
+}
+
+func TestPersonaSettingsBatchNotes(t *testing.T) {
+	for _, stale := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stale=%v", stale), func(t *testing.T) {
+			ctx := t.Context()
+			st := &platformtest.MemStore{}
+			h := newBatchTestHub("en", false, assistant.Device{ID: "server", Online: true})
+			s := newBatchService(t, h, st)
+			done := make(chan proto.ToolResult, 1)
+			go func() {
+				done <- callSettingsTool(ctx, s, "c1", json.RawMessage(`{"action":"batch","changes":[
+				{"action":"set","key":"assistant.notes","value":"  new notes  "},
+				{"action":"set","key":"assistant.readonly_mode","value":"prompt"}]}`))
+			}()
+			var card proto.Interaction
+			select {
+			case card = <-h.cards:
+			case got := <-done:
+				t.Fatalf("expected approval, got %s", toolResultText(got))
+			case <-time.After(5 * time.Second):
+				t.Fatal("missing approval")
+			}
+			if stale {
+				if err := st.PutSetting(ctx, "assistant", map[string]string{"notes": "concurrent"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if stale {
+				answerCardExpectEnded(t, ctx, s, card.ID, true)
+			} else {
+				answerCard(t, ctx, s, card.ID, true)
+			}
+			got := <-done
+			var saved assistant.Settings
+			revs, err := st.SettingsWithRevisions(ctx, map[string]any{"assistant": &saved})
+			wantNotes, wantMode, wantText := "new notes", "prompt", "Applied 2 setting changes"
+			if stale {
+				wantNotes, wantMode, wantText = "concurrent", "", "fresh approval"
+			}
+			if err != nil || revs["assistant"] != 1 || saved.Notes == nil || *saved.Notes != wantNotes || saved.ReadonlyMode != wantMode || !strings.Contains(toolResultText(got), wantText) {
+				t.Fatalf("notes=%v mode=%q revs=%v err=%v result=%s", saved.Notes, saved.ReadonlyMode, revs, err, toolResultText(got))
+			}
+		})
+	}
+}
+
+func TestPersonaSettingsBatchChatRelay(t *testing.T) {
+	for _, conflict := range []bool{false, true} {
+		t.Run(fmt.Sprintf("conflict=%v", conflict), func(t *testing.T) {
+			ctx := t.Context()
+			st := &menuMCPStore{labsTestStore: &labsTestStore{durableBatchMemStore: newDurableBatchMemStore()}}
+			on := true
+			profile := assistant.Settings{ChatReplyRelay: &on, PinnedDirectionsMigrated: true}
+			if err := st.PutSettings(ctx, map[string]any{"assistant": profile, "assistant.relay": json.RawMessage(`{"queue":{"target":[{"tool":"chat_reply"},{"tool":"conversation_send"}]}}`)}); err != nil {
+				t.Fatal(err)
+			}
+			h := newBatchTestHub("en", false, assistant.Device{ID: "server", Online: true})
+			s := newBatchService(t, h, st)
+			done := make(chan proto.ToolResult, 1)
+			go func() {
+				done <- callSettingsTool(ctx, s, "c1", json.RawMessage(`{"action":"batch","changes":[
+				{"action":"set","key":"assistant.chat_reply_relay","value":false},
+				{"action":"set","key":"assistant.readonly_mode","value":"prompt"}]}`))
+			}()
+			card := awaitBatchCard(t, h)
+			if conflict {
+				st.beforeCAS = func() {
+					if err := st.PutSetting(ctx, "assistant", profile); err != nil {
+						t.Error(err)
+					}
+				}
+			}
+			if conflict {
+				answerCardExpectEnded(t, ctx, s, card.ID, true)
+			} else {
+				answerCard(t, ctx, s, card.ID, true)
+			}
+			got := <-done
+			var relay struct {
+				Queue map[string][]struct{ Tool string }
+			}
+			if _, err := st.Setting(ctx, "assistant.relay", &relay); err != nil {
+				t.Fatal(err)
+			}
+			var tools []string
+			for _, msg := range relay.Queue["target"] {
+				tools = append(tools, msg.Tool)
+			}
+			want, wantText := []string{"conversation_send"}, "Applied 2 setting changes"
+			if conflict {
+				want, wantText = []string{"chat_reply", "conversation_send"}, "fresh approval"
+			}
+			if !slices.Equal(tools, want) || !strings.Contains(toolResultText(got), wantText) {
+				t.Fatalf("queue=%v result=%s", tools, toolResultText(got))
+			}
+		})
 	}
 }

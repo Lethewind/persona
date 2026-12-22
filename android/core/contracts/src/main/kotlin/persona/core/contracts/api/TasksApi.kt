@@ -1,5 +1,6 @@
 package persona.core.contracts.api
 
+import java.io.IOException
 import persona.core.contracts.FeedItem
 import persona.core.contracts.LnModeResponse
 import persona.core.contracts.PushInterceptsResponse
@@ -15,6 +16,12 @@ data class MessageDraftDismissal(val item: FeedItem, val dismissalId: String)
 
 /** [TasksApi.sessionChanges]: the revision to follow next, and every session added, changed or removed before it. */
 data class SessionChanges(val revision: String, val touched: Set<persona.core.contracts.SessionKey>)
+
+/** A task-private report's exact response bytes and declared Content-Type. */
+data class TodoReportContent(val bytes: ByteArray, val mime: String)
+
+/** The bounded native reader refuses a response before it can exhaust the app's memory. */
+class TodoReportTooLargeException : IOException("Todo report is too large")
 
 /** One bounded feed range, with its request owner captured before the first page. */
 fun interface FeedPageReader {
@@ -92,6 +99,9 @@ interface TasksApi {
     /** Reads one private to-do image's exact bytes (`GET /api/v1/todos/{id}/images/{image}`, #11084) under [manager]. */
     suspend fun todoImageBytes(todoId: String, imageId: String, manager: String? = null): ByteArray =
         throw persona.core.contracts.TodoImagesUnsupportedException()
+    /** Reads a task-private Markdown/text report. Null [manager] sends no ambient manager scope. */
+    suspend fun todoReport(todoId: String, reportId: String, manager: String? = null): TodoReportContent =
+        throw UnsupportedOperationException("Task reports unavailable")
     /**
      * Reads on-demand causal audit events for a to-do (`GET /api/v1/todos/{id}/trace`, #16433) under [manager].
      * Returns null when the hub does not expose the trace route (older hub 404) or when `todos_v2` is disabled (409).
@@ -292,6 +302,9 @@ interface TasksApi {
     /** What an assistant's HTML page asked for through its bridge, after the user confirmed it. */
     suspend fun viewHtmlAction(conversation: String, key: String, input: persona.core.contracts.generated.ExtensionAssistantHTMLActionInput): AssistantViewAnswer =
         error("viewHtmlAction not implemented")
+
+    /** Hot-swaps the active role of a running role-orchestration pipeline (`POST /api/v1/tasks/{id}/pipeline/hot-swap`). */
+    suspend fun hotSwapRolePipeline(todoId: String, manager: String?, role: String, reason: String? = null) = Unit
 }
 
 /** An owner's answer to a decision (`POST /api/v1/todos/{id}/accept`): an option by its label, or a fixed response. */

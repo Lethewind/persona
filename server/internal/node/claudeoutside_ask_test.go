@@ -146,7 +146,7 @@ func TestAnOutsideClaudesQuestionIsACard(t *testing.T) {
 	if cards := n.outsideAskCards(); len(cards) != 0 {
 		t.Fatalf("an ended question is still a card: %+v", cards)
 	}
-	if err := n.codexAnswer(context.Background(), sidA, ix.ID, proto.Resolution{Answers: answers}); refusalCode(err) != screen.PromptChanged {
+	if err := n.codexAnswerAtDelivery(context.Background(), sidA, ix.ID, ix.CreatedAt, proto.Resolution{Answers: answers}, true, true); refusalCode(err) != screen.PromptChanged || !strings.Contains(err.Error(), outsideAskGone) {
 		t.Fatalf("an answer to an ended question: %v", err)
 	}
 }

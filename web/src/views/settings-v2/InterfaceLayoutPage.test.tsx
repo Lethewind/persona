@@ -344,6 +344,15 @@ function assertValidWireOp(op: UIPlacementOp) {
     expect(op.revision.length).toBeGreaterThan(0);
     return;
   }
+  if (op.op === "adopt_timeline_baseline") {
+    expect(op.revision.length).toBeGreaterThan(0);
+    expect(op.recommendation_digest.length).toBeGreaterThan(0);
+    return;
+  }
+  if (op.op === "set_timeline_position" || op.op === "set_timeline_scene" || op.op === "clear_timeline_override") {
+    expect(op.scope.length).toBeGreaterThan(0);
+    return;
+  }
   expect(op.target.scope.length).toBeGreaterThan(0);
   expect(op.target.region_id.length).toBeGreaterThan(0);
   switch (op.op) {
@@ -361,7 +370,7 @@ function assertValidWireOp(op: UIPlacementOp) {
       break;
     case "clear_override":
       expect(op.leaf).not.toBe("binding");
-      if (op.leaf === "visibility" || op.leaf === "order") {
+      if (op.leaf === "visibility" || op.leaf === "order" || op.leaf === "slot" || op.leaf === "entry_variant") {
         expect(op.target.id).toBeTruthy();
       } else {
         expect(op.target.id).toBeUndefined();
@@ -977,6 +986,7 @@ describe("InterfaceLayoutPage runtime behavior", () => {
     ["core/navigation.sidebar-agents", "core/navigation.sidebar-agents-mark-all-seen", "pinned"],
     ["core/tasks.detail-toolbar", "core/tasks.add-gate", "more"],
     ["core/tasks.detail-toolbar", "core/tasks.split", "more"],
+    ["core/schedules.automation-toolbar", "core/schedules.usage-task-outcomes", "hidden"],
   ])("adopts only the selected action in %s and can reset %s", async (regionId, itemId, position) => {
     const id = uIPlacementID(itemId);
     const target = { scope: uIPlacementScope("web:regular"), region_id: uIPlacementRegionID(regionId) };
@@ -2343,8 +2353,10 @@ describe("InterfaceLayoutPage runtime behavior", () => {
     await flush();
 
     const hiddenToggle = host.querySelector<HTMLButtonElement>('[data-testid="uil-show-hidden-toggle"]')!;
-    // Adding core/message.background-activity (default hidden = folded, #36137) brings the default-hidden total from 13 to 14.
-    expect(hiddenToggle.textContent).toContain("(14)");
+    // The leader timeline retirement (#35466) leaves 13 default-hidden controls; the
+    // task outcomes settings row and core/message.background-activity (default hidden =
+    // folded, #36137) each add one, so the merged total is 15.
+    expect(hiddenToggle.textContent).toContain("(15)");
     expect(host.querySelector('[data-vis-btn="core/conversation.new-segment:more"]')?.getAttribute("aria-pressed")).toBe("true");
     // Auto Rename, the row direction badge, the direction view switcher, inbox hand-off images, and Keep in Unread are all opt-in.
     expect(host.querySelector('[data-vis-btn="core/agents.row-promote-unread:hidden"]')?.getAttribute("aria-pressed")).toBe("true");
@@ -4053,6 +4065,359 @@ describe("InterfaceLayoutPage runtime behavior", () => {
     expect("preset_id" in patches[2]).toBe(false);
     expect(host.querySelector('[data-testid="uil-protected-undo-banner"]')).toBeNull();
     expect(publicPlacementsSnapshot()?.layout.revision).toBe("rev-preset-undone");
+  });
+
+  it("single-region adoption appends clear_override in the same atomic PATCH when user explicitly opts into a custom override (#38412)", async () => {
+    const headerRegion = uIPlacementRegionID("core/conversation.header");
+    const shareId = uIPlacementID("core/conversation.share");
+    const webRegular = uIPlacementScope("web:regular");
+    const globalScope = uIPlacementScope("global");
+
+    const preSnap: PublicPlacements = {
+      layout: {
+        owner: OWNER,
+        revision: uIPlacementRevision("rev-single-1"),
+        baseline: [
+          {
+            region_id: headerRegion,
+            scope: globalScope,
+            entries: [{ id: TASKS_ID, visibility: "pinned", binding: { hosts: ["web"] } }],
+          },
+        ],
+        overrides: [
+          {
+            region_id: headerRegion,
+            scope: webRegular,
+            entries: [{ id: TASKS_ID, visibility: "hidden" }],
+          },
+        ],
+      },
+      recommendation: {
+        digest: "digest-single-optin",
+        baseline: [
+          {
+            region_id: headerRegion,
+            scope: globalScope,
+            entries: [
+              { id: TASKS_ID, visibility: "pinned", binding: { hosts: ["web"] } },
+              { id: shareId, visibility: "more", binding: { hosts: ["web"] } },
+            ],
+          },
+        ],
+      },
+    };
+    const postSnap: PublicPlacements = {
+      layout: {
+        owner: OWNER,
+        revision: uIPlacementRevision("rev-single-2"),
+        baseline: preSnap.recommendation.baseline,
+        overrides: [],
+      },
+      recommendation: preSnap.recommendation,
+      protected_undo: { revision: uIPlacementRevision("rev-single-2"), scopes: [webRegular] },
+    };
+
+    const patches: UIPlacementPatch[] = [];
+    const { setCurrent } = await seedLivePlacements(preSnap, (patch) => {
+      patches.push(patch);
+      setCurrent(postSnap);
+      return Response.json({ layout: postSnap.layout, protected_undo: postSnap.protected_undo });
+    });
+
+    await act(async () => root.render(<InterfaceLayoutPage />));
+    await flush(12);
+
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-adopt-trigger="core/conversation.header"]')!.click();
+    });
+    await flush(12);
+
+    const dialog = document.body.querySelector<HTMLElement>('[data-testid="uil-adopt-dialog"]')!;
+    const tasksCheck = dialog.querySelector<HTMLInputElement>(
+      `[data-adopt-checkbox="${headerRegion}:${TASKS_ID}:visibility"]`,
+    )!;
+    expect(tasksCheck.checked).toBe(false);
+    await act(async () => tasksCheck.click());
+    expect(tasksCheck.checked).toBe(true);
+
+    await act(async () => {
+      dialog.querySelector<HTMLButtonElement>('[data-testid="uil-adopt-confirm"]')!.click();
+    });
+    await flush(16);
+
+    expect(patches).toHaveLength(1);
+    expect(patches[0].operations).toEqual([
+      {
+        op: "adopt_recommendation",
+        revision: "rev-single-1",
+        recommendation_digest: "digest-single-optin",
+        confirmed: [
+          { target: { region_id: headerRegion, scope: webRegular, id: TASKS_ID }, leaf: "visibility" },
+          { target: { region_id: headerRegion, scope: webRegular, id: shareId }, leaf: "binding" },
+        ],
+      },
+      {
+        op: "clear_override",
+        target: { region_id: headerRegion, scope: webRegular, id: TASKS_ID },
+        leaf: "visibility",
+      },
+    ]);
+    for (const op of patches[0].operations) assertValidWireOp(op);
+    expect(host.querySelector('[data-testid="uil-protected-undo-banner"]')).not.toBeNull();
+  });
+
+  it("surfaces overall layout recommendation banner, supports dismiss-by-digest resurfacing, lazy grouped preview, 409 reread without replay, override clear, and protected undo (#38412)", async () => {
+    const headerRegion = uIPlacementRegionID("core/conversation.header");
+    const footerRegion = uIPlacementRegionID("core/message.footer");
+    const shareId = uIPlacementID("core/conversation.share");
+    const copyId = uIPlacementID("core/message.copy");
+    const editId = uIPlacementID("core/message.edit");
+    const webRegular = uIPlacementScope("web:regular");
+    const globalScope = uIPlacementScope("global");
+
+    const preOverall: PublicPlacements = {
+      layout: {
+        owner: OWNER,
+        revision: uIPlacementRevision("rev-ov-1"),
+        baseline: [
+          {
+            region_id: headerRegion,
+            scope: globalScope,
+            limit: 3,
+            entries: [{ id: TASKS_ID, visibility: "pinned", binding: { hosts: ["web"] } }],
+          },
+          {
+            region_id: footerRegion,
+            scope: globalScope,
+            entries: [{ id: copyId, visibility: "more", binding: { hosts: ["web"] } }],
+          },
+        ],
+        overrides: [
+          {
+            region_id: headerRegion,
+            scope: webRegular,
+            entries: [{ id: TASKS_ID, visibility: "hidden" }],
+          },
+        ],
+      },
+      recommendation: {
+        digest: "rec-digest-v1",
+        baseline: [
+          {
+            region_id: headerRegion,
+            scope: globalScope,
+            limit: 4,
+            entries: [
+              { id: TASKS_ID, visibility: "pinned", binding: { hosts: ["web"] } },
+              { id: shareId, visibility: "more", binding: { hosts: ["web"] } },
+            ],
+          },
+          {
+            region_id: footerRegion,
+            scope: globalScope,
+            entries: [
+              { id: copyId, visibility: "pinned", binding: { hosts: ["web"] } },
+              { id: editId, visibility: "pinned", binding: { hosts: ["web"] } },
+            ],
+          },
+        ],
+      },
+    };
+
+    const refreshedAfterConflict: PublicPlacements = {
+      ...preOverall,
+      layout: {
+        ...preOverall.layout,
+        revision: uIPlacementRevision("rev-ov-2"),
+      },
+    };
+
+    const postOverall: PublicPlacements = {
+      layout: {
+        owner: OWNER,
+        revision: uIPlacementRevision("rev-ov-3"),
+        baseline: preOverall.recommendation.baseline,
+        overrides: [],
+      },
+      recommendation: preOverall.recommendation,
+      protected_undo: {
+        revision: uIPlacementRevision("rev-ov-3"),
+        scopes: [webRegular],
+      },
+    };
+
+    const postUndo: PublicPlacements = {
+      ...preOverall,
+      layout: {
+        ...preOverall.layout,
+        revision: uIPlacementRevision("rev-ov-4"),
+      },
+    };
+
+    const newerDigestSnap: PublicPlacements = {
+      ...postUndo,
+      recommendation: {
+        ...preOverall.recommendation,
+        digest: "rec-digest-v2",
+      },
+    };
+
+    let patchAttempt = 0;
+    const patches: UIPlacementPatch[] = [];
+    const { setCurrent, socket } = await seedLivePlacements(preOverall, (patch) => {
+      patches.push(patch);
+      patchAttempt += 1;
+      if (patchAttempt === 1) {
+        // First confirm hits 409 revision_conflict -> single reread, NEVER auto-replays!
+        setCurrent(refreshedAfterConflict);
+        return Response.json({ code: "revision_conflict", reread: true }, { status: 409 });
+      }
+      if (patch.operations[0]?.op === "adopt_recommendation") {
+        setCurrent(postOverall);
+        return Response.json({ layout: postOverall.layout, protected_undo: postOverall.protected_undo });
+      }
+      if (patch.operations[0]?.op === "undo_grouped_adoption") {
+        setCurrent(postUndo);
+        return Response.json({ layout: postUndo.layout });
+      }
+      return Response.json({ layout: preOverall.layout });
+    });
+
+    await act(async () => root.render(<InterfaceLayoutPage />));
+    await flush(12);
+
+    // 1. Discovery banner appears with total change count (5 changes across 2 regions: 4 safe + 1 custom).
+    const banner = host.querySelector<HTMLElement>('[data-testid="uil-overall-adopt-banner"]')!;
+    expect(banner).not.toBeNull();
+    expect(banner.dataset.overallAdoptDigest).toBe("rec-digest-v1");
+    expect(banner.dataset.overallAdoptTotal).toBe("5");
+
+    // 2. Open lazy-loaded multi-region preview dialog.
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-testid="uil-overall-adopt-trigger"]')!.click();
+    });
+    await flush(12);
+
+    const dialog = () => document.body.querySelector<HTMLElement>('[data-testid="uil-overall-adopt-dialog"]');
+    expect(dialog()).not.toBeNull();
+    expect(dialog()!.querySelector('[data-overall-adopt-region="core/conversation.header"]')).not.toBeNull();
+    expect(dialog()!.querySelector('[data-overall-adopt-region="core/message.footer"]')).not.toBeNull();
+
+    // Safe items checked by default; custom override unchecked by default with explicit badge.
+    const tasksCheck = () =>
+      dialog()!.querySelector<HTMLInputElement>(`[data-overall-adopt-checkbox="${headerRegion}:${TASKS_ID}:visibility"]`)!;
+    const shareCheck = () =>
+      dialog()!.querySelector<HTMLInputElement>(`[data-overall-adopt-checkbox="${headerRegion}:${shareId}:binding"]`)!;
+    expect(tasksCheck().checked).toBe(false);
+    expect(shareCheck().checked).toBe(true);
+    expect(dialog()!.querySelector(`[data-overall-adopt-custom-badge="${headerRegion}:${TASKS_ID}:visibility"]`)).not.toBeNull();
+    expect(dialog()!.querySelector('[data-testid="uil-overall-adopt-selected-count"]')?.textContent).toContain("4");
+
+    // Quick-select "Select all incl. custom" checks all 5 items and shows opt-in override warning.
+    await act(async () => {
+      dialog()!.querySelector<HTMLButtonElement>('[data-testid="uil-overall-adopt-select-all"]')!.click();
+    });
+    expect(tasksCheck().checked).toBe(true);
+    expect(dialog()!.querySelector('[data-testid="uil-overall-adopt-override-note"]')).not.toBeNull();
+
+    // Quick-select "Recommended defaults only" returns to 4 safe items; then re-select all 5 to confirm with override.
+    await act(async () => {
+      dialog()!.querySelector<HTMLButtonElement>('[data-testid="uil-overall-adopt-select-safe"]')!.click();
+    });
+    expect(tasksCheck().checked).toBe(false);
+    await act(async () => {
+      dialog()!.querySelector<HTMLButtonElement>('[data-testid="uil-overall-adopt-select-all"]')!.click();
+    });
+    expect(tasksCheck().checked).toBe(true);
+
+    // 3. First confirm hits 409 -> dialog stays open, shows refreshed conflict notice, NO automatic replay.
+    await act(async () => {
+      dialog()!.querySelector<HTMLButtonElement>('[data-testid="uil-overall-adopt-confirm"]')!.click();
+    });
+    await flush(16);
+    expect(patches).toHaveLength(1);
+    expect(dialog()).not.toBeNull();
+    expect(dialog()!.dataset.adoptRevision).toBe("rev-ov-2");
+    expect(dialog()!.querySelector('[data-testid="uil-overall-adopt-conflict-notice"]')).not.toBeNull();
+
+    // Re-select all after conflict reset (default resets to safe-only on revision change) and confirm cleanly.
+    expect(tasksCheck().checked).toBe(false);
+    await act(async () => {
+      dialog()!.querySelector<HTMLButtonElement>('[data-testid="uil-overall-adopt-select-all"]')!.click();
+    });
+    await act(async () => {
+      dialog()!.querySelector<HTMLButtonElement>('[data-testid="uil-overall-adopt-confirm"]')!.click();
+    });
+    await flush(16);
+
+    expect(patches).toHaveLength(2);
+    expect(patches[1].revision).toBe("rev-ov-2");
+    expect(patches[1].operations).toHaveLength(2);
+    expect(patches[1].operations[0]).toEqual({
+      op: "adopt_recommendation",
+      revision: "rev-ov-2",
+      recommendation_digest: "rec-digest-v1",
+      confirmed: [
+        { target: { region_id: headerRegion, scope: webRegular, id: TASKS_ID }, leaf: "visibility" },
+        { target: { region_id: headerRegion, scope: webRegular, id: shareId }, leaf: "binding" },
+        { target: { region_id: headerRegion, scope: webRegular }, leaf: "limit" },
+        { target: { region_id: footerRegion, scope: webRegular, id: copyId }, leaf: "visibility" },
+        { target: { region_id: footerRegion, scope: webRegular, id: editId }, leaf: "binding" },
+      ],
+    });
+    expect(patches[1].operations[1]).toEqual({
+      op: "clear_override",
+      target: { region_id: headerRegion, scope: webRegular, id: TASKS_ID },
+      leaf: "visibility",
+    });
+    for (const op of patches[1].operations) assertValidWireOp(op);
+
+    // 4. Dialog closes, overall banner disappears (zero remaining diffs), and server protected_undo banner appears!
+    expect(dialog()).toBeNull();
+    expect(host.querySelector('[data-testid="uil-overall-adopt-banner"]')).toBeNull();
+    const undoBanner = host.querySelector<HTMLElement>('[data-testid="uil-protected-undo-banner"]')!;
+    expect(undoBanner).not.toBeNull();
+
+    // 5. One-step protected undo restores pre-adoption state (including cleared override), resurfacing the banner!
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-testid="uil-protected-undo-btn"]')!.click();
+    });
+    await flush(16);
+    expect(patches).toHaveLength(3);
+    expect(patches[2].operations).toEqual([{ op: "undo_grouped_adoption", revision: "rev-ov-3" }]);
+    expect(host.querySelector('[data-testid="uil-protected-undo-banner"]')).toBeNull();
+    expect(host.querySelector('[data-testid="uil-overall-adopt-banner"]')).not.toBeNull();
+
+    // 6. Dismiss current digest -> hides banner locally for rec-digest-v1, resurfaces when server publishes rec-digest-v2!
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-testid="uil-overall-adopt-dismiss"]')!.click();
+    });
+    await flush(8);
+    expect(host.querySelector('[data-testid="uil-overall-adopt-banner"]')).toBeNull();
+
+    // Invalidate with a newer recommendation digest -> banner resurfaces automatically!
+    setCurrent(newerDigestSnap);
+    await act(async () => {
+      socket.push({ type: "ui_placements_changed", owner: OWNER });
+    });
+    await vi.waitFor(() =>
+      expect(host.querySelector<HTMLElement>('[data-testid="uil-overall-adopt-banner"]')?.dataset.overallAdoptDigest).toBe(
+        "rec-digest-v2",
+      ),
+    );
+  });
+
+  it("hides overall layout recommendation banner on legacy Hubs and when zero diffs exist (#38412)", async () => {
+    // Legacy Hub (no ui_placements_v1 feature) -> no banner.
+    await act(async () => root.render(<InterfaceLayoutPage />));
+    await flush(8);
+    expect(host.querySelector('[data-testid="uil-overall-adopt-banner"]')).toBeNull();
+
+    // Live Hub with zero diffs -> no banner.
+    const matched = makeSnapshot({ revision: "rev-zero-diff" });
+    await seedLivePlacements(matched);
+    await flush(12);
+    expect(host.querySelector('[data-testid="uil-overall-adopt-banner"]')).toBeNull();
   });
 
 });

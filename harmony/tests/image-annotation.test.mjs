@@ -366,7 +366,7 @@ test('static guards: zero any/unknown, zero hex literals in .ets, OffscreenCanva
   assert.match(convSrc, /closeAnnotationDialog\(/, 'Conversation routes annotation dialog dismissal through scoped helper');
   assert.doesNotMatch(convSrc, /bindContentCover\(/);
   assert.match(convSrc, /onAnnotate:/);
-  assert.match(convSrc, /onEdit:\s*\(id:\s*string\)\s*=>\s*this\.editAttachmentImage\(id\)/);
+  assert.match(convSrc, /onEdit:\s*\(id:\s*string\): void\s*=>\s*this\.editAttachmentImage\(id\)/);
   const toolsSrc = readEts('components/ConversationComposerTools.ets');
   assert.match(toolsSrc, /if \(model\.demo\) \{[\s\S]*?'demo_annotate'/);
   assert.match(toolsSrc, /chat\.attach\.demo_annotate/);

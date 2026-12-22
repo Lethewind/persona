@@ -64,6 +64,27 @@ class NormalizeTests(unittest.TestCase):
             migration_freeze.normalize_sql(ORIGINAL),
             migration_freeze.normalize_sql("CREATE TABLE devices (id text);\n"))
 
+    def test_nested_block_comments_are_stripped(self):
+        nested = "/* outer /* inner */ tail */ CREATE TABLE devices (id int);\n"
+        self.assertEqual(migration_freeze.normalize_sql(ORIGINAL), migration_freeze.normalize_sql(nested))
+        self.assertEqual(
+            migration_freeze.normalize_sql("/* outer /* inner */ old */ SELECT 1;"),
+            migration_freeze.normalize_sql("/* outer /* inner */ new */ SELECT 1;"))
+
+    def test_escape_string_literals_preserve_edits_and_allow_trailing_comments(self):
+        self.assertNotEqual(
+            migration_freeze.normalize_sql("INSERT INTO t VALUES (E'don\\'t -- v1');"),
+            migration_freeze.normalize_sql("INSERT INTO t VALUES (E'don\\'t -- v2');"))
+        self.assertNotEqual(
+            migration_freeze.normalize_sql("INSERT INTO t VALUES (e'don\\'t a');"),
+            migration_freeze.normalize_sql("INSERT INTO t VALUES (e'don\\'t  a');"))
+        self.assertEqual(
+            migration_freeze.normalize_sql("INSERT INTO t VALUES (E'don\\'t');\n-- first\nSELECT 1;"),
+            migration_freeze.normalize_sql("INSERT INTO t VALUES (E'don\\'t');\n-- second\nSELECT 1;"))
+        self.assertEqual(
+            migration_freeze.normalize_sql("INSERT INTO t VALUES (E'trail\\\\');\n-- first\n"),
+            migration_freeze.normalize_sql("INSERT INTO t VALUES (E'trail\\\\');\n-- second\n"))
+
 
 class CompareTests(unittest.TestCase):
     def test_reports_edits_deletions_and_renames_but_not_additions_or_comments(self):

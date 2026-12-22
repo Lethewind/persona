@@ -53,6 +53,18 @@ class RequestEditorTest {
             assertEquals(delivery, draft, journal.load("pairing-a", request.copy(answerDelivery = delivery)))
         }
         assertEquals(draft, journal.load("pairing-a", request.copy(canQueueAnswer = null)))
+        assertEquals(
+            draft,
+            journal.load(
+                "pairing-a",
+                request.copy(
+                    answerDelivery = "queued",
+                    answerQueuedAt = "2026-12-21T04:10:14Z",
+                    answerWaitReason = "claude_hook_unavailable",
+                    canInterruptAnswer = true,
+                ),
+            ),
+        )
 
         val changedPrompt = request.copy(questions = listOf(question.copy(question = "Which option should we remove?")))
         assertEquals(AnswerDraft(), journal.load("pairing-a", changedPrompt))

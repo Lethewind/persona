@@ -1,9 +1,9 @@
 import { InsightIntentEntry, InsightIntentEntryExecutor, insightIntent } from '@kit.AbilityKit';
 import { buildXiaoYiRouteUri, createXiaoYiRoute } from '../../core/XiaoYiRoutes';
 import { Strings, tr } from '../../design/Strings';
-import { HeadlessHubFailure } from '../HeadlessHubService';
+import { HeadlessHubFailure, HeadlessHubService } from '../HeadlessHubService';
 import { XiaoYiRuntimeContext } from '../XiaoYiRuntimeContext';
-import { PersonaActionResultEntity, errorIntentResult, okIntentResult } from './PersonaIntentEntities';
+import { PersonaActionResultEntity, errorIntentResult, okIntentResult, runPersonaIntent } from './PersonaIntentEntities';
 
 @InsightIntentEntry({
   intentName: 'StartPersonaRecording',
@@ -23,6 +23,7 @@ import { PersonaActionResultEntity, errorIntentResult, okIntentResult } from './
     type: 'object',
     properties: {
       entityId: { type: 'string' },
+      choices: { type: 'array', items: { type: 'string' } },
       summary: { type: 'string' },
       status: { type: 'string' },
       deepLinkUri: { type: 'string' }
@@ -31,38 +32,28 @@ import { PersonaActionResultEntity, errorIntentResult, okIntentResult } from './
 })
 export default class StartPersonaRecordingIntent extends InsightIntentEntryExecutor<PersonaActionResultEntity> {
   async onExecute(): Promise<insightIntent.IntentResult<PersonaActionResultEntity>> {
-    const appCtx = XiaoYiRuntimeContext.get();
-    if (appCtx) {
+    return runPersonaIntent('StartPersonaRecording', 'persona://open?dest=recording', async (hub: HeadlessHubService) => {
+      const appCtx = XiaoYiRuntimeContext.get();
+      if (!appCtx?.applicationInfo?.name) throw new HeadlessHubFailure('xiaoyi_not_paired');
       try { Strings.bind(appCtx.resourceManager); } catch (_) {}
-      const hub = XiaoYiRuntimeContext.openHub(appCtx);
+      const route = createXiaoYiRoute('recording');
+      await hub.scopeDestination(route);
       try {
-        await hub.assertRecordingModuleAllowed();
+        await hub.assertRecordingModuleAllowed(route.profile);
       } catch (error) {
-        const failure = error as Error;
-        if (failure instanceof HeadlessHubFailure && failure.code === 'xiaoyi_recording_module_off') {
-          const readOnlyUri = buildXiaoYiRouteUri(createXiaoYiRoute('recording'));
-          return errorIntentResult('recording:module_off', error as Error, readOnlyUri);
+        if (error instanceof HeadlessHubFailure && error.code === 'xiaoyi_recording_module_off') {
+          return errorIntentResult('recording:module_off', error, buildXiaoYiRouteUri(route));
         }
-        // Unpaired or transient offline without a remembered off-flag still allows opening the app.
-      } finally {
-        await hub.close();
+        throw error as Error;
       }
-    }
-
-    const route = createXiaoYiRoute('recording');
-    route.autoStart = true;
-    const uri = buildXiaoYiRouteUri(route);
-    try {
-      const bundleName = appCtx?.applicationInfo?.name;
+      route.autoStart = true;
+      const uri = buildXiaoYiRouteUri(route);
+      await hub.requireUnlocked();
       await this.context.startAbility({
-        bundleName: bundleName || undefined,
+        bundleName: appCtx.applicationInfo.name,
         abilityName: 'EntryAbility',
         action: 'ohos.want.action.viewData',
-        uri: uri,
-        parameters: {
-          personaDest: 'recording',
-          autoStart: true
-        }
+        uri: uri
       });
       const msg = tr('xiaoyi_opening_recording');
       return okIntentResult(
@@ -71,8 +62,6 @@ export default class StartPersonaRecordingIntent extends InsightIntentEntryExecu
         'ok',
         uri
       );
-    } catch (error) {
-      return errorIntentResult('recording:error', error as Error, uri);
-    }
+    });
   }
 }

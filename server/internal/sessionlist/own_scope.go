@@ -10,7 +10,14 @@ import (
 // OwnCounts are the counts of opts over the machines own only (each machine's, added up). The hub's extension-token
 // scope uses it to aggregate exactly the machines a manager's token may see.
 func OwnCounts(index *Index, opts Options, own []string) (Counts, error) {
-	out := Counts{Machine: map[string]int{}, Project: map[string]int{}, Group: map[string]int{}, State: map[string]int{}}
+	out := Counts{
+		Machine:    map[string]int{},
+		Project:    map[string]int{},
+		Group:      map[string]int{},
+		State:      map[string]int{},
+		PaneSource: map[string]int{},
+		Todo:       map[string]int{},
+	}
 	if opts.Roots {
 		out.ActiveAgentsByMachine = make(map[string]int)
 	}
@@ -25,9 +32,20 @@ func OwnCounts(index *Index, opts Options, own []string) (Counts, error) {
 			return Counts{}, err
 		}
 		out.Total += c.Total
+		out.BackgroundWaiting += c.BackgroundWaiting
+		out.JustFinished += c.JustFinished
 		out.BackgroundUnread += c.BackgroundUnread
+		out.AgentIntroducedUnread += c.AgentIntroducedUnread
 		out.Revision = c.Revision
-		for dst, src := range map[*map[string]int]map[string]int{&out.Machine: c.Machine, &out.ActiveAgentsByMachine: c.ActiveAgentsByMachine, &out.Project: c.Project, &out.Group: c.Group, &out.State: c.State} {
+		for dst, src := range map[*map[string]int]map[string]int{
+			&out.Machine:               c.Machine,
+			&out.ActiveAgentsByMachine: c.ActiveAgentsByMachine,
+			&out.Project:               c.Project,
+			&out.Group:                 c.Group,
+			&out.State:                 c.State,
+			&out.PaneSource:            c.PaneSource,
+			&out.Todo:                  c.Todo,
+		} {
 			for k, n := range src {
 				(*dst)[k] += n
 			}
@@ -36,9 +54,13 @@ func OwnCounts(index *Index, opts Options, own []string) (Counts, error) {
 	return out, nil
 }
 
-// OwnPage is page without the sessions and removals of machines not in own; its total is own's.
+// OwnPage is page without the sessions, additions, and removals of machines not in own; its total is own's.
 func OwnPage(index *Index, opts Options, own []string, page Page) (Page, error) {
 	keep := func(mid string) bool { return slices.Contains(own, mid) }
+	keepID := func(id string) bool {
+		var k [2]string
+		return json.Unmarshal([]byte(id), &k) == nil && keep(k[0])
+	}
 	page.Sessions = slices.DeleteFunc(page.Sessions, func(v any) bool {
 		if row, ok := v.(proto.Session); ok {
 			return !keep(row.MachineID)
@@ -46,16 +68,14 @@ func OwnPage(index *Index, opts Options, own []string, page Page) (Page, error) 
 		mid, ok := RowMachineID(v)
 		return !ok || !keep(mid)
 	})
-	page.Remove = slices.DeleteFunc(page.Remove, func(id string) bool {
-		var k [2]string
-		return json.Unmarshal([]byte(id), &k) != nil || !keep(k[0])
-	})
-	underMachine := opts.UnderMachine
-	if opts.Under != "" && underMachine == "" && opts.CrossMachineHierarchy {
-		underMachine = opts.Machine
+	page.Remove = slices.DeleteFunc(page.Remove, func(id string) bool { return !keepID(id) })
+	page.Added = slices.DeleteFunc(page.Added, func(id string) bool { return !keepID(id) })
+	countOpts := opts
+	if countOpts.Under != "" && countOpts.UnderMachine == "" && countOpts.CrossMachineHierarchy {
+		countOpts.UnderMachine = countOpts.Machine
 	}
-	counts, err := OwnCounts(index, Options{Since: opts.Since, State: opts.State, Project: opts.Project, Group: opts.Group,
-		Source: opts.Source, Provider: opts.Provider, Q: opts.Q, Manager: opts.Manager, Roots: opts.Roots, CrossMachineHierarchy: opts.CrossMachineHierarchy, Under: opts.Under, UnderMachine: underMachine, NoPrivate: opts.NoPrivate, AgentsOnly: opts.AgentsOnly, Places: opts.Places, Spaces: opts.Spaces}, own)
+	countOpts.Cursor = ""
+	counts, err := OwnCounts(index, countOpts, own)
 	if err != nil {
 		return Page{}, err
 	}

@@ -58,6 +58,11 @@ type upstreamCall struct {
 // answering with replies in turn (the last one again after them), and an extension kb-curator granted models.
 func extensionModelService(t *testing.T, replies ...string) (*Component, *serviceHost, func() []upstreamCall) {
 	t.Helper()
+	return extensionModelServiceScripted(t, "end_turn", replies...)
+}
+
+func extensionModelServiceScripted(t *testing.T, firstStop string, replies ...string) (*Component, *serviceHost, func() []upstreamCall) {
+	t.Helper()
 	s, f, _ := modelService(t)
 	var mu sync.Mutex
 	var calls []upstreamCall
@@ -67,14 +72,21 @@ func extensionModelService(t *testing.T, replies ...string) (*Component, *servic
 			return
 		}
 		var c upstreamCall
-		_ = json.NewDecoder(r.Body).Decode(&c)
+		var raw json.RawMessage
+		_ = json.NewDecoder(r.Body).Decode(&raw)
+		_ = json.Unmarshal(raw, &c)
+		_ = json.Unmarshal(raw, &c.Raw)
 		c.Header = r.Header
 		mu.Lock()
 		calls = append(calls, c)
 		reply := replies[min(len(calls), len(replies))-1]
+		stop := "end_turn"
+		if len(calls) == 1 {
+			stop = firstStop
+		}
 		mu.Unlock()
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"model": c.Model + "-answered", "stop_reason": "end_turn",
+			"model": c.Model + "-answered", "stop_reason": stop,
 			"content": []any{map[string]any{"type": "text", "text": reply}},
 			"usage":   map[string]any{"input_tokens": 100, "output_tokens": 10, "cache_read_input_tokens": 1},
 		})
@@ -402,121 +414,51 @@ func TestPurposeCompleteRunsTheManagersPurposeOnInformationProcessing(t *testing
 	}
 }
 
-type scriptedModelReply struct {
-	text       string
-	stopReason string
-}
-
-func extensionModelServiceScripted(t *testing.T, replies ...scriptedModelReply) (*Component, *serviceHost, func() []upstreamCall) {
-	t.Helper()
-	s, f, _ := modelService(t)
-	var mu sync.Mutex
-	var calls []upstreamCall
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet && r.URL.Path == "/" {
-			http.NotFound(w, r)
-			return
-		}
-		var c upstreamCall
-		_ = json.NewDecoder(r.Body).Decode(&c)
-		c.Header = r.Header
-		mu.Lock()
-		calls = append(calls, c)
-		reply := replies[min(len(calls), len(replies))-1]
-		mu.Unlock()
-		stopReason := reply.stopReason
-		if stopReason == "" {
-			stopReason = "end_turn"
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"model": c.Model + "-answered", "stop_reason": stopReason,
-			"content": []any{map[string]any{"type": "text", "text": reply.text}},
-			"usage":   map[string]any{"input_tokens": 100, "output_tokens": 10, "cache_read_input_tokens": 1},
-		})
-	}))
-	t.Cleanup(srv.Close)
-	key := filepath.Join(t.TempDir(), "key")
-	if err := os.WriteFile(key, []byte("upstream-test-key"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	f.hello.Models.AI = ai.Config{BaseURL: srv.URL, APIKeyFile: key, Model: "kb-model"}
-	f.modelExts = []assistantwire.ModelExtension{{ID: "kb-curator", Name: "KB Curator"}}
-	return s, f, func() []upstreamCall { mu.Lock(); defer mu.Unlock(); return append([]upstreamCall(nil), calls...) }
-}
-
 func TestExtensionCompleteTruncatedSchemaRetryMaxTokens(t *testing.T) {
 	schema := `{"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"],"additionalProperties":false}`
 	cases := []struct {
-		name           string
-		initialMax     int
-		firstReply     scriptedModelReply
-		wantRetryMax   int
-		wantCutoffHint bool
+		name                              string
+		initialMax                        int
+		firstText, firstStop, retryEffort string
+		wantRetryMax                      int
+		wantCutoffHint                    bool
 	}{
-		{
-			name:           "small_budget_truncated_raises_to_4096",
-			initialMax:     1024,
-			firstReply:     scriptedModelReply{text: "", stopReason: "max_tokens"},
-			wantRetryMax:   4096,
-			wantCutoffHint: true,
-		},
-		{
-			name:           "default_budget_truncated_doubles_to_8192",
-			initialMax:     4096,
-			firstReply:     scriptedModelReply{text: `{"ok":tru`, stopReason: "max_tokens"},
-			wantRetryMax:   8192,
-			wantCutoffHint: true,
-		},
-		{
-			name:           "large_budget_truncated_caps_at_limit",
-			initialMax:     40000,
-			firstReply:     scriptedModelReply{text: `{"ok":`, stopReason: "max_tokens"},
-			wantRetryMax:   ModelCallTokensLimit,
-			wantCutoffHint: true,
-		},
-		{
-			name:           "at_limit_truncated_stays_at_limit",
-			initialMax:     ModelCallTokensLimit,
-			firstReply:     scriptedModelReply{text: `{"ok":`, stopReason: "max_tokens"},
-			wantRetryMax:   ModelCallTokensLimit,
-			wantCutoffHint: true,
-		},
-		{
-			name:           "non_truncated_json_error_keeps_max_tokens",
-			initialMax:     1024,
-			firstReply:     scriptedModelReply{text: "not json", stopReason: "end_turn"},
-			wantRetryMax:   1024,
-			wantCutoffHint: false,
-		},
+		{"empty_keeps_budget", 1024, "", "max_tokens", "low", 1024, false},
+		{"whitespace_keeps_budget", 1024, " \n", "max_tokens", "low", 1024, false},
+		{"small_budget_truncated_raises_to_4096", 1024, `{`, "max_tokens", "high", 4096, true},
+		{"default_budget_truncated_doubles_to_8192", 4096, `{"ok":tru`, "max_tokens", "high", 8192, true},
+		{"large_budget_truncated_caps_at_limit", 40000, `{"ok":`, "max_tokens", "high", ModelCallTokensLimit, true},
+		{"at_limit_truncated_stays_at_limit", ModelCallTokensLimit, `{"ok":`, "max_tokens", "high", ModelCallTokensLimit, true},
+		{"non_truncated_json_error_keeps_max_tokens", 1024, "not json", "end_turn", "high", 1024, false},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			s, _, calls := extensionModelServiceScripted(t, tc.firstReply, scriptedModelReply{text: `{"ok":true}`, stopReason: "end_turn"})
+			s, f, calls := extensionModelServiceScripted(t, tc.firstStop, tc.firstText, `{"ok":true}`)
+			f.hello.Models.AI.ReasoningEffort = "high"
 			params := `{"messages":[{"role":"user","content":"go"}],"max_tokens":` + strconv.Itoa(tc.initialMax) + `,"json_schema":` + schema + `}`
 			res, err := completeAs(s, "kb-curator", params)
-			if err != nil {
-				t.Fatalf("completeAs failed: %v", err)
-			}
-			if string(res.JSON) != `{"ok":true}` || res.StopReason != "end_turn" || res.Usage.Requests != 2 {
-				t.Fatalf("unexpected result: %+v json=%s", res, res.JSON)
+			if err != nil || string(res.JSON) != `{"ok":true}` || res.StopReason != "end_turn" || res.Usage.Requests != 2 {
+				t.Fatalf("unexpected result: %+v json=%s err=%v", res, res.JSON, err)
 			}
 			got := calls()
-			if len(got) != 2 {
-				t.Fatalf("calls = %d, want 2", len(got))
+			if len(got) != 2 || got[0].MaxTokens != tc.initialMax || got[1].MaxTokens != tc.wantRetryMax {
+				t.Fatalf("expected two calls with budgets %d and %d, got %+v", tc.initialMax, tc.wantRetryMax, got)
 			}
-			if got[0].MaxTokens != tc.initialMax {
-				t.Fatalf("attempt 0 max_tokens = %d, want %d", got[0].MaxTokens, tc.initialMax)
+			for i, want := range []string{"high", tc.retryEffort} {
+				call := got[i]
+				output, _ := call.Raw["output_config"].(map[string]any)
+				if output["effort"] != want || call.Raw["thinking"] != nil || call.Raw["budget_tokens"] != nil {
+					t.Fatalf("attempt %d expected only %s effort, got %v", i, want, call.Raw)
+				}
 			}
-			if got[1].MaxTokens != tc.wantRetryMax {
-				t.Fatalf("attempt 1 max_tokens = %d, want %d", got[1].MaxTokens, tc.wantRetryMax)
-			}
-			if len(got[1].Messages) != 3 {
-				t.Fatalf("attempt 1 messages = %d, want 3", len(got[1].Messages))
-			}
-			hasCutoff := strings.Contains(got[1].Messages[2].Content, "cut off at max_tokens")
-			if hasCutoff != tc.wantCutoffHint {
-				t.Fatalf("retry prompt cutoff hint = %v, want %v (prompt=%q)", hasCutoff, tc.wantCutoffHint, got[1].Messages[2].Content)
+			messages := got[1].Messages
+			if tc.retryEffort == "low" {
+				if len(messages) != 1 {
+					t.Fatalf("empty truncation added a synthetic turn: %+v", messages)
+				}
+			} else if len(messages) != 3 || strings.Contains(messages[2].Content, "cut off at max_tokens") != tc.wantCutoffHint {
+				t.Fatalf("unexpected retry prompt: %+v", messages)
 			}
 		})
 	}

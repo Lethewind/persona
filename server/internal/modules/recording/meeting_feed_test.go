@@ -98,6 +98,63 @@ func TestMeetingFeedUpdatesDuringSend(t *testing.T) {
 	}
 }
 
+// Uppercase and lowercase forms of the same recording UUID must share feeder timers, floor throttling,
+// in-flight follow-up coalescing, and the per-recording single-flight attendRun guard.
+func TestMeetingFeedCanonicalizesRecordingID(t *testing.T) {
+	upper := strings.ToUpper(feedRec)
+	if upper == feedRec {
+		t.Fatalf("feedRec %q has no case-sensitive hex digits", feedRec)
+	}
+
+	t.Run("deduplicates timers across UUID case", func(t *testing.T) {
+		ft := newFeedTest(t)
+		ft.upload(recordingwire.AttendanceListener, nil, false, false)
+		ft.timed = nil
+		ft.s.attend.feed.mu.Lock()
+		ft.s.attend.feed.timers = nil
+		ft.s.attend.feed.floor = nil
+		ft.s.attend.feed.mu.Unlock()
+		ft.s.meetingKick(feedRec)
+		ft.s.meetingKick(upper)
+		if len(ft.timed) != 1 {
+			t.Fatalf("uppercase kick created duplicate timer: %v", ft.timed)
+		}
+		ft.s.attend.feed.mu.Lock()
+		timerCount := len(ft.s.attend.feed.timers)
+		ft.s.attend.feed.mu.Unlock()
+		if timerCount != 1 {
+			t.Fatalf("timer map entries = %d, want 1", timerCount)
+		}
+	})
+
+	t.Run("enforces single-flight attendRun, in-flight coalescing, and floor across UUID case", func(t *testing.T) {
+		ft := newFeedTest(t)
+		ft.upload(recordingwire.AttendanceListener, nil, false, false)
+		ft.say(0, "First line.")
+		ft.timed = nil
+		inFlight := false
+		ft.f.beforeAssistantSend = func() {
+			if inFlight {
+				return
+			}
+			inFlight = true
+			ft.s.meetingKick(upper)
+			ft.s.attendRun(upper)
+		}
+		ft.s.attendRun(feedRec)
+		if chats, _ := ft.sent(); len(chats) != 1 {
+			t.Fatalf("concurrent uppercase attendRun bypassed single-flight guard: sent %d batches, want 1", len(chats))
+		}
+		if len(ft.timed) != 1 || ft.timed[0] != feedBusyPoll {
+			t.Fatalf("timers after in-flight uppercase kick = %v, want single follow-up [%v]", ft.timed, feedBusyPoll)
+		}
+		ft.s.meetingKick(upper)
+		if len(ft.timed) != 1 {
+			t.Fatalf("uppercase kick ignored canonical floor: timers = %v, want [%v]", ft.timed, feedBusyPoll)
+		}
+	})
+}
+
 const feedRec = "a0000000-0000-4000-8000-0000000000a1"
 
 // feedTest is an assistant with a knowledge base whose main chat main1 (on "server") attends recordings, a clock the

@@ -68,13 +68,25 @@ class ResolveOpIdTest {
 
     @Test fun codexDeliveryFieldsDecodeFromCardsAndClosureEvents() {
         val card = JsonCodec.decodeFromString<Interaction>(
-            """{"id":"question","kind":"question","can_queue_answer":true,"answer_delivery":"dialog_open"}""",
+            """{"id":"question","kind":"question","can_queue_answer":true,"answer_delivery":"queued","answer_queued_at":"2026-12-21T04:10:14Z","answer_wait_reason":"claude_hook_unavailable","can_interrupt_answer":true}""",
         )
         assertEquals(true, card.canQueueAnswer)
-        assertEquals("dialog_open", card.answerDelivery)
+        assertEquals("queued", card.answerDelivery)
+        assertEquals("2026-12-21T04:10:14Z", card.answerQueuedAt)
+        assertEquals("claude_hook_unavailable", card.answerWaitReason)
+        assertEquals(true, card.canInterruptAnswer)
+        assertTrue(card.canInterruptQueuedAnswer)
         val olderCard = JsonCodec.decodeFromString<Interaction>("""{"id":"question","kind":"question"}""")
         assertNull(olderCard.canQueueAnswer)
         assertNull(olderCard.answerDelivery)
+        assertNull(olderCard.answerQueuedAt)
+        assertNull(olderCard.answerWaitReason)
+        assertNull(olderCard.canInterruptAnswer)
+        assertFalse(olderCard.canInterruptQueuedAnswer)
+        assertEquals(
+            """{"action":"interrupt_and_deliver"}""",
+            JsonCodec.encodeToString(Resolution.serializer(), Resolution(action = "interrupt_and_deliver")),
+        )
         val closed = JsonCodec.decodeFromString<ServerEvent>(
             """{"type":"interaction_resolved","id":"question","answer_delivery":"codex_answer_gone"}""",
         ) as InteractionResolvedEvent

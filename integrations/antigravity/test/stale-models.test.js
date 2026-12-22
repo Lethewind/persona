@@ -1,5 +1,6 @@
 // An agy acp process can keep the model list it had when the account's plan lapsed or the CLI signed out (#10368).
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -32,8 +33,11 @@ async function fixture(t, models, configured = CARBON_NAME, options = {}) {
   writeFileSync(join(agyDir, 'settings.json'), JSON.stringify({ model: configured }))
   const bin = join(home, 'agy')
   const fake = fileURLToPath(new URL('./fake-acp-stale.mjs', import.meta.url))
-  writeFileSync(bin, `#!/bin/sh\nexec '${process.execPath}' '${fake}' '${home}' "$@"\n`)
+  writeFileSync(bin, `#!/bin/sh\n[ "$1" = fixture-ready ] && exit 0\nexec '${process.execPath}' '${fake}' '${home}' "$@"\n`)
   chmodSync(bin, 0o755)
+  // Some hosts inspect a newly-created executable on first launch. Pay
+  // that cost before the timeout exercise without preloading a catalog.
+  if (startDiscoveryHeld && runtimeOptions.modelsTimeoutMs) execFileSync(bin, ['fixture-ready'])
   if (startDiscoveryHeld) writeFileSync(join(home, 'models-hold'), '')
   if (modelsFail) writeFileSync(join(home, 'models-fail'), modelsFail)
   const n = await startFakeNode(t)
@@ -603,6 +607,35 @@ test('concurrent lookups after a sign-in change keep the backoff a failed retry 
   assert.equal(f.discoveries(), 2, 'the second lookup does not clear the new backoff and run agy models again')
 })
 
+test('a waiting lookup can still use the same catalog after a concurrent refresh timeout', async (t) => {
+  let pause, release
+  const stamp = 'account:alpha'
+  const f = await fixture(t, NEON_CATALOG, OLD_NEON_NAME, {
+    modelsTimeoutMs: 1200,
+    readCredentialStamp: async () => {
+      const pending = pause
+      pause = undefined
+      if (pending) await pending
+      return stamp
+    },
+  })
+  pause = new Promise(resolve => { release = resolve })
+  const lookup = params => f.n.peer.call('launchers.models', params)
+  const waiting = lookup({}).catch(error => error)
+  try {
+    await until('lookup awaiting its sign-in snapshot', () => !pause)
+    f.holdDiscovery(true)
+    await assert.rejects(lookup({ refresh: true }), /did not answer within/i)
+  } finally {
+    f.holdDiscovery(false)
+    release()
+  }
+  const result = await waiting
+  assert.ifError(result instanceof Error ? result : undefined)
+  assert.deepEqual(result.models.map(m => m.id), NEON_CATALOG.map(m => m.modelId))
+  assert.equal(f.discoveries(), 2, 'the waiting lookup must not retry discovery')
+})
+
 test('lookups waiting on their sign-in check never lift a backoff another lookup renewed (#35881)', async (t) => {
   const signedOut = async (t, readCredentialStamp) => {
     const f = await fixture(t, NEON_CATALOG, OLD_NEON_NAME, { waitForCatalog: false, modelsFail: 'Please sign in', readCredentialStamp })
@@ -645,6 +678,7 @@ test('lookups waiting on their sign-in check never lift a backoff another lookup
       assert.match((await wave[i]).message, /Please sign in/)
     }
     assert.equal(f.discoveries(), 2, 'one retry for the whole wave')
+    assert.equal(reads, 4, 'each waiting lookup uses its one sign-in snapshot for the retry decision')
   })
 
   await t.test('two lookups with the sign-in flipping back', async (t) => {
@@ -693,4 +727,208 @@ test('launcher publication hides an unresolved ID-like settings value once the c
   assert.equal(f.launcherModel(), undefined)
   const result = await f.n.peer.call('launchers.models', {})
   assert.equal(result.models.some((entry) => entry.default), false)
+})
+
+function writeRecordedTranscript(agyDir, rawId, modelValue, extraSteps = []) {
+  const logs = join(agyDir, 'brain', rawId, '.system_generated', 'logs')
+  mkdirSync(logs, { recursive: true })
+  const baseSteps = [
+    { step_index: 0, type: 'USER_INPUT', source: 'USER_EXPLICIT', status: 'DONE', created_at: '2026-12-21T02:00:00Z', content: 'Work on task' },
+    { step_index: 1, type: 'PLANNER_RESPONSE', source: 'MODEL', status: 'DONE', created_at: '2026-12-21T02:00:05Z', model: modelValue, input_tokens: 1000, cache_read_tokens: 200000, output_tokens: 100, content: 'Done.' },
+    ...extraSteps,
+  ]
+  const body = `${baseSteps.map((s) => JSON.stringify(s)).join('\n')}\n`
+  writeFileSync(join(logs, 'transcript.jsonl'), body)
+  writeFileSync(join(logs, 'transcript_full.jsonl'), body)
+}
+
+test('resuming or compacting a CLI session preserves its transcript model even without a default catalog or settings model (#36645)', async (t) => {
+  await t.test('failed default discovery restores recorded model from ACP availableModels and does not write .persona-model', async (t) => {
+    const f = await fixture(t, NEON_CATALOG, '', { waitForCatalog: false, modelsFail: 'Please sign in' })
+    writeFileSync(join(f.agyDir, 'settings.json'), JSON.stringify({}))
+    await until('failed default discovery', () => f.discoveries() >= 1 && f.logs.some((line) => /agy model discovery error/.test(line)))
+    const raw = 'aaaaaaaa-1111-4222-8333-444444444444'
+    writeRecordedTranscript(f.agyDir, raw, NEON_ID)
+
+    await f.n.peer.call('session.send', { session_id: `agy-${raw}`, text: '/compact', compact_only: true, silent: true })
+    await until('compact prompt sent', () => f.calls().some((call) => call.method === 'session/prompt' && call.params?.sessionId === raw))
+    const sessionCalls = f.calls().filter((call) => call.params?.sessionId === raw && /^session\/(resume|load|set_model|prompt)$/.test(call.method))
+    assert.deepEqual(sessionCalls.map((call) => [call.method, call.params?.modelId]), [
+      ['session/resume', undefined],
+      ['session/set_model', NEON_ID],
+      ['session/prompt', undefined],
+    ])
+    assert.equal(existsSync(join(f.agyDir, 'brain', raw, '.persona-model')), false)
+  })
+
+  await t.test('cold catalog with omitted availableModels still restores syntactic transcript model ID before /compact', async (t) => {
+    const f = await fixture(t, NEON_CATALOG, '', { waitForCatalog: false, holdDiscovery: true })
+    writeFileSync(join(f.agyDir, 'settings.json'), JSON.stringify({}))
+    f.account({ models: NEON_CATALOG, omitAvailableModels: true })
+    const raw = 'bbbbbbbb-1111-4222-8333-444444444444'
+    writeRecordedTranscript(f.agyDir, raw, NEON_ID)
+
+    await f.n.peer.call('session.send', { session_id: `agy-${raw}`, text: '/compact', compact_only: true, silent: true })
+    await until('compact prompt sent', () => f.calls().some((call) => call.method === 'session/prompt' && call.params?.sessionId === raw))
+    assert.deepEqual(
+      f.calls().filter((call) => call.method === 'session/set_model' && call.params?.sessionId === raw).map((call) => call.params.modelId),
+      [NEON_ID],
+    )
+    assert.equal(existsSync(join(f.agyDir, 'brain', raw, '.persona-model')), false)
+  })
+
+  await t.test('recorded transcript model wins over a different settings.json default model', async (t) => {
+    const f = await fixture(t, NEON_CATALOG, CURRENT_MODEL, { waitForCatalog: false, holdDiscovery: true })
+    f.account({ models: NEON_CATALOG, omitAvailableModels: true })
+    const raw = 'cccccccc-1111-4222-8333-444444444444'
+    writeRecordedTranscript(f.agyDir, raw, NEON_ID)
+
+    await f.n.peer.call('session.send', { session_id: `agy-${raw}`, text: '/compact', compact_only: true, silent: true })
+    await until('compact prompt sent', () => f.calls().some((call) => call.method === 'session/prompt' && call.params?.sessionId === raw))
+    assert.deepEqual(
+      f.calls().filter((call) => call.method === 'session/set_model' && call.params?.sessionId === raw).map((call) => call.params.modelId),
+      [NEON_ID],
+    )
+  })
+
+  await t.test('older display label recorded in transcript resolves to catalog ID through ACP availableModels', async (t) => {
+    const f = await fixture(t, NEON_CATALOG, '', { waitForCatalog: false, modelsFail: 'Please sign in' })
+    writeFileSync(join(f.agyDir, 'settings.json'), JSON.stringify({}))
+    await until('failed default discovery', () => f.discoveries() >= 1)
+    const raw = 'dddddddd-1111-4222-8333-444444444444'
+    writeRecordedTranscript(f.agyDir, raw, OLD_NEON_NAME)
+
+    await f.n.peer.call('session.send', { session_id: `agy-${raw}`, text: 'Continue' })
+    await until('resumed prompt sent', () => f.calls().some((call) => call.method === 'session/prompt' && call.params?.sessionId === raw))
+    assert.deepEqual(
+      f.calls().filter((call) => call.method === 'session/set_model' && call.params?.sessionId === raw).map((call) => call.params.modelId),
+      [NEON_ID],
+    )
+  })
+
+  await t.test('retired transcript model is not sent when ACP availableModels is known', async (t) => {
+    const f = await fixture(t, NEON_CATALOG, '', { waitForCatalog: false, modelsFail: 'Please sign in' })
+    writeFileSync(join(f.agyDir, 'settings.json'), JSON.stringify({}))
+    await until('failed default discovery', () => f.discoveries() >= 1)
+    const raw = 'eeeeeeee-1111-4222-8333-444444444444'
+    writeRecordedTranscript(f.agyDir, raw, 'gemini-9-retired-xhigh')
+
+    await f.n.peer.call('session.send', { session_id: `agy-${raw}`, text: '/compact', compact_only: true, silent: true })
+    await until('compact prompt sent', () => f.calls().some((call) => call.method === 'session/prompt' && call.params?.sessionId === raw))
+    assert.deepEqual(f.calls().filter((call) => call.method === 'session/set_model' && call.params?.sessionId === raw), [])
+  })
+
+  await t.test('a prior permission-only session.modes load does not shadow the transcript model on the next send', async (t) => {
+    const f = await fixture(t, NEON_CATALOG, '', { waitForCatalog: false, modelsFail: 'Please sign in' })
+    writeFileSync(join(f.agyDir, 'settings.json'), JSON.stringify({}))
+    await until('failed default discovery', () => f.discoveries() >= 1)
+    const raw = 'ffffffff-1111-4222-8333-444444444444'
+    writeRecordedTranscript(f.agyDir, raw, NEON_ID)
+
+    await f.n.peer.call('session.modes', { session_id: `agy-${raw}`, permission_mode: 'acceptEdits' })
+    await f.n.peer.call('session.send', { session_id: `agy-${raw}`, text: '/compact', compact_only: true, silent: true })
+    await until('compact prompt sent', () => f.calls().some((call) => call.method === 'session/prompt' && call.params?.sessionId === raw))
+    assert.deepEqual(
+      f.calls().filter((call) => call.method === 'session/set_model' && call.params?.sessionId === raw).map((call) => call.params.modelId),
+      [NEON_ID],
+    )
+    assert.equal(existsSync(join(f.agyDir, 'brain', raw, '.persona-model')), false)
+  })
+
+  await t.test('later interactive CLI model switch after silent /compact is respected on reload', async (t) => {
+    const f = await fixture(t, FULL, '', { waitForCatalog: false, modelsFail: 'Please sign in', sharedAcpIdleMs: 60 })
+    writeFileSync(join(f.agyDir, 'settings.json'), JSON.stringify({}))
+    await until('failed default discovery', () => f.discoveries() >= 1)
+    const raw = '12121212-1111-4222-8333-444444444444'
+    writeRecordedTranscript(f.agyDir, raw, CARBON)
+
+    await f.n.peer.call('session.send', { session_id: `agy-${raw}`, text: '/compact', compact_only: true, silent: true })
+    await until('first compact prompt sent', () => f.calls().some((call) => call.method === 'session/prompt' && call.params?.sessionId === raw))
+    await until('first compact settles', () => f.n.last('runtime.sessions')?.sessions.find((s) => s.session_id === `agy-${raw}`)?.status !== 'working')
+    assert.equal(existsSync(join(f.agyDir, 'brain', raw, '.persona-model')), false)
+
+    // Wait for idle ACP worker to exit, then simulate the user switching models in interactive CLI.
+    await until('idle worker exited', () => f.logs.some((line) => /agy acp exited .*reason=idle/.test(line)), 5000)
+    const switchedModel = 'gemini-carbon-medium'
+    writeRecordedTranscript(f.agyDir, raw, CARBON, [
+      { step_index: 2, type: 'USER_INPUT', source: 'USER_EXPLICIT', status: 'DONE', created_at: '2026-12-21T02:10:00Z', content: 'Continue on medium' },
+      { step_index: 3, type: 'PLANNER_RESPONSE', source: 'MODEL', status: 'DONE', created_at: '2026-12-21T02:10:05Z', model: switchedModel, input_tokens: 1000, output_tokens: 100, content: 'Switched.' },
+    ])
+
+    await f.n.peer.call('session.send', { session_id: `agy-${raw}`, text: '/compact', compact_only: true, silent: true })
+    await until('second compact prompt sent', () => f.calls().filter((call) => call.method === 'session/prompt' && call.params?.sessionId === raw).length >= 2)
+    assert.deepEqual(
+      f.calls().filter((call) => call.method === 'session/set_model' && call.params?.sessionId === raw).map((call) => call.params.modelId),
+      [CARBON, switchedModel],
+    )
+  })
+
+  await t.test('non-default channel resumes and restores transcript model without relying on default catalog', async (t) => {
+    const f = await fixture(t, NEON_CATALOG, '', { waitForCatalog: false, modelsFail: 'Please sign in' })
+    writeFileSync(join(f.agyDir, 'settings.json'), JSON.stringify({}))
+    await until('failed default discovery', () => f.discoveries() >= 1)
+    const raw = '34343434-1111-4222-8333-444444444444'
+    writeRecordedTranscript(f.agyDir, raw, NEON_ID)
+    const channel = { id: 'managed-gemini', launcher: 'agy-gemini', auth_mode: 'api_key', rev: 1, env: { GEMINI_API_KEY: 'test-key' } }
+
+    await f.n.peer.call('session.send', { session_id: `agy-${raw}`, text: '/compact', compact_only: true, silent: true, channel })
+    await until('managed compact prompt sent', () => f.calls().some((call) => call.method === 'session/prompt' && call.params?.sessionId === raw))
+    assert.deepEqual(
+      f.calls().filter((call) => call.method === 'session/set_model' && call.params?.sessionId === raw).map((call) => call.params.modelId),
+      [NEON_ID],
+    )
+  })
+
+  await t.test('transcript restore with previous effort does not persist .persona-model', async (t) => {
+    const f = await fixture(t, NEON_CATALOG, '', { waitForCatalog: false, modelsFail: 'Please sign in', sharedAcpIdleMs: 60 })
+    writeFileSync(join(f.agyDir, 'settings.json'), JSON.stringify({}))
+    f.account({ models: NEON_CATALOG, omitAvailableModels: true })
+    await until('failed default discovery', () => f.discoveries() >= 1)
+    const { session } = await f.n.peer.call('session.start', { cwd: f.home })
+    const raw = session.session_id.replace(/^agy-/, '')
+    assert.equal(existsSync(join(f.agyDir, 'brain', raw, '.persona-model')), false)
+
+    // Record a transcript model (with effort suffix) while keeping .persona-model absent, then let the idle worker exit.
+    await until('initial idle worker exited', () => f.logs.some((line) => /agy acp exited .*reason=idle/.test(line)), 5000)
+    writeRecordedTranscript(f.agyDir, raw, NEON_ID)
+
+    // First send restores NEON_ID from transcript, records effort='xhigh' from suffix, and does not write .persona-model.
+    await f.n.peer.call('session.send', { session_id: session.session_id, text: 'first' })
+    await until('first prompt sent', () => f.calls().some((call) => call.method === 'session/prompt' && call.params?.sessionId === raw))
+    await until('first turn settles', () => f.n.last('runtime.sessions')?.sessions.find((s) => s.session_id === session.session_id)?.status !== 'working')
+    assert.equal(existsSync(join(f.agyDir, 'brain', raw, '.persona-model')), false)
+
+    // After a second idle exit, reload passes both transcript_model=true and previous effort='xhigh' through thought_level.
+    const idleCount = f.logs.filter((line) => /agy acp exited .*reason=idle/.test(line)).length
+    await until('second idle worker exited', () => f.logs.filter((line) => /agy acp exited .*reason=idle/.test(line)).length > idleCount, 5000)
+    await f.n.peer.call('session.send', { session_id: session.session_id, text: 'second' })
+    await until('second prompt sent', () => f.calls().filter((call) => call.method === 'session/prompt' && call.params?.sessionId === raw).length >= 2)
+    assert.ok(
+      f.calls().some((call) => call.method === 'session/set_config_option' && call.params?.sessionId === raw && call.params?.configId === 'thought_level' && call.params?.value === 'xhigh'),
+      'expected thought_level set_config_option during cold-catalog effort restore',
+    )
+    assert.equal(existsSync(join(f.agyDir, 'brain', raw, '.persona-model')), false)
+  })
+
+  await t.test('non-default channel effort restore uses active channel catalog instead of default catalog variants', async (t) => {
+    const f = await fixture(t, FULL, '')
+    writeFileSync(join(f.agyDir, 'settings.json'), JSON.stringify({}))
+    const channelModel = 'gemini-carbon-medium'
+    // The default catalog holds gemini-carbon-high, while the managed channel defaults to CURRENT_MODEL and only also advertises gemini-carbon-medium.
+    f.account({ models: [model(CURRENT_MODEL, 'Gemini Flash (High)'), model(channelModel, 'Gemini Carbon (Medium)')] })
+    const raw = '78787878-1111-4222-8333-444444444444'
+    writeRecordedTranscript(f.agyDir, raw, channelModel)
+    const channel = { id: 'managed-gemini', launcher: 'agy-gemini', auth_mode: 'api_key', rev: 1, env: { GEMINI_API_KEY: 'test-key' } }
+
+    await f.n.peer.call('session.send', { session_id: `agy-${raw}`, text: 'continue', effort: 'high', channel })
+    await until('managed prompt sent', () => f.calls().some((call) => call.method === 'session/prompt' && call.params?.sessionId === raw))
+    assert.deepEqual(
+      f.calls().filter((call) => call.method === 'session/set_model' && call.params?.sessionId === raw).map((call) => call.params.modelId),
+      [channelModel],
+    )
+    assert.ok(
+      f.calls().some((call) => call.method === 'session/set_config_option' && call.params?.sessionId === raw && call.params?.configId === 'thought_level' && call.params?.value === 'high'),
+      'expected thought_level to be applied via active channel rather than rewritten via default catalog',
+    )
+  })
 })

@@ -992,6 +992,41 @@ func (w *binaryWatch) prepareExitForNew(ctx context.Context) bool {
 	return true
 }
 
+// execHotHandover validates the replacement binary and execs it in place carrying PERSONA_MANAGER_HANDOVER=spec.
+// Returning an error triggers RunParentHandover's automatic TakeBack so the parent resumes with zero 503s.
+func (w *binaryWatch) execHotHandover(ctx context.Context, env []string, spec string) error {
+	if restart == nil {
+		return errors.New("in-place exec restart unavailable")
+	}
+	fi, err := os.Stat(w.path)
+	switch {
+	case ctx.Err() != nil:
+		return ctx.Err()
+	case !w.confirmedReplacement(ctx):
+		return errors.New("replacement binary not confirmed")
+	case err != nil:
+		return fmt.Errorf("new binary %s unavailable: %w", w.path, err)
+	case sameFile(fi, w.seen):
+		return fmt.Errorf("binary %s unchanged", w.path)
+	case w.loopGuarded(fi):
+		w.seen = fi
+		return fmt.Errorf("restart onto %s blocked by restart-loop guard", w.path)
+	}
+	if err := checkBinary(ctx, w.path); err != nil {
+		if ctx.Err() == nil {
+			w.seen = fi
+		}
+		return fmt.Errorf("new binary %s failed check: %w", w.path, err)
+	}
+	w.recordRestartAttempt(fi)
+	fmt.Fprintf(w.out, "%s: hot-handover exec onto new %s (%s)\n", w.prefix(), w.path, spec)
+	if err := restart(assistantwire.WithHandoverEnv(env, spec)); err != nil {
+		w.seen = fi
+		return fmt.Errorf("hot-handover exec %s: %w", w.path, err)
+	}
+	return nil
+}
+
 // restartOnNew starts this process again in place on the new file (the manager stopped). It checks the file once
 // more first; a file that does not run then, or an exec that fails, leaves it running the code it has (RunBuiltin
 // runs the manager again), and that file is not tried again. Tests (restart nil): as though it had started again.

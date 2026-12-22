@@ -309,15 +309,18 @@ func TestConcurrentLeaderCancelKeepsFlightAliveForWaiter(t *testing.T) {
 	// Abandoned sole caller with no retry cancels execCtx once detach grace expires.
 	short := New(WithDetachGrace(25 * time.Millisecond))
 	soleCtx, cancelSole := context.WithCancel(t.Context())
+	soleStarted := make(chan struct{})
 	execCancelled := make(chan struct{})
 	soleReq := sampleReq("sess-race", "op-sole-cancel", "ask_user", `{}`)
 	go func() {
 		_, _ = short.Do(soleCtx, nil, "node-a", soleReq, func(execCtx context.Context) Outcome {
+			close(soleStarted)
 			<-execCtx.Done()
 			close(execCancelled)
 			return Retryable(proto.ToolResult{IsError: true, ErrorKind: proto.ToolErrorUnanswered}, nil)
 		})
 	}()
+	<-soleStarted
 	cancelSole()
 	select {
 	case <-execCancelled:
@@ -906,5 +909,107 @@ func TestExternalDataReceipt(t *testing.T) {
 	res, err := New().Do(t.Context(), durable, "node", older, func(context.Context) Outcome { return Done(proto.TextResult("ran", false)) })
 	if err != nil || res.Content[0].Text != "older" || older.ExternalData() {
 		t.Fatalf("an older manager's receipt = %+v, %v, external=%v, want its result and no note", res, err, older.ExternalData())
+	}
+}
+
+func TestDoAlreadyDoneContextSkipsClaimExecutionAndWaiterAttach(t *testing.T) {
+	st := NewMemStore(nil, 64)
+	d := New()
+
+	// Already-canceled context must not claim the op_id or run the tool.
+	canceledCtx, cancel := context.WithCancel(t.Context())
+	cancel()
+	var runs atomic.Int32
+	req := sampleReq("sess-done", "op-precanceled", "todo_create", `{"title":"skip"}`)
+	_, err := d.Do(canceledCtx, st, "node-a", req, func(context.Context) Outcome {
+		runs.Add(1)
+		return Done(proto.TextResult("should-not-run", false))
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled Do err = %v, want context.Canceled", err)
+	}
+	if runs.Load() != 0 {
+		t.Fatalf("canceled Do executed %d times, want 0", runs.Load())
+	}
+	if row, lookupErr := st.MCPCallOp(t.Context(), "node-a", "sess-done", "op-precanceled"); lookupErr != nil || row != nil {
+		t.Fatalf("canceled Do left stored receipt %+v (err=%v), want nil", row, lookupErr)
+	}
+
+	// Already-expired context must return DeadlineExceeded without claiming or executing.
+	expiredCtx, expireCancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	defer expireCancel()
+	reqExpired := sampleReq("sess-done", "op-preexpired", "todo_create", `{"title":"expired"}`)
+	_, err = d.Do(expiredCtx, st, "node-a", reqExpired, func(context.Context) Outcome {
+		runs.Add(1)
+		return Done(proto.TextResult("should-not-run", false))
+	})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expired Do err = %v, want context.DeadlineExceeded", err)
+	}
+	if runs.Load() != 0 {
+		t.Fatalf("expired Do executed %d times, want 0", runs.Load())
+	}
+	if row, lookupErr := st.MCPCallOp(t.Context(), "node-a", "sess-done", "op-preexpired"); lookupErr != nil || row != nil {
+		t.Fatalf("expired Do left stored receipt %+v (err=%v), want nil", row, lookupErr)
+	}
+
+	// A live retry with the same op_id still claims and succeeds cleanly.
+	liveRes, err := d.Do(t.Context(), st, "node-a", req, func(context.Context) Outcome {
+		runs.Add(1)
+		return Done(proto.TextResult("live-ok", false))
+	})
+	if err != nil || liveRes.IsError || len(liveRes.Content) != 1 || liveRes.Content[0].Text != "live-ok" || runs.Load() != 1 {
+		t.Fatalf("live retry = (%+v, %v), runs=%d, want live-ok once", liveRes, err, runs.Load())
+	}
+
+	// On an existing in-flight detached op, an already-canceled caller must not attach or reset detachGen/detachTimer.
+	short := New(WithDetachGrace(40 * time.Millisecond))
+	leaderCtx, cancelLeader := context.WithCancel(t.Context())
+	started := make(chan struct{})
+	execDone := make(chan struct{})
+	flightReq := sampleReq("sess-done", "op-inflight-cancel", "ask_user", `{}`)
+	flightKey := opKey{machine: "node-a", session: "sess-done", opID: "op-inflight-cancel"}
+	go func() {
+		_, _ = short.Do(leaderCtx, nil, "node-a", flightReq, func(execCtx context.Context) Outcome {
+			close(started)
+			<-execCtx.Done()
+			close(execDone)
+			return Retryable(proto.ToolResult{IsError: true, ErrorKind: proto.ToolErrorUnanswered}, nil)
+		})
+	}()
+	<-started
+	cancelLeader()
+	waitUntil(t, "leader detached", func() bool {
+		return short.flightWaiters(flightKey) == 0
+	})
+
+	short.mu.Lock()
+	f := short.inflight[flightKey]
+	short.mu.Unlock()
+	if f == nil {
+		t.Fatal("expected active flight during detach grace")
+	}
+	f.mu.Lock()
+	genBefore := f.detachGen
+	f.mu.Unlock()
+
+	_, err = short.Do(canceledCtx, nil, "node-a", flightReq, func(context.Context) Outcome {
+		t.Error("canceled waiter must not execute run")
+		return Outcome{}
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled waiter err = %v, want context.Canceled", err)
+	}
+	f.mu.Lock()
+	genAfter := f.detachGen
+	f.mu.Unlock()
+	if genAfter != genBefore {
+		t.Fatalf("canceled caller touched in-flight detach generation: %d -> %d", genBefore, genAfter)
+	}
+
+	select {
+	case <-execDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("detached flight did not cancel after grace")
 	}
 }

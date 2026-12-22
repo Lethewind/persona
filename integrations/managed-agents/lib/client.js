@@ -26,14 +26,24 @@ export function createClient(profile, secrets, { fetch: doFetch = globalThis.fet
     return u
   }
 
+  function setHeader(target, name, value) {
+    const lower = name.toLowerCase()
+    for (const existing of Object.keys(target)) {
+      if (existing.toLowerCase() === lower) delete target[existing]
+    }
+    target[name] = value
+  }
+
   async function headers(extra = {}, { model = false } = {}) {
     const key = await secrets.resolve(profile.apiKey, `${profile.id}.api_key`)
-    const h = { ...profile.headers, ...extra }
-    if (profile.auth === 'bearer') h.Authorization = `Bearer ${key}`
-    else h['x-api-key'] = key
+    const h = {}
+    for (const [k, v] of Object.entries(profile.headers ?? {})) setHeader(h, k, v)
+    for (const [k, v] of Object.entries(extra)) setHeader(h, k, v)
+    if (profile.auth === 'bearer') setHeader(h, 'Authorization', `Bearer ${key}`)
+    else setHeader(h, 'x-api-key', key)
     if (model) {
       for (const [name, ref] of Object.entries(profile.modelHeaders)) {
-        h[profile.modelHeaderPrefix + name] = await secrets.resolve(ref, `${profile.id}.model_headers.${name}`)
+        setHeader(h, profile.modelHeaderPrefix + name, await secrets.resolve(ref, `${profile.id}.model_headers.${name}`))
       }
     }
     return h
@@ -86,6 +96,7 @@ export function createClient(profile, secrets, { fetch: doFetch = globalThis.fet
     async listAllSessions({ maxPages = 20, signal } = {}) {
       const out = []
       const seen = new Set()
+      const seenPages = new Set()
       let page
       let complete = true
       for (let i = 0; i < maxPages; i++) {
@@ -99,11 +110,14 @@ export function createClient(profile, secrets, { fetch: doFetch = globalThis.fet
           out.push(meta)
         }
         page = body.next_page ?? body.NextPage
-        if (!page) {
-          // A full page without a cursor may still hide older rows on servers that page by offset only.
-          if (metas.length >= 100) complete = false
+        if (!page || body.has_more === false) {
+          // A full page without a cursor (and without has_more: false) may still hide older rows on servers that page by offset only.
+          if (!page && body.has_more !== false && metas.length >= 100) complete = false
           return { sessions: out, complete }
         }
+        const cursor = String(page)
+        if (seenPages.has(cursor)) return { sessions: out, complete: false }
+        seenPages.add(cursor)
         if (metas.length === 0) return { sessions: out, complete: true }
       }
       return { sessions: out, complete: false }
@@ -124,12 +138,16 @@ export function createClient(profile, secrets, { fetch: doFetch = globalThis.fet
      */
     async listEvents(id, { after, maxPages = 50, signal } = {}) {
       const out = []
+      const seenPages = new Set()
       let page
       for (let i = 0; i < maxPages; i++) {
         const body = await request('GET', `/sessions/${encodeURIComponent(id)}/events`, { query: { order: 'asc', limit: 100, after: page ? undefined : after, page }, signal })
         out.push(...listOf(body))
         page = body.next_page ?? body.NextPage
         if (!page || (body.has_more === false)) return { events: out, complete: true }
+        const cursor = String(page)
+        if (seenPages.has(cursor)) return { events: out, complete: false }
+        seenPages.add(cursor)
       }
       return { events: out, complete: false }
     },
@@ -162,6 +180,7 @@ export function createClient(profile, secrets, { fetch: doFetch = globalThis.fet
         throw new ApiError(`${profile.id}: stream: ${res.status}`, res.status, httpErrorCode(res.status))
       }
       const dispatchFrame = (frame) => {
+        if (signal?.aborted) return
         const data = frame.split(/\r?\n/).filter((l) => l.startsWith('data:')).map((l) => l.slice(5).replace(/^ /, '')).join('\n')
         if (!data || data === '[DONE]') return
         try {
@@ -172,22 +191,25 @@ export function createClient(profile, secrets, { fetch: doFetch = globalThis.fet
       let buf = ''
       try {
         for await (const chunk of res.body) {
+          if (signal?.aborted) break
           buf += decoder.decode(chunk, { stream: true })
           let cut
-          while ((cut = buf.search(/\r?\n\r?\n/)) >= 0) {
+          while (!signal?.aborted && (cut = buf.search(/\r?\n\r?\n/)) >= 0) {
             const frame = buf.slice(0, cut)
             buf = buf.slice(cut).replace(/^\r?\n\r?\n/, '')
             dispatchFrame(frame)
           }
+          if (signal?.aborted) break
         }
+        if (signal?.aborted) return
         buf += decoder.decode()
         let cut
-        while ((cut = buf.search(/\r?\n\r?\n/)) >= 0) {
+        while (!signal?.aborted && (cut = buf.search(/\r?\n\r?\n/)) >= 0) {
           const frame = buf.slice(0, cut)
           buf = buf.slice(cut).replace(/^\r?\n\r?\n/, '')
           dispatchFrame(frame)
         }
-        if (buf.trim() !== '') dispatchFrame(buf)
+        if (!signal?.aborted && buf.trim() !== '') dispatchFrame(buf)
       } catch (err) {
         if (!signal?.aborted) throw new ApiError(secrets.redact(`${profile.id}: stream: ${networkDetail(err)}`), 0, 'network')
       }

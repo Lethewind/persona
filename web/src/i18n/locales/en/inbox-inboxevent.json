@@ -1,5 +1,6 @@
 {
   "draft_outdated": "Reply draft out of date",
+  "reply_publisher": "Extension: {name}",
   "reply_target_changed": "New messages arrived in this conversation. Review them and update the draft before sending.",
   "review_new_messages": "Review new messages",
   "redraft": "Redraft",

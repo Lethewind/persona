@@ -25,18 +25,6 @@ const agyUsageCLISample = `{"status":"SUCCESS","command":{"name":"usage","data":
 	`{"id":"3p-weekly","window":"weekly","remaining_fraction":1,"reset_time":"1970-01-01T00:00:00Z"},` +
 	`{"id":"3p-5h","window":"5h","remaining_fraction":1,"reset_time":"1970-01-01T00:00:00Z"}]}]}}}`
 
-func agyWindowSummary(windows []proto.UsageWindow) []string {
-	var out []string
-	for _, w := range windows {
-		reset := "open"
-		if w.ResetsAt != nil {
-			reset = w.ResetsAt.Format(time.RFC3339)
-		}
-		out = append(out, w.Label+"|"+w.Model+"|"+strconv.FormatFloat(w.UsedPercent, 'f', 3, 64)+"|"+reset)
-	}
-	return out
-}
-
 func TestProbeAgyWrapperUsageCLIProcess(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX shell fixture")

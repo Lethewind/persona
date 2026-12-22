@@ -1,3 +1,5 @@
+//go:build !node_shard || node_codex
+
 package node
 
 import (
@@ -13,53 +15,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
 
 // A Codex pane on a shared app-server (docs/integrations/codex.md "Sessions on the daemon"): joined on its own, then its messages, async
 // answers and approvals go through the protocol; against the synthetic app-server of codex_remote_test.go.
-
-// daemonPane is a node with a live Codex pane whose thread (remoteRaw) a connected app-server runs.
-func daemonPane(t *testing.T) (*Node, *remoteFixture, *codexRemote, *fakeHub) {
-	t.Helper()
-	n := remoteTestNode(t)
-	fh := withFakeHub(t, n)
-	home := canonicalCodexHome(filepath.Join(n.home, ".codex"), n.home) // the default home: thread ids stay as they are
-	f, c := connectRemoteFixture(t, n, home, "daemon", remoteRaw)
-	if id := n.registerCodex(home, remoteRaw, ""); id != remoteRaw {
-		t.Fatalf("registered as %q", id)
-	}
-	n.mu.Lock()
-	n.agents[remoteRaw] = host.Agent{Agent: "codex", PaneID: "w1:p1", Cwd: home, AgentStatus: proto.StatusIdle}
-	n.mu.Unlock()
-	return n, f, c, fh
-}
-
-func (f *remoteFixture) sent(method string) []map[string]any {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	var out []map[string]any
-	for _, m := range f.got {
-		if m.Method == method {
-			var p map[string]any
-			_ = json.Unmarshal(m.Params, &p)
-			out = append(out, p)
-		}
-	}
-	return out
-}
-
-func inputText(p map[string]any) string {
-	in, _ := p["input"].([]any)
-	if len(in) == 0 {
-		return ""
-	}
-	m, _ := in[0].(map[string]any)
-	s, _ := m["text"].(string)
-	return s
-}
 
 func TestCodexDaemonPaneJoinsAndSendsThroughTheProtocol(t *testing.T) {
 	n, f, _, _ := daemonPane(t)

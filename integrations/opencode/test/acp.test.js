@@ -450,3 +450,63 @@ test('opencodeCliMajorOf reads a binary once and again after it changes', async 
   assert.equal(await opencodeCliMajorOf(join(dir, 'missing'), {}, async () => { runs++; return '' }), 0)
   assert.equal(runs, 4, 'a binary that cannot be found is not cached')
 })
+
+test('opencodeCliMajorOf does not cache transient --version failures as major 0', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'oc-cli-retry-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const bin = join(dir, 'opencode')
+  writeFileSync(bin, 'v2 binary')
+  const outputs = ['', 'opencode v2.5.1\n']
+  let runs = 0
+  const run = async () => outputs[Math.min(runs++, outputs.length - 1)]
+  assert.equal(await opencodeCliMajorOf(bin, {}, run), 0)
+  assert.equal(await opencodeCliMajorOf(bin, {}, run), 2, 'must re-probe after transient failure')
+  assert.equal(await opencodeCliMajorOf(bin, {}, run), 2, 'detected positive major version is cached')
+  assert.equal(runs, 2)
+})
+
+test('OpencodeAcpClient.stopChild settles promptly on failed spawn and when child.kill returns false', async () => {
+  // Case 1: failed spawn (pid === undefined): must neither call child.kill (which can signal pid 0) nor hang.
+  const noPidChild = makeFakeChild()
+  noPidChild.pid = undefined
+  noPidChild.kill = (sig) => { noPidChild.kills.push(sig); return false }
+  const client = new OpencodeAcpClient({ spawn: () => noPidChild })
+  client.proc = noPidChild
+  const stopNoPid = await Promise.race([
+    client.stopChild().then(() => 'stopped'),
+    new Promise((r) => setTimeout(() => r('hung'), 200)),
+  ])
+  assert.equal(stopNoPid, 'stopped', 'stopChild() must not hang when spawn failed with no pid')
+  assert.deepEqual(noPidChild.kills, [], 'stopChild() must not invoke kill() on a child with no pid')
+  client._terminateChild(noPidChild)
+  assert.deepEqual(noPidChild.kills, [], '_terminateChild() must not invoke kill() on a child with no pid')
+
+  // Case 2: child.kill returns false without throwing (ESRCH / already-gone process).
+  const staleChild = makeFakeChild()
+  staleChild.kill = (sig) => { staleChild.kills.push(sig); return false }
+  client.proc = staleChild
+  const stopStale = await Promise.race([
+    client.stopChild().then(() => 'stopped'),
+    new Promise((r) => setTimeout(() => r('hung'), 200)),
+  ])
+  assert.equal(stopStale, 'stopped', 'stopChild() must settle immediately when kill() returns false')
+  assert.deepEqual(staleChild.kills, ['SIGTERM'])
+  assert.equal(staleChild.listenerCount('exit'), 0, 'exit listener must be cleaned up')
+  assert.equal(staleChild.listenerCount('error'), 0, 'error listener must be cleaned up')
+
+  // Case 3: child emits error instead of exit after SIGTERM is sent.
+  const errChild = makeFakeChild()
+  errChild.kill = (sig) => {
+    errChild.kills.push(sig)
+    queueMicrotask(() => errChild.emit('error', new Error('spawn EACCES')))
+    return true
+  }
+  client.proc = errChild
+  const stopErr = await Promise.race([
+    client.stopChild().then(() => 'stopped'),
+    new Promise((r) => setTimeout(() => r('hung'), 200)),
+  ])
+  assert.equal(stopErr, 'stopped', 'stopChild() must settle if child emits error instead of exit')
+  assert.equal(errChild.listenerCount('exit'), 0, 'exit listener must be cleaned up after error')
+  assert.equal(errChild.listenerCount('error'), 0, 'error listener must be cleaned up after error')
+})

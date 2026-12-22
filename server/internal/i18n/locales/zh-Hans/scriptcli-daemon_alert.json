@@ -1,0 +1,11 @@
+{
+  "body_invalid_utf8": "告警正文必须是有效的 UTF-8 文本",
+  "body_required": "--body - 需要标准输入",
+  "body_too_long": "告警正文超过 4000 个字符上限",
+  "id_required": "需要且仅需要一个非空的对话 ID",
+  "invalid_flags": "参数无效：{reason}",
+  "key_required": "必须提供非空的 --key <键>",
+  "severity_invalid": "--severity 只能是 warning 或 critical",
+  "title_required": "必须提供非空的 --title <标题>",
+  "usage": "用法：personad daemon-alert <对话 ID> --key <键> --title <标题> [--severity warning|critical] [--source <来源标签>] [--body <正文|->] [--state <状态>]\n  --body - 从标准输入读取正文或 JSON（最多 4000 个字符）\n  退出码：0 已送达 / 已排队 / 已替换 / 已去重（输出回执 JSON），1 被拒绝或失败，2 用法或输入无效，4 不可用，130 已中断"
+}

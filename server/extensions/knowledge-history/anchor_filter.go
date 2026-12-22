@@ -74,7 +74,10 @@ func (f *anchorFilter) mentionSpanWidth() int {
 // ringCap is how many buffered newer messages the ring may hold: the largest active window width, so a later anchor
 // of either class finds its full newer side.
 func (f *anchorFilter) ringCap() int {
-	cap := f.span()
+	cap := 0
+	if f.Anchor != nil {
+		cap = f.span()
+	}
 	if f.MentionAnchor != nil {
 		cap = max(cap, f.mentionSpanWidth())
 	}
@@ -126,15 +129,12 @@ func (f *anchorFilter) Push(page []history.SourceMessage) []history.SourceMessag
 				}
 				f.st.OlderMention--
 			}
-			// A new window unless this one touches the last: nothing was left out since it (still within an older
-			// span, or every message since is in the ring).
-			if f.st.Windows == 0 || f.st.Omitted > 0 {
-				f.st.Windows++
-			}
-			out = f.closeGap(out, true)
 			// The ring holds the messages newer than this anchor, newest first, capped at the largest configured
 			// span. Only the closest context width of the class(es) hitting this anchor belongs to its window; any
-			// earlier buffered message is outside them and goes through drop (omitted, or kept on its own by Keep).
+			// earlier buffered message is outside them and goes through drop (omitted, or kept on its own by Keep)
+			// before closing the gap so all omitted messages preceding this window fold into one omission line.
+			hadGap := f.st.Omitted > 0
+			droppedBefore := f.st.Dropped
 			ringWidth := 0
 			if isMineAnchor {
 				ringWidth = max(ringWidth, mineWidth)
@@ -149,6 +149,12 @@ func (f *anchorFilter) Push(page []history.SourceMessage) []history.SourceMessag
 				}
 				ring = ring[len(ring)-keep:]
 			}
+			// A new window unless this one touches the last: nothing was left out since it (still within an older
+			// span, or every message since stayed kept).
+			if f.st.Windows == 0 || hadGap || f.st.Dropped > droppedBefore {
+				f.st.Windows++
+			}
+			out = f.closeGap(out, true)
 			// ring is the closest kept entries, newest-first; distance d from the anchor is 1 for the tail.
 			for idx, x := range ring {
 				dist := len(ring) - idx

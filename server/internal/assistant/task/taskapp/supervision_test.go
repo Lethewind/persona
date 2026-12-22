@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 func TestApplySupervisedWorkingAndStaleAcceptRefusal(t *testing.T) {
@@ -81,4 +83,63 @@ func TestApplySupervisedWorkingAndStaleAcceptRefusal(t *testing.T) {
 			t.Fatalf("got changed=%v clearWait=%v endedPending=%v state=%q resumed=%v", changed, clearWait, endedPending, state, resumed)
 		}
 	})
+}
+
+func TestPendingOwnerQuestion(t *testing.T) {
+	pending := []proto.Interaction{
+		{TodoID: "other", ToolName: "ask_user", ToolInput: []byte(`{"why_owner":"priority"}`)},
+		{TodoID: "task", ToolName: "ask_user", ToolInput: []byte(`{"decision_scope":"internal"}`)},
+	}
+	if PendingOwnerQuestion("task", pending) {
+		t.Fatal("an unrelated or internal question held the task")
+	}
+	pending = append(pending, proto.Interaction{TodoID: "task", ToolName: "ask_user", ToolInput: []byte(`{"why_owner":"irreversible"}`)})
+	if !PendingOwnerQuestion("task", pending) {
+		t.Fatal("missed the task's pending owner question")
+	}
+}
+
+func TestDoneSupersedesOwnerWait(t *testing.T) {
+	wait := time.Now().UTC()
+	assigned := wait.Add(time.Second)
+	sent := assigned.Add(time.Second)
+	done := sent.Add(time.Second)
+	for _, tc := range []struct {
+		name, state, interaction string
+		assigned                 time.Time
+		followed                 *time.Time
+		reported                 time.Time
+		want                     bool
+	}{
+		{"answered", "", "", assigned, &sent, done, true},
+		{"answered during rework", reviewReworkState, "", assigned, &sent, done, true},
+		{"no supervisor send", "", "", assigned, nil, done, false},
+		{"no fresh assignment to reporter", "", "", wait, &sent, done, false},
+		{"assignment after follow-up", "", "", sent, &assigned, done, false},
+		{"replayed report", "", "", assigned, &sent, assigned, false},
+		{"simultaneous report", "", "", assigned, &sent, sent, false},
+		{"pending question", "", "ask", assigned, &sent, done, false},
+		{"owner decision", reviewNeedsUserState, "", assigned, &sent, done, false},
+		{"owner verification", UserCheckState, "", assigned, &sent, done, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := DoneSupersedesOwnerWait(tc.state, tc.interaction, wait, tc.assigned, tc.followed, tc.reported); got != tc.want {
+				t.Fatalf("superseded = %t, want %t", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestOwnerWaitError(t *testing.T) {
+	for _, reason := range []string{"", "Choose a version"} {
+		msg := OwnerWaitError("task_1", reason).Error()
+		for _, want := range []string{
+			"task_1", reason, "review it needs_user", "agent_send", "resolved or no longer needs owner input",
+			"task_review", "verdict=accepted", "withdraw_needs_user=true", "note", "silently",
+		} {
+			if !strings.Contains(msg, want) {
+				t.Errorf("missing %q in %q", want, msg)
+			}
+		}
+	}
 }

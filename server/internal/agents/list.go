@@ -55,7 +55,7 @@ func (s *Service) refreshListIndex(ctx context.Context, opts sessionlist.Options
 			}
 			s.logf("agents: %s: paginated sessions: %v", src.Name(), err)
 			if opts.Source == "" && s.skipsFailed(src.Name()) {
-				s.listIndex.RemoveSource(src.Name()) // match legacy aggregate behavior: unavailable sources are omitted
+				s.cache.dropUnfresh(src.Name()) // match legacy aggregate behavior: unavailable sources are omitted
 				continue
 			}
 			return err

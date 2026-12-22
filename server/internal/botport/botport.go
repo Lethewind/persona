@@ -51,6 +51,8 @@ type Client interface {
 	// ChatKind is a group chat's chat_mode and group_message_type (GET /open-apis/im/v1/chats/:chat_id): "topic" /
 	// "thread" for a topic group chat.
 	ChatKind(ctx context.Context, chatID string) (chatMode, groupMessageType string, err error)
+	// InChat checks membership as the bot itself. Reading chat metadata alone does not prove membership.
+	InChat(ctx context.Context, chatID string) (bool, error)
 	Recall(ctx context.Context, messageID string) error
 	UpdateCard(ctx context.Context, messageID, card string) error
 	Message(ctx context.Context, messageID string) ([]botcard.Item, error)

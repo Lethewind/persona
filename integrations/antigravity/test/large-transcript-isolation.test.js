@@ -786,6 +786,10 @@ test('startLive preserves matching rollingTails so immediate live session.items 
   )
   const past = new Date(Date.now() - 10_000)
   utimesSync(file, past, past)
+  // utimes also advances ctime. Seed a settled tail so the concurrent session-list
+  // refresh does not have to revalidate the prefix during the measured live read.
+  const realNow = Date.now
+  t.mock.method(Date, 'now', () => realNow() + 5_000)
   writeSummaryDB(agyDir, [{ rawId, stepCount: 400, title: 'Carry Tail', cwd: home }])
 
   // Seed rollingTails (with endState) via an initial items read before starting a live turn.

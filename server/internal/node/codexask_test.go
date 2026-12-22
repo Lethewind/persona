@@ -1,12 +1,11 @@
+//go:build !node_shard || node_codex
+
 package node
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -15,83 +14,12 @@ import (
 	"github.com/nwverse/persona/server/internal/dialogwire"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/screen"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
 
 // Codex question and approval cards against a fake herdr: what is listed, and the keys and text an answer turns into
 // for each state the TUI can be in (docs/integrations/codex.md "Questions and approvals").
-
-const (
-	cxID   = "01a19756-bcef-7f23-91dd-a562c8d078e4"
-	cxPane = "w1:p1"
-
-	cxMeta          = `{"timestamp":"2026-11-01T13:40:00.000Z","type":"session_meta","payload":{"id":"` + cxID + `","cwd":"/private/tmp/project","cli_version":"0.163.0"}}`
-	cxAsyncCallLine = `{"timestamp":"2026-11-01T13:40:29.600Z","type":"response_item","payload":{"type":"function_call","name":"request_user_input_async","arguments":"{\"questions\":[{\"title\":\"Which color should the banner be?\",\"options\":[\"Red\",\"Green\",\"Blue\"]}]}","call_id":"call_a1"}}`
-	// the async item Codex writes once it accepted the call: it carries the questions (cxAsyncCall is both lines)
-	cxAsyncItemLine = `{"timestamp":"2026-11-01T13:40:29.650Z","type":"event_msg","payload":{"type":"item_completed","item":{"type":"AgentMessage","id":"call_a1","content":[{"type":"Text","text":"Which color should the banner be?\n- Red\n- Green\n- Blue"}],"phase":"final_answer","delivery":"async","questions":[{"title":"Which color should the banner be?","options":["Red","Green","Blue"]}]}}}`
-	cxAsyncCall     = cxAsyncCallLine + "\n" + cxAsyncItemLine
-	cxAsyncOut      = `{"timestamp":"2026-11-01T13:40:29.700Z","type":"response_item","payload":{"type":"function_call_output","call_id":"call_a1","output":"{\"accepted\":true}"}}`
-	cxSyncCall      = `{"timestamp":"2026-11-01T13:49:35.000Z","type":"response_item","payload":{"type":"function_call","name":"request_user_input","arguments":"{\"questions\":[{\"header\":\"Color\",\"id\":\"color\",\"question\":\"Which color should the banner be?\",\"options\":[{\"label\":\"Red\",\"description\":\"warm\"},{\"label\":\"Blue\",\"description\":\"calm\"}]},{\"header\":\"Size\",\"id\":\"size\",\"question\":\"How tall should it be?\",\"options\":[{\"label\":\"Small\",\"description\":\"one line\"},{\"label\":\"Large\",\"description\":\"two lines\"}]}]}","call_id":"call_s1"}}`
-	cxSyncOut       = `{"timestamp":"2026-11-01T13:49:55.788Z","type":"response_item","payload":{"type":"function_call_output","call_id":"call_s1","output":"{\"answers\":{}}"}}`
-
-	cxEmpty = "• Done.\n\n› Ask Codex to do anything\n\n  gpt-6 low · /private/tmp/project\n"
-
-	cxTimestamplessAsk = `{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"AgentMessage","id":"call_without_timestamp","content":[],"phase":"final_answer","delivery":"async","questions":[{"title":"Which color?","options":["Red","Green"]}]}}}`
-)
-
-// cxToday moves the fixtures' timestamps (2026-11-01 13:40 on) to an hour ago, keeping their order: async questions
-// older than codexAskMaxAge are dropped, and with the fixed day every test that lists one failed from 2026-11-02
-// 01:40 UTC on.
-func cxToday(lines string) string {
-	shift := time.Since(time.Date(2026, 11, 1, 13, 40, 0, 0, time.UTC)) - time.Hour
-	return cxStamp.ReplaceAllStringFunc(lines, func(m string) string {
-		at, err := time.Parse(time.RFC3339Nano, m[len(`"timestamp":"`):len(m)-1])
-		if err != nil {
-			return m
-		}
-		return `"timestamp":"` + at.Add(shift).UTC().Format("2006-01-02T15:04:05.000Z") + `"`
-	})
-}
-
-var cxStamp = regexp.MustCompile(`"timestamp":"[^"]+"`)
-
-func cxBox(text string) string {
-	return "• Done.\n\n› " + text + "\n\n  gpt-6 low · /private/tmp/project\n"
-}
-
-// codexNode is a node on a fake herdr with one live Codex session whose rollout holds lines.
-func codexNode(t *testing.T, status string, lines ...string) (*Node, *fakeHerdr, string) {
-	t.Helper()
-	oldStep, oldPoll, oldConfirm := codexStep, codexPoll, codexConfirm
-	codexStep, codexPoll, codexConfirm = 5*time.Millisecond, 10*time.Millisecond, time.Second
-	t.Cleanup(func() { codexStep, codexPoll, codexConfirm = oldStep, oldPoll, oldConfirm })
-	n, f, home := herdrNode(t)
-	day := time.Now()
-	dir := filepath.Join(home, ".codex", "sessions", day.Format("2006"), day.Format("01"), day.Format("02"))
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(dir, "rollout-2026-11-01T21-40-06-"+cxID+".jsonl")
-	if err := os.WriteFile(path, []byte(cxToday(strings.Join(append([]string{cxMeta}, lines...), "\n"))+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	n.agents[cxID] = host.Agent{Agent: "codex", PaneID: cxPane, AgentStatus: status, Cwd: "/private/tmp/project"}
-	return n, f, path
-}
-
-func appendLine(t *testing.T, path, line string) {
-	t.Helper()
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f.Close()
-	if _, err := f.WriteString(line + "\n"); err != nil {
-		t.Fatal(err)
-	}
-}
 
 func cxUserLine(text string) string {
 	r := strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`)
@@ -106,16 +34,6 @@ func onlyCard(t *testing.T, n *Node) codexCard {
 	}
 	return cards[0]
 }
-
-func refusalCode(err error) string {
-	var re *rpc.Error
-	if errors.As(err, &re) {
-		return re.Code
-	}
-	return ""
-}
-
-func unpaste(s string) string { return strings.TrimSuffix(strings.TrimPrefix(s, pasteStart), pasteEnd) }
 
 // codexTUI plays the TUI's box: a paste shows in it, enter submits it (written to the rollout as the user's message).
 func codexTUI(t *testing.T, f *fakeHerdr, path string) *[]string {

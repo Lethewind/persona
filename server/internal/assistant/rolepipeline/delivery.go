@@ -120,9 +120,15 @@ func FinishDelivery(ctx context.Context, h DeliveryHost, op *assistantwire.RoleS
 	return nil
 }
 
+// RecoveryHost checks the receipt of a keyed start before adopting it.
+type RecoveryHost interface {
+	DeliveryHost
+	CheckRecovered(context.Context, assistantwire.RolePipelineStageSession) error
+}
+
 // ReconcileDelivery uses read-only receipts on restart and after a lost reply.
 // A missing receipt alone cannot establish that the write never ran.
-func ReconcileDelivery(ctx context.Context, h DeliveryHost, p *assistantwire.RolePipeline, now time.Time) error {
+func ReconcileDelivery(ctx context.Context, h RecoveryHost, p *assistantwire.RolePipeline, now time.Time) error {
 	if !h.On(ctx) || p == nil || p.Delivery == nil {
 		return nil
 	}
@@ -156,7 +162,11 @@ func ReconcileDelivery(ctx context.Context, h DeliveryHost, p *assistantwire.Rol
 			return err
 		}
 		if status.State == proto.StartStatusStarted && status.SessionID != "" {
-			return FinishDelivery(ctx, h, op, assistantwire.RolePipelineSessionID(status.SessionID), "", nil, now)
+			target.SessionID = assistantwire.RolePipelineSessionID(status.SessionID)
+			if target.SessionID == op.Previous {
+				return ErrConflict
+			}
+			return FinishDelivery(ctx, h, op, target.SessionID, "", h.CheckRecovered(ctx, target), now)
 		}
 		if status.State != proto.StartStatusUnknown || !status.RetrySafe || now.Sub(target.At) < 5*time.Minute {
 			return nil
@@ -208,8 +218,9 @@ func Outstanding(byTodo map[string]*assistantwire.RolePipeline) map[string]*assi
 
 // PrepareWorkspace runs after the claim so concurrent dispatch cannot create two worktrees.
 func PrepareWorkspace(ctx context.Context, h DeliveryHost, p *assistantwire.RolePipeline, prev assistantwire.RolePipelineStageSession, create func() (string, error)) (string, error) {
-	cwd := ExistingPipelineWorktree(p, p.Current)
-	if prev.Worktree && prev.Cwd != "" {
+	var cwd string
+	writer, sameCheckout := WriterFor(p, prev)
+	if prev.Worktree || sameCheckout && writer.Worktree {
 		cwd = prev.Cwd
 	}
 	if cwd == "" {

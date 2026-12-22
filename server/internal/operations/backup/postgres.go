@@ -399,20 +399,89 @@ var libpqQueryEnvironment = map[string]string{
 	// sslpassword has no libpq environment variable: clientServiceFile.
 }
 
+// ambientLibpqEnvironment lists libpq environment variables stripped from the
+// host process environment before invoking pg_dump/pg_restore so ambient PG*
+// settings (notably PGHOSTADDR, which libpq prioritizes over PGHOST while pgx
+// ignores it, plus PGSERVICE, PGOPTIONS, PGSSL*, PGPASSFILE, etc.) cannot
+// redirect or alter the client connection derived from target.URL.
+var ambientLibpqEnvironment = map[string]struct{}{
+	"PGHOST":                  {},
+	"PGHOSTADDR":              {},
+	"PGPORT":                  {},
+	"PGDATABASE":              {},
+	"PGUSER":                  {},
+	"PGPASSWORD":              {},
+	"PGPASSFILE":              {},
+	"PGCHANNELBINDING":        {},
+	"PGSERVICE":               {},
+	"PGSERVICEFILE":           {},
+	"PGREALM":                 {},
+	"PGOPTIONS":               {},
+	"PGAPPNAME":               {},
+	"PGSSLMODE":               {},
+	"PGREQUIRESSL":            {},
+	"PGSSLCOMPRESSION":        {},
+	"PGSSLCERT":               {},
+	"PGSSLKEY":                {},
+	"PGSSLPASSWORD":           {},
+	"PGSSLCERTMODE":           {},
+	"PGSSLROOTCERT":           {},
+	"PGSSLCRL":                {},
+	"PGSSLCRLDIR":             {},
+	"PGSSLSNI":                {},
+	"PGREQUIREPEER":           {},
+	"PGSSLMINPROTOCOLVERSION": {},
+	"PGSSLMAXPROTOCOLVERSION": {},
+	"PGSSLNEGOTIATION":        {},
+	"PGGSSENCMODE":            {},
+	"PGKRBSRVNAME":            {},
+	"PGKRBSPN":                {},
+	"PGGSSLIB":                {},
+	"PGGSSDELEGATION":         {},
+	"PGCONNECT_TIMEOUT":       {},
+	"PGCLIENTENCODING":        {},
+	"PGTARGETSESSIONATTRS":    {},
+	"PGLOADBALANCEHOSTS":      {},
+	"PGREQUIREAUTH":           {},
+	"PGDATESTYLE":             {},
+	"PGTZ":                    {},
+	"PGGEQO":                  {},
+	"PGSYSCONFDIR":            {},
+	"PGLOCALEDIR":             {},
+	"PGMINPROTOCOLVERSION":    {},
+	"PGMAXPROTOCOLVERSION":    {},
+}
+
+func stripLibpqEnvironment(env []string) []string {
+	filtered := make([]string, 0, len(env))
+	for _, entry := range env {
+		name, _, _ := strings.Cut(entry, "=")
+		if _, drop := ambientLibpqEnvironment[strings.ToUpper(name)]; drop {
+			continue
+		}
+		filtered = append(filtered, entry)
+	}
+	return filtered
+}
+
 // parseAddressing parses a database URL for where and as whom to connect. pgx
-// loads TLS files while parsing, so those parameters are stripped (and TLS
+// loads TLS files while parsing, so those parameters are cleared (and TLS
 // turned off, which also keeps pgx from doubling every host into TLS and plain
 // fallbacks): host, port, user, password and database must not depend on
-// whether the files are readable where personad runs. It is for addressing
-// only, never for connecting.
+// whether the files are readable where personad runs. Setting the TLS keys to
+// empty values also masks ambient PGSSL* variables in the process environment.
+// It is for addressing only, never for connecting.
 func parseAddressing(rawURL string) (*pgx.ConnConfig, error) {
 	u, err := url.Parse(rawURL)
 	if err != nil {
 		return nil, err
 	}
 	query := u.Query()
-	for _, key := range []string{"sslrootcert", "sslcert", "sslkey", "sslpassword", "sslcrl", "sslcrldir", "sslmode", "sslsni", "sslnegotiation"} {
+	for _, key := range []string{"sslcrl", "sslcrldir"} {
 		query.Del(key)
+	}
+	for _, key := range []string{"sslrootcert", "sslcert", "sslkey", "sslpassword", "sslsni", "sslnegotiation"} {
+		query.Set(key, "")
 	}
 	query.Set("sslmode", "disable")
 	addressing := *u
@@ -522,7 +591,7 @@ func (b *postgresBackend) runClient(ctx context.Context, target Target, database
 	} else {
 		cmd = exec.CommandContext(ctx, program, args...)
 	}
-	cmd.Env = append(os.Environ(), environment...)
+	cmd.Env = append(stripLibpqEnvironment(os.Environ()), environment...)
 	cmd.Stdin, cmd.Stdout = stdin, stdout
 	stderr := &limitedBuffer{remaining: 32 << 10}
 	cmd.Stderr = stderr

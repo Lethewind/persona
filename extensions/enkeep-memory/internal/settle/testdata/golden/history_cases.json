@@ -1,0 +1,233 @@
+{
+  "schema": "enkeep-settle-case-27-history/1",
+  "note": "Synthetic fixtures for history-era isolation at settlement. Every name and value is an invented placeholder. History records carry evidence era=history and historical valid-time bounds.",
+  "cases": [
+    {
+      "id": "case-28-volatile-empty-slot-not-filled-by-history",
+      "desc": "An empty volatile core slot (career.level) must NOT become current from a channel-qualified history claim; the historical interval is retained in Decision.Historical.",
+      "input": {
+        "slot": "self|career.level",
+        "as_of": "2026-12-05",
+        "records": [
+          {
+            "id": "hist-level-2015",
+            "slot": "self|career.level",
+            "value": "synth-level-h",
+            "kind": "state",
+            "vt": {"f": "2015", "p": "year", "b": "event"},
+            "ctx": "",
+            "evidence": [
+              {"source": "S8", "ref": "chats/synth-history-chat", "day": "2015-06-01", "n": 12, "speaker": "Me", "who": "self", "role": "user", "era": "history"}
+            ]
+          }
+        ]
+      },
+      "want": {
+        "current": [],
+        "historical": [
+          {"value": "synth-level-h", "era": "history", "confirmed": true, "single_asr": false}
+        ],
+        "closed": [],
+        "dropped": []
+      }
+    },
+    {
+      "id": "case-29-volatile-live-current-unchanged-by-history",
+      "desc": "A live volatile current stays exactly as adjudicated from non-history evidence; a stronger-looking history challenger is retained as historical and closes nothing.",
+      "input": {
+        "slot": "self|career.level",
+        "as_of": "2026-12-05",
+        "records": [
+          {
+            "id": "live-level-2024",
+            "slot": "self|career.level",
+            "value": "synth-level-i",
+            "kind": "state",
+            "vt": {"f": "2024-03", "p": "month", "b": "stated"},
+            "evidence": [
+              {"source": "S8", "ref": "chats/synth-live-chat", "day": "2024-03-01", "n": 3, "speaker": "Me", "who": "self", "role": "user"}
+            ]
+          },
+          {
+            "id": "hist-level-2015",
+            "slot": "self|career.level",
+            "value": "synth-level-h",
+            "kind": "state",
+            "vt": {"f": "2015", "p": "year", "b": "event"},
+            "evidence": [
+              {"source": "S8", "ref": "chats/synth-history-chat", "day": "2015-06-01", "n": 12, "speaker": "Me", "who": "self", "role": "user", "era": "history"}
+            ]
+          }
+        ]
+      },
+      "want": {
+        "current": [
+          {"value": "synth-level-i", "era": "", "confirmed": true, "single_asr": false}
+        ],
+        "historical": [
+          {"value": "synth-level-h", "era": "history", "confirmed": true, "single_asr": false}
+        ],
+        "closed": [],
+        "dropped": []
+      }
+    },
+    {
+      "id": "case-30-stable-empty-slot-filled-by-history-with-date-mark",
+      "desc": "An empty stable core slot (edu.highest) MAY be filled by a C2-qualified history claim; the current carries era=history and the historical valid-time mark.",
+      "input": {
+        "slot": "self|edu.highest",
+        "as_of": "2026-12-05",
+        "records": [
+          {
+            "id": "hist-edu-2012",
+            "slot": "self|edu.highest",
+            "value": "synth-degree-b",
+            "kind": "state",
+            "vt": {"f": "2012", "p": "year", "b": "event"},
+            "qual": "synthetic generic degree",
+            "evidence": [
+              {"source": "S8", "ref": "chats/synth-history-chat", "day": "2012-09-01", "n": 4, "speaker": "Me", "who": "self", "role": "user", "era": "history"}
+            ]
+          }
+        ]
+      },
+      "want": {
+        "current": [
+          {"value": "synth-degree-b", "era": "history", "confirmed": true, "single_asr": false, "vt_f": "2012"}
+        ],
+        "historical": [],
+        "closed": [],
+        "dropped": []
+      }
+    },
+    {
+      "id": "case-31-stable-slot-with-live-current-keeps-live",
+      "desc": "A stable slot already owned by live evidence keeps the present value; the history interval is retained but does not replace it.",
+      "input": {
+        "slot": "self|bio.hometown",
+        "as_of": "2026-12-05",
+        "records": [
+          {
+            "id": "live-home-2023",
+            "slot": "self|bio.hometown",
+            "value": "Synthville",
+            "kind": "state",
+            "vt": {"f": "2023-05", "p": "month", "b": "observed"},
+            "evidence": [
+              {"source": "S8", "ref": "chats/synth-live-chat", "day": "2023-05-10", "n": 8, "speaker": "Me", "who": "self", "role": "user"}
+            ]
+          },
+          {
+            "id": "hist-home-2008",
+            "slot": "self|bio.hometown",
+            "value": "Old Synth Town",
+            "kind": "state",
+            "vt": {"f": "2008", "p": "year", "b": "event"},
+            "evidence": [
+              {"source": "S8", "ref": "chats/synth-history-chat", "day": "2008-07-01", "n": 2, "speaker": "Me", "who": "self", "role": "user", "era": "history"}
+            ]
+          }
+        ]
+      },
+      "want": {
+        "current": [
+          {"value": "Synthville", "era": "", "confirmed": true, "single_asr": false}
+        ],
+        "historical": [
+          {"value": "Old Synth Town", "era": "history", "confirmed": true, "single_asr": false}
+        ],
+        "closed": [],
+        "dropped": []
+      }
+    },
+    {
+      "id": "case-32-stable-empty-single-asr-history-is-candidate-only",
+      "desc": "A single C3 recording history row on an empty stable slot is represented as an unconfirmed candidate (Confirmed=false, SingleASR=true), never a self-card fill.",
+      "input": {
+        "slot": "self|bio.birth_year",
+        "as_of": "2026-12-05",
+        "records": [
+          {
+            "id": "hist-birth-asr",
+            "slot": "self|bio.birth_year",
+            "value": "1901",
+            "kind": "state",
+            "vt": {"f": "1901", "p": "year", "b": "event"},
+            "evidence": [
+              {"source": "S11", "ref": "recordings/synth-recording", "day": "2010-01-01", "n": 1, "speaker": "Me", "who": "self", "role": "user", "era": "history"}
+            ]
+          }
+        ]
+      },
+      "want": {
+        "current": [
+          {"value": "1901", "era": "history", "confirmed": false, "single_asr": true}
+        ],
+        "historical": [],
+        "closed": [],
+        "dropped": []
+      }
+    },
+    {
+      "id": "case-33-non-real-history-context-dropped",
+      "desc": "A history-tagged observation carrying a non-real ctx (test) is dropped at the settlement entry exactly like the live lane.",
+      "input": {
+        "slot": "self|career.role",
+        "as_of": "2026-12-05",
+        "records": [
+          {
+            "id": "hist-test-role",
+            "slot": "self|career.role",
+            "value": "Test Role",
+            "kind": "state",
+            "ctx": "test",
+            "evidence": [
+              {"source": "S8", "ref": "chats/synth-test-chat", "day": "2016-01-01", "n": 1, "speaker": "Me", "who": "self", "role": "user", "era": "history"}
+            ]
+          }
+        ]
+      },
+      "want": {
+        "current": [],
+        "historical": [],
+        "closed": [],
+        "dropped": [
+          {"id": "hist-test-role", "reason": "non_real"}
+        ]
+      }
+    },
+    {
+      "id": "case-34-history-tombstone-still-applies",
+      "desc": "Tombstones apply to history records too: a history value whose fingerprint is under an active tombstone is dropped.",
+      "input": {
+        "slot": "self|career.employer",
+        "as_of": "2026-12-05",
+        "corrections": [
+          {"id": "ct-case-27-1", "at": "2026-12-01T00:00:00Z", "type": "tombstone", "slot": "self|career.employer", "value_fp": "", "ref": {"source": "S8", "ref": "chats/synth-history-chat", "day": "2010-05-01", "n": 1}, "by": "user"}
+        ],
+        "records": [
+          {
+            "id": "hist-employer-bad",
+            "slot": "self|career.employer",
+            "value": "Synth Old Employer",
+            "kind": "state",
+            "vt": {"f": "2010", "p": "year", "b": "event"},
+            "evidence": [
+              {"source": "S8", "ref": "chats/synth-history-chat", "day": "2010-05-01", "n": 1, "speaker": "Me", "who": "self", "role": "user", "era": "history"}
+            ]
+          }
+        ]
+      },
+      "want": {
+        "current": [],
+        "historical": [],
+        "closed": [
+          {"id": "hist-employer-bad", "valid_to": "2010-05-01"}
+        ],
+        "dropped": [
+          {"id": "hist-employer-bad", "reason": "tombstone"}
+        ]
+      }
+    }
+  ]
+}

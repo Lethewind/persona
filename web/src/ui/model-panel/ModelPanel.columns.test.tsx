@@ -307,6 +307,29 @@ describe("the model panel's columns", () => {
     expect(document.body.querySelector("[data-panel-speed]")).toBeNull();
   });
 
+  it("marks what waits for the turn with a clock, and what runs keeps its tick (#38181)", async () => {
+    const waitingLevel = () => levels().filter((b) => b.querySelector("[data-panel-level-waiting]")).map((b) => b.dataset.panelLevel);
+    // another level of the model that runs: its level has the clock, the running one the tick, and no row is marked
+    await open({ state: { ...state, current: { provider: "agy", model: "gemini-4-neon-high" }, pending: { provider: "agy", model: "gemini-4-neon-xhigh" } } });
+    expect(pressed()).toBe("high");
+    expect(waitingLevel()).toEqual(["xhigh"]);
+    expect(document.body.querySelector("[data-row-waiting]")).toBeNull();
+    // another model: its row has the clock, the running row keeps its tick
+    const withSonnet: PanelProvider = { ...agy, models: [...(agy.models ?? []), { id: "claude-sonnet-5-5", name: "Claude Sonnet 5.5", efforts: [] }] };
+    act(() => root.render(<ModelPanel anchor={anchor} onClose={vi.fn()} providers={[withSonnet]} scope="assistant" onPick={vi.fn(async () => true)}
+      state={{ ...state, current: { provider: "agy", model: "gemini-4-neon-high" }, pending: { provider: "agy", model: "claude-sonnet-5-5" } }} />));
+    await flush();
+    const marked = rows().filter((r) => r.querySelector("[data-row-waiting]"));
+    expect(marked).toHaveLength(1);
+    expect(marked[0].textContent).toContain("Claude Sonnet 5.5");
+    expect(waitingLevel()).toEqual([]);
+    // a switch to another provider is drawn on its own: no clock here
+    act(() => root.render(<ModelPanel anchor={anchor} onClose={vi.fn()} providers={[withSonnet, codex]} scope="assistant" onPick={vi.fn(async () => true)}
+      state={{ ...state, current: { provider: "agy", model: "gemini-4-neon-high" }, pending: { provider: "codex", model: "gpt-5.5" } }} />));
+    await flush();
+    expect(document.body.querySelector("[data-row-waiting], [data-panel-level-waiting]")).toBeNull();
+  });
+
   it("persists a folded running model's chosen level and lets clicking the running level cancel a pending switch", async () => {
     const { onPick } = await open({
       state: { ...state, pending: { provider: "agy", model: "gemini-4-neon-low" } },

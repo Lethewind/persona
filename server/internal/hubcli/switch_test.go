@@ -274,8 +274,8 @@ func TestSwitchExternalSlotsHoldUnholdAndTarget(t *testing.T) {
 	if err := runHubSwitch([]string{"--hold"}); err != nil {
 		t.Fatalf("--hold: %v", err)
 	}
-	if m := <-gotMsgs; m.T != hubedge.MsgHold {
-		t.Fatalf("got %+v, want MsgHold", m)
+	if m := <-gotMsgs; m.T != hubedge.MsgHold || m.Kind != hubedge.KindDeploy {
+		t.Fatalf("got %+v, want MsgHold with KindDeploy", m)
 	}
 	if err := runHubSwitch([]string{"--unhold"}); err != nil {
 		t.Fatalf("--unhold: %v", err)

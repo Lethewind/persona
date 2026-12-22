@@ -102,7 +102,7 @@ func TestClosedSessionArchivesItself(t *testing.T) {
 	open.Status, open.State, open.PaneID = proto.StatusIdle, proto.StateIdle, "w1:p1"
 	asked := row("asked", old)
 	asked.Queued = []string{"next"} // input waits to go in
-	cut := row("cut-off", old)      // closed, as a node restart leaves it: interrupted, which the list reads as unknown
+	cut := row("cut-off", old)      // a restart interrupted the closed session
 	cut.Status, cut.State = proto.StatusInterrupted, ""
 	list := []proto.Session{row("closed-old", old), row("closed-new", time.Now().Add(-time.Hour).UTC()), open, asked, cut}
 	ft.d.setSessions("mac", slices.Clone(list))
@@ -114,8 +114,8 @@ func TestClosedSessionArchivesItself(t *testing.T) {
 	}
 	setSettings(t, ft.s, func(v *Settings) { v.ArchiveClosedDays = &days })
 	for _, c := range ft.s.decorated("mac") {
-		if c.SessionID == "cut-off" && c.State != proto.StateUnknown {
-			t.Fatalf("an interrupted row reads %q in the list, not unknown: the case this test is for", c.State)
+		if c.SessionID == "cut-off" && (c.State != proto.StateUnknown || c.Status != proto.StatusInterrupted) {
+			t.Fatalf("lost legacy restart fields in list: status %q, state %q", c.Status, c.State)
 		}
 	}
 	if n := ft.s.archiveClosedSessions(ctx, time.Now()); n != 2 {

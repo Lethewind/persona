@@ -10,12 +10,15 @@ import (
 // GroupCap is one concurrency group evaluated by the admission gate and autopull: either a global
 // assistant.admission launcher group (machineScoped=false, counted across all computers) or a synthetic execution
 // pool group (machineScoped=true for explicit-member pools, counted only on the pool's resolved member computers).
+// A pool group also names its pool (OwnedBy): work that another pool started then never counts against it, even when
+// the two pools run the same launchers.
 type GroupCap struct {
 	name          string
 	launchers     []string
 	machines      []string
 	machineScoped bool
 	cap           int
+	pool          string
 }
 
 // GroupCapOf adapts a global admission launcher group into an unscoped GroupCap.
@@ -41,6 +44,18 @@ func PoolGroupCap(name string, launchers, machines []string, machineScoped bool,
 		cap:           cap,
 	}
 }
+
+// OwnedBy returns a copy of g that counts only work owned by pool or by no pool: a task or session another pool
+// started is left out even when it runs one of g's launchers. "" keeps the launcher-only count.
+func (g GroupCap) OwnedBy(pool string) GroupCap {
+	g.launchers = slices.Clone(g.launchers)
+	g.machines = slices.Clone(g.machines)
+	g.pool = strings.TrimSpace(pool)
+	return g
+}
+
+// Pool is the execution pool whose cap this group is, "" for a global launcher group.
+func (g GroupCap) Pool() string { return g.pool }
 
 // Name is the group's claim-book key and refusal label.
 func (g GroupCap) Name() string { return g.name }
@@ -74,6 +89,7 @@ type GroupMatcher struct {
 	launchers     map[string]bool
 	machines      map[string]bool
 	machineScoped bool
+	pool          string
 }
 
 // Matcher compiles g into a GroupMatcher, canonicalizing member computers with canonical when machine-scoped.
@@ -81,6 +97,7 @@ func (g GroupCap) Matcher(canonical func(string) string) GroupMatcher {
 	m := GroupMatcher{
 		launchers:     make(map[string]bool, len(g.launchers)),
 		machineScoped: g.machineScoped,
+		pool:          g.pool,
 	}
 	for _, name := range g.launchers {
 		if name = strings.TrimSpace(name); name != "" {
@@ -122,4 +139,12 @@ func (m GroupMatcher) AllowsMachine(canon string) bool {
 	}
 	canon = strings.TrimSpace(canon)
 	return canon != "" && m.machines[canon]
+}
+
+// AllowsOwner reports whether work owned by owner (the execution pool that started it, "" none) counts in this group.
+// A global launcher group counts every owner; a pool group leaves out work another pool started, so two pools that
+// share a launcher never fill each other's cap. Work no pool started still counts, as it always has.
+func (m GroupMatcher) AllowsOwner(owner string) bool {
+	owner = strings.TrimSpace(owner)
+	return m.pool == "" || owner == "" || owner == m.pool
 }

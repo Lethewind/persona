@@ -208,6 +208,8 @@ def local_slice(body, name, opening):
     name (a second :=, `name = nil`, an append to another slice, a spread, an element written) cannot be read and
     fails."""
     values, declared = [], 0
+    ranged = {variable: split_arguments(elements) for variable, elements in re.findall(
+        r"\bfor\s+(?:\w+\s*,\s*)?(\w+)\s*:?=\s*range\s+\[\]string\{([^\n]*)\}", body)}
     left = r"(?<![\w.])" + re.escape(name)
     if re.search(left + r"\s*\[[^\n]*?\]\s*=(?!=)|" + left + r"\s*,[^\n]*?:?=(?!=)|,\s*" + re.escape(name) +
                  r"\s*:?=(?!=)", body):
@@ -227,7 +229,8 @@ def local_slice(body, name, opening):
         if not arguments or arguments[0] != name or any(a.endswith("...") for a in arguments):
             raise AssertionError(f"{opening!r}: {name} = append({', '.join(arguments)}) cannot be read: append each "
                                  f"value to {name} as a constant or a string")
-        values += arguments[1:]
+        for argument in arguments[1:]:
+            values += ranged.get(argument, [argument])
     if declared != 1:
         raise AssertionError(f"{opening!r} returns {name}, declared {declared} times as := []string{{…}}: it cannot "
                              "be read")
@@ -276,7 +279,10 @@ def returned_subpackage(package, qualifier, function):
     moved into a focused subpackage (e.g. taskcaps.Features) so the doc coverage still reads every capability name."""
     directory = ROOT / INTERNAL / package / qualifier
     if not directory.is_dir():
-        raise AssertionError(f"no subpackage {package}/{qualifier} for {qualifier}.{function}")
+        directory = ROOT / INTERNAL / imported_package(package, qualifier)
+    if not directory.is_dir():
+        raise AssertionError(f"no subpackage {package}/{qualifier} or {imported_package(package, qualifier)} "
+                             f"for {qualifier}.{function}")
     signature = re.compile(r"func\s+" + re.escape(function) + r"\([^)]*\)\s*\[\]string\s*\{")
     for source in sorted(directory.glob("*.go")):
         if source.name.endswith("_test.go"):
@@ -315,10 +321,18 @@ def appended(code, function, package):
         for argument in arguments[1:]:
             spread = re.fullmatch(r"h\.(\w+)\(\)\.\.\.", argument)
             all_mgrs = re.fullmatch(r"h\.allManagersFeature\((.+)\)\.\.\.", argument)
+            concat = re.fullmatch(r"slices\.Concat\((.+)\)\.\.\.", argument)
+            qualified = re.fullmatch(r"([A-Za-z_]\w*)\.([A-Za-z_]\w*)\([^()]*\)\.\.\.", argument)
             if spread:
                 found |= returned(package, spread.group(1))
             elif all_mgrs:
                 found |= {resolve(el, package) for el in split_arguments(all_mgrs.group(1))}
+            elif concat:
+                for element in split_arguments(concat.group(1)):
+                    method = re.fullmatch(r"h\.(\w+)\(\)", element)
+                    found |= returned(package, method.group(1)) if method else {resolve(element, package)}
+            elif qualified:
+                found |= returned_subpackage(package, qualified.group(1), qualified.group(2))
             elif argument not in ranged:
                 found.add(resolve(argument, package))
     return found

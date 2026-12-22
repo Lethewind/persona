@@ -198,7 +198,7 @@ func storageMemoryCall(t testing.TB, backend businessStorage, scope storage.Scop
 	if err != nil || wire.ValidateParams(method, raw) != nil {
 		t.Fatal("invalid fixture params", method, err)
 	}
-	value, err := backend.ExtensionStorage(t.Context(), scope, nil, storageCallUpdate(scope, method, raw))
+	value, err := backend.ExtensionStorage(t.Context(), scope, nil, storage.CallUpdate(scope, method, raw))
 	if err != nil {
 		t.Fatal(method, err)
 	}
@@ -246,7 +246,7 @@ func TestStorageCallReadsHandTheStoredDocumentBackAndWritesPersist(t *testing.T)
 	unchanged("storage.request", 0, document)
 	put := wire.StorageTransactionParams{RequestID: id["request_id"], Operations: []wire.StorageOperation{{Kind: "put", Key: "state/progress", Data: base64.StdEncoding.EncodeToString([]byte("new progress"))}}}
 	storageMemoryCall(t, backend, scope, "storage.transaction", put)
-	saved, err := loadBusinessStorage(backend.data)
+	saved, err := storage.Load(backend.data)
 	if err != nil || backend.revision != 1 || saved.Entries["state/progress"].Data != put.Operations[0].Data || len(saved.Receipts) != 1 {
 		t.Fatal("put did not persist", backend.revision, saved, err)
 	}

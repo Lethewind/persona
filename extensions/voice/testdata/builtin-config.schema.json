@@ -1,0 +1,142 @@
+{
+  "type": "object",
+  "properties": {
+    "url": {
+      "type": "string",
+      "title": "Service address",
+      "description": "A GPT-Live-compatible session address, wss://\u003chost\u003e/v1/live; use ws:// only on a trusted LAN because the key is sent in plain text.",
+      "pattern": "^wss?://[^/?#\\s]+"
+    },
+    "name": {
+      "type": "string",
+      "title": "Name",
+      "description": "Shown after the model name when several services are configured.",
+      "default": "GPT-Live"
+    },
+    "dialect": {
+      "type": "string",
+      "title": "Protocol",
+      "oneOf": [
+        {
+          "const": "live",
+          "title": "GPT-Live"
+        },
+        {
+          "const": "codex",
+          "title": "Codex (gpt-live-1-codex)"
+        },
+        {
+          "const": "realtime",
+          "title": "OpenAI Realtime (gpt-realtime)"
+        }
+      ],
+      "default": "live"
+    },
+    "models": {
+      "type": "array",
+      "title": "Models",
+      "description": "Leave empty to read the model list from the service itself.",
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
+      },
+      "uniqueItems": true
+    },
+    "default_model": {
+      "type": "string",
+      "title": "Default model",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
+    },
+    "input_rate": {
+      "type": "integer",
+      "title": "Microphone sample rate",
+      "description": "When empty, GPT-Live uses 16000 and Codex uses 24000.",
+      "enum": [
+        16000,
+        24000
+      ]
+    },
+    "owner": {
+      "type": "string",
+      "title": "How the voice addresses you"
+    },
+    "notes": {
+      "type": "string",
+      "title": "Extra instructions for the voice assistant"
+    },
+    "archive_machine": {
+      "type": "string",
+      "format": "machine",
+      "title": "Archive calls to which computer",
+      "description": "Pick a computer: after each call hangs up, both sides' words are written in order with timestamps into one Markdown file on that computer; the Persona server does not store them. Leave unset to keep no archive."
+    },
+    "archive_dir": {
+      "type": "string",
+      "title": "Archive directory",
+      "description": "A directory on that computer starting with ~/ or an absolute path; empty defaults to ~/PersonaCalls.",
+      "pattern": "^(~/|/)"
+    },
+    "tts_url": {
+      "description": "Optional OpenAI-compatible streaming TTS address (http:// or https://, base URL or full …/v1/audio/speech). Leave empty to use the realtime service's own voice",
+      "pattern": "^https?://[^/?#@\\s]+(/[^?#\\s]*)?$",
+      "title": "TTS Endpoint",
+      "type": "string"
+    },
+    "tts_model": {
+      "description": "Model name sent to the TTS endpoint; leave empty to send \"default\"",
+      "maxLength": 128,
+      "pattern": "^\\S+$",
+      "title": "TTS Model",
+      "type": "string"
+    },
+    "tts_default_voice": {
+      "description": "Fallback voice ID used when the app picks none or picks one the TTS endpoint does not list",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$",
+      "title": "TTS Default Voice",
+      "type": "string"
+    },
+    "tts_sample_rate": {
+      "description": "Optional fallback PCM sample rate in Hz (8000–48000) when the TTS endpoint sends no rate header",
+      "maximum": 48000,
+      "minimum": 8000,
+      "title": "TTS Sample Rate",
+      "type": "integer"
+    },
+    "avatar_url": {
+      "description": "Optional talking-head avatar service (http:// or https://) that speaks the replies with a face on the call page. Leave empty for voice only",
+      "pattern": "^https?://[^/?#@\\s]+(/[^?#\\s]*)?$",
+      "title": "Avatar service",
+      "type": "string"
+    },
+    "avatar_dialect": {
+      "default": "generic",
+      "description": "How a call starts and ends its avatar at the service",
+      "oneOf": [
+        {
+          "const": "generic",
+          "title": "LiveKit avatar (generic)"
+        }
+      ],
+      "title": "Avatar service type",
+      "type": "string"
+    },
+    "avatar_id": {
+      "description": "Which of the service's avatars to use; leave empty for its default",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$",
+      "title": "Avatar ID",
+      "type": "string"
+    },
+    "avatar_room_url": {
+      "description": "The LiveKit server where calls meet the avatar (ws:// or wss://). A cloud avatar service must be able to reach it",
+      "pattern": "^wss?://[^/?#@\\s]+(/[^?#\\s]*)?$",
+      "title": "LiveKit server",
+      "type": "string"
+    },
+    "avatar_video": {
+      "description": "Longest side and frame rate asked of the service, such as 720@25 (the default)",
+      "pattern": "^[0-9]{3,4}@[0-9]{1,2}$",
+      "title": "Avatar video",
+      "type": "string"
+    }
+  }
+}

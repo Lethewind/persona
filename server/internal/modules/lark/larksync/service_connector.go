@@ -221,9 +221,10 @@ func bindingSyncHealth(b syncBinding) []connectorwire.SyncHealth {
 		// Older settings can record a reauthorization requirement without an
 		// attempt timestamp. Give it a stable incident identity until reauth.
 		if full.FailureSince.IsZero() && b.Health == larksyncwire.HealthNeedsReauth {
-			full.FailureSince = b.LastRunAt
-			if full.FailureSince.IsZero() {
-				full.FailureSince = b.AuthorizedAt
+			if full.FailureSince = b.AuthFailedAt; full.FailureSince.IsZero() {
+				if full.FailureSince = b.LastRunAt; full.FailureSince.IsZero() {
+					full.FailureSince = b.AuthorizedAt
+				}
 			}
 		}
 	case full.State == "" && incremental.State == "":

@@ -11,7 +11,6 @@ on:
 permissions:
   actions: read
   contents: read
-  checks: write
 
 concurrency:
   group: release-pr-${{ github.event.pull_request.number || github.event.workflow_run.head_sha || github.sha }}
@@ -20,6 +19,10 @@ concurrency:
 jobs:
   plan:
     name: Verify release PR and pin its merge result
+    permissions:
+      contents: read
+      pull-requests: read
+      checks: write
     if: >-
       github.event_name == 'push' || startsWith(github.event.pull_request.title, 'release:') &&
       (github.event_name == 'push' || github.event.pull_request.base.ref == 'main') &&
@@ -36,6 +39,7 @@ jobs:
       commit: ${{ steps.plan.outputs.commit }}
       merge_commit: ${{ steps.plan.outputs.merge_commit }}
       source_commit: ${{ steps.plan.outputs.source_commit }}
+      plan_sha: ${{ steps.plan.outputs.plan_sha }}
       check_run_id: ${{ steps.merge-check.outputs.id }}
     steps:
       - name: Resolve and validate the release PR
@@ -106,6 +110,7 @@ jobs:
         if: steps.source.outputs.number != '0'
         env:
           REPOSITORY: ${{ github.repository }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CHANNEL: ${{ steps.source.outputs.channel }}
           PR_JSON: ${{ runner.temp }}/release-pr.json
           PR_NUMBER: ${{ steps.source.outputs.number }}
@@ -138,7 +143,7 @@ jobs:
           PY
           )"
           build="$(python3 scripts/operations/release_pr.py --repository "$REPOSITORY" --channel "$CHANNEL" next-build --current "$current_build")"
-          test "$GIT_COMMIT" = "$MERGE_COMMIT"
+          test "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["mergeCommit"]["oid"])' "$PR_JSON")" = "$MERGE_COMMIT"
           target_commit="$(python3 scripts/operations/release_pr.py --repository "$REPOSITORY" --channel "$CHANNEL" resolve-target --dir .github/release-prs --version "$version" --merge-commit "$MERGE_COMMIT")"
           mkdir -p release
           python3 scripts/operations/release_pr.py --repository "$REPOSITORY" --channel "$CHANNEL" plan \
@@ -146,6 +151,7 @@ jobs:
             --source-commit "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["headRefOid"])' "$PR_JSON")" --out release/plan.json
           python3 scripts/operations/release_pr.py --repository "$REPOSITORY" --channel "$CHANNEL" check-plan --plan release/plan.json --commit "$target_commit"
           {
+            echo "plan_sha=$(sha256sum release/plan.json | cut -d' ' -f1)"
             printf 'pr=%s\n' "$PR_NUMBER"
             printf 'channel=%s\n' "$CHANNEL"
             printf 'version=%s\n' "$version"
@@ -171,7 +177,7 @@ jobs:
         if: steps.source.outputs.number != '0'
         with:
           name: release-pr-plan-${{ steps.source.outputs.number }}
-          path: release/plan.json
+          path: release/
           if-no-files-found: error
           retention-days: 2
 
@@ -213,6 +219,8 @@ jobs:
           RELEASE_CHANNEL: ${{ needs.plan.outputs.channel }}
           RUSTUP_TOOLCHAIN: '1.98.0'
           PERSONA_RELEASE_BUILD: ${{ needs.plan.outputs.build }}
+          PERSONA_RELEASE_PLAN: ${{ github.workspace }}/release/plan.json
+          PERSONA_PUBLISH_CORE: '1'
           # The hosted TypeScript project needs more than Node's default 2 GB; keep the first-screen budget unchanged.
           # 8192 MB after the December typed-web wave outgrew 4096 (beta.2 run 47659820187, #24594).
           NODE_OPTIONS: '--max-old-space-size=8192'
@@ -538,15 +546,12 @@ jobs:
           from pathlib import Path
           plan=json.loads(Path('release/plan.json').read_text())
           plan['stores']={'iphone_watch':{'build':os.environ['PERSONA_TESTFLIGHT_BUILD'],'processing':'VALID','groups':['Internal','Friends'],'external':'IN_BETA_TESTING'}}
-          Path('release/plan.json').write_text(json.dumps(plan,indent=2)+'\n')
           Path('release/store-verified.json').write_text(json.dumps(plan['stores'])+'\n')
           PY
       - uses: actions/upload-artifact@v4
         with:
           name: release-pr-apple-${{ needs.plan.outputs.pr }}-${{ needs.plan.outputs.commit }}
-          path: |
-            release/plan.json
-            release/store-verified.json
+          path: release/store-verified.json
           if-no-files-found: error
           retention-days: 2
 
@@ -633,6 +638,9 @@ jobs:
           retention-days: 2
 
   verify:
+    permissions:
+      contents: read
+      checks: write
     name: All available release-PR checks passed
     needs: [plan, cli-web, android, apple, windows]
     # A failed or skipped dependency normally skips this whole job, including its failure-conclusion step. Always run
@@ -679,6 +687,7 @@ jobs:
           path: release/downloads
       - name: Check the final verified plan
         env:
+          PLAN_SHA: ${{ needs.plan.outputs.plan_sha }}
           REPOSITORY: ${{ github.repository }}
           CHANNEL: ${{ needs.plan.outputs.channel }}
           COMMIT: ${{ needs.plan.outputs.commit }}
@@ -687,15 +696,19 @@ jobs:
           set -euo pipefail
           python3 scripts/operations/release_pr.py --repository "$REPOSITORY" --channel "$CHANNEL" verify-artifacts --plan release/plan.json --commit "$COMMIT" --merge-commit "$MERGE_COMMIT" --add release/downloads
           python3 - <<'PY'
-          import json
+          import hashlib,json,os
           from pathlib import Path
           plan=json.loads(Path('release/plan.json').read_text())
+          original=dict(plan, artifacts=[])
+          del original['notes']
+          assert hashlib.sha256((json.dumps(original,indent=2)+'\n').encode()).hexdigest()==os.environ['PLAN_SHA']
+          plan['stores']=json.loads(Path('release/store-verified.json').read_text())
           store=plan['stores']['iphone_watch']
           assert store['build']==str(plan['build'])
           assert store['processing']=='VALID'
           assert store['groups']==['Internal','Friends']
           assert store['external']=='IN_BETA_TESTING'
-          assert json.loads(Path('release/store-verified.json').read_text())==plan['stores']
+          Path('release/plan.json').write_text(json.dumps(plan,indent=2)+'\n')
           print('All CLI/Web, Android and iPhone/Watch release-PR checks passed')
           PY
       - name: Record explicit platform prerequisites without treating them as passed
@@ -715,25 +728,28 @@ jobs:
           }
           Path('release/plan.json').write_text(json.dumps(plan,indent=2)+'\n')
           PY
+      - uses: actions/upload-artifact@v4
+        id: upload
+        if: success()
+        with:
+          name: release-pr-verified-${{ needs.plan.outputs.pr }}-${{ needs.plan.outputs.merge_commit }}
+          path: release/
+          if-no-files-found: error
+          retention-days: 7
       - name: Mark the exact merge result verified only after every platform succeeded
         if: success()
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
+          DIGEST: ${{ steps.upload.outputs.artifact-digest }}
           CHECK_RUN_ID: ${{ needs.plan.outputs.check_run_id }}
-        run: python3 scripts/operations/release_merge_check.py --repository "${{ github.repository }}" conclude --check-run-id "$CHECK_RUN_ID" --conclusion success
+        run: python3 scripts/operations/release_merge_check.py --repository "${{ github.repository }}" conclude --check-run-id "$CHECK_RUN_ID" --conclusion success --plan release/plan.json --artifact-id "$ARTIFACT_ID" --digest "$DIGEST"
       - name: Mark the exact merge result failed when any platform failed
         if: failure()
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CHECK_RUN_ID: ${{ needs.plan.outputs.check_run_id }}
         run: python3 scripts/operations/release_merge_check.py --repository "${{ github.repository }}" conclude --check-run-id "$CHECK_RUN_ID" --conclusion failure
-      - uses: actions/upload-artifact@v4
-        if: success()
-        with:
-          name: release-pr-verified-${{ needs.plan.outputs.pr }}-${{ needs.plan.outputs.commit }}
-          path: release/
-          if-no-files-found: error
-          retention-days: 7
 
   merge:
     name: Merge the verified release PR for post-merge verification
@@ -743,40 +759,29 @@ jobs:
     timeout-minutes: 20
     environment: persona-release
     permissions:
-      contents: write
-      pull-requests: write
+      contents: read
+      pull-requests: read
+      checks: read
+      actions: read
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.plan.outputs.commit }}
+          ref: ${{ needs.plan.outputs.merge_commit }}
           persist-credentials: false
       - name: Squash the exact verified PR head, then require the main merge to be verified again
         env:
           GH_TOKEN: ${{ secrets.RELEASE_PR_TOKEN }}
           REPOSITORY: ${{ github.repository }}
           PR_NUMBER: ${{ needs.plan.outputs.pr }}
+          MERGE_COMMIT: ${{ needs.plan.outputs.merge_commit }}
+          READ_TOKEN: ${{ github.token }}
           HEAD: ${{ needs.plan.outputs.source_commit }}
         run: |
           set -euo pipefail
           test -n "$GH_TOKEN" || { echo 'persona-release is missing RELEASE_PR_TOKEN; refusing an unverifiable merge actor' >&2; exit 1; }
-          gh pr view "$PR_NUMBER" --repo "$REPOSITORY" --json state,isDraft,baseRefName,headRefOid,headRepository,author,title,mergeCommit > release/merge-pr.json
-          gh api "repos/$REPOSITORY/pulls/$PR_NUMBER" --jq '{merge_commit_sha}' > release/merge-pr-rest.json
-          python3 - <<'PY'
-          import json
-          from pathlib import Path
-          pr=json.loads(Path('release/merge-pr.json').read_text())
-          pr['mergeCommit']={'oid':json.loads(Path('release/merge-pr-rest.json').read_text())['merge_commit_sha']}
-          Path('release/merge-pr.json').write_text(json.dumps(pr))
-          PY
-          python3 - <<'PY'
-          import json,os
-          from pathlib import Path
-          pr=json.loads(Path('release/merge-pr.json').read_text())
-          assert pr['state']=='OPEN' and pr['isDraft'] is False
-          assert pr['baseRefName']=='main' and pr['headRefOid']==os.environ['HEAD']
-          assert pr['headRepository']['nameWithOwner']==os.environ['REPOSITORY']
-          assert pr['author']['login']=='chyroc'
-          assert pr['title'].startswith('release:')
-          assert pr['mergeCommit']['oid']
-          PY
-          gh pr merge "$PR_NUMBER" --repo "$REPOSITORY" --squash --match-head-commit "$HEAD" --subject "$(python3 -c 'import json; print(json.load(open("release/merge-pr.json"))["title"])') (#$PR_NUMBER)"
+          mkdir -p release
+          gh pr view "$PR_NUMBER" --repo "$REPOSITORY" --json title > release/merge-pr.json
+          title="$(python3 -c 'import json; print(json.load(open("release/merge-pr.json"))["title"])')"
+          [[ "$title" == release:* ]]
+          GH_TOKEN="$READ_TOKEN" python3 scripts/operations/release_merge_gate.py "$PR_NUMBER" "$HEAD" "$title" "$MERGE_COMMIT" "$GITHUB_RUN_ID"
+          gh pr merge "$PR_NUMBER" --repo "$REPOSITORY" --squash --match-head-commit "$HEAD" --subject "$title (#$PR_NUMBER)"

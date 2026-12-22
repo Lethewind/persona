@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -38,7 +39,7 @@ func TestSupportsConfirmedMode(t *testing.T) {
 		{"agy", proto.HostAgy, "zshrc", false, proto.ModeBypass, true},
 		// A resolved launch names the Antigravity companion "companion" (launchadapt), with its own launcher (source agy).
 		{"agy", "companion", "agy", false, proto.ModeBypass, true},
-		{"agy", "companion", "agy", false, proto.ModeDefault, false},
+		{"agy", "companion", "agy", false, proto.ModeDefault, true}, // the companion applies it (runtime.js)
 		{"agy", "companion", "agy", false, "auto", false},
 		{"agy", proto.EngineHerdr, "agy", false, proto.ModeBypass, false},
 	} {
@@ -51,15 +52,16 @@ func TestSupportsConfirmedMode(t *testing.T) {
 }
 
 // A plan task for the Antigravity companion with Full access can start: the preview offers bypass and reports no
-// reason, as for any launch the policy supports.
+// reason, as for any launch the policy supports. The companion applies the mode it is passed (runtime.js), so the
+// owner may also pick Ask per request or Accept edits on the card, but not Auto.
 func TestEvaluateResolvedPermissionAntigravityCompanionFullAccess(t *testing.T) {
 	r := assistantwire.ResolvedLaunchWire{Runtime: "agy", Host: "companion", LegacyMode: proto.ModeBypass}
 	fit := models.StartAgent{Agent: "agy", Snapshot: "agy", Source: "agy"}
 	var p assistantwire.TaskPermissionPreview
-	permconfirm.EvaluateResolvedPermission(&p, "box", "", r, fit, false, false, proto.ModeBypass, "", "", "", "", "", nil,
+	permconfirm.EvaluateResolvedPermission(&p, "box", "", r, fit, false, false, false, proto.ModeBypass, "", "", "", "", "", nil,
 		func() string { return "" }, func() bool { return false })
-	if p.Reason != "" || p.Effective != proto.ModeBypass || len(p.AllowedModes) != 1 || p.AllowedModes[0] != proto.ModeBypass {
-		t.Fatalf("companion Full access preview = %+v, want effective %q with only it allowed and no reason", p, proto.ModeBypass)
+	if p.Reason != "" || p.Effective != proto.ModeBypass || !slices.Equal(p.AllowedModes, []string{proto.ModeDefault, "acceptEdits", proto.ModeBypass}) {
+		t.Fatalf("companion Full access preview = %+v, want effective %q among the companion's modes and no reason", p, proto.ModeBypass)
 	}
 }
 
@@ -94,7 +96,7 @@ func TestValidateTaskPermissionStart(t *testing.T) {
 	fit := models.StartAgent{Agent: "claude", Snapshot: "claude", Source: "zshrc"}
 	p := assistantwire.TaskPermissionPreview{Effective: proto.ModeBypass, AllowedModes: []string{proto.ModeBypass}, Workspace: "/code/app", Revision: "v1"}
 	permconfirm.FillTarget(&p, "box", "", r, fit)
-	if err := permconfirm.ValidateTaskPermissionStart(&p, false, proto.ModeBypass, "box", "", "/code/app", "", r, fit); err != nil {
+	if err := permconfirm.ValidateTaskPermissionStart(&p, false, proto.ModeBypass, "", "box", "", "/code/app", "", r, fit); err != nil {
 		t.Fatal(err)
 	}
 	for _, change := range []func(*assistantwire.ResolvedLaunchWire){
@@ -104,7 +106,7 @@ func TestValidateTaskPermissionStart(t *testing.T) {
 	} {
 		other := r
 		change(&other)
-		if err := permconfirm.ValidateTaskPermissionStart(&p, false, proto.ModeBypass, "box", "", "/code/app", "", other, fit); !errors.Is(err, permconfirm.ErrExecutionPermissionChanged) {
+		if err := permconfirm.ValidateTaskPermissionStart(&p, false, proto.ModeBypass, "", "box", "", "/code/app", "", other, fit); !errors.Is(err, permconfirm.ErrExecutionPermissionChanged) {
 			t.Fatalf("drift accepted: %+v", other)
 		}
 	}
@@ -347,5 +349,65 @@ func TestBuildPlanReviewSkippedRowEmitsEmptyAllowedModesAndMatchesSchema(t *test
 	legacy[1].AllowedModes = nil
 	if err := permconfirm.CheckConfirmedReview(legacy, review.Permissions, review.ReadyCount, review.BlockedCount, false); err != nil {
 		t.Fatalf("legacy nil AllowedModes rejected: %v", err)
+	}
+}
+
+func TestReplacementOwner(t *testing.T) {
+	for _, tc := range []struct {
+		name, origin, assigned, supervisor string
+		allow                              bool
+	}{
+		{"planner", "topic", "", "topic", true},
+		{"space lead", "topic", "", "lead", true},
+		{"chosen supervisor", "topic", "direction", "direction", true},
+		{"different supervisor", "topic", "", "another", false},
+		{"replaced explicit lead", "topic", "direction", "lead", false},
+		{"transferred origin", "another", "", "lead", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := permconfirm.ValidateReplacementOwner("topic", tc.origin, tc.assigned, tc.supervisor, func() string { return "lead" })
+			if tc.allow && err != nil || !tc.allow && !errors.Is(err, permconfirm.ErrExecutionPermissionChanged) {
+				t.Fatalf("ownership decision: %v", err)
+			}
+		})
+	}
+}
+
+func TestTaskPermissionPlanCeiling(t *testing.T) {
+	r := assistantwire.ResolvedLaunchWire{LegacyLauncher: "claude", LegacyMode: proto.ModePlan}
+	fit := models.StartAgent{Agent: "claude", Snapshot: "claude", Source: "zshrc"}
+	p := assistantwire.TaskPermissionPreview{Effective: proto.ModePlan, AllowedModes: []string{proto.ModePlan}, Workspace: "/code/app", Revision: "v1"}
+	permconfirm.FillTarget(&p, "box", "", r, fit)
+	for _, tc := range []struct{ approved, want string }{
+		{"plan", "workspace"}, {"workspace", "workspace"}, {"full", "full"}, {"", "readonly"}, {"readonly", "readonly"},
+	} {
+		for _, actual := range []string{"readonly", "workspace", "full"} {
+			r.Capability = actual
+			err := permconfirm.ValidateTaskPermissionStart(&p, false, proto.ModePlan, tc.approved, "box", "", "/code/app", "", r, fit)
+			if (err == nil) != (actual == tc.want) {
+				t.Errorf("approved %q, actual %q: %v", tc.approved, actual, err)
+			}
+		}
+	}
+}
+
+func TestWorkerPermissionAfterPlanApproval(t *testing.T) {
+	for _, tc := range []struct {
+		mode, capability, actual string
+		start, live              bool
+	}{
+		{proto.ModePlan, "full", proto.ModePlan, true, true},
+		{proto.ModePlan, "full", proto.ModeBypass, false, true},
+		{proto.ModePlan, "workspace", "acceptEdits", false, true},
+		{proto.ModePlan, "plan", proto.ModeDefault, false, true},
+		{proto.ModePlan, "workspace", proto.ModeBypass, false, false},
+		{proto.ModePlan, "full", "unknown", false, false},
+		{proto.ModeBypass, "full", "acceptEdits", false, false},
+		{proto.ModeBypass, "full", "", true, true},
+	} {
+		if permconfirm.MatchesWorkerMode(tc.mode, tc.capability, tc.actual, false) != tc.start ||
+			permconfirm.MatchesWorkerMode(tc.mode, tc.capability, tc.actual, true) != tc.live {
+			t.Errorf("unexpected mode check: %+v", tc)
+		}
 	}
 }

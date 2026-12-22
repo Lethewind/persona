@@ -1,0 +1,99 @@
+{
+  "cases": [
+    {
+      "name": "negotiated_timeline",
+      "input": {
+        "layout": {
+          "owner": {"kind": "hub_public", "hub_scope": "example-hub", "manager_id": "layout-manager"},
+          "revision": "layout-a",
+          "baseline": [],
+          "overrides": [],
+          "timeline": {
+            "adopted": true,
+            "baseline": [
+              {
+                "scope": "global",
+                "entries": [
+                  {"class_id": "supervision", "position": "inside"},
+                  {"class_id": "mode_change", "position": "outside"}
+                ],
+                "initial_disclosure": "collapsed",
+                "grouping": "adjacent",
+                "style": "compact"
+              }
+            ],
+            "overrides": [
+              {
+                "scope": "web:regular",
+                "entries": [{"class_id": "device_handoff", "position": "inside"}],
+                "initial_disclosure": "expanded",
+                "grouping": "same_class",
+                "style": "card"
+              }
+            ]
+          }
+        },
+        "recommendation": {
+          "digest": "timeline-recommendation",
+          "baseline": [],
+          "timeline": {
+            "catalog": [
+              {"class_id": "supervision", "hosts": ["web"], "default_position": "inside"},
+              {"class_id": "mode_change", "hosts": ["web"], "default_position": "outside"}
+            ],
+            "baseline": [
+              {
+                "scope": "global",
+                "entries": [
+                  {"class_id": "supervision", "position": "inside"},
+                  {"class_id": "mode_change", "position": "outside"}
+                ],
+                "initial_disclosure": "collapsed",
+                "grouping": "adjacent",
+                "style": "compact"
+              }
+            ],
+            "disclosures": ["collapsed", "expanded"],
+            "groupings": ["adjacent", "same_class", "single"],
+            "styles": ["compact", "card"]
+          }
+        },
+        "patch": {
+          "owner": {"kind": "hub_public", "hub_scope": "example-hub", "manager_id": "layout-manager"},
+          "revision": "layout-a",
+          "operations": [
+            {
+              "op": "adopt_timeline_baseline",
+              "revision": "layout-a",
+              "recommendation_digest": "timeline-recommendation"
+            },
+            {
+              "op": "set_timeline_position",
+              "scope": "web:regular",
+              "class_id": "mode_change",
+              "position": "inside"
+            },
+            {
+              "op": "set_timeline_scene",
+              "scope": "web:regular",
+              "initial_disclosure": "expanded",
+              "grouping": "single",
+              "style": "card"
+            },
+            {
+              "op": "clear_timeline_override",
+              "scope": "web:regular",
+              "leaf": "position",
+              "class_id": "mode_change"
+            },
+            {
+              "op": "clear_timeline_override",
+              "scope": "web:regular",
+              "leaf": "style"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

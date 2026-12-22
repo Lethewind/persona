@@ -202,6 +202,9 @@ func (c *Component) FallbackLaunchers(ctx context.Context, tier, machine string)
 		if health, known := m.LauncherHealth(ctx, machine, cand.Launcher); known && health.Unusable() {
 			continue
 		}
+		if _, unlisted := m.UnlistedGatewayCandidate(ctx, machine, cand.Launcher, cand.Model); unlisted {
+			continue
+		}
 		out = append(out, assistantwire.ModelBinding{Provider: models.LauncherProvider(cand.Launcher), Model: cand.Model,
 			Effort: cand.Effort, PermissionMode: cand.PermissionMode})
 	}

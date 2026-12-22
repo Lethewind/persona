@@ -334,7 +334,7 @@ test('UrgentCallSettingsPage, TriageExampleCard, SettingsPage, SettingsDirectory
   const urgentPage = readFileSync(new URL('../entry/src/main/ets/components/UrgentCallSettingsPage.ets', import.meta.url), 'utf8');
   const exampleCard = readFileSync(new URL('../entry/src/main/ets/components/TriageExampleCard.ets', import.meta.url), 'utf8');
   const settingsPage = readFileSync(new URL('../entry/src/main/ets/components/SettingsPage.ets', import.meta.url), 'utf8');
-  const index = readFileSync(new URL('../entry/src/main/ets/pages/Index.ets', import.meta.url), 'utf8');
+  const index = readFileSync(new URL('../entry/src/main/ets/models/ShellRoutes.ets', import.meta.url), 'utf8');
 
   for (const id of [
     'urgent_call.enabled', 'urgent_call.ring_computers', 'urgent_call.add_rule',

@@ -1,11 +1,12 @@
 {
-  "manifest_description": "アシスタントがあなたの Mac 上の ego lite を使ってウェブページを開き、クリック、フォーム入力、スクリーンショットを行います。ego でログイン済みのサイトを使います。その Mac に ego lite をインストールし、初回セットアップを完了してください。",
+  "manifest_description": "アシスタントがあなたのコンピューターのブラウザー（Mac は ego lite、Linux はローカルループバックの Chromium CDP）を使ってウェブページを開き、クリック、フォーム入力、スクリーンショットを行います。ログイン済みのサイトをそのまま使えます。Mac では ego lite をインストールして初回セットアップを完了し、Linux では PERSONA_BROWSER_CDP_PORT または PERSONA_BROWSER_CDP_URL を設定してください。",
   "manifest_name": "ブラウザー（ego lite）",
   "note_outdated": "このコンピューターの Persona は古いため、まだego liteを使えません。再デプロイしてください",
-  "err_off": "ブラウザの拡張機能がオフか、このマシンはMacではありません",
+  "err_off": "ブラウザーの拡張機能がオフか、このコンピューターに利用可能なブラウザーが設定されていません",
   "err_not_enabled": "このコンピューターではブラウザの拡張機能がオンになっていません",
   "err_offline": "マシンがオフライン",
   "err_outdated_install": "このコンピューターの Persona は古いため、まだego liteをインストールできません。再デプロイしてください",
+  "err_linux_cdp_jobs": "Linux ノードはローカルループバックの Chromium CDP ブラウザー（PERSONA_BROWSER_CDP_PORT）に接続するため、macOS 向け ego lite のインストール・起動・キャンセル操作には対応していません",
   "confirm_script": "「{machine}」のブラウザでスクリプトを実行：{line}",
   "confirm_download": "「{source}」のブラウザダウンロードから「{filename}」を取得して「{destination}」で使う",
   "fill_agent": "ブラウザ",
@@ -27,8 +28,12 @@
   "rpc_notarization": "公証の確認に失敗しました：{detail}",
   "rpc_open_step": "そのMacでego liteを起動中",
   "rpc_open": "ego liteを開けませんでした：{detail}",
+  "rpc_linux_cdp_unconfigured": "Linux の Chromium CDP が未設定か、まだ準備完了を報告していません。PERSONA_BROWSER_CDP_PORT または PERSONA_BROWSER_CDP_URL にループバックの Chromium エンドポイントを設定して再確認してください。",
+  "rpc_linux_cdp_unreachable": "ローカルの Chromium CDP（{url}）に接続できません（{detail}）。--remote-debugging-port={port} --remote-debugging-address=127.0.0.1 を指定して Chromium を起動してから再確認してください。",
+  "rpc_linux_cdp_config": "Linux の Chromium CDP 設定が無効です：{detail}",
+  "rpc_linux_cdp_lifecycle": "Linux ノードでは ego lite のインストールではなく、PERSONA_BROWSER_CDP_PORT または PERSONA_BROWSER_CDP_URL で設定したローカルループバックの Chromium CDP ブラウザーを使用します",
   "cfg_machines_title": "使用できるブラウザ",
-  "cfg_machines_description": "ここでオンにした Mac でだけ、アシスタントは ego lite を使えます。スイッチはすぐに反映され、そのコンピューターのページにある「アシスタントにこの Mac のブラウザの使用を許可」と同じ設定です。",
+  "cfg_machines_description": "ここでオンにしたコンピューターでだけ、アシスタントはブラウザーを使えます（Mac は ego lite、Linux はローカルループバックの Chromium CDP）。スイッチはすぐに反映され、そのコンピューターのページにあるブラウザー利用許可と同じ設定です。",
   "cfg_confirm_title": "操作前にスマートフォンで確認",
   "cfg_confirm_description": "オンにすると、ブラウザで実行するスクリプト（ページを開く、クリック、フォーム入力）のたびにスマートフォンで確認します。オフの場合は直接実行し、Persona サーバーのログに記録します。"
 }

@@ -1,5 +1,5 @@
 import { useEffect, useSyncExternalStore } from "react";
-import { getToken, isAppTooOld, onClientCompatRefusal } from "../lib/api";
+import { credentialOwner, getToken, isAppTooOld, onClientCompatRefusal, onCredentialChange } from "../lib/api";
 import type { ReviewSnapshotSummary } from "./review-client";
 import { listReviewShares } from "./review-list";
 
@@ -8,7 +8,8 @@ const POLL_MS = 45_000;
 let unreadTotal = 0;
 let cachedReviews: ReviewSnapshotSummary[] = [];
 let listeners = new Set<() => void>();
-let inFlight: Promise<void> | null = null;
+let inFlight: { key: string; promise: Promise<void> } | null = null;
+let generation = 0;
 let mountCount = 0;
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 let offCompat: (() => void) | null = null;
@@ -22,6 +23,22 @@ function stopPollTimer() {
 
 function notifyListeners() {
   for (const fn of listeners) fn();
+}
+
+function clearReviewUnreadState() {
+  generation++;
+  inFlight = null;
+  if (unreadTotal !== 0 || cachedReviews.length > 0) {
+    cachedReviews = [];
+    unreadTotal = 0;
+    notifyListeners();
+  }
+}
+
+if (typeof onCredentialChange === "function") {
+  onCredentialChange(() => {
+    clearReviewUnreadState();
+  });
 }
 
 export function sumUnreadReviewComments(reviews: readonly ReviewSnapshotSummary[] | undefined): number {
@@ -48,6 +65,7 @@ export function setReviewSnapshotsCache(reviews: ReviewSnapshotSummary[]) {
 }
 
 export function resetReviewsUnreadForTest() {
+  generation++;
   unreadTotal = 0;
   cachedReviews = [];
   inFlight = null;
@@ -55,18 +73,19 @@ export function resetReviewsUnreadForTest() {
 }
 
 export async function refreshReviewsUnread(): Promise<void> {
-  if (!getToken()) {
-    if (unreadTotal !== 0 || cachedReviews.length > 0) {
-      cachedReviews = [];
-      unreadTotal = 0;
-      notifyListeners();
-    }
+  const token = getToken();
+  if (!token) {
+    clearReviewUnreadState();
     return;
   }
   if (isAppTooOld()) return;
-  if (inFlight) return inFlight;
-  inFlight = listReviewShares()
+  const owner = credentialOwner();
+  const key = `${owner}\0${token}`;
+  if (inFlight?.key === key) return inFlight.promise;
+  const gen = generation;
+  const promise = listReviewShares()
     .then((res) => {
+      if (gen !== generation || credentialOwner() !== owner || getToken() !== token) return;
       if (Array.isArray(res?.reviews)) {
         setReviewSnapshotsCache(res.reviews);
       }
@@ -75,9 +94,10 @@ export async function refreshReviewsUnread(): Promise<void> {
       // Non-fatal: keep last known badge count across transient network blips.
     })
     .finally(() => {
-      inFlight = null;
+      if (inFlight?.promise === promise) inFlight = null;
     });
-  return inFlight;
+  inFlight = { key, promise };
+  return promise;
 }
 
 function handleVisibilityOrFocus() {

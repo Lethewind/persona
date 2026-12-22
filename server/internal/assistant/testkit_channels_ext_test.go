@@ -505,7 +505,7 @@ func newThreadAdmissionHub(threads bool) (*fakeHub, *threadAdmissionHub) {
 
 func waitAdmissionDrained(t *testing.T, s *Service) {
 	t.Helper()
-	waitUntil(t, func() bool { s.chans.mu.Lock(); defer s.chans.mu.Unlock(); return len(s.chans.bindings.pending) == 0 })
+	waitUntil(t, func() bool { s.chans.mu.Lock(); defer s.chans.mu.Unlock(); return s.chans.bindings.PendingCount() == 0 })
 }
 
 const (
@@ -602,7 +602,7 @@ func (s *Service) storedThreadBindingForTest(id, key string) threadBindingRef {
 	defer s.chans.mu.Unlock()
 	s.loadChannelsLocked(context.Background())
 	p := s.chans.prefsForUpdate(id)
-	ref := threadBindingRef{channel: id, channelGeneration: s.chans.bindings.generation(id), idleTTL: channelroute.ThreadIdleTTL(p.ThreadIdleHours)}
+	ref := threadBindingRef{channel: id, channelGeneration: s.chans.bindings.Generation(id), idleTTL: channelroute.ThreadIdleTTL(p.ThreadIdleHours)}
 	if p.ThreadTopics != nil {
 		ref.topic = p.ThreadTopics.Aliases[key]
 		ref.generation = p.ThreadTopics.Entities[ref.topic].Generation
@@ -615,7 +615,7 @@ func (s *Service) seedThreadBinding(id, key, machine, session string) bool {
 	s.loadChannelsLocked(context.Background())
 	p := s.chans.prefsForUpdate(id)
 	keys := channelroute.For(channel.View{Capabilities: channel.Capabilities{Threads: true}}, "").Keys(channel.Message{Thread: key})
-	ref, err := s.resolveThreadTopicLocked(threadBindingRef{channel: id, channelGeneration: s.chans.bindings.generation(id), idleTTL: channelThreadsKeepFor}, p, keys, s.saveChannelsLocked)
+	ref, err := s.resolveThreadTopicLocked(threadBindingRef{channel: id, channelGeneration: s.chans.bindings.Generation(id), idleTTL: channelThreadsKeepFor}, p, keys, s.saveChannelsLocked)
 	s.chans.mu.Unlock()
 	return err == nil && s.refreshThreadBinding(ref, machine, session)
 }

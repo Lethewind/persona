@@ -225,7 +225,7 @@ func (s *Service) autoReviewBegin(ctx context.Context, t Todo, work time.Time, r
 	}
 	s.holdDoneReportForAutoReview(t.ID, run.DeadlineAt)
 	s.logf("task %s: review %s begins on %s", t.ID, run.ID, run.MachineID)
-	go s.runAutoReview(context.WithoutCancel(ctx), t.ID, run)
+	s.tasks.turns.judging.Go(context.WithoutCancel(ctx), "", func(ctx context.Context) { s.runAutoReview(ctx, t.ID, run) }) // ended by the stop (stopTasks)
 	return true, ""
 }
 
@@ -561,7 +561,7 @@ func (s *Service) linkReviewer(ctx context.Context, todoID, mid, sid, cwd, agent
 			s.recordAgentIntroduced(mid, sid)
 		}
 	}
-	s.todos.mu.Unlock()
+	s.todos.unlockMutated()
 	s.todosChanged(ctx)
 	return nil
 }
@@ -609,7 +609,7 @@ func (s *Service) endAutoReview(ctx context.Context, todoID, id string, e review
 	}
 	actualModel, endWarn := codereview.CleanModelID(e.model), false
 	if ar := cur.Supervision.AutoReview; ar != nil && e.cancelled == "" {
-		sctx, scancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+		sctx, scancel := s.tasks.turns.judging.Detach(ctx, 3*time.Second)
 		if _, done := coord.FlightResult(id); actualModel == "" && ar.SessionID != "" && (!ar.DedupJoined || !done) {
 			if c, ok := s.session(sctx, ar.MachineID, ar.SessionID); ok {
 				actualModel = codereview.CleanModelID(c.Model)
@@ -736,7 +736,7 @@ func (s *Service) sendAutoReviewRework(ctx context.Context, t Todo, worker proto
 			v.AutoReview.ID == run.ID && v.AutoReview.State == autoBlocking
 	}
 	work, _ := time.Parse(time.RFC3339Nano, run.Work)
-	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 90*time.Second)
+	sctx, cancel := s.tasks.turns.judging.Detach(ctx, 90*time.Second)
 	defer cancel()
 	var skip string
 	_, err := s.sendTaskInputTo(sctx, t, worker, text, false, nil, func(ctx context.Context) error {
@@ -876,6 +876,11 @@ func (s *Service) autoReviewWorking(ctx context.Context, t Todo) {
 
 // autoReviewTick monitors running reviews (deadlines, hard budgets, blocked fast-fail, restart recovery) and cleans ended ones.
 func (s *Service) autoReviewTick(ctx context.Context, now time.Time) {
+	ctx, cancel := s.tasks.turns.judging.Ctx(ctx)
+	defer cancel()
+	if ctx.Err() != nil {
+		return
+	}
 	coord, host := s.codeReviewCoord(), s.codeReviewHost()
 	limits := codereview.BudgetLimits(s.reviewConfig(ctx))
 	runs := s.todosWhere(ctx, "*", func(t *Todo) bool { return t.Supervision != nil && t.Supervision.AutoReview != nil })
@@ -1012,33 +1017,14 @@ func (s *Service) cleanAutoReview(ctx context.Context, a AutoReview) {
 
 // reviewerSessions are the reviewers linked to the todos (machine, session): hidden from the session lists, quiet.
 func (s *Service) reviewerSessions() map[[2]string]bool {
-	s.todos.mu.RLock()
-	defer s.todos.mu.RUnlock()
-	return s.reviewerSessionsLocked()
+	rev, keys := s.sessionReviewComp().ReviewerKeys(context.Background())
+	return s.todos.indexCache.Reviewers(s.todos.gen.Load(), rev, keys, s.withTodoIndexSnapshot)
 }
 
 // reviewerSessionsLocked is reviewerSessions with s.todos.mu held.
 func (s *Service) reviewerSessionsLocked() map[[2]string]bool {
-	var out map[[2]string]bool
-	for _, t := range s.todos.todos {
-		for _, a := range t.Agents {
-			if a.Source == sourceReview {
-				if out == nil {
-					out = map[[2]string]bool{}
-				}
-				out[[2]string{a.MachineID, a.SessionID}] = true
-			}
-		}
-	}
-	for _, e := range mustSessionReviews(s) {
-		if e.ReviewerID != "" {
-			if out == nil {
-				out = map[[2]string]bool{}
-			}
-			out[[2]string{e.MachineID, e.ReviewerID}] = true
-		}
-	}
-	return out
+	rev, keys := s.sessionReviewComp().ReviewerKeys(context.Background())
+	return s.todos.indexCache.ReviewersLocked(s.todos.gen.Load(), rev, keys, s.buildTodoIndexSnapshotLocked)
 }
 
 // mustSessionReviews returns the persisted explicit-review records when the store can be read, otherwise none.

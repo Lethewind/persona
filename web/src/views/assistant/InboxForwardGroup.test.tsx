@@ -9,7 +9,7 @@ import { closePanel, getPanel } from "../../lib/panel";
 import { refresh } from "../../lib/store";
 import type { Todo } from "../../lib/todos";
 import { chatLines } from "../../lib/turns";
-import { groupAssistantLines, HandoffGroupStateContext, InboxForwardFeedRun, isInboxAutoForward } from "./Handoff";
+import { groupAssistantLines, HandoffGroupStateContext, InboxForwardFeedRun, isAutomatedBackgroundFeed, isInboxAutoForward } from "./Handoff";
 import { InboxForwardGroup, InboxForwardLine, parseInboxAutoForward } from "./InboxForwardGroup";
 import { FeedLineView } from "./Tasks";
 
@@ -110,13 +110,13 @@ describe("isInboxAutoForward & parseInboxAutoForward (#19486)", () => {
       { id: "notice#0", seq: 1, ts: iso(1), role: "user", kind: "text", text: original, source: { kind: "notice", title: "Task Review" } },
       { id: "answer#0", seq: 2, ts: iso(2), role: "assistant", kind: "text", text: "The review is ready.", supervision_user: promoted },
     ], { main: true, background: true, pushGrading: true }), feed));
+    const visibleIds = (grouped: ReturnType<typeof groupAssistantLines>) => grouped.flatMap((row) =>
+      row.kind === "feed" ? [row.item.id] : row.kind === "inbox_forward_run" ? row.items.map((item) => item.id) : []);
 
-    expect(rows(text, true)).toContainEqual(expect.objectContaining({
-      kind: "inbox_forward_run", items: feed.slice(1),
-    }));
-    expect(rows(text, false)).toContainEqual(expect.objectContaining({ kind: "inbox_forward_run", items: feed }));
-    expect(rows(text.replace("inbox_item_id: github:example\n", ""), true))
-      .toContainEqual(expect.objectContaining({ kind: "inbox_forward_run", items: feed }));
+    // Fallback/failed receipts stay standalone; the promoted source still suppresses only its matching duplicate.
+    expect(visibleIds(rows(text, true))).toEqual(["other-task", "other-event", "retry"]);
+    expect(visibleIds(rows(text, false))).toEqual(feed.map((item) => item.id));
+    expect(visibleIds(rows(text.replace("inbox_item_id: github:example\n", ""), true))).toEqual(feed.map((item) => item.id));
   });
 
   it("recognizes structured and legacy inbox auto-forward items while ignoring ordinary routed items", () => {
@@ -152,6 +152,25 @@ describe("isInboxAutoForward & parseInboxAutoForward (#19486)", () => {
     expect(isInboxAutoForward(ordinaryPersona)).toBe(false);
     expect(isInboxAutoForward(userRouted)).toBe(false);
     expect(isInboxAutoForward(taskFeed)).toBe(false);
+  });
+
+  it("allows only confirmed successful Inbox receipts into automated background aggregation", () => {
+    for (const status of ["forwarded", "queued", "resumed"]) {
+      expect(isAutomatedBackgroundFeed(forwardItem(`ok-${status}`, "todo-alpha", status, "CI", "github:1", 1)), status).toBe(true);
+    }
+    for (const status of ["failed", "fallback", "uncertain", "delivered", "unknown"]) {
+      expect(isAutomatedBackgroundFeed(forwardItem(`bad-${status}`, "todo-alpha", status, "CI", "github:1", 1)), status).toBe(false);
+    }
+    const missingStatus: FeedItem = {
+      ...forwardItem("legacy-missing", "todo-alpha", "", "CI", "github:1", 1),
+      body: { from: "assistant", text: "Inbox auto-forward (): legacy receipt without a verdict" },
+    };
+    expect(isInboxAutoForward(missingStatus)).toBe(true);
+    expect(isAutomatedBackgroundFeed(missingStatus)).toBe(false);
+    expect(isAutomatedBackgroundFeed({
+      id: "ordinary", conversation: "main", at: iso(1), kind: "routed",
+      body: { from: "assistant", text: "Automated PR event" },
+    })).toBe(true);
   });
 
   it("parses sender, status, inbox item id, canonical url, and reason cleanly without leaking raw ids", () => {
@@ -211,7 +230,7 @@ describe("isInboxAutoForward & parseInboxAutoForward (#19486)", () => {
 });
 
 describe("groupAssistantLines inbox auto-forward coalescing (#19486)", () => {
-  it("groups 2+ consecutive inbox auto-forward items and splits on intervening messages, days, or other feed items", () => {
+  it("groups 2+ consecutive confirmed inbox auto-forwards and leaves fallback receipts standalone", () => {
     const f1 = forwardItem("f1", "todo-alpha", "forwarded", "Alice", "chat:1", 1);
     const f2 = forwardItem("f2", "todo-beta", "queued", "Bob", "chat:2", 2);
     const ordinary: FeedItem = { id: "r1", conversation: "main", at: iso(3), kind: "routed", ref: "todo-alpha", body: { from: "assistant", text: "Check logs" } };
@@ -230,10 +249,11 @@ describe("groupAssistantLines inbox auto-forward coalescing (#19486)", () => {
     ];
 
     const grouped = groupAssistantLines(lines);
-    expect(grouped.map((g) => g.kind)).toEqual(["inbox_forward_run", "feed", "feed", "day", "inbox_forward_run"]);
+    expect(grouped.map((g) => g.kind)).toEqual(["inbox_forward_run", "feed", "feed", "day", "feed", "feed"]);
     expect(grouped[0]).toMatchObject({ kind: "inbox_forward_run", id: "feed-f1", items: [f1, f2] });
     expect(grouped[2]).toMatchObject({ kind: "feed", id: "feed-f3", item: f3 });
-    expect(grouped[4]).toMatchObject({ kind: "inbox_forward_run", id: "feed-f4", items: [f4, f5] });
+    expect(grouped[4]).toMatchObject({ kind: "feed", id: "feed-f4", item: f4 });
+    expect(grouped[5]).toMatchObject({ kind: "feed", id: "feed-f5", item: f5 });
   });
 });
 

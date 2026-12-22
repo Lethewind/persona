@@ -195,6 +195,13 @@ func HasSignal(normalized string) bool {
 	return hasLongNumericPIISignal(normalized)
 }
 
+// HasHardCredentialOrID reports whether normalized carries a verifiable credential,
+// Luhn-valid payment card, valid 18-digit Resident ID, or valid IBAN that must still
+// fail closed even when the screening model is slow or unreachable.
+func HasHardCredentialOrID(normalized string) bool {
+	return HasCredential(normalized) || hasValidIBAN(normalized) || hasLongNumericPIISignal(normalized)
+}
+
 func hasLongNumericPIISignal(normalized string) bool {
 	for _, span := range outboundLongDigitCandidate.FindAllStringIndex(normalized, -1) {
 		compact := compactNumericCandidate(normalized[span[0]:span[1]])

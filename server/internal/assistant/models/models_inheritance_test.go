@@ -324,7 +324,9 @@ func TestModelInheritanceRevisionTracksSettingsAndMembership(t *testing.T) {
 	// A change to an inherited provider default changes the token without saving a purpose row.
 	providers := c.StoredLaunchers(t.Context())
 	providers[0].HaikuModel = "claude-haiku-updated"
-	putInheritanceSetting(t, st, LaunchersManagedKey, providers)
+	if err := c.PutSetting(t.Context(), LaunchersManagedKey, providers); err != nil {
+		t.Fatal(err)
+	}
 	after = inheritanceTestCatalog(t, h, "en")
 	if after.OverridesRevision == before.OverridesRevision || inheritanceTestRow(t, after, PurposeTranslate).Inheritance.Reset.EffectiveResolved.Model != "claude-haiku-updated" {
 		t.Fatal("revision missed a change to the translation default")
@@ -359,7 +361,9 @@ func TestModelInheritanceResetUsesSavedRoutedCredential(t *testing.T) {
 	stored := c.StoredLaunchers(t.Context())
 	sealed := stored[0].KeySealed
 	stored[0].KeySealed, stored[0].ViaMachine = "", "inbox"
-	putInheritanceSetting(t, st, LaunchersManagedKey, stored)
+	if err := c.PutSetting(t.Context(), LaunchersManagedKey, stored); err != nil {
+		t.Fatal(err)
+	}
 	putInheritanceSetting(t, st, LaunchersMachineKeysKey, []MachineKey{{Launcher: "screening", Machine: "inbox", KeySealed: sealed}})
 	row := inheritanceTestRow(t, inheritanceTestCatalog(t, h, "en"), PurposeTranslate)
 	reset := row.Inheritance.Reset
@@ -369,10 +373,12 @@ func TestModelInheritanceResetUsesSavedRoutedCredential(t *testing.T) {
 }
 
 func TestModelInheritanceDetailUsesTheCatalogBaseline(t *testing.T) {
-	c, h, st := newInheritanceTestHost(t)
+	c, h, _ := newInheritanceTestHost(t)
 	providers := c.StoredLaunchers(t.Context())
 	providers[0].KeySealed = "corrupted-fixture-value"
-	putInheritanceSetting(t, st, LaunchersManagedKey, providers)
+	if err := c.PutSetting(t.Context(), LaunchersManagedKey, providers); err != nil {
+		t.Fatal(err)
+	}
 	catalog := inheritanceTestCatalog(t, h, "en")
 	reset := inheritanceTestRow(t, catalog, PurposeTranslate).Inheritance.Reset
 	var detail struct{ Purpose ModelPurpose }

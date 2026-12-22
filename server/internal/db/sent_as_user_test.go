@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -868,5 +869,94 @@ func TestSentAsUserLintHitsNULSanitizationAndMalformedReadFailOpen(t *testing.T)
 		archived[1].ID != badID || archived[1].LintHits != nil ||
 		archived[2].ID != emptyObjID || archived[2].LintHits != nil {
 		t.Fatalf("SentAsUsersForArchive rows = %+v", archived)
+	}
+}
+
+func TestQuerySendFactsLarkPrimaryAccountOneAndIsolation(t *testing.T) {
+	d := open(t)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Second)
+
+	record := func(connector, targetJSON, text string, offset time.Duration) int64 {
+		t.Helper()
+		id, err := d.RecordSentAsUser(ctx, SentAsUser{
+			At:         now.Add(offset),
+			Connector:  connector,
+			Action:     "message_send",
+			Target:     json.RawMessage(targetJSON),
+			Text:       text,
+			LetThrough: json.RawMessage(`{"outcome":"sent"}`),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+
+	idEmpty := record("lark", `{"chat":"oc_acct_test"}`, "empty https://tracker.example.com/item?id=empty", -4*time.Minute)
+	idDefault := record("larkcli", `{"chat":"oc_acct_test","account_scope":"default"}`, "default https://tracker.example.com/item?id=default", -3*time.Minute)
+	idAcct1 := record("lark", `{"chat":"oc_acct_test","account":"1"}`, "primary1 https://tracker.example.com/item?id=acct1", -2*time.Minute)
+	idAcct2 := record("lark", `{"chat":"oc_acct_test","account":"2"}`, "secondary2 https://tracker.example.com/item?id=acct2", -1*time.Minute)
+	idMailDefault := record("mail", `{"chat":"thread-1","account_scope":"default"}`, "maildef https://tracker.example.com/mail?id=def", -2*time.Minute)
+	idMailAcct1 := record("mail", `{"chat":"thread-1","account":"1"}`, "mail1 https://tracker.example.com/mail?id=1", -1*time.Minute)
+
+	// 1. Default Lark lookup (AccountScope="1", AllowDefaultAccount=true) includes "", "default", and "1",
+	//    while strictly excluding secondary account "2".
+	larkDefaultRows, err := d.QuerySendFacts(ctx, SendFactQuery{
+		AccountScope:    "1",
+		Since:           now.Add(-time.Hour),
+		DeliveredOnly:   true,
+		ExcludeRecalled: true,
+		NewestFirst:     true,
+		Limit:           20,
+		Targets: []SendFactTargetFilter{
+			{Connector: "lark", Target: "oc_acct_test", AccountScope: "1", AllowDefaultAccount: true},
+			{Connector: "larkcli", Target: "oc_acct_test", AccountScope: "1", AllowDefaultAccount: true},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gotLarkIDs []int64
+	for _, r := range larkDefaultRows {
+		gotLarkIDs = append(gotLarkIDs, r.ID)
+	}
+	if want := []int64{idEmpty, idDefault, idAcct1}; !slices.Equal(gotLarkIDs, want) {
+		t.Fatalf("Lark default+primary1 IDs = %v, want %v (must exclude acct2=%d)", gotLarkIDs, want, idAcct2)
+	}
+
+	// 2. Explicit secondary Lark account ("2", AllowDefaultAccount=false) sees ONLY "2".
+	larkAcct2Rows, err := d.QuerySendFacts(ctx, SendFactQuery{
+		AccountScope:    "2",
+		Since:           now.Add(-time.Hour),
+		DeliveredOnly:   true,
+		ExcludeRecalled: true,
+		Targets: []SendFactTargetFilter{
+			{Connector: "lark", Target: "oc_acct_test", AccountScope: "2", AllowDefaultAccount: false},
+			{Connector: "larkcli", Target: "oc_acct_test", AccountScope: "2", AllowDefaultAccount: false},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(larkAcct2Rows) != 1 || larkAcct2Rows[0].ID != idAcct2 {
+		t.Fatalf("Lark acct2 rows = %+v, want only ID=%d", larkAcct2Rows, idAcct2)
+	}
+
+	// 3. Default non-Lark lookup (AccountScope="default", AllowDefaultAccount=true) includes ONLY ""/"default" (NOT "1").
+	mailDefaultRows, err := d.QuerySendFacts(ctx, SendFactQuery{
+		AccountScope:    "default",
+		Since:           now.Add(-time.Hour),
+		DeliveredOnly:   true,
+		ExcludeRecalled: true,
+		Targets: []SendFactTargetFilter{
+			{Connector: "mail", Target: "thread-1", AccountScope: "default", AllowDefaultAccount: true},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(mailDefaultRows) != 1 || mailDefaultRows[0].ID != idMailDefault {
+		t.Fatalf("mail default rows = %+v, want only ID=%d (must exclude mail acct1=%d)", mailDefaultRows, idMailDefault, idMailAcct1)
 	}
 }

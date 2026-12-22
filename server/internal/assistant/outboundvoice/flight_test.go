@@ -27,6 +27,7 @@ func TestExtractOptionAccount(t *testing.T) {
 		{"2", "2"},
 		{"user", ""},
 		{"bot", ""},
+		{"bot_invite", ""},
 		{"unavailable", ""},
 		{"default", ""},
 		{"auth:secret:user", ""},

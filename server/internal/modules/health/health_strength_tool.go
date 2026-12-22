@@ -281,7 +281,7 @@ func strengthNamesCollide(a, b assistantwire.StrengthExercise) bool {
 	}
 	return false
 }
-func checkDraftSets(sets []draftSet, exercises []assistantwire.StrengthExercise) error {
+func checkDraftSetValues(sets []draftSet) error {
 	if len(sets) < 1 || len(sets) > 40 {
 		return errors.New("provide 1 to 40 sets")
 	}
@@ -290,12 +290,28 @@ func checkDraftSets(sets []draftSet, exercises []assistantwire.StrengthExercise)
 		if !intakeUUIDPattern.MatchString(v.Exercise) || v.Weight == nil || math.IsNaN(*v.Weight) || math.IsInf(*v.Weight, 0) || *v.Weight < 0 || *v.Weight > 1000 || math.Abs(*v.Weight*100-math.Round(*v.Weight*100)) > 1e-8 || v.Reps < 1 || v.Reps > 1000 || v.At != nil && (v.At.IsZero() || v.At.Before(earliest) || v.At.After(latest)) {
 			return errors.New("each set needs an exercise, weight in kg (two decimals), reps 1 to 1000 and a valid time")
 		}
-		i := slices.IndexFunc(exercises, func(e assistantwire.StrengthExercise) bool { return e.ID == strings.ToLower(v.Exercise) })
-		if i < 0 {
-			return errors.New("exercise not found")
-		}
-		if exercises[i].WeightRule == "" {
-			return errors.New("ask once how this exercise's weight counts, then update its weight_rule")
+	}
+	return nil
+}
+
+func checkDraftSetExercise(exercise string, exercises []assistantwire.StrengthExercise) error {
+	i := slices.IndexFunc(exercises, func(e assistantwire.StrengthExercise) bool { return e.ID == strings.ToLower(exercise) })
+	if i < 0 {
+		return errors.New("exercise not found")
+	}
+	if exercises[i].WeightRule == "" {
+		return errors.New("ask once how this exercise's weight counts, then update its weight_rule")
+	}
+	return nil
+}
+
+func checkDraftSets(sets []draftSet, exercises []assistantwire.StrengthExercise) error {
+	if err := checkDraftSetValues(sets); err != nil {
+		return err
+	}
+	for _, v := range sets {
+		if err := checkDraftSetExercise(v.Exercise, exercises); err != nil {
+			return err
 		}
 	}
 	return nil

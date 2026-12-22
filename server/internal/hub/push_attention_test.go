@@ -1,22 +1,16 @@
+//go:build !hub_shard || hub_push
+
 package hub
 
 import (
 	"context"
 	"encoding/json"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
-
-// setAttention makes the pusher read mode, in force for d from the pusher's clock (focus: immersive's matter).
-func setAttention(h *Hub, mode string, d time.Duration, focus *assistantwire.AttentionFocus) {
-	a := &assistantwire.Attention{Mode: mode, Until: h.push.now().Add(d), SetBy: assistantwire.AttentionByUser, Focus: focus}
-	var mu sync.Mutex
-	h.push.attention = func() *assistantwire.Attention { mu.Lock(); defer mu.Unlock(); return a }
-}
 
 func trackNotification(level, track, depth, title string) assistantwire.Notification {
 	n := gradingNotification(level, "", title)

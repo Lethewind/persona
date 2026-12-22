@@ -469,8 +469,8 @@ func (l *Layer) Book(ctx context.Context, f func(assistantwire.ChatBook)) {
 func (l *Layer) AskAnnounced(ix proto.Interaction) { l.chat().feishuInteraction(ix) }
 
 // AskPost posts ix's card whatever the cards switches say, once, unless it ended meanwhile.
-func (l *Layer) AskPost(ctx context.Context, ix proto.Interaction) {
-	l.chat().postInteractionCard(ctx, ix)
+func (l *Layer) AskPost(ctx context.Context, ix proto.Interaction) error {
+	return l.chat().postInteractionCard(ctx, ix)
 }
 
 // AskWanted: the bot posts a card for ix when it is announced.

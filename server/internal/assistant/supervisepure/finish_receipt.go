@@ -3,12 +3,10 @@ package supervisepure
 import "encoding/json"
 
 // SilentFinishClosingHint is appended to a successful visibility="silent"
-// supervision_finish receipt. The tool result is the model's last signal before its
-// terminal generation, so it is the strongest place to require the one closing
-// sentence that runtimes such as Antigravity/Gemini need instead of an empty final
-// reply (which they discard as a generation error). The sentence itself is folded
-// with the silent round and never pushed.
-const SilentFinishClosingHint = "Now output one short closing sentence restating the summary, in the same language as the summary, then stop. Do not return empty text: some runtimes reject an empty final reply as a generation error. This sentence is folded with the silent supervision record and is not pushed."
+// supervision_finish receipt as a compact rolling-upgrade fallback for runtimes
+// that do not short-circuit the trailing generation after a silent finish.
+// The closing sentence is folded with the silent round and never pushed.
+const SilentFinishClosingHint = "Output one short closing sentence restating the summary in the same language, then stop (never empty; folded, not pushed)."
 
 // PromotedSilentFinishMessage explains that a visibility="silent" request on an
 // already-promoted supervision turn was downgraded to a non-error visible no-op so

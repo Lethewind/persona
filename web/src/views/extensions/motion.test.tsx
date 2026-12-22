@@ -144,7 +144,7 @@ describe("a view drawn again", () => {
     draw(rows(["a", "在做", "caution"], ["b", "在做", "caution"]));
     const pill = () => [...host.querySelectorAll("span")].find((s) => s.className.includes("rounded-full"))!;
     expect(pill().className).toContain("transition-[background-color,color,box-shadow]");
-    const moving = () => [...host.querySelectorAll<HTMLElement>("[style]")].map((e) => e.style.animation).filter((a) => a.includes("240ms"));
+    const moving = () => [...host.querySelectorAll<HTMLElement>("[style]")].map((e) => e.style.animation).filter((a) => a.includes("140ms"));
     expect(moving()).toEqual([]); // nothing comes in on the first draw
     draw(rows(["a", "等你", "danger"], ["c", "在做", "caution"]));
     expect(pill().className).toContain("text-red");

@@ -1,0 +1,40 @@
+{
+  "configuration": {
+    "domain": {
+      "title": "Archive domain",
+      "description": "Label to include in each archive."
+    },
+    "target": {
+      "title": "Archive destination",
+      "description": "Set a local directory or a trusted upload command."
+    },
+    "chat_ids": {
+      "title": "Allowed group chats",
+      "description": "Enter the exact IDs of the groups to archive."
+    },
+    "schedule": {
+      "title": "Archive schedule",
+      "description": "Choose hourly, daily, weekly, or manual. Scheduled times use UTC."
+    },
+    "lookback_days": {
+      "title": "Days to include",
+      "description": "Collect records updated in this many days."
+    },
+    "case_store_dir": {
+      "title": "Case store directory",
+      "description": "Optional local directory containing case logs."
+    },
+    "botmux_trace_root": {
+      "title": "BotMux trace directory",
+      "description": "Optional root directory for local BotMux traces."
+    },
+    "enable_larkx": {
+      "title": "Include larkx chat history",
+      "description": "Read recent messages from the local larkx cache."
+    },
+    "larkx_db_path": {
+      "title": "larkx cache path",
+      "description": "Local path to the larkx cache database."
+    }
+  }
+}

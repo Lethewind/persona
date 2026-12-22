@@ -827,3 +827,170 @@ test('runCloudPreflightCheck and formatCloudPreflightReport report PASS/FAIL and
     await badAuthHub.close();
   }
 });
+
+test('POST /a2a rejects terminal tasks/cancel without interrupting, rejects duplicate active taskId, and settles aborted SSE tasks', async () => {
+  const interrupts = [];
+  let releaseActiveAsk = null;
+  let activeAskStarted = null;
+  let releaseSseAsk = null;
+  let sseAskStarted = null;
+
+  const stubHub = {
+    async interrupt(machineId, sessionId) {
+      interrupts.push({ machineId, sessionId });
+    },
+    async askPersona(question, { onTarget, isCancelled }) {
+      onTarget?.({ machineId: 'm1', sessionId: 'main-1' });
+      if (question === 'quick') {
+        return { text: 'Quick answer', canceled: false, machineId: 'm1', sessionId: 'main-1' };
+      }
+      if (question === 'long-active') {
+        activeAskStarted?.();
+        await new Promise((r) => { releaseActiveAsk = r; });
+        return { text: '', canceled: Boolean(isCancelled?.()), machineId: 'm1', sessionId: 'main-1' };
+      }
+      if (question === 'sse-abort') {
+        sseAskStarted?.();
+        await new Promise((r) => { releaseSseAsk = r; });
+        return { text: '', canceled: Boolean(isCancelled?.()), machineId: 'm1', sessionId: 'main-1' };
+      }
+      return { text: 'ok', canceled: false, machineId: 'm1', sessionId: 'main-1' };
+    }
+  };
+
+  const cloud = createXiaoYiCloudServer(
+    {
+      cloudToken: VALID_CLOUD_TOKEN,
+      host: '127.0.0.1',
+      port: 0,
+      hubUrl: 'https://hub.example.test',
+      hubToken: 'hub-secret'
+    },
+    { hubClient: stubHub }
+  );
+  const { origin } = await cloud.listen();
+  const authHeaders = {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${VALID_CLOUD_TOKEN}`
+  };
+  const rpc = async (payload) => {
+    const res = await fetch(`${origin}/a2a`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify(payload)
+    });
+    return { status: res.status, json: await res.json() };
+  };
+
+  try {
+    // 1. Completing a task then calling tasks/cancel must NOT interrupt the live conversation or clobber status.
+    const doneRes = await rpc({
+      jsonrpc: '2.0',
+      id: 'd1',
+      method: 'message/send',
+      params: { id: 'task-done-1', message: { parts: [{ kind: 'text', text: 'quick' }] } }
+    });
+    assert.equal(doneRes.json.result.status.state, 'completed');
+
+    const cancelDone = await rpc({
+      jsonrpc: '2.0',
+      id: 'd2',
+      method: 'tasks/cancel',
+      params: { id: 'task-done-1' }
+    });
+    assert.equal(cancelDone.json.error?.code, -32002);
+    assert.equal(interrupts.length, 0, 'canceling a completed task must never interrupt the live Hub session');
+
+    const getDone = await rpc({
+      jsonrpc: '2.0',
+      id: 'd3',
+      method: 'tasks/get',
+      params: { id: 'task-done-1' }
+    });
+    assert.equal(getDone.json.result.status.state, 'completed');
+
+    // 2. Duplicate in-flight taskId must be rejected, and repeated cancel must not re-interrupt.
+    const startedActive = new Promise((r) => { activeAskStarted = r; });
+    const firstActive = rpc({
+      jsonrpc: '2.0',
+      id: 'a1',
+      method: 'message/send',
+      params: { id: 'task-active-1', message: { parts: [{ kind: 'text', text: 'long-active' }] } }
+    });
+    await startedActive;
+
+    const dupActive = await rpc({
+      jsonrpc: '2.0',
+      id: 'a2',
+      method: 'message/send',
+      params: { id: 'task-active-1', message: { parts: [{ kind: 'text', text: 'quick' }] } }
+    });
+    assert.equal(dupActive.json.error?.code, -32602);
+
+    const cancelActive1 = await rpc({
+      jsonrpc: '2.0',
+      id: 'a3',
+      method: 'tasks/cancel',
+      params: { id: 'task-active-1' }
+    });
+    assert.equal(cancelActive1.json.result.status.state, 'canceled');
+    assert.equal(interrupts.length, 1);
+
+    const cancelActive2 = await rpc({
+      jsonrpc: '2.0',
+      id: 'a4',
+      method: 'tasks/cancel',
+      params: { id: 'task-active-1' }
+    });
+    assert.equal(cancelActive2.json.result.status.state, 'canceled');
+    assert.equal(interrupts.length, 1, 'second cancel on an already-canceled task must not re-interrupt');
+
+    releaseActiveAsk?.();
+    const firstActiveRes = await firstActive;
+    assert.equal(firstActiveRes.json.result.status.state, 'canceled');
+
+    // 3. Aborting an SSE stream mid-flight must mark the task canceled in taskStore rather than stuck working.
+    const startedSse = new Promise((r) => { sseAskStarted = r; });
+    const ac = new AbortController();
+    const ssePromise = fetch(`${origin}/a2a`, {
+      method: 'POST',
+      headers: authHeaders,
+      signal: ac.signal,
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 's1',
+        method: 'message/stream',
+        params: { id: 'task-sse-abort', message: { parts: [{ kind: 'text', text: 'sse-abort' }] } }
+      })
+    }).then(async (res) => {
+      const reader = res.body.getReader();
+      await reader.read();
+      ac.abort();
+    }).catch(() => {});
+
+    await startedSse;
+    await ssePromise;
+    // Wait until server close listener marks task.cancelled, then let askPersona finish.
+    const waitDeadline = Date.now() + 2000;
+    while (Date.now() < waitDeadline && !cloud.taskStore.get('task-sse-abort')?.cancelled) {
+      await new Promise((r) => setImmediate(r));
+    }
+    releaseSseAsk?.();
+    const settleDeadline = Date.now() + 2000;
+    while (Date.now() < settleDeadline && cloud.taskStore.get('task-sse-abort')?.status?.state === 'working') {
+      await new Promise((r) => setImmediate(r));
+    }
+
+    const getSse = await rpc({
+      jsonrpc: '2.0',
+      id: 's2',
+      method: 'tasks/get',
+      params: { id: 'task-sse-abort' }
+    });
+    assert.equal(getSse.json.result.status.state, 'canceled');
+  } finally {
+    releaseActiveAsk?.();
+    releaseSseAsk?.();
+    await cloud.close();
+  }
+});

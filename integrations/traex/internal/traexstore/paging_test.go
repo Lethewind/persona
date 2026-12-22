@@ -93,19 +93,24 @@ func TestPageRangeInclusive(t *testing.T) {
 
 func TestPageRangeCapsAndReportsMore(t *testing.T) {
 	all := seqItems(RangeItemCap + 50)
-	pg := pageItems(all, PageParams{FromSeq: 1, ThroughSeq: int64(len(all))})
-	if !pg.More {
-		t.Fatal("expected more=true when the range exceeds the page cap")
-	}
-	if len(pg.Items) != RangeItemCap {
-		t.Fatalf("capped items = %d, want %d", len(pg.Items), RangeItemCap)
-	}
-	// to_seq must be the actual last returned seq, not the global end.
-	if pg.ToSeq != RangeItemCap {
-		t.Fatalf("to_seq = %d, want %d (actual window end)", pg.ToSeq, RangeItemCap)
-	}
-	if pg.ToSeq == int64(len(all)) {
-		t.Fatal("to_seq must not report the global end after truncation")
+	for _, through := range []int64{int64(len(all)), int64(len(all)) + 500} {
+		pg := pageItems(all, PageParams{FromSeq: 1, ThroughSeq: through})
+		if !pg.More {
+			t.Fatalf("through=%d: expected more=true when the range exceeds the page cap", through)
+		}
+		if len(pg.Items) != RangeItemCap {
+			t.Fatalf("through=%d: capped items = %d, want %d", through, len(pg.Items), RangeItemCap)
+		}
+		// to_seq must be the actual last returned seq, not the global end.
+		if pg.ToSeq != RangeItemCap {
+			t.Fatalf("through=%d: to_seq = %d, want %d (actual window end)", through, pg.ToSeq, RangeItemCap)
+		}
+		if pg.ToSeq == int64(len(all)) {
+			t.Fatalf("through=%d: to_seq must not report the global end after truncation", through)
+		}
+		if !pg.MoreAfter {
+			t.Fatalf("through=%d: more_after = false, want true when capped to_seq (%d) < tip (%d)", through, pg.ToSeq, len(all))
+		}
 	}
 }
 
@@ -346,5 +351,76 @@ func TestRound3TurnsLastUserFallbackForAutomaticWindow(t *testing.T) {
 	}
 	if pg.Items[0].Seq != 5 {
 		t.Fatalf("real question outside cap must still fall back to newest tail user seq 5, got first seq %d", pg.Items[0].Seq)
+	}
+}
+
+func TestPageItemsUsesActualTipSeqForOffsetLiveLogAndSharedSeqGroups(t *testing.T) {
+	// Offset live log: st.log after disk seeding holds items at seq 51..52.
+	liveLog := []runtimesdk.SessionItem{
+		{Seq: 51, Kind: "text", Role: "user", Text: "prompt"},
+		{Seq: 52, Kind: "text", Role: "assistant", Text: "reply"},
+	}
+
+	back := PageItems(liveLog, PageParams{})
+	if back.ToSeq != 52 {
+		t.Fatalf("offset backward ToSeq = %d, want 52", back.ToSeq)
+	}
+
+	caughtUp := PageItems(liveLog, PageParams{AfterSeq: afterPtr(52)})
+	if caughtUp.ToSeq != 52 || len(caughtUp.Items) != 0 || caughtUp.MoreAfter {
+		t.Fatalf("offset after_seq=52 = %+v, want empty with ToSeq=52 MoreAfter=false", caughtUp)
+	}
+
+	beforeRange := PageItems(liveLog, PageParams{FromSeq: 1, ThroughSeq: 50})
+	if !beforeRange.MoreAfter || beforeRange.ToSeq != 50 || beforeRange.HasMore {
+		t.Fatalf("offset range 1..50 = %+v, want ToSeq=50 HasMore=false MoreAfter=true", beforeRange)
+	}
+
+	exactRange := PageItems(liveLog, PageParams{FromSeq: 51, ThroughSeq: 52})
+	if exactRange.ToSeq != 52 || exactRange.HasMore || exactRange.MoreAfter {
+		t.Fatalf("offset range 51..52 = %+v, want ToSeq=52 HasMore=false MoreAfter=false", exactRange)
+	}
+
+	// Shared-seq transcript: len == 4, actual tip seq == 3.
+	shared := []runtimesdk.SessionItem{
+		{Seq: 1, Kind: "text", Role: "user", Text: "q"},
+		{Seq: 2, Kind: "text", Role: "assistant", Text: "part1"},
+		{Seq: 2, Kind: "tool_call", Role: "assistant", ToolName: "shell"},
+		{Seq: 3, Kind: "text", Role: "assistant", Text: "done"},
+	}
+
+	backShared := PageItems(shared, PageParams{})
+	if backShared.ToSeq != 3 {
+		t.Fatalf("shared-seq backward ToSeq = %d, want 3", backShared.ToSeq)
+	}
+	afterShared := PageItems(shared, PageParams{AfterSeq: afterPtr(3)})
+	if afterShared.ToSeq != 3 {
+		t.Fatalf("shared-seq after_seq=3 ToSeq = %d, want 3", afterShared.ToSeq)
+	}
+	rangeShared := PageItems(shared, PageParams{FromSeq: 1, ThroughSeq: 3})
+	if rangeShared.ToSeq != 3 || rangeShared.MoreAfter {
+		t.Fatalf("shared-seq range 1..3 = %+v, want ToSeq=3 MoreAfter=false", rangeShared)
+	}
+}
+
+func TestPageTurnsCountsSharedSeqUserItemsAsOneTurn(t *testing.T) {
+	all := []runtimesdk.SessionItem{
+		{Seq: 1, Kind: "text", Role: "user", Text: "first question"},
+		{Seq: 2, Kind: "text", Role: "assistant", Text: "first answer"},
+		{Seq: 3, Kind: "text", Role: "user", Text: "second question with image"},
+		{Seq: 3, Kind: "image", Role: "user"},
+		{Seq: 4, Kind: "text", Role: "assistant", Text: "second answer"},
+	}
+
+	pg := PageItems(all, PageParams{Turns: 2})
+	if len(pg.Items) != 5 || pg.Items[0].Seq != 1 {
+		t.Fatalf("turns=2 with shared-seq user text+image returned %d items starting at seq %d, want all 5 items from seq 1", len(pg.Items), pg.Items[0].Seq)
+	}
+}
+
+func TestPageRangeHasMoreFalseOnEmptyLog(t *testing.T) {
+	pg := PageItems(nil, PageParams{FromSeq: 5, ThroughSeq: 10})
+	if pg.HasMore || pg.ToSeq != 0 || pg.FromSeq != 0 {
+		t.Fatalf("empty range 5..10 = %+v, want HasMore=false ToSeq=0 FromSeq=0", pg)
 	}
 }

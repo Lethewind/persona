@@ -88,6 +88,7 @@ function readResource(locale, file) {
 test('Wave43D Area 1: Live ConversationTray wiring in AssistantFeed, AssistantCards & ClientModel (#26059 + Wave 42A)', async () => {
   const { AssistantFeedModel } = await import('../entry/src/main/ets/models/AssistantFeed.ets');
   const feed = new AssistantFeedModel();
+  const feedRepository = { call: async () => ({ items: [], has_more: false }) };
   let mirroredConv = '';
   let mirroredTray = null;
   const mockModel = {
@@ -103,9 +104,7 @@ test('Wave43D Area 1: Live ConversationTray wiring in AssistantFeed, AssistantCa
       mirroredTray = rawTray;
       return rawTray && rawTray.epoch ? { tray: rawTray } : undefined;
     },
-    repo: () => ({
-      call: async () => ({ items: [], has_more: false })
-    })
+    repo: () => feedRepository
   };
   await feed.open(mockModel, { kind: 'conversation', id: 'main', manager: 'work', machine: 'm1' }, false);
 
@@ -269,7 +268,8 @@ test('Wave43D Area 1: Live ConversationTray wiring in AssistantFeed, AssistantCa
   assert.deepEqual(archiveMarks, [['m1', 'chat-a', true], ['m1', 'chat-a', false]]);
 
   // Static verification of AssistantCards & ClientModel wiring
-  const cardsSrc = readEts('components/AssistantCards.ets');
+  const cardsSrc = readEts('components/AssistantCards.ets') + '\n' + readEts('components/AssistantPlanCard.ets') +
+    '\n' + readEts('components/AssistantTrayPanel.ets') + '\n' + readEts('components/AssistantTaskBoard.ets');
   assert.match(cardsSrc, /parseConversationTray\(/);
   assert.match(cardsSrc, /acceptConversationTray\(/);
   assert.match(cardsSrc, /keptServerTray/);
@@ -287,18 +287,21 @@ test('Wave43D Area 1: Live ConversationTray wiring in AssistantFeed, AssistantCa
   assert.match(cardsSrc, /tr\('chat_tray_empty_parked'\)/);
   assert.match(cardsSrc, /tr\('chat_tray_empty_review'\)/);
   assert.match(cardsSrc, /\.accessibilityText\(this\.trayCountBadgeShown\(bucket\)/);
-  // Duplicate plan IDs resolved
-  assert.equal((cardsSrc.match(/\.id\('assistant\.plan\.start'\)/g) || []).length, 1);
-  assert.equal((cardsSrc.match(/\.id\('assistant\.plan\.edit'\)/g) || []).length, 1);
+  // Duplicate plan IDs resolved across all card owners.
+  const allCards = cardsSrc + '\n' + readEts('components/AssistantApprovalCard.ets');
+  assert.equal((allCards.match(/\.id\('assistant\.plan\.start'\)/g) || []).length, 1);
+  assert.equal((allCards.match(/\.id\('assistant\.plan\.edit'\)/g) || []).length, 1);
   assert.match(cardsSrc, /\.id\('tray\.plan\.start'\)/);
   assert.match(cardsSrc, /\.id\('tray\.plan\.edit'\)/);
 
   const clientSrc = readEts('models/ClientModel.ets');
-  assert.match(clientSrc, /parseConversationTrayRecord\(/);
-  assert.match(clientSrc, /acceptConversationTrayRecord\(/);
-  assert.match(clientSrc, /reconcileOptimisticArchiveSnapshot\(/);
-  assert.match(clientSrc, /type === 'assistant_tray' \|\| type === 'conversation_tray'/);
-  assert.match(clientSrc, /!eventManager \|\| eventManager === this\.profile\.manager/);
+  const storeSrc = readEts('models/ClientSessionStore.ets');
+  const connectionSrc = readEts('models/ClientConnectionController.ets');
+  assert.match(storeSrc, /parseConversationTrayRecord\(/);
+  assert.match(storeSrc, /acceptConversationTrayRecord\(/);
+  assert.match(storeSrc, /reconcileOptimisticArchiveSnapshot\(/);
+  assert.match(connectionSrc, /type === 'assistant_tray' \|\| type === 'conversation_tray'/);
+  assert.match(connectionSrc, /!eventManager \|\| eventManager === this\.model\.profile\.manager/);
   assert.match(clientSrc, /supportsAssistantTray\(\)/);
 });
 
@@ -358,17 +361,20 @@ test('Wave43D Area 2: Tab order #26012, Peer pan sign guard, Narrow fullscreen #
   const indexSrc = readEts('pages/Index.ets');
   const indexLines = indexSrc.split('\n').length;
   assert.ok(indexLines < 7450, `Index.ets line count ${indexLines} must stay < 7450`);
-  assert.match(indexSrc, /completesPhonePeerPan\(/);
+  const phone = readEts('models/ShellPhoneNavigation.ets');
+  assert.match(indexSrc, /this\.phone\.endPhonePan\(event\.offsetX,event\.velocityX\)/);
+  assert.match(phone, /completesPhonePeerPan\(/);
   assert.match(indexSrc, /shouldShowNarrowSidebarFullscreen\(/);
   assert.match(indexSrc, /environment\.setComputerImmersive\(/);
   assert.match(indexSrc, /spaces\.narrow_fullscreen/);
   assert.match(indexSrc, /filterSidebarConversationRows\(/);
-  assert.match(indexSrc, /resolveSettingsRouteTarget\(/);
-  assert.match(indexSrc, /if \(plan\.clearNarrowFullscreen\)/);
+  assert.match(readEts('models/ShellRoutes.ets'), /resolveSettingsRouteTarget\(/);
+  assert.match(readEts('models/ShellWorkstation.ets'), /if \(plan\.clearNarrowFullscreen\)[^]*?this\.host\.clearNarrowFullscreen\(\)/);
+  assert.match(indexSrc, /clearNarrowFullscreen: \(\): void => \{ this\.narrowFullscreen = false; this\.environment\.setComputerImmersive\(false\)/);
   assert.match(readEts('core/TriFoldCockpit.ts'), /clearNarrowFullscreen:\s*input\.nextWide\s*&&\s*input\.narrowFullscreen/);
   assert.match(indexSrc + '\n' + readEts('pages/IndexRouteHelpers.ets'), /type === 'conversation_deleted'/);
   assert.match(indexSrc, /\.accessibilityText\(tr\(this\.narrowFullscreen \? 'sidebar_exit_fullscreen' : 'sidebar_enter_fullscreen'\)\)\.onClick\(\(\) => this\.toggleNarrowFullscreen\(scope\)\)\.id\('spaces\.narrow_fullscreen'\)/);
-  assert.doesNotMatch(indexSrc, /this\.look\?\.phoneNavigation === 'tabs' \? 1 : -1/);
+  assert.doesNotMatch(indexSrc + '\n' + phone, /this\.(?:host\.)?look\?\.phoneNavigation === 'tabs' \? 1 : -1/);
 
   // ClientModel viewKey per-device filter keys
   const clientSrc = readEts('models/ClientModel.ets');
@@ -419,11 +425,12 @@ test('Wave43D Area 3: Blocked claude_bg archive/delete (#26069), optimistic arch
   assert.equal(noop.changed, false);
 
   const clientSrc = readEts('models/ClientModel.ets');
+  const storeSrc = readEts('models/ClientSessionStore.ets');
   assert.match(clientSrc, /setConversationArchived\(/);
-  assert.match(clientSrc, /applyOptimisticArchiveState\(/);
-  assert.match(clientSrc, /reconcileOptimisticArchiveSnapshot\(/);
+  assert.match(storeSrc, /applyOptimisticArchiveState\(/);
+  assert.match(storeSrc, /reconcileOptimisticArchiveSnapshot\(/);
   assert.match(clientSrc, /canDeleteSessionRow\(/);
-  assert.doesNotMatch(clientSrc, /isUnanswerableClaudeBgRow/);
+  assert.doesNotMatch([clientSrc, storeSrc, readEts('models/ClientConnectionController.ets')].join('\n'), /isUnanswerableClaudeBgRow/);
 
   // Optimistic archive/unarchive across ArchivedConversationsSheet, AutoConversationsSheet, AllChatActions & AgentWorkspace
   const archivedSheetSrc = readEts('components/ArchivedConversationsSheet.ets');
@@ -489,7 +496,7 @@ test('Wave43D Area 3: Blocked claude_bg archive/delete (#26069), optimistic arch
   assert.match(pinnedSrc, /\.accessibilityText\(tr\('progress_sort_button'\)\)/);
   assert.match(pinnedSrc, /\.accessibilityText\(action\.title \|\| tr\('progress_undo_action'\)\)/);
 
-  const cardsSrc = readEts('components/AssistantCards.ets');
+  const cardsSrc = readEts('components/AssistantTrayPanel.ets');
   assert.match(cardsSrc, /PinnedProgressActionStrip\(/);
 
   const todoWsSrc = readEts('models/TodoWorkspace.ets');
@@ -522,15 +529,17 @@ test('Wave43D Area 4: BotMux timestamp wiring + remaining 5.8 TimeRule call site
   const convSrc = readEts('components/Conversation.ets');
   const convLines = convSrc.split('\n').length;
   assert.ok(convLines < 7050, `Conversation.ets line count ${convLines} must stay < 7050`);
-  const botmuxCalls = convSrc.match(/BotmuxMessagesView\(\{[\s\S]*?\}\)/g) || [];
-  assert.equal(botmuxCalls.length, 2, 'Expected exactly 2 BotmuxMessagesView callsites in Conversation.ets');
+  const rowSrc = readEts('components/ConversationMessageRow.ets');
+  assert.doesNotMatch(convSrc, /BotmuxMessagesView\(/);
+  const botmuxCalls = rowSrc.match(/BotmuxMessagesView\(\{[\s\S]*?\}\)/g) || [];
+  assert.equal(botmuxCalls.length, 2, 'Expected exactly 2 BotmuxMessagesView callsites in ConversationMessageRow.ets');
   for (const call of botmuxCalls) {
     assert.match(call, /\bat:/);
     assert.match(call, /\blocale:/);
   }
   const convWorkSrc = readEts('components/ConversationWork.ets');
   assert.equal(convWorkSrc.includes("id('chat.provider.retry')"), true);
-  assert.equal(convSrc.includes("id('chat.provider.retry')"), false);
+  assert.equal((convSrc + rowSrc).includes("id('chat.provider.retry')"), false);
 
   const ownedTimeFiles = [
     'components/AssistantBriefCard.ets',
@@ -552,10 +561,20 @@ test('Wave43D Area 4: BotMux timestamp wiring + remaining 5.8 TimeRule call site
   // Zero hex literals & zero JSON.stringify ForEach keys across owned touched files
   const ownedUiFiles = [
     'models/AssistantFeed.ets',
+    'models/AssistantFeedActions.ets',
+    'models/AssistantPlanController.ets',
+    'models/AssistantTodoController.ets',
     'components/AssistantCards.ets',
+    'components/AssistantApprovalCard.ets',
+    'components/AssistantPlanCard.ets',
+    'components/AssistantTrayPanel.ets',
+    'components/AssistantTaskBoard.ets',
     'models/ClientModel.ets',
     'models/SessionArchive.ets',
     'components/Conversation.ets',
+    'components/ConversationMessageRow.ets',
+    'components/ConversationStreamOverlay.ets',
+    'models/ConversationMessages.ets',
     'pages/Index.ets',
     'models/TodoWorkspace.ets',
     'components/TodoWorkspacePage.ets',

@@ -247,7 +247,7 @@ func (i *Index) searchCandidates(o Options, f filters, allowed map[string]bool, 
 		row, rowID, side := item, id, ""
 		if fold := item.item.Fold; o.Roots && fold != nil && fold.SearchAs != "" && fold.Root != "" {
 			if (f.NoPrivate || f.AgentsOnly) && item.item.Private ||
-				f.AgentsOnly && item.item.Assistant ||
+				f.AgentsOnly && item.item.Assistant && !item.item.listedInAgents() ||
 				(f.Manager != "" && item.owner != f.Manager) ||
 				(o.AllowedMachines != nil && !allowed[item.item.Machine]) ||
 				(f.ExcludePaneSource != "" && f.ExcludePaneSource == f.paneSource(item.item)) {
@@ -404,7 +404,7 @@ func (i *Index) searchResult(o Options, decoded map[*record]decodedDocument, arc
 				return err
 			}
 		}
-		if d.doc.Assistant || rd.doc.Assistant {
+		if (d.doc.Assistant && !record.item.listedInAgents()) || (rd.doc.Assistant && !row.item.listedInAgents()) {
 			return nil
 		}
 		state := stateOf(row.item, o.Roots, o.CrossMachineHierarchy)

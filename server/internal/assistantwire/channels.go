@@ -517,6 +517,8 @@ type FeishuStatus struct {
 	// the owner's private chat and the group chats the owner opted in. A thread the assistant posts into is checked
 	// against it before the call, so nothing goes to a chat an agent made up.
 	Chats []string `json:"chats,omitempty"`
+	// OwnerChatID identifies the private chat in Chats so a group delivery can exclude it.
+	OwnerChatID FeishuChatID `json:"owner_chat_id,omitempty"`
 	// HomeChat is the home topic group (#6146): the opted-in group the owner marked with "/topics home", else the first
 	// one opted in; "" while none is. It is one of Chats. Where a request from a group that is not opted in opens its topic.
 	HomeChat string `json:"home_chat,omitempty"`

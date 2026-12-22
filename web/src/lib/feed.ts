@@ -318,6 +318,36 @@ export function sentByPersona(it: FeedItem): boolean {
   return it.kind === "routed" && it.body?.from === "assistant";
 }
 
+const INBOX_AUTO_FORWARD_PREFIX = /^Inbox auto-forward \(([^)]+)\):/;
+
+/** The persisted audit status of an Inbox auto-forward receipt, including historical text-only rows. */
+export function inboxAutoForwardStatus(it: FeedItem): string | undefined {
+  const structured = field(it, "todo_forward_status")?.trim().toLowerCase();
+  if (structured) return structured;
+  const text = field(it, "text") ?? "";
+  return INBOX_AUTO_FORWARD_PREFIX.exec(text)?.[1]?.trim().toLowerCase() || undefined;
+}
+
+/** Whether a feed row is an Inbox auto-forward audit notice (structured body or legacy summary text). */
+export function isInboxAutoForwardFeed(it: FeedItem): boolean {
+  if (!sentByPersona(it)) return false;
+  if (field(it, "todo_forward_status")) return true;
+  return (field(it, "text") ?? "").startsWith("Inbox auto-forward (");
+}
+
+/** Only a delivery the hub confirmed as sent, queued to a working Agent, or resumed is safe to fold as routine
+ *  background activity. Failed, supervisor-fallback, uncertain and unknown/missing outcomes stay visible (#37329). */
+export function isConfirmedInboxAutoForward(it: FeedItem): boolean {
+  switch (inboxAutoForwardStatus(it)) {
+    case "forwarded":
+    case "queued":
+    case "resumed":
+      return true;
+    default:
+      return false;
+  }
+}
+
 /** `routed`: the hub relayed an answer of the user's to the task's agent (a decision option, a recommendation, or a
  *  reply to a card; #3804, #19825), rather than words the user typed directly to the task. Drawn as a compact
  *  expandable capsule like `answered`, never as a right-aligned user bubble. */
@@ -1211,12 +1241,30 @@ export type DisplayLine =
   | { kind: "day"; id: string; date: Date }
   | { kind: "auto_section"; id: string; divider: ReactElement; sectionKind?: AutoSectionKind };
 
+/** The timestamp used to place feed cards before a chat line. */
+function inputTimestamp(line: ChatLine): string | undefined {
+  if (line.kind === "supervision") return line.lines.map(inputTimestamp).find((at) => at !== undefined);
+  if (line.kind === "background_fold") return line.item.ts ?? undefined;
+  if (line.kind !== "segment" || !line.seg.user?.ts) return undefined;
+  return line.seg.user.ts;
+}
+
 /** When the user sent the line's message (feed items go before the first message sent after them). */
 function inputTime(line: ChatLine): number | undefined {
-  if (line.kind === "supervision") return line.lines.map(inputTime).find((at) => at !== undefined);
-  if (line.kind === "background_fold") return Date.parse(line.item.ts ?? "") || undefined;
-  if (line.kind !== "segment" || !line.seg.user?.ts) return undefined;
-  return Date.parse(line.seg.user.ts);
+  const at = inputTimestamp(line);
+  if (at === undefined) return undefined;
+  return Date.parse(at) || undefined;
+}
+
+/** Full-precision ordering key. `timeNs` understands the hub's RFC3339 timestamps; Date.parse remains the fallback for
+ *  other date spellings. Millisecond rounding otherwise puts a card and a round that share a millisecond on the wrong
+ *  side of each other (#37330). */
+function timeKey(at?: string | null): bigint | undefined {
+  if (!at) return undefined;
+  const ns = timeNs(at);
+  if (ns !== null) return ns;
+  const ms = Date.parse(at);
+  return Number.isNaN(ms) ? undefined : BigInt(ms) * 1_000_000n;
 }
 
 /** When a line happened, for the day lines. */
@@ -1269,12 +1317,19 @@ export function loadedFrom(items: Item[]): number | undefined {
 export function displayLines(lines: ChatLine[], all: FeedItem[], from?: number): DisplayLine[] {
   // the hand-offs the task cards take in are drawn there, not among the lines (#1542); how a task goes on is its row (#8237)
   const feed = drawnFeed(shownFeed(all)).filter((it) => from === undefined || !(Date.parse(it.at) < from));
+  const feedTimes = feed.map((it) => timeKey(it.at));
   const out: DisplayLine[] = [];
   let next = 0;
-  for (const line of lines) {
-    const at = inputTime(line);
+  for (let lineIndex = 0; lineIndex < lines.length; lineIndex++) {
+    const line = lines[lineIndex]!;
+    const at = timeKey(inputTimestamp(line));
     if (at !== undefined) {
-      while (next < feed.length && Date.parse(feed[next].at) < at) {
+      // Two adjacent background rounds can share a timestamp after compression. A card at that instant belongs
+      // between them rather than after the second one; strict ordering is kept for every other line kind.
+      const tiesBeforeFold = line.kind === "background_fold" && lines[lineIndex - 1]?.kind === "background_fold";
+      while (next < feed.length) {
+        const feedAt = feedTimes[next];
+        if (feedAt === undefined || !(feedAt < at || (tiesBeforeFold && feedAt === at))) break;
         out.push({ kind: "feed", id: "feed-" + feed[next].id, item: feed[next] });
         next++;
       }

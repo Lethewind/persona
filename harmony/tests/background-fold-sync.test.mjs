@@ -18,8 +18,9 @@ registerHooks({
       return { url: new URL('../core/PhoneInterfaceStyle.ts', context.parentURL).href, shortCircuit: true };
     if ((context.parentURL?.endsWith('/Compatibility.ets') || context.parentURL?.endsWith('/ClientModel.ets')) && specifier === '../core/ChatForwardWire')
       return { url: new URL('../core/ChatForwardWire.ts', context.parentURL).href, shortCircuit: true };
-    if (context.parentURL?.endsWith('/ClientModel.ets') && specifier === '../core/Markdown')
-      return { url: new URL('../core/Markdown.ts', context.parentURL).href, shortCircuit: true };
+    if (context.parentURL?.endsWith('/ClientModel.ets') &&
+      (specifier === '../core/Markdown' || specifier === '../core/RuntimeMemoryBudget'))
+      return resolveArkTSImport(specifier, context.parentURL);
     if (specifier === '@kit.ArkTS' || specifier.startsWith('@kit.'))
       return { url: 'fold-sync-boundary:' + specifier, shortCircuit: true };
     if (specifier === '../core/SessionSnapshot' || context.parentURL?.endsWith('/SessionSnapshot.ts') && specifier === './TranscriptCache' || context.parentURL?.endsWith('/BotmuxSettings.ts') && (specifier === './BotmuxPresentation' || specifier === './UnreadQuietRules') || context.parentURL?.endsWith('/WithdrawnMessages.ts') && specifier === './WireCompatibility')

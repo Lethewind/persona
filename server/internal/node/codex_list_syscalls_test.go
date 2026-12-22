@@ -1,3 +1,5 @@
+//go:build !node_shard || node_codex
+
 package node
 
 import (
@@ -14,6 +16,7 @@ import (
 	"github.com/klauspost/compress/zstd"
 
 	"github.com/nwverse/persona/server/internal/agentexec/codex/codexhome"
+	"github.com/nwverse/persona/server/internal/node/codexapptest"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -220,73 +223,13 @@ func TestToolLoopOfInUsesPass(t *testing.T) {
 func TestCodexSourceArchivedSkipsEvalSymlinks(t *testing.T) {
 	n := remoteTestNode(t)
 	home := canonicalCodexHome(t.TempDir(), n.home)
-	dayA := filepath.Join(home, "sessions", "2026", "09", "01")
-	dayB := filepath.Join(home, "sessions", "2026", "09", "02")
-	archivedDir := filepath.Join(home, "archived_sessions")
-	for _, d := range []string{dayA, dayB} {
-		if err := os.MkdirAll(d, 0o700); err != nil {
-			t.Fatal(err)
+	codexapptest.CheckArchivePaths(t, home, func(eval func(string) (string, error)) func(string) bool {
+		pass := newCodexListPass()
+		pass.evalPath = eval
+		return func(path string) bool {
+			return n.codexSourceArchived(remoteRaw, codexSource{home: home, thread: remoteRaw, path: path}, pass)
 		}
-	}
-
-	// Case 1: archived_sessions does not exist yet — active day dirs still need zero EvalSymlinks.
-	pass := newCodexListPass()
-	evalCalls := 0
-	pass.evalPath = func(path string) (string, error) {
-		evalCalls++
-		return filepath.EvalSymlinks(path)
-	}
-	for _, d := range []string{dayA, dayB} {
-		src := codexSource{home: home, thread: remoteRaw, path: filepath.Join(d, "rollout.jsonl")}
-		if n.codexSourceArchived(remoteRaw, src, pass) {
-			t.Fatalf("active rollout in %q falsely marked archived", d)
-		}
-	}
-	if evalCalls != 0 {
-		t.Fatalf("missing archived_sessions triggered %d evalPath calls, want 0", evalCalls)
-	}
-
-	// Case 2: archived_sessions exists, plus symlinked home alias and symlinked day dir pointing to archived_sessions.
-	if err := os.MkdirAll(archivedDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	pass = newCodexListPass()
-	evalCalls = 0
-	pass.evalPath = func(path string) (string, error) {
-		evalCalls++
-		return filepath.EvalSymlinks(path)
-	}
-	for _, d := range []string{dayA, dayB} {
-		src := codexSource{home: home, thread: remoteRaw, path: filepath.Join(d, "rollout.jsonl")}
-		if n.codexSourceArchived(remoteRaw, src, pass) {
-			t.Fatalf("active rollout in %q falsely marked archived", d)
-		}
-	}
-	directArchived := codexSource{home: home, thread: remoteRaw, path: filepath.Join(archivedDir, "rollout.jsonl")}
-	if !n.codexSourceArchived(remoteRaw, directArchived, pass) {
-		t.Fatal("direct archived_sessions rollout was not recognized as archived")
-	}
-	if runtime.GOOS != "windows" {
-		alias := filepath.Join(t.TempDir(), "codex-alias")
-		if err := os.Symlink(home, alias); err != nil {
-			t.Fatal(err)
-		}
-		aliasArchived := codexSource{home: home, thread: remoteRaw, path: filepath.Join(alias, "archived_sessions", "rollout.jsonl")}
-		if !n.codexSourceArchived(remoteRaw, aliasArchived, pass) {
-			t.Fatal("symlinked alias archived_sessions rollout was not recognized as archived")
-		}
-		linkedDay := filepath.Join(home, "sessions", "2026", "09", "03")
-		if err := os.Symlink(archivedDir, linkedDay); err != nil {
-			t.Fatal(err)
-		}
-		linkedArchived := codexSource{home: home, thread: remoteRaw, path: filepath.Join(linkedDay, "rollout.jsonl")}
-		if !n.codexSourceArchived(remoteRaw, linkedArchived, pass) {
-			t.Fatal("day dir symlinked to archived_sessions was not recognized as archived")
-		}
-	}
-	if evalCalls != 0 {
-		t.Fatalf("codexSourceArchived made %d evalPath calls across existing dirs/symlinks, want 0", evalCalls)
-	}
+	})
 }
 
 func TestCodexSessionsInEarlySkipsDBGuardians(t *testing.T) {

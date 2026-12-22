@@ -3,6 +3,7 @@ package meetingsessionapp_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
@@ -21,6 +22,28 @@ func TestJustMeMarkUndoRemovesUnstartedMark(t *testing.T) {
 	undo()
 	if s.JustMeNow("m", "s") {
 		t.Fatal("undo must remove an unstarted mark with no previous")
+	}
+}
+
+func TestJustMeMarkERefusesUnreadableBook(t *testing.T) {
+	store, clock := newFakeStore(), newFakeClock(appBase)
+	store.failReads(meetingsessionapp.JustMeKey, errors.New("read failed"))
+	s := newTestService(t, store, clock)
+	undo, err := s.JustMeMarkE("m", "s")
+	if err == nil || undo != nil {
+		t.Fatalf("JustMeMarkE error = %v, undo nil = %v; want a read error and no rollback", err, undo == nil)
+	}
+}
+
+func TestJustMeMarkEReturnsSaveErrorAndKeepsConservativeMark(t *testing.T) {
+	store, clock := newFakeStore(), newFakeClock(appBase)
+	store.putErr = errors.New("write failed")
+	s := newTestService(t, store, clock)
+	if _, err := s.JustMeMarkE("m", "s"); err == nil {
+		t.Fatal("JustMeMarkE swallowed the persistence error")
+	}
+	if !s.JustMeNow("m", "s") {
+		t.Fatal("a failed mark save must not remove the conservative in-memory private-turn mark")
 	}
 }
 

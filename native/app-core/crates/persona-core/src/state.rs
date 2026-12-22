@@ -618,7 +618,7 @@ fn turn_view(session: &LegacySession, state: &str) -> AgentView {
         });
         return view(AgentPhase::Working, reason, if waits { 32 } else { 31 });
     }
-    if !matches!(state, "idle" | "unread" | "offline") && session.status.as_deref() == Some("interrupted") {
+    if !matches!(state, "idle" | "unread") && session.status.as_deref() == Some("interrupted") {
         let resumable = session
             .capabilities
             .as_ref()

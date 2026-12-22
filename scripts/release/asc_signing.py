@@ -136,6 +136,8 @@ def prune_ci_development_certificates(keep: int = KEEP_CI_DEVELOPMENT_CERTIFICAT
     can never match. ASC exposes no createdDate on certificates; API-created certs share a one-year lifetime, so later
     expiration dates order by creation. Returns the ids selected for revocation.
     """
+    if keep < 0:
+        raise ValueError(f"keep must be >= 0, got {keep}")
     certs = [c for c in get_all("/v1/certificates")
              if c["attributes"].get("certificateType") == "DEVELOPMENT"
              and c["attributes"].get("name") == CI_DEVELOPMENT_CERTIFICATE_NAME]
@@ -211,10 +213,24 @@ def profile(bid: str, name: str, cert: str, kind: str = "IOS_APP_STORE", check_o
 
 def main():
     check_only = "--check" in sys.argv
+    only = None
+    if "--only" in sys.argv:
+        idx = sys.argv.index("--only")
+        if idx + 1 >= len(sys.argv) or not sys.argv[idx + 1] or sys.argv[idx + 1].startswith("-"):
+            sys.exit("--only requires a bundle identifier")
+        only = sys.argv[idx + 1]
     if "--prune-ci-dev-certificates" in sys.argv:
         keep = KEEP_CI_DEVELOPMENT_CERTIFICATES
         if "--prune-keep" in sys.argv:
-            keep = int(sys.argv[sys.argv.index("--prune-keep") + 1])
+            idx = sys.argv.index("--prune-keep")
+            if idx + 1 >= len(sys.argv):
+                sys.exit("--prune-keep requires a non-negative integer")
+            try:
+                keep = int(sys.argv[idx + 1])
+            except ValueError:
+                sys.exit(f"--prune-keep must be a non-negative integer, got {sys.argv[idx + 1]!r}")
+            if keep < 0:
+                sys.exit(f"--prune-keep must be >= 0, got {keep}")
         prune_ci_development_certificates(keep=keep, check_only=check_only)
         # The prune is a standalone maintenance action; do not also rebuild profiles unless asked.
         if "--profiles" not in sys.argv:
@@ -222,7 +238,6 @@ def main():
     cert = certificate("dist")
     print("distribution certificate", cert)
     ids = {}
-    only = sys.argv[sys.argv.index("--only") + 1] if "--only" in sys.argv else None
     for identifier, (name, profile_name, capabilities) in TARGETS.items():
         if only and identifier != only:
             continue

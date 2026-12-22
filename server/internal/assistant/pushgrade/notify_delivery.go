@@ -19,11 +19,12 @@ const (
 
 // Why no device took a notice when it was made (the work event's "missed", the readout's notify_missed).
 const (
-	MissedNoDevice = "no_device" // no phone, computer or browser could take it
-	MissedFiltered = "filtered"  // every device that could turned it off
-	MissedKept     = "kept"      // only offline devices keep it for their next connection
-	MissedHeld     = "held"      // push grading or attention mode held it back, and no connected device took it
-	MissedHubAway  = "hub_away"  // the hub was away: the manager's outbox keeps it until the hub is back
+	MissedNoDevice      = "no_device"      // no phone, computer or browser could take it
+	MissedFiltered      = "filtered"       // every device that could turned it off
+	MissedKept          = "kept"           // only offline devices keep it for their next connection
+	MissedHeld          = "held"           // push grading or attention mode held it back, and no connected device took it
+	MissedHubAway       = "hub_away"       // the hub was away: the manager's outbox keeps it until the hub is back
+	MissedRequestFailed = "request_failed" // the push request itself returned an error
 )
 
 // Copy states of one chat-channel copy, as the tool reports them.

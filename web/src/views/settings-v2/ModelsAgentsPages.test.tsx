@@ -3,7 +3,7 @@
 // - ModelsPageV2: sub-view switching, purpose/translation/agent jumps, consolidated Context Compaction card
 // - AgentsPage: frequency-ordered consolidated cards (without duplicate Repositories), single tabbed CLI Engines
 //   card (preserving #settings-* deep links without duplicate "Machines" TOC entries), 1:1 right-rail TOC.
-import { act, Suspense } from "react";
+import { act, Suspense, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -32,6 +32,7 @@ import { writeSettingsFocusMode } from "../../lib/settings/focus-mode";
 import { writeSettingsScrollMode } from "../../lib/settings/scroll-mode";
 import { getState, reset } from "../../lib/store";
 import { AgentsPage } from "./AgentsPage";
+import { Group } from "../settings/SettingsParts";
 import { ModelsPageV2 } from "./ModelsPageV2";
 import { SettingsV2Shell } from "./SettingsV2Shell";
 
@@ -41,8 +42,12 @@ let host: HTMLDivElement;
 let appShell: HTMLDivElement;
 let root: Root;
 
-const json = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+const json = (body: unknown, status = 200) => {
+  const payload = body && typeof body === "object" && !Array.isArray(body) && "sort_by_activity" in body && !("configured" in body)
+    ? { ...body, configured: true }
+    : body;
+  return new Response(JSON.stringify(payload), { status, headers: { "Content-Type": "application/json" } });
+};
 
 const flush = async (times = 10) => {
   for (let i = 0; i < times; i++) {
@@ -51,6 +56,18 @@ const flush = async (times = 10) => {
     });
   }
 };
+
+async function expandGroup(anchor: string) {
+  const group = host.querySelector<HTMLElement>(`[data-settings-group="${anchor}"]`)!;
+  const toggle = group.querySelector<HTMLButtonElement>('[data-group-title] button[aria-expanded]')!;
+  expect(toggle).not.toBeNull();
+  if (toggle.getAttribute("aria-expanded") === "false") {
+    await act(async () => toggle.click());
+    await flush();
+  }
+  expect(toggle.getAttribute("aria-expanded")).toBe("true");
+  expect(group.querySelector(".rounded-card")!.closest("[inert]")).toBeNull();
+}
 
 function installMockObservers(scrollerWidth = 1052) {
   class FakeResizeObserver {
@@ -76,7 +93,11 @@ function installMockObservers(scrollerWidth = 1052) {
   vi.stubGlobal("IntersectionObserver", FakeIntersectionObserver);
 }
 
-function stubApiFetch(opts?: { includeCompaction?: boolean }) {
+function stubApiFetch(opts?: {
+  includeCompaction?: boolean;
+  failAgentsDisplay?: boolean;
+  failEngine?: boolean;
+}) {
   const includeCompaction = opts?.includeCompaction ?? true;
   vi.stubGlobal(
     "fetch",
@@ -137,6 +158,7 @@ function stubApiFetch(opts?: { includeCompaction?: boolean }) {
         return json({ sessions: [], blocked: [], live: true });
       }
       if (url.includes("/claude-settings") || url.includes("/codex-settings") || url.includes("/agy-settings") || url.includes("/omp-settings") || url.includes("/grok-settings")) {
+        if (opts?.failEngine) return json({ error: "read failed" }, 500);
         return json({ settings: [{ key: "model", title: "Default model", detail: "Model used by new sessions", type: "string", value: "claude-sonnet-4-5" }] });
       }
       if (url.includes("/claude-live-replies")) {
@@ -148,7 +170,8 @@ function stubApiFetch(opts?: { includeCompaction?: boolean }) {
       if (url.includes("/workspace-board")) {
         return json({ enabled: false, can_write: true });
       }
-      if (url.includes("/agents-display")) {
+      if (url.includes("/agents/display-settings")) {
+        if (opts?.failAgentsDisplay) return json({ error: "read failed" }, 500);
         return json({ show_botmux: false, sort_by_activity: true, use_herdr_tab_name: false });
       }
       if (url.includes("/turn-changes-shown")) {
@@ -300,6 +323,7 @@ describe("ModelsPageV2", () => {
       );
     });
     await flush();
+    await expandGroup("auto-compaction");
 
     const releaseInput = () =>
       host.querySelector<HTMLInputElement>('[data-settings-group="idle-release"] input')!;
@@ -428,6 +452,21 @@ describe("AgentsPage", () => {
     expect(host.querySelector('[data-settings-group="repositories"]')).toBeNull();
     expect(host.querySelector('[data-settings-group="agent-engines"]')).not.toBeNull();
     expect(host.querySelector('[data-settings-group="herdr-sessions"]')).not.toBeNull();
+    expect(host.querySelector('[data-settings-group="agent-folders"]')).not.toBeNull();
+
+    // Everyday Agent preferences stay visible; specialist cards start folded with their content preserved.
+    expect(host.querySelector('[data-settings-group="agent-preferences"] [data-group-title] button[aria-expanded]')).toBeNull();
+    for (const anchor of ["agents-display", "agent-engines", "agent-folders"]) {
+      const group = host.querySelector<HTMLElement>(`[data-settings-group="${anchor}"]`)!;
+      const toggle = group.querySelector<HTMLButtonElement>('[data-group-title] button[aria-expanded]')!;
+      expect(toggle.getAttribute("aria-expanded"), anchor).toBe("false");
+      expect(group.querySelector("[data-row], .sv2-engine-bar")!.closest("[inert]"), anchor).not.toBeNull();
+    }
+
+    const engineToggle = host.querySelector<HTMLButtonElement>('[data-settings-group="agent-engines"] [data-group-title] button[aria-expanded]')!;
+    await act(async () => engineToggle.click());
+    await flush();
+    expect(engineToggle.getAttribute("aria-expanded")).toBe("true");
 
     // All 5 CLI engine tabs are present with legacy #settings-* anchor IDs
     const tabs = [...host.querySelectorAll<HTMLButtonElement>("[data-testid^=\"agent-engine-tab-\"]")];
@@ -456,13 +495,172 @@ describe("AgentsPage", () => {
     expect(tocLabels).not.toContain("Repositories");
   });
 
+  it("reveals CLI Engines from Settings search and still supports manual folding", async () => {
+    history.replaceState(null, "", "/settings?tab=agents");
+    await act(async () => {
+      root.render(
+        <Suspense fallback={null}>
+          <SettingsV2Shell onToggleSidebar={() => {}} />
+        </Suspense>,
+      );
+    });
+    await act(async () => vi.dynamicImportSettled());
+    await flush(12);
+
+    const group = host.querySelector<HTMLElement>('[data-settings-group="agent-engines"]')!;
+    const toggle = group.querySelector<HTMLButtonElement>('[data-group-title] button[aria-expanded]')!;
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+
+    const input = host.querySelector<HTMLInputElement>("[data-settings-search-input]")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "Codex");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await flush();
+    const result = [...host.querySelectorAll<HTMLButtonElement>(".sv2-search-result")]
+      .find((button) => button.textContent?.endsWith("›Codex"));
+    expect(result).not.toBeUndefined();
+    await act(async () => result!.click());
+    await flush();
+
+    expect(location.hash).toBe("#settings-codex");
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(host.querySelector("#settings-codex")!.closest("[inert]")).toBeNull();
+    expect(host.querySelector("#settings-codex")?.getAttribute("aria-selected")).toBe("true");
+
+    await act(async () => toggle.click());
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    });
+    await flush();
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(host.querySelector("#settings-codex")!.closest("[inert]")).not.toBeNull();
+    await act(async () => toggle.click());
+    await flush();
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+  });
+
+  it("reveals every folded Agents group when Modified only selects their category", async () => {
+    history.replaceState(null, "", "/settings?tab=agents");
+    Object.assign(getState(), {
+      assistant: {
+        manager: "default",
+        agents_highlights: true,
+        features: [{
+          id: "agents_highlights",
+          stage: "beta",
+          effective: true,
+          source: "override",
+          cost: "none",
+          display_placement: "advanced",
+          settings_target: "agents.highlights",
+        }],
+      },
+    });
+    expect(getState().assistant?.agents_highlights).toBe(true);
+
+    await act(async () => {
+      root.render(
+        <Suspense fallback={null}>
+          <SettingsV2Shell onToggleSidebar={() => {}} />
+        </Suspense>,
+      );
+    });
+    await act(async () => vi.dynamicImportSettled());
+    await flush(12);
+
+    for (const anchor of ["agents-display", "agent-engines", "agent-folders"]) {
+      expect(host.querySelector(`[data-settings-group="${anchor}"] [data-group-title] button[aria-expanded]`)?.getAttribute("aria-expanded")).toBe("false");
+    }
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-settings-modified-filter]")!.click());
+    await flush();
+
+    expect(host.querySelector("[data-settings-modified-filter]")?.getAttribute("aria-pressed")).toBe("true");
+    expect(host.querySelector('[data-settings-v2-tab="agents"]')).not.toBeNull();
+    for (const anchor of ["agents-display", "agent-engines", "agent-folders"]) {
+      const group = host.querySelector<HTMLElement>(`[data-settings-group="${anchor}"]`)!;
+      expect(group.querySelector('[data-group-title] button[aria-expanded]')?.getAttribute("aria-expanded"), anchor).toBe("true");
+      expect(group.querySelector("[data-row], .sv2-engine-bar")!.closest("[inert]"), anchor).toBeNull();
+    }
+  });
+
+  it("reveals folded Agents groups when their settings fail to load", async () => {
+    stubApiFetch({ failAgentsDisplay: true, failEngine: true });
+    history.replaceState(null, "", "/settings?tab=agents");
+    await act(async () => {
+      root.render(<AgentsPage section={null} />);
+    });
+    await flush(12);
+
+    for (const anchor of ["agents-display", "agent-engines"]) {
+      const group = host.querySelector<HTMLElement>(`[data-settings-group="${anchor}"]`)!;
+      expect(group.querySelector('[role="alert"]'), anchor).not.toBeNull();
+      expect(group.querySelector('[data-group-title] button[aria-expanded]')?.getAttribute("aria-expanded"), anchor).toBe("true");
+      expect(group.querySelector('[role="alert"]')!.closest("[inert]"), anchor).toBeNull();
+    }
+
+    const toggle = host.querySelector<HTMLButtonElement>('[data-settings-group="agent-engines"] [data-group-title] button[aria-expanded]')!;
+    await act(async () => toggle.click());
+    await flush();
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    await act(async () => toggle.click());
+    await flush();
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+  });
+
+  it("reveals CLI Engines for a direct engine section without a hash and does not undo a later manual fold", async () => {
+    history.replaceState(null, "", "/settings?tab=agents");
+    expect(location.hash).toBe("");
+    await act(async () => {
+      root.render(<AgentsPage section="codex" />);
+    });
+    await flush();
+
+    const group = host.querySelector<HTMLElement>('[data-settings-group="agent-engines"]')!;
+    const toggle = group.querySelector<HTMLButtonElement>('[data-group-title] button[aria-expanded]')!;
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(host.querySelector("#settings-codex")!.closest("[inert]")).toBeNull();
+    expect(host.querySelector("#settings-codex")?.getAttribute("aria-selected")).toBe("true");
+
+    await act(async () => toggle.click());
+    await flush();
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    await act(async () => {
+      root.render(<AgentsPage section="codex" />);
+    });
+    await flush();
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("reveals CLI Engines for a legacy engine tab route without a hash", async () => {
+    history.replaceState(null, "", "/settings?tab=codex");
+    expect(location.hash).toBe("");
+    await act(async () => {
+      root.render(
+        <Suspense fallback={null}>
+          <SettingsV2Shell onToggleSidebar={() => {}} />
+        </Suspense>,
+      );
+    });
+    await act(async () => vi.dynamicImportSettled());
+    await flush(12);
+
+    expect(host.querySelector("[data-settings-page-title]")?.textContent).toBe("Agents");
+    expect(host.querySelector('[data-settings-group="agent-engines"] [data-group-title] button[aria-expanded]')?.getAttribute("aria-expanded")).toBe("true");
+    expect(host.querySelector("#settings-codex")!.closest("[inert]")).toBeNull();
+    expect(host.querySelector("#settings-codex")?.getAttribute("aria-selected")).toBe("true");
+  });
+
   it("deep-links #settings-codex directly to the Codex engine tab and supports keyboard navigation", async () => {
+    history.replaceState(null, "", "/settings?tab=agents#settings-codex");
     await act(async () => {
       root.render(<AgentsPage section="codex" />);
     });
     await flush();
 
     const codexTab = host.querySelector<HTMLButtonElement>("#settings-codex")!;
+    expect(host.querySelector('[data-settings-group="agent-engines"] [data-group-title] button[aria-expanded]')?.getAttribute("aria-expanded")).toBe("true");
+    expect(codexTab.closest("[inert]")).toBeNull();
     expect(codexTab.getAttribute("aria-selected")).toBe("true");
     expect(host.querySelector('[data-agent-engine-panel="codex"]')).not.toBeNull();
 
@@ -473,5 +671,52 @@ describe("AgentsPage", () => {
     await flush();
     expect(host.querySelector("#settings-agy")?.getAttribute("aria-selected")).toBe("true");
     expect(host.querySelector('[data-agent-engine-panel="agy"]')).not.toBeNull();
+  });
+});
+
+let updateAlertText: ((value: string) => void) | undefined;
+function AlertProbe({ initial }: { initial: string }) {
+  const [text, setText] = useState(initial);
+  updateAlertText = setText;
+  return (
+    <Group title="Advanced" anchor="alert-probe" collapsible>
+      <p role="alert">{text}</p>
+    </Group>
+  );
+}
+
+describe("Collapsible settings alert edges", () => {
+  it("does not reopen for unrelated DOM changes after a manual fold", async () => {
+    await act(async () => {
+      root.render(<AlertProbe initial="Read failed" />);
+    });
+    await flush();
+    const group = host.querySelector<HTMLElement>('[data-settings-group="alert-probe"]')!;
+    const toggle = group.querySelector<HTMLButtonElement>('[data-group-title] button[aria-expanded]')!;
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+
+    await act(async () => toggle.click());
+    await flush();
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    await act(async () => {
+      group.querySelector(".rounded-card")!.append(document.createElement("span"));
+    });
+    await flush();
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("opens when an existing empty alert gains text", async () => {
+    await act(async () => {
+      root.render(<AlertProbe initial="" />);
+    });
+    await flush();
+    const group = host.querySelector<HTMLElement>('[data-settings-group="alert-probe"]')!;
+    const toggle = group.querySelector<HTMLButtonElement>('[data-group-title] button[aria-expanded]')!;
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+
+    await act(async () => updateAlertText?.("Read failed"));
+    await flush();
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(group.querySelector('[role="alert"]')!.closest("[inert]")).toBeNull();
   });
 });

@@ -1,0 +1,14 @@
+{
+  "verified_against": "verified prior to merge against the unmodified pre-change implementation at 40b8f26652603c700f50ccb39c7c61ffebf0091c",
+  "cases": {
+    "aliases_and_normalization": "!!!、P. Samplo、Ｐｓｉ  Ｓａｍｐｌｏ、Cygnus﻿Mockel、Project Quartz、Q-9、Short Alias For Long、Project Nova、Ｎｏｖａ－９、***、---",
+    "budget_degenerate_utf8_fallback": "Ａｌ",
+    "budget_exact_two_terms": "Alpha One、Bravo Two Three Four",
+    "budget_truncation_stop_at_first_overflow": "Alpha One、Bravo Two Three Four",
+    "dense_1024_byte_truncation": "SM-A、Synth Member A、SM-B、Synth Member B、SM-C、Synth Member C、SM-D、Synth Member D、SM-E、Synth Member E、SM-F、Synth Member F、SM-G、Synth Member G、SM-H、Synth Member H、SM-I、Synth Member I、SM-J、Synth Member J、SP-P02、SP-P07、SP-P12、SP-P17、SP-P22、SP-P27、SP-P32、SP-P37、SP-P42、SP-P47、SP-P52、SP-P57、SP-P62、SP-P67、Synth Project P02、Synth Project P07、Synth Project P12、Synth Project P17、Synth Project P22、Synth Project P27、Synth Project P32、Synth Project P37、Synth Project P42、Synth Project P47、Synth Project P52、Synth Project P57、Synth Project P62、Synth Project P67、SP-P04、SP-P09、SP-P14、SP-P19、SP-P24、SP-P29、SP-P34、SP-P39、SP-P44、SP-P49、SP-P54、SP-P59、SP-P64、SP-P69、Synth Project P04、Synth Project P09、Synth Project P14、Synth Project P19、Synth Project P24、Synth Project P29、Synth Project P34、Synth Project P39、Synth Project P44、Synth Project P49、Synth Project P54、Synth Project P59",
+    "empty_state": "",
+    "multi_project_multi_entry_default_budget": "Kappa Synthex、Kix、ORION-2、Orion Core、Project Orion、Kestrel Hub、Lum、Lumen Synthis、Project Kestrel、Project Zephyr、Zeph、Project Harbor、Zero Weight Contact",
+    "multi_project_multi_entry_zero_budget": "Kappa Synthex、Kix、ORION-2、Orion Core、Project Orion、Kestrel Hub、Lum、Lumen Synthis、Project Kestrel、Project Zephyr、Zeph、Project Harbor、Zero Weight Contact",
+    "nil_state": ""
+  }
+}

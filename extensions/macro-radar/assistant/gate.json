@@ -1,0 +1,32 @@
+{
+  "command": "macro-radar-api",
+  "script": "macro-radar/scripts/macro-radar-api.sh",
+  "title": "宏观经济日历",
+  "env": [
+    "MACRO_RADAR_API_SOCKET",
+    "MACRO_RADAR_API_TOKEN"
+  ],
+  "secret": [
+    "MACRO_RADAR_API_TOKEN"
+  ],
+  "rules": [
+    { "method": "GET", "path": "/**", "action": "allow" },
+    { "method": "POST", "path": "/sync", "action": "allow" },
+    { "method": "POST", "path": "/events", "action": "confirm" },
+    { "method": "POST", "path": "/events/*/archive", "action": "confirm" },
+    { "method": "POST", "path": "/recurring", "action": "confirm" },
+    { "method": "*", "path": "/**", "action": "deny" }
+  ],
+  "actions": [
+    { "pattern": "^GET /summary", "what": "读取宏观经济日历概览与同步状态" },
+    { "pattern": "^GET /events", "what": "查询未来或历史宏观与催化事件列表" },
+    { "pattern": "^GET /releases", "what": "查询近期已公布的宏观经济数据" },
+    { "pattern": "^GET /recurring", "what": "读取周期订阅规则列表" },
+    { "pattern": "^GET /impact", "what": "读取按月汇总的五市场（美股/美债/金价/港股/A股）利好利空趋势与核心驱动事件" },
+    { "pattern": "^GET /chart", "what": "生成指定市场与月份的真实纵坐标多空箭头折线图 PNG" },
+    { "pattern": "^POST /sync", "what": "立即从公开宏观日历、美联储 RSS 与实盘基准拉取最新数据" },
+    { "pattern": "^POST /events$", "what": "新增或修改一条宏观/政策/行业催化订阅事件" },
+    { "pattern": "^POST /events/[^/]+/archive$", "what": "归档一条宏观经济事件并隐藏提醒" },
+    { "pattern": "^POST /recurring$", "what": "新增或修改一条月度周期订阅规则" }
+  ]
+}

@@ -58,6 +58,8 @@ enum AssistantProfileRoute: String, Hashable, CaseIterable, Sendable {
         #if os(iOS)
         case "preferences":
             self = .preferences
+        case "defaultPermissions":
+            self = .defaultPermissions
         #endif
         case "replySpeech":
             self = .replySpeech

@@ -1,0 +1,25 @@
+{
+  "configuration": {
+    "auth_mode": {
+      "title": "Authentication",
+      "description": "Choose app Bearer Token for public data, OAuth 2.0 PKCE for user data and bookmarks, or legacy OAuth 1.0a.",
+      "choices": {
+        "bearer": "App Bearer Token",
+        "oauth2": "OAuth 2.0 PKCE (public client)",
+        "oauth2_confidential": "OAuth 2.0 PKCE (confidential client)",
+        "oauth1": "OAuth 1.0a user keys"
+      }
+    },
+    "feed_source": {
+      "title": "Posts to read",
+      "description": "Read public posts from the configured accounts. Bearer mode never reads the user home timeline.",
+      "choices": {
+        "accounts": "Specified public accounts"
+      }
+    },
+    "handles": {
+      "title": "Accounts",
+      "description": "Usernames with or without @; public account lookups are cached."
+    }
+  }
+}

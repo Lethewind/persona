@@ -3,6 +3,7 @@ import type { ClientModel } from './ClientModel';
 import type { HubRepository } from './HubRepository';
 import { ResourceRow, Wire } from './Wire';
 import { TaskStartupQuestion } from './TaskStartupQuestion';
+import { domainDetailRow } from './TaskRouteCompat';
 
 type Fields = Record<string,Object>;
 
@@ -115,11 +116,11 @@ export class TaskStartRecovery {
       (f ? f.owner===this.manager && f.conversationId===this.conversation : !!this.selectedTodo && this.belongs(this.selectedTodo()));
   }
   private path(action:string):string {
-    // The wide GET detail is consumed as {"todo": …} with the full recovery projection and stays on
-    // /todos until the PR-2 field migration. The retry/start-answer commands share the unbranched
-    // handler at the /tasks twin (Wave 0 S2 / Core write API), so address those canonically (#34278);
-    // HubRepository retries /todos on a verified pre-handler absence for N-1 Hubs.
-    let tail='/api/v1/todos/'+encodeURIComponent(this.id);
+    // H1 domain cutover: the cold recovery read targets the canonical Core Task detail
+    // ({task} carries origin/plan_id/start_error/agents). The repository's strict pre-handler
+    // fallback retries the legacy wide /todos/{id} once on an N-1 Hub and the reader decodes
+    // both envelopes. Retry/start-answer already use the canonical /tasks action twins.
+    let tail='/api/v1/tasks/'+encodeURIComponent(this.id);
     if (action==='plan') tail='/api/v1/task-plans/'+encodeURIComponent(this.planID);
     else if (action==='feed') tail='/api/v1/assistant/conversations/'+encodeURIComponent(this.conversation)+'/feed';
     else if (action==='retry') tail='/api/v1/tasks/'+encodeURIComponent(this.id)+'/retry';
@@ -134,7 +135,8 @@ export class TaskStartRecovery {
     if (!this.current(run)) return '';
     const result=await repository.call(this.path('todo'));
     if (!this.current(run)) return '';
-    const todo=Wire.object(result,'todo');
+    // Canonical /tasks detail answers {task}; the strict fallback may answer legacy {todo}.
+    const todo=domainDetailRow(result) || Wire.object(result,'todo');
     if (!this.belongs(todo)) return '';
     this.readOnly=cannotWrite(todo); this.confirmRemoval=Wire.rows(todo,'agents').length>0;
     if (!this.planID && this.selectedTodo) {

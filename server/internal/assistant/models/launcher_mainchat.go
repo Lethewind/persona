@@ -376,7 +376,7 @@ func (c *Component) finishConversationModel(ctx context.Context, machine, sid, p
 	}
 	if r.Fit == MainChatFits {
 		model, _ := params["model"].(string)
-		if _, blocked := c.ModelQuotaUnavailable(ctx, machine, name, model); blocked {
+		if _, blocked := c.ModelQuotaUnavailableNow(ctx, machine, name, model); blocked {
 			return "", i18n.Err("assistant-start.model_quota_unavailable", i18n.Args{"model": model})
 		}
 		return "", nil

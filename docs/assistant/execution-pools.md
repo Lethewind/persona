@@ -74,6 +74,12 @@ matches it) and the start stays on the pool's computer when its launcher fails t
 `max_concurrent_tasks > 0` also enforce their concurrency cap through the admission gate (`withPoolLimit`), queueing
 saturated plan tasks until a slot frees up. Explicit pools (`member_mode: "explicit"`) count concurrency only on their
 member computers (matching `GET /api/v1/execution/pools`), whereas `auto_matching` pools count across all computers.
+A pool's cap counts the work that pool started, never work another pool started on the same launcher
+(`pool_owners.go`): a plan task or `agent_start` admitted through a pool owns its to-do (rebuilt from the plan task's
+saved `pool` after a manager restart), and an HTTP start owns its session once the hub names it in
+`execution.pool_release`. The admission group, autopull and the module's `active_tasks` all leave out work another pool
+owns; work no pool started still counts against every pool whose launchers and computers it matches, so a forgotten
+owner only makes a pool more careful. Global launcher groups count every owner, as before.
 Pool caps stack alongside any global `assistant.admission.launcher_groups` entry rather than being shadowed by it, and
 assistant starts claim both counters atomically. The launcher a pool chose is never swapped for another of the same kind
 (`require_launcher`, also sent to the node): a computer without it refuses the start. The assistant's pool starts hold a
@@ -136,3 +142,21 @@ previous check-only `execution.pool_resolve` behaviour. Tasks that omit `pool` b
 | `PUT / DELETE /api/v1/entities/resources/{id}` | Upsert or delete a peer resource entity (deleting removes dangling links); `status` is empty or one of `open`, `draft`, `merged`, `closed`, `done`, anything else is a 400 |
 | `GET /api/v1/entities/links` | Query peer entity links (`?node=`, `?from=`, `?to=`, `?relation=`) with referenced resources inline |
 | `PUT / DELETE /api/v1/entities/links/{id}` | Create, update, or delete a typed link between any two peer entities (`parent` enforces acyclicity) |
+
+## Command line
+
+`personad pool` is a thin client over the pool routes above (`server/internal/hubcli/pool.go`), for scripts, Agents
+and owners on a terminal. It sends nothing the routes don't already take and changes no server behavior:
+
+| Command | Route |
+| --- | --- |
+| `personad pool list [--kind node\|api\|all] [--json]` | `GET /api/v1/execution/pools`, node pools unless `--kind` says otherwise |
+| `personad pool show <id> [--json]` | `GET /api/v1/execution/pools/{id}` |
+| `personad pool resolve <id> [--model] [--effort] [--project] [--machine] [--json]` | `POST /api/v1/execution/pools/resolve`; `--machine` sets both `sticky_machine` and `allowed_machines` |
+| `personad pool save <id> --file <path\|-> [--revision <n>] [--json]` | `PUT /api/v1/execution/pools/{id}`; the file is an `ExecutionPoolConfig`, an unknown field is refused before the hub is contacted |
+| `personad pool delete <id> [--revision <n>] [--json]` | `DELETE /api/v1/execution/pools/{id}?revision=` |
+| `personad pool rollback [--revision <n>] [--json]` | `POST /api/v1/execution/pools/rollback` |
+
+It talks to the local hub (`hub.json`'s address and token, `PERSONA_LISTEN` first) unless `--hub <url>` and
+`--token-file <path>` are given together; the local owner token is never sent to a URL from the command line. With the
+module off the routes answer 404, and so does the command.

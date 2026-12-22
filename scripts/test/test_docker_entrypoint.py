@@ -699,6 +699,206 @@ esac
         self.assertFalse(any("up" in c and "hub-blue" in c for c in calls), calls)
         self.assertIn("rolled back cleanly to hub-blue", res.stderr)
 
+    def test_manager_if_changed_skips_unchanged_and_rolls_on_change(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            log_file = root / "docker.log"
+            compose_file = root / "compose.yaml"
+            compose_file.write_text("# fixture\n")
+            lock_file = root / "maint.lock"
+
+            stub = f'''#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\\n' "$*" >> "{log_file}"
+case "$*" in
+  *"--status"*)
+    printf 'edge v1 (protocol 1); slot blue serving v1, build 1, pid 10 ()\\n'
+    printf 'external_slots=true held=false standby=green=standby\\n'
+    ;;
+  *"ps -q --status running manager"*) echo "cid-mgr" ;;
+  *"ps -q --status running hub-"*) echo "cid-green" ;;
+  *"config --hash manager"*) [ -n "${{TARGET_HASH-hash-1}}" ] && echo "manager ${{TARGET_HASH-hash-1}}" || true ;;
+  *"config --no-path-resolution"*)
+    if [ -n "${{CONFIG_MGR_IMG:-}}" ]; then
+      printf 'services:\\n  manager:\\n    image: %s\\n' "$CONFIG_MGR_IMG"
+    fi
+    ;;
+  'inspect --format {{{{.Image}}}} '*) echo "sha256:v1" ;;
+  *"com.docker.compose.config-hash"*) echo "hash-1" ;;
+  'image inspect --format {{{{.Id}}}} '*) echo "${{TARGET_IMG_ID:-sha256:v1}}" ;;
+  *) ;;
+esac
+'''
+            write_stubs(bin_dir, {"docker": stub})
+            base_env = {"PATH": str(bin_dir) + ":" + os.environ["PATH"], "HOME": directory}
+
+            # 1. Unchanged image ID (resolved from YAML config) and compose hash -> skip manager drain/recreate.
+            res = subprocess.run(
+                [host_bash.bash(), str(self.SWITCH), "--compose-file", str(compose_file),
+                 "--lock-file", str(lock_file), "--manager-if-changed"],
+                env=dict(base_env, CONFIG_MGR_IMG='"example.invalid/persona:v1" # pinned'),
+                capture_output=True, text=True, timeout=15,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+            calls = log_file.read_text()
+            self.assertIn("--to green --hub-only", calls)
+            self.assertNotIn("extension drain", calls)
+            self.assertNotIn("--force-recreate manager", calls)
+            self.assertIn("skipping manager restart", res.stdout)
+            self.assertFalse(lock_file.exists())
+
+            # 2. Empty config hash -> fail-closed (rolls manager safely).
+            log_file.unlink()
+            res = subprocess.run(
+                [host_bash.bash(), str(self.SWITCH), "--compose-file", str(compose_file),
+                 "--lock-file", str(lock_file), "--manager-if-changed", "example.invalid/persona:v1"],
+                env=dict(base_env, TARGET_HASH=""),
+                capture_output=True, text=True, timeout=15,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+            calls = log_file.read_text()
+            self.assertIn("could not compute manager compose config hash", res.stdout)
+            self.assertIn("--force-recreate manager", calls)
+            self.assertFalse(lock_file.exists())
+
+            # 3. Image digest changed -> drain and recreate manager.
+            log_file.unlink()
+            res = subprocess.run(
+                [host_bash.bash(), str(self.SWITCH), "--compose-file", str(compose_file),
+                 "--lock-file", str(lock_file), "--manager-if-changed", "example.invalid/persona:v2"],
+                env=dict(base_env, TARGET_IMG_ID="sha256:v2"),
+                capture_output=True, text=True, timeout=15,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+            calls = log_file.read_text()
+            self.assertIn("extension drain --timeout 30s --manager assistant", calls)
+            self.assertIn("--force-recreate manager", calls)
+            self.assertFalse(lock_file.exists())
+
+    def test_maintenance_lock_queues_timeout_and_reclaims_stale(self):
+        import socket
+        import time
+
+        def wait_for(predicate, desc, timeout=5.0):
+            deadline = time.monotonic() + timeout
+            while not predicate():
+                self.assertLess(time.monotonic(), deadline, f"timed out waiting for {desc}")
+                time.sleep(0.02)
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            log_file = root / "docker.log"
+            trace_file = root / "trace.log"
+            compose_file = root / "compose.yaml"
+            compose_file.write_text("# fixture\n")
+            lock_file = root / "maint.lock"
+            holder_ready = root / "holder.ready"
+            holder_release = root / "holder.release"
+            queued_stderr = root / "queued.stderr"
+
+            stub = f'''#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\\n' "$*" >> "{log_file}"
+printf 'docker:%s\\n' "$*" >> "{trace_file}"
+case "$*" in
+  *"stop -t "*" manager"*) [ "${{FAIL_STOP:-0}}" = "1" ] && exit 1 || true ;;
+  *) ;;
+esac
+'''
+            write_stubs(bin_dir, {"docker": stub})
+            env = {"PATH": str(bin_dir) + ":" + os.environ["PATH"], "HOME": directory}
+
+            # 1. Deterministic file-gate contention: timeout exits non-zero, queued waiter blocks until released.
+            holder = subprocess.Popen(
+                [host_bash.bash(), str(self.SWITCH), "--compose-file", str(compose_file),
+                 "--lock-file", str(lock_file), "--lock-label", "ext-maint", "--run-locked", "--",
+                 "bash", "-c",
+                 f'echo holder:start >> "{trace_file}"; : > "{holder_ready}"; '
+                 f'while [ ! -f "{holder_release}" ]; do sleep 0.02; done; '
+                 f'echo holder:end >> "{trace_file}"'],
+                env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            )
+            queued = None
+            queued_err_fh = None
+            try:
+                wait_for(lambda: (lock_file / "meta").is_file() and holder_ready.is_file(), "holder lock")
+
+                timed_out = subprocess.run(
+                    [host_bash.bash(), str(self.SWITCH), "--compose-file", str(compose_file),
+                     "--lock-file", str(lock_file), "--lock-wait", "0", "--reload-manager"],
+                    env=env, capture_output=True, text=True, timeout=15,
+                )
+                self.assertNotEqual(timed_out.returncode, 0)
+                self.assertIn("timed out", timed_out.stderr)
+                self.assertIn("label=ext-maint", timed_out.stderr)
+                self.assertFalse(log_file.exists())
+
+                queued_err_fh = queued_stderr.open("w", encoding="utf-8")
+                queued = subprocess.Popen(
+                    [host_bash.bash(), str(self.SWITCH), "--compose-file", str(compose_file),
+                     "--lock-file", str(lock_file), "--lock-wait", "10", "--reload-manager"],
+                    env=env, stdout=subprocess.PIPE, stderr=queued_err_fh, text=True,
+                )
+                wait_for(
+                    lambda: queued_stderr.is_file() and "waiting for maintenance lock" in queued_stderr.read_text(encoding="utf-8", errors="replace"),
+                    "queued waiter log",
+                )
+                holder_release.write_text("go\n", encoding="utf-8")
+
+                queued_out, _ = queued.communicate(timeout=15)
+                holder.communicate(timeout=10)
+            finally:
+                holder_release.write_text("go\n", encoding="utf-8")
+                if queued is not None:
+                    if queued.poll() is None:
+                        queued.kill()
+                    queued.communicate(timeout=5)
+                if queued_err_fh is not None:
+                    queued_err_fh.close()
+                if holder.poll() is None:
+                    holder.kill()
+                holder.communicate(timeout=5)
+
+            queued_err = queued_stderr.read_text(encoding="utf-8")
+            self.assertEqual(holder.returncode, 0)
+            self.assertEqual(queued.returncode, 0, queued_err + queued_out)
+            self.assertIn("waiting for maintenance lock", queued_err)
+            lines = trace_file.read_text().splitlines()
+            self.assertLess(lines.index("holder:end"), next(i for i, l in enumerate(lines) if "extension drain" in l))
+            self.assertFalse(lock_file.exists())
+
+            # 2. Dead same-host PID lock is reclaimed safely even with --lock-wait 0.
+            dead = subprocess.Popen(["true"])
+            dead.wait()
+            lock_file.mkdir()
+            (lock_file / "meta").write_text(
+                f"pid={dead.pid}\nhost={socket.gethostname()}\nuser=ops\nop=hub-switch\nlabel=stale\ntoken=old\n",
+                encoding="utf-8",
+            )
+            reclaimed = subprocess.run(
+                [host_bash.bash(), str(self.SWITCH), "--compose-file", str(compose_file),
+                 "--lock-file", str(lock_file), "--lock-wait", "0", "--reload-manager"],
+                env=env, capture_output=True, text=True, timeout=15,
+            )
+            self.assertEqual(reclaimed.returncode, 0, reclaimed.stderr + reclaimed.stdout)
+            self.assertIn("reclaimed stale maintenance lock", reclaimed.stderr)
+            self.assertFalse(lock_file.exists())
+
+            # 3. Stop failure after drain invokes --resume and still releases the lock.
+            log_file.unlink()
+            aborted = subprocess.run(
+                [host_bash.bash(), str(self.SWITCH), "--compose-file", str(compose_file),
+                 "--lock-file", str(lock_file), "--reload-manager"],
+                env=dict(env, FAIL_STOP="1"), capture_output=True, text=True, timeout=15,
+            )
+            self.assertNotEqual(aborted.returncode, 0)
+            self.assertIn("--manager assistant --resume", log_file.read_text().splitlines()[-1])
+            self.assertFalse(lock_file.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

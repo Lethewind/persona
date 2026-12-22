@@ -696,6 +696,7 @@ export class ReviewCenterStore {
     explicit?: ClientModel
   ): Promise<ReviewCreateResult | undefined> {
     const model = this.resolveModel(explicit);
+    if (this.mutating) return undefined;
     this.mutationError = '';
     if (!canSubmitReviewCreate({ title, markdown: draft.markdown, passcode, confirmed })) {
       this.mutationError = !confirmed
@@ -1045,6 +1046,7 @@ export class ReviewCenterStore {
     const generation = model.connectionGeneration();
     const scope = model.scope();
     const epoch = this.scopeEpoch;
+    const inOriginalView = this.captureDetailVisit(cleanId, model);
     const admit = (): boolean => this.isScopeCurrent(model, generation, scope, epoch);
 
     this.detailMutationVersion++;
@@ -1055,7 +1057,8 @@ export class ReviewCenterStore {
       const raw = await this.requestJson(repo, reviewShareInvitePath(cleanId, cleanInviteId), 'DELETE', {}, admit);
       if (!admit()) return false;
       const invite = parseReviewInviteSummary(asRecord(raw['invite']));
-      if (invite.id && this.detail && this.detail.review.id === cleanId) {
+      if (invite.id && inOriginalView() && this.detail && this.detail.review.id === cleanId) {
+        this.detailMutationVersion++;
         const nextInvites = this.detail.invites.map((item: ReviewInviteSummary): ReviewInviteSummary =>
           item.id === invite.id ? invite : item
         );
@@ -1063,7 +1066,7 @@ export class ReviewCenterStore {
       }
       return true;
     } catch (error) {
-      if (this.isScopeCurrent(model, generation, scope, epoch)) {
+      if (inOriginalView()) {
         this.mutationError = classifyReviewError(error as Object);
       }
       return false;
@@ -1075,7 +1078,7 @@ export class ReviewCenterStore {
   async sendDigest(snapshotId: string, explicit?: ClientModel): Promise<ReviewDigestResult | undefined> {
     const cleanId = snapshotId.trim();
     const model = this.resolveModel(explicit);
-    if (!cleanId || !model || model.demo) return undefined;
+    if (!cleanId || !model || model.demo || this.digestBusy) return undefined;
     const generation = model.connectionGeneration();
     const scope = model.scope();
     const epoch = this.scopeEpoch;

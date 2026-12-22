@@ -198,3 +198,80 @@ describe("expired ask_user questions", () => {
     });
   });
 });
+
+describe("persisted Later on expired questions (#27080 duplicate-button regression)", () => {
+  const laterLabel = () => t("assistant-task-actions.later");
+  const laterButtons = () => [...host.querySelectorAll<HTMLButtonElement>("button")]
+    .filter((button) => button.textContent?.trim() === laterLabel());
+  const stubDecisionLaterFetch = (gate?: Promise<void>) => {
+    const puts: { path: string; body: Record<string, unknown> }[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input);
+      if (init?.method === "PUT" && path.endsWith("/decision-later")) {
+        puts.push({ path, body: JSON.parse(String(init.body)) });
+        if (gate) await gate;
+        return Response.json({ round_at: at, later_until: "2026-11-17T08:00:00Z", receipt: "later-regression" });
+      }
+      if (init?.method === "POST") return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      return Response.json(path.includes("/todos") ? { todos: [todo] } : {});
+    }));
+    return puts;
+  };
+
+  it("renders exactly one Later button and defers through the persisted decision-later route when offered", async () => {
+    Object.assign(getState(), { features: ["todo_decision_later"] });
+    const puts = stubDecisionLaterFetch();
+    act(() => root.render(<TaskDecision todo={todo} rowKey={`task:${todo.id}`} aside />));
+    await flush();
+    const buttons = laterButtons();
+    expect(buttons).toHaveLength(1);
+    const button = host.querySelector<HTMLButtonElement>('[data-testid="decision-later"]');
+    expect(button).toBe(buttons[0]);
+    act(() => button!.click());
+    await vi.waitFor(() => expect(puts).toHaveLength(1));
+    expect(puts[0].path).toContain(`/todos/${todo.id}/decision-later`);
+    expect(puts[0].body).toEqual({ round_at: at });
+  });
+
+  it("hides Later outside the Needs-you tray while keeping Other", () => {
+    Object.assign(getState(), { features: ["todo_decision_later"] });
+    act(() => root.render(<TaskDecision todo={todo} rowKey={`task:${todo.id}`} />));
+    expect(laterButtons()).toHaveLength(0);
+    expect(host.querySelector('[data-testid="decision-later"]')).toBeNull();
+    expect([...host.querySelectorAll("button")].some((button) => button.textContent?.includes(t("assistant-decisionrow.another")))).toBe(true);
+  });
+
+  it("marks the persisted Later button busy and disabled while its write is pending", async () => {
+    Object.assign(getState(), { features: ["todo_decision_later"] });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    stubDecisionLaterFetch(gate);
+    act(() => root.render(<TaskDecision todo={todo} rowKey={`task:${todo.id}`} aside />));
+    const button = host.querySelector<HTMLButtonElement>('[data-testid="decision-later"]')!;
+    act(() => button.click());
+    await vi.waitFor(() => expect(button.disabled).toBe(true));
+    expect(button.getAttribute("aria-busy")).toBe("true");
+    release();
+    await flush();
+  });
+
+  it("gives Later and Other the same min-h-11 touch height in the shared row", () => {
+    Object.assign(getState(), { features: ["todo_decision_later"] });
+    act(() => root.render(<TaskDecision todo={todo} rowKey={`task:${todo.id}`} aside />));
+    const later = host.querySelector<HTMLButtonElement>('[data-testid="decision-later"]')!;
+    const other = [...host.querySelectorAll<HTMLButtonElement>("button")]
+      .find((button) => button.textContent?.includes(t("assistant-decisionrow.another")))!;
+    expect(later.className).toContain("min-h-11");
+    expect(other.className).toContain("min-h-11");
+    // Both controls live in one centered flex row so equal heights stay visually aligned.
+    expect(later.parentElement).toBe(other.parentElement);
+    expect(later.parentElement?.className).toContain("items-center");
+  });
+
+  it("keeps the Other button at min-h-11 even when Later is not offered", () => {
+    act(() => root.render(<TaskDecision todo={todo} rowKey={`task:${todo.id}`} />));
+    const other = [...host.querySelectorAll<HTMLButtonElement>("button")]
+      .find((button) => button.textContent?.includes(t("assistant-decisionrow.another")))!;
+    expect(other.className).toContain("min-h-11");
+  });
+});

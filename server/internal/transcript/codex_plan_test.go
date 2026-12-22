@@ -3,7 +3,9 @@ package transcript
 import (
 	"bytes"
 	"encoding/json"
+	"os"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -37,6 +39,9 @@ func TestCodexExecutionPlanReceipts(t *testing.T) {
 		meta.Plan == nil || meta.Plan.Done != 1 || meta.Plan.Total != 2 || meta.Plan.Current != "Check" {
 		t.Fatalf("accepted plan: %#v / %+v", items, meta.Plan)
 	}
+	if plan := items[1].PlanSnapshot; plan == nil || plan.Done != 1 || plan.Total != 2 || plan.Current != "Check" {
+		t.Fatalf("result checklist = %+v", plan)
+	}
 	folded := foldTaskSnapshots(items, map[string]proto.Item{items[0].ToolUseID: items[0]})
 	if len(folded) != 1 || len(folded[0].Entries) != 2 || *folded[0].Entries[1].Status != "in_progress" {
 		t.Fatalf("fold lost checklist: %+v", folded)
@@ -52,7 +57,8 @@ func TestCodexExecutionPlanReceipts(t *testing.T) {
 		t.Fatal("rejected update erased the plan")
 	}
 	use("clear", `{"plan":[]}`)
-	if items := feed("event_msg", map[string]any{"type": "plan_update", "plan": []any{}}); len(items) != 2 || meta.Plan != nil {
+	if items := feed("event_msg", map[string]any{"type": "plan_update", "plan": []any{}}); len(items) != 2 || meta.Plan != nil ||
+		items[1].PlanSnapshot == nil || items[1].PlanSnapshot.Total != 0 {
 		t.Fatal("native clear")
 	}
 	feed("event_msg", event)
@@ -62,6 +68,56 @@ func TestCodexExecutionPlanReceipts(t *testing.T) {
 	use("bad", `{"plan":[{"status":"in_progress"}]}`)
 	if items := result("bad", map[string]any{"content": "Plan updated", "success": true}); len(items) != 0 || meta.Plan.Current != "Check" {
 		t.Fatal("malformed update")
+	}
+}
+
+func TestCodexLivePlan(t *testing.T) {
+	at := time.Date(2026, 12, 21, 9, 0, 0, 0, time.UTC)
+	plan, ok := CodexLivePlan([]byte(`{"turnId":"turn-1","threadId":"thread-1","explanation":null,
+		"plan":[{"step":"Inspect parser","status":"completed"},{"step":"Add mapping","status":"inProgress"},{"step":"Run tests","status":"pending"}]}`), at)
+	if !ok || plan == nil || plan.Done != 1 || plan.Total != 3 || plan.Current != "Add mapping" || !plan.At.Equal(at) ||
+		len(plan.Items) != 3 || plan.Items[0].Status != proto.PlanStepDone ||
+		plan.Items[1].Status != proto.PlanStepInProgress || plan.Items[2].Status != proto.PlanStepPending {
+		t.Fatalf("live checklist = %+v, valid = %v", plan, ok)
+	}
+	if plan, ok := CodexLivePlan([]byte(`{"plan":[]}`), at); !ok || plan != nil {
+		t.Fatalf("explicit clear = %+v, valid = %v", plan, ok)
+	}
+	for _, input := range []string{
+		`{`, `{}`, `{"plan":null}`, `{"plan":"Inspect parser"}`, `{"plan":[null]}`,
+		`{"plan":[{"status":"pending"}]}`, `{"plan":[{"step":"Run tests","status":"unknown"}]}`,
+	} {
+		if plan, ok := CodexLivePlan([]byte(input), at); ok || plan != nil {
+			t.Fatalf("accepted invalid checklist %s: %+v", input, plan)
+		}
+	}
+}
+
+func TestCodexPlanReceiptAcrossWindowBoundary(t *testing.T) {
+	lines := []string{
+		codexTestSession,
+		`{"timestamp":"2026-12-21T09:00:00Z","type":"response_item","payload":{"type":"function_call","name":"update_plan","call_id":"call_plan","arguments":"{\"plan\":[{\"step\":\"Inspect parser\",\"status\":\"completed\"},{\"step\":\"Run tests\",\"status\":\"in_progress\"}]}"}}`,
+		`{"timestamp":"2026-12-21T09:00:01Z","type":"response_item","payload":{"type":"function_call_output","call_id":"call_plan","output":"Plan updated"}}`,
+	}
+	file := newCodexWindowFile(t, lines)
+	handle, err := os.Open(file.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer handle.Close()
+	stat, err := handle.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	starts, _, _, _, _, plans, _, _, err := scanLines(handle, stat.Size())
+	if err != nil {
+		t.Fatal(err)
+	}
+	window := &window{starts: starts, plan: plans, codex: true}
+	meta := file.seeded(handle, window, 3, stat.Size(), nil)
+	items := ParseLine(3, []byte(lines[2]), &meta)
+	if len(items) != 2 || items[1].PlanSnapshot == nil || items[1].PlanSnapshot.Done != 1 || items[1].PlanSnapshot.Current != "Run tests" {
+		t.Fatalf("windowed receipt = %+v", items)
 	}
 }
 

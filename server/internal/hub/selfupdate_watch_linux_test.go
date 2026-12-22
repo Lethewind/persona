@@ -1,4 +1,4 @@
-//go:build linux
+//go:build linux && (!hub_shard || hub_update)
 
 package hub
 

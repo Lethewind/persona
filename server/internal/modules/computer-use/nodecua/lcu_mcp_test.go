@@ -304,3 +304,155 @@ func TestComputerCallCarriesCallIDToElicit(t *testing.T) {
 		})
 	}
 }
+
+func TestLCUStaleElicitationDoesNotWriteIntoReplacementProcess(t *testing.T) {
+	elicit := []byte(`{"mode":"form","message":"Allow Calculator?","requestedSchema":{"type":"object","properties":{}}}`)
+	elicitStarted := make(chan struct{})
+	releaseOldElicit := make(chan struct{})
+	secondAskCalled := make(chan struct{}, 1)
+
+	sess := newLCUSession(func(ctx context.Context, conv string, _ json.RawMessage) (map[string]any, error) {
+		if conv == "conv-old" {
+			close(elicitStarted)
+			<-releaseOldElicit
+			// Simulate the user tapping Accept just as the old lcu process dies and gets replaced.
+			return map[string]any{"action": "accept", "content": map[string]any{}, "_meta": map[string]any{"persist": "session"}}, nil
+		}
+		secondAskCalled <- struct{}{}
+		// Wait until the test releases the replacement call's own answer.
+		<-ctx.Done()
+		return nil, ctx.Err()
+	})
+
+	// Process 1: accepts tools/call, sends elicitation/create id=1, then crashes before any answer arrives.
+	srv1R, cli1W := io.Pipe()
+	cli1R, srv1W := io.Pipe()
+	sess.attachPipes(cli1R, cli1W)
+
+	p1Done := make(chan error, 1)
+	go func() {
+		br := bufio.NewReader(srv1R)
+		raw, err := readMCP(br)
+		if err != nil {
+			p1Done <- err
+			return
+		}
+		var call mcpMessage
+		if json.Unmarshal(raw, &call) != nil || call.Method != "tools/call" {
+			p1Done <- errString("p1 expected tools/call")
+			return
+		}
+		id := int64(1)
+		frame, _ := json.Marshal(mcpMessage{JSONRPC: "2.0", ID: &id, Method: "elicitation/create", Params: mcpParams(elicit)})
+		if _, err := io.WriteString(srv1W, string(frame)+"\n"); err != nil {
+			p1Done <- err
+			return
+		}
+		<-elicitStarted
+		// P1 crashes while its elicitation is still waiting on the phone.
+		_ = srv1W.Close()
+		_ = srv1R.Close()
+		p1Done <- nil
+	}()
+
+	ctx1, cancel1 := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel1()
+	if _, err := sess.call(ctx1, "js", map[string]any{"code": "return 1"}, "s1", "conv-old"); !errors.Is(err, errLCUEnded) {
+		t.Fatalf("first call err = %v, want errLCUEnded", err)
+	}
+	if err := <-p1Done; err != nil {
+		t.Fatal(err)
+	}
+
+	// Process 2 replaces P1 and receives its own tools/call. Capture everything written to P2's stdin.
+	srv2R, cli2W := io.Pipe()
+	cli2R, srv2W := io.Pipe()
+	sess.attachPipes(cli2R, cli2W)
+
+	p2GotToolsCall := make(chan struct{})
+	p2Leaked := make(chan string, 1)
+	p2Done := make(chan error, 1)
+	go func() {
+		br := bufio.NewReader(srv2R)
+		raw, err := readMCP(br)
+		if err != nil {
+			p2Done <- err
+			return
+		}
+		var call mcpMessage
+		if json.Unmarshal(raw, &call) != nil || call.Method != "tools/call" {
+			p2Done <- errString("p2 expected tools/call")
+			return
+		}
+		close(p2GotToolsCall)
+		// Any subsequent line written to P2 while P2 has not elicited must be a leaked reply from P1.
+		line, rerr := readMCP(br)
+		if rerr == nil {
+			p2Leaked <- string(line)
+		}
+		p2Done <- nil
+	}()
+
+	ctx2, cancel2 := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel2()
+	call2Done := make(chan error, 1)
+	go func() {
+		_, err := sess.call(ctx2, "js", map[string]any{"code": "return 2"}, "s2", "conv-new")
+		call2Done <- err
+	}()
+
+	select {
+	case <-p2GotToolsCall:
+	case <-ctx2.Done():
+		t.Fatal("p2 did not receive tools/call")
+	}
+
+	// Release P1's stale elicitation response while P2 is active.
+	close(releaseOldElicit)
+
+	// Send a normal response from P2 after releasing P1's stale goroutine; P2 must not see P1's reply before closing.
+	// Flush via a second request-free path: close P2 cleanly after giving P1's goroutine a chance via a real tool result.
+	// Even better: send P2's own elicitation with the SAME id=1 and wait for secondAskCalled; if P1 wrote id=1 first,
+	// P2 reads P1's accept before secondAskCalled can ever be answered.
+	body, _ := json.Marshal(map[string]any{
+		"content": []any{map[string]any{"type": "text", "text": `{"ok":true}`}},
+	})
+	// Wait briefly for any synchronous leak by reading p2Leaked with a short deadline via select on a timer.
+	timer := time.NewTimer(150 * time.Millisecond)
+	defer timer.Stop()
+	select {
+	case leaked := <-p2Leaked:
+		_ = srv2W.Close()
+		_ = srv2R.Close()
+		<-call2Done
+		<-p2Done
+		t.Fatalf("stale elicitation reply from replaced process was written to new process stdin: %s", leaked)
+	case <-timer.C:
+	}
+
+	// Complete P2 cleanly.
+	sess.mu.Lock()
+	var call2ID int64
+	for id := range sess.pending {
+		call2ID = id
+	}
+	sess.mu.Unlock()
+	done, _ := json.Marshal(mcpMessage{JSONRPC: "2.0", ID: &call2ID, Result: body})
+	if _, err := io.WriteString(srv2W, string(done)+"\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-call2Done; err != nil {
+		t.Fatalf("second call failed: %v", err)
+	}
+	_ = cli2W.Close()
+	_ = srv2W.Close()
+	if err := <-p2Done; err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case leaked := <-p2Leaked:
+		t.Fatalf("stale elicitation reply from replaced process was written to new process stdin: %s", leaked)
+	default:
+	}
+	_ = secondAskCalled
+}

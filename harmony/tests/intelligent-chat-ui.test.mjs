@@ -1132,3 +1132,154 @@ test('Phase 2: expandSvgPathSegments consumes all repeated implicit SVG coordina
   const primSrc = readFileSync(new URL('../entry/src/main/ets/components/AssistantV14Primitives.ets', import.meta.url), 'utf8');
   assert.match(primSrc, /expandSvgPathSegments\(commands\)/);
 });
+
+test('Phase 2: ViewExpr fmt performs single-pass substitution, caps fmt/concat at 32 KB, and eq/ne compare arrays and objects structurally', () => {
+  // Single-pass fmt must not re-expand placeholders present in substituted argument values
+  const fmtRes = expr.evalExprNode(
+    { $expr: ['fmt', '{0}: {1} ({9}) [{01}]', ['get', 'label'], ['get', 'value']] },
+    { label: 'template {1}', value: 'ACTUAL' }
+  );
+  assert.equal(fmtRes.ok, true, fmtRes.error);
+  assert.equal(fmtRes.value, 'template {1}: ACTUAL ({9}) [{01}]');
+
+  // fmt and concat must fail closed past DATA_MODEL_BYTES_MOST (32 KB) to prevent amplification OOM
+  const chunk = 'a'.repeat(2000);
+  const fmtOversize = expr.evalExprNode(
+    { $expr: ['fmt', '{0}{0}{0}{0}{0}{0}{0}{0}{0}{0}{0}{0}{0}{0}{0}{0}{0}', ['get', 'chunk']] },
+    { chunk }
+  );
+  assert.equal(fmtOversize.ok, false, 'fmt exceeding 32 KB must fail closed');
+  assert.equal(
+    expr.resolveBindableString(
+      { $expr: ['fmt', '{0}{0}{0}{0}{0}{0}{0}{0}{0}{0}{0}{0}{0}{0}{0}{0}{0}', ['get', 'chunk']] },
+      { chunk },
+      'fallback-label'
+    ),
+    'fallback-label'
+  );
+
+  const concatFive = ['concat', ['get', 'chunk'], ['get', 'chunk'], ['get', 'chunk'], ['get', 'chunk'], ['get', 'chunk']];
+  const concatOversize = expr.evalExprNode(
+    { $expr: ['concat', concatFive, concatFive, concatFive, ['get', 'chunk'], ['get', 'chunk']] },
+    { chunk }
+  );
+  assert.equal(concatOversize.ok, false, 'concat exceeding 32 KB must fail closed');
+
+  // Exact 32 KB boundary succeeds
+  const exactChunk = 'b'.repeat(2048);
+  const exactFmt = expr.evalExprNode(
+    { $expr: ['fmt', '{0}{0}{0}{0}{0}{0}{0}{0}{0}{0}{0}{0}{0}{0}{0}{0}', ['get', 'c']] },
+    { c: exactChunk }
+  );
+  assert.equal(exactFmt.ok, true, exactFmt.error);
+  assert.equal(exactFmt.value.length, 32768);
+
+  // Structural equality for arrays and plain objects (matching sdk/go/wire/expr.go)
+  const model = {
+    tags: ['alpha', 'beta'],
+    sameTags: ['alpha', 'beta'],
+    diffTags: ['alpha', 'gamma'],
+    metaA: { x: 1, nested: [true, 'k'] },
+    metaB: { nested: [true, 'k'], x: 1 },
+    metaDiff: { x: 1, nested: [false, 'k'] }
+  };
+  assert.equal(expr.evalExprNode({ $expr: ['eq', ['get', 'tags'], ['get', 'sameTags']] }, model).value, true);
+  assert.equal(expr.evalExprNode({ $expr: ['ne', ['get', 'tags'], ['get', 'sameTags']] }, model).value, false);
+  assert.equal(expr.evalExprNode({ $expr: ['eq', ['get', 'tags'], ['map', ['get', 'sameTags'], ['get', '$item']]] }, model).value, true);
+  assert.equal(expr.evalExprNode({ $expr: ['eq', ['get', 'tags'], ['get', 'diffTags']] }, model).value, false);
+  assert.equal(expr.evalExprNode({ $expr: ['eq', ['get', 'metaA'], ['get', 'metaB']] }, model).value, true);
+  assert.equal(expr.evalExprNode({ $expr: ['ne', ['get', 'metaA'], ['get', 'metaB']] }, model).value, false);
+  assert.equal(expr.evalExprNode({ $expr: ['eq', ['get', 'metaA'], ['get', 'metaDiff']] }, model).value, false);
+});
+
+test('ViewExpr mergeDataModelPatch preserves existing null fields, avoids aliasing in applySetAction, and guards percent overflow', () => {
+  const store = new expr.ViewDataModelStore({
+    selected: null,
+    count: 1,
+    filter: { tag: null, active: true },
+    nested: { label: 'orig' }
+  });
+
+  // Unrelated RFC 7396 merge patch must preserve root & nested null values instead of turning them into {}
+  assert.equal(store.applyMergePatch({ count: 2, filter: { active: false } }), true);
+  assert.equal(store.get('selected'), null);
+  assert.equal(store.get('count'), 2);
+  assert.deepEqual(store.get('filter'), { tag: null, active: false });
+  assert.equal(
+    expr.evalExprNode({ $expr: ['eq', ['get', 'selected'], null] }, store.snapshot()).value,
+    true
+  );
+
+  // Explicit null in patch still deletes the key per RFC 7396
+  assert.equal(store.applyMergePatch({ count: null }), true);
+  assert.equal(store.get('count'), undefined);
+
+  // Undefined property in merge patch must not throw in JSON.parse(JSON.stringify(undefined))
+  assert.deepEqual(expr.mergeDataModelPatch({ a: 1, b: null }, { c: undefined }), { a: 1, b: null });
+
+  // applySetAction clones non-null values rather than aliasing nested objects in model
+  assert.equal(store.applySetAction({ copy: { $expr: ['get', 'nested'] } }), true);
+  assert.deepEqual(store.get('copy'), { label: 'orig' });
+  assert.notEqual(store.get('copy'), store.get('nested'));
+
+  // percent scaling overflow returns "" instead of "Infinity%" (matching sdk/go/wire/expr.go)
+  const pctOverflow = expr.evalExprNode({ $expr: ['percent', 1e308, 1] }, {});
+  assert.equal(pctOverflow.ok, true);
+  assert.equal(pctOverflow.value, '');
+});
+
+test('Phase 3: McpAppsBridge sanitizes credentials inside tool-arg arrays, strips partial <script tags while streaming, and enforces availableDisplayModes', () => {
+  const nonce = 'nonce-mcp-sec';
+  const lightTheme = htmlCard.resolveHTMLCardThemeTokens(false);
+  const inlineOnlyBridge = new mcpBridge.McpAppsHostBridge(nonce, {
+    dark: false,
+    theme: lightTheme,
+    locale: 'en-US',
+    containerWidth: 360,
+    displayMode: 'inline',
+    availableDisplayModes: ['inline']
+  });
+
+  // 1. Credentials nested inside arrays (and nested arrays) must be stripped
+  const payload = JSON.parse(JSON.stringify({
+    query: 'ok',
+    requests: [
+      { url: 'https://example.com', authorization: 'Bearer leak', token: 'secret-1', api_key: 'sk-leak' },
+      [{ cookie: 'sid=leak', access_token: 'tok', safe: 42 }]
+    ],
+    client_secret: 'shh'
+  }));
+  const note = inlineOnlyBridge.buildToolInputNotification(payload);
+  assert.deepEqual(note.params.arguments, {
+    query: 'ok',
+    requests: [
+      { url: 'https://example.com' },
+      [{ safe: 42 }]
+    ]
+  });
+
+  // 2. Partial opening <script tags split across streaming chunks must be stripped & deferred
+  assert.equal(mcpBridge.stripScriptsForStreaming('<div>1</div><script type="module"'), '<div>1</div>');
+  assert.equal(mcpBridge.stripScriptsForStreaming('<div>1</div><script'), '<div>1</div>');
+  assert.equal(mcpBridge.stripScriptsForStreaming('<div>1</div><script>x()</script foo><p>after</p>'), '<div>1</div><p>after</p>');
+  assert.equal(mcpBridge.stripScriptsForStreaming('<scripture>keep</scripture>'), '<scripture>keep</scripture>');
+
+  const morphBuf = new mcpBridge.StreamingHTMLMorphBuffer(50);
+  const partialFrame = morphBuf.pushChunk('<div>1</div><script type="module"', 1000);
+  assert.ok(partialFrame);
+  assert.equal(partialFrame.html, '<div>1</div>');
+  assert.equal(partialFrame.scriptsDeferred, true);
+
+  // 3. ui/request-display-mode must not grant fullscreen/pip when fullscreen is not in availableDisplayModes
+  const post = (p) => inlineOnlyBridge.handleGuestEnvelope(
+    JSON.stringify({ instance: nonce, kind: 'rpc', payload: p }),
+    true,
+    () => true
+  );
+  const fsRes = post({ jsonrpc: '2.0', id: 1, method: 'ui/request-display-mode', params: { mode: 'fullscreen' } });
+  assert.equal(fsRes.displayMode, 'inline');
+  assert.equal(fsRes.response.result.mode, 'inline');
+  const pipRes = post({ jsonrpc: '2.0', id: 2, method: 'ui/request-display-mode', params: { mode: 'pip' } });
+  assert.equal(pipRes.displayMode, 'inline');
+  assert.equal(pipRes.response.result.mode, 'inline');
+});

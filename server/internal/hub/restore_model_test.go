@@ -12,62 +12,9 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/hub/setuproutestest"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
-
-// restoreNode is a node that answers session.restore_model with answer/err and keeps every call it was sent.
-type restoreNode struct {
-	mu      sync.Mutex
-	methods []string
-	params  []string
-	answer  any
-	err     error
-	hub     *Hub
-}
-
-func newRestoreNode(t *testing.T) *restoreNode {
-	t.Helper()
-	ctx, cancel := context.WithCancel(context.Background())
-	h2nR, h2nW := io.Pipe()
-	n2hR, n2hW := io.Pipe()
-	hubSide, nodeSide := rpc.New("h", h2nW), rpc.New("n", n2hW)
-	rn := &restoreNode{answer: map[string]any{"restore": "next_start", "restore_to": "configured-model", "closed": true}} // the node's real answer
-	nodeSide.OnRequest = func(_ context.Context, method string, params json.RawMessage) (any, error) {
-		rn.mu.Lock()
-		defer rn.mu.Unlock()
-		rn.methods = append(rn.methods, method)
-		if method != "session.restore_model" {
-			return map[string]any{}, nil
-		}
-		rn.params = append(rn.params, string(params))
-		return rn.answer, rn.err
-	}
-	go func() { _ = hubSide.Serve(ctx, n2hR) }()
-	go func() { _ = nodeSide.Serve(ctx, h2nR) }()
-	t.Cleanup(func() { cancel(); _ = h2nW.Close(); _ = n2hW.Close() })
-	h := &Hub{byID: map[string]*Machine{}, logger: log.New(io.Discard, "", 0)}
-	m := newMachine(h, MachineConfig{ID: "m1", Name: "m1"})
-	m.peer = hubSide
-	h.byID["m1"] = m
-	rn.hub = h
-	return rn
-}
-
-func (rn *restoreNode) post(role, sid, body string) *httptest.ResponseRecorder {
-	r := httptest.NewRequest("POST", "/api/v1/sessions/m1/"+sid+"/restore-model", strings.NewReader(body))
-	r.SetPathValue("mid", "m1")
-	r.SetPathValue("sid", sid)
-	r = r.WithContext(context.WithValue(r.Context(), principalKey{}, principal{Role: role, ID: "dev"}))
-	w := httptest.NewRecorder()
-	rn.hub.withMachine(rn.hub.restoreSessionModel)(w, r)
-	return w
-}
-
-func (rn *restoreNode) calls() ([]string, []string) {
-	rn.mu.Lock()
-	defer rn.mu.Unlock()
-	return append([]string(nil), rn.methods...), append([]string(nil), rn.params...)
-}
 
 // Closing a session's process is a full device's control: the watch, an extension and a link are refused before the
 // node hears of it, and the route is full-credentials-only in the extension scopes.
@@ -155,4 +102,80 @@ func TestRestoreModelRouteRegistered(t *testing.T) {
 	if !strings.Contains(string(data), `"POST /api/v1/sessions/{mid}/{sid}/restore-model", h.withClientOp("restore_model", h.withMachine(h.restoreSessionModel))`) {
 		t.Fatal("restore-model is not registered as a relay of restoreSessionModel")
 	}
+}
+
+func TestPrivateOutboxPermissions(t *testing.T) {
+	rn := newRestoreNode(t)
+	setuproutestest.CheckPrivatePermissions(t, sessionRoutesAs(rn.hub), rn.calls, roleFull, "", roleAnswer, roleExtension, roleReadOnly, roleScoped, roleLink, roleLinkPair, rolePeer, rolePeerPair)
+}
+
+func sessionRoutesAs(h *Hub) http.Handler {
+	mux := http.NewServeMux()
+	h.sessionRoutes(mux)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		role := r.Header.Get("X-Test-Role")
+		mux.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), principalKey{}, principal{ID: "dev", Role: role})))
+	})
+}
+
+// sessionNode answers a session control with answer/err and keeps every call it was sent.
+type sessionNode struct {
+	mu      sync.Mutex
+	methods []string
+	params  []string
+	answer  any
+	err     error
+	hub     *Hub
+	route   string
+}
+
+func newRestoreNode(t *testing.T) *sessionNode {
+	return newSessionNode(t, "restore-model", "session.restore_model", map[string]any{"restore": "next_start", "restore_to": "configured-model", "closed": true})
+}
+func newRewindNode(t *testing.T) *sessionNode {
+	return newSessionNode(t, "rewind", "session.rewind", map[string]any{"prompt": "x", "restore": "conversation", "code_restored": false, "input_cleared": true})
+}
+func newSessionNode(t *testing.T, route, rpcMethod string, answer any) *sessionNode {
+	t.Helper()
+	rn := &sessionNode{route: route, answer: answer}
+	rn.hub = sessionTestHub(t, func(_ context.Context, method string, params json.RawMessage) (any, error) {
+		rn.mu.Lock()
+		defer rn.mu.Unlock()
+		rn.methods = append(rn.methods, method)
+		if method != rpcMethod {
+			return map[string]any{}, nil
+		}
+		rn.params = append(rn.params, string(params))
+		return rn.answer, rn.err
+	})
+	return rn
+}
+
+func (rn *sessionNode) post(role, sid, body string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest("POST", "/api/v1/sessions/m1/"+sid+"/"+rn.route, strings.NewReader(body))
+	r.SetPathValue("mid", "m1")
+	r.SetPathValue("sid", sid)
+	r = r.WithContext(context.WithValue(r.Context(), principalKey{}, principal{Role: role, ID: "dev"}))
+	w := httptest.NewRecorder()
+	handler := rn.hub.restoreSessionModel
+	if rn.route == "rewind" {
+		handler = rn.hub.rewindSession
+	}
+	rn.hub.withMachine(handler)(w, r)
+	return w
+}
+
+func (rn *sessionNode) calls() ([]string, []string) {
+	rn.mu.Lock()
+	defer rn.mu.Unlock()
+	return append([]string(nil), rn.methods...), append([]string(nil), rn.params...)
+}
+
+func sessionTestHub(t *testing.T, request func(context.Context, string, json.RawMessage) (any, error)) *Hub {
+	t.Helper()
+	h := &Hub{byID: map[string]*Machine{}, logger: log.New(io.Discard, "", 0)}
+	m := newMachine(h, MachineConfig{ID: "m1", Name: "m1"})
+	m.peer = setuproutestest.SessionPeer(t, request)
+	h.byID["m1"] = m
+	return h
 }

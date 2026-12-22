@@ -311,8 +311,9 @@ nonisolated enum VoiceFrame: Equatable, Sendable {
     case run(VoiceRun)
     case ask(VoiceAsk)
     case link(VoiceLink)
-    /// A reply of the voice begins or ends (protocol 2, feature `reply`).
-    case reply(VoiceReplyEdge)
+    /// A reply of the voice begins or ends (protocol 2, feature `reply`); `id` with the feature `playout` (#33179): the
+    /// reply the app's `playout` reports name.
+    case reply(VoiceReplyEdge, id: Int? = nil)
     /// Where the extension's avatar is (feature `avatar`, #29298).
     case avatar(VoiceAvatarStatus)
     case error(VoiceFailure)
@@ -356,7 +357,7 @@ nonisolated enum VoiceFrame: Equatable, Sendable {
         case "link":
             return .link(VoiceLink(wire: str(o["state"]) ?? ""))
         case "reply":
-            return .reply(VoiceReplyEdge(wire: str(o["state"]) ?? ""))
+            return .reply(VoiceReplyEdge(wire: str(o["state"]) ?? ""), id: whole(o["id"]).flatMap { $0 > 0 ? $0 : nil })
         case "avatar":
             return .avatar(VoiceAvatarStatus(state: VoiceAvatarState(wire: str(o["state"]) ?? ""),
                                              reason: str(o["reason"]).flatMap { $0.isEmpty ? nil : $0 },
@@ -472,6 +473,11 @@ nonisolated enum VoiceMessage {
     /// Stops what the voice is saying (not the agent).
     static let interrupt = #"{"type":"interrupt"}"#
 
+    /// What the speaker played of reply `replyID`, in milliseconds (feature `playout`, docs/assistant/voice.md 3.2).
+    static func playout(replyID: Int, playedMs: Int) -> String {
+        encode(PlayoutFrame(replyID: replyID, playedMs: playedMs))
+    }
+
     static func echoCancellation(_ on: Bool) -> String {
         on ? #"{"type":"audio_capabilities","echo_cancellation":true}"# : #"{"type":"audio_capabilities","echo_cancellation":false}"#
     }
@@ -527,6 +533,13 @@ nonisolated enum VoiceMessage {
             case echoCancellation = "echo_cancellation"
             case speechGate = "speech_gate"
         }
+    }
+
+    private struct PlayoutFrame: Encodable {
+        let type = "playout"
+        let replyID: Int
+        let playedMs: Int
+        enum CodingKeys: String, CodingKey { case type, replyID = "reply_id", playedMs = "played_ms" }
     }
 
     private struct TalkFrame: Encodable {

@@ -198,7 +198,7 @@ struct ToVerifyPresentationTests {
 
     // MARK: - Return Routing & Reason Normalization
 
-    @Test func returnRouteSelectsCriterionReviewBeforeVerificationAndTaskFeedback() {
+    @Test func returnRouteSelectsVerificationFeedbackAndTaskFeedback() {
         let returnable = TaskSupervision.Criterion(
             criterion: "Dark mode contrast passes",
             state: "met",
@@ -208,33 +208,25 @@ struct ToVerifyPresentationTests {
         let ask = TodoAsk(verdict: "Ready", askedAt: "2026-12-07T04:00:00Z")
         let todo = TodoItem(id: "t-ret", title: "Verify UI", origin: "main", supervision: supervision, ask: ask)
 
-        // With feature enabled and no goal_review -> criterion review route.
-        let critRoute = ToVerifyPresentation.returnRoute(
-            todo: todo,
-            ask: ask,
-            features: [ToVerifyPresentation.criterionReviewFeature]
-        )
-        #expect(critRoute == .criteria([.init(criterion: "Dark mode contrast passes", revision: "rev-1")]))
-
-        // Without feature -> verification feedback route bound to ask round.
+        // Criteria evidence is read-only: Return always goes through verification feedback.
         let feedbackRoute = ToVerifyPresentation.returnRoute(todo: todo, ask: ask, features: [])
         #expect(feedbackRoute == .verificationFeedback(conversation: "main", askedAt: "2026-12-07T04:00:00Z"))
 
-        // With goal_review -> task-level verification feedback, never criterion review.
+        // Legacy capability flag no longer changes the route.
+        let legacyRoute = ToVerifyPresentation.returnRoute(todo: todo, ask: ask, features: ["todo_criterion_review"])
+        #expect(legacyRoute == .verificationFeedback(conversation: "main", askedAt: "2026-12-07T04:00:00Z"))
+
+        // With goal_review -> task-level verification feedback.
         var goalTodo = todo
         goalTodo.goalReview = TodoGoalReview(text: "Ship polished layout")
-        let goalRoute = ToVerifyPresentation.returnRoute(
-            todo: goalTodo,
-            ask: ask,
-            features: [ToVerifyPresentation.criterionReviewFeature]
-        )
+        let goalRoute = ToVerifyPresentation.returnRoute(todo: goalTodo, ask: ask, features: ["todo_criterion_review"])
         #expect(goalRoute == .verificationFeedback(conversation: "main", askedAt: "2026-12-07T04:00:00Z"))
 
         // Without ask (recovered/legacy user_check) -> task feedback route.
         let taskOnlyRoute = ToVerifyPresentation.returnRoute(todo: todo, ask: nil, features: [])
         #expect(taskOnlyRoute == .taskFeedback(conversation: "main"))
 
-        // Without origin or criteria -> nil.
+        // Without origin -> nil.
         let orphan = TodoItem(id: "t-orphan", title: "Manual", origin: nil, supervision: TaskSupervision(state: "user_check"))
         #expect(ToVerifyPresentation.returnRoute(todo: orphan, ask: nil, features: []) == nil)
     }
@@ -250,7 +242,6 @@ struct ToVerifyPresentationTests {
     // MARK: - Return Flow State Transitions
 
     private final class Recorder {
-        var criterionCalls: [(todoID: String, criterion: String, revision: String, reason: String)] = []
         var verificationCalls: [(conversation: String, todoID: String, askedAt: String, text: String)] = []
         var taskCalls: [(conversation: String, todoID: String, text: String)] = []
         var reloads = 0
@@ -259,7 +250,6 @@ struct ToVerifyPresentationTests {
     @Test func returnWithBlankOptionalReasonSendsDefaultAndSettles() async {
         let rec = Recorder()
         let model = ToVerifyReturnActions(
-            returnCriterion: { _, _, _, _, _ in true },
             sendVerificationFeedback: { conv, id, askedAt, text, _ in
                 rec.verificationCalls.append((conv, id, askedAt, text))
             },
@@ -293,50 +283,29 @@ struct ToVerifyPresentationTests {
         #expect(rec.verificationCalls.count == 1)
     }
 
-    @Test func criterionReturnHandlesDeliveryFailureAnd409StalePreservingDraft() async {
+    @Test func feedbackReturnHandles409AsAlreadyHandledAndPreservesDraftOnFailure() async {
         let rec = Recorder()
-        let staleModel = ToVerifyReturnActions(
-            returnCriterion: { todoID, criterion, revision, reason, _ in
-                rec.criterionCalls.append((todoID, criterion, revision, reason))
-                throw APIError(status: 409, message: "Criterion changed")
+        let conflictModel = ToVerifyReturnActions(
+            sendVerificationFeedback: { _, _, _, _, _ in
+                throw APIError(status: 409, message: "Already handled")
             },
-            sendVerificationFeedback: { _, _, _, _, _ in },
             sendTaskFeedback: { _, _, _, _ in },
             reloadTodos: { rec.reloads += 1 }
         )
         let key = ToVerifyReturnActions.key(todoID: "t2", round: "r2", group: "")
-        let route = ToVerifyPresentation.ReturnRoute.criteria([
-            .init(criterion: "Criterion A", revision: "rev-a"),
-            .init(criterion: "Criterion B", revision: "rev-b"),
-        ])
-        staleModel.open(key, defaultCriterion: "Criterion A")
-        staleModel.selectCriterion("Criterion B", for: key)
-        staleModel.setDraft("Needs darker contrast", for: key)
+        conflictModel.open(key)
+        conflictModel.setDraft("Needs darker contrast", for: key)
 
-        await staleModel.submit(key: key, todoID: "t2", group: "", route: route)
-        #expect(rec.criterionCalls.count == 1)
-        #expect(rec.criterionCalls[0].criterion == "Criterion B")
-        #expect(rec.criterionCalls[0].revision == "rev-b")
-        #expect(rec.criterionCalls[0].reason == "Needs darker contrast")
-        if case .stale? = staleModel.outcome(key) {
-            // expected
-        } else {
-            Issue.record("expected .stale outcome, got \(String(describing: staleModel.outcome(key)))")
-        }
-        #expect(staleModel.draft(key) == "Needs darker contrast", "draft preserved on 409 conflict")
-        #expect(rec.reloads == 1)
-
-        // Delivery-failed criterion return still records .returned(delivered: false).
-        let partialModel = ToVerifyReturnActions(
-            returnCriterion: { _, _, _, _, _ in false },
-            sendVerificationFeedback: { _, _, _, _, _ in },
-            sendTaskFeedback: { _, _, _, _ in },
-            reloadTodos: { rec.reloads += 1 }
+        await conflictModel.submit(
+            key: key,
+            todoID: "t2",
+            group: "",
+            route: .verificationFeedback(conversation: "main", askedAt: "r2")
         )
-        let key2 = ToVerifyReturnActions.key(todoID: "t3", round: "r3", group: "")
-        partialModel.open(key2, defaultCriterion: "Criterion A")
-        await partialModel.submit(key: key2, todoID: "t3", group: "", route: route)
-        #expect(partialModel.outcome(key2) == .returned(delivered: false))
+        #expect(conflictModel.outcome(key) == .alreadyHandled)
+        #expect(conflictModel.draft(key).isEmpty)
+        #expect(!conflictModel.isOpen(key))
+        #expect(rec.reloads == 1)
     }
 
     @Test func transientErrorPreservesDraftAndAllowsRetry() async {
@@ -344,7 +313,6 @@ struct ToVerifyPresentationTests {
         let attempts = Attempts()
         let rec = Recorder()
         let model = ToVerifyReturnActions(
-            returnCriterion: { _, _, _, _, _ in true },
             sendVerificationFeedback: { _, _, _, _, _ in },
             sendTaskFeedback: { conv, id, text, _ in
                 attempts.count += 1

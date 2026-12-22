@@ -137,176 +137,196 @@ func (e *engine) artifactUpsert(id string, in ArtifactUpsert, now time.Time) (ar
 	if r.Trimmed() {
 		return Artifact{}, false, false, ErrTranscriptExpired
 	}
-	b, err := st.readArtifacts(id)
-	if err != nil {
+	if _, err := st.readArtifacts(id); err != nil {
 		return Artifact{}, false, false, err
-	}
-
-	idx := findExistingArtifact(b.Artifacts, in)
-	var writeImage []byte
-	var target storedArtifact
-
-	if idx >= 0 {
-		cur := b.Artifacts[idx]
-		prevHadContent := strings.TrimSpace(cur.Content) != "" || cur.HasImage
-		changed := false
-		// Upgrade link -> doc when magic-share or doc reading identifies the same URL as a document.
-		if cur.Kind == recordingwire.ArtifactLink && in.Kind == recordingwire.ArtifactDoc {
-			cur.Kind = recordingwire.ArtifactDoc
-			changed, material = true, true
-		}
-		if cur.Source == recordingwire.ArtifactSourceChat && in.Source == recordingwire.ArtifactSourceMagicShare {
-			cur.Source = recordingwire.ArtifactSourceMagicShare
-			changed = true
-		}
-		if in.OwnerShared && !cur.OwnerShared {
-			cur.OwnerShared = true
-			changed = true
-		}
-		if cur.ShareID == "" && in.ShareID != "" {
-			cur.ShareID = in.ShareID
-			changed = true
-		}
-		if cur.MessageID == "" && in.MessageID != "" {
-			cur.MessageID = in.MessageID
-			changed = true
-		}
-		if cur.ResourceKey == "" && in.ResourceKey != "" {
-			cur.ResourceKey = in.ResourceKey
-			changed = true
-		}
-		if cur.Sharer == "" && in.Sharer != "" {
-			cur.Sharer = in.Sharer
-			changed, material = true, true
-		}
-		if cur.Title == "" && in.Title != "" {
-			cur.Title = in.Title
-			changed, material = true, true
-		}
-		if cur.URL == "" && in.URL != "" {
-			cur.URL = in.URL
-			changed, material = true, true
-		}
-		if cur.Caption == "" && in.Caption != "" {
-			cur.Caption = in.Caption
-			changed, material = true, true
-		}
-		if cur.Note == "" && in.Note != "" {
-			cur.Note = in.Note
-			changed, material = true, true
-		}
-		if !in.SharedAt.IsZero() {
-			sharedAt := in.SharedAt.UTC().Truncate(time.Second)
-			if cur.SharedAt.IsZero() || sharedAt.Before(cur.SharedAt.UTC().Truncate(time.Second)) {
-				cur.SharedAt = sharedAt
-				changed = true
-			}
-		}
-		if !in.EndedAt.IsZero() {
-			endedAt := in.EndedAt.UTC().Truncate(time.Second)
-			if cur.EndedAt.IsZero() || endedAt.After(cur.EndedAt.UTC().Truncate(time.Second)) {
-				cur.EndedAt = endedAt
-				changed = true
-			}
-		}
-		if in.Content != "" && in.Content != cur.Content {
-			cur.Content = in.Content
-			cur.UnreadableReason = ""
-			changed, material = true, true
-		} else if cur.Content == "" && !cur.HasImage && in.UnreadableReason != "" && cur.UnreadableReason == "" {
-			cur.UnreadableReason = in.UnreadableReason
-			changed, material = true, true
-		}
-		if len(in.ImageData) > 0 && !cur.HasImage {
-			cur.HasImage = true
-			cur.Mime = in.Mime
-			cur.Width = in.Width
-			cur.Height = in.Height
-			if cur.Kind == recordingwire.ArtifactImage {
-				cur.UnreadableReason = ""
-			}
-			writeImage = in.ImageData
-			changed, material = true, true
-		}
-		if !changed {
-			return cur.Artifact(st.citedArtifacts(id)), false, false, nil
-		}
-		if material {
-			if cur.Version < 1 {
-				cur.Version = 1
-			}
-			cur.Version++
-			cur.RoomQueued = true
-			coalesced := cur.RoomSentVersion > 0 && prevHadContent && !cur.LastRoomQueuedAt.IsZero() &&
-				ArtifactRoomCoalesceWindow > 0 && now.Sub(cur.LastRoomQueuedAt) < ArtifactRoomCoalesceWindow
-			if coalesced {
-				cur.RoomNotBefore = cur.LastRoomQueuedAt.Add(ArtifactRoomCoalesceWindow).UTC()
-			} else {
-				cur.RoomNotBefore = time.Time{}
-				cur.LastRoomQueuedAt = now.UTC()
-			}
-		}
-		b.Artifacts[idx] = cur
-		b.Rev++
-		target = cur
-	} else {
-		if len(b.Artifacts) >= MaxArtifacts {
-			return Artifact{}, false, false, ErrArtifactsFull
-		}
-		a := storedArtifact{
-			N:                b.Next,
-			ID:               in.ID,
-			Kind:             in.Kind,
-			Source:           in.Source,
-			At:               photoAt(r, in.At, now),
-			Sharer:           in.Sharer,
-			ShareID:          in.ShareID,
-			MessageID:        in.MessageID,
-			ResourceKey:      in.ResourceKey,
-			Title:            in.Title,
-			URL:              in.URL,
-			Content:          in.Content,
-			Caption:          in.Caption,
-			Note:             in.Note,
-			UnreadableReason: in.UnreadableReason,
-			AddedAt:          now.UTC().Truncate(time.Second),
-			Version:          1,
-			RoomQueued:       true,
-			LastRoomQueuedAt: now.UTC(),
-			OwnerShared:      in.OwnerShared,
-		}
-		if !in.SharedAt.IsZero() {
-			a.SharedAt = in.SharedAt.UTC().Truncate(time.Second)
-		}
-		if !in.EndedAt.IsZero() {
-			a.EndedAt = in.EndedAt.UTC().Truncate(time.Second)
-		}
-		if len(in.ImageData) > 0 {
-			a.HasImage = true
-			a.Mime = in.Mime
-			a.Width = in.Width
-			a.Height = in.Height
-			if a.Kind == recordingwire.ArtifactImage {
-				a.UnreadableReason = ""
-			}
-			writeImage = in.ImageData
-		}
-		if a.Content != "" {
-			a.UnreadableReason = ""
-		}
-		b.Artifacts = append(b.Artifacts, a)
-		b.Next++
-		b.Rev++
-		material = true
-		target = a
 	}
 
 	zone := st.Zone()
+	var target storedArtifact
 	st.recFilesMu.Lock()
-	err = st.putArtifactWithImageLocked(id, target, writeImage, &b, r.StartedAt, zone)
+	err = func() error {
+		if !st.photosHereLocked(id) {
+			return ErrNotFound
+		}
+		// Apply the upsert to a book read under the write lock, not a pre-lock
+		// snapshot: a concurrent KBDoc.UpdateBook commit must not be overwritten
+		// or collide on artifact number N.
+		b, err := st.readArtifactsBookLocked(id)
+		if err != nil {
+			return err
+		}
+
+		idx := findExistingArtifact(b.Artifacts, in)
+		var writeImage []byte
+
+		if idx >= 0 {
+			cur := b.Artifacts[idx]
+			prevHadContent := strings.TrimSpace(cur.Content) != "" || cur.HasImage
+			changed := false
+			// Upgrade link -> doc when magic-share or doc reading identifies the same URL as a document.
+			if cur.Kind == recordingwire.ArtifactLink && in.Kind == recordingwire.ArtifactDoc {
+				cur.Kind = recordingwire.ArtifactDoc
+				changed, material = true, true
+			}
+			if cur.Source == recordingwire.ArtifactSourceChat && in.Source == recordingwire.ArtifactSourceMagicShare {
+				cur.Source = recordingwire.ArtifactSourceMagicShare
+				changed = true
+			}
+			if in.OwnerShared && !cur.OwnerShared {
+				cur.OwnerShared = true
+				changed = true
+			}
+			if cur.ShareID == "" && in.ShareID != "" {
+				cur.ShareID = in.ShareID
+				changed = true
+			}
+			if cur.MessageID == "" && in.MessageID != "" {
+				cur.MessageID = in.MessageID
+				changed = true
+			}
+			if cur.ResourceKey == "" && in.ResourceKey != "" {
+				cur.ResourceKey = in.ResourceKey
+				changed = true
+			}
+			if cur.Sharer == "" && in.Sharer != "" {
+				cur.Sharer = in.Sharer
+				changed, material = true, true
+			}
+			if cur.Title == "" && in.Title != "" {
+				cur.Title = in.Title
+				changed, material = true, true
+			}
+			if cur.URL == "" && in.URL != "" {
+				cur.URL = in.URL
+				changed, material = true, true
+			}
+			if cur.Caption == "" && in.Caption != "" {
+				cur.Caption = in.Caption
+				changed, material = true, true
+			}
+			if cur.Note == "" && in.Note != "" {
+				cur.Note = in.Note
+				changed, material = true, true
+			}
+			if !in.SharedAt.IsZero() {
+				sharedAt := in.SharedAt.UTC().Truncate(time.Second)
+				if cur.SharedAt.IsZero() || sharedAt.Before(cur.SharedAt.UTC().Truncate(time.Second)) {
+					cur.SharedAt = sharedAt
+					changed = true
+				}
+			}
+			if !in.EndedAt.IsZero() {
+				endedAt := in.EndedAt.UTC().Truncate(time.Second)
+				if cur.EndedAt.IsZero() || endedAt.After(cur.EndedAt.UTC().Truncate(time.Second)) {
+					cur.EndedAt = endedAt
+					changed = true
+				}
+			}
+			if in.Content != "" && in.Content != cur.Content {
+				cur.Content = in.Content
+				cur.UnreadableReason = ""
+				changed, material = true, true
+			} else if cur.Content == "" && !cur.HasImage && in.UnreadableReason != "" && cur.UnreadableReason == "" {
+				cur.UnreadableReason = in.UnreadableReason
+				changed, material = true, true
+			}
+			if len(in.ImageData) > 0 && !cur.HasImage {
+				cur.HasImage = true
+				cur.Mime = in.Mime
+				cur.Width = in.Width
+				cur.Height = in.Height
+				if cur.Kind == recordingwire.ArtifactImage {
+					cur.UnreadableReason = ""
+				}
+				writeImage = in.ImageData
+				changed, material = true, true
+			}
+			if !changed {
+				target = cur
+				return nil
+			}
+			if material {
+				if cur.Version < 1 {
+					cur.Version = 1
+				}
+				cur.Version++
+				cur.RoomQueued = true
+				coalesced := cur.RoomSentVersion > 0 && prevHadContent && !cur.LastRoomQueuedAt.IsZero() &&
+					ArtifactRoomCoalesceWindow > 0 && now.Sub(cur.LastRoomQueuedAt) < ArtifactRoomCoalesceWindow
+				if coalesced {
+					cur.RoomNotBefore = cur.LastRoomQueuedAt.Add(ArtifactRoomCoalesceWindow).UTC()
+				} else {
+					cur.RoomNotBefore = time.Time{}
+					cur.LastRoomQueuedAt = now.UTC()
+				}
+			}
+			b.Artifacts[idx] = cur
+			b.Rev++
+			target = cur
+		} else {
+			if len(b.Artifacts) >= MaxArtifacts {
+				return ErrArtifactsFull
+			}
+			a := storedArtifact{
+				N:                b.Next,
+				ID:               in.ID,
+				Kind:             in.Kind,
+				Source:           in.Source,
+				At:               photoAt(r, in.At, now),
+				Sharer:           in.Sharer,
+				ShareID:          in.ShareID,
+				MessageID:        in.MessageID,
+				ResourceKey:      in.ResourceKey,
+				Title:            in.Title,
+				URL:              in.URL,
+				Content:          in.Content,
+				Caption:          in.Caption,
+				Note:             in.Note,
+				UnreadableReason: in.UnreadableReason,
+				AddedAt:          now.UTC().Truncate(time.Second),
+				Version:          1,
+				RoomQueued:       true,
+				LastRoomQueuedAt: now.UTC(),
+				OwnerShared:      in.OwnerShared,
+			}
+			if !in.SharedAt.IsZero() {
+				a.SharedAt = in.SharedAt.UTC().Truncate(time.Second)
+			}
+			if !in.EndedAt.IsZero() {
+				a.EndedAt = in.EndedAt.UTC().Truncate(time.Second)
+			}
+			if len(in.ImageData) > 0 {
+				a.HasImage = true
+				a.Mime = in.Mime
+				a.Width = in.Width
+				a.Height = in.Height
+				if a.Kind == recordingwire.ArtifactImage {
+					a.UnreadableReason = ""
+				}
+				writeImage = in.ImageData
+			}
+			if a.Content != "" {
+				a.UnreadableReason = ""
+			}
+			b.Artifacts = append(b.Artifacts, a)
+			b.Next++
+			b.Rev++
+			material = true
+			target = a
+		}
+
+		if err := st.putArtifactWithImageLocked(id, target, writeImage, &b, r.StartedAt, zone); err != nil {
+			return err
+		}
+		revMoved = true
+		return nil
+	}()
 	st.recFilesMu.Unlock()
 	if err != nil {
 		return Artifact{}, false, false, err
+	}
+	if !revMoved {
+		return target.Artifact(st.citedArtifacts(id)), false, false, nil
 	}
 	if material {
 		if err := e.photosRemakeMinutes(r); err != nil {
@@ -375,6 +395,8 @@ func (e *engine) ArtifactsForRoom(rawID string) []recordingwire.RoomArtifact {
 }
 
 // ArtifactForwarded records that version of artifact n was delivered to recording rawID's meeting room.
+// The files write lock is held across the read-modify-write so a concurrent KBDoc.UpdateBook commit cannot
+// be overwritten, and the gone-recording check runs under it before writing the book.
 func (e *engine) ArtifactForwarded(rawID string, n, version int) error {
 	id, ok := RecordingID(rawID)
 	if !ok {
@@ -383,6 +405,9 @@ func (e *engine) ArtifactForwarded(rawID string, n, version int) error {
 	st := e.Store
 	st.recMu.Lock()
 	defer st.recMu.Unlock()
+	if gone := st.tombstoned(id); gone {
+		return ErrRecordingDeleted
+	}
 	r, ok := st.Recording(id)
 	if !ok {
 		return ErrNotFound
@@ -390,7 +415,13 @@ func (e *engine) ArtifactForwarded(rawID string, n, version int) error {
 	if st.ReadOnly() {
 		return ErrReadOnly
 	}
-	b, err := st.readArtifacts(id)
+	zone := st.Zone()
+	st.recFilesMu.Lock()
+	defer st.recFilesMu.Unlock()
+	if !st.photosHereLocked(id) {
+		return ErrNotFound
+	}
+	b, err := st.readArtifactsBookLocked(id)
 	if err != nil {
 		return err
 	}
@@ -411,9 +442,6 @@ func (e *engine) ArtifactForwarded(rawID string, n, version int) error {
 		a.RoomNotBefore = time.Time{}
 		a.LastRoomQueuedAt = time.Now().UTC()
 	}
-	zone := st.Zone()
-	st.recFilesMu.Lock()
-	defer st.recFilesMu.Unlock()
 	return st.putArtifactsLocked(id, &b, r.StartedAt, zone)
 }
 
