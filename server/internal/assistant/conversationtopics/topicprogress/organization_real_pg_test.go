@@ -202,7 +202,7 @@ func TestConversationTopicProgressRealPostgresBriefingRefreshesJourneyAndAcknowl
 	board := db.AssistantConversationTopicBoardRow{LogicalConversationID: "chat", MachineID: "machine", CoveredThroughItemID: "item-1",
 		CoveredThroughSeq: 1, History: "h1", Epoch: 1, Freshness: "fresh", UpdatedAt: now}
 	componentOrganize(t, database, nil, proposed, 0, board, nil, reader)
-	port := NewBriefingPort(func(context.Context, string) (string, bool) { return "", true }, func() platform.Store { return database }, t.Logf, reader, "manager")
+	port := NewBriefingPort(func(context.Context, string) (string, bool) { return "", true }, func() platform.Store { return database }, t.Logf, reader, "manager", nil)
 	// The owner answers the decision, the blocker resolves, and the to-do completes after organization but before briefing.
 	current.AskWaiting = false
 	current.Blockers[0].State = "resolved"
@@ -371,7 +371,7 @@ func TestConversationTopicProgressRealPostgresBriefingKeepsFreshEvidenceAfterReo
 	board := db.AssistantConversationTopicBoardRow{LogicalConversationID: "chat", MachineID: "machine", CoveredThroughItemID: "item-1",
 		CoveredThroughSeq: 1, History: "h1", Epoch: 1, Freshness: "fresh", UpdatedAt: reopened}
 	componentOrganize(t, database, nil, proposed, 0, board, []proto.Item{{ID: "item-1", TS: reopened.Add(time.Minute)}}, reader)
-	port := NewBriefingPort(func(context.Context, string) (string, bool) { return "", true }, func() platform.Store { return database }, t.Logf, reader, "manager")
+	port := NewBriefingPort(func(context.Context, string) (string, bool) { return "", true }, func() platform.Store { return database }, t.Logf, reader, "manager", nil)
 	rows := port.TopicProgress(context.Background(), "morning")
 	if len(rows) != 1 || rows[0].Status != assistantwire.ConversationTopicResolved || rows[0].Changed != "A fresh decision followed the reopen." || rows[0].ReopenGeneration == "" {
 		t.Fatalf("fresh post-reopen evidence was dropped at briefing: %+v", rows)
@@ -393,7 +393,7 @@ func TestConversationTopicProgressRealPostgresBriefingUsesResolvedNonDefaultSpac
 		CoveredThroughSeq: 1, History: "h1", Epoch: 1, Freshness: "fresh", UpdatedAt: now}
 	componentOrganize(t, database, nil, proposed, 0, board, nil, nil)
 	portFor := func(space string) BriefingPort {
-		return NewBriefingPort(func(context.Context, string) (string, bool) { return space, true }, func() platform.Store { return database }, t.Logf, nil, "manager")
+		return NewBriefingPort(func(context.Context, string) (string, bool) { return space, true }, func() platform.Store { return database }, t.Logf, nil, "manager", nil)
 	}
 	if rows := portFor("health").TopicProgress(context.Background(), "morning"); len(rows) != 1 || rows[0].Changed != "A fresh delta in this space." {
 		t.Fatalf("resolved non-default space omitted its own progress: %+v", rows)

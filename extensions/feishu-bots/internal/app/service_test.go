@@ -12,6 +12,7 @@ import (
 
 	"github.com/nwverse/persona-extensions/extensions/feishu-bots/internal/feishu"
 	"github.com/nwverse/persona-extensions/extensions/feishu-bots/internal/hub"
+	"github.com/nwverse/persona-extensions/extensions/feishu-bots/internal/meeting"
 	"github.com/nwverse/persona-extensions/extensions/feishu-bots/internal/proactive"
 	"github.com/nwverse/persona-extensions/extensions/feishu-bots/internal/store"
 )
@@ -213,4 +214,118 @@ func TestEndToEndNonMainIsolationPromptShadowAndConfirm(t *testing.T) {
 		t.Fatalf("expected approved L2 confirm to post reply to original group, replies=%d", len(repliesFeishu))
 	}
 	mu.Unlock()
+}
+
+func TestMeetingActivityEventDispatchEndToEnd(t *testing.T) {
+	var mu sync.Mutex
+	var meetingReplies []map[string]any
+
+	fakeHub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/assistant/conversations":
+			_ = json.NewEncoder(w).Encode(map[string]any{"machine_id": "m1", "session_id": "mt-s1"})
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/info"):
+			_ = json.NewEncoder(w).Encode(map[string]any{"status": "done"})
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/items"):
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"items": []map[string]any{{"role": "assistant", "kind": "text", "text": "Read-only meeting answer."}},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer fakeHub.Close()
+
+	fakeFeishu := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/open-apis/auth/v3/tenant_access_token/internal":
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "tenant_access_token": "tok", "expire": 7200})
+		case "/open-apis/vc/v1/bots/join":
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]string{"meeting_id": "mt_push_1"}})
+		case "/open-apis/vc/v1/bots/message":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			meetingReplies = append(meetingReplies, body)
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0})
+		case "/open-apis/vc/v1/bots/events":
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"items": []any{}}})
+		case "/open-apis/vc/v1/bots/leave":
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0})
+		}
+	}))
+	defer fakeFeishu.Close()
+
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	botCfg, err := st.UpsertBot(store.BotConfig{
+		ID:      "mt-bot",
+		Name:    "MeetingBot",
+		Enabled: true,
+		AppID:   "cli_mt",
+		Domain:  "feishu",
+		Meeting: store.MeetingConfig{
+			QAEnabled:     true,
+			WakeKeywords:  []string{"小助"},
+			QACooldownSec: 10,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	svc := New("0.1.0", nil)
+	svc.store = st
+	svc.hub = hub.New(fakeHub.URL, "hub-tok")
+	svc.meeting = meeting.NewManager(st, svc.hub, nil)
+
+	client := feishu.NewClient("cli_mt", "sec_mt", "feishu").WithBaseURL(fakeFeishu.URL)
+	runner := &botRunner{
+		cfg:       botCfg,
+		client:    client,
+		info:      feishu.BotInfo{OpenID: "ou_mt_bot", AppName: "MeetingBot"},
+		chatCache: map[string]cachedChat{},
+	}
+
+	if _, err := svc.meeting.JoinByNumber(context.Background(), botCfg, client, "555666777", "", "Push Event Meeting"); err != nil {
+		t.Fatalf("JoinByNumber failed: %v", err)
+	}
+
+	payload := []byte(`{
+		"schema": "2.0",
+		"header": {"event_id": "hdr_act_1", "event_type": "vc.bot.meeting_activity_v1", "app_id": "cli_mt"},
+		"event": {
+			"meeting_id": "mt_push_1",
+			"activity_event_type": "chat_message",
+			"sender_name": "Alice",
+			"sender_open_id": "ou_alice",
+			"text": "小助，现在进度如何？"
+		}
+	}`)
+	if _, err := svc.onFeishuPayload(context.Background(), runner, payload); err != nil {
+		t.Fatalf("onFeishuPayload failed: %v", err)
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		n := len(meetingReplies)
+		mu.Unlock()
+		if n > 0 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	mu.Lock()
+	if len(meetingReplies) != 1 || meetingReplies[0]["content"] != "Read-only meeting answer." {
+		t.Fatalf("expected 1 meeting chat reply from push dispatch, got %+v", meetingReplies)
+	}
+	mu.Unlock()
+
+	_ = svc.meeting.Leave(context.Background(), "mt-bot", "mt_push_1")
+	time.Sleep(50 * time.Millisecond)
 }

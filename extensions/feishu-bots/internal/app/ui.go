@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/nwverse/persona-extensions/extensions/feishu-bots/internal/store"
@@ -69,6 +70,46 @@ func (s *Service) actionUI(ctx context.Context, r *ext.UIRequest) (*wire.ActionR
 			cfg.Meeting.TitleKeywords = kws
 			cfg.Meeting.AutoJoin = true
 			cfg.Meeting.AcceptInvites = true
+		}
+		if v, ok := r.Values["meeting_qa_enabled"]; ok && strings.TrimSpace(v) != "" {
+			cfg.Meeting.QAEnabled = strings.EqualFold(strings.TrimSpace(v), "true")
+		}
+		if v, ok := r.Values["meeting_wake_keywords"]; ok {
+			trimmed := strings.TrimSpace(v)
+			if trimmed != "" {
+				var kws []string
+				for _, part := range strings.Split(trimmed, ",") {
+					if p := strings.TrimSpace(part); p != "" {
+						kws = append(kws, p)
+					}
+				}
+				cfg.Meeting.WakeKeywords = kws
+			} else if !exists {
+				cfg.Meeting.WakeKeywords = nil
+			}
+		}
+		if v := strings.TrimSpace(r.Values["meeting_qa_cooldown_sec"]); v != "" {
+			sec, err := strconv.Atoi(v)
+			if err != nil {
+				return &wire.ActionResult{Toast: "保存失败：会中问答冷却秒数必须为整数"}, nil
+			}
+			cfg.Meeting.QACooldownSec = sec
+		}
+		if v := strings.TrimSpace(r.Values["meeting_space"]); v != "" {
+			cfg.Meeting.Space = v
+		}
+		if v := strings.TrimSpace(r.Values["meeting_launcher"]); v != "" {
+			cfg.Meeting.Launcher = v
+		}
+		if v := strings.TrimSpace(r.Values["meeting_model"]); v != "" {
+			cfg.Meeting.Model = v
+		}
+		if v, ok := r.Values["meeting_effort"]; ok && strings.TrimSpace(v) != "" {
+			if strings.EqualFold(strings.TrimSpace(v), "default") {
+				cfg.Meeting.Effort = ""
+			} else {
+				cfg.Meeting.Effort = strings.TrimSpace(v)
+			}
 		}
 		if _, err := s.store.UpsertBot(cfg); err != nil {
 			return &wire.ActionResult{Toast: "保存失败：" + err.Error()}, nil
@@ -142,8 +183,8 @@ func (s *Service) buildView() *wire.View {
 				}
 			}
 		}
-		sub := fmt.Sprintf("AppID: %s · 路由: %s · 规则: %d · 自动参会: %v",
-			firstNonEmpty(b.AppID, "-"), b.RouteMode, len(b.Rules), b.Meeting.AutoJoin || b.Meeting.AcceptInvites)
+		sub := fmt.Sprintf("AppID: %s · 路由: %s · 规则: %d · 自动参会: %v · 会中问答: %v",
+			firstNonEmpty(b.AppID, "-"), b.RouteMode, len(b.Rules), b.Meeting.AutoJoin || b.Meeting.AcceptInvites, b.Meeting.QAEnabled)
 		if b.SystemPrompt != "" {
 			sub += " · 提示词: " + clipText(b.SystemPrompt, 32)
 		}
@@ -185,6 +226,29 @@ func (s *Service) buildView() *wire.View {
 		},
 		{Type: wire.ComponentField, Kind: wire.FieldKindText, Name: "meeting_keywords", Label: "自动入会标题关键词（逗号分隔，可选）", Placeholder: "例如 评审,复盘,周会"},
 		{Type: wire.ComponentField, Kind: wire.FieldKindSecret, Name: "meeting_calendar_user_token", Label: "飞书日历 User Token（自动入会可选）", Placeholder: "留空则保留原令牌（加密保存）"},
+		{
+			Type: wire.ComponentField, Name: "meeting_qa_enabled", Label: "会中只读文字问答（仅显式唤醒触发，默认关闭）", Kind: wire.FieldKindChoice, Value: "false",
+			Choices: []wire.Choice{
+				{Value: "false", Title: "关闭（仅记录字幕与会后纪要）"},
+				{Value: "true", Title: "开启（每场会议独立会话，严格只读唤醒问答）"},
+			},
+		},
+		{Type: wire.ComponentField, Kind: wire.FieldKindText, Name: "meeting_wake_keywords", Label: "会中唤醒词（逗号分隔，留空回退机器人名称或 @）", Placeholder: "例如 助手,小助,bot"},
+		{Type: wire.ComponentField, Kind: wire.FieldKindNumber, Name: "meeting_qa_cooldown_sec", Label: "会中问答冷却秒数（默认 10 秒）", Placeholder: "10"},
+		{Type: wire.ComponentField, Kind: wire.FieldKindText, Name: "meeting_space", Label: "会中会话空间 Space（可选，缺省回退机器人 Space）", Placeholder: "留空使用默认"},
+		{Type: wire.ComponentField, Kind: wire.FieldKindText, Name: "meeting_launcher", Label: "会中问答执行器 Launcher（可选，低延迟推荐）", Placeholder: "留空回退机器人默认执行器"},
+		{Type: wire.ComponentField, Kind: wire.FieldKindText, Name: "meeting_model", Label: "会中问答轻量模型（可选）", Placeholder: "例如快速响应模型 ID"},
+		{
+			Type: wire.ComponentField, Name: "meeting_effort", Label: "会中问答思考档位（可选）", Kind: wire.FieldKindChoice, Value: "default",
+			Choices: []wire.Choice{
+				{Value: "default", Title: "跟随默认"},
+				{Value: "none", Title: "关闭思考 (none)"},
+				{Value: "minimal", Title: "极低 (minimal)"},
+				{Value: "low", Title: "低 (low)"},
+				{Value: "medium", Title: "中 (medium)"},
+				{Value: "high", Title: "高 (high)"},
+			},
+		},
 		{Type: wire.ComponentButton, Title: "保存并启动机器人", Role: "normal", Action: &wire.Action{ID: "save_bot"}},
 	}
 

@@ -16,11 +16,20 @@ type BriefingPort struct {
 	logfFn  func(string, ...any)
 	reader  JourneyReader
 	manager string
+	link    func(string) string
 }
 
 func NewBriefingPort(space func(context.Context, string) (string, bool), store func() platform.Store, logf func(string, ...any),
-	reader JourneyReader, manager string) BriefingPort {
-	return BriefingPort{space: space, storeFn: store, logfFn: logf, reader: reader, manager: manager}
+	reader JourneyReader, manager string, link func(string) string) BriefingPort {
+	return BriefingPort{space: space, storeFn: store, logfFn: logf, reader: reader, manager: manager, link: link}
+}
+
+// LinkMachine is the id a link names machine by. The rows keep the id they are stored under.
+func (p BriefingPort) LinkMachine(machine string) string {
+	if p.link == nil {
+		return machine
+	}
+	return p.link(machine)
 }
 
 type briefingStore interface {

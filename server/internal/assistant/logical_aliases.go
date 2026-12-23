@@ -28,14 +28,7 @@ func (s *Service) physicalLogicalIndex(index map[[2]string]*db.LogicalConversati
 
 // logicalSessionRoot maps a physical segment to its public root for memory matching; ordinary or unreadable ids stay as-is.
 func (s *Service) logicalSessionRoot(ctx context.Context, session string) string {
-	_, index, err := s.logicalHistory().ReadLogicalIndex(false)
-	if err == nil {
-		c, err := conversationhistory.ResolveLogicalRoot(conversationhistory.IndexLookup(index, s.physicalAliases), s.physicalSameMachine, s.assistantMachines(ctx, s.settings(ctx)), session)
-		if err == nil && c != nil {
-			return c.SessionID
-		}
-	}
-	return session
+	return s.logicalHistory().SessionRoot(s.assistantMachines(ctx, s.settings(ctx)), session)
 }
 
 func (s *Service) explicitAssistantOwner(cfg Settings, sid string) string {

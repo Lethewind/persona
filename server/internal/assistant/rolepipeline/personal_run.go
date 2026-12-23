@@ -46,9 +46,9 @@ type PersonalHost interface {
 	// Send calls a personal Agent tool with the originating device (empty for a background lease).
 	Send(ctx context.Context, name string, args json.RawMessage, device string) (proto.ToolResult, bool)
 	// Advance follows an applied receipt: the review wake-up or the next stage's dispatch.
-	Advance(ctx context.Context, saved *assistantwire.RolePipeline, decision assistantwire.RolePipelineDecision, now time.Time)
+	Advance(ctx context.Context, saved *assistantwire.RolePipeline, decision assistantwire.RolePipelineDecision, now time.Time) error
 	Logf(format string, args ...any)
-	Release(ctx context.Context, machine assistantwire.RolePipelineMachineID, session assistantwire.RolePipelineSessionID)
+	ReleaseSeat(ctx context.Context, seat assistantwire.RolePipelineVerifySeat)
 }
 
 // CheckTurn admits a receipt only from the live turn of a personal stage, and never a turn's receipt elsewhere.
@@ -109,7 +109,11 @@ func sendTurn(ctx context.Context, h PersonalHost, p *assistantwire.RolePipeline
 	}
 	raw, _ := json.Marshal(args)
 	live, err := h.Load(ctx)
-	if err != nil || !PersonalStage(live) || live.Revision != p.Revision || !h.On(ctx) {
+	if err != nil {
+		h.Logf("task %s: check personal Agent turn: %v", p.TodoID, err)
+		return
+	}
+	if !sameLiveTurn(p, live) || !h.On(ctx) {
 		return
 	}
 	res, ok := h.Send(sendCtx, name, raw, device)
@@ -120,8 +124,31 @@ func sendTurn(ctx context.Context, h PersonalHost, p *assistantwire.RolePipeline
 		BlockTurn(ctx, h, p, "Personal Agent dispatch was declined or could not be verified")
 		return
 	}
-	p.PersonalTurn.SessionKey = key
-	saveTurn(ctx, h, p)
+	// Only the local write can be retried. The connector has already sent the turn.
+	for attempt := 0; attempt < casAttempts; attempt++ {
+		if attempt > 0 {
+			live, err = h.Load(ctx)
+			if err != nil {
+				break
+			}
+		}
+		if !sameLiveTurn(p, live) {
+			return
+		}
+		live.PersonalTurn.SessionKey = key
+		_, err = h.Save(ctx, live, live.Revision, time.Now())
+		if !errors.Is(err, ErrConflict) {
+			break
+		}
+	}
+	if err != nil {
+		h.Logf("task %s: record sent personal Agent turn: %v", p.TodoID, err)
+	}
+}
+
+func sameLiveTurn(sent, live *assistantwire.RolePipeline) bool {
+	return sameStageRound(sent, live) && PersonalStage(live) && sent.PersonalTurn != nil && sent.PersonalTurn.ID != "" &&
+		live.PersonalTurn != nil && live.PersonalTurn.ID == sent.PersonalTurn.ID && live.PersonalTurn.SessionKey == ""
 }
 
 func saveTurn(ctx context.Context, h PersonalHost, p *assistantwire.RolePipeline) {
@@ -153,7 +180,9 @@ func FinishTurn(ctx context.Context, h PersonalHost, p *assistantwire.RolePipeli
 		}
 		return
 	}
-	h.Advance(ctx, saved, decision, time.Now())
+	if err := h.Advance(ctx, saved, decision, time.Now()); err != nil {
+		h.Logf("task %s: follow up personal stage receipt: %v", saved.TodoID, err)
+	}
 }
 
 // PollTurn reads one to-do's live turn and applies its receipt, or saves a change to its waiting flag.

@@ -431,6 +431,407 @@ type MeetingEndedEvent struct {
 	MeetingID string `json:"meeting_id"`
 }
 
+// MeetingMention represents an explicit @mention inside a meeting chat activity event.
+type MeetingMention struct {
+	Key    string `json:"key"`
+	Name   string `json:"name"`
+	OpenID string `json:"open_id"`
+}
+
+// MeetingActivityEvent is the normalized form of both vc.bot.meeting_activity_v1 push events
+// and GET /open-apis/vc/v1/bots/events polling items.
+type MeetingActivityEvent struct {
+	EventID       string
+	MeetingID     string
+	ActivityType  string
+	SpeakerName   string
+	SpeakerOpenID string
+	SenderType    string
+	IsBot         bool
+	IsChat        bool
+	IsEnded       bool
+	Text          string
+	Mentions      []MeetingMention
+	Timestamp     time.Time
+	Source        string // "push" or "poll"
+}
+
+type activityUser struct {
+	Name       string `json:"name"`
+	UserName   string `json:"user_name"`
+	OpenID     string `json:"open_id"`
+	SenderType string `json:"sender_type"`
+	UserType   string `json:"user_type"`
+	IsBot      bool   `json:"is_bot"`
+	ID         struct {
+		OpenID string `json:"open_id"`
+		UserID string `json:"user_id"`
+	} `json:"id"`
+}
+
+func (u *activityUser) name() string {
+	if u == nil {
+		return ""
+	}
+	return firstNonEmptyStr(u.Name, u.UserName)
+}
+
+func (u *activityUser) openID() string {
+	if u == nil {
+		return ""
+	}
+	return firstNonEmptyStr(u.OpenID, u.ID.OpenID)
+}
+
+func (u *activityUser) senderType() string {
+	if u == nil {
+		return ""
+	}
+	return firstNonEmptyStr(u.SenderType, u.UserType)
+}
+
+type activityMentionRaw struct {
+	Key    string `json:"key"`
+	Name   string `json:"name"`
+	OpenID string `json:"open_id"`
+	ID     struct {
+		OpenID string `json:"open_id"`
+	} `json:"id"`
+}
+
+type activityMessageRaw struct {
+	MessageID   string               `json:"message_id"`
+	MessageType string               `json:"message_type"`
+	MsgType     string               `json:"msg_type"`
+	Text        string               `json:"text"`
+	Content     string               `json:"content"`
+	Mentions    []activityMentionRaw `json:"mentions"`
+}
+
+type activityPayloadRaw struct {
+	EventID           string          `json:"event_id"`
+	ID                string          `json:"id"`
+	MessageID         string          `json:"message_id"`
+	MeetingID         string          `json:"meeting_id"`
+	ActivityEventType string          `json:"activity_event_type"`
+	ActivityType      string          `json:"activity_type"`
+	EventType         string          `json:"event_type"`
+	Type              string          `json:"type"`
+	SpeakerName       string          `json:"speaker_name"`
+	SpeakerOpenID     string          `json:"speaker_open_id"`
+	SenderName        string          `json:"sender_name"`
+	SenderOpenID      string          `json:"sender_open_id"`
+	UserName          string          `json:"user_name"`
+	OpenID            string          `json:"open_id"`
+	SenderType        string          `json:"sender_type"`
+	UserType          string          `json:"user_type"`
+	IsBot             bool            `json:"is_bot"`
+	Text              string          `json:"text"`
+	Content           string          `json:"content"`
+	MsgType           string          `json:"msg_type"`
+	MessageType       string          `json:"message_type"`
+	Timestamp         json.RawMessage `json:"timestamp"`
+	CreateTime        json.RawMessage `json:"create_time"`
+	EventTime         json.RawMessage `json:"event_time"`
+	Speaker           *activityUser   `json:"speaker"`
+	Sender            *activityUser   `json:"sender"`
+	Operator          *activityUser   `json:"operator"`
+	User              *activityUser   `json:"user"`
+	Meeting           *struct {
+		ID        string `json:"id"`
+		MeetingID string `json:"meeting_id"`
+	} `json:"meeting"`
+	Message     *activityMessageRaw  `json:"message"`
+	ChatMessage *activityMessageRaw  `json:"chat_message"`
+	Caption     *activityMessageRaw  `json:"caption"`
+	Mentions    []activityMentionRaw `json:"mentions"`
+	Payload     *activityPayloadRaw  `json:"payload"`
+}
+
+// ParseMeetingActivityEvent decodes a vc.bot.meeting_activity_v1 push event payload
+// across common flat and nested Feishu schema layouts.
+func ParseMeetingActivityEvent(headerEventID string, raw []byte) (MeetingActivityEvent, error) {
+	var body activityPayloadRaw
+	if err := json.Unmarshal(raw, &body); err != nil {
+		return MeetingActivityEvent{}, err
+	}
+	sub := body.Payload
+	if sub == nil {
+		sub = &activityPayloadRaw{}
+	}
+
+	meetingID := firstNonEmptyStr(body.MeetingID, sub.MeetingID)
+	if meetingID == "" && body.Meeting != nil {
+		meetingID = firstNonEmptyStr(body.Meeting.MeetingID, body.Meeting.ID)
+	}
+	if meetingID == "" && sub.Meeting != nil {
+		meetingID = firstNonEmptyStr(sub.Meeting.MeetingID, sub.Meeting.ID)
+	}
+
+	eventID := firstNonEmptyStr(
+		body.EventID, sub.EventID,
+		body.MessageID, sub.MessageID,
+		msgIDOf(body.Message), msgIDOf(body.ChatMessage), msgIDOf(sub.Message), msgIDOf(sub.ChatMessage),
+		body.ID, sub.ID,
+		headerEventID,
+	)
+
+	activityType := firstNonEmptyStr(
+		body.ActivityEventType, sub.ActivityEventType,
+		body.ActivityType, sub.ActivityType,
+		body.EventType, sub.EventType,
+		body.Type, sub.Type,
+	)
+
+	speakerName := firstNonEmptyStr(
+		body.SpeakerName, sub.SpeakerName,
+		body.SenderName, sub.SenderName,
+		body.UserName, sub.UserName,
+		body.Speaker.name(), sub.Speaker.name(),
+		body.Sender.name(), sub.Sender.name(),
+		body.Operator.name(), sub.Operator.name(),
+		body.User.name(), sub.User.name(),
+	)
+
+	speakerOpenID := firstNonEmptyStr(
+		body.SpeakerOpenID, sub.SpeakerOpenID,
+		body.SenderOpenID, sub.SenderOpenID,
+		body.OpenID, sub.OpenID,
+		body.Speaker.openID(), sub.Speaker.openID(),
+		body.Sender.openID(), sub.Sender.openID(),
+		body.Operator.openID(), sub.Operator.openID(),
+		body.User.openID(), sub.User.openID(),
+	)
+
+	senderType := strings.ToLower(firstNonEmptyStr(
+		body.SenderType, sub.SenderType,
+		body.UserType, sub.UserType,
+		body.Sender.senderType(), sub.Sender.senderType(),
+		body.Speaker.senderType(), sub.Speaker.senderType(),
+		body.Operator.senderType(), sub.Operator.senderType(),
+		body.User.senderType(), sub.User.senderType(),
+	))
+
+	isBot := body.IsBot || sub.IsBot ||
+		(body.Sender != nil && body.Sender.IsBot) ||
+		(body.Speaker != nil && body.Speaker.IsBot) ||
+		(sub.Sender != nil && sub.Sender.IsBot) ||
+		(sub.Speaker != nil && sub.Speaker.IsBot) ||
+		isBotSenderType(senderType)
+
+	rawText := firstNonEmptyStr(
+		body.Text, sub.Text,
+		msgTextOf(body.ChatMessage), msgTextOf(body.Message), msgTextOf(body.Caption),
+		msgTextOf(sub.ChatMessage), msgTextOf(sub.Message), msgTextOf(sub.Caption),
+		body.Content, sub.Content,
+	)
+	msgType := firstNonEmptyStr(
+		body.MessageType, body.MsgType,
+		sub.MessageType, sub.MsgType,
+		msgTypeOf(body.ChatMessage), msgTypeOf(body.Message),
+		msgTypeOf(sub.ChatMessage), msgTypeOf(sub.Message),
+	)
+	text := normalizeActivityText(msgType, rawText)
+
+	var rawMentions []activityMentionRaw
+	for _, list := range [][]activityMentionRaw{
+		body.Mentions,
+		sub.Mentions,
+		msgMentionsOf(body.ChatMessage),
+		msgMentionsOf(body.Message),
+		msgMentionsOf(sub.ChatMessage),
+		msgMentionsOf(sub.Message),
+	} {
+		rawMentions = append(rawMentions, list...)
+	}
+	mentions := make([]MeetingMention, 0, len(rawMentions))
+	for _, m := range rawMentions {
+		oid := firstNonEmptyStr(m.OpenID, m.ID.OpenID)
+		if strings.TrimSpace(m.Key) == "" && strings.TrimSpace(m.Name) == "" && oid == "" {
+			continue
+		}
+		mentions = append(mentions, MeetingMention{
+			Key:    strings.TrimSpace(m.Key),
+			Name:   strings.TrimSpace(m.Name),
+			OpenID: oid,
+		})
+	}
+
+	hasChatObj := body.ChatMessage != nil || body.Message != nil || sub.ChatMessage != nil || sub.Message != nil
+	hasCaptionObj := body.Caption != nil || sub.Caption != nil
+	ts := parseFlexibleTimestamp(body.Timestamp, body.CreateTime, body.EventTime, sub.Timestamp, sub.CreateTime, sub.EventTime)
+
+	return MeetingActivityEvent{
+		EventID:       eventID,
+		MeetingID:     meetingID,
+		ActivityType:  activityType,
+		SpeakerName:   speakerName,
+		SpeakerOpenID: speakerOpenID,
+		SenderType:    senderType,
+		IsBot:         isBot,
+		IsChat:        classifyIsChat(activityType, hasChatObj, hasCaptionObj),
+		IsEnded:       classifyIsEnded(activityType),
+		Text:          text,
+		Mentions:      mentions,
+		Timestamp:     ts,
+		Source:        "push",
+	}, nil
+}
+
+// MeetingEventToActivity normalizes a polled GET /open-apis/vc/v1/bots/events item
+// into the same MeetingActivityEvent representation used by real-time push events.
+func MeetingEventToActivity(meetingID string, ev MeetingEvent) MeetingActivityEvent {
+	actType := firstNonEmptyStr(ev.Payload.ActivityEventType, ev.Payload.EventType, ev.EventType)
+	senderType := strings.ToLower(strings.TrimSpace(ev.Payload.SenderType))
+	rawText := firstNonEmptyStr(ev.Payload.Text, ev.Payload.Content)
+	return MeetingActivityEvent{
+		EventID:       strings.TrimSpace(ev.EventID),
+		MeetingID:     strings.TrimSpace(meetingID),
+		ActivityType:  actType,
+		SpeakerName:   firstNonEmptyStr(ev.Payload.SpeakerName, ev.Payload.SenderName),
+		SpeakerOpenID: firstNonEmptyStr(ev.Payload.SpeakerOpenID, ev.Payload.SenderOpenID),
+		SenderType:    senderType,
+		IsBot:         ev.Payload.IsBot || isBotSenderType(senderType),
+		IsChat:        classifyIsChat(actType, false, false),
+		IsEnded:       classifyIsEnded(ev.EventType) || classifyIsEnded(actType),
+		Text:          normalizeActivityText("", rawText),
+		Timestamp:     parseTimestampString(ev.Timestamp),
+		Source:        "poll",
+	}
+}
+
+func isBotSenderType(senderType string) bool {
+	switch strings.ToLower(strings.TrimSpace(senderType)) {
+	case "bot", "app", "assistant", "system":
+		return true
+	default:
+		return false
+	}
+}
+
+func classifyIsEnded(activityType string) bool {
+	lower := strings.ToLower(strings.TrimSpace(activityType))
+	return strings.Contains(lower, "ended") || strings.Contains(lower, "meeting_end")
+}
+
+func classifyIsChat(activityType string, hasChatObj, hasCaptionObj bool) bool {
+	lower := strings.ToLower(strings.TrimSpace(activityType))
+	if strings.Contains(lower, "caption") || strings.Contains(lower, "subtitle") ||
+		strings.Contains(lower, "transcript") || strings.Contains(lower, "asr") ||
+		strings.Contains(lower, "speech") {
+		return false
+	}
+	if strings.Contains(lower, "chat") || strings.Contains(lower, "message") || strings.Contains(lower, "im") {
+		return true
+	}
+	return hasChatObj && !hasCaptionObj
+}
+
+func normalizeActivityText(msgType, raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if msgType != "" {
+		if extracted := ExtractMessageText(msgType, s); extracted != "" {
+			return extracted
+		}
+	}
+	if strings.HasPrefix(s, "{") && strings.HasSuffix(s, "}") {
+		var textBody struct {
+			Text string `json:"text"`
+		}
+		if json.Unmarshal([]byte(s), &textBody) == nil && strings.TrimSpace(textBody.Text) != "" {
+			return strings.TrimSpace(textBody.Text)
+		}
+		if extracted := ExtractMessageText("post", s); extracted != "" && extracted != s {
+			return extracted
+		}
+	}
+	return s
+}
+
+func parseFlexibleTimestamp(raws ...json.RawMessage) time.Time {
+	for _, raw := range raws {
+		s := strings.TrimSpace(string(raw))
+		if s == "" || s == "null" {
+			continue
+		}
+		var str string
+		if json.Unmarshal(raw, &str) == nil {
+			if ts := parseTimestampString(str); !ts.IsZero() {
+				return ts
+			}
+			continue
+		}
+		var num int64
+		if json.Unmarshal(raw, &num) == nil && num > 0 {
+			return unixFlexible(num)
+		}
+	}
+	return time.Time{}
+}
+
+func parseTimestampString(raw string) time.Time {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return time.Time{}
+	}
+	if num, err := strconv.ParseInt(s, 10, 64); err == nil && num > 0 {
+		return unixFlexible(num)
+	}
+	for _, layout := range []string{time.RFC3339Nano, time.RFC3339} {
+		if ts, err := time.Parse(layout, s); err == nil {
+			return ts.UTC()
+		}
+	}
+	return time.Time{}
+}
+
+func unixFlexible(n int64) time.Time {
+	if n >= 1_000_000_000_000 {
+		return time.UnixMilli(n).UTC()
+	}
+	return time.Unix(n, 0).UTC()
+}
+
+func msgIDOf(m *activityMessageRaw) string {
+	if m == nil {
+		return ""
+	}
+	return strings.TrimSpace(m.MessageID)
+}
+
+func msgTextOf(m *activityMessageRaw) string {
+	if m == nil {
+		return ""
+	}
+	return firstNonEmptyStr(m.Text, m.Content)
+}
+
+func msgTypeOf(m *activityMessageRaw) string {
+	if m == nil {
+		return ""
+	}
+	return firstNonEmptyStr(m.MessageType, m.MsgType)
+}
+
+func msgMentionsOf(m *activityMessageRaw) []activityMentionRaw {
+	if m == nil {
+		return nil
+	}
+	return m.Mentions
+}
+
+func firstNonEmptyStr(vals ...string) string {
+	for _, v := range vals {
+		if s := strings.TrimSpace(v); s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
 // CardActionEvent represents card.action.trigger (schema 2.0).
 type CardActionEvent struct {
 	Operator struct {

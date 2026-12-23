@@ -176,9 +176,10 @@ func TestDeletedClassificationDistinguishesTombstone(t *testing.T) {
 		body   string
 		want   bool
 	}{
-		{"gone status", 410, `{"error":"deleted","message":"record was removed"}`, true},
-		{"deleted code", 404, `{"error":"deleted","message":"gone"}`, true},
-		{"domain deleted message", 404, `{"error":"not_found","message":"domain was deleted"}`, true},
+		{"explicit tombstone", 410, `{"error":"recording_deleted","message":"recording was deleted"}`, true},
+		{"gone status with legacy code", 410, `{"error":"deleted","message":"record was removed"}`, false},
+		{"deleted code with ordinary status", 404, `{"error":"deleted","message":"gone"}`, false},
+		{"domain deleted message alone", 404, `{"error":"not_found","message":"domain was deleted"}`, false},
 		{"ordinary missing", 404, `{"error":"not_found","message":"recording document was not found"}`, false},
 	}
 	for _, tc := range cases {

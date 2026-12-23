@@ -181,7 +181,7 @@ func (c *Component) conversationTopicSource(ctx context.Context, resolved Conver
 	if json.Unmarshal(raw, &item) != nil || item.ID != itemID {
 		return "", assistantwire.ConversationTopicSourceMissing
 	}
-	return deeplink.At(deeplink.ConversationOf(resolved.Logical.SessionID, resolved.Logical.MachineID, c.host.AssistantID()), itemID), assistantwire.ConversationTopicSourceAvailable
+	return deeplink.At(c.host.ConversationLink(resolved.Logical.SessionID, resolved.Logical.MachineID), itemID), assistantwire.ConversationTopicSourceAvailable
 }
 
 func (c *Component) conversationTopicsRead(ctx context.Context, resolved ConversationTopicResolved, snapshot *db.AssistantConversationTopicSnapshot) assistantwire.ConversationTopicsRead {

@@ -475,8 +475,13 @@ type MeetingEvent struct {
 	Timestamp string `json:"timestamp"`
 	Payload   struct {
 		ActivityEventType string `json:"activity_event_type"`
+		EventType         string `json:"event_type"`
 		SpeakerName       string `json:"speaker_name"`
 		SpeakerOpenID     string `json:"speaker_open_id"`
+		SenderName        string `json:"sender_name"`
+		SenderOpenID      string `json:"sender_open_id"`
+		SenderType        string `json:"sender_type"`
+		IsBot             bool   `json:"is_bot"`
 		Text              string `json:"text"`
 		Content           string `json:"content"`
 	} `json:"payload"`

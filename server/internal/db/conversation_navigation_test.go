@@ -697,6 +697,10 @@ func TestConversationNavigationUnsafeRowFallsBackUntilComplete(t *testing.T) {
 	if err != nil || res.Covered || res.Backfill {
 		t.Fatalf("truncated user row must not be covered: %+v %v", res, err)
 	}
+	res, err = d.ConversationNavigationIndex(WithTruncatedNavigation(ctx), "box", "unsafe", "h1", 1, true, false, nil, nil)
+	if err != nil || !res.Covered || len(res.Index.Inputs) != 1 || res.Index.Inputs[0].Seq != 1 {
+		t.Fatalf("a source that is gone must answer from its truncated row: %+v %v", res, err)
+	}
 	full := []proto.Item{{ID: "u1", Seq: 1, Role: "user", Kind: proto.KindText, Text: "Full question"}}
 	page.Revision, page.Items = 2, full
 	if err := d.PutConversationPage(ctx, page); err != nil {

@@ -10,7 +10,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"strings"
 	"time"
 
 	"github.com/nwverse/persona/sdk/go/kbdoc"
@@ -74,12 +73,20 @@ func (e *Error) Error() string {
 	}
 }
 
-// Unwrap exposes the transport cause or the typed kbdoc classification.
+// Unwrap exposes the transport cause or the typed kbdoc classification. A
+// bridge-specific failure such as recording_deleted has no kbdoc error, so it
+// returns nil rather than a typed-nil error interface.
 func (e *Error) Unwrap() error {
+	if e == nil {
+		return nil
+	}
 	if e.cause != nil {
 		return e.cause
 	}
-	return e.docErr
+	if e.docErr != nil {
+		return e.docErr
+	}
+	return nil
 }
 
 // Status returns the host HTTP status, or zero before an answer.
@@ -94,15 +101,12 @@ func (e *Error) Field() string { return e.field }
 // Message returns the bridge error message when supplied.
 func (e *Error) Message() string { return e.message }
 
-// Deleted reports that the host classified the failure as a deleted recording
-// (tombstone) rather than an ordinary missing one.
+// Deleted reports that the host explicitly classified the failure as a deleted
+// recording (tombstone). Status alone, an unrelated "deleted" code or matching
+// error text is not enough: those can describe other resources or an ordinary
+// missing record.
 func (e *Error) Deleted() bool {
-	if e.status == http.StatusGone || e.code == "deleted" || e.code == "recording_deleted" {
-		return true
-	}
-	msg := strings.ToLower(e.message)
-	return strings.Contains(msg, "domain was deleted") || strings.Contains(msg, "recording was deleted") ||
-		strings.Contains(msg, "recording deleted")
+	return e != nil && e.status == http.StatusGone && e.code == "recording_deleted"
 }
 
 // AsError returns the typed bridge error in err's chain.

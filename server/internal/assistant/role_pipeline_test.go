@@ -224,7 +224,7 @@ func TestRolePipelineRestartAfterCancel(t *testing.T) {
 		`{"role":"@review","kind":"review","prompt":"review it"}]}`
 	path := "/api/v1/todos/" + todo.ID + "/pipeline"
 	require(t, pipelinePost(t, s, path, body).Code == http.StatusOK, "create pipeline")
-	h := personalHost{s, todo}
+	h := rolePipelineManagerHost{s}.Delivery(todo.ID)
 	p, err := rolepipeline.ClaimDelivery(t.Context(), h, mustRolePipeline(t, s, todo.ID), assistantwire.RolePipelineStageSession{MachineID: "box"}, "", time.Now())
 	require(t, err == nil, "claim: %v", err)
 	require(t, pipelinePost(t, s, path, body).Code == http.StatusConflict, "replaced an unconfirmed handoff")

@@ -97,6 +97,10 @@ func (h scheduleHost) DefaultPermissionMode(ctx context.Context) string {
 	return h.s.defaultPermissionMode(ctx)
 }
 
+func (h scheduleHost) DeviceWithErr(ctx context.Context, id string) (assistantwire.Device, bool, error) {
+	return h.s.deviceWithErr(ctx, id)
+}
+
 func (h scheduleHost) DirectionClearInProgress(ctx context.Context, machine string, id string) bool {
 	return h.s.logicalHistory().DirectionClearInProgress(ctx, machine, id)
 }

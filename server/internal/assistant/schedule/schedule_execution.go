@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"reflect"
 	"slices"
@@ -219,9 +220,12 @@ func (c *Component) taskExecutionOn(ctx context.Context, t Task, machine string,
 		}
 		return ex, nil
 	}
-	d, ok := c.host.Device(ctx, machine)
 	if machine == "" {
 		return ex, c.host.MissingAssistantMachine(ctx)
+	}
+	d, ok, err := c.lookupDevice(ctx, machine)
+	if err != nil {
+		return ex, deviceInventoryErr(err)
 	}
 	if !ok || !d.Online {
 		return ex, i18n.Err("assistant-schedule.execution_offline")
@@ -408,7 +412,10 @@ func (c *Component) patchTaskExecution(ctx context.Context, t *Task, raw map[str
 	if err := models.CheckModelID(effective.Model); err != nil {
 		return nil, err
 	}
-	d, ok := c.host.Device(ctx, p.MachineID)
+	d, ok, err := c.lookupDevice(ctx, p.MachineID)
+	if err != nil {
+		return nil, deviceInventoryErr(err)
+	}
 	if !ok || !d.Online {
 		return nil, i18n.Err("assistant-schedule.execution_offline")
 	}
@@ -790,4 +797,23 @@ func taskConversationUnavailable(err error, id string) bool {
 // Use the launcher's own capability metadata when it advertises model-specific thinking levels.
 func (c *Component) checkTaskModelCapabilities(ctx context.Context, machine string, b assistantwire.ModelBinding) error {
 	return c.host.Models().PickedModelEffortRefusal(ctx, machine, strings.TrimPrefix(b.Provider, "launcher."), b.Model, b.Effort)
+}
+
+func (c *Component) lookupDevice(ctx context.Context, id string) (assistantwire.Device, bool, error) {
+	if host, ok := c.host.(interface {
+		DeviceWithErr(context.Context, string) (assistantwire.Device, bool, error)
+	}); ok {
+		return host.DeviceWithErr(ctx, id)
+	}
+	d, ok := c.host.Device(ctx, id)
+	return d, ok, nil
+}
+
+// deviceInventoryErr wraps transient device-list query failures so pre-delivery retry recognizes them
+// rather than misclassifying a hub RPC/DB timeout as an offline computer.
+func deviceInventoryErr(err error) error {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return err
+	}
+	return fmt.Errorf("device inventory temporarily unavailable: %w", err)
 }

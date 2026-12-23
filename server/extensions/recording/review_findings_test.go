@@ -24,19 +24,21 @@ import (
 )
 
 type reviewSessionServer struct {
-	mu                sync.Mutex
-	reply             string
-	turnRunning       []bool
-	sendMsgIDs        []string
-	startRequest      string
-	sendRequest       string
-	deliverKinds      []string
-	deliverCount      int
-	modelInputUser    string
-	roomTurnSupported bool
-	roomTurnText      string
-	roomTurnError     string
-	roomTurnCalls     int
+	mu                      sync.Mutex
+	reply                   string
+	turnRunning             []bool
+	sendMsgIDs              []string
+	startRequest            string
+	sendRequest             string
+	deliverKinds            []string
+	deliverCount            int
+	modelInputUser          string
+	roomTurnSupported       bool
+	roomTurnText            string
+	roomTurnError           string
+	roomTurnOwnerActionable bool
+	roomTurnPending         int
+	roomTurnCalls           int
 }
 
 func startReviewSessionServer(t *testing.T) (*sessionport.Client, *reviewSessionServer) {
@@ -99,6 +101,11 @@ func startReviewSessionServer(t *testing.T) (*sessionport.Client, *reviewSession
 		impl.mu.Lock()
 		supported := impl.roomTurnSupported
 		text, turnErr := impl.roomTurnText, impl.roomTurnError
+		ownerActionable := impl.roomTurnOwnerActionable
+		pending := impl.roomTurnPending
+		if pending > 0 {
+			impl.roomTurnPending--
+		}
 		impl.roomTurnCalls++
 		impl.mu.Unlock()
 		if !supported {
@@ -106,8 +113,13 @@ func startReviewSessionServer(t *testing.T) (*sessionport.Client, *reviewSession
 			_, _ = w.Write([]byte(`{"error":"not_found","message":"room turn result port is not available"}`))
 			return
 		}
+		if pending > 0 {
+			w.WriteHeader(http.StatusConflict)
+			_, _ = w.Write([]byte(`{"error":"turn_pending","message":"the exact room turn has not settled"}`))
+			return
+		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"text": text, "turn_error": turnErr,
+			"text": text, "turn_error": turnErr, "owner_actionable": ownerActionable,
 			"sources": []map[string]string{{"kind": "recordings", "id": "earlier-1", "name": "Earlier", "when": "Yesterday"}},
 		})
 	})
@@ -280,6 +292,79 @@ func TestRoomAskFailsClosedWithoutResultPortAndUsesResultWhenPresent(t *testing.
 	}
 	if got == nil || got.State != "failed" || got.Error != meetingroom.AskErrorNoAnswer {
 		t.Fatalf("empty turn ask = %+v, want failed no_answer", got)
+	}
+}
+
+type markRoomStartCall struct {
+	id, machine, session string
+	retryAt              time.Time
+}
+
+type markRoomStartDocs struct {
+	*fakeStateDocs
+	markMu    sync.Mutex
+	markCalls []markRoomStartCall
+}
+
+func (d *markRoomStartDocs) MarkRoomStartFailed(_ context.Context, id, machine, session string, retryAt time.Time) (bool, error) {
+	d.markMu.Lock()
+	d.markCalls = append(d.markCalls, markRoomStartCall{id: id, machine: machine, session: session, retryAt: retryAt})
+	d.markMu.Unlock()
+	return true, nil
+}
+
+func TestRoomTurnPendingAndOwnerActionableFailure(t *testing.T) {
+	client, srv := startReviewSessionServer(t)
+	docs := &markRoomStartDocs{fakeStateDocs: &fakeStateDocs{}}
+	app := &runtimeApp{docs: docs, sessions: client, askLivePoll: 2 * time.Millisecond}
+	api := &recordingAPI{app: app}
+	state := &docwriter.RecordingState{Room: &docwriter.RoomInfo{State: "ready", MachineID: "m1", SessionID: "s-room"}}
+	ask := docwriter.LiveAsk{ID: "ask-1", State: "pending", Via: "room"}
+	srv.mu.Lock()
+	srv.roomTurnSupported = true
+	srv.roomTurnText = "settled answer"
+	srv.roomTurnPending = 2
+	srv.mu.Unlock()
+
+	answered := api.waitRoomTurn(context.Background(), httpContractID, ask, state, "msg-1")
+	if answered.State != "answered" || answered.Answer != "settled answer" {
+		t.Fatalf("pending then answer = %+v", answered)
+	}
+	srv.mu.Lock()
+	calls := srv.roomTurnCalls
+	srv.mu.Unlock()
+	if calls < 3 {
+		t.Fatalf("room turn calls = %d, want pending retries followed by success", calls)
+	}
+
+	srv.mu.Lock()
+	srv.roomTurnError = "sign in required"
+	srv.roomTurnOwnerActionable = true
+	srv.mu.Unlock()
+	failed := api.finishRoomAsk(context.Background(), httpContractID, ask, state, "msg-1")
+	if failed.State != "failed" || failed.Error != meetingroom.AskErrorModelError {
+		t.Fatalf("owner-actionable result = %+v", failed)
+	}
+	docs.markMu.Lock()
+	marks := append([]markRoomStartCall(nil), docs.markCalls...)
+	docs.markMu.Unlock()
+	if len(marks) != 1 || marks[0].id != httpContractID || marks[0].machine != "m1" ||
+		marks[0].session != "s-room" || marks[0].retryAt.IsZero() {
+		t.Fatalf("MarkRoomStartFailed calls = %+v", marks)
+	}
+
+	srv.mu.Lock()
+	srv.roomTurnOwnerActionable = false
+	srv.roomTurnError = "temporary upstream failure"
+	srv.mu.Unlock()
+	failed = api.finishRoomAsk(context.Background(), httpContractID, ask, state, "msg-1")
+	if failed.State != "failed" {
+		t.Fatalf("transient result = %+v", failed)
+	}
+	docs.markMu.Lock()
+	defer docs.markMu.Unlock()
+	if len(docs.markCalls) != 1 {
+		t.Fatalf("transient error marked room unavailable: %+v", docs.markCalls)
 	}
 }
 

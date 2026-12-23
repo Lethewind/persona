@@ -35,7 +35,7 @@
     "mcp_tools": [
       {
         "id": "feishubots_list",
-        "description": "List all configured Feishu bot instances, their connection status, custom system prompt summaries, proactive trigger rules, group permits, and meeting auto-join rules.",
+        "description": "List all configured Feishu bot instances, their connection status, custom system prompt summaries, proactive trigger rules, group permits, meeting auto-join rules, and wake-triggered in-meeting Q&A settings.",
         "access": "read",
         "input_schema": {
           "type": "object",
@@ -50,7 +50,7 @@
       },
       {
         "id": "feishubots_upsert_bot",
-        "description": "Create or update a Feishu bot instance's non-secret settings (name, App ID, domain, dedicated system prompt, routing mode, model/launcher, owner open_id, permit policy, and meeting auto-join rules). Credentials (App Secret and optional calendar user token) are never passed through tool arguments; enter them in the extension UI or settings where they are sealed with the hub-managed encryption key.",
+        "description": "Create or update a Feishu bot instance's non-secret settings (name, App ID, domain, dedicated system prompt, routing mode, model/launcher, owner open_id, permit policy, meeting auto-join rules, and opt-in wake-triggered read-only in-meeting Q&A settings). Credentials (App Secret and optional calendar user token) are never passed through tool arguments; enter them in the extension UI or settings where they are sealed with the hub-managed encryption key.",
         "access": "write",
         "input_schema": {
           "type": "object",
@@ -83,7 +83,21 @@
               "items": {"type": "string", "maxLength": 64}
             },
             "meeting_greeting": {"type": "string", "maxLength": 400},
-            "meeting_summary_prompt": {"type": "string", "maxLength": 4000}
+            "meeting_summary_prompt": {"type": "string", "maxLength": 4000},
+            "meeting_qa_enabled": {"type": "boolean"},
+            "meeting_wake_keywords": {
+              "type": "array",
+              "maxItems": 32,
+              "items": {"type": "string", "maxLength": 64}
+            },
+            "meeting_qa_cooldown_sec": {"type": "integer", "minimum": 0, "maximum": 3600},
+            "meeting_space": {"type": "string", "maxLength": 64},
+            "meeting_launcher": {"type": "string", "maxLength": 64},
+            "meeting_model": {"type": "string", "maxLength": 128},
+            "meeting_effort": {
+              "type": "string",
+              "enum": ["default", "off", "auto", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]
+            }
           }
         }
       },

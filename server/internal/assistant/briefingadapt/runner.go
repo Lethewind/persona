@@ -52,6 +52,7 @@ type taskReader interface {
 	Directions(context.Context, time.Time, string, string) ([]modapi.BriefDirection, []modapi.BriefDisabledRoutine)
 	Captures(context.Context, string, time.Time) []string
 	TopicProgress(context.Context, string) []assistantwire.ConversationTopicProgress
+	LinkMachine(string) string
 	TaskBriefDigest(context.Context, time.Time, *time.Location, bool) ([]modapi.BriefTask, []modapi.BriefTask)
 	SetupFor(context.Context, time.Time, *time.Location, string, string) *modapi.BriefSetup
 	SetupTold(*modapi.BriefSetup, time.Time)

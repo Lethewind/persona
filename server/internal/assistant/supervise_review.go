@@ -1166,9 +1166,7 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 	}
 	if err != nil {
 		if errors.Is(err, db.ErrTodoRolePipelineConflict) {
-			s.rolePipelines.mu.Lock()
-			delete(s.rolePipelines.byTodo, t.ID)
-			s.rolePipelines.mu.Unlock()
+			rolePipelineStoreHost{s}.DropCached(t.ID)
 			return "", errors.New("the collaboration pipeline changed before the review could be applied; retry task_review; nothing was recorded")
 		}
 		if rechecking && (errors.Is(err, db.ErrTodoDeliveryChanged) || errors.Is(err, db.ErrTodoRepositoryRevision)) {
@@ -1195,12 +1193,7 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 			if saved != nil {
 				saved.Revision = pipelineWrite.ExpectedRevision + 1
 				saved.UpdatedAt = pipelineWrite.At
-				s.rolePipelines.mu.Lock()
-				if s.rolePipelines.byTodo == nil {
-					s.rolePipelines.byTodo = map[string]*assistantwire.RolePipeline{}
-				}
-				s.rolePipelines.byTodo[t.ID] = rolepipeline.Clone(saved)
-				s.rolePipelines.mu.Unlock()
+				rolePipelineStoreHost{s}.SetCached(t.ID, saved)
 				s.todosChanged(ctx)
 				pipelineErr = s.finishRolePipelineReviewCommit(context.WithoutCancel(ctx), t, pipelineCommit, saved)
 			}

@@ -673,13 +673,19 @@ internal object FileMarkdownText {
 
     private val scheme = Regex("^[a-zA-Z][a-zA-Z0-9+.-]*:")
 
+    /** Whether [link] is a scheme-less relative reference (not empty, an in-page anchor, protocol-relative, or schemed URI). */
+    fun isRelativeLink(link: String): Boolean {
+        val raw = link.trim().removePrefix("<").removeSuffix(">")
+        return raw.isNotEmpty() && !raw.startsWith("#") && !raw.startsWith("//") && !scheme.containsMatchIn(raw)
+    }
+
     /**
      * The file a link or an image in a Markdown file names, resolved against the file's folder [base]; null for web
      * links, other schemes and in-page anchors. Queries, anchors and percent-escapes are dropped from the path.
      */
     fun target(link: String, base: String): String? {
+        if (!isRelativeLink(link)) return null
         val raw = link.trim().removePrefix("<").removeSuffix(">")
-        if (raw.isEmpty() || raw.startsWith("#") || raw.startsWith("//") || scheme.containsMatchIn(raw)) return null
         val path = raw.substringBefore('#').substringBefore('?').let { decode(it) }
         if (path.isEmpty()) return null
         return FilesPaths.resolve(path, base)

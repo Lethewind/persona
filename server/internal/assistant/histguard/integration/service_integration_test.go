@@ -342,6 +342,21 @@ func newStubDevices(onCall func(machine, method string, params json.RawMessage) 
 	}
 }
 
+// Canonical has the one computer keep a former id beside its current one.
+func (d *stubDevices) Canonical(id string) string {
+	if id == "former-server" {
+		return "server"
+	}
+	return id
+}
+
+func (d *stubDevices) PhysicalAliases(id string) []string {
+	if d.Canonical(id) == "server" {
+		return []string{"server", "former-server"}
+	}
+	return []string{id}
+}
+
 func (d *stubDevices) setSessions(machine string, rows []proto.Session) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -355,8 +370,7 @@ func (d *stubDevices) Event(string, json.RawMessage) bool { return false }
 func (d *stubDevices) Handler(next http.Handler) http.Handler {
 	return next
 }
-func (d *stubDevices) Has(id string) bool           { return id == "server" }
-func (d *stubDevices) Canonical(id string) string   { return id }
+func (d *stubDevices) Has(id string) bool           { return d.Canonical(id) == "server" }
 func (d *stubDevices) ConnectedNodeIDs() []string   { return []string{"server"} }
 func (d *stubDevices) ConnectedAt(string) time.Time { return time.Time{} }
 func (d *stubDevices) Watched(string, string) bool  { return false }
@@ -388,18 +402,18 @@ func (d *stubDevices) Shown(string) (devices.Shown, bool) {
 	return devices.Shown{}, false
 }
 func (d *stubDevices) List() []devices.Summary {
-	return []devices.Summary{{ID: "server", Name: "Server", Online: true, Reachable: true}}
+	return []devices.Summary{{ID: "server", Name: "Server", Home: "/home/u", Online: true, Reachable: true}}
 }
 func (d *stubDevices) Summary(id string) (devices.Summary, bool) {
-	if id != "server" {
+	if d.Canonical(id) != "server" {
 		return devices.Summary{}, false
 	}
-	return devices.Summary{ID: "server", Name: "Server", Online: true, Reachable: true}, true
+	return devices.Summary{ID: "server", Name: "Server", Home: "/home/u", Online: true, Reachable: true}, true
 }
 func (d *stubDevices) Sessions(id string) ([]proto.Session, bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	rows, ok := d.sessions[id]
+	rows, ok := d.sessions[d.Canonical(id)]
 	return slices.Clone(rows), ok
 }
 func (d *stubDevices) AppendSessions(dst []proto.Session, id string) ([]proto.Session, bool) {
@@ -419,7 +433,7 @@ func (d *stubDevices) SessionsWhere(id string, keep func(*proto.Session) bool) (
 func (d *stubDevices) Session(id, session string) (proto.Session, bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	for _, row := range d.sessions[id] {
+	for _, row := range d.sessions[d.Canonical(id)] {
 		if row.SessionID == session {
 			return row, true
 		}
@@ -455,10 +469,17 @@ type historyTestHarness struct {
 
 func newHistoryTestHarness(t *testing.T, onCall func(machine, method string, params json.RawMessage) (json.RawMessage, error)) *historyTestHarness {
 	t.Helper()
-	ctx, cancel := context.WithCancel(t.Context())
 	store := newMemHistoryLogicalStore()
+	h := newHistoryTestHarnessOn(t, store, onCall)
+	h.store = store
+	return h
+}
+
+func newHistoryTestHarnessOn(t *testing.T, store assistant.Store, onCall func(machine, method string, params json.RawMessage) (json.RawMessage, error)) *historyTestHarness {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
 	devs := newStubDevices(onCall)
-	h := &historyTestHarness{store: store, devs: devs}
+	h := &historyTestHarness{devs: devs}
 	logf := func(format string, args ...any) {
 		h.logMu.Lock()
 		h.logs = append(h.logs, fmt.Sprintf(format, args...))

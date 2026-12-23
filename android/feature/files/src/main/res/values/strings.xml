@@ -791,4 +791,12 @@
     <string name="files_review_no_branch_base_detail">This repository has no default branch or common merge base.</string>
     <string name="files_review_bad_base_title">Select a commit</string>
     <string name="files_review_bad_base_detail">Choose a commit above or enter a commit hash to review changes since it.</string>
+    <string name="files_task_report_title">Task report</string>
+    <string name="files_task_report_loading">Loading report…</string>
+    <string name="files_task_report_not_found">This report couldn\'t be found.</string>
+    <string name="files_task_report_forbidden">You don\'t have access to this report.</string>
+    <string name="files_task_report_too_large">This report is too large to open here.</string>
+    <string name="files_task_report_failed">The report couldn\'t be loaded. Check your connection and try again.</string>
+    <string name="files_task_report_empty_title">Report is empty</string>
+    <string name="files_task_report_empty_description">There is nothing to read in this report.</string>
 </resources>

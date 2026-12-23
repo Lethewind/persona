@@ -8,13 +8,24 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona/sdk/go/kbdoc"
+	"github.com/nwverse/persona/server/extensions/recording/kbport"
 )
+
+// isRecordingDeleted recognizes the host's explicit tombstone classification.
+// Summary reads must not fold it into exists=false and plan a create.
+func isRecordingDeleted(err error) bool {
+	ae := kbport.AsError(err)
+	return ae != nil && ae.Deleted()
+}
 
 // loadMeta reads meta.json and its record revision. A missing domain is
 // exists=false with a zero meta; a domain without a meta part is exists=true.
 func (s *Service) loadMeta(ctx context.Context, id kbdoc.DomainID) (*Meta, int64, bool, error) {
 	snap, err := s.store.ReadSnapshot(ctx, id, kbdoc.DocMeta)
 	if err != nil {
+		if isRecordingDeleted(err) {
+			return nil, 0, false, err
+		}
 		if isNotFound(err) {
 			return &Meta{}, 0, false, nil
 		}
@@ -35,6 +46,9 @@ func (s *Service) loadMeta(ctx context.Context, id kbdoc.DomainID) (*Meta, int64
 func (s *Service) loadPart(ctx context.Context, id kbdoc.DomainID, kind kbdoc.DocKind) ([]byte, error) {
 	part, err := s.store.ReadPart(ctx, id, kind)
 	if err != nil {
+		if isRecordingDeleted(err) {
+			return nil, err
+		}
 		if isNotFound(err) {
 			return nil, nil
 		}
@@ -133,7 +147,9 @@ func isCASConflict(err error) bool {
 	return kbdoc.ErrorCodeOf(err) == kbdoc.CodeConflict && conflictField(err) != "idempotency_key"
 }
 
-func isNotFound(err error) bool { return kbdoc.ErrorCodeOf(err) == kbdoc.CodeNotFound }
+func isNotFound(err error) bool {
+	return !isRecordingDeleted(err) && kbdoc.ErrorCodeOf(err) == kbdoc.CodeNotFound
+}
 
 // domainID validates a logical id.
 func domainID[T ~string](id T) (kbdoc.DomainID, error) {

@@ -19,6 +19,10 @@ type c5c2FakeBackend struct {
 	startReq    meetingbook.StartBoundRequest
 	sendReq     meetingbook.SendBoundRequest
 	resolveReq  meetingbook.ResolveBoundRequest
+	roomTurnReq meetingbook.RoomTurnRequest
+	roomTurnRun string
+	roomTurnOut meetingbook.RoomTurnResult
+	roomTurnErr error
 	todoReq     meetingbook.EnsureSourceTodoRequest
 	policyReq   meetingbook.DomainRef
 	deliverReq  meetingbook.DeliverRequest
@@ -48,6 +52,12 @@ func (f *c5c2FakeBackend) ResolveBound(_ context.Context, req meetingbook.Resolv
 	return meetingbook.ResolveBoundResult{State: meetingbook.BoundResolveAbsent}, nil
 }
 
+func (f *c5c2FakeBackend) ReadRoomTurn(ctx context.Context, req meetingbook.RoomTurnRequest) (meetingbook.RoomTurnResult, error) {
+	f.roomTurnReq = req
+	f.roomTurnRun = meetingbook.RoomTurnRunFrom(ctx)
+	return f.roomTurnOut, f.roomTurnErr
+}
+
 func (f *c5c2FakeBackend) EnsureSourceTodo(_ context.Context, req meetingbook.EnsureSourceTodoRequest) (meetingbook.EnsureSourceTodoResult, error) {
 	f.todoReq = req
 	return meetingbook.EnsureSourceTodoResult{ID: "todo_mtg_0123456789abcdef", State: meetingbook.SourceTodoCreated}, nil
@@ -64,6 +74,12 @@ func (f *c5c2FakeBackend) Deliver(_ context.Context, req meetingbook.DeliverRequ
 }
 
 func (b *sessionBridge) c5c2Raw(t *testing.T, token, path, body string) (int, bridgeErrorWire) {
+	t.Helper()
+	status, _, wire := b.c5c2Call(t, token, path, body)
+	return status, wire
+}
+
+func (b *sessionBridge) c5c2Call(t *testing.T, token, path, body string) (int, []byte, bridgeErrorWire) {
 	t.Helper()
 	dial := (&net.Dialer{}).DialContext
 	tr := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
@@ -91,7 +107,7 @@ func (b *sessionBridge) c5c2Raw(t *testing.T, token, path, body string) (int, br
 			t.Fatalf("status %d non-JSON error %q: %v", res.StatusCode, raw, err)
 		}
 	}
-	return res.StatusCode, wire
+	return res.StatusCode, raw, wire
 }
 
 func newC5c2Harness(t *testing.T, backend any, models bool) (*sessionBridgeHarness, *c5c2FakeBackend) {
@@ -106,13 +122,14 @@ func newC5c2Harness(t *testing.T, backend any, models bool) (*sessionBridgeHarne
 }
 
 const (
-	c5c2ValidModel   = `{"slot":"minutes","input":{"messages":[{"role":"user","content":"summarize"}]}}`
-	c5c2ValidStart   = `{"domain_ref":{"recording_id":"rec-1"},"mode":"followup","client_message_id":"followup-1","text":"hello"}`
-	c5c2ValidSend    = `{"domain_ref":{"recording_id":"rec-1"},"target":{"machine_id":"m1","session_id":"s1"},"mode":"followup","client_message_id":"followup-1","text":"hello"}`
-	c5c2ValidResolve = `{"domain_ref":{"recording_id":"rec-1"}}`
-	c5c2ValidTodo    = `{"source_ref":"rec-1","revision":2,"item_key":"a1","title":"Fix it","due_date":"2026-12-23"}`
-	c5c2ValidPolicy  = `{"recording_id":"rec-1"}`
-	c5c2ValidDeliver = `{"kind":"minutes","occurrence_key":"rec-1:2","destinations":["phone"],"domain_ref":{"recording_id":"rec-1"},"title":"Ready","body":"Minutes are ready"}`
+	c5c2ValidModel    = `{"slot":"minutes","input":{"messages":[{"role":"user","content":"summarize"}]}}`
+	c5c2ValidStart    = `{"domain_ref":{"recording_id":"rec-1"},"mode":"followup","client_message_id":"followup-1","text":"hello"}`
+	c5c2ValidSend     = `{"domain_ref":{"recording_id":"rec-1"},"target":{"machine_id":"m1","session_id":"s1"},"mode":"followup","client_message_id":"followup-1","text":"hello"}`
+	c5c2ValidResolve  = `{"domain_ref":{"recording_id":"rec-1"}}`
+	c5c2ValidRoomTurn = `{"domain_ref":{"recording_id":"rec-1"},"target":{"machine_id":"m1","session_id":"s1"},"client_message_id":"ask-1"}`
+	c5c2ValidTodo     = `{"source_ref":"rec-1","revision":2,"item_key":"a1","title":"Fix it","due_date":"2026-12-23"}`
+	c5c2ValidPolicy   = `{"recording_id":"rec-1"}`
+	c5c2ValidDeliver  = `{"kind":"minutes","occurrence_key":"rec-1:2","destinations":["phone"],"domain_ref":{"recording_id":"rec-1"},"title":"Ready","body":"Minutes are ready"}`
 )
 
 var c5c2Routes = []struct {
@@ -123,6 +140,7 @@ var c5c2Routes = []struct {
 	{"/session/bound/start", c5c2ValidStart},
 	{"/session/bound/send", c5c2ValidSend},
 	{"/session/bound/resolve", c5c2ValidResolve},
+	{"/session/room/turn/result", c5c2ValidRoomTurn},
 	{"/session/source-todo/ensure", c5c2ValidTodo},
 	{"/session/policy-snapshot", c5c2ValidPolicy},
 	{"/session/deliver", c5c2ValidDeliver},
@@ -187,6 +205,8 @@ func TestSessionC5c2ClosedVocabularyAndUnknownFields(t *testing.T) {
 		{"send target", "/session/bound/send", `{"domain_ref":{"recording_id":"r"},"target":{"machine_id":"m"},"mode":"followup","client_message_id":"c","text":"x"}`, "invalid_request"},
 		{"send tools", "/session/bound/send", `{"domain_ref":{"recording_id":"r"},"target":{"machine_id":"m","session_id":"s"},"mode":"followup","client_message_id":"c","text":"x","tools":["shell"]}`, "invalid_request"},
 		{"resolve expected", "/session/bound/resolve", `{"domain_ref":{"recording_id":"r"},"expected":{"session_id":"s"}}`, "invalid_request"},
+		{"room turn message", "/session/room/turn/result", `{"domain_ref":{"recording_id":"r"},"target":{"machine_id":"m","session_id":"s"}}`, "invalid_request"},
+		{"room turn unknown field", "/session/room/turn/result", `{"domain_ref":{"recording_id":"r"},"target":{"machine_id":"m","session_id":"s"},"client_message_id":"c","latest":true}`, "invalid_request"},
 		{"todo revision", "/session/source-todo/ensure", `{"source_ref":"r","revision":0,"item_key":"a","title":"T"}`, "invalid_request"},
 		{"todo due date", "/session/source-todo/ensure", `{"source_ref":"r","revision":1,"item_key":"a","title":"T","due_date":"next week"}`, "invalid_request"},
 		{"todo prior id", "/session/source-todo/ensure", `{"source_ref":"r","revision":1,"item_key":"a","title":"T","prior_todo_id":"todo_random"}`, "invalid_prior_todo"},
@@ -256,6 +276,17 @@ func TestSessionC5c2HappyPathsReachBackend(t *testing.T) {
 	if status != http.StatusOK || fake.resolveReq.DomainRef.RecordingID != "rec-1" {
 		t.Fatalf("resolve status=%d req=%+v", status, fake.resolveReq)
 	}
+	fake.roomTurnOut = meetingbook.RoomTurnResult{Text: "answer", OwnerActionable: true,
+		Sources: []meetingbook.RoomTurnSource{{Kind: "recording", ID: "r1"}}}
+	status, raw, wire := h.bridge.c5c2Call(t, h.token, "/session/room/turn/result", c5c2ValidRoomTurn)
+	if status != http.StatusOK || fake.roomTurnReq.ClientMessageID != "ask-1" ||
+		fake.roomTurnRun != h.bridge.generationOf(recordingExtensionID) {
+		t.Fatalf("room turn status=%d wire=%+v req=%+v run=%q", status, wire, fake.roomTurnReq, fake.roomTurnRun)
+	}
+	var roomOut meetingbook.RoomTurnResult
+	if err := json.Unmarshal(raw, &roomOut); err != nil || roomOut.Text != "answer" || !roomOut.OwnerActionable {
+		t.Fatalf("room turn result = %s, %v", raw, err)
+	}
 	status, _ = h.bridge.c5c2Raw(t, h.token, "/session/source-todo/ensure", c5c2ValidTodo)
 	if status != http.StatusOK || fake.todoReq.DueDate != "2026-12-23" || fake.todoReq.Revision != 2 {
 		t.Fatalf("todo status=%d req=%+v", status, fake.todoReq)
@@ -267,6 +298,26 @@ func TestSessionC5c2HappyPathsReachBackend(t *testing.T) {
 	status, _ = h.bridge.c5c2Raw(t, h.token, "/session/deliver", c5c2ValidDeliver)
 	if status != http.StatusOK || fake.deliverReq.OccurrenceKey != "rec-1:2" || len(fake.deliverReq.Destinations) != 1 {
 		t.Fatalf("deliver status=%d req=%+v", status, fake.deliverReq)
+	}
+}
+
+func TestSessionC5c2RoomTurnErrorClassifications(t *testing.T) {
+	h, fake := newC5c2Harness(t, &c5c2FakeBackend{}, true)
+	for _, tc := range []struct {
+		err  error
+		want int
+		code string
+	}{
+		{meetingbook.ErrRoomTurnPending, http.StatusConflict, "turn_pending"},
+		{meetingbook.ErrRoomTurnEvidence, http.StatusConflict, "turn_evidence_invalid"},
+		{meetingbook.ErrRoomTurnUnavailable, http.StatusServiceUnavailable, "room_turn_unavailable"},
+		{meetingbook.ErrBoundTargetForbidden, http.StatusForbidden, "forbidden"},
+	} {
+		fake.roomTurnErr = tc.err
+		status, wire := h.bridge.c5c2Raw(t, h.token, "/session/room/turn/result", c5c2ValidRoomTurn)
+		if status != tc.want || wire.Error != tc.code {
+			t.Fatalf("%v = %d %+v, want %d %s", tc.err, status, wire, tc.want, tc.code)
+		}
 	}
 }
 

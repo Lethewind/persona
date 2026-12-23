@@ -1,0 +1,28 @@
+{
+  "manifest_version": 1,
+  "id": "kb-readonly",
+  "name": "Knowledge Base Read-Only",
+  "version": "0.1.0",
+  "icon": "assets/icon.svg",
+  "description": "Declarative read-only skill for searching, listing, and reading the Persona knowledge base via credential-free personad kb search, list, and get commands over the local node socket.",
+  "publisher": "nwverse",
+  "tags": [
+    "knowledge",
+    "search",
+    "read-only",
+    "skill"
+  ],
+  "engines": {
+    "persona": ">=202612230238"
+  },
+  "contributes": {
+    "skills": [
+      {
+        "id": "kb-readonly",
+        "title": "Knowledge Base Read-Only",
+        "dir": "skills/kb-readonly",
+        "agents": true
+      }
+    ]
+  }
+}

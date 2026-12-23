@@ -37,7 +37,9 @@ func TestTopicProgressVisibleCopyTrilingual(t *testing.T) {
 
 func TestTopicProgressDefeatsQuietSkipAndSharesEveryProjection(t *testing.T) {
 	h := newFakeHost(t)
-	h.tasks.topicRows = []assistantwire.ConversationTopicProgress{topicProgressFixture()}
+	row := topicProgressFixture()
+	row.MachineID = "former-server" // the card links to the computer's current id
+	h.tasks.topicRows = []assistantwire.ConversationTopicProgress{row}
 	r := newRunner(h)
 	now := time.Now().UTC()
 	skipCalls := 0

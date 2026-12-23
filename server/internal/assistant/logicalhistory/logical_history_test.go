@@ -19,6 +19,7 @@ import (
 	"github.com/nwverse/persona/server/internal/devices"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 func TestSegmentStarredItemIDs(t *testing.T) {
@@ -117,6 +118,34 @@ func (h frozenInputHost) HistoryAnswer(ctx context.Context, _, _ string, raw jso
 	}
 	// An older source can ignore before_seq and return a position in its private tail.
 	return json.RawMessage(`{"total":2,"inputs":[{"id":"reply","seq":2},{"id":"late","seq":3}]}`), true, nil
+}
+
+// goneTranscriptHost answers a retired segment only from its truncated stored rows; the transcript itself is gone.
+type goneTranscriptHost struct{ fakeHost }
+
+func (goneTranscriptHost) MissingTranscript(err error) bool { return IsMissingTranscriptErr(err) }
+
+func (goneTranscriptHost) HistoryAnswer(ctx context.Context, _, _ string, _ json.RawMessage) (json.RawMessage, bool, error) {
+	if !db.TruncatedNavigation(ctx) {
+		return nil, true, &rpc.Error{Code: codeSessionNotFound, Message: "transcript not found"}
+	}
+	return json.RawMessage(`{"total":1,"inputs":[{"id":"ask","seq":1}]}`), true, nil
+}
+
+func TestUserInputsOfARetiredSegmentWithoutItsTranscript(t *testing.T) {
+	conv := &db.LogicalConversation{Segments: []logwire.Segment{
+		{ID: "one", Ordinal: 1, State: "retired", SessionID: "old", FrozenEnd: new(2)},
+	}}
+	c := New(goneTranscriptHost{fakeHost{platformtest.NewBase(t)}}, nil)
+	raw, err := c.logicalUserInputs(t.Context(), inputStore{conv: conv}, conv, durablehistory.Params{MetaOnly: true})
+	var got proto.UserInputIndex
+	if err != nil || json.Unmarshal(raw, &got) != nil || got.Total != 1 || got.Inputs[0].Seq != 1 {
+		t.Fatalf("index %s, err %v; want the stored position", raw, err)
+	}
+	conv.Segments[0].FrozenEnd, conv.Segments[0].State = nil, "active"
+	if _, err := c.logicalUserInputs(t.Context(), inputStore{conv: conv}, conv, durablehistory.Params{MetaOnly: true}); err == nil {
+		t.Fatal("a live segment without its transcript must stay an error")
+	}
 }
 
 func TestStarredInputsStopAtFrozenEnd(t *testing.T) {

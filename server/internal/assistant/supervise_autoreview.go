@@ -177,7 +177,12 @@ func (s *Service) autoReviewBegin(ctx context.Context, t Todo, work time.Time, r
 		return true, ""
 	}
 	if s.rolePipelineOn(ctx) {
-		if p, err := s.loadRolePipeline(ctx, t.ID); err == nil && rolepipeline.HasVerdictStage(p) {
+		p, err := s.loadRolePipeline(ctx, t.ID)
+		if err != nil {
+			s.logf("task %s: check pipeline before automatic review: %v", t.ID, err)
+			return true, "collaboration pipeline unavailable"
+		}
+		if rolepipeline.HasVerdictStage(p) {
 			return false, "handled by collaboration role pipeline"
 		}
 	}

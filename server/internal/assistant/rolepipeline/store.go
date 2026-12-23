@@ -28,7 +28,6 @@ type PipelineStoreHost interface {
 	Store() PipelineStore
 	Cached(todoID string) *assistantwire.RolePipeline
 	SetCached(todoID string, p *assistantwire.RolePipeline)
-	PutCachedIfAbsent(todoID string, p *assistantwire.RolePipeline)
 	DropCached(todoID string)
 	SaveCached(ctx context.Context, p *assistantwire.RolePipeline, expected int64) (*assistantwire.RolePipeline, error)
 	ScheduleTimeout(ctx context.Context, todoID string, p *assistantwire.RolePipeline)
@@ -69,13 +68,7 @@ func LoadMissing(ctx context.Context, h PipelineStoreHost, ids []string) map[str
 			continue
 		}
 		p.Revision = row.Revision
-		loaded[row.TodoID] = Clone(&p)
-	}
-	if len(loaded) == 0 {
-		return loaded
-	}
-	for id, p := range loaded {
-		h.PutCachedIfAbsent(id, p)
+		loaded[row.TodoID] = cacheLoaded(ctx, h, row.TodoID, &p)
 	}
 	return loaded
 }
@@ -104,12 +97,18 @@ func Load(ctx context.Context, h PipelineStoreHost, todoID string) (*assistantwi
 		return nil, err
 	}
 	p.Revision = row.Revision
-	h.SetCached(todoID, &p)
-	h.ScheduleTimeout(ctx, todoID, &p)
-	if fresh := h.Cached(todoID); fresh != nil {
-		return fresh, nil
+	return cacheLoaded(ctx, h, todoID, &p), nil
+}
+
+// A concurrent writer may have published a newer row, and scheduling can settle overdue seats synchronously.
+func cacheLoaded(ctx context.Context, h PipelineStoreHost, todoID string, p *assistantwire.RolePipeline) *assistantwire.RolePipeline {
+	h.SetCached(todoID, p)
+	current := h.Cached(todoID)
+	if current != nil && ParallelStageActive(current, current.Current) {
+		h.ScheduleTimeout(ctx, todoID, current)
+		return h.Cached(todoID)
 	}
-	return &p, nil
+	return current
 }
 
 // LoadReadOnly reads the pipeline snapshot without writing the cache, scheduling a seat timer or settling overdue

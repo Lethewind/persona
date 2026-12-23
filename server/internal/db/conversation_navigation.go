@@ -104,6 +104,19 @@ func navigationFloor(st conversationNavigationState) int {
 	return *st.clearFloor
 }
 
+type truncatedNavigationKey struct{}
+
+// WithTruncatedNavigation lets ConversationNavigationIndex answer from rows whose stored body was cut to fit: for a
+// source whose transcript is gone, those rows are all there is, and their positions are still exact.
+func WithTruncatedNavigation(ctx context.Context) context.Context {
+	return context.WithValue(ctx, truncatedNavigationKey{}, true)
+}
+
+// TruncatedNavigation reports whether ctx came from WithTruncatedNavigation.
+func TruncatedNavigation(ctx context.Context) bool {
+	return ctx.Value(truncatedNavigationKey{}) != nil
+}
+
 // ConversationNavigationIndex serves the user-input index (plain, meta-only, or highlights) from
 // the lightweight PostgreSQL projection without decoding stored message bodies. Covered=false
 // asks the caller to fall back to the full durable/source path; Backfill=true says the projection
@@ -155,7 +168,7 @@ func (d *DB) ConversationNavigationIndex(ctx context.Context, machine, session, 
 		}
 		plainOnly := metaOnly && !highlights
 		for _, row := range page {
-			if plainOnly && !row.SafePlain || !plainOnly && !row.SafeHighlight {
+			if !TruncatedNavigation(ctx) && (plainOnly && !row.SafePlain || !plainOnly && !row.SafeHighlight) {
 				return NavigationIndexResult{}, ctx.Err()
 			}
 		}

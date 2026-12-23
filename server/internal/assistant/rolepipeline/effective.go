@@ -510,6 +510,7 @@ func reopenTaskRework(p *assistantwire.RolePipeline, target int, note string, ch
 		p.Stages[from].VerifySeats = InitialSeats(p.Stages[from].ParallelRoles)
 	}
 	p.Current, p.State = target, assistantwire.RolePipelineStateRework
+	p.PersonalTurn = nil
 	p.UpdatedAt = now
 }
 

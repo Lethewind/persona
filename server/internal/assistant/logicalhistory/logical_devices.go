@@ -19,6 +19,7 @@ import (
 	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/deeplink"
 	"github.com/nwverse/persona/server/internal/devices"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/identity"
@@ -202,6 +203,38 @@ func (c *Component) PhysicalDevices() ports.Devices {
 		return d.Devices
 	}
 	return c.w.DeviceLayer()
+}
+
+// RootMachine is the id c is registered under when machine names the same computer (conversationhistory.RootMachine).
+func (c *Component) RootMachine(root *db.LogicalConversation, machine, session string) string {
+	return conversationhistory.RootMachine(c.PhysicalDevices(), root, machine, session)
+}
+
+// SessionRoot maps a physical segment on machines to its public root; ordinary or unreadable ids stay as-is.
+func (c *Component) SessionRoot(machines []string, session string) string {
+	d := c.PhysicalDevices()
+	aliases := func(machine string) []string { return conversationhistory.PhysicalAliases(d, machine) }
+	same := func(a, b string) bool { return conversationhistory.SamePhysicalMachine(d, a, b) }
+	if _, index, err := c.ReadLogicalIndex(false); err == nil {
+		root, err := conversationhistory.ResolveLogicalRoot(conversationhistory.IndexLookup(index, aliases), same, machines, session)
+		if err == nil && root != nil {
+			return root.SessionID
+		}
+	}
+	return session
+}
+
+// LinkMachine is the id a link names machine by: the computer's current one. Opening either id reaches the conversation.
+func (c *Component) LinkMachine(machine string) string {
+	if d := c.PhysicalDevices(); d != nil {
+		return d.Canonical(machine)
+	}
+	return machine
+}
+
+// ConversationLink is manager's link to a conversation, by its computer's current id.
+func (c *Component) ConversationLink(session, machine, manager string) string {
+	return deeplink.ConversationOf(session, c.LinkMachine(machine), manager)
 }
 
 func (d *logicalDevices) Has(machine string) bool {
@@ -629,7 +662,7 @@ func (d *logicalDevices) Follow(ctx context.Context, machine, session string, on
 	if c.Deleted {
 		return db.ErrConversationDeleted
 	}
-	if c.MachineID != machine || c.SessionID != session {
+	if conversationhistory.RootMachine(d.Devices, c, machine, session) != c.MachineID || c.SessionID != session {
 		return d.s.host.Refusal(ctx, "private_segment")
 	}
 	a, ok := c.Active()

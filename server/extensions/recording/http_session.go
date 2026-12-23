@@ -583,34 +583,24 @@ func (a *recordingAPI) answerOneAsk(ctx context.Context, id string, ask docwrite
 	return out
 }
 
-// waitRoomTurn follows the room conversation's turn until it settles and then
-// writes the final answer into the live log. The session port exposes only the
-// turn-running state, so the meeting material answer is used once the room
-// turn has finished (or after the start grace when the turn never runs).
+// waitRoomTurn polls the exact turn named by the persisted attempt. turn_pending is not an empty answer: the host
+// keeps the Base/MsgID evidence while the turn runs, and the ask deadline remains the caller's context deadline.
 func (a *recordingAPI) waitRoomTurn(ctx context.Context, id string, ask docwriter.LiveAsk, state *docwriter.RecordingState, msgID string) docwriter.LiveAsk {
 	if state == nil || state.Room == nil || a.app.sessions == nil {
 		return failedAsk(ask, meetingroom.AskErrorModelError)
 	}
-	machine, session := state.Room.MachineID, state.Room.SessionID
 	poll := a.app.askLivePollOr()
 	if poll <= 0 {
 		poll = 250 * time.Millisecond
 	}
-	startGrace := 2 * poll
-	if startGrace > 500*time.Millisecond {
-		startGrace = 500 * time.Millisecond
-	}
-	started := time.Now()
-	sawRunning := false
 	for {
-		running, err := a.app.sessions.SessionTurnRunning(ctx, machine, session)
-		if err == nil && running {
-			sawRunning = true
-		}
-		settled := err != nil && time.Since(started) >= startGrace ||
-			err == nil && !running && (sawRunning || time.Since(started) >= startGrace)
-		if settled {
-			return a.finishRoomAsk(ctx, id, ask, state, msgID)
+		res, err := a.app.sessions.ReadRoomTurn(ctx, sessionport.RoomTurnRequest{
+			DomainRef:       sessionport.DomainRef{RecordingID: id},
+			Target:          sessionport.SessionRef{MachineID: state.Room.MachineID, SessionID: state.Room.SessionID},
+			ClientMessageID: msgID,
+		})
+		if !sessionport.IsRoomTurnPending(err) {
+			return a.finishRoomAskResult(ctx, id, ask, state, res, err)
 		}
 		if ctx.Err() != nil {
 			return failedAsk(ask, meetingroom.AskErrorModelTimeout)
@@ -625,11 +615,7 @@ func (a *recordingAPI) waitRoomTurn(ctx context.Context, id string, ask docwrite
 	}
 }
 
-// finishRoomAsk reads the room turn's final reply through the narrow result
-// port and settles the ask. The Core narrow port that exposes the room turn
-// reply text, turn_error and sources belongs to Wave C5d; until the host
-// exposes it this fails closed with no_answer and never fabricates a room
-// answer from meeting material or claims via: "room" for a material answer.
+// finishRoomAsk performs one result read. Production waiting uses waitRoomTurn, which retries turn_pending.
 func (a *recordingAPI) finishRoomAsk(ctx context.Context, id string, ask docwriter.LiveAsk, state *docwriter.RecordingState, msgID string) docwriter.LiveAsk {
 	if state == nil || state.Room == nil || a.app.sessions == nil {
 		return failedAsk(ask, meetingroom.AskErrorNoAnswer)
@@ -639,11 +625,25 @@ func (a *recordingAPI) finishRoomAsk(ctx context.Context, id string, ask docwrit
 		Target:          sessionport.SessionRef{MachineID: state.Room.MachineID, SessionID: state.Room.SessionID},
 		ClientMessageID: msgID,
 	})
+	return a.finishRoomAskResult(ctx, id, ask, state, res, err)
+}
+
+func (a *recordingAPI) finishRoomAskResult(ctx context.Context, id string, ask docwriter.LiveAsk,
+	state *docwriter.RecordingState, res sessionport.RoomTurnResult, err error) docwriter.LiveAsk {
 	if err != nil {
-		// Fail closed while the host has no room turn result port.
+		// Missing evidence, rebinding and unavailable host state fail closed with no_answer; never read the room's
+		// latest assistant message or substitute meeting material for this turn.
 		return failedAsk(ask, meetingroom.AskErrorNoAnswer)
 	}
 	if strings.TrimSpace(res.TurnError) != "" {
+		if res.OwnerActionable && state != nil && state.Room != nil {
+			if docs, ok := a.app.docs.(interface {
+				MarkRoomStartFailed(context.Context, string, string, string, time.Time) (bool, error)
+			}); ok && docs != nil {
+				_, _ = docs.MarkRoomStartFailed(ctx, id, state.Room.MachineID, state.Room.SessionID,
+					time.Now().UTC().Add(time.Minute))
+			}
+		}
 		return failedAsk(ask, meetingroom.AskErrorModelError)
 	}
 	answer := livealgo.PlainAnswer(livealgo.StripMarkdown(res.Text))

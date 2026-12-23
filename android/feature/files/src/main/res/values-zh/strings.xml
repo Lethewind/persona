@@ -753,4 +753,12 @@
     <string name="files_review_no_branch_base_detail">此仓库没有默认分支或共同合并基点。</string>
     <string name="files_review_bad_base_title">请选择基准提交</string>
     <string name="files_review_bad_base_detail">从上方选择一个提交或输入提交哈希以查看该提交以来的改动。</string>
+    <string name="files_task_report_title">任务报告</string>
+    <string name="files_task_report_loading">正在加载报告…</string>
+    <string name="files_task_report_not_found">找不到这份报告。</string>
+    <string name="files_task_report_forbidden">你没有权限查看这份报告。</string>
+    <string name="files_task_report_too_large">这份报告太大，无法在这里打开。</string>
+    <string name="files_task_report_failed">报告加载失败。请检查连接后重试。</string>
+    <string name="files_task_report_empty_title">报告是空的</string>
+    <string name="files_task_report_empty_description">这份报告里没有可读内容。</string>
 </resources>

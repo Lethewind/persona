@@ -175,7 +175,7 @@ func (runner *Runner) briefCardWithHeader(f *modapi.BriefSnapshot, label, answer
 		lines := runner.topicProgressLines(f.Lang, f.TopicProgress)
 		for i, row := range f.TopicProgress {
 			md := fmt.Sprintf("**%d** %s", i+1, botcard.EscapeMarkdown(lines[i]))
-			md += briefLink(l, deeplink.Web(f.Web, deeplink.ConversationOf(string(row.ConversationID), string(row.MachineID), string(row.ManagerID))))
+			md += briefLink(l, deeplink.Web(f.Web, deeplink.ConversationOf(string(row.ConversationID), runner.tasks.LinkMachine(string(row.MachineID)), string(row.ManagerID))))
 			if row.TodoID != "" {
 				md += briefLink(l, deeplink.Web(f.Web, deeplink.Todo(string(row.TodoID))))
 			}

@@ -236,6 +236,9 @@ func (s *Service) startRunnerLocked(cfg store.BotConfig) {
 			runner.chatMu.Lock()
 			runner.info = info
 			runner.chatMu.Unlock()
+			if s.meeting != nil {
+				s.meeting.SetBotIdentity(cfg.ID, info.OpenID, info.AppName)
+			}
 		}
 		infoCancel()
 		runner.conn.Run(rctx)
@@ -331,6 +334,20 @@ func (s *Service) onFeishuPayload(ctx context.Context, runner *botRunner, payloa
 		var ev feishu.MeetingEndedEvent
 		if err := json.Unmarshal(env.Event, &ev); err == nil && ev.MeetingID != "" {
 			s.meeting.OnMeetingEnded(ev.MeetingID)
+		}
+		return nil, nil
+
+	case "vc.bot.meeting_activity_v1":
+		ev, err := feishu.ParseMeetingActivityEvent(env.Header.EventID, env.Event)
+		if err != nil {
+			return nil, err
+		}
+		if ev.MeetingID != "" && s.meeting != nil {
+			runner.chatMu.Lock()
+			botOpenID := runner.info.OpenID
+			botAppName := runner.info.AppName
+			runner.chatMu.Unlock()
+			go s.meeting.OnMeetingActivity(runner.cfg.ID, botOpenID, botAppName, ev)
 		}
 		return nil, nil
 
@@ -549,8 +566,8 @@ func (s *Service) handleSlashCommand(cfg store.BotConfig, runner *botRunner, ev 
 		return true
 	case "/status":
 		st := runner.conn.State()
-		summary := fmt.Sprintf("Bot: %s (%s)\n路由模式: %s（独立非主对话）\n放行模式: %s\n规则数: %d | 默认L1预研: %v\n自动入会: %v | 接收邀请: %v\n长连接: %v",
-			cfg.Name, cfg.ID, cfg.RouteMode, cfg.PermitMode, len(cfg.Rules), cfg.DefaultShadow, cfg.Meeting.AutoJoin, cfg.Meeting.AcceptInvites, st.Connected)
+		summary := fmt.Sprintf("Bot: %s (%s)\n路由模式: %s（独立非主对话）\n放行模式: %s\n规则数: %d | 默认L1预研: %v\n自动入会: %v | 接收邀请: %v | 会中问答: %v\n长连接: %v",
+			cfg.Name, cfg.ID, cfg.RouteMode, cfg.PermitMode, len(cfg.Rules), cfg.DefaultShadow, cfg.Meeting.AutoJoin, cfg.Meeting.AcceptInvites, cfg.Meeting.QAEnabled, st.Connected)
 		_, _ = runner.client.ReplyMessage(ctx, ev.Message.MessageID, "text", feishu.TextContent(summary), ev.Message.ThreadID != "", "")
 		return true
 	case "/permit":

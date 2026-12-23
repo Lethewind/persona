@@ -34,6 +34,9 @@ const (
 
 	WildcardChatID        = "*"
 	DefaultTriageCooldown = 180
+
+	DefaultMeetingQACooldownSec = 10
+	MaxMeetingQACooldownSec     = 3600
 )
 
 // BotConfig defines one independent Feishu bot instance.
@@ -61,7 +64,8 @@ type BotConfig struct {
 	UpdatedAt time.Time `json:"updated_at,omitzero"`
 }
 
-// MeetingConfig controls how a bot joins Feishu VC meetings automatically or on invite.
+// MeetingConfig controls how a bot joins Feishu VC meetings automatically or on invite,
+// and optionally answers explicit wake-triggered in-meeting questions in read-only mode.
 type MeetingConfig struct {
 	AutoJoin          bool     `json:"auto_join,omitempty"`
 	AcceptInvites     bool     `json:"accept_invites,omitempty"`
@@ -70,6 +74,105 @@ type MeetingConfig struct {
 	CalendarUserToken string   `json:"calendar_user_token,omitempty"`
 	Greeting          string   `json:"greeting,omitempty"`
 	SummaryPrompt     string   `json:"summary_prompt,omitempty"`
+
+	// Live wake-triggered in-meeting Q&A settings (opt-in, default disabled).
+	QAEnabled     bool     `json:"qa_enabled,omitempty"`
+	WakeKeywords  []string `json:"wake_keywords,omitempty"`
+	QACooldownSec int      `json:"qa_cooldown_sec,omitempty"`
+	Space         string   `json:"space,omitempty"`
+	Launcher      string   `json:"launcher,omitempty"`
+	Model         string   `json:"model,omitempty"`
+	Effort        string   `json:"effort,omitempty"`
+}
+
+// EffectiveQACooldown returns the per-meeting Q&A cooldown in seconds (default 10s).
+func (m MeetingConfig) EffectiveQACooldown() int {
+	if m.QACooldownSec > 0 {
+		return m.QACooldownSec
+	}
+	return DefaultMeetingQACooldownSec
+}
+
+// Validate normalizes and validates meeting settings.
+func (m *MeetingConfig) Validate() error {
+	m.TitleKeywords = cleanStringList(m.TitleKeywords)
+	m.ExcludeKeywords = cleanStringList(m.ExcludeKeywords)
+	m.WakeKeywords = cleanStringList(m.WakeKeywords)
+	m.Greeting = strings.TrimSpace(m.Greeting)
+	m.SummaryPrompt = strings.TrimSpace(m.SummaryPrompt)
+	m.Space = strings.TrimSpace(m.Space)
+	m.Launcher = strings.TrimSpace(m.Launcher)
+	m.Model = strings.TrimSpace(m.Model)
+	m.Effort = strings.ToLower(strings.TrimSpace(m.Effort))
+
+	if m.QACooldownSec < 0 || m.QACooldownSec > MaxMeetingQACooldownSec {
+		return fmt.Errorf("invalid meeting_qa_cooldown_sec %d: want 0..%d", m.QACooldownSec, MaxMeetingQACooldownSec)
+	}
+	if len(m.Space) > 64 || hasControlChar(m.Space) {
+		return fmt.Errorf("invalid meeting_space %q", m.Space)
+	}
+	if len(m.Launcher) > 64 || hasControlChar(m.Launcher) {
+		return fmt.Errorf("invalid meeting_launcher %q", m.Launcher)
+	}
+	if len(m.Model) > 128 || hasControlOrSpace(m.Model) {
+		return fmt.Errorf("invalid meeting_model %q", m.Model)
+	}
+	if m.Effort == "default" {
+		m.Effort = ""
+	}
+	if m.Effort != "" {
+		if m.Effort == "off" {
+			m.Effort = "none"
+		}
+		switch m.Effort {
+		case "auto", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra":
+		default:
+			return fmt.Errorf("invalid meeting_effort %q: want default|auto|none|minimal|low|medium|high|xhigh|max|ultra", m.Effort)
+		}
+	}
+	return nil
+}
+
+func cleanStringList(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(in))
+	out := make([]string, 0, len(in))
+	for _, raw := range in {
+		v := strings.TrimSpace(raw)
+		if v == "" {
+			continue
+		}
+		key := strings.ToLower(v)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, v)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func hasControlChar(s string) bool {
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+func hasControlOrSpace(s string) bool {
+	for _, r := range s {
+		if r <= 0x20 || r == 0x7f {
+			return true
+		}
+	}
+	return false
 }
 
 // TriggerRule mirrors self-agent's proactive group rule model (L1/L2/L2.5/L3 + wildcard "*").
@@ -154,6 +257,9 @@ func (b *BotConfig) Validate() error {
 		if err := b.Rules[i].Validate(); err != nil {
 			return err
 		}
+	}
+	if err := b.Meeting.Validate(); err != nil {
+		return err
 	}
 	return nil
 }

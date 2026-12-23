@@ -209,22 +209,28 @@ func TestTombstoneIsRecordingDeletedAcrossDocumentRoutes(t *testing.T) {
 	if _, err := svc.SetPrivate(ctx, testDomain, true); !errors.Is(err, docwriter.ErrRecordingDeleted) {
 		t.Fatalf("tombstone SetPrivate = %v, want ErrRecordingDeleted", err)
 	}
-	// A recording this service saw before that later disappears is also a
-	// deletion even if the host cannot spell the tombstone sentinel.
+	// A recording this service saw before it was deleted keeps the explicit
+	// tombstone classification. A cold service reaches the same result because
+	// deletion no longer depends on process-local read history.
 	seedHubSpeakerMeeting(t, st, ctx, svc, hubSpeakerID, standardSpeakerLines())
 	if _, err := svc.SpeakerDetail(ctx, hubSpeakerID); err != nil {
 		t.Fatal(err)
 	}
-	delete(st.domains, did(hubSpeakerID))
-	if _, err := svc.EditSpeakers(ctx, hubSpeakerID, docwriter.SpeakerEditRequest{
+	disappeared, ok := st.domains[did(hubSpeakerID)]
+	if !ok {
+		t.Fatal("second seeded domain missing")
+	}
+	disappeared.tombstone = true
+	cold := docwriter.New(st)
+	if _, err := cold.EditSpeakers(ctx, hubSpeakerID, docwriter.SpeakerEditRequest{
 		Rev: 0, Ops: []docwriter.SpeakerEditOp{{Op: "clear"}},
 	}, ""); !errors.Is(err, docwriter.ErrRecordingDeleted) {
-		t.Fatalf("disappeared EditSpeakers = %v, want ErrRecordingDeleted", err)
+		t.Fatalf("deleted EditSpeakers = %v, want ErrRecordingDeleted", err)
 	}
-	if _, err := svc.ImportSpeakerTurns(ctx, hubSpeakerID, standardImport("after-delete")); !errors.Is(err, docwriter.ErrRecordingDeleted) {
-		t.Fatalf("disappeared ImportSpeakerTurns = %v, want ErrRecordingDeleted", err)
+	if _, err := cold.ImportSpeakerTurns(ctx, hubSpeakerID, standardImport("after-delete")); !errors.Is(err, docwriter.ErrRecordingDeleted) {
+		t.Fatalf("deleted ImportSpeakerTurns = %v, want ErrRecordingDeleted", err)
 	}
-	if _, err := svc.ReadRecordingState(ctx, hubSpeakerID); !errors.Is(err, docwriter.ErrRecordingDeleted) {
-		t.Fatalf("disappeared ReadRecordingState = %v, want ErrRecordingDeleted", err)
+	if _, err := cold.ReadRecordingState(ctx, hubSpeakerID); !errors.Is(err, docwriter.ErrRecordingDeleted) {
+		t.Fatalf("deleted ReadRecordingState = %v, want ErrRecordingDeleted", err)
 	}
 }

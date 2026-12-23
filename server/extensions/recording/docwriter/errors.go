@@ -69,8 +69,12 @@ func isCASConflict(err error) bool {
 	return conflictField(err) != "idempotency_key"
 }
 
-// isNotFound reports a missing domain/book/part.
-func isNotFound(err error) bool { return kbdoc.ErrorCodeOf(err) == kbdoc.CodeNotFound }
+// isNotFound reports a genuinely missing domain/book/part. A tombstone can
+// carry the same kbdoc CodeNotFound for compatibility, so deletion is excluded
+// before callers apply create-from-empty missing logic.
+func isNotFound(err error) bool {
+	return !IsRecordingDeleted(err) && kbdoc.ErrorCodeOf(err) == kbdoc.CodeNotFound
+}
 
 // asKBDocError exposes the underlying kbdoc error when present.
 func asKBDocError(err error) *kbdoc.Error {

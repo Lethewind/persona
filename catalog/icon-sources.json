@@ -9,6 +9,14 @@
       "license_file": "assets/LICENSE",
       "attribution": "Original geometric artwork drawn for RSI Collect."
     },
+    "kb-readonly-original": {
+      "repository": "https://github.com/nwverse/persona",
+      "revision": "main",
+      "license": "MIT",
+      "license_url": "https://raw.githubusercontent.com/nwverse/persona/main/LICENSE",
+      "license_file": "assets/LICENSE",
+      "attribution": "Original geometric artwork drawn for Knowledge Base Read-Only."
+    },
     "archive": {
       "repository": "https://github.com/internetarchive/iaux",
       "revision": "751a9fff32b938a8ba27b6edf96226ceaab2682a",
@@ -1791,6 +1799,17 @@
       "height": 1024,
       "trademark_owner": "Persona / nwverse",
       "usage": "Official Persona app branding for the Persona-native Mail connector, not the logo of an external email provider."
+    },
+    "kb-readonly": {
+      "path": "assets/icon.svg",
+      "source_id": "kb-readonly-original",
+      "source_url": "https://github.com/nwverse/persona/blob/main/extensions/kb-readonly/assets/icon.svg",
+      "sha256": "f84234427cc043b7bc7dec372a137fd7287ae1308fb31fb58fbb587c89670da3",
+      "format": "svg",
+      "width": 256,
+      "height": 256,
+      "trademark_owner": "None",
+      "usage": "Original read-only knowledge base search icon for Knowledge Base Read-Only."
     }
   }
 }

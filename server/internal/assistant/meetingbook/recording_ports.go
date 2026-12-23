@@ -37,6 +37,9 @@ type Ports struct {
 	// c5c2 is the optional *assistant.Service adapter for the seven private host methods. It is kept as any so the
 	// base Ports constructor used by older embedders does not gain a dependency on the root package.
 	c5c2 any
+	// roomTurns holds only the current processes' exact-turn read evidence and validated tool sources. It is never
+	// persisted: a Manager or bridge restart fails closed instead of guessing which room turn produced an answer.
+	roomTurns roomTurnEvidenceStore
 }
 
 // newRecordingPorts binds the bridge to the Assistant's existing lazy accessors.

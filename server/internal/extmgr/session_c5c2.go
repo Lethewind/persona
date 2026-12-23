@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -50,6 +51,10 @@ type c5c2BoundSendBackend interface {
 
 type c5c2BoundResolveBackend interface {
 	ResolveBound(ctx context.Context, req meetingbook.ResolveBoundRequest) (meetingbook.ResolveBoundResult, error)
+}
+
+type c5c2RoomTurnBackend interface {
+	ReadRoomTurn(ctx context.Context, req meetingbook.RoomTurnRequest) (meetingbook.RoomTurnResult, error)
 }
 
 type c5c2SourceTodoBackend interface {
@@ -175,6 +180,7 @@ func (b *sessionBridge) registerC5c2Routes(mux *http.ServeMux) {
 		"/session/bound/start":        b.handleC5c2BoundStart,
 		"/session/bound/send":         b.handleC5c2BoundSend,
 		"/session/bound/resolve":      b.handleC5c2BoundResolve,
+		"/session/room/turn/result":   b.handleC5c2RoomTurnResult,
 		"/session/source-todo/ensure": b.handleC5c2SourceTodoEnsure,
 		"/session/policy-snapshot":    b.handleC5c2PolicySnapshot,
 		"/session/deliver":            b.handleC5c2Deliver,
@@ -271,6 +277,14 @@ func writeC5c2BackendError(w http.ResponseWriter, err error) {
 		writeDomainBridgeError(w, http.StatusForbidden, "owner_action_invalid", "the owner confirmation is expired, already used or bound to another resource")
 	case errors.Is(err, meetingbook.ErrBoundTargetForbidden):
 		writeDomainBridgeError(w, http.StatusForbidden, "forbidden", "the session is not bound to this recording and mode")
+	case errors.Is(err, meetingbook.ErrRoomTurnPending):
+		writeDomainBridgeError(w, http.StatusConflict, "turn_pending", "the exact room turn has not settled")
+	case errors.Is(err, meetingbook.ErrRoomTurnEvidence):
+		writeDomainBridgeError(w, http.StatusConflict, "turn_evidence_invalid", "the room turn can no longer be identified safely")
+	case errors.Is(err, meetingbook.ErrRoomTurnUnavailable):
+		writeDomainBridgeError(w, http.StatusServiceUnavailable, "room_turn_unavailable", "the room turn state could not be read")
+	case errors.Is(err, meetingbook.ErrRoomTurnSendUnknown):
+		writeDomainBridgeError(w, http.StatusConflict, "turn_send_unknown", "the room send outcome is unknown and must not be repeated")
 	case errors.Is(err, meetingbook.ErrSourceTodoBindingInvalid):
 		writeDomainBridgeError(w, http.StatusBadRequest, "invalid_prior_todo", "prior_todo_id is not the deterministic id of this recording action")
 	case errors.Is(err, lifecycle.ErrSourceTodoInvalid):
@@ -369,6 +383,9 @@ func (b *sessionBridge) handleC5c2BoundStart(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	ctx := r.Context()
+	if req.Mode == meetingbook.BoundModeRoom {
+		ctx = meetingbook.WithRoomTurnRun(ctx, strconv.FormatUint(g.seq, 10))
+	}
 	if req.Mode == meetingbook.BoundModeAgent {
 		var err error
 		ctx, err = b.ownerActionContext(ctx, g, req.DomainRef.RecordingID, "", "", req.OwnerActionRef)
@@ -419,6 +436,9 @@ func (b *sessionBridge) handleC5c2BoundSend(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	ctx := r.Context()
+	if req.Mode == meetingbook.BoundModeRoom {
+		ctx = meetingbook.WithRoomTurnRun(ctx, strconv.FormatUint(g.seq, 10))
+	}
 	if req.Mode == meetingbook.BoundModeAgent {
 		var err error
 		ctx, err = b.ownerActionContext(ctx, g, req.DomainRef.RecordingID, req.Target.MachineID,
@@ -443,6 +463,40 @@ func (b *sessionBridge) handleC5c2BoundSend(w http.ResponseWriter, r *http.Reque
 	default:
 		writeSessionBackendError(w, errors.New("backend returned an unknown delivery state"))
 		return
+	}
+	writeSessionResult(w, http.StatusOK, out)
+}
+
+func (b *sessionBridge) handleC5c2RoomTurnResult(w http.ResponseWriter, r *http.Request) {
+	if !requireMethod(w, r, http.MethodPost) {
+		return
+	}
+	g, ok := b.authorizeC5c2(w, r)
+	if !ok {
+		return
+	}
+	var req meetingbook.RoomTurnRequest
+	if !decodeC5c2Request(w, r, &req) {
+		return
+	}
+	if !validC5c2Domain(req.DomainRef) || !validC5c2Session(req.Target) ||
+		!c5c2Required(req.ClientMessageID) || !c5c2Bounded(req.ClientMessageID, c5c2MessageIDMost) {
+		writeDomainBridgeError(w, http.StatusBadRequest, "invalid_request", "domain_ref, target and a bounded client_message_id are required")
+		return
+	}
+	backend, ok := b.c5c2Backend().(c5c2RoomTurnBackend)
+	if !ok || backend == nil {
+		c5c2Unsupported(w)
+		return
+	}
+	ctx := meetingbook.WithRoomTurnRun(r.Context(), strconv.FormatUint(g.seq, 10))
+	out, err := backend.ReadRoomTurn(ctx, req)
+	if err != nil {
+		writeC5c2BackendError(w, err)
+		return
+	}
+	if len(out.Sources) > 6 {
+		out.Sources = out.Sources[:6]
 	}
 	writeSessionResult(w, http.StatusOK, out)
 }

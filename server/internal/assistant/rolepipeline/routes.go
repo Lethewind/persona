@@ -3,6 +3,7 @@ package rolepipeline
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"time"
 
@@ -27,7 +28,7 @@ type RouteHost interface {
 	CreateDocument(ctx context.Context, todoID string, in assistantwire.RolePipelineStartRequest, now time.Time) (*assistantwire.RolePipeline, error)
 	BeginPersonal(ctx context.Context, todoID string, p *assistantwire.RolePipeline, device string) (*assistantwire.RolePipeline, error)
 	Dispatch(ctx context.Context, todoID string, p *assistantwire.RolePipeline) error
-	MarkReview(ctx context.Context, todoID string, p *assistantwire.RolePipeline, now time.Time)
+	MarkReview(ctx context.Context, todoID string, p *assistantwire.RolePipeline, now time.Time) error
 	Save(ctx context.Context, p *assistantwire.RolePipeline, expected int64, now time.Time) (*assistantwire.RolePipeline, error)
 	ReleaseSeats(ctx context.Context, todoID string, seats []assistantwire.RolePipelineVerifySeat)
 	ApplyReceipt(ctx context.Context, todoID string, in assistantwire.RolePipelineReceipt, expected int64, now time.Time) (*assistantwire.RolePipeline, assistantwire.RolePipelineDecision, error)
@@ -153,16 +154,24 @@ func RegisterRoutes(s RouteHost, sanitizeDevice func(string) string) {
 		}
 		id := r.PathValue("id")
 		saved, decision, err := s.ApplyReceipt(ctx, id, in.Receipt, in.ExpectedRevision, time.Now())
+		// Only a matching, already committed receipt may retry the ledger write. Keep revision conflicts intact.
+		if errors.Is(err, ErrInvalid) && matchesFinalReport(saved, in.Receipt) {
+			decision = assistantwire.RolePipelineDecision{Accepted: true, WaitReview: true, State: saved.State, NextStage: saved.Current}
+			err = nil
+		}
 		if err != nil {
 			WriteHTTPError(w, err)
 			return
 		}
 		if decision.WaitReview {
-			s.MarkReview(ctx, id, saved, time.Now())
+			if err := s.MarkReview(ctx, id, saved, time.Now()); err != nil {
+				WriteHTTPError(w, fmt.Errorf("receipt recorded, but review could not be started: %w", err))
+				return
+			}
 		}
 		if decision.Rework || (decision.Accepted && !decision.Waiting && decision.State == assistantwire.RolePipelineRunning) {
 			if err := s.Dispatch(ctx, id, saved); err != nil {
-				WriteHTTPError(w, err)
+				WriteHTTPError(w, fmt.Errorf("receipt recorded, but the next stage could not be dispatched: %w", err))
 				return
 			}
 		}

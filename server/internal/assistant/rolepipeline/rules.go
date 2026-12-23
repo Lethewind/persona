@@ -287,6 +287,7 @@ func Decide(p *assistantwire.RolePipeline, in assistantwire.RolePipelineReceipt,
 		})
 		p.Current = to
 		p.State = assistantwire.RolePipelineStateRework
+		EnterParallelStage(p, to)
 		p.Attempts = appendAttempt(p.Attempts, attempt)
 		p.UpdatedAt = now
 		decision.Accepted, decision.Rework, decision.NextStage = true, true, to

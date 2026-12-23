@@ -255,6 +255,13 @@ func (s *Service) toolUpsertBot(args json.RawMessage) (wire.MCPToolCallResult, e
 		MeetingExcludeKeywords []string `json:"meeting_exclude_keywords"`
 		MeetingGreeting        *string  `json:"meeting_greeting"`
 		MeetingSummaryPrompt   *string  `json:"meeting_summary_prompt"`
+		MeetingQAEnabled       *bool    `json:"meeting_qa_enabled"`
+		MeetingWakeKeywords    []string `json:"meeting_wake_keywords"`
+		MeetingQACooldownSec   *int     `json:"meeting_qa_cooldown_sec"`
+		MeetingSpace           *string  `json:"meeting_space"`
+		MeetingLauncher        *string  `json:"meeting_launcher"`
+		MeetingModel           *string  `json:"meeting_model"`
+		MeetingEffort          *string  `json:"meeting_effort"`
 	}
 	if err := json.Unmarshal(args, &in); err != nil {
 		return wire.MCPToolCallResult{}, &ext.Error{Code: "invalid", Message: err.Error()}
@@ -322,6 +329,27 @@ func (s *Service) toolUpsertBot(args json.RawMessage) (wire.MCPToolCallResult, e
 	}
 	if in.MeetingSummaryPrompt != nil {
 		cfg.Meeting.SummaryPrompt = *in.MeetingSummaryPrompt
+	}
+	if in.MeetingQAEnabled != nil {
+		cfg.Meeting.QAEnabled = *in.MeetingQAEnabled
+	}
+	if in.MeetingWakeKeywords != nil {
+		cfg.Meeting.WakeKeywords = in.MeetingWakeKeywords
+	}
+	if in.MeetingQACooldownSec != nil {
+		cfg.Meeting.QACooldownSec = *in.MeetingQACooldownSec
+	}
+	if in.MeetingSpace != nil {
+		cfg.Meeting.Space = *in.MeetingSpace
+	}
+	if in.MeetingLauncher != nil {
+		cfg.Meeting.Launcher = *in.MeetingLauncher
+	}
+	if in.MeetingModel != nil {
+		cfg.Meeting.Model = *in.MeetingModel
+	}
+	if in.MeetingEffort != nil {
+		cfg.Meeting.Effort = *in.MeetingEffort
 	}
 
 	saved, err := s.store.UpsertBot(cfg)

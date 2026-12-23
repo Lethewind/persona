@@ -1228,7 +1228,7 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 		// A collaboration pipeline's stage receipt (role_pipeline.go). The stage's contract decides whether this
 		out := s.rolePipelineReport(ctx, t, machine, session, a.Kind, a.Head, a.ArtifactRef, a.Verdict, text, a.Evidence, nil, now)
 		if out.Handled {
-			if out.Refused {
+			if out.Refused || out.FollowUpFailed {
 				return out.Note, nil
 			}
 			if out.Note != "" {

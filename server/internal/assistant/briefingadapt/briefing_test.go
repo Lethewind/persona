@@ -252,6 +252,12 @@ func (f *fakeTasks) SetupTold(setup *modapi.BriefSetup, _ time.Time) {
 		f.setupTold++
 	}
 }
+func (f *fakeTasks) LinkMachine(machine string) string {
+	if machine == "former-server" {
+		return "server"
+	}
+	return machine
+}
 func (f *fakeTasks) TopicProgress(context.Context, string) []assistantwire.ConversationTopicProgress {
 	return append([]assistantwire.ConversationTopicProgress(nil), f.topicRows...)
 }

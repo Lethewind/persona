@@ -140,6 +140,39 @@ type boundSendResult struct {
 // BoundSendResult is the exported alias of a send result.
 type BoundSendResult = boundSendResult
 
+// roomTurnRequest identifies one sent room message, never the room's latest turn.
+type roomTurnRequest struct {
+	DomainRef       DomainRef  `json:"domain_ref"`
+	Target          SessionRef `json:"target"`
+	ClientMessageID string     `json:"client_message_id"`
+}
+
+// RoomTurnRequest is the exported alias of the exact-turn read request.
+type RoomTurnRequest = roomTurnRequest
+
+// roomTurnSource is one validated recording or project used by this turn.
+type roomTurnSource struct {
+	Kind string `json:"kind"`
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	When string `json:"when,omitempty"`
+}
+
+// RoomTurnSource is the exported alias of a room answer source.
+type RoomTurnSource = roomTurnSource
+
+// roomTurnResult is the settled result of one exact room turn. OwnerActionable
+// is set only for a current, non-transient turn error the owner must resolve.
+type roomTurnResult struct {
+	Text            string           `json:"text"`
+	TurnError       string           `json:"turn_error,omitempty"`
+	OwnerActionable bool             `json:"owner_actionable,omitempty"`
+	Sources         []RoomTurnSource `json:"sources,omitempty"`
+}
+
+// RoomTurnResult is the exported alias of an exact room turn result.
+type RoomTurnResult = roomTurnResult
+
 // resolveBoundRequest asks whether the recording's bound conversation exists. Expected, when present, is the
 // coordinate a pending creation named; the host may instead find the conversation by its origin.
 type resolveBoundRequest struct {

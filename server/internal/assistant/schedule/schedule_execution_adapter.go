@@ -26,11 +26,13 @@ type taskAttemptResult struct {
 }
 
 func (c *Component) finishFailure(result taskAttemptResult) (proto.Session, error) {
+	if result.prepareFactsOnFail {
+		factsCtx, cancelFacts := context.WithTimeout(db.Background(context.Background()), routineFactsTimeout)
+		c.prepareRoutineFacts(factsCtx, &result.task, result.run.At, nil)
+		cancelFacts()
+	}
 	ctx, cancel := context.WithTimeout(db.Background(context.Background()), 30*time.Second)
 	defer cancel()
-	if result.prepareFactsOnFail {
-		c.prepareRoutineFacts(ctx, &result.task, result.run.At, nil)
-	}
 	return c.failTaskRun(ctx, result.task, result.run, result.err, result.unknown)
 }
 
@@ -171,14 +173,20 @@ func (c *Component) runTaskOnce(t Task, due, now time.Time, manual, retried bool
 			return taskAttemptResult{err: c.SkipRun(run, err), handled: true}
 		}
 	}
+	factsCtx, cancelFacts := context.WithTimeout(ctx, routineFactsTimeout)
 	var skipQuiet func() bool
 	if !hasRunIf {
-		skipQuiet = c.quietBriefingPreflight(ctx, t, run, loc)
+		skipQuiet = c.quietBriefingPreflight(factsCtx, t, run, loc)
 	}
 	if dispatch.briefingAt.IsZero() {
 		dispatch.briefingAt = time.Now()
 	}
-	if c.prepareRoutineFacts(ctx, &t, dispatch.briefingAt, skipQuiet) {
+	skipped := c.prepareRoutineFacts(factsCtx, &t, dispatch.briefingAt, skipQuiet)
+	if factsCtx.Err() != nil && ctx.Err() == nil {
+		c.host.Logf("task %s: routine facts exceeded budget (%s): %v", t.ID, routineFactsTimeout, factsCtx.Err())
+	}
+	cancelFacts()
+	if skipped {
 		return taskAttemptResult{handled: true}
 	}
 	if t.TodoID != "" && t.Repeat != RepeatOnce {

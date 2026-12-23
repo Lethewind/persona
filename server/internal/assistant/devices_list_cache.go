@@ -79,6 +79,11 @@ func (s *Service) deviceInventory(ctx context.Context) devicesListReply {
 	return reply
 }
 
+func (s *Service) deviceWithErr(ctx context.Context, id string) (Device, bool, error) {
+	reply, err := s.deviceInventoryWithErr(ctx)
+	return devicelist.Find(reply.Devices, id, err)
+}
+
 func (s *Service) resolveDeviceForTarget(ctx context.Context, id string) (Device, bool, error) {
 	var local func(string) (devices.Summary, bool)
 	if s.devs != nil {

@@ -44,7 +44,7 @@ type ManagerHost interface {
 	BeginPersonal(ctx context.Context, todoID string, p *assistantwire.RolePipeline) (*assistantwire.RolePipeline, error)
 	ParallelDispatch(ctx context.Context, todoID string, stageIndex int)
 	ResumePlan(ctx context.Context, todoID string, p *assistantwire.RolePipeline)
-	MarkReviewState(ctx context.Context, todoID string, p *assistantwire.RolePipeline, now time.Time)
+	MarkReviewState(ctx context.Context, todoID string, p *assistantwire.RolePipeline, now time.Time) error
 }
 
 // DispatchPlan is the concrete route and launch for one stage, computed without claiming or sending anything.
@@ -87,7 +87,7 @@ func PlanReviewOperation(ctx context.Context, h ManagerHost, todoID, verdict, no
 	if plan.Next == nil {
 		return commit, nil
 	}
-	if plan.Sync.Dispatch && withDispatch {
+	if plan.Sync.Dispatch && withDispatch && !PersonalStage(plan.Next) {
 		dp, err := PlanStageDispatch(ctx, h, todoID, plan.Next, plan.Next.Current, now)
 		if err != nil {
 			return nil, fmt.Errorf("prepare the collaboration pipeline stage route: %w; nothing was recorded", err)
@@ -304,8 +304,6 @@ func RunStageDispatch(ctx context.Context, h ManagerHost, todoID string, p *assi
 		return errors.New("the collaboration pipeline stage route was not claimed")
 	}
 	if plan.Existing {
-		target := p.Delivery.Target
-		target.StageIndex, target.ReadOnly = plan.StageIndex, p.Stages[plan.StageIndex].ReadOnly
 		if err := SendClaimedStage(ctx, h.Delivery(todoID), p.Delivery, StageMessageFor(h, ctx, todoID, p, plan.StageIndex), h.Unknown); err != nil {
 			return fmt.Errorf("send the collaboration pipeline stage message: %w", err)
 		}
@@ -360,51 +358,46 @@ func StartWorkerAsync(ctx context.Context, h ManagerHost, todoID string, p *assi
 
 // HandoffStage starts a fresh Agent for a stage the live session cannot satisfy.
 func HandoffStage(ctx context.Context, h ManagerHost, todoID string, p *assistantwire.RolePipeline, stageIndex int) error {
-	now := time.Now()
-	plan, err := PlanStageDispatch(ctx, h, todoID, p, stageIndex, now)
-	if err != nil {
-		if saveErr := BlockStage(ctx, h, todoID, p, stageIndex, err); saveErr != nil {
-			h.Logf("task %s: stage %d blocked receipt: %v", todoID, stageIndex+1, saveErr)
-		}
-		return err
-	}
-	if plan == nil {
-		return nil
-	}
-	d := h.Delivery(todoID)
-	if plan.Existing {
-		target := plan.Target
-		target.StageIndex, target.ReadOnly = stageIndex, p.Stages[stageIndex].ReadOnly
-		if err := SendStage(ctx, d, p, target, StageMessageFor(h, ctx, todoID, p, stageIndex), h.Unknown); err != nil {
-			return fmt.Errorf("send the collaboration pipeline stage message: %w", err)
-		}
-		return nil
-	}
-	var claimed *assistantwire.RolePipeline
+	latest := p
 	for attempt := 0; attempt < 3; attempt++ {
-		latest := p
 		if attempt > 0 {
+			var err error
 			latest, err = h.Load(ctx, todoID)
 			if err != nil {
 				return fmt.Errorf("reload the collaboration pipeline for handoff: %w", err)
 			}
-			if latest == nil {
-				return errors.New("the collaboration pipeline disappeared before its handoff was claimed")
+			if !sameStageRound(p, latest) || !delivering(latest) || latest.Current != stageIndex || PersonalStage(latest) || len(latest.Stages[stageIndex].ParallelRoles) > 0 {
+				return ErrConflict
+			}
+			if latest.Delivery != nil {
+				return nil
+			}
+			machine, session, _, _, active := h.Agent(todoID)
+			if active && StageBoundToAgent(latest, assistantwire.RolePipelineMachineID(machine), assistantwire.RolePipelineSessionID(session)) {
+				return nil
 			}
 		}
-		claimed, err = ClaimDelivery(ctx, d, latest, plan.Target, plan.Previous, now)
-		if err == nil {
-			break
+		now := time.Now()
+		plan, err := PlanStageDispatch(ctx, h, todoID, latest, stageIndex, now)
+		if err != nil {
+			if saveErr := BlockStage(ctx, h, todoID, latest, stageIndex, err); saveErr != nil {
+				h.Logf("task %s: stage %d blocked receipt: %v", todoID, stageIndex+1, saveErr)
+			}
+			return err
 		}
-		if !errors.Is(err, ErrConflict) {
+		if plan == nil {
+			return nil
+		}
+		claimed, err := ClaimDelivery(ctx, h.Delivery(todoID), latest, plan.Target, plan.Previous, now)
+		if errors.Is(err, ErrConflict) {
+			continue
+		}
+		if err != nil {
 			return fmt.Errorf("claim the collaboration pipeline stage handoff: %w", err)
 		}
+		return RunStageDispatch(ctx, h, todoID, claimed, plan)
 	}
-	if claimed == nil {
-		return errors.New("the collaboration pipeline stage handoff kept conflicting; retry dispatch")
-	}
-	StartWorkerAsync(ctx, h, todoID, claimed, plan)
-	return nil
+	return fmt.Errorf("claim the collaboration pipeline stage handoff: %w", ErrConflict)
 }
 
 // SendStageMessage sends the current stage's handoff to an existing target session.
@@ -514,7 +507,8 @@ func BlocksReviewOperation(ctx context.Context, h ManagerHost, todoID string) (b
 	}
 	p, err := h.Load(ctx, todoID)
 	if err != nil {
-		return false, ""
+		h.Logf("task %s: check pipeline before review: %v", todoID, err)
+		return true, "Collaboration pipeline: review is on hold because its state could not be read."
 	}
 	return BlocksReview(p)
 }
@@ -615,23 +609,13 @@ func StartSeatWorker(ctx context.Context, h ManagerHost, todoID string, p *assis
 	return c, err
 }
 
-// AdvanceStage applies a personal stage decision: mark the review or dispatch the next stage.
-func AdvanceStage(ctx context.Context, h ManagerHost, todoID string, saved *assistantwire.RolePipeline, decision assistantwire.RolePipelineDecision, now time.Time) {
+// AdvanceStage follows a committed receipt without replaying it on a dispatch or review failure.
+func AdvanceStage(ctx context.Context, h ManagerHost, todoID string, saved *assistantwire.RolePipeline, decision assistantwire.RolePipelineDecision, now time.Time) error {
 	if decision.WaitReview {
-		h.MarkReviewState(ctx, todoID, saved, now)
+		return h.MarkReviewState(ctx, todoID, saved, now)
 	}
 	if decision.Rework || decision.Accepted && !decision.Waiting && decision.State == assistantwire.RolePipelineRunning {
-		_ = h.Dispatch(ctx, todoID, saved)
+		return h.Dispatch(ctx, todoID, saved)
 	}
-}
-
-// NextStage runs the next stage after a receipt: mark review or dispatch the pipeline.
-func NextStage(ctx context.Context, h ManagerHost, todoID string, p *assistantwire.RolePipeline, decision assistantwire.RolePipelineDecision, now time.Time) {
-	if decision.WaitReview {
-		h.MarkReviewState(ctx, todoID, p, now)
-		return
-	}
-	if decision.Rework || (decision.Accepted && !decision.Waiting && decision.State == assistantwire.RolePipelineRunning) {
-		_ = h.Dispatch(ctx, todoID, p)
-	}
+	return nil
 }

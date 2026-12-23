@@ -77,7 +77,7 @@ func (k *KBDoc) requireDomain(id kbdoc.DomainID) (string, *Recording, error) {
 	}
 	st := k.e.Store
 	if _, gone := st.tombstones()[rid]; gone {
-		return rid, nil, kbdocNotFound("domain_id", "domain was deleted")
+		return rid, nil, kbdocLegacyFailure(ErrRecordingDeleted)
 	}
 	r, ok := st.Recording(rid)
 	if !ok {
@@ -187,7 +187,7 @@ func (k *KBDoc) commitDomain(ctx context.Context, in commitInput) (receipt kbdoc
 	}
 
 	if _, gone := st.tombstones()[rid]; gone {
-		return kbdoc.CommitReceipt{}, kbdocNotFound("domain_id", "domain was deleted")
+		return kbdoc.CommitReceipt{}, kbdocLegacyFailure(ErrRecordingDeleted)
 	}
 	existing, exists := st.Recording(rid)
 
@@ -544,7 +544,7 @@ func (k *KBDoc) writeDomainPart(rid, name string, content []byte) error {
 	st.recFilesMu.Lock()
 	defer st.recFilesMu.Unlock()
 	if _, gone := st.tombstones()[rid]; gone {
-		return kbdocNotFound("domain_id", "domain was deleted")
+		return kbdocLegacyFailure(ErrRecordingDeleted)
 	}
 	path := st.path(KindRecording, rid, name)
 	var err error
@@ -569,7 +569,7 @@ func (k *KBDoc) deleteDomainPart(rid, name string) (bool, error) {
 	st.recFilesMu.Lock()
 	defer st.recFilesMu.Unlock()
 	if _, gone := st.tombstones()[rid]; gone {
-		return false, kbdocNotFound("domain_id", "domain was deleted")
+		return false, kbdocLegacyFailure(ErrRecordingDeleted)
 	}
 	if err := os.Remove(st.path(KindRecording, rid, name)); err != nil {
 		if os.IsNotExist(err) {
@@ -585,7 +585,7 @@ func mapKBDocCommitError(err error) error {
 	case errors.Is(err, ErrReadOnly):
 		return kbdocUnavailable("knowledge base is read-only")
 	case errors.Is(err, ErrRecordingDeleted):
-		return kbdocNotFound("domain_id", "domain was deleted")
+		return kbdocLegacyFailure(ErrRecordingDeleted)
 	default:
 		return kbdocStoreError(err)
 	}
@@ -747,7 +747,7 @@ func (k *KBDoc) replaceMeetingLocked(rid string, raw []byte, expectRev int64) (i
 	}
 	st := k.e.Store
 	if _, gone := st.tombstones()[rid]; gone {
-		return 0, nil, kbdocNotFound("domain_id", "domain was deleted")
+		return 0, nil, kbdocLegacyFailure(ErrRecordingDeleted)
 	}
 	// Read raw disk meta.json and meeting.json rather than Store.Recording so a
 	// multi-step CommitDomain sees its own just-created domain and earlier meeting
@@ -1227,7 +1227,7 @@ func (k *KBDoc) ReadSnapshot(ctx context.Context, id kbdoc.DomainID, kinds ...kb
 	st.recMu.Lock()
 	defer st.recMu.Unlock()
 	if _, gone := st.tombstones()[rid]; gone {
-		return kbdoc.Snapshot{}, kbdocNotFound("domain_id", "domain was deleted")
+		return kbdoc.Snapshot{}, kbdocLegacyFailure(ErrRecordingDeleted)
 	}
 
 	st.recFilesMu.RLock()
@@ -1294,7 +1294,7 @@ func (k *KBDoc) ReadPart(ctx context.Context, id kbdoc.DomainID, kind kbdoc.DocK
 	}
 	st := k.e.Store
 	if _, gone := st.tombstones()[rid]; gone {
-		return kbdoc.DocPart{}, kbdocNotFound("domain_id", "domain was deleted")
+		return kbdoc.DocPart{}, kbdocLegacyFailure(ErrRecordingDeleted)
 	}
 	if st.recordingReadWait != nil {
 		st.recordingReadWait()
@@ -1340,7 +1340,7 @@ func (k *KBDoc) ReadBook(ctx context.Context, id kbdoc.DomainID, book kbdoc.Book
 	}
 	st := k.e.Store
 	if _, gone := st.tombstones()[rid]; gone {
-		return kbdoc.BookPatch{}, kbdocNotFound("domain_id", "domain was deleted")
+		return kbdoc.BookPatch{}, kbdocLegacyFailure(ErrRecordingDeleted)
 	}
 	if st.recordingReadWait != nil {
 		st.recordingReadWait()

@@ -3,6 +3,7 @@ package sessionport
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"time"
 )
 
@@ -355,9 +356,10 @@ type roomTurnSource struct {
 type RoomTurnSource = roomTurnSource
 
 type roomTurnResult struct {
-	Text      string           `json:"text"`
-	TurnError string           `json:"turn_error,omitempty"`
-	Sources   []RoomTurnSource `json:"sources,omitempty"`
+	Text            string           `json:"text"`
+	TurnError       string           `json:"turn_error,omitempty"`
+	OwnerActionable bool             `json:"owner_actionable,omitempty"`
+	Sources         []RoomTurnSource `json:"sources,omitempty"`
 }
 
 // RoomTurnResult is the narrow room turn result contract.
@@ -371,6 +373,13 @@ type RoomTurnResultReader interface {
 }
 
 var _ RoomTurnResultReader = (*Client)(nil)
+
+// IsRoomTurnPending reports the host's explicit "not settled yet" answer. Other read failures stay failures and
+// must not be treated as permission to invent a material answer.
+func IsRoomTurnPending(err error) bool {
+	var bridge *Error
+	return errors.As(err, &bridge) && bridge.status == 409 && bridge.code == "turn_pending"
+}
 
 // ReadRoomTurn reads the final reply, turn error and sources of one room
 // turn. It is the extension-side abstraction for the Core Wave C5d port.

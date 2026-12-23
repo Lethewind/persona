@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
-	"strings"
 	"time"
 
 	"github.com/nwverse/persona/sdk/go/kbdoc"
@@ -32,14 +31,10 @@ func (s *Service) readRecord(ctx context.Context, did kbdoc.DomainID) (*rawMeeti
 			return nil, ErrRecordingDeleted
 		}
 		if isNotFound(err) {
-			if _, ok := s.seen.Load(string(did)); ok {
-				return nil, ErrRecordingDeleted
-			}
 			return nil, ErrNotFound
 		}
 		return nil, err
 	}
-	s.seen.Store(string(did), struct{}{})
 	rec := &rawMeeting{baseRev: snap.Revision, meeting: map[string]json.RawMessage{}}
 	m := &Meta{ID: RecordID(did)}
 	for _, p := range snap.Parts {
@@ -347,18 +342,16 @@ func checkedAudioSample(at float64) (int64, bool) {
 	return int64(math.Round(at * audioRate)), true
 }
 
-// normalizeOneLine is strings.TrimSpace used on patch values.
-var _ = strings.TrimSpace
-var _ = errors.Is
-
 // TimelineRole is the exported alias of one persisted role change.
 type TimelineRole = timelineRoleInfo
 
 // SpokenSpan is the exported alias of one persisted speaking span.
 type SpokenSpan = spokenSpanInfo
 
-// IsRecordingDeleted reports whether err is the knowledge base's deletion
-// (tombstone) sentinel rather than an ordinary missing-record error.
+// IsRecordingDeleted reports whether err carries the typed deletion sentinel or
+// the host's explicit recording_deleted bridge classification. It deliberately
+// does not infer deletion from an ordinary not-found code, error text or process
+// history: a cold candidate must reach the same conclusion as a warm one.
 func IsRecordingDeleted(err error) bool {
 	if err == nil {
 		return false
@@ -368,15 +361,6 @@ func IsRecordingDeleted(err error) bool {
 	}
 	if ae := kbport.AsError(err); ae != nil && ae.Deleted() {
 		return true
-	}
-	var docErr *kbdoc.Error
-	if errors.As(err, &docErr) {
-		msg := strings.ToLower(docErr.Message)
-		if docErr.Code == kbdoc.CodeNotFound &&
-			(strings.Contains(msg, "domain was deleted") || strings.Contains(msg, "recording was deleted") ||
-				strings.Contains(msg, "recording deleted")) {
-			return true
-		}
 	}
 	return false
 }

@@ -54,9 +54,15 @@ func message(seq int, role, text string) logwire.Item {
 	}}
 }
 
+type aliasWritePort struct{ WritePort }
+
+func (aliasWritePort) PhysicalSameMachine(a, b string) bool {
+	return a == b || a == "former-origin" && b == "origin"
+}
+
 func TestReadConversationPersisted(t *testing.T) {
 	base := platformtest.NewBase(t)
-	s := New(conversationReadHost{fakeHost{base}}, nil)
+	s := New(conversationReadHost{fakeHost{base}}, aliasWritePort{})
 	c := proto.Session{MachineID: "origin", SessionID: "logical"}
 	conv := &db.LogicalConversation{MachineID: c.MachineID, SessionID: c.SessionID, Epoch: 3, Segments: []logwire.Segment{
 		{Ordinal: 1, ID: "one", State: "retired", MachineID: "source", SessionID: "first", FrozenEnd: new(1)},
@@ -101,10 +107,19 @@ func TestReadConversationPersisted(t *testing.T) {
 	if _, _, _, err := s.ReadConversation(t.Context(), c, 0, false, "", "needle"); err == nil || err.Error() != "private_segment" {
 		t.Fatalf("physical alias used as public root: %v", err)
 	}
-	conv.SessionID = c.SessionID
+	conv.SessionID, conv.MachineID = c.SessionID, "elsewhere"
+	if _, _, _, err := s.ReadConversation(t.Context(), c, 0, false, "", "needle"); err == nil || err.Error() != "private_segment" {
+		t.Fatalf("another computer's root read: %v", err)
+	}
+	conv.MachineID = c.MachineID
 	if len(store.reads) != 0 {
 		t.Fatalf("read invalid sources: %v", store.reads)
 	}
+	conv.MachineID = "former-origin"
+	if got := read("", "NEEDLE", 0); len(got) != 3 {
+		t.Fatalf("registered under the computer's other id: %+v", got)
+	}
+	conv.MachineID = c.MachineID
 	got := read("", "NEEDLE", 0)
 	if len(got) != 3 || got[0].Seq != 1 || got[2].Seq != 6 || !strings.Contains(got[1].Text, "seq=5 ordinal=2 assistant 1970-01-01T00:00:01Z") || !strings.Contains(got[1].Text, "NeEdLe old") {
 		t.Fatalf("cross-segment matches: %+v", got)

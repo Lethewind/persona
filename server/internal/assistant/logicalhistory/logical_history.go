@@ -763,7 +763,12 @@ func (s *Component) logicalUserInputs(ctx context.Context, st ports.LogicalConve
 			segCtx = histguard.WithoutLiveRead(ctx)
 		}
 		var source proto.UserInputIndex
-		if err := s.PhysicalCall(segCtx, seg.MachineID, assistantwire.DeviceSessionItems, params, &source); err != nil {
+		err := s.PhysicalCall(segCtx, seg.MachineID, assistantwire.DeviceSessionItems, params, &source)
+		if err != nil && seg.FrozenEnd != nil && s.host.MissingTranscript(err) {
+			// The retired segment's transcript is gone: its stored rows are the only copy, cut bodies included.
+			err = s.PhysicalCall(db.WithTruncatedNavigation(segCtx), seg.MachineID, assistantwire.DeviceSessionItems, params, &source)
+		}
+		if err != nil {
 			if s.host.MissingTranscript(err) && s.host.UnwrittenSegmentReadable(ctx, c, seg) {
 				continue
 			}

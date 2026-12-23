@@ -90,6 +90,98 @@ and a tab	and a \ backslash')`,
 	}
 }
 
+// The destination's triggers do not run on the copied rows: node_sessions' would write the session_creation_receipts
+// copied after it (a duplicate key, at every start). They run again after.
+func TestCopyTablesLeavesTriggersOut(t *testing.T) {
+	ctx := context.Background()
+	from, err := Open(ctx, migratedDatabase(t, AllSets), AllSets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer from.Close()
+	to, err := Open(ctx, migratedDatabase(t, ManagerSet), ManagerSet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer to.Close()
+	const triggers = `SELECT string_agg(tgrelid::regclass || '.' || tgname || '=' || tgenabled::text, ',' ORDER BY tgrelid::regclass::text, tgname)
+		FROM pg_trigger WHERE NOT tgisinternal`
+	var before, after string
+	if err := to.pool.QueryRow(ctx, triggers).Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+	const session = `INSERT INTO node_sessions (machine_id, session_id, creation_id, incarnation) VALUES ('m', $1, $2, $3)`
+	if _, err := from.pool.Exec(ctx, session, "s1", "c1", "i1"); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := CopyTables(ctx, from, to, t.Logf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Rows["node_sessions"] != 1 || rep.Rows["session_creation_receipts"] != 1 {
+		t.Fatalf("copied %v", rep.Rows)
+	}
+	if err := to.pool.QueryRow(ctx, triggers).Scan(&after); err != nil || after != before {
+		t.Fatalf("triggers after the copy %s, before %s: %v", after, before, err)
+	}
+	if _, err := to.pool.Exec(ctx, session, "s2", "c2", "i2"); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := to.pool.QueryRow(ctx, `SELECT count(*) FROM session_creation_receipts`).Scan(&n); err != nil || n != 2 {
+		t.Fatalf("receipts after a new session: %d %v", n, err)
+	}
+}
+
+// Rows older than a NOT VALID constraint may break it: they are copied as they are, and the constraint is there after,
+// for the new ones.
+func TestCopyTablesKeepsRowsOlderThanAConstraint(t *testing.T) {
+	ctx := context.Background()
+	from, err := Open(ctx, migratedDatabase(t, AllSets), AllSets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer from.Close()
+	to, err := Open(ctx, migratedDatabase(t, ManagerSet), ManagerSet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer to.Close()
+	const constraints = `SELECT string_agg(conrelid::regclass || ' ' || conname || ' ' || pg_get_constraintdef(oid), ', '
+		ORDER BY conrelid::regclass::text, conname) FROM pg_constraint WHERE NOT convalidated`
+	var before, after string
+	if err := to.pool.QueryRow(ctx, constraints).Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+	const round = `INSERT INTO task_estimate_rounds (round_id, todo_id, brief_id, plan_id, dispatched_at, kind, read_only, role, tier, machine_id, repository)
+		VALUES ($1, 't1', 'b1', 'p1', now(), 'code', false, '', '', 'm', '')`
+	for _, q := range []string{
+		`INSERT INTO todos (id, title) VALUES ('t1', 'a')`,
+		`INSERT INTO task_briefs (id, brief) VALUES ('b1', '{}')`,
+		`ALTER TABLE task_estimate_rounds DROP CONSTRAINT task_estimate_rounds_role_check`,
+		strings.Replace(round, "$1", "'r1'", 1),
+		`ALTER TABLE task_estimate_rounds ADD CONSTRAINT task_estimate_rounds_role_check CHECK (role IN ('worker', 'leader')) NOT VALID`,
+	} {
+		if _, err := from.pool.Exec(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rep, err := CopyTables(ctx, from, to, t.Logf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Rows["task_estimate_rounds"] != 1 {
+		t.Fatalf("copied %v", rep.Rows)
+	}
+	if err := to.pool.QueryRow(ctx, constraints).Scan(&after); err != nil || after != before {
+		t.Fatalf("NOT VALID constraints after the copy %s, before %s: %v", after, before, err)
+	}
+	var refused *pgconn.PgError
+	if _, err := to.pool.Exec(ctx, round, "r2"); !errors.As(err, &refused) || refused.ConstraintName != "task_estimate_rounds_role_check" {
+		t.Fatalf("a new row that breaks the constraint: %v", err)
+	}
+}
+
 func TestCopyTablesProtectsControlledMigrationReceipts(t *testing.T) {
 	for _, side := range []string{"source", "destination"} {
 		t.Run(side, func(t *testing.T) {

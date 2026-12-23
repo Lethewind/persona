@@ -26,6 +26,15 @@ func SamePhysicalMachine(d Computers, a, b string) bool {
 	return a == b
 }
 
+// RootMachine is the id c is registered under when machine only names the same computer by another of its ids, and
+// machine itself otherwise. c must come from PhysicalConversation, which refuses ids that name different roots.
+func RootMachine(d Computers, c *db.LogicalConversation, machine, session string) string {
+	if c != nil && c.SessionID == session && SamePhysicalMachine(d, c.MachineID, machine) {
+		return c.MachineID
+	}
+	return machine
+}
+
 func PhysicalAliases(d Computers, machine string) []string {
 	out := []string{machine}
 	if d != nil {

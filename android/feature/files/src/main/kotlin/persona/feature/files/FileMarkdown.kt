@@ -49,6 +49,7 @@ fun FileMarkdown(
     onOpenPath: (String) -> Unit,
     loadImage: suspend (String) -> ByteArray?,
     header: LazyListScope.() -> Unit = {},
+    resolvePaths: Boolean = true,
 ) {
     val parsed by produceState<State?>(null, text) {
         value = withContext(Dispatchers.Default) {
@@ -62,7 +63,7 @@ fun FileMarkdown(
     }
     val parent = LocalUriHandler.current
     val open by rememberUpdatedState(onOpenPath)
-    val links = rememberFileLinks(parent, base) { open(it) }
+    val links = rememberFileLinks(parent, base, resolvePaths) { open(it) }
     val load by rememberUpdatedState(loadImage)
     val images = fileImages(base, emptyMap()) { load(it) }
     val side = pagePadding
@@ -133,14 +134,22 @@ private fun fileImages(base: String, attachments: Map<String, String>, load: sus
     return rememberMathImages(images = machine)
 }
 
-/** Links in a file's Markdown: in-page anchors do nothing, files open in the files pane, web links in the link sheet. */
+/** Links in a file's Markdown: in-page anchors do nothing, relative links call [open], web/app links go to [parent]. */
 @Composable
-private fun rememberFileLinks(parent: UriHandler, base: String, open: (String) -> Unit): UriHandler = remember(parent, base) {
+private fun rememberFileLinks(
+    parent: UriHandler,
+    base: String,
+    resolvePaths: Boolean = true,
+    open: (String) -> Unit,
+): UriHandler = remember(parent, base, resolvePaths) {
     object : UriHandler {
         override fun openUri(uri: String) {
+            val raw = uri.trim().removePrefix("<").removeSuffix(">")
             when {
-                uri.trim().startsWith("#") -> Unit
-                else -> FileMarkdownText.target(uri, base)?.let { open(it) } ?: parent.openUri(uri)
+                raw.isEmpty() || raw.startsWith("#") -> Unit
+                resolvePaths -> FileMarkdownText.target(uri, base)?.let { open(it) } ?: parent.openUri(uri)
+                FileMarkdownText.isRelativeLink(raw) -> open(raw)
+                else -> parent.openUri(uri)
             }
         }
     }

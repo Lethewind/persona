@@ -35,7 +35,9 @@ type topicsHost struct {
 
 var _ topics.Host = topicsHost{}
 
-func (h topicsHost) AssistantID() string { return h.s.id }
+func (h topicsHost) ConversationLink(session, machine string) string {
+	return h.s.logicalHistory().ConversationLink(session, machine, h.s.id)
+}
 
 func (h topicsHost) AutoOn(ctx context.Context) bool { return h.s.conversationTopicsAutoOn(ctx) }
 

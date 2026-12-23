@@ -9,6 +9,36 @@ import (
 	"time"
 )
 
+func TestFinalPipelineReviewChecksRevisionWithoutRewritingReceipt(t *testing.T) {
+	d, ctx := open(t), t.Context()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	const id = "pipeline-review"
+	if err := d.CreateTodo(ctx, TodoRow{ID: id, Title: "Review", Origin: "main", CreatedAt: now, UpdatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	row, err := d.PutTodoRolePipeline(ctx, id, json.RawMessage(`{"state":"pending_review"}`), 0, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	guard := &TodoRolePipelineWrite{ExpectedRevision: row.Revision}
+	ledger := TodoSupervisionRow{TodoID: id, Supervisor: "main", State: "pending_review", UpdatedAt: now,
+		StateGuard: TodoSupervisionGuard{Pipeline: guard}}
+	if err := d.PutTodoSupervision(ctx, ledger); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.PutTodoRolePipeline(ctx, id, json.RawMessage(`{"state":"rework"}`), row.Revision, now.Add(time.Second)); err != nil {
+		t.Fatalf("review rewrote the pipeline: %v", err)
+	}
+	ledger.UpdatedAt = now.Add(2 * time.Second)
+	if err := d.PutTodoSupervision(ctx, ledger); !errors.Is(err, ErrTodoRolePipelineConflict) {
+		t.Fatalf("late review after rework: %v", err)
+	}
+	rows, err := d.ListTodoSupervision(ctx)
+	if err != nil || len(rows) != 1 || !rows[0].UpdatedAt.Equal(now) {
+		t.Fatalf("stale ledger write escaped rollback: %+v, %v", rows, err)
+	}
+}
+
 func TestReviewTodoCommitsLedgerAndClosureTogether(t *testing.T) {
 	for _, accepted := range []bool{true, false} {
 		for _, ledger := range []bool{true, false} {

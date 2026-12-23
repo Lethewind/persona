@@ -17,6 +17,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/deeplink"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -143,8 +144,10 @@ func waitForConditionTP2(t *testing.T, timeout time.Duration, desc string, cond 
 	}
 }
 
-// AssistantID is the root's Service.id, which a Service a test builds without Options.ID has empty.
-func (h *tp2Host) AssistantID() string { return "" }
+// ConversationLink names no assistant, as for a Service a test builds without Options.ID.
+func (h *tp2Host) ConversationLink(session, machine string) string {
+	return deeplink.ConversationOf(session, machine, "")
+}
 
 // IsGuest is the root's isGuest (guest.go), whose guest marks these fixtures never set: no session here is a guest's.
 func (h *tp2Host) IsGuest(context.Context, string, string) bool { return false }

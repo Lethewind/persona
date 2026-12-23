@@ -655,12 +655,13 @@ func VerifySeatMessage(p *assistantwire.RolePipeline, stageIndex int, kind strin
 // ReportOutcome says what a report receipt did, so reportToSupervisor does not mistake an intermediate stage's
 // receipt for the whole task finishing.
 type reportOutcome struct {
-	Note         string
-	Handled      bool
-	Refused      bool
-	WaitReview   bool
-	NeedsUser    bool
-	Intermediate bool
+	Note           string
+	Handled        bool
+	Refused        bool
+	FollowUpFailed bool
+	WaitReview     bool
+	NeedsUser      bool
+	Intermediate   bool
 }
 
 // ReportOutcome is the receipt outcome shape (an alias keeps the package's exported-record count at zero).

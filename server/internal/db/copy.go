@@ -136,6 +136,15 @@ func CopyTables(ctx context.Context, from, to *DB, logf func(string, ...any)) (C
 				return fmt.Errorf("%w (%s)", ErrNotEmpty, t)
 			}
 		}
+		// The rows come with what the source's triggers made of them: run again here, one would write rows of a table
+		// copied later (node_session_creation) or change those copied.
+		if err := userTriggers(ctx, tx, tables, "DISABLE"); err != nil {
+			return err
+		}
+		restoreConstraints, err := dropUnvalidated(ctx, tx, tables)
+		if err != nil {
+			return err
+		}
 		for _, t := range tables {
 			if !have[t] {
 				continue // newer than what from had (none, since both are migrated: kept for a table only to has)
@@ -167,10 +176,56 @@ func CopyTables(ctx context.Context, from, to *DB, logf func(string, ...any)) (C
 				return fmt.Errorf("%s: sequences: %w", t, err)
 			}
 		}
-		_, err := tx.Exec(ctx, `INSERT INTO manager_moved (direction, peer) VALUES ('in', $1)`, fromID)
+		if err := restoreConstraints(); err != nil {
+			return err
+		}
+		if err := userTriggers(ctx, tx, tables, "ENABLE"); err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `INSERT INTO manager_moved (direction, peer) VALUES ('in', $1)`, fromID)
 		return err
 	})
 	return rep, err
+}
+
+// dropUnvalidated drops the tables' NOT VALID constraints in tx until restore adds them again as they were: rows older
+// than such a constraint may break it, and a copy of them is a new row to it (pg_dump adds them after the data too).
+func dropUnvalidated(ctx context.Context, tx pgx.Tx, tables []string) (restore func() error, err error) {
+	rows, err := tx.Query(ctx, `SELECT format('ALTER TABLE %s DROP CONSTRAINT %I', conrelid::regclass, conname),
+		format('ALTER TABLE %s ADD CONSTRAINT %I %s', conrelid::regclass, conname, pg_get_constraintdef(k.oid))
+		FROM pg_constraint k JOIN pg_class c ON c.oid = k.conrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+		WHERE n.nspname = current_schema() AND c.relname = ANY ($1) AND NOT k.convalidated AND k.contype IN ('c', 'f')
+		ORDER BY k.oid`, tables)
+	if err != nil {
+		return nil, err
+	}
+	var drops, adds []string
+	var drop, add string
+	if _, err := pgx.ForEachRow(rows, []any{&drop, &add}, func() error {
+		drops, adds = append(drops, drop), append(adds, add)
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	run := func(statements []string) error {
+		for _, q := range statements {
+			if _, err := tx.Exec(ctx, q); err != nil {
+				return fmt.Errorf("%s: %w", q, err)
+			}
+		}
+		return nil
+	}
+	return func() error { return run(adds) }, run(drops)
+}
+
+// userTriggers turns the tables' own triggers off or on (action DISABLE or ENABLE) in tx; foreign keys stay checked.
+func userTriggers(ctx context.Context, tx pgx.Tx, tables []string, action string) error {
+	for _, t := range tables {
+		if _, err := tx.Exec(ctx, `ALTER TABLE `+pgx.Identifier{t}.Sanitize()+` `+action+` TRIGGER USER`); err != nil {
+			return fmt.Errorf("%s: triggers: %w", t, err)
+		}
+	}
+	return nil
 }
 
 // The copy knows the additive table set. A controlled cutover can change which tables hold manager data.

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"strings"
@@ -12,8 +13,20 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/sdk/go/kbdoc"
+	"github.com/nwverse/persona/server/extensions/recording/docwriter"
 	"github.com/nwverse/persona/server/extensions/recording/kbport"
 )
+
+// memDomainMissingError mirrors the real Core adapter: a tombstone keeps the
+// kbdoc CodeNotFound compatibility classification and also unwraps to the
+// typed deletion sentinel, while a domain that never existed is only missing.
+func memDomainMissingError(d *memDomain, ok bool) error {
+	ke := &kbdoc.Error{Code: kbdoc.CodeNotFound, Field: "domain_id", Message: "domain does not exist"}
+	if ok && d.tombstone {
+		return errors.Join(ke, docwriter.ErrRecordingDeleted)
+	}
+	return ke
+}
 
 // memBook is one CAS whole-book state.
 type memBook struct {
@@ -121,7 +134,7 @@ func (s *memKBStore) commitWithAuxInternal(ctx context.Context, c kbdoc.Commit, 
 
 	d, exists := s.domains[c.DomainID]
 	if exists && d.tombstone {
-		return kbdoc.CommitReceipt{}, &kbdoc.Error{Code: kbdoc.CodeNotFound, Field: "domain_id", Message: "domain was deleted"}
+		return kbdoc.CommitReceipt{}, memDomainMissingError(d, exists)
 	}
 
 	keyHash := ""
@@ -419,7 +432,7 @@ func (s *memKBStore) AuxRead(ctx context.Context, id, file string) (bool, []byte
 	defer s.mu.Unlock()
 	d, ok := s.domainLocked(kbdoc.DomainID(id))
 	if !ok || d.tombstone {
-		return false, nil, "", &kbdoc.Error{Code: kbdoc.CodeNotFound, Field: "domain_id", Message: "domain does not exist"}
+		return false, nil, "", memDomainMissingError(d, ok)
 	}
 	raw := d.aux[strings.TrimSuffix(file, ".json")]
 	if raw == nil {
@@ -437,7 +450,7 @@ func (s *memKBStore) AuxWrite(ctx context.Context, id, file string, data []byte,
 	defer s.mu.Unlock()
 	d, ok := s.domainLocked(kbdoc.DomainID(id))
 	if !ok || d.tombstone {
-		return "", 0, &kbdoc.Error{Code: kbdoc.CodeNotFound, Field: "domain_id", Message: "domain does not exist"}
+		return "", 0, memDomainMissingError(d, ok)
 	}
 	key := strings.TrimSuffix(file, ".json")
 	cur := d.aux[key]
@@ -470,7 +483,7 @@ func (s *memKBStore) UpdateBook(ctx context.Context, id kbdoc.DomainID, p kbdoc.
 	}
 	d, ok := s.domainLocked(id)
 	if !ok || d.tombstone {
-		return 0, &kbdoc.Error{Code: kbdoc.CodeNotFound, Field: "domain_id", Message: "domain does not exist"}
+		return 0, memDomainMissingError(d, ok)
 	}
 	cur := d.books[p.Book]
 	curRev := int64(0)
@@ -505,7 +518,7 @@ func (s *memKBStore) PutAsset(ctx context.Context, id kbdoc.DomainID, a kbdoc.As
 	}
 	d, ok := s.domainLocked(id)
 	if !ok || d.tombstone {
-		return kbdoc.AssetRef{}, &kbdoc.Error{Code: kbdoc.CodeNotFound, Field: "domain_id", Message: "domain does not exist"}
+		return kbdoc.AssetRef{}, memDomainMissingError(d, ok)
 	}
 	// Mirror Core putAsset: a logical asset id already holding different
 	// content is a conflict and the stored bytes are never overwritten.
@@ -556,7 +569,7 @@ func (s *memKBStore) ReadSnapshot(ctx context.Context, id kbdoc.DomainID, parts 
 	defer s.mu.Unlock()
 	d, ok := s.domainLocked(id)
 	if !ok || d.tombstone {
-		return kbdoc.Snapshot{}, &kbdoc.Error{Code: kbdoc.CodeNotFound, Field: "domain_id", Message: "domain does not exist"}
+		return kbdoc.Snapshot{}, memDomainMissingError(d, ok)
 	}
 	snap := kbdoc.Snapshot{DomainID: id, Revision: d.rev}
 	want := map[kbdoc.DocKind]bool{}
@@ -590,7 +603,7 @@ func (s *memKBStore) ReadPart(ctx context.Context, id kbdoc.DomainID, kind kbdoc
 	defer s.mu.Unlock()
 	d, ok := s.domainLocked(id)
 	if !ok || d.tombstone {
-		return kbdoc.DocPart{}, &kbdoc.Error{Code: kbdoc.CodeNotFound, Field: "domain_id", Message: "domain does not exist"}
+		return kbdoc.DocPart{}, memDomainMissingError(d, ok)
 	}
 	data, ok := d.parts[kind]
 	if !ok {
@@ -611,7 +624,7 @@ func (s *memKBStore) ReadBook(ctx context.Context, id kbdoc.DomainID, book kbdoc
 	defer s.mu.Unlock()
 	d, ok := s.domainLocked(id)
 	if !ok || d.tombstone {
-		return kbdoc.BookPatch{}, &kbdoc.Error{Code: kbdoc.CodeNotFound, Field: "domain_id", Message: "domain does not exist"}
+		return kbdoc.BookPatch{}, memDomainMissingError(d, ok)
 	}
 	b, ok := d.books[book]
 	if !ok {

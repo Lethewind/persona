@@ -1,7 +1,9 @@
 package sidebar
 
 import (
+	"cmp"
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -310,5 +312,35 @@ func TestPreserveChecksSpaceAcrossLogicalSegments(t *testing.T) {
 	rows, added := p.Preserve(t.Context(), nil)
 	if added != 2 || len(rows) != 2 || rows[0].SessionID != "default-root" || rows[1].SessionID != "plain-root" {
 		t.Fatalf("added=%d rows=%+v; want the known default logical root and the unrecorded ordinary pin", added, rows)
+	}
+}
+
+// A computer lists conversations under each of its ids; preservation must not copy one id's conversation into the
+// other's list, where it would open, and take messages, as a different conversation.
+func TestOfflinePreserverKeepsTheRegisteredMachine(t *testing.T) {
+	same := func(a, b string) bool {
+		alias := map[string]string{"former": "current"}
+		return cmp.Or(alias[a], a) == cmp.Or(alias[b], b)
+	}
+	dirs := []PreservedDirection{{id: "old-chat", machineID: "former", name: "Old"}, {id: "new-chat", machineID: "current", name: "New"}}
+	for _, canonical := range []func(string) string{
+		func(m string) string { return m },       // a former id with registrations stays itself
+		func(string) string { return "current" }, // physical resolution
+	} {
+		for filter, want := range map[string][]string{
+			"current": {"current/new-chat"}, "former": {"former/old-chat"}, "": {"former/old-chat", "current/new-chat"},
+		} {
+			p := NewOfflinePreserver(filter, "current", "", "", dirs, nil, same, canonical)
+			p.logical = []db.LogicalConversation{{MachineID: "former", SessionID: "old-chat"}, {MachineID: "current", SessionID: "new-chat"}}
+			p.notedSpaces = map[string]string{"old-chat": "", "new-chat": ""}
+			var got []string
+			rows, _ := p.Preserve(t.Context(), nil)
+			for _, row := range rows {
+				got = append(got, row.MachineID+"/"+row.SessionID)
+			}
+			if !slices.Equal(got, want) {
+				t.Errorf("list of %q: %v, want %v", filter, got, want)
+			}
+		}
 	}
 }

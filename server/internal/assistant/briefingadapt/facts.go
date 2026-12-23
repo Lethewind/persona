@@ -46,6 +46,10 @@ const (
 // out its facts without them.
 var FleetWait = 20
 
+// setupTimeout bounds optional setup-suggestion computation so a slow lookup degrades
+// to skipping setup suggestions instead of exhausting the briefing dispatch context.
+var setupTimeout = 10 * time.Second
+
 func (r *Runner) FactsAt(ctx context.Context, now time.Time, self string) *modapi.BriefSnapshot {
 	facts, truncated := r.snapshotAt(ctx, now, self)
 	if call := r.resolve(ctx); call != nil {
@@ -121,9 +125,17 @@ func (r *Runner) Prepare(ctx context.Context, task modapi.BriefTaskInfo, now tim
 	f, truncated := r.snapshotAt(ctx, now, task.ID)
 	run := &modapi.BriefRun{Facts: f, Label: task.Label, FallbackLabel: task.FallbackLabel}
 	f.Contributions = task.Contributions
-	if r.tasks != nil {
+	if r.tasks != nil && ctx.Err() == nil {
 		// The week's block is marked told when the run ends normally (Reached).
-		f.Setup = r.tasks.SetupFor(ctx, now, f.Loc, f.Lang, f.Web)
+		setupCtx, cancel := context.WithTimeout(ctx, setupTimeout)
+		setup := r.tasks.SetupFor(setupCtx, now, f.Loc, f.Lang, f.Web)
+		if setupCtx.Err() != nil {
+			r.logf("briefing: setup suggestions skipped: %v", setupCtx.Err())
+			f.Setup = nil
+		} else {
+			f.Setup = setup
+		}
+		cancel()
 	}
 	decision, err := call.prepare(ctx, f, false, truncated)
 	if err != nil {

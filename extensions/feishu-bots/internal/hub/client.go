@@ -51,12 +51,18 @@ func (c *Client) Ready() bool {
 	return c != nil && c.baseURL != "" && c.token != ""
 }
 
+// PermissionModeReadOnly selects Persona Hub's read-only ("plan") mode for new conversations.
+const PermissionModeReadOnly = "plan"
+
 // StartRequest opens a brand-new non-main Persona assistant conversation.
 type StartRequest struct {
-	Prompt    string `json:"prompt"`
-	Space     string `json:"space,omitempty"`
-	Launcher  string `json:"launcher,omitempty"`
-	MachineID string `json:"machine_id,omitempty"`
+	Prompt         string `json:"prompt"`
+	Space          string `json:"space,omitempty"`
+	Launcher       string `json:"launcher,omitempty"`
+	MachineID      string `json:"machine_id,omitempty"`
+	Model          string `json:"model,omitempty"`
+	Effort         string `json:"effort,omitempty"`
+	PermissionMode string `json:"permission_mode,omitempty"`
 }
 
 // SessionRef identifies a running Persona assistant conversation.
@@ -82,6 +88,15 @@ func (c *Client) StartConversation(ctx context.Context, req StartRequest) (Sessi
 	}
 	if strings.TrimSpace(req.MachineID) != "" {
 		payload["machine_id"] = strings.TrimSpace(req.MachineID)
+	}
+	if strings.TrimSpace(req.Model) != "" {
+		payload["model"] = strings.TrimSpace(req.Model)
+	}
+	if strings.TrimSpace(req.Effort) != "" {
+		payload["effort"] = strings.TrimSpace(req.Effort)
+	}
+	if strings.TrimSpace(req.PermissionMode) != "" {
+		payload["permission_mode"] = strings.TrimSpace(req.PermissionMode)
 	}
 
 	var out struct {

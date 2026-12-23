@@ -72,7 +72,14 @@ func TestMultiBotLifecycleReceiptsAndSealing(t *testing.T) {
 			"permit_mode": "ask_owner",
 			"default_shadow": true,
 			"meeting_auto_join": true,
-			"meeting_title_keywords": ["复盘", "Postmortem"]
+			"meeting_title_keywords": ["复盘", "Postmortem"],
+			"meeting_qa_enabled": true,
+			"meeting_wake_keywords": ["小助", "helper"],
+			"meeting_qa_cooldown_sec": 12,
+			"meeting_space": "meeting-room",
+			"meeting_launcher": "fast-launcher",
+			"meeting_model": "fast-model",
+			"meeting_effort": "low"
 		}`),
 	})
 	firstRes, err := mcpHandler(ctx, "do", do1Raw)
@@ -181,6 +188,45 @@ func TestMultiBotLifecycleReceiptsAndSealing(t *testing.T) {
 	}
 	if !strings.Contains(listText, "oncall-bot") || !strings.Contains(listText, "review-bot") || !strings.Contains(listText, "dynamic-oncall") {
 		t.Fatalf("missing expected bots/rules in list output: %s", listText)
+	}
+	for _, want := range []string{`"qa_enabled": true`, `"小助"`, `"qa_cooldown_sec": 12`, `"meeting-room"`, `"fast-launcher"`, `"fast-model"`, `"low"`} {
+		if !strings.Contains(listText, want) {
+			t.Fatalf("expected meeting Q&A field %s in feishubots_list output: %s", want, listText)
+		}
+	}
+
+	// Verify UI action rejects invalid meeting_qa_cooldown_sec and saves valid Q&A fields.
+	badUIRes, err := prog.UI[app.ExtensionID].Action(ctx, &ext.UIRequest{
+		UIParams: wire.UIParams{
+			Contribution: app.ExtensionID,
+			Action:       "save_bot",
+			Values: map[string]string{
+				"bot_id":                  "review-bot",
+				"meeting_qa_cooldown_sec": "not-a-number",
+			},
+		},
+	})
+	if err != nil || !strings.Contains(badUIRes.Toast, "失败") {
+		t.Fatalf("expected UI validation error for non-integer cooldown, got %+v, %v", badUIRes, err)
+	}
+	goodUIRes, err := prog.UI[app.ExtensionID].Action(ctx, &ext.UIRequest{
+		UIParams: wire.UIParams{
+			Contribution: app.ExtensionID,
+			Action:       "save_bot",
+			Values: map[string]string{
+				"bot_id":                  "review-bot",
+				"meeting_qa_enabled":      "true",
+				"meeting_wake_keywords":   "reviewer, 评审助手",
+				"meeting_qa_cooldown_sec": "15",
+				"meeting_space":           "rev-space",
+				"meeting_launcher":        "rev-launcher",
+				"meeting_model":           "rev-model",
+				"meeting_effort":          "minimal",
+			},
+		},
+	})
+	if err != nil || strings.Contains(goodUIRes.Toast, "失败") {
+		t.Fatalf("UI save_bot with meeting Q&A fields failed: %+v, %v", goodUIRes, err)
 	}
 
 	// 6. Render declarative UI page and validate against Persona's View schema.

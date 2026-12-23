@@ -1456,12 +1456,8 @@ func (s *Service) devices(ctx context.Context) []Device {
 
 // device is the machine by id; false when the hub has none.
 func (s *Service) device(ctx context.Context, id string) (Device, bool) {
-	for _, d := range s.devices(ctx) {
-		if d.ID == id {
-			return d, true
-		}
-	}
-	return Device{}, false
+	d, ok, _ := s.deviceWithErr(ctx, id)
+	return d, ok
 }
 
 // startParams are what a new conversation starts with.

@@ -2944,5 +2944,27 @@
       "name": "メール",
       "description": "Gmail、Outlook、その他の IMAP/SMTP メールアカウントを接続します。メッセージの検索・閲覧・整理・移動や、下書き・送信を Persona に頼めます。送信前には内容をプレビューして承認できます。新着メールは約6分ごとに確認されます。"
     }
+  },
+  "kb-readonly": {
+    "en": {
+      "name": "Knowledge Base Read-Only",
+      "description": "Declarative read-only skill for searching, listing, and reading the Persona knowledge base via credential-free personad kb search, list, and get commands over the local node socket.",
+      "tags": [
+        "Knowledge",
+        "Search",
+        "Read-Only",
+        "Skill"
+      ]
+    },
+    "ja": {
+      "name": "Knowledge Base Read-Only",
+      "description": "ローカルのノードソケット経由で認証情報不要の personad kb search、list、get コマンドを使い、Persona ナレッジベースを検索・一覧取得・閲覧するための宣言的な読み取り専用スキルです。",
+      "tags": [
+        "ナレッジベース",
+        "検索",
+        "読み取り専用",
+        "スキル"
+      ]
+    }
   }
 }

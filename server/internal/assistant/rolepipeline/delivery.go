@@ -219,7 +219,8 @@ func SendClaimedStage(ctx context.Context, h DeliveryHost, op *assistantwire.Rol
 	if err == nil && !reply.OK {
 		err = errors.New("the computer did not accept the stage handoff")
 	}
-	return FinishDelivery(context.WithoutCancel(ctx), h, op, target.SessionID, "", err, time.Now())
+	finishErr := FinishDelivery(context.WithoutCancel(ctx), h, op, target.SessionID, "", err, time.Now())
+	return errors.Join(err, finishErr)
 }
 
 // Outstanding snapshots only unresolved deliveries while the manager holds its cache lock.

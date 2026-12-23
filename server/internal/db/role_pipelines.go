@@ -97,7 +97,8 @@ func (d *DB) PutTodoRolePipeline(ctx context.Context, todoID string, pipeline js
 }
 
 // TodoRolePipelineWrite is a pipeline compare-and-set carried by a supervision or review transaction guard, so the
-// task ledger and the collaboration pipeline committed in one database transaction. A nil or empty Pipeline skips it.
+// task ledger and collaboration pipeline commit together. A revision alone guards a ledger write without
+// rewriting an already accepted receipt.
 type TodoRolePipelineWrite struct {
 	Pipeline         json.RawMessage
 	ExpectedRevision int64
@@ -105,8 +106,16 @@ type TodoRolePipelineWrite struct {
 }
 
 func putTodoRolePipelineTx(ctx context.Context, tx pgx.Tx, todoID string, w *TodoRolePipelineWrite) error {
-	if w == nil || len(w.Pipeline) == 0 {
+	if w == nil || len(w.Pipeline) == 0 && w.ExpectedRevision == 0 {
 		return nil
+	}
+	if len(w.Pipeline) == 0 {
+		var revision int64
+		err := tx.QueryRow(ctx, `SELECT revision FROM todo_role_pipelines WHERE todo_id = $1 FOR SHARE`, todoID).Scan(&revision)
+		if errors.Is(err, pgx.ErrNoRows) || err == nil && revision != w.ExpectedRevision {
+			return ErrTodoRolePipelineConflict
+		}
+		return err
 	}
 	if w.ExpectedRevision == 0 {
 		tag, err := tx.Exec(ctx,

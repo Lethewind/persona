@@ -351,7 +351,13 @@ func (p *OfflinePreserver) Preserve(ctx context.Context, existing []proto.Sessio
 		if machine == "" {
 			continue
 		}
-		if p.machineFilter != "" {
+		if root := p.registeredMachine(machine, cand.id, same); root != "" {
+			// Another id of the same computer lists it: a copy under this one would open as a different conversation.
+			if p.machineFilter != "" && p.machineFilter != root {
+				continue
+			}
+			machine = root
+		} else if p.machineFilter != "" {
 			if !idx.sameMachine(machine, p.machineFilter) {
 				continue
 			}
@@ -532,6 +538,16 @@ func (p *OfflinePreserver) isExcluded(ctx context.Context, machine, id string, s
 		}
 	}
 	return p.isGuest != nil && p.isGuest(ctx, machine, id)
+}
+
+// registeredMachine is the id conversation id is registered under on machine's computer, "" when it is not registered.
+func (p *OfflinePreserver) registeredMachine(machine, id string, same func(a, b string) bool) string {
+	for i := range p.logical {
+		if c := &p.logical[i]; !c.Deleted && c.SessionID == id && same(c.MachineID, machine) {
+			return c.MachineID
+		}
+	}
+	return ""
 }
 
 func (m *preservedMeta) noteTime(t time.Time) {
