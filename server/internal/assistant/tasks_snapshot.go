@@ -401,7 +401,12 @@ func (s *Service) taskStartInFlight(id string) bool {
 	}
 	s.rolePipelines.mu.Lock()
 	defer s.rolePipelines.mu.Unlock()
-	return s.rolePipelines.starting[id]
+	for k, on := range s.rolePipelines.starting {
+		if on && k.todoID == id {
+			return true
+		}
+	}
+	return false
 }
 
 func snapshotTask(t Todo, st string, agents []proto.Session, now time.Time) prompts.SnapshotTask {
