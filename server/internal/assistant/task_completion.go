@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp/roundbind"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -260,6 +261,9 @@ func taskSettleHolders(t Todo, agents []proto.Session, proven map[[2]string]bool
 // edge are current. Collect evidence outside completionMu, then check again
 // inside it. ApplySupervisedWorking stores the edge at microsecond precision.
 func (s *Service) resumedReview(ctx context.Context, t Todo) (stillStopped func() bool, blocked bool) {
+	if cur, ok := s.todoNow(t.ID); ok {
+		t = cur
+	}
 	if t.Supervision == nil || t.DoneAt != nil || t.Supervision.ResumedAt == nil {
 		return nil, false
 	}
@@ -267,20 +271,26 @@ func (s *Service) resumedReview(ctx context.Context, t Todo) (stillStopped func(
 	if s.staleAcceptRefusalAtWork(t.ID, reviewAccepted, true, true, &at) == nil {
 		return nil, false
 	}
-	active, mark := activeUnsupersededAgents(t, nil), s.archiveMark()
-	check := taskapp.ReviewStops(ctx, len(active), func(i int) (string, string) {
-		a := active[i]
-		return a.MachineID, a.SessionID
-	}, s.sessionsMutedWithCompleteness, s.readNodeSession, s.machineFresh, s.machineProofEpoch, s.queuedFor, func(c proto.Session) bool {
-		return limitTakenUp(c, time.Now()) || transientRateLimited(c) || s.endHeld(ctx, c.MachineID, c.SessionID)
-	})
+	active, mark, unconf, interrupted := activeUnsupersededAgents(t, nil), s.archiveMark(), false, false
+	if len(active) == 0 {
+		e, known := s.turnOf(ctx, t.ID)
+		progKind, progAt, _ := supervisionTimes(t.Supervision)
+		_, unconf = unconfirmedStart(ctx, s, t.ID, "", false, false)
+		interrupted = roundbind.InterruptedSinceResumed(known, e.State == turnInterrupted, e.At, at, progKind, progAt)
+	}
+	check := taskapp.ReviewResumedStops(ctx, len(t.Agents), len(active), s.taskStartInFlight(t.ID), s.tasks.turns.settling(t.ID), unconf, interrupted,
+		func(i int) (string, string) { return active[i].MachineID, active[i].SessionID },
+		s.sessionsMutedWithCompleteness, s.readNodeSession, s.machineFresh, s.machineProofEpoch, s.queuedFor, func(c proto.Session) bool {
+			return limitTakenUp(c, time.Now()) || transientRateLimited(c) || s.endHeld(ctx, c.MachineID, c.SessionID)
+		})
 	if check == nil {
 		return nil, true
 	}
 	current := func() bool {
 		cur, ok := s.todoNow(t.ID)
 		return ok && cur.Supervision != nil && cur.Supervision.ResumedAt != nil && cur.Supervision.ResumedAt.Equal(at) &&
-			slices.Equal(active, activeUnsupersededAgents(cur, nil)) && s.archiveMark() == mark && !s.taskStartOnWay(t.ID) &&
+			slices.Equal(active, activeUnsupersededAgents(cur, nil)) && s.archiveMark() == mark &&
+			!s.taskStartInFlight(t.ID) && !s.tasks.turns.settling(t.ID) &&
 			s.taskWorkCurrent(t.ID, at.Add(time.Microsecond-time.Nanosecond)) && check()
 	}
 	return current, !current()

@@ -123,4 +123,45 @@ func TestReviewStopsRequiresEveryLinkAndCurrentConnection(t *testing.T) {
 	if check() != nil {
 		t.Fatal("history masked a working alias")
 	}
+	if ReviewStops(t.Context(), 0, nil, nil, nil, nil, nil, nil, nil) != nil {
+		t.Fatal("ReviewStops(count=0) must remain nil")
+	}
+}
+
+func TestReviewNoActiveAgents(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	proof := ReviewNoActiveAgents(ctx, 1, 0, false, false, false, false)
+	if proof == nil || !proof() {
+		t.Fatal("released agent task with no in-flight work must permit explicit review")
+	}
+	for _, tc := range []struct {
+		name             string
+		total, active    int
+		starting         bool
+		settling         bool
+		unconfirmedStart bool
+		interrupted      bool
+	}{
+		{"never linked", 0, 0, false, false, false, false},
+		{"active link remains", 2, 1, false, false, false, false},
+		{"start in flight", 1, 0, true, false, false, false},
+		{"settling in flight", 1, 0, false, true, false, false},
+		{"unconfirmed start", 1, 0, false, false, true, false},
+		{"interrupted round", 1, 0, false, false, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if ReviewNoActiveAgents(ctx, tc.total, tc.active, tc.starting, tc.settling, tc.unconfirmedStart, tc.interrupted) != nil {
+				t.Fatalf("%s must refuse review bypass", tc.name)
+			}
+		})
+	}
+	cancel()
+	if proof() {
+		t.Fatal("cancelled context must invalidate proof")
+	}
+	if ReviewNoActiveAgents(ctx, 1, 0, false, false, false, false) != nil {
+		t.Fatal("cancelled context must refuse before proof creation")
+	}
 }

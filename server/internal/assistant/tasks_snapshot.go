@@ -393,12 +393,15 @@ func (s *Service) taskStartInFlight(id string) bool {
 	if id == "" {
 		return false
 	}
-	if s.taskStartOnWay(id) {
+	s.tasks.mu.Lock()
+	busy := s.tasks.retrying[id] != nil || s.tasks.planTaskStarting[id] > 0 || s.tasks.admissionDispatching[id] > 0
+	s.tasks.mu.Unlock()
+	if busy {
 		return true
 	}
-	s.tasks.mu.Lock()
-	defer s.tasks.mu.Unlock()
-	return s.tasks.planTaskStarting[id] > 0
+	s.rolePipelines.mu.Lock()
+	defer s.rolePipelines.mu.Unlock()
+	return s.rolePipelines.starting[id]
 }
 
 func snapshotTask(t Todo, st string, agents []proto.Session, now time.Time) prompts.SnapshotTask {

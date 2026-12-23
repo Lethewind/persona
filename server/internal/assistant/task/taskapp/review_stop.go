@@ -76,6 +76,44 @@ func ReviewStops(ctx context.Context, count int, link func(int) (string, string)
 	}
 }
 
+// ReviewNoActiveAgents reports whether an explicit acceptance may proceed past
+// a stale resumed_at marker when every previously linked agent has already been
+// released or dismissed, leaving no active worker that could ever produce a
+// completion judgment. It refuses when no agent was ever linked, any active
+// link remains, a start or judgment is in flight, an unconfirmed start is
+// pending, the latest resumed round was interrupted, or ctx is done.
+func ReviewNoActiveAgents(
+	ctx context.Context,
+	totalLinks, activeLinks int,
+	startInFlight, settling, unconfirmedStart, roundInterrupted bool,
+) func() bool {
+	if totalLinks == 0 || activeLinks > 0 || startInFlight || settling || unconfirmedStart || roundInterrupted || ctx.Err() != nil {
+		return nil
+	}
+	return func() bool {
+		return ctx.Err() == nil
+	}
+}
+
+// ReviewResumedStops chooses between ReviewNoActiveAgents (when all previously
+// linked agents have been released or dismissed) and ReviewStops (when active
+// links remain and each must be proven offline and non-runnable).
+func ReviewResumedStops(
+	ctx context.Context,
+	totalLinks, activeLinks int,
+	startInFlight, settling, unconfirmedStart, roundInterrupted bool,
+	link func(int) (string, string),
+	list func(context.Context, string) ([]proto.Session, map[string]bool, bool, error),
+	lookup func(string, string) (proto.Session, bool, error),
+	fresh func(string) bool, epoch func(string) (uint64, time.Time), queued func(string) int,
+	blocked func(proto.Session) bool,
+) func() bool {
+	if activeLinks == 0 {
+		return ReviewNoActiveAgents(ctx, totalLinks, 0, startInFlight, settling, unconfirmedStart, roundInterrupted)
+	}
+	return ReviewStops(ctx, activeLinks, link, list, lookup, fresh, epoch, queued, blocked)
+}
+
 // ResumedReviewError names the worker still running or awaiting judgment
 // even when an offline peer is the only holder of automatic settlement.
 func ResumedReviewError(id string, raw, rows []proto.Session, interrupted bool, count int,

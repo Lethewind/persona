@@ -397,16 +397,20 @@ func ownerWaitDetail(reason string) string {
 		"没说过的不可逆操作、只有用户本人能做的事才交用户（task_review needs_user，写明 why_owner）；其余你来定，用 agent_send 告诉它" // i18n-ignore: the supervision message is the assistant's prompt
 }
 
-func clearSupervisionResumed(ctx context.Context, s *Service, id string, work time.Time, run *db.TodoRun) {
-	if _, _, err := s.updateSupervisionGuarded(ctx, id, func(cur Todo) bool {
-		return cur.DoneAt == nil && cur.Supervision != nil && cur.Supervision.ResumedAt != nil && !reviewClosedSince(cur.Supervision, work) && s.taskWorkCurrent(id, work)
-	}, func(v *Supervision) bool {
+func clearSupervisionResumedWhen(ctx context.Context, s *Service, id string, guard func(Todo) bool, run *db.TodoRun) {
+	if _, _, err := s.updateSupervisionGuarded(ctx, id, guard, func(v *Supervision) bool {
 		changed := v.ResumedAt != nil
 		v.ResumedAt = nil
 		return changed
 	}, db.TodoSupervisionGuard{Run: run}); err != nil {
 		s.logf("task %s: clear resumed mark: %v", id, err)
 	}
+}
+
+func clearSupervisionResumed(ctx context.Context, s *Service, id string, work time.Time, run *db.TodoRun) {
+	clearSupervisionResumedWhen(ctx, s, id, func(cur Todo) bool {
+		return cur.DoneAt == nil && cur.Supervision != nil && cur.Supervision.ResumedAt != nil && !reviewClosedSince(cur.Supervision, work) && s.taskWorkCurrent(id, work)
+	}, run)
 }
 
 func taskWorkingSince(s *Service, id string) time.Time {

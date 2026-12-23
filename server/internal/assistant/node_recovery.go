@@ -270,7 +270,7 @@ func (s *Service) runNodeRecoverySweep(ctx context.Context, ev nodeRecoveryEvent
 	}
 
 	lists := machineSessions{}
-	tokens := nodeMatchTokens(ev.machine, ev.machineName, ev.hostname)
+	tokens := taskapp.NodeMatchTokens(ev.machine, ev.machineName, ev.hostname)
 	outageMin := max(1, int((ev.outage+30*time.Second)/time.Minute))
 	if ev.outage <= 0 {
 		outageMin = 0
@@ -300,13 +300,13 @@ func (s *Service) runNodeRecoverySweep(ctx context.Context, ev nodeRecoveryEvent
 					session:  c,
 					listed:   listed,
 					isWaiter: false,
-					step:     affectedStepSummary(t, c, ev.machineName, false),
+					step:     taskapp.AffectedStepSummary(t.Stage, c, ev.machineName, false),
 				})
 				continue
 			}
 			plan.otherActive = append(plan.otherActive, a)
 			if t.DoneAt == nil && listed {
-				if waitStep, ok := waitingOnNodeStep(c, tokens); ok {
+				if waitStep, ok := taskapp.WaitingOnNodeStep(c, tokens); ok {
 					plan.waiters = append(plan.waiters, recoveryTarget{
 						agent:    a,
 						session:  c,
@@ -434,7 +434,7 @@ func (s *Service) runNodeRecoverySweep(ctx context.Context, ev nodeRecoveryEvent
 			}
 			freezeErr := freezeErrs[k]
 			if item.listed && sessionResumableAfterOutage(item.session) && freezeErr == nil {
-				wakeText := formatRecoveryWakeMessage(ev, outageMin, item.step, item.isWaiter)
+				wakeText := taskapp.FormatRecoveryWakeMessage(ev.machineName, ev.rebooted, outageMin, item.step, item.isWaiter)
 				sctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 				err := s.call(sctx, item.agent.MachineID, DeviceSessionSend, sendParams(item.agent.SessionID, wakeText, false), nil)
 				cancel()
@@ -454,7 +454,7 @@ func (s *Service) runNodeRecoverySweep(ctx context.Context, ev nodeRecoveryEvent
 				continue
 			}
 			unresumableRef = item.agent
-			report.NotWoken(item.step, unresumableReason(item.listed, item.session, ev.rebooted), freezeErr, item.listed, item.session)
+			report.NotWoken(item.step, taskapp.UnresumableReason(item.listed, archiveread.SessionClosed(item.session), ev.rebooted, item.session), freezeErr, item.listed, item.session)
 			if item.listed && item.session.TurnError != "" && !proto.SilentTurnKind(item.session.TurnErrorKind) {
 				orphanReason = orphanError
 			}
@@ -550,43 +550,21 @@ func (s *Service) releaseCoveredNodeAgents(ctx context.Context, t Todo, items []
 		s.logf("node recovery: release covered agents on task %s: %v", t.ID, err)
 		return 0
 	}
+	if t.DoneAt == nil && t.Supervision != nil {
+		clearSupervisionResumedWhen(ctx, s, t.ID, func(cur Todo) bool {
+			return cur.DoneAt == nil && cur.Supervision != nil && cur.Supervision.ResumedAt != nil &&
+				len(activeTodoAgents(cur)) == 0 && !s.taskStartInFlight(cur.ID) && !s.tasks.turns.settling(cur.ID)
+		}, nil)
+	}
 	return len(agents)
 }
 
-func activeTodoAgents(t Todo) []TodoAgent {
-	var out []TodoAgent
-	for _, a := range t.Agents {
-		if a.ReleasedAt == nil && a.DismissedAt == nil {
-			out = append(out, a)
-		}
-	}
-	return out
-}
+func activeTodoAgents(t Todo) []TodoAgent { return activeUnsupersededAgents(t, nil) }
 
 func sessionResumableAfterOutage(c proto.Session) bool {
 	return taskapp.SessionResumableAfterOutage(c, archiveread.SessionClosed(c), upstreamInvalidArgument(c))
 }
 
-func unresumableReason(listed bool, c proto.Session, rebooted bool) string {
-	return taskapp.UnresumableReason(listed, archiveread.SessionClosed(c), rebooted, c)
-}
-
-func nodeMatchTokens(machineID, machineName, hostname string) []string {
-	return taskapp.NodeMatchTokens(machineID, machineName, hostname)
-}
-
-func waitingOnNodeStep(c proto.Session, tokens []string) (string, bool) {
-	return taskapp.WaitingOnNodeStep(c, tokens)
-}
-
-func affectedStepSummary(t Todo, c proto.Session, machineName string, isWaiter bool) string {
-	return taskapp.AffectedStepSummary(t.Stage, c, machineName, isWaiter)
-}
-
 func recoveryEventHeader(ev nodeRecoveryEvent, outageMin int) string {
 	return taskapp.RecoveryEventHeader(ev.machineName, ev.rebooted, outageMin)
-}
-
-func formatRecoveryWakeMessage(ev nodeRecoveryEvent, outageMin int, step string, isWaiter bool) string {
-	return taskapp.FormatRecoveryWakeMessage(ev.machineName, ev.rebooted, outageMin, step, isWaiter)
 }
