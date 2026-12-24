@@ -2,9 +2,12 @@ package searchindex
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
+
+	"pgregory.net/rapid"
 
 	"github.com/nwverse/persona/server/internal/assistant/conversationhistory"
 	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
@@ -32,7 +35,7 @@ type frozenRig struct {
 	rev     int64
 }
 
-func newFrozenRig(t *testing.T) *frozenRig {
+func newFrozenRig(t testing.TB) *frozenRig {
 	t.Helper()
 	c, h, feed, st := indexRig(t, "long")
 	end := 400
@@ -51,7 +54,7 @@ func newFrozenRig(t *testing.T) *frozenRig {
 	return r
 }
 
-func (r *frozenRig) sweepTo(t *testing.T, history string, after int) {
+func (r *frozenRig) sweepTo(t testing.TB, history string, after int) {
 	t.Helper()
 	runSweeps(t, r.c, func() bool {
 		cur, _ := r.st.cursor(true, "long")
@@ -213,6 +216,79 @@ func TestPartlyReadFrozenPrefixKeepsTheSegmentsRead(t *testing.T) {
 			t.Errorf("read through %d: the verification starts after %d, want %d", tc.read, from, tc.from)
 		}
 	}
+}
+
+// Whatever changed between two tokens and however far the index has read, the verification skips no message of a changed
+// segment and none the index has not read, and skips every segment before the first such one.
+func TestUnchangedPrefixProperty(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		known := frozenPrefix{history: "h1", clearOrdinal: rapid.IntRange(0, 2).Draw(t, "clearOrdinal"), clearAt: rapid.IntRange(-1, 2).Draw(t, "clearAt")}
+		end := 0
+		for i := range rapid.IntRange(0, 6).Draw(t, "segments") {
+			seg := frozenSegment{id: fmt.Sprint("s", i), machine: "m", session: fmt.Sprint("p", i), source: "h", ordinal: i + 1, offset: end}
+			end += rapid.IntRange(0, 5).Draw(t, "length")
+			seg.end = end
+			known.segments = append(known.segments, seg)
+		}
+		next := known
+		next.history, next.segments = "h2", slices.Clone(known.segments)
+		cleared := false
+		switch rapid.IntRange(0, 5).Draw(t, "clear") { // mostly unchanged: a changed floor leaves nothing to skip
+		case 0:
+			next.clearOrdinal, cleared = next.clearOrdinal+1, true
+		case 1:
+			next.clearAt, cleared = next.clearAt+1, true
+		}
+		next.segments = next.segments[:rapid.IntRange(0, len(next.segments)).Draw(t, "kept")]
+		firstChanged := len(next.segments)
+		for i := range next.segments {
+			seg := &next.segments[i]
+			switch rapid.IntRange(0, 20).Draw(t, "change") {
+			case 0:
+				seg.id += "x"
+			case 1:
+				seg.machine += "x"
+			case 2:
+				seg.session += "x"
+			case 3:
+				seg.source += "x"
+			case 4:
+				seg.ordinal++
+			case 5:
+				seg.offset++
+			case 6:
+				seg.end++
+			default:
+				continue
+			}
+			firstChanged = min(firstChanged, i)
+		}
+		if rapid.Bool().Draw(t, "added") {
+			next.segments = append(next.segments, frozenSegment{id: "new", ordinal: 9, offset: end, end: end + 3})
+		}
+		read := rapid.IntRange(0, end+2).Draw(t, "read")
+
+		through := known.unchangedThrough(next, read)
+		if cleared {
+			if through != 0 {
+				t.Fatalf("skips through %d although the clear floor moved", through)
+			}
+			return
+		}
+		if through > read {
+			t.Fatalf("skips through %d, read through %d", through, read)
+		}
+		for i, seg := range known.segments {
+			switch skippable := i < firstChanged && seg.end <= read; {
+			case i >= firstChanged && through > seg.offset:
+				t.Fatalf("skips through %d, into segment %d (%d-%d), changed or gone", through, i, seg.offset, seg.end)
+			case skippable && through < seg.end:
+				t.Fatalf("skips through %d only, segment %d ends at %d unchanged and read", through, i, seg.end)
+			case !skippable && through > seg.offset && through < seg.end:
+				t.Fatalf("skips through %d, inside segment %d (%d-%d)", through, i, seg.offset, seg.end)
+			}
+		}
+	})
 }
 
 func TestPhysicalConversationHasNoFrozenPrefix(t *testing.T) {

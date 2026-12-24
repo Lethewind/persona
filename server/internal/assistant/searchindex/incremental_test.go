@@ -439,7 +439,7 @@ type testHost struct {
 	denied  map[string]bool
 }
 
-func newTestHost(t *testing.T, list ...proto.Session) *testHost {
+func newTestHost(t testing.TB, list ...proto.Session) *testHost {
 	t.Helper()
 	return &testHost{
 		fakeHost: &fakeHost{FakeBase: platformtest.NewBase(t), list: list},
@@ -562,7 +562,7 @@ func fastPacing(c *Component) {
 	c.search.mu.Unlock()
 }
 
-func indexRig(t *testing.T, convs ...string) (*Component, *testHost, *testFeed, *memIndexStore) {
+func indexRig(t testing.TB, convs ...string) (*Component, *testHost, *testFeed, *memIndexStore) {
 	t.Helper()
 	list := make([]proto.Session, 0, len(convs))
 	for i, id := range convs {
@@ -577,7 +577,7 @@ func indexRig(t *testing.T, convs ...string) (*Component, *testHost, *testFeed, 
 	return c, h, feed, st
 }
 
-func runSweeps(t *testing.T, c *Component, done func() bool) {
+func runSweeps(t testing.TB, c *Component, done func() bool) {
 	t.Helper()
 	for i := 0; i < 2000; i++ {
 		if done() {
