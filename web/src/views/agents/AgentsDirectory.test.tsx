@@ -7,6 +7,18 @@ import { getState } from "../../lib/store";
 import type { Interaction, Session } from "../../lib/types";
 import { AgentsDirectory } from "./AgentsDirectory";
 
+const drawn = vi.hoisted(() => [] as string[]);
+vi.mock("../../ui/CodingAgentAvatar", async (original) => {
+  const real = await original<typeof import("../../ui/CodingAgentAvatar")>();
+  return {
+    ...real,
+    CodingAgentAvatar: (props: Parameters<typeof real.CodingAgentAvatar>[0]) => {
+      drawn.push((props.session as Session).session_id);
+      return real.CodingAgentAvatar(props);
+    },
+  };
+});
+
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 let host: HTMLDivElement;
@@ -145,6 +157,31 @@ describe("AgentsDirectory", () => {
     act(() => workingTab.click());
     const filteredIds = [...host.querySelectorAll("[data-agent-directory-row]")].map((el) => el.getAttribute("data-agent-directory-row"));
     expect(filteredIds).toEqual(["comp-b/work-1"]);
+  });
+
+  it("draws only the cards a push changed", () => {
+    const rows = ["s1", "s2", "s3"].map((id, i) => session({ session_id: id, title: id, updated_at: new Date(Date.now() - (i + 1) * 60_000).toISOString() }));
+    const draw = () => act(() => root.render(<AgentsDirectory route={{ name: "agent-list" }} onNewAgent={() => {}} />));
+    Object.assign(getState(), { sessions: { "comp-a": rows } });
+    drawn.length = 0;
+    draw();
+    expect(new Set(drawn)).toEqual(new Set(["s1", "s2", "s3"]));
+
+    drawn.length = 0;
+    Object.assign(getState(), { sessions: { "comp-a": [rows[0], { ...rows[1], last_text: "Wrote the summary." }, rows[2]] } });
+    draw();
+    expect(drawn).toEqual(["s2"]);
+    expect(host.querySelector('[data-agent-directory-row="comp-a/s2"]')?.textContent).toContain("Wrote the summary.");
+
+    // What a card shows from outside its session still reaches it.
+    drawn.length = 0;
+    Object.assign(getState(), { interactions: [{ id: "ix-3", machine_id: "comp-a", session_id: "s3", kind: "permission", tool_name: "Bash", summary: "make test" }] });
+    draw();
+    expect(new Set(drawn)).toEqual(new Set(["s3"]));
+    expect(host.querySelector('[data-agent-directory-row="comp-a/s3"] [data-pending-approvals="1"]')).not.toBeNull();
+    Object.assign(getState(), { machines: [{ id: "comp-a", name: "Renamed", online: true }] });
+    draw();
+    expect(host.querySelector('[data-agent-directory-row="comp-a/s1"]')?.textContent).toContain("Renamed");
   });
 
   it("keeps preview contrast at AA and avoids clipping todo pills or filter chips under large text", () => {
