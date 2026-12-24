@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
+	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/db"
 )
 
@@ -275,5 +276,58 @@ func TestScheduledTodoEscalationIdentityResetsWithProgress(t *testing.T) {
 	current, _ = taskByID(s, task.ID)
 	if scheduleJSON(t, current.TodoProgress)["escalation_run"] != second.ID {
 		t.Fatal("a new streak reused the previous escalation's identity")
+	}
+}
+
+// A to-do its supervisor parked on something external is quiet as expected: under autonomous the check tells the
+// supervisor and leaves the park, whose watch and time the owner's question would end.
+func TestScheduledTodoParkedExternallyStaysWithSupervisor(t *testing.T) {
+	external := func(r *TaskReview) { r.Evidence = &ParkEvidence{Kind: parkExternalEvent, NextActor: nextActorExternal} }
+	for _, tc := range []struct {
+		name, policy, waiting string
+		until                 time.Duration
+		park                  func(*TaskReview)
+		asks                  bool
+	}{
+		{"autonomous, external", settings.OrchestrationAutonomous, "", time.Hour, external, false},
+		{"autonomous, external wait recorded", settings.OrchestrationAutonomous, db.WaitingKindExternal, time.Hour, external, false},
+		{"autonomous, the park's time came", settings.OrchestrationAutonomous, "", -time.Minute, external, true},
+		{"autonomous, no evidence", settings.OrchestrationAutonomous, "", time.Hour, func(*TaskReview) {}, true},
+		{"autonomous, the owner acts next", settings.OrchestrationAutonomous, "", time.Hour, func(r *TaskReview) {
+			r.Evidence = &ParkEvidence{Kind: parkExternalEvent, NextActor: "owner"}
+		}, true},
+		{"autonomous, owner decision", settings.OrchestrationAutonomous, db.WaitingKindOwnerDecision, time.Hour, external, true},
+		{"autonomous, owner action", settings.OrchestrationAutonomous, db.WaitingKindOwnerAction, time.Hour, external, true},
+		{"guided, external", settings.OrchestrationGuided, "", time.Hour, external, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, _, todo := scheduledTodoFixture(t)
+			setSettings(t, s, func(v *Settings) { v.OrchestrationPolicy = tc.policy })
+			now := time.Now().UTC()
+			park := TaskReview{Verdict: reviewParked, At: now.Add(-time.Hour), Reason: "The upstream release is not out",
+				WaitingOn: parkExternalEvent, Until: now.Add(tc.until)}
+			tc.park(&park)
+			todo.WaitingKind = tc.waiting
+			todo.Supervision.State, todo.Supervision.Reviews = reviewParked, []TaskReview{park}
+			putTodo(s, todo)
+			task := todoProgressTask(todo.ID)
+			setTasks(s, task)
+			assessTodoBaseline(t, s, task.ID)
+			assessTodoRun(t, s, task.ID, nil)
+			if _, second := assessTodoRun(t, s, task.ID, nil); second.State != "no_progress" || second.NoProgress != 2 {
+				t.Fatalf("second assessment: %+v", second)
+			}
+			current, _ := taskByID(s, task.ID)
+			cur, _ := s.todoNow(todo.ID)
+			if !current.TodoProgress.Signaled {
+				t.Fatal("the supervisor was not told of the stall")
+			}
+			if asked := cur.Supervision.State == reviewNeedsUser; asked != tc.asks || current.TodoProgress.Escalated != tc.asks {
+				t.Fatalf("asked the owner = %v (escalated %v), want %v", asked, current.TodoProgress.Escalated, tc.asks)
+			}
+			if held := cur.Supervision.parking(); !tc.asks && (held == nil || !held.ParkEndedAt.IsZero() || !held.Until.Equal(park.Until)) {
+				t.Fatalf("the check ended the park: %+v", cur.Supervision)
+			}
+		})
 	}
 }

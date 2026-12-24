@@ -2233,6 +2233,10 @@ supervisor's `no_progress` signal nor the owner's question is raised while the l
 escalated during the hold, so the first assessment after the wait turns into `owner_decision` or `owner_action`, ends,
 or passes 72 hours raises both as usual. Failed runs, a paused, cancelled or unlinked schedule and every other
 waiting kind keep the default. The policy is part of the task definition a consent card confirms.
+Under `autonomous`, a to-do its supervisor has parked on something external (`next_actor: external`, `until` still
+ahead) raises no owner question either, whatever the `stall_policy`: that review would replace the park and end the
+wait. The supervisor still gets the `no_progress` signal, and nothing is marked escalated, so a streak that outlives
+the park asks as usual. A to-do whose `waiting_kind` is `owner_decision` or `owner_action` still asks the owner.
 The first escalation attempt's run identity is saved with the assessment before creating its review. If the
 review succeeded but the final escalation-marker write failed, later assessments or restart replays recognize
 that exact pending review and repair the marker without replacing the decision or claiming another owner question.

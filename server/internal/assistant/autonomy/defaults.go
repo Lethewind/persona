@@ -178,3 +178,10 @@ func SnapshotBudget(policy string, base int) int {
 func StallStaysWithSupervisor(policy, stallPolicy, waiting string) bool {
 	return autonomous(policy) && stallPolicy == stallPolicyKeepWaiting && waiting == waitingKindExternal
 }
+
+// ParkedStallStaysWithSupervisor reports whether a scheduled check's no-progress streak stays with the supervisor
+// because it already parked the to-do on something external (parkedExternally): under autonomous, whatever the
+// schedule's stall policy. Asking the owner would also replace that park, and so end the wait it reports on.
+func ParkedStallStaysWithSupervisor(policy string, parkedExternally bool) bool {
+	return autonomous(policy) && parkedExternally
+}

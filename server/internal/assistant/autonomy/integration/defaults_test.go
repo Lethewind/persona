@@ -125,6 +125,17 @@ func TestStallStaysWithSupervisorByTier(t *testing.T) {
 	}
 }
 
+func TestParkedStallStaysWithSupervisorByTier(t *testing.T) {
+	for _, policy := range allPolicies {
+		if got := autonomy.ParkedStallStaysWithSupervisor(policy, true); got != isAutonomous(policy) {
+			t.Errorf("%q parked externally = %v", policy, got)
+		}
+		if autonomy.ParkedStallStaysWithSupervisor(policy, false) {
+			t.Errorf("%q: a to-do not parked externally stays with the supervisor", policy)
+		}
+	}
+}
+
 // The default-on prompt-slimming switches (prompt_runtime_slim, prompt_context_dedup) are on when unset across all
 // tiers, honor explicit false under guided, and stay on under autonomous whatever is stored.
 func TestPromptSlimDefaultOnSettingAndStatus(t *testing.T) {

@@ -13,6 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/supervisepure"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp/roundbind"
 	"github.com/nwverse/persona/server/internal/assistant/turnread"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
 
@@ -175,7 +176,11 @@ func (s *Service) raiseScheduledTodo(ctx context.Context, task schedule.Task, ru
 	}
 	// Never overwrite another question already waiting for the owner, and ask only once the task went without progress
 	// for as long as the no_progress signal waits (scheduleAskAfter): two short windows are no reason on a long task.
-	due := quiet > 0 && quiet >= s.scheduleAskAfter(t) && !autonomy.StallStaysWithSupervisor(s.settings(ctx).OrchestrationPolicy, task.StallPolicy, progress.Snapshot.Waiting)
+	// Nor while its supervisor holds it on something external under autonomous: the review would end that wait.
+	policy := s.settings(ctx).OrchestrationPolicy
+	due := quiet > 0 && quiet >= s.scheduleAskAfter(t) &&
+		!autonomy.StallStaysWithSupervisor(policy, task.StallPolicy, progress.Snapshot.Waiting) &&
+		!autonomy.ParkedStallStaysWithSupervisor(policy, parkedExternally(t, time.Now()))
 	if result.NoProgress >= 2 && due && !progress.Escalated && t.Supervision.State != reviewNeedsUser {
 		change := i18n.T(lang, "assistant-schedule.todo_change")
 		wait := i18n.T(lang, "assistant-schedule.todo_wait")
@@ -209,6 +214,14 @@ func (s *Service) raiseScheduledTodo(ctx context.Context, task schedule.Task, ru
 		}
 	}
 	return progress, true
+}
+
+// parkedExternally: t's supervisor parked it until a time still ahead, and the next step is neither the owner's nor
+// the Agent's. A quiet to-do is then as expected; when the time comes parked_due hands it back to the supervisor.
+func parkedExternally(t Todo, now time.Time) bool {
+	r := t.Supervision.parking()
+	return r != nil && r.Evidence != nil && r.Evidence.NextActor == nextActorExternal && r.Evidence.InteractionID == "" &&
+		now.Before(r.Until) && t.WaitingKind != db.WaitingKindOwnerDecision && t.WaitingKind != db.WaitingKindOwnerAction
 }
 
 // signalScheduledTodoSaveFailed tells task's linked to-do's supervision that run's progress could not be saved
