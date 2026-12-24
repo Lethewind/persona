@@ -146,6 +146,13 @@ func LatestTurnError(sess proto.Session) (text, kind string) {
 // TurnErrorCode is what a turn's model API error says is wrong, for a card that says what to fix (Session.TurnErrorCode,
 // docs/assistant/onboarding.md 5.2); "" when it does not say.
 func TurnErrorCode(text string) string {
+	if text == "" {
+		return ""
+	}
+	return turnErrorCodes.of(text, turnErrorCode)
+}
+
+func turnErrorCode(text string) string {
 	if code := proto.UnrecoverableTurnErrorCode(text); code != "" {
 		return code
 	}
