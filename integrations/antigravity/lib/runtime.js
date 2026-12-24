@@ -4808,8 +4808,18 @@ const appendPollStamps=new Map,appendPollStats={checks:0,skips:0};function appen
     rows[idx] = row;
   }
   const outRows=rows.filter(Boolean);for(const row of outRows){const rawId=toAgyId(row.session_id);if(personaSessions.has(rawId))continue;const parentRaw=knownSubagentParents.get(rawId.toLowerCase())||"";if(!parentRaw||parentRaw.toLowerCase()===rawId.toLowerCase())continue;row.agent_introduced=!0,row.is_subagent=!0,row.parent_session_id||=toPersonaId(parentRaw),assistants.delete(row.session_id);if((isAssistantDir(row.cwd,home,baseEnv)||isAssistantParent(parentRaw))&&row.read_only_reason!=="session_unreadable"){const caps=sessionCapabilitiesOf(rawId,!1);caps?row.capabilities=caps:delete row.capabilities}}const kept=new Set(outRows.map(r=>toAgyId(r.session_id)));for(const id of[...listSummaryBySession.keys()])kept.has(id)||deleteListSummary(id);for(const id of[...summaryLagCache.keys()])kept.has(id)||clearSummaryLag(id);for(const id of listedCutObservations.keys())kept.has(id)||listedCutObservations.delete(id);return reportUnknown(unknown),outRows}
-// History includes archived sessions. An incomplete disk scan falls back to memory.
+// A full history has thousands of conversations and many pages. The first page's scan serves the rest of its walk;
+// scanning again for each page kept the companion busy for half a minute.
+let historyWalk;
 async function listHistory(params) {
+  const walk = params.cursor && historyWalk || await scanHistory();
+  const page = rt.history(walk.rows, params, walk);
+  historyWalk = page.next_cursor && walk;
+  setTimeout(() => { if (historyWalk === walk) historyWalk = null; }, 3e4).unref();
+  return page;
+}
+// History includes archived sessions. An incomplete disk scan falls back to memory.
+async function scanHistory() {
   const rowsById = new Map();
   let complete = true;
   const put = (pid, row) => {
@@ -4823,9 +4833,9 @@ async function listHistory(params) {
     const statesFailed = summaryReadFailure.count > 0;
     if (statesFailed || profileSummaryFailures.size) complete = false;
     const stateOf = (rawId) => (states instanceof Map ? states.get(rawId) : states?.[rawId]);
-    let brainIds = [];
+    let brainIds;
     try {
-      brainIds = scanBrainIds(join(agyDir, "brain"));
+      brainIds = new Set(scanBrainIds(join(agyDir, "brain")));
     } catch (err) {
       log(`persona: list agy history brain scan: ${err.message}`);
       complete = false;
@@ -4834,12 +4844,18 @@ async function listHistory(params) {
       ...Object.keys(convs || {}),
       ...(states instanceof Map ? states.keys() : Object.keys(states || {})),
       ...createdAt.keys(),
-      ...brainIds,
+      ...brainIds || [],
     ])].filter((rawId) => CONVERSATION_ID.test(rawId));
+    // Most ids are only metadata: without a brain directory there is no transcript to stat.
+    let seen = 0;
     for (const rawId of ids) {
+      if (++seen % 100 === 0) {
+        await new Promise(setImmediate); // other requests run meanwhile
+        if (stopped) throw new Error("Antigravity runtime stopped");
+      }
       restorePersonaSession(rawId);const meta=convs?.[rawId],summary=meta?.summary,native=stateOf(rawId),pid=toPersonaId(rawId),running=hasLiveWork(pid)||nativeWorking(withoutStaleWorking(rawId,native));
       if(meta?.is_internal&&!summary&&!personaSessions.has(rawId)&&!rt.touched(pid)&&!rt.kept(pid)&&!running)continue;
-      const logsDir=join(agyDir,"brain",rawId,".system_generated","logs"),activeMs=Math.max(fileMtimeMs(join(logsDir,"transcript_full.jsonl")),fileMtimeMs(join(logsDir,"transcript.jsonl"))),ms=Math.max(parseValidMs(summary?.UpdatedAt||meta?.last_modified_time),parseValidMs(native?.last_modified_time),historyMs(createdAt.get(rawId)),activeMs,fileMtimeMs(join(conversationDir(rawId),"conversations",`${rawId}.db`))),cwd=sessionCwds.get(rawId)||workspacePathOf(native,workspacePathOf(summary,cwdByConv?.[rawId]||home,skipPolicyDir),skipPolicyDir)||home;
+      const logsDir=join(agyDir,"brain",rawId,".system_generated","logs"),activeMs=brainIds?.has(rawId)===!1?0:Math.max(fileMtimeMs(join(logsDir,"transcript_full.jsonl")),fileMtimeMs(join(logsDir,"transcript.jsonl"))),ms=Math.max(parseValidMs(summary?.UpdatedAt||meta?.last_modified_time),parseValidMs(native?.last_modified_time),historyMs(createdAt.get(rawId)),activeMs,fileMtimeMs(join(conversationDir(rawId),"conversations",`${rawId}.db`))),cwd=sessionCwds.get(rawId)||workspacePathOf(native,workspacePathOf(summary,cwdByConv?.[rawId]||home,skipPolicyDir),skipPolicyDir)||home;
       if(basename(cwd).startsWith("persona-check-")&&!existsSync(cwd))continue;
       const lineage=nativeLineage(rawId,native,cwd,meta),asstDir=isAssistantDir(cwd,home,baseEnv);
       isNativeSubagent(rawId,native,meta,void 0,cwd,lineage)&&assistants.delete(pid);
@@ -4876,8 +4892,7 @@ async function listHistory(params) {
       _ms: ms,
     });
   }
-  const rows = [...rowsById.values()].map(({ _ms, ...row }) => row);
-  return rt.history(rows, params, { complete });
+  return { rows: [...rowsById.values()].map(({ _ms, ...row }) => row), complete };
 }
 let unknownReport="",unknownOtherKey="",unknownBehindCount=0,unknownBehindAt=0;const unknownReportThrottleMs=boundedOption(options.unknownReportThrottleMs,6e4,36e5),seenUnknownSummaryStatuses=new Set,SUMMARY_STATUS_TOKEN_RE=/^(?:[A-Z][A-Z0-9_]{1,63}|\d{1,6})$/;function noteUnrecognizedSummaryStatus(raw){const token=SUMMARY_STATUS_TOKEN_RE.test(String(raw))?String(raw):"<other>";seenUnknownSummaryStatuses.has(token)||seenUnknownSummaryStatuses.size>=32||(seenUnknownSummaryStatuses.add(token),log(`agy unrecognized summary status: ${token}`))}function reportUnknown(unknown){const entries=[...unknown].sort(([a],[b])=>a.localeCompare(b)),report=entries.map(([reason,count])=>`${reason} ${count}`).join(", ");if(report===unknownReport)return;const behind=unknown.get("summary_behind")||0,otherKey=entries.filter(([reason])=>reason!=="summary_behind").map(([reason,count])=>`${reason} ${count}`).join(", "),now=Date.now();if(otherKey===unknownOtherKey&&behind>0&&unknownBehindCount>0&&unknownReportThrottleMs>0&&Math.abs(behind-unknownBehindCount)<Math.max(4,Math.ceil(unknownBehindCount*.5))&&now-unknownBehindAt<unknownReportThrottleMs)return;log(`agy unknown status: ${report||"none"}`),unknownReport=report,unknownOtherKey=otherKey,unknownBehindCount=behind,unknownBehindAt=behind>0?now:0}function ownedId(sessionId){const id=typeof sessionId=="string"?sessionId.trim():"",rawId=toAgyId(id);if(!id.startsWith(prefix)||!CONVERSATION_ID.test(rawId))throw new RpcError("Antigravity session not found","not_found");return restorePersonaSession(rawId),rawId}function statPresence(p){try{return statSync(p),1}catch(e){return e?.code==="ENOENT"||e?.code==="ENOTDIR"?0:-1}}let convDbCache;function readConversationDbNames(){const dir=join(agyDir,"conversations");let key,settled=!1;try{const s=statSync(dir,{bigint:!0});key=`${s.dev}:${s.ino}:${s.size}:${s.mtimeNs}:${s.ctimeNs}`,settled=Number((s.mtimeNs>s.ctimeNs?s.mtimeNs:s.ctimeNs)/1000000n)<=Date.now()-1e3}catch(e){return convDbCache=void 0,e?.code==="ENOENT"||e?.code==="ENOTDIR"?new Set:null}if(convDbCache?.key===key)return convDbCache.names;let list;try{list=readdirSync(dir)}catch(e){return convDbCache=void 0,e?.code==="ENOENT"||e?.code==="ENOTDIR"?new Set:null}const names=new Set(list);return convDbCache=settled?{key,names}:void 0,names}function dbFileSig(rawId){try{const s=statSync(join(conversationDir(rawId),"conversations",`${rawId}.db`),{bigint:!0});return`${s.dev}:${s.ino}:${s.size}:${s.mtimeNs}`}catch{return""}}function unreadableStateOf(rawId,states,statesFailed,msg){const native=!statesFailed?states?.get(rawId):void 0;return{db:dbFileSig(rawId),sum:statesFailed?null:native?nativeHistoryKey(native):"",msg:msg||`Failed to read session ${rawId}`}}function checkUnreadable(rawId,states,statesFailed,dbNames){const prev=unreadableSessions.get(rawId);if(!prev)return null;if(!(prev.db===""&&dbNames instanceof Set&&!dbNames.has(`${rawId}.db`))){const curDb=dbFileSig(rawId);if(curDb&&curDb!==prev.db)return unreadableSessions.delete(rawId),null}if(!statesFailed){const rawNative=states?.get(rawId),curSum=rawNative?nativeHistoryKey(rawNative):"";if(prev.sum===null)prev.sum=curSum;else if(curSum&&curSum!==prev.sum)return unreadableSessions.delete(rawId),null}return prev}function localDbAbsent(rawId,states,statesFailed,requireSummaryFile,allowActiveTurn=!1,sumStat,dbNames,fallbackMs=0){const pid=toPersonaId(rawId);if((allowActiveTurn?autonomousTurns.has(pid):hasLiveWork(pid))||deferredStarts.has(rawId))return!1;const w=acpOf(rawId);if(w?.proc&&w.isSessionLoaded(rawId))return!1;const c=createdAt.get(rawId)||fallbackMs;if(c&&Date.now()-c<missingDbGraceMs)return!1;const profile = profileChannelOf(rawId);if(profile ? profileSummaryFailures.has(profile)||!profileDirs.has(profile) : statesFailed)return!1;if(profile){sumStat=undefined;dbNames=undefined}const sStat=sumStat!==void 0?sumStat:statPresence(join(conversationDir(rawId),"conversation_summaries.db"));return sStat<0||requireSummaryFile&&sStat!==1||states.has(rawId)?!1:dbNames!==void 0?dbNames?!dbNames.has(`${rawId}.db`):!1:statPresence(join(conversationDir(rawId),"conversations",`${rawId}.db`))===0}function hasCacheConversation(rawId){try{const d=JSON.parse(readFileSync(join(conversationDir(rawId),"cache","conversation_metadata.json"),"utf8"));if(!d||typeof d!="object"||Array.isArray(d))return!0;const c=d.conversations;return c===void 0?!1:!c||typeof c!="object"||Array.isArray(c)||Object.prototype.hasOwnProperty.call(c,rawId)}catch(e){return e?.code!=="ENOENT"&&e?.code!=="ENOTDIR"}}function conversationExists(rawId){const pid=toPersonaId(rawId);if(hasLiveWork(pid)||createdAt.has(rawId)||unexportedTurns.has(rawId)||settledTurns.has(rawId)||rt.touched(pid)||statPresence(brainDirOf(rawId))!==0||statPresence(join(conversationDir(rawId),"conversations",`${rawId}.db`))!==0||statPresence(join(agyDir,"conversation_summaries.db"))<0)return!0;const states=readConversationStates();return summaryReadFailure.count>0||states.has(rawId)||hasCacheConversation(rawId)}async function items(params, ctx = {}) {
   if (ctx?.signal?.aborted) throw abortErr(ctx.signal);

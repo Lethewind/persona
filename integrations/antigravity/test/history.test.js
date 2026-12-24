@@ -100,6 +100,55 @@ test('agy history pages with a cursor and clamps the limit through the shared he
   assert.equal(third.next_cursor, '')
 })
 
+test('agy history serves every page of one walk from its first scan, and scans again for the next walk', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'agy-history-walk-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const agyDir = join(home, 'agy')
+  mkdirSync(agyDir, { recursive: true })
+  for (let i = 1; i <= 4; i++) writeTranscript(agyDir, U(i), i)
+  const { n } = await startAgy(t, home, agyDir)
+  const window = { since: iso(NOW - 60 * DAY), until: iso(NOW + DAY), limit: 2 }
+  const ids = (page) => page.rows.map((r) => r.session_id)
+
+  const first = await n.peer.call('sessions.history', window)
+  assert.deepEqual(ids(first), ['agy-' + U(1), 'agy-' + U(2)])
+  writeTranscript(agyDir, U(5), 5) // only a second scan could see it
+  const second = await n.peer.call('sessions.history', { ...window, cursor: first.next_cursor })
+  assert.deepEqual(ids(second), ['agy-' + U(3), 'agy-' + U(4)])
+  assert.equal(second.next_cursor, '', 'the walk ends where its own scan ends')
+  assert.equal(second.complete, true)
+
+  // The finished walk keeps nothing: an old cursor, another window and a new walk each scan the disk.
+  const again = await n.peer.call('sessions.history', { ...window, cursor: first.next_cursor, limit: 10 })
+  assert.deepEqual(ids(again), ['agy-' + U(3), 'agy-' + U(4), 'agy-' + U(5)])
+  const other = await n.peer.call('sessions.history', { ...window, since: iso(NOW - 50 * DAY), cursor: first.next_cursor, limit: 10 })
+  assert.deepEqual(ids(other), ['agy-' + U(3), 'agy-' + U(4), 'agy-' + U(5)])
+  const fresh = await n.peer.call('sessions.history', { ...window, limit: 10 })
+  assert.equal(fresh.rows.length, 5)
+})
+
+test('agy history dates conversations that have only metadata, a database or a transcript', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'agy-history-dates-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const agyDir = join(home, 'agy')
+  mkdirSync(join(agyDir, 'cache'), { recursive: true })
+  mkdirSync(join(agyDir, 'conversations'), { recursive: true })
+  const at = (days) => new Date(NOW - days * DAY)
+  const conversations = {}
+  for (const id of [U(1), U(2), U(3)]) conversations[id] = { summary: { Title: 'Kept', UpdatedAt: iso(NOW - 20 * DAY) } }
+  writeFileSync(join(agyDir, 'cache', 'conversation_metadata.json'), JSON.stringify({ conversations }))
+  const db = join(agyDir, 'conversations', U(2) + '.db')
+  writeFileSync(db, '')
+  utimesSync(db, at(4), at(4))
+  writeTranscript(agyDir, U(3), 2)
+  const { n } = await startAgy(t, home, agyDir)
+  const page = await n.peer.call('sessions.history', { since: iso(NOW - 60 * DAY), until: iso(NOW + DAY), limit: 10 })
+  const row = Object.fromEntries(page.rows.map((r) => [r.session_id, r]))
+  assert.equal(row['agy-' + U(1)]?.updated_at, iso(NOW - 20 * DAY), 'metadata only')
+  assert.equal(row['agy-' + U(2)]?.updated_at, iso(NOW - 4 * DAY), 'a database written later')
+  assert.equal(row['agy-' + U(3)]?.active_at, iso(NOW - 2 * DAY), 'a transcript written later')
+})
+
 test('agy history marks Persona-closed/archived and assistant conversations', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'agy-history-arch-'))
   t.after(() => rmSync(home, { recursive: true, force: true }))
