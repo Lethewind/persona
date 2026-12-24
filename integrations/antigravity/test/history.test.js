@@ -127,6 +127,23 @@ test('agy history serves every page of one walk from its first scan, and scans a
   assert.equal(fresh.rows.length, 5)
 })
 
+test('agy history serves the pages the node walks by lowering until from one scan', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'agy-history-until-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const agyDir = join(home, 'agy')
+  mkdirSync(agyDir, { recursive: true })
+  for (let i = 1; i <= 4; i++) writeTranscript(agyDir, U(i), i)
+  const { n } = await startAgy(t, home, agyDir)
+  const read = async (until) => (await n.peer.call('sessions.history', { since: iso(NOW - 60 * DAY), until, limit: 2 })).rows.map((r) => r.session_id)
+
+  assert.deepEqual(await read(iso(Date.now() + DAY)), ['agy-' + U(1), 'agy-' + U(2)])
+  writeTranscript(agyDir, U(5), 2.5) // only a second scan could see it
+  assert.deepEqual(await read(iso(NOW - 2 * DAY)), ['agy-' + U(3), 'agy-' + U(4)], 'a window that ended before the scan')
+  assert.deepEqual(await read(iso(NOW - 2 * DAY)), ['agy-' + U(5), 'agy-' + U(3)], 'the walk above reached its end')
+  writeTranscript(agyDir, U(6), 0.5)
+  assert.deepEqual(await read(iso(Date.now() + DAY)), ['agy-' + U(6), 'agy-' + U(1)], 'a window that reaches past the scan')
+})
+
 test('agy history dates conversations that have only metadata, a database or a transcript', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'agy-history-dates-'))
   t.after(() => rmSync(home, { recursive: true, force: true }))
