@@ -35,6 +35,7 @@ vi.mock("../../lib/store", async (original) => ({
 let root: Root;
 let shown: Transcript;
 let renders: { loading: boolean; ids: string[] }[];
+let histories: (string | undefined)[]; // each render's
 let scope: string;
 const item = (id: string, seq: number, text = id, role: Item["role"] = "assistant"): Item => ({ id, seq, role, kind: "text", text });
 const saved = (patch: Partial<FeedCache> = {}): FeedCache => ({
@@ -50,6 +51,7 @@ function Probe({ sid = "main", main = true, manager = "", isFollowing, readOnly,
     : main ? { scope, manager } : undefined;
   shown = useTranscript("m", sid, { cache, isFollowing, readOnly, updatedAt, rev, clearFloorSeq, foldBackground, timeline, skipCacheSave });
   renders.push({ loading: shown.loading, ids: shown.items.map((row) => row.id) });
+  histories.push(shown.history);
   return <div>{shown.items.map((row) => row.text).join("|")}</div>;
 }
 const render = (props: Parameters<typeof Probe>[0] = {}) => act(() => root.render(<Probe {...props} />));
@@ -69,6 +71,7 @@ beforeEach(() => {
   scope = feedCacheScope()!;
   calls.length = 0;
   renders = [];
+  histories = [];
   root = createRoot(document.createElement("div"));
 });
 afterEach(() => {
@@ -373,6 +376,13 @@ describe("main conversation first-screen cache", () => {
     expect(shown.loading).toBe(false);
     expect(shown.hasMore).toBe(true);
     expect(calls).toHaveLength(1);
+  });
+
+  it("names the cached page's history from its first render, so what is read for it is not read twice", () => {
+    writeFeedCache(scope, saved());
+    render();
+    expect(renders[0]).toEqual({ loading: false, ids: ["question", "answer"] });
+    expect(new Set(histories)).toEqual(new Set(["v1"]));
   });
 
   it("reports the first read only when the hub answered, not on the cached page", async () => {

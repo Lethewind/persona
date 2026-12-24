@@ -529,7 +529,7 @@ export function useTranscript(mid: string, sid: string, opts: {
   const revWatch = useRef<RevWatch | null>(null); // the shown conversation's, for the list's rev as it changes
   const covered = useRef(0); // the last transcript line we have without a gap
   const committedWatermark = useRef<number | undefined>(undefined);
-  const history = useRef("");
+  const history = useRef(initial?.history ?? ""); // with the items: the rail reads its index for this history as soon as they show
   const clearFloor = useRef(initial?.clearFloorSeq);
   const [beforeClear, setBeforeClear] = useState(false);
   const expandedClear = useRef(false);
