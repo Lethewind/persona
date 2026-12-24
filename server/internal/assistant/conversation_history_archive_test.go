@@ -81,7 +81,7 @@ func TestArchivedAntigravityKeepsReadableSnapshot(t *testing.T) {
 		probes int
 	}{
 		{"frozen", 0}, {"offline", 0}, {"runtime unavailable", 1}, {"same generation", 1},
-		{"frozen at a generation the source left", 1},
+		{"frozen at a generation the source left", 1}, {"frozen, equivalent copy", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, f, _, rt := archivedReplyFixture(t, sid)
@@ -91,6 +91,8 @@ func TestArchivedAntigravityKeepsReadableSnapshot(t *testing.T) {
 				ctx = withFrozenSegmentRead(ctx, "old", 2)
 			case "frozen at a generation the source left":
 				ctx = withFrozenSegmentRead(ctx, "between", 2)
+			case "frozen, equivalent copy": // the copy's token carries a transport suffix the pin does not, or the other way round
+				ctx = withFrozenSegmentRead(ctx, "old:native-read-failed", 2)
 			case "offline":
 				f.mu.Lock()
 				f.down = map[string]bool{"server": true}
