@@ -4,29 +4,24 @@ package node
 
 import (
 	"context"
+	"encoding/base64"
 	"io"
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/node/agentexec/agy"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/testkit/fakeexe"
 )
 
 func TestNativeLoginPrecheckClaudeSkipsModelRequestWhenSignedOut(t *testing.T) {
 	marker := filepath.Join(t.TempDir(), "claude-model-called")
 	fakeClaudeHome(t, `
-if [ "$1" = "--version" ]; then
-  echo "2.1.50 (Claude Code)"
-  exit 0
-fi
-for arg in "$@"; do
-  if [ "$arg" = "auth" ]; then
-    printf '{"loggedIn":false,"authMethod":"none"}\n'
-    exit 1
-  fi
-done
+if [ "$1" = "--version" ]; then echo "2.1.50 (Claude Code)"; exit 0; fi
+for arg in "$@"; do [ "$arg" = "auth" ] && { printf '{"loggedIn":false,"authMethod":"none"}\n'; exit 1; }; done
 touch "`+marker+`"
 printf '{"type":"result","subtype":"success","is_error":false,"result":"ok"}\n'
 `)
@@ -42,8 +37,7 @@ printf '{"type":"result","subtype":"success","is_error":false,"result":"ok"}\n'
 }
 
 // Signed out, the codex pre-check answers without asking the model; signed in, it asks. On a model provider of the
-// config's own whose key an auth command gives per request it asks too: with no auth.json there, `codex login status`
-// exits 1 all the same, which is no sign-out (#32720).
+// config's own whose key an auth command gives per request it asks too (#32720).
 func TestNativeLoginPrecheckCodex(t *testing.T) {
 	const ownProvider = "model_provider = \"custom\"\n\n[model_providers.custom]\nname = \"Custom\"\nbase_url = \"https://models.example/v1\"\n\n[model_providers.custom.auth]\ncommand = \"print-token\"\n"
 	for _, c := range []struct {
@@ -56,13 +50,10 @@ func TestNativeLoginPrecheckCodex(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			marker := filepath.Join(t.TempDir(), "codex-model-called")
-			home := fakeModelRunCLIHome(t, "codex", "codex", `[ "$1 $2" = "login status" ] && { `+c.loginStatus+`; }
-touch "`+marker+`"
-echo OK
-`)
+			home := fakeModelRunCLIHome(t, "codex", "codex", "[ \"$1 $2\" = \"login status\" ] && { "+c.loginStatus+"; }\ntouch \""+marker+"\"\necho OK\n")
 			config := filepath.Join(home, ".codex", "config.toml")
-			if err := os.MkdirAll(filepath.Dir(config), 0o700); err != nil || os.WriteFile(config, []byte(c.config), 0o600) != nil {
-				t.Fatal("writing config.toml:", err)
+			if os.MkdirAll(filepath.Dir(config), 0o700) != nil || os.WriteFile(config, []byte(c.config), 0o600) != nil {
+				t.Fatal("writing config.toml")
 			}
 			n := &Node{home: home, dir: filepath.Join(home, ".persona"), state: newState(), logger: log.New(io.Discard, "", 0)}
 			res := n.launcherCheck(context.Background(), "codex")
@@ -77,80 +68,86 @@ func TestNativeLoginPrecheckAgyTokenFileAndKeychain(t *testing.T) {
 	t.Setenv("GEMINI_API_KEY", "")
 	t.Setenv("GOOGLE_API_KEY", "")
 	t.Setenv("ANTIGRAVITY_CLI_CONFIG_DIR", "")
-
+	t.Setenv(agy.FileSignInEnv, "")
+	_ = os.Unsetenv(agy.FileSignInEnv)
 	marker := filepath.Join(t.TempDir(), "agy-model-called")
-	home := fakeModelRunCLIHome(t, "agy", "agy", `
-touch "`+marker+`"
-echo "OK"
-`)
+	home := fakeModelRunCLIHome(t, "agy", "agy", "touch \""+marker+"\"\necho OK\n")
 	n := &Node{home: home, dir: filepath.Join(home, ".persona"), state: newState(), logger: log.New(io.Discard, "", 0)}
-
-	// 1. Linux and Windows (no token file) -> proceeds to probe: agy keeps a sign-in there in the system keyring, which
-	// the precheck cannot read, so a missing file proves nothing (#19638).
-	prevOS := agyRuntimeGOOS
-	t.Cleanup(func() { agyRuntimeGOOS = prevOS })
+	prevNodeOS, prevAgyOS, prevProg, prevKC := agyRuntimeGOOS, agy.RuntimeGOOS, agy.KeychainProgram, agy.KeychainStampFn
+	t.Cleanup(func() {
+		agyRuntimeGOOS, agy.RuntimeGOOS, agy.KeychainProgram, agy.KeychainStampFn = prevNodeOS, prevAgyOS, prevProg, prevKC
+	})
+	// 1. Linux and Windows without a token file fail open to the real probe (#19638).
 	for _, goos := range []string{"linux", "windows"} {
 		agyRuntimeGOOS = goos
-		res := n.launcherCheck(context.Background(), "agy")
-		if !res.OK || res.NotLoggedIn || res.Agent != agyAgent {
-			t.Fatalf("%s missing token file: got %+v, want OK from the real probe", goos, res)
+		if res := n.launcherCheck(context.Background(), "agy"); !res.OK || res.NotLoggedIn || res.Agent != agyAgent {
+			t.Fatalf("%s missing token file: got %+v, want OK", goos, res)
 		}
 		if _, err := os.Stat(marker); err != nil {
-			t.Fatalf("%s missing token file: the real probe did not run: %v", goos, err)
+			t.Fatalf("%s missing token file: real probe did not run: %v", goos, err)
 		}
-		if err := os.Remove(marker); err != nil {
-			t.Fatal(err)
-		}
+		_ = os.Remove(marker)
 	}
 
-	// 2. macOS with missing token file AND keychain:none -> NotLoggedIn: true, zero CLI invocation.
-	prevKC := agy.KeychainStampFn
-	t.Cleanup(func() { agy.KeychainStampFn = prevKC })
+	// 2. macOS missing token file + keychain:none -> NotLoggedIn with zero CLI invocation.
 	agyRuntimeGOOS = "darwin"
 	agy.KeychainStampFn = func() string { return "keychain:none" }
-	res := n.launcherCheck(context.Background(), "agy")
-	if res.OK || !res.NotLoggedIn {
+	if res := n.launcherCheck(context.Background(), "agy"); res.OK || !res.NotLoggedIn {
 		t.Fatalf("darwin missing file + keychain:none: got %+v, want NotLoggedIn=true", res)
 	}
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
 		t.Fatalf("agy precheck still invoked agy CLI")
 	}
 
-	// 3. macOS with missing token file BUT valid keychain item -> proceeds to probe.
+	// 3. macOS missing token file + valid keychain item -> proceeds to probe.
 	agy.KeychainStampFn = func() string { return "keychain:20261130000000Z:20261130010000Z" }
-	res = n.launcherCheck(context.Background(), "agy")
-	if !res.OK || res.NotLoggedIn {
+	if res := n.launcherCheck(context.Background(), "agy"); !res.OK || res.NotLoggedIn {
 		t.Fatalf("darwin with keychain login: got %+v, want OK", res)
 	}
+	_ = os.Remove(marker)
 
-	// 4. Linux with token file present -> proceeds to probe.
-	agyRuntimeGOOS = "linux"
+	// 4. Real agy.KeychainStamp end-to-end with agy 1.6.4 antigravity-unified keychain item and unified-session marker.
+	if runtime.GOOS != "windows" {
+		kcDir := t.TempDir()
+		script := "#!/bin/sh\nf=\"" + kcDir + "/$5\"; [ -f \"$f\" ] || exit 44\n" +
+			"[ \"$6\" = -w ] && { sed -n 2p \"$f\"; exit 0; }\n" +
+			"printf '    \"cdat\"<timedate>=0x00  \"20261224010000Z\\\\000\"\\n    \"mdat\"<timedate>=0x00  \"%s\\\\000\"\\n' \"$(sed -n 1p \"$f\")\"\n"
+		sec := fakeexe.Write(t, filepath.Join(kcDir, "security"), script)
+		agy.RuntimeGOOS, agy.KeychainProgram, agy.KeychainStampFn = "darwin", sec, agy.KeychainStamp
+		tok := agy.KeyringPrefix + base64.StdEncoding.EncodeToString([]byte(`{"token":{"access_token":"at-1","refresh_token":"rt-unified"},"id_token_email":"unified@example.com"}`))
+		uFile := filepath.Join(kcDir, agy.KeychainUnifiedAccount)
+		_ = os.MkdirAll(filepath.Join(home, ".gemini"), 0o700)
+		_ = os.WriteFile(filepath.Join(home, ".gemini", agy.KeychainUnifiedSessionFile), nil, 0o600)
+		_ = os.WriteFile(uFile, []byte("20261224010000Z\n"+tok+"\n"), 0o600)
+		if res := n.launcherCheck(context.Background(), "agy"); !res.OK || res.NotLoggedIn {
+			t.Fatalf("darwin unified keychain: got %+v, want OK", res)
+		}
+		_ = os.Remove(marker)
+		if got, want := n.runtimeQuotaScope(agyRuntimeID, agyAgent), proto.RuntimeAccountQuotaScope(agyRuntimeID, agyAgent, "account:0874dfa7001863c8:c9ea13ed7e57649b"); got != want {
+			t.Fatalf("unified runtimeQuotaScope = %q, want %q", got, want)
+		}
+		if view, err := n.agyProfilesView(); err != nil || len(view.Profiles) == 0 || view.Profiles[0].SignedIn != proto.BoolTrue || view.Profiles[0].IsolationMode != "keychain" {
+			t.Fatalf("unified agyProfilesView = (%+v, %v)", view, err)
+		}
+		_ = os.Remove(uFile)
+		if res := n.launcherCheck(context.Background(), "agy"); res.OK || !res.NotLoggedIn {
+			t.Fatalf("darwin both keychain accounts missing: got %+v, want NotLoggedIn=true", res)
+		}
+	}
+
+	// 5. Linux legacy token file and macOS unified token file pair both proceed to probe.
 	agyCfgDir := filepath.Join(home, ".gemini", "antigravity-cli")
-	if err := os.MkdirAll(agyCfgDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(agyCfgDir, "antigravity-oauth-token"), []byte("oauth-token-value"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	res = n.launcherCheck(context.Background(), "agy")
-	if !res.OK || res.NotLoggedIn {
+	_ = os.MkdirAll(agyCfgDir, 0o700)
+	_ = os.WriteFile(filepath.Join(agyCfgDir, "antigravity-oauth-token"), []byte("oauth-token-value"), 0o600)
+	agyRuntimeGOOS = "linux"
+	if res := n.launcherCheck(context.Background(), "agy"); !res.OK || res.NotLoggedIn {
 		t.Fatalf("linux with token file: got %+v, want OK", res)
 	}
-
-	// 5. macOS with keychain:none BUT unified token pair -> proceeds to probe.
-	if err := os.Remove(filepath.Join(agyCfgDir, "antigravity-oauth-token")); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(agyCfgDir, agy.UnifiedTokenFile), []byte("unified-oauth-token"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(agyCfgDir, agy.UnifiedSessionFile), nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	agyRuntimeGOOS = "darwin"
-	agy.KeychainStampFn = func() string { return "keychain:none" }
-	res = n.launcherCheck(context.Background(), "agy")
-	if !res.OK || res.NotLoggedIn {
+	_ = os.Remove(filepath.Join(agyCfgDir, "antigravity-oauth-token"))
+	_ = os.WriteFile(filepath.Join(agyCfgDir, agy.UnifiedTokenFile), []byte("unified-oauth-token"), 0o600)
+	_ = os.WriteFile(filepath.Join(agyCfgDir, agy.UnifiedSessionFile), nil, 0o600)
+	agyRuntimeGOOS, agy.KeychainStampFn = "darwin", func() string { return "keychain:none" }
+	if res := n.launcherCheck(context.Background(), "agy"); !res.OK || res.NotLoggedIn {
 		t.Fatalf("darwin with unified token file + keychain:none: got %+v, want OK", res)
 	}
 }

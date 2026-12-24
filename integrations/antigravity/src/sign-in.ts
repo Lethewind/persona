@@ -23,6 +23,7 @@ export function activeTokenFile(agyDir: string): string {
 export interface KeychainCommandOptions {
   program?: string;
   timeoutMs?: number;
+  unifiedSessionPath?: string;
 }
 
 export interface CredentialStampReaderOptions {
@@ -99,70 +100,67 @@ export async function tokenFileStamp(agyDir: string): Promise<string | null> {
   return state ? state.stamp : null;
 }
 
-function isKeychainItemMissing(error: unknown): boolean {
-  return Boolean(error && typeof error === "object" && (error as { code?: unknown }).code === 44);
+// agy 1.6.4+ stores macOS Keychain credentials under account "antigravity-unified" alongside
+// ~/.gemini/antigravity-unified-session, while older releases use "antigravity". When both exist,
+// the marker chooses the active item; when only one exists, falling back on exit 44 avoids false sign-outs.
+function kcRun(
+  acct: string,
+  secret: boolean,
+  { program = "/usr/bin/security", timeoutMs = 5e3 }: KeychainCommandOptions = {},
+): Promise<string | false | null> {
+  const args = ["find-generic-password", "-s", "gemini", "-a", acct];
+  if (secret) args.push("-w");
+  return new Promise((resolve) => {
+    execFile(
+      program,
+      args,
+      { timeout: timeoutMs, maxBuffer: 65536, encoding: "utf8", windowsHide: true },
+      (error, stdout) => {
+        resolve(error ? ((error as { code?: unknown }).code === 44 ? false : null) : String(stdout));
+      },
+    );
+  });
+}
+
+async function kcDates(
+  opts: KeychainCommandOptions = {},
+  env?: NodeJS.ProcessEnv | Record<string, string | undefined>,
+): Promise<[string | null, string?, string?]> {
+  const unified = existsSync(
+    opts.unifiedSessionPath || join(env?.HOME || homedir(), ".gemini", "antigravity-unified-session"),
+  );
+  const pair: [string, string] = unified
+    ? ["antigravity-unified", "antigravity"]
+    : ["antigravity", "antigravity-unified"];
+  for (let i = 0; i < 2; i++) {
+    const out = await kcRun(pair[i]!, false, opts);
+    if (out === null) return [null];
+    if (out !== false) {
+      const dates: { cdat?: string; mdat?: string } = {};
+      for (const line of out.split("\n")) {
+        const m = KEYCHAIN_DATE.exec(line);
+        if (m?.[1] && m[2]) dates[m[1] as "cdat" | "mdat"] = m[2];
+      }
+      return dates.mdat ? [`keychain:${dates.cdat || ""}:${dates.mdat}`, pair[i]!, pair[1 - i]!] : [null];
+    }
+  }
+  return ["keychain:none"];
 }
 
 // The item's dates, read without its secret: a cheap check of whether the item was written at all.
-export function keychainStamp({ program = "/usr/bin/security", timeoutMs = 5e3 }: KeychainCommandOptions = {}): Promise<string | null> {
-  return new Promise((resolve) => {
-    execFile(
-      program,
-      ["find-generic-password", "-s", "gemini", "-a", "antigravity"],
-      { timeout: timeoutMs, maxBuffer: 65536, encoding: "utf8", windowsHide: true },
-      (error, stdout) => {
-        if (error) {
-          resolve(isKeychainItemMissing(error) ? "keychain:none" : null);
-          return;
-        }
-        const dates: { cdat?: string; mdat?: string } = {};
-        for (const line of String(stdout).split("\n")) {
-          const m = KEYCHAIN_DATE.exec(line);
-          if (m?.[1] && m[2]) {
-            dates[m[1] as "cdat" | "mdat"] = m[2];
-          }
-        }
-        resolve(dates.mdat ? `keychain:${dates.cdat || ""}:${dates.mdat}` : null);
-      },
-    );
-  });
-}
-
-// The item's identity, read only after its dates changed. null when it cannot be read.
-function keychainIdentity({
-  program = "/usr/bin/security",
-  timeoutMs = 5e3,
-}: KeychainCommandOptions = {}): Promise<string | null> {
-  return new Promise((resolve) => {
-    execFile(
-      program,
-      ["find-generic-password", "-s", "gemini", "-a", "antigravity", "-w"],
-      { timeout: timeoutMs, maxBuffer: 65536, encoding: "utf8", windowsHide: true },
-      (error, stdout) => {
-        if (error) {
-          resolve(isKeychainItemMissing(error) ? "keychain:none" : null);
-          return;
-        }
-        resolve(`keychain:${signInIdentity(stdout)}`);
-      },
-    );
-  });
+export async function keychainStamp(options?: KeychainCommandOptions): Promise<string | null> {
+  return (await kcDates(options))[0];
 }
 
 const hasResolvedIdentity = (stamp: string | undefined): stamp is string =>
   Boolean(stamp && (stamp.startsWith("keychain:account:") || stamp.startsWith("keychain:content:")));
 
 function keychainCdat(stamp: string | undefined): string {
-  const parts = stamp?.split(":");
-  return parts && parts.length >= 2 && parts[1] ? parts[1] : "";
+  return stamp?.split(":")[1] || "";
 }
 
 function canonicalKeychainStamp(item: string): string {
-  if (item === "keychain:none") return "none";
-  if (item.startsWith("keychain:account:") || item.startsWith("keychain:content:")) {
-    return item.slice("keychain:".length);
-  }
-  return item;
+  return item === "keychain:none" ? "none" : hasResolvedIdentity(item) ? item.slice(9) : item;
 }
 
 export function credentialStampReader({
@@ -175,51 +173,53 @@ export function credentialStampReader({
   now = () => Date.now(),
 }: CredentialStampReaderOptions = {}): () => Promise<string | null> {
   const useKeychain = keychain && platform === "darwin";
+  let seenAcct: string | undefined;
   let seenDates: string | undefined;
   let seenIdentity: string | undefined;
-  let failedDates: string | undefined;
+  let failedKey: string | undefined;
   let failedAt = 0;
+  const reset = (): void => {
+    seenAcct = seenDates = seenIdentity = failedKey = undefined;
+    failedAt = 0;
+  };
 
   const keychainItem = async (): Promise<string | null> => {
-    const dates = await keychainStamp(security);
-    if (dates === null || dates === "keychain:none") {
-      seenDates = undefined;
-      seenIdentity = undefined;
-      failedDates = undefined;
-      failedAt = 0;
+    const [dates, acct, other] = await kcDates(security, env);
+    if (!dates || dates === "keychain:none" || !acct) {
+      reset();
       return dates;
     }
-    if (dates === seenDates && seenIdentity) return seenIdentity;
+    if (acct === seenAcct && dates === seenDates && seenIdentity) return seenIdentity;
     const ts = now();
-    if (dates === failedDates && hasResolvedIdentity(seenIdentity) && ts - failedAt < retryDelayMs) {
+    const key = `${acct}:${dates}`;
+    if (acct === seenAcct && key === failedKey && hasResolvedIdentity(seenIdentity) && ts - failedAt < retryDelayMs) {
       return seenIdentity;
     }
-    const identity = await keychainIdentity(security);
+    const secret = await kcRun(acct, true, security);
+    if (secret === false) {
+      if ((await kcRun(other!, false, security)) === false) {
+        reset();
+        return "keychain:none";
+      }
+      return null;
+    }
+    let identity: string;
     // Unreadable secret (e.g. non-interactive launchd or locked Keychain): preserve an already-resolved identity
-    // while cdat is unchanged without advancing seenDates, retrying after retryDelayMs so a concurrent switch is not hidden.
-    if (identity === null) {
+    // while account and cdat are unchanged without advancing seenDates, retrying after retryDelayMs.
+    if (secret === null) {
       const cdat = keychainCdat(dates);
-      if (cdat && cdat === keychainCdat(seenDates) && hasResolvedIdentity(seenIdentity)) {
-        failedDates = dates;
+      if (cdat && acct === seenAcct && cdat === keychainCdat(seenDates) && hasResolvedIdentity(seenIdentity)) {
+        failedKey = key;
         failedAt = ts;
         return seenIdentity;
       }
-      failedDates = undefined;
-      failedAt = 0;
-      const fallback = cdat ? `keychain:cdat:${cdat}` : dates;
-      seenDates = dates;
-      seenIdentity = fallback;
-      return fallback;
+      identity = cdat ? `keychain:cdat:${cdat}` : dates;
+    } else {
+      identity = `keychain:${signInIdentity(secret)}`;
     }
-    if (identity === "keychain:none") {
-      seenDates = undefined;
-      seenIdentity = undefined;
-      failedDates = undefined;
-      failedAt = 0;
-      return identity;
-    }
-    failedDates = undefined;
+    failedKey = undefined;
     failedAt = 0;
+    seenAcct = acct;
     seenDates = dates;
     seenIdentity = identity;
     return identity;
@@ -234,10 +234,7 @@ export function credentialStampReader({
     const file = await readTokenFileState(agyDir);
     if (file === null) return null;
     if (mode === "force" || (mode === "auto" && file.valid)) {
-      seenDates = undefined;
-      seenIdentity = undefined;
-      failedDates = undefined;
-      failedAt = 0;
+      reset();
       return file.identity ?? "none";
     }
     if (!useKeychain) {

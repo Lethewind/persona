@@ -604,3 +604,286 @@ func TestDefaultSignInIsUnknownWhereTheKeyringIsUnread(t *testing.T) {
 		})
 	}
 }
+
+// fakeMultiAccountSecurity creates a fake macOS `security` binary that serves distinct per-account entries
+// ("antigravity" and "antigravity-unified") from files under dir and logs every invocation.
+func fakeMultiAccountSecurity(t *testing.T) (program, stateDir, callsFile string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fake")
+	}
+	dir := t.TempDir()
+	stateDir = filepath.Join(dir, "accounts")
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	callsFile = filepath.Join(dir, "calls")
+	program = filepath.Join(dir, "security")
+	script := `#!/bin/sh
+echo "$@" >> "` + callsFile + `"
+acct=""
+secret=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -a) acct="$2"; shift 2 ;;
+    -w) secret=1; shift ;;
+    *) shift ;;
+  esac
+done
+file="` + stateDir + `/${acct}"
+[ -f "$file" ] || exit 44
+mode=$(sed -n 1p "$file")
+cdat=$(sed -n 2p "$file")
+mdat=$(sed -n 3p "$file")
+val=$(sed -n 4p "$file")
+case "$mode" in
+  missing) exit 44 ;;
+  error) exit 1 ;;
+esac
+if [ "$secret" -eq 1 ]; then
+  case "$mode" in
+    unreadable) exit 1 ;;
+    secret-missing) exit 44 ;;
+  esac
+  printf '%s\n' "$val"
+  exit 0
+fi
+echo "    \"acct\"<blob>=\"${acct}\""
+[ -n "$cdat" ] && echo "    \"cdat\"<timedate>=0x00  \"${cdat}\\000\""
+echo "    \"mdat\"<timedate>=0x00  \"${mdat}\\000\""
+`
+	if err := os.WriteFile(program, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return program, stateDir, callsFile
+}
+
+func TestKeychainStampSupportsUnifiedAndLegacyAccounts(t *testing.T) {
+	program, stateDir, callsFile := fakeMultiAccountSecurity(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	markerPath := filepath.Join(home, ".gemini", KeychainUnifiedSessionFile)
+
+	setAcct := func(acct, mode, cdat, mdat, secret string) {
+		t.Helper()
+		p := filepath.Join(stateDir, acct)
+		if mode == "" {
+			_ = os.Remove(p)
+			return
+		}
+		if err := os.WriteFile(p, []byte(mode+"\n"+cdat+"\n"+mdat+"\n"+secret+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setMarker := func(present bool) {
+		t.Helper()
+		if present {
+			if err := os.MkdirAll(filepath.Dir(markerPath), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(markerPath, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			return
+		}
+		_ = os.Remove(markerPath)
+	}
+	clearCalls := func() {
+		t.Helper()
+		_ = os.Remove(callsFile)
+	}
+	readCalls := func() []string {
+		data, err := os.ReadFile(callsFile)
+		if err != nil {
+			return nil
+		}
+		lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+		if len(lines) == 1 && lines[0] == "" {
+			return nil
+		}
+		return lines
+	}
+
+	unifiedToken := keyringToken("unified@example.com", "rt-unified", "at-u1")
+	legacyToken := keyringToken("legacy@example.com", "rt-legacy", "at-l1")
+	// Matches integrations/antigravity/test/account-switch.test.js for identical Go/TS identities.
+	const (
+		wantUnified = "keychain:account:0874dfa7001863c8:c9ea13ed7e57649b"
+		wantLegacy  = "keychain:account:2aa1d6a92ecb8130:0e451d3f4a2269b2"
+	)
+
+	// 1. Unified-only with ~/.gemini/antigravity-unified-session marker: probes antigravity-unified directly.
+	var c keychainCache
+	setMarker(true)
+	setAcct(KeychainUnifiedAccount, "ok", "20261224010000Z", "20261224010000Z", unifiedToken)
+	setAcct(KeychainAccount, "", "", "", "")
+	clearCalls()
+	if got, confirmed := c.readContext(t.Context(), program); got != wantUnified || !confirmed {
+		t.Fatalf("unified-only with marker = (%q, %v), want (%q, true)", got, confirmed, wantUnified)
+	}
+	if calls := readCalls(); len(calls) != 2 ||
+		!strings.Contains(calls[0], "-a "+KeychainUnifiedAccount) ||
+		!strings.Contains(calls[1], "-a "+KeychainUnifiedAccount+" -w") {
+		t.Fatalf("unified-only with marker calls = %q, want direct unified dates + secret", calls)
+	}
+
+	// 2. Unified-only without marker: probes legacy (44), then falls back to antigravity-unified.
+	c = keychainCache{}
+	setMarker(false)
+	clearCalls()
+	if got, confirmed := c.readContext(t.Context(), program); got != wantUnified || !confirmed {
+		t.Fatalf("unified-only without marker = (%q, %v), want (%q, true)", got, confirmed, wantUnified)
+	}
+	if calls := readCalls(); len(calls) != 3 ||
+		!strings.Contains(calls[0], "-a "+KeychainAccount) ||
+		!strings.Contains(calls[1], "-a "+KeychainUnifiedAccount) ||
+		!strings.Contains(calls[2], "-a "+KeychainUnifiedAccount+" -w") {
+		t.Fatalf("unified-only without marker calls = %q, want legacy(44) -> unified -> unified -w", calls)
+	}
+
+	// 3. Legacy-only without marker: probes antigravity directly.
+	c = keychainCache{}
+	setMarker(false)
+	setAcct(KeychainUnifiedAccount, "", "", "", "")
+	setAcct(KeychainAccount, "ok", "20261224010000Z", "20261224010000Z", legacyToken)
+	clearCalls()
+	if got, confirmed := c.readContext(t.Context(), program); got != wantLegacy || !confirmed {
+		t.Fatalf("legacy-only without marker = (%q, %v), want (%q, true)", got, confirmed, wantLegacy)
+	}
+	if calls := readCalls(); len(calls) != 2 ||
+		!strings.Contains(calls[0], "-a "+KeychainAccount) ||
+		!strings.Contains(calls[1], "-a "+KeychainAccount+" -w") {
+		t.Fatalf("legacy-only without marker calls = %q, want direct legacy dates + secret", calls)
+	}
+
+	// 4. Legacy-only with marker: probes unified (44), then falls back to legacy.
+	c = keychainCache{}
+	setMarker(true)
+	clearCalls()
+	if got, confirmed := c.readContext(t.Context(), program); got != wantLegacy || !confirmed {
+		t.Fatalf("legacy-only with marker = (%q, %v), want (%q, true)", got, confirmed, wantLegacy)
+	}
+	if calls := readCalls(); len(calls) != 3 ||
+		!strings.Contains(calls[0], "-a "+KeychainUnifiedAccount) ||
+		!strings.Contains(calls[1], "-a "+KeychainAccount) ||
+		!strings.Contains(calls[2], "-a "+KeychainAccount+" -w") {
+		t.Fatalf("legacy-only with marker calls = %q, want unified(44) -> legacy -> legacy -w", calls)
+	}
+
+	// 5. Both items coexist with identical cdat/mdat: marker picks unified, removing marker switches immediately to legacy.
+	c = keychainCache{}
+	setAcct(KeychainUnifiedAccount, "ok", "20261224020000Z", "20261224020000Z", unifiedToken)
+	setAcct(KeychainAccount, "ok", "20261224020000Z", "20261224020000Z", legacyToken)
+	setMarker(true)
+	if got, confirmed := c.readContext(t.Context(), program); got != wantUnified || !confirmed {
+		t.Fatalf("both with marker = (%q, %v), want (%q, true)", got, confirmed, wantUnified)
+	}
+	setMarker(false)
+	if got, confirmed := c.readContext(t.Context(), program); got != wantLegacy || !confirmed {
+		t.Fatalf("both without marker (same dates) = (%q, %v), want (%q, true)", got, confirmed, wantLegacy)
+	}
+
+	// 6. Both missing (exit 44 on both): returns keychain:none with confirmed=true regardless of marker.
+	setAcct(KeychainUnifiedAccount, "", "", "", "")
+	setAcct(KeychainAccount, "", "", "", "")
+	for _, marker := range []bool{false, true} {
+		setMarker(marker)
+		clearCalls()
+		if got, confirmed := c.readContext(t.Context(), program); got != "keychain:none" || !confirmed {
+			t.Fatalf("both missing (marker=%v) = (%q, %v), want (keychain:none, true)", marker, got, confirmed)
+		}
+		if calls := readCalls(); len(calls) != 2 {
+			t.Fatalf("both missing (marker=%v) expected 2 probes, got %q", marker, calls)
+		}
+	}
+
+	// 7. Non-44 error on first candidate or fallback candidate never reports keychain:none and keeps prior answer.
+	c = keychainCache{}
+	setMarker(true)
+	setAcct(KeychainUnifiedAccount, "ok", "20261224030000Z", "20261224030000Z", unifiedToken)
+	setAcct(KeychainAccount, "", "", "", "")
+	if got, confirmed := c.readContext(t.Context(), program); got != wantUnified || !confirmed {
+		t.Fatalf("seed unified = (%q, %v), want (%q, true)", got, confirmed, wantUnified)
+	}
+	setAcct(KeychainUnifiedAccount, "error", "", "", "")
+	if got, confirmed := c.readContext(t.Context(), program); got != wantUnified || confirmed {
+		t.Fatalf("first candidate error = (%q, %v), want unconfirmed %q", got, confirmed, wantUnified)
+	}
+	setAcct(KeychainUnifiedAccount, "missing", "", "", "")
+	setAcct(KeychainAccount, "error", "", "", "")
+	if got, confirmed := c.readContext(t.Context(), program); got != wantUnified || confirmed {
+		t.Fatalf("fallback candidate error = (%q, %v), want unconfirmed %q", got, confirmed, wantUnified)
+	}
+
+	// 8. Secret disappears (44) between dates and -w while the alternate candidate still exists: never reports keychain:none.
+	setAcct(KeychainUnifiedAccount, "secret-missing", "20261224040000Z", "20261224040000Z", "")
+	setAcct(KeychainAccount, "ok", "20261224010000Z", "20261224010000Z", legacyToken)
+	if got, confirmed := c.readContext(t.Context(), program); got != wantUnified || confirmed {
+		t.Fatalf("transient secret-missing with alternate present = (%q, %v), want unconfirmed %q", got, confirmed, wantUnified)
+	}
+
+	// 9. Secret disappears (44) and alternate is also missing (44): transitions cleanly to keychain:none.
+	setAcct(KeychainAccount, "missing", "", "", "")
+	if got, confirmed := c.readContext(t.Context(), program); got != "keychain:none" || !confirmed {
+		t.Fatalf("secret-missing with alternate missing = (%q, %v), want (keychain:none, true)", got, confirmed)
+	}
+}
+
+func TestKeychainStampPublicAPIsWithUnifiedAccount(t *testing.T) {
+	program, stateDir, _ := fakeMultiAccountSecurity(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv(FileSignInEnv, "")
+	if err := os.Unsetenv(FileSignInEnv); err != nil {
+		t.Fatal(err)
+	}
+
+	prevOS, prevProg, prevFn := RuntimeGOOS, KeychainProgram, KeychainStampFn
+	t.Cleanup(func() {
+		RuntimeGOOS, KeychainProgram, KeychainStampFn = prevOS, prevProg, prevFn
+	})
+	RuntimeGOOS, KeychainProgram, KeychainStampFn = "darwin", program, KeychainStamp
+
+	unifiedToken := keyringToken("unified@example.com", "rt-unified", "at-u1")
+	const wantAccount = "account:0874dfa7001863c8:c9ea13ed7e57649b"
+
+	marker := filepath.Join(home, ".gemini", KeychainUnifiedSessionFile)
+	if err := os.MkdirAll(filepath.Dir(marker), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(marker, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	acctFile := filepath.Join(stateDir, KeychainUnifiedAccount)
+	if err := os.WriteFile(acctFile, []byte("ok\n20261224010000Z\n20261224010000Z\n"+unifiedToken+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := KeychainStamp(); got != "keychain:"+wantAccount {
+		t.Fatalf("KeychainStamp() = %q, want %q", got, "keychain:"+wantAccount)
+	}
+	if got := ConfirmedKeychainStamp(t.Context()); got != "keychain:"+wantAccount {
+		t.Fatalf("ConfirmedKeychainStamp() = %q, want %q", got, "keychain:"+wantAccount)
+	}
+	missingToken := filepath.Join(home, ".gemini", "antigravity-cli", LegacyTokenFile)
+	if got := EffectiveSignInStamp(missingToken, nil); got != wantAccount {
+		t.Fatalf("EffectiveSignInStamp() = %q, want %q", got, wantAccount)
+	}
+	if id, signedIn, storage := DefaultSignIn(missingToken, nil, "darwin", KeychainStamp); id != wantAccount || signedIn != proto.BoolTrue || storage != "keychain" {
+		t.Fatalf("DefaultSignIn() = (%q, %v, %q), want (%q, true, keychain)", id, signedIn, storage, wantAccount)
+	}
+
+	// Removing the unified item (leaving both unified and legacy absent) reports signed-out.
+	if err := os.Remove(acctFile); err != nil {
+		t.Fatal(err)
+	}
+	if got := KeychainStamp(); got != "keychain:none" {
+		t.Fatalf("KeychainStamp() after sign-out = %q, want keychain:none", got)
+	}
+	if got := ConfirmedKeychainStamp(t.Context()); got != "keychain:none" {
+		t.Fatalf("ConfirmedKeychainStamp() after sign-out = %q, want keychain:none", got)
+	}
+	if _, signedIn, _ := DefaultSignIn(missingToken, nil, "darwin", KeychainStamp); signedIn != proto.BoolFalse {
+		t.Fatalf("DefaultSignIn() after sign-out signedIn = %v, want false", signedIn)
+	}
+}

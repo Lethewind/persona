@@ -34,10 +34,12 @@ import (
 // identity as the Antigravity companion's integrations/antigravity/lib/sign-in.js.
 
 const (
-	KeychainService = "gemini"
-	KeychainAccount = "antigravity"
-	KeychainMissing = 44 // `security` exits 44 when the item does not exist
-	KeychainWait    = 5 * time.Second
+	KeychainService            = "gemini"
+	KeychainAccount            = "antigravity"
+	KeychainUnifiedAccount     = "antigravity-unified"
+	KeychainUnifiedSessionFile = "antigravity-unified-session"
+	KeychainMissing            = 44 // `security` exits 44 when the item does not exist
+	KeychainWait               = 5 * time.Second
 )
 
 // FileSignInEnv is the agy setting that keeps its sign-in in the token file of its data directory, never the OS
@@ -108,6 +110,37 @@ var KeychainProgram = "/usr/bin/security"
 
 var keychainDate = lazyre.New(`^\s*"(cdat|mdat)"<timedate>=.*?"([0-9]{14}Z)`)
 
+// keychainUnifiedSessionPath locates ~/.gemini/antigravity-unified-session, which agy 1.6.4+ creates
+// alongside its macOS Keychain item under account "antigravity-unified".
+var keychainUnifiedSessionPath = func() string {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return ""
+	}
+	return filepath.Join(home, ".gemini", KeychainUnifiedSessionFile)
+}
+
+func hasUnifiedKeychainSession() bool {
+	path := keychainUnifiedSessionPath()
+	if path == "" {
+		return false
+	}
+	_, err := os.Stat(path)
+	return err == nil
+}
+
+// keychainAccounts returns the macOS Keychain account probe order.
+// agy 1.6.4+ stores OAuth credentials under account "antigravity-unified" alongside
+// ~/.gemini/antigravity-unified-session, while older releases use "antigravity".
+// When both items coexist, the marker picks the active item; when only one exists, falling back to
+// the other on exit 44 ensures neither layout is misclassified as signed out.
+func keychainAccounts(unifiedSession bool) [2]string {
+	if unifiedSession {
+		return [2]string{KeychainUnifiedAccount, KeychainAccount}
+	}
+	return [2]string{KeychainAccount, KeychainUnifiedAccount}
+}
+
 // KeychainStampFn is replaced in tests. It defaults to KeychainStamp.
 var KeychainStampFn = KeychainStamp
 
@@ -120,9 +153,12 @@ var (
 
 type keychainCache struct {
 	sync.Mutex
+	program    string // program binary whose cached reading this is
 	stamp      string // the last answer
+	account    string // Keychain account name ("antigravity-unified" or "antigravity") dates/identity came from
 	dates      string // the dates the identity (or cdat fallback) was read for
-	identity   string // non-empty while stamp is cached for dates
+	identity   string // non-empty while stamp is cached for program + account + dates
+	failedAcct string // account name for failedDate
 	failedDate string // last dates whose -w read failed while preserving a resolved identity
 	failedAt   time.Time
 }
@@ -132,7 +168,7 @@ var keychainLast keychainCache
 // KeychainStamp answers "keychain:<identity>" for the signed-in account, "keychain:none" without an item, or "" off
 // macOS. A failed read keeps the last answer, so a transient failure never looks like a new sign-in.
 func KeychainStamp() string {
-	if runtime.GOOS != "darwin" {
+	if RuntimeGOOS != "darwin" {
 		return ""
 	}
 	return keychainLast.read(KeychainProgram)
@@ -145,7 +181,7 @@ func (c *keychainCache) read(program string) string {
 
 // A cached answer after a failed read is useful for display, but cannot authorize worker reuse.
 func ConfirmedKeychainStamp(ctx context.Context) string {
-	if runtime.GOOS != "darwin" {
+	if RuntimeGOOS != "darwin" {
 		return ""
 	}
 	stamp, confirmed := keychainLast.readContext(ctx, KeychainProgram)
@@ -155,53 +191,77 @@ func ConfirmedKeychainStamp(ctx context.Context) string {
 	return stamp
 }
 
+func (c *keychainCache) resetToNone(program string) {
+	c.program = program
+	c.stamp, c.account, c.dates, c.identity = "keychain:none", "", "", ""
+	c.failedAcct, c.failedDate, c.failedAt = "", "", time.Time{}
+}
+
 func (c *keychainCache) readContext(parent context.Context, program string) (string, bool) {
 	ctx, cancel := context.WithTimeout(parent, KeychainWait)
 	defer cancel()
-	out, missing, ok := runKeychain(ctx, program, false)
-	dates := ""
-	if ok {
-		dates = parseKeychainStamp(out)
-	}
+	accounts := keychainAccounts(hasUnifiedKeychainSession())
+	acct, dates, missing, ok := runKeychainDates(ctx, program, accounts)
 	c.Lock()
+	sameProgram := c.program == program
 	switch {
 	case missing:
-		c.stamp, c.dates, c.identity, c.failedDate, c.failedAt = "keychain:none", "", "", "", time.Time{}
+		c.resetToNone(program)
 		c.Unlock()
 		return "keychain:none", true
-	case dates == "":
+	case !ok || dates == "":
 		defer c.Unlock()
 		return c.stamp, false
-	case dates == c.dates && c.identity != "":
+	case sameProgram && acct == c.account && dates == c.dates && c.identity != "":
 		defer c.Unlock()
 		return c.stamp, keychainHasResolvedIdentity(c.identity)
-	case dates == c.failedDate && keychainHasResolvedIdentity(c.identity) && keychainNow().Sub(c.failedAt) < keychainRetryWait:
+	case sameProgram && acct == c.account && acct == c.failedAcct && dates == c.failedDate &&
+		keychainHasResolvedIdentity(c.identity) && keychainNow().Sub(c.failedAt) < keychainRetryWait:
 		defer c.Unlock()
 		return c.stamp, false
 	}
 	c.Unlock()
-	// The item was written since the last read: see whose token it holds now. Only a hash of it is kept.
-	secret, missing, ok := runKeychain(ctx, program, true)
+	// The item was written since the last read: read the secret from the exact account that matched above.
+	// Only a hash of it is kept.
+	secret, missing, ok := runKeychainForAccount(ctx, program, acct, true)
+	transientSwitch := false
+	if missing {
+		other := accounts[0]
+		if other == acct {
+			other = accounts[1]
+		}
+		_, otherMissing, _ := runKeychainForAccount(ctx, program, other, false)
+		if !otherMissing {
+			// The matched item disappeared while the alternate candidate still exists or could not be checked;
+			// do not misreport keychain:none.
+			missing = false
+			transientSwitch = true
+		}
+	}
 	c.Lock()
 	defer c.Unlock()
+	sameProgram = c.program == program
 	switch {
-	case ctx.Err() != nil:
+	case ctx.Err() != nil || transientSwitch:
 		return c.stamp, false
 	case missing:
-		c.stamp, c.dates, c.identity, c.failedDate, c.failedAt = "keychain:none", "", "", "", time.Time{}
+		c.resetToNone(program)
 	case ok:
-		c.dates, c.identity = dates, SignInIdentity(string(secret))
+		c.program, c.account, c.dates, c.identity = program, acct, dates, SignInIdentity(string(secret))
 		c.stamp = "keychain:" + c.identity
-		c.failedDate, c.failedAt = "", time.Time{}
+		c.failedAcct, c.failedDate, c.failedAt = "", "", time.Time{}
 	default:
 		// Unreadable secret (e.g. non-interactive launchd or locked Keychain): keep an already-resolved identity when
-		// cdat matches without advancing c.dates, retrying after keychainRetryWait so a switch is not hidden (#22245).
-		if cdat := keychainCdat(dates); cdat != "" && cdat == keychainCdat(c.dates) && keychainHasResolvedIdentity(c.identity) {
-			c.failedDate, c.failedAt = dates, keychainNow()
-			return c.stamp, false
+		// account and cdat match without advancing c.dates, retrying after keychainRetryWait so a switch is not hidden (#22245).
+		if sameProgram && acct == c.account {
+			if cdat := keychainCdat(dates); cdat != "" && cdat == keychainCdat(c.dates) && keychainHasResolvedIdentity(c.identity) {
+				c.failedAcct, c.failedDate, c.failedAt = acct, dates, keychainNow()
+				return c.stamp, false
+			}
 		}
 		fallback := keychainCdatFallback(dates)
-		c.stamp, c.dates, c.identity, c.failedDate, c.failedAt = fallback, dates, fallback, "", time.Time{}
+		c.program, c.stamp, c.account, c.dates, c.identity = program, fallback, acct, dates, fallback
+		c.failedAcct, c.failedDate, c.failedAt = "", "", time.Time{}
 	}
 	return c.stamp, ok || missing
 }
@@ -224,10 +284,10 @@ func keychainCdatFallback(dates string) string {
 	return dates
 }
 
-// runKeychain runs `security find-generic-password` for agy's item, with -w (the secret) when secret is set.
-// missing reports that the item does not exist; ok that out holds an answer.
-func runKeychain(ctx context.Context, program string, secret bool) (out []byte, missing, ok bool) {
-	args := []string{"find-generic-password", "-s", KeychainService, "-a", KeychainAccount}
+// runKeychainForAccount runs `security find-generic-password` for one Keychain account name, with -w (the secret)
+// when secret is set. missing reports that the item does not exist (exit 44); ok that out holds an answer.
+func runKeychainForAccount(ctx context.Context, program, account string, secret bool) (out []byte, missing, ok bool) {
+	args := []string{"find-generic-password", "-s", KeychainService, "-a", account}
 	if secret {
 		args = append(args, "-w")
 	}
@@ -242,6 +302,25 @@ func runKeychain(ctx context.Context, program string, secret bool) (out []byte, 
 		return nil, true, false
 	}
 	return nil, false, false
+}
+
+// runKeychainDates probes the candidate Keychain accounts in priority order without reading the secret.
+// It returns missing=true only when every candidate exits 44; any non-44 error aborts and returns missing=false, ok=false.
+func runKeychainDates(ctx context.Context, program string, accounts [2]string) (account, dates string, missing, ok bool) {
+	for _, acct := range accounts {
+		out, m, found := runKeychainForAccount(ctx, program, acct, false)
+		if found {
+			parsed := parseKeychainStamp(out)
+			if parsed == "" {
+				return "", "", false, false
+			}
+			return acct, parsed, false, true
+		}
+		if !m {
+			return "", "", false, false
+		}
+	}
+	return "", "", true, false
 }
 
 func FileStorageMode(env []string) string {
