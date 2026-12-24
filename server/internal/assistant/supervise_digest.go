@@ -1902,7 +1902,8 @@ func (s *Service) originDisplayName(ctx context.Context, cfg Settings, id string
 		return ""
 	}
 	machine := s.directionMachine(ctx, cfg, id)
-	if c, ok := s.session(ctx, machine, id); ok {
+	c, ok := s.session(ctx, machine, id)
+	if ok {
 		if title := strings.TrimSpace(c.Title); title != "" {
 			return title
 		}
@@ -1917,7 +1918,7 @@ func (s *Service) originDisplayName(ctx context.Context, cfg Settings, id string
 			return title
 		}
 	}
-	if c, ok := s.session(ctx, machine, id); ok {
+	if ok {
 		if name := strings.TrimSpace(conversationName(c, cfg.Main)); name != "" {
 			return name
 		}

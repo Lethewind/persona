@@ -260,6 +260,8 @@ func (s *Service) snapshotTasksIncludingRecent(ctx context.Context, web string, 
 			children[parentID] = children[parentID].RollState(row.st)
 		}
 	}
+	type origin struct{ id, title, link string }
+	origins := map[string]origin{} // each conversation looked up once for all the tasks it handed out
 	for _, row := range rows {
 		t, agents, st := row.todo, row.agents, row.st
 		if t.DoneAt == nil {
@@ -300,7 +302,12 @@ func (s *Service) snapshotTasksIncludingRecent(ctx context.Context, web string, 
 			task.Last = clip(oneLine(t.StartError), 80) // why it did not start, for the morning brief (#4124)
 		}
 		task.Link = todoLink(web, t.ID)
-		task.OriginID, task.OriginTitle, task.OriginLink = s.originAttribution(ctx, t, web)
+		from, known := origins[t.Origin]
+		if !known {
+			from.id, from.title, from.link = s.originAttribution(ctx, t, web)
+			origins[t.Origin] = from
+		}
+		task.OriginID, task.OriginTitle, task.OriginLink = from.id, from.title, from.link
 		if t.Supervision != nil && t.Supervision.Supervisor != "" && t.Supervision.Supervisor != cfg.Main {
 			task.SupervisedElsewhere = true
 		}
