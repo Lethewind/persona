@@ -188,6 +188,33 @@ func TestLateLogicalSnapshotStillSkipsFrozenSegments(t *testing.T) {
 	r.checkChain(t)
 }
 
+// An index that is still catching up starts after the frozen segments it has read, not at the beginning because it has
+// not read the last of them.
+func TestPartlyReadFrozenPrefixKeepsTheSegmentsRead(t *testing.T) {
+	r := newFrozenRig(t)
+	first, second := 200, 200
+	r.logical.Segments = []logwire.Segment{
+		{ID: "a", Ordinal: 1, MachineID: "m", SessionID: "long", SourceHistory: "s1", FrozenEnd: &first, State: "retired"},
+		{ID: "b", Ordinal: 2, MachineID: "m", SessionID: "two", SourceHistory: "s2", Offset: 200, FrozenEnd: &second, State: "retired"},
+		{ID: "c", Ordinal: 3, MachineID: "m", SessionID: "three", SourceHistory: "s3", Offset: 400, State: "active"},
+	}
+	var k searchKey
+	for k = range r.c.search.frozen { // the rig has one conversation
+	}
+	r.c.noteFrozenPrefix(k, "h1")
+	r.logical.History = "h2"
+	for _, tc := range []struct{ read, from int }{{150, 0}, {200, 200}, {300, 200}, {400, 400}, {450, 400}} {
+		state := r.c.verifyAfterFrozen(t.Context(), r.st, k, searchCursor{history: "h1", afterSeq: tc.read}, "h2", nil, r.c.staging())
+		from := 0
+		if state != nil {
+			from = state.srcAfter
+		}
+		if from != tc.from {
+			t.Errorf("read through %d: the verification starts after %d, want %d", tc.read, from, tc.from)
+		}
+	}
+}
+
 func TestPhysicalConversationHasNoFrozenPrefix(t *testing.T) {
 	c, _, _, _ := indexRig(t, "long")
 	c.search.owners = func() conversationhistory.LogicalLookup {

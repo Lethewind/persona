@@ -56,14 +56,15 @@ func (c *Component) frozenPrefixOf(k searchKey, history string) (frozenPrefix, b
 	return p, true
 }
 
-// unchangedThrough is the last seq of the segments p and next both begin with; 0 when there is none.
-func (p frozenPrefix) unchangedThrough(next frozenPrefix) int {
+// unchangedThrough is the last seq of the segments p and next both begin with, as far as they end by read; 0 when there
+// is none.
+func (p frozenPrefix) unchangedThrough(next frozenPrefix, read int) int {
 	if p.clearOrdinal != next.clearOrdinal || p.clearAt != next.clearAt {
 		return 0
 	}
 	through := 0
 	for i, seg := range p.segments {
-		if i >= len(next.segments) || seg != next.segments[i] {
+		if i >= len(next.segments) || seg != next.segments[i] || seg.end > read {
 			break
 		}
 		through = seg.end
@@ -110,9 +111,9 @@ func (c *Component) verifyAfterFrozen(ctx context.Context, st indexStore, k sear
 	if !ok {
 		return nil
 	}
-	through := known.unchangedThrough(next)
-	if through <= 0 || through > cur.afterSeq {
-		return nil // nothing in common, or the index has not read that far yet
+	through := known.unchangedThrough(next, cur.afterSeq)
+	if through <= 0 {
+		return nil // nothing in common that the index has read
 	}
 	if state != nil && state.srcAfter >= through {
 		return nil
