@@ -3,10 +3,13 @@
 package assistant
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
@@ -78,6 +81,7 @@ func TestArchivedAntigravityKeepsReadableSnapshot(t *testing.T) {
 		probes int
 	}{
 		{"frozen", 0}, {"offline", 0}, {"runtime unavailable", 1}, {"same generation", 1},
+		{"frozen at a generation the source left", 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, f, _, rt := archivedReplyFixture(t, sid)
@@ -85,6 +89,8 @@ func TestArchivedAntigravityKeepsReadableSnapshot(t *testing.T) {
 			switch tc.name {
 			case "frozen":
 				ctx = withFrozenSegmentRead(ctx, "old", 2)
+			case "frozen at a generation the source left":
+				ctx = withFrozenSegmentRead(ctx, "between", 2)
 			case "offline":
 				f.mu.Lock()
 				f.down = map[string]bool{"server": true}
@@ -135,6 +141,97 @@ func TestArchivedAntigravityFullItemHonorsFrozenSegment(t *testing.T) {
 	if item.Text != archivePreview || !item.RetiredSegment || rt.reads != 0 {
 		t.Fatalf("frozen item bytes=%d retired=%v source reads=%d", len(item.Text), item.RetiredSegment, rt.reads)
 	}
+}
+
+// pinningLogicalStore records each new generation on the conversation's first segment, and moves the conversation's
+// own history with it, as the database does.
+type pinningLogicalStore struct {
+	*durableLogicalMemStore
+	mu   sync.Mutex
+	conv db.LogicalConversation
+	pins []string
+}
+
+func (m *pinningLogicalStore) LogicalConversation(_ context.Context, machine, session string) (*db.LogicalConversation, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	c := m.conv
+	c.Segments = slices.Clone(c.Segments)
+	if machine != c.MachineID || !slices.ContainsFunc(c.Segments, func(seg logwire.Segment) bool { return seg.SessionID == session }) {
+		return nil, nil
+	}
+	return &c, nil
+}
+
+func (m *pinningLogicalStore) ObserveConversationSource(_ context.Context, _, session, history string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.conv.Segments = slices.Clone(m.conv.Segments)
+	for i := range m.conv.Segments {
+		if seg := &m.conv.Segments[i]; seg.SessionID == session && seg.SourceHistory != history {
+			seg.SourceHistory = history
+			m.pins = append(m.pins, history)
+			m.conv.History += "+" + history
+		}
+	}
+	return nil
+}
+
+// A stored copy that ends before the frozen boundary still answers a page read backward from its end, while the input
+// index, which needs the whole segment, comes from the source. With the two at different generations each read used to rewrite the
+// segment's pin, and the conversation's own history with it, for as long as anyone read the conversation.
+func TestRetiredSegmentSettlesOnOneGenerationWhenItsCopyIsOutdated(t *testing.T) {
+	const sid = "desktop-" + agyHistoryTestSession
+	_, f, hist, rt := archivedReplyFixture(t, sid)
+	end := 3
+	rt.items = append(rt.items, proto.Item{ID: "last", Seq: end, Role: "assistant", Kind: proto.KindText, Text: "Done."})
+	retired := reloadSegment("segment-one", 1, sid, "agy", "agy", "retired")
+	retired.SourceHistory, retired.FrozenEnd = "old", &end
+	active := reloadSegment("segment-two", 2, "successor", "codex", "codex", "active")
+	active.Offset, active.SourceHistory = end, "successor-history"
+	store := &pinningLogicalStore{
+		durableLogicalMemStore: &durableLogicalMemStore{memLogicalStore: &memLogicalStore{Store: hist}, memHistoryStore: hist},
+		conv:                   db.LogicalConversation{MachineID: "server", SessionID: sid, History: "public", Segments: []logwire.Segment{retired, active}},
+	}
+	s := withSettings(t, f, New(Options{Hub: f, Store: func() Store { return store }, Logf: testLogf(t)}))
+	f.answerNode(DeviceSessionItems, func(machine string, raw json.RawMessage) (any, error) {
+		var p historyParams
+		if err := json.Unmarshal(raw, &p); err != nil {
+			return nil, err
+		}
+		if p.SessionID == "successor" {
+			if p.UserInputs {
+				return proto.UserInputIndex{History: "successor-history", Inputs: []proto.UserInputPosition{}}, nil
+			}
+			return map[string]any{"history": "successor-history", "items": []proto.Item{}, "from_seq": 0, "to_seq": 0}, nil
+		}
+		if p.UserInputs {
+			return proto.UserInputIndex{Total: 1, History: "new", Inputs: []proto.UserInputPosition{{ID: "question", Seq: 1}}}, nil
+		}
+		return rt.page(machine, raw)
+	})
+	for range 6 {
+		for _, p := range []string{`{"session_id":"` + sid + `","user_inputs":true}`, `{"session_id":"` + sid + `","limit":1}`} {
+			conv, err := store.LogicalConversation(t.Context(), "server", sid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// A read that finds a new generation is refused, and its reader starts over.
+			if _, err := s.logicalHistory().Call(t.Context(), store, conv, DeviceSessionItems, json.RawMessage(p)); err != nil && !errors.Is(err, db.ErrConversationHistoryChanged) {
+				t.Fatal(err)
+			}
+		}
+	}
+	store.mu.Lock()
+	pins := slices.Clone(store.pins)
+	store.mu.Unlock()
+	if !slices.Equal(pins, []string{"new"}) {
+		t.Fatalf("the retired segment was pinned to %v", pins)
+	}
+	waitFor(t, "the pinned generation in the stored copy", func() bool {
+		h, _ := hist.ConversationHistory(t.Context(), "server", sid)
+		return h != nil && h.History == "new" && h.TailSeq != nil && *h.TailSeq == end
+	})
 }
 
 func TestArchivedHistoryRepairFencesSourcePages(t *testing.T) {
