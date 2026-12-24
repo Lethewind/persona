@@ -378,6 +378,23 @@ func (d *DB) searchIndexRowsAfter(ctx context.Context, table, machine, session s
 	return out, rows.Err()
 }
 
+// SearchLastRowThrough is a conversation's last indexed row at or before seq, of the staged rebuild generation when
+// staging; false when it has none.
+func (d *DB) SearchLastRowThrough(ctx context.Context, staging bool, machine, session string, seq int) (SearchItemRow, bool, error) {
+	table := "assistant_search_items"
+	if staging {
+		table = "assistant_search_stage_items"
+	}
+	var r SearchItemRow
+	err := d.pool.QueryRow(ctx, `SELECT seq, item_id, prefix_hash FROM `+table+`
+		WHERE machine_id = $1 AND session_id = $2 AND role IN ('user', 'assistant') AND seq <= $3
+		ORDER BY seq DESC, item_id DESC LIMIT 1`, machine, session, seq).Scan(&r.Seq, &r.ItemID, &r.PrefixHash)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return SearchItemRow{}, false, nil
+	}
+	return r, err == nil, err
+}
+
 // SearchRebuildState returns the requested or in-progress staged rebuild, false when there is none.
 func (d *DB) SearchRebuildState(ctx context.Context) (SearchRebuildRow, bool, error) {
 	var r SearchRebuildRow

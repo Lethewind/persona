@@ -77,6 +77,7 @@ type searchIndex struct {
 	verifyBytes    int64                              // estimated heap bytes currently retained across verify checkpoints
 	verifyTouchSeq uint64                             // monotonic touch order for evicting verify checkpoints under cap
 	verifyMaxBytes int64                              // optional test override for the global verifyState byte cap
+	frozen         map[searchKey]frozenPrefix         // the frozen segments under each cursor's history (frozen_prefix.go)
 	readRev        map[searchKey]int64                // each conversation's searchVersion when it was last read through
 	missingRev     map[searchKey]int64                // each conversation's searchVersion when its transcript was found missing
 	readAt         map[searchKey]time.Time            // when it was last read

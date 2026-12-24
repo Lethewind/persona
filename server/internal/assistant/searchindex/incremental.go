@@ -601,6 +601,10 @@ func (s *Component) reconcileHistory(ctx context.Context, st indexStore, c proto
 		}
 	}
 	s.search.mu.Unlock()
+	// Tried at every step: the logical snapshot may only now have caught up with the new token.
+	if ahead := s.verifyAfterFrozen(ctx, st, k, cur, trigger.History, state, staging); ahead != nil {
+		state = ahead
+	}
 	return s.verifyPrefix(ctx, st, c.MachineID, c.SessionID, cur, trigger, state, staging)
 }
 
@@ -759,6 +763,7 @@ func (s *Component) searchReadIncrementalCursor(ctx context.Context, st searchSt
 	k := searchKey{machine, session}
 	staging := s.staging()
 	start := time.Now()
+	s.noteFrozenPrefix(k, cur.history)
 	var pending *searchPage
 	for pages := 0; pages < searchIncrementalPagesPerRun; pages++ {
 		if err := ctx.Err(); err != nil {
@@ -843,6 +848,7 @@ func (s *Component) searchReadIncrementalCursor(ctx context.Context, st searchSt
 			}
 			return cur, false, err
 		}
+		s.noteFrozenPrefix(k, cur.history)
 		hasCursor = true
 		if done {
 			if s.paused(ctx) {

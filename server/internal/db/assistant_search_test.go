@@ -289,6 +289,22 @@ func TestAssistantSearchIncrementalAndStagedRebuild(t *testing.T) {
 	if got[0].Checksum != SearchRowChecksum(1, "i1#0", "user", "alpha 1", "alpha 1") {
 		t.Fatalf("stored checksum mismatch: %+v", got[0])
 	}
+	// The last row at or before a seq, of this conversation and generation only.
+	if r, ok, err := d.SearchLastRowThrough(ctx, false, "server", "trip", 3); err != nil || !ok || r.Seq != 3 || r.ItemID != "i3#0" || r.PrefixHash != got[2].PrefixHash {
+		t.Fatalf("last row through 3: %+v %v %v", r, ok, err)
+	}
+	if r, ok, err := d.SearchLastRowThrough(ctx, false, "server", "trip", 99); err != nil || !ok || r.Seq != 5 {
+		t.Fatalf("last row through 99: %+v %v %v", r, ok, err)
+	}
+	for _, none := range []struct {
+		staging bool
+		session string
+		seq     int
+	}{{false, "trip", 0}, {true, "trip", 3}, {false, "other", 3}} {
+		if r, ok, err := d.SearchLastRowThrough(ctx, none.staging, "server", none.session, none.seq); err != nil || ok {
+			t.Fatalf("last row of %+v: %+v %v %v", none, r, ok, err)
+		}
+	}
 	// Tail revision: prune seq >= 4, keep the verified prefix and its prefix hash.
 	if err := d.PruneSearchTail(ctx, "server", "trip", "h2", 4, got[2].PrefixHash); err != nil {
 		t.Fatal(err)
