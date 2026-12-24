@@ -4,7 +4,7 @@ import { liveActivity } from "../../lib/live-action";
 import { useStore } from "../../lib/store";
 import { resolveTurnLoadingIcon, useTurnLoadingIcon, useTurnLoadingSurface, type TurnLoadingIcon } from "../../lib/turn-loading-style";
 import { workDuration } from "../../lib/work-groups";
-import { cx, PixelGrid, Spinner, useNow } from "../../ui/atoms";
+import { cx, PixelGrid, ShimmerBand, Spinner, useNow } from "../../ui/atoms";
 import { StatusMark } from "../../ui/StatusMark";
 import { prefersReducedMotion } from "../../ui/stream/motion";
 import { t } from "../../i18n";
@@ -84,9 +84,9 @@ export function TurnStatusVerb({ label, shimmer = true, className }: { label: st
   return (
     <span ref={boxRef} className="turn-verb-box" data-rolling={verb.outgoing !== null ? "true" : undefined}>
       {verb.outgoing !== null && (
-        <span key={`o${verb.seq}`} aria-hidden="true" className={cx(tone, "turn-verb-exit pointer-events-none absolute top-0 left-0")}>{verb.outgoing}</span>
+        <span key={`o${verb.seq}`} aria-hidden="true" className={cx(tone, "turn-verb-exit pointer-events-none absolute top-0 left-0")}>{verb.outgoing}{shimmer && <ShimmerBand text={verb.outgoing} />}</span>
       )}
-      <span key={`i${verb.seq}`} className={cx(tone, verb.seq > 0 && "turn-verb-enter")}>{verb.current}</span>
+      <span key={`i${verb.seq}`} className={cx(tone, verb.seq > 0 && "turn-verb-enter")}>{verb.current}{shimmer && <ShimmerBand text={verb.current} />}</span>
     </span>
   );
 }

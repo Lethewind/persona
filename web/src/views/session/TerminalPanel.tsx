@@ -35,7 +35,7 @@ import {
   surfacesReducer,
   type TerminalMode,
 } from "../../lib/terminal-mode";
-import { Button, cx, Dialog, IconButton, Loading, Menu, Spinner, toast, type MenuItem } from "../../ui/atoms";
+import { Button, cx, Dialog, IconButton, Loading, Menu, ShimmerBand, Spinner, toast, type MenuItem } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { prefersReducedMotion } from "../../ui/stream/motion";
 import { PanelHeader } from "../../ui/PanelHeader";
@@ -1016,10 +1016,10 @@ function ModeSwitch({ v, onChange }: { v: FeedView; onChange: (drive: boolean) =
             onClick={() => onChange(value)}
             className={cx(
               "relative z-[1] h-6 whitespace-nowrap rounded-chip px-2 text-label font-medium transition-colors duration-150",
-              drive === value ? (busy ? "text-ink-2 chat-shimmer" : "text-ink") : "text-ink-3 hover:text-ink",
+              drive === value ? (busy ? "text-ink-2" : "text-ink") : "text-ink-3 hover:text-ink",
             )}
           >
-            {label}
+            {drive === value && busy ? <span className="chat-shimmer block">{label}<ShimmerBand text={label} /></span> : label}
           </button>
         );
       })}

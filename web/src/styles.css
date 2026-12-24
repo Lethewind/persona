@@ -415,6 +415,9 @@ body {
 
 /* ── Keyframes & Interactive Surfaces ──────────────────── */
 @keyframes shimmer-text{0%{background-position:150%}to{background-position:-50%}}
+/* the band is four labels wide and moves two to the right; its copy, one label wide, moves two back */
+@keyframes chat-shimmer-band{0%{transform:translateX(-87.5%)}to{transform:translateX(-37.5%)}}
+@keyframes chat-shimmer-hold{0%{transform:translateX(350%)}to{transform:translateX(150%)}}
 @keyframes fade-up{0%{opacity:0;transform:translateY(6px) scale(.992)}to{opacity:1;transform:none}}
 @keyframes fade-in{0%{opacity:0}to{opacity:1}}
 @keyframes eq-bounce{0%,to{transform:scaleY(.35)}50%{transform:scaleY(1)}}
@@ -1027,17 +1030,35 @@ body {
    card keeps the column's, so nothing in it moves while the ring shows */
 [data-answer][data-search-hit] { outline-offset: 6px; } /* text has no padding of its own: the ring sits just outside it */
 [data-answer][data-search-hit]:not(:has(pre, table, .card-ui)) { width: fit-content; max-width: 100%; }
-/* Active working/thinking text shimmer (inspired by Orca tw-shimmer).
- * Keep currentColor available to paint the gradient when the glyph fill is transparent. */
+/* Active working/thinking text shimmer (inspired by Orca tw-shimmer). A masked band with a brighter copy of the words
+ * (ui/atoms.tsx ShimmerBand) slides over them while the copy slides back as far, so the copy stands still and only the
+ * light moves. Both are transforms, which the compositor runs: an animated background-position restyles and paints on
+ * the main thread 60 times a second for as long as the agent works, and takes every spinner on the page along. */
+.chat-shimmer { overflow: hidden; }
+.chat-shimmer:not(.absolute) { position: relative; } /* a label that leaves (TurnStatusVerb) keeps its own absolute place */
+.chat-shimmer-band { display: none; }
 .attachment-progress-fill { width: 45%; }
 @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
-  .chat-shimmer {
-    background-image: linear-gradient(90deg, currentColor 0%, color-mix(in srgb, currentColor 42%, var(--ink)) 50%, currentColor 100%);
-    background-size: 200% 100%;
-    -webkit-background-clip: text;
-    background-clip: text;
-    -webkit-text-fill-color: transparent;
-    animation: shimmer-text 2.2s linear infinite;
+  .chat-shimmer-band {
+    display: block;
+    position: absolute;
+    inset: 0 auto 0 0;
+    width: 400%;
+    pointer-events: none;
+    color: color-mix(in srgb, currentColor 42%, var(--ink));
+    mask: linear-gradient(90deg, transparent, #000 50%, transparent) 0 0 / 50% 100%;
+    will-change: transform;
+    animation: chat-shimmer-band 2.2s linear infinite;
+  }
+  .chat-shimmer-band::before {
+    content: attr(data-text);
+    display: block;
+    width: 25%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    will-change: transform;
+    animation: chat-shimmer-hold 2.2s linear infinite;
   }
   .attachment-shimmer {
     background-image: linear-gradient(105deg, transparent 22%, color-mix(in srgb, var(--surface) 68%, transparent) 50%, transparent 78%);

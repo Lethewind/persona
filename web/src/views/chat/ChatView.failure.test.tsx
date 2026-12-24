@@ -262,7 +262,7 @@ describe("message feedback before runtime execution", () => {
     act(() => root.render(<ChatView mid="hub" sid="c1" assistant={assistant} />)); await flush();
     let sent!: Promise<boolean>;
     act(() => { sent = captured.onSend!({ text: "two lines\nof input", images: [] }); }); await flush();
-    const said = (words: string) => [...host.querySelectorAll("*")].filter((el) => el.childElementCount === 0 && el.textContent === words).length;
+    const said = (words: string) => [...host.querySelectorAll("*")].filter((el) => [...el.childNodes].some((n) => n.nodeType === Node.TEXT_NODE && n.textContent === words)).length;
     // the status line says it (here "waiting for the hub", the test page being offline); the bubble only dims
     expect(host.querySelectorAll("[data-message-feedback]")).toHaveLength(1);
     expect(host.querySelector("[data-user-bubble]")?.textContent).not.toContain(t("chat-segmentview.sending"));

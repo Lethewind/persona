@@ -28,7 +28,7 @@ import { TICKING_DURATION, workDuration } from "../../../lib/work-groups";
 import { workflowCounts, type BackgroundLine, type WaitLine } from "../../../lib/workflow-reads";
 import { stalledText } from "../../../lib/background-work";
 import { stateName } from "../../../lib/state-labels";
-import { cx, useNow } from "../../../ui/atoms";
+import { cx, ShimmerBand, useNow } from "../../../ui/atoms";
 import { Icon, type IconName } from "../../../ui/icons";
 import { FADE_OUT_MS, LINGER_MS, useBreath, useCountUp } from "../../../ui/motion";
 import { Rolling } from "../../../ui/Rolling";
@@ -252,6 +252,7 @@ export function RunningStatusView({ live, working, done: finished, withdrawn, st
   const fade: CSSProperties | undefined = hidden ? undefined : { opacity: phase === "fading" ? 0 : 1, transition: `opacity ${FADE_OUT_MS}ms ease-out` };
   const cardFade: CSSProperties | undefined = pinned || settledOnly ? undefined : fade;
   const icon: IconName = retry ? "retry" : behind ? "workflow" : usage ? "activity" : task ? "terminal" : done ? "check" : compacting ? "layers" : "sparkles";
+  const shimmer = !retry && phase === "on" && !done;
   const iconTone = retry ? "text-status-working" : behind ? "text-ai" : "text-accent-ink";
   const offlineOnly = Boolean(hideForegroundVerb && working && offline && !retry && !done && !behind && !usage && !task && !compacting);
   const settledElapsedText = elapsedText(settled?.elapsedSeconds ?? elapsed);
@@ -272,7 +273,7 @@ export function RunningStatusView({ live, working, done: finished, withdrawn, st
           <Icon name={icon} size={14} stroke={done ? 2.5 : undefined} className={`shrink-0 ${iconTone} ${done ? "" : "-translate-y-px"}`} />
           {offline && <Disconnected sep={!offlineOnly} />}
           {offlineOnly ? null : behind ? <BackgroundWords line={bg} /> : task ? <BackgroundCommandWords line={task} now={now} />
-            : <span className={!retry && phase === "on" && !done ? "chat-shimmer truncate" : "truncate"} data-running-verb title={plain ? undefined : retry?.error}>{words}</span>}
+            : <span className={shimmer ? "chat-shimmer truncate" : "truncate"} data-running-verb title={plain ? undefined : retry?.error}>{words}{shimmer && <ShimmerBand text={words} />}</span>}
         </div>
       )}
       {/* the time and Interrupt on a card of their own: the row's controls, apart from what moves the reader (2026-12-02) */}

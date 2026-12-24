@@ -39,6 +39,11 @@ export function cx(...c: (string | false | null | undefined)[]) {
   return c.filter(Boolean).join(" ");
 }
 
+/** The light that passes over a `chat-shimmer` label (styles.css): last in the label, with the label's own words. */
+export function ShimmerBand({ text }: { text: string }) {
+  return <span aria-hidden className="chat-shimmer-band" data-text={text} />;
+}
+
 // A light sweep across a label: work in progress.
 export function Shimmer({ children, className = "" }: { children: React.ReactNode; className?: string }) {
   return (

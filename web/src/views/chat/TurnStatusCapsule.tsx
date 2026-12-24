@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { onDemand } from "../../lib/on-demand";
 import type { TurnLoadingIcon, TurnLoadingSurface } from "../../lib/turn-loading-style";
 import type { WorkGroupNode } from "../../lib/work-groups";
-import { cx, Spinner } from "../../ui/atoms";
+import { cx, ShimmerBand, Spinner } from "../../ui/atoms";
 import { StatusMark } from "../../ui/StatusMark";
 
 export type TurnCapsuleMode = "assistant" | "agents";
@@ -50,7 +50,7 @@ export function TurnStatusCapsule(props: TurnStatusCapsuleProps) {
       <span className="inline-flex size-3.5 shrink-0 items-center justify-center text-ink-3" aria-hidden="true">
         {phase === "working" ? <StatusMark state="working" size="sm" label={false} /> : <Spinner size={14} />}
       </span>
-      <span className={cx("block h-[1lh] min-w-0 max-w-full truncate text-[length:var(--chat-secondary)] leading-5 font-medium text-tool-ink", shimmer && "chat-shimmer")}>{label}</span>
+      <span className={cx("block h-[1lh] min-w-0 max-w-full truncate text-[length:var(--chat-secondary)] leading-5 font-medium text-tool-ink", shimmer && "chat-shimmer")}>{label}{shimmer && <ShimmerBand text={label} />}</span>
       {meta !== undefined && metaOpen && (
         <>
           {metaDivider && <span aria-hidden="true" className="h-[1lh] shrink-0 text-label leading-5 text-ink-3">·</span>}
