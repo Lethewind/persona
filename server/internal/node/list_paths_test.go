@@ -193,6 +193,65 @@ func TestListPassSharesGuestPathsAcrossSessionChecks(t *testing.T) {
 	}
 }
 
+// A session's own record is checked with the pass too: every row of the list asks for it, and without the pass each one
+// resolved the state roots' links again.
+func TestGuestLookupChecksTheSessionRecordWithThePass(t *testing.T) {
+	n, _, home := herdrNode(t)
+	roomRoot := t.TempDir()
+	const roomID = "11111111-1111-4111-8111-111111111111"
+	roomCwd := mkdir(t, filepath.Join(roomRoot, roomID))
+	rootLink := filepath.Join(n.dir, "guest-meeting")
+	if err := os.Symlink(roomRoot, rootLink); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skipf("symlink unavailable: %v", err)
+		}
+		t.Fatal(err)
+	}
+	n.state.put(sidA, sessionState{Cwd: roomCwd})
+	n.state.put(sidB, sessionState{Cwd: mkdir(t, filepath.Join(home, "project"))})
+
+	pass := newCodexListPass()
+	resolved := map[string]int{}
+	pass.evalPath = func(path string) (string, error) {
+		resolved[path]++
+		return filepath.EvalSymlinks(path)
+	}
+	for range 3 {
+		if guest, room, _, _, _ := n.guestSessionInfoLookup(sidA, "", false, pass); !guest || !room {
+			t.Fatalf("room session = guest %t, room %t, want both", guest, room)
+		}
+		if guest, _, _, _, _ := n.guestSessionInfoLookup(sidB, "", false, pass); guest {
+			t.Fatal("an ordinary session was taken for a guest")
+		}
+	}
+	if resolved[rootLink] != 1 {
+		t.Fatalf("resolved the room root %d times in one pass, want one", resolved[rootLink])
+	}
+
+	allocs := testing.AllocsPerRun(20, func() { n.guestSessionInfoLookup(sidB, "", false, pass) })
+	fresh := testing.AllocsPerRun(20, func() { n.guestSessionInfoLookup(sidB, "", false, nil) })
+	if allocs*4 > fresh {
+		t.Fatalf("a lookup the pass has answered allocates %.0f times, %.0f without a pass: the session record is not using it", allocs, fresh)
+	}
+}
+
+func BenchmarkGuestLookupInListPass(b *testing.B) {
+	home := b.TempDir()
+	n := &Node{home: home, dir: filepath.Join(home, ".persona"), state: newState()}
+	cwd := filepath.Join(home, "work", "project")
+	if err := os.MkdirAll(cwd, 0o700); err != nil {
+		b.Fatal(err)
+	}
+	n.state.put(sidB, sessionState{Cwd: cwd})
+	b.ReportAllocs()
+	for b.Loop() {
+		pass := newCodexListPass()
+		for range 300 {
+			n.guestSessionInfoLookup(sidB, cwd, false, pass)
+		}
+	}
+}
+
 func TestListPassAssistantChecks(t *testing.T) {
 	n, _, home := herdrNode(t)
 	t.Setenv("PERSONA_HOME", n.dir)

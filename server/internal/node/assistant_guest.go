@@ -375,7 +375,7 @@ func (n *Node) guestSessionInfoLookup(id, fallbackCwd string, lookDisk bool, pas
 		revokedKind = n.state.revokedGuestKind
 		stateOf = func(sid string) (string, string, []string, bool, bool) {
 			st, ok := n.state.get(sid)
-			return st.Cwd, st.GuestKind, st.Guest, n.roomState(st), ok
+			return st.Cwd, st.GuestKind, st.Guest, n.roomStateIn(st, pass), ok
 		}
 		hasRoomID = func(sid string) (string, string, bool) {
 			rv, ok := n.state.hasGuestRoomID(sid)
