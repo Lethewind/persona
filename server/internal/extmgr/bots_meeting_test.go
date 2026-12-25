@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -438,7 +439,19 @@ func newMeetingConfigureWorld(t *testing.T, domain string) (*botWorld, *meetingC
 	a := withAssistant(h)
 
 	plat := &meetingConfigPlatform{versionID: "oav_meet_1"}
+	wsAsked := make(chan struct{}, 1)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Ahead of ignoreProbe, which would answer it 404 and leave the long connection retrying: no answer until
+		// the client gives up, so it sends once.
+		if r.URL.Path == "/callback/ws/endpoint" {
+			_, _ = io.Copy(io.Discard, r.Body)
+			select {
+			case wsAsked <- struct{}{}:
+			default:
+			}
+			<-r.Context().Done()
+			return
+		}
 		if ignoreProbe(w, r) {
 			return
 		}
@@ -447,8 +460,6 @@ func newMeetingConfigureWorld(t *testing.T, domain string) (*botWorld, *meetingC
 			fmt.Fprint(w, `{"code":0,"tenant_access_token":"tok","expire":7200}`)
 		case r.URL.Path == "/open-apis/bot/v3/info":
 			fmt.Fprint(w, `{"code":0,"bot":{"app_name":"Persona","open_id":"ou_bot"}}`)
-		case r.URL.Path == "/callback/ws/endpoint":
-			fmt.Fprint(w, `{"code":1,"msg":"no ws in tests"}`)
 		case strings.HasSuffix(r.URL.Path, "/config") && r.Method == http.MethodPatch:
 			var body map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&body)
@@ -505,6 +516,18 @@ func newMeetingConfigureWorld(t *testing.T, domain string) (*botWorld, *meetingC
 		fmt.Sprintf(`{"enabled":true,"app_id":"cli_example","app_secret":"fake-secret","domain":%q}`, domain)); code != http.StatusOK {
 		t.Fatalf("enable bot: %d %v", code, out)
 	}
+	// Enabling starts two goroutines that send through http.DefaultTransport, which cleanup restores:
+	// return only once the long connection is held at the fake platform and BotInfo has finished.
+	select {
+	case <-wsAsked:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for the bot's long connection")
+	}
+	eventually(t, 5*time.Second, "the bot's own info", func() bool {
+		h.bots.mu.Lock()
+		defer h.bots.mu.Unlock()
+		return h.bots.info.OpenID != ""
+	})
 	return w, plat
 }
 

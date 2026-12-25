@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/telemetry"
 )
 
@@ -51,6 +52,11 @@ func TestSDKEnvelope(t *testing.T) {
 	var status atomic.Int32
 	status.Store(http.StatusOK)
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/" &&
+			(r.UserAgent() == "persona-ports" || r.UserAgent() == compat.PortProbeAgent) {
+			http.NotFound(w, r) // a Persona node on this machine probing the port (localport/probe.go), not a forward
+			return
+		}
 		b, _ := io.ReadAll(r.Body)
 		if strings.Contains(string(b), "persona.invalid") || r.Header.Get("X-Sentry-Auth") == "" {
 			t.Errorf("forwarded with the page's dsn or no key: %q", b)
@@ -63,6 +69,21 @@ func TestSDKEnvelope(t *testing.T) {
 		w.WriteHeader(int(status.Load()))
 	}))
 	defer backend.Close()
+	for _, ua := range []string{"persona-ports", compat.PortProbeAgent} {
+		probe, err := http.NewRequest(http.MethodGet, backend.URL+"/", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		probe.Header.Set("User-Agent", ua)
+		res, err := backend.Client().Do(probe)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = res.Body.Close()
+		if res.StatusCode != http.StatusNotFound || forwarded.Load() != 0 {
+			t.Fatalf("port probe %q: HTTP %d, forwarded %d", ua, res.StatusCode, forwarded.Load())
+		}
+	}
 	configure(strings.Replace(backend.URL, "://", "://key1@", 1) + "/3")
 	if !containsStr(h.features(), telemetrySDKFeature) {
 		t.Fatalf("no feature with a backend: %v", h.features())

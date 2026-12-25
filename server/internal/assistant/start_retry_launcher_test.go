@@ -306,7 +306,7 @@ func TestTaskRetrySwitchStartOmitsStaleEffortAndHost(t *testing.T) {
 	if status != 200 {
 		t.Fatalf("retry status %d: %v", status, body)
 	}
-	waitFor(t, "the replacement start", func() bool { return len(f.starts) >= 2 })
+	waitFor(t, "the replacement start", func() bool { f.mu.Lock(); defer f.mu.Unlock(); return len(f.starts) >= 2 })
 	f.mu.Lock()
 	last := f.starts[len(f.starts)-1]
 	f.mu.Unlock()
