@@ -191,3 +191,29 @@ func TestRecentlyDecidedTaskPlansMatchHistory(t *testing.T) {
 		t.Fatalf("a failed read must not look like an empty history: %v", err)
 	}
 }
+
+// BenchmarkConversationTaskPlans reads a conversation with 260 plans of 8 KB, two of them decided within the window:
+// all of them, as every message's live snapshot did, and only the two it shows.
+func BenchmarkConversationTaskPlans(b *testing.B) {
+	d, now := open(b), time.Now().UTC()
+	tasks := json.RawMessage(`[{"prompt":"` + strings.Repeat("p", 8<<10) + `"}]`)
+	for i := range 260 {
+		row := TaskPlanRow{ID: fmt.Sprintf("plan_%03d", i), Conversation: "main1", State: "started", Tasks: tasks, CreatedAt: now.Add(time.Duration(i-260) * time.Hour)}
+		if row.UpdatedAt = row.CreatedAt; i >= 258 {
+			row.UpdatedAt = now
+		}
+		if err := d.CreateTaskPlan(b.Context(), row); err != nil {
+			b.Fatal(err)
+		}
+	}
+	for name, since := range map[string][]time.Time{"all": nil, "recent": {now.Add(-15 * time.Minute)}} {
+		b.Run(name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				if rows, err := ConversationTaskPlans(b.Context(), d, "main1", since...); err != nil || len(rows) != 2+258*(1-len(since)) {
+					b.Fatal(len(rows), err)
+				}
+			}
+		})
+	}
+}

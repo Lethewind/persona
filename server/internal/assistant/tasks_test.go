@@ -1630,11 +1630,7 @@ func TestTaskPlanDismissOfAPlanNoLongerOpen(t *testing.T) {
 
 func TestNextMainSnapshotAfterOwnerStartsPlan(t *testing.T) {
 	ctx := context.Background()
-	for _, direct := range []bool{false, true} {
-		name := "standard"
-		if direct {
-			name = "direct"
-		}
+	for name, direct := range map[string]bool{"standard": false, "direct": true} {
 		t.Run(name, func(t *testing.T) {
 			s, _ := newTaskService(t)
 			setSettings(t, s, func(v *Settings) { v.Main, v.MachineID = "main1", "box" })

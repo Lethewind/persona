@@ -687,11 +687,11 @@ func (s *Service) loadPlan(ctx context.Context, id string) (*TaskPlan, error) {
 	return planFromRow(*row), nil
 }
 
-// conversationPlans reads persisted plans, or snapshots the storeless plans, without relying on list order.
-func (s *Service) conversationPlans(ctx context.Context, conversation string) ([]*TaskPlan, error) {
+// conversationPlans reads persisted plans (with decidedSince, only those db.ConversationTaskPlans keeps), or snapshots the storeless plans, without relying on list order.
+func (s *Service) conversationPlans(ctx context.Context, conversation string, decidedSince ...time.Time) ([]*TaskPlan, error) {
 	var plans []*TaskPlan
 	if st := s.store(); st != nil {
-		rows, err := st.TaskPlans(ctx, conversation)
+		rows, err := db.ConversationTaskPlans(ctx, st, conversation, decidedSince...)
 		if err != nil {
 			return nil, err
 		}
@@ -731,24 +731,6 @@ func marshalPlanTasks(tasks []PlanTask) json.RawMessage {
 	}
 	raw, _ := json.Marshal(stored)
 	return raw
-}
-
-// recentlyDecidedPlans are conversationPlans started or dismissed since then: all that the live snapshot, read for every
-// message, shows of a conversation's plans. Without a store it may return older ones too.
-func (s *Service) recentlyDecidedPlans(ctx context.Context, conversation string, since time.Time) ([]*TaskPlan, error) {
-	st := s.store()
-	if st == nil {
-		return s.conversationPlans(ctx, conversation)
-	}
-	rows, err := db.RecentlyDecidedTaskPlans(ctx, st, conversation, since)
-	if err != nil {
-		return nil, err
-	}
-	plans := make([]*TaskPlan, 0, len(rows))
-	for _, row := range rows {
-		plans = append(plans, planFromRow(row))
-	}
-	return plans, nil
 }
 
 func planFromRow(row db.TaskPlanRow) *TaskPlan {

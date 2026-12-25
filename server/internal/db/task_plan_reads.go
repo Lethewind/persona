@@ -41,6 +41,14 @@ func StartedQueuedTaskPlans(ctx context.Context, st conversationPlans, conversat
 	return plansInState(ctx, st, conversation, "started")
 }
 
+// ConversationTaskPlans lists the conversation's whole history, or with decidedSince only its RecentlyDecidedTaskPlans.
+func ConversationTaskPlans(ctx context.Context, st conversationPlans, conversation string, decidedSince ...time.Time) ([]TaskPlanRow, error) {
+	if len(decidedSince) > 0 {
+		return RecentlyDecidedTaskPlans(ctx, st, conversation, decidedSince[0])
+	}
+	return st.TaskPlans(ctx, conversation)
+}
+
 // RecentlyDecidedTaskPlans lists the conversation's plans started or dismissed and last changed at since or later.
 func RecentlyDecidedTaskPlans(ctx context.Context, st conversationPlans, conversation string, since time.Time) ([]TaskPlanRow, error) {
 	if reader, ok := st.(interface {

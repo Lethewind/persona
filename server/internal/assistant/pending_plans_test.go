@@ -115,6 +115,9 @@ func (m *noMainPlanStore) Feed(context.Context, string, time.Time, int) ([]db.Fe
 	m.t.Fatal("snapshot queried a feed without a main conversation")
 	return nil, nil
 }
+func (m *noMainPlanStore) RecentlyDecidedTaskPlans(_ context.Context, conv string, since time.Time) ([]db.TaskPlanRow, error) {
+	return []db.TaskPlanRow{{ID: "bounded", Conversation: conv, State: planStarted, Tasks: json.RawMessage(`[{}]`), UpdatedAt: since.Add(time.Minute)}}, nil
+}
 
 func TestPlanSnapshotWithoutMainDoesNotReadFeed(t *testing.T) {
 	s := newServiceOn(t, newFakeHub().withMachine(), &noMainPlanStore{&memStore{}, t})
@@ -122,7 +125,8 @@ func TestPlanSnapshotWithoutMainDoesNotReadFeed(t *testing.T) {
 	if plans, total, live := s.snapshotPlansLive(t.Context(), time.UTC, time.Now(), nil); live || total != 0 || len(plans) != 0 {
 		t.Fatalf("unexpected plans without a main conversation: %v %d %v", plans, total, live)
 	}
-	if got := s.snapshotRecentPlans(t.Context(), "", time.UTC, time.Now(), nil); len(got) != 0 {
-		t.Fatalf("unexpected recent plans without a conversation: %v", got)
+	none, got := s.snapshotRecentPlans(t.Context(), "", time.UTC, time.Now(), nil), s.snapshotRecentPlans(t.Context(), "main1", time.UTC, time.Now(), nil)
+	if len(none) != 0 || len(got) != 1 || got[0].ID != "bounded" {
+		t.Fatalf("recent plans: %v without a conversation, %v with one; want none, and those of the bounded read", none, got)
 	}
 }

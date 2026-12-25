@@ -737,7 +737,7 @@ func (s *Service) snapshotRecentPlans(ctx context.Context, conv string, loc *tim
 	if conv == "" {
 		return nil
 	}
-	plans, err := s.recentlyDecidedPlans(ctx, conv, now.Add(-livesnapshot.RecentPlanActionWindow))
+	plans, err := s.conversationPlans(ctx, conv, now.Add(-livesnapshot.RecentPlanActionWindow))
 	if err != nil || len(plans) == 0 {
 		return nil
 	}
