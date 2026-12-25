@@ -80,6 +80,19 @@ func (d *DB) TaskPlans(ctx context.Context, conversation string) ([]TaskPlanRow,
 	return scanTaskPlans(rows)
 }
 
+const recentlyDecidedTaskPlansSQL = `SELECT id, conversation, tasks, state, created_at, updated_at FROM task_plans
+		WHERE conversation = $1 AND state IN ('started', 'dismissed') AND updated_at >= $2 ORDER BY created_at`
+
+// RecentlyDecidedTaskPlans lists a conversation's plans started or dismissed and last changed at since or later, oldest
+// first, without fetching the task payloads of its older ones.
+func (d *DB) RecentlyDecidedTaskPlans(ctx context.Context, conversation string, since time.Time) ([]TaskPlanRow, error) {
+	rows, err := d.pool.Query(ctx, recentlyDecidedTaskPlansSQL, conversation, since)
+	if err != nil {
+		return nil, err
+	}
+	return scanTaskPlans(rows)
+}
+
 const hasOpenTaskPlanSQL = `SELECT EXISTS(SELECT 1 FROM task_plans WHERE conversation = $1 AND state = 'open')`
 
 // HasOpenTaskPlan checks for a pending decision without fetching any task payloads.

@@ -733,6 +733,24 @@ func marshalPlanTasks(tasks []PlanTask) json.RawMessage {
 	return raw
 }
 
+// recentlyDecidedPlans are conversationPlans started or dismissed since then: all that the live snapshot, read for every
+// message, shows of a conversation's plans. Without a store it may return older ones too.
+func (s *Service) recentlyDecidedPlans(ctx context.Context, conversation string, since time.Time) ([]*TaskPlan, error) {
+	st := s.store()
+	if st == nil {
+		return s.conversationPlans(ctx, conversation)
+	}
+	rows, err := db.RecentlyDecidedTaskPlans(ctx, st, conversation, since)
+	if err != nil {
+		return nil, err
+	}
+	plans := make([]*TaskPlan, 0, len(rows))
+	for _, row := range rows {
+		plans = append(plans, planFromRow(row))
+	}
+	return plans, nil
+}
+
 func planFromRow(row db.TaskPlanRow) *TaskPlan {
 	p := &TaskPlan{ID: row.ID, Conversation: row.Conversation, State: row.State, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt}
 	var stored []storedPlanTask
