@@ -221,8 +221,9 @@ type Devices struct {
 	ownMu   sync.Mutex
 	ownSaid string // the last trouble keeping the list said (ownMu)
 	// ownHeld: the list running is the own list, held as its own in manager.json (reported: States.OwnList).
-	ownHeld bool
-	ownWait time.Duration // ownListWait as New found it
+	ownHeld   bool
+	ownWait   time.Duration // ownListWait as New found it
+	noteStall time.Duration // for this instance only, set before any notes are queued
 	// ready is closed once the machines of the first config are made (the hub's, or the own list's: ownlist.go):
 	// nothing is reported before (an empty list would have the hub forget them). The hello's config is taken before
 	// BusUp reports, so the hub is reported its own list.

@@ -371,10 +371,8 @@ func TestARequestEndsWithItsConnection(t *testing.T) {
 // A computer slow to take the hub's one-way events holds up only its own: the bus's read loop goes on at once, another
 // machine's events go through, and one stalled long enough is connected again.
 func TestASlowNodeHoldsUpOnlyItsOwnEvents(t *testing.T) {
-	old := noteStall
-	noteStall = 300 * time.Millisecond
-	t.Cleanup(func() { noteStall = old })
 	d := newTestDevices(t)
+	d.noteStall = 300 * time.Millisecond
 	slow, fast := &testNode{stall: make(chan struct{})}, &testNode{}
 	slowMachine := connectedMachine(t, d, "slow", slow)
 	fastMachine := connectedMachine(t, d, "fast", fast)

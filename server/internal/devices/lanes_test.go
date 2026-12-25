@@ -106,7 +106,7 @@ func TestNotesPortBytesDoNotHoldTerminalInput(t *testing.T) {
 	eventually(t, 5*time.Second, "terminal input on the wire", func() bool { return strings.Contains(seen.String(), "terminal.input") })
 }
 
-// waitNotesStopped waits for both notes writers to stop: they read noteStall, which other tests set.
+// waitNotesStopped waits for both notes writers to stop.
 func waitNotesStopped(t *testing.T, m *Machine) {
 	t.Helper()
 	eventually(t, 5*time.Second, "the notes' writers done", func() bool {
@@ -231,15 +231,13 @@ func TestNotesShareOneBudget(t *testing.T) {
 // A note waiting to be written closes the connection only once nothing it writes has gone through for noteStall: on a
 // framed connection a note can wait for credit while everything else goes on.
 func TestNoteStallIsNoProgressAtAll(t *testing.T) {
-	old := noteStall
-	noteStall = 300 * time.Millisecond // well over the writes' spacing, so a busy test machine does not look stalled
-	t.Cleanup(func() { noteStall = old })
+	const noteStall = 300 * time.Millisecond // well over the writes' spacing, so a busy test machine does not look stalled
 	var last atomic.Int64
 	last.Store(time.Now().UnixNano())
 	written := func() time.Time { return time.Unix(0, last.Load()) }
 	stalled := make(chan time.Time, 1)
 	start := time.Now()
-	w := watchNote(written, func() bool { return false }, func() { stalled <- time.Now() })
+	w := watchNote(noteStall, written, func() bool { return false }, func() { stalled <- time.Now() })
 	defer w.stop()
 	moving := time.Now().Add(time.Second)
 	for time.Now().Before(moving) { // the connection keeps writing
@@ -263,16 +261,14 @@ func TestNoteStallIsNoProgressAtAll(t *testing.T) {
 // A note whose connection waits to be resumed is watched again once it is: a resume whose transport takes nothing
 // either still ends in a stall (#10829's review).
 func TestNoteStallWatchesOnAfterAResume(t *testing.T) {
-	old := noteStall
-	noteStall = 100 * time.Millisecond
-	t.Cleanup(func() { noteStall = old })
+	const noteStall = 100 * time.Millisecond
 	var last atomic.Int64
 	last.Store(time.Now().UnixNano())
 	written := func() time.Time { return time.Unix(0, last.Load()) }
 	var lost atomic.Bool
 	lost.Store(true)
 	stalled := make(chan struct{}, 1)
-	w := watchNote(written, lost.Load, func() { stalled <- struct{}{} })
+	w := watchNote(noteStall, written, lost.Load, func() { stalled <- struct{}{} })
 	defer w.stop()
 	select {
 	case <-stalled:
