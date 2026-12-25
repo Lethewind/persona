@@ -14,6 +14,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/connector"
+	"github.com/nwverse/persona/server/internal/lcuconfirm"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -94,6 +95,12 @@ func NewCaptureHooks(
 // owner's own to answer: it is never allowed here and leaves no audit entry, so it goes up to the owner.
 func ExecuteHubCard(ctx context.Context, engine *Engine, st SettingStore, caller TrustDecision, ix proto.Interaction, hasAuthLink bool, privacySpace func() bool, extensions any) (proto.Resolution, bool) {
 	if exttools.OwnerOnlyWrite(extensions, ix.ToolName) {
+		return proto.Resolution{}, false
+	}
+	// LCU can control a device even when its localized tool name looks like
+	// an internal action. Never grant it the low-risk tainted-turn exception.
+	ix, lcu := lcuconfirm.ApprovalCard(ctx, ix)
+	if lcu && (!caller.Allowed() || !ix.ExpiresAt.IsZero() && !time.Now().Before(ix.ExpiresAt)) {
 		return proto.Resolution{}, false
 	}
 	gate := EvaluateHubCard(caller, ix, hasAuthLink, privacySpace)

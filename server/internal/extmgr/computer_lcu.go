@@ -9,7 +9,6 @@ import (
 
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/lcuconfirm"
-	"github.com/nwverse/persona/server/internal/mcpwait"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -65,11 +64,12 @@ func (h *Manager) answerComputerElicit(ctx context.Context, m *Machine, params j
 		ix.Questions[0].Question = ix.Summary
 	}
 	kind := lcuconfirm.Kind(p.Params)
-	if kind == lcuconfirm.KindNative {
-		// Both persistence scopes need a four-option question presentation, but this is still a permission wait.
-		ctx = mcpwait.WithInteractionKind(ctx, ix.ID, proto.MCPWaitApproval)
-	}
+	ctx = lcuconfirm.WithApproval(ctx, ix, p.Params)
 	res, err := h.waitInteraction(ctx, ix)
+	// The hub grants a one-shot Allow. Never consume a label in its place.
+	if res.AnsweredBy == proto.AnsweredByAssistant && len(res.Answers) != 0 {
+		res.Cancel = true
+	}
 	if err != nil || ctx.Err() != nil || (!ix.ExpiresAt.IsZero() && !time.Now().Before(ix.ExpiresAt)) {
 		res.Cancel = true
 	}
