@@ -15,6 +15,42 @@ func TestSeatbeltAppliesToProcessAndChild(t *testing.T) {
 	exerciseWriteSandbox(t, func(roots []string) ([]string, error) { return Prefix("", roots) })
 }
 
+// TestSeatbeltAcceptsSpelledRoot exercises Prefix with a root reached through an ancestor symbolic
+// link and carrying a name outside plain ASCII (including a variation selector that strconv.Quote
+// would rewrite as \uXXXX). The write must land and a write beside it must still be refused.
+func TestSeatbeltAcceptsSpelledRoot(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("requires macOS Seatbelt")
+	}
+	base := t.TempDir()
+	realParent, outside := filepath.Join(base, "real"), filepath.Join(base, "outside")
+	realAllowed := filepath.Join(realParent, "可写-❤️-root")
+	for _, dir := range []string{realAllowed, outside} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := filepath.Join(base, "linked")
+	if err := os.Symlink(realParent, link); err != nil {
+		t.Fatal(err)
+	}
+	allowed := filepath.Join(link, "可写-❤️-root")
+	prefix, err := Prefix("", []string{allowed})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.Command(prefix[0], append(prefix[1:], "/bin/sh", "-c", `printf 'notes' >"$1/notes.md" && ! printf 'unexpected' >"$2/new.txt"`, "sandbox-test", allowed, outside)...).CombinedOutput()
+	if err != nil {
+		t.Fatalf("sandbox process: %v\n%s", err, out)
+	}
+	if got, err := os.ReadFile(filepath.Join(allowed, "notes.md")); err != nil || string(got) != "notes" {
+		t.Fatalf("write through the spelled root failed: %q, %v", got, err)
+	}
+	if _, err := os.Lstat(filepath.Join(outside, "new.txt")); !os.IsNotExist(err) {
+		t.Fatalf("write outside the writable root succeeded: %v", err)
+	}
+}
+
 func exerciseWriteSandbox(t *testing.T, prefixFor func([]string) ([]string, error)) {
 	t.Helper()
 	allowed, repo := t.TempDir(), t.TempDir()
