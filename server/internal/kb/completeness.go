@@ -107,6 +107,7 @@ func (it Item) bodyChanged(old *Item) bool {
 
 // searchCoverage counts visible matches before ranking without retaining unbounded snippets.
 type searchCoverage struct {
+	outward  bool
 	total    int
 	maxCount int
 	ids      []string
@@ -208,16 +209,39 @@ func (e *Engine) SearchCoverageContext(ctx context.Context, query, kind string, 
 // SearchCoverageContextOutcome is SearchCoverageContext with the stable stop outcome and observed cause for the tool
 // assembly and slow-search log.
 func (e *Engine) SearchCoverageContextOutcome(ctx context.Context, query, kind string, messages bool, limit int, skipPath func(string) bool, skip ...func(string) bool) (string, int, int, []string, bool, bool, bool, string, string, error) {
+	return e.coverageContextOutcome(ctx, query, kind, messages, limit, skipPath, false, skip...)
+}
+
+// SearchOutwardCoverage applies the fixed private-profile exclusion to
+// conversations that can write to other people. An arbitrary caller-supplied
+// predicate can change between requests and cannot use this shortcut.
+func (e *Engine) SearchOutwardCoverage(query, kind string, messages bool, limit int, skipPath func(string) bool) (string, int, []string, bool, bool) {
+	text, total, ids, truncated, alias, _, _ := e.SearchOutwardCoverageContext(context.Background(), query, kind, messages, limit, skipPath)
+	return text, total, ids, truncated, alias
+}
+
+// SearchOutwardCoverageContext is SearchOutwardCoverage with SearchCoverageContext's admission and deadline.
+func (e *Engine) SearchOutwardCoverageContext(ctx context.Context, query, kind string, messages bool, limit int, skipPath func(string) bool) (string, int, []string, bool, bool, bool, error) {
+	text, total, _, ids, truncated, alias, partial, _, _, err := e.SearchOutwardCoverageContextOutcome(ctx, query, kind, messages, limit, skipPath)
+	return text, total, ids, truncated, alias, partial, err
+}
+
+// SearchOutwardCoverageContextOutcome is SearchOutwardCoverageContext with the observed stop outcome and cause.
+func (e *Engine) SearchOutwardCoverageContextOutcome(ctx context.Context, query, kind string, messages bool, limit int, skipPath func(string) bool) (string, int, int, []string, bool, bool, bool, string, string, error) {
+	return e.coverageContextOutcome(ctx, query, kind, messages, limit, skipPath, true, PrivateProfileLine)
+}
+
+func (e *Engine) coverageContextOutcome(ctx context.Context, query, kind string, messages bool, limit int, skipPath func(string) bool, outward bool, skip ...func(string) bool) (string, int, int, []string, bool, bool, bool, string, string, error) {
 	stats := newSearchRunStats()
 	ctx = contextWithSearchStats(ctx, stats)
-	release, err := e.beginSearch(ctx)
+	ctx, release, err := e.beginSearchContext(ctx)
 	if err != nil {
 		reason, cause := classifySearchAdmission(err)
 		e.logSlowSearch(stats, 0, 0, reason, cause)
 		return "", 0, 0, nil, false, false, false, reason, cause, err
 	}
 	defer release()
-	c := &searchCoverage{maxCount: max(10*limit, 500), ids: []string{}}
+	c := &searchCoverage{outward: outward, maxCount: max(10*limit, 500), ids: []string{}}
 	report := e.searchTieredCovered(ctx, c, query, kind, messages, limit, skipPath, skip...)
 	truncated := c.full() || c.total > len(report.Hits)
 	reason, cause := classifySearchStop(ctx.Err(), stats.interrupted.Load(), len(report.Hits), truncated)

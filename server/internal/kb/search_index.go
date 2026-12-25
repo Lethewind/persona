@@ -125,6 +125,7 @@ type indexState struct {
 
 // searchIndex is a store's index.
 type searchIndex struct {
+	hybrid v2Cache
 	// update: one writer at a time (UpdateSearchIndex), for the whole of its run. A run takes the state it starts
 	// from and keeps its own manifest and log length from there on (indexUpdate), so a search that reads the index
 	// from disk again while it runs (reload: the index was removed under both) changes nothing the run reads.
@@ -682,8 +683,20 @@ func (s *Store) SearchIndexWanted() bool { return s.search.purge.Load() || !s.Se
 // text was deleted on purpose (a source forgotten, retention, a recording or project deleted), so the index does
 // not keep what the knowledge base no longer has.
 func (s *Store) SearchIndexPurge() {
+	// Invalidate the view and the writer handoff under the same lock
+	// used for admission and publication.
+	cache := &s.search.hybrid
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
 	s.search.purgeEpoch.Add(1)
+	if cache.purged != nil {
+		close(cache.purged)
+		cache.purged = nil
+	}
 	s.search.purge.Store(true)
+	clear(cache.slots[:])
+	cache.sources = nil
+	cache.bytes = 0
 }
 
 // writeIndexFile replaces path with data through a temporary file, synced before it is renamed. A segment is synced

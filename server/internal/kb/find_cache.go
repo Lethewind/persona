@@ -504,6 +504,11 @@ func (c *findCache) textObserved(p string, gen uint64, stats *searchRunStats) (*
 // readStable reads a file through one handle and returns its text with the handle's stat, and whether the text is
 // that stat's: the handle's stat is the same after the read and the length read is its size.
 func readStable(p string) ([]byte, fileStat, bool, error) {
+	return readStableInto(p, nil)
+}
+
+// A caller owning the result only until the next read may reuse its buffer.
+func readStableInto(p string, scratch []byte) ([]byte, fileStat, bool, error) {
 	f, err := os.Open(p)
 	if err != nil {
 		return nil, fileStat{}, false, err
@@ -523,7 +528,7 @@ func readStable(p string) ([]byte, fileStat, bool, error) {
 	if findReadHook != nil {
 		findReadHook(p)
 	}
-	var b bytes.Buffer
+	b := bytes.NewBuffer(scratch[:0])
 	b.Grow(int(st.size) + bytes.MinRead) // the size and room to see the end without growing, as os.ReadFile
 	if _, err := b.ReadFrom(f); err != nil {
 		return nil, st, false, err

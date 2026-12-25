@@ -185,7 +185,7 @@ func (e *Engine) UpdateSearchIndex(ctx context.Context) (SearchIndexStats, error
 	ix := &e.Store.search
 	ix.update.Lock()
 	defer ix.update.Unlock()
-	u := &indexUpdate{e: e, ix: ix, dir: e.Store.searchDir(), start: time.Now(), workers: max(1, min(4, runtime.GOMAXPROCS(0)/2))}
+	u := &indexUpdate{epoch: ix.purgeEpoch.Load(), e: e, ix: ix, dir: e.Store.searchDir(), start: time.Now(), workers: max(1, min(4, runtime.GOMAXPROCS(0)/2))}
 	err := u.run(ctx)
 	if err != nil {
 		// Some batches may not have been published; their remembered digests/keys must not make a later run skip
@@ -202,6 +202,7 @@ func (e *Engine) UpdateSearchIndex(ctx context.Context) (SearchIndexStats, error
 }
 
 type indexUpdate struct {
+	epoch   uint64
 	e       *Engine
 	ix      *searchIndex
 	dir     string
@@ -531,6 +532,10 @@ func (u *indexUpdate) read(ctx context.Context, ents []*dirEnt, todo []int, stat
 			// reuse the n-gram keys. Hash the indexable text, not just physical bytes, because recording replay can
 			// transform the same file through its journal.
 			textBytes := searchableReplayText(d.rel, raw)
+			text := string(textBytes)
+			if kbSearchAllowed(d.rel) {
+				u.ix.rememberHybrid(u.epoch, fileStat{path: d.fullPath(u.e.Store.Dir), mod: st.mod, size: st.size}, text)
+			}
 			previous, known := u.ix.cachedContent(d.rel)
 			var digest [sha256.Size]byte
 			digestSet := false
@@ -547,7 +552,7 @@ func (u *indexUpdate) read(ctx context.Context, ents []*dirEnt, todo []int, stat
 				}
 			}
 			digests[i], digestSets[i] = digest, digestSet
-			docs[i] = &builtDoc{segDoc: segDoc{name: d.rel, mod: st.mod, size: st.size}, keys: fileGrams(fold(string(textBytes)))}
+			docs[i] = &builtDoc{segDoc: segDoc{name: d.rel, mod: st.mod, size: st.size}, keys: fileGrams(fold(text))}
 		})
 		for i, d := range docs[:len(part)] {
 			if d == nil {

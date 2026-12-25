@@ -36,6 +36,56 @@ func (e *Engine) searchGateState() *searchGate {
 }
 
 type backgroundSearchKey struct{}
+type searchSlotKey struct{}
+
+type searchSlotLease struct {
+	gate *searchGate
+	held atomic.Bool
+}
+
+func searchSlotFromContext(ctx context.Context) *searchSlotLease {
+	if ctx == nil {
+		return nil
+	}
+	v, _ := ctx.Value(searchSlotKey{}).(*searchSlotLease)
+	return v
+}
+
+// parkSearchSlot releases the caller's foreground scan slot while waiting on an
+// in-flight hybrid view build, then reacquires a slot before resuming work.
+// Keeping g.active incremented ensures background lanes continue to yield.
+func parkSearchSlot(ctx context.Context, purged, first, second <-chan struct{}) bool {
+	lease := searchSlotFromContext(ctx)
+	if lease != nil && lease.held.CompareAndSwap(true, false) {
+		<-lease.gate.slots
+	}
+	select {
+	case <-purged:
+		return false
+	case <-ctx.Done():
+		return false
+	case <-first:
+	case <-second:
+	}
+	if lease == nil {
+		return true
+	}
+	select {
+	case lease.gate.slots <- struct{}{}:
+		lease.held.Store(true)
+		if ctx.Err() != nil {
+			if lease.held.CompareAndSwap(true, false) {
+				<-lease.gate.slots
+			}
+			return false
+		}
+		return true
+	case <-purged:
+		return false
+	case <-ctx.Done():
+		return false
+	}
+}
 
 // WithBackgroundSearch marks ctx as a non-interactive search (such as an extension RPC read). It still shares the
 // concurrent scan-slot cap so background searches cannot stampede disk I/O, but it does not stamp foreground search
@@ -59,6 +109,11 @@ func isBackgroundSearch(ctx context.Context) bool {
 // lanes yield; callers carrying WithBackgroundSearch skip foreground activity marking. The returned release is
 // idempotent. A caller whose context ends while queued stops before reading any file.
 func (e *Engine) beginSearch(ctx context.Context) (func(), error) {
+	_, release, err := e.beginSearchContext(ctx)
+	return release, err
+}
+
+func (e *Engine) beginSearchContext(ctx context.Context) (context.Context, func(), error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -70,8 +125,11 @@ func (e *Engine) beginSearch(ctx context.Context) (func(), error) {
 		g.last.Store(start.UnixNano())
 		g.active.Add(1)
 	}
+	lease := &searchSlotLease{gate: g}
 	release := func() {
-		<-g.slots
+		if lease.held.CompareAndSwap(true, false) {
+			<-g.slots
+		}
 		if !bg {
 			g.active.Add(-1)
 		}
@@ -81,28 +139,29 @@ func (e *Engine) beginSearch(ctx context.Context) (func(), error) {
 		if !bg {
 			g.active.Add(-1)
 		}
-		return func() {}, err
+		return ctx, func() {}, err
 	}
 	select {
 	case g.slots <- struct{}{}:
+		lease.held.Store(true)
 	case <-ctx.Done():
 		stats.waitSlotDone(start)
 		if !bg {
 			g.active.Add(-1)
 		}
-		return func() {}, ctx.Err()
+		return ctx, func() {}, ctx.Err()
 	}
 	if err := ctx.Err(); err != nil {
 		stats.waitSlotDone(start)
 		release()
-		return func() {}, err
+		return ctx, func() {}, err
 	}
 	stats.waitSlotDone(start)
 	if waited := time.Since(start); waited >= searchWaitLogAfter {
 		e.logf("search: waited %s for a foreground scan slot (active %d)", waited.Round(time.Millisecond), g.active.Load())
 	}
 	var once atomic.Bool
-	return func() {
+	return context.WithValue(ctx, searchSlotKey{}, lease), func() {
 		if once.CompareAndSwap(false, true) {
 			release()
 		}

@@ -139,8 +139,14 @@ func searchable(rel string) bool {
 // ExtraDirs notes live outside Store.Dir and are handled separately.
 func kbSearchAllowed(rel string) bool {
 	slash := filepath.ToSlash(rel)
-	parts := strings.Split(slash, "/")
-	for _, p := range parts {
+	// Only the short non-entity forms below need the components.
+	var parts [3]string
+	n := 0
+	for p := range strings.SplitSeq(slash, "/") {
+		if n < len(parts) {
+			parts[n] = p
+		}
+		n++
 		if p == "" || strings.HasPrefix(p, ".") {
 			return false
 		}
@@ -151,13 +157,13 @@ func kbSearchAllowed(rel string) bool {
 	if slash == "README.md" {
 		return true
 	}
-	if len(parts) == 3 && parts[0] == "moments" && parts[1] == "posts" && strings.HasSuffix(parts[2], ".md") {
+	if n == 3 && parts[0] == "moments" && parts[1] == "posts" && strings.HasSuffix(parts[2], ".md") {
 		return true
 	}
-	if len(parts) == 3 && (parts[0] == KindProject || parts[0] == KindTopic) && parts[2] == agentNoteFile {
+	if n == 3 && (parts[0] == KindProject || parts[0] == KindTopic) && parts[2] == agentNoteFile {
 		return true
 	}
-	if len(parts) == 2 && parts[0] == KindDoc && strings.HasSuffix(parts[1], ".md") {
+	if n == 2 && parts[0] == KindDoc && strings.HasSuffix(parts[1], ".md") {
 		return true
 	}
 	return false
@@ -165,19 +171,19 @@ func kbSearchAllowed(rel string) bool {
 
 // entryOf maps a path relative to the data dir to the entry it belongs to: chats/<id>/…, docs/<id>.json.
 func entryOf(rel string) (kind, id string, ok bool) {
-	parts := strings.Split(filepath.ToSlash(rel), "/")
-	if len(parts) < 2 {
+	kind, rest, found := strings.Cut(filepath.ToSlash(rel), "/")
+	if !found {
 		return "", "", false
 	}
-	switch parts[0] {
+	id, _, nested := strings.Cut(rest, "/")
+	switch kind {
 	case KindChat, KindPerson, KindProject, KindRecording, KindTopic:
-		if len(parts) < 3 {
-			return "", "", false
+		if nested {
+			return kind, id, true
 		}
-		return parts[0], parts[1], true
 	case KindDoc, KindMeeting, KindEvent:
-		if id, ok := strings.CutSuffix(parts[1], ".json"); ok && len(parts) == 2 {
-			return parts[0], id, true
+		if stem, ok := strings.CutSuffix(id, ".json"); ok && !nested {
+			return kind, stem, true
 		}
 	}
 	return "", "", false

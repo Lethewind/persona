@@ -71,6 +71,7 @@ type searchReport struct {
 	FallbackMode     int
 	SkippedExtraDirs int
 	AliasExpanded    bool
+	Hybrid           bool
 }
 
 // aliasQuery keeps each original query word as one AND group. A group matches when the text contains the original
@@ -375,6 +376,17 @@ func (e *Engine) collectTieredWithAlias(ctx context.Context, ws []string, filter
 		out = append(out, b.hits...)
 	}
 	return selectTiered(out, limit, kindFilter == "")
+}
+
+// rankDays ranks each distinct date once. Pruning and scoring must agree even
+// across a zone change, and index workers only read this table.
+func (s *tieredScan) rankDays(days []*dirEnt) {
+	s.dayRanks = make(map[string]time.Time)
+	for _, d := range days {
+		if _, seen := s.dayRanks[d.name]; !seen {
+			s.dayRanks[d.name] = s.calendarRank(strings.TrimSuffix(d.name, ".md"))
+		}
+	}
 }
 
 func (s *tieredScan) eligible(rel string) bool {
@@ -769,17 +781,29 @@ func (e *Engine) searchTieredCoveredWithScrub(ctx context.Context, coverage *sea
 	scrubText func(rel, raw string) string, skipExtraDirs bool, skip ...func(line string) bool,
 ) searchReport {
 	epoch := e.Store.search.purgeEpoch.Load()
-	report := e.searchTieredOnce(ctx, coverage, query, kindFilter, messages, limit, skipPath, scrubText, skipExtraDirs, skip...)
+	// A document body shares its JSON record's access decision, including
+	// on the streaming and configured-lexicon paths.
+	if skipPath != nil {
+		deny := skipPath
+		skipPath = func(rel string) bool {
+			if deny(rel) {
+				return true
+			}
+			id, md := strings.CutSuffix(rel, ".md")
+			return md && strings.HasPrefix(id, KindDoc+"/") && deny(id+".json")
+		}
+	}
+	report := e.searchTieredOnce(ctx, epoch, coverage, query, kindFilter, messages, limit, skipPath, scrubText, skipExtraDirs, skip...)
 	if epoch != e.Store.search.purgeEpoch.Load() {
 		if coverage != nil {
-			*coverage = searchCoverage{maxCount: coverage.maxCount, ids: []string{}}
+			*coverage = searchCoverage{maxCount: coverage.maxCount, ids: []string{}, outward: coverage.outward}
 		}
 		return searchReport{Query: query, Words: words(query)}
 	}
 	return report
 }
 
-func (e *Engine) searchTieredOnce(ctx context.Context, coverage *searchCoverage, query, kindFilter string, messages bool, limit int, skipPath func(rel string) bool,
+func (e *Engine) searchTieredOnce(ctx context.Context, epoch uint64, coverage *searchCoverage, query, kindFilter string, messages bool, limit int, skipPath func(rel string) bool,
 	scrubText func(rel, raw string) string, skipExtraDirs bool, skip ...func(line string) bool,
 ) searchReport {
 	ws := words(query)
@@ -811,12 +835,40 @@ func (e *Engine) searchTieredOnce(ctx context.Context, coverage *searchCoverage,
 	// expansion broadens each word into an OR group inside this same scan; the index filter is an Any union because
 	// requiring every alternative would reject valid synonym-only matches.
 	aliases := e.aliasQueryFor(ws)
+	// A single plain identifier often saturates an entire page. Preserve
+	// the streaming search's early exit and avoid touching older chat days.
+	plain := len(ws) == 1 && strings.IndexFunc(ws[0], isCJKRune) < 0
+	// Scrubbed text belongs to one reader and must never enter the shared
+	// view, so scoped readers keep the streaming path.
+	hybrid := len(extraDirs) == 0 && aliases == nil && len(query) <= 1024 && scrubText == nil && !skipExtraDirs
+	if hybrid && !plain {
+		if result, ok := e.searchHybrid(ctx, epoch, report, coverage, kindFilter, messages, limit, skipPath, skip); ok {
+			return result
+		}
+	}
 	req := newSearchRequest(ctx, e, kindFilter, messages, skipPath)
 	andFilter := e.searchFilterContext(ctx, ws)
 	if aliases != nil {
 		andFilter = e.searchFilterAnyContext(ctx, aliases.terms)
 	}
 	andHits := e.collectTieredWithAlias(ctx, ws, andFilter, extraDirs, messages, limit, fallbackNone, kindFilter, skipPath, scrubText, skip, coverage, aliases, req)
+	if hybrid && plain && ctx.Err() == nil && !strings.ContainsAny(ws[0], "_/@:-") &&
+		((len(andHits) == 0 && (andFilter == nil || everydayTerms[ws[0]] != "" || !v2IsPureASCIIAlnum(ws[0]))) ||
+			(len(andHits) > 0 && len(andHits) < limit && slices.ContainsFunc(andHits, func(h tieredHit) bool {
+				return strings.Contains(h.Path, "/meta.json") && strings.HasPrefix(h.Path, KindProject+"/") || strings.ContainsAny(h.Line, "(（=") || strings.Contains(fold(h.Line), "aka ") || strings.Contains(h.Line, "别名")
+			}))) {
+		var prior searchCoverage
+		if coverage != nil {
+			prior = *coverage
+			*coverage = searchCoverage{maxCount: coverage.maxCount, ids: []string{}, outward: coverage.outward}
+		}
+		if result, ok := e.searchHybrid(ctx, epoch, report, coverage, kindFilter, messages, limit, skipPath, skip); ok {
+			return result
+		}
+		if coverage != nil {
+			*coverage = prior
+		}
+	}
 	if len(andHits) > 0 {
 		report.AliasExpanded = aliases != nil
 		report.Hits = andHits
@@ -919,9 +971,9 @@ func (e *Engine) searchTieredOnce(ctx context.Context, coverage *searchCoverage,
 func (e *Engine) SearchTieredText(query string, messages bool, limit int, skipPath func(rel string) bool,
 	skip ...func(line string) bool,
 ) string {
-	release, _ := e.beginSearch(context.Background())
+	ctx, release, _ := e.beginSearchContext(context.Background())
 	defer release()
-	return FormatSearchReport(e.searchTiered(query, messages, limit, skipPath, skip...))
+	return FormatSearchReport(e.searchTieredCovered(ctx, nil, query, "", messages, limit, skipPath, skip...))
 }
 
 // SearchTieredResults runs the same tiered search as SearchTieredText (CJK segmentation, paragraph proximity AND, and
@@ -949,7 +1001,7 @@ func (e *Engine) SearchTieredResultsContextOutcome(ctx context.Context, query, k
 ) (out []Result, reason, cause string, err error) {
 	stats := newSearchRunStats()
 	ctx = contextWithSearchStats(ctx, stats)
-	release, err := e.beginSearch(ctx)
+	ctx, release, err := e.beginSearchContext(ctx)
 	if err != nil {
 		reason, cause = classifySearchAdmission(err)
 		e.logSlowSearch(stats, 0, 0, reason, cause)
@@ -1046,9 +1098,9 @@ func (e *Engine) SearchTieredResultsContextOutcome(ctx context.Context, query, k
 func (e *Engine) SearchKindText(query, kind string, messages bool, limit int, skipPath func(rel string) bool,
 	skip ...func(line string) bool,
 ) string {
-	release, _ := e.beginSearch(context.Background())
+	ctx, release, _ := e.beginSearchContext(context.Background())
 	defer release()
-	return formatScopedSearch(e.searchTieredScoped(query, kind, messages, limit, skipPath, skip...), kind)
+	return formatScopedSearch(e.searchTieredCovered(ctx, nil, query, kind, messages, limit, skipPath, skip...), kind)
 }
 
 func formatScopedSearch(rep searchReport, kind string) string {
@@ -1074,7 +1126,9 @@ func FormatSearchReport(report searchReport) string {
 		fmt.Fprintf(&b, "[skipped] %d extra notes folders did not answer within %s; their notes were not searched.\n",
 			report.SkippedExtraDirs, extraDirProbeBudget)
 	}
-	if report.Fallback {
+	if report.Hybrid {
+		fmt.Fprintln(&b, "[fallback] related results ranked using local terms, aliases and subwords.")
+	} else if report.Fallback {
 		if report.FallbackMode == fallbackProximity {
 			fmt.Fprintf(&b, "[fallback] no single line matched all %d query term(s) (%s); matched across nearby lines in the same entry/paragraph, ordered by recency.\n",
 				len(report.Words), strings.Join(report.Words, " "))
