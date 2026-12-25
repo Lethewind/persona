@@ -555,6 +555,7 @@ func newPlanTestHarnessWithEvents(t *testing.T, claudeVersion, cwd string, onReq
 	t.Setenv("SHELL", "/bin/sh")
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+"/bin"+string(os.PathListSeparator)+"/usr/bin")
 	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	t.Setenv("CODEX_HOME", "")
 	t.Setenv("HERDR_CONFIG_PATH", "")
 	t.Setenv("XDG_CONFIG_HOME", "")
 	t.Setenv("HERDR_SOCKET_PATH", fh.sock)
@@ -616,6 +617,8 @@ func newPlanTestHarnessWithEvents(t *testing.T, claudeVersion, cwd string, onReq
 		"machine_id": "test-box",
 		"manager_id": "assistant",
 		"engines":    []string{proto.EngineHerdr},
+		// Discovery walks this user's processes and lists the Codex homes of the computer's own agents.
+		"codex": proto.CodexConfig{Discovery: new(bool)},
 	}, nil); err != nil {
 		t.Fatalf("node.configure: %v", err)
 	}
@@ -1767,7 +1770,11 @@ func TestReadonlyClaudeSecretTicketSessionClearAndFork(t *testing.T) {
 		if err := os.Symlink(codexJS, filepath.Join(h.home, ".local", "bin", "codex")); err != nil {
 			t.Fatal(err)
 		}
-		h.call(t, "launchers.list", map[string]any{"refresh": true})
+		// The launcher cache is the process's: the first refresh can join a shell read that an earlier subtest's node
+		// began before codex was installed, so the second one is what surely reads the shell after it.
+		for range 2 {
+			h.call(t, "launchers.list", map[string]any{"refresh": true})
+		}
 
 		// Simulate Codex starting up with a completed rollout when codex-start is typed, and Claude taking back over
 		// when switched back to Claude.

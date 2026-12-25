@@ -325,7 +325,7 @@ func TestWithdrawnOnSend(t *testing.T) {
 				release = n.execution().Writes().Take(withdrawID)
 				sim.box, next = next, "next"
 			}
-			n.lookForWithdrawn(withdrawID, "w1:p1")
+			n.lookForWithdrawn(t.Context(), withdrawID, "w1:p1")
 			release()
 			sim.box = "按这个做"
 			if n.isWithdrawn(t, "u2") || n.withdraws.first(withdrawID, at) {

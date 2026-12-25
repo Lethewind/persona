@@ -8,6 +8,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/node/agentexec/claude"
+	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/screen"
 	"github.com/nwverse/persona/server/internal/transcript"
@@ -30,6 +31,7 @@ type withdrawState struct {
 	mu     sync.Mutex
 	turns  map[string]withdrawnTurn
 	looked map[string]time.Time
+	looks  nodekit.Background // the lookForWithdrawn goroutines, which end with the connection
 }
 
 // covers: the session's latest verdict is for the message that came in at `at` (the open turn's), or a later one.
@@ -89,19 +91,13 @@ func (n *Node) atRestOpen(id string, a host.Agent, m quickMeta) bool {
 		n.plainScreen(a.PaneID) || !n.withdraws.first(id, m.lastPromptAt) {
 		return false
 	}
-	go n.lookForWithdrawn(id, a.PaneID)
+	n.withdraws.looks.Go(func(ctx context.Context) { n.lookForWithdrawn(ctx, id, a.PaneID) })
 	return false
 }
 
 // lookForWithdrawn looks at the session's transcript and terminal at withdrawLooks until one look decides.
-func (n *Node) lookForWithdrawn(id, pane string) {
-	start := time.Now()
-	for _, at := range withdrawLooks {
-		time.Sleep(time.Until(start.Add(at)))
-		if n.lookOnce(id, pane) {
-			return
-		}
-	}
+func (n *Node) lookForWithdrawn(ctx context.Context, id, pane string) {
+	nodekit.PollAt(ctx, withdrawLooks, func() bool { return n.lookOnce(id, pane) })
 }
 
 func (n *Node) missedWithdrawal(id, reason string) {
