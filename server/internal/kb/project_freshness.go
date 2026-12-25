@@ -458,6 +458,10 @@ func (e *Engine) projectEntry(p *Project, catalog func() map[string]kbwire.Proje
 	} else if freshness != nil {
 		freshness = &kbwire.ProjectFreshness{NeedsReview: freshness.NeedsReview}
 	}
+	return projectListEntry(p, sources, freshness)
+}
+
+func projectListEntry(p *Project, sources []kbwire.ProjectSource, freshness *kbwire.ProjectFreshness) Entry {
 	en := Entry{Kind: KindProject, ID: p.Slug, Name: p.Name, OneLine: p.OneLine, Importance: p.Importance,
 		Relevance: p.Relevance, Tags: p.Tags, Updated: p.Updated, Extra: p.Kind + " · " + p.Status,
 		ProjectMode: p.Mode, Sources: sources,

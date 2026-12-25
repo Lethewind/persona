@@ -408,3 +408,72 @@ func TestDispatchWorkToolAndPhoneConfirmTimeout(t *testing.T) {
 		t.Fatalf("blocked dispatch = %+v, want error", blockedRes)
 	}
 }
+
+func TestRoomSearchCoverageWithDocSkipPath(t *testing.T) {
+	st, err := kb.NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := &kb.Engine{Store: st, EarlierMeetingsInAnswers: true}
+
+	// Non-sensitive doc and explicitly non-private meeting recording should remain searchable.
+	if err := st.PutItem(&kb.Item{Kind: kb.KindDoc, ID: "room-public", Title: "Public Brief", Content: "harbor-room-token"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PutItem(&kb.Item{Kind: kb.KindDoc, ID: "room-sensitive", Title: "Sensitive Brief", Content: "harbor-room-token", Tagging: kb.Tagging{SensitiveCategories: []string{"health"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(st.Dir+"/docs/orphan.md", []byte("harbor-room-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PutProject(&kb.Project{Slug: "proj-a", Name: "Project A", Status: "active"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PutSummary(kb.KindProject, "proj-a", "harbor-room-token\n"); err != nil {
+		t.Fatal(err)
+	}
+	for _, rec := range []struct {
+		id      string
+		kind    recordingwire.RecordingKind
+		meeting string
+	}{
+		{"rec-public", kb.RecordingMeeting, `{"private":false}`},
+		{"rec-private", kb.RecordingMeeting, `{"private":true}`},
+		{"rec-unmarked", kb.RecordingMeeting, ""},
+		{"rec-allday", kb.RecordingDay, `{"private":false}`},
+	} {
+		dir := st.Path(kb.KindRecording, rec.id)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		meta, err := json.Marshal(&kb.Recording{ID: recordingwire.ID(rec.id), Kind: rec.kind, StartedAt: time.Now().UTC()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(st.Path(kb.KindRecording, rec.id, "meta.json"), meta, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if rec.meeting != "" {
+			if err := os.WriteFile(st.Path(kb.KindRecording, rec.id, "meeting.json"), []byte(rec.meeting), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(st.Path(kb.KindRecording, rec.id, "minutes.md"), []byte("harbor-room-token\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	skip := SkipKBPath(e, kb.DocSkipPath(e, kb.DocSensitive))
+	out, total, _, _, _, _, _, _, _, err := e.SearchCoverageContextOutcome(context.Background(), "harbor-room-token", "", false, 20, skip)
+	if err != nil {
+		t.Fatalf("SearchCoverageContextOutcome: %v", err)
+	}
+	if total != 2 || !strings.Contains(out, "docs/room-public.json") || !strings.Contains(out, "recordings/rec-public/minutes.md") {
+		t.Fatalf("room search missed expected public hits (total=%d):\n%s", total, out)
+	}
+	for _, forbidden := range []string{"room-sensitive", "orphan.md", "proj-a", "rec-private", "rec-unmarked", "rec-allday"} {
+		if strings.Contains(out, forbidden) {
+			t.Fatalf("room search leaked %q:\n%s", forbidden, out)
+		}
+	}
+}

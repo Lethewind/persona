@@ -139,8 +139,12 @@ func (e *Engine) freshSourceCatalog() map[string]kbwire.ProjectSource {
 }
 
 func (e *Engine) buildSourceCatalog() map[string]kbwire.ProjectSource {
+	return sourceCatalogFrom(e.Store.allChatSourceFacts())
+}
+
+func sourceCatalogFrom(chats []chatFacts) map[string]kbwire.ProjectSource {
 	out := map[string]kbwire.ProjectSource{}
-	for _, c := range e.Store.allChatSourceFacts() {
+	for _, c := range chats {
 		id, link := canonicalSourceURL(c.sourceURL)
 		if id == "" {
 			continue
@@ -179,6 +183,13 @@ func chatFactsProjectSource(c chatFacts, id, link string) kbwire.ProjectSource {
 }
 
 func (e *Engine) projectSources(p *Project, catalog func() map[string]kbwire.ProjectSource) []kbwire.ProjectSource {
+	return resolveProjectSources(p, catalog, e.Store.chatFacts, func(kind, id string) (*Item, bool) {
+		item, ok, _ := e.Store.itemMetadata(context.Background(), kind, id)
+		return item, ok
+	})
+}
+
+func resolveProjectSources(p *Project, catalog func() map[string]kbwire.ProjectSource, chat func(string) (chatFacts, bool), itemByID func(string, string) (*Item, bool)) []kbwire.ProjectSource {
 	var out []kbwire.ProjectSource
 	at := map[string]int{}
 	add := func(source kbwire.ProjectSource, ref string) {
@@ -209,7 +220,7 @@ func (e *Engine) projectSources(p *Project, catalog func() map[string]kbwire.Pro
 		}
 	}
 	for _, cid := range p.Chats {
-		if c, ok := e.Store.chatFacts(cid); ok {
+		if c, ok := chat(cid); ok {
 			ref := KindChat + "/" + c.id
 			id, link := canonicalSourceURL(c.sourceURL)
 			if id == "" {
@@ -220,7 +231,7 @@ func (e *Engine) projectSources(p *Project, catalog func() map[string]kbwire.Pro
 	}
 	for _, ref := range p.Items {
 		if kind, id, ok := strings.Cut(ref, "/"); ok && slices.Contains([]string{KindDoc, KindMeeting, KindEvent}, kind) {
-			if item, ok, _ := e.Store.itemMetadata(context.Background(), kind, id); ok {
+			if item, ok := itemByID(kind, id); ok {
 				if item.MetadataOnly() {
 					continue
 				}

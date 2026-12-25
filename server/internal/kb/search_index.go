@@ -146,6 +146,8 @@ type searchIndex struct {
 	// content remembers recent files' content digests and the stat that produced them, so a metadata-only rewrite
 	// can avoid tokenization and a new index entry. Only UpdateSearchIndex accesses it, under update.
 	content map[string]indexedContent
+	// Unlike the pending flag, this changes on every purge, even before an update.
+	purgeEpoch atomic.Uint64
 	// hook is nil but in a test, which sets it before the store is used: it is called at the moments named below
 	// (name: the file of the archive the moment is about, if one), for the test to do there what another process or
 	// goroutine can do at such a moment and no test could otherwise time.
@@ -679,7 +681,10 @@ func (s *Store) SearchIndexWanted() bool { return s.search.purge.Load() || !s.Se
 // SearchIndexPurge has the next update drop at once every entry that is not of a file as it is now: called after
 // text was deleted on purpose (a source forgotten, retention, a recording or project deleted), so the index does
 // not keep what the knowledge base no longer has.
-func (s *Store) SearchIndexPurge() { s.search.purge.Store(true) }
+func (s *Store) SearchIndexPurge() {
+	s.search.purgeEpoch.Add(1)
+	s.search.purge.Store(true)
+}
 
 // writeIndexFile replaces path with data through a temporary file, synced before it is renamed. A segment is synced
 // before the manifest that names it is written (segWriter.finish), so the manifest's bytes and those of every

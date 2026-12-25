@@ -224,11 +224,37 @@ func DocSensitive(sensitive bool, category string) bool {
 	return sensitive || kbwire.IsSensitiveCategory(category)
 }
 
+func searchDocIDFromRel(rel string) (string, bool) {
+	p := strings.TrimPrefix(filepath.ToSlash(strings.TrimSpace(rel)), "/")
+	rest, ok := strings.CutPrefix(p, KindDoc+"/")
+	if !ok || strings.Contains(rest, "/") {
+		return "", false
+	}
+	id, ok := strings.CutSuffix(rest, ".json")
+	if !ok {
+		// Tiered results group document text with its JSON entry.
+		id, ok = strings.CutSuffix(rest, ".md")
+	}
+	return id, ok && id != ""
+}
+
 // DocSkipPath maps a store-relative entity path to its sensitivity for search path filtering.
 func DocSkipPath(e *Engine, hide func(sensitive bool, category string) bool) func(rel string) bool {
 	return func(rel string) bool {
+		if id, doc := searchDocIDFromRel(rel); doc {
+			// A missing or unreadable document cannot establish a grant.
+			if e == nil || e.Store == nil || SafeID(id) != id {
+				return true
+			}
+			it, exists, err := e.Store.ItemStrict(KindDoc, id)
+			if err != nil || !exists {
+				return true
+			}
+			sens, cat := SensitivityOfItem(it)
+			return hide != nil && hide(sens, cat)
+		}
 		sens, cat, ok := e.EntitySensitivityFromRel(rel)
-		return ok && hide(sens, cat)
+		return ok && hide != nil && hide(sens, cat)
 	}
 }
 

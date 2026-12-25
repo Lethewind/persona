@@ -276,6 +276,10 @@ func (s *Store) deriveTopicTagging(t *Topic) (importance string, relevance int, 
 			bestChatRel = c.Relevance
 		}
 	}
+	return topicScore(t, bestProjRel, bestChatRel)
+}
+
+func topicScore(t *Topic, bestProjRel, bestChatRel int) (string, int, bool) {
 	srcRel := max(bestProjRel, int(math.Round(float64(bestChatRel)*0.80)))
 	pointBonus := min(25, t.Points*5)
 	var rel int

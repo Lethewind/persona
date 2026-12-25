@@ -365,3 +365,50 @@ func TestKBPutDocRPCAndHTTPAndSensitivityGating(t *testing.T) {
 		t.Fatalf("http full user get health = %d, want 200", rec.Code)
 	}
 }
+
+func TestDocSkipPathFailsClosed(t *testing.T) {
+	store, err := kb.NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := &kb.Engine{Store: store}
+	skip := kb.DocSkipPath(e, DocSensitive)
+	const rel = "docs/sample.json"
+	if !skip(rel) || !skip("/"+rel) || skip("projects/sample/summary.md") {
+		t.Fatal("only the missing document should be blocked")
+	}
+	for _, tc := range []struct {
+		body string
+		deny bool
+	}{
+		{`{"content":"shared"}`, false},
+		{`{"sensitive":true,"content":"blocked"}`, true},
+		{`{"sensitive_categories":["health"],"content":"blocked"}`, true},
+		{`{"content":"unfinished"`, true},
+		{`{"content":"shared"}`, false},
+	} {
+		if err := os.WriteFile(filepath.Join(store.Dir, rel), []byte(tc.body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if skip(rel) != tc.deny || skip("/"+rel) != tc.deny || skip("docs/sample.md") != tc.deny {
+			t.Fatalf("expected deny=%t for %s", tc.deny, tc.body)
+		}
+	}
+
+	// Single-category grants must fail closed when a document spans multiple sensitive categories.
+	healthOnly := kb.DocSkipPath(e, func(sensitive bool, category string) bool {
+		return sensitive && category != "health"
+	})
+	if err := os.WriteFile(filepath.Join(store.Dir, rel), []byte(`{"sensitive_categories":["health"],"content":"ok"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if healthOnly(rel) {
+		t.Fatal("single-category health grant should allow single-category health doc")
+	}
+	if err := os.WriteFile(filepath.Join(store.Dir, rel), []byte(`{"category":"health","sensitive_categories":["health","finance"],"content":"multi"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !healthOnly(rel) {
+		t.Fatal("single-category health grant must reject multi-category doc")
+	}
+}
