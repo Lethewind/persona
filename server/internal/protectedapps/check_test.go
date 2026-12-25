@@ -278,3 +278,67 @@ func TestCheckWording(t *testing.T) {
 		}
 	}
 }
+
+// 8. A point in the screen's pixels on a display other than the primary one. list_windows does not say where that
+// display is, so where the point lands cannot be traced there: it goes when no window of System Settings is on the
+// screen (it has none, or all of them are minimized), and is refused while one is. A permission prompt stops it as
+// everything else, and unreadable windows leave it unchecked. The primary display's points are traced as ever (3).
+func TestCheckSecondaryDisplay(t *testing.T) {
+	on := `{"target": {"kind": "desktop", "display_id": "2"}, "x": 300, "y": 300}`
+	cases := []checkCase{
+		{"by a display id", "click", on, ""},
+		{"by a numeric display id", "click", `{"target": {"kind": "desktop", "display_id": 69733382}, "x": 300, "y": 300}`, ""},
+		{"a top-level display id", "click", `{"scope": "desktop", "display_id": "secondary", "x": 300, "y": 300}`, ""},
+		{"a drag", "drag", `{"scope": "desktop", "display_id": "2", "from_x": 10, "from_y": 10, "to_x": 300, "to_y": 300}`, ""},
+		{"a scroll", "scroll", `{"scope": "desktop", "display_id": "2", "x": 300, "y": 300, "direction": "down"}`, ""},
+		{"the call's display id, in steps", "run_steps", `{"target": {"kind": "desktop", "display_id": "2"}, "steps": [{"click": {"x": 300, "y": 300}}]}`, ""},
+		{"a step's display id, kept by the step after it", "run_steps", `{"steps": [{"move_cursor": {"target": {"kind": "desktop", "display_id": "2"}, "x": 100, "y": 100}}, {"click": {"x": 300, "y": 300}}]}`, ""},
+	}
+	prompt := `{"window_id": 900, "pid": 98, "app_name": "universalAccessAuthWarn", "layer": 0, "z_index": 30, "is_on_screen": true,
+		"bounds": {"x": 700, "y": 300, "width": 260, "height": 300}}`
+	m := behindEdge()
+	m.gone = true // System Settings has no window
+	runChecks(t, m, cases)
+
+	m = behindEdge() // its window is minimized: nothing of it on the screen to land on
+	m.settings = false
+	runChecks(t, m, cases)
+
+	m = behindEdge() // two windows, both minimized
+	m.settings = false
+	m.extra = `{"window_id": 18641, "pid": 3341, "app_name": "System Settings", "title": "Privacy & Security", "layer": 0, "z_index": 12,
+		"is_on_screen": false, "bounds": {"x": 100, "y": 100, "width": 600, "height": 500}}`
+	runChecks(t, m, cases)
+
+	refused := "unplaced" // where the point lands cannot be traced while a window of it is on the screen
+	for i := range cases {
+		cases[i].rule = refused
+	}
+	m = behindEdge() // its window is on the screen
+	runChecks(t, m, cases)
+
+	m.extra = `{"window_id": 18641, "pid": 3341, "app_name": "System Settings", "title": "Privacy & Security", "layer": 0, "z_index": 12,
+		"is_on_screen": true, "bounds": {"x": 100, "y": 100, "width": 600, "height": 500}}`
+	runChecks(t, m, cases) // one of its two windows on the screen
+	m.settings = false
+	runChecks(t, m, cases)
+	if v := m.check(cases[0].tool, cases[0].args); !strings.Contains(v.Why, "System Settings is open there") ||
+		!strings.Contains(v.Why, "only System Settings is off limits") {
+		t.Fatalf("a point on another display while System Settings' window is on the screen: %+v", v)
+	}
+
+	m = behindEdge()
+	m.gone, m.extra = true, prompt // a permission prompt is on the screen: nothing is operated
+	for i := range cases {
+		cases[i].rule = "prompt"
+	}
+	runChecks(t, m, cases)
+
+	m = behindEdge() // the windows cannot be read: the call is not let go, and not refused on System Settings either
+	m.gone, m.broken = true, true
+	for _, c := range cases {
+		if v := m.check(c.tool, c.args); v.Why != Unchecked || v.Rule != "unchecked" {
+			t.Errorf("%s, windows not read: %+v", c.what, v)
+		}
+	}
+}
