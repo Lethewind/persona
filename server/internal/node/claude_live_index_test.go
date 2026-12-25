@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/localpath"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
@@ -70,9 +71,7 @@ func TestSessionListIdleClaudeSharesListPass(t *testing.T) {
 	n.cdirs.mu.Unlock()
 	_ = n.sessionListIn(context.Background(), false, n.newPollListPass()) // warm offline cache
 	var probes atomic.Int64
-	orig := dirProbeEval
-	dirProbeEval = func(d string) (string, bool) { probes.Add(1); return orig(d) }
-	t.Cleanup(func() { dirProbeEval = orig })
+	n.dirProbes.SetEval(func(d string) (string, bool) { probes.Add(1); return localpath.ProbeDirectory(d) })
 	n.projectGlobs.Store(0)
 	_ = n.sessionListIn(context.Background(), false, n.newPollListPass())
 	if got := n.projectGlobs.Load(); got != 0 || probes.Load() > 16 {

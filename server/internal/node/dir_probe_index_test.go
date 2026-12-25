@@ -20,23 +20,19 @@ func blockDirProbeFor(t *testing.T, n *Node, blockedDir string) func() {
 	release := make(chan struct{})
 	var once sync.Once
 	target := filepath.Clean(blockedDir)
-	old := dirProbeEval
-	dirProbeEval = func(dir string) (string, bool) {
+	n.dirProbes.SetEval(func(dir string) (string, bool) {
 		clean := filepath.Clean(dir)
 		if clean == target || strings.HasPrefix(clean, target+string(filepath.Separator)) {
 			<-release
 			return "", false
 		}
-		return old(dir)
-	}
+		return localpath.ProbeDirectory(dir)
+	})
 	unblock := func() {
 		once.Do(func() { close(release) })
 		n.dirProbes.Wait()
 	}
-	t.Cleanup(func() {
-		unblock()
-		dirProbeEval = old
-	})
+	t.Cleanup(unblock)
 	return unblock
 }
 

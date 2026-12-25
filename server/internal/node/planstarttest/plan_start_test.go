@@ -935,7 +935,8 @@ func TestReadonlyClaudeStartAvoidsPlanModeAndBlocksEnterPlanMode(t *testing.T) {
 	var mu sync.Mutex
 	var lastPut map[string]any
 	var asked []proto.Interaction
-	h := newPlanTestHarnessWithHub(t, "2.1.332", "", func(_ context.Context, method string, raw json.RawMessage) (any, error) {
+	// Both callbacks are installed before peer.Serve starts reading them.
+	h := newPlanTestHarnessWithEvents(t, "2.1.332", "", func(_ context.Context, method string, raw json.RawMessage) (any, error) {
 		if method == "interaction.create" {
 			var p struct {
 				Interaction proto.Interaction `json:"interaction"`
@@ -948,8 +949,7 @@ func TestReadonlyClaudeStartAvoidsPlanModeAndBlocksEnterPlanMode(t *testing.T) {
 			return proto.Resolution{Allow: &deny, Message: "denied in test"}, nil
 		}
 		return map[string]any{"ok": true}, nil
-	})
-	h.peer.OnEvent = func(event string, raw json.RawMessage) {
+	}, func(event string, raw json.RawMessage) {
 		if event == "state.put" {
 			var p map[string]any
 			_ = json.Unmarshal(raw, &p)
@@ -957,7 +957,7 @@ func TestReadonlyClaudeStartAvoidsPlanModeAndBlocksEnterPlanMode(t *testing.T) {
 			lastPut = p
 			mu.Unlock()
 		}
-	}
+	})
 	cwd := h.herdr.cwd
 
 	h.call(t, "session.start", map[string]any{
@@ -1905,15 +1905,9 @@ func TestReadonlyClaudeSecretTicketSessionClearAndFork(t *testing.T) {
 func TestReadonlyClaudeDoesNotAttestBypassSourcePermission(t *testing.T) {
 	roSID := "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
 	rwSID := "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
-	h := newPlanTestHarness(t, "2.1.332", "")
-	h.herdr.mu.Lock()
-	h.herdr.screen = readyBypassClaudeScreen
-	h.herdr.mu.Unlock()
-	cwd := h.herdr.cwd
-
 	var callsMu sync.Mutex
 	seen := map[string]string{}
-	h.peer.OnRequest = func(_ context.Context, method string, raw json.RawMessage) (any, error) {
+	h := newPlanTestHarnessWithHub(t, "2.1.332", "", func(_ context.Context, method string, raw json.RawMessage) (any, error) {
 		if method == "mcp.call" {
 			var p struct {
 				SessionID        string                 `json:"session_id"`
@@ -1926,7 +1920,11 @@ func TestReadonlyClaudeDoesNotAttestBypassSourcePermission(t *testing.T) {
 			return proto.TextResult("ok", false), nil
 		}
 		return map[string]any{"ok": true}, nil
-	}
+	})
+	h.herdr.mu.Lock()
+	h.herdr.screen = readyBypassClaudeScreen
+	h.herdr.mu.Unlock()
+	cwd := h.herdr.cwd
 
 	h.call(t, "session.start", map[string]any{
 		"session_id":       roSID,

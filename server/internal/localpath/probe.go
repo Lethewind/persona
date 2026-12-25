@@ -27,8 +27,9 @@ type dirProbeRun struct {
 type Probes struct {
 	mu        sync.Mutex
 	runs      map[string]*dirProbeRun
-	probeWait time.Duration // 0 uses dirProbeWait
-	listWait  time.Duration // 0 uses ListWait
+	probeWait time.Duration               // 0 uses dirProbeWait
+	listWait  time.Duration               // 0 uses ListWait
+	eval      func(string) (string, bool) // nil uses the caller's; tests only (SetEval)
 }
 
 func (i *Probes) ListBudget() time.Duration {
@@ -70,6 +71,9 @@ func (i *Probes) Readable(dir string, deadline time.Time, eval func(string) (str
 		return eval(key)
 	}
 	i.mu.Lock()
+	if i.eval != nil {
+		eval = i.eval
+	}
 	if i.runs == nil {
 		i.runs = make(map[string]*dirProbeRun)
 	}
@@ -122,6 +126,13 @@ func (i *Probes) SetBudget(single, list time.Duration) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	i.probeWait, i.listWait = single, list
+}
+
+// SetEval replaces how these probes read a directory, for tests; other Probes are unaffected.
+func (i *Probes) SetEval(eval func(string) (string, bool)) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.eval = eval
 }
 
 // Wait waits for the probes still in flight.
