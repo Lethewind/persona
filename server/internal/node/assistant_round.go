@@ -1,10 +1,12 @@
 package node
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
@@ -192,12 +194,10 @@ func (p *assistantProc) holdsLocked(w assistantInput) bool {
 	return w.queued || p.lifecycle && time.Since(w.at) <= nodeassistant.InputKeep
 }
 
-// assistantSettle is how long a process that is not working (workingLocked) prints nothing before the node takes it for
-// settled. Claude Code starts a turn of its own for a background task's notification right after a turn's result or
-// its task list emptying (measured on 2.1.322: its init 7 ms after the result, 26 ms after the list emptied), and
-// nothing shows that turn before its init: stopping the process in between would cut it off. A variable only so that a
-// test whose steps follow each other within microseconds can wait out a shorter one (shortSettle).
-var assistantSettle = time.Second
+var assistantSettle atomic.Int64 // ns; 0 means time.Second (tests only: shortSettle; atomic as timers outlive a test)
+
+// settleFor is the quiet period before a non-working process settles (1s default; Claude Code starts notification turns 7–26 ms after result).
+func settleFor() time.Duration { return cmp.Or(time.Duration(assistantSettle.Load()), time.Second) }
 
 // settledLocked: p is not working and printed nothing for assistantSettle (p.mu held). A round's process reports itself
 // working until then (assistantSessions), so the manager keeps supervision messages for it in its relay queue
@@ -404,7 +404,7 @@ func (n *Node) canonicalAssistantSession(id string) string {
 // w123RoundClock reads the test-overridable settle duration.
 type w123RoundClock struct{}
 
-func (w123RoundClock) SettleDuration() time.Duration { return assistantSettle }
+func (w123RoundClock) SettleDuration() time.Duration { return settleFor() }
 
 // w123RoundOutcome writes a round decision into the root answer sink.
 type w123RoundOutcome struct{ r *roundResult }
@@ -470,7 +470,7 @@ func (w w123RoundProc) ForgetTaskInventoryLocked() { w.p.forgetTaskInventoryLock
 // w123RoundDeps adapts node tables, locks and lifecycle helpers to the port.
 type w123RoundDeps struct{ n *Node }
 
-func (d w123RoundDeps) SettleDuration() time.Duration { return assistantSettle }
+func (d w123RoundDeps) SettleDuration() time.Duration { return settleFor() }
 func (d w123RoundDeps) TurnWait() time.Duration       { return roundTurnWait }
 
 func (d w123RoundDeps) Logf(format string, args ...any) {
