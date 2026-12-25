@@ -116,10 +116,18 @@ func TestHybridQueuedReaderReleasesForegroundSlot(t *testing.T) {
 	noop := func(string) bool { return false }
 	go func() { cold2 <- read("cold", noop) }()
 	go func() { cold3 <- read("cold", noop) }()
-	// Wait briefly until both waiters have parked (SearchActive stays true).
-	deadline := time.Now().Add(2 * time.Second)
-	for e.searchGateState().active.Load() < 3 && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
+	// Wait until both waiters have entered the foreground gate (SearchActive stays true).
+	ticker := time.NewTicker(time.Millisecond)
+	defer ticker.Stop()
+	timeout := time.NewTimer(2 * time.Second)
+	defer timeout.Stop()
+	for e.searchGateState().active.Load() < 3 {
+		select {
+		case <-ticker.C:
+		case <-timeout.C:
+			close(release)
+			t.Fatal("queued cold readers did not enter foreground search gate")
+		}
 	}
 	hot := make(chan string, 1)
 	go func() { hot <- read("hot") }()
