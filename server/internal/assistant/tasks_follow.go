@@ -1675,8 +1675,7 @@ func (s *Service) sendToTaskAgent(ctx context.Context, conversation, todoID stri
 	}
 	_, ownerAns := ownerAnswerContext(ctx)
 	if (ownerAns || devicewire.IsOwnerAnswer(ctx)) && s.autonomyEngine().DetectExternalDataTurn(text, nil, false) == "" {
-		s.autonomyEngine().ClearSessionContentTaint(s.canonical(c.MachineID), c.SessionID, time.Now())
-		s.autonomyEngine().AttachOwnerClearParam(params, text)
+		s.autonomyEngine().PrepareOwnerSend(s.canonical(c.MachineID), c.SessionID, clientMsgID, text, params, time.Now())
 	} else {
 		todo, _ := s.todoNow(todoID)
 		s.autonomyEngine().PutContentTaint(params, s.autonomyEngine().PropagateTaskTaint(ctx, "", conversation, todo.InboxItem, "", text, time.Now()))

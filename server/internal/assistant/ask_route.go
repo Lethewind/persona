@@ -256,8 +256,9 @@ func (s *Service) screenTrustedStartup(ctx context.Context, ix proto.Interaction
 		return false
 	}
 	covered := s.trustCover(ctx)
-	return covered(trustFolderKey(PlanTask{Machine: machine, Cwd: cwd})) ||
-		covered(trustFolderKey(PlanTask{Machine: machine, Cwd: cwd, Readonly: true}))
+	return ownercard.StartupFolderTrusted(hasSess, sess.PermissionMode, func(readonly bool) bool {
+		return covered(trustFolderKey(PlanTask{Machine: machine, Cwd: cwd, Readonly: readonly}))
+	})
 }
 
 func (s *Service) userScreenFor(ctx context.Context, ix proto.Interaction) string {

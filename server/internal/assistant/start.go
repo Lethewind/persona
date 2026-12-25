@@ -1883,8 +1883,7 @@ func (s *Service) messageParams(ctx context.Context, p SendParams, owner bool) (
 		s.autonomyEngine().PutContentTaint(params, s.autonomyEngine().ContentTaintFor(s.canonical(p.MachineID), p.SessionID, time.Now()))
 	case err == nil && p.Human: // a paired device can also vouch for handoffUserTurn
 		s.clearExternalWatchWake(p.SessionID)
-		s.autonomyEngine().ClearExternalDataTurnForHumanSend(s.canonical(p.MachineID), p.SessionID, id, text, time.Now())
-		s.autonomyEngine().AttachOwnerClearParam(params, text)
+		s.autonomyEngine().PrepareOwnerSend(s.canonical(p.MachineID), p.SessionID, id, text, params, time.Now())
 		s.humanSent.note(p.SessionID, id, sent)
 		if !p.ReplyInput && p.ShareTurnToken != "" && p.Caller != nil && p.Caller.OwnerSubject != "" {
 			s.humanSent.noteShareTurn(p.SessionID, id, sharedelegation.NewTurnToken(p.ShareTurnToken, p.Caller.Issuer, p.Caller.OwnerSubject))

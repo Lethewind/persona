@@ -112,6 +112,14 @@ func (e *Engine) ClearExternalDataTurnForHumanSend(machine, session, clientMsgID
 	e.tracker().ClearExternalDataTurnForHumanSend(machine, session, clientMsgID, text, now)
 }
 
+// PrepareOwnerSend applies the same owner boundary to the tracker and the
+// outgoing message. Forward any retained content instead of clearing it on the node.
+func (e *Engine) PrepareOwnerSend(machine, session, id, text string, params map[string]any, now time.Time) {
+	e.ClearExternalDataTurnForHumanSend(machine, session, id, text, now)
+	taint.PutContentTaint(params, e.ContentTaintFor(machine, session, now))
+	taint.AttachOwnerClearParam(params, text)
+}
+
 // ClearExternalDataTurnForMessage is taint.Tracker.ClearExternalDataTurnForMessage.
 func (e *Engine) ClearExternalDataTurnForMessage(ctx context.Context, machine, session, clientMsgID string) {
 	e.tracker().ClearExternalDataTurnForMessage(ctx, machine, session, clientMsgID)

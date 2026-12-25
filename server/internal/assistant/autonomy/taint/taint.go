@@ -178,13 +178,13 @@ type handledHumanMsgEntry struct {
 //     (queued_inputs.go): what a list shows only keeps a mark. While the line may run a turn start early (a send heard
 //     of twice, queued_inputs.go), the ended turn's message mark taints the turn after it as well: that turn may be
 //     the one that runs the message.
-//   - Owner spoke (ClearExternalDataTurnForHumanSend, ClearExternalDataTurnForUserSpoke): words with no third-party
-//     content end the marks of the running turns (the ones their starts took, the node reports running, and tools
-//     set) and those of what the owner's own devices shared (via: the share sheet, Siri), but the spoken message's
-//     own; the line's other marks, whose messages have not run, stay (clearAllExternalMarksLocked), as does a mark
-//     an ended turn left for a turn not seen running yet, and a mark a start took is remembered as an ended turn's
-//     is, for a late answer that gives it back. Words carrying third-party content end only the shared ones
-//     (ownerSpokeLocked).
+//   - Owner spoke (ClearExternalDataTurnForHumanSend, ClearExternalDataTurnForUserSpoke): non-empty words with no
+//     third-party content end the marks of the running turns (the ones their starts took, the node reports running, and
+//     tools set) and those of what the owner's own devices shared (via: the share sheet, Siri), but the spoken
+//     message's own; the line's other marks, whose messages have not run, stay (clearAllExternalMarksLocked), as does a
+//     mark an ended turn left for a turn not seen running yet, and a mark a start took is remembered as an ended turn's
+//     is, for a late answer that gives it back. Blank events or words carrying third-party content end only the shared
+//     ones (ownerSpokeLocked).
 //   - The node reports which message its numbered turn opens with, or takes in, and when the turn ends, and when a
 //     message it held goes in (node_turns.go): the message's mark becomes that turn's, wherever it was, until the node
 //     reports that turn, or a later one of its process, over.
@@ -821,6 +821,49 @@ func (e *Tracker) clearAllExternalMarksLocked(machine, session, keep string) {
 	e.nodeTaintsLocked(machine, session, now, ends) // the marks of the turns the node reports running (node_turns.go)
 }
 
+func isCleanOwnerText(text string) bool {
+	return strings.TrimSpace(text) != "" && DetectExternalDataTurn(text, nil, false) == ""
+}
+
+// hasRetainedExternalContentLocked reports whether (machine, session) still holds
+// an unexpired external-data mark or a pending third-party relay whose content
+// taint must not be cleared by an owner turn.
+func (e *Tracker) hasRetainedExternalContentLocked(machine, session string, now time.Time) bool {
+	for _, marks := range []map[externalDataKey]externalDataMark{e.extDataTurns, e.extDataShares, e.extDataTaken} {
+		retained := false
+		forTurnKeys(marks, machine, session, func(k externalDataKey, m externalDataMark) {
+			if m.expired(now) {
+				delete(marks, k)
+			} else if m.reason != "" {
+				retained = true
+			}
+		})
+		if retained {
+			return true
+		}
+	}
+	if e.nodeTaintsLocked(machine, session, now, nil) {
+		return true
+	}
+	// Preserve content for pending relays, including id-less sends in doubt.
+	// Queued clean inputs (reason == "") and an old id-less dispatch without a
+	// send may be cleared.
+	return slices.ContainsFunc(e.extDataLines[session], func(m externalDataMark) bool {
+		return m.reason != "" && m.on(machine) && !m.expired(now) && (m.id != "" || m.tried)
+	})
+}
+
+func (e *Tracker) applyOwnerClearLocked(machine, session, keep, text string, now time.Time) {
+	if isCleanOwnerText(text) {
+		e.clearAllExternalMarksLocked(machine, session, keep)
+		if !e.hasRetainedExternalContentLocked(machine, session, now) {
+			e.clearSessionContentTaintLocked(machine, session, now)
+		}
+		return
+	}
+	e.ownerSpokeLocked(machine, session, keep)
+}
+
 func (e *Tracker) ClearExternalDataTurnForHumanSend(machine, session, clientMsgID, text string, now time.Time) {
 	if e == nil {
 		return
@@ -833,12 +876,7 @@ func (e *Tracker) ClearExternalDataTurnForHumanSend(machine, session, clientMsgI
 	machine = strings.TrimSpace(machine)
 	token := handledHumanToken(clientMsgID, text)
 	e.mu.Lock()
-	if DetectExternalDataTurn(text, nil, false) == "" {
-		e.clearAllExternalMarksLocked(machine, session, "")
-		e.clearSessionContentTaintLocked(machine, session, now)
-	} else {
-		e.ownerSpokeLocked(machine, session, "")
-	}
+	e.applyOwnerClearLocked(machine, session, strings.TrimSpace(clientMsgID), text, now)
 	e.placeInputLocked(machine, session, token, false, now) // it may wait behind a turn (queued_inputs.go)
 	if token != "" {
 		if e.handledHumanMsgs == nil {
@@ -903,12 +941,7 @@ func (e *Tracker) ClearExternalDataTurnForUserSpoke(ctx context.Context, machine
 	if indirect {
 		return
 	}
-	if DetectExternalDataTurn(text, nil, false) == "" {
-		e.clearAllExternalMarksLocked(machine, session, strings.TrimSpace(clientMsgID))
-		e.clearSessionContentTaintLocked(machine, session, now)
-	} else {
-		e.ownerSpokeLocked(machine, session, strings.TrimSpace(clientMsgID))
-	}
+	e.applyOwnerClearLocked(machine, session, strings.TrimSpace(clientMsgID), text, now)
 }
 
 func (e *Tracker) isHandledHumanMsgLocked(machine, session, token string, consume bool, now time.Time) bool {

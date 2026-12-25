@@ -145,7 +145,7 @@ func AttachOwnerClearParam(params map[string]any, text string) {
 	if params == nil {
 		return
 	}
-	if contentTaintFromParam(params[proto.ParamContentTaint]).Active() || DetectExternalDataTurn(text, nil, false) != "" {
+	if strings.TrimSpace(text) == "" || contentTaintFromParam(params[proto.ParamContentTaint]).Active() || DetectExternalDataTurn(text, nil, false) != "" {
 		deleteFoldKey(params, proto.ParamClearContentTaint)
 		return
 	}

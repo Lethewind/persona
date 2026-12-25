@@ -265,3 +265,25 @@ func TestTodoCompleteActiveWorkAutonomousAllowedAndRedlinesPreserved(t *testing.
 		}
 	}
 }
+
+func TestTodoReopenTaintedMain(t *testing.T) {
+	main := NewCallerContext(settings.OrchestrationAutonomous, "srv", "main").WithRoles(true, false, false, false)
+	guard := guardOf(map[string]todoState{"t1": {}})
+	for _, tc := range []struct {
+		input string
+		allow bool
+	}{
+		{`{"id":"t1"}`, true},
+		{`{"id":"t1","resume":false}`, true},
+		{`{"id":"t1","resume":true}`, false},
+		{`{"id":"t1","resume_session":"worker"}`, false},
+		{`{"id":"t1","resume":false,"text":"continue"}`, false},
+		{`{"id":"t1","resume":true,"resume":false}`, false},
+	} {
+		ix := todoCard("todo_reopen", tc.input)
+		got := EvaluateTodoManage(EvaluateCaller(main.WithExternalDataTurn(true)), ix, "t1", privacy(false), guard)
+		if got.Allowed() != tc.allow {
+			t.Errorf("tainted reopen %s: allowed=%v, reason=%s", tc.input, got.Allowed(), got.Reason())
+		}
+	}
+}

@@ -70,6 +70,19 @@ func Screen(ix proto.Interaction) string {
 	return ScreenForTrusted(ix, false)
 }
 
+// StartupFolderTrusted reports whether folder trust entries cover a startup screen for a session.
+// Writable folder trust covers any session; read-only folder trust applies only when session
+// metadata is present and its effective permission mode is proto.ModePlan.
+func StartupFolderTrusted(hasSession bool, permissionMode string, covered func(readonly bool) bool) bool {
+	if covered == nil {
+		return false
+	}
+	if covered(false) {
+		return true
+	}
+	return hasSession && permissionMode == proto.ModePlan && covered(true)
+}
+
 // ScreenForTrusted is Screen with hub-verified startup trust (session running in a tasks.trust
 // directory or with bypassPermissions enabled). Routine CLI startup dialogs ("Yes, I trust this
 // folder", "Yes, allow external imports", and "Yes, I accept" on "Bypass Permissions mode") stay

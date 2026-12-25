@@ -182,3 +182,27 @@ func TestP0D1ScreenForTrustedStartupDialogsAndRedlines(t *testing.T) {
 		})
 	}
 }
+
+func TestStartupFolderTrustedPermissionMode(t *testing.T) {
+	readOnlyTrust := func(readonly bool) bool { return readonly }
+	writeTrust := func(readonly bool) bool { return !readonly }
+
+	if StartupFolderTrusted(false, proto.ModePlan, readOnlyTrust) {
+		t.Fatal("read-only folder trust matched a missing session")
+	}
+	if StartupFolderTrusted(true, proto.ModePlan, nil) {
+		t.Fatal("nil trust checker must return false")
+	}
+	for _, mode := range []string{"", proto.ModeDefault, "acceptEdits", "auto", proto.ModeBypass, proto.ModePlan} {
+		want := mode == proto.ModePlan
+		if got := StartupFolderTrusted(true, mode, readOnlyTrust); got != want {
+			t.Errorf("read-only trust with mode %q: got %v, want %v", mode, got, want)
+		}
+	}
+	if !StartupFolderTrusted(true, proto.ModeDefault, writeTrust) {
+		t.Fatal("writable folder trust did not cover a writable session")
+	}
+	if !StartupFolderTrusted(false, "", writeTrust) {
+		t.Fatal("writable folder trust did not cover a session when metadata is absent")
+	}
+}
