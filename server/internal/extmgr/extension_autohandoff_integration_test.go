@@ -40,7 +40,9 @@ func autoHandoffHub(t *testing.T, auto bool, persist ...bool) (*Manager, string,
 	reg := extension.NewRegistry(h.extensions.root, h.store.(extension.Store), nil, h.build.Number)
 	reg.PlanGuard = h.guardExtensionPlan
 	reg.OnChange = h.extensions.changed
+	h.extensions.mu.Lock()
 	h.extensions.reg = reg
+	h.extensions.mu.Unlock()
 	desc := standardFixture()
 	desc.AutoHandoff = auto
 	if err := h.addStandardBuiltin(reg, desc); err != nil {
