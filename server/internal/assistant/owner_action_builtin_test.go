@@ -265,10 +265,7 @@ func TestOwnerBuiltinCommittedSaveWithReadbackConflictIsCompleted(t *testing.T) 
 	}
 	batch, _, _ := prepareOwnerBuiltins(t, s, book, items, true)
 	var hookErr error
-	s.store().(*ownerBuiltinTestStore).afterPutSettings = func(values map[string]any) {
-		if _, ok := values[models.ModelProfilesKey]; !ok {
-			return
-		}
+	hook := func() {
 		var ps models.ModelProfiles
 		if _, err := st.Setting(context.Background(), models.ModelProfilesKey, &ps); err != nil {
 			hookErr = err
@@ -280,6 +277,7 @@ func TestOwnerBuiltinCommittedSaveWithReadbackConflictIsCompleted(t *testing.T) 
 		ps.Revision++
 		hookErr = st.memStore.PutSetting(context.Background(), models.ModelProfilesKey, ps)
 	}
+	s.store().(*ownerBuiltinTestStore).afterPutProfiles.Store(&hook)
 	result := callOwnerBuiltin(t, s, batch.Items[0])
 	if hookErr != nil {
 		t.Fatal(hookErr)

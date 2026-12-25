@@ -232,8 +232,8 @@ func TestCompletedTodoReadFailureRetriesTriageAndWake(t *testing.T) {
 			name = "wake"
 		}
 		t.Run(name, func(t *testing.T) {
-			f := newFakeHub()
-			st := &restoredTodoCIStore{failTodo: true}
+			f, st := newFakeHub(), &restoredTodoCIStore{}
+			st.failTodo.Store(true)
 			s := newServiceOn(t, f, st)
 			s.work.switches = &TriageSwitches{Enabled: true, AutoContinue: true, Wake: true, Decide: true}
 			c := apiErrorTurn("ci", "API Error: 529 overloaded")
@@ -256,7 +256,7 @@ func TestCompletedTodoReadFailureRetriesTriageAndWake(t *testing.T) {
 			if got := f.sentToAgents(); len(got) != 0 {
 				t.Fatalf("failed read allowed a continuation: %v", got)
 			}
-			st.failTodo = false
+			st.failTodo.Store(false)
 			if !existingWake {
 				triage(t, s, "ci")
 			}

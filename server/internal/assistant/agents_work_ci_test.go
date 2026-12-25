@@ -1039,8 +1039,8 @@ func TestCICompletedTodoGuardsAfterRetirementWriteFailure(t *testing.T) {
 
 func TestCIWatchRetriesTriageAfterTodoReadFailure(t *testing.T) {
 	ctx := context.Background()
-	f := newFakeHub()
-	st := &restoredTodoCIStore{failTodo: true}
+	f, st := newFakeHub(), &restoredTodoCIStore{}
+	st.failTodo.Store(true)
 	c := stopped("ci", "PR #12 CI")
 	c.UpdatedAt = time.Now().UTC().Add(-2 * time.Minute)
 	f.sessions["box"] = []proto.Session{c}
@@ -1058,7 +1058,7 @@ func TestCIWatchRetriesTriageAfterTodoReadFailure(t *testing.T) {
 	}
 	// Advance the existing retry backoff without sleeping; backfill must then
 	// re-run triage after the database becomes readable.
-	st.failTodo = false
+	st.failTodo.Store(false)
 	key := [2]string{"box", "ci"}
 	s.work.mu.Lock()
 	tried := s.work.tried[key]

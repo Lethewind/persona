@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1152,11 +1153,11 @@ type restoredTodoCIStore struct {
 	todoStore
 	doneAt     time.Time
 	reopenedAt *time.Time
-	failTodo   bool
+	failTodo   atomic.Bool // flipped while settle timers read todos
 }
 
 func (s *restoredTodoCIStore) ListTodos(context.Context) ([]db.TodoRow, error) {
-	if s.failTodo {
+	if s.failTodo.Load() {
 		return nil, errors.New("todo database unavailable")
 	}
 	if s.doneAt.IsZero() {

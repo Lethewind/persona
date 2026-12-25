@@ -422,7 +422,7 @@ func createOwnerTestBatch(t *testing.T, book *ownerActionBook, inputs ...string)
 // Postgres without changing the older model fixtures' fallback write path.
 type ownerBuiltinTestStore struct {
 	*downStore
-	afterPutSettings func(map[string]any)
+	afterPutProfiles atomic.Pointer[func()] // runs once; card delivery also writes settings
 }
 
 func (st *ownerBuiltinTestStore) PutSettings(ctx context.Context, values map[string]any) error {
@@ -432,10 +432,8 @@ func (st *ownerBuiltinTestStore) PutSettings(ctx context.Context, values map[str
 	if err := st.downStore.PutSettings(ctx, values); err != nil {
 		return err
 	}
-	if st.afterPutSettings != nil {
-		hook := st.afterPutSettings
-		st.afterPutSettings = nil
-		hook(values)
+	if hook := st.afterPutProfiles.Load(); hook != nil && values[models.ModelProfilesKey] != nil && st.afterPutProfiles.CompareAndSwap(hook, nil) {
+		(*hook)()
 	}
 	return nil
 }
