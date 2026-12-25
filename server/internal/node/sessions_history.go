@@ -6,6 +6,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -26,7 +27,7 @@ import (
 // caps.history. History rows are only read: they never enter the live list.
 
 // runtimeHistoryTimeout bounds one runtime's answer to one sessions.history page.
-var runtimeHistoryTimeout = 30 * time.Second
+const runtimeHistoryTimeout = 30 * time.Second
 
 // The node names its built-in sources. The hub relays these strings unchanged;
 // the canonical constants live with the history rules in sessionexec.
@@ -91,15 +92,9 @@ func (n *Node) sessionsHistory(ctx context.Context, raw json.RawMessage) (histor
 		local(historywire.SourceCodex, n.codexHistory(q, ownedOnly))
 	}
 	if wants(historywire.SourceRuntime) && n.runtimes != nil {
-		for _, h := range n.runtimes.ready() {
-			id := h.id()
-			if p.Runtime != "" && p.Runtime != id {
-				continue
-			}
-			part, state := n.runtimeHistory(ctx, h, q, exclude, nil)
-			parts = append(parts, part)
-			sources = append(sources, state)
-		}
+		asked := slices.DeleteFunc(n.runtimes.ready(), func(h *runtimeConn) bool { return p.Runtime != "" && p.Runtime != h.id() })
+		read, states := n.runtimesHistory(ctx, asked, q, exclude, nil)
+		parts, sources = append(parts, read...), append(sources, states...)
 	}
 	// The connected omp extension runs as an omp-<pid> runtime and already serves its full catalog through
 	// listHistory; the built-in omp disk scan covers stopped sessions with no extension connection. Dedup by id so
@@ -138,6 +133,13 @@ func (n *Node) historyItem(r historywire.Row) sessionhistory.Item[historywire.Ro
 // that only had started_at out of its requested window.
 func (n *Node) restoreHistoryOrigin(s *proto.Session) {
 	s.StartedByPersona = n.startedByPersona(s)
+}
+
+// runtimesHistory asks the runtimes for the page side by side, so it waits for the slowest and not for their sum.
+func (n *Node) runtimesHistory(ctx context.Context, asked []*runtimeConn, q historywire.Query, exclude, keep func(*proto.Session) bool) ([]sessionhistory.Part[historywire.Row], []historywire.SourceState) {
+	return historyread.SideBySide(asked, func(h *runtimeConn) (sessionhistory.Part[historywire.Row], historywire.SourceState) {
+		return n.runtimeHistory(ctx, h, q, exclude, keep)
+	})
 }
 
 // runtimeHistory asks one runtime for the page: not at all when it does not declare caps.history. A session the live

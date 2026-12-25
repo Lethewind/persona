@@ -24,22 +24,29 @@ func NewMachine(id string, fetch func(context.Context, map[string]any) (historyw
 
 // Machines reads each node concurrently. Keep input order for source states regardless of response order.
 func Machines(ctx context.Context, q historywire.Query, machines []Machine) historywire.Answer {
-	parts := make([]sessionhistory.Part[historywire.Row], len(machines))
-	states := make([][]historywire.SourceState, len(machines))
-	var wg sync.WaitGroup
-	wg.Add(len(machines))
-	for i, m := range machines {
-		go func() {
-			defer wg.Done()
-			parts[i], states[i] = m.read(ctx, q)
-		}()
-	}
-	wg.Wait()
+	parts, states := SideBySide(machines, func(m Machine) (sessionhistory.Part[historywire.Row], []historywire.SourceState) {
+		return m.read(ctx, q)
+	})
 	sources := []historywire.SourceState{}
 	for _, list := range states {
 		sources = append(sources, list...)
 	}
 	return Answer(parts, sources, q.Limit)
+}
+
+// SideBySide reads every source at once. What each gave is in the order of the sources.
+func SideBySide[S, P, T any](sources []S, read func(S) (P, T)) ([]P, []T) {
+	parts, states := make([]P, len(sources)), make([]T, len(sources))
+	var wg sync.WaitGroup
+	wg.Add(len(sources))
+	for i, s := range sources {
+		go func() {
+			defer wg.Done()
+			parts[i], states[i] = read(s)
+		}()
+	}
+	wg.Wait()
+	return parts, states
 }
 
 func (m Machine) read(ctx context.Context, q historywire.Query) (sessionhistory.Part[historywire.Row], []historywire.SourceState) {

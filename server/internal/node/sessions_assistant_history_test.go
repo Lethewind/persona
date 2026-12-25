@@ -3,8 +3,11 @@
 package node
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -47,15 +50,11 @@ func TestAssistantHistoryIncludesArchivedCodexAssistant(t *testing.T) {
 
 	since := time.Now().Add(-120 * 24 * time.Hour).UTC().Format(time.RFC3339Nano)
 	ans := historyCall(t, n, map[string]any{"assistant": true, "since": since, "limit": 200})
-	var row *historywire.Row
-	for i := range ans.Rows {
-		if ans.Rows[i].Session.SessionID == id {
-			row = &ans.Rows[i]
-		}
-	}
-	if row == nil {
+	at := slices.IndexFunc(ans.Rows, func(r historywire.Row) bool { return r.Session.SessionID == id })
+	if at < 0 {
 		t.Fatalf("archived Codex assistant missing from assistant history: %+v", ans.Rows)
 	}
+	row := ans.Rows[at]
 	if !row.Session.Archived {
 		t.Error("the archived rollout must carry archived:true")
 	}
@@ -87,20 +86,13 @@ func TestAssistantHistoryListsClaudeAssistantTranscripts(t *testing.T) {
 	const id = "11111111-0000-4000-8000-000000000071"
 	writeHistoryTranscript(t, dir, id, "assistant work from 30 days ago", now.Add(-30*24*time.Hour))
 
-	ans := historyCall(t, n, map[string]any{
-		"assistant": true,
-		"since":     now.Add(-90 * 24 * time.Hour).UTC().Format(time.RFC3339Nano),
-		"limit":     200,
-	})
-	var found *historywire.Row
-	for i := range ans.Rows {
-		if ans.Rows[i].Session.SessionID == id {
-			found = &ans.Rows[i]
-		}
-	}
-	if found == nil {
+	since := now.Add(-90 * 24 * time.Hour).UTC().Format(time.RFC3339Nano)
+	ans := historyCall(t, n, map[string]any{"assistant": true, "since": since, "limit": 200})
+	at := slices.IndexFunc(ans.Rows, func(r historywire.Row) bool { return r.Session.SessionID == id })
+	if at < 0 {
 		t.Fatalf("old Claude assistant transcript missing: %+v", ans.Rows)
 	}
+	found := ans.Rows[at]
 	if !found.Session.Assistant || found.Source != historywire.SourceClaude {
 		t.Errorf("row = assistant=%v source=%q", found.Session.Assistant, found.Source)
 	}
@@ -110,44 +102,47 @@ func TestAssistantHistoryListsClaudeAssistantTranscripts(t *testing.T) {
 }
 
 // B4: a history-capable runtime's rows are filtered to assistant conversations only in the assistant window;
-// the runtime's own assistant marker is honored and ordinary Agent rows are dropped.
+// the runtime's own assistant marker is honored and ordinary Agent rows are dropped. Runtimes that never answer are
+// marked failed and cost the page one wait, not one each: before, they lost the caller the whole computer's history.
 func TestAssistantHistoryFiltersRuntimeRowsToAssistants(t *testing.T) {
+	defer func(d time.Duration) { assistantRuntimesTimeout = d }(assistantRuntimesTimeout)
+	assistantRuntimesTimeout = 2 * time.Second
 	n, _ := runtimeNode(t)
-	now := time.Now().UTC().Add(-time.Minute)
-	rows := []map[string]any{
-		{
-			"session_id": "agy-assistant-1", "status": "offline", "assistant": true,
-			"cwd": "/home/tester/.persona/assistant", "updated_at": now.Add(-2 * 24 * time.Hour).Format(time.RFC3339Nano),
-		},
-		{
-			"session_id": "agy-agent-1", "status": "offline",
-			"cwd": "/work/project", "updated_at": now.Add(-2 * 24 * time.Hour).Format(time.RFC3339Nano),
-		},
-	}
-	hello := dshHello()
-	hello["runtime"] = "agy"
-	hello["agent"] = "agy"
-	hello["caps"].(map[string]any)["history"] = true
-	host := dialRuntime(t, n, hello)
-	host.mu.Lock()
-	host.answer = historyRuntime(rows)
-	host.mu.Unlock()
-	waitFor(t, "runtime ready", func() bool { return len(n.runtimes.ready()) == 1 })
-
-	ans := historyCall(t, n, map[string]any{
-		"assistant": true,
-		"since":     now.Add(-30 * 24 * time.Hour).Format(time.RFC3339Nano),
-		"until":     now.Add(time.Hour).Format(time.RFC3339Nano),
-		"limit":     200,
+	now, stuck := time.Now().UTC().Add(-time.Minute), make(chan struct{})
+	t.Cleanup(func() { close(stuck) })
+	at := now.Add(-2 * 24 * time.Hour).Format(time.RFC3339Nano)
+	answer := historyRuntime([]map[string]any{
+		{"session_id": "agy-assistant-1", "status": "offline", "assistant": true, "cwd": "/home/tester/.persona/assistant", "updated_at": at},
+		{"session_id": "agy-agent-1", "status": "offline", "cwd": "/work/project", "updated_at": at},
 	})
-	var ids []string
-	for _, r := range ans.Rows {
-		ids = append(ids, r.Session.SessionID)
-		if r.Session.SessionID == "agy-assistant-1" && !r.Session.Assistant {
-			t.Error("the runtime-marked assistant row keeps Assistant=true")
+	for _, name := range []string{"stuck-1", "stuck-2", "agy"} {
+		hello := dshHello()
+		hello["runtime"], hello["agent"] = name, name
+		hello["caps"].(map[string]any)["history"] = true
+		host := dialRuntime(t, n, hello)
+		host.mu.Lock()
+		host.answer = func(method string, params json.RawMessage) (any, error) {
+			if method == "sessions.history" && name != "agy" {
+				<-stuck
+			}
+			return answer(method, params)
 		}
+		host.mu.Unlock()
 	}
-	if len(ids) != 1 || ids[0] != "agy-assistant-1" {
-		t.Fatalf("assistant runtime rows = %v, want [agy-assistant-1]", ids)
+	waitFor(t, "runtimes ready", func() bool { return len(n.runtimes.ready()) == 3 })
+
+	start := time.Now()
+	ans := historyCall(t, n, map[string]any{"assistant": true, "limit": 200,
+		"since": now.Add(-30 * 24 * time.Hour).Format(time.RFC3339Nano), "until": now.Add(time.Hour).Format(time.RFC3339Nano)})
+	if took := time.Since(start); took >= 2*assistantRuntimesTimeout {
+		t.Errorf("the stuck runtimes were waited for one after the other: %s", took)
+	}
+	if len(ans.Rows) != 1 || ans.Rows[0].Session.SessionID != "agy-assistant-1" || !ans.Rows[0].Session.Assistant || ans.Complete {
+		t.Fatalf("assistant runtime rows = %+v (complete %v), want agy-assistant-1, marked Assistant, incomplete", ans.Rows, ans.Complete)
+	}
+	for _, s := range ans.Sources {
+		if s.Honored == strings.HasPrefix(s.Runtime, "stuck") {
+			t.Errorf("source %+v: only the stuck runtimes fail", s)
+		}
 	}
 }
