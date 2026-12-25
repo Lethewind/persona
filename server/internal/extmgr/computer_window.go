@@ -146,7 +146,7 @@ func pickWindow(windows []cuaWindow, app string, active func(pid int) bool) wind
 
 // activeApps is which processes on m are the app active now (Cua Driver's list_apps), by pid; nil when it cannot be read.
 func (h *Manager) activeApps(ctx context.Context, m *Machine, session, conversation string) func(pid int) bool {
-	res, err := h.computerCall(ctx, m, session, conversation, "list_apps", map[string]any{})
+	res, err := h.readScreen(ctx, m, session, conversation, "list_apps", map[string]any{})
 	if err != nil {
 		return nil
 	}
@@ -220,7 +220,7 @@ func (h *Manager) computerTarget(ctx context.Context, m *Machine, session, conve
 	if pid != 0 {
 		in["pid"] = pid
 	}
-	res, err := h.computerCall(ctx, m, session, conversation, "list_windows", in)
+	res, err := h.readScreen(ctx, m, session, conversation, "list_windows", in)
 	if err != nil {
 		return "", 0, err
 	}

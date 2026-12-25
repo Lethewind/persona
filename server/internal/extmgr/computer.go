@@ -439,6 +439,7 @@ func (h *Manager) callComputerToolFrom(ctx context.Context, callerMachine, sessi
 	if err != nil {
 		return proto.TextResult(err.Error(), true)
 	}
+	var reads *screenReads      // what this call read of the screen is read once (computer_reads.go)
 	if name == "computer_run" { // a fill's references: computer_secrets.go
 		if a.Script != "" && len(h.scriptSecretRefs(a.Script)) > 0 {
 			return proto.TextResult(`Nothing was filled: a script cannot take secret references; give steps, with {"secret": "op://…"} in a type_text or set_value step`, true)
@@ -455,6 +456,8 @@ func (h *Manager) callComputerToolFrom(ctx context.Context, callerMachine, sessi
 			return h.callComputerWithSecrets(ctx, m, sessionID, computerFillCall{app: a.App, pid: a.PID, win: a.WindowID,
 				steps: a.Steps, observe: a.Observe, delay: b.Delay}, refs)
 		}
+		reads = newScreenReads(h, m)
+		ctx = reads.with(ctx)
 	}
 	session := cuaConversationLabel(sessionID)
 	lcu := h.callBackend(m) == "lcu"
@@ -583,6 +586,7 @@ func (h *Manager) callComputerToolFrom(ctx context.Context, callerMachine, sessi
 		return declined(computerLogWhat(tool, a.Script, a.Steps), r)
 	}
 	if asked || h.cua().Confirm { // a card may have waited minutes: look again
+		reads.newEpoch() // at the Mac as it is now, not as it was before the card
 		if v := guard(tool, in); v.Why != "" {
 			return refuse(v)
 		}
@@ -599,9 +603,11 @@ func (h *Manager) callComputerToolFrom(ctx context.Context, callerMachine, sessi
 	}
 
 	if !lcu && tool == "run_steps" && unnamedSteps(a.App, a.Steps) && !lastLook.CanBatch(a.Steps) {
-		res, stopped, err = h.runStepsOneByOne(ctx, m, session, sessionID, a.Steps, a.Observe, callMore, func(step json.RawMessage) protectedapps.Verdict {
+		oneByOne := func(step json.RawMessage) protectedapps.Verdict {
+			reads.newEpoch() // the step before it ran: the screen may have changed
 			return guard("run_steps", map[string]any{"steps": []json.RawMessage{step}})
-		})
+		}
+		res, stopped, err = h.runStepsOneByOne(ctx, m, session, sessionID, a.Steps, a.Observe, callMore, oneByOne)
 	} else {
 		res, err = h.computerCallMore(ctx, m, session, sessionID, tool, in, callMore)
 	}

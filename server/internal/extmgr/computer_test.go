@@ -25,6 +25,9 @@ var (
 	// given how many run_steps calls that Mac has had, so a window can come up partway through a call.
 	fakeWindows = map[string]func(runs int) string{}
 	fakeApps    = map[string]string{}
+	// fakeScreen answers list_apps and list_windows on a fake Mac when set (computer_reads_test.go), by how many
+	// list_apps and list_windows that Mac was asked before; it comes before fakeWindows and fakeApps.
+	fakeScreen = map[string]func(tool string, reads int) string{}
 	// fakeEnded are the session labels Cua Driver ended on a fake Mac (#7590): every call under one is refused as Cua
 	// Driver refuses it, until start_session.
 	fakeEnded = map[string]map[string]bool{}
@@ -135,7 +138,7 @@ func computerMac(t *testing.T, h *Manager, id string) (*Machine, func() (statuse
 			_ = json.Unmarshal(params, &c)
 			calls = append(calls, c)
 			fakeNoLockMu.Lock()
-			windows, apps := fakeWindows[id], fakeApps[id]
+			windows, apps, screen := fakeWindows[id], fakeApps[id], fakeScreen[id]
 			ended := fakeEnded[id][c.Session]
 			if ended && c.Tool == "start_session" {
 				delete(fakeEnded[id], c.Session)
@@ -147,6 +150,15 @@ func computerMac(t *testing.T, h *Manager, id string) (*Machine, func() (statuse
 			case ended:
 				return nil, &rpc.Error{Message: "cua-driver " + c.Tool + ": session has ended; tool call '" + c.Tool + "' was rejected. " +
 					"Call start_session with session '" + c.Session + "' to start it again, or use a new session label."}
+			}
+			if screen != nil && (c.Tool == "list_apps" || c.Tool == "list_windows") {
+				reads := 0
+				for _, seen := range calls[:len(calls)-1] {
+					if seen.Tool == c.Tool {
+						reads++
+					}
+				}
+				return proto.ComputerResult{Output: json.RawMessage(screen(c.Tool, reads))}, nil
 			}
 			switch c.Tool {
 			case "list_apps":

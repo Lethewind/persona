@@ -44,6 +44,10 @@ type Verdict struct {
 // tokens are.
 type Look struct {
 	read Read
+	// again is read for the reads that ask once more because the Mac may have changed since (a pid the app list
+	// lacks, which app is frontmost); nil: read. A caller that answers read from what it already read answers again
+	// from Cua Driver.
+	again Read
 
 	apps                []App
 	appsRead, appsFresh bool
@@ -68,6 +72,18 @@ func (l *Look) Apps() []App {
 	return l.apps
 }
 
+// Reread has a look ask Cua Driver again for the reads it makes because the screen may have changed since its first
+// read: a pid the app list lacked, and which app is frontmost. Without it those reads are read, as before.
+func (l *Look) Reread(again Read) { l.again = again }
+
+// onceMore is the read for a read made once more.
+func (l *Look) onceMore() Read {
+	if l.again != nil {
+		return l.again
+	}
+	return l.read
+}
+
 // loadApps reads the app list, again when fresh and the list was handed in (who is frontmost changes); ok is false
 // when that read failed.
 func (l *Look) loadApps(fresh bool) bool {
@@ -75,7 +91,11 @@ func (l *Look) loadApps(fresh bool) bool {
 		return true
 	}
 	l.appsRead, l.appsFresh = true, true
-	out, ok := l.read("list_apps", map[string]any{})
+	read := l.read
+	if fresh { // the list was handed in: who is frontmost changes, so it is asked of Cua Driver
+		read = l.onceMore()
+	}
+	out, ok := read("list_apps", map[string]any{})
 	if ok {
 		l.apps = Apps(out)
 	}
@@ -88,7 +108,7 @@ func (l *Look) appOf(pid int, again bool) (App, bool) {
 	a, ok := AppOf(l.apps, pid)
 	if !ok && again && pid > 0 && !l.refreshed {
 		l.refreshed = true
-		if out, read := l.read("list_apps", map[string]any{}); read {
+		if out, read := l.onceMore()("list_apps", map[string]any{}); read {
 			l.apps, l.appsFresh = Apps(out), true
 			a, ok = AppOf(l.apps, pid)
 		}

@@ -28,7 +28,7 @@ func refusedText(machine, why string) string { return protectedapps.Refusal(mach
 
 // knownApps is Cua Driver's list of m's apps, nil when it cannot be read.
 func (h *Manager) knownApps(ctx context.Context, m *Machine) []protectedapps.App {
-	if res, err := h.computerCall(ctx, m, "persona-apps", "", "list_apps", map[string]any{}); err == nil {
+	if res, err := h.readScreen(ctx, m, "persona-apps", "", "list_apps", map[string]any{}); err == nil {
 		return protectedapps.Apps(res.Output)
 	}
 	return nil
@@ -37,13 +37,22 @@ func (h *Manager) knownApps(ctx context.Context, m *Machine) []protectedapps.App
 // protectedLook is a look at m for protectedapps' check, through its Cua Driver, with the app list read for this call
 // (nil: read when needed).
 func (h *Manager) protectedLook(ctx context.Context, m *Machine, known []protectedapps.App) *protectedapps.Look {
-	return protectedapps.NewLook(func(tool string, args map[string]any) (json.RawMessage, bool) {
-		res, err := h.computerCall(ctx, m, "persona-apps", "", tool, args)
+	read := func(tool string, args map[string]any, again bool) (json.RawMessage, bool) {
+		var res *proto.ComputerResult
+		var err error
+		if again { // the Mac may have changed since the first read: asked of Cua Driver, not of what was read before
+			res, err = h.readScreenAgain(ctx, m, "persona-apps", "", tool, args)
+		} else {
+			res, err = h.readScreen(ctx, m, "persona-apps", "", tool, args)
+		}
 		if err != nil || res == nil || len(res.Output) == 0 {
 			return nil, false
 		}
 		return res.Output, true
-	}, known)
+	}
+	look := protectedapps.NewLook(func(tool string, args map[string]any) (json.RawMessage, bool) { return read(tool, args, false) }, known)
+	look.Reread(func(tool string, args map[string]any) (json.RawMessage, bool) { return read(tool, args, true) })
+	return look
 }
 
 // unnamedSteps: some step names no app of its own and the call names none (protectedapps.UnnamedSteps).
