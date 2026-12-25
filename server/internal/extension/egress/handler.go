@@ -221,19 +221,18 @@ func parseRequestHostPort(hostport, defaultPort string) (host, port string, ok b
 }
 
 // isSelfIP reports whether host is a literal loopback or unspecified/0.0.0.0/8 IP address
-// that can route back to this machine's loopback listener.
+// (including one carried in a fixed-layout IPv6 address) that can route back to this
+// machine's loopback listener.
 func isSelfIP(host string) bool {
 	ip := net.ParseIP(host)
 	if ip == nil {
 		return false
 	}
-	if ip.IsLoopback() || ip.IsUnspecified() {
+	if isSelfDirect(ip) {
 		return true
 	}
-	if ip4 := ip.To4(); ip4 != nil && ip4[0] == 0 {
-		return true
-	}
-	return false
+	v4, ok := embeddedIPv4(ip)
+	return ok && isSelfDirect(v4)
 }
 
 func isUpgrade(r *http.Request) bool {
