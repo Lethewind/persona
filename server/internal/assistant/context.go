@@ -467,56 +467,34 @@ func (s *Service) takeSnapshot(done chan struct{}) {
 	now := time.Now().In(loc)
 	devices, phone, apps := s.devicesAndPhone(ctx)
 	snap := prompts.Snapshot{Now: now, Zone: loc.String(), PhoneOnline: phone, Apps: clientapps.SnapshotApps(apps)}
+	// A message may be waiting for this read, so the sources that take longest are read side by side, each filling
+	// fields of snap no other one touches.
 	var wg sync.WaitGroup
 	var connectors time.Duration
-	wg.Add(1)
-	go func() { // one ask for both sections: each connector builds its chats and meetings in one answer
-		defer wg.Done()
+	wg.Go(func() { // one ask for both sections: each connector builds its chats and meetings in one answer
 		t := time.Now()
 		live := s.connectorSnapshots(ctx)
 		snap.Chats, snap.Calendar = snapshotChats(live), snapshotCalendar(live, now)
 		connectors = time.Since(t)
-	}()
+	})
 	var usage []proto.UsageAccount
 	usageKnown := s.devs != nil
 	if usageKnown {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			usage = s.snapshotUsage(ctx)
-		}()
+		wg.Go(func() { usage = s.snapshotUsage(ctx) })
 	}
 	for _, m := range devices {
 		snap.Machines = append(snap.Machines, prompts.SnapshotMachine{Name: m.Name, ID: m.ID, Online: m.Online})
 	}
 	web := s.webBase(ctx) // the agents' and tasks' links (#2194)
+	wg.Go(func() { snap.Tasks = s.snapshotTasks(ctx, web) })
+	wg.Go(func() { snap.Plans, snap.PlansTotal = s.snapshotPlans(ctx, loc, now) })
+	wg.Go(func() { snap.MatterHealth = s.snapshotMatterHealth(ctx, now, web) })
 	snap.Needs, snap.Unread, snap.Awaiting, snap.Waiting, snap.Done, snap.Muted, snap.Working = s.snapshotAgents(ctx, devices, web)
-	snap.Tasks = s.snapshotTasks(ctx, web)
 	snap.OpenTodos, snap.OpenTodosTotal = s.snapshotOpenTodos(ctx, web)
 	snap.OpenTodosLoaded = snap.OpenTodos != nil
 	snap.Approvals = s.snapshotApprovals(ctx, web)
 	snap.Unaccepted, snap.UnacceptedTotal = s.snapshotUnaccepted(ctx, loc)
-	snap.Plans, snap.PlansTotal = s.snapshotPlans(ctx, loc, now)
 	snap.Asked = s.snapshotAsked(ctx)
-	if st, ok := s.store().(livesnapshot.HealthReader); ok && s.autoSupervisionOn(ctx) {
-		snap.MatterHealth = livesnapshot.ReadHealth(ctx, st, now)
-	}
-	s.schedule().LoadSchedule(ctx) // warm run history before the radar reads it, even when supervision is off
-	if s.autoSupervisionOn(ctx) {
-		snap.MatterHealth = append(snap.MatterHealth, livesnapshot.ScheduleHealth(ctx, s.schedule(), now.In(s.location(ctx)), web, s.scheduleFailureTarget,
-			func(id string) livesnapshot.TodoFacts {
-				t, _ := s.todoNow(id)
-				facts := livesnapshot.TodoFacts{ID: assistantwire.RadarTodoID(t.ID), Title: t.Title, Origin: t.Origin,
-					Done: !scheduleTodoOpen(t), Supervisor: supervisorOf(t)}
-				if v := t.Supervision; v != nil {
-					facts.FollowedUpAt, facts.ResumedAt = v.FollowedUpAt, v.ResumedAt
-					if v.Progress != nil {
-						facts.ProgressAt = &v.Progress.At
-					}
-				}
-				return facts
-			}, func(id string) string { return s.originDisplayName(ctx, s.settings(ctx), id) })...)
-	}
 	snap.FollowingEnabled = s.inboxConfig(ctx).Agent.Enabled && s.inboxReady(ctx) == nil
 	if snap.FollowingEnabled {
 		snap.Following, snap.FollowingTotal = s.snapshotFollowing(ctx, loc)
@@ -539,6 +517,31 @@ func (s *Service) takeSnapshot(done chan struct{}) {
 	cs.usage, cs.usageKnown = usage, usageKnown
 	cs.mu.Unlock()
 	close(done)
+}
+
+// snapshotMatterHealth is what the matter radar shows: the open matters, handoffs and jobs, and the scheduled reviews
+// that failed.
+func (s *Service) snapshotMatterHealth(ctx context.Context, now time.Time, web string) (health []prompts.MatterObservation) {
+	if st, ok := s.store().(livesnapshot.HealthReader); ok && s.autoSupervisionOn(ctx) {
+		health = livesnapshot.ReadHealth(ctx, st, now)
+	}
+	s.schedule().LoadSchedule(ctx) // warm run history before the radar reads it, even when supervision is off
+	if s.autoSupervisionOn(ctx) {
+		health = append(health, livesnapshot.ScheduleHealth(ctx, s.schedule(), now.In(s.location(ctx)), web, s.scheduleFailureTarget,
+			func(id string) livesnapshot.TodoFacts {
+				t, _ := s.todoNow(id)
+				facts := livesnapshot.TodoFacts{ID: assistantwire.RadarTodoID(t.ID), Title: t.Title, Origin: t.Origin,
+					Done: !scheduleTodoOpen(t), Supervisor: supervisorOf(t)}
+				if v := t.Supervision; v != nil {
+					facts.FollowedUpAt, facts.ResumedAt = v.FollowedUpAt, v.ResumedAt
+					if v.Progress != nil {
+						facts.ProgressAt = &v.Progress.At
+					}
+				}
+				return facts
+			}, func(id string) string { return s.originDisplayName(ctx, s.settings(ctx), id) })...)
+	}
+	return health
 }
 
 // snapshotStale makes the next message take a new snapshot (what it holds just changed).
