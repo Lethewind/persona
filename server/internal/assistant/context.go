@@ -467,8 +467,7 @@ func (s *Service) takeSnapshot(done chan struct{}) {
 	now := time.Now().In(loc)
 	devices, phone, apps := s.devicesAndPhone(ctx)
 	snap := prompts.Snapshot{Now: now, Zone: loc.String(), PhoneOnline: phone, Apps: clientapps.SnapshotApps(apps)}
-	// A message may be waiting for this read, so the sources that take longest are read side by side, each filling
-	// fields of snap no other one touches.
+	// A message may be waiting for this read: the slowest sources are read side by side, each filling its own fields.
 	var wg sync.WaitGroup
 	var connectors time.Duration
 	wg.Go(func() { // one ask for both sections: each connector builds its chats and meetings in one answer
@@ -485,7 +484,8 @@ func (s *Service) takeSnapshot(done chan struct{}) {
 	for _, m := range devices {
 		snap.Machines = append(snap.Machines, prompts.SnapshotMachine{Name: m.Name, ID: m.ID, Online: m.Online})
 	}
-	web := s.webBase(ctx) // the agents' and tasks' links (#2194)
+	web := s.webBase(ctx)        // the agents' and tasks' links (#2194)
+	_ = s.ensureTodosLoaded(ctx) // a first load also corrects the to-dos it read: done before anything below reads them
 	wg.Go(func() { snap.Tasks = s.snapshotTasks(ctx, web) })
 	wg.Go(func() { snap.Plans, snap.PlansTotal = s.snapshotPlans(ctx, loc, now) })
 	wg.Go(func() { snap.MatterHealth = s.snapshotMatterHealth(ctx, now, web) })
