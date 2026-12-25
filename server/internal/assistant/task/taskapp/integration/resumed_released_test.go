@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -14,10 +16,23 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devices"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/transcript"
 )
 
 type resumedReleasedStore struct {
 	*waitUntilIntegrationStore
+	hookMu    sync.Mutex
+	onSetting func(key string)
+}
+
+func (s *resumedReleasedStore) Setting(ctx context.Context, key string, out any) (bool, error) {
+	s.hookMu.Lock()
+	fn := s.onSetting
+	s.hookMu.Unlock()
+	if fn != nil {
+		fn(key)
+	}
+	return s.waitUntilIntegrationStore.Setting(ctx, key, out)
 }
 
 func newResumedReleasedStore() *resumedReleasedStore {
@@ -66,8 +81,11 @@ func (s *resumedReleasedStore) UnlinkTodoAgent(_ context.Context, todoID, machin
 
 type recoveryDevices struct {
 	*devices.Devices
-	hub      *staleAcceptHub
-	machines map[string]time.Time
+	hub        *staleAcceptHub
+	callHub    assistant.Hub
+	machines   map[string]time.Time
+	sessHookMu sync.Mutex
+	onSessions func(id string)
 }
 
 func (d *recoveryDevices) Has(id string) bool {
@@ -107,11 +125,22 @@ func (d *recoveryDevices) Shown(id string) (devices.Shown, bool) {
 }
 
 func (d *recoveryDevices) Session(id, sid string) (proto.Session, bool) {
-	rows, ok := d.Sessions(id)
-	return sessionIn(rows, ok, sid)
+	if !d.Has(id) {
+		return proto.Session{}, false
+	}
+	d.hub.mu.Lock()
+	rows := append([]proto.Session(nil), d.hub.sessions[id]...)
+	d.hub.mu.Unlock()
+	return sessionIn(rows, true, sid)
 }
 
 func (d *recoveryDevices) Sessions(id string) ([]proto.Session, bool) {
+	d.sessHookMu.Lock()
+	fn := d.onSessions
+	d.sessHookMu.Unlock()
+	if fn != nil {
+		fn(id)
+	}
 	if !d.Has(id) {
 		return nil, false
 	}
@@ -122,7 +151,11 @@ func (d *recoveryDevices) Sessions(id string) ([]proto.Session, bool) {
 
 func (d *recoveryDevices) Call(ctx context.Context, id, method string, params any) (json.RawMessage, error) {
 	raw, _ := json.Marshal(params)
-	return d.hub.DeviceCall(ctx, assistant.DeviceCall{Device: id, Method: method, Params: raw})
+	call := assistant.DeviceCall{Device: id, Method: method, Params: raw}
+	if d.callHub != nil {
+		return d.callHub.DeviceCall(ctx, call)
+	}
+	return d.hub.DeviceCall(ctx, call)
 }
 
 func seedResumedTaskWithStore(t *testing.T, st *resumedReleasedStore, hub *staleAcceptHub, devs *recoveryDevices, machine, sid string) (*assistant.Service, string) {
@@ -650,4 +683,181 @@ func TestResumedReviewZeroActiveAgentsGuards(t *testing.T) {
 			t.Fatalf("refused review during in-flight start mutated state: done_at=%v sup=%+v", got.DoneAt, got.Supervision)
 		}
 	})
+}
+
+type itemsOverrideHub struct {
+	*staleAcceptHub
+	itemsMu sync.Mutex
+	items   map[string][]proto.Item
+}
+
+func (h *itemsOverrideHub) setItems(sid string, items ...proto.Item) {
+	h.itemsMu.Lock()
+	if h.items == nil {
+		h.items = map[string][]proto.Item{}
+	}
+	h.items[sid] = append([]proto.Item(nil), items...)
+	h.itemsMu.Unlock()
+}
+
+func (h *itemsOverrideHub) DeviceCall(ctx context.Context, p assistant.DeviceCall) (json.RawMessage, error) {
+	if p.Method == assistantwire.DeviceSessionItems {
+		var args struct {
+			SessionID string `json:"session_id"`
+		}
+		_ = json.Unmarshal(p.Params, &args)
+		h.itemsMu.Lock()
+		items, ok := h.items[args.SessionID]
+		cp := append([]proto.Item(nil), items...)
+		h.itemsMu.Unlock()
+		if ok {
+			return json.Marshal(map[string]any{"items": cp})
+		}
+	}
+	return h.staleAcceptHub.DeviceCall(ctx, p)
+}
+
+func TestResumedReviewWriteBoundaryRechecksInterruptedRound(t *testing.T) {
+	ctx := t.Context()
+	st := newResumedReleasedStore()
+	baseHub := newStaleAcceptHub(t, `{"verdict":"done","reason":"tests pass"}`)
+	hub := &itemsOverrideHub{staleAcceptHub: baseHub}
+	now := time.Now().UTC()
+	devs := &recoveryDevices{
+		Devices:  devices.New(devices.Options{}),
+		hub:      baseHub,
+		callHub:  hub,
+		machines: map[string]time.Time{"server": now.Add(-time.Hour), "box": now.Add(-time.Hour)},
+	}
+	if err := st.PutSetting(ctx, "assistant", map[string]any{
+		"machine_id":    "server",
+		"main":          "main0001",
+		"done_delay_ms": 1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	baseHub.setSessions("server", proto.Session{
+		SessionID: "main0001", MachineID: "server", Assistant: true,
+		Status: proto.StatusIdle, State: proto.StateIdle, Cwd: "/home/u/.persona/assistant",
+	})
+	baseHub.setSessions("box", proto.Session{
+		SessionID: "wrk00001", MachineID: "box", Agent: "claude", Title: "Worker",
+		Status: proto.StatusIdle, State: proto.StateIdle, Cwd: "/code/app", UpdatedAt: now,
+	})
+	s := newService(assistant.Options{Hub: hub, Devices: devs, Store: func() assistant.Store { return st }, Logf: safeTestLogf(t)})
+	t.Cleanup(s.Close)
+
+	if _, err := runToolOn(t, s, "server", "main0001", "agent_send", map[string]any{
+		"machine": "box", "session_id": "wrk00001", "text": "Fix the bug",
+		"task": map[string]any{"title": "Fix bug", "done_when": []string{"tests pass"}},
+	}); err != nil {
+		t.Fatalf("agent_send adopt: %v", err)
+	}
+	code, body := resumeHTTPJSON(t, s, http.MethodGet, "/api/v1/todos", nil)
+	if code != http.StatusOK {
+		t.Fatalf("GET /api/v1/todos = %d: %s", code, body)
+	}
+	var list struct {
+		Todos []staleTodoDetail `json:"todos"`
+	}
+	if err := json.Unmarshal(body, &list); err != nil || len(list.Todos) != 1 {
+		t.Fatalf("expected 1 todo, got %d (%s)", len(list.Todos), body)
+	}
+	id := list.Todos[0].ID
+	ref := assistant.SessionRef{MachineID: "box", SessionID: "wrk00001"}
+	s.TurnStarted(ctx, ref)
+	runDoneCheck(t, s, id)
+	s.TurnStarted(ctx, ref)
+	resumedAt := *readStaleTodo(t, s, id).Supervision.ResumedAt
+	priorEnd := resumedAt.Add(-time.Minute)
+	// Round 1 ended cleanly before resumed_at; worker is now StatusDone.
+	hub.setItems("wrk00001",
+		proto.Item{ID: "r1-text", Role: "assistant", Kind: proto.KindText, Text: "Round 1 done.", TS: priorEnd.Add(-time.Second)},
+		proto.Item{ID: "r1-end", Kind: "turn_duration", TS: priorEnd},
+	)
+	baseHub.setSessions("box", proto.Session{
+		SessionID: "wrk00001", MachineID: "box", Agent: "claude", Title: "Worker",
+		Status: proto.StatusDone, State: proto.StateIdle, Cwd: "/code/app",
+		Capabilities: &proto.SessionCapabilities{Read: true, Send: true}, UpdatedAt: now,
+	})
+
+	// Trigger TurnEnded and pause settleTurnReporting right after taskOf snapshotted the task
+	// (before Track(ctx, t.ID) marks settling=true).
+	settleEntered := make(chan struct{})
+	unblockSettle := make(chan struct{})
+	var paused atomic.Bool
+	devs.sessHookMu.Lock()
+	devs.onSessions = func(machine string) {
+		if machine != "box" || !paused.CompareAndSwap(false, true) {
+			return
+		}
+		close(settleEntered)
+		select {
+		case <-unblockSettle:
+		case <-ctx.Done():
+		}
+	}
+	devs.sessHookMu.Unlock()
+	t.Cleanup(func() {
+		select {
+		case <-unblockSettle:
+		default:
+			close(unblockSettle)
+		}
+	})
+
+	s.TurnEnded(ctx, ref)
+	select {
+	case <-settleEntered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for TurnEnded settle goroutine to enter taskAgentsReached")
+	}
+
+	// Dismiss/release the sole worker so active links drop to 0 (ReviewNoActiveAgents path).
+	if code, body := resumeHTTPJSON(t, s, http.MethodDelete, "/api/v1/todos/"+id+"/agents/box/wrk00001", nil); code != http.StatusOK {
+		t.Fatalf("DELETE agent link = %d: %s", code, body)
+	}
+
+	// Between checkStaleAccept pre-check (ReviewNoActiveAgents) and completionMu write-boundary commit,
+	// unblock the in-flight TurnEnded settle so it records turnInterrupted in the ledger and finishes.
+	var hookFired atomic.Bool
+	st.hookMu.Lock()
+	st.onSetting = func(key string) {
+		if key != "assistant.outbound_commitments" || !hookFired.CompareAndSwap(false, true) {
+			return
+		}
+		hub.setItems("wrk00001",
+			proto.Item{ID: "r2-u", Role: "user", Kind: proto.KindText, Text: "Continue round 2", TS: resumedAt},
+			proto.Item{ID: "r2-a", Role: "assistant", Kind: proto.KindText, Text: "Halfway through...", TS: resumedAt.Add(500 * time.Millisecond)},
+			proto.Item{ID: "r2-abort", Role: "system", Kind: proto.KindNotice, Text: transcript.InterruptedNotice, TS: resumedAt.Add(time.Second)},
+		)
+		close(unblockSettle)
+		waitUntil(t, "turnInterrupted recorded in ledger before write boundary", func() bool {
+			var doc struct {
+				Turns map[string]struct {
+					State   string `json:"state"`
+					Receipt bool   `json:"receipt"`
+				} `json:"turns"`
+			}
+			ok, err := st.waitUntilIntegrationStore.Setting(ctx, "assistant.task_turns", &doc)
+			if err != nil || !ok {
+				return false
+			}
+			return doc.Turns[id].State == "interrupted" && doc.Turns[id].Receipt
+		})
+	}
+	st.hookMu.Unlock()
+
+	_, err := runToolOn(t, s, "server", "main0001", "task_review", map[string]any{
+		"todo_id": id, "verdict": "accepted", "note": "Should be refused at write boundary", "checks": acceptChecks(),
+	})
+	if !hookFired.Load() {
+		t.Fatal("test hook did not fire between pre-check and write boundary")
+	}
+	if err == nil || !strings.Contains(err.Error(), "interrupted") {
+		t.Fatalf("expected write-boundary interrupted refusal, got err=%v", err)
+	}
+	if got := readStaleTodo(t, s, id); got.DoneAt != nil || got.Supervision.ResumedAt == nil {
+		t.Fatalf("interrupted round must not be accepted or consume resumed_at: done_at=%v sup=%+v", got.DoneAt, got.Supervision)
+	}
 }

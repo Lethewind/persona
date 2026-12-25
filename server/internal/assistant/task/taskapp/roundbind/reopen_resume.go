@@ -872,16 +872,17 @@ func CheckStaleAcceptWithFallback(
 }
 
 // ResumedReviewStillCurrent reports whether a resumed-round review snapshot still holds at the write boundary.
+// A concurrent ledger interruption or unconfirmed start invalidates the snapshot regardless of strict mode.
 func ResumedReviewStillCurrent(
 	found, hasSup bool, curResumed *time.Time, at time.Time,
-	sameActive, sameArchive, startInFlight, settling, workCurrent, strict, done, cancelled, heard, timer, unconf, autoRunning bool,
+	sameActive, sameArchive, startInFlight, settling, workCurrent, interrupted, strict, done, cancelled, heard, timer, unconf, autoRunning bool,
 	followedUpAt *time.Time, lastRev time.Time, extraSends []time.Time,
 ) bool {
 	if !found || !hasSup || curResumed == nil || !curResumed.Equal(at) ||
-		!sameActive || !sameArchive || startInFlight || settling || !workCurrent {
+		!sameActive || !sameArchive || startInFlight || settling || !workCurrent || interrupted || unconf {
 		return false
 	}
-	return !strict || !done && !cancelled && !heard && !timer && !unconf && !autoRunning &&
+	return !strict || !done && !cancelled && !heard && !timer && !autoRunning &&
 		!LastSendAfterReview(followedUpAt, lastRev, extraSends...).After(at)
 }
 

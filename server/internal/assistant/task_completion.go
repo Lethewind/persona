@@ -239,16 +239,16 @@ func resumedReviewStillCurrent(s *Service, id string, at time.Time, active []Tod
 	if !ok || cur.Supervision == nil {
 		return false
 	}
-	var lastRev time.Time
+	progKind, progAt, lastRev := supervisionTimes(cur.Supervision)
+	e, known, loaded := s.turnLookup(context.Background(), id)
 	var extra []time.Time
 	var curTimer, curHeard, curUnconf bool
 	if strict {
-		_, _, lastRev = supervisionTimes(cur.Supervision)
 		extra, curTimer = resumedSendAndTimerState(s, cur)
 		curHeard, _ = s.turnStartHeard(id)
-		roundbind.RunLocked(&s.tasks.turns.mu, func() { _, curUnconf = s.tasks.turns.doc.UnconfirmedStart[id] })
 	}
-	return roundbind.ResumedReviewStillCurrent(true, true, cur.Supervision.ResumedAt, at, slices.Equal(active, activeUnsupersededAgents(cur, nil)), s.archiveMark() == mark, s.taskStartInFlight(id), s.tasks.turns.settling(id), s.taskWorkCurrent(id, at.Add(time.Microsecond-time.Nanosecond)), strict, cur.DoneAt != nil, cur.Cancelled(), curHeard, curTimer, curUnconf, cur.Supervision.AutoReview != nil && cur.Supervision.AutoReview.State == autoRunning, cur.Supervision.FollowedUpAt, lastRev, extra)
+	roundbind.RunLocked(&s.tasks.turns.mu, func() { _, curUnconf = s.tasks.turns.doc.UnconfirmedStart[id] })
+	return roundbind.ResumedReviewStillCurrent(true, true, cur.Supervision.ResumedAt, at, slices.Equal(active, activeUnsupersededAgents(cur, nil)), s.archiveMark() == mark, s.taskStartInFlight(id), s.tasks.turns.settling(id), s.taskWorkCurrent(id, at.Add(time.Microsecond-time.Nanosecond)), !loaded || roundbind.InterruptedSinceResumed(known, e.State == turnInterrupted, e.At, at, progKind, progAt), strict, cur.DoneAt != nil, cur.Cancelled(), curHeard, curTimer, curUnconf, cur.Supervision.AutoReview != nil && cur.Supervision.AutoReview.State == autoRunning, cur.Supervision.FollowedUpAt, lastRev, extra)
 }
 
 func (s *Service) resumedRoundStop(ctx context.Context, t Todo, at time.Time) taskapp.RoundStop {
