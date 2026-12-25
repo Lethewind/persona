@@ -29,9 +29,7 @@ func TestRememberedKindCoversItsFolderTreeOverTheBus(t *testing.T) {
 	}
 	clear()
 	t.Cleanup(clear)
-	old := taskSettleDelay
-	taskSettleDelay = func(NotifyConfig) time.Duration { return 0 }
-	t.Cleanup(func() { taskSettleDelay = old })
+	h.assistant.skipTaskDelay.Store(true)
 	box := connectTaskNode(t, h, "box")
 	m := h.machineByID("box")
 	m.mu.Lock()

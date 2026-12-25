@@ -103,9 +103,7 @@ func newTaskHub(t *testing.T) (*Hub, *taskNode) {
 	t.Helper()
 	h := newTestHub(t)
 	tn := connectTaskNode(t, h, "box")
-	old := taskSettleDelay
-	taskSettleDelay = func(NotifyConfig) time.Duration { return 0 }
-	t.Cleanup(func() { taskSettleDelay = old })
+	h.assistant.skipTaskDelay.Store(true)
 	connectAssistant(t, h)
 	return h, tn
 }

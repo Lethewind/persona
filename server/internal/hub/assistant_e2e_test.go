@@ -32,9 +32,7 @@ func TestAssistantOverTheBus(t *testing.T) {
 	clear := func() { clearAssistantSettings(store) }
 	clear()
 	t.Cleanup(clear)
-	old := taskSettleDelay
-	taskSettleDelay = func(NotifyConfig) time.Duration { return 0 }
-	t.Cleanup(func() { taskSettleDelay = old })
+	h.assistant.skipTaskDelay.Store(true)
 	n := newAssistantNode(t, h) // the assistant's machine, "server"
 	n.m.info.Home = "/home/me"
 	n.m.online = true // runTask's execution guard sees this in-process peer as an online machine (#6806, as #11718).

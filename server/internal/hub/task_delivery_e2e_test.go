@@ -37,9 +37,7 @@ func TestTaskDeliveryTrackingOverTheBus(t *testing.T) {
 	}
 	clear()
 	t.Cleanup(clear)
-	old := taskSettleDelay
-	taskSettleDelay = func(NotifyConfig) time.Duration { return 0 }
-	t.Cleanup(func() { taskSettleDelay = old })
+	h.assistant.skipTaskDelay.Store(true)
 	t.Cleanup(assistant.SetSuperviseTimings(50*time.Millisecond, 300*time.Millisecond, 100*time.Millisecond))
 
 	var verdict atomic.Value
