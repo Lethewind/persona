@@ -174,8 +174,31 @@ func (b Boundary) CheckPaths(cwd string, paths []string) Decision {
 	}
 	for _, path := range paths {
 		if _, ok := b.writablePath(cwd, path, false); !ok {
-			return b.violation("file write outside writable roots", path)
+			d := b.violation("file write outside writable roots", path)
+			return d.WithReason(b.outsideRootsReason(d.Reason()))
 		}
 	}
 	return Decision{action: Allow}
+}
+
+// outsideRootsReason appends the writable roots to an outside-roots refusal so the model can move
+// the write or delegate it instead of retrying the same path. The list is the same one
+// writablePath checks against.
+func (b Boundary) outsideRootsReason(reason string) string {
+	if len(b.roots) == 0 {
+		return reason
+	}
+	const maxRoots, maxRootLength = 8, 200
+	var listed []string
+	for _, root := range b.roots[:min(len(b.roots), maxRoots)] {
+		if len(root) > maxRootLength {
+			root = strings.ToValidUTF8(root[:maxRootLength], "") + "…"
+		}
+		listed = append(listed, root)
+	}
+	more := ""
+	if len(b.roots) > maxRoots {
+		more = fmt.Sprintf(" and %d more", len(b.roots)-maxRoots)
+	}
+	return fmt.Sprintf("%s Writable directories: %s%s.", reason, strings.Join(listed, ", "), more)
 }

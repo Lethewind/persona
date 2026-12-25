@@ -2,11 +2,13 @@ package writeboundary
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/writeboundary/ossandbox"
 )
@@ -134,5 +136,62 @@ func TestShellConfinementFallbackAcrossModesAndPlatforms(t *testing.T) {
 			}
 		}
 		restore()
+	}
+}
+
+// TestOutsideRootsReasonNamesWritableRoots checks that a refused write says which directories are
+// writable, so the model can move the write or delegate it instead of retrying the same path.
+func TestOutsideRootsReasonNamesWritableRoots(t *testing.T) {
+	f := setup(t)
+	b := f.boundary(ModeEnforce)
+	reason := b.CheckPaths(f.home, []string{filepath.Join(f.repo, "notes.md")}).Reason()
+	for _, want := range []string{"file write outside writable roots", "Use agent_send to ask an existing Agent or task_plan to delegate the work.", "Writable directories: ", f.assistant, f.memory, f.extra} {
+		if !strings.Contains(reason, want) {
+			t.Errorf("refusal does not mention %q:\n%s", want, reason)
+		}
+	}
+	// Only the list is checked: the refusal also quotes the refused path, which lies under f.repo.
+	if listed := reason[strings.Index(reason, "Writable directories: "):]; strings.Contains(listed, f.repo) {
+		t.Errorf("refusal lists the refused directory %q as writable:\n%s", f.repo, reason)
+	}
+	// The other refusals keep their wording: they are not about where the writable roots are.
+	if got := b.CheckTool("bash", f.home, json.RawMessage(`{}`)).Reason(); strings.Contains(got, "Writable directories") {
+		t.Errorf("an unrelated refusal lists writable directories:\n%s", got)
+	}
+}
+
+func TestOutsideRootsReasonBoundsTheList(t *testing.T) {
+	home := t.TempDir()
+	var roots []string
+	for i := 0; i < 12; i++ {
+		roots = append(roots, filepath.Join(home, "root", strings.Repeat("长", 120), fmt.Sprint(i)))
+	}
+	b := New(ModeEnforce, home, roots)
+	b.roots = roots
+	reason := b.CheckPaths(home, []string{filepath.Join(home, "elsewhere", "file")}).Reason()
+	if !utf8.ValidString(reason) {
+		t.Fatalf("refusal is not valid UTF-8:\n%q", reason)
+	}
+	const prefix, suffix = "Writable directories: ", " and 4 more."
+	_, after, ok := strings.Cut(reason, prefix)
+	if !ok {
+		t.Fatalf("refusal missing writable directory list:\n%s", reason)
+	}
+	body, hasMore := strings.CutSuffix(after, suffix)
+	if !hasMore {
+		t.Fatalf("refusal does not say how many writable directories were left out:\n%s", reason)
+	}
+	parts := strings.Split(body, ", ")
+	if len(parts) != 8 {
+		t.Errorf("refusal lists %d writable directories, want 8:\n%s", len(parts), reason)
+	}
+	for _, item := range parts {
+		if !strings.HasSuffix(item, "…") || len(item) > 200+len("…") || strings.Contains(item, strings.Repeat("长", 70)) {
+			t.Errorf("listed root was not trimmed to 200 bytes: len=%d item=%q", len(item), item)
+		}
+	}
+	b.roots = nil
+	if got := b.CheckPaths(home, []string{filepath.Join(home, "elsewhere", "file")}).Reason(); strings.Contains(got, "Writable directories") {
+		t.Errorf("refusal without writable roots still names a list:\n%s", got)
 	}
 }
