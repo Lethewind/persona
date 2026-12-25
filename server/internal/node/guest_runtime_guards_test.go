@@ -79,10 +79,8 @@ func TestGuestRuntimeGuardsOnModesDirectSendAndFork(t *testing.T) {
 	}
 
 	t.Run("nil state never panics across guest guards, modes, model, rewind, aside, and fork", func(t *testing.T) {
-		n, _, conn, _, _ := setupGuest(t, true)
-		savedState := n.state
-		n.state = nil
-		defer func() { n.state = savedState }()
+		live, _, conn, _, _ := setupGuest(t, true)
+		n := detachedNilStateNode(t, live)
 
 		const plainID = "agy-plain-non-guest"
 		n.runtimes.setSessions(conn, []proto.Session{{
