@@ -54,9 +54,10 @@ func TestTakeSnapshotFinishesTheFirstLoad(t *testing.T) {
 	s.todos.loaded = false
 	s.supervise.mu.Lock() // the load gets no further than restoreSupervisePending
 	go s.takeSnapshot(done)
-	time.Sleep(300 * time.Millisecond)
-	if plans.Err() != nil {
+	select {
+	case <-plans.Done():
 		t.Error("the plans were read while the first load was still at work")
+	case <-time.After(300 * time.Millisecond):
 	}
 	s.supervise.mu.Unlock()
 	<-done
@@ -106,8 +107,7 @@ func liveSnapshotService(tb testing.TB) *Service {
 	return s
 }
 
-// BenchmarkTakeSnapshot is one whole read of the live snapshot's sources: what a message waits for once the snapshot
-// held is older than snapshotFresh.
+// BenchmarkTakeSnapshot is one whole read of the live snapshot's sources: what a message waits for once it is stale.
 func BenchmarkTakeSnapshot(b *testing.B) {
 	s := liveSnapshotService(b)
 	b.ReportAllocs()
