@@ -247,10 +247,9 @@ func statusesListed(svc *assistant.Service, hub *autonomyTestHub, status map[str
 	svc.NodeEvent("server", "sessions.changed", json.RawMessage(`{}`))
 }
 
-// R8-MF-1: what an external_data tool brings into a turn stays until a turn end is seen, whatever the owner writes or
-// says meanwhile: also when the session list does not show the turn running yet (a tool can run before the next list),
-// and when a side chat reads it while its parent conversation, where the side chat's writes run, is idle. The next
-// turn end seen there ends it.
+// R8-MF-1: what an external_data tool brings into a turn is cleared by a non-empty clean owner message (whether the
+// session list already showed the turn running, did not list it yet, or a side chat read while its parent
+// conversation was idle), whereas a textless UserSpoke leaves the tool's taint until the next turn end seen there.
 func TestOwnerWordsLeaveAToolsTaint(t *testing.T) {
 	sends := func(t *testing.T, ctx context.Context, svc *assistant.Service) {
 		t.Helper()
@@ -264,11 +263,14 @@ func TestOwnerWordsLeaveAToolsTaint(t *testing.T) {
 		name          string
 		listed, aside bool // the list shows main-sess working before the tool runs; the side chat reads, main-sess idle
 		owner         func(*testing.T, context.Context, *assistant.Service)
+		tainted       bool // after the owner event
 	}{
-		{"turn listed working, the owner sends", true, false, sends},
-		{"turn not listed yet, the owner sends", false, false, sends},
-		{"turn not listed yet, the owner speaks", false, false, speaks},
-		{"side chat while its parent is idle, the owner sends", false, true, sends},
+		{"turn listed working, the owner sends", true, false, sends, false},
+		{"turn listed working, the owner speaks", true, false, speaks, true},
+		{"turn not listed yet, the owner sends", false, false, sends, false},
+		{"turn not listed yet, the owner speaks", false, false, speaks, true},
+		{"side chat while its parent is idle, the owner sends", false, true, sends, false},
+		{"side chat while its parent is idle, the owner speaks", false, true, speaks, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
@@ -288,9 +290,12 @@ func TestOwnerWordsLeaveAToolsTaint(t *testing.T) {
 			if raw, handled, err := svc.NodeRequest(ctx, "server", "mcp.call", params); err != nil || !handled {
 				t.Fatalf("examplefeed_read from %s: handled:%v err:%v %+v", caller, handled, err, raw)
 			}
+			if !askOutward(t, ctx, svc, hub, "main-sess", "ix_before_owner_words") {
+				t.Fatal("examplefeed_read did not taint its turn before the owner event")
+			}
 			tc.owner(t, ctx, svc)
-			if !askOutward(t, ctx, svc, hub, "main-sess", "ix_after_owner_words") {
-				t.Fatal("the owner's words ended the tool's taint before its turn ended: the outward write ran without the owner")
+			if got := askOutward(t, ctx, svc, hub, "main-sess", "ix_after_owner_words"); got != tc.tainted {
+				t.Fatalf("after the owner event the outward write asks the owner: %v, want %v", got, tc.tainted)
 			}
 			statusesListed(svc, hub, map[string]string{"main-sess": proto.StatusWorking, "side-sess": proto.StatusDone})
 			statusesListed(svc, hub, map[string]string{"main-sess": proto.StatusDone})
@@ -303,8 +308,9 @@ func TestOwnerWordsLeaveAToolsTaint(t *testing.T) {
 }
 
 // R9-MF-1: a message the owner's devices share with no client_msg_id taints the running turn beside what an
-// external_data tool brought into it, never in its place: the owner's next words end the share's mark and leave the
-// tool's, in either order, until the turn end seen next. A share alone still ends on them.
+// external_data tool brought into it, never in its place: a textless UserSpoke ends the share's mark and leaves the
+// tool's, in either order, until the turn end seen next (and ends a share alone), while a non-empty clean owner send
+// clears both the share's mark and the running turn's tool taint.
 func TestASharesMarkLeavesAToolsTaint(t *testing.T) {
 	share := func(t *testing.T, ctx context.Context, svc *assistant.Service) {
 		t.Helper()
@@ -332,12 +338,14 @@ func TestASharesMarkLeavesAToolsTaint(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		steps   []step
-		tainted bool // after the owner's words
+		tainted bool // after the owner event
 	}{
-		{"tool, then a share, the owner sends", []step{read, share, sends}, true},
+		{"tool, then a share, the owner sends", []step{read, share, sends}, false},
 		{"tool, then a share, the owner speaks", []step{read, share, speaks}, true},
-		{"a share, then a tool, the owner sends", []step{share, read, sends}, true},
+		{"a share, then a tool, the owner sends", []step{share, read, sends}, false},
+		{"a share, then a tool, the owner speaks", []step{share, read, speaks}, true},
 		{"a share alone, the owner sends", []step{share, sends}, false},
+		{"a share alone, the owner speaks", []step{share, speaks}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
@@ -346,11 +354,15 @@ func TestASharesMarkLeavesAToolsTaint(t *testing.T) {
 			svc.SetExtensions(&outwardExt{})
 			statusesListed(svc, hub, map[string]string{"main-sess": proto.StatusIdle})
 			statusesListed(svc, hub, map[string]string{"main-sess": proto.StatusWorking})
-			for _, s := range tc.steps {
+			for _, s := range tc.steps[:len(tc.steps)-1] {
 				s(t, ctx, svc)
 			}
+			if !askOutward(t, ctx, svc, hub, "main-sess", "ix_before_owner_words") {
+				t.Fatal("the share/tool steps did not taint the running turn before the owner event")
+			}
+			tc.steps[len(tc.steps)-1](t, ctx, svc)
 			if got := askOutward(t, ctx, svc, hub, "main-sess", "ix_after_owner_words"); got != tc.tainted {
-				t.Fatalf("after the owner's words the outward write asks the owner: %v, want %v", got, tc.tainted)
+				t.Fatalf("after the owner event the outward write asks the owner: %v, want %v", got, tc.tainted)
 			}
 			statusesListed(svc, hub, map[string]string{"main-sess": proto.StatusDone})
 			statusesListed(svc, hub, map[string]string{"main-sess": proto.StatusWorking}) // the next turn
