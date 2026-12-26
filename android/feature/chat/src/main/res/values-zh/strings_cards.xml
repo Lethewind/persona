@@ -20,6 +20,7 @@
     <string name="chat_start_cause_timeout">启动超时</string>
     <string name="chat_start_cause_denied">该电脑未允许此操作</string>
     <string name="chat_start_cause_update">这台电脑上的 Persona 需要更新</string>
+    <string name="chat_start_cause_permission">本次执行权限或工作区已变化，请重新核对后再确认。</string>
     <string name="chat_handoff_interrupted">中断了 · %1$s</string>
     <string name="chat_usage_limit">用量到上限</string>
     <string name="chat_usage_limit_resets">用量到上限 · %1$s 重置</string>

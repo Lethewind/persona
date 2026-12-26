@@ -6,7 +6,7 @@ package persona.core.domain.tasks
  * row say a known cause in a few plain words, keep a sentence the hub already wrote for people, and otherwise say to
  * open the task.
  */
-enum class StartCause { ConnectionLost, Offline, TimedOut, NotAllowed, NeedsUpdate }
+enum class StartCause { ConnectionLost, Offline, TimedOut, NotAllowed, NeedsUpdate, PermissionChanged }
 
 sealed interface StartFailurePlain {
     data class Known(val cause: StartCause) : StartFailurePlain
@@ -31,6 +31,8 @@ fun startCause(raw: String): StartCause? {
     val text = raw.lowercase()
     val tokens = text.split(Regex("\\P{L}+")).filter { it.isNotEmpty() }.toSet()
     fun has(terms: List<String>) = terms.any { text.contains(it) }
+    // The hub sends this refusal in fixed English with no error code.
+    if (has(listOf("execution permission or workspace has changed"))) return StartCause.PermissionChanged
     if (has(listOf("connection closed", "connection reset", "connection lost", "broken pipe", "node exited", "连接断了", "接続が切れ")) // i18n-ignore: matches the hub's own sentences
         || "eof" in tokens) return StartCause.ConnectionLost
     if (has(listOf("deadline exceeded", "timed out", "timeout", "超时", "タイムアウト"))) return StartCause.TimedOut // i18n-ignore: matches the hub's own sentences

@@ -231,6 +231,7 @@ internal object CoreTaskDetailFormat {
         StartCause.TimedOut -> R.string.agents_tasks_kernel_start_cause_timed_out
         StartCause.NotAllowed -> R.string.agents_tasks_kernel_start_cause_not_allowed
         StartCause.NeedsUpdate -> R.string.agents_tasks_kernel_start_cause_needs_update
+        StartCause.PermissionChanged -> R.string.agents_tasks_kernel_start_cause_permission_changed
     }
 
     /** Classifies raw `startError` text via shared domain `startFailurePlain`. */

@@ -300,6 +300,14 @@
         <item quantity="one">✓ Started %1$d task</item>
         <item quantity="other">✓ Started %1$d tasks</item>
     </plurals>
+    <plurals name="chat_tasks_plan_partly_started">
+        <item quantity="one">Started %1$d of %2$d task</item>
+        <item quantity="other">Started %1$d of %2$d tasks</item>
+    </plurals>
+    <plurals name="chat_tasks_plan_none_started">
+        <item quantity="one">Didn\'t start · %1$d task</item>
+        <item quantity="other">Didn\'t start · %1$d tasks</item>
+    </plurals>
     <plurals name="chat_tasks_plan_dismissed">
         <item quantity="one">Not started · %1$d task</item>
         <item quantity="other">Not started · %1$d tasks</item>

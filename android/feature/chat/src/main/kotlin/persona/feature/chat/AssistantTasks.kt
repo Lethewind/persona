@@ -58,6 +58,7 @@ import kotlinx.serialization.json.contentOrNull
 import persona.core.contracts.AgentState
 import persona.core.contracts.FeedItem
 import persona.core.contracts.Interaction
+import persona.core.contracts.PlanTask
 import persona.core.contracts.Session
 import persona.core.contracts.SessionKey
 import persona.core.contracts.TaskPlan
@@ -78,6 +79,7 @@ import persona.core.designsystem.Tokens
 import persona.core.designsystem.WorkflowIcon
 import persona.core.designsystem.rememberCopy
 import persona.core.designsystem.rememberOpenEdge
+import persona.core.designsystem.startFailureCodeLine
 import persona.core.designsystem.unfolding
 import persona.core.domain.sort.WorkflowSummary
 import persona.core.designsystem.icons.PhIcon
@@ -501,14 +503,16 @@ internal fun PlanCard(given: TaskPlan, host: AssistantTaskHost) {
     val glass = PersonaTheme.style == persona.core.designsystem.AppStyle.Glass
     if (!plan.isPendingStart) {
         Column(verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs)) {
-            if (glass && plan.state != "started") GlassPlanNotStarted(plan.tasks.size)
-            else Text(pluralStringResource(if (plan.state == "started") R.plurals.chat_tasks_plan_started else R.plurals.chat_tasks_plan_dismissed,
-                plan.tasks.size, plan.tasks.size),
-                style = PersonaTheme.type.callout, color = PersonaTheme.palette.ink2)
-            plan.tasks.filter { it.error != null }.forEach {
-                // A blank reason from the hub says so instead of ending on the colon (#4498, iOS #4138).
-                val reason = it.error.orEmpty().trim().ifEmpty { stringResource(R.string.chat_tasks_plan_reason_unknown) }
-                Text(stringResource(R.string.chat_tasks_plan_task_failed, it.title, reason), style = PersonaTheme.type.caption, color = PersonaTheme.palette.danger.text)
+            val failed = plan.tasks.filter { it.error != null }
+            when {
+                plan.state == "started" -> PlanStartedHeading(plan.tasks.size, failed.size)
+                glass -> GlassPlanNotStarted(plan.tasks.size)
+                else -> Text(pluralStringResource(R.plurals.chat_tasks_plan_dismissed, plan.tasks.size, plan.tasks.size),
+                    style = PersonaTheme.type.callout, color = PersonaTheme.palette.ink2)
+            }
+            failed.forEach {
+                Text(stringResource(R.string.chat_tasks_plan_task_failed, it.title, planFailureReason(it)),
+                    style = PersonaTheme.type.caption, color = PersonaTheme.palette.danger.text)
             }
             // what Always made on this plan's suggested rule stays with it once it is started
             RuleSuggestionLine("plan:${plan.id}", null, host.tasks, host.onError, host.manager)
@@ -621,6 +625,35 @@ internal fun PlanCard(given: TaskPlan, host: AssistantTaskHost) {
             host.tasks.startPlan(plan, remember, host.onError, edits, host.manager)
         }
     }
+}
+
+/** A started plan's line: a check only when every Agent started, else how many did. */
+@Composable
+private fun PlanStartedHeading(total: Int, failed: Int) {
+    val palette = PersonaTheme.palette
+    if (failed == 0) {
+        Text(pluralStringResource(R.plurals.chat_tasks_plan_started, total, total), Modifier.testTag("plan-started"),
+            style = PersonaTheme.type.callout, color = palette.ink2)
+        return
+    }
+    val none = failed >= total
+    Row(Modifier.testTag(if (none) "plan-started-none" else "plan-started-partial"), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Tokens.Space.xs)) {
+        JIcon(if (none) PhIcons.XCircle else PhIcons.WarningCircle, decorative = true, size = Tokens.Size.iconXS,
+            tint = if (none) palette.danger.dot else palette.cautionText)
+        Text(if (none) pluralStringResource(R.plurals.chat_tasks_plan_none_started, total, total)
+            else pluralStringResource(R.plurals.chat_tasks_plan_partly_started, total, total - failed, total),
+            style = PersonaTheme.type.callout, color = palette.ink2)
+    }
+}
+
+/** Why one planned task did not start: its code's words, else a known cause's, else what the hub wrote. */
+@Composable
+private fun planFailureReason(task: PlanTask): String {
+    // A blank reason from the hub says so instead of ending on the colon (#4498, iOS #4138).
+    val raw = task.error.orEmpty().trim()
+    return startFailureCodeLine(task.errorCode, task.errorArgs)
+        ?: if (raw.isEmpty()) stringResource(R.string.chat_tasks_plan_reason_unknown) else startFailureWhy(raw) ?: raw
 }
 
 // ── tasks ──

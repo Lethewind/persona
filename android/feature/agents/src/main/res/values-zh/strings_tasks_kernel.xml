@@ -298,6 +298,7 @@
     <string name="agents_tasks_kernel_start_cause_timed_out">启动超时</string>
     <string name="agents_tasks_kernel_start_cause_not_allowed">权限被拒绝</string>
     <string name="agents_tasks_kernel_start_cause_needs_update">电脑端需要更新</string>
+    <string name="agents_tasks_kernel_start_cause_permission_changed">执行权限或工作区已变化</string>
     <string name="agents_tasks_kernel_start_detail_computer">电脑</string>
     <string name="agents_tasks_kernel_start_detail_launcher">启动器</string>
     <string name="agents_tasks_kernel_start_detail_folder">目录</string>

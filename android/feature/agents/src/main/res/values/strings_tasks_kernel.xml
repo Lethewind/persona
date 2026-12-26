@@ -298,6 +298,7 @@
     <string name="agents_tasks_kernel_start_cause_timed_out">Starting timed out</string>
     <string name="agents_tasks_kernel_start_cause_not_allowed">Permission was denied</string>
     <string name="agents_tasks_kernel_start_cause_needs_update">Computer needs an update</string>
+    <string name="agents_tasks_kernel_start_cause_permission_changed">Execution permission or workspace changed</string>
     <string name="agents_tasks_kernel_start_detail_computer">Computer</string>
     <string name="agents_tasks_kernel_start_detail_launcher">Launcher</string>
     <string name="agents_tasks_kernel_start_detail_folder">Folder</string>

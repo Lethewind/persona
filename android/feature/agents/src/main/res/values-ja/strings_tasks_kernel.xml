@@ -298,6 +298,7 @@
     <string name="agents_tasks_kernel_start_cause_timed_out">起動がタイムアウトしました</string>
     <string name="agents_tasks_kernel_start_cause_not_allowed">権限が拒否されました</string>
     <string name="agents_tasks_kernel_start_cause_needs_update">コンピュータの更新が必要です</string>
+    <string name="agents_tasks_kernel_start_cause_permission_changed">実行権限または作業場所が変わりました</string>
     <string name="agents_tasks_kernel_start_detail_computer">コンピュータ</string>
     <string name="agents_tasks_kernel_start_detail_launcher">ランチャー</string>
     <string name="agents_tasks_kernel_start_detail_folder">フォルダ</string>

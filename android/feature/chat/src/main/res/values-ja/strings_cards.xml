@@ -20,6 +20,7 @@
     <string name="chat_start_cause_timeout">起動に時間がかかりすぎました</string>
     <string name="chat_start_cause_denied">このコンピューターで許可されませんでした</string>
     <string name="chat_start_cause_update">このコンピューターの Persona を更新する必要があります</string>
+    <string name="chat_start_cause_permission">実行権限または作業場所が変わりました。内容を確認してからもう一度承認してください。</string>
     <string name="chat_handoff_interrupted">中断 · %1$s</string>
     <string name="chat_usage_limit">使用量の上限</string>
     <string name="chat_usage_limit_resets">使用量の上限 · %1$sにリセット</string>

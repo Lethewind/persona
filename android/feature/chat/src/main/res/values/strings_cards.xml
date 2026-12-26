@@ -22,6 +22,7 @@
     <string name="chat_start_cause_timeout">It took too long to start</string>
     <string name="chat_start_cause_denied">This computer didn\'t allow it</string>
     <string name="chat_start_cause_update">Persona on this computer needs an update</string>
+    <string name="chat_start_cause_permission">The execution permission or workspace changed. Review the task before confirming again.</string>
     <string name="chat_handoff_interrupted">Interrupted · %1$s</string>
     <string name="chat_usage_limit">Usage Limit</string>
     <string name="chat_usage_limit_resets">Usage Limit · resets %1$s</string>

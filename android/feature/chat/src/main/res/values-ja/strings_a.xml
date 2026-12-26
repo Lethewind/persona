@@ -285,6 +285,12 @@
     <plurals name="chat_tasks_plan_started">
         <item quantity="other">✓ %1$d件のタスクを開始</item>
     </plurals>
+    <plurals name="chat_tasks_plan_partly_started">
+        <item quantity="other">%2$d 件中 %1$d 件を開始しました</item>
+    </plurals>
+    <plurals name="chat_tasks_plan_none_started">
+        <item quantity="other">%1$d 件のタスクを開始できませんでした</item>
+    </plurals>
     <plurals name="chat_tasks_plan_dismissed">
         <item quantity="other">未開始 · %1$d件のタスク</item>
     </plurals>

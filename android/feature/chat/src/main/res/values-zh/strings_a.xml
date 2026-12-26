@@ -285,6 +285,12 @@
     <plurals name="chat_tasks_plan_started">
         <item quantity="other">✓ 开了 %1$d 个任务</item>
     </plurals>
+    <plurals name="chat_tasks_plan_partly_started">
+        <item quantity="other">只开了 %1$d/%2$d 个任务</item>
+    </plurals>
+    <plurals name="chat_tasks_plan_none_started">
+        <item quantity="other">%1$d 个任务没开起来</item>
+    </plurals>
     <plurals name="chat_tasks_plan_dismissed">
         <item quantity="other">没开 · %1$d 个任务</item>
     </plurals>
