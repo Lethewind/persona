@@ -1580,7 +1580,8 @@ func TestResumedSoleWorkerUnlinked(t *testing.T) {
 }
 
 func TestStartMissedTurnResumedPark(t *testing.T) {
-	t.Cleanup(assistant.SetSuperviseTimings(10*time.Millisecond, 50*time.Millisecond, 50*time.Millisecond))
+	// Keep the default digest gather window so the seeded pending_review reminder does not
+	// compete with watchTurn/settleTurn for DeviceSessionItems while the test pauses settleTurn's reread.
 	s, hub, database, id, sid, _ := seedStuckResumedDeployTask(t, stuckResumedSeedOpts{ledgerMode: "none", newClosedRound: true})
 	// The patrol discovers the end on its first read. Park during settlement's reread.
 	read, release := make(chan struct{}, 1), make(chan struct{})
@@ -1588,7 +1589,14 @@ func TestStartMissedTurnResumedPark(t *testing.T) {
 	parked := false
 	hub.startMu.Lock()
 	hub.afterDeviceCall = func(p assistant.DeviceCall) {
-		if p.Method == assistantwire.DeviceSessionItems && strings.Contains(string(p.Params), sid) && reads.Add(1) == 2 {
+		if p.Method != assistantwire.DeviceSessionItems {
+			return
+		}
+		var req struct {
+			SessionID string `json:"session_id"`
+			Turns     int    `json:"turns"`
+		}
+		if json.Unmarshal(p.Params, &req) == nil && req.SessionID == sid && req.Turns == 1 && reads.Add(1) == 2 {
 			read <- struct{}{}
 			select {
 			case <-release:
@@ -1623,5 +1631,67 @@ func TestStartMissedTurnResumedPark(t *testing.T) {
 	cur := readReopenTodo(t, s, id)
 	if !ok || !parked || cur.Supervision.State != "parked" || hub.judgeCalls.Load() != 0 {
 		t.Fatalf("patrol finished=%v reads=%d state=%s judgments=%d ledger=%v", ok, reads.Load(), cur.Supervision.State, hub.judgeCalls.Load(), ledger.Turns[id])
+	}
+}
+
+func TestStartMissedTurnConcurrentParkKeepsParked(t *testing.T) {
+	t.Cleanup(assistant.SetSuperviseTimings(10*time.Millisecond, 50*time.Millisecond, 50*time.Millisecond))
+	s, hub, database, id, sid, _ := seedStuckResumedDeployTask(t, stuckResumedSeedOpts{ledgerMode: "none", newClosedRound: true})
+	// Trigger park concurrently with patrol settlement without blocking settleTurn, exercising the
+	// write-boundary race between startMissedTurn/taskWorks and task_review(verdict=parked).
+	startPark := make(chan struct{}, 1)
+	var reads atomic.Int32
+	hub.startMu.Lock()
+	hub.afterDeviceCall = func(p assistant.DeviceCall) {
+		if p.Method != assistantwire.DeviceSessionItems {
+			return
+		}
+		var req struct {
+			SessionID string `json:"session_id"`
+			Turns     int    `json:"turns"`
+		}
+		if json.Unmarshal(p.Params, &req) == nil && req.SessionID == sid && req.Turns == 1 && reads.Add(1) == 2 {
+			select {
+			case startPark <- struct{}{}:
+			default:
+			}
+		}
+	}
+	hub.startMu.Unlock()
+	parked := false
+	var ledger struct {
+		Turns map[string]struct {
+			State  string          `json:"state"`
+			Judged json.RawMessage `json:"judged"`
+		} `json:"turns"`
+	}
+	ok := runLoopFor(t, s, 8*time.Second, func() bool {
+		select {
+		case <-startPark:
+			args := map[string]any{
+				"todo_id": id, "verdict": "parked", "until": "2h", "reason": "Waiting for upstream deploy", "waiting_on": "external_event",
+				"note":     "outward-promise: wait for the upstream deploy",
+				"evidence": map[string]any{"kind": "external_event", "target": "Upstream deploy", "wake": "Deploy reaches green", "next_actor": "external", "url": "https://status.example.com/deploy/1"},
+			}
+			out, err := runToolOn(t, s, "server", "main0001", "task_review", args)
+			if err != nil && strings.Contains(out+err.Error(), "task changed before parking was recorded") {
+				out, err = runToolOn(t, s, "server", "main0001", "task_review", args)
+			}
+			if err != nil {
+				t.Fatalf("park: %v (%s)", err, out)
+			}
+			parked = true
+			return false
+		default:
+		}
+		if _, err := database.Setting(t.Context(), reviewTurnLedgerKey, &ledger); err != nil {
+			t.Fatal(err)
+		}
+		entry := ledger.Turns[id]
+		return parked && (entry.State == "before" || len(entry.Judged) > 0 && string(entry.Judged) != "null")
+	})
+	cur := readReopenTodo(t, s, id)
+	if !ok || !parked || cur.Supervision.State != "parked" {
+		t.Fatalf("concurrent park finished=%v parked=%v reads=%d state=%s judgments=%d ledger=%+v", ok, parked, reads.Load(), cur.Supervision.State, hub.judgeCalls.Load(), ledger.Turns[id])
 	}
 }

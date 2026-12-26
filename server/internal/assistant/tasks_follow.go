@@ -852,12 +852,12 @@ func (s *Service) settleTurnReporting(ctx context.Context, machine, sid, unheard
 	// Reserve first: resumed-work idle retraction may wait on the turn ledger, and a look must be able to observe this
 	// receipt while that ledger is held. The task's other work still happens before its receipt is written.
 	if missedStart {
-		started, ok := startMissedTurn(ctx, s, t.ID, last.Loop != nil || last.GoalTurn() || nativeLoopStart(items).NativeLoopID != "", items, last, reserved)
+		started, next, ok := startMissedTurn(ctx, s, t.ID, last.Loop != nil || last.GoalTurn() || nativeLoopStart(items).NativeLoopID != "", items, last, reserved)
 		if !ok {
 			s.releaseReceiptOnly(t.ID, reserved)
 			return settleRefused
 		}
-		t, _ = s.todoNow(t.ID)
+		t = next
 		s.tasks.mu.Lock()
 		if since, worked = s.tasks.working[t.ID]; reserved.Before(started) && s.tasks.receipted[t.ID].Equal(started) {
 			reserved = started
@@ -1076,8 +1076,8 @@ func (s *Service) settleTurnReporting(ctx context.Context, machine, sid, unheard
 	// A paged reply may have lost its tail (the file lines and the closeout are there): read the whole item.
 	text = s.taskAnswer(cctx, last.MachineID, last.SessionID, items, text)
 	current, ok := s.todoNow(t.ID)
-	if !ok || current.Cancelled() || current.AgentAborted(machine, sid) {
-		s.logf("task %s: cancelled or agent %s/%s aborted: not issuing done receipt", t.ID, machine, sid)
+	if !ok || current.Cancelled() || current.AgentAborted(machine, sid) || missedStart && named && t.Supervision != nil && current.Supervision != nil && !roundbind.SameReviewTimes(current.Supervision.Reviews, t.Supervision.Reviews, func(r TaskReview) time.Time { return r.At }) {
+		s.logf("task %s: cancelled, reviewed, or agent %s/%s aborted: not issuing done receipt", t.ID, machine, sid)
 		return settleRefused
 	}
 	fire := nativeLoopStart(items)

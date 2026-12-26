@@ -1103,3 +1103,41 @@ func TestResumedReviewStillCurrentRechecksInterruptedAndUnconfirmed(t *testing.T
 		}
 	})
 }
+
+func TestResumeOrSupersede(t *testing.T) {
+	t.Run("predates_seen_marks_looked_without_resuming", func(t *testing.T) {
+		var seen, looked, resumed int
+		ResumeOrSupersede(true, func() bool { seen++; return true }, func() { looked++ }, func() { resumed++ })
+		if seen != 1 || looked != 1 || resumed != 0 {
+			t.Fatalf("seen=%d looked=%d resumed=%d, want 1/1/0", seen, looked, resumed)
+		}
+	})
+	t.Run("predates_unseen_skips_looked_and_resume", func(t *testing.T) {
+		var seen, looked, resumed int
+		ResumeOrSupersede(true, func() bool { seen++; return false }, func() { looked++ }, func() { resumed++ })
+		if seen != 1 || looked != 0 || resumed != 0 {
+			t.Fatalf("seen=%d looked=%d resumed=%d, want 1/0/0", seen, looked, resumed)
+		}
+	})
+	t.Run("current_turn_resumes", func(t *testing.T) {
+		var seen, looked, resumed int
+		ResumeOrSupersede(false, func() bool { seen++; return true }, func() { looked++ }, func() { resumed++ })
+		if seen != 0 || looked != 0 || resumed != 1 {
+			t.Fatalf("seen=%d looked=%d resumed=%d, want 0/0/1", seen, looked, resumed)
+		}
+	})
+}
+
+func TestSameReviewTimes(t *testing.T) {
+	t0 := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
+	id := func(v time.Time) time.Time { return v }
+	if !SameReviewTimes([]time.Time{t0}, []time.Time{t0.In(time.FixedZone("x", 3600))}, id) {
+		t.Fatal("equal instant in different zones must match")
+	}
+	if SameReviewTimes([]time.Time{t0}, []time.Time{t0, t0.Add(time.Second)}, id) {
+		t.Fatal("appended review must not match")
+	}
+	if SameReviewTimes([]time.Time{t0}, []time.Time{t0.Add(time.Second)}, id) {
+		t.Fatal("changed timestamp must not match")
+	}
+}

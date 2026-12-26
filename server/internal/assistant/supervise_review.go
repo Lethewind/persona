@@ -1021,7 +1021,7 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 			reviewEvidence = reviewDeliveryEvidence(ctx, s, t, verdict == reviewRework)
 		}
 		reviewEvidence = delivery.withUncheckedPRs(reviewEvidence, time.Now().UTC())
-		if verdict == reviewAccepted && closing == nil {
+		if closing == nil {
 			s.tasks.completionMu.Lock()
 		}
 		// The round view is re-read inside the write closure below, which runs under
@@ -1216,7 +1216,7 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 			}
 			return g
 		}())
-		if verdict == reviewAccepted && closing == nil {
+		if closing == nil {
 			s.tasks.completionMu.Unlock()
 		}
 		if followUpErr != nil {

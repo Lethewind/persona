@@ -1213,6 +1213,31 @@ func HandleMatchedRecoveredTurn(turnDone, turnInterrupted, deferred, hasJudgeFai
 	ApplyRecoveredTurnAction(act, markLooked, markRecovered, clearResumed, autoFinish, discardJudgment, resume)
 }
 
+// ResumeOrSupersede retires an unjudged ledger turn when a newer review or wait already superseded it;
+// otherwise it resumes judgment for that turn.
+func ResumeOrSupersede(predates bool, markSeen func() bool, markLooked, resume func()) {
+	if predates {
+		if markSeen() {
+			markLooked()
+		}
+		return
+	}
+	resume()
+}
+
+// SameReviewTimes reports whether two supervision review histories have the same timestamps in order.
+func SameReviewTimes[T any](a, b []T, at func(T) time.Time) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if !at(a[i]).Equal(at(b[i])) {
+			return false
+		}
+	}
+	return true
+}
+
 // RecoveredSettleOutcome describes the result of settleTurn during resumed-round recovery, matching
 // assistant.turnSettle order (refused=0, later=1, held=2, taken=3).
 const (
