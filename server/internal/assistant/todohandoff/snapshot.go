@@ -12,10 +12,12 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/agentprompt"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -193,7 +195,7 @@ func RenderSnapshot(data prompts.TodoContextHandoff, initialPromptSource, transc
 		part.Request, _ = ClipTurn(data.Request, level.requestCap)
 		keptInitial := true
 		if data.InitialPrompt != "" {
-			if data.Request != "" && data.InitialPrompt == data.Request && part.Request == data.Request {
+			if data.Request != "" && part.Request == data.Request && promptCovers(data.Request, data.InitialPrompt) {
 				part.InitialPrompt = ""
 			} else {
 				clipped, kept, total, cut := ClipWithNotice(data.InitialPrompt, level.initialPromptCap, initialHint)
@@ -687,6 +689,31 @@ var runtimeTrailerPrefixes = func() []string {
 	return out
 }()
 
+// Ignore leading context only on the side that survives in full. Extra context
+// on the other side may itself contain instructions.
+func promptCovers(kept, other string) bool {
+	if kept == other {
+		return true
+	}
+	_, end := compat.FindLeadingContextBlocks(kept)
+	body := promptForComparison(kept[end:])
+	return body != "" && body == promptForComparison(other)
+}
+
+func promptForComparison(s string) string {
+	s = strings.TrimSpace(strings.ReplaceAll(s, "\r\n", "\n"))
+	// Keep whitespace inside literals, fenced code and indented blocks significant.
+	if strings.ContainsAny(s, "\"'`") || strings.Contains(s, ":\n") || strings.Contains(s, "\n    ") {
+		return s
+	}
+	if stem, ok := strings.CutSuffix(s, "。"); ok {
+		if r, _ := utf8.DecodeLastRuneInString(stem); unicode.Is(unicode.Han, r) {
+			s = stem
+		}
+	}
+	return textfmt.OneLine(s)
+}
+
 func turnDuplicatesInitial(turnText, initial string) bool {
 	turn := strings.TrimSpace(turnText)
 	init := strings.TrimSpace(initial)
@@ -699,7 +726,7 @@ func turnDuplicatesInitial(turnText, initial string) bool {
 			break
 		}
 	}
-	if turn == init {
+	if promptCovers(init, turn) {
 		return true
 	}
 	if !strings.HasPrefix(turn, init) {
