@@ -1873,12 +1873,12 @@ func TestDecisionCardDecoupledBudgetRealisticChineseAndMixedOptions(t *testing.T
 			s.tbriefs.mu.Unlock()
 
 			waitsForReview(t, s, f, todo.ID, "Ready for decision.")
+			s.sendReports() // the turn's own progress report is not one of the decision's cards
 			before := len(posts())
 			reviewTask(t, s, todo.ID, map[string]any{"prior_decision": "none in fixture", "new_context": "new fixture context",
 				"verdict": "needs_user", "why_owner": whyVisible, "headline": tc.headline, "evidence_detail": metricsDetail,
 				"recommend": tc.rec, "options": tc.options, "cost_of_waiting": tc.cost, "link": mrURL,
 			})
-
 			after := posts()[before:]
 			if len(after) != 1 {
 				t.Fatalf("posted %d cards, want 1", len(after))
