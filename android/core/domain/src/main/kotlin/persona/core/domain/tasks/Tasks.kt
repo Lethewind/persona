@@ -104,7 +104,11 @@ enum class TaskState(val label: CoreText, val rank: Int) {
                     persona.core.contracts.generated.TodoPhase.NeedsYou -> NeedsYou
                     else -> Followup
                 }
-                else -> NotStarted
+                // A list summary names no Agents: the hub's phase says more than their absence.
+                else -> when (todo.view?.phase) {
+                    persona.core.contracts.generated.TodoPhase.Working -> Working
+                    else -> NotStarted
+                }
             }
         }
 

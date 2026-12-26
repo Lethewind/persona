@@ -520,33 +520,7 @@ class TasksStore(
                         if (completion != null && (todo.ask == null || todo.ask == completion.first)) {
                             completion.second
                         } else {
-                            var reconciled = todo
-                            val settledTopAsk = reconciled.ask?.takeIf { ask ->
-                                val key = reconciled.id to ask.askedAt
-                                if (ask.isBlockedDelivery) key in settledBlockedAsks else key in acceptedAsks
-                            }
-                            if (settledTopAsk != null) {
-                                reconciled = reconciled.withoutSettledAsk(
-                                    askedAt = settledTopAsk.askedAt,
-                                    clearTopAsk = true,
-                                    clearBlockedAsks = settledTopAsk.isBlockedDelivery,
-                                )
-                            }
-                            val viewAsks = reconciled.view?.asks
-                            if (!viewAsks.isNullOrEmpty()) {
-                                for (ownerAsk in viewAsks) {
-                                    val askId = ownerAsk.id.trim()
-                                    if (askId.isNotEmpty() && (reconciled.id to askId) in settledAskIds) {
-                                        reconciled = reconciled.withoutSettledAsk(
-                                            askedAt = ownerAsk.round.orEmpty(),
-                                            askId = askId,
-                                            clearTopAsk = false,
-                                            clearBlockedAsks = false,
-                                        )
-                                    }
-                                }
-                            }
-                            reconciled
+                            withoutSettledAsks(todo)
                         }
                     }
                     val windowIds = shown.mapTo(HashSet()) { it.id }
@@ -617,6 +591,37 @@ class TasksStore(
         }
     }
 
+    /** Drops asks this device already saw accepted from a row just read. Called with [todosLock] held. */
+    private fun withoutSettledAsks(todo: Todo): Todo {
+        var reconciled = todo
+        val settledTopAsk = reconciled.ask?.takeIf { ask ->
+            val key = reconciled.id to ask.askedAt
+            if (ask.isBlockedDelivery) key in settledBlockedAsks else key in acceptedAsks
+        }
+        if (settledTopAsk != null) {
+            reconciled = reconciled.withoutSettledAsk(
+                askedAt = settledTopAsk.askedAt,
+                clearTopAsk = true,
+                clearBlockedAsks = settledTopAsk.isBlockedDelivery,
+            )
+        }
+        val viewAsks = reconciled.view?.asks
+        if (!viewAsks.isNullOrEmpty()) {
+            for (ownerAsk in viewAsks) {
+                val askId = ownerAsk.id.trim()
+                if (askId.isNotEmpty() && (reconciled.id to askId) in settledAskIds) {
+                    reconciled = reconciled.withoutSettledAsk(
+                        askedAt = ownerAsk.round.orEmpty(),
+                        askId = askId,
+                        clearTopAsk = false,
+                        clearBlockedAsks = false,
+                    )
+                }
+            }
+        }
+        return reconciled
+    }
+
     /** Reads one older batch for the shown assistant, or for each manager if the list is unscoped. */
     fun loadOlderTodos(managers: Set<String?>? = null) {
         fun matches(owner: String?): Boolean = managers == null || owner in managers
@@ -680,16 +685,43 @@ class TasksStore(
         )
     }
 
-    /** A detail link can name a closed row outside the window. Fetch exactly that row when it is opened. */
+    /** True while [todo] is only a list summary: its agents and the rest of its detail are not known yet. */
+    fun needsDetail(todo: Todo): Boolean = api.todoNeedsDetail(todo)
+
+    /**
+     * A detail link can name a closed row outside the window, and a listed row can be a narrow summary. Fetches exactly
+     * that row when it is opened.
+     */
     suspend fun readTodo(id: String): Todo? = refreshingTodos.withLock {
-        _todos.value.firstOrNull { it.id == id }?.let { return@withLock it }
-        val todo = api.todo(id) ?: return@withLock null
+        val before = _todos.value.firstOrNull { it.id == id }
+        if (before != null && !api.todoNeedsDetail(before)) return@withLock before
+        val todo = api.todo(id) ?: return@withLock before
         synchronized(todosLock) {
-            exactTodoIds.add(todo.id)
-            _todos.update { current -> if (current.any { it.id == id }) current else current + todo }
+            if (before == null) {
+                exactTodoIds.add(todo.id)
+                _todos.update { current -> if (current.any { it.id == id }) current else current + todo }
+                todo
+            } else {
+                val detail = withoutSettledAsks(todo)
+                fun List<Todo>.withDetail() = map { if (it.id == id) detail.keepingWritesSince(before, it) else it }
+                _todos.update { it.withDetail() }
+                _todoWindow.update { it.withDetail() }
+                _todos.value.firstOrNull { it.id == id } ?: detail
+            }
         }
-        todo
     }
+
+    /** A swipe or a tap can change the row while its detail is on the way: those fields stay as [current] has them. */
+    private fun Todo.keepingWritesSince(before: Todo, current: Todo): Todo = copy(
+        doneAt = if (current.doneAt == before.doneAt) doneAt else current.doneAt,
+        doneBy = if (current.doneBy == before.doneBy) doneBy else current.doneBy,
+        seenAt = if (current.seenAt == before.seenAt) seenAt else current.seenAt,
+        dueAt = if (current.dueAt == before.dueAt) dueAt else current.dueAt,
+        dueDate = if (current.dueDate == before.dueDate) dueDate else current.dueDate,
+        priority = if (current.priority == before.priority) priority else current.priority,
+        // The Core detail route omits prerequisite topology.
+        after = after.ifEmpty { current.after },
+    )
 
     suspend fun readHandoff(todo: String, id: String, manager: String): persona.core.contracts.api.TodoContextHandoff? =
         withManager(todoHandoffOwner(todo, manager)) { api.todoHandoffs(todo).firstOrNull { it.id == id } }

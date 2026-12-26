@@ -73,6 +73,9 @@ interface TasksApi {
     suspend fun todoHistory(cursor: TodoHistoryCursor): TodoHistoryPage = TodoHistoryPage(emptyList())
     /** A single to-do, including one beyond the default list window. */
     suspend fun todo(id: String): Todo? = null
+
+    /** True when [todo] is a narrow list summary whose detail has not been read at this revision. */
+    fun todoNeedsDetail(todo: Todo): Boolean = false
     suspend fun todoHandoffs(id: String): List<TodoContextHandoff> = emptyList()
     suspend fun requestTodoHandoff(id: String, request: TodoHandoffRequest): TodoContextHandoff =
         throw UnsupportedOperationException("To-do handoffs unavailable")

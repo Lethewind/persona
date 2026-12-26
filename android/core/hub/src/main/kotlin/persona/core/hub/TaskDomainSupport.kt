@@ -99,7 +99,8 @@ internal fun CoreTaskRowWire.sectionValue(previous: Todo?): TodoListSection {
     }
 }
 
-internal fun CoreTaskRowWire.needsBoundedDetail(previous: Todo?): Boolean {
+/** [detailed]: the detail of [previous] has been read before, at any revision. */
+internal fun CoreTaskRowWire.needsBoundedDetail(previous: Todo?, detailed: Boolean = false): Boolean {
     if (askPending == true && previous?.ask == null) return true
     // Undo leaves updated_at alone. Older summaries also omit seen_at, so confirm a disappearing mark
     // against the detail before clearing it, within the existing limit on detail reads.
@@ -107,8 +108,9 @@ internal fun CoreTaskRowWire.needsBoundedDetail(previous: Todo?): Boolean {
     if (previous == null || previous.updatedAt == updatedAt) return false
     // A changed rich row can have changed dependencies, images, plan fields or delivery state that TaskSummary does
     // not carry. Refresh a small bounded number below instead of replacing those fields with empty defaults.
-    return previous.agents.isNotEmpty() || previous.supervision != null || previous.delivery != null ||
-        previous.check != null || previous.after.isNotEmpty() || previous.images.isNotEmpty()
+    // A working task that changed while its row is still narrow is one an Agent is bound to and nobody has read yet.
+    return detailed || phase == CoreTaskPhase.Working || previous.agents.isNotEmpty() || previous.supervision != null ||
+        previous.delivery != null || previous.check != null || previous.after.isNotEmpty() || previous.images.isNotEmpty()
 }
 
 /** Folds a narrow summary into the richest row already known, retaining every field the summary does not return. */
