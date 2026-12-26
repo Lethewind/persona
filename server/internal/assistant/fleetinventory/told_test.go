@@ -43,6 +43,8 @@ type toldManager struct {
 	onRules   func() // the next time the spaces are read
 	waits     []toldWait
 	run       context.Context // nil for one that is not stopped
+
+	sending sync.Mutex // the manager's sentMu: a list, or a Retell, works out what to name and tells it under it
 }
 
 type toldWait struct {
@@ -157,7 +159,11 @@ func (m *toldManager) Cards(machine string) []string {
 	return slices.Clone(m.cards[machine])
 }
 
-func (m *toldManager) Retell(machine string) { m.tell(machine, m.book.Again(m, machine)) }
+func (m *toldManager) Retell(machine string) {
+	m.sending.Lock()
+	defer m.sending.Unlock()
+	m.tell(machine, m.book.Again(m, machine))
+}
 
 func (m *toldManager) Context() context.Context {
 	if m.run == nil {
@@ -201,6 +207,8 @@ func (m *toldManager) tell(machine string, ids []wireids.TodoID) {
 
 // lists has machine list rows on todos, as a publication does.
 func (m *toldManager) lists(machine string, todos ...string) {
+	m.sending.Lock()
+	defer m.sending.Unlock()
 	m.tell(machine, m.book.Named(m, machine, todos, m.archived[machine]))
 }
 
@@ -589,8 +597,8 @@ func TestToldBookSeesACardAndTheSpacesMeanwhile(t *testing.T) {
 		want(t, m, "and it stays named at the next change", "")
 
 		m.change(func() { m.archived, m.cards = map[string][]string{"mini": {"old"}}, map[string][]string{} })
-		m.lists("mini")
 		m.lists("box", "b")
+		m.lists("mini")
 		want(t, m, "an archived row about one in a space", "tell box: b; judge old; tell mini: old")
 		m.change(func() { m.shown, m.untold, m.onRules = nil, true, func() { m.Retell("mini") } })
 		m.book.RulesChanged(m)
@@ -606,8 +614,10 @@ func TestToldBookTakesBackWhatAListNamedTooLate(t *testing.T) {
 		m.did()
 		comes := func() {
 			m.change(func() { m.todos["a"].runs = [][3]string{{"box", "s1", "health"}} })
+			m.sending.Unlock() // the list is still being made: let what the pass retells in between
 			m.book.Changed(m)
 			synctest.Wait()
+			m.sending.Lock()
 		}
 		m.change(func() {
 			m.archived = map[string][]string{"mini": {"old"}}
