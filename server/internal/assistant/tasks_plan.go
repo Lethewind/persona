@@ -1204,7 +1204,7 @@ func (s *Service) checkExecutionMode(ctx context.Context, todo Todo, ask *accept
 }
 func (s *Service) bindExecutionGrant(ctx context.Context, t *PlanTask, grant db.TodoDecisionRow) error {
 	machine, _ := s.machineByName(ctx, cmp.Or(t.Machine, grant.SourceMachine))
-	if err := permconfirm.BindWorkspace(grant, machine.Home, t.Launcher, t.Host, t.Tier, taskRunDir(*t), t.Machine, t.Permission, t.Capability, s.sameMachine, &t.Cwd, &t.Workspace); err != nil {
+	if err := permconfirm.BindWorkspace(grant, machine.Home, machine.HomeReal, t.Launcher, t.Host, t.Tier, taskRunDir(*t), t.Machine, t.Permission, t.Capability, s.sameMachine, &t.Cwd, &t.Workspace); err != nil {
 		return err
 	}
 	permconfirm.BindGrantFields(grant, &t.Machine, &t.MachinePolicy, &t.Tier, &t.Launcher, &t.ExecutionDecisionID, &t.PermissionSource, &t.Permission, &t.CallerPermission, &t.ReadonlyOwnerApproved, &t.preservePermission, machineFixed)

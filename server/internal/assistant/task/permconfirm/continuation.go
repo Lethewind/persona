@@ -3,6 +3,7 @@ package permconfirm
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -10,20 +11,48 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-func BindWorkspace(grant db.TodoDecisionRow, home, launcher, host, tier, runDir, machine, permission, capability string, sameMachine func(string, string) bool, cwd *string, workspace **assistantwire.TaskWorkspace) error {
+// BindWorkspace checks a continuation's directories against the grant and, when they match, binds the task to the
+// granted spelling. home and homeReal are the executing machine's, as its node reported them.
+func BindWorkspace(grant db.TodoDecisionRow, home, homeReal, launcher, host, tier, runDir, machine, permission, capability string, sameMachine func(string, string) bool, cwd *string, workspace **assistantwire.TaskWorkspace) error {
 	selection := assistantwire.TaskWorkspace{Mode: assistantwire.WorkspaceModeNone}
 	if *workspace != nil {
 		selection = **workspace
 	}
-	expanded := proto.ExpandHome(*cwd, home)
-	selection.Existing = proto.ExpandHome(selection.Existing, home)
-	if err := ValidateExecutionGrant(grant, launcher, host, tier, expanded, proto.ExpandHome(runDir, home),
+	granted := func(dir string) string {
+		return grantedSpelling(proto.ExpandHome(dir, home), grant.ExecutionWorkspace, home, homeReal)
+	}
+	expanded := granted(*cwd)
+	selection.Existing = granted(selection.Existing)
+	if err := ValidateExecutionGrant(grant, launcher, host, tier, expanded, granted(runDir),
 		machine != "" && sameMachine(machine, grant.SourceMachine), machine != "", permission, capability,
 		selection.Mode != assistantwire.WorkspaceModeNone, selection.Mode == assistantwire.WorkspaceModeExisting, selection.Existing); err != nil {
 		return err
 	}
 	*cwd, *workspace = expanded, &selection
 	return nil
+}
+
+// grantedSpelling returns granted when dir names the same directory through the machine's linked home (home -> homeReal),
+// and dir unchanged otherwise. It compares strings only: the directories belong to the executing machine, which may not
+// be the hub, so the hub's filesystem says nothing about them. A path that is not already clean is never rewritten,
+// as cleaning link/.. lexically can name another directory, and neither is one when either home contains the other.
+func grantedSpelling(dir, granted, home, homeReal string) string {
+	if !proto.NodeAbs(dir) || !proto.NodeAbs(home) || !proto.NodeAbs(homeReal) ||
+		proto.NodeClean(dir) != dir || proto.NodeClean(granted) != granted ||
+		dirContains(home, homeReal) || dirContains(homeReal, home) ||
+		proto.HomeNamed(dir, home, homeReal) != proto.HomeNamed(granted, home, homeReal) {
+		return dir
+	}
+	return granted
+}
+
+// dirContains reports whether dir lies strictly inside parent, whichever separator the node writes.
+func dirContains(parent, dir string) bool {
+	slashed := func(p string) string {
+		return strings.TrimSuffix(strings.ReplaceAll(proto.NodeKey(p), `\`, "/"), "/") + "/"
+	}
+	p, d := slashed(parent), slashed(dir)
+	return p != d && strings.HasPrefix(d, p)
 }
 
 func CheckSelection(runtime, channel string, resolved assistantwire.ResolvedLaunchWire) error {

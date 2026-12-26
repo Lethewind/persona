@@ -28,7 +28,7 @@ func TestBindWorkspaceBoundaries(t *testing.T) {
 			cwd := "~/app"
 			original := &assistantwire.TaskWorkspace{Mode: test.mode, Existing: test.path}
 			workspace := original
-			err := permconfirm.BindWorkspace(grant, test.home, "", "", "", test.run, "", "", "", nil, &cwd, &workspace)
+			err := permconfirm.BindWorkspace(grant, test.home, "", "", "", "", test.run, "", "", "", nil, &cwd, &workspace)
 			if test.valid {
 				if err != nil || cwd != grant.ExecutionWorkspace || workspace.Existing != cwd || original.Existing != test.path {
 					t.Fatalf("normalized %q %+v: %v", cwd, workspace, err)
