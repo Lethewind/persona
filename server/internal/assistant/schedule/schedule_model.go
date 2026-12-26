@@ -101,7 +101,7 @@ func (c *Component) taskModel(ctx context.Context, taskID string, launcher, mode
 	if !hasTaskModel(launcher, model, effort) {
 		return assistantwire.ModelBinding{}, nil
 	}
-	if launcher != nil && *launcher != "" && !launcherName.MatchString(*launcher) {
+	if launcher != nil && *launcher != "" && !validTaskLauncherName(*launcher) {
 		return assistantwire.ModelBinding{}, i18n.Err("assistant-schedule.bad_launcher", i18n.Args{"launcher": strconv.Quote(*launcher)})
 	}
 	ctx = models.WithSettingsMemo(ctx)

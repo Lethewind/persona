@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"testing"
 	"time"
 
@@ -12,6 +13,62 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
+
+func TestInboxAgentAgyProfile(t *testing.T) {
+	s, f, _ := modelService(t)
+	backup := proto.Launcher{
+		Name: "agy@backup", Agent: "agy", Source: proto.AgyProfileSource,
+		ProfileID: "backup", QuotaScope: "agy-profile:backup", IsolationMode: "file",
+		Assistant: true, ModelRun: true, BuiltinCompanion: true, InboxPolicy: true,
+	}
+	unverified := backup
+	unverified.Name, unverified.ProfileID, unverified.QuotaScope = "agy@other", "other", "agy-profile:other"
+	unverified.InboxPolicy = false
+	external := backup
+	external.Name, external.ProfileID, external.QuotaScope = "agy@external", "external", "agy-profile:external"
+	external.BuiltinCompanion = false
+	mismatched := backup
+	mismatched.Name = "agy@mismatch"
+	f.launcherList = []proto.Launcher{
+		backup, unverified, external, mismatched,
+		{Name: "agy-script", Source: "path", Agent: "agy", Assistant: true},
+		{Name: "agy@shell", Source: "zshrc", Agent: "claude"},
+	}
+	f.answerNode(assistantwire.DeviceLaunchersModelCheck, func(string, json.RawMessage) (any, error) {
+		return map[string]string{"agent": "agy"}, nil
+	})
+	want := assistantwire.ModelBinding{Provider: "launcher.agy@backup", Model: "gemini-4-neon-medium"}
+	setModel(t, s, "agent.new", want)
+	p := purposeOf(t, s, PurposeAgent)
+	if !slices.Contains(p.ProviderIDs, want.Provider) {
+		t.Fatalf("missing backup profile in %v", p.ProviderIDs)
+	}
+	for _, bad := range []string{"launcher.agy@other", "launcher.agy@external", "launcher.agy@mismatch", "launcher.agy-script", "launcher.agy@shell"} {
+		if slices.Contains(p.ProviderIDs, bad) {
+			t.Errorf("offered %s", bad)
+		}
+		w := modelRequest(s, http.MethodPatch, PurposeAgent, `{"revision":0,"provider":"`+bad+`"}`)
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("accepted %s: %d %s", bad, w.Code, w.Body.String())
+		}
+	}
+	for _, body := range []string{
+		`{"revision":0,"provider":"launcher.agy@backup","model":"gemini-4-neon-medium"}`,
+		`{"revision":1,"provider":null}`,
+	} {
+		w := modelRequest(s, http.MethodPatch, PurposeAgent, body)
+		if w.Code != http.StatusOK {
+			t.Fatalf("patch %s: %d %s", body, w.Code, w.Body.String())
+		}
+		got := purposeOf(t, s, PurposeAgent)
+		if got.ProviderIncompatible || got.Effective.Provider != want.Provider || got.Effective.Model != want.Model {
+			t.Fatalf("patch %s: effective %+v, status %s", body, got.Effective, got.Status)
+		}
+	}
+	if got := modelRecordOf(t, s, PurposeAgent).Binding; got != (assistantwire.ModelBinding{}) {
+		t.Fatalf("clearing the provider retained an override: %+v", got)
+	}
+}
 
 func TestLaunchersRouteInboxAgentPurpose(t *testing.T) {
 	s, f, _ := modelService(t)

@@ -42,6 +42,7 @@ import (
 	"github.com/nwverse/persona/server/internal/modelretry"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/shellcmd"
 	"github.com/nwverse/persona/server/internal/telemetry"
 	"github.com/nwverse/persona/server/internal/textfmt"
 	"github.com/nwverse/persona/server/internal/toolfold"
@@ -1283,7 +1284,7 @@ func (c *Component) ToolScheduleFollowup(ctx context.Context, machine, sessionID
 		}
 	}
 	if t.Repeat != RepeatOnce {
-		if a.Launcher != nil && *a.Launcher != "" && !launcherName.MatchString(*a.Launcher) {
+		if a.Launcher != nil && *a.Launcher != "" && !validTaskLauncherName(*a.Launcher) {
 			return "", i18n.Err("assistant-schedule.bad_launcher", i18n.Args{"launcher": strconv.Quote(*a.Launcher)})
 		}
 		if nonEmpty(tier) {
@@ -1934,7 +1935,7 @@ func (s *Component) ToolScheduleRoutine(ctx context.Context, machine, self strin
 			}
 		}
 	}
-	if a.ID == "" && a.Launcher != nil && *a.Launcher != "" && !launcherName.MatchString(*a.Launcher) {
+	if a.ID == "" && a.Launcher != nil && *a.Launcher != "" && !validTaskLauncherName(*a.Launcher) {
 		return "", i18n.Err("assistant-schedule.bad_launcher", i18n.Args{"launcher": strconv.Quote(*a.Launcher)})
 	}
 	approveNotice := a.Push != nil && *a.Push == "every"
@@ -2305,7 +2306,9 @@ func (s *Component) askBriefingNotice(ctx context.Context, machine, self string,
 	return err == nil && answer.UserAllowed(), err
 }
 
-var launcherName = lazyre.New(`^[A-Za-z_][A-Za-z0-9_-]*$`)
+func validTaskLauncherName(name string) bool {
+	return shellcmd.NameRe.MatchString(name) || proto.ValidAgyProfileLauncher(name)
+}
 
 // pageRoutineMinMinutes is the minimum gap between two runs of a dashboard-bound routine (at most hourly).
 const pageRoutineMinMinutes = 60
@@ -2423,7 +2426,7 @@ func CheckTask(t *Task, now time.Time) error {
 	if err := checkCatchUpWindow(t); err != nil {
 		return err
 	}
-	if t.Launcher != "" && !launcherName.MatchString(t.Launcher) {
+	if t.Launcher != "" && !validTaskLauncherName(t.Launcher) {
 		return i18n.Err("assistant-schedule.bad_launcher", i18n.Args{"launcher": strconv.Quote(t.Launcher)})
 	}
 	if t.PermissionMode != "" && !slices.Contains(proto.PermissionModes, t.PermissionMode) {

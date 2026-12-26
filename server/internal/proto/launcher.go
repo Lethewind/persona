@@ -3,13 +3,30 @@ package proto
 import (
 	"cmp"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
+	"sync"
 )
 
 type AgyProfileID string
 
 const AgyProfileSource = "agy-profile"
+
+// AgyProfileIDPattern is the registry's syntax before excluding reserved accounts.
+const AgyProfileIDPattern = `^[a-z0-9][a-z0-9_-]{0,31}$`
+
+var agyProfileID = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(AgyProfileIDPattern) })
+
+func ValidAgyProfileID(id string) bool {
+	return id != "default" && id != "native" && agyProfileID().MatchString(id)
+}
+
+// ValidAgyProfileLauncher checks syntax only. IsAgyProfile verifies the node's account metadata.
+func ValidAgyProfileLauncher(name string) bool {
+	id, ok := strings.CutPrefix(name, "agy@")
+	return ok && ValidAgyProfileID(id)
+}
 
 func IsAgyAccountLauncher(name string) bool {
 	return name == "agy" || strings.HasPrefix(name, "agy@")
@@ -27,7 +44,7 @@ func AgyAccountScope(launcher, fallback string) string {
 }
 
 func (l Launcher) IsAgyProfile() bool {
-	return l.Source == AgyProfileSource && l.Agent == "agy" && l.BaseURL == "" && l.ProfileID != "" &&
+	return l.Source == AgyProfileSource && l.Agent == "agy" && l.BaseURL == "" && ValidAgyProfileID(string(l.ProfileID)) &&
 		l.Name == "agy@"+string(l.ProfileID) && l.QuotaScope == AgyProfileUsageSource(l.ProfileID)
 }
 

@@ -186,8 +186,9 @@ func ApplyRemove[T any](
 
 // WithLaunchers replaces any native agy@ launchers in list with enabled
 // managed profiles from home, sorted by priority then id. Managed profiles run
-// through the companion and therefore leave RunHere false.
-func WithLaunchers(home string, list []proto.Launcher, canEnforceReadonly bool) []proto.Launcher {
+// through the companion and therefore leave RunHere false. Only the node can
+// attest that the current built-in companion enforces Inbox isolation.
+func WithLaunchers(home string, list []proto.Launcher, canEnforceReadonly, supportsInbox bool) []proto.Launcher {
 	profiles, err := loadAgyProfiles(home)
 	if err != nil || len(profiles) == 0 {
 		return list
@@ -204,7 +205,7 @@ func WithLaunchers(home string, list []proto.Launcher, canEnforceReadonly bool) 
 				Name: agyProfilePrefix + p.ID, Agent: "agy", Source: agyProfileSource,
 				DisplayName: p.DisplayName, ProfileID: proto.AgyProfileID(p.ID), IsolationMode: "file",
 				QuotaScope: agyProfileScope(p.ID), Assistant: true, SupervisionPolicy: true, ModelRun: true,
-				EnforceReadonly: canEnforceReadonly,
+				EnforceReadonly: canEnforceReadonly, BuiltinCompanion: supportsInbox, InboxPolicy: supportsInbox,
 			})
 		}
 	}

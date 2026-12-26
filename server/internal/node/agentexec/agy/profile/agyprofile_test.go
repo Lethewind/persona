@@ -307,7 +307,7 @@ func TestWithLaunchersProjectsEnabledProfilesWithoutRunHere(t *testing.T) {
 		{Name: "agy", Agent: "agy", Source: "zshrc", RunHere: true},
 		{Name: "agy@stale", Agent: "agy", Source: "agy-profile", RunHere: true},
 	}
-	if got := profile.WithLaunchers(home, base, true); len(got) != len(base) {
+	if got := profile.WithLaunchers(home, base, true, true); len(got) != len(base) {
 		t.Fatalf("empty registry changed launchers: %+v", got)
 	}
 	if err := profile.AddAgyProfile(home, "zeta", "Zeta", 20); err != nil {
@@ -316,7 +316,7 @@ func TestWithLaunchersProjectsEnabledProfilesWithoutRunHere(t *testing.T) {
 	if err := profile.AddAgyProfile(home, "alpha", "Alpha", 10); err != nil {
 		t.Fatal(err)
 	}
-	got := profile.WithLaunchers(home, base, true)
+	got := profile.WithLaunchers(home, base, true, false)
 	if len(got) != 3 {
 		t.Fatalf("projected launchers = %+v, want 3 rows", got)
 	}
@@ -328,5 +328,17 @@ func TestWithLaunchersProjectsEnabledProfilesWithoutRunHere(t *testing.T) {
 	}
 	if got[2].Name != "agy@zeta" || got[2].ProfileID != "zeta" || got[2].RunHere {
 		t.Fatalf("second managed profile = %+v, want agy@zeta with RunHere=false", got[2])
+	}
+	if got[1].BuiltinCompanion || got[1].InboxPolicy {
+		t.Fatal("a registered profile alone cannot attest Inbox isolation")
+	}
+	verified := profile.WithLaunchers(home, base, false, true)
+	if verified[0] != base[0] {
+		t.Fatal("shell launcher inherited companion capabilities")
+	}
+	for _, l := range verified[1:] {
+		if !l.IsAgyProfile() || !l.Assistant || !l.BuiltinCompanion || !l.InboxPolicy || l.EnforceReadonly {
+			t.Fatalf("incorrect managed profile capabilities: %+v", l)
+		}
 	}
 }

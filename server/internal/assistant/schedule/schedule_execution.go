@@ -336,9 +336,12 @@ func (c *Component) patchTaskExecution(ctx context.Context, t *Task, raw map[str
 			if err := json.Unmarshal(v, &text); err != nil {
 				return nil, err
 			}
+			if key == "launcher" && strings.ContainsAny(text, "\x00\r\n") {
+				return nil, i18n.Err("assistant-models.err_field_invalid")
+			}
 			text = strings.TrimSpace(text)
 			if key == "launcher" && text != "" {
-				if !launcherName.MatchString(text) {
+				if !validTaskLauncherName(text) {
 					return nil, i18n.Err("assistant-models.err_field_invalid")
 				}
 				text = models.LauncherProvider(text)
@@ -482,7 +485,7 @@ func (c *Component) validateTaskExecutionModel(ctx context.Context, p models.Mod
 		ctx = models.WithUnhidden(ctx, name)
 	}
 	providers := c.host.Models().ModelProviders(ctx)
-	if !catalogKnown && strings.HasPrefix(b.Provider, "launcher.") && launcherName.MatchString(name) && !slices.ContainsFunc(providers, func(v models.ModelProvider) bool { return v.ID == b.Provider }) {
+	if !catalogKnown && strings.HasPrefix(b.Provider, "launcher.") && validTaskLauncherName(name) && !slices.ContainsFunc(providers, func(v models.ModelProvider) bool { return v.ID == b.Provider }) {
 		// Unknown discovery cannot prove absence. Keep model, effort, capability and machine-scope checks.
 		providers = append(providers, models.ModelProvider{ID: b.Provider, Kind: "launcher"})
 	}

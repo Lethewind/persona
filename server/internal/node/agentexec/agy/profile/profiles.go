@@ -24,7 +24,7 @@ const (
 	agyProfilePrefix   = "agy@"
 )
 
-var agyProfileID = lazyre.New(`^[a-z0-9][a-z0-9_-]{0,31}$`)
+var agyProfileID = lazyre.New(proto.AgyProfileIDPattern)
 
 type profile struct {
 	ID          string    `json:"id"`
@@ -35,7 +35,7 @@ type profile struct {
 }
 
 func validAgyProfileID(id string) bool {
-	return agyProfileID.MatchString(id) && id != "default" && id != "native"
+	return proto.ValidAgyProfileID(id)
 }
 
 func validAgyProfileName(name string) bool {
