@@ -4,6 +4,9 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
+
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 func TestCursorBridgeIdleChecksAllTurns(t *testing.T) {
@@ -55,5 +58,45 @@ func TestCursorIdleRequiresKnownStoreCoverage(t *testing.T) {
 	}
 	if b.checkIdle(t.Context()) {
 		t.Error("a partial directory listing authorized release")
+	}
+}
+
+// The disk rescan of a session with no worker ages its status, but leaves a finished turn done until it is offline.
+func TestCursorRefreshKeepsFinishedTurnDone(t *testing.T) {
+	const uuid = "cccccccc-cccc-4ccc-cccc-cccccccccccc"
+	old := cursorIdleWindow + time.Hour
+	for _, c := range []struct {
+		status string
+		age    time.Duration
+		want   string
+	}{
+		{proto.StatusDone, 0, proto.StatusDone},
+		{proto.StatusDone, old, proto.StatusOffline},
+		{proto.StatusWorking, 0, proto.StatusIdle},
+		{proto.StatusOffline, 0, proto.StatusIdle},
+		{proto.StatusIdle, old, proto.StatusOffline},
+	} {
+		home := t.TempDir()
+		dir := filepath.Join(cursorACPSessionsRoot(home), uuid)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		at := time.Now().Add(-c.age)
+		for name, body := range map[string]string{"store.db": "x", "meta.json": `{"cwd":"/src/app"}`} {
+			path := filepath.Join(dir, name)
+			if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chtimes(path, at, at); err != nil {
+				t.Fatal(err)
+			}
+		}
+		s := &cursorACPSession{id: cursorIDPrefix + uuid, status: c.status, updatedAt: at}
+		b := newCursorACPBridge(home, nil, nil)
+		b.sessions = map[string]*cursorACPSession{s.id: s}
+		b.refresh(false)
+		if s.status != c.want {
+			t.Errorf("status %q aged %v: rescan gives %q, want %q", c.status, c.age, s.status, c.want)
+		}
 	}
 }

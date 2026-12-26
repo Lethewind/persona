@@ -467,8 +467,9 @@ func (b *cursorACPBridge) refresh(force bool) {
 		if rec.Modified.After(s.updatedAt) {
 			s.updatedAt = rec.Modified
 		}
-		if s.proc == nil && !s.busy && s.activeAsks == 0 {
-			s.status = cursorACPDiskStatus(s.updatedAt, now)
+		// A finished turn stays done after its idle worker is reclaimed, until the session is old enough to be offline.
+		if disk := cursorACPDiskStatus(s.updatedAt, now); s.proc == nil && !s.busy && s.activeAsks == 0 && (s.status != proto.StatusDone || disk == proto.StatusOffline) {
+			s.status = disk
 		}
 		s.mu.Unlock()
 	}

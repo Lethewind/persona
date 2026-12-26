@@ -238,8 +238,18 @@ func TestCursorAssistantSignedOutAfterTheWorkerEnded(t *testing.T) {
 	c := startAssistantChat(t, home, "f6f6f6f6-1111-4222-8333-444444444444", nil)
 	c.say(map[string]any{"launcher": "cursor", "text": "signed in"})
 	c.waitReply("signed in")
-	pid, _ := findTrace(t, c.trace, "spawn")[0]["pid"].(float64)
-	waitUntil(t, 8*time.Second, "the idle worker to end", func() bool { return syscall.Kill(int(pid), 0) != nil })
+	// Opening the conversation and prompting it may each have started a worker.
+	waitUntil(t, 8*time.Second, "the idle workers to end", func() bool {
+		for _, ev := range findTrace(t, c.trace, "spawn") {
+			if pid, _ := ev["pid"].(float64); syscall.Kill(int(pid), 0) == nil {
+				return false
+			}
+		}
+		return true
+	})
+	if row := c.findSessionRow(c.sid); row == nil || row.Status != proto.StatusDone {
+		t.Fatalf("the conversation after its worker ended = %+v, want still done", row)
+	}
 
 	flag := filepath.Join(home, ".cursor", "signed-out")
 	if err := os.WriteFile(flag, nil, 0o600); err != nil {
