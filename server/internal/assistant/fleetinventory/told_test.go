@@ -310,6 +310,10 @@ func TestToldBookWithdrawsBeforeItJudges(t *testing.T) {
 				m.lists("box", "a")
 				m.lists("mini", "a")
 				m.did()
+				// A list made before the verdict may have been told after it. With nothing left to judge, list once more.
+				m.lists("box", "a")
+				m.lists("mini", "a")
+				m.did()
 				change(m)
 				want(t, m, name, "tell box: ; tell mini: ; judge a")
 			})
