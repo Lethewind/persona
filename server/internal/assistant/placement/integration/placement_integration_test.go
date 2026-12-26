@@ -351,6 +351,12 @@ type intMemStore struct {
 	placementAdded chan struct{}
 }
 
+// This fixture stores no feed history. An unavailable feed would hide even a
+// public task from the scheduler and race its lease with immediate fallback.
+func (*intMemStore) FeedConversations(context.Context, []string, []string) (map[string][]string, error) {
+	return map[string][]string{}, nil
+}
+
 func (st *intMemStore) CreateTaskPlan(_ context.Context, p db.TaskPlanRow) error {
 	st.mu.Lock()
 	defer st.mu.Unlock()

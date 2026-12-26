@@ -688,3 +688,48 @@ func NormalizeSupersededFailure(superseded bool, err, errSuperseded error) (bool
 	}
 	return superseded, err
 }
+
+// RetryCandidate prefers a confirmed creation ID in either kind of workspace.
+// Only a verified dedicated directory can match a session without a creation ID.
+// A launcher override cannot silently switch away from an existing session.
+func RetryCandidate(list []proto.Session, linked map[string]bool, todoID, machine, launcher string, hasAttempt bool,
+	dir string, since time.Time, live, inDir func(proto.Session) bool, unknown error) (proto.Session, bool, error) {
+	for _, c := range list {
+		if !live(c) || c.CreationID() != todoID {
+			continue
+		}
+		if SessionOwnedByAnyTodo(linked, c) {
+			if hasAttempt {
+				return proto.Session{}, false, unknown
+			}
+			continue
+		}
+		if launcher != "" {
+			return proto.Session{}, false, fmt.Errorf("a previous start already created session %s on %s; inspect or stop it before starting on %s", c.SessionID, machine, launcher)
+		}
+		return c, true, nil
+	}
+	if dir == "" {
+		return proto.Session{}, false, nil
+	}
+	var matches []proto.Session
+	for _, c := range list {
+		if !live(c) || SessionBelongsToOtherTodo(c, todoID, linked) || !inDir(c) || !FreshForDedicatedReconcile(c, since) {
+			continue
+		}
+		if c.SourceKind == proto.SourceRuntime || c.StartedByPersona {
+			matches = append(matches, c)
+		}
+	}
+	if len(matches) == 0 {
+		return proto.Session{}, false, nil
+	}
+	if len(matches) == 1 && launcher == "" {
+		return matches[0], true, nil
+	}
+	ids := make([]string, 0, len(matches))
+	for _, c := range matches {
+		ids = append(ids, c.SessionID)
+	}
+	return proto.Session{}, false, fmt.Errorf("workspace %s on %s already has live session(s) (%s); inspect or stop them instead of launching another concurrent Agent", dir, machine, strings.Join(ids, ", "))
+}

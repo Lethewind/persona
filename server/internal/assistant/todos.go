@@ -2131,6 +2131,9 @@ func (s *Service) setTodoRowLocked(id string, row db.TodoRow, guard func(*Todo) 
 	for _, a := range t.Agents {
 		if a.ReleasedAt == nil && a.DismissedAt == nil {
 			key := [2]string{a.MachineID, a.SessionID}
+			if owner := s.todos.activeBySession[key]; owner != "" && owner != t.ID {
+				continue // editing a task with a stale link cannot take the session back from its current owner
+			}
 			if t.DoneAt != nil {
 				if becameDone && s.todos.activeBySession[key] == t.ID {
 					doneKeys = append(doneKeys, key) // its pending wake and work card are withdrawn with the todo
@@ -2374,6 +2377,7 @@ func (s *Service) linkTodoAgentWithSourceAllowingDone(ctx context.Context, todoI
 }
 
 type todoAgentLinkMode struct {
+	replacement   *taskapp.Replacement
 	allowDone     bool
 	recovered     *proto.Session // A recovered Agent must still be unlinked when the link commits.
 	started       bool           // The session was started for this link: it has no turn before it (RoundBases.Linked).
@@ -2431,7 +2435,7 @@ func (s *Service) linkTodoAgentMembership(ctx context.Context, todoID, mid, sid,
 			s.scheduleOpenPlanSuspectedRefresh(todo.Origin)
 		}
 	}
-	return nil
+	return mode.replacement.Finish(ctx, s.drainWorkspaceQueue)
 }
 
 // linkTodoSpaceAgent retires fanout when a newer move/unlink published while the
@@ -2545,6 +2549,10 @@ func (s *Service) writeTodoAgentMembership(ctx context.Context, todoID, mid, sid
 		}
 	}
 
+	// The replacement link has committed. Use its timestamp so the close loop can identify superseded sessions.
+	if r := mode.replacement; r != nil {
+		r.Release(ctx, s.todoDB(), todoID, activeAgentLinks(before.Agents), mid, sid, linkedAt)
+	}
 	s.todos.mu.Lock()
 	// mark active rows in all other todos (including completed) as released
 	for oid, other := range s.todos.todos {
@@ -2560,6 +2568,9 @@ func (s *Service) writeTodoAgentMembership(ctx context.Context, todoID, mid, sid
 	}
 
 	if target, ok := s.todos.todos[todoID]; ok {
+		if r := mode.replacement; r != nil {
+			s.todos.releaseAgentsLocked(target, r.Released(), linkedAt)
+		}
 		found, was := false, time.Time{}
 		for i := range target.Agents {
 			if target.Agents[i].MachineID == mid && target.Agents[i].SessionID == sid {

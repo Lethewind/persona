@@ -192,159 +192,70 @@ func TestTodoAgentStopPresenceLiveRowWinsOverStoppedAlias(t *testing.T) {
 	}
 }
 
-// End to end through takeTodoForTask with continues: the orphaned link is released, the takeover
-// succeeds, and a following todo_id reuse is admitted instead of being stuck forever.
+// Both an authoritative disappearance and a successful stop permit the next start.
+func takeAndReplace(t *testing.T, e *todoEnv, oldID string) (string, TodoAgent) {
+	t.Helper()
+	const id = "todo_take"
+	putTodo(e.s, Todo{ID: id, Title: "rework", Origin: "m1", Agents: []TodoAgent{{MachineID: "server", SessionID: oldID}}})
+	task := PlanTask{ReuseTodo: id, Continues: id, TodoID: id}
+	_, err := e.s.takeTodoForTask(t.Context(), "plan_next", "m1", &task)
+	mustDo(t, err)
+	defer e.s.releaseTakenTodo(id)
+	assertOneStopFor(t, e, oldID)
+	if _, ok := findActiveLinkedAgent(todoNow(e.s, id), "server", oldID); !ok {
+		t.Fatal("predecessor released before confirmation")
+	}
+	mustDo(t, e.s.linkPlanAgent(t.Context(), task, "server", "replacement", false))
+	got := todoNow(e.s, id)
+	next, ok := findActiveLinkedAgent(got, "server", "replacement")
+	if !ok || len(got.Agents) != 2 || got.Agents[0].SessionID != oldID || got.Agents[0].ReleasedAt == nil {
+		t.Fatalf("handoff links: %+v", got.Agents)
+	}
+	return id, next
+}
+
 func TestContinuesTakeClearsTheOrphanedAgyLink(t *testing.T) {
 	e := newTodoEnv(t, nil)
 	armStopAnswer(e, &rpc.Error{Message: fmt.Sprintf("invalid session id %q", goneAgySessionID)})
-	todo := Todo{
-		ID:     "todo_orphan_take",
-		Title:  "rework",
-		Origin: "m1",
-		Agents: []TodoAgent{{MachineID: "server", SessionID: goneAgySessionID}},
-	}
-	putTodo(e.s, todo)
-
-	if _, err := e.s.takeTodoForTask(context.Background(), "plan_next", "m1",
-		&PlanTask{ReuseTodo: todo.ID, Continues: todo.ID}); err != nil {
-		t.Fatalf("continues takeover must clear the gone link and proceed, got: %v", err)
-	}
-	var released bool
-	for _, a := range todoNow(e.s, todo.ID).Agents {
-		if a.SessionID == goneAgySessionID {
-			released = a.ReleasedAt != nil
-		}
-	}
-	if !released {
-		t.Fatal("the orphaned agent link was not released")
-	}
-	assertOneStopFor(t, e, goneAgySessionID)
-	e.s.releaseTakenTodo(todo.ID)
-
-	stopped, err := e.s.reusableTodo(context.Background(), "m1", todo.ID, false)
-	if err != nil {
-		t.Fatalf("the to-do should be reusable after the stale link is released, got %v", err)
-	}
-	if len(stopped) != 0 {
-		t.Fatalf("reusableTodo reports %d stopped agents, want 0: %+v", len(stopped), stopped)
+	id, next := takeAndReplace(t, e, goneAgySessionID)
+	mustDo(t, e.s.releaseStoppedAgents(t.Context(), id, []TodoAgent{next}))
+	stopped, err := e.s.reusableTodo(t.Context(), "m1", id, false)
+	if err != nil || len(stopped) != 0 {
+		t.Fatalf("expected reuse after the replacement finished: stopped=%+v err=%v", stopped, err)
 	}
 }
 
-// A genuinely live listed agent is still stopped exactly once and then released: the fix only
-// forgives authoritative gone answers, it does not skip stopping.
 func TestContinuesTakeStopsALiveAgent(t *testing.T) {
 	const liveID = "agent-live-hex-id"
 	e := newTodoEnv(t, nil)
 	e.sessions("server", proto.Session{SessionID: liveID, Status: proto.StatusWorking})
-	todo := Todo{
-		ID:     "todo_live_take",
-		Title:  "rework",
-		Origin: "m1",
-		Agents: []TodoAgent{{MachineID: "server", SessionID: liveID}},
-	}
-	putTodo(e.s, todo)
-
-	if _, err := e.s.takeTodoForTask(context.Background(), "plan_next", "m1",
-		&PlanTask{ReuseTodo: todo.ID, Continues: todo.ID}); err != nil {
-		t.Fatalf("a live agent's continues takeover should stop it and proceed, got: %v", err)
-	}
-	assertOneStopFor(t, e, liveID)
-	for _, a := range todoNow(e.s, todo.ID).Agents {
-		if a.SessionID == liveID && a.ReleasedAt == nil {
-			t.Fatal("the stopped live agent link was not released")
-		}
-	}
-	e.s.releaseTakenTodo(todo.ID)
+	takeAndReplace(t, e, liveID)
 }
 
-// The production form of the orphaned link is the full companion id agy-<conversation-uuid> (the short
-// agy-<8hex> in early notes was only its abbreviation). A current node that ran the authoritative local
-// pane scan answers typed not_found for it; the real task_plan continues entry must release that link and
-// start the replacement on the same to-do.
+// Exercise task_plan with both the current node's typed not_found for a companion
+// UUID and an older node's pane-specific invalid-session answer.
+func continueOrphan(t *testing.T, sid string, answer *rpc.Error) {
+	t.Helper()
+	e := newThreadEnv(t, nil)
+	armStopAnswer(e.todoEnv, answer)
+	const id = "todo_orphan_plan"
+	putTodo(e.s, Todo{ID: id, Title: "rework", Origin: "m1", Agents: []TodoAgent{{MachineID: "box", SessionID: sid}}})
+	_, err := e.s.toolTaskPlan(t.Context(), "m1", continuesArgs(id))
+	mustDo(t, err)
+	old := waitForReplacementAgent(t, e, id, sid)
+	if old.ReleasedAt == nil || old.DismissedAt != nil || todoCount(e.s) != 1 {
+		t.Fatalf("expected the orphan in the same task's history: link=%+v count=%d", old, todoCount(e.s))
+	}
+	assertOneStopFor(t, e.todoEnv, sid)
+}
+
 func TestTaskPlanContinuesReleasesOrphanedCompanionUUID(t *testing.T) {
-	const companionID = "agy-44444444-5555-6666-7777-888888888888"
-	e := newThreadEnv(t, nil) // box lists agent01, not the orphaned companion id
-	armStopAnswer(e.todoEnv, &rpc.Error{Code: codeSessionNotFound, Message: `session "` + companionID + `" is not on this computer`})
-	todo := Todo{
-		ID:     "todo_orphan_companion_uuid",
-		Title:  "rework",
-		Origin: "m1",
-		Agents: []TodoAgent{{MachineID: "box", SessionID: companionID}},
-	}
-	putTodo(e.s, todo)
-
-	if _, err := e.s.toolTaskPlan(context.Background(), "m1", continuesArgs(todo.ID)); err != nil {
-		t.Fatalf("task_plan continues must release the orphaned companion uuid, got: %v", err)
-	}
-	waitFor(t, "the replacement agent to link", func() bool {
-		for _, a := range todoNow(e.s, todo.ID).Agents {
-			if a.SessionID != companionID && a.active() {
-				return true
-			}
-		}
-		return false
-	})
-	var orphanReleased bool
-	for _, a := range todoNow(e.s, todo.ID).Agents {
-		if a.SessionID == companionID {
-			orphanReleased = a.ReleasedAt != nil
-		}
-	}
-	if !orphanReleased {
-		t.Fatal("the orphaned agy-<uuid> link was not released through task_plan continues")
-	}
-	assertOneStopFor(t, e.todoEnv, companionID)
-	if todoCount(e.s) != 1 {
-		t.Fatalf("continuation made %d todos, want the same one", todoCount(e.s))
-	}
+	const id = "agy-44444444-5555-6666-7777-888888888888"
+	continueOrphan(t, id, &rpc.Error{Code: codeSessionNotFound, Message: fmt.Sprintf("session %q is not on this computer", id)})
 }
 
-// The real task_plan(continues=...) entry: an orphaned agy link whose stop answers the legacy
-// invalid-session-id error is released and the replacement Agent starts on the same to-do, instead
-// of the plan failing forever.
 func TestTaskPlanContinuesRestartsAfterOrphanedAgySession(t *testing.T) {
-	e := newThreadEnv(t, nil) // box lists agent01, not the orphaned agy id
-	armStopAnswer(e.todoEnv, &rpc.Error{Message: fmt.Sprintf("invalid session id %q", goneAgySessionID)})
-	todo := Todo{
-		ID:     "todo_orphan_plan",
-		Title:  "rework",
-		Origin: "m1",
-		Agents: []TodoAgent{{MachineID: "box", SessionID: goneAgySessionID}},
-	}
-	putTodo(e.s, todo)
-
-	if _, err := e.s.toolTaskPlan(context.Background(), "m1", continuesArgs(todo.ID)); err != nil {
-		t.Fatalf("task_plan continues must not fail on the orphaned session, got: %v", err)
-	}
-	waitFor(t, "the replacement agent to link", func() bool {
-		for _, a := range todoNow(e.s, todo.ID).Agents {
-			if a.SessionID != goneAgySessionID && a.active() {
-				return true
-			}
-		}
-		return false
-	})
-	var orphanReleased bool
-	for _, a := range todoNow(e.s, todo.ID).Agents {
-		if a.SessionID == goneAgySessionID {
-			orphanReleased = a.ReleasedAt != nil
-		}
-	}
-	if !orphanReleased {
-		t.Fatal("the orphaned agy link was not released through task_plan continues")
-	}
-	var sawStop bool
-	for _, id := range stopCallIDs(e.todoEnv) {
-		if id == goneAgySessionID {
-			sawStop = true
-		}
-	}
-	if !sawStop {
-		t.Fatalf("session.stop was not attempted for %s; targets %v", goneAgySessionID, stopCallIDs(e.todoEnv))
-	}
-	if todoCount(e.s) != 1 {
-		t.Fatalf("continuation made %d todos, want the same one", todoCount(e.s))
-	}
+	continueOrphan(t, goneAgySessionID, &rpc.Error{Message: fmt.Sprintf("invalid session id %q", goneAgySessionID)})
 }
 
 // A node answer {stopped:false} with no error is the ordinary idempotent "not running any more" success:

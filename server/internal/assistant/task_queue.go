@@ -306,7 +306,7 @@ func (s *Service) recoverAdmissionQueueClaimsIn(ctx context.Context, plans []*Ta
 			}
 			pt.planID, pt.planIndex = p.ID, i
 			if todo, ok := s.todoNow(pt.TodoID); !ok || todo.DoneAt != nil || todo.Cancelled() || db.TodoPutOff(todo.SomedayUntil) ||
-				slices.ContainsFunc(todo.Agents, func(a TodoAgent) bool { return a.active() }) ||
+				pt.hasOtherAgent(todo) ||
 				s.planRequestGate(pt) != "" {
 				s.replaceTaskQueue(ctx, pt, nil, queueCAS)
 				continue
@@ -558,7 +558,7 @@ func (s *Service) releaseOrphanedQueueClaim(pt PlanTask, prev TaskQueue, launchA
 	ctx, cancel := context.WithTimeout(context.Background(), taskFailTimeout)
 	defer cancel()
 	if todo, ok := s.todoNow(pt.TodoID); !ok || todo.DoneAt != nil || todo.Cancelled() || db.TodoPutOff(todo.SomedayUntil) ||
-		slices.ContainsFunc(todo.Agents, func(a TodoAgent) bool { return a.active() }) ||
+		pt.hasOtherAgent(todo) ||
 		s.planRequestGate(pt) != "" {
 		s.replaceTaskQueue(ctx, pt, nil, queueCAS)
 		return
@@ -603,7 +603,7 @@ func (s *Service) failQueuedStart(ctx context.Context, p *TaskPlan, i int, pt Pl
 	if observed == nil {
 		err = s.queuePlanTodo(ctx, &pt)
 	}
-	if todo, _ := s.todoNow(pt.TodoID); err == nil && todoHasActiveAgent(todo) {
+	if todo, _ := s.todoNow(pt.TodoID); err == nil && pt.hasOtherAgent(todo) {
 		err = db.ErrTodoStateConflict // linked meanwhile: not a failed start
 	} else if err == nil {
 		err = s.failTodo(ctx, pt.TodoID, reason, pt.run) // whatever the to-do waits on by now
@@ -617,6 +617,7 @@ func (s *Service) failQueuedStart(ctx context.Context, p *TaskPlan, i int, pt Pl
 		s.logf("task %s: admission queue: fail: %v", pt.TodoID, err)
 		return
 	}
+	s.rejectPlannedHandoff(ctx, &pt, errors.New(reason))
 	var failedPlacement *placement
 	if err := s.patchPlanTask(ctx, p.ID, i, func(t *PlanTask) {
 		t.Queue = nil

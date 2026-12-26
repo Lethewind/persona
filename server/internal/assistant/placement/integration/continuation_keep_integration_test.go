@@ -15,6 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
 	"github.com/nwverse/persona/server/internal/assistant/todohandoff"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/modapi"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -127,7 +128,18 @@ func (s *routingMemStore) PutModelRouting(_ context.Context, row db.ModelRouting
 
 type keepTestHub struct {
 	*intTestHub
-	seq int
+	seq    int
+	linked chan assistantwire.TodoLink
+}
+
+func (h *keepTestHub) Snapshot(ctx context.Context, snap assistant.Snapshot) (assistant.SnapshotResult, error) {
+	if snap.Todos != nil && len(snap.Todos.Links) == 1 {
+		select {
+		case h.linked <- snap.Todos.Links[0]:
+		default:
+		}
+	}
+	return h.intTestHub.Snapshot(ctx, snap)
 }
 
 func (h *keepTestHub) DeviceCall(ctx context.Context, call assistant.DeviceCall) (json.RawMessage, error) {
@@ -188,7 +200,7 @@ func setupContinuationKeepIntegration(t *testing.T) (*assistant.Service, *keepTe
 			t.Fatal(err)
 		}
 	}
-	hub := &keepTestHub{intTestHub: newIntTestHub()}
+	hub := &keepTestHub{intTestHub: newIntTestHub(), linked: make(chan assistantwire.TodoLink, 1)}
 	hub.mu.Lock()
 	hub.launchers["healthy-disk"] = []proto.Launcher{
 		{Name: "claude-a", Agent: "claude", Source: "zshrc"},
@@ -224,6 +236,16 @@ func setupContinuationKeepIntegration(t *testing.T) (*assistant.Service, *keepTe
 		todoID, prevSess = row.TodoID, row.SessionID
 	case <-time.After(5 * time.Second):
 		t.Fatal("initial start did not record model_routing row")
+	}
+	// Routing is recorded before the first Agent is linked. The continuation must
+	// see that predecessor to exercise a real handoff.
+	select {
+	case link := <-hub.linked:
+		if link.TodoID != todoID || link.SessionID != prevSess {
+			t.Fatalf("initial link %+v does not match routing for %s/%s", link, todoID, prevSess)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("initial Agent was not linked")
 	}
 	// Now promote claude-a ahead of codex-b in tier "dev" (so codex-b is now the non-first candidate)
 	// and mark the previous codex-b session offline.

@@ -29,17 +29,10 @@ func TestStopContinuedTaskAgentsNoTerminalCloseFallback(t *testing.T) {
 		e.sessions("node-a", listed...)
 		e.sessions("node-b")
 		todo, err := e.s.createTaskTodo(ctx, "Continue task", "Fix bug.", "m1", "", "")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := e.s.linkTodoAgent(ctx, todo.ID, "node-a", sid, todo.Title, "/code/app", agent); err != nil {
-			t.Fatal(err)
-		}
-		if nodeFn != nil {
-			e.f.nodes = map[string]nodeAnswer{
-				deviceSessionStop: func(_ string, p json.RawMessage) (any, error) { return nodeFn(deviceSessionStop, p) },
-				"session.close":   func(_ string, p json.RawMessage) (any, error) { return nodeFn("session.close", p) },
-			}
+		mustDo(t, err)
+		mustDo(t, e.s.linkTodoAgent(ctx, todo.ID, "node-a", sid, todo.Title, "/code/app", agent))
+		for _, method := range []string{deviceSessionStop, "session.close"} {
+			e.f.answerNode(method, func(_ string, p json.RawMessage) (any, error) { return nodeFn(method, p) })
 		}
 		return e, todoNow(e.s, todo.ID)
 	}

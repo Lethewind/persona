@@ -248,6 +248,7 @@ func (s *Service) taskDirectoryStatus(ctx context.Context, machine, dir string) 
 }
 
 type deferredTaskStart struct {
+	linkedAt       time.Time // identity of the provisional link while the first prompt is in flight
 	text           string
 	images         []proto.Image
 	clientMsgID    string

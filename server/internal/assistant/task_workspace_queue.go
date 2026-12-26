@@ -344,7 +344,7 @@ func (s *Service) drainWorkspaceQueueKey(ctx context.Context, machine, cwd strin
 				continue
 			}
 			todo, ok := s.todoNow(pt.TodoID)
-			if !ok || todo.DoneAt != nil || todo.Cancelled() || todo.StartError != "" || todoHasActiveAgent(todo) || (todo.SomedayUntil != nil && todo.SomedayUntil.After(time.Now())) {
+			if !ok || todo.DoneAt != nil || todo.Cancelled() || todo.StartError != "" || pt.hasOtherAgent(todo) || (todo.SomedayUntil != nil && todo.SomedayUntil.After(time.Now())) {
 				s.clearWorkspaceQueueEntry(dctx, p.ID, i, pt.TodoID)
 				continue
 			}

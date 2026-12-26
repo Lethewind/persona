@@ -1,7 +1,9 @@
 package integration_test
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"regexp"
 	"strings"
@@ -9,12 +11,82 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant"
+	"github.com/nwverse/persona/server/internal/assistant/repositorystore"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
 var staleTodoIDPattern = regexp.MustCompile(`todo_[0-9a-f]+`)
+
+type continuationFailureStore struct {
+	*repositorystore.Store
+	failSave bool
+}
+
+func (s *continuationFailureStore) UpdateTaskPlan(ctx context.Context, id, from, to string, tasks json.RawMessage, at time.Time) (bool, error) {
+	if s.failSave && from == "started" && to == "started" {
+		return false, errors.New("injected plan save failure")
+	}
+	return s.Store.UpdateTaskPlan(ctx, id, from, to, tasks, at)
+}
+
+func (*continuationFailureStore) LinkTodoAgentForPlanTask(context.Context, string, string, string, string, string, string, string, string, string, bool, time.Time, string, int, string, ...*db.TodoRun) ([]string, error) {
+	return nil, errors.New("injected replacement link failure")
+}
+
+type continuationReleaseFailureStore struct{ *repositorystore.Store }
+
+func (*continuationReleaseFailureStore) ReleaseTodoAgent(context.Context, string, string, string, time.Time) error {
+	return errors.New("injected predecessor release failure")
+}
+
+func TestPlannedContinuationKeepsStoredPredecessorOnWriteFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name, status  string
+		starts, links int
+	}{
+		{"plan save", "rejected", 0, 1},
+		{"replacement link", "unknown", 1, 1},
+		{"predecessor release", "unknown", 1, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			database, store := openTerminalTestDB(t)
+			var fault assistant.Store = &continuationFailureStore{store, tc.name == "plan save"}
+			if tc.name == "predecessor release" {
+				fault = &continuationReleaseFailureStore{store}
+			}
+			s, h := newReadonlyFollowupServiceStore(t, fault)
+			id := createStaleContinuationTarget(t, s, "Verify the previous investigation")
+			plan := createStaleContinuationPlan(t, s, id)
+			h.setSessions("box", proto.Session{MachineID: "box", SessionID: "agent01", Status: proto.StatusWorking})
+			requireCleanupHTTP(t, s, http.MethodPut, "/api/v1/todos/"+id+"/agents/box/agent01", "")
+			code, body := resumeHTTPJSON(t, s, http.MethodPost, taskPlansPath+plan+"/start", map[string]any{})
+			waitWorkspaceCond(t, "handoff write failure", func() bool {
+				history, err := database.ListTodoContextHandoffs(t.Context(), id)
+				return err == nil && len(history) == 1 && history[0].DeliveryStatus == tc.status &&
+					strings.Contains(history[0].DeliveryError, "injected "+tc.name+" failure")
+			})
+			if got := h.cleanupStarts(); got != tc.starts {
+				t.Fatalf("starts = %d, want %d (start response %d %s)", got, tc.starts, code, body)
+			}
+			links, err := database.ListAllTodoAgents(t.Context())
+			if err != nil || len(links) != tc.links {
+				t.Fatalf("links after %s failure = %+v, %v", tc.name, links, err)
+			}
+			found := false
+			for _, link := range links {
+				if link.TodoID != id || link.ReleasedAt != nil || link.DismissedAt != nil {
+					t.Fatalf("inactive or misplaced link after %s failure: %+v", tc.name, link)
+				}
+				found = found || link.SessionID == "agent01"
+			}
+			if !found {
+				t.Fatalf("missing predecessor after %s failure: %+v", tc.name, links)
+			}
+		})
+	}
+}
 
 func createStaleContinuationTarget(t *testing.T, s *assistant.Service, title string) string {
 	t.Helper()

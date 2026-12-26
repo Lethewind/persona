@@ -397,6 +397,16 @@ func (s *Service) prepareContinuationHandoff(ctx context.Context, task *PlanTask
 	if !found {
 		return nil, nil
 	}
+	// Once the start claim ends, the node may still be creating the replacement. A fresh
+	// plan would have a different operation ID and could launch a second Agent.
+	history, err := s.listTodoContextHandoffs(ctx, todo.ID)
+	if err != nil {
+		return nil, err
+	}
+	if len(history) > 0 && (history[0].DeliveryStatus == handoffDeliveryUnknown ||
+		history[0].DeliveryStatus == handoffDeliveryPending && string(history[0].ID) != task.HandoffID) {
+		return nil, i18n.Err("assistant-machine_handoff.prior_unconfirmed")
+	}
 	launcher := s.models().StartLauncher(ctx, strings.TrimSpace(task.Launcher))
 	agent := s.models().LauncherAgent(ctx, task.Machine, launcher)
 	model := strings.TrimSpace(task.Model)
@@ -480,14 +490,12 @@ func (s *Service) stopPlannedPredecessor(ctx context.Context, conversation strin
 }
 
 func (s *Service) rejectPlannedHandoff(ctx context.Context, task *PlanTask, cause error) {
-	if task.HandoffID == "" {
-		return
-	}
-	write, cancel := context.WithTimeout(context.WithoutCancel(ctx), taskFailTimeout)
-	defer cancel()
-	if _, err := s.recordTodoHandoffDelivery(write, task.HandoffID, task.Machine, "", "", handoffDeliveryRejected, cause.Error()); err != nil {
-		s.logf("to-do %s: record rejected handoff: %v", task.ReuseTodo, err)
-	}
+	s.recordPlannedHandoff(ctx, task, task.Machine, "", handoffDeliveryRejected, cause.Error())
+}
+
+func (s *Service) recordPlannedHandoff(ctx context.Context, task *PlanTask, mid, sid, status, detail string) {
+	taskapp.RecordPlannedHandoff(ctx, taskFailTimeout, cmp.Or(task.TodoID, task.ReuseTodo), task.HandoffID, mid, sid, task.startedAgent, status, detail,
+		s.recordTodoHandoffDelivery, s.logf)
 }
 
 func (s *Service) recheckContinuationSnapshot(ctx context.Context, task *PlanTask, snapshot TodoContextHandoff) (Todo, error) {

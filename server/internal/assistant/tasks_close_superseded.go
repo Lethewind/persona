@@ -9,8 +9,8 @@ import (
 )
 
 // Archiving the Agents a later Agent took a task over from (#25467). A continuation (task_plan's continues) or a
-// todo_id takeover stops the Agents working on the to-do and lets go of their links (releaseStoppedAgents) before the
-// new Agent starts; the terminals and the released links stay in the task's history. When the task is done, its
+// todo_id takeover stops the Agents working on the to-do. A planned continuation keeps their links until its
+// replacement takes over. The terminals and released links stay in the task's history. When the task is done, its
 // current Agent is stopped and archived as task_retired (tasks_close.go), but doneTaskAgents leaves released links
 // out, so the Agent it replaced stayed in the lists until the closed-session pass took it days later, or never while
 // a host still held it.
