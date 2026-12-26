@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
+import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, expect, it, vi } from "vitest";
 import { ApiError, api } from "./api";
 import { ReactionCache, useReactionCanWrite, useReactions } from "./message-reactions";
@@ -187,4 +188,18 @@ it("useReactionCanWrite skips requests when disabled, shares ReactionCache with 
   } finally {
     host.remove();
   }
+});
+
+it("renders both hooks on the server without subscribing or reading", () => {
+  events.clear();
+  const source = { mid: "host-ssr", sid: "chat-ssr", item: "m1", fingerprint: "fp" };
+  function Probe() {
+    const { view } = useReactions(source.mid, source.sid, "h", undefined, source.item, source.fingerprint);
+    const enabled = useReactionCanWrite(source, "h", undefined, true);
+    const disabled = useReactionCanWrite(source, "h", undefined, false);
+    return createElement("i", null, [view.canWrite, enabled, disabled].join());
+  }
+  expect(renderToStaticMarkup(createElement(Probe))).toBe("<i>false,false,false</i>");
+  expect(request).not.toHaveBeenCalled();
+  expect(events.size).toBe(0);
 });

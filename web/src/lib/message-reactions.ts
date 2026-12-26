@@ -227,10 +227,11 @@ function getReactionCache(mid: string, sid: string, history: string | undefined,
 }
 
 export function useReactions(mid: string, sid: string, history: string | undefined, manager: string | undefined, id: string, fingerprint: string) {
-  const owner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner);
+  const owner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner, credentialOwner);
   const cache = useMemo(() => getReactionCache(mid, sid, history, manager, owner), [owner, manager, mid, sid, history]);
   const subscribe = useMemo(() => (fn: () => void) => cache.watch(id, fn), [cache, id]);
-  const view = useSyncExternalStore(subscribe, () => cache.view(id, fingerprint));
+  const current = () => cache.view(id, fingerprint);
+  const view = useSyncExternalStore(subscribe, current, current);
   return { view, choose: (key: string, failed: () => void) => cache.choose(id, fingerprint, key, failed) };
 }
 
@@ -243,7 +244,7 @@ export function useReactionCanWrite(
   manager: string | undefined,
   enabled: boolean,
 ): boolean {
-  const owner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner);
+  const owner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner, credentialOwner);
   const mid = source?.mid;
   const sid = source?.sid;
   const item = source?.item ?? "";
@@ -254,5 +255,5 @@ export function useReactionCanWrite(
   );
   const subscribe = useMemo(() => (cache ? (fn: () => void) => cache.watch(item, fn) : noopSubscribe), [cache, item]);
   const snapshot = useMemo(() => (cache ? () => cache.view(item, fingerprint).canWrite : alwaysFalse), [cache, item, fingerprint]);
-  return useSyncExternalStore(subscribe, snapshot);
+  return useSyncExternalStore(subscribe, snapshot, snapshot);
 }
