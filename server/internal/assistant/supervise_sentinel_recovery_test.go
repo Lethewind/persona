@@ -540,10 +540,10 @@ func TestSentinelRecoveryNudgeDeliveryOffLoopAndDedupedInFlight(t *testing.T) {
 	}
 
 	close(release)
-	waitFor(t, "the off-loop nudge's durable accounting", func() bool {
-		ep := sentinelBudget(t, s)[todo.ID]
-		return ep.Attempts == 1 && !ep.Pending
-	})
+	s.supervise.sentinelWg.Wait() // the worker saves its accounting before it releases the marker
+	if ep := sentinelBudget(t, s)[todo.ID]; ep.Attempts != 1 || ep.Pending {
+		t.Fatalf("after the off-loop nudge = %+v, want attempts 1 pending false", ep)
+	}
 	if got := acceptedSends.Load(); got != 1 {
 		t.Fatalf("accepted sends after settlement = %d, want exactly 1", got)
 	}
