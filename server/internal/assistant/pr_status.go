@@ -213,7 +213,7 @@ func (g githubForge) readPRStatus(ctx context.Context, repo string, number int, 
 	return out, nil
 }
 
-// prsPolled bounds how many of a task's earlier PRs the poll reads besides its current one, newest first.
+// prsPolled bounds the earlier PRs per task, including the rotating slot.
 const prsPolled = 4
 
 // polledPRs retains the current PR and bounded earlier sample (#7935), then includes a typed wait's source if needed.
@@ -230,6 +230,11 @@ func todoParking(t Todo) *TaskReview {
 }
 
 func polledPRsExcept(t Todo, excluded map[string]bool) []string {
+	return observedPRsExcept(t, excluded, 0)
+}
+
+// Criterion-only reference PRs are updated by Inbox events, outside this delivery sample.
+func observedPRsExcept(t Todo, excluded map[string]bool, round uint64) []string {
 	var out []string
 	if t.PRURL != "" && !excluded[normalizePRKey(t.PRURL)] {
 		out = append(out, t.PRURL)
@@ -238,22 +243,17 @@ func polledPRsExcept(t Todo, excluded map[string]bool) []string {
 	for _, f := range t.OtherPRs {
 		known[f.URL] = f
 	}
-	limit := len(out) + prsPolled
-	for i := len(t.PRs) - 1; i >= 0 && len(out) < limit; i-- {
-		u := t.PRs[i]
+	earlier := prfacts.PollHistory(t.PRs, prsPolled, round, func(u string) bool {
 		if u == t.PRURL || excluded[normalizePRKey(u)] || !ciPRURL.MatchString(u) && !otherReviewCandidate(u) {
-			continue
+			return false
 		}
 		if f, ok := known[u]; ok && (f.State == "merged" || f.State == "closed") {
-			// A reopened concern gets one fresh look at the terminal delivery PRs that made its previous
-			// generation ready. Once that look records a newer observation, the usual terminal skip resumes.
-			reopened := t.isConcern() && t.ReopenedAt != nil && f.CheckedAt.Before(*t.ReopenedAt)
-			if !reopened {
-				continue
-			}
+			// A reopened concern gets one fresh look at its previous generation's terminal PRs.
+			return t.isConcern() && t.ReopenedAt != nil && f.CheckedAt.Before(*t.ReopenedAt)
 		}
-		out = append(out, u)
-	}
+		return true
+	})
+	out = append(out, earlier...)
 	if r := todoParking(t); r != nil && r.Evidence != nil {
 		for i := len(t.PRs) - 1; i >= 0; i-- {
 			u := t.PRs[i]
@@ -272,12 +272,6 @@ func polledPRsExcept(t Todo, excluded map[string]bool) []string {
 		}
 	}
 	return out
-}
-
-// observedPRsExcept keeps the delivery sample unchanged. Criterion-only reference PRs are updated by Inbox events,
-// not by a background poll; adding them here would spend GitHub API reads without a new event.
-func observedPRsExcept(t Todo, excluded map[string]bool) []string {
-	return polledPRsExcept(t, excluded)
 }
 
 // prFacts are t's last observed facts for PR url: its current PR's, or an earlier one's.
@@ -318,6 +312,8 @@ func (s *Service) sweepPRStatuses(ctx context.Context, now time.Time) {
 		}
 	}
 	s.todos.mu.RUnlock()
+	// Rotate once per recheck window, even if the previous read failed.
+	round := uint64(now.Unix()) / uint64(deployRecheck/time.Second)
 	for _, t := range tasks {
 		if t.Cancelled() {
 			continue
@@ -337,7 +333,7 @@ func (s *Service) sweepPRStatuses(ctx context.Context, now time.Time) {
 		held := todoParking(t)
 		source := externalParkPRURL(held)
 		prCtx := s.withTaskRepoMachine(ctx, t.ID)
-		for _, url := range observedPRsExcept(t, excluded) {
+		for _, url := range observedPRsExcept(t, excluded, round) {
 			m := ciPRURL.FindStringSubmatch(url)
 			if m != nil && !github {
 				continue

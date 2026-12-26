@@ -47,7 +47,7 @@ func TestCriterionObservationPRsDoNotJoinDeliveryPolling(t *testing.T) {
 	task.Supervision.Criteria[0].Artifacts = artifacts
 	excluded := map[string]bool{normalizePRKey(reference): true}
 	before := polledPRsExcept(task, excluded)
-	got := observedPRsExcept(task, excluded)
+	got := observedPRsExcept(task, excluded, 1)
 	if !slices.Equal(got, before) || slices.Contains(got, reference) {
 		t.Fatalf("criterion-only PR joined scheduled provider reads: before=%v after=%v", before, got)
 	}

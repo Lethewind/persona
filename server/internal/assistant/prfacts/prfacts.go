@@ -1,6 +1,32 @@
 package prfacts
 
-import "time"
+import (
+	"slices"
+	"time"
+)
+
+// PollHistory keeps the newest eligible PRs and rotates the last slot through
+// the rest. Round zero is the usual newest-first sample for non-poll callers.
+func PollHistory(history []string, limit int, round uint64, eligible func(string) bool) []string {
+	if limit <= 0 {
+		return nil
+	}
+	var urls []string
+	for _, url := range slices.Backward(history) {
+		if eligible(url) {
+			urls = append(urls, url)
+			if round == 0 && len(urls) == limit {
+				break
+			}
+		}
+	}
+	if len(urls) <= limit {
+		return urls
+	}
+	tail := urls[limit-1:]
+	tail[0] = tail[round%uint64(len(tail))]
+	return urls[:limit]
+}
 
 // FinalLookWindow is how long a closed task's own PRs and repository links stay followed
 // for one post-close status-only read and retry of failed reads.

@@ -136,7 +136,7 @@ func TestZeroCriteriaGoalKeepsObservedReferenceProducts(t *testing.T) {
 	if got.GoalReview == nil || got.GoalReview.Artifacts[0].ObservedState != "merged" || got.GoalReview.Artifacts[0].HeadOid != "checked" {
 		t.Fatalf("lost goal product observation or proof: %+v", got.GoalReview)
 	}
-	if !slices.Equal(observedPRsExcept(task, nil), polledPRs(task)) || slices.Contains(polledPRs(task), reference) {
+	if !slices.Equal(observedPRsExcept(task, nil, 1), polledPRs(task)) || slices.Contains(polledPRs(task), reference) {
 		t.Fatal("goal reference acquired a delivery role or scheduled poll")
 	}
 	if task.Supervision.Reviews[0].Checks[0].Artifacts[0].ObservedState != "" {

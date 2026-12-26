@@ -1,12 +1,35 @@
 package prfacts_test
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/prfacts"
 )
+
+func TestPollHistoryRotatesOneSlot(t *testing.T) {
+	history := []string{"a", "b", "closed", "c", "d", "e", "f", "excluded", "current"}
+	eligible := func(url string) bool {
+		return url != "closed" && url != "excluded" && url != "current"
+	}
+	// No updates between rounds: even a permanently unreadable PR must yield its slot.
+	for round, tail := range []string{"c", "b", "a", "c", "b", "a"} {
+		got := prfacts.PollHistory(history, 4, uint64(round), eligible)
+		if want := []string{"f", "e", "d", tail}; !slices.Equal(got, want) {
+			t.Fatalf("round %d: got %v, want %v", round, got, want)
+		}
+	}
+	for n := 0; n <= 4; n++ {
+		want := slices.Clone(history[:n])
+		slices.Reverse(want)
+		got := prfacts.PollHistory(history[:n], 4, 17, func(string) bool { return true })
+		if !slices.Equal(got, want) {
+			t.Fatalf("history of %d: got %v, want %v", n, got, want)
+		}
+	}
+}
 
 func TestMergeIsDatedOnceAndNeverGuessedLater(t *testing.T) {
 	day1 := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
