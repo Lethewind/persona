@@ -1285,7 +1285,7 @@ type nudgeRig struct {
 	d   *fleetDevs
 	st  *memStore
 	s   *Service
-	now time.Time // the bot's clock
+	now atomic.Pointer[time.Time] // the bot's clock, which goroutines of the manager read too
 
 	mu         sync.Mutex
 	after      *int // nudge_after as the hub's status says (nil: it says none)
@@ -1293,13 +1293,14 @@ type nudgeRig struct {
 	sendErr    error // what feishu.text fails with
 	failures   int   // how many sends fail with sendErr before they go through (0: every one, while sendErr is set)
 	texts      []map[string]any
-	onSessions func() // see hookDevs
-	keys       []any  // the uuid of every send tried, failed or not
+	onSessions atomic.Pointer[func()] // see hookDevs
+	keys       []any                  // the uuid of every send tried, failed or not
 }
 
 func newNudgeRig(t *testing.T) *nudgeRig {
 	t.Helper()
-	r := &nudgeRig{t: t, f: newFakeHub(), d: newFleetDevs(), st: &memStore{}, now: time.Unix(1_800_000_000, 0).UTC()}
+	r := &nudgeRig{t: t, f: newFakeHub(), d: newFleetDevs(), st: &memStore{}}
+	r.now.Store(new(time.Unix(1_800_000_000, 0).UTC()))
 	r.d.add("mac", "Mac")
 	r.d.setSessions("mac", []proto.Session{{SessionID: "s1", Title: "release"}})
 	r.f.answerApp(AppFeishu, FeishuStatusGet, func(json.RawMessage) (any, error) {
@@ -1341,9 +1342,8 @@ func newNudgeRig(t *testing.T) *nudgeRig {
 func hookDevs(d *fleetDevs, r *nudgeRig) *devsOver {
 	o := overDevs(d)
 	o.sessions = func(id string) ([]proto.Session, bool) {
-		if f := r.onSessions; f != nil {
-			r.onSessions = nil
-			f()
+		if f := r.onSessions.Swap(nil); f != nil {
+			(*f)()
 		}
 		return d.Sessions(id)
 	}
@@ -1358,7 +1358,7 @@ func hookDevs(d *fleetDevs, r *nudgeRig) *devsOver {
 func (r *nudgeRig) service() *Service {
 	s := withSettings(r.t, r.f, New(Options{Hub: r.f, Store: func() Store { return r.st }, Logf: testLogf(r.t), Devices: hookDevs(r.d, r)}))
 	s.fleet.interactions = map[string]*pending{}
-	s.setLarkNow(func() time.Time { return r.now })
+	s.setLarkNow(func() time.Time { return *r.now.Load() })
 	return s
 }
 
@@ -1395,20 +1395,20 @@ func (r *nudgeRig) askWith(s *Service, ix proto.Interaction, chat string) proto.
 	s.fleet.interactions[ix.ID] = &pending{ix: ix}
 	s.fleet.mu.Unlock()
 	thread := "om_run"
-	keepChatCard(s, ix.ID, &botCard{MessageID: "om_" + ix.ID, Thread: thread, ChatID: chat, Ix: ix, At: r.now})
+	keepChatCard(s, ix.ID, &botCard{MessageID: "om_" + ix.ID, Thread: thread, ChatID: chat, Ix: ix, At: *r.now.Load()})
 	return ix
 }
 
 func (r *nudgeRig) askExpiring(s *Service, id string, lifetime time.Duration) proto.Interaction {
 	r.t.Helper()
 	return r.askWith(s, proto.Interaction{ID: id, MachineID: "mac", SessionID: "s1", Kind: proto.IxPermission,
-		ToolName: "persona_settings", Summary: "Change the example setting", ExpiresAt: r.now.Add(lifetime)}, "")
+		ToolName: "persona_settings", Summary: "Change the example setting", ExpiresAt: r.now.Load().Add(lifetime)}, "")
 }
 
 // tick moves the clock on by d and runs the sweep of s.
 func (r *nudgeRig) tick(s *Service, d time.Duration) {
 	r.t.Helper()
-	r.now = r.now.Add(d)
+	r.now.Store(new(r.now.Load().Add(d)))
 	s.larkModule().ForgetStatus() // the status is kept a few seconds of real time
 	s.larkModule().NudgeTick(context.Background())
 }

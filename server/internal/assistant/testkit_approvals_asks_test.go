@@ -626,7 +626,7 @@ func newAskRig(t *testing.T) *askRig {
 	mem := newFleetMem()
 	s := withSettings(t, r.f, New(Options{Hub: r.f, Store: func() Store { return mem }, Logf: testLogf(t), Devices: hookDevs(r.d, r)}))
 	s.fleet.interactions = map[string]*pending{}
-	s.setLarkNow(func() time.Time { return r.now })
+	s.setLarkNow(func() time.Time { return *r.now.Load() })
 	var mu sync.Mutex
 	updates := []string{}
 	r.f.answerApp(AppFeishu, FeishuUpdateCard, func(p json.RawMessage) (any, error) {
@@ -661,7 +661,7 @@ func (a *askRig) ask(t *testing.T) (ix proto.Interaction, done chan string) {
 		if qs := a.s.pendingQuestions(); len(qs) == 1 {
 			ix = qs[0]
 			if _, up := a.s.pendingIx(ix.ID); up {
-				keepChatCard(a.s, ix.ID, &botCard{MessageID: "om_" + ix.ID, Thread: "om_run", Ix: ix, At: a.now})
+				keepChatCard(a.s, ix.ID, &botCard{MessageID: "om_" + ix.ID, Thread: "om_run", Ix: ix, At: *a.now.Load()})
 				return ix, done
 			}
 		}

@@ -224,7 +224,7 @@ func TestExpiredAskUserCardIsEndedForGood(t *testing.T) {
 	short.ID = "ix_expiring"
 	short.CreatedAt = time.Now().UTC()
 	short.ExpiresAt = short.CreatedAt.Add(300 * time.Millisecond)
-	keepChatCard(a.s, short.ID, &botCard{MessageID: "om_" + short.ID, Thread: "om_run", Ix: short, At: a.now})
+	keepChatCard(a.s, short.ID, &botCard{MessageID: "om_" + short.ID, Thread: "om_run", Ix: short, At: *a.now.Load()})
 	res, err := a.s.waitInteraction(context.Background(), short)
 	if err != nil || !res.Dismiss {
 		t.Fatalf("expired card resolved with %+v, %v; want a dismiss", res, err)

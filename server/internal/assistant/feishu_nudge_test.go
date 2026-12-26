@@ -143,7 +143,7 @@ func TestNudgeNotSentForACardAnsweredBeforeTheSweep(t *testing.T) {
 	needsLarkLayer(t) // the chat is the lark module's
 	r := newNudgeRig(t)
 	ix := r.ask(r.s, "ix_a", "")
-	r.now = r.now.Add(59 * time.Minute)
+	r.now.Store(new(r.now.Load().Add(59 * time.Minute)))
 	r.s.feishuInteractionDone(ix, "answered")
 	r.tick(r.s, 2*time.Minute)
 	wantNudges(t, r, 0, "a card answered before it was due")
@@ -331,7 +331,7 @@ func TestNudgeLetsGoOfAnOldCard(t *testing.T) {
 	needsLarkLayer(t) // the chat is the lark module's
 	r := newNudgeRig(t)
 	r.ask(r.s, "ix_a", "")
-	r.now = r.now.Add(25 * time.Hour)
+	r.now.Store(new(r.now.Load().Add(25 * time.Hour)))
 	r.tick(r.s, time.Minute)
 	wantNudges(t, r, 0, "a day old")
 }
@@ -465,9 +465,9 @@ func TestNudgeNotSentForACardAnsweredDuringTheSweep(t *testing.T) {
 	needsLarkLayer(t) // the chat is the lark module's
 	r := newNudgeRig(t)
 	ix := r.ask(r.s, "ix_a", "")
-	r.onSessions = func() { r.s.feishuInteractionDone(ix, "answered") }
+	r.onSessions.Store(new(func() { r.s.feishuInteractionDone(ix, "answered") }))
 	r.tick(r.s, 61*time.Minute)
-	if r.onSessions != nil {
+	if r.onSessions.Load() != nil {
 		t.Fatal("the answer never came in the sweep")
 	}
 	wantNudges(t, r, 0, "answered during the sweep")
@@ -569,7 +569,7 @@ func TestNudgeDeadlineNeverSendsAPrivateCard(t *testing.T) {
 	needsLarkLayer(t) // the chat is the lark module's
 	r := newNudgeRig(t)
 	r.askWith(r.s, proto.Interaction{ID: "ix_private", MachineID: "mac", SessionID: "s1", Kind: proto.IxQuestion, Private: true,
-		Questions: []proto.Question{{Question: "private content that must stay out of Lark"}}, ExpiresAt: r.now.Add(15 * time.Minute)}, "")
+		Questions: []proto.Question{{Question: "private content that must stay out of Lark"}}, ExpiresAt: r.now.Load().Add(15 * time.Minute)}, "")
 	r.tick(r.s, 8*time.Minute)
 	for _, n := range wantNudges(t, r, 0, "an anomalous record for a private card") {
 		if strings.Contains(n["text"].(string), "private content") {
@@ -609,7 +609,7 @@ func TestNudgeDeadlineFollowsExtendedApprovalWindow(t *testing.T) {
 	r.s.fleet.mu.Lock()
 	p := r.s.fleet.interactions["ix_extended"]
 	p.prepared = &approvaldurable.Prepared{}
-	p.ix.ExpiresAt = r.now.Add(24 * time.Hour)
+	p.ix.ExpiresAt = r.now.Load().Add(24 * time.Hour)
 	r.s.fleet.mu.Unlock()
 
 	r.tick(r.s, 8*time.Minute)
