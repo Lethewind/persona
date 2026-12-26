@@ -706,7 +706,9 @@ func promptForComparison(s string) string {
 	if strings.ContainsAny(s, "\"'`") || strings.Contains(s, ":\n") || strings.Contains(s, "\n    ") {
 		return s
 	}
-	if stem, ok := strings.CutSuffix(s, "。"); ok {
+	const ideographicFullStop = '\u3002'
+	if last, size := utf8.DecodeLastRuneInString(s); last == ideographicFullStop {
+		stem := s[:len(s)-size]
 		if r, _ := utf8.DecodeLastRuneInString(stem); unicode.Is(unicode.Han, r) {
 			s = stem
 		}
