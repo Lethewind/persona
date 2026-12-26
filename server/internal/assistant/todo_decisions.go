@@ -464,7 +464,7 @@ func (s *Service) decisionsChanged(ctx context.Context, todoID string, at time.T
 }
 
 // todoDecisionsContext is the context block of one todo's decisions in effect, for supervision and card delegation;
-// empty when it has none or they cannot be read.
+// empty when it has none, with a warning if the read failed.
 func (s *Service) todoDecisionsContext(ctx context.Context, todoID string) string {
 	return s.renderTodoDecisionsContext(ctx, todoID, []string{todoID})
 }
@@ -475,37 +475,16 @@ func (s *Service) todoHandoffDecisionsContext(ctx context.Context, todoID string
 	return s.renderTodoDecisionsContext(ctx, todoID, s.continuationTodos(todoID))
 }
 
-const (
-	maxTodoDecisionContextRows  = 60
-	maxTodoDecisionContextBytes = 32 * 1024
-)
-
-// renderTodoDecisionsContext renders the effective decisions of ids (oldest first), globally in time order. A read
-// failure omits only that todo's decisions and is logged; the handoff still goes on with the rest.
+// renderTodoDecisionsContext carries the effective decisions across todos in chronological order.
 func (s *Service) renderTodoDecisionsContext(ctx context.Context, todoID string, ids []string) string {
 	st := s.todoDB()
 	if st == nil || todoID == "" {
 		return ""
 	}
-	var list []db.TodoDecisionRow
-	for _, id := range ids {
-		rows, err := st.ListTodoDecisions(ctx, id, false)
-		if err != nil {
-			s.logf("decisions: todo %s: %v", id, err)
-			continue
-		}
-		list = append(list, rows...)
-	}
-	if len(list) == 0 {
+	history := agentdelivery.ReadDecisionHistory(ctx, ids, st.ListTodoDecisions, s.logf)
+	if history.Empty() {
 		return ""
 	}
-	slices.SortFunc(list, func(a, b db.TodoDecisionRow) int {
-		if c := a.CreatedAt.Compare(b.CreatedAt); c != 0 {
-			return c
-		}
-		return strings.Compare(a.ID, b.ID)
-	})
-	list = agentdelivery.LatestDecisions(list, maxTodoDecisionContextRows, maxTodoDecisionContextBytes)
 	todos := map[string]Todo{}
 	agents := map[[2]string]string{}
 	for _, id := range ids {
@@ -517,8 +496,8 @@ func (s *Service) renderTodoDecisionsContext(ctx context.Context, todoID string,
 		}
 	}
 	loc := s.location(ctx)
-	d := prompts.TodoDecisions{Language: answerLanguage(s.hello(ctx).Locale), Title: contextText(todos[todoID].Title)}
-	for i, r := range list {
+	language := answerLanguage(s.hello(ctx).Locale)
+	return history.Render(language, contextText(todos[todoID].Title), func(r db.TodoDecisionRow) prompts.TodoDecision {
 		var source, asker, ancestor string
 		switch r.Source {
 		case db.DecisionOutcome: // todo_outcome.go: pulled out of a reply, the user did not make it
@@ -543,11 +522,10 @@ func (s *Service) renderTodoDecisionsContext(ctx context.Context, todoID string,
 			}
 			ancestor = contextText(oneLine(ancestor))
 		}
-		d.Decisions = append(d.Decisions, prompts.TodoDecision{N: i + 1, Question: contextText(r.Question),
+		return prompts.TodoDecision{Question: contextText(r.Question),
 			Choice: contextText(r.Choice), Reason: contextText(r.Reason), When: r.CreatedAt.In(loc).Format("01-02 15:04"),
-			Source: source, Asker: asker, Ancestor: ancestor})
-	}
-	return prompts.RenderTodoDecisions(d)
+			Source: source, Asker: asker, Ancestor: ancestor}
+	})
 }
 
 func contextText(s string) string { return prompts.ContextItem(s) }
