@@ -32,6 +32,17 @@ func BindWorkspace(grant db.TodoDecisionRow, home, homeReal, launcher, host, tie
 	return nil
 }
 
+// LaunchSpelling is the directory to launch in once the executing machine resolved an existing checkout to resolved.
+// A continuation under an execution grant keeps bound, the spelling BindWorkspace gave it, when both name one directory
+// through the machine's linked home: a node writes its home the linked way, which the launch check would otherwise read
+// as a move. Every other launch, and every other directory, gets resolved.
+func LaunchSpelling(decisionID, resolved, bound, home, homeReal string) string {
+	if decisionID == "" {
+		return resolved
+	}
+	return grantedSpelling(resolved, bound, home, homeReal)
+}
+
 // grantedSpelling returns granted when dir names the same directory through the machine's linked home (home -> homeReal),
 // and dir unchanged otherwise. It compares strings only: the directories belong to the executing machine, which may not
 // be the hub, so the hub's filesystem says nothing about them. A path that is not already clean is never rewritten,

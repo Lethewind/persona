@@ -19,6 +19,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistant/spaceprofile"
 	"github.com/nwverse/persona/server/internal/assistant/spacework"
+	"github.com/nwverse/persona/server/internal/assistant/task/permconfirm"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/herdr"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -489,11 +490,10 @@ func (s *Service) resolveTaskWorkspaceForDispatch(ctx context.Context, t *PlanTa
 		if selected == "" {
 			return fmt.Errorf("workspace.existing requires a cwd or workspace_id")
 		}
-		if m, ok := s.machineByName(ctx, t.Machine); ok {
-			selected = proto.ExpandHome(selected, m.Home)
-		}
+		m, _ := s.machineByName(ctx, t.Machine)
+		selected = proto.ExpandHome(selected, m.Home)
 		if sourceCwd != "" && (selected == sourceAsked || proto.NodeClean(selected) == proto.NodeClean(sourceAsked)) {
-			res.Path = proto.NodeClean(sourceCwd)
+			res.Path = permconfirm.LaunchSpelling(t.ExecutionDecisionID, proto.NodeClean(sourceCwd), t.Cwd, m.Home, m.HomeReal)
 			break
 		}
 		if !proto.NodeAbs(selected) {
@@ -524,7 +524,7 @@ func (s *Service) resolveTaskWorkspaceForDispatch(ctx context.Context, t *PlanTa
 		if !resolved.Available || !proto.NodeAbs(resolved.Cwd) {
 			return i18n.ErrEnglish("assistant-tasks_workspace.unavailable", i18n.Args{"path": selected})
 		}
-		res.Path = proto.NodeClean(resolved.Cwd)
+		res.Path = permconfirm.LaunchSpelling(t.ExecutionDecisionID, proto.NodeClean(resolved.Cwd), t.Cwd, m.Home, m.HomeReal)
 	case workspaceNew:
 		if prepareOnNode {
 			resolved, err := s.previewDispatchedWorkspace(ctx, t, res)

@@ -150,3 +150,26 @@ func TestBindWorkspaceIgnoresLocalLinks(t *testing.T) {
 		t.Fatal("hub-local link folded")
 	}
 }
+
+func TestLaunchSpelling(t *testing.T) {
+	const home, real = "/home/u", "/data/home/u"
+	for _, test := range []struct{ name, decision, resolved, bound, home, real, want string }{
+		{"node writes the link", "d", home + "/app", real + "/app", home, real, real + "/app"},
+		{"node writes the real path", "d", real + "/app", home + "/app", home, real, home + "/app"},
+		{"windows junction", "d", `C:\Users\u\app`, `D:\Users\u\app`, `C:\Users\u`, `D:\Users\u`, `D:\Users\u\app`},
+		{"no grant", "", home + "/app", real + "/app", home, real, home + "/app"},
+		{"moved elsewhere", "d", "/srv/app", real + "/app", home, real, "/srv/app"},
+		{"subdirectory", "d", home + "/app/sub", real + "/app", home, real, home + "/app/sub"},
+		{"no link reported", "d", home + "/app", real + "/app", home, "", home + "/app"},
+		{"link retargeted", "d", home + "/app", real + "/app", home, "/data/home/other", home + "/app"},
+		{"unclean bound", "d", home + "/app", real + "/x/../app", home, real, home + "/app"},
+		{"nested homes", "d", home + "/app", home + "/data/app", home, home + "/data", home + "/app"},
+		{"root as the real home", "d", home + "/etc", "/etc", home, "/", home + "/etc"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := permconfirm.LaunchSpelling(test.decision, test.resolved, test.bound, test.home, test.real); got != test.want {
+				t.Fatalf("launch in %q, want %q", got, test.want)
+			}
+		})
+	}
+}
