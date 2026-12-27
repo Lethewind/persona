@@ -11,9 +11,12 @@ import (
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant"
+	"github.com/nwverse/persona/server/internal/assistant/managerhost"
 	w "github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/buswire"
 	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/modapi"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -455,13 +458,37 @@ func TestExternalWatchRunIfZeroTokenGateEndToEnd(t *testing.T) {
 }
 
 func TestExternalWatchOneShotOriginWake(t *testing.T) {
+	busDeadline := func(cause error, data string) error {
+		t.Helper()
+		coded := &rpc.Error{Code: devicewire.CodeDeadline, Message: context.DeadlineExceeded.Error(), Data: json.RawMessage(data)}
+		wire, err := json.Marshal(buswire.EncodeDispatchError(cause, coded))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var reply rpc.Error
+		if err := json.Unmarshal(wire, &reply); err != nil {
+			t.Fatal(err)
+		}
+		// The manager passes deadlines through and does not restore ErrNotSent for assistant.send.
+		_, err = managerhost.FinishDeviceCall(w.DeviceAssistantSend, nil, &reply, func(e error) error { return e }, w.TracksSessionWrite)
+		if errors.Is(err, rpc.ErrNotSent) {
+			t.Fatal("forwarded deadline still carries the local ErrNotSent marker")
+		}
+		return err
+	}
+	beforeWrite := rpc.NotSent(context.DeadlineExceeded)
 	for _, tc := range []struct {
 		name     string
 		err      error
 		retry    bool
 		fallback bool
 	}{
-		{"before write", rpc.NotSent(context.DeadlineExceeded), true, false},
+		{"before write", beforeWrite, true, false},
+		{"bus before write", busDeadline(beforeWrite, ""), true, false},
+		{"bus unknown", busDeadline(beforeWrite, `{"delivered":"unknown","not_dispatched":true}`), false, false},
+		{"bus none without marker", busDeadline(context.DeadlineExceeded, `{"delivered":"none"}`), false, false},
+		{"bus timeout", busDeadline(context.DeadlineExceeded, ""), false, false},
+		{"bus partial frame", busDeadline(errors.Join(rpc.ErrDropped, rpc.ErrNotWritten), ""), false, false},
 		{"timeout", context.DeadlineExceeded, false, false},
 		{"partial frame", errors.Join(rpc.ErrNotWritten, context.DeadlineExceeded), false, false},
 		{"not written alone", rpc.ErrNotWritten, false, false},

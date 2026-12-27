@@ -12,6 +12,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/safetyrefusal"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	w "github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/buswire"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -181,7 +182,10 @@ func (s *Service) deliverExternalWatchWake(ctx context.Context, watch w.External
 			s.noteExternalWatchWake(machine, string(watch.SessionID), watch.ID, now, watch.LastTriggeredAt)
 			err = s.call(safetyrefusal.Automatic(ctx), machine, DeviceAssistantSend, params, nil)
 		}
-		if errors.Is(err, safetyrefusal.ErrWaits) {
+		switch {
+		case err == nil:
+			return nil
+		case errors.Is(err, safetyrefusal.ErrWaits):
 			s.clearExternalWatchWake(string(watch.SessionID))
 			if s.queueRelay(string(watch.SessionID), relayMsg{From: string(watch.ID), FromTitle: firstNonEmpty(watch.Title, work.Title), Tool: noticeTool, Text: prompts.RenderExternalWatchWake(delivery),
 				At: now.UTC(), ContentTaint: &proto.ContentTaint{SourceClass: proto.TaintSourceInbox}}) == 0 {
@@ -189,12 +193,8 @@ func (s *Service) deliverExternalWatchWake(ctx context.Context, watch w.External
 			}
 			s.publish(ctx)
 			return nil
-		}
-		if err == nil {
-			return nil
-		}
-		if !schedule.TaskSourceDefinitelyUnsent(err, string(watch.SessionID)) {
-			if errors.Is(err, rpc.ErrNotSent) && !sendUnknown(err) {
+		case !schedule.TaskSourceDefinitelyUnsent(err, string(watch.SessionID)):
+			if (errors.Is(err, rpc.ErrNotSent) || buswire.NotDispatched(err)) && !sendUnknown(err) {
 				s.clearExternalWatchWake(string(watch.SessionID))
 				return err
 			}
