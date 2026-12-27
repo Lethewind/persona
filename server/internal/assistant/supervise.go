@@ -1094,7 +1094,7 @@ func taskHealth(t Todo, agents []proto.Session, now time.Time) (string, int) {
 	if b := t.stoppedRuntimeBlock(agents); b != nil {
 		return b.health(now), 2
 	}
-	if label, rank, ok := taskapp.TaskHealthByAgents(agents, now, stallAfter(v.ExpectMinutes), taskprojection.AliveBackgroundWork, taskprojection.LastSessionProgress, schedule.HumanDuration); ok {
+	if label, rank, ok := taskapp.TaskHealthByAgents(agents, now, stallAfter(v.ExpectMinutes), taskprojection.AliveBackgroundWork, taskprojection.LastSessionProgress, v.activeTimeSince, schedule.HumanDuration); ok {
 		return label, rank
 	}
 	if v.state(t) == reviewRework {

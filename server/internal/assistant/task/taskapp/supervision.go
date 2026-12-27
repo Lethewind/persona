@@ -408,12 +408,14 @@ func TaskHealthByState(state string, triageNeedsUser bool, parkedHealth func() s
 }
 
 // TaskHealthByAgents checks live agent sessions for owner-wait or stall conditions in snapshot health order.
+// activeSince discounts owner waits from stalls. A nil callback uses wall time.
 func TaskHealthByAgents(
 	agents []proto.Session,
 	now time.Time,
 	stallLimit time.Duration,
 	aliveBackground func(proto.Session, time.Time) bool,
 	lastProgress func(proto.Session) time.Time,
+	activeSince func(time.Time, time.Time) time.Duration,
 	humanDuration func(time.Duration) string,
 ) (label string, rank int, ok bool) {
 	for _, c := range agents {
@@ -424,12 +426,18 @@ func TaskHealthByAgents(
 			return "等回答", 0, true // i18n-ignore: the snapshot is the assistant's prompt
 		}
 	}
+	if activeSince == nil {
+		activeSince = func(moved, now time.Time) time.Duration { return now.Sub(moved) }
+	}
 	for _, c := range agents {
 		if c.State != proto.StateWorking || aliveBackground(c, now) {
 			continue
 		}
 		moved := lastProgress(c)
-		if still := now.Sub(moved); !moved.IsZero() && still >= stallLimit {
+		if moved.IsZero() {
+			continue
+		}
+		if still := activeSince(moved, now); still >= stallLimit {
 			return "卡住 " + humanDuration(still), 2, true // i18n-ignore: the snapshot is the assistant's prompt
 		}
 	}

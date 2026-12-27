@@ -85,6 +85,40 @@ func TestApplySupervisedWorkingAndStaleAcceptRefusal(t *testing.T) {
 	})
 }
 
+func TestTaskHealthByAgentsActiveTime(t *testing.T) {
+	moved := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
+	resumed := moved.Add(2 * time.Hour)
+	agents := []proto.Session{{State: proto.StateWorking, UpdatedAt: moved}}
+	activeSince := func(since, now time.Time) time.Duration {
+		return ActiveTimeOutsideParks(since, now, 1, func(int) (time.Time, time.Time) { return moved, resumed })
+	}
+	for _, tc := range []struct {
+		name        string
+		sinceResume time.Duration
+		clock       func(time.Time, time.Time) time.Duration
+		wantStall   time.Duration
+	}{
+		{"recently resumed", 10 * time.Minute, activeSince, 0},
+		{"stalled after resuming", 25 * time.Minute, activeSince, 25 * time.Minute},
+		{"nil clock uses wall time", 10 * time.Minute, nil, 130 * time.Minute},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			label, rank, ok := TaskHealthByAgents(agents, resumed.Add(tc.sinceResume), 20*time.Minute,
+				func(proto.Session, time.Time) bool { return false },
+				func(c proto.Session) time.Time { return c.UpdatedAt }, tc.clock, time.Duration.String)
+			if tc.wantStall == 0 {
+				if ok {
+					t.Fatalf("unexpected stall: %q (rank %d)", label, rank)
+				}
+				return
+			}
+			if !ok || rank != 2 || !strings.HasSuffix(label, " "+tc.wantStall.String()) {
+				t.Fatalf("got label=%q rank=%d ok=%t, want a %v stall", label, rank, ok, tc.wantStall)
+			}
+		})
+	}
+}
+
 func TestPendingOwnerQuestion(t *testing.T) {
 	pending := []proto.Interaction{
 		{TodoID: "other", ToolName: "ask_user", ToolInput: []byte(`{"why_owner":"priority"}`)},
