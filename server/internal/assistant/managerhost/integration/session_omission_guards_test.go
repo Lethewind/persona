@@ -80,8 +80,9 @@ func toolResultText(res proto.ToolResult) string {
 	return b.String()
 }
 
-func startLocalBusTestServer(t *testing.T, devices []assistant.Device) (string, <-chan *rpc.Peer) {
+func startLocalBusTestServer(t *testing.T, devices []assistant.Device) (string, <-chan *rpc.Peer, *atomic.Bool) {
 	t.Helper()
+	var omitDevices atomic.Bool
 	ready := make(chan *rpc.Peer, 4)
 	mux := http.NewServeMux()
 	mux.HandleFunc(bus.Path, func(w http.ResponseWriter, r *http.Request) {
@@ -99,6 +100,9 @@ func startLocalBusTestServer(t *testing.T, devices []assistant.Device) (string, 
 			case assistantwire.MethodDevice:
 				var dc assistant.DeviceCall
 				if json.Unmarshal(params, &dc) == nil && dc.Method == assistantwire.DeviceDevicesList {
+					if omitDevices.Load() {
+						return map[string]any{"devices": []assistant.Device{}}, nil
+					}
 					return map[string]any{"devices": devices}, nil
 				}
 				return map[string]any{}, nil
@@ -115,7 +119,7 @@ func startLocalBusTestServer(t *testing.T, devices []assistant.Device) (string, 
 	})
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
-	return srv.URL, ready
+	return srv.URL, ready, &omitDevices
 }
 
 func TestAgentReadProbeFailsClosedOnIncompleteSessionsList(t *testing.T) {
@@ -277,7 +281,7 @@ func TestOrphanWatchFailsClosedOnIncompleteSnapshotAndReusesFallback(t *testing.
 		},
 	}
 
-	hubURL, _ := startLocalBusTestServer(t, []assistant.Device{{ID: "box", Name: "box", Online: true, Reachable: true}})
+	hubURL, _, omitDevices := startLocalBusTestServer(t, []assistant.Device{{ID: "box", Name: "box", Online: true, Reachable: true}})
 	bh := assistant.NewBusHub(assistant.BusOptions{Hub: hubURL, Token: "jb_test", Devices: devs, Backoff: 10 * time.Millisecond})
 	st, err := db.Open(t.Context(), dsn, db.ManagerSet)
 	if err != nil {
@@ -285,6 +289,9 @@ func TestOrphanWatchFailsClosedOnIncompleteSnapshotAndReusesFallback(t *testing.
 	}
 	defer st.Close()
 	if err := st.TruncateForTest(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PutSetting(t.Context(), "assistant", map[string]any{"main": "main"}); err != nil {
 		t.Fatal(err)
 	}
 	opts := assistant.Options{
@@ -297,6 +304,20 @@ func TestOrphanWatchFailsClosedOnIncompleteSnapshotAndReusesFallback(t *testing.
 	opts.TaskTimings.CloseEvery = 20 * time.Millisecond
 	svc := assistant.New(opts)
 
+	for _, row := range []db.TodoSupervisionRow{
+		{TodoID: "todo_review", Supervisor: "main", UpdatedAt: now},
+		{TodoID: "todo_check", Supervisor: "main", State: "user_check", UpdatedAt: now},
+	} {
+		if err := st.CreateTodo(t.Context(), db.TodoRow{ID: row.TodoID, Title: row.TodoID, Origin: "main", CreatedAt: now, UpdatedAt: now}); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.PutTodoSupervision(t.Context(), row); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.LinkTodoAgent(t.Context(), row.TodoID, "box", row.TodoID, "Worker", "/repo", "claude", "", now); err != nil {
+			t.Fatal(err)
+		}
+	}
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() { done <- bh.Run(ctx, svc) }()
@@ -371,13 +392,59 @@ func TestOrphanWatchFailsClosedOnIncompleteSnapshotAndReusesFallback(t *testing.
 	probeMu.Lock()
 	probeMode = "one_live_one_gone"
 	probeMu.Unlock()
-	waitUntilCondition(t, 3*time.Second, func() bool {
-		orphans = readOrphans()
-		return orphans["todo_gone"] != nil && orphans["todo_gone"].Reason == "closed"
-	}, "todo_gone orphaned with reason=closed")
+	// The working and owner-check controls keep their confirmed closures throughout both gaps.
+	isClosed := func(o *assistant.TodoOrphan) bool { return o != nil && o.Reason == "closed" }
+	wantReview := func(stage string, closed bool) {
+		t.Helper()
+		waitUntilCondition(t, 3*time.Second, func() bool {
+			orphans = readOrphans()
+			got, ok := orphans["todo_review"]
+			return ok && isClosed(orphans["todo_gone"]) && isClosed(orphans["todo_check"]) &&
+				(closed && isClosed(got) || !closed && got == nil)
+		}, stage)
+	}
+	wantReview("confirmed closed workers", true)
 	if orphans["todo_alive"] != nil {
 		t.Fatalf("todo_alive unexpectedly orphaned = %+v", orphans["todo_alive"])
 	}
+
+	// 4. An incomplete session snapshot preserves the finding until the task enters review.
+	worker := assistant.SessionRef{MachineID: "box", SessionID: "todo_review"}
+	baseDevs.mu.Lock()
+	baseDevs.nodes["box"].incomplete = true
+	baseDevs.mu.Unlock()
+	beforeReads = snapshotReads.Load()
+	waitUntilCondition(t, 2*time.Second, func() bool { return snapshotReads.Load() >= beforeReads+2 }, "incomplete snapshot after closure")
+	wantReview("working task keeps the last finding", true)
+
+	rec := httptest.NewRecorder()
+	run := `{"source":"runner","run_id":"checks","status":"done","updated_at":"2026-01-02T03:04:05Z"}`
+	svc.ServeHTTP(rec, httptest.NewRequestWithContext(ctx, http.MethodPut, "/api/v1/todos/todo_review/external-run", strings.NewReader(run)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("finish run: %d %s", rec.Code, rec.Body.String())
+	}
+	wantReview("pending review clears the stale finding", false)
+	svc.TurnStarted(ctx, worker)
+	baseDevs.mu.Lock()
+	baseDevs.nodes["box"].incomplete = false
+	baseDevs.nodes["box"].sessions = append(baseDevs.nodes["box"].sessions, proto.Session{
+		MachineID: worker.MachineID, SessionID: worker.SessionID, Agent: "claude", Status: proto.StatusOffline, State: proto.StateOffline,
+	})
+	baseDevs.mu.Unlock()
+	wantReview("resumed worker confirmed closed again", true)
+
+	// 5. The node can confirm the worker stopped even while the hub omits its device inventory.
+	omitDevices.Store(true)
+	park := json.RawMessage(`{"todo_id":"todo_review","verdict":"parked","waiting_on":"external_event","until":"3d","reason":"Queue full",
+		"evidence":{"kind":"external_event","next_actor":"external","target":"test queue","url":"https://example.com/queue/1","wake":"A slot opens"}}`)
+	res := svc.Tool(ctx, assistant.ToolCall{MachineID: "server", SessionID: "main", Name: "task_review", Arguments: park})
+	if res.IsError {
+		t.Fatal(toolResultText(res))
+	}
+	wantReview("parking clears the stale finding without a device inventory", false)
+	svc.TurnStarted(ctx, worker)
+	omitDevices.Store(false)
+	wantReview("closed again after parking", true)
 }
 
 func TestLogicalDevicesRequestWiringThroughBusHub(t *testing.T) {
@@ -426,7 +493,7 @@ func TestLogicalDevicesRequestWiringThroughBusHub(t *testing.T) {
 		},
 	}
 
-	hubURL, peerReady := startLocalBusTestServer(t, []assistant.Device{{ID: "box", Name: "box", Online: true, Reachable: true}})
+	hubURL, peerReady, _ := startLocalBusTestServer(t, []assistant.Device{{ID: "box", Name: "box", Online: true, Reachable: true}})
 	bh := assistant.NewBusHub(assistant.BusOptions{Hub: hubURL, Token: "jb_test", Devices: devs, Backoff: 10 * time.Millisecond})
 	st, err := db.Open(t.Context(), dsn, db.ManagerSet)
 	if err != nil {
