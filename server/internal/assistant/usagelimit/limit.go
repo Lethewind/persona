@@ -64,11 +64,15 @@ func TakenUp(sess proto.Session, now time.Time) bool {
 	return w != nil && !w.ResetsAt.IsZero() && (!w.WakeAt.IsZero() || w.InteractionID != "")
 }
 
-// LookAgain is when a usage-limit wait sess's CLI or the manager takes up is looked at again for its task's receipt:
-// once it is over (ResumeGrace past the reset), or, with no reset known, a five-hour window later.
+// LookAgain gives the CLI or manager ResumeGrace after the reset before checking for a receipt.
+// With no known reset, anchor the five-hour window to the stopped turn so rechecks cannot extend it.
 func LookAgain(sess proto.Session, now time.Time) time.Time {
 	if reset, ok := Reset(sess); ok {
 		return reset.Add(ResumeGrace)
 	}
-	return now.Add(5*time.Hour + ResumeGrace)
+	anchor := sess.UpdatedAt
+	if anchor.IsZero() {
+		anchor = now
+	}
+	return anchor.Add(5*time.Hour + ResumeGrace)
 }

@@ -7,6 +7,31 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
+func TestLookAgain(t *testing.T) {
+	ended := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	sess := proto.Session{UpdatedAt: ended, TurnErrorKind: proto.TurnErrorUsageLimit, TurnError: "limit", TurnErrorResumes: true}
+	window := 5*time.Hour + 10*time.Minute
+	deadline := ended.Add(window)
+	for _, now := range []time.Time{ended, deadline.Add(-time.Nanosecond), deadline, deadline.Add(time.Hour)} {
+		if got := LookAgain(sess, now); !got.Equal(deadline) {
+			t.Errorf("recheck at %v: got %v, want %v", now, got, deadline)
+		}
+		if !TakenUp(sess, now) {
+			t.Errorf("CLI lost the turn at %v", now)
+		}
+	}
+
+	reset := ended.Add(24 * time.Hour)
+	sess.TurnErrorResetsAt = &reset
+	if got := LookAgain(sess, deadline); !got.Equal(reset.Add(ResumeGrace)) {
+		t.Errorf("known reset: got %v, want %v", got, reset.Add(ResumeGrace))
+	}
+	sess.TurnErrorResetsAt, sess.UpdatedAt = nil, time.Time{}
+	if got := LookAgain(sess, deadline); !got.Equal(deadline.Add(window)) {
+		t.Errorf("missing timestamp: got %v, want %v", got, deadline.Add(window))
+	}
+}
+
 func TestWaiting(t *testing.T) {
 	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 	reset := now.Add(time.Hour)

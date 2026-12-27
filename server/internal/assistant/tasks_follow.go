@@ -757,7 +757,7 @@ func (s *Service) settleTurnReporting(ctx context.Context, machine, sid, unheard
 		if !c.Assistant && s.workTurn1FailoverPending(ctx, t, c) {
 			return settleLater // Turn-1 zero-progress 503/529 auto-failover is pending or in flight
 		}
-		if now := time.Now(); limitTakenUp(c, now) {
+		if now := time.Now(); limitTakenUp(c, now) && now.Before(limitLookAgain(c, now)) {
 			// A usage limit stopped it until the reset, and its CLI or the manager goes on then (limitwait): the
 			// receipt waits for how that ends. Looked at again once the wait is over, so a turn that did not go on after
 			// all (the continue cancelled) still gets its receipt.

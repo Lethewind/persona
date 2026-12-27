@@ -1020,7 +1020,13 @@ func TestSupervisionRelayWaitsForRecipientQuota(t *testing.T) {
 	if err != nil || wait < 59*time.Minute || !held.LookAfter.Equal(reset) || !held.TriedAt.IsZero() || f.sent() != 0 {
 		t.Fatalf("drain consumed a delivery attempt: wait=%v err=%v sends=%d", wait, err, f.sent())
 	}
-	c.TurnErrorResetsAt = new(time.Now().Add(-time.Minute))
+	// The receipt deadline cannot release a relay into a CLI still waiting to resume.
+	c.TurnErrorResetsAt, c.TurnErrorResumes, c.UpdatedAt = nil, true, time.Now().Add(-6*time.Hour)
+	f.setSessions("server", c)
+	if _, _, err := s.sendRelay(t.Context(), "server", "main", msg); !errors.Is(err, rpc.ErrNotSent) || f.sent() != 0 {
+		t.Fatalf("self-resuming CLI: err=%v sends=%d", err, f.sent())
+	}
+	c.TurnErrorResetsAt, c.TurnErrorResumes = new(time.Now().Add(-time.Minute)), false
 	f.setSessions("server", c)
 	if _, _, err := s.sendRelay(t.Context(), "server", "main", msg); err != nil || f.sent() != 1 || f.lastSend(t)["once_id"] != msg.OnceID {
 		t.Fatalf("expected one original request after reset: err=%v sends=%d", err, f.sent())

@@ -319,47 +319,48 @@ func TestUsageLimitPush(t *testing.T) {
 	})
 }
 
-// A task gets no receipt while one of its agents waits for a usage limit to reset and goes on then; once the wait is
-// over with nothing having gone on, it gets the interrupted one, as it does at once when nothing would continue it.
-// The assistant sees the task waiting for the reset, not interrupted.
+// Only the persisted recheck wakes the task after the initial turn end.
 func TestUsageLimitReceipt(t *testing.T) {
-	s, f := newTaskService(t)
-	startedTask(t, s, f)
-	ctx := context.Background()
-	stop := func(reset time.Time, resumes bool) {
-		f.setSessions("box", proto.Session{SessionID: "s1", MachineID: "box", Cwd: "/code/app", Agent: "claude", Status: proto.StatusWorking,
-			State: proto.StateWorking, UpdatedAt: time.Now()})
-		s.taskWorking(ctx, "box", "s1", startRow{})
-		c := limitTurn("s1", reset, resumes)
-		c.MachineID, c.Agent, c.UpdatedAt = "box", "claude", time.Now()
-		f.setSessions("box", c)
-		s.taskTurnEnded(ctx, "box", "s1")
+	check := func(name string, resetIn, wait time.Duration) {
+		runBubble(t, name, func(t *testing.T) {
+			f := newFakeHub()
+			f.sessions["box"], f.ownModels = nil, true
+			st := withDelayedWaitCAS(planUpdateStore{&planMemStore{memStore: &memStore{}, plans: map[string]db.TaskPlanRow{}}})
+			s := newServiceOn(t, f, st)
+			todo := startedTask(t, s, f)
+			ctx := t.Context()
+			s.taskWorking(ctx, "box", "s1", startRow{})
+			c := proto.Session{MachineID: "box", SessionID: "s1", Agent: "claude", Status: proto.StatusDone, State: proto.StateUnread, UpdatedAt: time.Now(),
+				TurnError: "Usage limit reached", TurnErrorKind: proto.TurnErrorUsageLimit, TurnErrorResumes: wait > 0}
+			if resetIn > 0 {
+				c.TurnErrorResetsAt = new(c.UpdatedAt.Add(resetIn))
+			}
+			f.setSessions("box", c)
+			s.taskTurnEnded(ctx, "box", "s1")
+			if wait > 0 {
+				if state := taskState(todo, s.taskAgents(ctx, todo)); resetIn > 0 && (state != "usage_limit" || taskStateLabel(state) == "") {
+					t.Fatalf("task state %q", state)
+				}
+				elapse(wait - time.Nanosecond)
+				doc, err := s.schedule().ReadDelayedWaits(ctx)
+				if err != nil || len(doc.Waits) != 1 || !doc.Waits[0].At.Equal(c.UpdatedAt.Add(wait)) || len(recoveryReceipts(t, s, todo.ID)) != 0 {
+					t.Fatalf("before deadline: waits=%+v err=%v feed=%s", doc.Waits, err, feedKinds(s, "conv1"))
+				}
+				elapse(time.Nanosecond)
+			}
+			if got := recoveryReceipts(t, s, todo.ID); len(got) != 1 || got[0].State != "interrupted" {
+				t.Fatalf("at deadline: receipts=%+v", got)
+			}
+			s.taskTurnEndedAfter(ctx, "box", "s1", time.Now())
+			elapse(0)
+			if got := recoveryReceipts(t, s, todo.ID); len(got) != 1 || len(f.sentToAgents()) != 0 {
+				t.Fatalf("after replay: receipts=%+v sends=%v", got, f.sentToAgents())
+			}
+		})
 	}
-	stop(time.Now().Add(time.Hour), true)
-	if n := strings.Count(feedKinds(s, "conv1"), "receipt"); n != 0 {
-		t.Fatalf("%d receipts while it waits for the reset", n)
-	}
-	todo := onlyTodo(s)
-	if st := taskState(todo, s.taskAgents(ctx, todo)); st != "usage_limit" || taskStateLabel(st) == "" {
-		t.Fatalf("task state %q", st)
-	}
-
-	// The wait ends in a moment and nothing went on: the receipt then says it was interrupted.
-	stop(time.Now().Add(-limitResumeGrace+300*time.Millisecond), true) // the check below runs well inside the 300ms
-	if n := strings.Count(feedKinds(s, "conv1"), "receipt"); n != 0 {
-		t.Fatalf("%d receipts before the wait was over", n)
-	}
-	waitFor(t, "the interrupted receipt", func() bool { return strings.Count(feedKinds(s, "conv1"), "receipt") == 1 })
-	items, _, _ := s.feed(ctx, "conv1", time.Time{})
-	if !strings.Contains(string(items[len(items)-1].Body), `"state":"interrupted"`) {
-		t.Fatalf("receipt %s", items[len(items)-1].Body)
-	}
-
-	// Nothing would continue it (its CLI does not, and no continue is set): the receipt comes at once.
-	stop(time.Now().Add(time.Hour), false)
-	if n := strings.Count(feedKinds(s, "conv1"), "receipt"); n != 2 {
-		t.Fatalf("%d receipts for a limit nothing takes up", n)
-	}
+	check("known reset", time.Hour, time.Hour+limitResumeGrace)
+	check("unknown reset", 0, 5*time.Hour+limitResumeGrace)
+	check("no resume", time.Hour, 0)
 }
 
 // The task's state for the assistant: an agent waiting for its usage limit to reset makes it usage_limit, and is the
@@ -386,29 +387,22 @@ func TestUsageLimitTaskState(t *testing.T) {
 	}
 }
 
-// The wait's wakes end a turn each: a task agent's usage-limit wait is looked at again once, not once per turn; an
-// earlier look takes over.
+// Repeated requests keep one recheck per agent. Only an earlier deadline replaces it.
 func TestUsageLimitLooksOncePerAgent(t *testing.T) {
 	s, _ := newTaskService(t)
-	ctx := context.Background()
+	ref := SessionRef{MachineID: "box", SessionID: "s1"}
 	at := time.Now().Add(time.Hour)
 	for range 5 {
-		s.taskTurnEndedAfter(ctx, "box", "s1", at)
-	}
-	s.taskTurnEndedAfter(ctx, "box", "s1", at.Add(time.Minute)) // a later one: the earlier look sets it if need be
-	ref := SessionRef{MachineID: "box", SessionID: "s1"}
-	s.tasks.mu.Lock()
-	n, got := len(s.tasks.limitLooks), s.tasks.limitLooks[ref]
-	s.tasks.mu.Unlock()
-	if n != 1 || !got.Equal(at) {
-		t.Fatalf("%d looks, at %v", n, got)
+		s.taskTurnEndedAfter(t.Context(), ref.MachineID, ref.SessionID, at)
 	}
 	earlier := at.Add(-30 * time.Minute)
-	s.taskTurnEndedAfter(ctx, "box", "s1", earlier)
-	s.tasks.mu.Lock()
-	got = s.tasks.limitLooks[ref]
-	s.tasks.mu.Unlock()
-	if !got.Equal(earlier) {
-		t.Fatalf("the earlier look did not take over: %v", got)
+	for _, tc := range []struct{ next, want time.Time }{{at.Add(time.Minute), at}, {earlier, earlier}} {
+		s.taskTurnEndedAfter(t.Context(), ref.MachineID, ref.SessionID, tc.next)
+		s.tasks.mu.Lock()
+		n, got := len(s.tasks.limitLooks), s.tasks.limitLooks[ref]
+		s.tasks.mu.Unlock()
+		if n != 1 || !got.Equal(tc.want) {
+			t.Fatalf("after %v: %d looks at %v, want one at %v", tc.next, n, got, tc.want)
+		}
 	}
 }
