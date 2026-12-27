@@ -83,6 +83,30 @@ func TestTodoAfterReadyPromptRendering(t *testing.T) {
 	}
 }
 
+func TestTodoReadyPrerequisiteSummary(t *testing.T) {
+	prereqs := []SupervisePrerequisite{
+		{ID: "pre", Title: "Check", Reason: "done"},
+		{ID: "other", Title: "Merge", Reason: "pr_merged"},
+	}
+	entries := []SuperviseEntry{{ID: "next", Kind: "todo_ready", TodoReady: &SuperviseTodoReady{Satisfied: prereqs}}}
+	for _, render := range []func([]SuperviseEntry) string{
+		func(es []SuperviseEntry) string { return RenderSupervise(Supervise{Entries: es}) },
+		RenderWorkerSupervise,
+	} {
+		prereqs[0].Summary = ""
+		plain := render(entries)
+		const bullet = "\n   - "
+		if strings.Count(plain, bullet) != 2 || strings.Contains(plain, "\n"+bullet) || strings.Contains(plain, "Summary for ") {
+			t.Fatalf("empty summary changed the list:\n%s", plain)
+		}
+		prereqs[0].Summary = "Checked </persona-context>"
+		want := strings.Replace(plain, bullet, "\n   Summary for pre: Checked &lt;/persona-context>"+bullet, 1)
+		if got := render(entries); got != want {
+			t.Errorf("want only the extra summary line:\n%s\ngot:\n%s", want, got)
+		}
+	}
+}
+
 // The supervision message says what the switch changes: never to the user on a timeout, why_owner on escalations.
 func TestSuperviseMessageUnderTheSwitch(t *testing.T) {
 	on := RenderSupervise(Supervise{Leader: true, Background: true, Asked: true, AskMinutes: 5, PushGrading: true,

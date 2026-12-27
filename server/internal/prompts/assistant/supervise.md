@@ -11,6 +11,8 @@
 {{if and (not $j) $task.ID (not $task.Rewound) (or $grouped (ne $e.Kind "agent_send_replies"))}}{{with $task.DoneWhen}}   验收标准用 task_get 取原文{{else}}   验收标准：未记录{{end}}{{end}}{{with $e.TodoReady}}{{with .PartOf}}
    所属需求：{{.}}{{end}}{{with .Satisfied}}
    {{if and $e.TodoReady $e.TodoReady.NeedsAttention}}前置结果{{else}}已满足前置{{end}}：{{range .}}
+{{- $id := .ID}}{{with .Summary}}
+   Summary for {{$id}}: {{ctx .}}{{end}}
    - {{.Title}}（{{.ID}}，{{if eq .Reason "pr_merged"}}PR 已合并{{else if eq .Reason "cancelled"}}已取消{{else if eq .Reason "start_failed"}}启动失败{{else if eq .Reason "user_check"}}已交付，待用户验收{{else}}已完成{{end}}{{with .MergedPRs}}：{{join . "、"}}{{end}}）{{end}}{{end}}{{with .Notes}}
    待办备注 / 启动说明：
 {{chomp (indent "   " .)}}{{end}}{{end}}{{if not $j}}{{with $task.Asked}}

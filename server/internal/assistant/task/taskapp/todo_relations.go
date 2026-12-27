@@ -5,7 +5,16 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/prompts"
+	"github.com/nwverse/persona/server/internal/textfmt"
 )
+
+// PrerequisiteSummary uses only the completion reason retained on both full and header-only rows.
+func PrerequisiteSummary(reason string, closed bool, doneReason string) string {
+	if reason != prompts.ParentCloseoutOutcomeDone || !closed {
+		return ""
+	}
+	return textfmt.Cut(textfmt.OneLine(doneReason), 240)
+}
 
 // AfterOutcomes combines evaluated delivery evidence with the current state of each prerequisite.
 func AfterOutcomes(ids []string, satisfied []prompts.SupervisePrerequisite, lookup func(string) prompts.SupervisePrerequisite) []prompts.SupervisePrerequisite {

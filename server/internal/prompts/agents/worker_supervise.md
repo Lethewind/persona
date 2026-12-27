@@ -6,6 +6,8 @@ Persona · supervision: {{if eq $workers (len .Entries)}}{{.Tasks}} of the worke
    Parked: {{.Reason}}; until {{.Until}}; identical wait readings {{.Count}}{{if .ReminderOnly}}; external event wait: reminder only, no hard re-park limit{{else if .Fingerprinted}}; remaining identical readings {{.Left}} (Agent turns do not reset this count){{end}}{{end}}{{with $e.TodoReady}}{{with .PartOf}}
    Part of: {{.}}{{end}}{{with .Satisfied}}
    {{if and $e.TodoReady $e.TodoReady.NeedsAttention}}Prerequisite outcomes{{else}}Satisfied prerequisites{{end}}:{{range .}}
+{{- $id := .ID}}{{with .Summary}}
+   Summary for {{$id}}: {{ctx .}}{{end}}
    - "{{.Title}}" ({{.ID}}, {{if eq .Reason "pr_merged"}}PR merged{{else if eq .Reason "cancelled"}}cancelled{{else if eq .Reason "start_failed"}}failed to start{{else if eq .Reason "user_check"}}delivered, awaiting owner verification{{else}}done{{end}}{{with .MergedPRs}}: {{join . ", "}}{{end}}){{end}}{{end}}{{with .Notes}}
    Saved notes / launch instructions:
 {{chomp (indent "   " .)}}{{end}}{{end}}{{with $e.Said}}

@@ -1,11 +1,69 @@
 package taskapp
 
 import (
+	"os"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/db/dbtest"
 	"github.com/nwverse/persona/server/internal/prompts"
 )
+
+func TestPrerequisiteSummary(t *testing.T) {
+	limit := strings.Repeat("é", 240)
+	for _, tc := range []struct {
+		reason     string
+		closed     bool
+		text, want string
+	}{
+		{"done", true, "", ""},
+		{"done", true, " \t\n ", ""},
+		{"done", true, "  Checked\r\n two\titems. ", "Checked two items."},
+		{"done", true, limit, limit},
+		{"done", true, limit + "more", limit},
+		{"done", false, "reopened", ""},
+		{"pr_merged", false, "pending", ""},
+		{"user_check", false, "pending", ""},
+		{"cancelled", true, "cancelled", ""},
+		{"start_failed", true, "failed", ""},
+	} {
+		if got := PrerequisiteSummary(tc.reason, tc.closed, tc.text); got != tc.want {
+			t.Errorf("%s (closed=%t): got %q, want %q", tc.reason, tc.closed, got, tc.want)
+		}
+	}
+}
+
+func TestPrerequisiteSummaryFromFullAndColdRows(t *testing.T) {
+	ctx := t.Context()
+	dsn := os.Getenv(dbtest.Env)
+	if dsn == "" {
+		t.Skip(dbtest.Env + " not set")
+	}
+	store, err := db.Open(ctx, dsn, db.ManagerSet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	done := time.Now().UTC().Add(-30 * 24 * time.Hour)
+	row := db.TodoRow{ID: "pre", Title: "Check", Notes: "Full notes", DoneAt: &done,
+		DoneBy: db.DoneByReview, DoneReason: "Checks passed", CreatedAt: done, UpdatedAt: done}
+	if err := store.CreateTodo(ctx, row); err != nil {
+		t.Fatal(err)
+	}
+	defer store.DeleteTodo(ctx, row.ID)
+	for _, headerOnly := range []bool{false, true} {
+		rows, err := store.ListTodos(db.WithTodoSelection(ctx, []string{row.ID}, headerOnly))
+		if err != nil || len(rows) != 1 {
+			t.Fatalf("headerOnly=%t: got %d rows, err=%v", headerOnly, len(rows), err)
+		}
+		got := PrerequisiteSummary("done", rows[0].DoneAt != nil, rows[0].DoneReason)
+		if got != row.DoneReason || (rows[0].Notes == "") != headerOnly {
+			t.Errorf("headerOnly=%t: summary=%q, notes=%q", headerOnly, got, rows[0].Notes)
+		}
+	}
+}
 
 func TestAfterAttentionAndSnapshot(t *testing.T) {
 	ids := []string{"merged", "pending", "failed", "cancelled"}

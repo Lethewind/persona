@@ -18,6 +18,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/relaypriority"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistant/supervisequeue"
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/closeout"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -1194,19 +1195,18 @@ func (s *Service) todoReadyDigestEntry(ctx context.Context, g superviseSignal, w
 		}
 		deliveredRound = true
 	}
-	var doneWhen []string
-	if t.Supervision != nil {
-		doneWhen = t.Supervision.DoneWhen
+	for i, p := range prereqs {
+		dep, ok := s.todoBlockerPrerequisite(p.ID)
+		prereqs[i].Summary = taskapp.PrerequisiteSummary(p.Reason, ok && dep.DoneAt != nil, dep.DoneReason)
 	}
-	detail := s.todoReadyDetail(ctx, t, prereqs)
 	e := prompts.SuperviseEntry{
 		ID:       t.ID,
 		Title:    t.Title,
 		Kind:     sigTodoReady,
-		DoneWhen: doneWhen,
+		DoneWhen: doneWhenOf(t),
 		Link:     todoLink(web, t.ID),
 		Quiet:    t.Quiet,
-		Detail:   detail,
+		Detail:   s.todoReadyDetail(ctx, t, prereqs),
 		TodoReady: &prompts.SuperviseTodoReady{
 			ResumeAgent:    todoHasActiveAgent(t) && (t.waitingAfter() || t.parkedAfter()),
 			PartOf:         t.PartOf,

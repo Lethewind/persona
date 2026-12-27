@@ -1068,6 +1068,7 @@ type SupervisePrerequisite struct {
 	Title     string
 	Reason    string // "done", "pr_merged", "user_check", "cancelled", "start_failed", or empty while unresolved
 	MergedPRs []string
+	Summary   string // optional completion reason for a done prerequisite
 }
 
 // SuperviseLastReview is a task's last task_review as a Fresh supervision message repeats it: the verdict, when (local
