@@ -9,7 +9,9 @@ package integration_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,9 +22,10 @@ import (
 )
 
 type stallHub struct {
-	mu       sync.Mutex
-	sessions []proto.Session
-	sends    []string
+	mu               sync.Mutex
+	sessions         []proto.Session
+	sends            []string
+	remoteListFailed atomic.Bool
 }
 
 func (h *stallHub) Hello(context.Context) (assistant.Hello, error) {
@@ -34,6 +37,10 @@ func (h *stallHub) Hello(context.Context) (assistant.Hello, error) {
 func (h *stallHub) DeviceCall(_ context.Context, p assistant.DeviceCall) (json.RawMessage, error) {
 	switch p.Method {
 	case assistant.DeviceSessionsList:
+		if p.Device == "remote" {
+			h.remoteListFailed.Store(true)
+			return nil, errors.New("remote session list unavailable")
+		}
 		h.mu.Lock()
 		list := append([]proto.Session(nil), h.sessions...)
 		h.mu.Unlock()

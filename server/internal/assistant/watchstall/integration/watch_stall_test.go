@@ -1,9 +1,12 @@
 package integration_test
 
 import (
+	"maps"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/db"
 )
 
 // These black-box cases reproduce the root package's watch-stall Service scenarios through the
@@ -214,6 +217,80 @@ func TestMaxWaitFiresWithoutAnyObservation(t *testing.T) {
 	sweepOnce(t, early)
 	if l := ledger(t, early); len(l) != 0 {
 		t.Fatalf("unobserved watch fired max_wait before the bound: %s", mustJSON(t, l))
+	}
+}
+
+func TestMaxWaitWithUnreadAgentMachine(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	at := now.Add(-3 * time.Hour)
+	st := newStallStore()
+	seedSettings(t, st, map[string]any{"watch_max_wait_minutes": 120})
+	seed := func(id string, spec parkSpec) { seedParkedWatch(t, st, id, spec, "conv_lead") }
+	single := parkedSpec(now, at, at, 0, 3600, "same")
+	seed("single", single)
+	missing := single
+	missing.noObservation = true
+	missing.maxWaitS = 3600
+	seed("missing", missing)
+	both := single
+	both.checkedAt = at.Add(time.Minute)
+	seed("both", both)
+	early := single
+	early.maxWaitS = 6 * 3600
+	seed("early", early)
+	early.checkedAt = both.checkedAt
+	seed("unchanged_only", early)
+	early.maxWaitS = -1
+	seed("max_off", early)
+	expired := single
+	expired.until = now
+	seed("expired", expired)
+	matched := single
+	matched.hit = true
+	seed("hit", matched)
+	disabled := single
+	disabled.stopped = true
+	seed("stopped", disabled)
+
+	// Only the agents' machine fails, distinct from the watch and supervisor machines.
+	st.todos = append(st.todos, db.TodoRow{ID: "plain", CreatedAt: at, UpdatedAt: at, Origin: "conv1"})
+	st.supervision = append(st.supervision, db.TodoSupervisionRow{TodoID: "plain", Supervisor: "conv_lead", UpdatedAt: at})
+	for _, todo := range st.todos {
+		st.agents = append(st.agents, db.TodoAgentRow{TodoID: todo.ID, MachineID: "remote", SessionID: todo.ID, LinkedAt: at})
+	}
+
+	sweep := func() map[string]ledgerIncident {
+		// A deleted task is pruned on every sweep, even when all live tasks stay quiet.
+		before := ledger(t, st)
+		before["deleted"] = ledgerIncident{Key: "old"}
+		setLedger(t, st, before)
+		svc, hub := newStallService(t, st)
+		runStartupSweep(t, svc, func() bool {
+			_, pending := ledger(t, st)["deleted"]
+			return !pending
+		})
+		if !hub.remoteListFailed.Load() {
+			t.Fatal("expected a failed session list on the agent machine")
+		}
+		return ledger(t, st)
+	}
+	prior := ledgerIncident{Cause: "watch_unchanged", Key: "previous", WokeAt: at}
+	setLedger(t, st, map[string]ledgerIncident{"early": prior})
+	first := sweep()
+	stamp := at.Format(time.RFC3339Nano)
+	for _, id := range []string{"missing", "single"} {
+		if i := first[id]; i.Cause != "watch_max_wait" || i.Key != "watch_max_wait@"+stamp || i.WokeAt.IsZero() {
+			t.Errorf("%s: expected a max-wait wake, got %+v", id, i)
+		}
+	}
+	if i := first["both"]; i.Cause != "watch_unchanged" || i.Key != "watch_stall@"+stamp+"@same" || i.WokeAt.IsZero() {
+		t.Errorf("both bounds due: expected the unchanged key, got %+v", i)
+	}
+	if len(first) != 4 || first["early"] != prior {
+		t.Fatalf("expected three wakes and the unread incident, got %s", mustJSON(t, first))
+	}
+	if again := sweep(); !maps.Equal(first, again) {
+		t.Fatalf("repeat sweep changed incidents: %s -> %s", mustJSON(t, first), mustJSON(t, again))
 	}
 }
 
