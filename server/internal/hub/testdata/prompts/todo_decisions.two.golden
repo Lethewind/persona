@@ -1,12 +1,12 @@
-<persona-context kind="context" title="待办 · 天气 App &quot;1.3&quot; · 已定的决策" url="">
-这件事上用户已经拍过板的决定（只列现在生效的，按时间先后）。照这些做，不要再问同样的问题；要改其中哪一条，先问用户。
+<persona-context kind="context" title="To-do · Weather App &quot;1.3&quot; · Decisions in effect" url="">
+Decisions already settled for this work (only those in effect, oldest first). Follow them and do not ask the same questions again. Ask the user before changing any of them.
 
-1. 先发哪个平台？
-   选了：安卓
-   原因：iOS 审核卡住了
-   （11-04 10:02）
+1. Which platform first?
+   Chose: Android
+   Reason: iOS review is pending
+   (11-04 10:02)
 
-2. 用哪个迁移号？
-   选了：0311
-   （11-04 11:30，在「发版 Agent」的提问里答的）
+2. Which migration?
+   Chose: 0311
+   (11-04 11:30, the user's answer to a question from “Release Agent”)
 </persona-context>

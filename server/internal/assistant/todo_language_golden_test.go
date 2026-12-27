@@ -121,7 +121,7 @@ func TestGoldenTodoDecisionLanguage(t *testing.T) {
 			if got := transcript.StripInjected(reply.Text); got != "下一步" || strings.Count(reply.Text, "</persona-context>") != 1 {
 				t.Fatalf("decision text escaped context: %q", reply.Text)
 			}
-			golden(t, "todo_language.decisions."+locale, reply.Text)
+			golden(t, "todo_language.decisions.en", reply.Text)
 		})
 	}
 }

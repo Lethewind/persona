@@ -77,7 +77,7 @@ func TestContinuationDecisionsPersistAndReachFirstPrompts(t *testing.T) {
 	e := newTodoEnv(t, database)
 	e.f.setSessions("box")
 	ctx := context.Background()
-	a, b, c := e.create("阶段 A").ID, e.create("阶段 B").ID, e.create("阶段 C").ID
+	a, b, c := e.create("Phase A").ID, e.create("Phase B").ID, e.create("Phase C").ID
 	branch, leader, independent := e.create("分支").ID, e.create("无关 leader").ID, e.create("独立 brief").ID
 	brief, err := e.s.putTaskBrief(ctx, briefRecord{Goal: "同一份工作"}, a)
 	if err != nil {
@@ -102,17 +102,17 @@ func TestContinuationDecisionsPersistAndReachFirstPrompts(t *testing.T) {
 			t.Fatalf("insert %s: inserted=%v err=%v", row.ID, inserted, err)
 		}
 	}
-	insert(db.TodoDecisionRow{ID: "dec_a_old", TodoID: a, Question: "发布平台？", Choice: "仅 iOS", Reason: "旧理由", Source: db.DecisionManual, CreatedAt: base})
-	insert(db.TodoDecisionRow{ID: "dec_a_live", TodoID: a, Question: "发布平台？", Choice: "安卓", Reason: "先覆盖现有用户", Source: db.DecisionManual,
+	insert(db.TodoDecisionRow{ID: "dec_a_old", TodoID: a, Question: "Platform?", Choice: "iOS only", Reason: "Old reason", Source: db.DecisionManual, CreatedAt: base})
+	insert(db.TodoDecisionRow{ID: "dec_a_live", TodoID: a, Question: "Platform?", Choice: "Android", Reason: "Existing users first", Source: db.DecisionManual,
 		SupersedesID: "dec_a_old", CreatedAt: base.Add(time.Minute)})
-	insert(db.TodoDecisionRow{ID: "dec_b_card", TodoID: b, Question: "发布平台？", Choice: "全平台", Reason: "避免再次返工", Source: db.DecisionCard,
+	insert(db.TodoDecisionRow{ID: "dec_b_card", TodoID: b, Question: "Platform?", Choice: "All platforms", Reason: "Avoid rework", Source: db.DecisionCard,
 		SourceMachine: "box", SourceSession: "agent-b", SourceMessage: "ix-b", CreatedAt: base.Add(2 * time.Minute)})
-	insert(db.TodoDecisionRow{ID: "dec_c_agent", TodoID: c, Question: "验收方式？", Choice: "真实设备", Reason: "模拟器不够", Source: db.DecisionAgent,
+	insert(db.TodoDecisionRow{ID: "dec_c_agent", TodoID: c, Question: "Verify how?", Choice: "Real device", Reason: "Simulator limits", Source: db.DecisionAgent,
 		SourceMachine: "box", SourceSession: "agent-c", SourceMessage: "note-c", CreatedAt: base.Add(3 * time.Minute)})
 	for i, row := range []db.TodoDecisionRow{
-		{ID: "dec_branch", TodoID: branch, Question: "分支问题", Choice: "分支答案", Source: db.DecisionManual},
-		{ID: "dec_leader", TodoID: leader, Question: "leader 问题", Choice: "leader 答案", Source: db.DecisionManual},
-		{ID: "dec_independent", TodoID: independent, Question: "独立问题", Choice: "独立答案", Source: db.DecisionManual},
+		{ID: "dec_branch", TodoID: branch, Question: "Branch question", Choice: "Branch answer", Source: db.DecisionManual},
+		{ID: "dec_leader", TodoID: leader, Question: "Leader question", Choice: "Leader answer", Source: db.DecisionManual},
+		{ID: "dec_independent", TodoID: independent, Question: "Independent question", Choice: "Independent answer", Source: db.DecisionManual},
 	} {
 		row.CreatedAt = base.Add(time.Duration(i+4) * time.Minute)
 		insert(row)
@@ -132,7 +132,7 @@ func TestContinuationDecisionsPersistAndReachFirstPrompts(t *testing.T) {
 	}
 	// Card delegation still reads only the current to-do: carrying history to a new Agent creates no new auto-answer grant.
 	own := e.s.todoDecisionsContext(ctx, c)
-	if !strings.Contains(own, "真实设备") || strings.Contains(own, "前序任务") || strings.Contains(own, "全平台") {
+	if !strings.Contains(own, "Real device") || strings.Contains(own, "earlier task") || strings.Contains(own, "All platforms") {
 		t.Fatalf("single-todo delegation context changed: %q", own)
 	}
 
@@ -176,18 +176,18 @@ func assertContinuationDecisionPrompt(t *testing.T, s *Service, prompt string) {
 	loc := s.location(context.Background())
 	when := func(d time.Duration) string { return base.Add(d).In(loc).Format("01-02 15:04") }
 	for _, want := range []string{
-		"1. 发布平台？\n   选了：安卓\n   原因：先覆盖现有用户\n   （" + when(time.Minute) + "，前序任务「阶段 A」）",
-		"2. 发布平台？\n   选了：全平台\n   原因：避免再次返工\n   （" + when(2*time.Minute) + "，在「B Agent」的提问里答的；前序任务「阶段 B」）",
-		"3. 验收方式？\n   选了：真实设备\n   原因：模拟器不够\n   （" + when(3*time.Minute) + "，Agent 干活时记的，不是用户定的）",
+		"1. Platform?\n   Chose: Android\n   Reason: Existing users first\n   (" + when(time.Minute) + "; earlier task “Phase A”)",
+		"2. Platform?\n   Chose: All platforms\n   Reason: Avoid rework\n   (" + when(2*time.Minute) + ", the user's answer to a question from “B Agent”; earlier task “Phase B”)",
+		"3. Verify how?\n   Chose: Real device\n   Reason: Simulator limits\n   (" + when(3*time.Minute) + ", recorded by the Agent during the work, not decided by the user)",
 	} {
 		if !strings.Contains(prompt, want) {
 			t.Errorf("prompt is missing %q:\n%s", want, prompt)
 		}
 	}
-	if strings.Count(prompt, "发布平台？") != 2 {
+	if strings.Count(prompt, "Platform?") != 2 {
 		t.Errorf("the two effective, conflicting answers must each appear once:\n%s", prompt)
 	}
-	for _, unwanted := range []string{"仅 iOS", "旧理由", "分支问题", "leader 问题", "独立问题"} {
+	for _, unwanted := range []string{"iOS only", "Old reason", "Branch question", "Leader question", "Independent question"} {
 		if strings.Contains(prompt, unwanted) {
 			t.Errorf("prompt contains %q:\n%s", unwanted, prompt)
 		}

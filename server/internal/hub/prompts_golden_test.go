@@ -448,9 +448,9 @@ func TestTodoDecisionsGolden(t *testing.T) {
 	if got := prompts.RenderTodoDecisions(prompts.TodoDecisions{Title: "x"}); got != "" {
 		t.Fatalf("no decisions = %q, want nothing", got)
 	}
-	golden(t, "todo_decisions.two", prompts.RenderTodoDecisions(prompts.TodoDecisions{Title: `天气 App "1.3"`, Decisions: []prompts.TodoDecision{
-		{N: 1, Question: "先发哪个平台？", Choice: "安卓", Reason: "iOS 审核卡住了", When: "11-04 10:02"},
-		{N: 2, Question: "用哪个迁移号？", Choice: "0311", When: "11-04 11:30", Source: prompts.TodoDecisionCard, Asker: "发版 Agent"},
+	golden(t, "todo_decisions.two", prompts.RenderTodoDecisions(prompts.TodoDecisions{Title: `Weather App "1.3"`, Decisions: []prompts.TodoDecision{
+		{N: 1, Question: "Which platform first?", Choice: "Android", Reason: "iOS review is pending", When: "11-04 10:02"},
+		{N: 2, Question: "Which migration?", Choice: "0311", When: "11-04 11:30", Source: prompts.TodoDecisionCard, Asker: "Release Agent"},
 	}}))
 }
 

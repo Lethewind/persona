@@ -449,9 +449,8 @@
     ]
   },
   "todo": {
-    "count": 15,
+    "count": 14,
     "files": [
-      "todo/decisions.md",
       "todo/direction.md",
       "todo/lessons.md",
       "todo/lessons_input.md",

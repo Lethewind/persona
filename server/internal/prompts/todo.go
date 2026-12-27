@@ -6,9 +6,12 @@ import "strings"
 // #1618, docs/assistant/todos.md "Decision records"). The caller leaves out the closing tags
 // ("</persona-context>") from the texts.
 type TodoDecisions struct {
-	Language  string
-	Title     string
-	Decisions []TodoDecision
+	Language     string // Kept for callers. Decision instructions are always in English.
+	Title        string
+	Decisions    []TodoDecision
+	Omitted      int
+	OmittedUsers int
+	ReadFailed   bool
 }
 
 // TodoDecision is one decision: N counts from 1; When is its time as the user reads it. Source is where it came from
@@ -31,9 +34,9 @@ const (
 	TodoDecisionCard           = "card"            // the user's answer to an agent's question
 )
 
-// RenderTodoDecisions is the context block of a todo's decisions; empty when it has none.
+// RenderTodoDecisions keeps notices in the prefix before the numbered rows for supervision deltas.
 func RenderTodoDecisions(d TodoDecisions) string {
-	if len(d.Decisions) == 0 {
+	if len(d.Decisions) == 0 && d.Omitted == 0 && !d.ReadFailed {
 		return ""
 	}
 	return render("todo/decisions", d)

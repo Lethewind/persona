@@ -2,13 +2,11 @@ package agentdelivery
 
 import (
 	"context"
-	"fmt"
 	"slices"
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/assistant/matter/gate"
 	"github.com/nwverse/persona/server/internal/db"
-	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
 )
 
@@ -60,18 +58,23 @@ func (h DecisionHistory) Render(language, title string, view func(db.TodoDecisio
 	}
 	order := append(users, others...)
 	render := func(indices []int) string {
-		d := prompts.TodoDecisions{Language: language, Title: title, Decisions: make([]prompts.TodoDecision, 0, len(indices))}
-		omittedUsers := len(users)
+		d := prompts.TodoDecisions{
+			Language: language, Title: title,
+			Decisions:    make([]prompts.TodoDecision, 0, len(indices)),
+			Omitted:      len(order) - len(indices),
+			OmittedUsers: len(users),
+			ReadFailed:   h.readFailed,
+		}
 		for _, i := range slices.Sorted(slices.Values(indices)) {
 			r := h.rows[i]
 			if gate.OwnerSource(r.Source) {
-				omittedUsers--
+				d.OmittedUsers--
 			}
 			item := view(r)
 			item.N = len(d.Decisions) + 1
 			d.Decisions = append(d.Decisions, item)
 		}
-		return decisionNotice(prompts.RenderTodoDecisions(d), language, len(order)-len(indices), omittedUsers, h.readFailed)
+		return prompts.RenderTodoDecisions(d)
 	}
 
 	// Most histories need one render. Charge the actual escaped text, labels, and notices to the byte limit.
@@ -97,37 +100,6 @@ func (h DecisionHistory) Render(language, title string, view func(db.TodoDecisio
 		}
 	}
 	return result
-}
-
-// Keep status separate from the numbered decisions and from the user's message, even if every read failed.
-func decisionNotice(block, language string, omitted, users int, failed bool) string {
-	if omitted == 0 && !failed {
-		return block
-	}
-	title := "Decision history"
-	counts := "Decisions omitted: %d (user decisions: %d). User decisions were prioritized."
-	warning := "Could not read decision history. Please verify prior decisions."
-	switch language {
-	case "":
-		// i18n-ignore: model context in the language of todo/decisions.
-		title, warning = "决定记录", "历史决定读取失败，请核实。"
-		counts = "另有 %d 条决定未列出，其中用户决定 %d 条。已优先保留用户决定。" // i18n-ignore: model context
-	case i18n.Ja.Name():
-		// i18n-ignore: model context in the language of todo/decisions.
-		title, warning = "決定履歴", "決定履歴を読み込めませんでした。過去の決定を確認してください。"
-		counts = "ユーザーの決定を優先し、%d 件を省略しました（うちユーザーの決定は %d 件）。" // i18n-ignore: model context
-	}
-	var lines []string
-	if omitted > 0 {
-		lines = append(lines, fmt.Sprintf(counts, omitted, users))
-	}
-	if failed {
-		lines = append(lines, warning)
-	}
-	if block != "" {
-		block += "\n\n"
-	}
-	return block + fmt.Sprintf("<persona-context kind=\"context\" title=\"%s\" url=\"\">\n%s\n</persona-context>", title, strings.Join(lines, "\n"))
 }
 
 // OwnerCannotStats sums the events of kind (the owner could not answer) by the supervisor conversation that asked, then by answer.
