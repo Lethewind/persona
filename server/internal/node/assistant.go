@@ -2826,8 +2826,7 @@ func stopUnreadAssistant(logger *log.Logger, p *assistantProc, name string, err 
 	nodeassistant.StopUnreadAssistant(logger, name, err, w123StartProc{p})
 }
 
-// deltaEvery is how often the text of a reply being generated goes to the hub (as `session.delta`, the whole text so
-// far): the model's text comes in bursts of a few dozen characters, each made of many small deltas.
+// deltaEvery limits session.delta sends to the hub. Each send carries the whole reply so far.
 const deltaEvery = 80 * time.Millisecond
 
 // appendDeltaLocked records parent text under p.mu even when the live stream is throttled.
@@ -2875,6 +2874,7 @@ func (n *Node) emitDelta(id, text string) {
 }
 
 func (n *Node) notifyDelta(id, text string) {
+	text = transcript.CodexLiveText(text)
 	n.execution().Output().RememberDelta(id, text)
 	n.sendDelta(id, text)
 }

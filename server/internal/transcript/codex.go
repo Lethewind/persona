@@ -670,7 +670,7 @@ func codexItemLines(seq int, ts time.Time, turnID string, it *codexItem, meta *M
 		for _, c := range it.Content {
 			b.WriteString(c.Text)
 		}
-		text := strings.TrimSpace(b.String())
+		text := strings.TrimSpace(stripCodexCitations(b.String(), false))
 		quiet := false
 		if it.Phase == "final_answer" {
 			text, quiet = codexHeartbeatAnswer(text)

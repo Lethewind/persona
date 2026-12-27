@@ -95,7 +95,7 @@ func TestAssistantDeltaReplayAcrossWatches(t *testing.T) {
 	old := assistantNode(t)
 	n.share.Store(old.switches())
 	old.emitDelta(id, "one")
-	old.emitDelta(id, "one two")
+	old.emitDelta(id, "one two \ue200cite\ue202turn1view0\ue201")
 	all, pw := hubPushes(n)
 	defer pw.Close()
 	watch := func() {
@@ -109,7 +109,7 @@ func TestAssistantDeltaReplayAcrossWatches(t *testing.T) {
 	watch()
 	n.readAssistant(&assistantProc{id: id, busy: true}, strings.NewReader(`{"type":"result","subtype":"success"}`+"\n"))
 	watch()
-	n.emitDelta(id, "next")
+	n.emitDelta(id, "next \ue200ci")
 	got := liveTexts(t, all, 4, time.Second)
 	if len(got) != 4 || got[0].text != "one two" || got[1].text != "one two" || got[2].text != "" || got[3].text != "next" {
 		t.Fatalf("replayed texts: %v", got)

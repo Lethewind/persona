@@ -1040,7 +1040,7 @@ type itemIndex struct {
 	dirty  bool
 }
 
-const itemIndexRecordVersion = 3 // 3: an Orca chat's items read without what Orca puts around them.
+const itemIndexRecordVersion = 4 // 4: full reply blobs without Codex citation markers.
 
 func (f *File) itemIdx() *itemIndex {
 	if f.idx == nil {

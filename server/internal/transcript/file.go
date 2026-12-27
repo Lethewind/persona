@@ -135,11 +135,10 @@ func (f *File) history() string {
 	if f.lines == 0 {
 		return "" // nothing read yet: no identity to compare
 	}
-	// Raised to have the clients read their pages again, which hold an Orca chat's context, runs and mail as the owner's
-	// messages (orca.go).
-	version := ".items4"
+	// Refresh cached Codex pages that still contain internal citation markers.
+	version := ".items5"
 	if !f.meta.Codex {
-		version = ".items8"
+		version = ".items8" // Orca context, runs and mail (orca.go).
 	}
 	return fmt.Sprintf("%x.%08x.%d", f.ino, f.firstHash, f.gen) + version + f.branchToken()
 }
