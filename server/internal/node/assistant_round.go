@@ -265,9 +265,9 @@ func (n *Node) awaitRoundTurn(ctx context.Context, p *assistantProc) {
 	nodeassistant.W123RoundAwaitTurn(ctx, w123RoundDeps{n}, w123RoundProc{p})
 }
 
-// stopAwaited is a Stop for conversation id while a message waits for its round's process to end its turn
-// (awaitRoundTurn): that process stops now, under its lock so the wait cannot end in between, and the message goes into
-// a plain resume with every tool. True when it did; false leaves the Stop to go on as ever.
+// stopAwaited marks the round as stopping under the process lock so awaitRoundTurn waits for its exit.
+// It releases the lock before calling stop, which takes the same lock to read the exit snapshot.
+// If no message is waiting, false leaves the request to the normal Stop path.
 func (n *Node) stopAwaited(id string) bool {
 	return nodeassistant.W123RoundStopAwaited(w123RoundDeps{n}, id)
 }
