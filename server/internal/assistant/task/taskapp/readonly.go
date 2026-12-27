@@ -58,6 +58,86 @@ func OwnerReadonlyApproval(rows []db.TodoDecisionRow, readonlyAt time.Time) (tim
 	return time.Time{}, false
 }
 
+// InternalClosedReadonlyEligible only accepts original, internally commissioned reviews.
+// An agent note or outcome supplies no authority. Any live owner input keeps the gate.
+func InternalClosedReadonlyEligible(startedBy, trigger string, reconstructed, requested, scopeDecision bool, rows []db.TodoDecisionRow) bool {
+	if reconstructed || requested || scopeDecision || trigger != "supervision" {
+		return false
+	}
+	switch startedBy {
+	case "leader", "assistant", "routine":
+		return !slices.ContainsFunc(rows, func(row db.TodoDecisionRow) bool {
+			return row.SupersededBy == "" && row.Source != db.DecisionAgent && row.Source != db.DecisionOutcome
+		})
+	}
+	return false
+}
+
+type readonlyClosedKey struct{}
+
+// ReadonlyClosedAdmit collects matches during synchronous preflight. After the audit
+// the same request can only recheck the recorded pairs for that plan.
+type ReadonlyClosedAdmit struct {
+	planID, callerMachine string
+	matches               map[int][]string
+}
+
+func CollectReadonlyClosed(ctx context.Context) (context.Context, *ReadonlyClosedAdmit) {
+	a := &ReadonlyClosedAdmit{matches: make(map[int][]string)}
+	return context.WithValue(ctx, readonlyClosedKey{}, a), a
+}
+
+func ReadonlyClosedFrom(ctx context.Context) *ReadonlyClosedAdmit {
+	a, _ := ctx.Value(readonlyClosedKey{}).(*ReadonlyClosedAdmit)
+	return a
+}
+
+func (a *ReadonlyClosedAdmit) MatchedTodoIDs() []string {
+	var ids []string
+	if a != nil {
+		for _, matched := range a.matches {
+			ids = append(ids, matched...)
+		}
+	}
+	slices.Sort(ids)
+	return slices.Compact(ids)
+}
+
+func (a *ReadonlyClosedAdmit) Freeze(planID, machine string) {
+	if a.planID == "" {
+		a.planID, a.callerMachine = planID, machine
+	}
+}
+
+func (a *ReadonlyClosedAdmit) WasApproved(index int, id string) bool {
+	return a.planID != "" && slices.Contains(a.matches[index], id)
+}
+
+// Match never extends an audited admission to a different task or review.
+func (a *ReadonlyClosedAdmit) Match(index int, id string) bool {
+	if a.planID != "" {
+		return a.WasApproved(index, id)
+	}
+	if !slices.Contains(a.matches[index], id) {
+		a.matches[index] = append(a.matches[index], id)
+	}
+	return true
+}
+
+// Recheck also covers a review that disappeared from matching after preflight.
+func (a *ReadonlyClosedAdmit) Recheck(index int, planID string, allowed func(string) bool, eligible func(string) bool) error {
+	if a == nil || a.planID == "" || len(a.matches[index]) == 0 {
+		return nil
+	}
+	trusted := planID == a.planID && allowed(a.callerMachine)
+	for _, id := range a.matches[index] {
+		if !trusted || !eligible(id) {
+			return i18n.Err("assistant-tasks.readonly_overlap_closed", i18n.Args{"todo": id})
+		}
+	}
+	return nil
+}
+
 // AdvanceReadonlyFallback tracks the latest non-resume agent link timestamp separately
 // from an answer_resume lower bound so a resumed legacy row without a prior dispatch
 // record still preserves a post-resume cutoff while earlier dispatches remain intact.

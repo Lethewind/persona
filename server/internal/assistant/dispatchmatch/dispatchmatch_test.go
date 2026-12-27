@@ -1,8 +1,11 @@
 package dispatchmatch
 
 import (
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/nwverse/persona/server/internal/assistantwire"
 )
 
 func TestMissing(t *testing.T) {
@@ -232,5 +235,91 @@ func TestClosedReadonlyErrorKeysAndContractGuidance(t *testing.T) {
 	closedErr := ContinuationContractError(1, "todo_closed", true, true)
 	if strings.Contains(closedErr.Error(), "Use task_scope") || !strings.Contains(closedErr.Error(), "distinct_from") || !strings.Contains(closedErr.Error(), "already closed") {
 		t.Fatalf("closed contract error = %v", closedErr)
+	}
+}
+
+func TestReadonlyClosedAutonomousAllowed(t *testing.T) {
+	for _, tc := range []struct {
+		name, id, reason               string
+		open, direct, ineligible, want bool
+	}{
+		{name: "separate plan", id: "review", reason: "implement", want: true},
+		{name: "missing", id: "other", reason: "implement"},
+		{name: "empty", id: "review", reason: "  "},
+		{name: "override", id: "review", reason: " owner "},
+		{name: "empty ID", reason: "implement"},
+		{name: "open", id: "review", reason: "implement", open: true},
+		{name: "direct", id: "review", reason: "implement", direct: true},
+		{name: "ineligible", id: "review", reason: "implement", ineligible: true},
+	} {
+		reasons := map[string]string{"review": tc.reason, "": tc.reason}
+		if got := ReadonlyClosedAutonomousAllowed(tc.id, !tc.open, !tc.direct, !tc.ineligible, reasons, "owner"); got != tc.want {
+			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestRequestMatchesAndReasons(t *testing.T) {
+	tokens := RequestTokens("Notes: review_1/a-b, 0123abcd.")
+	if !slices.Equal(tokens, []string{"Notes", "review_1", "a-b", "0123abcd"}) {
+		t.Fatal(tokens)
+	}
+	for _, tc := range []struct {
+		id, session     string
+		dismissed, want bool
+	}{
+		{"review_1", "", true, true},
+		{"other", "a-b", false, true},
+		{"other", "a-b", true, false},
+		{"other", "0123abcd-rest", false, true},
+		{"other", "0123abcd-rest", true, false},
+		{"review", "", false, false},
+	} {
+		got := ExplicitToken(tokens, tc.id, 1, func(int) (string, bool) { return tc.session, tc.dismissed })
+		if got != tc.want {
+			t.Errorf("%+v: got %v", tc, got)
+		}
+	}
+	declarations := [][2]string{{" previous ", "first"}, {"previous", " second "}}
+	reasons := ReasonMap(len(declarations), func(i int) (string, string) { return declarations[i][0], declarations[i][1] })
+	if len(reasons) != 1 || reasons["previous"] != "second" {
+		t.Fatal(reasons)
+	}
+
+	type evidence struct{ explicit, request, inbox, title bool }
+	explicit := evidence{explicit: true}
+	inbox := evidence{inbox: true}
+	for _, tc := range []struct {
+		name            string
+		items           []evidence
+		index           int
+		confirmed, hard bool
+	}{
+		{"none", nil, -1, false, false},
+		{"prefer explicit", []evidence{inbox, explicit}, 1, false, false},
+		{"request alone", []evidence{{request: true}}, 0, false, false},
+		{"same request title", []evidence{{request: true, title: true}}, 0, true, false},
+		{"explicit inbox", []evidence{{explicit: true, inbox: true}}, 0, true, true},
+		{"inbox alone", []evidence{inbox}, 0, true, true},
+		{"multiple IDs", []evidence{explicit, explicit, inbox}, -1, false, false},
+		{"multiple bindings", []evidence{inbox, {request: true}}, -1, false, false},
+	} {
+		index, certainty, hard := RequestMatch(len(tc.items), func(i int) (bool, bool, bool, bool) {
+			e := tc.items[i]
+			return e.explicit, e.request, e.inbox, e.title
+		})
+		if index != tc.index || (certainty == assistantwire.PlanOverlapCertaintyConfirmed) != tc.confirmed || hard != tc.hard {
+			t.Errorf("%s: got %d %s %v", tc.name, index, certainty, hard)
+		}
+	}
+}
+
+func TestOverlapProjection(t *testing.T) {
+	overlaps := SortedOverlaps([]assistantwire.PlanTaskOverlap{{TaskIndex: 2}, {TaskIndex: 1, TodoID: "old", TodoTitle: "Review", TodoURL: "link"}})
+	for _, auto := range []bool{true, false} {
+		got := CoveredBy(overlaps[0], auto)
+		if *got != (assistantwire.PlanTaskCoveredBy{TodoID: "old", TodoTitle: "Review", TodoURL: "link", Auto: auto}) {
+			t.Fatal(got)
+		}
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -107,10 +108,7 @@ func (s *Service) setPlanOverlapCache(planID string, version uint64, overlaps []
 	if planID == "" {
 		return false
 	}
-	cloned := slices.Clone(overlaps)
-	slices.SortFunc(cloned, func(a, b assistantwire.PlanTaskOverlap) int {
-		return a.TaskIndex - b.TaskIndex
-	})
+	cloned := dispatchmatch.SortedOverlaps(slices.Clone(overlaps))
 	s.tasks.mu.Lock()
 	defer s.tasks.mu.Unlock()
 	prev, had := s.tasks.overlapCache[planID]
@@ -453,17 +451,7 @@ func (s *Service) planOverlaps(ctx context.Context, p *TaskPlan) []assistantwire
 		}
 		byIdx[cached.TaskIndex] = cached
 	}
-	if len(byIdx) == 0 {
-		return nil
-	}
-	out := make([]assistantwire.PlanTaskOverlap, 0, len(byIdx))
-	for _, ov := range byIdx {
-		out = append(out, ov)
-	}
-	slices.SortFunc(out, func(a, b assistantwire.PlanTaskOverlap) int {
-		return a.TaskIndex - b.TaskIndex
-	})
-	return out
+	return dispatchmatch.SortedOverlaps(slices.Collect(maps.Values(byIdx)))
 }
 
 func (s *Service) movePlanCAS(ctx context.Context, p *TaskPlan, from string, previous time.Time) (bool, error) {
@@ -526,12 +514,7 @@ func (s *Service) reconcileOpenPlansForTodo(ctx context.Context, todo Todo) {
 			m := s.deterministicTaskOverlap(ctx, cur.Conversation, cur.ID, i, cur.Tasks[i], allCandidates, cur.CreatedAt)
 			if m != nil && m.overlap.Certainty == assistantwire.PlanOverlapCertaintyConfirmed {
 				cur.Tasks[i].Skipped = true
-				cur.Tasks[i].CoveredBy = &assistantwire.PlanTaskCoveredBy{
-					TodoID:    m.overlap.TodoID,
-					TodoTitle: m.overlap.TodoTitle,
-					TodoURL:   m.overlap.TodoURL,
-					Auto:      true,
-				}
+				cur.Tasks[i].CoveredBy = dispatchmatch.CoveredBy(m.overlap, true)
 				changed = true
 			}
 		}
@@ -678,10 +661,6 @@ func (s *Service) refreshOpenPlanSuspectedOverlaps(ctx context.Context, conversa
 }
 
 func (s *Service) planConflictsToOverlaps(ctx context.Context, conflicts []planOverlapConflict) []assistantwire.PlanTaskOverlap {
-	return s.planConflictsToOverlapsHelper(ctx, conflicts)
-}
-
-func (s *Service) planConflictsToOverlapsHelper(ctx context.Context, conflicts []planOverlapConflict) []assistantwire.PlanTaskOverlap {
 	if len(conflicts) == 0 {
 		return nil
 	}
@@ -700,10 +679,7 @@ func (s *Service) planConflictsToOverlapsHelper(ctx context.Context, conflicts [
 			TodoState: c.todoState,
 		})
 	}
-	slices.SortFunc(out, func(a, b assistantwire.PlanTaskOverlap) int {
-		return a.TaskIndex - b.TaskIndex
-	})
-	return out
+	return dispatchmatch.SortedOverlaps(out)
 }
 
 // overlapAuthorizedAgentSendTarget returns the agent_send target label and whether caller is authorized to send to
@@ -794,19 +770,9 @@ func (s *Service) resolvePlanStartOverlaps(ctx context.Context, p *TaskPlan, fro
 		}
 		if p.Tasks[i].CoveredBy == nil {
 			if m := s.deterministicTaskOverlap(ctx, p.Conversation, p.ID, i, p.Tasks[i], candidates, p.CreatedAt); m != nil {
-				p.Tasks[i].CoveredBy = &assistantwire.PlanTaskCoveredBy{
-					TodoID:    m.overlap.TodoID,
-					TodoTitle: m.overlap.TodoTitle,
-					TodoURL:   m.overlap.TodoURL,
-					Auto:      false,
-				}
+				p.Tasks[i].CoveredBy = dispatchmatch.CoveredBy(m.overlap, false)
 			} else if ov, ok := cachedByIdx[i]; ok && ov.TodoID != "" {
-				p.Tasks[i].CoveredBy = &assistantwire.PlanTaskCoveredBy{
-					TodoID:    ov.TodoID,
-					TodoTitle: ov.TodoTitle,
-					TodoURL:   ov.TodoURL,
-					Auto:      false,
-				}
+				p.Tasks[i].CoveredBy = dispatchmatch.CoveredBy(ov, false)
 			}
 		}
 		p.Tasks[i].Skipped = true

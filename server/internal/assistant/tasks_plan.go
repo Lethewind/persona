@@ -14,6 +14,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/agentprompt"
 	"github.com/nwverse/persona/server/internal/assistant/agentwait"
+	"github.com/nwverse/persona/server/internal/assistant/autonomy"
 	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
 	"github.com/nwverse/persona/server/internal/assistant/dispatchcap"
 	"github.com/nwverse/persona/server/internal/assistant/dispatchguard"
@@ -759,10 +760,27 @@ func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, a
 		replacement = p
 	}
 	if automatic && replacement == nil { // #40773: strict start gate before save; p.ID keeps structured-plan approval
+		preflight := ctx
+		var admit *taskapp.ReadonlyClosedAdmit
+		var caller autonomy.TrustDecision
+		if scope == nil && orchestrates && !needsOwner && hasWritable && space == "" && !s.handedOver(sessionID) &&
+			slices.ContainsFunc(p.Tasks, func(t PlanTask) bool { return !t.Readonly && len(t.DistinctFrom) > 0 }) && !s.sessionSpacePolicyBlocked(ctx, machine, sessionID) {
+			caller = s.autonomousCaller(ctx, machine, sessionID)
+			if caller.CanAdmitReadonlyClosedPlan() && s.trustedReadonlyFollowup(ctx, p.Tasks) {
+				preflight, admit = taskapp.CollectReadonlyClosed(ctx)
+			}
+		}
 		for i, task := range p.Tasks {
-			if err := s.checkDispatchReuseAt(ctx, p.Conversation, p.ID, i, task, task.Brief.Request, true, false); err != nil {
+			if err := s.checkDispatchReuseAt(preflight, p.Conversation, p.ID, i, task, task.Brief.Request, true, false); err != nil {
 				return "", err
 			}
+		}
+		if ids := admit.MatchedTodoIDs(); len(ids) > 0 {
+			if !s.autonomyEngine().RecordReadonlyClosedPlan(ctx, s.store(), caller, p.ID, len(p.Tasks), ids) {
+				return "", i18n.Err(dispatchmatch.ReadonlyOverlapErrorKey(true), i18n.Args{"todo": ids[0]})
+			}
+			admit.Freeze(p.ID, machine)
+			ctx = preflight
 		}
 	}
 	if replacement == nil {
@@ -1552,6 +1570,21 @@ func (s *Service) planCapabilityCovers(ctx context.Context, machine, sessionID s
 		t := tasks[i]
 		return t.Skipped, t.Readonly, t.Permission, t.Capability, t.CallerPermission != nil && *t.CallerPermission == "bypassPermissions"
 	})
+}
+
+func (s *Service) trustedReadonlyFollowup(ctx context.Context, tasks []PlanTask) bool {
+	homes, covered := s.trustHomes(ctx), s.trustCover(ctx)
+	for _, t := range tasks {
+		if t.Skipped || t.Readonly {
+			continue
+		}
+		h := homes[t.Machine]
+		if !s.confirmedFleetMachine(ctx, t.Machine) || !trustedTask(covered, t) || !cardpolicy.ValidFleetTaskDir(taskRunDir(t), h.home, h.real) ||
+			strings.TrimSpace(t.Cwd) != "" && !cardpolicy.ValidFleetTaskDir(t.Cwd, h.home, h.real) {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *Service) planFleetAutonomyAllowed(ctx context.Context, machine, sessionID, space string, tasks []PlanTask) bool {

@@ -539,7 +539,30 @@ func (e *Engine) RecordPhone(ctx context.Context, st SettingStore, in *AuditInpu
 	}
 	_, _ = e.Record(ctx, st, audit)
 }
+
 func (e *Engine) RecordPlan(ctx context.Context, st SettingStore, caller TrustDecision, outbound bool, step string, eligible bool, id string, count int, requested bool) bool {
+	return e.recordPlan(ctx, st, caller, outbound, step, eligible, id, requested, fmt.Sprintf("Authorize %d tasks", count), "")
+}
+
+// CanAdmitReadonlyClosedPlan restricts independent work to clean autonomous supervisors.
+func (d TrustDecision) CanAdmitReadonlyClosedPlan() bool {
+	switch d.Role() {
+	case assistantwire.AutonomousCallerDirectionLeader, assistantwire.AutonomousCallerMain, assistantwire.AutonomousCallerBackgroundSupervisor:
+		return d.Allowed()
+	}
+	return false
+}
+
+// RecordReadonlyClosedPlan records one admission before the new plan is saved.
+func (e *Engine) RecordReadonlyClosedPlan(ctx context.Context, st SettingStore, caller TrustDecision, id string, count int, matches []string) bool {
+	if !caller.CanAdmitReadonlyClosedPlan() || len(matches) == 0 {
+		return false
+	}
+	summary := fmt.Sprintf("Authorize %d task(s) distinct from closed reviews %s", count, strings.Join(matches, ", "))
+	return e.recordPlan(ctx, st, caller, false, "", false, id, false, summary, "readonly_overlap_closed")
+}
+
+func (e *Engine) recordPlan(ctx context.Context, st SettingStore, caller TrustDecision, outbound bool, step string, eligible bool, id string, requested bool, summary, before string) bool {
 	if !eligible && !caller.Allowed() {
 		return false
 	}
@@ -547,6 +570,6 @@ func (e *Engine) RecordPlan(ctx context.Context, st SettingStore, caller TrustDe
 	if !gate.Allowed() {
 		return false
 	}
-	_, err := e.Record(ctx, st, NewAuditInput(caller, gate.ActionKind(), "task_plan", id, fmt.Sprintf("Authorize %d tasks", count)))
+	_, err := e.Record(ctx, st, NewAuditInput(caller, gate.ActionKind(), "task_plan", id, summary).WithBeforeAfter(before, ""))
 	return err == nil
 }

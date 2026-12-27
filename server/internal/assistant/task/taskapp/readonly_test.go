@@ -425,3 +425,66 @@ func TestParentCloseoutReadyRespectsFollowUpStartFailure(t *testing.T) {
 		t.Fatal("parent with all terminal children should be closeout ready")
 	}
 }
+
+func TestInternalClosedReadonlyEligible(t *testing.T) {
+	for _, tc := range []struct {
+		by, trigger                             string
+		reconstructed, requested, scopeDecision bool
+		rows                                    []db.TodoDecisionRow
+		want                                    bool
+	}{
+		{by: "assistant", trigger: "supervision", want: true},
+		{by: "leader", trigger: "supervision", rows: []db.TodoDecisionRow{{Source: db.DecisionAgent}, {Source: db.DecisionOutcome}}, want: true},
+		{by: "routine", trigger: "supervision", rows: []db.TodoDecisionRow{{Source: db.DecisionCard, SupersededBy: "later"}}, want: true},
+		{by: "leader", trigger: "supervision", reconstructed: true},
+		{by: "leader", trigger: "supervision", requested: true},
+		{by: "leader", trigger: "supervision", scopeDecision: true},
+		{by: "leader", trigger: "supervision", rows: []db.TodoDecisionRow{{Source: db.DecisionCard}}},
+		{by: "leader", trigger: "supervision", rows: []db.TodoDecisionRow{{Source: db.DecisionAgent}, {Source: db.DecisionThread}}},
+		{by: "leader", trigger: "supervision", rows: []db.TodoDecisionRow{{Source: db.DecisionManual}}},
+		{by: "leader", trigger: "supervision", rows: []db.TodoDecisionRow{{Source: "other"}}},
+	} {
+		if got := InternalClosedReadonlyEligible(tc.by, tc.trigger, tc.reconstructed, tc.requested, tc.scopeDecision, tc.rows); got != tc.want {
+			t.Errorf("%+v: got %v", tc, got)
+		}
+	}
+	for _, by := range []string{"", "owner", "unknown", "hub", "other"} {
+		if InternalClosedReadonlyEligible(by, "supervision", false, false, false, nil) {
+			t.Errorf("accepted %q", by)
+		}
+	}
+	for _, trigger := range []string{"", "conversation", "meeting", "notice", "routine", "followup", "wake"} {
+		if InternalClosedReadonlyEligible("leader", trigger, false, false, false, nil) {
+			t.Errorf("accepted %q", trigger)
+		}
+	}
+}
+
+func TestReadonlyClosedAdmit(t *testing.T) {
+	ctx, a := CollectReadonlyClosed(t.Context())
+	if ReadonlyClosedFrom(ctx) != a || ReadonlyClosedFrom(t.Context()) != nil || a.MatchedTodoIDs() != nil {
+		t.Fatal("admission escaped its request")
+	}
+	if !a.Match(0, "b") || !a.Match(1, "a") || !a.Match(1, "b") || a.WasApproved(0, "b") || a.Recheck(0, "plan", nil, nil) != nil {
+		t.Fatal("invalid collection")
+	}
+	ids := a.MatchedTodoIDs()
+	if !slices.Equal(ids, []string{"a", "b"}) {
+		t.Fatal(ids)
+	}
+	ids[0] = "other"
+	a.Freeze("plan", "host")
+	a.Freeze("other", "other")
+	if !a.WasApproved(1, "a") || !a.Match(0, "b") || a.Match(0, "a") || a.Match(1, "c") || a.Match(2, "b") {
+		t.Fatal("changed the audited pairs")
+	}
+	allowed := func(machine string) bool { return machine == "host" }
+	valid := func(string) bool { return true }
+	if err := a.Recheck(1, "plan", allowed, valid); err != nil {
+		t.Fatal(err)
+	}
+	if a.Recheck(1, "wrong", allowed, valid) == nil || a.Recheck(1, "plan", func(string) bool { return false }, valid) == nil ||
+		a.Recheck(1, "plan", allowed, func(id string) bool { return id == "a" }) == nil {
+		t.Fatal("accepted a changed plan, caller or review")
+	}
+}

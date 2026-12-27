@@ -14,7 +14,10 @@ package dispatchmatch
 import (
 	"encoding/hex"
 	"fmt"
+	"slices"
 	"strings"
+
+	"github.com/nwverse/persona/server/internal/assistantwire"
 )
 
 // NormalizeTitle applies the one title comparison form used by exact-title overlap detection.
@@ -35,6 +38,85 @@ func SessionIDPrefix(token, session string) bool {
 	}
 	_, err := hex.DecodeString(token)
 	return err == nil
+}
+
+// RequestTokens keeps task and session identifiers intact in an owner's request.
+func RequestTokens(text string) []string {
+	return strings.FieldsFunc(text, func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_')
+	})
+}
+
+// ExplicitToken matches a task ID or the full or abbreviated ID of a non-dismissed session.
+func ExplicitToken(tokens []string, id string, agents int, session func(int) (string, bool)) bool {
+	for _, token := range tokens {
+		if token == id {
+			return true
+		}
+		for i := range agents {
+			if sid, dismissed := session(i); !dismissed && sid != "" && (token == sid || SessionIDPrefix(token, sid)) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// RequestMatch prefers explicit references over request and Inbox bindings.
+// Multiple references need the existing similarity check, just like no match.
+func RequestMatch(count int, at func(int) (explicit, sameRequest, sameInbox, sameTitle bool)) (int, assistantwire.PlanOverlapCertainty, bool) {
+	type match struct {
+		index           int
+		confirmed, hard bool
+	}
+	var exact, bound []match
+	for i := range count {
+		explicit, sameRequest, sameInbox, sameTitle := at(i)
+		m := match{i, sameInbox || sameRequest && sameTitle, sameInbox}
+		if explicit {
+			exact = append(exact, m)
+		} else if sameRequest || sameInbox {
+			bound = append(bound, m)
+		}
+	}
+	if len(exact) == 0 {
+		exact = bound
+	}
+	if len(exact) != 1 {
+		return -1, assistantwire.PlanOverlapCertaintySuspected, false
+	}
+	if exact[0].confirmed {
+		return exact[0].index, assistantwire.PlanOverlapCertaintyConfirmed, exact[0].hard
+	}
+	return exact[0].index, assistantwire.PlanOverlapCertaintySuspected, false
+}
+
+// ReasonMap preserves the last declaration for each trimmed task ID.
+func ReasonMap(count int, at func(int) (string, string)) map[string]string {
+	reasons := make(map[string]string, count)
+	for i := range count {
+		id, reason := at(i)
+		reasons[strings.TrimSpace(id)] = strings.TrimSpace(reason)
+	}
+	return reasons
+}
+
+// SortedOverlaps orders a new or cloned slice by the task's position in its plan.
+func SortedOverlaps(overlaps []assistantwire.PlanTaskOverlap) []assistantwire.PlanTaskOverlap {
+	slices.SortFunc(overlaps, func(a, b assistantwire.PlanTaskOverlap) int {
+		return a.TaskIndex - b.TaskIndex
+	})
+	return overlaps
+}
+
+// CoveredBy carries the same task identity for a manual or automatic skip.
+func CoveredBy(overlap assistantwire.PlanTaskOverlap, auto bool) *assistantwire.PlanTaskCoveredBy {
+	return &assistantwire.PlanTaskCoveredBy{
+		TodoID:    overlap.TodoID,
+		TodoTitle: overlap.TodoTitle,
+		TodoURL:   overlap.TodoURL,
+		Auto:      auto,
+	}
 }
 
 // Covered reports whether reasons contains a nonempty declaration for todoID.
@@ -142,6 +224,13 @@ func ReadonlyGateSatisfied(todoID string, todoDone bool, reasons map[string]stri
 // owner decision recorded after the read-only start (never for direct agent_start or open to-dos).
 func ReadonlyClosedApproved(todoID string, todoDone, fromPlan, ownerApproved bool, reasons map[string]string) bool {
 	return todoDone && fromPlan && ownerApproved && Covered(todoID, reasons)
+}
+
+// ReadonlyClosedAutonomousAllowed requires an explicit separation for a new plan task.
+func ReadonlyClosedAutonomousAllowed(todoID string, closed, fromPlan, eligible bool, reasons map[string]string, overrideReason string) bool {
+	id := strings.TrimSpace(todoID)
+	return closed && fromPlan && eligible && id != "" && Covered(id, reasons) &&
+		strings.TrimSpace(reasons[id]) != strings.TrimSpace(overrideReason)
 }
 
 // ReadonlyOverlapErrorKey returns the i18n catalog key for a read-only scope mismatch refusal.

@@ -3,14 +3,15 @@ package assistant
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/dispatchmatch"
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // dispatchOverlap keeps the full tool guidance while allowing a task card or HTTP start response to name the
@@ -58,11 +59,18 @@ func (s *Service) checkDispatchReuseAt(ctx context.Context, self, excludePlanID 
 		return fmt.Errorf("cannot check the existing task: %w; nothing was dispatched", err)
 	}
 
+	if err := taskapp.ReadonlyClosedFrom(ctx).Recheck(taskIndex, excludePlanID,
+		func(machine string) bool { return s.autonomousCaller(ctx, machine, self).Allowed() },
+		func(id string) bool {
+			todo, ok := s.todoNow(id)
+			readonly, err := s.readonlyStage(ctx, id)
+			return ok && err == nil && readonly && s.isInternalClosedReadonlyTodo(ctx, todo)
+		}); err != nil {
+		return err
+	}
 	var tokens []string
 	if request != nil {
-		tokens = strings.FieldsFunc(request.Text, func(r rune) bool {
-			return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_')
-		})
+		tokens = dispatchmatch.RequestTokens(request.Text)
 	}
 	s.todos.mu.RLock()
 	var eligible []Todo
@@ -112,84 +120,45 @@ func (s *Service) checkDispatchReuseAt(ctx context.Context, self, excludePlanID 
 	// A declaration clears only its own candidate, never request, Inbox or semantic matches.
 	eligible = remaining
 
-	var exact, bound []Todo
-	boundCertainty := map[wireids.TodoID]assistantwire.PlanOverlapCertainty{}
-	boundHard := map[wireids.TodoID]bool{}
-	for _, todo := range eligible {
-		explicit := false
-		for _, token := range tokens {
-			if token == todo.ID {
-				explicit = true
-				break
-			}
-			for _, agent := range todo.Agents {
-				if agent.DismissedAt == nil && agent.SessionID != "" &&
-					(token == agent.SessionID || dispatchmatch.SessionIDPrefix(token, agent.SessionID)) {
-					explicit = true
-					break
-				}
-			}
-		}
-		if explicit {
-			exact = append(exact, todo)
-		}
-		if todo.DoneAt != nil {
-			continue
-		}
+	index, certainty, hardIdentity := dispatchmatch.RequestMatch(len(eligible), func(i int) (bool, bool, bool, bool) {
+		todo := eligible[i]
+		explicit := dispatchmatch.ExplicitToken(tokens, todo.ID, len(todo.Agents), func(j int) (string, bool) {
+			return todo.Agents[j].SessionID, todo.Agents[j].DismissedAt != nil
+		})
 		sameRequest := false
-		if request != nil && request.MessageID != "" && request.Conversation != "" {
+		if todo.DoneAt == nil && request != nil && request.MessageID != "" && request.Conversation != "" {
 			if brief, ok := s.briefOfTodo(todo.ID); ok && brief.Request != nil {
 				sameRequest = brief.Request.Conversation == request.Conversation && brief.Request.MessageID == request.MessageID
 			}
 		}
-		sameInbox := task.InboxItem != "" && todo.InboxItem == task.InboxItem
-		if sameRequest || sameInbox {
-			bound = append(bound, todo)
-			id := wireids.TodoID(todo.ID)
-			if sameInbox {
-				boundCertainty[id] = assistantwire.PlanOverlapCertaintyConfirmed
-				boundHard[id] = true
-			} else if sameRequest && dispatchmatch.SameTitle(task.Title, todo.Title) {
-				if boundCertainty[id] == "" {
-					boundCertainty[id] = assistantwire.PlanOverlapCertaintyConfirmed
-				}
-			} else if boundCertainty[id] == "" {
-				boundCertainty[id] = assistantwire.PlanOverlapCertaintySuspected
-			}
-		}
+		sameInbox := todo.DoneAt == nil && task.InboxItem != "" && todo.InboxItem == task.InboxItem
+		return explicit, sameRequest, sameInbox, sameRequest && dispatchmatch.SameTitle(task.Title, todo.Title)
+	})
+	if index >= 0 {
+		return s.checkMatchedDispatchReuseAt(ctx, self, taskIndex, task, eligible[index], false, certainty, hardIdentity, strictReadonly, excludePlanID != "")
 	}
-	if len(exact) == 0 {
-		exact = bound
+	todo, found := s.similarDispatch(ctx, task, request, eligible, background)
+	if !found {
+		return nil
 	}
-	var todo Todo
-	similar := false
-	certainty := assistantwire.PlanOverlapCertaintySuspected
-	hardIdentity := false
-	if len(exact) == 1 {
-		todo = exact[0]
-		id := wireids.TodoID(todo.ID)
-		if c, ok := boundCertainty[id]; ok {
-			certainty = c
-		}
-		hardIdentity = boundHard[id]
-	} else {
-		// Several IDs can be mentioned for context. Still check whether the proposed work overlaps a task.
-		var found bool
-		todo, found = s.similarDispatch(ctx, task, request, eligible, background)
-		if !found {
-			return nil
-		}
-		similar = true
-	}
-	return s.checkMatchedDispatchReuseAt(ctx, self, taskIndex, task, todo, similar, certainty, hardIdentity, strictReadonly, excludePlanID != "")
+	return s.checkMatchedDispatchReuseAt(ctx, self, taskIndex, task, todo, true, certainty, false, strictReadonly, excludePlanID != "")
 }
 
 func distinctReasonMap(task PlanTask) map[string]string {
-	reasons := make(map[string]string, len(task.DistinctFrom))
-	for _, d := range task.DistinctFrom {
-		reasons[strings.TrimSpace(d.TodoID)] = strings.TrimSpace(d.Reason)
+	return dispatchmatch.ReasonMap(len(task.DistinctFrom), func(i int) (string, string) {
+		return task.DistinctFrom[i].TodoID, task.DistinctFrom[i].Reason
+	})
+}
+
+func (s *Service) isInternalClosedReadonlyTodo(ctx context.Context, todo Todo) bool {
+	brief, ok := s.briefOfTodo(todo.ID)
+	st, canRead := s.store().(taskapp.DeliveryDecisionLister)
+	if !ok || !canRead || todo.Origin == "" || !todo.closedForGood() || todo.Cancelled() || s.todoHasActiveAgent(ctx, todo) {
+		return false
 	}
-	return reasons
+	rows, err := st.ListTodoDecisions(ctx, todo.ID, false)
+	return err == nil && taskapp.InternalClosedReadonlyEligible(brief.StartedBy, brief.Trigger, brief.Reconstructed, todo.OwnerRequested || brief.Request != nil,
+		slices.ContainsFunc(brief.Log, func(e BriefEvent) bool { return e.Approval != nil || e.DecisionID != "" }), rows)
 }
 
 func (s *Service) checkMatchedDispatchReuseAt(ctx context.Context, caller string, taskIndex int, task PlanTask, todo Todo, similar bool, certainty assistantwire.PlanOverlapCertainty, hardIdentity, strictReadonly, fromPlan bool) error {
@@ -204,6 +173,11 @@ func (s *Service) checkMatchedDispatchReuseAt(ctx context.Context, caller string
 		_, approved := s.readonlyWriteApproval(ctx, todo.ID)
 		if dispatchmatch.ReadonlyParkedDistinctSatisfied(todo.ID, todo.DoneAt != nil, parked, reasons, ownerOverlapOverrideReason) ||
 			dispatchmatch.ReadonlyGateSatisfied(todo.ID, todo.DoneAt != nil, reasons, ownerStarts(ctx), ownerOverlapOverrideReason) || dispatchmatch.ReadonlyClosedApproved(todo.ID, todo.closedForGood(), fromPlan, approved, reasons) {
+			return nil
+		}
+		admit := taskapp.ReadonlyClosedFrom(ctx)
+		if dispatchmatch.ReadonlyClosedAutonomousAllowed(todo.ID, todo.closedForGood(), fromPlan, admit != nil, reasons, ownerOverlapOverrideReason) &&
+			(admit.WasApproved(taskIndex, todo.ID) || s.admitReadonlyReviews(ctx, admit, taskIndex, todo, reasons)) {
 			return nil
 		}
 		if hardIdentity {
@@ -235,6 +209,30 @@ func (s *Service) checkMatchedDispatchReuseAt(ctx context.Context, caller string
 		todoState:    s.todoOverlapState(ctx, todo),
 		hardIdentity: hardIdentity,
 	}
+}
+
+// A single winning match must not hide another closed read-only review named by this task.
+func (s *Service) admitReadonlyReviews(ctx context.Context, admit *taskapp.ReadonlyClosedAdmit, index int, matched Todo, reasons map[string]string) bool {
+	for id := range reasons {
+		todo, ok := s.todoNow(id)
+		readonly, err := s.readonlyStage(ctx, id)
+		if !ok || err != nil {
+			return false
+		}
+		if id != matched.ID {
+			if !todo.closedForGood() || !readonly {
+				continue
+			}
+			if _, approved := s.readonlyWriteApproval(ctx, id); approved {
+				continue
+			}
+		}
+		if !dispatchmatch.ReadonlyClosedAutonomousAllowed(id, todo.closedForGood(), true, s.isInternalClosedReadonlyTodo(ctx, todo), reasons, ownerOverlapOverrideReason) ||
+			!admit.Match(index, id) {
+			return false
+		}
+	}
+	return true
 }
 
 // A reusable original conversation keeps the agent's context; a full compactable context remains reusable.
