@@ -246,9 +246,9 @@ func (n *node) reconcileHooks() {
 	}
 }
 
-// checkHookExecutable 返回是否从探测失败中恢复。
-// 调用方持有 n.mu。hook 入口收到空标准输入时会静默退出。
-func (n *node) checkHookExecutable(ctx context.Context) (recovered bool) {
+// checkHookExecutable probes the real binary with empty input under n.mu.
+// A recovered probe or a missing or stale link needs reconciliation even on a status request.
+func (n *node) checkHookExecutable(ctx context.Context) (needsSync bool) {
 	if n.bin == "" || ctx.Err() != nil {
 		return false
 	}
@@ -260,7 +260,11 @@ func (n *node) checkHookExecutable(ctx context.Context) (recovered bool) {
 	}
 	if err == nil {
 		if n.hookProblem == "" {
-			return false
+			if len(n.codexStates) == 0 {
+				return false
+			}
+			target, err := os.Readlink(filepath.Join(n.data, codexHookLink))
+			return err != nil || target != n.bin
 		}
 		n.hookProblem = ""
 		fmt.Fprintf(os.Stderr, "%s: hook executable self-test recovered\n", currentExtensionID)
@@ -283,7 +287,7 @@ func (n *node) checkHookExecutable(ctx context.Context) (recovered bool) {
 	for i := range n.dirs {
 		if s := &n.dirs[i]; s.settingsPath != "" {
 			previousError := s.Error
-			n.disableHook(s)
+			n.disableHook(s, n.hookProblem)
 			if s.Error != previousError {
 				logDirError(s.Dir, s.Error)
 			}
@@ -292,9 +296,9 @@ func (n *node) checkHookExecutable(ctx context.Context) (recovered bool) {
 	return false
 }
 
-func (n *node) disableHook(s *dirState) {
+func (n *node) disableHook(s *dirState, problem string) {
 	s.Installed = false
-	s.Error = n.hookProblem
+	s.Error = problem
 	if err := n.removeHook(*s); err != nil {
 		s.Error += "; cleanup failed: " + sanitizeDirError(err)
 	}
@@ -360,7 +364,7 @@ func (n *node) install(dirs []string) {
 			}
 			s.Settings = foldDisplayPath(abs, s.settingsPath)
 			if n.hookProblem != "" {
-				n.disableHook(&s)
+				n.disableHook(&s, n.hookProblem)
 			} else if _, err := installHookWith(s.settingsPath, cmp.Or(n.matcher, hookMatcher), hookCommand(n.bin, abs, n.data)); err != nil {
 				s.Error = sanitizeDirError(err)
 			} else {
@@ -455,7 +459,7 @@ func (n *node) installAgy(agyDirs []string) {
 			s.settingsPath = agyHooksPath(abs)
 			s.Settings = foldDisplayPath(abs, s.settingsPath)
 			if n.hookProblem != "" {
-				n.disableHook(&s)
+				n.disableHook(&s, n.hookProblem)
 			} else if _, err := installAgyHookWith(s.settingsPath, cmp.Or(n.agyMatcher, agyHookMatcher), agyHookCommand(n.bin, abs, n.data)); err != nil {
 				s.Error = sanitizeDirError(err)
 			} else {
@@ -517,8 +521,10 @@ func (n *node) installCodex(dirs []string, harness string, claimedHooks map[stri
 			claimedHooks[hooksPath] = harness
 			s.settingsPath = hooksPath
 			if n.hookProblem != "" {
-				n.disableHook(&s)
-			} else if _, err := installHookWith(s.settingsPath, codexHookMatcher, codexHookCommand(n.bin, harness, abs, n.data)); err != nil {
+				n.disableHook(&s, n.hookProblem)
+			} else if bin, err := n.ensureCodexHookLink(); err != nil {
+				n.disableHook(&s, "cannot update hook executable link")
+			} else if _, err := installHookWith(s.settingsPath, codexHookMatcher, codexHookCommand(bin, harness, abs, n.data)); err != nil {
 				s.Error = sanitizeDirError(err)
 			} else {
 				s.Installed = true
