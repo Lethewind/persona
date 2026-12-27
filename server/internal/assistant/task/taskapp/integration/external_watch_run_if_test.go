@@ -9,12 +9,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant"
 	w "github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/modapi"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 type watchRunIfIntegrationHub struct {
@@ -25,6 +27,8 @@ type watchRunIfIntegrationHub struct {
 	checkResult     proto.RoutineCheckResult
 	checkByCmdRes   map[string]proto.RoutineCheckResult
 	checkErr        error
+	firstWakeErr    error
+	wakeAttempts    []proto.SessionEchoParams
 	wakeCalls       int
 	notifyCalls     int
 	notifyByWatch   map[w.ExternalWatchID]int
@@ -66,6 +70,14 @@ func (h *watchRunIfIntegrationHub) DeviceCall(_ context.Context, p w.DeviceCall)
 		raw, _ := json.Marshal(res)
 		return raw, nil
 	case w.DeviceAssistantSend, w.DeviceSessionStart:
+		var attempt proto.SessionEchoParams
+		if err := json.Unmarshal(p.Params, &attempt); err != nil {
+			return nil, err
+		}
+		h.wakeAttempts = append(h.wakeAttempts, attempt)
+		if len(h.wakeAttempts) == 1 && h.firstWakeErr != nil {
+			return nil, h.firstWakeErr
+		}
 		h.wakeCalls++
 		raw, _ := json.Marshal(proto.Session{MachineID: "server", SessionID: "wake-chat-1", Status: proto.StatusIdle})
 		return raw, nil
@@ -439,6 +451,91 @@ func TestExternalWatchRunIfZeroTokenGateEndToEnd(t *testing.T) {
 	st.mu.Unlock()
 	if cur.Status != w.ExternalWatchCompleted || cur.TriggerCount != 1 {
 		t.Fatalf("exit 0 watch state = %+v, want completed with trigger_count=1", cur)
+	}
+}
+
+func TestExternalWatchOneShotOriginWake(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		err      error
+		retry    bool
+		fallback bool
+	}{
+		{"before write", rpc.NotSent(context.DeadlineExceeded), true, false},
+		{"timeout", context.DeadlineExceeded, false, false},
+		{"partial frame", errors.Join(rpc.ErrNotWritten, context.DeadlineExceeded), false, false},
+		{"not written alone", rpc.ErrNotWritten, false, false},
+		{"offline", rpc.NotSent(apierr.ErrOffline), false, true},
+		{"gone", rpc.NotSent(errors.New("conversation origin is gone")), false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ref := w.ExternalRef{Provider: "teamchat", Container: w.ExternalRefNode{Kind: "source", ID: "teamchat"}}
+			watch := w.ExternalWatch{ID: "watch_alert", Status: w.ExternalWatchActive, ExternalWatchInput: w.ExternalWatchInput{
+				ExternalRef: ref, OnMatch: w.ExternalWatchActionWake, OneShot: true, MachineID: "server", SessionID: "origin",
+				RunIf: &w.ExternalWatchRunIf{Command: "check_ready"},
+			}}
+			hub := &watchRunIfIntegrationHub{firstWakeErr: tc.err}
+			st := newWatchRunIfIntegrationStore(t, watch)
+			ev := w.ExternalInboxEvent{Key: "event-1", InboxID: "item-1", Ref: ref, Path: []w.ExternalRef{ref}, Summary: "alert", WatchOnly: true}
+			st.items[ev.InboxID], _ = json.Marshal(assistant.InboxItem{ID: string(ev.InboxID), Source: string(ref.Provider), ExternalPath: ev.Path})
+			st.events[ev.Key] = w.ExternalInboxWork{ExternalInboxEvent: ev, ReceivedAt: time.Now()}
+
+			// Make the same outbox event ready for each pass, preserving the watch and its receipt.
+			sweep := func(wantDone bool) {
+				t.Helper()
+				st.mu.Lock()
+				delete(st.done, ev.Key)
+				delete(st.readyAt, ev.Key)
+				st.mu.Unlock()
+				svc := newService(assistant.Options{Hub: hub, Store: func() assistant.Store { return st }, Modules: []modapi.Module{}})
+				runLoopUntil(t, svc, "watch progress", func() bool {
+					st.mu.Lock()
+					defer st.mu.Unlock()
+					_, saved := st.done[ev.Key]
+					return saved
+				})
+				hit, _ := st.HasExternalWatchHit(t.Context(), watch.ID, ev.Key)
+				st.mu.Lock()
+				defer st.mu.Unlock()
+				got := st.watches[watch.ID]
+				if st.done[ev.Key] != wantDone || hit != wantDone {
+					t.Fatalf("done=%v hit=%v, want both %v", st.done[ev.Key], hit, wantDone)
+				}
+				if wantDone {
+					if got.Status != w.ExternalWatchCompleted || got.TriggerCount != 1 {
+						t.Fatalf("watch after settlement: %+v", got)
+					}
+				} else if got.Status != w.ExternalWatchActive || got.TriggerCount != 0 || !st.readyAt[ev.Key].After(time.Now()) {
+					t.Fatalf("expected rollback and backoff, got %+v ready at %v", got, st.readyAt[ev.Key])
+				}
+			}
+			sweep(!tc.retry)
+			if tc.retry {
+				sweep(true)
+			}
+			sweep(true) // Replay after settlement must not wake again.
+
+			hub.mu.Lock()
+			defer hub.mu.Unlock()
+			calls := hub.wakeAttempts
+			if len(calls) == 0 || calls[0].SessionID != "origin" || calls[0].ClientMsgID == "" {
+				t.Fatalf("missing original wake: %+v", calls)
+			}
+			switch {
+			case tc.retry:
+				if len(calls) != 2 || calls[1] != calls[0] || hub.wakeCalls != 1 {
+					t.Fatalf("expected one successful retry of the same send: %+v", calls)
+				}
+			case tc.fallback:
+				if len(calls) != 2 || calls[1].SessionID != "" || hub.wakeCalls != 1 {
+					t.Fatalf("expected one new conversation: %+v", calls)
+				}
+			default:
+				if len(calls) != 1 || hub.wakeCalls != 0 {
+					t.Fatalf("ambiguous wake was repeated: %+v", calls)
+				}
+			}
+		})
 	}
 }
 
