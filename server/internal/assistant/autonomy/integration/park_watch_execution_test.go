@@ -75,6 +75,9 @@ func (st *parkWatchIntegrationStore) ClaimParkWatches(_ context.Context, now tim
 		cp.Condition = slices.Clone(r.Condition)
 		cp.Observation = slices.Clone(r.Observation)
 		out = append(out, cp)
+		if len(out) == db.ParkWatchClaimLimit {
+			break
+		}
 	}
 	st.claimCount += len(out)
 	return out, nil
@@ -510,6 +513,43 @@ func watchParkAtFromTodo(t *testing.T, svc *assistant.Service, id string) time.T
 		t.Fatalf("parse park_at %q: %v", raw, err)
 	}
 	return at
+}
+
+func TestParkWatchDrainsFullBatches(t *testing.T) {
+	for _, count := range []int{9, 17} {
+		t.Run(fmt.Sprint(count), func(t *testing.T) {
+			svc, st, devs, _, _ := seedParkWatchService(t, settings.OrchestrationAutonomous, false)
+			args := mustJSON(t, map[string]any{
+				"kind": "blocked", "text": "Waiting for build",
+				"watch": map[string]any{
+					"until": "1h", "target": "Build", "wake": "Build changes",
+					"condition": map[string]any{"machine": "server", "command": "gh run list", "trigger": "changed"},
+				},
+			})
+			var id string
+			for i := range count {
+				todoID, worker := spawnSupervisedTodo(t, svc, devs, fmt.Sprintf("Watch build %d", i))
+				if res := callAgentMCP(t, svc, "server", worker, "report_to_supervisor", args); res.IsError {
+					t.Fatalf("park %s: %+v", todoID, res)
+				}
+				id = todoID
+			}
+			// One manual check must drain the backlog without another request or tick.
+			body := fmt.Sprintf(`{"park_at":%q}`, watchParkAtFromTodo(t, svc, id).Format(time.RFC3339Nano))
+			rec := doHTTP(t, svc, http.MethodPost, "/api/v1/todos/"+id+"/watch/check", "full", body)
+			if rec.Code != http.StatusAccepted {
+				t.Fatal(rec.Code, rec.Body.String())
+			}
+			waitUntilTrue(t, "all watches finished", func() bool { return st.finishes() == count })
+			st.mu.Lock()
+			defer st.mu.Unlock()
+			for _, row := range st.rows {
+				if !row.LeaseUntil.IsZero() || !row.NextAt.After(time.Now()) {
+					t.Fatalf("watch %s still leased or due", row.TodoID)
+				}
+			}
+		})
+	}
 }
 
 func TestAutonomousParkWatchExecutionSweepManualAndRevertToGuided(t *testing.T) {

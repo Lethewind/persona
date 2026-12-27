@@ -250,11 +250,11 @@ func (s *Service) authorizeParkWatchExecution(ctx context.Context, st parkWatchS
 	return allowed, reason, err
 }
 
-// sweepParkWatches reconstructs jobs from the review ledger and claims due jobs from durable storage.
-func (s *Service) sweepParkWatches(ctx context.Context, now time.Time) {
+// sweepParkWatches restores watches from the review ledger and reports whether it claimed a full batch.
+func (s *Service) sweepParkWatches(ctx context.Context, now time.Time) bool {
 	st, ok := s.store().(parkWatchStore)
 	if !ok {
-		return
+		return false
 	}
 	tasks := s.todosWhere(ctx, "*", func(t *Todo) bool { return t.DoneAt == nil && t.Supervision.parking() != nil })
 	for _, t := range tasks {
@@ -271,7 +271,7 @@ func (s *Service) sweepParkWatches(ctx context.Context, now time.Time) {
 	rows, err := st.ClaimParkWatches(ctx, now)
 	if err != nil {
 		s.logf("claim parked watches: %v", err)
-		return
+		return false
 	}
 	// Each node enforces its own hard cap. The pass is bounded by the caller's context.
 	var jobs sync.WaitGroup
@@ -279,6 +279,7 @@ func (s *Service) sweepParkWatches(ctx context.Context, now time.Time) {
 		jobs.Go(func() { s.checkParkWatch(ctx, st, row, now) })
 	}
 	jobs.Wait()
+	return len(rows) == db.ParkWatchClaimLimit
 }
 
 func (s *Service) checkParkWatch(ctx context.Context, st parkWatchStore, row db.ParkWatchRow, now time.Time) {
@@ -413,11 +414,7 @@ func (s *Service) startParkWatchSweep(ctx context.Context, now time.Time) {
 	if stopping() || !s.parkWatchSweep.Request() {
 		return
 	}
-	go s.parkWatchSweep.Run(stopping, now, func() time.Time { return time.Now().UTC() }, func(at time.Time) {
-		bounded, cancel := context.WithTimeout(ctx, 150*time.Second)
-		defer cancel()
-		s.sweepParkWatches(bounded, at)
-	})
+	go s.parkWatchSweep.Run(ctx, stopping, now, func() time.Time { return time.Now().UTC() }, s.sweepParkWatches)
 }
 
 type agentParkWatchRequest = assistantwire.AgentWatchRequest

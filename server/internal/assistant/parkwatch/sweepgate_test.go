@@ -1,8 +1,10 @@
 package parkwatch
 
 import (
+	"context"
 	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -115,7 +117,10 @@ func TestSweepGateRunsEachPassAfterTheRequestsItTook(t *testing.T) {
 		}
 		return at
 	}
-	g.Run(never, requests[0], clock, func(at time.Time) { passes = append(passes, at) })
+	g.Run(t.Context(), never, requests[0], clock, func(_ context.Context, at time.Time) bool {
+		passes = append(passes, at)
+		return false
+	})
 	for _, r := range requests {
 		if !slices.ContainsFunc(passes, func(p time.Time) bool { return !p.Before(r) }) {
 			t.Errorf("the request at %s has no pass at or after it: passes %v", r.Format(time.TimeOnly), passes)
@@ -134,8 +139,70 @@ func TestSweepGateRunsNoEarlierThanTheTimeAsked(t *testing.T) {
 		t.Fatal("an idle gate did not run the requested sweep")
 	}
 	var passes []time.Time
-	g.Run(never, asked, func() time.Time { return asked.Add(-time.Hour) }, func(at time.Time) { passes = append(passes, at) })
+	g.Run(t.Context(), never, asked, func() time.Time { return asked.Add(-time.Hour) }, func(_ context.Context, at time.Time) bool {
+		passes = append(passes, at)
+		return false
+	})
 	if len(passes) != 1 || !passes[0].Equal(asked) {
 		t.Fatalf("passes %v, want one at %s", passes, asked)
 	}
+}
+
+func TestSweepGateGivesEachFullBatchAFreshBudget(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var g SweepGate
+		g.Request()
+		passes := 0
+		g.Run(t.Context(), never, time.Now(), time.Now, func(ctx context.Context, at time.Time) bool {
+			passes++
+			deadline, ok := ctx.Deadline()
+			if !ok || deadline.Sub(at) != 150*time.Second {
+				t.Fatalf("pass %d has budget %v", passes, deadline.Sub(at))
+			}
+			// Either check fits one pass. Together they outlast both the first budget and its lease.
+			select {
+			case <-time.After(120 * time.Second):
+			case <-ctx.Done():
+				t.Fatalf("pass %d cannot finish its lease: %v", passes, ctx.Err())
+			}
+			return passes == 1
+		})
+		if passes != 2 {
+			t.Fatalf("got %d passes, want 2", passes)
+		}
+	})
+}
+
+func TestSweepGateBoundsFullBatches(t *testing.T) {
+	var g SweepGate
+	for _, want := range []int{8, 9} {
+		if !g.Request() {
+			t.Fatal("gate was not released")
+		}
+		passes := 0
+		g.Run(t.Context(), never, time.Now(), time.Now, func(context.Context, time.Time) bool {
+			passes++
+			if passes == 8 && want == 9 {
+				g.Request() // The cap applies only to self-requests.
+			}
+			return passes <= want
+		})
+		if passes != want {
+			t.Fatalf("got %d passes, want %d", passes, want)
+		}
+	}
+}
+
+func TestSweepGateStopsBetweenFullBatches(t *testing.T) {
+	var g SweepGate
+	g.Request()
+	passes := 0
+	g.Run(t.Context(), func() bool { return passes > 0 }, time.Now(), time.Now, func(context.Context, time.Time) bool {
+		passes++
+		return true
+	})
+	if passes != 1 {
+		t.Fatalf("got %d passes while stopping, want 1", passes)
+	}
+	g.Wait()
 }

@@ -83,14 +83,17 @@ func (d *DB) PutParkWatch(ctx context.Context, r ParkWatchRow) error {
 	return err
 }
 
+// ParkWatchClaimLimit bounds the number of watches leased in one sweep.
+const ParkWatchClaimLimit = 8
+
 // ClaimParkWatches leases due work atomically, including jobs abandoned by a restart.
 func (d *DB) ClaimParkWatches(ctx context.Context, now time.Time) ([]ParkWatchRow, error) {
 	rows, err := d.pool.Query(ctx, `WITH due AS (
  SELECT todo_id,park_at FROM park_watches WHERE NOT stopped AND until_at > $1
- AND next_at <= $1 AND lease_until <= $1 ORDER BY next_at LIMIT 8 FOR UPDATE SKIP LOCKED
+ AND next_at <= $1 AND lease_until <= $1 ORDER BY next_at LIMIT $2 FOR UPDATE SKIP LOCKED
  ) UPDATE park_watches w SET lease_until = $1 + interval '3 minutes'
  FROM due WHERE w.todo_id=due.todo_id AND w.park_at=due.park_at
- RETURNING w.todo_id,w.park_at,w.machine,w.command,w.condition,w.observation,w.until_at,w.next_at,w.lease_until,w.stopped,w.wake_key`, now)
+ RETURNING w.todo_id,w.park_at,w.machine,w.command,w.condition,w.observation,w.until_at,w.next_at,w.lease_until,w.stopped,w.wake_key`, now, ParkWatchClaimLimit)
 	if err != nil {
 		return nil, err
 	}

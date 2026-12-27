@@ -1,6 +1,7 @@
 package parkwatch
 
 import (
+	"context"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -18,8 +19,15 @@ type SweepGate struct {
 // Request asks for a sweep. True: the caller now holds the gate and runs sweeps while Next says so. False: a sweep is
 // running and will go round once more for this request.
 func (g *SweepGate) Request() bool {
-	g.again.Store(true)
+	g.Again(true)
 	return g.run.TryLock()
+}
+
+// Again lets the holder queue another pass without clearing a concurrent request.
+func (g *SweepGate) Again(more bool) {
+	if more {
+		g.again.Store(true)
+	}
 }
 
 // Next is asked by the holder before each sweep: true takes the pending request (run one sweep, then ask again);
@@ -40,13 +48,24 @@ func (g *SweepGate) Next(stopping func() bool) bool {
 // clock, so a pass never runs at a time earlier than a request it took (a request is written, with its own time, before
 // it is made; a later request finds the flag cleared and gets a pass of its own). asked, the time the first caller
 // gave, is a floor: no pass runs at an earlier time (a test may give a time of its own).
-func (g *SweepGate) Run(stopping func() bool, asked time.Time, clock func() time.Time, pass func(at time.Time)) {
+// A full batch requests another pass with a fresh budget. Bound self-requests only, so a tick still gets its turn.
+func (g *SweepGate) Run(ctx context.Context, stopping func() bool, asked time.Time, clock func() time.Time, pass func(context.Context, time.Time) bool) {
+	const maxFullPasses = 8
+	full := 0
 	for g.Next(stopping) {
 		at := clock()
 		if asked.After(at) {
 			at = asked
 		}
-		pass(at)
+		bounded, cancel := context.WithTimeout(ctx, 150*time.Second)
+		more := pass(bounded, at)
+		cancel()
+		if !more {
+			full = 0
+			continue
+		}
+		full++
+		g.Again(full < maxFullPasses)
 	}
 }
 
