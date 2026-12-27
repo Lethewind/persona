@@ -86,7 +86,7 @@ func RequiresDeliveryPR(mode assistantwire.CompletionMode) bool {
 
 // codeDeliveryWords match a code delivery asked for in a task's title, goal or done_when: a pull or merge request, a
 // merge into a main line, a commit, a branch, Git, a repository or source code, in the owner's or the planner's words.
-var codeDeliveryWords = lazyre.New(`(?i)(?:(?-i:\bPRs?\b|\bMRs?\b)|pull[ -]?requests?|merge[ -]?requests?|\bmerged?[ \t]+(?:in)?to[ \t]+(?:the[ \t]+)?(?:main|master|upstream|trunk)\b|\bcommit(?:s|ted)?\b|\bbranch(?:es)?\b|\bgit\b|\brepo(?:s|sitory|sitories)?\b|source[ \t]+code|code[ \t]+change|codebase|合入|合并(?:到|至|进|入)|代码|仓库|分支|コード|リポジトリ|ブランチ|コミット|マージ|プルリク)`) // i18n-ignore: task text supplied by the owner
+var codeDeliveryWords = lazyre.New(`(?i)(?:(?-i:\bPRs?\b|\bMRs?\b)|pull[ -]?requests?|merge[ -]?requests?|\bmerged?[ \t]+(?:in)?to[ \t]+(?:the[ \t]+)?(?:main|master|upstream|trunk)\b|\bcommit(?:s|ted)?\b|\bbranch(?:es)?\b|\bgit\b|\brepo(?:s|sitory|sitories)?\b|\bsource[ \t]+code|\bcode[ \t]+change|codebase|合入|合并(?:到|至|进|入)|代码|仓库|分支|コード|リポジトリ|ブランチ|コミット|マージ|プルリク)`) // i18n-ignore: task text supplied by the owner
 
 // CodeDeliveryAsked reports whether any of texts (a task's title, goal and done_when) asks for a code delivery. It is
 // one of the facts that keep an explicit completion contract's PR requirement (#36757): it can only add that
