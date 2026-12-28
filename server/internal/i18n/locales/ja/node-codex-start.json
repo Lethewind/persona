@@ -7,6 +7,7 @@
   "command_line_too_long": "Codex の最初のメッセージと起動引数は UTF-16 で {units} 単位必要ですが、Windows の上限は {limit} です。送信していません。最初のメッセージを短くしてください。",
   "no_box": "コンピューターの新しいタブで Codex を起動しましたが、{seconds} 秒以内に入力欄が表示されませんでした。",
   "no_box_here": "選んだペインで Codex を起動しましたが、{seconds} 秒以内に入力欄が表示されませんでした。ペインはそのままです。",
+  "thread_claim_timeout": "{seconds} 秒以内に今回の起動と Codex のセッションを関連付けられませんでした。",
   "not_logged_in": "コンピューターの Codex にサインインしていません。Codex がサインイン画面で止まったため、エージェントは起動していません。そのコンピューターのターミナルで codex login を実行してから、エージェントをもう一度起動してください。",
   "hooks_review": "Codex が入力欄の前に「Hooks need review」の確認画面で止まったため、エージェントは起動していません。コンピューター上の Codex で hooks を確認してから、エージェントをもう一度起動してください。",
   "paste_unconfirmed": "Codex の入力欄で最初のメッセージを確認できませんでした（{view}）。Enter は押していません。",

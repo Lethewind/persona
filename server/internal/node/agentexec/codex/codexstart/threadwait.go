@@ -128,7 +128,7 @@ func WaitThread(ctx context.Context, pane, cwd, prompt string, began time.Time, 
 			_ = p.Sleep(ctx, p.DialogPause)
 		}
 	}
-	message := fmt.Sprintf("Codex 已经在电脑上的新标签里打开了，但 %g 秒内没认出它这次的会话（第一条消息还没进它的会话记录）", p.MaxWait.Seconds())
+	message := i18n.T(i18n.From(ctx), "node-codex-start.thread_claim_timeout", i18n.Args{"seconds": p.MaxWait.Seconds()})
 	if p.PaneIsCodex(ctx, pane) {
 		return "", p.StallError(message)
 	}
