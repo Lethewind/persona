@@ -6,11 +6,11 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// ---- the Feishu chat's records the core and the lark module both name (internal/larkhost, #13404) ----
-//
-// The chat's state (the settings row bots.feishu.state) is the lark module's. These are the parts of it the core still
-// reads or writes while the standing board, the workbench pin and the companion bots are the core's, and what the module asks
-// the core about a chat's target. Field names and JSON tags are the state's own: the stored bytes do not change.
+func init() { Routes = append(Routes, "GET /api/v1/assistant/feishu/companions") }
+
+// The Lark module owns bots.feishu.state. The core uses these chat records for the standing board, workbench pin
+// and companion bots. The module asks the core to resolve chat targets (internal/larkhost, #13404).
+// Field names and JSON tags preserve the existing storage format.
 
 // ChatTarget is where a message of the chat goes: the main conversation (whichever it is when the message is sent),
 // another Persona conversation, or a coding agent.
