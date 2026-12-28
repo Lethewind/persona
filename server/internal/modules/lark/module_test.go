@@ -36,7 +36,7 @@ func TestModuleInfo(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Exactly the routes the manifest declares (the kernel refuses any other), in the same order.
-	if !slices.Equal(h.order, info.HubRoutes) || len(h.order) != 4 {
+	if !slices.Equal(h.order, info.HubRoutes) || len(h.order) != 5 {
 		t.Fatalf("registered %v, manifest %v", h.order, info.HubRoutes)
 	}
 }

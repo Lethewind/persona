@@ -166,7 +166,7 @@ func (h larkHost) Setting(ctx context.Context, key string, out any) (bool, error
 func (h larkHost) PutSetting(ctx context.Context, key string, value any) error {
 	st := h.s.store()
 	if st == nil {
-		return nil
+		return errors.New("settings store is unavailable")
 	}
 	return st.PutSetting(ctx, key, value)
 }

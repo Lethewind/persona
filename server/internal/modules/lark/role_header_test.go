@@ -39,6 +39,7 @@ func TestCompanionRoutesRejectMultiValueAndMalformedRoleHeader(t *testing.T) {
 		allowCode int
 	}{
 		{"companions", http.MethodPut, "/api/v1/assistant/feishu/companions", `{"bots":[{"kind":"robot","name":"X","app_id":"cli_bad"}]}`, http.StatusBadRequest},
+		{"companion_list", http.MethodGet, "/api/v1/assistant/feishu/companions", "", http.StatusOK},
 		{"notices", http.MethodGet, "/api/v1/assistant/feishu/notices?wait=0", "", http.StatusOK},
 		{"notices_action", http.MethodPost, "/api/v1/assistant/feishu/notices/action", `{invalid`, http.StatusBadRequest},
 		{"workbench", http.MethodPost, "/api/v1/assistant/feishu/workbench", "", http.StatusConflict},
@@ -85,11 +86,15 @@ func TestCompanionRoutesRejectMultiValueAndMalformedRoleHeader(t *testing.T) {
 		{"full", []string{"full"}},
 		{"trimmed_full", []string{" full\t"}},
 	} {
-		t.Run("allow/"+tc.name, func(t *testing.T) {
+		t.Run("role/"+tc.name, func(t *testing.T) {
 			for _, rt := range routes {
 				rec := send(rt.method, rt.path, rt.body, tc.roles)
-				if rec.Code != rt.allowCode {
-					t.Fatalf("%s %s roles=%q: status=%d body=%s, want %d", rt.method, rt.path, tc.roles, rec.Code, rec.Body.String(), rt.allowCode)
+				want := rt.allowCode
+				if rt.name == "companion_list" && tc.name != "full" {
+					want = http.StatusForbidden
+				}
+				if rec.Code != want {
+					t.Fatalf("%s %s roles=%q: status=%d body=%s, want %d", rt.method, rt.path, tc.roles, rec.Code, rec.Body.String(), want)
 				}
 			}
 		})

@@ -1,7 +1,7 @@
 // Package lark is the Feishu / Lark module (docs/architecture/core-and-modules.md, #13404): the bot's client
 // (feishubot), which the extension host drives through internal/botport, and the assistant's layer (Layer), which the
 // assistant reaches through internal/larkhost. internal/modules/all provides both; the module serves the companion
-// bots' four routes through the kernel (Register).
+// bots' five routes through the kernel (Register).
 package lark
 
 import (
@@ -35,7 +35,7 @@ func (Module) Info() modapi.Info {
 	return info
 }
 
-// Register serves the four routes the companion bots use (companions.go); the rest of the module is reached through
+// Register serves the five routes the companion bots use (companions.go); the rest of the module is reached through
 // internal/botport and internal/larkhost.
 func (m Module) Register(h modapi.Host) error {
 	for _, rt := range []struct {
@@ -43,6 +43,7 @@ func (m Module) Register(h modapi.Host) error {
 		serve   func(core, http.ResponseWriter, *http.Request)
 	}{
 		{routeCompanions, core.putCompanions},
+		{routeCompanionList, core.getCompanions},
 		{routeNotices, core.getNotices},
 		{routeNoticesAction, core.postNoticesAction},
 		{routeWorkbenchPost, core.postWorkbench},

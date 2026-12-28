@@ -46,6 +46,7 @@ import {
   type IntegrationDetailSlots,
 } from "./DetailShell";
 import { FEATURES, STEPS, TopicGroups } from "./FeishuBotControls";
+import { FeishuCompanions } from "./FeishuCompanions";
 import { FeishuGroupAccess } from "./FeishuGroupAccess";
 import { MeetingRules } from "./MeetingRules";
 import { MEETING_AUTO_JOIN, projectMeetingAutoJoin } from "./meeting-auto-join-placements";
@@ -992,6 +993,8 @@ export function FeishuBotDetail({
           </DisclosureRow>
         </Group>
       )}
+
+      {botEditable && hasTopics && status?.owner && <FeishuCompanions key={`${client.key}:${status.owner.paired_at}`} client={client} />}
     </>
   ) : undefined;
 

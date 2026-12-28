@@ -15,12 +15,12 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 )
 
-// The companion bots' four routes are the lark module's (hub_routes): with the module switched off or built out the
-// manager has none of them and answers 404, and the chat's stored state (the board, the companions) is neither
-// rewritten nor dropped by the module being off; the module finds it again when it is back (#13430).
+// The lark module owns all five companion routes. When disabled they return 404 and stored board and companion
+// state survives until the module returns (#13430).
 
 var companionRoutes = []struct{ method, path, body string }{
 	{"PUT", "/api/v1/assistant/feishu/companions", companionsBody},
+	{"GET", "/api/v1/assistant/feishu/companions", ""},
 	{"GET", "/api/v1/assistant/feishu/notices?wait=0", ""},
 	{"POST", "/api/v1/assistant/feishu/notices/action", `{"action":{"value":{"a":"nav","to":"home"}}}`},
 	{"POST", "/api/v1/assistant/feishu/workbench", ""},

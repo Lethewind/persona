@@ -3,7 +3,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { t } from "../i18n";
 import {
-  botConfigured, botStateText, clearAppUpdate, secretStored, switchTokenSource, testTokenSource, tokenSourceOf, tokenSourceSwitch, type FeishuBotStatus,
+  botConfigured, botStateText, clearAppUpdate, companionValid, secretStored, switchTokenSource, testTokenSource, tokenSourceOf, tokenSourceSwitch,
+  upsertCompanion, type CompanionBot, type FeishuBotStatus,
 } from "./feishu-bot";
 
 const base = (over: Partial<FeishuBotStatus> = {}): FeishuBotStatus => ({
@@ -154,5 +155,32 @@ describe("switchTokenSource", () => {
     const { errorText } = await import("./api");
     const err = await switchTokenSource({ provider: "example-tokens/lark" }).catch((e: unknown) => e);
     expect(errorText(err)).toContain("The extension refused: this app is not set up with it");
+  });
+});
+
+describe("companion bots", () => {
+  const bot: CompanionBot = { kind: "inbox", name: "Inbox", icon: "", app_id: "cli_inboxbot01" };
+
+  it("accepts what the hub accepts, counting characters", () => {
+    expect(companionValid(bot)).toBe(true);
+    expect(companionValid({ ...bot, name: "𠀀".repeat(20), icon: "👨‍👩" })).toBe(true);
+    for (const bad of [{ name: "" }, { name: "n".repeat(21) }, { icon: "iiiii" }, { app_id: "app" }, { app_id: "cli_ab" }]) {
+      expect(companionValid({ ...bot, ...bad })).toBe(false);
+    }
+  });
+
+  it("rejects duplicate additions and renames without removing the other app", () => {
+    const other: CompanionBot = { ...bot, kind: "other", app_id: "cli_helperbot1" };
+    const rows = [bot, other];
+    expect(upsertCompanion(rows, bot)).toBeNull();
+    expect(upsertCompanion(rows, { ...bot, app_id: other.app_id }, 0)).toBeNull();
+    expect(rows).toEqual([bot, other]);
+    expect(upsertCompanion([bot], other)).toEqual(rows);
+    expect(upsertCompanion(rows, { ...bot, app_id: "cli_another1" }, 0)).toEqual([{ ...bot, app_id: "cli_another1" }, other]);
+  });
+
+  it("edits only the selected occurrence of an old repeated app ID", () => {
+    const edited = { ...bot, name: "Mail" };
+    expect(upsertCompanion([bot, bot], edited, 1)).toEqual([bot, edited]);
   });
 });

@@ -330,6 +330,46 @@ export function featureEdit(f: BotFeatures, key: keyof BotFeatures, on: boolean)
   return edit;
 }
 
+/** Another Lark bot the workbench links to (docs/extensions/bots.md, "Companion bots"). */
+export interface CompanionBot {
+  kind: "inbox" | "notify" | "other";
+  name: string;
+  icon: string;
+  app_id: string;
+}
+
+/** How many companions the hub keeps. */
+export const COMPANIONS_MOST = 6;
+
+/** The hub's own rules for one companion, so Save waits for an entry it will take. Lengths count characters, not UTF-16 units. */
+export function companionValid(b: CompanionBot): boolean {
+  const name = [...b.name].length;
+  return /^cli_[A-Za-z0-9]{6,40}$/.test(b.app_id) && name > 0 && name <= 20 && [...b.icon].length <= 4;
+}
+
+/** Rows are identified by position in a checked snapshot. Old registrations can repeat an app ID. */
+export function upsertCompanion(list: CompanionBot[], bot: CompanionBot, index?: number): CompanionBot[] | null {
+  if (list.some((other) => other.app_id === bot.app_id) && (index === undefined || list[index].app_id !== bot.app_id)) {
+    return null;
+  }
+  const next = list.slice();
+  next[index ?? list.length] = bot;
+  return next;
+}
+
+const COMPANIONS_PATH = "/assistant/feishu/companions";
+
+export const companionBots = async (client: ScopedAssistantClient) =>
+  (await client.read<{ bots: CompanionBot[] }>(COMPANIONS_PATH, { fresh: true })).bots;
+
+/** Compare the displayed snapshot under the same lock that replaces the list, including when it was empty. */
+export async function changeCompanions(client: ScopedAssistantClient, expected: CompanionBot[], bots: CompanionBot[]) {
+  const result = await client.request<{ bots: CompanionBot[] }>(COMPANIONS_PATH, {
+    method: "PUT", json: { bots, expected_bots: expected },
+  });
+  return result.bots;
+}
+
 /** What the status line says. */
 export function botStateText(st: FeishuBotStatus | null, loading = false): string {
   if (!st) return loading ? t("lib-feishu-bot.state_checking") : t("lib-feishu-bot.state_unreadable");

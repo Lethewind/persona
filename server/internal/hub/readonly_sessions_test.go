@@ -400,10 +400,7 @@ func TestReadOnlyRouteMatrixScopesAndRelayHeaders(t *testing.T) {
 	h.byID["m1"] = m
 	// Advertise a third-party extension prefix and a migratable prefix to verify h.auth blocks them before extensionAPIs.
 	h.keepExtReport("extmgr", &extwire.Report{
-		APIs: []extwire.APIPrefix{
-			{Prefix: "acme-ext"},
-			{Prefix: "lark"},
-		},
+		APIs: []extwire.APIPrefix{{Prefix: "acme-ext"}, {Prefix: "lark"}},
 	})
 	mux := h.routes()
 	srv := httptest.NewServer(mux)
@@ -413,10 +410,22 @@ func TestReadOnlyRouteMatrixScopesAndRelayHeaders(t *testing.T) {
 	var relayMu sync.Mutex
 	var lastRelayed map[string][]string
 	quotaUnsupportedBody := []byte(`{"machine":"m1","checked_at":"2026-11-30T00:00:00Z","error":"这个启动器没有设网关地址（用的是默认的官方接口）","unsupported":true}`)
-	relayHTTP := func(raw json.RawMessage) (any, error) {
+	const companions = "/api/v1/assistant/feishu/companions"
+	ext := fakeExtOf(h)
+	relayHTTP := func(method string, raw json.RawMessage) (any, error) {
+		if method == extwire.MethodAuthorize {
+			reply, _, err := ext.Request(t.Context(), method, raw)
+			return reply, err
+		}
+		if method != assistantwire.MethodHTTP {
+			return nil, fmt.Errorf("test manager does not open stream for %s", method)
+		}
 		var req assistantwire.HTTPRequest
 		if err := json.Unmarshal(raw, &req); err != nil {
 			return nil, err
+		}
+		if req.Path == companions && !slices.Equal(req.Header[assistantwire.RoleHeader], []string{roleFull}) {
+			t.Error("companion list relayed without a single full role")
 		}
 		relayMu.Lock()
 		lastRelayed = req.Header
@@ -428,33 +437,13 @@ func TestReadOnlyRouteMatrixScopesAndRelayHeaders(t *testing.T) {
 		}
 		return assistantwire.HTTPResponse{Status: http.StatusOK, Header: map[string][]string{"Content-Type": {"application/json"}}, Body: []byte(`{"ok":true}`)}, nil
 	}
-	connectGuardManager(t, h, srv.URL, "assistant", func(method string, raw json.RawMessage) (any, error) {
-		if method == assistantwire.MethodHTTP {
-			return relayHTTP(raw)
-		}
-		return nil, fmt.Errorf("test manager does not open stream for %s", method)
-	})
-	connectGuardManager(t, h, srv.URL, "devices", func(method string, raw json.RawMessage) (any, error) {
-		if method == assistantwire.MethodHTTP {
-			return relayHTTP(raw)
-		}
-		return nil, fmt.Errorf("test manager does not open stream for %s", method)
-	})
+	connectGuardManager(t, h, srv.URL, "assistant", relayHTTP)
+	connectGuardManager(t, h, srv.URL, "devices", relayHTTP)
 
 	// 1. Every pattern in the read-only policy must match a real route registered on h.apiMux.
-	samplePathForPattern := func(pattern string) string {
-		path := strings.TrimPrefix(pattern, "GET ")
-		r := strings.NewReplacer(
-			"{mid}", "m1",
-			"{sid}", "s1",
-			"{iid}", "i1",
-			"{id}", "id1",
-			"{name}", "claude",
-		)
-		return r.Replace(path)
-	}
+	samples := strings.NewReplacer("{mid}", "m1", "{sid}", "s1", "{iid}", "i1", "{id}", "id1", "{name}", "claude")
 	for pattern := range httpauth.ReadOnlyRoutes() {
-		req := httptest.NewRequest(http.MethodGet, samplePathForPattern(pattern), nil)
+		req := httptest.NewRequest(http.MethodGet, samples.Replace(strings.TrimPrefix(pattern, "GET ")), nil)
 		_, matched := h.apiMux.Handler(req)
 		if matched != pattern {
 			t.Fatalf("allowlist pattern %q matched %q on h.apiMux", pattern, matched)
@@ -465,12 +454,22 @@ func TestReadOnlyRouteMatrixScopesAndRelayHeaders(t *testing.T) {
 	healthRO := mintReadOnlySession(t, mux, h.cfg.Token, `{"label":"health-ro","scopes":["health"]}`)
 	usageRO := mintReadOnlySession(t, mux, h.cfg.Token, `{"label":"usage-ro","scopes":["usage"]}`)
 
+	// Only the authenticated full role may reach the manager's companion list.
+	store.insertRawToken("jd_watch", db.DeviceToken{ID: "watch", Kind: "watch", Role: roleAnswer})
+	extension := ext.issue("example", "Example", []string{"agents.read", "agents.control"})
+	for token, want := range map[string]int{"": 401, extension: 403, "jd_watch": 403, baseRO.Token: 403, h.cfg.Token: 200} {
+		code, body := call(t, mux, http.MethodGet, companions, token, "")
+		if code != want || (want == http.StatusOK && body["ok"] != true) {
+			t.Fatalf("companion list status = %d, want %d with only the full request relayed", code, want)
+		}
+	}
+
 	// 2. All Group A & Group B routes pass h.auth on GET (and HEAD except /api/v1/ws).
 	for pattern, scope := range httpauth.ReadOnlyRoutes() {
 		if scope != "" {
 			continue
 		}
-		path := samplePathForPattern(pattern)
+		path := samples.Replace(strings.TrimPrefix(pattern, "GET "))
 		if pattern == "GET /api/v1/ws" {
 			// HEAD on /api/v1/ws must be rejected with 403.
 			rec := doReadOnlyReq(t, mux, http.MethodHead, path, baseRO.Token, "", "127.0.0.1:41000", nil, nil)

@@ -719,8 +719,8 @@ var Routes = []string{
 	"POST /api/v1/assistant/conversations/{id}/views/{key}/actions",
 	"POST /api/v1/assistant/conversations/{id}/views/{key}/html-actions",
 	"POST /api/v1/channels/{id}/test",
-	// The Lark bot's workbench: companion bots and their notices (feishu_companions.go there, docs/extensions/bots.md
-	// "Companion bots").
+	// The Lark module's workbench and companion bots (docs/extensions/bots.md).
+	"GET /api/v1/assistant/feishu/companions",
 	"PUT /api/v1/assistant/feishu/companions",
 	"GET /api/v1/assistant/feishu/notices",
 	"POST /api/v1/assistant/feishu/notices/action",

@@ -625,11 +625,11 @@ func (noBook) ProposalFor(string) string { return "" }
 func (noBook) Current() assistantwire.ChatTarget {
 	return assistantwire.ChatTarget{Kind: assistantwire.ChatMain}
 }
-func (noBook) Board() *assistantwire.ChatBoardRef         { return nil }
-func (noBook) SetBoard(*assistantwire.ChatBoardRef)       {}
-func (noBook) Pairing() *string                           { return nil }
-func (noBook) Companions() []assistantwire.CompanionBot   { return nil }
-func (noBook) SetCompanions([]assistantwire.CompanionBot) {}
+func (noBook) Board() *assistantwire.ChatBoardRef               { return nil }
+func (noBook) SetBoard(*assistantwire.ChatBoardRef)             {}
+func (noBook) Pairing() *string                                 { return nil }
+func (noBook) Companions() []assistantwire.CompanionBot         { return nil }
+func (noBook) SetCompanions([]assistantwire.CompanionBot) error { return ErrNoChannel }
 
 // The workbench without a channel: no command is one of its, no button answers, no home card.
 func (None) WorkbenchCommand(context.Context, assistantwire.FeishuFeatures, string) bool {

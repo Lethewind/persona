@@ -144,7 +144,7 @@ type ChatBook interface {
 	SetBoard(ref *ChatBoardRef)
 	Pairing() *string
 	Companions() []CompanionBot
-	SetCompanions(bots []CompanionBot)
+	SetCompanions(bots []CompanionBot) error
 }
 
 // ChatTodo is a to-do bound to a topic of the chat, as the topic's messages are taken for it.

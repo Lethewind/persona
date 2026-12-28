@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -185,10 +186,11 @@ func (s core) notices(ctx context.Context, boot string, after int, wait time.Dur
 	}
 }
 
-// The four routes the companions use, served through the module's hub-route registration (Module.Register,
+// The five routes the companions use, served through the module's hub-route registration (Module.Register,
 // module.json hub_routes): with the module off or built out the hub has no such routes and answers 404.
 const (
 	routeCompanions    = "PUT /api/v1/assistant/feishu/companions"
+	routeCompanionList = "GET /api/v1/assistant/feishu/companions"
 	routeNotices       = "GET /api/v1/assistant/feishu/notices"
 	routeNoticesAction = "POST /api/v1/assistant/feishu/notices/action"
 	routeWorkbenchPost = "POST /api/v1/assistant/feishu/workbench"
@@ -209,15 +211,31 @@ func withRequestLang(r *http.Request) *http.Request {
 	return r
 }
 
-// putCompanions: PUT /api/v1/assistant/feishu/companions {bots: [CompanionBot]}: the companions, all of them (an empty
-// list removes them). 400 for one that is not valid.
+// Allow old registrations with repeated IDs to be edited or removed one row at a time.
+func addsDuplicateApp(current, next []CompanionBot) bool {
+	available := make(map[string]int)
+	for _, bot := range current {
+		available[bot.AppID]++
+	}
+	seen := make(map[string]int)
+	for _, bot := range next {
+		seen[bot.AppID]++
+		if seen[bot.AppID] > max(1, available[bot.AppID]) {
+			return true
+		}
+	}
+	return false
+}
+
+// Settings sends the displayed list as expected_bots. Registrars can still replace the list without reading it first.
 func (s core) putCompanions(w http.ResponseWriter, r *http.Request) {
 	if !fullRole(r) {
 		apierr.Write(w, http.StatusForbidden, errors.New("read-only role cannot change the companions"))
 		return
 	}
 	var in struct {
-		Bots []CompanionBot `json:"bots"`
+		Bots         []CompanionBot `json:"bots"`
+		ExpectedBots []CompanionBot `json:"expected_bots"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 		apierr.Write(w, http.StatusBadRequest, err)
@@ -233,18 +251,59 @@ func (s core) putCompanions(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	saved := false
+	status := http.StatusServiceUnavailable
 	s.book(r.Context(), func(b chatBook) {
-		if saved = b.Loaded(); saved {
-			b.SetCompanions(in.Bots)
+		if !b.Loaded() {
+			return
+		}
+		current := b.Companions()
+		switch {
+		case in.ExpectedBots != nil && !slices.Equal(current, in.ExpectedBots):
+			status = http.StatusConflict
+		case addsDuplicateApp(current, in.Bots):
+			status = http.StatusBadRequest
+		default:
+			if err := b.SetCompanions(in.Bots); err == nil {
+				status = http.StatusOK
+			}
 		}
 	})
-	if !saved {
-		apierr.Write(w, http.StatusServiceUnavailable, i18n.Err("http-status.unavailable"))
+	switch status {
+	case http.StatusServiceUnavailable:
+		w.Header().Set("Retry-After", "1")
+		apierr.Write(w, status, i18n.Err("http-status.unavailable"))
+		return
+	case http.StatusConflict:
+		apierr.Write(w, status, errors.New("companion list changed, refresh and try again"))
+		return
+	case http.StatusBadRequest:
+		apierr.Write(w, status, errors.New("another companion already uses this app ID"))
 		return
 	}
 	s.boardChanged() // the home card links to them
 	apierr.WriteJSON(w, map[string]any{"bots": in.Bots})
+}
+
+// getCompanions: GET /api/v1/assistant/feishu/companions → {bots: [CompanionBot]}: the registered companions, for the
+// owner to manage them in Settings.
+func (s core) getCompanions(w http.ResponseWriter, r *http.Request) {
+	roles := r.Header.Values(assistantwire.RoleHeader)
+	if len(roles) != 1 || roles[0] != roleFull {
+		apierr.Write(w, http.StatusForbidden, errors.New("reading companions requires the full role"))
+		return
+	}
+	bots := []CompanionBot{}
+	loaded := false
+	s.book(r.Context(), func(b chatBook) {
+		if loaded = b.Loaded(); loaded {
+			bots = append(bots, b.Companions()...)
+		}
+	})
+	if !loaded {
+		apierr.Write(w, http.StatusServiceUnavailable, i18n.Err("http-status.unavailable"))
+		return
+	}
+	apierr.WriteJSON(w, map[string]any{"bots": bots})
 }
 
 // getNotices: GET /api/v1/assistant/feishu/notices?boot=&after=&wait=: the notifications companion's long poll, notices
