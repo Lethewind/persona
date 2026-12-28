@@ -1413,7 +1413,10 @@ function ComposerBody({
     // the waiting cards (dock.ts).
     const at = document.activeElement;
     if (hasFinePointer() && (!at || at === document.body || box.current?.contains(at))) focusBox();
-    if (machineId && images.length) {
+    const needsOriginalResolution =
+      sent.some((a) => !a.originalPreserved && Boolean(a.originalPath || a.editedOriginal || (!a.edited && a.original)))
+      || commentImages.some((c) => !c.originalPreserved);
+    if (machineId && needsOriginalResolution) {
       try {
         images = (await (await loadComposerOverlays()).resolveComposerOutgoingImages(sent, commentImages, imageTarget)) ?? images;
       } catch {}

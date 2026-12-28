@@ -429,7 +429,10 @@ export async function resolveComposerOutgoingImages(
   commentImages: readonly import("../../lib/drafts").CommentImage[],
   target: Pick<ImageTarget, "machineId" | "uploadDest">,
 ) {
-  if (!target.machineId || (!sent.some((a) => !a.originalPreserved) && !commentImages.some((c) => !c.originalPreserved))) return null;
+  const needsOriginalResolution =
+    sent.some((a) => !a.originalPreserved && Boolean(a.originalPath || a.editedOriginal || (!a.edited && a.original)))
+    || commentImages.some((c) => !c.originalPreserved);
+  if (!target.machineId || !needsOriginalResolution) return null;
   return (await import("../../lib/image-originals")).resolveOutgoingImages(sent, commentImages, target.machineId, target.uploadDest);
 }
 
