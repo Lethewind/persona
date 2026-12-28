@@ -1088,6 +1088,30 @@ func TestAllStoppedSummaryChildWakeAt(t *testing.T) {
 			wantKey:     keyAt("box-a", "parent-1", old),
 		},
 		{
+			name: "idle root-linked child advances only the same-machine member",
+			members: map[[2]string]proto.Session{
+				{"box-a", "shared"}: member("box-a", "shared", old),
+				{"box-b", "shared"}: member("box-b", "shared", now.Add(-35*time.Minute)),
+			},
+			sessions: []proto.Session{
+				{
+					MachineID: "box-a", SessionID: "child", ParentSessionID: "middle", RootSessionID: "shared",
+					State: proto.StateIdle, Status: proto.StatusIdle, Work: &proto.WorkState{WakeAt: now.Add(-40 * time.Minute)},
+				},
+				{
+					MachineID: "box-a", SessionID: "unrelated", ParentSessionID: "other", RootSessionID: "other",
+					State: proto.StateIdle, Status: proto.StatusDone, Work: &proto.WorkState{WakeAt: now},
+				},
+				{
+					MachineID: "box-c", SessionID: "child", ParentSessionID: "shared", RootSessionID: "shared",
+					State: proto.StateIdle, Status: proto.StatusDone, Work: &proto.WorkState{WakeAt: now},
+				},
+			},
+			wantOK:      true,
+			wantMinutes: 35,
+			wantKey:     keyAt("box-a", "shared", now.Add(-40*time.Minute)) + "|" + keyAt("box-b", "shared", now.Add(-35*time.Minute)),
+		},
+		{
 			name: "cross-machine members with identical session IDs keep independent effective times",
 			members: map[[2]string]proto.Session{
 				{"box-a", "shared-1"}: member("box-a", "shared-1", old),
@@ -1247,6 +1271,55 @@ func TestAllStoppedSummaryChildWakeAt(t *testing.T) {
 			}
 			if key != tc.wantKey {
 				t.Fatalf("AllStoppedSummary() key = %q, want %q", key, tc.wantKey)
+			}
+		})
+	}
+}
+
+func TestAllStoppedSummaryIdleChildWakeAt(t *testing.T) {
+	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	const after = 30 * time.Minute
+	old, boundary := now.Add(-time.Hour), now.Add(-after)
+	var zero time.Time
+	wake := func(at time.Time) *proto.WorkState { return &proto.WorkState{WakeAt: at} }
+	parent := proto.Session{MachineID: "box", SessionID: "parent", Status: proto.StatusDone, State: proto.StateIdle, UpdatedAt: old}
+	members := map[[2]string]proto.Session{{"box", "parent"}: parent}
+
+	for _, tc := range []struct {
+		name      string
+		updated   time.Time
+		work      *proto.WorkState
+		wantSince time.Time // zero means the whole summary is suppressed
+	}{
+		{"just due", old, wake(now), zero},
+		{"one millisecond short", old, wake(boundary.Add(time.Millisecond)), zero},
+		{"exactly thirty minutes", old, wake(boundary), boundary},
+		{"wake before parent", zero, wake(old.Add(-time.Minute)), old},
+		{"wake after parent", old, wake(boundary.Add(-time.Millisecond)), boundary.Add(-time.Millisecond)},
+		{"recent update after wake", now, wake(boundary), zero},
+		{"quiet update after wake", boundary, wake(old), boundary},
+		{"only wake just due", zero, wake(now), zero},
+		{"only wake fully overdue", zero, wake(boundary), boundary},
+		{"future wake", old, wake(now.Add(time.Millisecond)), zero},
+		{"no work", now, nil, old},
+		{"zero wake", now, &proto.WorkState{TurnAt: now}, old},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			child := proto.Session{
+				MachineID: "box", SessionID: "child", ParentSessionID: "parent",
+				Status: proto.StatusDone, State: proto.StateIdle, UpdatedAt: tc.updated, Work: tc.work,
+			}
+			key, detail, minutes, ok := AllStoppedSummary(members, []proto.Session{child}, now, after, "", nil)
+			if tc.wantSince.IsZero() {
+				if ok || key != "" || detail != "" || minutes != 0 {
+					t.Fatalf("expected suppression, got (%q, %q, %d, %v)", key, detail, minutes, ok)
+				}
+				return
+			}
+			wantKey := "box/parent@" + tc.wantSince.Format(time.RFC3339Nano)
+			wantMinutes := int(now.Sub(tc.wantSince) / time.Minute)
+			if !ok || key != wantKey || minutes != wantMinutes {
+				t.Fatalf("got (%q, %d, %v), want (%q, %d, true)", key, minutes, ok, wantKey, wantMinutes)
 			}
 		})
 	}
@@ -1504,7 +1577,7 @@ func TestRapidAllStoppedSummarySameEffectiveTimesSameKey(t *testing.T) {
 			}
 
 			// Second representation pushes the member older and reaches the exact same effective
-			// timestamp through a running child's activity or expired WakeAt.
+			// timestamp through a running child's activity or a due wake on either kind of child.
 			memberLag := time.Duration(rapid.IntRange(1, 60).Draw(rt, fmt.Sprintf("mLag_%d", i))) * time.Minute
 			membersViaChild[k] = proto.Session{
 				MachineID: m, SessionID: sid, Status: proto.StatusDone, State: proto.StateIdle, UpdatedAt: eff.Add(-memberLag), LastText: "stopped",
@@ -1529,6 +1602,12 @@ func TestRapidAllStoppedSummarySameEffectiveTimesSameKey(t *testing.T) {
 				if rapid.Bool().Draw(rt, fmt.Sprintf("earlierWake_%d", i)) {
 					earlierLag := time.Duration(rapid.IntRange(0, 30).Draw(rt, fmt.Sprintf("eLag_%d", i))) * time.Minute
 					child.Work = &proto.WorkState{WakeAt: eff.Add(-earlierLag)}
+				}
+			}
+			if child.Work != nil && rapid.Bool().Draw(rt, fmt.Sprintf("idle_%d", i)) {
+				child.State, child.Status = proto.StateIdle, proto.StatusDone
+				if child.UpdatedAt.Before(eff) && rapid.Bool().Draw(rt, fmt.Sprintf("wakeOnly_%d", i)) {
+					child.UpdatedAt = time.Time{}
 				}
 			}
 			childSessions = append(childSessions, child)
@@ -1626,6 +1705,9 @@ func TestRapidAllStoppedSummaryRearmAfterNewActivity(t *testing.T) {
 			children[target].UpdatedAt = newAt
 		case 2:
 			children[target].Work = &proto.WorkState{WakeAt: newAt}
+			if rapid.Bool().Draw(rt, "idleAtWake") {
+				children[target].State, children[target].Status = proto.StateIdle, proto.StatusDone
+			}
 		}
 
 		// Before a full after-window elapses from newAt, alerting must stay suppressed.
