@@ -157,19 +157,6 @@ func (s *Service) limitFallbackInScope(ctx context.Context, machine, sid string,
 	return ok && round.source == availability.RoundOwner
 }
 
-// Antigravity quotas are per model and checked separately from launcher health.
-func (s *Service) limitFallbackPassedOver(ctx context.Context, machine, name, model string) string {
-	if h, found := s.models().LauncherHealth(ctx, machine, name); found && h.Unusable() && !h.AgyQuota() {
-		return cmp.Or(h.Kind, h.State)
-	}
-	if model != "" {
-		if until, cooling := s.models().ModelCapacityCooldown(ctx, machine, name, "", model, time.Now()); cooling {
-			return "capacity_cooldown until " + until.UTC().Format(time.RFC3339)
-		}
-	}
-	return ""
-}
-
 // limitFallbackStartLauncher: params are a new conversation's start on machine, resolved for purpose from Model
 // configuration, not picked by the owner (startOnResult says when). When the launcher they resolved to is one its
 // health already shows unusable there (a usage limit until its reset, a failing gateway), the conversation starts on
@@ -200,7 +187,7 @@ func (s *Service) limitFallbackStartLauncher(ctx context.Context, machine, purpo
 		if to == name || proto.IsExternalLauncher(to) {
 			continue
 		}
-		if why := s.limitFallbackPassedOver(ctx, machine, to, ""); why != "" {
+		if why := s.models().LimitFallbackLauncherHealth(ctx, machine, to); why != "" {
 			skipped = append(skipped, to+": "+why)
 			continue
 		}
@@ -293,8 +280,8 @@ func (s *Service) limitFallbackStart(ctx context.Context, machine, sid string, n
 	names := s.models().LimitFallbackOrder(ctx, current, limitFallbacksOf(v), limitOfTurn(row).TurnErrorKind == proto.TurnErrorUsageLimit)
 	intent := convswitch.LimitIntent(source, names, now, fb)
 	err = sw.SubmitIntent(ctx, &state, intent, func(to *models.ConversationExecution) error {
-		if why := s.limitFallbackPassedOver(ctx, to.Machine, to.Launcher, current.Model); why != "" {
-			return errors.New(why)
+		if err := s.models().CheckLimitFallbackTarget(ctx, *to, time.Now()); err != nil {
+			return err
 		}
 		target, err := s.logicalTarget(ctx, to.Machine, to.Launcher)
 		if err == nil && role && !target.SupervisionPolicy {

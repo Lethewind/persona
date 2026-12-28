@@ -2,13 +2,120 @@ package models
 
 import (
 	"context"
+	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"pgregory.net/rapid"
+
+	"github.com/nwverse/persona/server/internal/assistant/launcherlist"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
+
+func TestLimitFallbackTargetUsesCachedModelAndScope(t *testing.T) {
+	ctx, now := t.Context(), time.Now().UTC()
+	s, f, store := modelService(t)
+	if err := store.PutSetting(ctx, LaunchersZshrcKey, map[string][]proto.Launcher{"server": {
+		{Name: "snapshot", Model: "carbon", QuotaScope: "shared"},
+		{Name: "listed", Model: "neon", QuotaScope: "old"},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	putLaunchers(t, s, StoredLauncher{ManagedLauncher: proto.ManagedLauncher{Name: "managed", Model: "carbon"}})
+	raw, err := json.Marshal(MachineLauncherListing{Launchers: []proto.LauncherEnvelope{
+		{Name: "listed", Model: "carbon", QuotaScope: "shared"},
+		{Name: "managed", Model: "neon", QuotaScope: "shared"},
+		{Name: "catalog", Model: "neon", QuotaScope: "shared"},
+		{Name: "isolated", Model: "carbon", QuotaScope: "different"},
+		{Name: "unknown", QuotaScope: "shared"},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.models.LauncherLists.Seed(launcherlist.KeyOf("server", ""), raw, now, s.DeviceConnectedAt("server"))
+	s.CacheLauncherModelRows(ctx, "server", "catalog", []proto.AgentModel{
+		{ID: "short", Resolved: "carbon", Aliases: []string{"fast"}, Default: true}, {ID: "neon"},
+	})
+	until, active := s.RecordModelCapacityCooldownAt(ctx, "server", "peer", "shared", "carbon", "other", "503", now, now)
+	if !active {
+		t.Fatal("could not seed cooldown")
+	}
+	for _, tc := range []struct {
+		launcher, model string
+		blocked         bool
+	}{
+		{"catalog", "", true}, {"managed", "", true}, {"listed", "", true}, {"snapshot", "", true},
+		{"catalog", "fast", true}, {"catalog", "neon", false}, {"catalog", "  ", true},
+		{"isolated", "", false}, {"unknown", "", false}, {"unknown", "carbon", true},
+	} {
+		target := ConversationExecution{Machine: "server", Launcher: tc.launcher, Model: tc.model}
+		err := s.CheckLimitFallbackTarget(ctx, target, now)
+		if (err != nil) != tc.blocked || err != nil && err.Error() != "capacity_cooldown until "+until.Format(time.RFC3339) {
+			t.Errorf("target %+v: got %v, want blocked=%v", target, err, tc.blocked)
+		}
+	}
+	if why := s.LimitFallbackLauncherHealth(ctx, "server", "catalog"); why != "" {
+		t.Fatalf("new chat refused before model resolution: %s", why)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, call := range f.calls {
+		switch call.Method {
+		case assistantwire.DeviceLaunchersList, assistantwire.DeviceLaunchersModels, assistantwire.DeviceLaunchersCheck:
+			t.Errorf("unexpected live lookup: %s", call.Method)
+		}
+	}
+}
+
+func TestLimitFallbackTargetPriorityAndDeadlineRapid(t *testing.T) {
+	rapid.Check(t, func(rt *rapid.T) {
+		ctx := t.Context()
+		s, _, store := modelService(t)
+		source := rapid.SampledFrom([]string{"carbon", "neon"}).Draw(rt, "source")
+		choices := rapid.SampledFrom([]string{"", "carbon", "neon"})
+		explicit, defaultModel := choices.Draw(rt, "explicit"), choices.Draw(rt, "default")
+		scope := rapid.SampledFrom([]string{"", "shared", "other"}).Draw(rt, "scope")
+		if err := store.PutSetting(ctx, LaunchersZshrcKey, map[string][]proto.Launcher{"server": {
+			{Name: "backup", Model: defaultModel, QuotaScope: "shared"},
+			{Name: "peer", Model: defaultModel, QuotaScope: "shared"},
+		}}); err != nil {
+			rt.Fatal(err)
+		}
+		at := time.Now().UTC()
+		until, ok := s.RecordModelCapacityCooldownAt(ctx, "server", "backup", scope, source, "other", "503", at, at)
+		if !ok {
+			rt.Fatal("missing cooldown")
+		}
+		offset := rapid.SampledFrom([]time.Duration{-time.Nanosecond, 0, time.Nanosecond}).Draw(rt, "offset")
+		now := until.Add(offset)
+		order := rapid.Permutation([]ConversationExecution{
+			{Machine: "server", Launcher: "backup", Model: explicit, PermissionMode: "plan"},
+			{Machine: "server", Launcher: "peer", Model: explicit},
+			{Machine: "server", Launcher: "backup"},
+			{Machine: "other", Launcher: "backup", Model: source},
+		}).Draw(rt, "order")
+		original := slices.Clone(order)
+		before := s.ActiveModelCapacityCooldowns(ctx, "", "", at)
+		for _, target := range order {
+			model := target.Model
+			if model == "" {
+				model = defaultModel
+			}
+			matches := scope == "shared" || scope == "" && target.Launcher == "backup"
+			want := target.Machine == "server" && matches && model == source && offset < 0
+			if err := s.CheckLimitFallbackTarget(ctx, target, now); (err != nil) != want {
+				rt.Fatalf("target %+v default=%q cooled=%q scope=%q offset=%v: got %v, want blocked=%v",
+					target, defaultModel, source, scope, offset, err, want)
+			}
+		}
+		if !slices.Equal(original, order) || !slices.Equal(before, s.ActiveModelCapacityCooldowns(ctx, "", "", at)) {
+			rt.Fatal("admission changed the requested execution or cooldown evidence")
+		}
+	})
+}
 
 func TestCapacityCooldownDeduplicatesMultipleSessionsWithoutPingPongEscalation(t *testing.T) {
 	ctx := context.Background()

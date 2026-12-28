@@ -3,6 +3,7 @@ package models
 import (
 	"cmp"
 	"context"
+	"errors"
 	"maps"
 	"slices"
 	"strings"
@@ -495,6 +496,35 @@ func (c *Component) ActiveModelCapacityCooldowns(ctx context.Context, machine, c
 		)
 	})
 	return out
+}
+
+// LimitFallbackLauncherHealth checks a backup before a new conversation resolves its model.
+// Antigravity quotas apply to individual models and are checked separately.
+func (c *Component) LimitFallbackLauncherHealth(ctx context.Context, machine, launcher string) string {
+	if h, found := c.LauncherHealth(ctx, machine, launcher); found && h.Unusable() && !h.AgyQuota() {
+		return cmp.Or(h.Kind, h.State)
+	}
+	return ""
+}
+
+// CheckLimitFallbackTarget checks the same target at selection and when a queued switch resumes.
+// A cached default is evidence for this check only. The saved target still follows the launcher.
+func (c *Component) CheckLimitFallbackTarget(ctx context.Context, target ConversationExecution, now time.Time) error {
+	if why := c.LimitFallbackLauncherHealth(ctx, target.Machine, target.Launcher); why != "" {
+		return errors.New(why)
+	}
+	model := strings.TrimSpace(target.Model)
+	if model == "" {
+		model = c.cachedLauncherDefaultModel(ctx, target.Machine, target.Launcher)
+	}
+	if model == "" {
+		return nil
+	}
+	scope := c.LauncherQuotaScope(ctx, target.Machine, target.Launcher)
+	if until, cooling := c.ModelCapacityCooldown(ctx, target.Machine, target.Launcher, scope, model, now); cooling {
+		return errors.New("capacity_cooldown until " + until.UTC().Format(time.RFC3339))
+	}
+	return nil
 }
 
 // cachedLauncherDefaultModel returns the cached default model configured for (machine, launcher)

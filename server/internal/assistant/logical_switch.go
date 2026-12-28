@@ -200,7 +200,7 @@ func (s *Service) convswitch() *convswitch.Component {
 			fb convswitch.ConversationSwitchFallback) (valid, held bool) {
 			machine, id := item.Machine, item.ConversationID
 			valid = s.limitFallbackStillStopped(ctx, machine, id, row, fb) &&
-				s.limitFallbackPassedOver(ctx, item.Before.Machine, item.Target.Launcher, item.Before.Model) == ""
+				s.models().CheckLimitFallbackTarget(ctx, item.Target, time.Now()) == nil
 			return valid, fb.FailedTurnAt.IsZero() &&
 				(s.conversationSwitchBusy(machine, id, row) || s.meetingHooks().TurnNow(machine, id))
 		},
