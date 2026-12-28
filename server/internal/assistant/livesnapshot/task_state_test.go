@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/usagelimit"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -49,5 +50,42 @@ func TestTaskStateWaitingApartFromRunningAndStopped(t *testing.T) {
 	}
 	if label := TaskStateLabel("waiting"); label == "" || label == TaskStateLabel("followup") {
 		t.Fatalf("waiting needs its own words for the assistant: %q", label)
+	}
+}
+
+// The task's state for the assistant: an agent waiting for its usage limit to reset makes it usage_limit, and is the
+// one it is shown with; one cut off otherwise still makes it interrupted.
+func TestUsageLimitTaskState(t *testing.T) {
+	now := time.Now()
+	turnEnd := time.Date(2026, 1, 2, 9, 0, 0, 0, time.UTC)
+	const limitText = "You've hit your session limit · resets 4:20pm (UTC)"
+	limitTurn := func(id string, reset time.Time) proto.Session {
+		return proto.Session{
+			SessionID: id, Title: "修登录", Cwd: "/code/app", Status: proto.StatusDone, State: proto.StateUnread,
+			UpdatedAt: turnEnd, LastText: limitText, TurnError: limitText,
+			TurnErrorKind: proto.TurnErrorUsageLimit, TurnErrorResetsAt: &reset,
+		}
+	}
+	limited := limitTurn("s1", now.Add(time.Hour))
+	cut := proto.Session{
+		SessionID: "s2", Title: "修登录", Cwd: "/code/app", Status: proto.StatusDone, State: proto.StateUnread,
+		UpdatedAt: turnEnd, LastText: "API Error: 503 upstream", TurnError: "API Error: 503 upstream",
+	}
+	done := proto.Session{
+		SessionID: "s3", Title: "修登录", Cwd: "/code/app", Status: proto.StatusDone, State: proto.StateUnread,
+		UpdatedAt: turnEnd.Add(time.Hour), LastText: "改好了",
+	}
+	if st := TaskStatus(false, false, false, "", "timed_out", []proto.Session{limited, done}, now); st != "usage_limit" {
+		t.Fatalf("state %q", st)
+	}
+	if lead := Lead("usage_limit", []proto.Session{limited, done}); lead.SessionID != "s1" {
+		t.Fatalf("shown with %s", lead.SessionID)
+	}
+	if st := TaskStatus(false, false, false, "", "timed_out", []proto.Session{limited, cut}, now); st != "interrupted" {
+		t.Fatalf("with one cut off: %q", st)
+	}
+	past := limitTurn("s1", now.Add(-usagelimit.ResumeGrace-time.Minute))
+	if st := TaskStatus(false, false, false, "", "timed_out", []proto.Session{past}, now); st != "interrupted" {
+		t.Fatalf("long past its reset: %q", st)
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
+	"pgregory.net/rapid"
 )
 
 func TestLookAgain(t *testing.T) {
@@ -30,6 +31,72 @@ func TestLookAgain(t *testing.T) {
 	if got := LookAgain(sess, deadline); !got.Equal(deadline.Add(window)) {
 		t.Errorf("missing timestamp: got %v, want %v", got, deadline.Add(window))
 	}
+}
+
+func TestLookAgainProperties(t *testing.T) {
+	const window = 5*time.Hour + ResumeGrace
+	origin := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+
+	rapid.Check(t, func(t *rapid.T) {
+		anchor1 := origin.Add(time.Duration(rapid.Int64Range(0, int64(365*24*time.Hour)).Draw(t, "anchor1Offset")))
+		var gap time.Duration
+		if rapid.Bool().Draw(t, "beforeDeadline") {
+			gap = time.Duration(rapid.Int64Range(1, int64(window-time.Nanosecond)).Draw(t, "gapBefore"))
+		} else {
+			gap = time.Duration(rapid.Int64Range(int64(window), int64(24*time.Hour)).Draw(t, "gapAfter"))
+		}
+		anchor2 := anchor1.Add(gap)
+		now1 := anchor1.Add(time.Duration(rapid.Int64Range(-int64(2*time.Hour), int64(24*time.Hour)).Draw(t, "checkOffset1")))
+		now2 := anchor2.Add(time.Duration(rapid.Int64Range(-int64(2*time.Hour), int64(24*time.Hour)).Draw(t, "checkOffset2")))
+		knownReset := anchor1.Add(time.Duration(rapid.Int64Range(-int64(2*time.Hour), int64(48*time.Hour)).Draw(t, "resetOffset")))
+		resumes := rapid.Bool().Draw(t, "resumes")
+		turnErr := rapid.SampledFrom([]string{"Usage limit reached", "limit"}).Draw(t, "turnErr")
+
+		sess1 := proto.Session{UpdatedAt: anchor1, TurnErrorKind: proto.TurnErrorUsageLimit, TurnError: turnErr, TurnErrorResumes: resumes}
+		sess2 := sess1
+		sess2.UpdatedAt = anchor2
+
+		// Unknown reset deadline depends only on its own round's non-zero UpdatedAt anchor, independent of check time.
+		d1AtNow1, d1AtNow2 := LookAgain(sess1, now1), LookAgain(sess1, now2)
+		wantD1 := anchor1.Add(window)
+		if !d1AtNow1.Equal(wantD1) || !d1AtNow2.Equal(wantD1) {
+			t.Fatalf("round 1 deadline = (%v, %v), want %v", d1AtNow1, d1AtNow2, wantD1)
+		}
+		d2AtNow1, d2AtNow2 := LookAgain(sess2, now1), LookAgain(sess2, now2)
+		wantD2 := anchor2.Add(window)
+		if !d2AtNow1.Equal(wantD2) || !d2AtNow2.Equal(wantD2) {
+			t.Fatalf("round 2 deadline = (%v, %v), want %v", d2AtNow1, d2AtNow2, wantD2)
+		}
+		if d2AtNow1.Sub(d1AtNow1) != gap {
+			t.Fatalf("deadline shift = %v, want gap %v", d2AtNow1.Sub(d1AtNow1), gap)
+		}
+		if TakenUp(sess1, now1) != resumes || TakenUp(sess2, now2) != resumes {
+			t.Fatalf("TakenUp mismatch for unknown reset with resumes=%v", resumes)
+		}
+
+		// Zero UpdatedAt falls back to the check time now.
+		sessZero := sess1
+		sessZero.UpdatedAt = time.Time{}
+		if got := LookAgain(sessZero, now1); !got.Equal(now1.Add(window)) {
+			t.Fatalf("zero UpdatedAt at now1: got %v, want %v", got, now1.Add(window))
+		}
+		if got := LookAgain(sessZero, now2); !got.Equal(now2.Add(window)) {
+			t.Fatalf("zero UpdatedAt at now2: got %v, want %v", got, now2.Add(window))
+		}
+
+		// A known reset takes priority over both non-zero and zero UpdatedAt anchors.
+		wantKnown := knownReset.Add(ResumeGrace)
+		for _, baseSess := range []proto.Session{sess1, sess2, sessZero} {
+			known := baseSess
+			known.TurnErrorResetsAt = &knownReset
+			if got := LookAgain(known, now1); !got.Equal(wantKnown) {
+				t.Fatalf("known reset at now1 (updatedAt=%v): got %v, want %v", baseSess.UpdatedAt, got, wantKnown)
+			}
+			if got := LookAgain(known, now2); !got.Equal(wantKnown) {
+				t.Fatalf("known reset at now2 (updatedAt=%v): got %v, want %v", baseSess.UpdatedAt, got, wantKnown)
+			}
+		}
+	})
 }
 
 func TestWaiting(t *testing.T) {
