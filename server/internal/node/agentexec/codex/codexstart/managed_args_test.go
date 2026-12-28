@@ -99,6 +99,59 @@ func TestMergeManagedArgsBeforeDashDash(t *testing.T) {
 	})
 }
 
+func TestBuildManagedLaunchArgvDashPrefixedPromptInjection(t *testing.T) {
+	prompts := []string{
+		"-m",
+		"--model=evil-model",
+		"--yolo",
+		"--dangerously-bypass-approvals-and-sandbox",
+		"-c",
+		"--version",
+		"--help",
+		"--",
+	}
+	reportArgs := []string{"-c", `sandbox_mode="read-only"`}
+	for _, prompt := range prompts {
+		t.Run("managed_separator/"+prompt, func(t *testing.T) {
+			caller := append(slices.Clone(reportArgs), "--", prompt)
+			got := BuildManagedLaunchArgv(
+				"codex", caller, []string{"--"}, "", "default-model",
+				func(argv []string) []string { return argv },
+				nil,
+				func([]string) []string { return nil },
+				testCodexValueFlags,
+				nil,
+			)
+			want := []string{"codex", "-m", "default-model", "-c", `sandbox_mode="read-only"`, "--", prompt}
+			if !slices.Equal(got, want) {
+				t.Fatalf("BuildManagedLaunchArgv = %q, want %q", got, want)
+			}
+			// BypassArgs must not treat a dash-prefixed prompt after "--" as an existing bypass flag.
+			bypassed := BypassArgs(got, testCodexValueFlags)
+			wantBypass := []string{"codex", "-m", "default-model", "-c", `sandbox_mode="read-only"`, "--dangerously-bypass-approvals-and-sandbox", "--", prompt}
+			if !slices.Equal(bypassed, wantBypass) {
+				t.Fatalf("BypassArgs = %q, want %q", bypassed, wantBypass)
+			}
+		})
+
+		t.Run("managed_no_separator/"+prompt, func(t *testing.T) {
+			caller := append(slices.Clone(reportArgs), "--", prompt)
+			got := BuildManagedLaunchArgv(
+				"codex", caller, []string{"-m", "launcher-model"}, "", "default-model",
+				func(argv []string) []string { return argv },
+				nil,
+				func([]string) []string { return nil },
+				testCodexValueFlags,
+				nil,
+			)
+			want := []string{"codex", "-m", "launcher-model", "-c", `sandbox_mode="read-only"`, "--", prompt}
+			if !slices.Equal(got, want) {
+				t.Fatalf("BuildManagedLaunchArgv = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
 func TestRapidMergeManagedArgsSeparatorInvariant(t *testing.T) {
 	rapid.Check(t, func(t *rapid.T) {
 		managedOpts := rapid.SliceOfN(rapid.SampledFrom([]string{"--oss", "--no-daemon", "-m=gpt-x"}), 0, 3).Draw(t, "managedOpts")

@@ -5,6 +5,7 @@ package nodekit_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -125,10 +126,11 @@ func TestPnpmCodexTargetRefusesAnythingElse(t *testing.T) {
 // With only a pnpm install, the four things that need a Codex the node has checked run the shim's codex.js itself:
 // a read-only start, archiving, going on with a thread Persona did not start, and model.run.
 func TestPnpmOnlyCodexRunsItsOwnScriptDirectly(t *testing.T) {
-	for _, name := range []string{"pnpm-9.sh", "pnpm-10.sh", "pnpm-12.sh"} {
+	for i, name := range []string{"pnpm-9.sh", "pnpm-10.sh", "pnpm-12.sh"} {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv("PERSONA_NODE_E2E_ALLOW_TEMP_CODEX_HOMES", "1")
-			const started, outside = "019c1c00-0000-7000-8000-00000000d001", "019c1c00-0000-7000-8000-00000000d002"
+			started := fmt.Sprintf("019c1c00-0000-7000-8000-00000000d%d01", i+1)
+			outside := fmt.Sprintf("019c1c00-0000-7000-8000-00000000d%d02", i+1)
 			home := t.TempDir()
 			proj, codexHome := filepath.Join(home, "proj"), filepath.Join(home, ".codex")
 			if err := os.MkdirAll(proj, 0o700); err != nil {

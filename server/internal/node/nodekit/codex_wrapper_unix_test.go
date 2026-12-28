@@ -1004,12 +1004,13 @@ func keysSorted[V any](m map[string]V) []string {
 }
 
 type testFakeHerdr struct {
-	sock       string
-	mu         sync.Mutex
-	tabCreates int
-	startArgvs [][]string
-	onStart    func(argv []string)
-	hideAgent  bool
+	sock        string
+	mu          sync.Mutex
+	tabCreates  int
+	startArgvs  [][]string
+	onStart     func(argv []string)
+	hideAgent   bool
+	paneThreads map[string]string
 }
 
 var testCodexStartFileRE = regexp.MustCompile(` codex-start '?([^' \n]+?)'?(?:\s|$)`)
@@ -1021,7 +1022,10 @@ func startTestFakeHerdr(t *testing.T, cwd, resumeThread string) *testFakeHerdr {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
-	f := &testFakeHerdr{sock: filepath.Join(sockDir, "h.sock")}
+	f := &testFakeHerdr{
+		sock:        filepath.Join(sockDir, "h.sock"),
+		paneThreads: make(map[string]string),
+	}
 	ln, err := herdr.Listen(f.sock)
 	if err != nil {
 		t.Fatal(err)
@@ -1029,7 +1033,6 @@ func startTestFakeHerdr(t *testing.T, cwd, resumeThread string) *testFakeHerdr {
 	t.Cleanup(func() { _ = ln.Close() })
 	t.Setenv("HERDR_SOCKET_PATH", f.sock)
 
-	started := false
 	go func() {
 		for {
 			conn, err := ln.Accept()
@@ -1054,21 +1057,26 @@ func startTestFakeHerdr(t *testing.T, cwd, resumeThread string) *testFakeHerdr {
 				case "workspace.list":
 					result = map[string]any{"workspaces": []any{map[string]any{"workspace_id": "w1", "label": "proj"}}}
 				case "session.snapshot":
-					f.mu.Lock()
-					s := started && !f.hideAgent
-					f.mu.Unlock()
 					agents := []any{}
-					if s && resumeThread != "" {
-						agents = []any{map[string]any{
-							"agent":         "codex",
-							"agent_status":  "idle",
-							"agent_session": map[string]any{"kind": "id", "value": resumeThread},
-							"pane_id":       "w1:p2",
-							"tab_id":        "w1:t2",
-							"workspace_id":  "w1",
-							"cwd":           cwd,
-						}}
+					f.mu.Lock()
+					if !f.hideAgent {
+						for _, paneID := range keysSorted(f.paneThreads) {
+							tid := f.paneThreads[paneID]
+							if tid == "" {
+								continue
+							}
+							agents = append(agents, map[string]any{
+								"agent":         "codex",
+								"agent_status":  "idle",
+								"agent_session": map[string]any{"kind": "id", "value": tid},
+								"pane_id":       paneID,
+								"tab_id":        strings.Replace(paneID, ":p", ":t", 1),
+								"workspace_id":  "w1",
+								"cwd":           cwd,
+							})
+						}
 					}
+					f.mu.Unlock()
 					result = map[string]any{"snapshot": map[string]any{
 						"workspaces": []any{map[string]any{"workspace_id": "w1", "label": "proj"}},
 						"tabs":       []any{},
@@ -1078,11 +1086,19 @@ func startTestFakeHerdr(t *testing.T, cwd, resumeThread string) *testFakeHerdr {
 				case "tab.create":
 					f.mu.Lock()
 					f.tabCreates++
+					n := f.tabCreates + 1
 					f.mu.Unlock()
-					result = map[string]any{"tab": map[string]any{"tab_id": "w1:t2"}, "root_pane": map[string]any{"pane_id": "w1:p2"}}
+					result = map[string]any{
+						"tab":       map[string]any{"tab_id": fmt.Sprintf("w1:t%d", n)},
+						"root_pane": map[string]any{"pane_id": fmt.Sprintf("w1:p%d", n)},
+					}
 				case "pane.read":
+					paneID, _ := req.Params["pane_id"].(string)
+					if paneID == "" {
+						paneID = "w1:p2"
+					}
 					f.mu.Lock()
-					s := started
+					_, s := f.paneThreads[paneID]
 					f.mu.Unlock()
 					text := "$ " // a shell at rest, or a start waits for one
 					if s {
@@ -1090,6 +1106,10 @@ func startTestFakeHerdr(t *testing.T, cwd, resumeThread string) *testFakeHerdr {
 					}
 					result = map[string]any{"read": map[string]any{"text": text}}
 				case "pane.send_input":
+					paneID, _ := req.Params["pane_id"].(string)
+					if paneID == "" {
+						paneID = "w1:p2"
+					}
 					txt, _ := req.Params["text"].(string)
 					if _, file, ok := strings.Cut(txt, " "); ok && (strings.HasPrefix(txt, ". ") || strings.HasPrefix(txt, "source ")) {
 						if b, err := os.ReadFile(strings.Trim(strings.TrimSpace(file), "'\"")); err == nil {
@@ -1102,9 +1122,20 @@ func startTestFakeHerdr(t *testing.T, cwd, resumeThread string) *testFakeHerdr {
 							Argv []string `json:"argv"`
 						}
 						if b, err := os.ReadFile(m[1]); err == nil && json.Unmarshal(b, &sf) == nil {
+							tid := resumeThread
+							if i := slices.Index(sf.Argv, "resume"); i >= 0 && i+1 < len(sf.Argv) {
+								tid = sf.Argv[i+1]
+							}
 							f.mu.Lock()
 							f.startArgvs = append(f.startArgvs, sf.Argv)
-							started = true
+							if tid != "" {
+								for oldPane, oldTID := range f.paneThreads {
+									if oldTID == tid {
+										delete(f.paneThreads, oldPane)
+									}
+								}
+							}
+							f.paneThreads[paneID] = tid
 							cb := f.onStart
 							f.mu.Unlock()
 							if cb != nil {

@@ -409,14 +409,10 @@ func TestCodexStartBypassLauncherArguments(t *testing.T) {
 			mustNoErr(t, err)
 			n.bin = filepath.Join(dir, "personad")
 			writeFile(t, n.bin, "#!/bin/sh\nNODE_TEST_LAUNCH=1 exec "+shellQuote(self)+" \"$@\"\n")
-			if err := os.Chmod(n.bin, 0o755); err != nil {
-				t.Fatal(err)
-			}
+			mustNoErr(t, os.Chmod(n.bin, 0o755))
 			program := filepath.Join(dir, "codex")
 			writeFile(t, program, "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$OUT\"\nprintf '%s' \"${PERSONA_CODEX_BYPASS_PERMISSIONS-unset}\" > \"$OUT_ENV\"\n")
-			if err := os.Chmod(program, 0o755); err != nil {
-				t.Fatal(err)
-			}
+			mustNoErr(t, os.Chmod(program, 0o755))
 			t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 			t.Setenv("OUT", filepath.Join(dir, "args"))
 			t.Setenv("OUT_ENV", filepath.Join(dir, "env"))
@@ -446,6 +442,9 @@ func TestCodexStartBypassLauncherArguments(t *testing.T) {
 			got, err := os.ReadFile(os.Getenv("OUT"))
 			mustNoErr(t, err)
 			want := append(slices.Clone(tc.want), "--", "Inspect the project")
+			if !tc.alias && slices.Contains(tc.managed, "--") {
+				want = append(slices.Clone(tc.want), "Inspect the project")
+			}
 			if string(got) != strings.Join(want, "\n")+"\n" {
 				t.Errorf("executed args %q, want %q", strings.Split(strings.TrimSuffix(string(got), "\n"), "\n"), want)
 			}
