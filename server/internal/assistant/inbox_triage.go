@@ -1032,6 +1032,19 @@ func matchingLegacyReplyAttempt(it *InboxItem, text string, changes []DocChange,
 	return nil
 }
 
+// guardReply is g's verdict on the live item, with the item as listed.
+func guardReply(ctx context.Context, s *Service, g *inboxcontext.ReplyGuard, id string) (InboxItem, error) {
+	cfg, err := s.inboxConfigFresh(ctx)
+	if err != nil {
+		return InboxItem{}, &rpc.Error{Code: assistantwire.CodeInboxSendFailed, Message: "reply policy configuration unavailable"}
+	}
+	b, providers := &s.inbox, s.inboxVisibilityProviders(cfg.Visibility)
+	return b.Judge(id, func(it *InboxItem) error {
+		return g.Check(record.ReplyGuardState(it), it != nil && (inboxVisibilityWithMembersExcludedLocked(b, it, cfg.Visibility) ||
+			g.Extension() && !inboxVisibilityAllowedLocked(b, it, cfg.Visibility, providers)))
+	})
+}
+
 // routeLegacyReplyConfirmation recognizes a visible old-App AI mirror and a current suggestion whose durable attempt
 // survived a restart. It runs before collection or per-item send locks, so the nested suggestion send cannot self-deadlock
 // or lose its AI identity while waiting.
@@ -1040,6 +1053,7 @@ func (s *Service) routeLegacyReplyConfirmation(ctx context.Context, id, text, cl
 		return InboxItem{}, false, nil
 	}
 	b := &s.inbox
+	guard := inboxcontext.ReplyGuardFrom(ctx)
 	b.Hold()
 	it := b.Held().Items()[id]
 	var g *InboxSuggestion
@@ -1054,6 +1068,9 @@ func (s *Service) routeLegacyReplyConfirmation(ctx context.Context, id, text, cl
 		}
 		sources = record.ReplyPolicySourceSet(it)
 		uncertain, completed = uncertainLegacyReplyAttempt(it, text, changes), completedLegacyReplyAttempt(it, text, changes)
+		if completed != nil && !guard.Binds(completed.Version) {
+			completed = nil // a receipt of another suggestion version does not answer this request
+		}
 		if uncertain != nil || completed != nil {
 			out = it.Listed()
 		}
@@ -1091,6 +1108,14 @@ func (s *Service) routeLegacyReplyConfirmation(ctx context.Context, id, text, cl
 		}
 		// A checked retry is the same completed operation only when its expectations match the original proposal.
 		return out, true, nil
+	}
+	if guard != nil {
+		if now, refused := guardReply(ctx, s, guard, id); refused != nil {
+			if r, ok := b.replies.Load(id); ok && guard.DeliveredAfterWait(r.(*inboxReply), clientID, text, changes) {
+				return now, true, nil
+			}
+			return now, true, refused
+		}
 	}
 	workbench := fromCard && strings.HasPrefix(clientID, "feishu-workbench-")
 	if g == nil && !workbench && len(rejectedDrafts) == 0 {
@@ -1198,6 +1223,13 @@ func (s *Service) replyInboxDoFull(ctx context.Context, id, text, clientID strin
 	once := r.(*inboxReply)
 	once.Acquire()
 	defer once.Release()
+	guard := inboxcontext.ReplyGuardFrom(ctx)
+	if attempt == nil && guard.Delivered(once, clientID, text, changes) {
+		if once.Unsaved() {
+			s.saveReplied(ctx, it, once)
+		}
+		return b.SnapshotListedOf(it), nil
+	}
 	if attempt != nil || legacyMirrorVersion != 0 || workbenchSend {
 		// The per-item send mutex and an edit veto may both wait. Reauthorize both schemas and visibility against fresh
 		// configuration immediately before the outward call; a display-cache or pre-wait snapshot is not sufficient.
@@ -1308,6 +1340,13 @@ func (s *Service) replyInboxDoFull(ctx context.Context, id, text, clientID strin
 			return InboxItem{}, errInboxItemDone
 		}
 	}
+	if guard != nil {
+		// Last, under the send lock: a rejection, a new version, a filing, a new message or a visibility change may have
+		// landed while this send waited.
+		if out, refused := guardReply(ctx, s, guard, id); refused != nil {
+			return out, guard.ForAttempt(attempt != nil, refused)
+		}
+	}
 	req := inboxReplyReq{id: id, live: it, item: c, text: text, clientID: clientID, mentions: slices.Clone(mentions), changes: changes, once: once,
 		sendID: replySendID(id, text, clientID, changes, mentions...)}
 	var already bool
@@ -1336,6 +1375,7 @@ func (s *Service) replyInboxDoFull(ctx context.Context, id, text, clientID strin
 		// direct reply path must not file, mark cards sent or move a replacement suggestion in the meantime.
 		return b.SnapshotListedOf(it), nil
 	}
+	guard.Remember(once, clientID, text, changes)
 	now := time.Now()
 	if already {
 		if once.Unsaved() { // the reply's item was not written: a repeat writes it (#4627)

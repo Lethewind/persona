@@ -21,6 +21,8 @@ type Lease struct {
 	// unsaved: the last reply filed the item but its row could not be written; a
 	// repeat writes it again (#4627).
 	unsaved bool
+	// receipt names the last send bound to a suggestion version (Remember).
+	receipt string
 }
 
 // NewLease builds a lease. beforeLock is an optional test synchronization point
@@ -75,3 +77,9 @@ func (l *Lease) Repeated(requestClientID string, itemReplied, itemOpen bool) boo
 	return IsRepeat(NewRepeatState(l.clientID, requestClientID,
 		itemReplied, l.keptOpen, itemOpen))
 }
+
+// Remember keeps the name of a send that went out; Remembers reports whether it is the last one kept.
+func (l *Lease) Remember(receipt string) { l.receipt = receipt }
+
+// Remembers reports whether receipt is the last send Remember kept.
+func (l *Lease) Remembers(receipt string) bool { return l.receipt == receipt }

@@ -9,6 +9,7 @@
   "reply_text_only": "this device can only reply with text",
   "doc_change_required": "ref, field and value are required",
   "suggestion_stale": "the suggestion was updated",
+  "suggestion_version_invalid": "expected_suggestion_version must be a positive integer",
   "answer_only": "this device can only confirm a reply or a conclusion as text",
   "suggestion_action": "action must be confirm, reject or instruct",
   "parent_kind": "parent kind must be inbox, todo, session or agent",

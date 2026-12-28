@@ -188,6 +188,7 @@ func (s *Service) inboxRoutes() {
 			ExpectedSender  string          `json:"expected_sender_identity"`
 			SelectedSender  proto.SenderKey `json:"selected_sender,omitempty"`
 			Card            string          `json:"card"` // the message card it is sent from (sendFromCard)
+			Suggestion      int             `json:"expected_suggestion_version"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil || strings.TrimSpace(in.Text) == "" && len(in.Changes) == 0 {
 			apierr.Write(w, http.StatusBadRequest, i18n.ErrEnglish("inbox-errors.text_required"))
@@ -215,7 +216,11 @@ func (s *Service) inboxRoutes() {
 				return
 			}
 		}
-		ctx := r.Context()
+		ctx, ok := inboxcontext.BindReplyGuard(r.Context(), w, r, in.Suggestion, inboxcontext.NewReplyRefusals(ledger.ErrNoItem,
+			errInboxItemDone, errSuggestionStale, errReplyTargetChanged, errMailReplyTargetChanged, errCannotReply))
+		if !ok {
+			return
+		}
 		if in.ExpectedSender != "" {
 			if !validMessageIdentity(in.ExpectedSender) {
 				apierr.Write(w, http.StatusBadRequest, i18n.Err("assistant-outbound.scope_changed"))
@@ -243,7 +248,7 @@ func (s *Service) inboxRoutes() {
 		}
 		if inboxcontext.WriteReplyCodedError(w, errors.Is(err, errInboxInvalidSender),
 			errors.Is(err, errInboxSenderChanged), errors.Is(err, errMailReplyTargetChanged),
-			errors.Is(err, errDraftDismissed), errors.Is(err, errInboxItemDone)) {
+			errors.Is(err, errDraftDismissed), errors.Is(err, errInboxItemDone)) || inboxcontext.ReplyGuardFrom(ctx).WriteStale(w, err) {
 			return
 		}
 		switch {

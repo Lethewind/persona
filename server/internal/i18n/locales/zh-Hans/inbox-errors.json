@@ -9,6 +9,7 @@
   "reply_text_only": "这台设备只能用文字回复。",
   "doc_change_required": "请提供要修改的引用、字段和值。",
   "suggestion_stale": "回复建议已更新，请刷新后重试。",
+  "suggestion_version_invalid": "expected_suggestion_version 必须是正整数。",
   "answer_only": "这台设备只能用文字确认回复或结论。",
   "suggestion_action": "请选择确认、拒绝或补充说明。",
   "parent_kind": "关联类型必须是收件箱、待办、会话或个人 Agent。",
