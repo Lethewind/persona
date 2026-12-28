@@ -1232,7 +1232,13 @@ func AllStoppedSummary(
 			if child.State == proto.StateWorking || child.Status == proto.StatusWorking ||
 				child.BackgroundWorking || child.BackgroundWaiting || todoruntime.BackgroundRunning(child) {
 				at, waiting := AllStoppedBackground(child, now)
-				if waiting || at.IsZero() || now.Sub(at) < after {
+				if waiting || at.IsZero() {
+					return "", "", 0, false
+				}
+				if w := child.Work; w != nil && !w.WakeAt.IsZero() && !w.WakeAt.After(now) && w.WakeAt.After(at) {
+					at = w.WakeAt // a missed wake must also be overdue for the full interval
+				}
+				if now.Sub(at) < after {
 					return "", "", 0, false
 				}
 				if at.After(since) {
