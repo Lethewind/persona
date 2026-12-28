@@ -65,7 +65,8 @@ const ANCHORED_CATEGORIES = {
   shortcuts: ["shortcuts-all", "shortcuts-terminal"],
   assistant: ["avatar", "managers"],
   memory: [
-    "knows", "memory-files", "memory-dreaming", "memory-dreaming-switch", "standing-memory", "direction-notes", "task-lessons",
+    "knows", "memory-files", "memory-turn-display", "memory-turn-display-switch",
+    "memory-dreaming", "memory-dreaming-switch", "standing-memory", "direction-notes", "task-lessons",
     "memory-quality", "memory-quality-repeat-memory-cooldown", "memory-quality-preference-source-evidence",
     "memory-quality-task-outcome-evidence", "memory-quality-style-regression-gate", "memory-quality-weighted-lexical-ranking",
     "memory-quality-unique-project-alias", "memory-quality-budget-fairness", "memory-quality-quality-report",

@@ -133,6 +133,8 @@ describe("Settings v2 destinations", () => {
 
   it.each([
     "memory-files",
+    "memory-turn-display",
+    "memory-turn-display-switch",
     "memory-dreaming-switch",
     "memory-quality",
     "memory-quality-repeat-memory-cooldown",
@@ -147,7 +149,7 @@ describe("Settings v2 destinations", () => {
     expect(resolve(`/settings#${anchor}`)).toEqual({ category: "memory", anchor });
   });
 
-  it.each(["memory-files-extra", "memory-quality-unknown", "memory-qualityful"])(
+  it.each(["memory-files-extra", "memory-turn-display-extra", "memory-quality-unknown", "memory-qualityful"])(
     "leaves the unrelated bare #%s anchor on General",
     (anchor) => {
       expect(resolve(`/settings#${anchor}`)).toEqual({ category: "general", anchor });
