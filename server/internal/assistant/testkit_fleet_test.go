@@ -116,10 +116,10 @@ func (d *fleetDevs) add(id, name string) *fleetNode {
 func (d *fleetDevs) setSessions(id string, list []proto.Session) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	for i := range list {
-		list[i].MachineID = id
+	d.machines[id].sessions = slices.Clone(list)
+	for i := range d.machines[id].sessions {
+		d.machines[id].sessions[i].MachineID = id
 	}
-	d.machines[id].sessions = list
 }
 
 func (d *fleetDevs) callsTo(id, method string) []json.RawMessage {
