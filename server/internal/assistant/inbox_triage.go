@@ -780,10 +780,10 @@ func (s *Service) finishOnDemandDraft(ctx context.Context, id, text string, auth
 		composeAnnotated = authorization.composeApplied || missingDec || dialectRes
 	}
 	g := &InboxSuggestion{Version: nextSeq + 1, Kind: SuggestReply, Text: text, Note: composeNote, At: now,
-		SourceOf: record.SuggestionReplyTarget(it), MailTarget: record.MailTargetOf(it.Mail), OnDemand: publishedBy == "",
-		PublishedByExtension: publishedBy, PublishedByExtensionName: publishedByName,
+		SourceOf: record.SuggestionReplyTarget(it), MailTarget: record.MailTargetOf(it.Mail),
 		ReplyPublicationPending: true, LintReport: wireLint, TelemetryLintReport: rawLint, ComposeAnnotated: composeAnnotated, ToneCard: authorization.card,
 		DraftSeq: authorization.draftSeq, DraftSeqKnown: authorization.draftSeqKnown}
+	g.SetDraftAttribution(publish, publishedBy, publishedByName)
 	if it.Agent != nil {
 		g.Owner = &SessionRef{MachineID: it.Agent.MachineID, SessionID: it.Agent.SessionID}
 	}

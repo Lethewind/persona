@@ -15,6 +15,7 @@ import (
 type draftPublishKey struct{}
 
 type draftPublishOpt struct {
+	publish      bool
 	fallbackText string
 	publishedBy  string
 }
@@ -60,16 +61,32 @@ func ItemMentioned(kind string, lark *assistantwire.InboxLark, doc *assistantwir
 // the publishing extension id when initiated by an extension token.
 func WithDraftPublish(ctx context.Context, fallbackText, publishedBy string) context.Context {
 	return context.WithValue(ctx, draftPublishKey{}, draftPublishOpt{
+		publish:      true,
 		fallbackText: strings.TrimSpace(fallbackText),
 		publishedBy:  strings.TrimSpace(publishedBy),
 	})
 }
 
+// WithDraftCaller records the calling extension id on a draft request without enabling publish_suggestion,
+// so an on-demand reply suggestion created under reply-policy mirroring preserves extension attribution.
+func WithDraftCaller(ctx context.Context, publishedBy string) context.Context {
+	publishedBy = strings.TrimSpace(publishedBy)
+	if publishedBy == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, draftPublishKey{}, draftPublishOpt{
+		publishedBy: publishedBy,
+	})
+}
+
 // DraftPublish reports whether ctx asks to publish a confirmable reply suggestion card, any fallback text,
-// and the publishing extension id (empty for owner/model drafts).
+// and the calling extension id (empty for owner/model drafts).
 func DraftPublish(ctx context.Context) (publish bool, fallbackText, publishedBy string) {
 	v, ok := ctx.Value(draftPublishKey{}).(draftPublishOpt)
-	return ok, v.fallbackText, v.publishedBy
+	if !ok {
+		return false, "", ""
+	}
+	return v.publish, v.fallbackText, v.publishedBy
 }
 
 // DecodeDraftRequest decodes POST /api/v1/inbox/{id}/draft's JSON body.
@@ -83,13 +100,14 @@ func DecodeDraftRequest(r io.Reader) (instruction, text string, publish bool) {
 	return in.Instruction, strings.TrimSpace(in.Text), in.PublishSuggestion
 }
 
-// DraftRequestContext decodes POST /api/v1/inbox/{id}/draft's body and attaches publish-suggestion options to ctx.
+// DraftRequestContext decodes POST /api/v1/inbox/{id}/draft's body and attaches publish-suggestion options
+// or calling extension attribution to ctx.
 func DraftRequestContext(ctx context.Context, r *http.Request) (context.Context, string) {
 	instruction, draftText, publish := DecodeDraftRequest(r.Body)
 	if publish {
-		ctx = WithDraftPublish(ctx, draftText, ExtensionID(r))
+		return WithDraftPublish(ctx, draftText, ExtensionID(r)), instruction
 	}
-	return ctx, instruction
+	return WithDraftCaller(ctx, ExtensionID(r)), instruction
 }
 
 // WriteDraftSuccess writes POST /api/v1/inbox/{id}/draft's JSON response with an optional suggestion_version.

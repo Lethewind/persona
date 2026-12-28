@@ -46,6 +46,16 @@ func SameReplySuggestion(a, b *InboxSuggestion, ignoreDraftingProvenance bool) b
 	x.ReplyReviewed, y.ReplyReviewed = false, false
 	x.ReplyInstruction, y.ReplyInstruction = "", ""
 	x.ReplyPublicationFailed, y.ReplyPublicationFailed = false, false
+	// On-demand drafts inherit physical send deduplication regardless of which caller asked /draft to mirror them,
+	// while explicit extension publishes keep their extension provenance distinct.
+	x.onDemandExtension, y.onDemandExtension = "", ""
+	x.onDemandExtensionName, y.onDemandExtensionName = "", ""
+	if x.OnDemand {
+		x.PublishedByExtension, x.PublishedByExtensionName = "", ""
+	}
+	if y.OnDemand {
+		y.PublishedByExtension, y.PublishedByExtensionName = "", ""
+	}
 	x.OnDemand, y.OnDemand = false, false
 	x.ReplyPublicationPending, y.ReplyPublicationPending = false, false
 	if !slices.Equal(x.Changes, y.Changes) || !slices.Equal(x.Mentions, y.Mentions) {

@@ -281,6 +281,21 @@ func (it *InboxItem) SourceCopy() InboxItem {
 	return inboxread.Clone(*it)
 }
 
+// ExtensionSlotCopy keeps the full inbox.item record except for the draft
+// caller stored on a suggestion and its frozen proposals. Under b.mu.
+func (it *InboxItem) ExtensionSlotCopy() InboxItem {
+	c := it.SourceCopy()
+	if g := c.Suggestion; g != nil {
+		g.onDemandExtension, g.onDemandExtensionName = "", ""
+	}
+	for _, attempt := range c.SuggestionAttempts {
+		if attempt != nil && attempt.Proposal != nil {
+			attempt.Proposal.onDemandExtension, attempt.Proposal.onDemandExtensionName = "", ""
+		}
+	}
+	return c
+}
+
 // Listed is the item as the list shows it (no context), returned as an independent read-only clone via inboxread.Clone.
 func (it *InboxItem) Listed() InboxItem {
 	c := *it
@@ -316,6 +331,10 @@ func (it *InboxItem) Listed() InboxItem {
 		g.MailTarget = nil // the reply's internal conflict check, not a client's target to choose
 		g.Owner, g.SourceOf, g.ReplyInstruction, g.ToneCard, g.DraftSeq, g.DraftSeqKnown = nil, "", "", proto.ToneCardRef{}, 0, false
 		g.OnDemand, g.ReplyPublicationPending, g.ReplyPublicationFailed, g.ComposeAnnotated = false, false, false, false
+		if g.PublishedByExtension == "" && g.onDemandExtension != "" {
+			g.PublishedByExtension, g.PublishedByExtensionName = g.onDemandExtension, g.onDemandExtensionName
+		}
+		g.onDemandExtension, g.onDemandExtensionName = "", ""
 		g.ReplyPolicy, g.TelemetryLintReport = nil, nil
 		g.InboxSuggestionOffers = SuggestionOffers(&g)
 		c.Suggestion = &g

@@ -267,8 +267,24 @@ type InboxSuggestion struct {
 	ToneCard            proto.ToneCardRef      `json:"tone_card,omitzero"`              // the card its text was written with (#28985); persisted, never listed
 	DraftSeq            int64                  `json:"draft_seq,omitempty"`             // send-fact sequence watermark at draft creation; persisted, never listed
 	DraftSeqKnown       bool                   `json:"draft_seq_known,omitempty"`       // distinguishes captured zero watermark on empty DB from legacy unknown draft; persisted, never listed
+	// Stored only. A pre-change reader uses the publisher fields to identify
+	// explicit publication and to compare uncertain sends across drafts.
+	onDemandExtension, onDemandExtensionName string
 	// InboxSuggestionOffers are the card's buttons (actions, inbox_offers.go, #19151): listed only, written by Listed.
 	assistantwire.InboxSuggestionOffers
+}
+
+// SetDraftAttribution keeps model drafts distinct from explicit extension publications.
+func (g *InboxSuggestion) SetDraftAttribution(publish bool, extID, extName string) {
+	if publish && extID != "" {
+		g.OnDemand = false
+		g.PublishedByExtension, g.PublishedByExtensionName = extID, extName
+		g.onDemandExtension, g.onDemandExtensionName = "", ""
+		return
+	}
+	g.OnDemand = true
+	g.PublishedByExtension, g.PublishedByExtensionName = "", ""
+	g.onDemandExtension, g.onDemandExtensionName = extID, extName
 }
 
 func (it *InboxItem) CurrentHandoffs() []assistantwire.InboxHandoff {

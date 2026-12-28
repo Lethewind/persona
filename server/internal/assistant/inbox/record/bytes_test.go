@@ -64,8 +64,13 @@ func (f *itemFiller) fill(v reflect.Value, path string) {
 		v.SetMapIndex(key, val)
 	case reflect.Struct:
 		for i := range v.NumField() {
-			if field := v.Type().Field(i); field.IsExported() {
+			field := v.Type().Field(i)
+			if field.IsExported() {
 				f.fill(v.Field(i), field.Name)
+			} else if g, ok := v.Addr().Interface().(*InboxSuggestion); ok && field.Name == "onDemandExtension" {
+				// The storage codec also writes these private fields at this position.
+				f.fill(reflect.ValueOf(&g.onDemandExtension).Elem(), "OnDemandExtension")
+				f.fill(reflect.ValueOf(&g.onDemandExtensionName).Elem(), "OnDemandExtensionName")
 			}
 		}
 	default:

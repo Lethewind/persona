@@ -57,6 +57,9 @@ func filledInboxItem(t *testing.T) *assistant.InboxItem {
 	t.Helper()
 	it := &assistant.InboxItem{}
 	inboxviewtest.FillExported(t, it)
+	// Exercise private storage keys alongside all public keys in this synthetic row.
+	it.Suggestion.SetDraftAttribution(false, "ext-example", "Example")
+	it.Suggestion.PublishedByExtension, it.Suggestion.PublishedByExtensionName = "x", "x"
 	it.Connector.Tags[0].Key = connector.TagRepo // mutesOf offers only a repository, chat or sender
 	if len(it.SuggestionAttempts) > 0 {
 		// An attempt for another version than the current suggestion's: the agent's draft is listed (with a confirmed

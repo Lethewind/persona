@@ -313,7 +313,7 @@ func (b *Book) DetailJSON(id string) ([]byte, bool) {
 	if it == nil {
 		return nil, false
 	}
-	c := *it
+	c := it.ExtensionSlotCopy()
 	c.LastAlias = ""
 	c.ExternalReview, c.ExternalReviewGen = nil, 0
 	c.Handoffs = inboxreconcile.DetailHandoffs(it.Handoffs)

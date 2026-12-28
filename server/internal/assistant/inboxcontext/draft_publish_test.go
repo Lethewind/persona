@@ -39,6 +39,33 @@ func TestDraftPublishContextAndDecode(t *testing.T) {
 	if p, fb, by := DraftPublish(dctx); !p || fb != "After lunch" || by != "work-context" {
 		t.Fatalf("DraftRequestContext publish = (%v, %q, %q)", p, fb, by)
 	}
+
+	// Extension callers without publish_suggestion still preserve extension attribution without enabling publish/fallback.
+	callerCtx := WithDraftCaller(context.Background(), "  work-context  ")
+	if p, fb, by := DraftPublish(callerCtx); p || fb != "" || by != "work-context" {
+		t.Fatalf("WithDraftCaller = (%v, %q, %q), want (false, \"\", work-context)", p, fb, by)
+	}
+	if p, fb, by := DraftPublish(WithDraftCaller(context.Background(), "   ")); p || fb != "" || by != "" {
+		t.Fatalf("blank WithDraftCaller = (%v, %q, %q), want (false, \"\", \"\")", p, fb, by)
+	}
+
+	reqOnDemandExt := httptest.NewRequest(http.MethodPost, "/api/v1/inbox/id/draft", strings.NewReader(`{"instruction":"later","text":"Ignored fallback"}`))
+	reqOnDemandExt.Header.Set(assistantwire.RoleHeader, "extension")
+	reqOnDemandExt.Header.Set(assistantwire.ExtensionHeader, "work-context")
+	dctx2, gotIns2 := DraftRequestContext(context.Background(), reqOnDemandExt)
+	if gotIns2 != "later" {
+		t.Fatalf("DraftRequestContext on-demand instruction = %q", gotIns2)
+	}
+	if p, fb, by := DraftPublish(dctx2); p || fb != "" || by != "work-context" {
+		t.Fatalf("DraftRequestContext on-demand ext = (%v, %q, %q), want (false, \"\", work-context)", p, fb, by)
+	}
+
+	reqOnDemandOwner := httptest.NewRequest(http.MethodPost, "/api/v1/inbox/id/draft", strings.NewReader(`{"instruction":"later"}`))
+	reqOnDemandOwner.Header.Set(assistantwire.RoleHeader, "full")
+	dctx3, _ := DraftRequestContext(context.Background(), reqOnDemandOwner)
+	if p, fb, by := DraftPublish(dctx3); p || fb != "" || by != "" {
+		t.Fatalf("DraftRequestContext on-demand owner = (%v, %q, %q), want (false, \"\", \"\")", p, fb, by)
+	}
 }
 
 func TestCompleteOrFallbackDraftAndResponseHelpers(t *testing.T) {

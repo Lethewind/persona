@@ -673,783 +673,789 @@
   },
   "draft_seq": 598,
   "draft_seq_known": true,
+  "on_demand_extension": "OnDemandExtension-600",
+  "on_demand_extension_name": "OnDemandExtensionName-601",
   "actions": [
-   "Actions-602",
-   "Actions-603"
+   "Actions-604",
+   "Actions-605"
   ]
  },
  "suggestion_attempts": [
   {
-   "version": 607,
-   "status": "Status-608",
+   "version": 609,
+   "status": "Status-610",
    "retryable": true,
-   "code": "Code-610",
-   "text": "Text-611",
+   "code": "Code-612",
+   "text": "Text-613",
    "mentions": [
     {
-     "id": "ID-614",
-     "name": "Name-615"
+     "id": "ID-616",
+     "name": "Name-617"
     },
     {
-     "id": "ID-617",
-     "name": "Name-618"
+     "id": "ID-619",
+     "name": "Name-620"
     }
    ],
    "mentions_set": true,
-   "at": "2026-01-02T13:24:05Z",
+   "at": "2026-01-02T13:26:05Z",
    "conversation": {
-    "machine_id": "MachineID-623",
-    "session_id": "SessionID-624"
+    "machine_id": "MachineID-625",
+    "session_id": "SessionID-626"
    },
-   "retry_after": 625,
-   "client_id": "ClientID-626",
+   "retry_after": 627,
+   "client_id": "ClientID-628",
    "proposal": {
-    "version": 629,
-    "kind": "Kind-630",
-    "text": "Text-631",
-    "note": "Note-632",
+    "version": 631,
+    "kind": "Kind-632",
+    "text": "Text-633",
+    "note": "Note-634",
     "handback": true,
-    "due": "Due-634",
-    "machine_id": "MachineID-635",
-    "session_id": "SessionID-636",
-    "target_title": "TargetTitle-637",
-    "tier": "Tier-638",
-    "model": "Model-639",
+    "due": "Due-636",
+    "machine_id": "MachineID-637",
+    "session_id": "SessionID-638",
+    "target_title": "TargetTitle-639",
+    "tier": "Tier-640",
+    "model": "Model-641",
     "readonly": true,
     "mentions": [
      {
-      "id": "ID-643",
-      "name": "Name-644"
+      "id": "ID-645",
+      "name": "Name-646"
      },
      {
-      "id": "ID-646",
-      "name": "Name-647"
+      "id": "ID-648",
+      "name": "Name-649"
      }
     ],
     "changes": [
      {
-      "ref": "Ref-650",
-      "field": "Field-651",
-      "value": "Value-652"
+      "ref": "Ref-652",
+      "field": "Field-653",
+      "value": "Value-654"
      },
      {
-      "ref": "Ref-654",
-      "field": "Field-655",
-      "value": "Value-656"
+      "ref": "Ref-656",
+      "field": "Field-657",
+      "value": "Value-658"
      }
     ],
     "links": [
      {
-      "title": "Title-659",
-      "url": "URL-660"
+      "title": "Title-661",
+      "url": "URL-662"
      },
      {
-      "title": "Title-662",
-      "url": "URL-663"
+      "title": "Title-664",
+      "url": "URL-665"
      }
     ],
-    "at": "2026-01-02T14:08:05Z",
-    "auto_start_at": "2026-01-02T14:10:05Z",
-    "auto_start_paused": "AutoStartPaused-667",
+    "at": "2026-01-02T14:10:05Z",
+    "auto_start_at": "2026-01-02T14:12:05Z",
+    "auto_start_paused": "AutoStartPaused-669",
     "target_stale": true,
-    "cwd": "Cwd-669",
+    "cwd": "Cwd-671",
     "mail_target": {
-     "uid": 170,
-     "version": "Version-673"
+     "uid": 172,
+     "version": "Version-675"
     },
     "conversation": {
-     "machine_id": "MachineID-676",
-     "session_id": "SessionID-677"
+     "machine_id": "MachineID-678",
+     "session_id": "SessionID-679"
     },
     "owner": {
-     "machine_id": "MachineID-680",
-     "session_id": "SessionID-681"
+     "machine_id": "MachineID-682",
+     "session_id": "SessionID-683"
     },
-    "source_of": "SourceOf-682",
-    "reply_category": "ReplyCategory-683",
-    "reply_mode": "ReplyMode-684",
-    "reply_classified_of": "ReplyClassifiedOf-685",
-    "reply_policy_rev": "ReplyPolicyRev-686",
+    "source_of": "SourceOf-684",
+    "reply_category": "ReplyCategory-685",
+    "reply_mode": "ReplyMode-686",
+    "reply_classified_of": "ReplyClassifiedOf-687",
+    "reply_policy_rev": "ReplyPolicyRev-688",
     "reply_reviewed": true,
-    "reply_instruction": "ReplyInstruction-688",
+    "reply_instruction": "ReplyInstruction-690",
     "reply_publication_failed": true,
     "on_demand": true,
-    "published_by_extension": "PublishedByExtension-691",
-    "published_by_extension_name": "PublishedByExtensionName-692",
+    "published_by_extension": "PublishedByExtension-693",
+    "published_by_extension_name": "PublishedByExtensionName-694",
     "reply_publication_pending": true,
     "reply_policy": {
-     "category": "Category-696",
-     "route": "Route-697",
-     "content_version": "ContentVersion-698",
-     "policy_revision": "PolicyRevision-699",
+     "category": "Category-698",
+     "route": "Route-699",
+     "content_version": "ContentVersion-700",
+     "policy_revision": "PolicyRevision-701",
      "reviewed": true,
-     "reason": "Reason-701",
-     "error": "Error-702",
-     "at": "2026-01-02T14:47:05Z"
+     "reason": "Reason-703",
+     "error": "Error-704",
+     "at": "2026-01-02T14:49:05Z"
     },
     "lint_report": {
-     "lang": "Lang-706",
+     "lang": "Lang-708",
      "hard_blocks": [
       {
-       "code": "Code-709",
-       "msg": "Msg-710",
-       "source_clause": "SourceClause-711",
-       "out_clause": "OutClause-712"
+       "code": "Code-711",
+       "msg": "Msg-712",
+       "source_clause": "SourceClause-713",
+       "out_clause": "OutClause-714"
       },
       {
-       "code": "Code-714",
-       "msg": "Msg-715",
-       "source_clause": "SourceClause-716",
-       "out_clause": "OutClause-717"
+       "code": "Code-716",
+       "msg": "Msg-717",
+       "source_clause": "SourceClause-718",
+       "out_clause": "OutClause-719"
       }
      ],
      "soft_hints": [
       {
-       "code": "Code-720",
-       "msg": "Msg-721"
+       "code": "Code-722",
+       "msg": "Msg-723"
       },
       {
-       "code": "Code-723",
-       "msg": "Msg-724"
+       "code": "Code-725",
+       "msg": "Msg-726"
       }
      ],
      "auto_fixes": [
-      "AutoFixes-726",
-      "AutoFixes-727"
+      "AutoFixes-728",
+      "AutoFixes-729"
      ],
      "observations": [
       {
-       "code": "Code-730",
-       "count": 731
+       "code": "Code-732",
+       "count": 733
       },
       {
-       "code": "Code-733",
-       "count": 734
+       "code": "Code-735",
+       "count": 736
       }
      ]
     },
     "telemetry_lint_report": {
-     "lang": "Lang-737",
+     "lang": "Lang-739",
      "hard_blocks": [
       {
-       "code": "Code-740",
-       "msg": "Msg-741",
-       "source_clause": "SourceClause-742",
-       "out_clause": "OutClause-743"
+       "code": "Code-742",
+       "msg": "Msg-743",
+       "source_clause": "SourceClause-744",
+       "out_clause": "OutClause-745"
       },
       {
-       "code": "Code-745",
-       "msg": "Msg-746",
-       "source_clause": "SourceClause-747",
-       "out_clause": "OutClause-748"
+       "code": "Code-747",
+       "msg": "Msg-748",
+       "source_clause": "SourceClause-749",
+       "out_clause": "OutClause-750"
       }
      ],
      "soft_hints": [
       {
-       "code": "Code-751",
-       "msg": "Msg-752"
+       "code": "Code-753",
+       "msg": "Msg-754"
       },
       {
-       "code": "Code-754",
-       "msg": "Msg-755"
+       "code": "Code-756",
+       "msg": "Msg-757"
       }
      ],
      "auto_fixes": [
-      "AutoFixes-757",
-      "AutoFixes-758"
+      "AutoFixes-759",
+      "AutoFixes-760"
      ],
      "observations": [
       {
-       "code": "Code-761",
-       "count": 762
+       "code": "Code-763",
+       "count": 764
       },
       {
-       "code": "Code-764",
-       "count": 765
+       "code": "Code-766",
+       "count": 767
       }
      ]
     },
     "compose_annotated": true,
     "tone_card": {
-     "id": "ID-768",
-     "version": 769
+     "id": "ID-770",
+     "version": 771
     },
-    "draft_seq": 770,
+    "draft_seq": 772,
     "draft_seq_known": true,
+    "on_demand_extension": "OnDemandExtension-774",
+    "on_demand_extension_name": "OnDemandExtensionName-775",
     "actions": [
-     "Actions-774",
-     "Actions-775"
+     "Actions-778",
+     "Actions-779"
     ]
    },
-   "target": "Target-776",
-   "category": "Category-777",
-   "route": "Route-778",
-   "content_version": "ContentVersion-779",
-   "policy_revision": "PolicyRevision-780",
+   "target": "Target-780",
+   "category": "Category-781",
+   "route": "Route-782",
+   "content_version": "ContentVersion-783",
+   "policy_revision": "PolicyRevision-784",
    "reviewed": true
   },
   {
-   "version": 784,
-   "status": "Status-785",
+   "version": 788,
+   "status": "Status-789",
    "retryable": true,
-   "code": "Code-787",
-   "text": "Text-788",
+   "code": "Code-791",
+   "text": "Text-792",
    "mentions": [
     {
-     "id": "ID-791",
-     "name": "Name-792"
+     "id": "ID-795",
+     "name": "Name-796"
     },
     {
-     "id": "ID-794",
-     "name": "Name-795"
+     "id": "ID-798",
+     "name": "Name-799"
     }
    ],
    "mentions_set": true,
-   "at": "2026-01-02T16:21:05Z",
+   "at": "2026-01-02T16:25:05Z",
    "conversation": {
-    "machine_id": "MachineID-800",
-    "session_id": "SessionID-801"
+    "machine_id": "MachineID-804",
+    "session_id": "SessionID-805"
    },
-   "retry_after": 802,
-   "client_id": "ClientID-803",
+   "retry_after": 806,
+   "client_id": "ClientID-807",
    "proposal": {
-    "version": 806,
-    "kind": "Kind-807",
-    "text": "Text-808",
-    "note": "Note-809",
+    "version": 810,
+    "kind": "Kind-811",
+    "text": "Text-812",
+    "note": "Note-813",
     "handback": true,
-    "due": "Due-811",
-    "machine_id": "MachineID-812",
-    "session_id": "SessionID-813",
-    "target_title": "TargetTitle-814",
-    "tier": "Tier-815",
-    "model": "Model-816",
+    "due": "Due-815",
+    "machine_id": "MachineID-816",
+    "session_id": "SessionID-817",
+    "target_title": "TargetTitle-818",
+    "tier": "Tier-819",
+    "model": "Model-820",
     "readonly": true,
     "mentions": [
      {
-      "id": "ID-820",
-      "name": "Name-821"
+      "id": "ID-824",
+      "name": "Name-825"
      },
      {
-      "id": "ID-823",
-      "name": "Name-824"
+      "id": "ID-827",
+      "name": "Name-828"
      }
     ],
     "changes": [
-     {
-      "ref": "Ref-827",
-      "field": "Field-828",
-      "value": "Value-829"
-     },
      {
       "ref": "Ref-831",
       "field": "Field-832",
       "value": "Value-833"
+     },
+     {
+      "ref": "Ref-835",
+      "field": "Field-836",
+      "value": "Value-837"
      }
     ],
     "links": [
      {
-      "title": "Title-836",
-      "url": "URL-837"
+      "title": "Title-840",
+      "url": "URL-841"
      },
      {
-      "title": "Title-839",
-      "url": "URL-840"
+      "title": "Title-843",
+      "url": "URL-844"
      }
     ],
-    "at": "2026-01-02T17:05:05Z",
-    "auto_start_at": "2026-01-02T17:07:05Z",
-    "auto_start_paused": "AutoStartPaused-844",
+    "at": "2026-01-02T17:09:05Z",
+    "auto_start_at": "2026-01-02T17:11:05Z",
+    "auto_start_paused": "AutoStartPaused-848",
     "target_stale": true,
-    "cwd": "Cwd-846",
+    "cwd": "Cwd-850",
     "mail_target": {
-     "uid": 96,
-     "version": "Version-850"
+     "uid": 100,
+     "version": "Version-854"
     },
     "conversation": {
-     "machine_id": "MachineID-853",
-     "session_id": "SessionID-854"
-    },
-    "owner": {
      "machine_id": "MachineID-857",
      "session_id": "SessionID-858"
     },
-    "source_of": "SourceOf-859",
-    "reply_category": "ReplyCategory-860",
-    "reply_mode": "ReplyMode-861",
-    "reply_classified_of": "ReplyClassifiedOf-862",
-    "reply_policy_rev": "ReplyPolicyRev-863",
+    "owner": {
+     "machine_id": "MachineID-861",
+     "session_id": "SessionID-862"
+    },
+    "source_of": "SourceOf-863",
+    "reply_category": "ReplyCategory-864",
+    "reply_mode": "ReplyMode-865",
+    "reply_classified_of": "ReplyClassifiedOf-866",
+    "reply_policy_rev": "ReplyPolicyRev-867",
     "reply_reviewed": true,
-    "reply_instruction": "ReplyInstruction-865",
+    "reply_instruction": "ReplyInstruction-869",
     "reply_publication_failed": true,
     "on_demand": true,
-    "published_by_extension": "PublishedByExtension-868",
-    "published_by_extension_name": "PublishedByExtensionName-869",
+    "published_by_extension": "PublishedByExtension-872",
+    "published_by_extension_name": "PublishedByExtensionName-873",
     "reply_publication_pending": true,
     "reply_policy": {
-     "category": "Category-873",
-     "route": "Route-874",
-     "content_version": "ContentVersion-875",
-     "policy_revision": "PolicyRevision-876",
+     "category": "Category-877",
+     "route": "Route-878",
+     "content_version": "ContentVersion-879",
+     "policy_revision": "PolicyRevision-880",
      "reviewed": true,
-     "reason": "Reason-878",
-     "error": "Error-879",
-     "at": "2026-01-02T17:44:05Z"
+     "reason": "Reason-882",
+     "error": "Error-883",
+     "at": "2026-01-02T17:48:05Z"
     },
     "lint_report": {
-     "lang": "Lang-883",
+     "lang": "Lang-887",
      "hard_blocks": [
       {
-       "code": "Code-886",
-       "msg": "Msg-887",
-       "source_clause": "SourceClause-888",
-       "out_clause": "OutClause-889"
+       "code": "Code-890",
+       "msg": "Msg-891",
+       "source_clause": "SourceClause-892",
+       "out_clause": "OutClause-893"
       },
       {
-       "code": "Code-891",
-       "msg": "Msg-892",
-       "source_clause": "SourceClause-893",
-       "out_clause": "OutClause-894"
+       "code": "Code-895",
+       "msg": "Msg-896",
+       "source_clause": "SourceClause-897",
+       "out_clause": "OutClause-898"
       }
      ],
      "soft_hints": [
       {
-       "code": "Code-897",
-       "msg": "Msg-898"
+       "code": "Code-901",
+       "msg": "Msg-902"
       },
       {
-       "code": "Code-900",
-       "msg": "Msg-901"
+       "code": "Code-904",
+       "msg": "Msg-905"
       }
      ],
      "auto_fixes": [
-      "AutoFixes-903",
-      "AutoFixes-904"
+      "AutoFixes-907",
+      "AutoFixes-908"
      ],
      "observations": [
       {
-       "code": "Code-907",
-       "count": 908
+       "code": "Code-911",
+       "count": 912
       },
       {
-       "code": "Code-910",
-       "count": 911
+       "code": "Code-914",
+       "count": 915
       }
      ]
     },
     "telemetry_lint_report": {
-     "lang": "Lang-914",
+     "lang": "Lang-918",
      "hard_blocks": [
       {
-       "code": "Code-917",
-       "msg": "Msg-918",
-       "source_clause": "SourceClause-919",
-       "out_clause": "OutClause-920"
+       "code": "Code-921",
+       "msg": "Msg-922",
+       "source_clause": "SourceClause-923",
+       "out_clause": "OutClause-924"
       },
       {
-       "code": "Code-922",
-       "msg": "Msg-923",
-       "source_clause": "SourceClause-924",
-       "out_clause": "OutClause-925"
+       "code": "Code-926",
+       "msg": "Msg-927",
+       "source_clause": "SourceClause-928",
+       "out_clause": "OutClause-929"
       }
      ],
      "soft_hints": [
       {
-       "code": "Code-928",
-       "msg": "Msg-929"
+       "code": "Code-932",
+       "msg": "Msg-933"
       },
       {
-       "code": "Code-931",
-       "msg": "Msg-932"
+       "code": "Code-935",
+       "msg": "Msg-936"
       }
      ],
      "auto_fixes": [
-      "AutoFixes-934",
-      "AutoFixes-935"
+      "AutoFixes-938",
+      "AutoFixes-939"
      ],
      "observations": [
       {
-       "code": "Code-938",
-       "count": 939
+       "code": "Code-942",
+       "count": 943
       },
       {
-       "code": "Code-941",
-       "count": 942
+       "code": "Code-945",
+       "count": 946
       }
      ]
     },
     "compose_annotated": true,
     "tone_card": {
-     "id": "ID-945",
-     "version": 946
+     "id": "ID-949",
+     "version": 950
     },
-    "draft_seq": 947,
+    "draft_seq": 951,
     "draft_seq_known": true,
+    "on_demand_extension": "OnDemandExtension-953",
+    "on_demand_extension_name": "OnDemandExtensionName-954",
     "actions": [
-     "Actions-951",
-     "Actions-952"
+     "Actions-957",
+     "Actions-958"
     ]
    },
-   "target": "Target-953",
-   "category": "Category-954",
-   "route": "Route-955",
-   "content_version": "ContentVersion-956",
-   "policy_revision": "PolicyRevision-957",
+   "target": "Target-959",
+   "category": "Category-960",
+   "route": "Route-961",
+   "content_version": "ContentVersion-962",
+   "policy_revision": "PolicyRevision-963",
    "reviewed": true
   }
  ],
  "chain": [
   {
-   "id": "ID-961",
-   "at": "2026-01-02T19:06:05Z",
-   "turn_at": "2026-01-02T19:08:05Z",
-   "kind": "Kind-965",
-   "text": "Text-966",
+   "id": "ID-967",
+   "at": "2026-01-02T19:12:05Z",
+   "turn_at": "2026-01-02T19:14:05Z",
+   "kind": "Kind-971",
+   "text": "Text-972",
    "edited": true,
-   "detail": "Detail-968",
-   "count": 969,
-   "sender": "Sender-970",
+   "detail": "Detail-974",
+   "count": 975,
+   "sender": "Sender-976",
    "messages": [
     {
-     "sender": "Sender-973",
-     "text": "Text-974",
-     "at": "2026-01-02T19:20:05Z"
+     "sender": "Sender-979",
+     "text": "Text-980",
+     "at": "2026-01-02T19:26:05Z"
     },
     {
-     "sender": "Sender-978",
-     "text": "Text-979",
-     "at": "2026-01-02T19:25:05Z"
+     "sender": "Sender-984",
+     "text": "Text-985",
+     "at": "2026-01-02T19:31:05Z"
     }
    ],
    "link": {
-    "type": "Type-984",
-    "position": "Position-985",
-    "uid": 233,
-    "url": "URL-987",
-    "machine_id": "MachineID-988",
-    "session_id": "SessionID-989",
-    "id": "ID-990"
+    "type": "Type-990",
+    "position": "Position-991",
+    "uid": 239,
+    "url": "URL-993",
+    "machine_id": "MachineID-994",
+    "session_id": "SessionID-995",
+    "id": "ID-996"
    },
-   "via": "Via-991",
-   "by": "By-992"
+   "via": "Via-997",
+   "by": "By-998"
   },
   {
-   "id": "ID-994",
-   "at": "2026-01-02T19:39:05Z",
-   "turn_at": "2026-01-02T19:41:05Z",
-   "kind": "Kind-998",
-   "text": "Text-999",
+   "id": "ID-1000",
+   "at": "2026-01-02T19:45:05Z",
+   "turn_at": "2026-01-02T19:47:05Z",
+   "kind": "Kind-1004",
+   "text": "Text-1005",
    "edited": true,
-   "detail": "Detail-1001",
-   "count": 1002,
-   "sender": "Sender-1003",
+   "detail": "Detail-1007",
+   "count": 1008,
+   "sender": "Sender-1009",
    "messages": [
     {
-     "sender": "Sender-1006",
-     "text": "Text-1007",
-     "at": "2026-01-02T19:53:05Z"
+     "sender": "Sender-1012",
+     "text": "Text-1013",
+     "at": "2026-01-02T19:59:05Z"
     },
     {
-     "sender": "Sender-1011",
-     "text": "Text-1012",
-     "at": "2026-01-02T19:58:05Z"
+     "sender": "Sender-1017",
+     "text": "Text-1018",
+     "at": "2026-01-02T20:04:05Z"
     }
    ],
    "link": {
-    "type": "Type-1017",
-    "position": "Position-1018",
-    "uid": 15,
-    "url": "URL-1020",
-    "machine_id": "MachineID-1021",
-    "session_id": "SessionID-1022",
-    "id": "ID-1023"
+    "type": "Type-1023",
+    "position": "Position-1024",
+    "uid": 21,
+    "url": "URL-1026",
+    "machine_id": "MachineID-1027",
+    "session_id": "SessionID-1028",
+    "id": "ID-1029"
    },
-   "via": "Via-1024",
-   "by": "By-1025"
+   "via": "Via-1030",
+   "by": "By-1031"
   }
  ],
- "chain_count": 1026,
+ "chain_count": 1032,
  "related": [
   {
-   "id": "ID-1029",
-   "title": "Title-1030",
-   "source": "Source-1031"
+   "id": "ID-1035",
+   "title": "Title-1036",
+   "source": "Source-1037"
   },
   {
-   "id": "ID-1033",
-   "title": "Title-1034",
-   "source": "Source-1035"
+   "id": "ID-1039",
+   "title": "Title-1040",
+   "source": "Source-1041"
   }
  ],
  "handoffs": [
   {
-   "machine_id": "MachineID-1038",
-   "session_id": "SessionID-1039",
-   "at": "2026-01-02T20:24:05Z",
-   "op": "Op-1041",
-   "review_generation": 38,
+   "machine_id": "MachineID-1044",
+   "session_id": "SessionID-1045",
+   "at": "2026-01-02T20:30:05Z",
+   "op": "Op-1047",
+   "review_generation": 44,
    "pending_suggestion": true,
-   "source_of": "SourceOf-1044"
+   "source_of": "SourceOf-1050"
   },
   {
-   "machine_id": "MachineID-1046",
-   "session_id": "SessionID-1047",
-   "at": "2026-01-02T20:32:05Z",
-   "op": "Op-1049",
-   "review_generation": 46,
+   "machine_id": "MachineID-1052",
+   "session_id": "SessionID-1053",
+   "at": "2026-01-02T20:38:05Z",
+   "op": "Op-1055",
+   "review_generation": 52,
    "pending_suggestion": true,
-   "source_of": "SourceOf-1052"
+   "source_of": "SourceOf-1058"
   }
  ],
  "can_reply": true,
  "can_draft": true,
  "linked_tasks": [
   {
-   "id": "ID-1059",
-   "title": "Title-1060",
-   "phase": "Phase-1061",
-   "via": "Via-1062",
-   "binding_id": "BindingID-1063",
+   "id": "ID-1065",
+   "title": "Title-1066",
+   "phase": "Phase-1067",
+   "via": "Via-1068",
+   "binding_id": "BindingID-1069",
    "following": true,
-   "link_id": "LinkID-1065",
-   "link_state": "LinkState-1066",
-   "source_kind": "SourceKind-1067",
-   "confidence": "Confidence-1068",
-   "progress_state": "ProgressState-1069",
-   "progress_summary": "ProgressSummary-1070",
-   "progress_on": "ProgressOn-1071",
-   "progress_at": "2026-01-02T20:56:05Z",
-   "leader_name": "LeaderName-1073",
-   "leader_machine_id": "LeaderMachineID-1074",
-   "leader_session_id": "LeaderSessionID-1075",
-   "status_line": "StatusLine-1076"
+   "link_id": "LinkID-1071",
+   "link_state": "LinkState-1072",
+   "source_kind": "SourceKind-1073",
+   "confidence": "Confidence-1074",
+   "progress_state": "ProgressState-1075",
+   "progress_summary": "ProgressSummary-1076",
+   "progress_on": "ProgressOn-1077",
+   "progress_at": "2026-01-02T21:02:05Z",
+   "leader_name": "LeaderName-1079",
+   "leader_machine_id": "LeaderMachineID-1080",
+   "leader_session_id": "LeaderSessionID-1081",
+   "status_line": "StatusLine-1082"
   },
   {
-   "id": "ID-1078",
-   "title": "Title-1079",
-   "phase": "Phase-1080",
-   "via": "Via-1081",
-   "binding_id": "BindingID-1082",
+   "id": "ID-1084",
+   "title": "Title-1085",
+   "phase": "Phase-1086",
+   "via": "Via-1087",
+   "binding_id": "BindingID-1088",
    "following": true,
-   "link_id": "LinkID-1084",
-   "link_state": "LinkState-1085",
-   "source_kind": "SourceKind-1086",
-   "confidence": "Confidence-1087",
-   "progress_state": "ProgressState-1088",
-   "progress_summary": "ProgressSummary-1089",
-   "progress_on": "ProgressOn-1090",
-   "progress_at": "2026-01-02T21:15:05Z",
-   "leader_name": "LeaderName-1092",
-   "leader_machine_id": "LeaderMachineID-1093",
-   "leader_session_id": "LeaderSessionID-1094",
-   "status_line": "StatusLine-1095"
+   "link_id": "LinkID-1090",
+   "link_state": "LinkState-1091",
+   "source_kind": "SourceKind-1092",
+   "confidence": "Confidence-1093",
+   "progress_state": "ProgressState-1094",
+   "progress_summary": "ProgressSummary-1095",
+   "progress_on": "ProgressOn-1096",
+   "progress_at": "2026-01-02T21:21:05Z",
+   "leader_name": "LeaderName-1098",
+   "leader_machine_id": "LeaderMachineID-1099",
+   "leader_session_id": "LeaderSessionID-1100",
+   "status_line": "StatusLine-1101"
   }
  ],
  "linked_personal_todos": [
   {
-   "id": "ID-1098",
-   "title": "Title-1099",
+   "id": "ID-1104",
+   "title": "Title-1105",
    "done": true
   },
   {
-   "id": "ID-1102",
-   "title": "Title-1103",
+   "id": "ID-1108",
+   "title": "Title-1109",
    "done": true
   }
  ],
  "external_entities": [
   {
    "ref": {
-    "provider": "Provider-1108",
-    "channel": "Channel-1109",
+    "provider": "Provider-1114",
+    "channel": "Channel-1115",
     "container": {
-     "kind": "Kind-1111",
-     "id": "ID-1112"
+     "kind": "Kind-1117",
+     "id": "ID-1118"
     },
     "item": {
-     "kind": "Kind-1114",
-     "id": "ID-1115"
+     "kind": "Kind-1120",
+     "id": "ID-1121"
     }
    },
-   "kind": "Kind-1116",
-   "label": "Label-1117",
-   "name": "Name-1118",
-   "detail": "Detail-1119",
+   "kind": "Kind-1122",
+   "label": "Label-1123",
+   "name": "Name-1124",
+   "detail": "Detail-1125",
    "default_bind": true,
-   "delivery_route": "DeliveryRoute-1121"
+   "delivery_route": "DeliveryRoute-1127"
   },
   {
    "ref": {
-    "provider": "Provider-1124",
-    "channel": "Channel-1125",
+    "provider": "Provider-1130",
+    "channel": "Channel-1131",
     "container": {
-     "kind": "Kind-1127",
-     "id": "ID-1128"
+     "kind": "Kind-1133",
+     "id": "ID-1134"
     },
     "item": {
-     "kind": "Kind-1130",
-     "id": "ID-1131"
+     "kind": "Kind-1136",
+     "id": "ID-1137"
     }
    },
-   "kind": "Kind-1132",
-   "label": "Label-1133",
-   "name": "Name-1134",
-   "detail": "Detail-1135",
+   "kind": "Kind-1138",
+   "label": "Label-1139",
+   "name": "Name-1140",
+   "detail": "Detail-1141",
    "default_bind": true,
-   "delivery_route": "DeliveryRoute-1137"
+   "delivery_route": "DeliveryRoute-1143"
   }
  ],
  "mail_receipts": [
-  "MailReceipts-1139",
-  "MailReceipts-1140"
+  "MailReceipts-1145",
+  "MailReceipts-1146"
  ],
- "last": "Last-1141",
- "context": "Context-1142",
- "triaged_at": "TriagedAt-1143",
- "body_of": "BodyOf-1144",
- "judged_at": "JudgedAt-1145",
- "folder_of": "FolderOf-1146",
- "last_alias": "LastAlias-1147",
- "rules": "Rules-1148",
- "triage_rev": 1149,
+ "last": "Last-1147",
+ "context": "Context-1148",
+ "triaged_at": "TriagedAt-1149",
+ "body_of": "BodyOf-1150",
+ "judged_at": "JudgedAt-1151",
+ "folder_of": "FolderOf-1152",
+ "last_alias": "LastAlias-1153",
+ "rules": "Rules-1154",
+ "triage_rev": 1155,
  "visibility_excluded": true,
  "visibility_content_refs": [
   {
-   "id": "ID-1153",
-   "source": "Source-1154",
-   "account_name": "AccountName-1155",
-   "title": "Title-1156"
+   "id": "ID-1159",
+   "source": "Source-1160",
+   "account_name": "AccountName-1161",
+   "title": "Title-1162"
   },
   {
-   "id": "ID-1158",
-   "source": "Source-1159",
-   "account_name": "AccountName-1160",
-   "title": "Title-1161"
+   "id": "ID-1164",
+   "source": "Source-1165",
+   "account_name": "AccountName-1166",
+   "title": "Title-1167"
   }
  ],
- "reply_category": "ReplyCategory-1162",
- "reply_mode": "ReplyMode-1163",
- "reply_classified_of": "ReplyClassifiedOf-1164",
- "reply_policy_rev": "ReplyPolicyRev-1165",
+ "reply_category": "ReplyCategory-1168",
+ "reply_mode": "ReplyMode-1169",
+ "reply_classified_of": "ReplyClassifiedOf-1170",
+ "reply_policy_rev": "ReplyPolicyRev-1171",
  "reply_reviewed": true,
  "reply_content_sources": [
-  "ReplyContentSources-1168",
-  "ReplyContentSources-1169"
+  "ReplyContentSources-1174",
+  "ReplyContentSources-1175"
  ],
  "reply_context_truncated": true,
  "reply_instruction": {
-  "id": "ID-1173",
-  "at": "2026-01-02T22:38:05Z",
-  "turn_at": "2026-01-02T22:40:05Z",
-  "kind": "Kind-1177",
-  "text": "Text-1178",
+  "id": "ID-1179",
+  "at": "2026-01-02T22:44:05Z",
+  "turn_at": "2026-01-02T22:46:05Z",
+  "kind": "Kind-1183",
+  "text": "Text-1184",
   "edited": true,
-  "detail": "Detail-1180",
-  "count": 1181,
-  "sender": "Sender-1182",
+  "detail": "Detail-1186",
+  "count": 1187,
+  "sender": "Sender-1188",
   "messages": [
    {
-    "sender": "Sender-1185",
-    "text": "Text-1186",
-    "at": "2026-01-02T22:52:05Z"
+    "sender": "Sender-1191",
+    "text": "Text-1192",
+    "at": "2026-01-02T22:58:05Z"
    },
    {
-    "sender": "Sender-1190",
-    "text": "Text-1191",
-    "at": "2026-01-02T22:57:05Z"
+    "sender": "Sender-1196",
+    "text": "Text-1197",
+    "at": "2026-01-02T23:03:05Z"
    }
   ],
   "link": {
-   "type": "Type-1196",
-   "position": "Position-1197",
-   "uid": 194,
-   "url": "URL-1199",
-   "machine_id": "MachineID-1200",
-   "session_id": "SessionID-1201",
-   "id": "ID-1202"
+   "type": "Type-1202",
+   "position": "Position-1203",
+   "uid": 200,
+   "url": "URL-1205",
+   "machine_id": "MachineID-1206",
+   "session_id": "SessionID-1207",
+   "id": "ID-1208"
   },
-  "via": "Via-1203",
-  "by": "By-1204"
+  "via": "Via-1209",
+  "by": "By-1210"
  },
- "rejected_reply_draft": "RejectedReplyDraft-1205",
+ "rejected_reply_draft": "RejectedReplyDraft-1211",
  "rejected_reply_drafts": [
-  "RejectedReplyDrafts-1207",
-  "RejectedReplyDrafts-1208"
+  "RejectedReplyDrafts-1213",
+  "RejectedReplyDrafts-1214"
  ],
  "handed_drafts": [
-  "HandedDrafts-1210",
-  "HandedDrafts-1211"
+  "HandedDrafts-1216",
+  "HandedDrafts-1217"
  ],
  "handed_cards": [
   {
-   "sum": "Sum-1214",
+   "sum": "Sum-1220",
    "card": {
-    "id": "ID-1216",
-    "version": 1217
+    "id": "ID-1222",
+    "version": 1223
    }
   },
   {
-   "sum": "Sum-1219",
+   "sum": "Sum-1225",
    "card": {
-    "id": "ID-1221",
-    "version": 1222
+    "id": "ID-1227",
+    "version": 1228
    }
   }
  ],
- "rule_of": "RuleOf-1223",
+ "rule_of": "RuleOf-1229",
  "group_summary_pending": true,
- "settled_of": "SettledOf-1225",
+ "settled_of": "SettledOf-1231",
  "task_event_marks": [
   {
-   "task_id": "TaskID-1228",
-   "key": "Key-1229",
-   "wake_at": "2026-01-02T23:35:05Z"
+   "task_id": "TaskID-1234",
+   "key": "Key-1235",
+   "wake_at": "2026-01-02T23:41:05Z"
   },
   {
-   "task_id": "TaskID-1233",
-   "key": "Key-1234",
-   "wake_at": "2026-01-02T23:40:05Z"
+   "task_id": "TaskID-1239",
+   "key": "Key-1240",
+   "wake_at": "2026-01-02T23:46:05Z"
   }
  ],
- "replied_of": "RepliedOf-1237",
+ "replied_of": "RepliedOf-1243",
  "owner_response": {
-  "kind": "Kind-1240",
-  "text": "Text-1241",
-  "reaction": "Reaction-1242",
-  "on": "On-1243",
-  "at": "2026-01-02T23:48:05Z",
-  "position": "Position-1245"
+  "kind": "Kind-1246",
+  "text": "Text-1247",
+  "reaction": "Reaction-1248",
+  "on": "On-1249",
+  "at": "2026-01-02T23:54:05Z",
+  "position": "Position-1251"
  },
- "arrived_of": "ArrivedOf-1246",
- "arrived_at": "2026-01-02T23:51:05Z",
+ "arrived_of": "ArrivedOf-1252",
+ "arrived_at": "2026-01-02T23:57:05Z",
  "meta": {
-  "raw": 1248
+  "raw": 1254
  },
  "group": {
-  "connector": "Connector-1251",
-  "thread": "Thread-1252"
+  "connector": "Connector-1257",
+  "thread": "Thread-1258"
  },
- "chain_seq": 1253,
- "suggest_seq": 1254,
+ "chain_seq": 1259,
+ "suggest_seq": 1260,
  "reply_approval": {
-  "version": 1257,
+  "version": 1263,
   "notified": true,
   "previous_urgent": true,
-  "previous_reason": "PreviousReason-1260",
-  "explanation": "Explanation-1261",
-  "note_suffix": "NoteSuffix-1262",
+  "previous_reason": "PreviousReason-1266",
+  "explanation": "Explanation-1267",
+  "note_suffix": "NoteSuffix-1268",
   "legacy_note": true,
-  "chain_id": "ChainID-1264"
+  "chain_id": "ChainID-1270"
  },
  "reply_policy": {
-  "category": "Category-1267",
-  "route": "Route-1268",
-  "content_version": "ContentVersion-1269",
-  "policy_revision": "PolicyRevision-1270",
+  "category": "Category-1273",
+  "route": "Route-1274",
+  "content_version": "ContentVersion-1275",
+  "policy_revision": "PolicyRevision-1276",
   "reviewed": true,
-  "reason": "Reason-1272",
-  "error": "Error-1273",
-  "at": "2026-01-03T00:18:05Z"
+  "reason": "Reason-1278",
+  "error": "Error-1279",
+  "at": "2026-01-03T00:24:05Z"
  },
  "mail_body_truncated": true
 }

@@ -241,7 +241,7 @@
   "reason": "Reason-391",
   "forwarded_at": "2026-01-02T09:36:05Z"
  },
- "version": "d2bca45defe1687b",
+ "version": "719f110659b07998",
  "triaged_by": "TriagedBy-404",
  "where": "Where-405",
  "follow": {
@@ -290,248 +290,248 @@
  },
  "suggestion_attempts": [
   {
-   "version": 607,
-   "status": "Status-608",
+   "version": 609,
+   "status": "Status-610",
    "retryable": true,
-   "code": "Code-610",
-   "text": "Text-611",
+   "code": "Code-612",
+   "text": "Text-613",
    "mentions": [
     {
-     "id": "ID-614",
-     "name": "Name-615"
+     "id": "ID-616",
+     "name": "Name-617"
     },
     {
-     "id": "ID-617",
-     "name": "Name-618"
+     "id": "ID-619",
+     "name": "Name-620"
     }
    ],
-   "at": "2026-01-02T13:24:05Z",
+   "at": "2026-01-02T13:26:05Z",
    "conversation": {
-    "machine_id": "MachineID-623",
-    "session_id": "SessionID-624"
+    "machine_id": "MachineID-625",
+    "session_id": "SessionID-626"
    },
-   "retry_after": 625
+   "retry_after": 627
   },
   {
-   "version": 784,
+   "version": 788,
    "status": "unknown",
    "retryable": false,
-   "code": "Code-787",
-   "text": "Text-788",
+   "code": "Code-791",
+   "text": "Text-792",
    "mentions": [
     {
-     "id": "ID-791",
-     "name": "Name-792"
+     "id": "ID-795",
+     "name": "Name-796"
     },
     {
-     "id": "ID-794",
-     "name": "Name-795"
+     "id": "ID-798",
+     "name": "Name-799"
     }
    ],
-   "at": "2026-01-02T16:21:05Z",
+   "at": "2026-01-02T16:25:05Z",
    "conversation": {
-    "machine_id": "MachineID-800",
-    "session_id": "SessionID-801"
+    "machine_id": "MachineID-804",
+    "session_id": "SessionID-805"
    },
-   "retry_after": 802
+   "retry_after": 806
   }
  ],
  "chain": [
   {
-   "id": "ID-961",
-   "at": "2026-01-02T19:06:05Z",
-   "kind": "Kind-965",
-   "text": "Text-966",
+   "id": "ID-967",
+   "at": "2026-01-02T19:12:05Z",
+   "kind": "Kind-971",
+   "text": "Text-972",
    "edited": true,
-   "detail": "Detail-968",
-   "count": 969,
-   "sender": "Sender-970",
+   "detail": "Detail-974",
+   "count": 975,
+   "sender": "Sender-976",
    "messages": [
     {
-     "sender": "Sender-973",
-     "text": "Text-974",
-     "at": "2026-01-02T19:20:05Z"
+     "sender": "Sender-979",
+     "text": "Text-980",
+     "at": "2026-01-02T19:26:05Z"
     },
     {
-     "sender": "Sender-978",
-     "text": "Text-979",
-     "at": "2026-01-02T19:25:05Z"
+     "sender": "Sender-984",
+     "text": "Text-985",
+     "at": "2026-01-02T19:31:05Z"
     }
    ],
    "link": {
-    "type": "Type-984",
-    "position": "Position-985",
-    "uid": 233,
-    "url": "URL-987",
-    "machine_id": "MachineID-988",
-    "session_id": "SessionID-989",
-    "id": "ID-990"
+    "type": "Type-990",
+    "position": "Position-991",
+    "uid": 239,
+    "url": "URL-993",
+    "machine_id": "MachineID-994",
+    "session_id": "SessionID-995",
+    "id": "ID-996"
    },
-   "via": "Via-991",
-   "by": "By-992"
+   "via": "Via-997",
+   "by": "By-998"
   },
   {
-   "id": "ID-994",
+   "id": "ID-1000",
    "at": "2026-01-02T03:27:05Z",
    "kind": "self_replied",
-   "text": "Text-999",
+   "text": "Text-1005",
    "edited": true,
-   "detail": "Detail-1001",
-   "count": 1002,
-   "sender": "Sender-1003",
+   "detail": "Detail-1007",
+   "count": 1008,
+   "sender": "Sender-1009",
    "messages": [
     {
-     "sender": "Sender-1006",
-     "text": "Text-1007",
-     "at": "2026-01-02T19:53:05Z"
+     "sender": "Sender-1012",
+     "text": "Text-1013",
+     "at": "2026-01-02T19:59:05Z"
     },
     {
-     "sender": "Sender-1011",
-     "text": "Text-1012",
-     "at": "2026-01-02T19:58:05Z"
+     "sender": "Sender-1017",
+     "text": "Text-1018",
+     "at": "2026-01-02T20:04:05Z"
     }
    ],
    "link": {
-    "type": "Type-1017",
-    "position": "Position-1018",
-    "uid": 15,
-    "url": "URL-1020",
-    "machine_id": "MachineID-1021",
-    "session_id": "SessionID-1022",
-    "id": "ID-1023"
+    "type": "Type-1023",
+    "position": "Position-1024",
+    "uid": 21,
+    "url": "URL-1026",
+    "machine_id": "MachineID-1027",
+    "session_id": "SessionID-1028",
+    "id": "ID-1029"
    },
-   "via": "Via-1024",
-   "by": "By-1025"
+   "via": "Via-1030",
+   "by": "By-1031"
   }
  ],
- "chain_count": 1026,
+ "chain_count": 1032,
  "related": [
   {
-   "id": "ID-1029",
-   "title": "Title-1030",
-   "source": "Source-1031"
+   "id": "ID-1035",
+   "title": "Title-1036",
+   "source": "Source-1037"
   },
   {
-   "id": "ID-1033",
-   "title": "Title-1034",
-   "source": "Source-1035"
+   "id": "ID-1039",
+   "title": "Title-1040",
+   "source": "Source-1041"
   }
  ],
  "handoffs": [
   {
-   "machine_id": "MachineID-1038",
-   "session_id": "SessionID-1039",
-   "at": "2026-01-02T20:24:05Z"
+   "machine_id": "MachineID-1044",
+   "session_id": "SessionID-1045",
+   "at": "2026-01-02T20:30:05Z"
   },
   {
-   "machine_id": "MachineID-1046",
-   "session_id": "SessionID-1047",
-   "at": "2026-01-02T20:32:05Z"
+   "machine_id": "MachineID-1052",
+   "session_id": "SessionID-1053",
+   "at": "2026-01-02T20:38:05Z"
   }
  ],
  "can_reply": true,
  "can_draft": false,
  "linked_tasks": [
   {
-   "id": "ID-1059",
-   "title": "Title-1060",
-   "phase": "Phase-1061",
-   "via": "Via-1062",
-   "binding_id": "BindingID-1063",
+   "id": "ID-1065",
+   "title": "Title-1066",
+   "phase": "Phase-1067",
+   "via": "Via-1068",
+   "binding_id": "BindingID-1069",
    "following": true,
-   "link_id": "LinkID-1065",
-   "link_state": "LinkState-1066",
-   "source_kind": "SourceKind-1067",
-   "confidence": "Confidence-1068",
-   "progress_state": "ProgressState-1069",
-   "progress_summary": "ProgressSummary-1070",
-   "progress_on": "ProgressOn-1071",
-   "progress_at": "2026-01-02T20:56:05Z",
-   "leader_name": "LeaderName-1073",
-   "leader_machine_id": "LeaderMachineID-1074",
-   "leader_session_id": "LeaderSessionID-1075",
-   "status_line": "StatusLine-1076"
+   "link_id": "LinkID-1071",
+   "link_state": "LinkState-1072",
+   "source_kind": "SourceKind-1073",
+   "confidence": "Confidence-1074",
+   "progress_state": "ProgressState-1075",
+   "progress_summary": "ProgressSummary-1076",
+   "progress_on": "ProgressOn-1077",
+   "progress_at": "2026-01-02T21:02:05Z",
+   "leader_name": "LeaderName-1079",
+   "leader_machine_id": "LeaderMachineID-1080",
+   "leader_session_id": "LeaderSessionID-1081",
+   "status_line": "StatusLine-1082"
   },
   {
-   "id": "ID-1078",
-   "title": "Title-1079",
-   "phase": "Phase-1080",
-   "via": "Via-1081",
-   "binding_id": "BindingID-1082",
+   "id": "ID-1084",
+   "title": "Title-1085",
+   "phase": "Phase-1086",
+   "via": "Via-1087",
+   "binding_id": "BindingID-1088",
    "following": true,
-   "link_id": "LinkID-1084",
-   "link_state": "LinkState-1085",
-   "source_kind": "SourceKind-1086",
-   "confidence": "Confidence-1087",
-   "progress_state": "ProgressState-1088",
-   "progress_summary": "ProgressSummary-1089",
-   "progress_on": "ProgressOn-1090",
-   "progress_at": "2026-01-02T21:15:05Z",
-   "leader_name": "LeaderName-1092",
-   "leader_machine_id": "LeaderMachineID-1093",
-   "leader_session_id": "LeaderSessionID-1094",
-   "status_line": "StatusLine-1095"
+   "link_id": "LinkID-1090",
+   "link_state": "LinkState-1091",
+   "source_kind": "SourceKind-1092",
+   "confidence": "Confidence-1093",
+   "progress_state": "ProgressState-1094",
+   "progress_summary": "ProgressSummary-1095",
+   "progress_on": "ProgressOn-1096",
+   "progress_at": "2026-01-02T21:21:05Z",
+   "leader_name": "LeaderName-1098",
+   "leader_machine_id": "LeaderMachineID-1099",
+   "leader_session_id": "LeaderSessionID-1100",
+   "status_line": "StatusLine-1101"
   }
  ],
  "linked_personal_todos": [
   {
-   "id": "ID-1098",
-   "title": "Title-1099",
+   "id": "ID-1104",
+   "title": "Title-1105",
    "done": true
   },
   {
-   "id": "ID-1102",
-   "title": "Title-1103",
+   "id": "ID-1108",
+   "title": "Title-1109",
    "done": true
   }
  ],
  "external_entities": [
   {
    "ref": {
-    "provider": "Provider-1108",
-    "channel": "Channel-1109",
+    "provider": "Provider-1114",
+    "channel": "Channel-1115",
     "container": {
-     "kind": "Kind-1111",
-     "id": "ID-1112"
+     "kind": "Kind-1117",
+     "id": "ID-1118"
     },
     "item": {
-     "kind": "Kind-1114",
-     "id": "ID-1115"
+     "kind": "Kind-1120",
+     "id": "ID-1121"
     }
    },
-   "kind": "Kind-1116",
-   "label": "Label-1117",
-   "name": "Name-1118",
-   "detail": "Detail-1119",
+   "kind": "Kind-1122",
+   "label": "Label-1123",
+   "name": "Name-1124",
+   "detail": "Detail-1125",
    "default_bind": true,
-   "delivery_route": "DeliveryRoute-1121"
+   "delivery_route": "DeliveryRoute-1127"
   },
   {
    "ref": {
-    "provider": "Provider-1124",
-    "channel": "Channel-1125",
+    "provider": "Provider-1130",
+    "channel": "Channel-1131",
     "container": {
-     "kind": "Kind-1127",
-     "id": "ID-1128"
+     "kind": "Kind-1133",
+     "id": "ID-1134"
     },
     "item": {
-     "kind": "Kind-1130",
-     "id": "ID-1131"
+     "kind": "Kind-1136",
+     "id": "ID-1137"
     }
    },
-   "kind": "Kind-1132",
-   "label": "Label-1133",
-   "name": "Name-1134",
-   "detail": "Detail-1135",
+   "kind": "Kind-1138",
+   "label": "Label-1139",
+   "name": "Name-1140",
+   "detail": "Detail-1141",
    "default_bind": true,
-   "delivery_route": "DeliveryRoute-1137"
+   "delivery_route": "DeliveryRoute-1143"
   }
  ],
- "context": "Context-1142",
+ "context": "Context-1148",
  "visibility_excluded": true,
- "reply_category": "ReplyCategory-1162",
- "reply_mode": "ReplyMode-1163",
- "reply_classified_of": "ReplyClassifiedOf-1164",
- "reply_policy_rev": "ReplyPolicyRev-1165",
+ "reply_category": "ReplyCategory-1168",
+ "reply_mode": "ReplyMode-1169",
+ "reply_classified_of": "ReplyClassifiedOf-1170",
+ "reply_policy_rev": "ReplyPolicyRev-1171",
  "reply_reviewed": true
 }
