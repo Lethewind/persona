@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"pgregory.net/rapid"
+
 	"github.com/nwverse/persona/server/internal/assistant/launch/launchadapt"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -32,6 +34,62 @@ func seedStaleAgyModelQuota(t *testing.T, s *Component, machine, launcher, model
 			h.ModelCooldowns = map[string]modelQuotaCooldown{}
 		}
 		h.ModelCooldowns[key] = modelQuotaCooldown{Failures: fails, CheckedAt: checkedAt}
+	})
+}
+
+func TestModelQuotaUnavailableNowIsolationAndRecoveryRapid(t *testing.T) {
+	rapid.Check(t, func(rt *rapid.T) {
+		ctx := t.Context()
+		s, f := launcherHealthHub(t)
+		machines := rapid.Permutation([]string{"l4", "box"}).Draw(rt, "machines")
+		launchers := rapid.Permutation([]string{"agy", "agy@work"}).Draw(rt, "launchers")
+		machine, launcher := machines[0], launchers[0]
+		names := rapid.Permutation([]string{"carbon", "neon"}).Draw(rt, "models")
+		ids := []string{names[0], "gemini-4-" + names[0], "fast"}
+		evidence := rapid.SampledFrom(ids).Draw(rt, "evidence")
+		request := rapid.SampledFrom(ids).Draw(rt, "request")
+		stale := rapid.Bool().Draw(rt, "pastEstimate")
+		pass := rapid.Bool().Draw(rt, "probePasses")
+		s.CacheLauncherModelRows(ctx, machine, launcher, []proto.AgentModel{
+			{ID: ids[0], Resolved: ids[1], Aliases: ids[2:]}, {ID: names[1]},
+		})
+		at := time.Now().UTC()
+		var wantProbes int32
+		if stale {
+			at = at.Add(-3 * time.Hour)
+			wantProbes = 1
+		}
+		seedStaleAgyModelQuota(t, s, machine, launcher, evidence, 1, at, at.Add(time.Hour))
+		var probes atomic.Int32
+		f.answerNode(assistantwire.DeviceLaunchersCheck, func(_ string, _ json.RawMessage) (any, error) {
+			probes.Add(1)
+			if !pass {
+				return proto.LauncherCheck{Agent: "agy", Error: "context deadline exceeded"}, nil
+			}
+			return proto.LauncherCheck{OK: true, Agent: "agy", Model: ids[1]}, nil
+		})
+		for _, other := range []struct{ machine, launcher, model string }{
+			{machine, launcher, names[1]}, {machines[1], launcher, evidence}, {machine, launchers[1], evidence},
+		} {
+			if _, blocked := s.ModelQuotaUnavailableNow(ctx, other.machine, other.launcher, other.model); blocked || probes.Load() != 0 {
+				rt.Fatalf("quota leaked to %v: blocked=%v probes=%d", other, blocked, probes.Load())
+			}
+		}
+		for _, id := range ids {
+			if _, blocked := s.ModelQuotaUnavailable(ctx, machine, launcher, id); !blocked {
+				rt.Fatalf("missing evidence for %q under %q", id, evidence)
+			}
+		}
+		wantBlocked := !stale || !pass
+		_, blocked := s.ModelQuotaUnavailableNow(ctx, machine, launcher, request)
+		if blocked != wantBlocked || probes.Load() != wantProbes {
+			rt.Fatalf("blocked=%v probes=%d, stale=%v pass=%v", blocked, probes.Load(), stale, pass)
+		}
+		for _, id := range ids {
+			if _, blocked := s.ModelQuotaUnavailable(ctx, machine, launcher, id); blocked != wantBlocked {
+				rt.Fatalf("inconsistent recovery for %q: blocked=%v", id, blocked)
+			}
+		}
 	})
 }
 

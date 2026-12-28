@@ -60,11 +60,7 @@ func (s *Service) prepareOwnerTodoHandoff(ctx context.Context, todo Todo, req to
 	// Unresolved approval, unknown-agent-state, and permission-escalation checks run before anything touches the predecessor.
 	// When the predecessor's permission mode cannot be established, default conservatively to "default" so
 	// target launcher defaults (e.g. Auto Accept) never silently escalate permissions.
-	srcPerm := cmp.Or(pred.permission(), "default")
-	effectivePerm := req.Permission
-	if effectivePerm == "" {
-		effectivePerm = srcPerm
-	}
+	effectivePerm := cmp.Or(req.Permission, pred.permission(), "default")
 	if err := s.checkContinuationBlockers(ctx, todo, targetMachine, effectivePerm, effectivePerm == "plan", true, false); err != nil {
 		return ownerTodoHandoffPlan{}, http.StatusConflict, continuationBlockerCode(err, "handoff_blocked"), err
 	}
@@ -127,15 +123,16 @@ func (s *Service) prepareOwnerTodoHandoff(ctx context.Context, todo Todo, req to
 		prompt = fmt.Sprintf("Continue to-do %s (%s) from the recorded handoff context above.", todo.ID, todo.Title)
 	}
 	resolved.RequestedPreset = cmp.Or(resolved.RequestedPreset, req.Tier)
-	var dispatch *models.TaskDispatch
+	dispatch := picked.TaskDispatch(nil, false)
 	taskLauncher, taskModel := launcher, resolved.EffectiveModel()
-	if picked != nil {
-		dispatch = picked.TaskDispatch(nil, false)
-	}
 	if picked != nil && !picked.Bypass {
 		// Preserve the selection as a role request when starting. A selected fallback launcher is
 		// not an explicit override of the role's first candidate.
 		taskLauncher, taskModel = req.Launcher, req.Model
+	} else if !req.Preview && taskModel != "" {
+		if _, blocked := s.models().ModelQuotaUnavailableNow(ctx, m.ID, taskLauncher, taskModel); blocked {
+			return ownerTodoHandoffPlan{}, http.StatusConflict, "launcher_unhealthy", i18n.Err("assistant-start.model_quota_unavailable", i18n.Args{"model": taskModel})
+		}
 	}
 	bc := proto.MergeBoundaryConstraints(s.sessionBoundaryConstraints(ctx, pred.agent.MachineID, pred.agent.SessionID), s.todoBoundaryConstraints(todo.ID, nil))
 	if err := s.requireNodeBoundary(m, bc); err != nil {
