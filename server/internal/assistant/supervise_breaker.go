@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"slices"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/supervisepure"
@@ -13,19 +12,11 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// Circuit breaker and backoff for the background supervisor (#12650).
-//
-// If a background supervisor round hits assistant_denied / missing assistant authorization, or completes consecutive
-// rounds on the same task's all_stopped signal with zero supervision progress (no task_review, agent_send,
-// supervision_finish, or task state change), the manager stops re-waking it every few minutes: it backs off
-// exponentially, falls back once to the main conversation with a clear note, and suppresses further background wakes
-// during the backoff window so it cannot spin indefinitely or spam approval prompts.
+// Back off after an authorization denial or repeated all_stopped rounds without progress (#12650).
+// Fall back to the main conversation once per window and suppress further wakes.
 
 var (
-	// backgroundNoOpMax is how many consecutive no-op background supervisor rounds on a task's all_stopped signal
-	// trip the circuit breaker (tests may override).
-	backgroundNoOpMax = 2
-	// backgroundBreakerBase and backgroundBreakerMax bound the exponential backoff after tripping.
+	backgroundNoOpMax     = 2 // consecutive all_stopped rounds without progress
 	backgroundBreakerBase = 30 * time.Minute
 	backgroundBreakerMax  = 2 * time.Hour
 )
@@ -38,11 +29,18 @@ type allStoppedSnapshot struct {
 	updatedAt time.Time
 }
 
+// A round can start and end during dispatch. A denial can also occur entirely within one idle period.
+type backgroundRoundRef struct {
+	active  *backgroundActiveRound
+	seq     uint64
+	authSeq uint64
+}
+
 type backgroundActiveRound struct {
 	seq         uint64
 	deliveredAt time.Time
 	allStopped  map[string]allStoppedSnapshot // todoID -> task state when the round was delivered
-	progressed  bool                          // true once a supervision progress tool succeeded in this round
+	progressed  bool                          // true after a qualifying receipt in this round
 	authDenied  bool                          // true if assistant_denied occurred during this round
 	deniedTool  string
 }
@@ -57,6 +55,7 @@ type allStoppedBreakerState struct {
 
 type superviseBreaker struct {
 	seq            uint64
+	authSeq        uint64
 	active         *backgroundActiveRound
 	byTodo         map[string]*allStoppedBreakerState
 	authTrips      int
@@ -85,12 +84,7 @@ func (r *superviseRounds) breakerSnapshots(now time.Time) []breakerreg.Snapshot 
 	return append(breakerreg.SummarizeClosed("assistant.supervise_breaker", active, breakerreg.DefaultMaxActive), r.breaker.extraProbes.Snapshots(now)...)
 }
 
-// backgroundProgressTools are the tools whose successful execution proves a supervision round made progress.
-var backgroundProgressTools = []string{"task_review", "supervision_finish", "agent_send", "task_scope", "task_decided", "task_plan",
-	"interaction_answer", "ask_escalate", "notify_user"}
-
-// backgroundRoundDelivered records that a supervision digest was delivered to the background supervisor.
-// If a previous round was never closed by TurnEnded, it is evaluated first.
+// Settle a missed TurnEnded before recording the next delivered digest.
 func (s *Service) backgroundRoundDelivered(ctx context.Context, to string, msg relayMsg, now time.Time) {
 	if msg.Tool != superviseTool || !s.isBackground(ctx, to) {
 		return
@@ -118,20 +112,22 @@ func (s *Service) backgroundRoundDelivered(ctx context.Context, to string, msg r
 	r := &s.background.rounds
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.breaker.active != nil {
-		s.finalizeBackgroundRoundLocked(ctx, now)
-	}
+	s.finalizeBackgroundRoundLocked(ctx, now)
 	r.breaker.seq++
-	r.breaker.active = &backgroundActiveRound{
-		seq:         r.breaker.seq,
-		deliveredAt: now,
-		allStopped:  snapshots,
-	}
+	r.breaker.active = &backgroundActiveRound{seq: r.breaker.seq, deliveredAt: now, allStopped: snapshots}
 }
 
-// noteAssistantDenied trips the background supervisor circuit breaker when the current background supervisor or one of
-// its verified round forks hits assistant_denied so the hub stops re-waking it on a broken auth path. Unrelated or
-// unrecognized sessions on the same machine are ignored so an ordinary agent cannot disable background supervision.
+func (br *superviseBreaker) ensureTaskBreaker(id string) *allStoppedBreakerState {
+	if br.byTodo == nil {
+		br.byTodo = map[string]*allStoppedBreakerState{}
+	}
+	if br.byTodo[id] == nil {
+		br.byTodo[id] = &allStoppedBreakerState{}
+	}
+	return br.byTodo[id]
+}
+
+// Only the current background supervisor and its verified forks can trip the authorization breaker.
 func (s *Service) noteAssistantDenied(ctx context.Context, machine, session, tool string) {
 	cfg := s.settings(ctx)
 	if cfg.BackgroundSupervisor == "" || session == "" || session == cfg.Main || s.supervisionRoleOf(ctx, session).IsLeader() {
@@ -141,12 +137,10 @@ func (s *Service) noteAssistantDenied(ctx context.Context, machine, session, too
 	if machine != "" && bgMachine != "" && !s.sameMachine(machine, bgMachine) {
 		return
 	}
-	isBg := session == cfg.BackgroundSupervisor
-	if !isBg {
-		_, isBg = s.backgroundForkBase(ctx, machine, session)
-	}
-	if !isBg {
-		return
+	if session != cfg.BackgroundSupervisor {
+		if _, ok := s.backgroundForkBase(ctx, machine, session); !ok {
+			return
+		}
 	}
 	if sess, known := s.nodeSession(machine, session); known && sess.PaneID != "" {
 		return
@@ -155,6 +149,7 @@ func (s *Service) noteAssistantDenied(ctx context.Context, machine, session, too
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	br := &r.breaker
+	br.authSeq++ // Even a denial inside the current window supersedes earlier dispatches.
 	now := time.Now()
 	if br.active != nil {
 		br.active.authDenied = true
@@ -167,15 +162,8 @@ func (s *Service) noteAssistantDenied(ctx context.Context, machine, session, too
 	backoff := backgroundBreakerBackoff(br.authTrips)
 	br.authUntil, br.authAlerted, br.lastDeniedTool = now.Add(backoff), false, tool
 	if br.active != nil {
-		if br.byTodo == nil {
-			br.byTodo = map[string]*allStoppedBreakerState{}
-		}
 		for todoID := range br.active.allStopped {
-			st := br.byTodo[todoID]
-			if st == nil {
-				st = &allStoppedBreakerState{}
-				br.byTodo[todoID] = st
-			}
+			st := br.ensureTaskBreaker(todoID)
 			st.trips++
 			st.trippedUntil, st.reason, st.alerted = br.authUntil, "assistant_denied", false
 		}
@@ -183,20 +171,15 @@ func (s *Service) noteAssistantDenied(ctx context.Context, machine, session, too
 	s.logf("supervise: background supervisor hit assistant_denied on %s (session %s); backing off for %s", tool, short(session), backoff)
 }
 
-// noteBackgroundToolProgress records that a supervision progress tool succeeded for the background supervisor (or one
-// of its forked rounds), clearing the active round's no-op flag and resetting any tripped auth/task breaker.
-func (s *Service) noteBackgroundToolProgress(ctx context.Context, self, name string, args json.RawMessage) {
-	if !slices.Contains(backgroundProgressTools, name) || !s.isBackgroundSession(ctx, self) {
-		return
-	}
+func (s *Service) noteBackgroundToolProgress(ctx context.Context, ref backgroundRoundRef, call ToolCall) {
 	var a struct {
 		TodoID    string `json:"todo_id"`
 		Machine   string `json:"machine"`
 		SessionID string `json:"session_id"`
 	}
-	_ = json.Unmarshal(args, &a)
+	_ = json.Unmarshal(call.Arguments, &a)
 	todoID := a.TodoID
-	if todoID == "" && name == "agent_send" && a.SessionID != "" {
+	if todoID == "" && call.Name == "agent_send" && a.SessionID != "" {
 		if m, ok := s.machineByName(ctx, a.Machine); ok {
 			todoID = s.activeTodoOf(m.ID, a.SessionID)
 		} else if a.Machine != "" {
@@ -207,34 +190,45 @@ func (s *Service) noteBackgroundToolProgress(ctx context.Context, self, name str
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	br := &r.breaker
-	if br.active != nil {
-		br.active.progressed = true
-		if name == "supervision_finish" {
-			for id := range br.active.allStopped {
-				delete(br.byTodo, id)
-			}
-		}
+	round := ref.active
+	if br.active != round || br.seq != ref.seq || round != nil && round.authDenied {
+		return
 	}
-	if todoID != "" {
+	if call.Name == "supervision_finish" {
+		if round == nil {
+			return
+		}
+		for id := range round.allStopped {
+			delete(br.byTodo, id)
+		}
+	} else if todoID != "" {
 		delete(br.byTodo, todoID)
 	}
-	br.authTrips, br.authUntil, br.authAlerted, br.lastDeniedTool = 0, time.Time{}, false, ""
+	if round != nil {
+		round.progressed = true
+	}
+	if br.authSeq == ref.authSeq {
+		br.authTrips, br.authUntil, br.authAlerted, br.lastDeniedTool = 0, time.Time{}, false, ""
+	}
 }
 
-// resetBackgroundBreakerForTodo clears per-task all_stopped circuit-breaker state when the task makes real progress
-// (agent starts working again, or task is reviewed/closed).
+// A review can finish after a denial. Preserve that round's original backoff through settlement.
 func (s *Service) resetBackgroundBreakerForTodo(todoID string) {
 	if todoID == "" {
 		return
 	}
 	r := &s.background.rounds
 	r.mu.Lock()
+	defer r.mu.Unlock()
+	if active := r.breaker.active; active != nil && active.authDenied {
+		st := r.breaker.byTodo[todoID]
+		if _, stopped := active.allStopped[todoID]; stopped && st != nil && st.reason == "assistant_denied" {
+			return
+		}
+	}
 	delete(r.breaker.byTodo, todoID)
-	r.mu.Unlock()
 }
 
-// backgroundRoundTurnEnded evaluates the active background supervision round once the background supervisor's turn
-// finishes.
 func (s *Service) backgroundRoundTurnEnded(ctx context.Context, sid string, now time.Time) {
 	if !s.isBackgroundSession(ctx, sid) {
 		return
@@ -247,16 +241,11 @@ func (s *Service) backgroundRoundTurnEnded(ctx context.Context, sid string, now 
 
 func (s *Service) todoStateProgressed(todoID string, snap allStoppedSnapshot) bool {
 	t, ok := s.todoNow(todoID)
-	if !ok || t.DoneAt != nil {
+	if !ok || t.DoneAt != nil || t.Supervision == nil {
 		return true
 	}
-	if t.Supervision == nil {
-		return true
-	}
-	if len(t.Supervision.Reviews) != snap.reviewLen || t.Supervision.state(t) != snap.state {
-		return true
-	}
-	return !snap.updatedAt.IsZero() && t.Supervision.UpdatedAt.After(snap.updatedAt)
+	return len(t.Supervision.Reviews) != snap.reviewLen || t.Supervision.state(t) != snap.state ||
+		!snap.updatedAt.IsZero() && t.Supervision.UpdatedAt.After(snap.updatedAt)
 }
 
 // finalizeBackgroundRoundLocked settles the active background supervision round; r.mu is held.
@@ -279,14 +268,7 @@ func (s *Service) finalizeBackgroundRoundLocked(ctx context.Context, now time.Ti
 			delete(br.byTodo, todoID)
 			continue
 		}
-		if br.byTodo == nil {
-			br.byTodo = map[string]*allStoppedBreakerState{}
-		}
-		st := br.byTodo[todoID]
-		if st == nil {
-			st = &allStoppedBreakerState{}
-			br.byTodo[todoID] = st
-		}
+		st := br.ensureTaskBreaker(todoID)
 		st.noOps++
 		if !active.authDenied && st.noOps < backgroundNoOpMax {
 			continue

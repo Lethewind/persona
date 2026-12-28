@@ -64,6 +64,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/sharedelegation"
 	"github.com/nwverse/persona/server/internal/assistant/spacereview"
 	"github.com/nwverse/persona/server/internal/assistant/startfailure"
+	"github.com/nwverse/persona/server/internal/assistant/supervisepure"
 	"github.com/nwverse/persona/server/internal/assistant/supervisors/supervisionstore"
 	"github.com/nwverse/persona/server/internal/assistant/task/permconfirm"
 	"github.com/nwverse/persona/server/internal/assistant/task/recovery"
@@ -224,11 +225,12 @@ func (s *Service) tool(ctx context.Context, call ToolCall) (ret proto.ToolResult
 	if outward {
 		ctx = requestrole.WithVisitor(withOutwardReader(ctx), s.visitor(ctx, call.MachineID, call.SessionID)) // and a visitor's, whose tree
 	}
-	res, err := s.runTool(ctx, call.MachineID, call.SessionID, call.Name, args)
+	res, err := s.runWithBackgroundProgress(ctx, call, func() (string, error) {
+		return s.runTool(ctx, call.MachineID, call.SessionID, call.Name, args)
+	})
 	if err != nil {
 		return toolschema.Failure(err, outwardText(outward, err.Error()))
 	}
-	s.noteBackgroundToolProgress(ctx, call.SessionID, call.Name, args)
 	// A conversation that writes to other people never reads the private parts of a profile, whichever tool would
 	// give them (guest.go).
 	result := proto.TextResult(outwardText(outward, res), false)
@@ -236,6 +238,22 @@ func (s *Service) tool(ctx context.Context, call ToolCall) (ret proto.ToolResult
 	// separate second text block to close out/yield the turn before more irreversible external writes. The first
 	// block's JSON is untouched; with nothing new to announce the result is returned unchanged.
 	return appendOwnerWaitingNotice(result, call.SessionID, s)
+}
+
+// Capture the round before dispatch. The tool runs unlocked and can outlive its turn.
+func (s *Service) runWithBackgroundProgress(ctx context.Context, call ToolCall, run func() (string, error)) (string, error) {
+	if !supervisepure.IsBackgroundProgressTool(call.Name) || !s.isBackgroundCallerOn(ctx, call.MachineID, call.SessionID) {
+		return run()
+	}
+	r := &s.background.rounds
+	r.mu.Lock()
+	ref := backgroundRoundRef{active: r.breaker.active, seq: r.breaker.seq, authSeq: r.breaker.authSeq}
+	r.mu.Unlock()
+	res, err := run()
+	if err == nil && supervisepure.BackgroundToolProgress(call.Name, res) {
+		s.noteBackgroundToolProgress(ctx, ref, call)
+	}
+	return res, err
 }
 
 // appTool runs a tool that is app's (app.call app.tool).
