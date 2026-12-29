@@ -77,12 +77,10 @@ func (s *Service) sendDigestLocked(ctx context.Context) {
 	s.recheckOutageHolds(ctx, time.Now())
 	b := &s.supervise
 	if err := s.ensureTodosLoaded(ctx); err != nil {
-		b.mu.Lock()
-		b.init()
-		s.retryDigestLocked(s.superviseTimings().urgent)
-		b.mu.Unlock()
+		s.retrySupervisionSoon()
 		return
 	}
+	settled := s.reconcileStops(ctx)
 	s.restoreSupervisePending(ctx)
 	reviewer := s.prepareIndependentReviewer(ctx)
 	b.routingMu.RLock()
@@ -119,35 +117,39 @@ func (s *Service) sendDigestLocked(ctx context.Context) {
 		b.mu.Lock()
 	}
 	b.timer, b.timerAt = nil, time.Time{}
+	if !settled {
+		s.retryDigestLocked(s.superviseTimings().urgent)
+	}
 	b.syncBatchInterval(batch)
-	list := make([]superviseSignal, 0, len(b.pending))
-	for id, g := range b.pending {
-		if g.Kind == sigReport && g.Report == upReportDone && !hasPendingTurnSignalLocked(b.pending, g.Todo) {
-			if until, active := activeReviews[g.Todo]; active && g.NotBefore.Before(until) {
-				g.NotBefore = until
-				b.pending[id] = g
-			}
-		}
-		list = append(list, g)
-	}
-	now := time.Now()
-	var waitForSchedule time.Duration
-	var scheduled bool
-	if digestPolicy.Enabled {
-		waitForSchedule, scheduled = digestWaitForPolicy(now, list, s.superviseTimings())
-	} else {
-		waitForSchedule, scheduled = digestWaitWithBatchEnabled(now, b.last, list, s.superviseTimings(), batch, digestPolicy.Enabled)
-	}
-	if !scheduled || waitForSchedule > time.Second {
-		if scheduled {
-			s.scheduleDigestLocked(now)
-		}
+	if !b.pendingLoaded {
+		s.retryDigestLocked(s.superviseTimings().urgent)
 		b.mu.Unlock()
 		return
 	}
-	list = slices.DeleteFunc(list, func(g superviseSignal) bool {
-		return signalNotBeforePending(g, now) || gating && supervisionBatchDeferred(g, now, digestPolicy.Enabled)
-	})
+	now := time.Now()
+	b.retiring.Retry(now, s.superviseTimings().urgent, s.retirePending, s.armDigestLocked)
+	withReviewDeadline := func(g superviseSignal) (superviseSignal, bool) {
+		if g.Kind == sigReport && g.Report == upReportDone && !hasPendingTurnSignalLocked(b.pending, g.Todo) {
+			until, active := activeReviews[g.Todo]
+			g.NotBefore = maxTime(g.NotBefore, until)
+			return g, active
+		}
+		return g, false
+	}
+	list := supervisequeue.Gather(b.pending, &b.saving, now, func(g superviseSignal) time.Time { return g.retrySave }, func(g superviseSignal) {
+		s.relays.startInflight()
+		go s.retryCheckpoint(g)
+	}, withReviewDeadline)
+	waitForSchedule, scheduled := digestPolicy.wait(now, b.last, list, s.superviseTimings())
+	if !scheduled || waitForSchedule > time.Second {
+		s.scheduleDigestLocked(now)
+		b.mu.Unlock()
+		return
+	}
+	blocked := func(g superviseSignal) bool {
+		return !g.retrySave.IsZero() || signalNotBeforePending(g, now) || gating && supervisionBatchDeferred(g, now, digestPolicy.Enabled)
+	}
+	list = slices.DeleteFunc(list, blocked)
 	if len(list) == 0 {
 		s.scheduleDigestLocked(now)
 		b.mu.Unlock()
@@ -170,74 +172,34 @@ func (s *Service) sendDigestLocked(ctx context.Context) {
 		}
 		return !gone[to]
 	}
-	// What waits for a main conversation: everything while there is no machine (the hub's hello while the bus is down);
-	// while no main conversation is set, only what the conversation that dispatched its task cannot be told either
-	// (#10126): the rest goes there now.
+	// Without main, deliver only to an available dispatcher (#10126).
 	waits := map[string]bool{}
 	for _, g := range list {
 		if here.MachineID == "" || here.Main == "" && !s.toldWithoutMain(ctx, here, g, there) {
 			waits[g.id()] = true
 		}
 	}
+	b.mu.Lock()
+	line := supervisequeue.WaitingLog(&b.noMainSince, &b.noMainLogged, now, superviseNoMainLogEvery, len(waits), here.Main != "")
 	if len(waits) > 0 {
-		// Nowhere to tell them now. They stay pending and untold, and go out on a later try (#5420).
-		// Said once when it starts and then hourly: the watch's next pass tries again, and logging each try filled
-		// the hub's log with a line every 30 seconds while the main conversation was away. What went out meanwhile
-		// is not counted: only what still waits keeps this going.
-		b.mu.Lock()
-		first := b.noMainSince.IsZero()
-		if first {
-			b.noMainSince = now
-		}
-		logIt := first || now.Sub(b.noMainLogged) >= superviseNoMainLogEvery
-		if logIt {
-			b.noMainLogged = now
-		}
-		since, waiting := now.Sub(b.noMainSince), len(waits)
 		s.retryDigestLocked(s.superviseTimings().urgent)
-		b.mu.Unlock()
-		switch {
-		case first:
-			s.logf("supervise: no main conversation; %d signal(s) wait for one", waiting)
-		case logIt:
-			s.logf("supervise: still no main conversation after %s; %d signal(s) waiting", since.Round(time.Second), waiting)
-		}
-		if len(waits) == len(list) {
-			return
-		}
-	} else {
-		b.mu.Lock()
-		away := b.noMainSince
-		b.noMainSince, b.noMainLogged = time.Time{}, time.Time{}
-		b.mu.Unlock()
-		switch {
-		case away.IsZero():
-		case here.Main != "":
-			s.logf("supervise: main conversation found after %s; telling what waited", now.Sub(away).Round(time.Second))
-		default:
-			s.logf("supervise: what waited %s goes to the conversations that dispatched it", now.Sub(away).Round(time.Second))
-		}
+	}
+	b.mu.Unlock()
+	if line != "" {
+		s.logf("%s", line)
+	}
+	if len(waits) == len(list) {
+		return
 	}
 	activeReviews = s.activeAutoReviewDeadlines(time.Now().UTC(), reviewFallback)
 	b.mu.Lock()
-	list = list[:0]
-	held := map[string]superviseSignal{}
-	for id, g := range b.pending { // as they are now: one may have come or gone meanwhile
-		if g.Kind == sigReport && g.Report == upReportDone && !hasPendingTurnSignalLocked(b.pending, g.Todo) {
-			if until, active := activeReviews[g.Todo]; active {
-				if g.NotBefore.Before(until) {
-					g.NotBefore = until
-				}
-				held[id] = g
-				continue
-			}
+	list, held := supervisequeue.TakeDue(b.pending, waits, withReviewDeadline, blocked, func(g superviseSignal) superviseSignal {
+		if isStop(g) {
+			g.To = s.stopRoute(here, g)
 		}
-		if waits[id] || signalNotBeforePending(g, now) || gating && supervisionBatchDeferred(g, now, digestPolicy.Enabled) {
-			held[id] = g
-			continue
-		}
-		list = append(list, g)
-	}
+		g.hold = g.hold.Take(now)
+		return g
+	})
 	if len(list) == 0 {
 		if len(held) > 0 {
 			s.scheduleDigestLocked(now)
@@ -249,16 +211,12 @@ func (s *Service) sendDigestLocked(ctx context.Context) {
 	// Until the batch is marked sent below, the queue refuses its keys as taken: a signal raised again meanwhile is
 	// refused as it is once this digest is done (#17838). Every return clears what it did not mark; taken is never
 	// persisted, so a restart in between leaves nothing behind.
-	took := slices.Clone(list)
 	b.init()
-	for _, g := range took {
-		b.taken[g.id()] = g.Key
-	}
-	released := false // the marking below clears them in its own lock; only an early return takes it again
+	release := supervisequeue.ClaimBatch(b.taken, list, signalIdentity)
 	defer func() {
-		if !released {
+		if release != nil {
 			b.mu.Lock()
-			releaseTakenLocked(b, took)
+			release(nil, nil)
 			b.mu.Unlock()
 		}
 	}()
@@ -280,8 +238,9 @@ func (s *Service) sendDigestLocked(ctx context.Context) {
 	var order []string
 	leaders := map[[2]string][]superviseSignal{} // leader agent (machine, session) → the signals of its workers (task_leader.go)
 	var leaderOrder []TodoAgent
-	var wait []superviseSignal     // with no main conversation, what nobody else can be told either (routeTo)
-	s.rehomeLeaderlessWorkers(ctx) // a worker whose leader's task closed gets a supervisor that can act, before routing
+	var wait, suppressed []superviseSignal // wait: no main conversation; suppressed: deferred to breaker backoff expiry
+	s.rehomeLeaderlessWorkers(ctx)         // a worker whose leader's task closed gets a supervisor that can act, before routing
+	var lostBackground string
 	if s.backgroundNeeded(ctx, here, list) {
 		// A missing or outgrown reviewer cannot take new work. Recover its queue before retrying.
 		id, was := s.ensureBackground(ctx)
@@ -294,12 +253,8 @@ func (s *Service) sendDigestLocked(ctx context.Context) {
 		if lost := s.backgroundLost(ctx, was, cmp.Or(id, here.Main), web); len(lost) > 0 { // what waited for the one that is gone goes out with these
 			list = mergeSignals(lost, list)
 		}
-		if was != "" && id == "" {
-			for i := range list {
-				if list[i].To == was && list[i].Kind != sigAgentSendReplies {
-					list[i].To = "" // this digest's explicit legacy target is gone too: regather it for main
-				}
-			}
+		if id == "" {
+			lostBackground = was
 		}
 	}
 	var retry []superviseSignal
@@ -311,14 +266,15 @@ func (s *Service) sendDigestLocked(ctx context.Context) {
 		return
 	}
 	b.mu.Lock()
-	releaseTakenLocked(b, took)
-	released = true
-	for _, g := range list {
-		b.sent[g.id()] = g.Key
-	}
+	release(b.sent, list)
+	release = nil
 	b.last = now
 	b.mu.Unlock()
 	for _, g := range list {
+		// Revalidate first. An unknown worker snapshot retries with its original address.
+		if lostBackground != "" && g.To == lostBackground && g.Kind != sigAgentSendReplies {
+			g.To = ""
+		}
 		if next := s.currentSupervisorSignal(g); next.To != g.To {
 			s.replaceSupervisePending(g, next)
 			g = next
@@ -372,11 +328,14 @@ func (s *Service) sendDigestLocked(ctx context.Context) {
 			continue
 		}
 		if to == here.BackgroundSupervisor && to != here.Main && g.Kind != sigAgentSendReplies {
-			to, g = s.applyBackgroundBreaker(ctx, here, to, g, now)
+			// An acknowledged stop cannot spend a second fallback after a restart.
+			if g.Kind == sigAllStopped && g.Rewound.IsZero() && !g.Untold && s.toldTargetLocked(ctx, "", to, prompts.SuperviseEntry{}, g, time.Time{}) {
+				s.ackSupervisePending([]superviseSignal{g})
+				continue
+			}
+			to, g = s.applyBackgroundBreaker(ctx, here, to, g, time.Now())
 			if to == "" {
-				if g.NotBefore.After(now) {
-					wait = append(wait, g)
-				}
+				suppressed = append(suppressed, g)
 				continue
 			}
 		}
@@ -393,7 +352,7 @@ func (s *Service) sendDigestLocked(ctx context.Context) {
 		if digestPolicy.Enabled {
 			order = s.gateDigestBatchesForPolicy(ctx, order, groups, now, digestPolicy, cooldown)
 		} else {
-			order = s.gateDigestBatchesLegacy(order, groups, now, batch, cooldown)
+			order = s.gateDigestBatches(order, groups, now, batch, cooldown)
 		}
 		b.mu.Lock()
 		s.scheduleDigestLocked(now)
@@ -407,55 +366,25 @@ func (s *Service) sendDigestLocked(ctx context.Context) {
 	}
 	delivered := false
 	for _, lead := range leaderOrder {
-		withImgs, routine := taskapp.PartitionImageSignals(leaders[[2]string{lead.MachineID, lead.SessionID}], func(g superviseSignal) string { return g.DecisionImageAskKey })
-		for _, g := range withImgs {
-			delivered = s.deliverToLeaderAgent(ctx, lead, []superviseSignal{g}, web, now, prev) || delivered
-		}
-		if len(routine) > 0 {
-			delivered = s.deliverToLeaderAgent(ctx, lead, routine, web, now, prev) || delivered
-		}
+		delivered = supervisequeue.DispatchLeader(leaders[[2]string{lead.MachineID, lead.SessionID}], func(g superviseSignal) bool { return g.DecisionImageAskKey != "" }, signalTask, isStop, func(batch []superviseSignal) bool {
+			return s.deliverToLeaderAgent(ctx, lead, batch, web, now, prev)
+		}) || delivered
 	}
 	digestCtx := s.withDriftDigestBudget(ctx)
 	for _, to := range order {
-		var routine []superviseSignal
-		sent := false
-		for _, g := range groups[to] {
-			if g.TaskResultID == "" && g.DecisionImageAskKey == "" {
-				routine = append(routine, g)
-				continue
-			}
-			sent = s.deliverDigest(digestCtx, here, to, []superviseSignal{g}, web, now, prev, digestPolicy) || sent
-		}
-		if len(routine) > 0 {
-			sent = s.deliverDigest(digestCtx, here, to, routine, web, now, prev, digestPolicy) || sent
-		}
+		sent := supervisequeue.Dispatch(groups[to], func(g superviseSignal) bool { return g.TaskResultID != "" || g.DecisionImageAskKey != "" }, func(batch []superviseSignal) bool {
+			return s.deliverDigest(digestCtx, here, to, batch, web, now, prev, digestPolicy)
+		})
 		if sent {
 			delivered = true
 			s.toldRecipient(to, now) // its next routine signals wait out the cooldown (#11614)
 		}
 	}
-	if delivered && (len(order) > 1 || gating) {
-		// One message went out: what another left undone (put the last message back to prev) does not undo it.
-		b.mu.Lock()
-		if b.last.Before(now) {
-			b.last = now
-		}
-		b.mu.Unlock()
-	} else if gating && !delivered {
-		// A held or moot batch sent nothing. Do not invent a legacy last-message time in case batching is switched off.
-		b.mu.Lock()
-		if b.last.Equal(now) {
-			b.last = prev
-		}
-		b.mu.Unlock()
-	}
-	if len(wait) > 0 {
-		at := now // nothing went out: the last message is prev again
-		if delivered {
-			at = time.Time{} // what went out to the others stays the last message
-		}
-		s.restoreDigest(wait, at, prev)
-	}
+	supervisequeue.FinishBatch(&b.mu, &b.last, now, prev, delivered, gating, len(order), wait, suppressed, s.restoreDigest)
+}
+
+func (s *Service) stopRoute(cfg Settings, g superviseSignal) string {
+	return g.hold.ResolveRoute(g.To, cfg.BackgroundSupervisor, s.backgroundOn(cfg) && cfg.BackgroundSupervisorMachineID == cfg.MachineID)
 }
 
 // routeTo is the conversation signal g goes to: where digestTo sends it, the main conversation instead of one that
@@ -475,6 +404,18 @@ func (s *Service) routeTo(ctx context.Context, here Settings, g superviseSignal,
 		if t, ok := s.todoNow(g.Todo); ok && t.Supervision != nil && s.sideDigestWaits(ctx, here, t.Supervision.Supervisor) {
 			return "" // the same guard covers an unmarked legacy side assignment before its handover
 		}
+	}
+	if g.Kind == sigAllStopped && to != "" && to != here.Main && to != here.BackgroundSupervisor {
+		session, state, _ := s.sessionState(ctx, s.directionMachine(ctx, here, to), to)
+		switch state {
+		case sessionPresenceUnknown:
+			return ""
+		case sessionPresencePresent:
+			if session.Assistant {
+				return to
+			}
+		}
+		to = here.Main
 	}
 	if to != here.Main && !there(to) {
 		if s.independentFollowup(here, g) {
@@ -507,20 +448,7 @@ func (s *Service) toldWithoutMain(ctx context.Context, here Settings, g supervis
 	return s.routeTo(ctx, here, g, there) != ""
 }
 
-// releaseTakenLocked clears the taken marks of took that still stand: what a handover or a put-back cleared, or a later
-// digest took again, is left as it is. s.supervise.mu is held.
-func releaseTakenLocked(b *superviseBook, took []superviseSignal) {
-	for _, g := range took {
-		if b.taken[g.id()] == g.Key {
-			delete(b.taken, g.id())
-		}
-	}
-}
-
-// dispatcherOf is the conversation that dispatched task id, while it can be told now (there): the one its ledger names
-// as its supervisor (the side conversation or leader that handed it out with task_plan), else the one it was planned
-// in (Todo.Origin). "" when neither can, and for a ledger that names a task leader's agent (leaderRef), which is no
-// conversation.
+// Return the first reachable supervisor or origin conversation, excluding leader agent references.
 func (s *Service) dispatcherOf(id string, there func(string) bool) string {
 	t, ok := s.todoNow(id)
 	if !ok {
@@ -538,17 +466,14 @@ func (s *Service) dispatcherOf(id string, there func(string) bool) string {
 	return ""
 }
 
-// deliverDigest puts the signals list into conversation to (the main conversation, a leader or the background
-// supervisor) as one supervision message; now is when sendDigest marked it as the last message and prev the last
-// message before. True when it went in or was queued.
+// Deliver or durably queue the batch, restoring the previous send time on failure.
 func (s *Service) deliverDigest(ctx context.Context, here Settings, to string, list []superviseSignal, web string, now, prev time.Time,
 	policies ...supervisionDigestPolicy) bool {
 	digestPolicy := s.supervisionDigestPolicy(ctx)
 	if len(policies) > 0 {
 		digestPolicy = policies[0]
 	}
-	// Retrying or replacing a signal must not only observe the recipient's queue as a blocker. Advance existing
-	// input at an idle boundary even if this digest returns early for revalidation, without waiting on the sweep.
+	// Drain earlier input even when this batch fails revalidation.
 	if s.queuedFor(to) > 0 {
 		s.drainIfIdle(ctx, here.MachineID, to)
 	}
@@ -557,71 +482,36 @@ func (s *Service) deliverDigest(ctx context.Context, here Settings, to string, l
 	if len(list) == 0 {
 		return false
 	}
-	var entries []prompts.SuperviseEntry
-	var kept, moot, retry []superviseSignal
-	s.remedyGoesTo(to, list) // a failed start is ended by this conversation's turn, no other's (start_remedy.go)
-	for _, g := range list {
-		if e, ok, deferRetry := s.digestEntryChecked(ctx, g, web); ok {
-			entries = append(entries, e)
-			if g.Kind == sigAsk {
-				g.Cards = e.Asks // receipt names exactly the cards this rendered delivery contains
-			}
-			kept = append(kept, g)
-		} else if deferRetry {
-			retry = append(retry, g)
-		} else {
-			moot = append(moot, g)
-		}
-	}
-	if len(retry) > 0 {
-		at := now
-		if len(entries) > 0 {
-			at = time.Time{} // sibling signals still deliver: keep b.last as now
-		}
-		s.restoreDigest(retry, at, prev)
-	}
-	s.clearSentTodoReady(moot)
-	s.clearSentPRMerged(moot)
-	s.clearSentParentCloseout(moot)
-	s.turnsOutdated(ctx, moot) // what no longer holds is not told after a restart either (task_turns.go)
+	s.remedyGoesTo(to, list)
+	entries, kept, moot := s.selectDigestEntries(ctx, list, web, now, prev, false)
 	s.discardFailedStartBatches(ctx, moot, now)
 	if len(entries) == 0 {
 		s.ackSupervisePending(moot)
 		return false
 	}
 	for i := range kept {
+		if kept[i].Kind == sigAllStopped {
+			kept[i].To = to
+			kept[i].hold = kept[i].hold.RememberRoute(to, here.BackgroundSupervisor)
+			if t, ok := s.todoNow(kept[i].Todo); ok && t.Supervision.assigned() {
+				kept[i].Recipient = t.Supervision.SupervisorSource + ":" + t.Supervision.Supervisor
+			}
+		}
 		if s.noMainOriginFallback(here, to, kept[i]) {
 			kept[i].OriginOnly = true // persist the route's lack of acceptance authority with the signal itself
 		}
 	}
 	toMachine := s.directionMachine(ctx, here, to)
 	if slices.ContainsFunc(kept, supervisionSignalNeedsRevalidation) && s.digestDirectBlocked(ctx, toMachine, to, kept, now) {
-		var queueableEntries []prompts.SuperviseEntry
-		var queueable, reval []superviseSignal
-		replyTodos := map[string]bool{}
-		for _, g := range kept {
-			if g.Kind == sigAgentSendReplies && g.Todo != "" {
-				replyTodos[g.Todo] = true
-			}
-		}
-		for i, g := range kept {
-			// Keep the matching turn end with the reply wake so they still coalesce when the sender is ready.
-			if supervisionSignalNeedsRevalidation(g) || replyTodos[g.Todo] && supervisequeue.AgentSendReplyCovered(g.Kind) {
-				reval = append(reval, g)
-			} else {
-				queueableEntries = append(queueableEntries, entries[i])
-				queueable = append(queueable, g)
-			}
-		}
-		if len(queueable) > 0 {
-			// Keep revalidation-only signals pending without reserving dedup so ordinary signals can still queue or
-			// merge into one digest instead of looping in SupervisePending behind them.
+		var reval []superviseSignal
+		entries, kept, reval = supervisequeue.Queueable(entries, kept, supervisionSignalNeedsRevalidation, func(g superviseSignal) (string, bool, bool) {
+			return g.Todo, g.Kind == sigAgentSendReplies, supervisequeue.AgentSendReplyCovered(g.Kind)
+		})
+		if len(reval) > 0 {
 			s.restoreDigest(reval, time.Time{}, prev)
-			entries, kept = queueableEntries, queueable
 		}
 	}
 	entries, kept = s.screenModelSupervision(ctx, to, entries, kept, now, prev)
-	ackable := append(slices.Clone(moot), kept...) // retry entries stay in the outbox
 	if len(entries) == 0 {
 		s.ackSupervisePending(moot)
 		return false
@@ -634,7 +524,8 @@ func (s *Service) deliverDigest(ctx context.Context, here Settings, to string, l
 	}
 	defer s.tasks.turns.judging.Add("", -1) // drain waits through rollback/ack of the reservation begun before Stop
 	dir := supervisequeue.NewDirectionReserveTarget[superviseSignal](to)
-	entries, kept, rollback, err := s.reserveSupervision(ctx, entries, kept, now, &dir)
+	entries, kept, rollback, err := s.reserveBatch(ctx, entries, kept, now, digestDelivery, &holds, &dir)
+	ackable := append(slices.Clone(moot), holds...)
 	if err != nil {
 		s.tasks.turns.judging.LogErr(err, s.logf, "supervise: deduplication unavailable; retrying: %v")
 		s.releaseFailedStartBatches(ctx, kept)
@@ -664,17 +555,9 @@ func (s *Service) deliverDigest(ctx context.Context, here Settings, to string, l
 		key, _ := digestFingerprint(entries[i], g)
 		ackKeys[[2]string{g.id(), g.Key}] = key
 	}
-	accepted := false
-	acceptedIDs := map[[2]string]bool{}
-	for _, g := range kept {
-		acceptedIDs[[2]string{g.id(), g.Key}] = true
-	}
-	var settled []superviseSignal
-	for _, g := range holds {
-		if !acceptedIDs[[2]string{g.id(), g.Key}] {
-			settled = append(settled, g)
-		}
-	}
+	accepted, enqueued := false, false
+	var deliveryID string
+	settled := supervisequeue.Excluding(holds, kept, signalIdentity)
 	defer func() {
 		if !accepted {
 			rollback()
@@ -692,9 +575,24 @@ func (s *Service) deliverDigest(ctx context.Context, here Settings, to string, l
 			}
 			s.rememberLegacyBackground(to, legacy)
 		}
+		confirmed := delivered
+		if enqueued {
+			confirmed = slices.DeleteFunc(slices.Clone(delivered), func(g superviseSignal) bool { return g.Kind == sigAllStopped })
+		}
+		if !enqueued && deliveryID != "" {
+			for _, g := range confirmed {
+				if g.Kind == sigAllStopped {
+					g.deliveredID = deliveryID
+					ackable = append(ackable, g)
+				}
+			}
+		}
 		s.ackSupervisePending(ackable)
+		s.ackSupervisionDedupLocked(ctx, confirmed, ackKeys)
+		if !enqueued && deliveryID != "" {
+			s.retrySupervisionSoon()
+		}
 		s.applyReplyWakes(s.tasks.replyWaits.Delivered(replyNotices(holds), time.Now()))
-		s.ackSupervisionDedupLocked(ctx, delivered, ackKeys)
 		s.parkedDueTold(ctx, kept) // told for good: not again after a restart (parked.go)
 		s.automaticParksTold(ctx, kept)
 		s.estimateDueTold(ctx, kept)
@@ -766,7 +664,7 @@ func (s *Service) deliverDigest(ctx context.Context, here Settings, to string, l
 		msg.Signals = encodeDigestSignals(all)
 		if replace && s.replaceQueuedSupervise(to, msg) {
 			delivered = all
-			accepted = true
+			accepted, enqueued = true, true
 			b.mu.Lock()
 			b.setQueuedLocked(to, all)
 			b.mu.Unlock()
@@ -804,7 +702,7 @@ func (s *Service) deliverDigest(ctx context.Context, here Settings, to string, l
 			return false
 		}
 		logSent()
-		accepted = true
+		accepted, enqueued = true, true
 		s.publish(ctx)
 		if ok {
 			if c.Status != proto.StatusWorking && !c.Starting {
@@ -815,16 +713,26 @@ func (s *Service) deliverDigest(ctx context.Context, here Settings, to string, l
 		}
 		return true
 	}
+	if slices.ContainsFunc(kept, func(g superviseSignal) bool { return g.Kind == sigAllStopped }) {
+		deliveryID = relayMsgID(to, msg)
+	}
 	if err := s.tryDirectRelay(ctx, toMachine, to, &msg); err != nil {
 		if relaySuppressed(err) {
 			// Switched off since the digest was gathered: not delivered, not queued, not retried. The reservation is
 			// released (the deferred rollback) and what is left of the outbox goes with the withdrawal.
-			s.ackSupervisePending(list)
+			s.ackSupervisePending(ackable)
 			return false
 		}
 		if s.refusedDirectRelay(ctx, toMachine, to, &msg, err) {
-			accepted = true // retire this delivery while keeping the task available for review
-			return true
+			s.ackSupervisePending(ackable)
+			b.mu.Lock()
+			for _, g := range kept {
+				if isStop(g) {
+					b.forgetToldLocked(g)
+				}
+			}
+			b.mu.Unlock()
+			return true // terminal refusal, with accepted still false so the reservation rolls back
 		}
 		s.logf("supervise: %v; queued", err)
 		if supervisequeue.IsSteerTimeout(err) {
@@ -834,7 +742,7 @@ func (s *Service) deliverDigest(ctx context.Context, here Settings, to string, l
 		}
 		if s.queueDigest(to, msg, kept, now, prev, dir.RetryOr(kept)) {
 			logSent()
-			accepted = true
+			accepted, enqueued = true, true
 			s.publish(ctx)
 			if !msg.LookAfter.IsZero() {
 				s.drainAfter(toMachine, to, max(time.Until(msg.LookAfter), 0))
@@ -854,8 +762,7 @@ func (s *Service) deliverDigest(ctx context.Context, here Settings, to string, l
 	return true
 }
 
-// setQueuedLocked keeps list as the signals of the supervision message still queued for conversation to (none: nil);
-// b.mu is held.
+// Track the current queued digest under b.mu.
 func (b *superviseBook) setQueuedLocked(to string, list []superviseSignal) {
 	if len(list) == 0 {
 		delete(b.queued, to)
@@ -867,8 +774,7 @@ func (b *superviseBook) setQueuedLocked(to string, list []superviseSignal) {
 	b.queued[to] = list
 }
 
-// digestRelayMsg is the relay a digest of kept made at now goes out as, before its text and signals are filled in.
-// The revalidation partition and the send both decide on it, so they hold it to the same owner-presence window.
+// Revalidation and delivery share the digest identity and owner-presence window.
 func digestRelayMsg(kept []superviseSignal, now time.Time) relayMsg {
 	return relayMsg{
 		From: superviseTool, FromTitle: "督办", Tool: superviseTool, At: now.UTC(), Urgent: anyDecision(kept),
@@ -878,18 +784,14 @@ func digestRelayMsg(kept []superviseSignal, now time.Time) relayMsg {
 	}
 }
 
-// directRelayBlocked reports whether msg can't go into conversation to directly now and has to queue instead: c is
-// the node's session for to (listed: it has one).
+// Decide whether the destination requires queueing, including when its session is unavailable.
 func (s *Service) directRelayBlocked(ctx context.Context, machine string, c proto.Session, listed bool, to string, msg relayMsg) bool {
 	return !listed || c.Starting || s.conversationExecutionView(machine, to, c, false).SuppressDirectOrYield(msg.Interject || c.Status == proto.StatusWorking, func() bool { return s.convswitch().YieldsToPendingBatch(to) }) || supervisequeue.HoldForSession(&c, msg.Tool == superviseTool, msg.Continuation) ||
 		s.relayReplacing(to) || s.relayHasUnresolvedSupervision(to) || !msg.fromPerson() && s.refusalClosesRow(machine, c) || s.logicalHistory().DirectionClearInProgress(ctx, machine, to) ||
 		!msg.Interject && (c.Status == proto.StatusWorking || s.relayWaits(to, msg))
 }
 
-// digestDirectBlocked: a digest of kept for conversation to could not go in directly at now (directRelayBlocked, the
-// check the send makes), so the signals that need revalidation stay pending while the rest queue. It asks the node
-// for the session, so deliverDigest calls it only when such a signal rides along; otherwise the direct send looks
-// the session up itself.
+// Check the owner turn only for batches with entries that require revalidation.
 func (s *Service) digestDirectBlocked(ctx context.Context, machine, to string, kept []superviseSignal, now time.Time) bool {
 	c, listed := s.session(ctx, machine, to)
 	msg := digestRelayMsg(kept, now)
@@ -950,46 +852,19 @@ func (s *Service) queueDigest(to string, msg relayMsg, kept []superviseSignal, a
 	if relaySuppressed(err) {
 		return false // switched off since the digest was gathered: nothing waits, and nothing is retried
 	}
-	retry := s.superviseTimings().urgent
-	s.logf("supervise: the relay queue can't be read; %d signal(s) wait, trying again in %s", len(restore), retry)
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.init()
-	if b.last.Equal(at) { // no later message went out meanwhile
-		b.last = prev
-	}
-	for _, g := range restore {
-		id := g.id()
-		if b.sent[id] != g.Key {
-			continue // a newer one of its kind went out meanwhile
-		}
-		delete(b.sent, id)
-		if _, valid := s.agentSendReplyStillValid(g, false); !valid {
-			continue
-		}
-		if cur, ok := b.pending[id]; !ok {
-			b.pending[id] = g
-		} else if g.Kind == sigReport && cur.Key != g.Key {
-			b.pending[id] = joinReports(g, cur) // both reports are told, this one first
-		} else if g.Kind == sigInbox && cur.Key != g.Key {
-			b.pending[id] = joinInbox(g, cur) // the newer item, with the messages of both
-		} else if g.Kind == sigOutageRecovery {
-			b.pending[id] = joinOutageRecovery(g, cur)
-		}
-	}
-	s.updateSupervisePending(func(pending map[string]superviseSignal) {
-		for _, g := range restore {
-			if cur, ok := b.pending[g.id()]; ok {
-				pending[g.id()] = cur
-			}
-		}
-	})
-	s.retryDigestLocked(retry)
+	s.logf("supervise: queue admission failed for %d signal(s): %v", len(restore), err)
+	s.restoreDigest(restore, at, prev)
 	return false
 }
 
 // mergeTwoSignals merges a newer signal g over an older signal cur with the same id().
 func mergeTwoSignals(cur, g superviseSignal) superviseSignal {
+	if g.Kind == sigAllStopped {
+		if !supervisequeue.MayReplaceStop(g.Key, cur.Key, cur.PendingPredecessors, slices.Contains(g.PendingPredecessors, cur.Key)) {
+			return cur
+		}
+		return g.mergeWait(cur)
+	}
 	if g.Kind == sigReport {
 		g = joinReports(cur, g)
 	}
@@ -1020,15 +895,7 @@ func mergeTwoSignals(cur, g superviseSignal) superviseSignal {
 
 // mergeSignals is a with b's signals over its own (one per task and kind), in a's order then b's.
 func mergeSignals(a, b []superviseSignal) []superviseSignal {
-	out := slices.Clone(a)
-	for _, g := range b {
-		if i := slices.IndexFunc(out, func(x superviseSignal) bool { return x.id() == g.id() }); i >= 0 {
-			out[i] = mergeTwoSignals(out[i], g)
-		} else {
-			out = append(out, g)
-		}
-	}
-	return out
+	return supervisequeue.Merge(a, b, signalIdentity, mergeTwoSignals)
 }
 
 // replaceQueuedSupervise: a supervision message still waits in the queue: msg takes its place (true).
@@ -1967,3 +1834,40 @@ func (s *Service) shouldHoldSupervisionPushes(ctx context.Context, to string, ms
 // holdPushesParam marks an assistant.send whose supervision turn holds the conversation's pushes (holdPushes).
 // A competing send releases conversation-wide suppression (call); scheduled inputs carry their own push mode.
 const holdPushesParam = "hold_pushes"
+
+// Caller holds dedupMu. Select and settle each key from the same snapshot,
+// including on a leader retry after an explicit refusal.
+func (s *Service) selectDigestEntries(ctx context.Context, list []superviseSignal, web string, now, prev time.Time, leader bool) (entries []prompts.SuperviseEntry, kept, moot []superviseSignal) {
+	entries, kept, moot, retry := supervisequeue.SelectEntries(list, func(g superviseSignal) (prompts.SuperviseEntry, bool, bool) {
+		return s.digestEntryChecked(ctx, g, web)
+	}, func(g superviseSignal, e prompts.SuperviseEntry) (superviseSignal, bool) {
+		if leader {
+			if isStop(g) {
+				if task, ok := s.todoNow(g.Todo); ok && task.Supervision != nil {
+					g.To = task.Supervision.Supervisor
+					g.Recipient = task.Supervision.SupervisorSource + ":" + g.To
+				}
+			}
+			key, hash := digestFingerprint(e, g)
+			if _, resuming := s.supervise.resuming[[2]string{key, hash}]; resuming {
+				return g, false // the first offline resume still owns this acknowledgement
+			}
+		} else if g.Kind == sigAsk {
+			g.Cards = e.Asks
+		}
+		return g, true
+	})
+	if len(retry) > 0 {
+		at := now
+		if len(entries) > 0 {
+			at = time.Time{}
+		}
+		s.restoreDigest(retry, at, prev)
+	}
+	moot = s.settleStaleStops(moot)
+	s.clearSentTodoReady(moot)
+	s.clearSentPRMerged(moot)
+	s.clearSentParentCloseout(moot)
+	s.turnsOutdated(ctx, moot) // what no longer holds is not told after a restart either
+	return entries, kept, moot
+}

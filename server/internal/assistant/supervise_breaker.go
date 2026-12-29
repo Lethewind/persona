@@ -134,7 +134,7 @@ func (s *Service) applyBackgroundBreaker(ctx context.Context, here Settings, to 
 	s.background.RecheckActive(ctx, now)
 	decision := s.background.DecideWake(now, to, g.Todo, g.Kind, here.Main, independent, backgroundHost{s})
 	if until := decision.HeldUntil(); !until.IsZero() {
-		g.NotBefore = until
+		g.hold, g.NotBefore = g.hold.DeferUntil(until, g.NotBefore)
 	}
 	if decision.Fallback() != nil {
 		// Only the fallback rewrites the signal's recipient; pass-through and suppression keep g.To so the dedup key is stable.

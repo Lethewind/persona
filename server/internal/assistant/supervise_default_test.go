@@ -28,12 +28,8 @@ func TestSideConversationTaskIsSupervisedByMain(t *testing.T) {
 		"why": "这个仓库最近在 box 上", "done_when": []string{"PR 合并到 main"}, "expect_minutes": 30,
 	}}})
 	res, err := s.toolTaskPlan(ctx, "side1", raw)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(res, "You supervise them") {
-		t.Fatalf("the planning conversation is not told it supervises: %s", res)
-	}
+	requireSupervisionOK(t, err)
+	failSupervisionIf(t, !strings.Contains(res, "You supervise them"), "the planning conversation is not told it supervises: %s", res)
 	waitFor(t, "the link", func() bool { return len(onlyTodo(s).Agents) == 1 })
 	todo := onlyTodo(s)
 	if v := todo.Supervision; v == nil || v.Supervisor != "side1" || todo.Origin != "side1" || len(v.DoneWhen) != 1 {
@@ -52,9 +48,7 @@ func TestSideConversationTaskIsSupervisedByMain(t *testing.T) {
 		return false
 	})
 	for _, n := range f.noticesTo("conv1") {
-		if strings.Contains(n, "📋 督办") {
-			t.Fatalf("the main conversation got a supervision message for side1's task:\n%s", n)
-		}
+		failSupervisionIf(t, strings.Contains(n, "📋 督办"), "the main conversation got a supervision message for side1's task:\n%s", n)
 	}
 
 	// Main chat cannot review side1's task; side1 can accept and close it.
@@ -117,14 +111,10 @@ func TestBackfillReturnsLegacyLeadPlansToTheirLead(t *testing.T) {
 	putTodo(s, Todo{ID: "explicit-leader", Origin: "lead1", Supervision: &Supervision{Supervisor: "lead1"}})
 	putTodo(s, Todo{ID: "leader-worker", Origin: "conv1", PlanID: "worker-plan", Supervision: &Supervision{Supervisor: "box/leader-agent"}})
 	// main's plan that named lead1, which the removed rehome had moved to main
-	if err := s.savePlan(ctx, &TaskPlan{ID: "old-leader-plan", Conversation: "conv1", Tasks: []PlanTask{{TodoID: "legacy-leader-plan", Supervisor: "lead1"}}}); err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, s.savePlan(ctx, &TaskPlan{ID: "old-leader-plan", Conversation: "conv1", Tasks: []PlanTask{{TodoID: "legacy-leader-plan", Supervisor: "lead1"}}}))
 	putTodo(s, Todo{ID: "legacy-leader-plan", Origin: "conv1", PlanID: "old-leader-plan", Supervision: &Supervision{Supervisor: "conv1"}})
 	// lead1's own plan ("a task from conversation lead1"), moved to main the same way
-	if err := s.savePlan(ctx, &TaskPlan{ID: "old-default-leader-plan", Conversation: "lead1", Tasks: []PlanTask{{TodoID: "legacy-default-leader-plan"}}}); err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, s.savePlan(ctx, &TaskPlan{ID: "old-default-leader-plan", Conversation: "lead1", Tasks: []PlanTask{{TodoID: "legacy-default-leader-plan"}}}))
 	putTodo(s, Todo{ID: "legacy-default-leader-plan", Origin: "lead1", PlanID: "old-default-leader-plan", Supervision: &Supervision{Supervisor: "conv1"}})
 	// its saved plan is gone: the origin still names the lead
 	putTodo(s, Todo{ID: "legacy-no-plan", Origin: "lead1", PlanID: "gone-plan", Supervision: &Supervision{Supervisor: "conv1"}})
@@ -150,12 +140,8 @@ func TestBackfillReturnsLegacyLeadPlansToTheirLead(t *testing.T) {
 		}
 	}
 	cfg := s.settings(ctx)
-	if got := s.digestTo(ctx, cfg, superviseSignal{Todo: "legacy-default-leader-plan", Kind: sigReview}); got != "lead1" {
-		t.Fatalf("the backfilled task's review routes to %q, want lead1", got)
-	}
-	if got := s.effectiveSupervisor(ctx, cfg, todoNow(s, "explicit-leader")); got != "lead1" {
-		t.Fatalf("the explicit leader resolves to %q", got)
-	}
+	requireSupervisionEqual(t, s.digestTo(ctx, cfg, superviseSignal{Todo: "legacy-default-leader-plan", Kind: sigReview}), "lead1", "the backfilled task's review routes to %q, want lead1")
+	requireSupervisionEqual(t, s.effectiveSupervisor(ctx, cfg, todoNow(s, "explicit-leader")), "lead1", "the explicit leader resolves to %q")
 
 	// Once: a later explicit move stays put through another load.
 	if _, _, err := s.updateSupervision(ctx, "legacy-no-plan", func(v *Supervision) bool {
@@ -179,14 +165,10 @@ func TestOpenLegacySideTaskRehomesToMain(t *testing.T) {
 	putTodo(s, Todo{ID: "explicit-leader", Origin: "lead1", Supervision: &Supervision{Supervisor: "lead1"}})
 	putTodo(s, Todo{ID: "leader-worker", Origin: "conv1", Supervision: &Supervision{Supervisor: "box/leader-agent"}})
 	// A pre-#5732 task_plan(supervisor=leader): task_plan records the same assignment as the leader's plan now.
-	if err := s.savePlan(ctx, &TaskPlan{ID: "old-leader-plan", Tasks: []PlanTask{{TodoID: "legacy-leader-plan", Supervisor: "lead1"}}}); err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, s.savePlan(ctx, &TaskPlan{ID: "old-leader-plan", Tasks: []PlanTask{{TodoID: "legacy-leader-plan", Supervisor: "lead1"}}}))
 	putTodo(s, Todo{ID: "legacy-leader-plan", Origin: "conv1", PlanID: "old-leader-plan", Supervision: &Supervision{Supervisor: "lead1"}})
 	// A leader's old default plan has no explicit supervisor field; its saved conversation identifies the same topology.
-	if err := s.savePlan(ctx, &TaskPlan{ID: "old-default-leader-plan", Conversation: "lead1", Tasks: []PlanTask{{TodoID: "legacy-default-leader-plan"}}}); err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, s.savePlan(ctx, &TaskPlan{ID: "old-default-leader-plan", Conversation: "lead1", Tasks: []PlanTask{{TodoID: "legacy-default-leader-plan"}}}))
 	putTodo(s, Todo{ID: "legacy-default-leader-plan", Origin: "lead1", PlanID: "old-default-leader-plan", Supervision: &Supervision{Supervisor: "lead1"}})
 	cfg := s.settings(ctx)
 	for _, id := range []string{"legacy-leader-plan", "explicit-leader", "legacy-default-leader-plan"} {
@@ -201,9 +183,7 @@ func TestOpenLegacySideTaskRehomesToMain(t *testing.T) {
 	if got := todoNow(s, "explicit-leader").Supervision; got.Supervisor != "lead1" || got.SupervisorSource != "" {
 		t.Fatalf("explicit leader changed to %+v", got)
 	}
-	if got := todoNow(s, "leader-worker").Supervision.Supervisor; got != "box/leader-agent" {
-		t.Fatalf("task-leader worker changed to %q", got)
-	}
+	requireSupervisionEqual(t, todoNow(s, "leader-worker").Supervision.Supervisor, "box/leader-agent", "task-leader worker changed to %q")
 	for _, id := range []string{"legacy-leader-plan", "legacy-default-leader-plan"} {
 		if got := todoNow(s, id).Supervision; got.Supervisor != "lead1" || got.SupervisorSource != "plan" {
 			t.Fatalf("%s is not its leader's plan assignment: %+v", id, got)
@@ -222,9 +202,7 @@ func TestLegacyLeaderWorkKeepsItsLeaderAfterUpgrade(t *testing.T) {
 	agent := func(session string) []TodoAgent {
 		return []TodoAgent{{MachineID: "box", SessionID: session, LinkedAt: time.Now(), Agent: "claude", Source: "plan"}}
 	}
-	if err := s.savePlan(ctx, &TaskPlan{ID: "lead-plan", Conversation: "lead1", Tasks: []PlanTask{{TodoID: "planned"}}}); err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, s.savePlan(ctx, &TaskPlan{ID: "lead-plan", Conversation: "lead1", Tasks: []PlanTask{{TodoID: "planned"}}}))
 	// A task of the lead's own task_plan, and a task the lead opened without a plan id that its later plans continued,
 	// now waiting on the owner.
 	putTodo(s, Todo{ID: "planned", Origin: "lead1", PlanID: "lead-plan", Agents: agent("planned-agent"), Supervision: &Supervision{Supervisor: "lead1"}})
@@ -239,9 +217,7 @@ func TestLegacyLeaderWorkKeepsItsLeaderAfterUpgrade(t *testing.T) {
 			continue
 		}
 		for _, state := range []string{"", reviewNeedsUser} {
-			if _, _, err := s.updateSupervision(ctx, id, func(v *Supervision) bool { v.State = state; return true }); err != nil {
-				t.Fatal(err)
-			}
+			requireSupervisionOK(t, supervisionChangeError(s.updateSupervision(ctx, id, func(v *Supervision) bool { v.State = state; return true })))
 			cfg := s.settings(ctx)
 			for _, kind := range []string{sigReview, sigIdle, sigUndecidable, sigCardlessWait, sigAllStopped} {
 				g := superviseSignal{Todo: id, Kind: kind}
@@ -262,9 +238,7 @@ func TestLegacyLeaderWorkKeepsItsLeaderAfterUpgrade(t *testing.T) {
 			t.Fatalf("%s changed to %+v", id, got)
 		}
 	}
-	if got := s.digestTo(ctx, s.settings(ctx), superviseSignal{Todo: "manual", Kind: sigIdle}); got != "conv1" {
-		t.Fatalf("a manual leader Agent waiting on the owner went to %q, want main", got)
-	}
+	requireSupervisionEqual(t, s.digestTo(ctx, s.settings(ctx), superviseSignal{Todo: "manual", Kind: sigIdle}), "conv1", "a manual leader Agent waiting on the owner went to %q, want main")
 }
 
 // legacyLeadTask makes the lead-planned task todo one written before the supervisor source existed and left with
@@ -304,19 +278,13 @@ func TestBackfilledLeadPlanReplaysQueuedReviewToLead(t *testing.T) {
 		got := strings.Join(f.noticesTo("lead1"), "\n")
 		return strings.Contains(got, todo.ID) && strings.Contains(got, "legacy-review-marker-5732")
 	})
-	if got := s.queuedFor("side1"); got != 0 {
-		t.Fatalf("the former supervisor still holds %d queued message(s)", got)
-	}
-	if got := strings.Join(f.noticesTo("side1"), "\n"); strings.Contains(got, "legacy-review-marker-5732") {
-		t.Fatalf("the former supervisor received the backfilled review:\n%s", got)
-	}
+	requireSupervisionEqual(t, s.queuedFor("side1"), 0, "the former supervisor still holds %d queued message(s)")
+	requireSupervisionText(t, strings.Join(f.noticesTo("side1"), "\n"), "legacy-review-marker-5732", false, "the former supervisor received the backfilled review:\n%s")
 	reportCleanFindings(t, s, todo)
 	if _, err := runJSON(t, s, "lead1", "task_review", map[string]any{"todo_id": todo.ID, "verdict": "accepted", "note": "验收通过", "checks": completeReviewChecks(todoNow(s, todo.ID))}); err != nil {
 		t.Fatalf("the lead could not accept its backfilled task: %v", err)
 	}
-	if got := todoNow(s, todo.ID); got.DoneAt == nil {
-		t.Fatal("the lead's acceptance did not close the backfilled task")
-	}
+	failSupervisionIf(t, todoNow(s, todo.ID).DoneAt == nil, "the lead's acceptance did not close the backfilled task")
 }
 
 // An ambiguous pre-upgrade queue stays available after recovery, but its empty-To bytes are not proof of an explicit
@@ -344,12 +312,8 @@ func TestAmbiguousPreUpgradeBackgroundQueueDefersToMain(t *testing.T) {
 	}
 
 	s.backfillPlanSupervisors(context.Background())
-	if got := s.queuedFor("bg1"); got != 1 {
-		t.Fatalf("crash recovery removed the intentional legacy-background entry: queue=%d", got)
-	}
-	if got := s.queuedFor("conv1"); got != 0 {
-		t.Fatalf("the intentional background entry was duplicated to main: queue=%d", got)
-	}
+	requireSupervisionEqual(t, s.queuedFor("bg1"), 1, "crash recovery removed the intentional legacy-background entry: queue=%d")
+	requireSupervisionEqual(t, s.queuedFor("conv1"), 0, "the intentional background entry was duplicated to main: queue=%d")
 
 	// Empty-To alone cannot distinguish this old automatic route from a no-main Origin fallback after handover or
 	// continuation. Do not invent a background grant; main can still accept the same queued review.
@@ -358,13 +322,9 @@ func TestAmbiguousPreUpgradeBackgroundQueueDefersToMain(t *testing.T) {
 	if ok, err := s.store().Setting(ctx, relayKey, &beforeRestart); err != nil || !ok {
 		t.Fatalf("read the pre-upgrade relay fixture: ok=%v err=%v", ok, err)
 	}
-	if legacyBackgroundGrant(beforeRestart.LegacyBackground, "bg1", todo.ID) {
-		t.Fatal("the pre-upgrade recovery fixture unexpectedly has a positive grant")
-	}
+	failSupervisionIf(t, legacyBackgroundGrant(beforeRestart.LegacyBackground, "bg1", todo.ID), "the pre-upgrade recovery fixture unexpectedly has a positive grant")
 	simulateSupervisionRestart(t, s)
-	if s.backgroundSupervises(ctx, "bg1", todoNow(s, todo.ID)) {
-		t.Fatal("an ambiguous empty-To queue reconstructed background acceptance authority")
-	}
+	failSupervisionIf(t, s.backgroundSupervises(ctx, "bg1", todoNow(s, todo.ID)), "an ambiguous empty-To queue reconstructed background acceptance authority")
 	if res, err := runJSON(t, s, "bg1", "task_review", map[string]any{"todo_id": todo.ID, "verdict": "accepted", "note": "ambiguous provenance", "checks": completeReviewChecks(todoNow(s, todo.ID))}); err == nil {
 		t.Fatalf("the ambiguous queue authorized background closeout: %s", res)
 	}
@@ -374,9 +334,7 @@ func TestAmbiguousPreUpgradeBackgroundQueueDefersToMain(t *testing.T) {
 	if _, err := runJSON(t, s, "conv1", "task_review", map[string]any{"todo_id": todo.ID, "verdict": "accepted", "note": "main recovers the review", "checks": completeReviewChecks(todoNow(s, todo.ID))}); err != nil {
 		t.Fatalf("main could not recover the ambiguous queued review: %v", err)
 	}
-	if got := todoNow(s, todo.ID); got.DoneAt == nil {
-		t.Fatal("main's acceptance did not close the recoverable task")
-	}
+	failSupervisionIf(t, todoNow(s, todo.ID).DoneAt == nil, "main's acceptance did not close the recoverable task")
 }
 
 func TestLegacyBackgroundEmptyToDeliveryKeepsCloseout(t *testing.T) {
@@ -386,16 +344,10 @@ func TestLegacyBackgroundEmptyToDeliveryKeepsCloseout(t *testing.T) {
 		proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle},
 		proto.Session{SessionID: "bg1", MachineID: "server", Assistant: true, Status: proto.StatusIdle})
 	ctx := context.Background()
-	if _, _, err := s.updateSupervision(ctx, todo.ID, func(v *Supervision) bool { v.State = reviewPending; return true }); err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, supervisionChangeError(s.updateSupervision(ctx, todo.ID, func(v *Supervision) bool { v.State = reviewPending; return true })))
 	g := superviseSignal{Todo: todo.ID, Kind: sigReview, Key: "legacy-empty-to-delivery", Detail: "legacy-empty-to-marker", At: time.Now()}
-	if !s.deliverDigest(ctx, s.settings(ctx), "bg1", []superviseSignal{g}, testWeb, time.Now(), time.Time{}) {
-		t.Fatal("the legacy background did not accept its direct delivery")
-	}
-	if !s.backgroundSupervises(ctx, "bg1", todoNow(s, todo.ID)) {
-		t.Fatal("an empty-To direct legacy delivery did not publish its closeout grant")
-	}
+	failSupervisionIf(t, !s.deliverDigest(ctx, s.settings(ctx), "bg1", []superviseSignal{g}, testWeb, time.Now(), time.Time{}), "the legacy background did not accept its direct delivery")
+	failSupervisionIf(t, !s.backgroundSupervises(ctx, "bg1", todoNow(s, todo.ID)), "an empty-To direct legacy delivery did not publish its closeout grant")
 	if _, err := runJSON(t, s, "bg1", "task_review", map[string]any{"todo_id": todo.ID, "verdict": "accepted", "note": "legacy closeout", "checks": completeReviewChecks(todoNow(s, todo.ID))}); err != nil {
 		t.Fatalf("the empty-To direct legacy task could not close: %v", err)
 	}
@@ -437,9 +389,7 @@ func TestRehomeRestoreKeepsNewerDurableReview(t *testing.T) {
 	waitFor(t, "the newer durable review after rehome", func() bool {
 		return strings.Contains(strings.Join(f.noticesTo("conv1"), "\n"), newer.Detail)
 	})
-	if got := strings.Join(f.noticesTo("conv1"), "\n"); strings.Contains(got, old.Detail) {
-		t.Fatalf("main received the stale queued review instead of only the newer stretch:\n%s", got)
-	}
+	requireSupervisionText(t, strings.Join(f.noticesTo("conv1"), "\n"), old.Detail, false, "main received the stale queued review instead of only the newer stretch:\n%s")
 }
 
 // The other task in a mixed digest is regathered too. Its older queued stretch must not replace a newer durable one.
@@ -466,9 +416,7 @@ func TestDropMixedDigestKeepsNewerDurableSignal(t *testing.T) {
 
 	simulateSupervisionRestart(t, s)
 	n, taken := s.dropQueuedSupervisionTasks("side1", map[string]bool{todo.ID: true}, []Todo{todo, other})
-	if n != 1 || len(taken) != 1 || taken[0].Key != target.Key {
-		t.Fatalf("drop = %d, taken %+v", n, taken)
-	}
+	failSupervisionIf(t, n != 1 || len(taken) != 1 || taken[0].Key != target.Key, "drop = %d, taken %+v", n, taken)
 	if got := storedSupervisePending(t, s)[newOther.id()]; got.Key != newOther.Key || got.Detail != newOther.Detail {
 		t.Fatalf("regathering the mixed digest replaced the newer durable stretch: %+v", got)
 	}
@@ -508,14 +456,10 @@ func TestRehomeQueueAndReplayShareOneDurableWrite(t *testing.T) {
 	st.writes = nil
 
 	s.backfillPlanSupervisors(ctx)
-	if len(st.writes) == 0 {
-		t.Fatal("the backfill wrote no relay state")
-	}
+	failSupervisionIf(t, len(st.writes) == 0, "the backfill wrote no relay state")
 	for i, state := range st.writes {
 		_, pending := state.SupervisePending[g.id()]
-		if !relayHasSignal(state, g) && !pending {
-			t.Fatalf("relay write %d has neither the old queued signal nor its durable replay: stopping here loses it", i)
-		}
+		failSupervisionIf(t, !relayHasSignal(state, g) && !pending, "relay write %d has neither the old queued signal nor its durable replay: stopping here loses it", i)
 	}
 }
 
@@ -527,33 +471,34 @@ func TestDetachedQueueHeadStillStopsByTodoID(t *testing.T) {
 	s.queueRelay("side1", relayMsg{From: superviseTool, Tool: superviseTool, Text: "detached review for " + todo.ID,
 		Signals: encodeDigestSignals(empty), At: time.Now()})
 	n, taken := s.dropQueuedSupervisionTasks("side1", map[string]bool{todo.ID: true}, []Todo{todo})
-	if n != 1 || len(taken) != 1 || taken[0].Todo != todo.ID || taken[0].Kind != sigUnjudged {
-		t.Fatalf("detached /stop drop = %d, %+v", n, taken)
-	}
-	if got := s.queuedFor("side1"); got != 0 {
-		t.Fatalf("the stopped task's detached text stayed queued: %d", got)
-	}
+	failSupervisionIf(t, n != 1 || len(taken) != 1 || taken[0].Todo != todo.ID || taken[0].Kind != sigUnjudged, "detached /stop drop = %d, %+v", n, taken)
+	requireSupervisionEqual(t, s.queuedFor("side1"), 0, "the stopped task's detached text stayed queued: %d")
 }
 
 // blockedAssistantDrain holds the old side's real drain without fakeHub's global lock, so rehome and main can proceed.
 type blockedAssistantDrain struct {
-	Hub
 	started, release chan struct{}
 	once             sync.Once
 	mu               sync.Mutex
 	texts            map[string][]string
 }
 
-func (h *blockedAssistantDrain) DeviceCall(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
-	if p.Method != DeviceAssistantSend {
-		return h.Hub.DeviceCall(ctx, p)
-	}
+func blockSideDrain(f *fakeHub) *blockedAssistantDrain {
+	h := &blockedAssistantDrain{started: make(chan struct{}), release: make(chan struct{}), texts: map[string][]string{}}
+	f.beforeNodeCall(DeviceAssistantSend, h.wait)
+	f.answerNodeLoopback(DeviceAssistantSend, func(string, json.RawMessage) (any, error) {
+		return map[string]any{"ok": true}, nil
+	})
+	return h
+}
+
+func (h *blockedAssistantDrain) wait(ctx context.Context, p DeviceCall) error {
 	var v struct {
 		SessionID string `json:"session_id"`
 		Text      string `json:"text"`
 	}
 	if err := json.Unmarshal(p.Params, &v); err != nil {
-		return nil, err
+		return err
 	}
 	h.mu.Lock()
 	h.texts[v.SessionID] = append(h.texts[v.SessionID], v.Text)
@@ -563,10 +508,10 @@ func (h *blockedAssistantDrain) DeviceCall(ctx context.Context, p DeviceCall) (j
 		select {
 		case <-h.release:
 		case <-ctx.Done():
-			return nil, ctx.Err()
+			return ctx.Err()
 		}
 	}
-	return json.Marshal(map[string]any{"ok": true})
+	return nil
 }
 
 func (h *blockedAssistantDrain) text(session string) string {
@@ -602,8 +547,7 @@ func TestLegacySideDrainingReviewRehomesAfterRestart(t *testing.T) {
 	}
 	simulateSupervisionRestart(t, s)
 
-	h := &blockedAssistantDrain{Hub: f, started: make(chan struct{}), release: make(chan struct{}), texts: map[string][]string{}}
-	setHub(s, h)
+	h := blockSideDrain(f)
 	var releaseOnce sync.Once
 	unblock := func() { releaseOnce.Do(func() { close(h.release) }) }
 	defer unblock()
@@ -627,9 +571,7 @@ func TestLegacySideDrainingReviewRehomesAfterRestart(t *testing.T) {
 		got := h.text("lead1")
 		return strings.Contains(got, todo.ID) && strings.Contains(got, "legacy-draining-marker-5732")
 	})
-	if got := strings.Count(h.text("lead1"), "legacy-draining-marker-5732"); got != 1 {
-		t.Fatalf("the lead received the replayed marker %d times, want exactly one", got)
-	}
+	requireSupervisionEqual(t, strings.Count(h.text("lead1"), "legacy-draining-marker-5732"), 1, "the lead received the replayed marker %d times, want exactly one")
 	// The detached head stays behind a failed old-side send. Another restart must not reinterpret it as legacy text.
 	before := h.count("lead1")
 	setSuperviseTimingsForTest(s, superviseTimings{gather: time.Hour, every: time.Hour, urgent: time.Hour})
@@ -644,9 +586,7 @@ func TestLegacySideDrainingReviewRehomesAfterRestart(t *testing.T) {
 	if _, err := runJSON(t, s, "lead1", "task_review", map[string]any{"todo_id": todo.ID, "verdict": "accepted", "note": "验收通过", "checks": completeReviewChecks(todoNow(s, todo.ID))}); err != nil {
 		t.Fatalf("the lead could not accept the review replayed during the old side's drain: %v", err)
 	}
-	if got := todoNow(s, todo.ID); got.DoneAt == nil {
-		t.Fatal("the lead's acceptance did not close the rehomed task")
-	}
+	failSupervisionIf(t, todoNow(s, todo.ID).DoneAt == nil, "the lead's acceptance did not close the rehomed task")
 }
 
 // A pre-structured queue head has no Signals after restart. Its text's todo id is the compatible fallback even while
@@ -664,8 +604,7 @@ func TestLegacySideDrainingTextNoticeRehomesAfterRestart(t *testing.T) {
 	s.ackSupervisePending([]superviseSignal{g}) // queue admission had acknowledged the old outbox before the restart
 	simulateSupervisionRestart(t, s)
 
-	h := &blockedAssistantDrain{Hub: f, started: make(chan struct{}), release: make(chan struct{}), texts: map[string][]string{}}
-	setHub(s, h)
+	h := blockSideDrain(f)
 	var releaseOnce sync.Once
 	unblock := func() { releaseOnce.Do(func() { close(h.release) }) }
 	defer unblock()
@@ -702,15 +641,11 @@ func TestSideOriginCannotAcceptUnsupervisedLegacyTask(t *testing.T) {
 	s, _ := newQuietService(t)
 	ctx := context.Background()
 	todo, err := s.createTodo(ctx, "旧 side 任务", "做完", "side1", "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, err)
 	if _, err := runJSON(t, s, "side1", "task_review", map[string]any{"todo_id": todo.ID, "verdict": "accepted"}); err == nil {
 		t.Fatal("the side origin accepted and closed a task without main review")
 	}
-	if todoNow(s, todo.ID).DoneAt != nil {
-		t.Fatal("the unauthorized side review closed the task")
-	}
+	failSupervisionIf(t, todoNow(s, todo.ID).DoneAt != nil, "the unauthorized side review closed the task")
 	if _, err := runJSON(t, s, "conv1", "task_review", map[string]any{"todo_id": todo.ID, "verdict": "accepted"}); err != nil {
 		t.Fatalf("main could not accept the legacy task: %v", err)
 	}
@@ -722,15 +657,11 @@ func TestManualLeaderCanAcceptAssignedAgentTask(t *testing.T) {
 	ctx := context.Background()
 	setSettings(t, s, func(v *Settings) { v.Leaders = []string{"lead1"} })
 	todo, err := s.createTodo(ctx, "手动 Agent 任务", "做完", "lead1", "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, err)
 	s.superviseTodo(ctx, todo.ID, "lead1", []string{"完成"}, 0)
 	if _, err := runJSON(t, s, "lead1", "task_review", map[string]any{"todo_id": todo.ID, "verdict": "accepted",
 		"checks": completeReviewChecks(todoNow(s, todo.ID))}); err != nil {
 		t.Fatalf("the explicit manual leader could not review its task: %v", err)
 	}
-	if todoNow(s, todo.ID).DoneAt == nil {
-		t.Fatal("the manual leader's acceptance did not close its task")
-	}
+	failSupervisionIf(t, todoNow(s, todo.ID).DoneAt == nil, "the manual leader's acceptance did not close its task")
 }

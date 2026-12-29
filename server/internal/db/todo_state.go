@@ -255,7 +255,8 @@ func WriteTodoStateTx(ctx context.Context, tx pgx.Tx, prior TodoStateRow, next T
 	}
 	legacy := projection.Todo
 	if projection.resetUserCheck {
-		if _, err := tx.Exec(ctx, `UPDATE todo_supervision SET state = '', pending_since = NULL, updated_at = $2
+		if _, err := tx.Exec(ctx, `UPDATE todo_supervision SET state = '', pending_since = NULL, updated_at = $2,
+			transfer_intent = transfer_id, transfer_supervisor = supervisor, transfer_source = supervisor_source, transfer_updated_at = $2
 			WHERE todo_id = $1 AND state = 'user_check' AND updated_at <= $2`, prior.id, legacy.UpdatedAt); err != nil {
 			return err
 		}

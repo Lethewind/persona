@@ -31,25 +31,17 @@ func TestSupervisorWithdrawsItsNeedsUserQuietly(t *testing.T) {
 	s, f, todo, posts, updates := setupNeedsUserTaskWithLark(t, database)
 	card := assistantwire.TodoAskCardID(todo.ID)
 	decided := decidePushes(t, f)
-	if len(decided) != 1 || decided[0]["related_key"] != assistantwire.TodoPushKey(todo.ID, assistantwire.TodoPushDecide) || decided[0]["card_id"] != nil {
-		t.Fatalf("the needs_user's decision push = %v, want one keyed by the to-do and reason, without a card id", decided)
-	}
+	failSupervisionIf(t, len(decided) != 1 || decided[0]["related_key"] != assistantwire.TodoPushKey(todo.ID, assistantwire.TodoPushDecide) || decided[0]["card_id"] != nil, "the needs_user's decision push = %v, want one keyed by the to-do and reason, without a card id", decided)
 	pushedBefore := len(f.pushed())
 	conclusionsBefore := len(cardsWith(posts(), "结论："))
-	if toldResolved(f, card) {
-		t.Fatal("the hub was told the to-do is over before the withdrawal")
-	}
+	failSupervisionIf(t, toldResolved(f, card), "the hub was told the to-do is over before the withdrawal")
 
 	res := reviewTask(t, s, todo.ID, withdrawArgs())
 
 	got := todoNow(s, todo.ID)
-	if got.DoneAt == nil || got.DoneBy != db.DoneByReview || got.Supervision.State != reviewAccepted {
-		t.Fatalf("after the withdrawal: done=%v by=%q state=%q, want accepted and closed", got.DoneAt, got.DoneBy, got.Supervision.State)
-	}
+	failSupervisionIf(t, got.DoneAt == nil || got.DoneBy != db.DoneByReview || got.Supervision.State != reviewAccepted, "after the withdrawal: done=%v by=%q state=%q, want accepted and closed", got.DoneAt, got.DoneBy, got.Supervision.State)
 	r := triageLatestReview(got.Supervision)
-	if r == nil || r.Verdict != reviewAccepted || !r.WithdrewNeedsUser || r.SupersededReason == "" {
-		t.Fatalf("latest review %+v, want an accepted withdrawal with its reason", r)
-	}
+	failSupervisionIf(t, r == nil || r.Verdict != reviewAccepted || !r.WithdrewNeedsUser || r.SupersededReason == "", "latest review %+v, want an accepted withdrawal with its reason", r)
 	if n := len(f.pushed()); n != pushedBefore {
 		t.Fatalf("the withdrawal pushed %d more: %+v", n-pushedBefore, f.pushed()[pushedBefore:])
 	}
@@ -59,45 +51,29 @@ func TestSupervisorWithdrawsItsNeedsUserQuietly(t *testing.T) {
 	s.reports.mu.Lock()
 	_, reported := s.reports.pending[todo.ID]
 	s.reports.mu.Unlock()
-	if reported {
-		t.Fatal("a closed report is still due for the withdrawn task")
-	}
-	if !toldResolved(f, card) {
-		t.Fatalf("the hub was not told the to-do is over (EventFleetResolved %s)", card)
-	}
+	failSupervisionIf(t, reported, "a closed report is still due for the withdrawn task")
+	failSupervisionIf(t, !toldResolved(f, card), "the hub was not told the to-do is over (EventFleetResolved %s)", card)
 	// The decision card ends neutral: superseded with the supervisor's reason, never an option taken.
 	a := askOf(s, todo.ID)
-	if a == nil || !a.Superseded || a.AcceptedAt.IsZero() || a.ByDefault || a.OptionTaken || a.Chosen != "" || a.Response != "" {
-		t.Fatalf("decision ask %+v, want superseded without an answer", a)
-	}
+	failSupervisionIf(t, a == nil || !a.Superseded || a.AcceptedAt.IsZero() || a.ByDefault || a.OptionTaken || a.Chosen != "" || a.Response != "", "decision ask %+v, want superseded without an answer", a)
 	if _, open := s.todoAsks(ctx)[todo.ID]; open {
 		t.Fatal("the withdrawn decision is still in Needs you")
 	}
 	redrawn := updates()
-	if len(redrawn) == 0 {
-		t.Fatal("the decision card was not closed")
-	}
+	failSupervisionIf(t, len(redrawn) == 0, "the decision card was not closed")
 	if last := redrawn[len(redrawn)-1]; strings.Contains(last, "按推荐来，已交给") || strings.Contains(last, "Taken: the recommendation") {
 		t.Fatalf("the closed card says the user took the recommendation:\n%s", last)
 	}
 	s.tasks.outcomeRuns.Wait()
 	decisions, err := database.ListTodoDecisions(ctx, todo.ID, true)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, err)
 	for _, d := range decisions {
-		if d.Source != db.DecisionOutcome {
-			t.Fatalf("the withdrawal wrote a decision: %+v", d)
-		}
+		failSupervisionIf(t, d.Source != db.DecisionOutcome, "the withdrawal wrote a decision: %+v", d)
 	}
 	for _, ask := range s.availabilityAsks(ctx, time.Now().Add(-time.Hour)) {
-		if ask.kind == "decision" && ask.who == askByOwner {
-			t.Fatalf("the withdrawn decision counts as the owner's answer: %+v", ask)
-		}
+		failSupervisionIf(t, ask.kind == "decision" && ask.who == askByOwner, "the withdrawn decision counts as the owner's answer: %+v", ask)
 	}
-	if !strings.Contains(res, "withdrew its needs_user") || strings.Contains(res, "conclusion card (the verdict") {
-		t.Fatalf("answer: %s", res)
-	}
+	failSupervisionIf(t, !strings.Contains(res, "withdrew its needs_user") || strings.Contains(res, "conclusion card (the verdict"), "answer: %s", res)
 }
 
 // Only the task's supervisor, or the main conversation, withdraws its needs_user; another conversation is refused and
@@ -114,15 +90,11 @@ func TestOnlyTheSupervisorWithdrawsANeedsUser(t *testing.T) {
 			t.Fatal("another conversation withdrew the needs_user")
 		}
 		got := todoNow(s, todo.ID)
-		if got.DoneAt != nil || got.Supervision.State != reviewNeedsUser {
-			t.Fatalf("after a refused withdrawal: done=%v state=%q", got.DoneAt, got.Supervision.State)
-		}
+		failSupervisionIf(t, got.DoneAt != nil || got.Supervision.State != reviewNeedsUser, "after a refused withdrawal: done=%v state=%q", got.DoneAt, got.Supervision.State)
 		if a := askOf(s, todo.ID); a == nil || a.Superseded || !a.AcceptedAt.IsZero() {
 			t.Fatalf("a refused withdrawal ended the decision: %+v", a)
 		}
-		if toldResolved(f, assistantwire.TodoAskCardID(todo.ID)) {
-			t.Fatal("a refused withdrawal told the hub the to-do is over")
-		}
+		failSupervisionIf(t, toldResolved(f, assistantwire.TodoAskCardID(todo.ID)), "a refused withdrawal told the hub the to-do is over")
 	})
 	t.Run("the main conversation", func(t *testing.T) {
 		s, f, todo, _, _ := setupNeedsUserTaskWithLark(t, nil)
@@ -132,9 +104,7 @@ func TestOnlyTheSupervisorWithdrawsANeedsUser(t *testing.T) {
 		args["todo_id"] = todo.ID
 		args["checks"] = completeReviewChecks(todo)
 		raw, _ := json.Marshal(args)
-		if _, err := s.runTool(context.Background(), "server", "main-0000-0000", "task_review", raw); err != nil {
-			t.Fatal(err)
-		}
+		requireSupervisionOK(t, supervisionEditError(s.runTool(context.Background(), "server", "main-0000-0000", "task_review", raw)))
 		if got := todoNow(s, todo.ID); got.DoneAt == nil || got.Supervision.State != reviewAccepted {
 			t.Fatalf("main's withdrawal: done=%v state=%q", got.DoneAt, got.Supervision.State)
 		}
@@ -192,24 +162,16 @@ func TestSupervisorWithdrawsAnOwnerWait(t *testing.T) {
 	card := assistantwire.TodoAskCardID(todo.ID)
 	reviewTask(t, s, todo.ID, withdrawArgs())
 	got := todoNow(s, todo.ID)
-	if got.DoneAt == nil || got.Supervision.State != reviewAccepted || got.Supervision.Waits != nil {
-		t.Fatalf("after withdrawing the owner wait: done=%v state=%q waits=%+v", got.DoneAt, got.Supervision.State, got.Supervision.Waits)
-	}
-	if n := len(f.pushed()); n != 0 {
-		t.Fatalf("withdrawing the owner wait pushed %d", n)
-	}
-	if !toldResolved(f, card) {
-		t.Fatal("the hub was not told the owner wait is over")
-	}
+	failSupervisionIf(t, got.DoneAt == nil || got.Supervision.State != reviewAccepted || got.Supervision.Waits != nil, "after withdrawing the owner wait: done=%v state=%q waits=%+v", got.DoneAt, got.Supervision.State, got.Supervision.Waits)
+	requireSupervisionEqual(t, len(f.pushed()), 0, "withdrawing the owner wait pushed %d")
+	failSupervisionIf(t, !toldResolved(f, card), "the hub was not told the owner wait is over")
 }
 
 func TestSupervisorWithdrawalRespectsOwnerActivity(t *testing.T) {
 	s, f, todo := newSupervisedService(t)
 	s.superviseJudged(t.Context(), todo, time.Now().UTC(), taskDoneCheck{Verdict: verdictNeedsUser, Reason: "owner action"}, nil)
 	before := todoNow(s, todo.ID)
-	if before.Supervision.Waits == nil {
-		t.Fatal("expected an owner wait")
-	}
+	failSupervisionIf(t, before.Supervision.Waits == nil, "expected an owner wait")
 	agent := before.Agents[0]
 	setTaskViewer(t, s, agent.MachineID, agent.SessionID, true)
 	s.rememberSessionActivity(t.Context(), agent.MachineID, agent.SessionID)
@@ -232,18 +194,14 @@ func TestTodoCloseDeleteAndOutsideWithdrawTellHubResolved(t *testing.T) {
 	t.Run("direct close", func(t *testing.T) {
 		s, f, todo, _, _ := newNeedsUserTaskWithLark(t, nil)
 		done := true
-		if _, err := s.editTodo(context.Background(), todo.ID, db.TodoEdit{Done: &done}); err != nil {
-			t.Fatal(err)
-		}
+		requireSupervisionOK(t, supervisionEditError(s.editTodo(context.Background(), todo.ID, db.TodoEdit{Done: &done})))
 		if !toldResolved(f, assistantwire.TodoAskCardID(todo.ID)) {
 			t.Fatalf("direct close did not emit EventFleetResolved %s", assistantwire.TodoAskCardID(todo.ID))
 		}
 	})
 	t.Run("delete", func(t *testing.T) {
 		s, f, todo, _, _ := newNeedsUserTaskWithLark(t, nil)
-		if err := s.deleteTodo(context.Background(), todo.ID); err != nil {
-			t.Fatal(err)
-		}
+		requireSupervisionOK(t, s.deleteTodo(context.Background(), todo.ID))
 		if !toldResolved(f, assistantwire.TodoAskCardID(todo.ID)) {
 			t.Fatalf("delete did not emit EventFleetResolved %s", assistantwire.TodoAskCardID(todo.ID))
 		}

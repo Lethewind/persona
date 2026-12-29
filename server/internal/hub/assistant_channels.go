@@ -45,21 +45,11 @@ func (h *Hub) channelNoted(id, machine, session string) {
 func (h *Hub) channelsDeviceCall(ctx context.Context, m *Machine, p assistantwire.DeviceCall) (json.RawMessage, bool, error) {
 	switch p.Method {
 	case assistantwire.DeviceSessionSendOnce, assistantwire.DeviceAssistantAnswerAgain:
-		var a map[string]any
-		if err := json.Unmarshal(p.Params, &a); err != nil {
-			return nil, true, rpc.NotSent(err)
-		}
-		if id, _ := a["client_msg_id"].(string); id == "" {
-			return nil, true, rpc.NotSent(errors.New("session.send_once needs client_msg_id"))
+		method, a, err := clientop.ParseChannelSend(p)
+		if err != nil {
+			return nil, true, err
 		}
 		manager, _ := callerOf(ctx)
-		method := "session.send"
-		if p.Method == assistantwire.DeviceAssistantAnswerAgain {
-			method = p.Method
-			if after, _ := a["answer_again_after"].(string); after == "" {
-				return nil, true, rpc.NotSent(errors.New("assistant.answer_again needs the transcript tail"))
-			}
-		}
 		out, err := h.sendOnce(ctx, m, method, a, manager)
 		return out, true, err
 	}
@@ -77,12 +67,19 @@ func (h *Hub) sendOnce(ctx context.Context, m *Machine, method string, p map[str
 	interactionID, _ := p[assistantwire.ClarificationInteractionParam].(string)
 	delete(p, assistantwire.ClarificationProofParam)
 	delete(p, assistantwire.ClarificationInteractionParam)
+	retire, _ := p["retire_client_msg_id"].(string)
+	if retire != "" && h.store == nil {
+		return nil, rpc.NotSent(errors.New("send retirement requires persistence"))
+	}
 	var settle func(error) error
 	if h.store != nil {
 		if !h.quiesce.begin() {
 			return nil, rpc.NotSent(i18n.Err("hub-selfupdate.err_quiesced"))
 		}
 		defer h.quiesce.end()
+		if retire != "" {
+			return clientop.RetireChannelSend(ctx, h.store, retire, m.cfg.ID, sid)
+		}
 		finish, prior, err := clientop.BeginChannelSend(ctx, h.store, id, m.cfg.ID, sid)
 		if finish == nil {
 			return prior, err

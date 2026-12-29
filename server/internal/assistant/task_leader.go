@@ -16,6 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/reqbody"
 	"github.com/nwverse/persona/server/internal/assistant/reworkescalation"
 	"github.com/nwverse/persona/server/internal/assistant/rolepipeline"
+	"github.com/nwverse/persona/server/internal/assistant/supervisequeue"
 	"github.com/nwverse/persona/server/internal/assistant/task/briefs"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistant/toolscope"
@@ -434,10 +435,7 @@ func (s *Service) supervisorAboveTask(ctx context.Context, t Todo) (up, leaderSe
 	return s.settings(ctx).Main, sid
 }
 
-// escalateLeaderSignal is signal g about a worker whose leader agent is unreachable, as a decision for the conversation
-// above that leader: it names the worker (so that conversation can review it directly) and says the leader could not be
-// reached, with what the signal said. Todo "" when there is no conversation above it, in which case the caller leaves
-// the signal for another try.
+// Escalate to the conversation above the leader. An empty Todo means retry.
 func (s *Service) escalateLeaderSignal(ctx context.Context, g superviseSignal) superviseSignal {
 	return s.escalateLeaderSignalAs(ctx, g, false)
 }
@@ -465,68 +463,25 @@ func (s *Service) escalateLeaderSignalAs(ctx context.Context, g superviseSignal,
 		Detail: why, At: g.At, Unreachable: true, Rewound: g.Rewound, Untold: g.Untold, DecisionImageAskKey: g.DecisionImageAskKey}
 }
 
-// leaderRoute says where signal g of a task goes when its supervisor is a leader agent: handled false for any other
-// task (digestTo decides), else the leader agent it goes to, reachable false when there is none now (the signal is
-// dropped: it never falls to the main conversation). A signal that names its conversation itself (g.To: a card's rung,
-// a decision sent up) is not one of these.
+// Route restored stops through the current leader. Explicit conversation
+// destinations stay with digestTo. An offline leader remains responsible.
 func (s *Service) leaderRoute(g superviseSignal) (lead TodoAgent, handled, reachable bool) {
-	if g.To != "" {
+	if g.To != "" && !(isStop(g) && s.isLeaderRef(g.To)) {
 		return TodoAgent{}, false, false
 	}
 	t, ok := s.todoNow(g.Todo)
 	if !ok {
 		return TodoAgent{}, false, false
 	}
-	lead, handled, reachable = s.leaderSupervisor(t)
-	return lead, handled, reachable
+	return s.leaderSupervisor(t)
 }
 
-// deliverToLeaderAgent puts the signals list of its workers into leader agent lead's session as one supervision message
-// (agents/worker_supervise), deduplicated as a conversation's are; now is when sendDigest marked it as the last message
-// and prev the last before. True when it went in. session.send queues behind a running turn and resumes a closed agent,
-// so nothing is queued here. An offline resume completes in the background.
+// Deliver one worker digest to the leader. An offline resume completes asynchronously.
 func (s *Service) deliverToLeaderAgent(ctx context.Context, lead TodoAgent, list []superviseSignal, web string, now, prev time.Time) bool {
-	var entries []prompts.SuperviseEntry
-	var kept, moot, retry []superviseSignal
-	// An earlier offline resume owns its in-flight signals until its real delivery callback. Keep them out of this
-	// batch's acknowledgements as well as its text: a second digest may carry new signals, but must not ack the first
-	// batch before that first batch reaches the leader (#5732, #9701). dedupMu is held throughout this selection.
-	batch := make([]superviseSignal, 0, len(list))
-	for _, g := range list {
-		e, ok, deferRetry := s.digestEntryChecked(ctx, g, web)
-		if deferRetry {
-			retry = append(retry, g)
-			continue
-		}
-		if !ok {
-			moot = append(moot, g)
-			batch = append(batch, g)
-			continue
-		}
-		key, hash := digestFingerprint(e, g)
-		if _, resuming := s.supervise.resuming[[2]string{key, hash}]; resuming {
-			continue
-		}
-		entries, kept = append(entries, e), append(kept, g)
-		batch = append(batch, g)
+	entries, kept, moot := s.selectDigestEntries(ctx, list, web, now, prev, true)
+	if len(entries) > 0 {
+		entries, kept = s.screenModelSupervision(ctx, leaderRef(lead.MachineID, lead.SessionID), entries, kept, now, prev)
 	}
-	if len(retry) > 0 {
-		at := now
-		if len(entries) > 0 {
-			at = time.Time{}
-		}
-		s.restoreDigest(retry, at, prev)
-	}
-	s.clearSentTodoReady(moot)
-	s.clearSentPRMerged(moot)
-	s.clearSentParentCloseout(moot)
-	s.turnsOutdated(ctx, moot) // what no longer holds is not told after a restart either
-	if len(entries) == 0 {
-		s.ackSupervisePending(batch)
-		return false
-	}
-	entries, kept = s.screenModelSupervision(ctx, leaderRef(lead.MachineID, lead.SessionID), entries, kept, now, prev)
-	batch = append(moot, kept...)
 	if len(entries) == 0 {
 		s.ackSupervisePending(moot)
 		return false
@@ -547,7 +502,17 @@ func (s *Service) deliverToLeaderAgent(ctx context.Context, lead TodoAgent, list
 		return false
 	}
 	defer s.tasks.turns.judging.Add("", -1)
-	entries, kept, rollback, err := s.reserveSupervisionDelivery(ctx, entries, kept, now, delivery)
+	entries, kept, rollback, err := s.reserveBatch(ctx, entries, kept, now, delivery, &holds)
+	batch := append(moot, holds...)
+	for i, g := range kept {
+		task, ok := s.todoNow(g.Todo)
+		kept[i].retryBound = ok && s.agentSupervised(task)
+	}
+	for _, group := range [][]superviseSignal{batch, kept, holds} {
+		for i, g := range group {
+			group[i].retryEpoch = s.supervise.dedup[supervisequeue.AssignmentSlot(g.Todo)].At
+		}
+	}
 	if err != nil {
 		s.tasks.turns.judging.LogErr(err, s.logf, "supervise: deduplication unavailable; retrying: %v")
 		s.restoreDigest(kept, now, prev)
@@ -587,8 +552,7 @@ func (s *Service) deliverToLeaderAgent(ctx context.Context, lead TodoAgent, list
 		}
 		var escalated leaderEscalated
 		if errors.As(err, &escalated) {
-			// The current process's escalation/retry owns this message. Do not restore its pending entry and escalate it
-			// twice, but release dedup and leave the turn untold so a manager restarted without either can deliver it.
+			// The leader loop owns retries. Its durable probe survives rollback.
 			rollback()
 			s.logf("supervise: %d signal(s) for task leader %s escalated (stopped, or not seen taking them): %v; keeping them recoverable", len(entries), short(lead.SessionID), err)
 			return false
@@ -599,40 +563,17 @@ func (s *Service) deliverToLeaderAgent(ctx context.Context, lead TodoAgent, list
 		return false
 	}
 	s.logf("supervise: %d signal(s) to task leader %s", len(entries), short(lead.SessionID))
-	s.ackLeaderSourceDedup(ctx, kept)
-	s.ackSupervisePending(batch)
-	s.parkedDueTold(ctx, kept)
-	s.parkedDueDelivered(ctx, kept)
-	s.topicFollowupsTold(ctx, holds)
-	s.estimateDueTold(ctx, kept)
-	s.todoReadyTold(ctx, holds)
-	s.prMergeWakeTold(ctx, kept)
-	s.parentCloseoutTold(ctx, holds)
-	s.turnsTold(ctx, holds) // kept went, the rest was said the same within the deduplication window
+	s.finishLeaderDelivery(ctx, batch, kept, holds)
 	return true
 }
 
-// leaderUnreachable is a send to the leader's session that failed: the message did not reach it, so it must be retried
-// or escalated, never lost.
-type leaderUnreachable struct{ err error }
-
-func (e leaderUnreachable) Error() string { return e.err.Error() }
-func (e leaderUnreachable) Unwrap() error { return e.err }
-
-// leaderEscalated is a refused or unconfirmed send (#9607) whose escalation and process-local retry are already running. It is not delivery:
-// the original turn stays untold and its dedup reservation is released so a restarted manager can recover it.
+// leaderEscalated transfers retry ownership to the leader loop. Uncertain stops also have a durable probe (#9607).
 type leaderEscalated struct{ err error }
 
 func (e leaderEscalated) Error() string { return e.err.Error() }
 func (e leaderEscalated) Unwrap() error { return e.err }
 
-// sendToLeader sends text, the supervision message for signals sent, into the leader agent's session. It states no
-// permission-mode class without evidence captured by the source node when the words were written; a digest with missing
-// or mixed classes states none, and queued retries reuse that immutable evidence. A stopped or unconfirmed send escalates
-// and retries (escalateLeaderMessage); nodeMayHaveTaken marks that escalation unconfirmed rather than unreachable (#9607).
-// Other failures are retried by the next digest. After real delivery, delivered re-records dedup and acknowledges this
-// batch, including members suppressed by delivered dedup history (#5732). sent determines the text actually carried;
-// receipts includes the filtered members whose turn receipts close on delivery.
+// Only sent contributes text and permission evidence. On success the entire eligible batch settles (#5732).
 func (s *Service) sendToLeader(ctx context.Context, lead TodoAgent, text string, all, sent, receipts []superviseSignal, delivered func(context.Context)) error {
 	if !supervisionSignalsAllowed(s.supervisionMode(ctx), sent) {
 		return errSupervisionSuppressed // the last look before the send (supervise_switch.go)
@@ -640,27 +581,24 @@ func (s *Service) sendToLeader(ctx context.Context, lead TodoAgent, text string,
 	ctx = supervisionSourceContext(ctx, sent)
 	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 90*time.Second)
 	defer cancel()
+	attempted := time.Now()
 	if err := s.sendLeaderSupervision(sctx, lead, text, sent); err != nil {
-		if refusedWith(err, proto.CodeAgentStopped) {
-			s.logf("task leader %s: it has stopped: %v", short(lead.SessionID), err)
-			s.escalateLeaderMessage(lead, all, sent, receipts, text, false, delivered)
+		uncertain := supervisequeue.LeaderMayHaveTaken(err)
+		if uncertain || refusedWith(err, proto.CodeAgentStopped) {
+			s.logf("task leader %s: delivery uncertain=%t: %v", short(lead.SessionID), uncertain, err)
+			s.escalateLeaderMessage(lead, all, sent, receipts, text, uncertain, delivered, attempted)
 			return leaderEscalated{err}
 		}
-		if nodeMayHaveTaken(err) {
-			s.logf("task leader %s: the message may have reached it, not confirmed: %v", short(lead.SessionID), err)
-			s.escalateLeaderMessage(lead, all, sent, receipts, text, true, delivered)
-			return leaderEscalated{err}
-		}
-		return leaderUnreachable{err}
+		return err
 	}
 	return nil
 }
 
-// resumeLeaderForSupervision lets the digest continue while the offline session resumes. Complete the first attempt
-// before handing a failure to the retry loop. Only confirmed delivery acknowledges the batch and its filtered receipts.
+// Finish the offline attempt before handing a failure to the retry loop.
 func (s *Service) resumeLeaderForSupervision(lead TodoAgent, text string, all, sent, receipts []superviseSignal, completed func(context.Context, error), delivered func(context.Context)) {
 	go func() {
 		ctx := context.Background()
+		attempted := time.Now()
 		err := s.sendToLeaderNow(ctx, lead, text, sent)
 		completed(ctx, err)
 		if relaySuppressed(err) {
@@ -668,20 +606,53 @@ func (s *Service) resumeLeaderForSupervision(lead TodoAgent, text string, all, s
 		}
 		if err != nil {
 			s.logf("task leader %s: resume: %v", short(lead.SessionID), err)
-			s.escalateLeaderMessage(lead, all, sent, receipts, text, nodeMayHaveTaken(err), delivered)
+			s.escalateLeaderMessage(lead, all, sent, receipts, text, supervisequeue.LeaderMayHaveTaken(err), delivered, attempted)
 		}
 	}()
 }
 
-// leaderDelivered records a confirmed background send or retry under dedupMu. It re-records the actual entries/signals
-// pairing, then acknowledges only this batch; an older in-flight resume still owns its own excluded signals.
+// Under dedupMu, a late callback can confirm only the generation it originally sent.
 func (s *Service) leaderDelivered(ctx context.Context, lead TodoAgent, entries []prompts.SuperviseEntry, all, sent, receipts []superviseSignal) {
-	if _, _, _, err := s.reserveSupervision(ctx, entries, sent, time.Now()); err != nil {
-		s.logf("supervise: task leader %s took the message; deduplication not recorded: %v", short(lead.SessionID), err)
+	entries, sent, all, receipts = supervisequeue.CurrentBatch(entries, sent, all, receipts, s.supervise.currentAssignment)
+	if len(sent) == 0 {
+		return
 	}
-	s.ackLeaderSourceDedup(ctx, sent)
-	s.topicFollowupsTold(ctx, receipts)
+	// Only non-stop signals need a replacement reservation. A stop
+	// receipt is permanently bound to the original generation.
+	ordinary, others, _, _ := supervisequeue.CurrentBatch(entries, sent, nil, nil, func(g superviseSignal) bool { return !isStop(g) })
+	if len(others) > 0 {
+		if _, _, _, err := s.reserveSupervision(ctx, ordinary, others, time.Now()); err != nil {
+			s.logf("supervise: task leader %s took the message; deduplication not recorded: %v", short(lead.SessionID), err)
+		}
+	}
+	s.finishLeaderDelivery(ctx, all, sent, receipts)
+	s.logf("supervise: %d signal(s) to task leader %s after confirmation", len(sent), short(lead.SessionID))
+}
+
+func (b *superviseBook) currentAssignment(g superviseSignal) bool {
+	if !b.dedup[supervisequeue.AssignmentSlot(g.Todo)].At.Equal(g.retryEpoch) {
+		return false
+	}
+	if !isStop(g) {
+		return true
+	}
+	slot, _ := supervisequeue.StopFingerprint(g.Todo, g.To, g.Key)
+	return !g.Generation.IsZero() && !b.dedup[slot].At.After(g.Generation) && !b.dedup[supervisequeue.ReceiptSlot(g.Todo, g.Recipient)].At.After(g.Generation)
+}
+
+func (s *Service) finishLeaderDelivery(ctx context.Context, all, sent, receipts []superviseSignal) {
+	for _, g := range sent {
+		if isStop(g) {
+			g.leaderReceipt = true
+			all = append(all, g)
+		}
+	}
 	s.ackSupervisePending(all)
+	s.ackLeaderSourceDedup(ctx, sent)
+	if slices.ContainsFunc(sent, isStop) {
+		s.retrySupervisionSoon()
+	}
+	s.topicFollowupsTold(ctx, receipts)
 	s.parkedDueTold(ctx, sent)
 	s.parkedDueDelivered(ctx, sent)
 	s.estimateDueTold(ctx, sent)
@@ -689,11 +660,8 @@ func (s *Service) leaderDelivered(ctx context.Context, lead TodoAgent, entries [
 	s.prMergeWakeTold(ctx, sent)
 	s.parentCloseoutTold(ctx, receipts)
 	s.turnsTold(ctx, receipts)
-	s.logf("supervise: %d signal(s) to task leader %s after confirmation", len(sent), short(lead.SessionID))
 }
 
-// sendToLeaderNow is one attempt to put text into the leader's session, resuming it if closed; it waits up to
-// leaderResumeTime. Each attempt has its own time, so it can be called from a goroutine that outlives any request.
 func (s *Service) sendToLeaderNow(ctx context.Context, lead TodoAgent, text string, kept []superviseSignal) error {
 	if !supervisionSignalsAllowed(s.supervisionMode(ctx), kept) {
 		return errSupervisionSuppressed // also a retry or resume that was already running
@@ -716,17 +684,31 @@ func (s *Service) sendLeaderSupervision(ctx context.Context, lead TodoAgent, tex
 	}
 	id, attempts, err := s.beginTodoLeaderDelivery(ctx, lead, list)
 	if err != nil {
-		return err
+		return beforeNodeWrite(DeviceSessionSend, err)
 	}
 	params := sendParams(lead.SessionID, text, false)
 	if err := s.tasks.replyImages.LoadSignalImagesToParams(ctx, s.store(), params, taskapp.EncodeSignalImageRefs(list, func(g superviseSignal) (string, string) { return g.Todo, g.DecisionImageAskKey })); err != nil {
 		return beforeNodeWrite(DeviceSessionSend, err)
 	}
 	var reply todoNodeReceipt
+	address := leaderRef(lead.MachineID, lead.SessionID)
+	method := DeviceSessionSend
+	if slices.ContainsFunc(list, isStop) {
+		method = DeviceSessionSendOnce
+	}
+	if id == "" && method == DeviceSessionSendOnce {
+		id = proto.SegmentOnceIDPrefix + namedClientID(address+"\x00"+encodeDigestSignals(list))
+	}
 	if id != "" {
 		params["client_msg_id"] = id
+		for i := range list {
+			list[i].leaderAttempt = id
+		}
 	}
-	if err := s.call(ctx, lead.MachineID, DeviceSessionSend, params, &reply); err != nil {
+	err = supervisequeue.JournalLeader(ctx, s.legacyBackgroundTold(), list, leaderEvent, address, id, time.Now(),
+		func() error { return s.call(ctx, lead.MachineID, method, params, &reply) },
+		func(err error) error { return beforeNodeWrite(method, err) }, s.logf, params)
+	if err != nil {
 		return err
 	}
 	if err := s.ackTodoLeaderDelivery(ctx, reply, attempts); err != nil {
@@ -735,13 +717,8 @@ func (s *Service) sendLeaderSupervision(ctx context.Context, lead TodoAgent, tex
 	return nil
 }
 
-// escalateLeaderMessage handles supervision message text for signals sent that could not be put into the leader's
-// session (a closed agent's resume failed, or the node refused it because the agent has stopped), or that its session
-// was not seen taking (uncertain). Only those actually rendered into the text become decisions for the conversation
-// above the leader, naming the worker and saying whether the leader was unreachable or unconfirmed. In any case the
-// message is retried on its own context until taken or the leader's task closes. Real delivery re-records dedup and
-// acknowledges the complete original batch, including filtered members (#5732, #9607).
-func (s *Service) escalateLeaderMessage(lead TodoAgent, all, sent, receipts []superviseSignal, text string, uncertain bool, delivered func(context.Context)) {
+// Escalate only rendered entries. Probe uncertain stops at their original address and revalidate retries (#9607).
+func (s *Service) escalateLeaderMessage(lead TodoAgent, all, sent, receipts []superviseSignal, text string, uncertain bool, delivered func(context.Context), started ...time.Time) {
 	ctx := context.Background()
 	if !supervisionSignalsAllowed(s.supervisionMode(ctx), sent) {
 		return // the mode drops it (off, or only routine checks under outcomes): no escalation and no retry loop
@@ -749,38 +726,80 @@ func (s *Service) escalateLeaderMessage(lead TodoAgent, all, sent, receipts []su
 	for _, g := range sent {
 		if w, ok := s.todoNow(g.Todo); ok {
 			if esc := s.escalateLeaderSignalAs(ctx, g, uncertain); esc.Todo != "" {
-				s.signalReplacing(&g, esc)
+				if isStop(g) {
+					s.signal(esc) // retain the source until the leader actually accepts it
+				} else {
+					s.signalReplacing(&g, esc)
+				}
 			} else if up, _ := s.supervisorAboveTask(ctx, w); up == "" {
 				s.logf("task leader %s: nobody above it to tell about %s; retrying the leader", short(lead.SessionID), g.Todo)
 			}
 		}
 	}
-	go func() {
-		wait, deadline := s.leaderResumeTime(), time.Now().Add(24*time.Hour)
-		for time.Now().Before(deadline) {
-			time.Sleep(wait)
-			if _, ok := s.taskOfAny(ctx, lead.MachineID, lead.SessionID); !ok {
-				return // the leader's task is closed: its workers were rehomed, nobody is left to tell
-			}
-			s.logf("task leader %s: trying the undelivered supervision message again", short(lead.SessionID))
-			err := s.sendToLeaderNow(ctx, lead, text, sent)
-			if relaySuppressed(err) {
-				return // switched off while this retry waited
-			}
-			if err == nil {
-				if delivered != nil {
-					delivered(ctx)
-				} else {
-					s.ackSupervisePending(all)
-					s.parkedDueTold(ctx, sent)
-					s.parkedDueDelivered(ctx, sent)
-					s.turnsTold(ctx, receipts)
+	checkHistory := slices.ContainsFunc(sent, isStop)
+	recheck := checkHistory || slices.ContainsFunc(sent, func(g superviseSignal) bool { return g.retryBound })
+	var entries []prompts.SuperviseEntry
+	go supervisequeue.RetryLeader(s.runCtx(), s.leaderResumeTime(), started, checkHistory, uncertain,
+		func() bool { _, ok := s.taskOfAny(ctx, lead.MachineID, lead.SessionID); return ok },
+		func(at time.Time, cursor *[2]int) bool {
+			probe := relayMsg{From: superviseTool, Tool: superviseTool, Text: text, OnceID: strings.TrimPrefix(sent[0].leaderAttempt, proto.SegmentOnceIDPrefix), TriedAt: at, ScanFrom: cursor[0], ScanThrough: cursor[1]}
+			found, err := s.scanRelayWithin(s.runCtx(), lead.MachineID, lead.SessionID, &probe, sent[0].leaderAttempt)
+			cursor[0], cursor[1] = probe.ScanFrom, probe.ScanThrough
+			return err == nil && found
+		},
+		func(at time.Time) (bool, bool, error) {
+			if recheck {
+				s.supervise.routingMu.RLock()
+				defer s.supervise.routingMu.RUnlock()
+				entries, sent = s.refreshLeaderRetry(ctx, lead, sent)
+				if len(sent) == 0 {
+					return false, false, nil
 				}
-				return
+				text = prompts.RenderWorkerSupervise(sortEntries(slices.Clone(entries)))
 			}
-			wait = leaderRetryBackoff(wait)
+			err := s.sendToLeaderNow(ctx, lead, text, sent)
+			return !relaySuppressed(err), err != nil && supervisequeue.LeaderMayHaveTaken(err), err
+		},
+		func() {
+			if len(entries) > 0 {
+				s.supervise.dedupMu.Lock()
+				defer s.supervise.dedupMu.Unlock()
+				s.leaderDelivered(ctx, lead, entries, sent, sent, sent)
+			} else if delivered != nil {
+				delivered(ctx)
+			} else {
+				s.ackSupervisePending(all)
+				s.parkedDueTold(ctx, sent)
+				s.parkedDueDelivered(ctx, sent)
+				s.turnsTold(ctx, receipts)
+			}
+		})
+}
+
+// An open leader can lose just one worker. Return that worker to normal
+// routing and keep only the original assignment in the retry message.
+func (s *Service) refreshLeaderRetry(ctx context.Context, lead TodoAgent, sent []superviseSignal) ([]prompts.SuperviseEntry, []superviseSignal) {
+	var owned, moved []superviseSignal
+	b := &s.supervise
+	b.dedupMu.Lock()
+	defer b.dedupMu.Unlock()
+	for _, g := range sent {
+		task, ok := s.todoNow(g.Todo)
+		current, _, reachable := s.leaderSupervisor(task)
+		if ok && reachable && current.MachineID == lead.MachineID && current.SessionID == lead.SessionID && b.currentAssignment(g) {
+			owned = append(owned, g)
+			continue
 		}
-	}()
+		g.To, g.Recipient = "", ""
+		moved = append(moved, s.currentSupervisorSignal(g))
+	}
+	fresh, ready, retry := s.allStoppedBatch(ctx, owned)
+	entries, remaining, moot := s.selectDigestEntries(fresh, ready, s.webBase(fresh), time.Time{}, time.Time{}, true)
+	s.ackSupervisePending(moot)
+	if len(retry)+len(moved) > 0 {
+		s.restoreDigest(append(retry, moved...), time.Time{}, time.Time{})
+	}
+	return entries, remaining
 }
 
 // ---- the leader's task_review ----
@@ -1260,12 +1279,4 @@ func (s *Service) leaderResumeTime() time.Duration {
 		return s.leaderResume
 	}
 	return leaderResumeWait
-}
-
-// leaderRetryBackoff caps how often an undelivered worker supervision message is tried again.
-func leaderRetryBackoff(d time.Duration) time.Duration {
-	if d < 10*time.Minute {
-		return d * 2
-	}
-	return 30 * time.Minute
 }

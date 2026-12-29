@@ -227,7 +227,9 @@ func (s *Service) withdrawSupervision(ctx context.Context, deferred bool) superv
 	b.mu.Unlock()
 
 	w := supervisequeue.NewSwitchedOff(superviseMail{})
-	s.superviseOutbox().WithdrawAll(ctx, w, &s.supervise.off.unsave)
+	s.superviseOutbox().WithdrawAll(ctx, w, &s.supervise.off.unsave, func() bool {
+		return supervisequeue.WithdrawLeaders(s.legacyBackgroundTold().Record().Entries(), leaderEvent)
+	})
 	queued, pending := w.Taken()
 	out.Queued, out.Pending = queued, out.Pending+pending
 

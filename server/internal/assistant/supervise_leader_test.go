@@ -41,9 +41,7 @@ func TestLeaderConversationTaskIsSupervisedByItsLead(t *testing.T) {
 	out, err = runJSON(t, s, "lead1", "task_review", map[string]any{"todo_id": todo.ID, "verdict": "accepted", "note": "PR merged", "checks": completeReviewChecks(todoNow(s, todo.ID))})
 	failSupervisionIf(t, err != nil || !strings.Contains(out, "accepted and closed"), "lead acceptance: %s %v", out, err)
 	done := todoNow(s, todo.ID)
-	if done.DoneAt == nil || done.Origin != "lead1" || done.Supervision.Supervisor != "lead1" || len(f.noticesTo("conv1")) != 0 {
-		t.Fatalf("lead closeout changed ownership or woke main: %+v", done)
-	}
+	failSupervisionIf(t, done.DoneAt == nil || done.Origin != "lead1" || done.Supervision.Supervisor != "lead1" || len(f.noticesTo("conv1")) != 0, "lead closeout changed ownership or woke main: %+v", done)
 }
 
 // Main cannot review a task supervised by a direction lead (#13657): only the lead can review it, and ownership stays
@@ -56,15 +54,11 @@ func TestMainReviewKeepsSupervisorWithLead(t *testing.T) {
 	if _, err := runJSON(t, s, "conv1", "task_review", map[string]any{"todo_id": todo.ID, "verdict": "rework", "note": "补截图"}); err == nil {
 		t.Fatal("main chat was allowed to review a lead-supervised task")
 	}
-	if got := todoNow(s, todo.ID).Supervision.Supervisor; got != "lead1" {
-		t.Fatalf("main's refused review changed supervisor: %s", got)
-	}
+	requireSupervisionEqual(t, todoNow(s, todo.ID).Supervision.Supervisor, "lead1", "main's refused review changed supervisor: %s")
 	if out, err := runJSON(t, s, "lead1", "task_review", map[string]any{"todo_id": todo.ID, "verdict": "rework", "note": "补截图"}); err != nil || !strings.Contains(out, "Rework round 1") {
 		t.Fatalf("lead review: %s %v", out, err)
 	}
-	if got := todoNow(s, todo.ID).Supervision.Supervisor; got != "lead1" {
-		t.Fatalf("lead review changed supervisor: %s", got)
-	}
+	requireSupervisionEqual(t, todoNow(s, todo.ID).Supervision.Supervisor, "lead1", "lead review changed supervisor: %s")
 }
 
 // A legacy unmarked side-supervised task still goes to main, while a new task_plan from a live side conversation is
@@ -78,14 +72,10 @@ func TestDigestGoesToMainWithoutAnExplicitLeader(t *testing.T) {
 	todo, err := s.createTodo(ctx, "甲", "做甲", "lead1", "")
 	requireSupervisionOK(t, err)
 	s.superviseTodo(ctx, todo.ID, "lead1", []string{"PR 合并"}, 0)
-	if _, _, err := s.updateSupervision(ctx, todo.ID, func(v *Supervision) bool { v.State = reviewPending; return true }); err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, supervisionChangeError(s.updateSupervision(ctx, todo.ID, func(v *Supervision) bool { v.State = reviewPending; return true })))
 	s.signal(superviseSignal{Todo: todo.ID, Kind: sigReview, Key: "1", Detail: "做完了"})
 	waitFor(t, "the main message", func() bool { return len(f.noticesTo("conv1")) == 1 })
-	if n := f.noticesTo("conv1")[0]; !strings.Contains(n, "📋 督办") {
-		t.Fatalf("main's supervision message:\n%s", n)
-	}
+	requireSupervisionText(t, f.noticesTo("conv1")[0], "📋 督办", true, "main's supervision message:\n%s")
 	s.supervise.dedupMu.Lock()
 	s.supervise.dedupMu.Unlock() // the digest send has finished before checking the non-recipient
 	if got := f.noticesTo("lead1"); len(got) != 0 {
@@ -107,9 +97,7 @@ func TestDigestGoesToMainWithoutAnExplicitLeader(t *testing.T) {
 		}
 		return false
 	})
-	if planned.Supervision == nil || planned.Supervision.Supervisor != "lead1" {
-		t.Fatalf("a live side conversation's task is not side-supervised: %+v", planned.Supervision)
-	}
+	failSupervisionIf(t, planned.Supervision == nil || planned.Supervision.Supervisor != "lead1", "a live side conversation's task is not side-supervised: %+v", planned.Supervision)
 }
 
 // Where each signal goes.
@@ -169,16 +157,12 @@ func TestWorkerCannotHandOutTasks(t *testing.T) {
 		for _, c := range res.Content {
 			text += c.Text
 		}
-		if !res.IsError || !strings.Contains(text, "does not hand out Persona tasks") || !strings.Contains(text, todo.ID) {
-			t.Fatalf("%s from the task's agent: %v %s", name, res.IsError, text)
-		}
+		failSupervisionIf(t, !res.IsError || !strings.Contains(text, "does not hand out Persona tasks") || !strings.Contains(text, todo.ID), "%s from the task's agent: %v %s", name, res.IsError, text)
 		// As an agent (not an assistant conversation) it has no such tool at all.
 		res = s.mcpCall(ctx, "box", "s1", name, args, false)
 		failSupervisionIf(t, !res.IsError, "%s through the agent's tools went through", name)
 	}
-	if got := len(s.todosOf(ctx, "*")); got != 1 {
-		t.Fatalf("%d todos: the worker handed one out", got)
-	}
+	requireSupervisionEqual(t, len(s.todosOf(ctx, "*")), 1, "%d todos: the worker handed one out")
 	for _, self := range []string{"conv1", "lead1"} {
 		setSettings(t, s, func(v *Settings) { v.Leaders = []string{"lead1"} })
 		if err := s.workerRefusal(ctx, "server", self); err != nil {
@@ -252,9 +236,7 @@ func TestSetLeaders(t *testing.T) {
 	}
 	c, err := s.setLeaders(ctx, json.RawMessage(`["lead1", "lead1"]`))
 	failSupervisionIf(t, err != nil || c.apply == nil, "set: %+v %v", c, err)
-	if _, err := c.apply(ctx); err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, supervisionEditError(c.apply(ctx)))
 	failSupervisionIf(t, !s.isLeader(ctx, "lead1") || s.isLeader(ctx, "conv1") || !s.supervises(ctx, "conv1") || s.supervises(ctx, "conv2"), "leaders after set")
 	if got, _ := s.getLeaders(ctx); got != `["lead1"]` {
 		t.Fatalf("get: %s", got)

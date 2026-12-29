@@ -78,9 +78,7 @@ func TestTodosV2DetailInheritsDirectionOnlyFromVisibleAncestors(t *testing.T) {
 		t.Helper()
 		w := doTopologyHTTP(e.s, role, http.MethodGet, "/api/v1/todos/"+id, "")
 		var payload struct{ Todo listedTodo }
-		if err := json.Unmarshal(w.Body.Bytes(), &payload); err != nil {
-			t.Fatal(err)
-		}
+		requireSupervisionOK(t, json.Unmarshal(w.Body.Bytes(), &payload))
 		return w.Code, payload.Todo
 	}
 	if code, _ := read(roleExtension, parent); code != http.StatusNotFound {
@@ -139,9 +137,7 @@ func TestTodosV2DirectionVisibilityHTTPListPaginatedAndSingle(t *testing.T) {
 		Board *assistantwire.TodoBoardProjection `json:"board"`
 	}
 	getJSON("/api/v1/todos", &onList)
-	if onList.Board == nil {
-		t.Fatal("todos_v2=true expected board in GET /api/v1/todos")
-	}
+	failSupervisionIf(t, onList.Board == nil, "todos_v2=true expected board in GET /api/v1/todos")
 	byID, boardDirOf := make(map[string]listedTodo, len(onList.Todos)), map[string]string{}
 	for _, row := range onList.Todos {
 		byID[row.ID] = row
@@ -153,9 +149,7 @@ func TestTodosV2DirectionVisibilityHTTPListPaginatedAndSingle(t *testing.T) {
 	}
 	for id, want := range wantByID {
 		row, ok := byID[id]
-		if !ok {
-			t.Fatalf("missing todo %s in GET /api/v1/todos", id)
-		}
+		failSupervisionIf(t, !ok, "missing todo %s in GET /api/v1/todos", id)
 		checkDir("GET /api/v1/todos", id, row)
 		if boardDirOf[id] != want.id {
 			t.Errorf("board.direction_groups[%s] = %q, want %q", id, boardDirOf[id], want.id)
@@ -246,17 +240,13 @@ func backlogIDs(s *Service, self string) []string {
 func mustContainsAll(t *testing.T, got string, wants ...string) {
 	t.Helper()
 	for _, want := range wants {
-		if !strings.Contains(got, want) {
-			t.Fatalf("%q missing %q", got, want)
-		}
+		failSupervisionIf(t, !strings.Contains(got, want), "%q missing %q", got, want)
 	}
 }
 
 func mustEditDir(t *testing.T, s *Service, id, dir string) {
 	t.Helper()
-	if _, err := s.editTodo(t.Context(), id, db.TodoEdit{DirectionID: &dir}); err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, supervisionEditError(s.editTodo(t.Context(), id, db.TodoEdit{DirectionID: &dir})))
 }
 
 func assertReviewAuth(t *testing.T, s *Service, id, allowed string, rejected ...string) {
@@ -305,9 +295,7 @@ func TestTodoDirectionLabelAloneBelongsToItsLead(t *testing.T) {
 		t.Fatalf("lead cannot take labelled to-do: %v", err)
 	}
 	_, err := s.reusableTodo(ctx, "lead2", "t_other", false)
-	if err == nil || strings.Contains(err.Error(), "leave todo_id out") {
-		t.Fatalf("unexpected refusal: %v", err)
-	}
+	failSupervisionIf(t, err == nil || strings.Contains(err.Error(), "leave todo_id out"), "unexpected refusal: %v", err)
 	mustContainsAll(t, err.Error(), "The direction lead lead1 holds it", "transfer_supervision", "do not open another to-do")
 	putTestTodo(s, &Todo{ID: "t_led", Title: "Add scanner tests", DirectionID: "lead1", Origin: "main1", Supervision: &Supervision{Supervisor: "lead2"}, CreatedAt: base})
 	if _, err := s.reusableTodo(ctx, "lead1", "t_led", false); err == nil || !strings.Contains(err.Error(), "The direction lead lead2 holds it") {
@@ -321,18 +309,14 @@ func TestTodoDirectionLabelAloneBelongsToItsLead(t *testing.T) {
 func mustTodoFrom(t *testing.T, s *Service, title, origin string) Todo {
 	t.Helper()
 	todo, err := s.createTodo(t.Context(), title, "", origin, "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, err)
 	return todo
 }
 
 func mustUpdateTodo(t *testing.T, s *Service, machine, self string, fields map[string]any) string {
 	t.Helper()
 	out, err := s.toolTodoUpdate(t.Context(), machine, self, todoUpdateArgs(t, fields))
-	if err != nil {
-		t.Fatalf("todo_update(%s, %v): %q %v", self, fields, out, err)
-	}
+	failSupervisionIf(t, err != nil, "todo_update(%s, %v): %q %v", self, fields, out, err)
 	return out
 }
 
@@ -361,9 +345,7 @@ func TestTaskPlanAndTransferSupervisionTaskReviewAuth(t *testing.T) {
 			t.Fatalf("todo_create: %q %v", out, err)
 		}
 		todo, _ := todoByTitle(s, "Fix queue stall")
-		if todo.Origin != "" || todo.DirectionID != "lead0001" {
-			t.Fatalf("created todo: origin=%q dir=%q", todo.Origin, todo.DirectionID)
-		}
+		failSupervisionIf(t, todo.Origin != "" || todo.DirectionID != "lead0001", "created todo: origin=%q dir=%q", todo.Origin, todo.DirectionID)
 		plan := todoUpdateArgs(t, map[string]any{"tasks": []map[string]any{{
 			"todo_id": todo.ID, "title": "Fix queue stall", "prompt": "Fix the stall and run tests", "machine": "box",
 			"cwd": "/code/app", "readonly": true, "why": "the repository is on box", "done_when": []string{"Checks pass"}, "expect_minutes": 30,
@@ -373,13 +355,9 @@ func TestTaskPlanAndTransferSupervisionTaskReviewAuth(t *testing.T) {
 		}
 		waitFor(t, "dispatched agent", func() bool { return len(todoNow(s, todo.ID).Agents) == 1 })
 		got := todoNow(s, todo.ID)
-		if got.Origin != "lead0001" || got.Supervision == nil || got.Supervision.Supervisor != "lead0001" {
-			t.Fatalf("after task_plan(todo_id): origin=%q sup=%+v", got.Origin, got.Supervision)
-		}
+		failSupervisionIf(t, got.Origin != "lead0001" || got.Supervision == nil || got.Supervision.Supervisor != "lead0001", "after task_plan(todo_id): origin=%q sup=%+v", got.Origin, got.Supervision)
 		f.setSessions("box", proto.Session{MachineID: "box", SessionID: got.Agents[0].SessionID, Status: proto.StatusIdle})
-		if _, err := s.reportToSupervisor(ctx, "box", got.Agents[0].SessionID, json.RawMessage(`{"kind":"done","text":"Checks passed","findings":[]}`), time.Now()); err != nil {
-			t.Fatal(err)
-		}
+		requireSupervisionOK(t, supervisionEditError(s.reportToSupervisor(ctx, "box", got.Agents[0].SessionID, json.RawMessage(`{"kind":"done","text":"Checks passed","findings":[]}`), time.Now())))
 		assertReviewAuth(t, s, todo.ID, "lead0001", "conv1", "lead0002", "side0001")
 	})
 	t.Run("transfer_supervision unblocks legacy empty-origin and new supervisor review", func(t *testing.T) {
@@ -388,9 +366,7 @@ func TestTaskPlanAndTransferSupervisionTaskReviewAuth(t *testing.T) {
 		makeLegacy := func(sid string) Todo {
 			td := onBoxTask(t, s, sid, "", false)
 			mustEditDir(t, s, td.ID, "lead0001")
-			if err := s.superviseTodo(ctx, td.ID, "lead0001", []string{"Checks pass"}, 30, "plan"); err != nil {
-				t.Fatal(err)
-			}
+			requireSupervisionOK(t, s.superviseTodo(ctx, td.ID, "lead0001", []string{"Checks pass"}, 30, "plan"))
 			f.setSessions("box", proto.Session{MachineID: "box", SessionID: sid, Status: proto.StatusIdle})
 			return todoNow(s, td.ID)
 		}
@@ -444,9 +420,7 @@ func TestTodoUpdateTransferSupervision(t *testing.T) {
 		}
 		mustContainsAll(t, out, "Still supervised by the main conversation (conv1).", "Direction lead0001 will not pull it and cannot take it.", "To hand it to lead0001 call again with transfer_supervision=true.")
 		out = mustUpdateTodo(t, s, "server", "conv1", map[string]any{"id": task.ID, "transfer_supervision": true})
-		if strings.Contains(out, "Still supervised") || strings.Contains(out, "not transferred") {
-			t.Fatalf("transfer to current label: %q", out)
-		}
+		failSupervisionIf(t, strings.Contains(out, "Still supervised") || strings.Contains(out, "not transferred"), "transfer to current label: %q", out)
 		if got := todoNow(s, task.ID); got.Supervision.Supervisor != "lead0001" || got.DirectionID != "lead0001" || taskCardWake(s, "lead0001", task.ID) != wakeActive {
 			t.Fatalf("lead did not get task: %+v", got.Supervision)
 		}
@@ -459,16 +433,12 @@ func TestTodoUpdateTransferSupervision(t *testing.T) {
 		callsBefore := len(f.calls)
 		f.mu.Unlock()
 		out := mustUpdateTodo(t, s, "server", "conv1", label(task.ID, "lead0001", true))
-		if !strings.HasPrefix(out, "Updated: ") || strings.Contains(out, "Still supervised") {
-			t.Fatalf("hand-over: %q", out)
-		}
+		failSupervisionIf(t, !strings.HasPrefix(out, "Updated: ") || strings.Contains(out, "Still supervised"), "hand-over: %q", out)
 		if got := todoNow(s, task.ID); got.Supervision.Supervisor != "lead0001" || got.Supervision.SupervisorSource != "explicit" || got.DirectionID != "lead0001" ||
 			got.Origin != "conv1" || len(got.Agents) != 1 || taskCardWake(s, "lead0001", task.ID) != wakeActive {
 			t.Fatalf("after hand-over: %+v", got)
 		}
-		if to := s.digestTo(ctx, s.settings(ctx), superviseSignal{Todo: task.ID, Kind: sigStalled}); to != "lead0001" {
-			t.Fatalf("supervision goes to %s, want lead0001", to)
-		}
+		requireSupervisionEqual(t, s.digestTo(ctx, s.settings(ctx), superviseSignal{Todo: task.ID, Kind: sigStalled}), "lead0001", "supervision goes to %s, want lead0001")
 		mustUpdateTodo(t, s, "server", "conv1", label(task.ID, "", true))
 		if got := todoNow(s, task.ID); got.Supervision.Supervisor != "conv1" || got.DirectionID != "" {
 			t.Fatalf("after hand-back: label %q, %+v", got.DirectionID, got.Supervision)
@@ -504,13 +474,9 @@ func TestTodoUpdateTransferSupervision(t *testing.T) {
 				before, sends := taskLedger(t, s, "conv1", "lead0001", "lead0002", "side0001"), f.sent()
 				tc.fields["id"] = task.ID
 				out, err := s.toolTodoUpdate(t.Context(), "server", tc.self, todoUpdateArgs(t, tc.fields))
-				if err == nil {
-					t.Fatalf("accepted: %q, want refusal %v", out, tc.wants)
-				}
+				failSupervisionIf(t, err == nil, "accepted: %q, want refusal %v", out, tc.wants)
 				mustContainsAll(t, err.Error(), tc.wants...)
-				if taskLedger(t, s, "conv1", "lead0001", "lead0002", "side0001") != before || f.sent() != sends {
-					t.Fatal("refused transfer mutated ledger or woke a conversation")
-				}
+				failSupervisionIf(t, taskLedger(t, s, "conv1", "lead0001", "lead0002", "side0001") != before || f.sent() != sends, "refused transfer mutated ledger or woke a conversation")
 			})
 		}
 	})
@@ -543,9 +509,7 @@ func TestTodoUpdateTransferClearsTheRoomBeforeTheLeadIsWoken(t *testing.T) {
 	ctx := t.Context()
 	task := onBoxTask(t, s, "work0001", "conv1", false, "Checks pass")
 	room := "conv1"
-	if _, err := s.editTodo(ctx, task.ID, db.TodoEdit{ConversationID: &room}); err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, supervisionEditError(s.editTodo(ctx, task.ID, db.TodoEdit{ConversationID: &room})))
 	mustContainsAll(t, mustUpdateTodo(t, s, "server", "conv1", map[string]any{"id": task.ID, "direction_id": "lead0001"}),
 		`Still tied to conversation conv1's room. lead0001 cannot list it with conversation_id="self". To untie, pass conversation_id="".`)
 	type seen struct{ room, label string }
@@ -566,17 +530,13 @@ func TestTodoUpdateTransferClearsTheRoomBeforeTheLeadIsWoken(t *testing.T) {
 	f.mu.Lock()
 	f.onTell = nil
 	f.mu.Unlock()
-	if strings.Contains(out, "Still tied") {
-		t.Fatalf("transfer with room cleared: %q", out)
-	}
+	failSupervisionIf(t, strings.Contains(out, "Still tied"), "transfer with room cleared: %q", out)
 	if got := todoNow(s, task.ID); got.ConversationID != "" || got.Supervision.Supervisor != "lead0001" || taskCardWake(s, "lead0001", task.ID) != wakeActive {
 		t.Fatalf("after call: room %q, %+v", got.ConversationID, got.Supervision)
 	}
 	select {
 	case at := <-woken:
-		if at.room != "" || at.label != "lead0001" {
-			t.Fatalf("lead woken while tied to room %q (label %q)", at.room, at.label)
-		}
+		failSupervisionIf(t, at.room != "" || at.label != "lead0001", "lead woken while tied to room %q (label %q)", at.room, at.label)
 	default:
 	}
 	if list, err := s.toolTodoListFor(ctx, "lead0001", json.RawMessage(`{"conversation_id":"self"}`)); err != nil || !strings.Contains(list, task.ID) {
@@ -595,13 +555,9 @@ func healthLeadEnv(t *testing.T) (*Service, *fakeHub, Todo) {
 	f.setSessions("qa-machine", proto.Session{SessionID: "qa-health-1", MachineID: "qa-machine", Assistant: true, Space: SpaceHealth},
 		proto.Session{SessionID: "qa-lead-2", MachineID: "qa-machine", Assistant: true},
 		proto.Session{SessionID: "qa-main-chat", MachineID: "qa-machine", Assistant: true})
-	if !s.selfPolicy(ctx, "qa-health-1").ConfirmsOutbound() {
-		t.Fatal("fixture did not install isolated track policy")
-	}
+	failSupervisionIf(t, !s.selfPolicy(ctx, "qa-health-1").ConfirmsOutbound(), "fixture did not install isolated track policy")
 	todo := mustTodoFrom(t, s, "Sample follow-up", "qa-health-1")
-	if err := s.superviseTodo(ctx, todo.ID, "qa-health-1", []string{"Checks pass"}, 30); err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, s.superviseTodo(ctx, todo.ID, "qa-health-1", []string{"Checks pass"}, 30))
 	return s, f, todoNow(s, todo.ID)
 }
 
@@ -615,9 +571,7 @@ func storedTodos(t *testing.T, s *Service) string {
 	s.todos.mu.RUnlock()
 	slices.SortFunc(todos, func(a, b Todo) int { return strings.Compare(a.ID, b.ID) })
 	b, err := json.Marshal(todos)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, err)
 	return string(b)
 }
 
@@ -628,12 +582,8 @@ func TestTodoUpdateTransferDeclinedOnTheCardChangesNothing(t *testing.T) {
 	answerOutboundIn(t, s, "qa-health-1", "todo_update", todo.Title, "", false)
 	out, err := s.toolTodoUpdate(ctx, "qa-machine", "qa-health-1", todoUpdateArgs(t, map[string]any{
 		"id": todo.ID, "direction_id": "qa-lead-2", "notes": "over to you", "transfer_supervision": true}))
-	if err == nil && (strings.HasPrefix(out, "Updated: ") || out == "") {
-		t.Fatalf("declined update reported success: %q", out)
-	}
-	if storedTodos(t, s) != before || f.sent() != sends || taskCardWake(s, "qa-lead-2", todo.ID) != "" {
-		t.Fatalf("declined transfer mutated state or woke target: %q %v", out, err)
-	}
+	failSupervisionIf(t, err == nil && (strings.HasPrefix(out, "Updated: ") || out == ""), "declined update reported success: %q", out)
+	failSupervisionIf(t, storedTodos(t, s) != before || f.sent() != sends || taskCardWake(s, "qa-lead-2", todo.ID) != "", "declined transfer mutated state or woke target: %q %v", out, err)
 }
 
 func TestTodoUpdateTransferStepFailingKeepsFieldsAndSaysSo(t *testing.T) {
@@ -668,9 +618,7 @@ func TestTodoUpdateTransferStepFailingKeepsFieldsAndSaysSo(t *testing.T) {
 		t.Fatalf("unexpected state after blocked move: %+v", got)
 	}
 	mustContainsAll(t, out, "Updated: ", "Fields saved. Supervision was not transferred: the main conversation (qa-main-chat) took it over in the meantime.", "The main conversation (qa-main-chat) still supervises it.")
-	if strings.Contains(out, "transfer_supervision=true") {
-		t.Fatalf("receipt repeats hand-over advice after transfer failure: %q", out)
-	}
+	failSupervisionIf(t, strings.Contains(out, "transfer_supervision=true"), "receipt repeats hand-over advice after transfer failure: %q", out)
 }
 
 func TestTodoDirectionLabelMustBeACurrentDirection(t *testing.T) {
@@ -723,14 +671,10 @@ func TestEndedDirectionClearsLabelOnlyOpenTodos(t *testing.T) {
 		return todo
 	}
 	open, closed, elsewhere := file("Filed and open", "conv1", "lead0001"), file("Filed and done", "conv1", "lead0001"), file("Filed elsewhere", "conv1", "lead0002")
-	if _, err := s.editTodo(ctx, closed.ID, todoDoneEdit(true)); err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, supervisionEditError(s.editTodo(ctx, closed.ID, todoDoneEdit(true))))
 	led := onBoxTask(t, s, "leadw001", "lead0001", false, "Checks pass")
 	setSettings(t, s, func(v *Settings) { v.Leaders = []string{"lead0002"} })
-	if moved := s.handBackDirectionTasks(ctx, "lead0001"); moved != 1 {
-		t.Fatalf("handed back %d supervised tasks, want 1", moved)
-	}
+	requireSupervisionEqual(t, s.handBackDirectionTasks(ctx, "lead0001"), 1, "handed back %d supervised tasks, want 1")
 	if got := todoNow(s, open.ID); got.DirectionID != "" || got.Supervision != nil {
 		t.Fatalf("open to-do kept ended label: %+v", got)
 	}
@@ -760,8 +704,6 @@ func TestDirectionUnassignedTodosSkipsWaitingAndPersonal(t *testing.T) {
 	got := s.directionUnassignedTodos(ctx, "lead0001")
 	mustContainsAll(t, got, "(t_ready)")
 	for _, id := range []string{"t_wait_kind", "t_wait_on", "t_personal"} {
-		if strings.Contains(got, id) {
-			t.Fatalf("%s offered to scheduled turn:\n%s", id, got)
-		}
+		failSupervisionIf(t, strings.Contains(got, id), "%s offered to scheduled turn:\n%s", id, got)
 	}
 }

@@ -328,10 +328,11 @@ func sameRelayValue(a, b relayMsg) bool {
 // sentRelay is msg, sent to conversation to, on its way out of the queue (relay.Leaving, relay.Shelf).
 type sentRelay struct {
 	relayStock
-	msg    relayMsg
-	again  bool              // what was taken back of it while it was on its way did not arrive: say it again
-	ended  bool              // it waited as long as it may
-	replay []superviseSignal // what is to be said again
+	msg        relayMsg
+	stopAction string
+	again      bool              // what was taken back of it while it was on its way did not arrive: say it again
+	ended      bool              // it waited as long as it may
+	replay     []superviseSignal // what is to be said again
 }
 
 func (r *sentRelay) Same(queued, sent relayMsg) bool { return sameRelayHeadContent(queued, sent) }
@@ -353,6 +354,10 @@ func (r *sentRelay) Rest(queued, sent relayMsg) bool {
 func (r *sentRelay) Settle(st *relayState, rest bool) {
 	r.replay = nil
 	signals, structured := decodeDigestSignals(r.msg.Signals)
+	if r.stopAction != "" && structured && slices.ContainsFunc(signals, isStop) {
+		normalizeRelayStateMaps(st)
+		recordStops(r.s.legacyBackgroundTold(st).Record().Entries(), r.stopAction, signals, r.to, r.msg, "")
+	}
 	if rest && structured {
 		ackSupervisePendingLocked(st.SupervisePending, signals)
 		if len(st.SupervisePending) == 0 {
@@ -610,15 +615,25 @@ func (s *Service) sendPicked(d *relaySend) {
 		s.delivery().GiveUp(d.to, d.Again)
 		return
 	}
-	if lost := s.deliverPicked(d); lost && (d.err != nil || d.stale || d.keep) { // the fence ended before it was sent: the queue stays as it was
+	fenced, unbind := s.writerLease.Bind(context.Background())
+	defer unbind()
+	if lost := s.deliverPicked(fenced, d); lost && (d.err != nil || d.stale || d.keep) { // the fence ended before it was sent: the queue stays as it was
 		s.delivery().GiveUp(d.to, d.Again) // nothing while stopping: the next manager sends it
 		return
 	}
-	s.judgePicked(d)
+	s.judgePicked(fenced, d)
 	d.sent = s.sentRelay(d.to, d.msg, !d.landed && !d.refused && !d.suppressed && !d.confirmExhausted, d.ended)
+	if d.leaves && d.msg.Tool == superviseTool {
+		// A rejected try returns its pre-attempt message. The saved head already
+		// includes the speculative timestamp and cannot establish prior doubt.
+		d.sent.stopAction = supervisequeue.StopOutcome(d.landed || !d.stale && !d.refused && d.err == nil && !d.keep, d.msg.TriedAt, d.msg.DoubtedAt)
+	}
 	line := d.relayLine
 	line.closed = false // the look after a send only sets a timer: the round it leads to asks whether the gate is closed
 	if settled, ok := s.delivery().Settle(d.outcome(), line, d.sent, d.sent, d); ok {
+		if settled.Left() && d.sent.stopAction != "" {
+			s.reconcileStops(fenced)
+		}
 		s.tellPicked(d, settled)
 	}
 }
@@ -721,9 +736,7 @@ func (s *Service) prepareSupervisionHead(d *relaySend) bool {
 
 // deliverPicked decides whether the message is still to be sent and sends it, without the lock. lost: the writer lease
 // ended meanwhile.
-func (s *Service) deliverPicked(d *relaySend) (lost bool) {
-	fenced, unfence := s.writerLease.Bind(context.Background()) // what it sends ends with the lease fence
-	defer unfence()
+func (s *Service) deliverPicked(fenced context.Context, d *relaySend) (lost bool) {
 	ctx, cancel := context.WithTimeout(fenced, 90*time.Second)
 	defer cancel()
 	defer func() { lost = errors.Is(context.Cause(ctx), db.ErrWriterLeaseLost) }()
@@ -763,7 +776,7 @@ func (s *Service) deliverPicked(d *relaySend) (lost bool) {
 			d.msg.TriedAt = d.msg.DoubtedAt
 		}
 		var lookWait time.Duration
-		d.landed, lookWait = s.lookForRelay(machine, id, &d.msg)
+		d.landed, lookWait = s.lookForRelay(ctx, machine, id, &d.msg)
 		if d.landed {
 			return lost
 		}
@@ -847,11 +860,11 @@ func (s *Service) deliverPicked(d *relaySend) (lost bool) {
 
 // judgePicked is what the outcome says, still without the lock: whether the message leaves its queue, how long it waits
 // otherwise, and who is told once that is settled.
-func (s *Service) judgePicked(d *relaySend) {
+func (s *Service) judgePicked(ctx context.Context, d *relaySend) {
 	machine, id := d.machine, d.to
 	// Withdrawing the text does not erase an earlier send's outcome. If its in-doubt line has since landed, the
 	if !d.landed && !d.receiptOnly && d.msg.Withdrawn {
-		d.landed, d.retry = s.checkWithdrawn(machine, id, &d.msg)
+		d.landed, d.retry = s.checkWithdrawn(ctx, machine, id, &d.msg)
 		if d.retry > 0 {
 			d.stale, d.keep = false, true
 		}

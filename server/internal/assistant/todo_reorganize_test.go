@@ -41,13 +41,9 @@ func mustCreateReorgTodo(t *testing.T, s *Service, title, notes, origin, plan, s
 	t.Helper()
 	ctx := context.Background()
 	td, err := s.createTodo(ctx, title, notes, origin, plan)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, err)
 	if sup != "" {
-		if err := s.superviseTodo(ctx, td.ID, sup, criteria, 0); err != nil {
-			t.Fatal(err)
-		}
+		requireSupervisionOK(t, s.superviseTodo(ctx, td.ID, sup, criteria, 0))
 	}
 	return td
 }
@@ -59,16 +55,10 @@ func TestTodoReorganizeAllStatesAndValidation(t *testing.T) {
 	personal := mustCreateReorgTodo(t, s, "Personal reminder", "buy coffee", "", "", "", nil)
 	unstarted := mustCreateReorgTodo(t, s, "Unstarted task", "", "lead0001", "plan_u1", "lead0001", []string{"ready"})
 	running := mustCreateReorgTodo(t, s, "Running supervised task", "", "lead0001", "plan_r1", "", nil)
-	if err := s.linkTodoAgent(ctx, running.ID, "box", "leadw001", "Lead Worker", "/repo", "claude"); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.superviseTodo(ctx, running.ID, "lead0001", []string{"tests pass"}, 0); err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, s.linkTodoAgent(ctx, running.ID, "box", "leadw001", "Lead Worker", "/repo", "claude"))
+	requireSupervisionOK(t, s.superviseTodo(ctx, running.ID, "lead0001", []string{"tests pass"}, 0))
 	completed := mustCreateReorgTodo(t, s, "Completed task", "", "lead0001", "plan_c1", "lead0001", []string{"shipped"})
-	if _, err := s.editTodo(ctx, completed.ID, todoDoneEdit(true)); err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, supervisionEditError(s.editTodo(ctx, completed.ID, todoDoneEdit(true))))
 
 	for _, role := range []string{"read", "watch", "answer"} {
 		if w := reorganizeRequest(s, role, fmt.Sprintf(`{"ids":[%q],"direction_id":"lead0001"}`, personal.ID)); w.Code != http.StatusForbidden {
@@ -144,17 +134,11 @@ func TestTodoReorganizeIncludeChildrenSubtreeAndTransferSupervision(t *testing.T
 	s, f := transferEnv(t)
 	root := mustCreateReorgTodo(t, s, "Initiative root", "", "lead0001", "plan_root", "lead0001", []string{"root done"})
 	childRunning := mustCreateReorgTodo(t, s, "Child running task", "", "lead0001", "plan_child", "", nil)
-	if err := s.linkTodoAgent(ctx, childRunning.ID, "box", "leadw001", "Lead Worker", "/repo", "claude"); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.superviseTodo(ctx, childRunning.ID, "lead0001", []string{"child done"}, 0); err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, s.linkTodoAgent(ctx, childRunning.ID, "box", "leadw001", "Lead Worker", "/repo", "claude"))
+	requireSupervisionOK(t, s.superviseTodo(ctx, childRunning.ID, "lead0001", []string{"child done"}, 0))
 	grandPersonal := mustCreateReorgTodo(t, s, "Grandchild personal", "", "", "", "", nil)
 	childCompleted := mustCreateReorgTodo(t, s, "Child completed task", "", "lead0001", "plan_done", "lead0001", []string{"shipped"})
-	if _, err := s.editTodo(ctx, childCompleted.ID, todoDoneEdit(true)); err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, supervisionEditError(s.editTodo(ctx, childCompleted.ID, todoDoneEdit(true))))
 	mustReorgOK(t, s, fmt.Sprintf(`{"ids":[%q,%q],"part_of":%q}`, childRunning.ID, childCompleted.ID, root.ID), "attach children")
 	mustReorgOK(t, s, fmt.Sprintf(`{"ids":[%q],"part_of":%q}`, grandPersonal.ID, childRunning.ID), "attach grandchild")
 
@@ -201,9 +185,7 @@ func TestTodoReorganizeIncludeChildrenSubtreeAndTransferSupervision(t *testing.T
 		t.Fatalf("childRunning mutated or messaged: %+v sent=%d->%d", gotChild, sentBefore, f.sent())
 	}
 	clearResp := mustReorgOK(t, s, fmt.Sprintf(`{"ids":[%q],"direction_id":"","include_children":true,"transfer_supervision":true}`, root.ID), "clear direction_id subtree")
-	if len(clearResp.TransferredIDs) != 0 {
-		t.Fatalf("clearing direction_id transferred supervision: %v", clearResp.TransferredIDs)
-	}
+	failSupervisionIf(t, len(clearResp.TransferredIDs) != 0, "clearing direction_id transferred supervision: %v", clearResp.TransferredIDs)
 	for _, id := range []string{root.ID, childRunning.ID, grandPersonal.ID, childCompleted.ID} {
 		if got, _ := s.todoNow(id); got.DirectionID != "" {
 			t.Fatalf("todo %s direction_id=%q, want empty", id, got.DirectionID)
@@ -216,12 +198,8 @@ func TestTodoReorganizePreservesAgentAndSupervisor(t *testing.T) {
 	ctx := context.Background()
 	parent := mustCreateReorgTodo(t, s, "Parent initiative", "", "", "", "", nil)
 	child := mustCreateReorgTodo(t, s, "Child task", "", "conv1", "plan_1", "", nil)
-	if err := s.linkTodoAgent(ctx, child.ID, "box", "sess_live", "Worker", "/tmp", "claude"); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.superviseTodo(ctx, child.ID, "conv1", []string{"verified"}, 0); err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, s.linkTodoAgent(ctx, child.ID, "box", "sess_live", "Worker", "/tmp", "claude"))
+	requireSupervisionOK(t, s.superviseTodo(ctx, child.ID, "conv1", []string{"verified"}, 0))
 	setSettings(t, s, func(v *Settings) { v.Leaders = []string{"dir_alpha"} })
 	mustReorgOK(t, s, fmt.Sprintf(`{"ids":[%q],"part_of":%q,"direction_id":"dir_alpha"}`, child.ID, parent.ID), "reorganize")
 	if got, ok := s.todoNow(child.ID); !ok || got.PartOf != parent.ID || got.DirectionID != "dir_alpha" || got.Origin != "conv1" ||

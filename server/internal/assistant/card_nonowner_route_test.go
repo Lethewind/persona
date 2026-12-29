@@ -38,9 +38,7 @@ func TestAgentPermissionNonOwnerRoutedAndSixClassesStillPush(t *testing.T) {
 	unsupervised := permission("ix_perm_unsupervised", "mac", "standalone-agent", "Bash", "git status")
 	uDone := e.raise(unsupervised)
 	e.noticeWith("conv1", "interaction_id="+unsupervised.ID)
-	if !e.lastShown(unsupervised.ID).Delegating {
-		t.Fatal("unsupervised permission was not marked delegating")
-	}
+	failSupervisionIf(t, !e.lastShown(unsupervised.ID).Delegating, "unsupervised permission was not marked delegating")
 	mainOwn := permission("ix_perm_main_own", "server", "conv1", "Read", "/tmp/report.md")
 	mDone := e.raise(mainOwn)
 	waitFor(t, "main permission routed to independent reviewer", func() bool { return hasRelayFrom(e.s, "bg1", cardAgentPermission, "interaction_id="+mainOwn.ID) })
@@ -52,15 +50,9 @@ func TestAgentPermissionNonOwnerRoutedAndSixClassesStillPush(t *testing.T) {
 	sDone := e.raise(secretIx)
 	waitFor(t, "secret permission pushed to owner", func() bool { return e.pushesOf(secretIx.ID) == 1 })
 	e.settle()
-	if n := e.pushesOf(unsupervised.ID); n != 0 {
-		t.Fatalf("unsupervised non-owner permission pushed %d times", n)
-	}
-	if !hasRelayFrom(e.s, "bg1", cardAgentPermission, "interaction_id="+mainOwn.ID) {
-		t.Fatal("main own permission was not handed to the background supervisor")
-	}
-	if !e.lastShown(mainOwn.ID).Delegating {
-		t.Fatal("main own permission is not shown as held by a supervisor")
-	}
+	requireSupervisionEqual(t, e.pushesOf(unsupervised.ID), 0, "unsupervised non-owner permission pushed %d times")
+	failSupervisionIf(t, !hasRelayFrom(e.s, "bg1", cardAgentPermission, "interaction_id="+mainOwn.ID), "main own permission was not handed to the background supervisor")
+	failSupervisionIf(t, !e.lastShown(mainOwn.ID).Delegating, "main own permission is not shown as held by a supervisor")
 	waitFor(t, "six-class permission ledger recorded", func() bool {
 		return cardsToday(t, e.s)[cardOwnerIrreversible].N == 1 && cardsToday(t, e.s)[cardAgentSecretForm].N == 1 && cardsToday(t, e.s)[cardAgentPermission].N == 0
 	})
@@ -71,9 +63,7 @@ func TestAgentPermissionNonOwnerRoutedAndSixClassesStillPush(t *testing.T) {
 	}{
 		{unsupervised.ID, uDone}, {mainOwn.ID, mDone}, {outward.ID, oDone}, {secretIx.ID, sDone},
 	} {
-		if err := e.s.resolve(pair.id, proto.Resolution{Allow: &allow}); err != nil {
-			t.Fatal(err)
-		}
+		requireSupervisionOK(t, e.s.resolve(pair.id, proto.Resolution{Allow: &allow}))
 		answerOf(t, pair.ch)
 	}
 }
@@ -97,9 +87,7 @@ func TestStandalonePermissionWaitsForBusyMain(t *testing.T) {
 	if q := queuedRelays(e.s, "conv1"); !q[0].Internal {
 		t.Fatal("the routed permission relay is not marked internal")
 	}
-	if n := len(e.f.noticesTo("conv1")); n != 0 {
-		t.Fatalf("busy conversation received %d messages", n)
-	}
+	requireSupervisionEqual(t, len(e.f.noticesTo("conv1")), 0, "busy conversation received %d messages")
 	e.supervisorState(proto.StatusIdle, proto.StatusIdle)
 	e.noticeWith("conv1", "interaction_id="+ix.ID)
 	args := map[string]any{"machine": ix.MachineID, "session_id": ix.SessionID, "interaction_id": ix.ID,
@@ -116,12 +104,8 @@ func TestStandalonePermissionWaitsForBusyMain(t *testing.T) {
 	waitFor(t, "permission relay removed after delivery", func() bool { return len(queuedRelays(e.s, "conv1")) == 0 })
 	e.s.askTick(ix.ExpiresAt)
 	e.s.drainHeldRelays(context.Background(), ix.ExpiresAt)
-	if n := len(e.f.noticesTo("conv1")); n != 1 {
-		t.Fatalf("main conversation received %d messages, want one", n)
-	}
-	if n := e.pushesOf(ix.ID); n != 0 {
-		t.Fatalf("answered permission pushed %d times", n)
-	}
+	requireSupervisionEqual(t, len(e.f.noticesTo("conv1")), 1, "main conversation received %d messages, want one")
+	requireSupervisionEqual(t, e.pushesOf(ix.ID), 0, "answered permission pushed %d times")
 }
 func TestStandalonePermissionReturnsToAppWhenMainIsUnavailable(t *testing.T) {
 	e := newRouteEnv(t, nil, true)
@@ -135,16 +119,12 @@ func TestStandalonePermissionReturnsToAppWhenMainIsUnavailable(t *testing.T) {
 	})
 	at := ix.CreatedAt.Add(45 * time.Minute)
 	e.s.askTick(at)
-	if e.lastShown(ix.ID).Delegating {
-		t.Fatal("unhandled permission is still held by the unavailable conversation")
-	}
+	failSupervisionIf(t, e.lastShown(ix.ID).Delegating, "unhandled permission is still held by the unavailable conversation")
 	if _, ok := e.s.fleet.cards.AnswersFrom(ix.ID, "conv1", true); ok {
 		t.Fatal("main conversation can still answer after the app took over")
 	}
 	e.s.drainHeldRelays(context.Background(), at)
-	if q := queuedRelays(e.s, "conv1"); len(q) != 0 {
-		t.Fatalf("unavailable conversation still has %d queued messages", len(q))
-	}
+	requireSupervisionEqual(t, len(queuedRelays(e.s, "conv1")), 0, "unavailable conversation still has %d queued messages")
 	e.supervisorState(proto.StatusIdle, proto.StatusIdle)
 	allow := false
 	if err := e.s.resolveApproved(context.Background(), ix.ID, proto.Resolution{Allow: &allow}, nil); err != nil {
@@ -153,12 +133,8 @@ func TestStandalonePermissionReturnsToAppWhenMainIsUnavailable(t *testing.T) {
 	if got := answerOf(t, done); got.Allow == nil || *got.Allow {
 		t.Fatalf("agent received %+v, want denial from the app", got)
 	}
-	if n := len(e.f.noticesTo("conv1")); n != 0 {
-		t.Fatalf("recovered conversation received %d stale messages", n)
-	}
-	if n := e.pushesOf(ix.ID); n != 0 {
-		t.Fatalf("permission fallback pushed %d times", n)
-	}
+	requireSupervisionEqual(t, len(e.f.noticesTo("conv1")), 0, "recovered conversation received %d stale messages")
+	requireSupervisionEqual(t, e.pushesOf(ix.ID), 0, "permission fallback pushed %d times")
 }
 func TestStandalonePermissionGoesStraightToApp(t *testing.T) {
 	for _, private := range []bool{false, true} {
@@ -185,12 +161,8 @@ func TestStandalonePermissionGoesStraightToApp(t *testing.T) {
 			if _, ok := e.s.fleet.cards.AnswersFrom(ix.ID, "conv1", true); ok {
 				t.Fatal("main conversation can answer a card sent directly to the app")
 			}
-			if n := e.pushesOf(ix.ID); n != 0 {
-				t.Fatalf("card pushed %d times", n)
-			}
-			if err := e.s.resolve(ix.ID, proto.Resolution{Dismiss: true}); err != nil {
-				t.Fatal(err)
-			}
+			requireSupervisionEqual(t, e.pushesOf(ix.ID), 0, "card pushed %d times")
+			requireSupervisionOK(t, e.s.resolve(ix.ID, proto.Resolution{Dismiss: true}))
 			answerOf(t, done)
 		})
 	}
@@ -226,23 +198,21 @@ func TestConnectorGateOutwardWritePushesToOwnerAndCountsAsCategory3(t *testing.T
 	spoofedQuestion.OutwardWrite = true
 	spoofedQuestion.GatedCommand = mainOutward.GatedCommand
 	qDone := raiseNode(spoofedQuestion)
-	waitFor(t, "non-permission card still routed to main", func() bool {
-		return hasRelayFrom(e.s, "conv1", cardAgentQuestion, "interaction_id="+spoofedQuestion.ID)
+	waitFor(t, "both cards shown and non-permission card routed to main", func() bool {
+		_, mainShown := e.shown(mainOutward.ID)
+		_, questionShown := e.shown(spoofedQuestion.ID)
+		return mainShown && questionShown && hasRelayFrom(e.s, "conv1", cardAgentQuestion, "interaction_id="+spoofedQuestion.ID)
 	})
 	waitFor(t, "the routed question shown on the apps", func() bool { _, ok := e.shown(spoofedQuestion.ID); return ok }) // after its route is set
 	e.settle()
-	if n := e.pushesOf(spoofedQuestion.ID); n != 0 {
-		t.Fatalf("spoofed question pushed %d times", n)
-	}
+	requireSupervisionEqual(t, e.pushesOf(spoofedQuestion.ID), 0, "spoofed question pushed %d times")
 	if got := e.lastShown(spoofedQuestion.ID); got.OutwardWrite || got.GatedCommand != nil {
 		t.Fatalf("nodeInteraction did not strip permission metadata on question card: %+v", got)
 	}
 	if got := e.lastShown(mainOutward.ID).GatedCommand; got == nil || got.Risk != proto.GatedCommandWrite || got.LineCount != 1 {
 		t.Fatalf("nodeInteraction did not preserve gated command facts on permission card: %+v", got)
 	}
-	if hasRelayFrom(e.s, "conv1", cardOutboundWrite, "interaction_id="+agentOutward.ID) {
-		t.Fatal("connector gate outward write was diverted from owner")
-	}
+	failSupervisionIf(t, hasRelayFrom(e.s, "conv1", cardOutboundWrite, "interaction_id="+agentOutward.ID), "connector gate outward write was diverted from owner")
 	waitFor(t, "outbound_write ledger recorded", func() bool {
 		return cardsToday(t, e.s)[cardOutboundWrite].N == 2
 	})
@@ -255,21 +225,13 @@ func TestConnectorGateOutwardWritePushesToOwnerAndCountsAsCategory3(t *testing.T
 	}
 	report := cardLedgerReport(time.Now().In(e.s.location(context.Background())).Format(time.DateOnly),
 		e.s.cardsOn(context.Background(), time.Now().In(e.s.location(context.Background())).Format(time.DateOnly)))
-	if !strings.Contains(report, "3 outward as the owner: 2 — outbound_write×2\n") || !strings.Contains(report, "None of the six (each one a bug): 0.") {
-		t.Fatalf("unexpected ledger report:\n%s", report)
-	}
+	failSupervisionIf(t, !strings.Contains(report, "3 outward as the owner: 2 — outbound_write×2\n") || !strings.Contains(report, "None of the six (each one a bug): 0."), "unexpected ledger report:\n%s", report)
 	allow := true
-	if err := e.s.resolve(mainOutward.ID, proto.Resolution{Allow: &allow}); err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, e.s.resolve(mainOutward.ID, proto.Resolution{Allow: &allow}))
 	answerOf(t, mainDone)
-	if err := e.s.resolve(agentOutward.ID, proto.Resolution{Allow: &allow}); err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, e.s.resolve(agentOutward.ID, proto.Resolution{Allow: &allow}))
 	answerOf(t, agentDone)
-	if err := e.s.resolve(spoofedQuestion.ID, proto.Resolution{Answers: map[string]string{spoofedQuestion.Questions[0].Question: "main"}}); err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, e.s.resolve(spoofedQuestion.ID, proto.Resolution{Answers: map[string]string{spoofedQuestion.Questions[0].Question: "main"}}))
 	answerOf(t, qDone)
 }
 func TestLocalNonActionPermissionsUseNonOwnerRoute(t *testing.T) {
@@ -296,22 +258,16 @@ func TestLocalNonActionPermissionsUseNonOwnerRoute(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newRouteEnv(t, nil, true)
-			if got := userApproval(tc.ix); got != "" {
-				t.Fatalf("local non-action is owner-only: %s", got)
-			}
+			requireSupervisionEqual(t, userApproval(tc.ix), "", "local non-action is owner-only: %s")
 			answered := e.raise(tc.ix)
 			e.noticeWith("conv1", "interaction_id="+tc.ix.ID)
 			e.settle()
-			if n := e.pushesOf(tc.ix.ID); n != 0 {
-				t.Fatalf("local non-action pushed to the owner %d times", n)
-			}
+			requireSupervisionEqual(t, e.pushesOf(tc.ix.ID), 0, "local non-action pushed to the owner %d times")
 			if c := cardsToday(t, e.s)[cardAgentPermission]; c.N != 0 {
 				t.Fatalf("agent_permission ledger = %+v, want 0", c)
 			}
 			allow := true
-			if err := e.s.resolve(tc.ix.ID, proto.Resolution{Allow: &allow}); err != nil {
-				t.Fatal(err)
-			}
+			requireSupervisionOK(t, e.s.resolve(tc.ix.ID, proto.Resolution{Allow: &allow}))
 			answerOf(t, answered)
 		})
 	}
@@ -347,12 +303,8 @@ func TestSupervisingConversationsRouteTheirOwnInternalCards(t *testing.T) {
 			t.Fatal(err)
 		}
 		got := answerOf(t, done)
-		if got.Allow == nil || *got.Allow || got.AnsweredBy != proto.AnsweredByAssistant {
-			t.Fatalf("answer = %+v", got)
-		}
-		if e.pushesOf(ix.ID) != 0 {
-			t.Fatal("internal supervisor permission pushed to owner")
-		}
+		failSupervisionIf(t, got.Allow == nil || *got.Allow || got.AnsweredBy != proto.AnsweredByAssistant, "answer = %+v", got)
+		failSupervisionIf(t, e.pushesOf(ix.ID) != 0, "internal supervisor permission pushed to owner")
 	}
 }
 
@@ -391,15 +343,11 @@ func TestAgentQuestionNonOwnerRoutedAndSixClassesStillPush(t *testing.T) {
 		return hasRelayFrom(e.s, "conv1", cardAgentQuestion, "interaction_id="+q.ID) || relayRouteDelivered(e.s, q.ID, "conv1")
 	})
 	for _, msg := range laterFor(e.s, "conv1") {
-		if msg.From == cardAgentQuestion && !msg.Internal {
-			t.Fatal("the routed question relay is not marked internal")
-		}
+		failSupervisionIf(t, msg.From == cardAgentQuestion && !msg.Internal, "the routed question relay is not marked internal")
 	}
 	releasedAtHold(t, e, q, "conv1")
 	// A supervised task waiting for the user, with no assigned supervisor, sends its questions here rather than up its ladder.
-	if _, _, err := e.s.updateSupervision(context.Background(), e.todo.ID, func(v *Supervision) bool { v.State = reviewNeedsUser; return true }); err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, supervisionChangeError(e.s.updateSupervision(context.Background(), e.todo.ID, func(v *Supervision) bool { v.State = reviewNeedsUser; return true })))
 	tq := askQuestion("ix_q_task_needs_user", "worker-1")
 	tqDone := e.raise(tq)
 	waitFor(t, "task question routed to its supervisor", func() bool {
@@ -429,9 +377,7 @@ func TestAgentQuestionNonOwnerRoutedAndSixClassesStillPush(t *testing.T) {
 	elicitDone := e.raise(elicit)
 	waitFor(t, "elicitation pushed to owner", func() bool { return e.pushesOf(elicit.ID) == 1 })
 	e.settle()
-	if n := e.pushesOf(q.ID, scr.ID); n != 0 {
-		t.Fatalf("unsupervised non-owner question and screen pushed %d times", n)
-	}
+	requireSupervisionEqual(t, e.pushesOf(q.ID, scr.ID), 0, "unsupervised non-owner question and screen pushed %d times")
 	for _, pair := range []struct {
 		id  string
 		res proto.Resolution
@@ -443,9 +389,7 @@ func TestAgentQuestionNonOwnerRoutedAndSixClassesStillPush(t *testing.T) {
 		{trust.ID, proto.Resolution{Option: "2"}, trustDone},
 		{elicit.ID, proto.Resolution{Action: "decline"}, elicitDone},
 	} {
-		if err := e.s.resolve(pair.id, pair.res); err != nil {
-			t.Fatal(err)
-		}
+		requireSupervisionOK(t, e.s.resolve(pair.id, pair.res))
 		answerOf(t, pair.ch)
 	}
 }
@@ -461,9 +405,7 @@ func TestInternalAgentQuestionFailsClosedWithoutReviewer(t *testing.T) {
 		_, shown := e.shown(ix.ID)
 		return shown && len(workEventsOf(e.s, "ask_internal_unavailable")) == 1
 	})
-	if e.pushesOf(ix.ID) != 0 {
-		t.Fatal("no-reviewer question pushed to the owner")
-	}
+	failSupervisionIf(t, e.pushesOf(ix.ID) != 0, "no-reviewer question pushed to the owner")
 	if got := e.lastShown(ix.ID); got.Delegating {
 		t.Fatal("no-reviewer question still looks held by a supervisor")
 	}
@@ -471,12 +413,8 @@ func TestInternalAgentQuestionFailsClosedWithoutReviewer(t *testing.T) {
 		t.Fatal("no-reviewer question disappeared from the app")
 	}
 	events := workEventsOf(e.s, "ask_internal_unavailable")
-	if len(events) != 1 || events[0]["reason"] != "reviewer_unavailable" {
-		t.Fatalf("no-reviewer audit = %+v", events)
-	}
-	if err := e.s.resolve(ix.ID, proto.Resolution{Dismiss: true}); err != nil {
-		t.Fatal(err)
-	}
+	failSupervisionIf(t, len(events) != 1 || events[0]["reason"] != "reviewer_unavailable", "no-reviewer audit = %+v", events)
+	requireSupervisionOK(t, e.s.resolve(ix.ID, proto.Resolution{Dismiss: true}))
 	answerOf(t, done)
 }
 func TestManualAgentQuestionWithoutAssistantKeepsOwnerPush(t *testing.T) {
@@ -494,9 +432,7 @@ func TestManualAgentQuestionWithoutAssistantKeepsOwnerPush(t *testing.T) {
 	if events := workEventsOf(e.s, "ask_internal_unavailable"); len(events) != 0 {
 		t.Fatalf("a manual question should not be marked internally unavailable: %+v", events)
 	}
-	if err := e.s.resolve(ix.ID, proto.Resolution{Dismiss: true}); err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, e.s.resolve(ix.ID, proto.Resolution{Dismiss: true}))
 	answerOf(t, done)
 }
 func TestCloseUnavailableInternalReviewerFailsClosed(t *testing.T) {
@@ -513,27 +449,19 @@ func TestCloseUnavailableInternalReviewerFailsClosed(t *testing.T) {
 			ix.ToolName = "AskUserQuestion"
 			e.s.record(ix)
 			done := cardbooktest.AnswersTo(t, &e.s.fleet.cards, pendCard(e.s, cardbooktest.Card{Ix: ix}))
-			if !e.s.closeUnavailableInternalReviewer(ix, cardAgentQuestion, tc.to, tc.home) {
-				t.Fatal("unavailable reviewer was not recognized")
-			}
+			failSupervisionIf(t, !e.s.closeUnavailableInternalReviewer(ix, cardAgentQuestion, tc.to, tc.home), "unavailable reviewer was not recognized")
 			select {
 			case r := <-done:
 				t.Fatalf("unavailable reviewer completed the question instead of holding it: %+v", r)
 			default:
 			}
-			if e.pushesOf(ix.ID) != 0 {
-				t.Fatal("unavailable-reviewer question pushed to the owner")
-			}
+			failSupervisionIf(t, e.pushesOf(ix.ID) != 0, "unavailable-reviewer question pushed to the owner")
 			if got := e.lastShown(ix.ID); got.Delegating {
 				t.Fatal("unavailable-reviewer question still looks held by a supervisor")
 			}
 			events := workEventsOf(e.s, "ask_internal_unavailable")
-			if len(events) != 1 || events[0]["reason"] != tc.reason {
-				t.Fatalf("unavailable reviewer audit = %+v", events)
-			}
-			if err := e.s.resolve(ix.ID, proto.Resolution{Dismiss: true}); err != nil {
-				t.Fatal(err)
-			}
+			failSupervisionIf(t, len(events) != 1 || events[0]["reason"] != tc.reason, "unavailable reviewer audit = %+v", events)
+			requireSupervisionOK(t, e.s.resolve(ix.ID, proto.Resolution{Dismiss: true}))
 			<-done
 		})
 	}
@@ -551,12 +479,8 @@ func TestAgentReplyGoesToSupervisorOrMainNotOwner(t *testing.T) {
 		Status: proto.StatusDone, State: proto.StateIdle, UpdatedAt: ended,
 		Asks: "选方案 A 还是 B？", AwaitsReply: true,
 	}
-	if err := e.s.remindReply("mac", supervised); err != nil {
-		t.Fatal(err)
-	}
-	if err := e.s.remindReply("mac", unsupervised); err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, e.s.remindReply("mac", supervised))
+	requireSupervisionOK(t, e.s.remindReply("mac", unsupervised))
 	if !hasRelayFrom(e.s, "lead1", cardAgentReply, "session_id=worker-1") {
 		t.Fatalf("supervised reply reminder did not go to supervisor lead1: %+v", laterFor(e.s, "lead1"))
 	}
@@ -564,9 +488,7 @@ func TestAgentReplyGoesToSupervisorOrMainNotOwner(t *testing.T) {
 		t.Fatalf("unsupervised reply reminder did not go to main conv1: %+v", laterFor(e.s, "conv1"))
 	}
 	for _, n := range e.f.pushed() {
-		if n.Kind == assistantwire.NotifyReply {
-			t.Fatalf("agent_reply was still pushed to the owner: %+v", n)
-		}
+		failSupervisionIf(t, n.Kind == assistantwire.NotifyReply, "agent_reply was still pushed to the owner: %+v", n)
 	}
 	if c := cardsToday(t, e.s)[cardAgentReply]; c.N != 0 {
 		t.Fatalf("agent_reply ledger = %+v, want 0", c)
@@ -602,9 +524,7 @@ func TestExtensionApprovalNonOwnerRoutedAndSixClassesStillPush(t *testing.T) {
 	}()
 	waitFor(t, "outbound mail_send pushed to owner", func() bool { return e.pushesOf(mailIx.ID) == 1 })
 	e.settle()
-	if n := e.pushesOf(extIx.ID); n != 0 {
-		t.Fatalf("non-owner extension approval pushed %d times", n)
-	}
+	requireSupervisionEqual(t, e.pushesOf(extIx.ID), 0, "non-owner extension approval pushed %d times")
 	waitFor(t, "outbound_write ledger recorded", func() bool {
 		return cardsToday(t, e.s)[cardOutboundWrite].N == 1
 	})
@@ -612,13 +532,9 @@ func TestExtensionApprovalNonOwnerRoutedAndSixClassesStillPush(t *testing.T) {
 		t.Fatalf("extension_approval ledger = %+v, want 0", c)
 	}
 	allow := true
-	if err := e.s.resolve(extIx.ID, proto.Resolution{Allow: &allow}); err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, e.s.resolve(extIx.ID, proto.Resolution{Allow: &allow}))
 	answerOf(t, extDone)
-	if err := e.s.resolve(mailIx.ID, proto.Resolution{Allow: &allow}); err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, e.s.resolve(mailIx.ID, proto.Resolution{Allow: &allow}))
 	answerOf(t, mailDone)
 }
 func TestScheduleFailedGoesToSupervisorOrMainAndBriefFallbackStillPushes(t *testing.T) {
@@ -698,13 +614,9 @@ func TestOwnerTurnQuestionStaysClassifiedAndPushesOnce(t *testing.T) {
 		c := cardsToday(t, e.s)[cardOwnerTurnQuestion]
 		return e.pushesOf(screenCard.ID) == 1 && c.N == 1 && c.Category == cardCatOwnerKnows
 	})
-	if e.lastShown(screenCard.ID).Delegating {
-		t.Fatal("the owner's question is held by a reviewer")
-	}
+	failSupervisionIf(t, e.lastShown(screenCard.ID).Delegating, "the owner's question is held by a reviewer")
 	for _, to := range []string{"conv1", "lead1"} {
-		if hasRelayFrom(e.s, to, cardAgentQuestion, "interaction_id="+screenCard.ID) || hasRelayFrom(e.s, to, cardOwnerTurnQuestion, "interaction_id="+screenCard.ID) {
-			t.Fatalf("the owner's question was relayed to %s", to)
-		}
+		failSupervisionIf(t, hasRelayFrom(e.s, to, cardAgentQuestion, "interaction_id="+screenCard.ID) || hasRelayFrom(e.s, to, cardOwnerTurnQuestion, "interaction_id="+screenCard.ID), "the owner's question was relayed to %s", to)
 	}
 	if c := cardsToday(t, e.s)[cardAgentQuestion]; c.N != 0 {
 		t.Fatalf("agent_question ledger = %+v, want 0", c)
@@ -739,14 +651,10 @@ func TestOwnerTurnQuestionStaysClassifiedAndPushesOnce(t *testing.T) {
 	waitFor(t, "the other question pushed", func() bool {
 		return e.pushesOf(other.ID) == 1 && cardsToday(t, e.s)[cardOwnerTurnQuestion].N == 2
 	})
-	if err := e.s.resolve(q.ID, proto.Resolution{Answers: map[string]string{ask: "Yes"}}); err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, e.s.resolve(q.ID, proto.Resolution{Answers: map[string]string{ask: "Yes"}}))
 	answerOf(t, done)
 	_ = e.s.resolve(again.ID, proto.Resolution{Answers: map[string]string{"A different wording of the same call": "No"}})
-	if err := e.s.resolve(other.ID, proto.Resolution{Answers: map[string]string{"What should we do after lunch?": "Yes"}}); err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, e.s.resolve(other.ID, proto.Resolution{Answers: map[string]string{"What should we do after lunch?": "Yes"}}))
 	answerOf(t, otherDone)
 }
 func TestSupervisedAgentQuestionStillGoesToSupervisor(t *testing.T) {
@@ -755,15 +663,9 @@ func TestSupervisedAgentQuestionStillGoesToSupervisor(t *testing.T) {
 	q := ownerTurnAsk("ix_worker_q", "worker-1", "toolu_worker", "Which branch should we use?")
 	done := e.raise(q)
 	notice := e.noticeWith("lead1", "interaction_id="+q.ID)
-	if !strings.Contains(notice, "signal=ask") {
-		t.Fatalf("supervised question was not handed to its supervisor:\n%s", notice)
-	}
-	if !e.lastShown(q.ID).Delegating {
-		t.Fatal("supervised question is not held for its supervisor")
-	}
-	if n := e.pushesOf(q.ID); n != 0 {
-		t.Fatalf("supervised question pushed %d times", n)
-	}
+	failSupervisionIf(t, !strings.Contains(notice, "signal=ask"), "supervised question was not handed to its supervisor:\n%s", notice)
+	failSupervisionIf(t, !e.lastShown(q.ID).Delegating, "supervised question is not held for its supervisor")
+	requireSupervisionEqual(t, e.pushesOf(q.ID), 0, "supervised question pushed %d times")
 	if c := cardsToday(t, e.s)[cardOwnerTurnQuestion]; c.N != 0 {
 		t.Fatalf("supervised question counted as owner_turn_question: %+v", c)
 	}
@@ -788,15 +690,11 @@ func TestHubTurnQuestionStillRoutesToMain(t *testing.T) {
 	waitFor(t, "hub-started question routed to main", func() bool {
 		return hasRelayFrom(e.s, "conv1", cardAgentQuestion, "interaction_id="+q.ID)
 	})
-	if n := e.pushesOf(q.ID); n != 0 {
-		t.Fatalf("hub-started question pushed %d times", n)
-	}
+	requireSupervisionEqual(t, e.pushesOf(q.ID), 0, "hub-started question pushed %d times")
 	if c := cardsToday(t, e.s)[cardOwnerTurnQuestion]; c.N != 0 {
 		t.Fatalf("hub-started question counted as owner_turn_question: %+v", c)
 	}
-	if err := e.s.resolve(q.ID, proto.Resolution{Answers: map[string]string{q.Questions[0].Question: "Yes"}}); err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, e.s.resolve(q.ID, proto.Resolution{Answers: map[string]string{q.Questions[0].Question: "Yes"}}))
 	answerOf(t, done)
 }
 func TestHandNonOwnerCardHoldsSupervisionAndAllowsSilentFinish(t *testing.T) {
@@ -808,9 +706,7 @@ func TestHandNonOwnerCardHoldsSupervisionAndAllowsSilentFinish(t *testing.T) {
 	e.f.setSessions(ix.MachineID, worker)
 	done := e.raise(ix)
 	sentText := e.noticeWith("conv1", "interaction_id="+ix.ID)
-	if !strings.Contains(sentText, `supervision_finish`) {
-		t.Fatalf("routed card wake missing silent-finish instruction:\n%s", sentText)
-	}
+	failSupervisionIf(t, !strings.Contains(sentText, `supervision_finish`), "routed card wake missing silent-finish instruction:\n%s", sentText)
 	send := e.f.lastSend(t)
 	if send[holdPushesParam] != true {
 		t.Fatalf("routed card send hold_pushes = %v, want true", send[holdPushesParam])
@@ -819,9 +715,7 @@ func TestHandNonOwnerCardHoldsSupervisionAndAllowsSilentFinish(t *testing.T) {
 	if src["kind"] != proto.SourceSupervision {
 		t.Fatalf("routed card message_source = %+v, want kind=%q", src, proto.SourceSupervision)
 	}
-	if !e.s.supervising("conv1") {
-		t.Fatal("handNonOwnerCard did not install an active supervisionHold on conv1")
-	}
+	failSupervisionIf(t, !e.s.supervising("conv1"), "handNonOwnerCard did not install an active supervisionHold on conv1")
 	if _, err := runJSON(t, e.s, "conv1", "interaction_answer", map[string]any{
 		"machine": ix.MachineID, "session_id": ix.SessionID, "interaction_id": ix.ID,
 		"allow": true, "reason": "read-only git status",
@@ -835,31 +729,23 @@ func TestHandNonOwnerCardHoldsSupervisionAndAllowsSilentFinish(t *testing.T) {
 		"visibility": "silent",
 		"summary":    "Approved read-only git status check.",
 	})
-	if err != nil {
-		t.Fatalf("supervision_finish(silent) rejected on routed card turn: %v", err)
-	}
+	failSupervisionIf(t, err != nil, "supervision_finish(silent) rejected on routed card turn: %v", err)
 	var receipt map[string]string
 	if err := json.Unmarshal([]byte(raw), &receipt); err != nil {
 		t.Fatalf("decode supervision_finish receipt: %v", err)
 	}
-	if receipt["visibility"] != "silent" || receipt["level"] != "triage" {
-		t.Fatalf("supervision_finish receipt = %+v, want visibility=silent level=triage", receipt)
-	}
+	failSupervisionIf(t, receipt["visibility"] != "silent" || receipt["level"] != "triage", "supervision_finish receipt = %+v, want visibility=silent level=triage", receipt)
 	round := []proto.Item{
 		{ID: "u1", Seq: 1, Role: "user", Kind: proto.KindText, Text: sentText},
 		{ID: "tu1", Seq: 2, Role: "assistant", Kind: proto.KindToolUse, ToolUseID: "call-1", ToolName: "mcp__persona__supervision_finish"},
 		{ID: "tr1", Seq: 3, Role: "user", Kind: proto.KindToolResult, ToolUseID: "call-1", Text: raw},
 		{ID: "td1", Seq: 4, Role: "system", Kind: "turn_duration", TurnDuration: &proto.TurnDuration{UserItemID: "u1"}},
 	}
-	if !transcript.CompletedSilentSupervisionRound(round) {
-		t.Fatalf("CompletedSilentSupervisionRound = false for routed card silent turn, text=%q", sentText)
-	}
+	failSupervisionIf(t, !transcript.CompletedSilentSupervisionRound(round), "CompletedSilentSupervisionRound = false for routed card silent turn, text=%q", sentText)
 	if in := prompts.ParseInjected(sentText); in == nil || in.State != "supervise" || in.Level != "triage" {
 		t.Fatalf("ParseInjected(sentText) = %+v, want state=supervise level=triage", in)
 	}
-	if n := e.pushesOf(ix.ID); n != 0 {
-		t.Fatalf("silently approved card pushed %d times", n)
-	}
+	requireSupervisionEqual(t, e.pushesOf(ix.ID), 0, "silently approved card pushed %d times")
 }
 func TestHandNonOwnerCardEscalationPromotesHoldAndBlocksSilentFinish(t *testing.T) {
 	e := newRouteEnv(t, nil, true)
@@ -870,9 +756,7 @@ func TestHandNonOwnerCardEscalationPromotesHoldAndBlocksSilentFinish(t *testing.
 	e.f.setSessions(ix.MachineID, worker)
 	done := e.raise(ix)
 	e.noticeWith("conv1", "interaction_id="+ix.ID)
-	if !e.s.supervising("conv1") {
-		t.Fatal("handNonOwnerCard did not install supervisionHold")
-	}
+	failSupervisionIf(t, !e.s.supervising("conv1"), "handNonOwnerCard did not install supervisionHold")
 	if _, err := runJSON(t, e.s, "conv1", "ask_escalate", map[string]any{"prior_decision": "none in fixture", "new_context": "new fixture context",
 		"interaction_id": ix.ID,
 		"reason":         "Need owner confirmation before proceeding",
@@ -882,9 +766,7 @@ func TestHandNonOwnerCardEscalationPromotesHoldAndBlocksSilentFinish(t *testing.
 		t.Fatalf("ask_escalate failed: %v", err)
 	}
 	waitFor(t, "escalated card pushed to owner", func() bool { return e.pushesOf(ix.ID) == 1 })
-	if e.lastShown(ix.ID).Delegating {
-		t.Fatal("escalated card still marked delegating")
-	}
+	failSupervisionIf(t, e.lastShown(ix.ID).Delegating, "escalated card still marked delegating")
 	if raw, err := runJSON(t, e.s, "conv1", "supervision_finish", map[string]any{
 		"visibility": "silent", "summary": "Should not hide an escalated turn.",
 	}); !keptVisible(raw, err) {
@@ -893,16 +775,10 @@ func TestHandNonOwnerCardEscalationPromotesHoldAndBlocksSilentFinish(t *testing.
 	raw, err := runJSON(t, e.s, "conv1", "supervision_finish", map[string]any{
 		"visibility": "user", "summary": "Escalated to owner for confirmation.",
 	})
-	if err != nil {
-		t.Fatalf("supervision_finish(user) failed after ask_escalate: %v", err)
-	}
-	if !strings.Contains(raw, `"visibility":"user"`) {
-		t.Fatalf("unexpected user finish receipt: %s", raw)
-	}
+	failSupervisionIf(t, err != nil, "supervision_finish(user) failed after ask_escalate: %v", err)
+	failSupervisionIf(t, !strings.Contains(raw, `"visibility":"user"`), "unexpected user finish receipt: %s", raw)
 	allow := false
-	if err := e.s.resolve(ix.ID, proto.Resolution{Allow: &allow}); err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, e.s.resolve(ix.ID, proto.Resolution{Allow: &allow}))
 	answerOf(t, done)
 }
 func TestHandNonOwnerCardSendFailureReleasesHold(t *testing.T) {
@@ -915,13 +791,9 @@ func TestHandNonOwnerCardSendFailureReleasesHold(t *testing.T) {
 	done := e.raise(ix)
 	waitFor(t, "send attempted and failed", func() bool { return e.f.callCount() > 0 })
 	waitFor(t, "failed routed card relay retired", func() bool { return len(queuedRelays(e.s, "conv1")) == 0 })
-	if e.s.supervising("conv1") {
-		t.Fatal("supervisionHold leaked after definitive send failure")
-	}
+	failSupervisionIf(t, e.s.supervising("conv1"), "supervisionHold leaked after definitive send failure")
 	allow := false
-	if err := e.s.resolve(ix.ID, proto.Resolution{Allow: &allow}); err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, e.s.resolve(ix.ID, proto.Resolution{Allow: &allow}))
 	answerOf(t, done)
 }
 func TestHandNonOwnerCardInDoubtDefersHoldAndRecoversOnSilentFinish(t *testing.T) {
@@ -943,28 +815,20 @@ func TestHandNonOwnerCardInDoubtDefersHoldAndRecoversOnSilentFinish(t *testing.T
 	if err := e.s.tryDirectRelay(context.Background(), "server", "conv1", &msg); err == nil {
 		t.Fatal("expected in-doubt send error")
 	}
-	if e.s.supervising("conv1") {
-		t.Fatal("in-doubt routed card send kept active hold instead of deferring to pendingHolds")
-	}
+	failSupervisionIf(t, e.s.supervising("conv1"), "in-doubt routed card send kept active hold instead of deferring to pendingHolds")
 	e.f.setItems(proto.Item{ID: "u_doubt", Seq: 1, Role: "user", Kind: proto.KindText, Text: landedText})
 	raw, err := runJSON(t, e.s, "conv1", "supervision_finish", map[string]any{
 		"visibility": "silent",
 		"summary":    "Recovered deferred hold after in-doubt routed card delivery.",
 	})
-	if err != nil {
-		t.Fatalf("supervision_finish(silent) failed to recover deferred hold: %v", err)
-	}
-	if !strings.Contains(raw, `"visibility":"silent"`) {
-		t.Fatalf("unexpected receipt: %s", raw)
-	}
+	failSupervisionIf(t, err != nil, "supervision_finish(silent) failed to recover deferred hold: %v", err)
+	failSupervisionIf(t, !strings.Contains(raw, `"visibility":"silent"`), "unexpected receipt: %s", raw)
 }
 func TestHandNonOwnerCardQueuedDefersHoldAndRecoversAfterPriorTurnEnds(t *testing.T) {
 	e := newRouteEnv(t, nil, true)
 	ctx := context.Background()
 	priorLease, err := e.s.holdPushesForLease(ctx, "conv1", supervisionHold{Machine: "server", RelayID: "relay-prior-a"})
-	if err != nil {
-		t.Fatalf("install prior hold: %v", err)
-	}
+	failSupervisionIf(t, err != nil, "install prior hold: %v", err)
 	if err := e.s.promoteSupervision("conv1"); err != nil {
 		t.Fatalf("promote prior hold: %v", err)
 	}
@@ -997,13 +861,9 @@ func TestHandNonOwnerCardQueuedDefersHoldAndRecoversAfterPriorTurnEnds(t *testin
 	if activeHold.At != priorLease.at || !activeHold.Visible {
 		t.Fatalf("prior active hold corrupted after queued card send: got %+v, want At=%v Visible=true", activeHold, priorLease.at)
 	}
-	if !hasPending || !pendingQueued.queued || pendingQueued.hold.Visible {
-		t.Fatalf("queued card pending hold = (%+v, ok=%v), want queued=true Visible=false", pendingQueued, hasPending)
-	}
+	failSupervisionIf(t, !hasPending || !pendingQueued.queued || pendingQueued.hold.Visible, "queued card pending hold = (%+v, ok=%v), want queued=true Visible=false", pendingQueued, hasPending)
 	e.s.endSupervisionTurn(ctx, "conv1", time.Now().UTC().Add(time.Second), false)
-	if e.s.supervising("conv1") {
-		t.Fatal("prior turn hold still active after endSupervisionTurn")
-	}
+	failSupervisionIf(t, e.s.supervising("conv1"), "prior turn hold still active after endSupervisionTurn")
 	e.f.setItems(proto.Item{ID: "u_other", Seq: 1, Role: "user", Kind: proto.KindText, Text: "normal user turn"})
 	if _, err := runJSON(t, e.s, "conv1", "supervision_finish", map[string]any{
 		"visibility": "silent", "summary": "Should not match unrelated turn.",
@@ -1014,45 +874,27 @@ func TestHandNonOwnerCardQueuedDefersHoldAndRecoversAfterPriorTurnEnds(t *testin
 	raw, err := runJSON(t, e.s, "conv1", "supervision_finish", map[string]any{
 		"visibility": "silent", "summary": "Queued card review finished silently.",
 	})
-	if err != nil {
-		t.Fatalf("supervision_finish(silent) failed after queued card landed: %v", err)
-	}
-	if !strings.Contains(raw, `"visibility":"silent"`) {
-		t.Fatalf("unexpected receipt: %s", raw)
-	}
+	failSupervisionIf(t, err != nil, "supervision_finish(silent) failed after queued card landed: %v", err)
+	failSupervisionIf(t, !strings.Contains(raw, `"visibility":"silent"`), "unexpected receipt: %s", raw)
 }
 func TestSupervisionHoldCASRollbackAndConcurrentOverlap(t *testing.T) {
 	e := newRouteEnv(t, nil, true)
 	ctx := context.Background()
 	leaseQueued, err := e.s.holdPushesForLease(ctx, "conv1", supervisionHold{Machine: "server", RelayID: "relay-queued-other"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, err)
 	e.s.deferSupervisionHoldLease("conv1", leaseQueued, true)
 	leaseA, err := e.s.holdPushesForLease(ctx, "conv1", supervisionHold{Machine: "server", RelayID: "relay-turn-a"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := e.s.promoteSupervision("conv1"); err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, err)
+	requireSupervisionOK(t, e.s.promoteSupervision("conv1"))
 	leaseB, err := e.s.holdPushesForLease(ctx, "conv1", supervisionHold{Machine: "server", RelayID: "relay-turn-b"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, err)
 	e.s.supervise.mu.Lock()
 	holdDuringB := e.s.supervise.holds["conv1"]
 	_, otherPendingAlive := e.s.supervise.pendingHolds["conv1"]["relay-queued-other"]
 	e.s.supervise.mu.Unlock()
-	if !holdDuringB.Visible {
-		t.Fatal("overlapping holdPushesForLease erased prior turn's Visible=true")
-	}
-	if !otherPendingAlive {
-		t.Fatal("overlapping holdPushesForLease erased unrelated pendingHold")
-	}
-	if err := e.s.rollbackSupervisionHold(ctx, "conv1", leaseB); err != nil {
-		t.Fatal(err)
-	}
+	failSupervisionIf(t, !holdDuringB.Visible, "overlapping holdPushesForLease erased prior turn's Visible=true")
+	failSupervisionIf(t, !otherPendingAlive, "overlapping holdPushesForLease erased unrelated pendingHold")
+	requireSupervisionOK(t, e.s.rollbackSupervisionHold(ctx, "conv1", leaseB))
 	e.s.supervise.mu.Lock()
 	afterRollbackB := e.s.supervise.holds["conv1"]
 	e.s.supervise.mu.Unlock()
@@ -1060,12 +902,8 @@ func TestSupervisionHoldCASRollbackAndConcurrentOverlap(t *testing.T) {
 		t.Fatalf("rollback of B did not restore A: got %+v, want At=%v Visible=true", afterRollbackB, leaseA.at)
 	}
 	leaseC, err := e.s.holdPushesForLease(ctx, "conv1", supervisionHold{Machine: "server", RelayID: "relay-turn-c"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := e.s.rollbackSupervisionHold(ctx, "conv1", leaseA); err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, err)
+	requireSupervisionOK(t, e.s.rollbackSupervisionHold(ctx, "conv1", leaseA))
 	e.s.supervise.mu.Lock()
 	afterStaleRollbackA := e.s.supervise.holds["conv1"]
 	e.s.supervise.mu.Unlock()
@@ -1083,9 +921,7 @@ func TestRelayChainCardAgentPlanHoldsSupervisionAndAllowsSilentFinish(t *testing
 		CreatedAt: now, ExpiresAt: now.Add(time.Hour),
 	}
 	pendingCard(e.s, ix)
-	if !e.s.routeOnChain(ix) {
-		t.Fatal("dispatched agent IxPlan card did not route on custody chain")
-	}
+	failSupervisionIf(t, !e.s.routeOnChain(ix), "dispatched agent IxPlan card did not route on custody chain")
 	e.noticeWith("lead1", "interaction_id="+ix.ID)
 	waitFor(t, "chain IxPlan card delivered to lead1", func() bool {
 		_, unsent, gone := e.s.fleet.cards.SignalFor(ix.ID, "") // its first rung would still get a signal
@@ -1094,18 +930,14 @@ func TestRelayChainCardAgentPlanHoldsSupervisionAndAllowsSilentFinish(t *testing
 	if send := e.f.lastSend(t); send[holdPushesParam] != true {
 		t.Fatalf("relayChainCard IxPlan hold_pushes = %v, want true", send[holdPushesParam])
 	}
-	if !e.s.supervising("lead1") {
-		t.Fatal("relayChainCard IxPlan did not install active supervisionHold on lead1")
-	}
+	failSupervisionIf(t, !e.s.supervising("lead1"), "relayChainCard IxPlan did not install active supervisionHold on lead1")
 	e.s.askTick(now.Add(askHoldFor + time.Minute))
 	e.noticeWith("conv1", "interaction_id="+ix.ID)
 	waitFor(t, "climbed chain IxPlan card delivered to conv1, with an active supervisionHold", func() bool {
 		return cardbooktest.RungOf(&e.s.fleet.cards, ix.ID) == "conv1" && e.s.queuedFor("conv1") == 0 && e.s.supervising("conv1")
 	})
 	msg := routedCardRelay(ix, cardAgentPlan, now, prompts.RoutedCard{Language: "zh-Hans"})
-	if !msg.standalonePermission() || !msg.holdsSupervisionTurn() {
-		t.Fatal("cardAgentPlan relayMsg not recognized by standalonePermission / holdsSupervisionTurn")
-	}
+	failSupervisionIf(t, !msg.standalonePermission() || !msg.holdsSupervisionTurn(), "cardAgentPlan relayMsg not recognized by standalonePermission / holdsSupervisionTurn")
 	retryBody := prompts.RenderCardWakeRetry(prompts.CardWakeRetry{Language: "zh-Hans", Original: msg.Text})
 	retryWire := prompts.RelayMessageText(retryBody, msg.source(), "relay-plan-retry")
 	if in := prompts.ParseInjected(retryWire); in == nil || in.State != "supervise" || in.Level != "triage" || in.Title != cardAgentPlan {
@@ -1115,12 +947,8 @@ func TestRelayChainCardAgentPlanHoldsSupervisionAndAllowsSilentFinish(t *testing
 		"visibility": "silent",
 		"summary":    "Reviewed dispatched agent plan silently.",
 	})
-	if err != nil {
-		t.Fatalf("supervision_finish(silent) failed on custody-chain IxPlan card: %v", err)
-	}
-	if !strings.Contains(raw, `"visibility":"silent"`) {
-		t.Fatalf("unexpected receipt: %s", raw)
-	}
+	failSupervisionIf(t, err != nil, "supervision_finish(silent) failed on custody-chain IxPlan card: %v", err)
+	failSupervisionIf(t, !strings.Contains(raw, `"visibility":"silent"`), "unexpected receipt: %s", raw)
 }
 func TestSupervisionHoldInterleavedQueuedDeferPreservesBothPendingWithoutResurrectingActive(t *testing.T) {
 	e := newRouteEnv(t, nil, true)
@@ -1131,21 +959,15 @@ func TestSupervisionHoldInterleavedQueuedDeferPreservesBothPendingWithoutResurre
 	relayA := relayMsgID("conv1", msgA)
 	relayB := relayMsgID("conv1", msgB)
 	leaseA, err := e.s.holdPushesForLease(ctx, "conv1", supervisionHold{Machine: "server", RelayID: relayA})
-	if err != nil {
-		t.Fatalf("install leaseA: %v", err)
-	}
+	failSupervisionIf(t, err != nil, "install leaseA: %v", err)
 	leaseB, err := e.s.holdPushesForLease(ctx, "conv1", supervisionHold{Machine: "server", RelayID: relayB})
-	if err != nil {
-		t.Fatalf("install leaseB: %v", err)
-	}
+	failSupervisionIf(t, err != nil, "install leaseB: %v", err)
 	e.s.deferSupervisionHoldLease("conv1", leaseA, true)
 	e.s.supervise.mu.Lock()
 	holdAfterDeferA := e.s.supervise.holds["conv1"]
 	_, hasPendingA := e.s.supervise.pendingHolds["conv1"][relayA]
 	e.s.supervise.mu.Unlock()
-	if !hasPendingA {
-		t.Fatal("A was dropped instead of being recorded in pendingHolds when B was newer active")
-	}
+	failSupervisionIf(t, !hasPendingA, "A was dropped instead of being recorded in pendingHolds when B was newer active")
 	if holdAfterDeferA.At != leaseB.at {
 		t.Fatalf("active hold after deferring A = %+v, want B's lease At=%v", holdAfterDeferA, leaseB.at)
 	}
@@ -1155,12 +977,8 @@ func TestSupervisionHoldInterleavedQueuedDeferPreservesBothPendingWithoutResurre
 	pendingA, okA := e.s.supervise.pendingHolds["conv1"][relayA]
 	pendingB, okB := e.s.supervise.pendingHolds["conv1"][relayB]
 	e.s.supervise.mu.Unlock()
-	if stillActive && activeAfterBoth.active(time.Now()) {
-		t.Fatalf("deferring B resurrected ghost active hold: %+v", activeAfterBoth)
-	}
-	if !okA || !okB || !pendingA.queued || !pendingB.queued {
-		t.Fatalf("expected both A and B queued in pendingHolds: A=(%+v,%v) B=(%+v,%v)", pendingA, okA, pendingB, okB)
-	}
+	failSupervisionIf(t, stillActive && activeAfterBoth.active(time.Now()), "deferring B resurrected ghost active hold: %+v", activeAfterBoth)
+	failSupervisionIf(t, !okA || !okB || !pendingA.queued || !pendingB.queued, "expected both A and B queued in pendingHolds: A=(%+v,%v) B=(%+v,%v)", pendingA, okA, pendingB, okB)
 	landedA := prompts.RelayMessageText(msgA.Text, &proto.MessageSource{Kind: proto.SourceSupervision}, relayA)
 	landedB := prompts.RelayMessageText(msgB.Text, &proto.MessageSource{Kind: proto.SourceSupervision}, relayB)
 	e.f.setItems(proto.Item{ID: "u_a", Seq: 1, Role: "user", Kind: proto.KindText, Text: landedA})
@@ -1171,12 +989,8 @@ func TestSupervisionHoldInterleavedQueuedDeferPreservesBothPendingWithoutResurre
 	promA := e.s.supervise.pendingHolds["conv1"][relayA]
 	promB := e.s.supervise.pendingHolds["conv1"][relayB]
 	e.s.supervise.mu.Unlock()
-	if !promA.hold.Visible {
-		t.Fatal("promoteSupervision did not promote currently running queued relay A")
-	}
-	if promB.hold.Visible {
-		t.Fatal("promoteSupervision falsely promoted unrelated future queued relay B")
-	}
+	failSupervisionIf(t, !promA.hold.Visible, "promoteSupervision did not promote currently running queued relay A")
+	failSupervisionIf(t, promB.hold.Visible, "promoteSupervision falsely promoted unrelated future queued relay B")
 	if raw, err := runJSON(t, e.s, "conv1", "supervision_finish", map[string]any{
 		"visibility": "silent", "summary": "Should not hide promoted A.",
 	}); !keptVisible(raw, err) {
@@ -1187,32 +1001,20 @@ func TestSupervisionHoldInterleavedQueuedDeferPreservesBothPendingWithoutResurre
 	raw, err := runJSON(t, e.s, "conv1", "supervision_finish", map[string]any{
 		"visibility": "silent", "summary": "Queued relay B finished silently.",
 	})
-	if err != nil {
-		t.Fatalf("supervision_finish(silent) failed on queued relay B: %v", err)
-	}
-	if !strings.Contains(raw, `"visibility":"silent"`) {
-		t.Fatalf("unexpected receipt for B: %s", raw)
-	}
+	failSupervisionIf(t, err != nil, "supervision_finish(silent) failed on queued relay B: %v", err)
+	failSupervisionIf(t, !strings.Contains(raw, `"visibility":"silent"`), "unexpected receipt for B: %s", raw)
 }
 func TestSupervisionHoldRollbackPreservesInFlightPromotion(t *testing.T) {
 	e := newRouteEnv(t, nil, true)
 	ctx := context.Background()
 	lease, err := e.s.holdPushesForLease(ctx, "conv1", supervisionHold{Machine: "server", RelayID: "relay-prom-err"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := e.s.promoteSupervision("conv1"); err != nil {
-		t.Fatal(err)
-	}
-	if err := e.s.rollbackSupervisionHold(ctx, "conv1", lease); err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, err)
+	requireSupervisionOK(t, e.s.promoteSupervision("conv1"))
+	requireSupervisionOK(t, e.s.rollbackSupervisionHold(ctx, "conv1", lease))
 	e.s.supervise.mu.Lock()
 	cur := e.s.supervise.holds["conv1"]
 	e.s.supervise.mu.Unlock()
-	if !cur.active(time.Now()) || !cur.Visible {
-		t.Fatalf("rollback erased in-flight promoted hold: %+v", cur)
-	}
+	failSupervisionIf(t, !cur.active(time.Now()) || !cur.Visible, "rollback erased in-flight promoted hold: %+v", cur)
 	if raw, err := runJSON(t, e.s, "conv1", "supervision_finish", map[string]any{
 		"visibility": "silent", "summary": "Must stay visible after promotion.",
 	}); !keptVisible(raw, err) {
@@ -1228,9 +1030,7 @@ func TestSupervisionFinishPendingRecoveryDoesNotOverwriteConcurrentHold(t *testi
 	relayOld := relayMsgID("conv1", msgOld)
 	landedOld := prompts.RelayMessageText(msgOld.Text, &proto.MessageSource{Kind: proto.SourceSupervision}, relayOld)
 	leaseOld, err := e.s.holdPushesForLease(ctx, "conv1", supervisionHold{Machine: "server", RelayID: relayOld})
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, err)
 	e.s.deferSupervisionHoldLease("conv1", leaseOld, true)
 	e.f.setItems(proto.Item{ID: "u_old", Seq: 1, Role: "user", Kind: proto.KindText, Text: landedOld})
 	var leaseConcurrent supervisionHoldLease
@@ -1250,12 +1050,8 @@ func TestSupervisionFinishPendingRecoveryDoesNotOverwriteConcurrentHold(t *testi
 	_, finishErr := runJSON(t, e.s, "conv1", "supervision_finish", map[string]any{
 		"visibility": "silent", "summary": "Stale silent finish racing concurrent promoted hold.",
 	})
-	if injectErr != nil {
-		t.Fatalf("inject concurrent promoted hold: %v", injectErr)
-	}
-	if finishErr == nil {
-		t.Fatal("supervision_finish(silent) overwrote concurrent promoted hold installed during transcript read")
-	}
+	failSupervisionIf(t, injectErr != nil, "inject concurrent promoted hold: %v", injectErr)
+	failSupervisionIf(t, finishErr == nil, "supervision_finish(silent) overwrote concurrent promoted hold installed during transcript read")
 	e.s.supervise.mu.Lock()
 	cur := e.s.supervise.holds["conv1"]
 	e.s.supervise.mu.Unlock()
@@ -1274,15 +1070,11 @@ func TestSupervisionPromoteActiveAndPendingCoexistTargetsRunningRelay(t *testing
 	landedA := prompts.RelayMessageText(msgA.Text, &proto.MessageSource{Kind: proto.SourceSupervision}, relayA)
 	landedB := prompts.RelayMessageText(msgB.Text, &proto.MessageSource{Kind: proto.SourceSupervision}, relayB)
 	leaseA, err := e.s.holdPushesForLease(ctx, "conv1", supervisionHold{Machine: "server", RelayID: relayA})
-	if err != nil {
-		t.Fatalf("install leaseA: %v", err)
-	}
+	failSupervisionIf(t, err != nil, "install leaseA: %v", err)
 	e.s.deferSupervisionHoldLease("conv1", leaseA, true)
 	e.f.setItems(proto.Item{ID: "u_coexist_a", Seq: 1, Role: "user", Kind: proto.KindText, Text: landedA})
 	leaseB, err := e.s.holdPushesForLease(ctx, "conv1", supervisionHold{Machine: "server", RelayID: relayB})
-	if err != nil {
-		t.Fatalf("install leaseB: %v", err)
-	}
+	failSupervisionIf(t, err != nil, "install leaseB: %v", err)
 	if err := e.s.promoteSupervision("conv1"); err != nil {
 		t.Fatalf("promoteSupervision while B in flight: %v", err)
 	}
@@ -1290,12 +1082,8 @@ func TestSupervisionPromoteActiveAndPendingCoexistTargetsRunningRelay(t *testing
 	promA := e.s.supervise.pendingHolds["conv1"][relayA]
 	activeB := e.s.supervise.activeHolds["conv1"][leaseB.at]
 	e.s.supervise.mu.Unlock()
-	if !promA.hold.Visible {
-		t.Fatal("promoteSupervision failed to promote running queued relay A while B had an active lease")
-	}
-	if activeB.Visible {
-		t.Fatal("promoteSupervision falsely promoted unrelated in-flight lease B")
-	}
+	failSupervisionIf(t, !promA.hold.Visible, "promoteSupervision failed to promote running queued relay A while B had an active lease")
+	failSupervisionIf(t, activeB.Visible, "promoteSupervision falsely promoted unrelated in-flight lease B")
 	if raw, err := runJSON(t, e.s, "conv1", "supervision_finish", map[string]any{
 		"visibility": "silent", "summary": "Must keep promoted A visible while B is still in flight.",
 	}); !keptVisible(raw, err) {
@@ -1306,12 +1094,8 @@ func TestSupervisionPromoteActiveAndPendingCoexistTargetsRunningRelay(t *testing
 	promAAfter := e.s.supervise.pendingHolds["conv1"][relayA]
 	pendingB := e.s.supervise.pendingHolds["conv1"][relayB]
 	e.s.supervise.mu.Unlock()
-	if !promAAfter.hold.Visible {
-		t.Fatal("A lost Visible promotion after B deferred")
-	}
-	if pendingB.hold.Visible {
-		t.Fatal("queued future relay B inherited Visible promotion")
-	}
+	failSupervisionIf(t, !promAAfter.hold.Visible, "A lost Visible promotion after B deferred")
+	failSupervisionIf(t, pendingB.hold.Visible, "queued future relay B inherited Visible promotion")
 	if raw, err := runJSON(t, e.s, "conv1", "supervision_finish", map[string]any{
 		"visibility": "silent", "summary": "Must keep promoted A visible after B deferred.",
 	}); !keptVisible(raw, err) {
@@ -1322,12 +1106,8 @@ func TestSupervisionPromoteActiveAndPendingCoexistTargetsRunningRelay(t *testing
 	raw, err := runJSON(t, e.s, "conv1", "supervision_finish", map[string]any{
 		"visibility": "silent", "summary": "Future queued relay B finished silently.",
 	})
-	if err != nil {
-		t.Fatalf("supervision_finish(silent) failed on unpromoted queued relay B: %v", err)
-	}
-	if !strings.Contains(raw, `"visibility":"silent"`) {
-		t.Fatalf("unexpected receipt for B: %s", raw)
-	}
+	failSupervisionIf(t, err != nil, "supervision_finish(silent) failed on unpromoted queued relay B: %v", err)
+	failSupervisionIf(t, !strings.Contains(raw, `"visibility":"silent"`), "unexpected receipt for B: %s", raw)
 }
 func TestSupervisionCoexistRelayLookupFailureFailsVisibleAndClosed(t *testing.T) {
 	ctx := context.Background()
@@ -1339,14 +1119,10 @@ func TestSupervisionCoexistRelayLookupFailureFailsVisibleAndClosed(t *testing.T)
 		relayA := relayMsgID("conv1", msgA)
 		relayB := relayMsgID("conv1", msgB)
 		leaseA, err := e.s.holdPushesForLease(ctx, "conv1", supervisionHold{Machine: "server", RelayID: relayA})
-		if err != nil {
-			t.Fatalf("install leaseA: %v", err)
-		}
+		failSupervisionIf(t, err != nil, "install leaseA: %v", err)
 		e.s.deferSupervisionHoldLease("conv1", leaseA, true)
 		leaseB, err := e.s.holdPushesForLease(ctx, "conv1", supervisionHold{Machine: "server", RelayID: relayB})
-		if err != nil {
-			t.Fatalf("install leaseB: %v", err)
-		}
+		failSupervisionIf(t, err != nil, "install leaseB: %v", err)
 		e.f.mu.Lock()
 		e.f.itemsFail = 1
 		e.f.mu.Unlock()
@@ -1358,9 +1134,7 @@ func TestSupervisionCoexistRelayLookupFailureFailsVisibleAndClosed(t *testing.T)
 		promB := e.s.supervise.activeHolds["conv1"][leaseB.at]
 		agg := e.s.supervise.holds["conv1"]
 		e.s.supervise.mu.Unlock()
-		if !promA.hold.Visible || !promB.Visible || !agg.Visible {
-			t.Fatalf("expected conservative fail-visible promotion for both A and B: pendingA=%+v activeB=%+v agg=%+v", promA, promB, agg)
-		}
+		failSupervisionIf(t, !promA.hold.Visible || !promB.Visible || !agg.Visible, "expected conservative fail-visible promotion for both A and B: pendingA=%+v activeB=%+v agg=%+v", promA, promB, agg)
 	})
 	t.Run("silent finish fails closed when promoted pending A coexists with unpromoted active B on lookup error", func(t *testing.T) {
 		e := newRouteEnv(t, nil, true)
@@ -1370,18 +1144,14 @@ func TestSupervisionCoexistRelayLookupFailureFailsVisibleAndClosed(t *testing.T)
 		relayB := relayMsgID("conv1", msgB)
 		landedA := prompts.RelayMessageText(msgA.Text, &proto.MessageSource{Kind: proto.SourceSupervision}, relayA)
 		leaseA, err := e.s.holdPushesForLease(ctx, "conv1", supervisionHold{Machine: "server", RelayID: relayA})
-		if err != nil {
-			t.Fatalf("install leaseA: %v", err)
-		}
+		failSupervisionIf(t, err != nil, "install leaseA: %v", err)
 		e.s.deferSupervisionHoldLease("conv1", leaseA, true)
 		e.f.setItems(proto.Item{ID: "u_failcls_a", Seq: 1, Role: "user", Kind: proto.KindText, Text: landedA})
 		if err := e.s.promoteSupervision("conv1"); err != nil {
 			t.Fatalf("promoteSupervision A: %v", err)
 		}
 		leaseB, err := e.s.holdPushesForLease(ctx, "conv1", supervisionHold{Machine: "server", RelayID: relayB})
-		if err != nil {
-			t.Fatalf("install leaseB: %v", err)
-		}
+		failSupervisionIf(t, err != nil, "install leaseB: %v", err)
 		e.s.supervise.mu.Lock()
 		if !e.s.supervise.pendingHolds["conv1"][relayA].hold.Visible || e.s.supervise.activeHolds["conv1"][leaseB.at].Visible {
 			e.s.supervise.mu.Unlock()
@@ -1413,9 +1183,7 @@ func TestHandNonOwnerCardQueuedOwnerInputKeepsSilentFinishUntilOwnerTurnLands(t 
 	e.f.items = []proto.Item{{ID: "u_routed", Seq: 1, Role: "user", Kind: proto.KindText, Text: sentText}}
 	e.f.mu.Unlock()
 	e.s.UserSpoke(ctx, SessionRef{MachineID: "server", SessionID: "conv1"})
-	if e.s.supervising("conv1") {
-		t.Fatal("UserSpoke did not release conversation-wide push hold on routed card turn")
-	}
+	failSupervisionIf(t, e.s.supervising("conv1"), "UserSpoke did not release conversation-wide push hold on routed card turn")
 	if _, err := runJSON(t, e.s, "conv1", "supervision_finish", map[string]any{
 		"visibility": "silent", "summary": "Finished routed card silently while owner input waited.",
 	}); err != nil {
@@ -1431,18 +1199,14 @@ func TestHandNonOwnerCardQueuedOwnerInputKeepsSilentFinishUntilOwnerTurnLands(t 
 		t.Fatal("supervision_finish(silent) allowed hiding owner turn after routed card")
 	}
 	allow := true
-	if err := e.s.resolve(ix.ID, proto.Resolution{Allow: &allow}); err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, e.s.resolve(ix.ID, proto.Resolution{Allow: &allow}))
 	answerOf(t, done)
 }
 func TestSupervisionHoldRollbackPreservesEarlierActiveUnpromotedLease(t *testing.T) {
 	e := newRouteEnv(t, nil, true)
 	ctx := context.Background()
 	leaseA, err := e.s.holdPushesForLease(ctx, "conv1", supervisionHold{Machine: "server", RelayID: "relay-active-a"})
-	if err != nil {
-		t.Fatalf("install leaseA: %v", err)
-	}
+	failSupervisionIf(t, err != nil, "install leaseA: %v", err)
 	e.f.answerNode(DeviceAssistantSend, func(string, json.RawMessage) (any, error) {
 		return nil, &rpc.Error{Code: "session_not_found", Message: "transient failure on B"}
 	})
@@ -1457,16 +1221,12 @@ func TestSupervisionHoldRollbackPreservesEarlierActiveUnpromotedLease(t *testing
 	if !hasA || leaseCount != 1 {
 		t.Fatalf("activeHolds after rolling back B = %+v (len=%d), want only leaseA at %v", leases, leaseCount, leaseA.at)
 	}
-	if !e.s.supervising("conv1") {
-		t.Fatal("rolling back failed dispatch B lost push suppression for active lease A")
-	}
+	failSupervisionIf(t, !e.s.supervising("conv1"), "rolling back failed dispatch B lost push suppression for active lease A")
 	raw, err := runJSON(t, e.s, "conv1", "supervision_finish", map[string]any{
 		"visibility": "silent",
 		"summary":    "Earlier active lease A still eligible for silent finish.",
 	})
-	if err != nil || !strings.Contains(raw, `"visibility":"silent"`) {
-		t.Fatalf("supervision_finish(silent) for active lease A = (%q, %v), want silent success", raw, err)
-	}
+	failSupervisionIf(t, err != nil || !strings.Contains(raw, `"visibility":"silent"`), "supervision_finish(silent) for active lease A = (%q, %v), want silent success", raw, err)
 }
 func TestSupervisionFinishCoexistFailClosedOnUncertainOrMismatchedTranscript(t *testing.T) {
 	ctx := context.Background()
@@ -1480,9 +1240,7 @@ func TestSupervisionFinishCoexistFailClosedOnUncertainOrMismatchedTranscript(t *
 			relayB := relayMsgID("conv1", msgB)
 			landedA := prompts.RelayMessageText(msgA.Text, &proto.MessageSource{Kind: proto.SourceSupervision}, relayA)
 			leaseA, err := e.s.holdPushesForLease(ctx, "conv1", supervisionHold{Machine: "server", RelayID: relayA})
-			if err != nil {
-				t.Fatalf("install leaseA: %v", err)
-			}
+			failSupervisionIf(t, err != nil, "install leaseA: %v", err)
 			e.s.deferSupervisionHoldLease("conv1", leaseA, true)
 			if _, err := e.s.holdPushesForLease(ctx, "conv1", supervisionHold{Machine: "server", RelayID: relayB}); err != nil {
 				t.Fatalf("install leaseB: %v", err)
@@ -1533,9 +1291,7 @@ func TestSupervisionFinishMultiLeasePartialPushReleasedChecksTranscript(t *testi
 	e.s.supervise.mu.Lock()
 	agg := e.s.supervise.holds["conv1"]
 	e.s.supervise.mu.Unlock()
-	if agg.PushReleased {
-		t.Fatalf("precondition failed: expected aggregate PushReleased=false while un-released B is active, got %+v", agg)
-	}
+	failSupervisionIf(t, agg.PushReleased, "precondition failed: expected aggregate PushReleased=false while un-released B is active, got %+v", agg)
 	e.f.setItems(proto.Item{ID: "u_a", Seq: 1, Role: "user", Kind: proto.KindText, Text: landedA})
 	if raw, err := runJSON(t, e.s, "conv1", "supervision_finish", map[string]any{
 		"visibility": "silent",
@@ -1562,9 +1318,7 @@ func TestSupervisionHoldDeferNeverResurrectsClearedLeaseAndPreservesLiveState(t 
 		msg := routedCardRelay(askPermission("ix_clear_defer", "agent-c"), cardAgentPermission, now, prompts.RoutedCard{Language: "zh-Hans"})
 		relayID := relayMsgID("conv1", msg)
 		lease, err := e.s.holdPushesForLease(ctx, "conv1", supervisionHold{Machine: "server", RelayID: relayID})
-		if err != nil {
-			t.Fatalf("install lease: %v", err)
-		}
+		failSupervisionIf(t, err != nil, "install lease: %v", err)
 		if _, err := e.s.clearSupervisionHold(ctx, "conv1", time.Now().UTC().Add(time.Second)); err != nil {
 			t.Fatalf("clearSupervisionHold: %v", err)
 		}
@@ -1572,9 +1326,7 @@ func TestSupervisionHoldDeferNeverResurrectsClearedLeaseAndPreservesLiveState(t 
 		e.s.supervise.mu.Lock()
 		_, resurrected := e.s.supervise.pendingHolds["conv1"][relayID]
 		e.s.supervise.mu.Unlock()
-		if resurrected {
-			t.Fatal("late deferSupervisionHoldLease resurrected a cleared lease into pendingHolds")
-		}
+		failSupervisionIf(t, resurrected, "late deferSupervisionHoldLease resurrected a cleared lease into pendingHolds")
 	})
 	t.Run("live promote and release preserved across queued defer", func(t *testing.T) {
 		e := newRouteEnv(t, nil, true)
@@ -1582,9 +1334,7 @@ func TestSupervisionHoldDeferNeverResurrectsClearedLeaseAndPreservesLiveState(t 
 		relayID := relayMsgID("conv1", msg)
 		landed := prompts.RelayMessageText(msg.Text, &proto.MessageSource{Kind: proto.SourceSupervision}, relayID)
 		lease, err := e.s.holdPushesForLease(ctx, "conv1", supervisionHold{Machine: "server", RelayID: relayID})
-		if err != nil {
-			t.Fatalf("install lease: %v", err)
-		}
+		failSupervisionIf(t, err != nil, "install lease: %v", err)
 		if err := e.s.promoteSupervision("conv1"); err != nil {
 			t.Fatalf("promoteSupervision: %v", err)
 		}
@@ -1595,18 +1345,14 @@ func TestSupervisionHoldDeferNeverResurrectsClearedLeaseAndPreservesLiveState(t 
 		e.s.supervise.mu.Lock()
 		pending, ok := e.s.supervise.pendingHolds["conv1"][relayID]
 		e.s.supervise.mu.Unlock()
-		if !ok || !pending.hold.Visible || !pending.hold.PushReleased {
-			t.Fatalf("deferred pending hold = (%+v, ok=%v), want Visible=true PushReleased=true", pending, ok)
-		}
+		failSupervisionIf(t, !ok || !pending.hold.Visible || !pending.hold.PushReleased, "deferred pending hold = (%+v, ok=%v), want Visible=true PushReleased=true", pending, ok)
 		e.f.setItems(proto.Item{ID: "u_live", Seq: 1, Role: "user", Kind: proto.KindText, Text: landed})
 		if raw, err := runJSON(t, e.s, "conv1", "supervision_finish", map[string]any{
 			"visibility": "silent", "summary": "Must stay visible after concurrent promote before defer.",
 		}); !keptVisible(raw, err) {
 			t.Fatalf("supervision_finish(silent) after promoted lease was deferred = %q, %v; want the visible downgraded receipt", raw, err)
 		}
-		if e.s.supervising("conv1") {
-			t.Fatal("deferred PushReleased lease re-enabled conversation-wide push hold")
-		}
+		failSupervisionIf(t, e.s.supervising("conv1"), "deferred PushReleased lease re-enabled conversation-wide push hold")
 	})
 }
 func TestSpaceChainTaskAskEscalateStaysInternalAndFoldable(t *testing.T) {
@@ -1615,9 +1361,7 @@ func TestSpaceChainTaskAskEscalateStaysInternalAndFoldable(t *testing.T) {
 		t.Cleanup(s.stopSuperviseTimers)
 		ix := chainPermission("ix_space_climb", "by-writing")
 		p := pendingCard(s, ix)
-		if !s.routeAsk(ix) {
-			t.Fatal("task card was not routed to space supervisor")
-		}
+		failSupervisionIf(t, !s.routeAsk(ix), "task card was not routed to space supervisor")
 		if _, err := s.holdPushesForLease(t.Context(), "writing", supervisionHold{Machine: "server", RelayID: "relay-space-climb"}); err != nil {
 			t.Fatalf("install supervision hold: %v", err)
 		}
@@ -1625,9 +1369,7 @@ func TestSpaceChainTaskAskEscalateStaysInternalAndFoldable(t *testing.T) {
 			"todo_id": "todo_w",
 			"reason":  "Needs space lead input before allowing.",
 		})
-		if err != nil {
-			t.Fatalf("space-chain ask_escalate failed: %v", err)
-		}
+		failSupervisionIf(t, err != nil, "space-chain ask_escalate failed: %v", err)
 		var escDoc struct {
 			Background bool   `json:"background"`
 			Message    string `json:"message"`
@@ -1642,9 +1384,7 @@ func TestSpaceChainTaskAskEscalateStaysInternalAndFoldable(t *testing.T) {
 			"visibility": "silent",
 			"summary":    "Climbed card up to space lead.",
 		})
-		if err != nil {
-			t.Fatalf("supervision_finish(silent) rejected after internal space-chain climb: %v", err)
-		}
+		failSupervisionIf(t, err != nil, "supervision_finish(silent) rejected after internal space-chain climb: %v", err)
 		input := proto.Item{
 			ID: "u1", Seq: 1, Role: "user", Kind: proto.KindText,
 			Text: prompts.RelayMessageText("Supervise task todo_w", &proto.MessageSource{Kind: proto.SourceSupervision}, "relay-space-climb"),
@@ -1656,12 +1396,8 @@ func TestSpaceChainTaskAskEscalateStaysInternalAndFoldable(t *testing.T) {
 			{ID: "tu_fin", Seq: 4, Role: "assistant", Kind: proto.KindToolUse, ToolUseID: "fin", ToolName: "mcp__persona__supervision_finish"},
 			{ID: "tr_fin", Seq: 5, Role: "user", Kind: proto.KindToolResult, ToolUseID: "fin", Text: finishOut},
 		}
-		if transcript.HasUserVisibleAction(round) {
-			t.Fatalf("HasUserVisibleAction = true for internal space-chain climb, want false (escOut=%q)", escOut)
-		}
-		if !transcript.CompletedSilentSupervisionRound(round) {
-			t.Fatalf("CompletedSilentSupervisionRound = false for internal space-chain climb, want true (escOut=%q)", escOut)
-		}
+		failSupervisionIf(t, transcript.HasUserVisibleAction(round), "HasUserVisibleAction = true for internal space-chain climb, want false (escOut=%q)", escOut)
+		failSupervisionIf(t, !transcript.CompletedSilentSupervisionRound(round), "CompletedSilentSupervisionRound = false for internal space-chain climb, want true (escOut=%q)", escOut)
 	})
 	t.Run("owner_escalation_with_why_owner_stays_visible", func(t *testing.T) {
 		s := custodyWorld(t)
@@ -1669,9 +1405,7 @@ func TestSpaceChainTaskAskEscalateStaysInternalAndFoldable(t *testing.T) {
 		ctx := context.Background()
 		ix := chainPermission("ix_space_owner", "by-writing")
 		p := pendingCard(s, ix)
-		if !s.routeAsk(ix) {
-			t.Fatal("task card was not routed to space supervisor")
-		}
+		failSupervisionIf(t, !s.routeAsk(ix), "task card was not routed to space supervisor")
 		if _, err := s.holdPushesForLease(ctx, "writing", supervisionHold{Machine: "server", RelayID: "relay-space-owner"}); err != nil {
 			t.Fatalf("install supervision hold: %v", err)
 		}
@@ -1681,9 +1415,7 @@ func TestSpaceChainTaskAskEscalateStaysInternalAndFoldable(t *testing.T) {
 			"reason":    "Requires owner choice.",
 			"recommend": "Approve.",
 		})
-		if err != nil {
-			t.Fatalf("owner ask_escalate failed: %v", err)
-		}
+		failSupervisionIf(t, err != nil, "owner ask_escalate failed: %v", err)
 		if _, told := chainState(s, p); !told {
 			t.Fatal("owner ask_escalate did not hand card to owner")
 		}
@@ -1709,11 +1441,7 @@ func TestSpaceChainTaskAskEscalateStaysInternalAndFoldable(t *testing.T) {
 			{ID: "tu_fin", Seq: 4, Role: "assistant", Kind: proto.KindToolUse, ToolUseID: "fin", ToolName: "mcp__persona__supervision_finish"},
 			{ID: "tr_fin", Seq: 5, Role: "user", Kind: proto.KindToolResult, ToolUseID: "fin", Text: `{"visibility":"silent","summary":"ignored"}`},
 		}
-		if !transcript.HasUserVisibleAction(round) {
-			t.Fatalf("HasUserVisibleAction = false for owner ask_escalate, want true (escOut=%q)", escOut)
-		}
-		if transcript.CompletedSilentSupervisionRound(round) {
-			t.Fatalf("CompletedSilentSupervisionRound = true for owner ask_escalate, want false (escOut=%q)", escOut)
-		}
+		failSupervisionIf(t, !transcript.HasUserVisibleAction(round), "HasUserVisibleAction = false for owner ask_escalate, want true (escOut=%q)", escOut)
+		failSupervisionIf(t, transcript.CompletedSilentSupervisionRound(round), "CompletedSilentSupervisionRound = true for owner ask_escalate, want false (escOut=%q)", escOut)
 	})
 }

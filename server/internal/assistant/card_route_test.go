@@ -54,14 +54,27 @@ func chainAnswers(s *Service, id string, selves ...string) (may []string) {
 	return may
 }
 
+// Keep delivery under the test's control until it shows a card or advances
+// its hold. The listed conversations must also exist for resume-only sends.
+func busyCardRungs(t *testing.T) *Service {
+	t.Helper()
+	s := custodyWorld(t)
+	f := s.hub.(*fakeHub)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for i, row := range f.sessions["server"] {
+		f.sessions["server"][i].Status = proto.StatusWorking
+		f.known[row.SessionID] = true
+	}
+	return s
+}
+
 // G3: a dispatched agent's card climbs through its space's lead to main and stops there, never reaching the owner.
 func TestChainCardClimbsToMainAndNeverReachesTheOwner(t *testing.T) {
-	s := custodyWorld(t)
+	s := busyCardRungs(t)
 	ix := chainPermission("ix_chain", "by-research")
 	p := pendingCard(s, ix)
-	if !s.routeOnChain(ix) {
-		t.Fatal("a dispatched agent's ordinary card did not go on its custody chain")
-	}
+	failSupervisionIf(t, !s.routeOnChain(ix), "a dispatched agent's ordinary card did not go on its custody chain")
 	if may, want := chainAnswers(s, ix.ID, "research", "writing", "lead", "loner", "main"), []string{"research", "lead", "main"}; !slices.Equal(may, want) {
 		t.Fatalf("chain rungs %v, want %v", may, want)
 	}
@@ -73,9 +86,7 @@ func TestChainCardClimbsToMainAndNeverReachesTheOwner(t *testing.T) {
 	s.fleet.stateMarks.Set("server", "research", proto.StateIdle, now)
 	now = now.Add(2 * (askHoldFor + time.Minute))
 	s.askTick(now)
-	if got := chainCardAt(s, p); got != "lead" {
-		t.Fatalf("an idle undelivered card stayed at %q past its hold", got)
-	}
+	requireSupervisionEqual(t, chainCardAt(s, p), "lead", "an idle undelivered card stayed at %q past its hold")
 	seen := []string{"research"}
 	for i := range 3 * (askRemindMax + 3) {
 		at, told := chainState(s, p)
@@ -102,21 +113,15 @@ func TestChainCardClimbsToMainAndNeverReachesTheOwner(t *testing.T) {
 			reminders++
 		}
 	}
-	if reminders == 0 || reminders > askRemindMax {
-		t.Fatalf("main was reminded %d times, want at least once and no more than %d", reminders, askRemindMax)
-	}
+	failSupervisionIf(t, reminders == 0 || reminders > askRemindMax, "main was reminded %d times, want at least once and no more than %d", reminders, askRemindMax)
 	if want := []string{"research", "lead", "main"}; !slices.Equal(seen, want) {
 		t.Fatalf("the card went through %v, want %v", seen, want)
 	}
 	// A turn of main's that ends without acting on the card keeps it with main too.
 	held, _ := cardbooktest.RungHeld(t, &s.fleet.cards, ix.ID)
 	wake := cardWake{To: "main", Msg: relayMsg{Card: ix.ID, CardCreatedAt: ix.CreatedAt, CardRouted: true, At: held}}
-	if !s.escalateCardWake(context.Background(), "server", wake) {
-		t.Fatal("main's wake that ended without action was not settled")
-	}
-	if len(workEventsOf(s, "ask_chain_parked")) != 1 {
-		t.Fatal("main's wake without action did not leave the card parked with it")
-	}
+	failSupervisionIf(t, !s.escalateCardWake(context.Background(), "server", wake), "main's wake that ended without action was not settled")
+	failSupervisionIf(t, len(workEventsOf(s, "ask_chain_parked")) != 1, "main's wake without action did not leave the card parked with it")
 	if at, told := chainState(s, p); at != "main" || told {
 		t.Fatalf("a wake without action at main moved the card to %q (told=%v)", at, told)
 	}
@@ -152,9 +157,7 @@ func TestChainCardPassesConversationsThatTakeNoMessage(t *testing.T) {
 	refuseSendsTo(f, "main", &rpc.Error{Code: proto.CodeAgyChannelRequired, Message: "sign in again"})
 	toLead, ix := relayTries(f, "lead"), chainPermission("ix_dead", "by-research")
 	p := pendingCard(s, ix)
-	if !s.routeOnChain(ix) {
-		t.Fatal("a dispatched agent's ordinary card did not go on its custody chain")
-	}
+	failSupervisionIf(t, !s.routeOnChain(ix), "a dispatched agent's ordinary card did not go on its custody chain")
 	if s.askTick(time.Now().Add(time.Minute)); chainCardAt(s, p) != "research" {
 		t.Fatal("the card did not wait its hold with research, which only had not answered yet")
 	}
@@ -190,7 +193,7 @@ func chainCardAt(s *Service, p *cardbook.Card) string {
 
 // G3/M3: a busy rung sees chain cards at its next tool call, once; its hold starts when shown, not when queued.
 func TestChainCardsReachABusyRungInItsTurn(t *testing.T) {
-	s := custodyWorld(t)
+	s := busyCardRungs(t)
 	held := time.Now().Add(-10 * time.Minute)
 	var cards []*cardbook.Card
 	var queue []relayMsg
@@ -215,18 +218,14 @@ func TestChainCardsReachABusyRungInItsTurn(t *testing.T) {
 		t.Fatalf("the oversized result consumed the cards: content=%+v queued=%d", out.Content, s.queuedFor("research"))
 	}
 	out := s.a2aAttachInTurn(context.Background(), "research", proto.TextResult("ok", false))
-	if len(out.Content) != 2 || !strings.Contains(out.Content[1].Text, "2 updates") || !strings.Contains(out.Content[1].Text, "card ix_b") {
-		t.Fatalf("the tool call did not carry both cards as one block: %+v", out.Content)
-	}
+	failSupervisionIf(t, len(out.Content) != 2 || !strings.Contains(out.Content[1].Text, "2 updates") || !strings.Contains(out.Content[1].Text, "card ix_b"), "the tool call did not carry both cards as one block: %+v", out.Content)
 	if again := s.a2aAttachInTurn(context.Background(), "research", proto.TextResult("ok", false)); len(again.Content) != 1 {
 		t.Fatalf("the cards were shown twice: %+v", again.Content)
 	}
 	s.relays.mu.Lock()
 	left := len(s.relays.st.Queue["research"])
 	s.relays.mu.Unlock()
-	if left != 0 {
-		t.Fatalf("%d card relays still queued after the tool call showed them", left)
-	}
+	failSupervisionIf(t, left != 0, "%d card relays still queued after the tool call showed them", left)
 	if s.askTick(time.Now().Add(askHoldFor + time.Minute)); chainCardAt(s, cards[0]) != "lead" {
 		t.Fatalf("the hold that started when it was shown ran out, and the card waits at %q, want lead", chainCardAt(s, cards[0]))
 	}
@@ -246,21 +245,15 @@ func TestIntermediateAgentAnswersOnItsA2ATask(t *testing.T) {
 	row, err := st.A2ACreate(ctx, db.A2ARow{ID: "a2a_launch_b", Owner: a2aSessionCaller(a).Owner, Request: "launch-b",
 		TargetMachine: b.Machine, TargetSession: b.Session, SourceMachine: a.Machine, SourceSession: a.Session, State: a2aWorking,
 		Body: json.RawMessage(`{"wake":true,"events":[],"launch":{"cwd":"/work"}}`)})
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, err)
 	ix := chainPermission("ix_nested", b.Session)
 	p := pendingCard(s, ix)
-	if !s.routeOnChain(ix) {
-		t.Fatal("the nested agent's card did not go on its chain")
-	}
+	failSupervisionIf(t, !s.routeOnChain(ix), "the nested agent's card did not go on its chain")
 	if may, want := chainAnswers(s, ix.ID, a.Session, b.Session, main.Session), []string{a.Session, main.Session}; chainCardAt(s, p) != a.Session || !slices.Equal(may, want) {
 		t.Fatalf("at %q, rungs %v, want %v from its first", chainCardAt(s, p), may, want)
 	}
 	task, _ := decodeA2A(st.A2AGet(ctx, row.ID))
-	if task == nil || task.State != a2aInput || !strings.Contains(task.Events[len(task.Events)-1].Text, "a2a_send") {
-		t.Fatalf("the card did not reach agent-a on its task: %+v", task)
-	}
+	failSupervisionIf(t, task == nil || task.State != a2aInput || !strings.Contains(task.Events[len(task.Events)-1].Text, "a2a_send"), "the card did not reach agent-a on its task: %+v", task)
 	raw, _ := json.Marshal(map[string]any{"task_id": row.ID, "message_id": "deny-1", "text": "deny not needed for this run"})
 	if res := s.a2aTool(ctx, a, "a2a_send", raw); res.IsError {
 		t.Fatalf("agent-a's reply: %s", resultText(res))
@@ -319,9 +312,7 @@ func TestChainRungDeniesButNeverAllowsTheOwnersOwnCard(t *testing.T) {
 			if (err == nil) != tc.ok || errors.Is(err, cardanswer.ErrHandedOn) != (tc.moved && !tc.ok) || s.fleet.cards.IsCurrent(p) == tc.ok {
 				t.Fatalf("answered: %v, still pending %v, want ok %v", err, s.fleet.cards.IsCurrent(p), tc.ok)
 			}
-			if tc.ok && *cardbooktest.Answer(t, &s.fleet.cards, p).Allow {
-				t.Fatal("the agent got an Allow, want a denial")
-			}
+			failSupervisionIf(t, tc.ok && *cardbooktest.Answer(t, &s.fleet.cards, p).Allow, "the agent got an Allow, want a denial")
 		})
 	}
 }
@@ -360,9 +351,7 @@ func TestTaskPlanCardReachesItsBusySpaceSupervisorInItsTurn(t *testing.T) {
 	s := custodyWorld(t)
 	ix := chainPermission("ix_plan", "by-writing")
 	p := pendingCard(s, ix)
-	if !s.routeAsk(ix) {
-		t.Fatal("the to-do's card was not routed to its supervisor")
-	}
+	failSupervisionIf(t, !s.routeAsk(ix), "the to-do's card was not routed to its supervisor")
 	at := chainCardAt(s, p)
 	held, machine := cardbooktest.RungHeld(t, &s.fleet.cards, ix.ID)
 	routed, _ := s.fleet.cards.View(ix.ID)
@@ -375,9 +364,7 @@ func TestTaskPlanCardReachesItsBusySpaceSupervisorInItsTurn(t *testing.T) {
 	}
 	before := time.Now()
 	out := s.a2aAttachInTurn(context.Background(), "writing", proto.TextResult("ok", false))
-	if len(out.Content) != 2 || !strings.Contains(out.Content[1].Text, "ix_plan") {
-		t.Fatalf("the busy supervisor's next tool call did not carry the card: %+v", out.Content)
-	}
+	failSupervisionIf(t, len(out.Content) != 2 || !strings.Contains(out.Content[1].Text, "ix_plan"), "the busy supervisor's next tool call did not carry the card: %+v", out.Content)
 	if again := s.a2aAttachInTurn(context.Background(), "writing", proto.TextResult("ok", false)); len(again.Content) != 1 {
 		t.Fatalf("the card was shown twice: %+v", again.Content)
 	}
@@ -406,14 +393,12 @@ func TestTaskPlanCardReachesItsBusySpaceSupervisorInItsTurn(t *testing.T) {
 
 // routedTo answers by custody: dispatcher covers its agents, a lead its space, main every agent; other rungs cannot answer.
 func TestRoutedToFollowsTheCustodyChain(t *testing.T) {
-	s := custodyWorld(t)
+	s := busyCardRungs(t)
 	research, loner := chainPermission("ix_research", "by-research"), chainPermission("ix_loner", "by-loner")
 	p := pendingCard(s, research)
 	pendingCard(s, loner)
 	for _, ix := range []proto.Interaction{research, loner} {
-		if !s.routeOnChain(ix) {
-			t.Fatalf("%s not routed", ix.ID)
-		}
+		failSupervisionIf(t, !s.routeOnChain(ix), "%s not routed", ix.ID)
 	}
 	for _, tc := range []struct {
 		card, self string
@@ -445,30 +430,20 @@ func TestOwnersOwnCardsStayOffTheChain(t *testing.T) {
 	s := custodyWorld(t)
 	ctx := context.Background()
 	plain := chainPermission("ix_plain", "by-research")
-	if s.ownersOwnCard(ctx, plain) || !s.chainCard(ctx, plain) {
-		t.Fatal("an ordinary permission of a dispatched agent must climb its chain")
-	}
+	failSupervisionIf(t, s.ownersOwnCard(ctx, plain) || !s.chainCard(ctx, plain), "an ordinary permission of a dispatched agent must climb its chain")
 	proposal := plain
 	proposal.OwnerProposal = true
-	if !s.ownersOwnCard(ctx, proposal) || s.chainCard(ctx, proposal) {
-		t.Fatal("an owner proposal is the owner's own")
-	}
+	failSupervisionIf(t, !s.ownersOwnCard(ctx, proposal) || s.chainCard(ctx, proposal), "an owner proposal is the owner's own")
 	byHand := chainPermission("ix_hand", "started-by-hand")
-	if s.chainCard(ctx, byHand) {
-		t.Fatal("an agent no party started is not on a chain")
-	}
+	failSupervisionIf(t, s.chainCard(ctx, byHand), "an agent no party started is not on a chain")
 	archive := func(target string) proto.Interaction {
 		ix := chainPermission("ix_archive_"+target, "by-research")
 		ix.ToolName = "mcp__persona__agent_archive"
 		ix.ToolInput = json.RawMessage(`{"machine":"box","session_id":"` + target + `","close":true}`)
 		return ix
 	}
-	if !s.releaseWithinCustody(ctx, archive("helper")) || s.ownersOwnCard(ctx, archive("helper")) {
-		t.Fatal("closing the asker's own helper is within its custody, not the owner's decision")
-	}
-	if s.releaseWithinCustody(ctx, archive("by-main")) {
-		t.Fatal("closing an agent outside the asker's custody is not covered")
-	}
+	failSupervisionIf(t, !s.releaseWithinCustody(ctx, archive("helper")) || s.ownersOwnCard(ctx, archive("helper")), "closing the asker's own helper is within its custody, not the owner's decision")
+	failSupervisionIf(t, s.releaseWithinCustody(ctx, archive("by-main")), "closing an agent outside the asker's custody is not covered")
 	if s.ownerKeepsAgentCard(ctx, plain) { // the scope governs only agents no party started
 		t.Fatal("main_only kept a dispatched agent's card for the owner")
 	}
@@ -490,9 +465,7 @@ func TestCapabilityDecidesBeforeACard(t *testing.T) {
 	s := withSettings(t, f, New(Options{Hub: f, Devices: d, Logf: testLogf(t)}))
 	setSettings(t, s, func(v *Settings) { v.Main = "main" })
 	ctx := t.Context()
-	if err := s.ensureTodosLoaded(ctx); err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, s.ensureTodosLoaded(ctx))
 	s.recordSubagentLink("box", "by-main", "server", "main", proto.SubagentOriginA2A)
 	card := func(session string, kind, tool, input string) proto.Interaction {
 		return proto.Interaction{ID: "ix_" + tool, MachineID: "box", SessionID: session, Kind: kind, ToolName: tool, ToolInput: json.RawMessage(input)}
@@ -539,9 +512,7 @@ func TestAutonomousFullSessionAllowsSelfEnteredPlanExit(t *testing.T) {
 	s := withSettings(t, f, New(Options{Hub: f, Devices: d, Store: func() Store { return st }, Logf: testLogf(t)}))
 	setSettings(t, s, func(v *Settings) { v.Main = "main" })
 	ctx := t.Context()
-	if err := s.ensureTodosLoaded(ctx); err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, s.ensureTodosLoaded(ctx))
 	for _, row := range []db.CustodyRow{
 		{ChildMachine: "box", ChildSession: "full-worker", ParentKind: db.CustodyParentConversation, ParentSession: "main", Origin: "todo", ResolvedLaunch: json.RawMessage(`{"machine":"box","runtime":"claude","capability":"full","legacy_mode":"bypassPermissions"}`)},
 		{ChildMachine: "box", ChildSession: "plan-worker", ParentKind: db.CustodyParentConversation, ParentSession: "main", Origin: "todo", ResolvedLaunch: json.RawMessage(`{"machine":"box","runtime":"claude","capability":"workspace","legacy_mode":"plan"}`)},
@@ -563,8 +534,6 @@ func TestAutonomousFullSessionAllowsSelfEnteredPlanExit(t *testing.T) {
 	} {
 		ix := proto.Interaction{ID: "ix_" + tc.sid, MachineID: "box", SessionID: tc.sid, Kind: proto.IxPlan, ToolName: "ExitPlanMode", PlanThen: proto.ModeBypass, PlanSelfEntered: tc.selfEntered}
 		r, decided, err := s.capabilityDecide(ctx, ix, new(bool))
-		if err != nil || decided != tc.decided || (decided && (r.Approve == nil || *r.Approve != tc.approve)) {
-			t.Fatalf("%s(self=%v): (%+v, decided=%v, err=%v)", tc.sid, tc.selfEntered, r, decided, err)
-		}
+		failSupervisionIf(t, err != nil || decided != tc.decided || (decided && (r.Approve == nil || *r.Approve != tc.approve)), "%s(self=%v): (%+v, decided=%v, err=%v)", tc.sid, tc.selfEntered, r, decided, err)
 	}
 }

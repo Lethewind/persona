@@ -139,16 +139,12 @@ func TestSupervisionBatchRecipientsHaveIndependentDeadlines(t *testing.T) {
 		"later": {{Todo: "later-task", Kind: sigStalled, Key: "later", At: now.Add(-time.Hour)}},
 	}
 	order := s.gateDigestBatches([]string{"due", "later"}, groups, now, time.Hour, 0)
-	if !slices.Equal(order, []string{"due"}) {
-		t.Fatalf("released recipients = %v, want only due", order)
-	}
+	failSupervisionIf(t, !slices.Equal(order, []string{"due"}), "released recipients = %v, want only due", order)
 	if len(groups["due"]) != 1 || len(s.supervise.pending) != 1 {
 		t.Fatalf("wrong release/hold: groups=%v pending=%v", groups, s.supervise.pending)
 	}
 	held := s.supervise.pending["later-task|"+sigStalled]
-	if held.batchTo != "later" || !held.batchUntil.Equal(now.Add(time.Hour)) {
-		t.Fatalf("the other recipient's deadline changed: %+v", held)
-	}
+	failSupervisionIf(t, held.batchTo != "later" || !held.batchUntil.Equal(now.Add(time.Hour)), "the other recipient's deadline changed: %+v", held)
 }
 
 func TestSupervisionBatchImmediateReleasesWholeRecipientDigest(t *testing.T) {
@@ -162,9 +158,7 @@ func TestSupervisionBatchImmediateReleasesWholeRecipientDigest(t *testing.T) {
 		defer s.supervise.mu.Unlock()
 		return !s.supervise.pending[routine.id()].batchUntil.IsZero()
 	})
-	if got := len(assistantSendsTo(f, "conv1")); got != 0 {
-		t.Fatalf("routine signal was not batched: %d sends", got)
-	}
+	requireSupervisionEqual(t, len(assistantSendsTo(f, "conv1")), 0, "routine signal was not batched: %d sends")
 	s.queueSignal(superviseSignal{Todo: todo.ID, Kind: sigFailed, Key: "immediate-failed", Detail: "start failed"})
 	waitFor(t, "the mixed immediate digest", func() bool { return len(assistantSendsTo(f, "conv1")) == 1 })
 	send := lastSendTo(f, "conv1")
@@ -210,9 +204,7 @@ func TestSupervisionBatchImmediateRescreensReleasedIdleWake(t *testing.T) {
 				_, ok := s.supervise.pending[idle.id()]
 				return ok
 			})
-			if got := len(assistantSendsTo(f, "conv1")); got != 0 {
-				t.Fatalf("idle signal went out while gathering: %d sends", got)
-			}
+			requireSupervisionEqual(t, len(assistantSendsTo(f, "conv1")), 0, "idle signal went out while gathering: %d sends")
 
 			// The wake is scheduled after the idle was gathered, before the digest that carries it goes.
 			sess.Loop = &proto.LoopInfo{Kind: "wakeup", NextAt: now.Add(time.Hour)}
@@ -249,9 +241,7 @@ func TestSupervisionBatchImmediateRescreensReleasedIdleWake(t *testing.T) {
 				deferred, ok := s.supervise.pending[idle.id()]
 				s.supervise.mu.Unlock()
 				s.supervise.digestMu.Unlock()
-				if !ok || deferred.batchTo != "" || !deferred.batchUntil.IsZero() {
-					t.Fatalf("deferred idle retained its released batch: pending=%v signal=%+v", ok, deferred)
-				}
+				failSupervisionIf(t, !ok || deferred.batchTo != "" || !deferred.batchUntil.IsZero(), "deferred idle retained its released batch: pending=%v signal=%+v", ok, deferred)
 			}
 		})
 	}
@@ -276,15 +266,11 @@ func TestSupervisionBatchImmediateRescreensReleasedIdleWake(t *testing.T) {
 		s.supervise.mu.Unlock()
 
 		_, stale, keep := s.recheckQueuedDigest(context.Background(), "conv1", queued)
-		if keep || !stale {
-			t.Fatalf("future-wakeup idle remained in the drained digest: stale=%v keep=%v", stale, keep)
-		}
+		failSupervisionIf(t, keep || !stale, "future-wakeup idle remained in the drained digest: stale=%v keep=%v", stale, keep)
 		s.supervise.mu.Lock()
 		_, deferred := s.supervise.pending[idle.id()]
 		s.supervise.mu.Unlock()
-		if !deferred {
-			t.Fatal("the queued future-wakeup idle was not restored for rescreening")
-		}
+		failSupervisionIf(t, !deferred, "the queued future-wakeup idle was not restored for rescreening")
 	})
 }
 
@@ -302,16 +288,10 @@ func TestSupervisionBatchRealRecipientsDoNotHoldEachOther(t *testing.T) {
 			superviseSignal{Todo: todo.ID, Kind: sigStalled, Key: "main-due", To: "conv1", At: now.Add(-2 * time.Minute), Minutes: 50},
 			superviseSignal{Todo: todo.ID, Kind: sigUnjudged, JudgeDown: true, Key: "background-later", Detail: "the judge is down", To: bg, At: now.Add(-58 * time.Second)},
 		)
-		if got := len(assistantSendsTo(f, "conv1")); got != 1 {
-			t.Fatalf("due main recipient got %d messages, want 1", got)
-		}
-		if got := len(assistantSendsTo(f, bg)); got != 0 {
-			t.Fatalf("the other recipient's deadline was released early: %d messages", got)
-		}
+		requireSupervisionEqual(t, len(assistantSendsTo(f, "conv1")), 1, "due main recipient got %d messages, want 1")
+		requireSupervisionEqual(t, len(assistantSendsTo(f, bg)), 0, "the other recipient's deadline was released early: %d messages")
 		waitFor(t, "the background recipient's own deadline", func() bool { return len(assistantSendsTo(f, bg)) == 1 })
-		if got := len(assistantSendsTo(f, "conv1")); got != 1 {
-			t.Fatalf("the background batch woke the main recipient again: %d messages", got)
-		}
+		requireSupervisionEqual(t, len(assistantSendsTo(f, "conv1")), 1, "the background batch woke the main recipient again: %d messages")
 	})
 }
 
@@ -336,9 +316,7 @@ func TestSupervisionBatchDueDigestsUseExistingBusyQueue(t *testing.T) {
 			t.Errorf("merged queued digest lacks %q:\n%s", want, text)
 		}
 	}
-	if got := len(assistantSendsTo(f, bg)); got != 1 {
-		t.Fatalf("busy recipient received %d wakeups, want exactly 1", got)
-	}
+	requireSupervisionEqual(t, len(assistantSendsTo(f, bg)), 1, "busy recipient received %d wakeups, want exactly 1")
 }
 
 func TestSupervisionBatchIntervalValidation(t *testing.T) {
@@ -351,7 +329,5 @@ func TestSupervisionBatchIntervalValidation(t *testing.T) {
 			t.Errorf("%d minutes: got %v, want %v", test.minutes, got, test.want)
 		}
 	}
-	if got := supervisionBatchMinutesOf(Settings{}); got != 0 {
-		t.Fatalf("unset default = %d, want 0", got)
-	}
+	requireSupervisionEqual(t, supervisionBatchMinutesOf(Settings{}), 0, "unset default = %d, want 0")
 }

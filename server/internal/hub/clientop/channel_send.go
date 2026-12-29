@@ -9,7 +9,6 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
@@ -67,31 +66,77 @@ func BeginChannelSend(ctx context.Context, store channelStore, id, machine, sess
 	}, nil, nil
 }
 
-// Only definitive negative evidence authorizes reclaim. A transport error
-// with an unrecognized code does not establish whether the node wrote input.
 func channelOutcome(err error) string {
-	switch apierr.ClassifyDeliveryError(err) {
-	case apierr.DeliveryNotReachedTransient:
-		return ""
-	case apierr.DeliveryInDoubt:
+	if err == nil {
+		return db.SendStateDelivered
+	}
+	if apierr.ChannelSendUncertain(err) {
 		return db.SendStateUnknown
 	}
-	if state := SendOutcome(err); state != "" {
-		return state
+	return ""
+}
+
+// RetireChannelSend competes for the same unique key as dispatch. A
+// non-routable target (empty machine, encoded original address) is a
+// durable tombstone. A repeated retirement can recognize its own win
+// even if the original reply was lost. Never take over a live claim.
+func RetireChannelSend(ctx context.Context, store SendClaimer, id, machine, session string) (json.RawMessage, error) {
+	durable, ok := store.(interface {
+		channelClaimStore
+		FenceChannelSend(context.Context, string, string, string, string) error
+	})
+	if !ok || machine == "" || session == "" || id == "" {
+		return nil, rpc.NotSent(errors.New("retirement requires a durable send and its target"))
 	}
-	var re *rpc.Error
-	if errors.As(err, &re) {
-		// The classifier has already ruled out malformed and positive receipts.
-		if parseDeliveryMeta(re).Delivered == "none" {
-			return ""
+	address, _ := json.Marshal([2]string{machine, session})
+	for {
+		if err := durable.FenceChannelSend(ctx, id, machine, session, string(address)); err != nil {
+			return nil, err
 		}
-		switch re.Code {
-		case proto.CodeAgentStopped, "dialog_open", "input_draft", "not_delivered":
-			return ""
+		state, err := SendReceipt(ctx, store, id, "", string(address), false)
+		if err == nil && state != "" {
+			return json.RawMessage(`{"retired":true}`), nil
+		}
+		if err != nil && !errors.Is(err, ErrSendTarget) {
+			return nil, err
+		}
+		state, err = SendReceipt(ctx, store, id, machine, session, false)
+		switch {
+		case err != nil:
+			return nil, err
+		case state == db.SendStateDelivered:
+			return json.RawMessage(`{"sent_before":true}`), nil
+		case state == "":
+			continue // A known refusal released the competing claim.
+		default:
+			return json.RawMessage(`{"retired":false}`), nil
 		}
 	}
-	if errors.Is(err, rpc.ErrNotSent) || errors.Is(err, rpc.ErrNotWritten) || errors.Is(err, apierr.ErrOffline) {
-		return ""
+}
+
+// ParseChannelSend accepts either a dispatch or a retirement. An old hub
+// rejects the latter before any node call because it lacks client_msg_id.
+func ParseChannelSend(p assistantwire.DeviceCall) (string, map[string]any, error) {
+	var args map[string]any
+	if err := json.Unmarshal(p.Params, &args); err != nil {
+		return "", nil, rpc.NotSent(err)
 	}
-	return db.SendStateUnknown
+	id, _ := args["client_msg_id"].(string)
+	if _, ok := args["retire_client_msg_id"]; ok {
+		key, _ := args["retire_client_msg_id"].(string)
+		if p.Method != assistantwire.DeviceSessionSendOnce || key == "" || args["client_msg_id"] != nil || args["text"] != nil {
+			return "", nil, rpc.NotSent(errors.New("invalid send retirement"))
+		}
+		return "session.send", args, nil
+	}
+	if id == "" {
+		return "", nil, rpc.NotSent(errors.New("session.send_once needs client_msg_id"))
+	}
+	if p.Method == assistantwire.DeviceAssistantAnswerAgain {
+		if after, _ := args["answer_again_after"].(string); after == "" {
+			return "", nil, rpc.NotSent(errors.New("assistant.answer_again needs the transcript tail"))
+		}
+		return p.Method, args, nil
+	}
+	return "session.send", args, nil
 }

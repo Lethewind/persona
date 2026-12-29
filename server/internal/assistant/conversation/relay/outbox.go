@@ -97,13 +97,69 @@ func (o Outbox[M, R]) Read(ctx context.Context, look func(queues map[string][]M,
 // Register saves what change makes of the entries, which reports whether it changed any. When the save fails they are as
 // before: what was to be registered is not, and what was to be taken off is still there and may be said again.
 func (o Outbox[M, R]) Register(ctx context.Context, change func(entries map[string]R) bool) error {
+	return o.locked(ctx, func() error { return o.register(change, o.queues.Save) })
+}
+
+// Commit publishes the winning rows while the relay lock still protects
+// the revision. A failed save keeps both in-memory books retryable.
+func (o Outbox[M, R]) Commit(ctx context.Context, change func(map[string]R), publish func(map[string]R)) error {
 	return o.locked(ctx, func() error {
 		entries := o.entries()
-		if !change(entries) {
-			return nil
+		change(entries)
+		if err := o.exchange(o.queues.All(), entries, o.queues.Save); err != nil {
+			return err
 		}
-		return o.exchange(o.queues.All(), entries, o.queues.Save)
+		if publish != nil {
+			publish(o.record.Entries())
+		}
+		return nil
 	})
+}
+
+// Settlement queries can always retry from the saved ledger. Avoid
+// spending the writer lease waiting for an unrelated queue save.
+func (o Outbox[M, R]) within(ctx context.Context, apply func() error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if mu, ok := o.mu.(interface{ TryLock() bool }); ok {
+		if !mu.TryLock() {
+			return ErrUnreadable
+		}
+		defer o.mu.Unlock()
+		if !o.queues.Load(ctx) {
+			return ErrUnreadable
+		}
+		return apply()
+	}
+	return o.locked(ctx, apply)
+}
+
+func (o Outbox[M, R]) ReadWithin(ctx context.Context, look func(map[string][]M, map[string]R)) bool {
+	return o.within(ctx, func() error {
+		look(o.queues.All(), o.record.Entries())
+		return nil
+	}) == nil
+}
+
+// RegisterWithin keeps both the write and its rollback inside the caller's lease.
+func (o Outbox[M, R]) RegisterWithin(ctx context.Context, change func(map[string]R) bool) error {
+	return o.within(ctx, func() error {
+		return o.register(change, func() error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			return o.queues.SaveWithin(ctx)
+		})
+	})
+}
+
+func (o Outbox[M, R]) register(change func(map[string]R) bool, save func() error) error {
+	entries := o.entries()
+	if !change(entries) {
+		return nil
+	}
+	return o.exchange(o.queues.All(), entries, save)
 }
 
 // Settle is Register for what need not be said any more, or was said: the change holds in this process also when the save
@@ -190,9 +246,13 @@ func (o Outbox[M, R]) Withdraw(ctx context.Context, to string, w Withdrawal[M, R
 
 // WithdrawAll is Withdraw from every queue, for a caller that comes back until it is saved: owed, which the lock guards,
 // says that an earlier one is not.
-func (o Outbox[M, R]) WithdrawAll(ctx context.Context, w Withdrawal[M, R], owed *bool) {
+func (o Outbox[M, R]) WithdrawAll(ctx context.Context, w Withdrawal[M, R], owed *bool, revoke ...func() bool) {
 	_ = o.locked(ctx, func() error {
-		if o.withdraw(slices.Collect(maps.Keys(o.queues.All())), w) || *owed {
+		changed := o.withdraw(slices.Collect(maps.Keys(o.queues.All())), w)
+		for _, retire := range revoke {
+			changed = retire() || changed
+		}
+		if changed || *owed {
 			*owed = o.queues.Save() != nil
 		}
 		return nil
@@ -217,4 +277,43 @@ func (o Outbox[M, R]) Reassign(ctx context.Context, w Taking[M, R]) (saved map[s
 		return nil
 	})
 	return saved, err
+}
+
+// WithRecord stages an additional record in the same save as an outbox
+// change. The stage sees the final revision, including filtered moves.
+// On failure exchange restores the original queue and primary record.
+func WithRecord[M, R, T any](o Outbox[M, R], record Record[T], stage func(map[string]T)) Outbox[M, R] {
+	o.queues = notedQueues[M, T]{queueOps: o.queues, record: record, stage: stage}
+	return o
+}
+
+type queueOps[M any] = Queues[M]
+
+type notedQueues[M, T any] struct {
+	queueOps[M]
+	record Record[T]
+	stage  func(map[string]T)
+}
+
+func (q notedQueues[M, T]) saveWithRecord(save func() error) error {
+	before := q.record.Entries()
+	next := maps.Clone(before)
+	if next == nil {
+		next = map[string]T{}
+	}
+	q.stage(next)
+	q.record.SetEntries(next)
+	err := save()
+	if err != nil {
+		q.record.SetEntries(before)
+	}
+	return err
+}
+
+func (q notedQueues[M, T]) Save() error {
+	return q.saveWithRecord(q.queueOps.Save)
+}
+
+func (q notedQueues[M, T]) SaveWithin(ctx context.Context) error {
+	return q.saveWithRecord(func() error { return q.queueOps.SaveWithin(ctx) })
 }

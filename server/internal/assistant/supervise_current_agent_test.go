@@ -83,9 +83,7 @@ func TestSupersededAgents(t *testing.T) {
 			}
 		})
 	}
-	if taskAgentsSettled(lone, []proto.Session{oldUnknown}) {
-		t.Fatal("a lone unknown runtime agent settles without transcript evidence")
-	}
+	failSupervisionIf(t, taskAgentsSettled(lone, []proto.Session{oldUnknown}), "a lone unknown runtime agent settles without transcript evidence")
 }
 
 func TestHandedOverAgentDoesNotHoldTheTaskOrStall(t *testing.T) {
@@ -93,14 +91,10 @@ func TestHandedOverAgentDoesNotHoldTheTaskOrStall(t *testing.T) {
 	todo := handedOver(now)
 	old := proto.Session{MachineID: "box", SessionID: "old", Status: proto.StatusOffline, State: proto.StateOffline, UpdatedAt: now.Add(-15 * time.Hour)}
 	stopped := proto.Session{MachineID: "box", SessionID: "new", Status: proto.StatusDone, State: proto.StateUnread, UpdatedAt: now.Add(-time.Minute)}
-	if !taskAgentsSettled(todo, []proto.Session{old, stopped}) {
-		t.Fatal("the current agent stopped, but the to-do does not settle because of the agent it was handed over from")
-	}
+	failSupervisionIf(t, !taskAgentsSettled(todo, []proto.Session{old, stopped}), "the current agent stopped, but the to-do does not settle because of the agent it was handed over from")
 	working := stopped
 	working.Status, working.State = proto.StatusWorking, proto.StateWorking
-	if taskAgentsSettled(todo, []proto.Session{old, working}) {
-		t.Fatal("settled while the current agent works")
-	}
+	failSupervisionIf(t, taskAgentsSettled(todo, []proto.Session{old, working}), "settled while the current agent works")
 	if got := watchSignals(todo, []proto.Session{old, stopped}, now); len(got) != 0 {
 		t.Fatalf("signals from the agent it was handed over from: %+v", got)
 	}
@@ -109,9 +103,7 @@ func TestHandedOverAgentDoesNotHoldTheTaskOrStall(t *testing.T) {
 	if got := watchSignals(lone, []proto.Session{old}, now); len(got) != 1 || got[0].Kind != sigStalled {
 		t.Fatalf("a lone offline agent: %+v", got)
 	}
-	if taskAgentsSettled(lone, []proto.Session{old}) {
-		t.Fatal("a lone offline agent settles")
-	}
+	failSupervisionIf(t, taskAgentsSettled(lone, []proto.Session{old}), "a lone offline agent settles")
 }
 
 // End to end: the agent that took the task over stops with the work unfinished; the supervisor hears it stopped short,
@@ -122,9 +114,7 @@ func TestTakeoverStopTellsTheSupervisor(t *testing.T) {
 	f.pageTurns = true
 	f.judge = `{"verdict":"not_done","reason":"还剩两项没查"}`
 	ctx := context.Background()
-	if err := s.linkTodoAgent(ctx, todo.ID, "box", "s2", "接手", "/code/app", "codex"); err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, s.linkTodoAgent(ctx, todo.ID, "box", "s2", "接手", "/code/app", "codex"))
 	waitFor(t, "the second link", func() bool { return len(todoNow(s, todo.ID).Agents) == 2 })
 	old := proto.Session{MachineID: "box", SessionID: "s1", Cwd: "/code/app", Status: proto.StatusOffline, State: proto.StateOffline,
 		UpdatedAt: time.Now().Add(-15 * time.Hour)}
@@ -156,20 +146,12 @@ func TestStaleUnknownTakeoverStopTellsTheSupervisor(t *testing.T) {
 			shortSupervise(t, s)
 			ctx := t.Context()
 			todo, err := s.createTaskTodo(ctx, "Review the example change", "Check both cases.", "conv1", "", "")
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := s.superviseTodo(ctx, todo.ID, "conv1", []string{"Both cases checked"}, 30); err != nil {
-				t.Fatal(err)
-			}
-			if err := s.linkTodoAgent(ctx, todo.ID, "box", "s1", "", "/code/app", "codex"); err != nil {
-				t.Fatal(err)
-			}
+			requireSupervisionOK(t, err)
+			requireSupervisionOK(t, s.superviseTodo(ctx, todo.ID, "conv1", []string{"Both cases checked"}, 30))
+			requireSupervisionOK(t, s.linkTodoAgent(ctx, todo.ID, "box", "s1", "", "/code/app", "codex"))
 			old := proto.Session{MachineID: "box", SessionID: "s1", Cwd: "/code/app", SourceKind: proto.SourceRuntime,
 				Status: proto.StatusUnknown, State: proto.StateUnknown, UpdatedAt: todoNow(s, todo.ID).Agents[0].LinkedAt}
-			if err := s.linkTodoAgent(ctx, todo.ID, "box", "s2", "", "/code/app", "codex"); err != nil {
-				t.Fatal(err)
-			}
+			requireSupervisionOK(t, s.linkTodoAgent(ctx, todo.ID, "box", "s2", "", "/code/app", "codex"))
 			working := turnRow(proto.StatusWorking, 1, "")
 			working.SessionID = "s2"
 			f.setSessions("box", old, working)

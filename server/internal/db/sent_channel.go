@@ -39,6 +39,23 @@ func (d *DB) ClaimChannelSend(ctx context.Context, id, machine, session string) 
 	return c, nil
 }
 
+// FenceChannelSend competes with ClaimChannelSend for a missing send or
+// the same durable release. Clear both tokens and change the address so
+// neither an old settlement nor a delayed DELETE can touch the tombstone.
+func (d *DB) FenceChannelSend(ctx context.Context, id, machine, session, address string) error {
+	return d.fencedWrite(ctx, "sent_messages", func(ctx context.Context, q writerFenceQuerier) error {
+		_, err := q.Exec(ctx, `INSERT INTO sent_messages (client_msg_id, machine_id, session_id, state)
+			VALUES ($1, '', $4, $5)
+			ON CONFLICT (client_msg_id) DO UPDATE
+			    SET machine_id = '', session_id = EXCLUDED.session_id, once_claim = NULL, once_release = NULL
+			  WHERE sent_messages.machine_id = $2 AND sent_messages.session_id = $3
+			    AND sent_messages.state = $5 AND sent_messages.echo IS NULL
+			    AND sent_messages.once_claim IS NOT NULL AND sent_messages.once_release = sent_messages.once_claim`,
+			id, machine, session, address, SendStateSending)
+		return err
+	})
+}
+
 // Settle commits negative evidence before trying to forget a refused send.
 // A failed DELETE leaves a recoverable receipt. An interrupted submission,
 // an unknown outcome or a failed positive settlement never grants release.

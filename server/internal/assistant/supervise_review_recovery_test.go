@@ -31,9 +31,7 @@ func TestAcceptedResearchWithIssueOnlyCloseout(t *testing.T) {
 				"machine": "box", "cwd": "/code/app", "readonly": true, "why": "The source is here",
 				"done_when": []string{criterion},
 			}}})
-			if _, err := s.toolTaskPlan(ctx, "conv1", raw); err != nil {
-				t.Fatal(err)
-			}
+			requireSupervisionOK(t, supervisionEditError(s.toolTaskPlan(ctx, "conv1", raw)))
 			waitFor(t, "the link", func() bool { return len(onlyTodo(s).Agents) == 1 })
 			todo := onlyTodo(s)
 			wrong := "https://github.com/o/r/pull/4"
@@ -66,23 +64,15 @@ func TestAcceptedResearchWithIssueOnlyCloseout(t *testing.T) {
 				"link":   "https://github.com/o/r/issues/4",
 				"checks": []ReviewCheck{{Criterion: criterion, Met: true, Evidence: "The research findings were reviewed"}},
 			})
-			if err != nil {
-				t.Fatalf("research with no PR was not accepted: %v", err)
-			}
+			failSupervisionIf(t, err != nil, "research with no PR was not accepted: %v", err)
 			got := todoNow(s, todo.ID)
-			if got.DoneAt == nil || got.Supervision.State != reviewAccepted || got.PRURL != "" || len(got.PRs) != 0 {
-				t.Fatalf("research retained a false PR or was not accepted: %+v", got)
-			}
-			if !s.doneNeedsDelivery(ctx) {
-				t.Fatal("research acceptance disabled the global delivery gate")
-			}
+			failSupervisionIf(t, got.DoneAt == nil || got.Supervision.State != reviewAccepted || got.PRURL != "" || len(got.PRs) != 0, "research retained a false PR or was not accepted: %+v", got)
+			failSupervisionIf(t, !s.doneNeedsDelivery(ctx), "research acceptance disabled the global delivery gate")
 			restarted, _ := newTaskServiceOn(t, st)
 			if stage := restarted.todoStages(ctx)[todo.ID]; stage.PR != "" || len(stage.PRs) != 0 || stage.Deploy != nil || stage.Delivery != nil {
 				t.Fatalf("false PR delivery hold survived restart: %+v", stage)
 			}
-			if !s.deploy.githubDown.IsZero() {
-				t.Fatal("an issue-only research task put unrelated PR checks on cooldown")
-			}
+			failSupervisionIf(t, !s.deploy.githubDown.IsZero(), "an issue-only research task put unrelated PR checks on cooldown")
 		})
 	}
 }
@@ -152,15 +142,9 @@ func TestAcceptedRecoversActualPRFromCloseout(t *testing.T) {
 			if got.PRURL != wantURL {
 				t.Fatalf("delivery PR = %s, want %s", got.PRURL, wantURL)
 			}
-			if !tc.refuse && (got.DoneAt == nil || got.Supervision.State != reviewAccepted) {
-				t.Fatalf("recovered PR was not accepted: %+v", got)
-			}
-			if tc.refuse && got.DoneAt != nil {
-				t.Fatal("recovery bypassed a real PR's delivery gate")
-			}
-			if tc.want == "5" && slices.Contains(got.PRs, "https://github.com/o/r/pull/4") {
-				t.Fatal("false issue record survived in PR history")
-			}
+			failSupervisionIf(t, !tc.refuse && (got.DoneAt == nil || got.Supervision.State != reviewAccepted), "recovered PR was not accepted: %+v", got)
+			failSupervisionIf(t, tc.refuse && got.DoneAt != nil, "recovery bypassed a real PR's delivery gate")
+			failSupervisionIf(t, tc.want == "5" && slices.Contains(got.PRs, "https://github.com/o/r/pull/4"), "false issue record survived in PR history")
 			var wantLinks []string
 			if tc.want == "5" {
 				wantLinks = []string{"https://github.com/o/r/pull/5"}

@@ -24,12 +24,8 @@ func TestFailedStartWithoutAMainConversationGoesToTheDispatchingConversation(t *
 	f.setSessions("server", proto.Session{SessionID: "side1", MachineID: "server", Assistant: true, Status: proto.StatusIdle})
 	f.setFailStart(errors.New("the new task's workspace was not created; no Agent was started"))
 	raw, err := json.Marshal(briefTask(nil))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.toolTaskPlan(ctx, "side1", raw); err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, err)
+	requireSupervisionOK(t, supervisionEditError(s.toolTaskPlan(ctx, "side1", raw)))
 	waitFor(t, "the failed start", func() bool { return onlyTodo(s).StartError != "" })
 	todo := onlyTodo(s)
 	if v := todo.Supervision; v == nil || v.Supervisor != "side1" || todo.Origin != "side1" {
@@ -45,9 +41,7 @@ func TestFailedStartWithoutAMainConversationGoesToTheDispatchingConversation(t *
 	pending := len(b.pending)
 	told := b.sent[superviseSignal{Todo: todo.ID, Kind: sigFailed}.id()] != ""
 	b.mu.Unlock()
-	if pending != 0 || !told {
-		t.Fatalf("after the message: %d signal(s) still pending, failed start marked told %v", pending, told)
-	}
+	failSupervisionIf(t, pending != 0 || !told, "after the message: %d signal(s) still pending, failed start marked told %v", pending, told)
 
 	// And it is told once: later passes have nothing to send.
 	for range 5 {
@@ -70,9 +64,7 @@ func TestWithoutAMainConversationOnlyWhatNobodyCanBeToldWaits(t *testing.T) {
 	f.setSessions("server", proto.Session{SessionID: "side1", MachineID: "server", Assistant: true, Status: proto.StatusIdle})
 	task := func(title, conversation string) Todo {
 		todo, err := s.createTodo(ctx, title, "做"+title, conversation, "")
-		if err != nil {
-			t.Fatal(err)
-		}
+		requireSupervisionOK(t, err)
 		s.superviseTodo(ctx, todo.ID, conversation, []string{"PR 合并"}, 0)
 		return todo
 	}
@@ -93,9 +85,7 @@ func TestWithoutAMainConversationOnlyWhatNobodyCanBeToldWaits(t *testing.T) {
 	_, waiting := b.pending[superviseSignal{Todo: away.ID, Kind: sigFailed}.id()]
 	told := b.sent[superviseSignal{Todo: away.ID, Kind: sigFailed}.id()] != ""
 	b.mu.Unlock()
-	if !waiting || told {
-		t.Fatalf("the unreachable task's signal: pending %v, marked told %v; want it waiting, untold", waiting, told)
-	}
+	failSupervisionIf(t, !waiting || told, "the unreachable task's signal: pending %v, marked told %v; want it waiting, untold", waiting, told)
 	if n := f.noticesTo("side2"); len(n) != 0 {
 		t.Fatalf("sent into a conversation that is not there: %q", n)
 	}
@@ -114,9 +104,7 @@ func TestWithoutAMainConversationOnlyWhatNobodyCanBeToldWaits(t *testing.T) {
 	for range 3 {
 		s.sendDigest(ctx)
 	}
-	if n := logged("no main conversation"); n != 1 {
-		t.Fatalf("no-main lines: %d, want only the first", n)
-	}
+	requireSupervisionEqual(t, logged("no main conversation"), 1, "no-main lines: %d, want only the first")
 }
 
 // With no main conversation set, a worker's signal whose task leader cannot be reached, with no conversation above the
@@ -128,9 +116,7 @@ func TestUnreachableLeaderWithNobodyAboveWaitsWithoutAMainConversation(t *testin
 	todo := startTaskLeader(t, s, f)
 	w := planWorker(t, s, f, nil)
 	setSettings(t, s, func(v *Settings) { v.Main = "" })
-	if _, _, err := s.updateSupervision(ctx, todo.ID, func(v *Supervision) bool { v.Supervisor = ""; return true }); err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, supervisionChangeError(s.updateSupervision(ctx, todo.ID, func(v *Supervision) bool { v.Supervisor = ""; return true })))
 	// The leader's agent row is released (it was replaced): there is no leader agent to reach.
 	s.todos.mu.Lock()
 	for i := range s.todos.todos[todo.ID].Agents {
@@ -158,9 +144,7 @@ func TestUnreachableLeaderWithNobodyAboveWaitsWithoutAMainConversation(t *testin
 	_, waiting := b.pending[id]
 	told := b.sent[id] != ""
 	b.mu.Unlock()
-	if !waiting || told {
-		t.Fatalf("the worker's signal: pending %v, marked told %v; want it waiting, untold", waiting, told)
-	}
+	failSupervisionIf(t, !waiting || told, "the worker's signal: pending %v, marked told %v; want it waiting, untold", waiting, told)
 	if n := f.notices(); len(n) != 0 {
 		t.Fatalf("told while nobody could be: %q", n)
 	}

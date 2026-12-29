@@ -154,8 +154,8 @@ func (s *Service) legacyBackgroundNotice(ctx context.Context, self, todoID strin
 }
 
 // legacyBackgroundTold is the record of the old background notices, saved with the queue that holds them.
-func (s *Service) legacyBackgroundTold() relay.Outbox[relayMsg, bool] {
-	return relayOutbox(s, func(st *relayState) *map[string]bool { return &st.LegacyBackground })
+func (s *Service) legacyBackgroundTold(candidate ...*relayState) relay.Outbox[relayMsg, bool] {
+	return relayOutbox(s, func(st *relayState) *map[string]bool { return &st.LegacyBackground }, candidate...)
 }
 
 // noMainOriginFallback identifies only the new delivery fallback that must not become closeout evidence. conversation
@@ -298,6 +298,10 @@ func (s *Service) backgroundLostWithOpts(ctx context.Context, old, to, web strin
 	if relayReady {
 		r.replacingRefs().AddLocked(old)
 		for _, m := range r.st.Queue[old] {
+			if m.Tool == superviseTool && m.Signals != "" && isRelayHeadPinned(m) {
+				signals, _ := decodeDigestSignals(m.Signals)
+				lost = supervisequeue.Excluding(lost, signals, signalIdentity)
+			}
 			if m.Card != "" {
 				cardIDs = append(cardIDs, m.Card)
 			}
@@ -382,6 +386,11 @@ func (s *Service) backgroundLostWithOpts(ctx context.Context, old, to, web strin
 					if deferHead && idx == 0 {
 						continue
 					}
+					if msg.Tool == superviseTool && msg.Signals != "" && isRelayHeadPinned(msg) {
+						ordinaryKept = append(ordinaryKept, msg)
+						retained = append(retained, msg)
+						continue
+					}
 					if msg.Tool == superviseTool && len(lost) > 0 {
 						if to == "" {
 							retained = append(retained, msg)
@@ -406,7 +415,7 @@ func (s *Service) backgroundLostWithOpts(ctx context.Context, old, to, web strin
 						if deferHead && idx == 0 {
 							continue
 						}
-						if msg.Tool == superviseTool && len(lost) > 0 {
+						if msg.Tool == superviseTool && (len(lost) > 0 || msg.Signals != "" && isRelayHeadPinned(msg)) {
 							continue
 						}
 						if opts.cardsOnly && msg.Card == "" && msg.Tool != superviseTool {

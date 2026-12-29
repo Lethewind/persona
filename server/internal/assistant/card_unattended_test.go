@@ -37,9 +37,7 @@ func cardAnswerMap(ix proto.Interaction, allow bool) map[string]any {
 }
 func mustJSONAnswer(t *testing.T, s *Service, self string, args map[string]any) {
 	t.Helper()
-	if _, err := runJSON(t, s, self, "interaction_answer", args); err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, supervisionEditError(runJSON(t, s, self, "interaction_answer", args)))
 }
 func mustRejectAnswer(t *testing.T, s *Service, self string, args map[string]any, msg string) {
 	t.Helper()
@@ -531,9 +529,7 @@ func TestDrainCardRelaySessionNotFoundRepointsToMain(t *testing.T) {
 		return map[string]any{"session_id": p.SessionID}, nil
 	})
 	msg := goneCardHead(t, e, ix)
-	if _, err := e.s.queueRelayDurable("bg1", msg); err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, supervisionEditError(e.s.queueRelayDurable("bg1", msg)))
 	e.s.drainRelays("server", []proto.Session{unattendedSess("bg1", proto.StatusIdle)})
 	waitFor(t, "route repointed to Main", func() bool { return goneRouteAt(e, ix.ID) == "conv1" })
 	waitFor(t, "Main relay durably queued", func() bool {
@@ -589,9 +585,7 @@ func setBg1Draining(t testing.TB, e *routeEnv, head relayMsg, extra ...relayMsg)
 	b := &e.s.relays
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if !e.s.relayLocked(context.Background()) {
-		t.Fatal("relay book did not load")
-	}
+	failSupervisionIf(t, !e.s.relayLocked(context.Background()), "relay book did not load")
 	b.st.Queue["bg1"] = append([]relayMsg{head}, extra...)
 	markSending(b, "bg1")
 	t.Cleanup(func() { b.mu.Lock(); defer b.mu.Unlock(); b.sending.Release("bg1") })
@@ -1017,9 +1011,7 @@ func TestRelayReadFailureAbortsRouteMove(t *testing.T) {
 	e, ix, head, now := goneMigrationEnv(t)
 	st := &toggleRelayStore{Store: e.s.store()}
 	e.s.setStore(func() Store { return st })
-	if _, err := e.s.queueRelayDurable("bg1", head); err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, supervisionEditError(e.s.queueRelayDurable("bg1", head)))
 	r := &e.s.relays
 	st.fail.Store(true)
 	r.mu.Lock()
@@ -1246,9 +1238,7 @@ func TestRealSendSessionNotFoundFallback(t *testing.T) {
 	})
 	web := e.s.webBase(context.Background())
 	msg := goneCardHead(t, e, ix)
-	if _, err := e.s.queueRelayDurable("bg1", msg); err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, supervisionEditError(e.s.queueRelayDurable("bg1", msg)))
 	e.s.drainRelays("server", []proto.Session{unattendedSess("bg1", proto.StatusIdle)})
 	waitSignal(t, bgEntered, "bg1 send to pause in flight")
 	e.s.backgroundLost(context.Background(), "bg1", "conv1", web)
@@ -1282,28 +1272,18 @@ func ownGuardHead(ix proto.Interaction, at time.Time) relayMsg {
 // Transfer membership, occurrence identity and reviewer-probe regressions.
 func TestOwnGuardTransferSkipsUnrelatedInboxCard(t *testing.T) {
 	e := newRouteEnv(t, nil, true)
-	if e.s.transferCardBelongsToTodo(e.todo.ID, "server", "conv1") {
-		t.Fatal("Origin must not prove standalone membership")
-	}
-	if !e.s.transferCardBelongsToTodo(e.todo.ID, "mac", "worker-1") || e.s.transferCardBelongsToTodo(e.todo.ID, "server", "worker-1") || e.s.transferCardBelongsToTodo(e.todo.ID, "", "worker-1") {
-		t.Fatal("linked-agent match must be strict machine, no empty wildcard")
-	}
+	failSupervisionIf(t, e.s.transferCardBelongsToTodo(e.todo.ID, "server", "conv1"), "Origin must not prove standalone membership")
+	failSupervisionIf(t, !e.s.transferCardBelongsToTodo(e.todo.ID, "mac", "worker-1") || e.s.transferCardBelongsToTodo(e.todo.ID, "server", "worker-1") || e.s.transferCardBelongsToTodo(e.todo.ID, "", "worker-1"), "linked-agent match must be strict machine, no empty wildcard")
 	other, err := e.s.createTodo(context.Background(), "x", "", "conv1", "")
-	if err != nil || e.s.superviseTodo(context.Background(), other.ID, "conv1", []string{"x"}, 30) != nil {
-		t.Fatal("setup")
-	}
+	failSupervisionIf(t, err != nil || e.s.superviseTodo(context.Background(), other.ID, "conv1", []string{"x"}, 30) != nil, "setup")
 	ix := ownGuardPerm("ix_transfer_origin_unrelated", "conv1")
 	now := time.Now().UTC()
 	ownGuardSeedRoute(e, ix, "bg1", "", now)
 	e.s.supervise.routingMu.Lock()
 	_, _, err = e.s.transferTaskLocked(context.Background(), other, "lead1", "")
 	e.s.supervise.routingMu.Unlock()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := goneRouteAt(e, ix.ID); got != "bg1" {
-		t.Fatalf("same-origin task bound card to %q", got)
-	}
+	requireSupervisionOK(t, err)
+	requireSupervisionEqual(t, goneRouteAt(e, ix.ID), "bg1", "same-origin task bound card to %q")
 	args := map[string]any{"machine": ix.MachineID, "session_id": ix.SessionID, "interaction_id": ix.ID, "allow": false}
 	if _, err := runJSON(t, e.s, "lead1", "interaction_answer", args); err == nil {
 		t.Fatal("transferred task leader could answer the unrelated standalone card")
@@ -1338,15 +1318,9 @@ func TestOwnGuardIdentityAndGenerationGuards(t *testing.T) {
 	t1 := time.Now().UTC()
 	ownGuardSeedRoute(e4, ix4, "bg1", "", t1)
 	mk := func(ca time.Time) relayMsg { return relayMsg{Card: ix4.ID, At: t1, CardCreatedAt: ca} }
-	if !e4.s.fleet.cards.StaysWith("bg1", mk(ix4.CreatedAt).stay()) {
-		t.Fatal("matching identity should bind")
-	}
-	if e4.s.fleet.cards.StaysWith("bg1", mk(time.Time{}).stay()) {
-		t.Fatal("zero identity must fail closed")
-	}
-	if e4.s.fleet.cards.StaysWith("bg1", mk(t1.Add(time.Second)).stay()) {
-		t.Fatal("newer CreatedAt must not bind")
-	}
+	failSupervisionIf(t, !e4.s.fleet.cards.StaysWith("bg1", mk(ix4.CreatedAt).stay()), "matching identity should bind")
+	failSupervisionIf(t, e4.s.fleet.cards.StaysWith("bg1", mk(time.Time{}).stay()), "zero identity must fail closed")
+	failSupervisionIf(t, e4.s.fleet.cards.StaysWith("bg1", mk(t1.Add(time.Second)).stay()), "newer CreatedAt must not bind")
 }
 
 func TestOwnGuardPendingMergeAndProbeCancel(t *testing.T) {
@@ -1355,9 +1329,7 @@ func TestOwnGuardPendingMergeAndProbeCancel(t *testing.T) {
 	p := map[string]superviseSignal{}
 	mergePendingSignalNewer(p, newer)
 	mergePendingSignalNewer(p, old)
-	if !p[newer.id()].At.Equal(newer.At) {
-		t.Fatal("older signal overwrote newer pending")
-	}
+	failSupervisionIf(t, !p[newer.id()].At.Equal(newer.At), "older signal overwrote newer pending")
 	e := newRouteEnv(t, nil, true)
 	setSettings(t, e.s, func(v *Settings) { v.BackgroundSupervisor, v.BackgroundSupervisorMachineID = "bg1", "server" })
 	entered, release := make(chan struct{}, 1), make(chan struct{})
@@ -1368,16 +1340,12 @@ func TestOwnGuardPendingMergeAndProbeCancel(t *testing.T) {
 	done := make(chan bool, 1)
 	go func() { _, _, ok := e.s.resolveBackgroundReviewer(ctx, "conv1"); done <- ok }()
 	<-entered
-	if !backgroundtest.Look(&e.s.background).TryBookLock() {
-		t.Fatal("health probe held background.mu")
-	}
+	failSupervisionIf(t, !backgroundtest.Look(&e.s.background).TryBookLock(), "health probe held background.mu")
 	cancel()
 	close(release)
 	select {
 	case ok := <-done:
-		if ok {
-			t.Fatal("cancelled caller resolved reviewer")
-		}
+		failSupervisionIf(t, ok, "cancelled caller resolved reviewer")
 	case <-time.After(10 * time.Second):
 		t.Fatal("cancelled resolver did not return")
 	}
@@ -1412,12 +1380,8 @@ func TestOwnGuardRollbackKeepsNewInstance(t *testing.T) {
 	now := time.Now().UTC()
 	ownGuardSeedRoute(e, ix, "bg1", e.todo.ID, now)
 	o := e.s.fallbackGoneCardReviewerCurrentOutcome(context.Background(), "server", "bg1", ownGuardHead(ix, now))
-	if o.committed || !o.retryable {
-		t.Fatalf("want retryable non-commit, got %+v", o)
-	}
-	if got := goneRouteAt(e, ix.ID); got != "conv1" {
-		t.Fatalf("rollback clobbered new instance route %q, want conv1", got)
-	}
+	failSupervisionIf(t, o.committed || !o.retryable, "want retryable non-commit, got %+v", o)
+	requireSupervisionEqual(t, goneRouteAt(e, ix.ID), "conv1", "rollback clobbered new instance route %q, want conv1")
 	if v, _ := e.s.fleet.cards.View(ix.ID); v.RouteTodo() != "" || !v.Ix().CreatedAt.After(ix.CreatedAt) {
 		t.Fatalf("new instance inherited stale todo %q, or is not the newer card: %+v", v.RouteTodo(), v.Ix())
 	}
@@ -1443,9 +1407,7 @@ func TestOwnGuardStrandedPendingOrdering(t *testing.T) {
 	e.s.relays.mu.Unlock()
 	st.fail.Store(true)
 	e.s.backgroundStranded(context.Background())
-	if got := len(queuedRelays(e.s, "bg1")); got != 1 {
-		t.Fatalf("old queue len=%d want 1 preserved after failed pending write", got)
-	}
+	requireSupervisionEqual(t, len(queuedRelays(e.s, "bg1")), 1, "old queue len=%d want 1 preserved after failed pending write")
 }
 
 func TestOwnGuardTerminalLegacyNeverClosesReplacement(t *testing.T) {

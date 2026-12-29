@@ -88,14 +88,14 @@ func relayWords(s string) string { return agentdelivery.RelayWords(s) }
 // One-shot probes read live history independently of the queued scan, possibly on another session.
 func (s *Service) relayArrived(machine, to string, msg relayMsg) (bool, error) {
 	msg.ScanFrom, msg.ScanThrough = 0, 0
-	return scanRelay(s, machine, to, &msg)
+	return s.scanRelayWithin(context.Background(), machine, to, &msg)
 }
 
-func scanRelay(s *Service, machine, to string, msg *relayMsg) (bool, error) {
-	text := strings.TrimSpace(relayDeliveryText(*msg, s.quoteWords(context.Background(), msg.Quote)))
+func (s *Service) scanRelayWithin(ctx context.Context, machine, to string, msg *relayMsg, leader ...string) (bool, error) {
+	text := strings.TrimSpace(relayDeliveryText(*msg, s.quoteWords(ctx, msg.Quote)))
 	approvalResult := msg.Tool == askAnswerTool && strings.HasPrefix(msg.From, approvalResultFrom)
 	want := agentdelivery.RelayMatchWords(text, msg.Text, approvalResult)
-	ctx, cancel := context.WithTimeout(withLiveHistoryRead(context.Background()), relayCheckWait)
+	ctx, cancel := context.WithTimeout(withLiveHistoryRead(ctx), relayCheckWait)
 	defer cancel()
 	return agentdelivery.ScanRelayTranscript(ctx, relayMsgID(to, *msg), msg.From, text, want, msg.TodoDeliveryID,
 		supervisequeue.TranscriptCutoffSince(msg.TriedAt, msg.DoubtedAt), relayClockSlack, approvalResult,
@@ -105,6 +105,9 @@ func scanRelay(s *Service, machine, to string, msg *relayMsg) (bool, error) {
 			err := s.call(ctx, machine, DeviceSessionItems, agentdelivery.RelayTranscriptPageParams(to, beforeSeq), &page)
 			if err == nil && (page.Partial || page.Fallback) {
 				err = errors.New("incomplete live transcript")
+			}
+			if len(leader) > 0 {
+				page.Items = supervisequeue.LeaderItems(page.Items, leader[0])
 			}
 			return page.Items, page.HasMore != nil && *page.HasMore, err
 		})
@@ -151,9 +154,9 @@ func (s *Service) releaseStaleQueuedOwnerTurn(machine, to string, tried time.Tim
 }
 
 // Only a complete miss can advance the retry budget.
-func (s *Service) lookForRelay(machine, to string, msg *relayMsg) (bool, time.Duration) {
+func (s *Service) lookForRelay(ctx context.Context, machine, to string, msg *relayMsg) (bool, time.Duration) {
 	target := s.relayTarget(machine, to, *msg)
-	landed, err := s.scanTarget(&target, msg)
+	landed, err := s.scanTarget(ctx, &target, msg)
 	if err != nil {
 		wait := deferRelayScan(s, to, msg, err)
 		supervisequeue.NobodyToRead((*relayMessage)(msg), approvalResultFrom, err)
@@ -161,11 +164,11 @@ func (s *Service) lookForRelay(machine, to string, msg *relayMsg) (bool, time.Du
 	}
 	msg.ScanFrom, msg.ScanThrough, msg.ReadFailures = 0, 0, 0
 	if landed {
-		if !s.confirmTodoRelay(context.Background(), *msg) {
+		if !s.confirmTodoRelay(ctx, *msg) {
 			return false, deferRelayScan(s, to, msg, nil)
 		}
 		s.logf("relay to %s: transcript confirmed a try in doubt; queue retirement pending", short(to))
-		if !s.confirmedRelay(context.Background(), target, *msg, false) {
+		if !s.confirmedRelay(ctx, target, *msg, false) {
 			return false, deferRelayScan(s, to, msg, errSupervisionRelayUnconfirmed)
 		}
 		return true, 0
@@ -197,7 +200,8 @@ func (s *Service) advanceRelayLookFor(machine, to string, msg *relayMsg) time.Du
 // The node receipt and every subsequent scan share the installation's machine.
 func (s *Service) relayTarget(machine, to string, msg relayMsg) supervisionEnd {
 	target := supervisionEnd{key: to, caller: SessionRef{MachineID: machine, SessionID: to}}
-	if msg.Tool == superviseTool {
+	// Match sendRelay's lease admission, including a queued standalone permission.
+	if msg.holdsSupervisionTurn() {
 		b := &s.supervise
 		b.mu.Lock()
 		target.hold = b.leases().Lookup(to, relayMsgID(to, msg))
@@ -212,10 +216,10 @@ func (s *Service) relayTarget(machine, to string, msg relayMsg) supervisionEnd {
 	return target
 }
 
-func (s *Service) scanTarget(target *supervisionEnd, msg *relayMsg) (bool, error) {
+func (s *Service) scanTarget(ctx context.Context, target *supervisionEnd, msg *relayMsg) (bool, error) {
 	return supervisequeue.ScanDelivery(target.hold.receipt, target.key, relayMsgID(target.key, *msg), &target.caller.SessionID, (*relayMessage)(msg),
 		func(id string, m *relayMessage) (bool, error) {
-			return scanRelay(s, target.caller.MachineID, id, (*relayMsg)(m))
+			return s.scanRelayWithin(ctx, target.caller.MachineID, id, (*relayMsg)(m))
 		}, func() {
 			b := &s.supervise
 			b.mu.Lock()
@@ -260,7 +264,7 @@ func (s *Service) confirmSupervisionRelay(ctx context.Context, machine, to strin
 		}
 		return false, s.advanceRelayLookFor(target.caller.MachineID, to, msg)
 	}
-	check := func() (bool, error) { return s.scanTarget(&target, msg) }
+	check := func() (bool, error) { return s.scanTarget(ctx, &target, msg) }
 	var delays []time.Duration
 	if !inDoubt && !res.Queued && !msg.DeliveryQueued {
 		delays = supervisionConfirmDelays
@@ -445,7 +449,7 @@ func (s *Service) tryQueuedRelayText(ctx context.Context, machine, to string, he
 		if res.Queued {
 			s.releaseStaleQueuedOwnerTurn(machine, to, msg.TriedAt)
 		}
-		if landed, wait := s.lookForRelay(machine, to, &msg); !landed {
+		if landed, wait := s.lookForRelay(ctx, machine, to, &msg); !landed {
 			s.recordQueuedDoubt(to, &msg)
 			s.deferSupervisionHoldLease(to, res.holdLease, res.Queued)
 			return msg, wait, nil
@@ -479,16 +483,16 @@ func (s *Service) tryQueuedRelayText(ctx context.Context, machine, to string, he
 }
 
 // A withdrawal cancels replay, but an incomplete scan still owns the head.
-func (s *Service) checkWithdrawn(machine, to string, msg *relayMsg) (bool, time.Duration) {
+func (s *Service) checkWithdrawn(ctx context.Context, machine, to string, msg *relayMsg) (bool, time.Duration) {
 	tried, _ := s.delivery().Doubted(relayMsgID(to, *msg))
 	msg.TriedAt = cmp.Or(tried, msg.DoubtedAt, msg.TriedAt, msg.At)
 	if msg.TriedAt.IsZero() {
 		return false, 0
 	}
-	return s.lookForRelay(machine, to, msg)
+	return s.lookForRelay(ctx, machine, to, msg)
 }
 
 func (s *Service) relayLanded(machine, to string, msg relayMsg) bool {
-	found, _ := s.checkWithdrawn(machine, to, &msg)
+	found, _ := s.checkWithdrawn(context.Background(), machine, to, &msg)
 	return found
 }

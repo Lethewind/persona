@@ -158,3 +158,29 @@ func ClassifyDeliveryError(err error) DeliveryFailure {
 	}
 	return DeliveryPermanentRefusal
 }
+
+// ChannelSendUncertain is the send-once boundary shared by the claim owner
+// and the sender. Unrecognized failures alone cannot release a durable claim.
+func ChannelSendUncertain(err error) bool {
+	if err == nil {
+		return false
+	}
+	switch ClassifyDeliveryError(err) {
+	case DeliveryInDoubt:
+		return true
+	case DeliveryNotReachedTransient:
+		return false
+	}
+	var re *rpc.Error
+	if errors.As(err, &re) {
+		delivered, _, _ := parseDeliveryData(re.Data)
+		if delivered == "none" {
+			return false
+		}
+		switch re.Code {
+		case proto.CodeAgentStopped, "dialog_open", "input_draft", "not_delivered":
+			return false
+		}
+	}
+	return !errors.Is(err, rpc.ErrNotWritten)
+}

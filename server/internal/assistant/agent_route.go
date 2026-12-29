@@ -3,6 +3,7 @@ package assistant
 import (
 	"cmp"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -187,6 +188,11 @@ func (s *Service) transferTarget(ctx context.Context, cfg Settings, lead string)
 	return nil
 }
 
+// A new assignment has one identity across the ledger and every queue checkpoint.
+func (v *Supervision) assignSupervisor(lead string) {
+	v.Supervisor, v.SupervisorSource, v.transferID = lead, "explicit", rand.Text()
+}
+
 // transferTaskLocked is the move itself, the same for Move to, agent_transfer and an ended direction's hand-back
 // (handBackDirectionTasks): open task t becomes an explicit assignment of lead (supervisor_source "explicit", kept
 // across restarts), its card follows it (the old conversation keeps its history), and its supervisor-held cards,
@@ -202,17 +208,14 @@ func (s *Service) transferTaskLocked(ctx context.Context, t Todo, lead, requireS
 		t = live
 		return !live.closedForGood()
 	}, func(v *Supervision) bool {
-		if requireSupervisor != "" {
-			cur := cmp.Or(v.Supervisor, t.Origin)
-			if cur != requireSupervisor {
-				blockedBy = cur
-				return false
-			}
-		}
-		if v.Supervisor == lead && v.SupervisorSource == "explicit" && t.directionStored && t.DirectionID == direction {
+		if cur := cmp.Or(v.Supervisor, t.Origin); requireSupervisor != "" && cur != requireSupervisor {
+			blockedBy = cur
 			return false
 		}
-		v.Supervisor, v.SupervisorSource = lead, "explicit"
+		if v.Supervisor == lead && v.SupervisorSource == "explicit" {
+			return !t.directionStored || t.DirectionID != direction
+		}
+		v.assignSupervisor(lead)
 		return true
 	}, db.TodoSupervisionGuard{DirectionID: &direction})
 	if err != nil {

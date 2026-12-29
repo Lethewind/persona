@@ -278,6 +278,8 @@ func auditFollowUpTx(ctx context.Context, tx pgx.Tx, parent string, index int, c
 	var when, auto, waits, ownerWork, criteria []byte
 	err := tx.QueryRow(ctx, `UPDATE todo_supervision
 		SET updated_at = GREATEST(updated_at + interval '1 microsecond', $6::timestamptz),
+			transfer_intent = transfer_id, transfer_supervisor = supervisor, transfer_source = supervisor_source,
+			transfer_updated_at = GREATEST(updated_at + interval '1 microsecond', $6::timestamptz),
 			investigation_findings = jsonb_set(
 				investigation_findings,
 				ARRAY['items', $2::text],
@@ -315,9 +317,9 @@ func auditFollowUpTx(ctx context.Context, tx pgx.Tx, parent string, index int, c
 			AND jsonb_typeof(investigation_findings->'items') = 'array'
 			AND $2::int >= 0
 			AND $2::int < jsonb_array_length(investigation_findings->'items')
-		RETURNING todo_id, supervisor, done_when, expect_minutes, state, round, reviews, auto_review, waits, owner_work, updated_at, criteria, pending_since, supervisor_source, cardless_told_at, investigation_findings, followed_up_at, resumed_at, quiet_until, quiet_since`,
+		RETURNING todo_id, supervisor, done_when, expect_minutes, state, round, reviews, auto_review, waits, owner_work, updated_at, criteria, pending_since, supervisor_source, cardless_told_at, investigation_findings, followed_up_at, resumed_at, quiet_until, quiet_since, transfer_id`,
 		parent, index, childID, rawDecision, decisionID, at, remove,
-	).Scan(&r.TodoID, &r.Supervisor, &when, &r.ExpectMinutes, &r.State, &r.Round, &r.Reviews, &auto, &waits, &ownerWork, &r.UpdatedAt, &criteria, &r.PendingSince, &r.SupervisorSource, &r.CardlessToldAt, &r.InvestigationFindings, &r.FollowedUpAt, &r.ResumedAt, &r.QuietUntil, &r.QuietSince)
+	).Scan(&r.TodoID, &r.Supervisor, &when, &r.ExpectMinutes, &r.State, &r.Round, &r.Reviews, &auto, &waits, &ownerWork, &r.UpdatedAt, &criteria, &r.PendingSince, &r.SupervisorSource, &r.CardlessToldAt, &r.InvestigationFindings, &r.FollowedUpAt, &r.ResumedAt, &r.QuietUntil, &r.QuietSince, &r.transferID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return TodoSupervisionRow{}, ErrTodoSupervisionChanged
 	}

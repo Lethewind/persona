@@ -1,6 +1,7 @@
 package supervisequeue
 
 import (
+	"cmp"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
@@ -15,11 +16,15 @@ const (
 
 // Hold keeps a supervision signal that a delivery attempt put back untold (a wake still to come, a recipient in its
 // turn) from being taken again at once: putting it back also gives back the last-message time, so without a hold the
-// digest would retry it immediately, over and over. The zero Hold holds nothing. It lives in memory only.
+// digest would retry it immediately, over and over. The zero Hold holds nothing. Only strict delivery floors survive a restart.
 type Hold struct {
-	until time.Time
-	count int
-	to    string
+	until        time.Time
+	count        int
+	to           string
+	breakerUntil time.Time
+	retryAt      time.Time
+	recovering   bool
+	background   string // identity of an implicit legacy route, independent of timers
 }
 
 // Defer is h after one more put-back at now: until retry when that is still to come and sooner than the backoff,
@@ -29,14 +34,84 @@ func (h Hold) Defer(now, retry time.Time, busyTo string) Hold {
 	if retry.After(now) && retry.Before(until) {
 		until = retry
 	}
-	return Hold{until: until, count: h.count + 1, to: busyTo}
+	h.until, h.count, h.to = until, h.count+1, busyTo
+	return h
 }
 
-// Later is whichever of h and o ends later: the same stretch put back twice keeps the longer wait.
+// DeferUntil binds an exact lower bound to this pending stretch. A busy
+// recipient can release its own wait but never this one.
+func (h Hold) DeferUntil(until, notBefore time.Time) (Hold, time.Time) {
+	h.breakerUntil = laterReportTime(h.breakerUntil, until)
+	h.recovering = false
+	return h, laterReportTime(notBefore, h.breakerUntil)
+}
+
+// Take consumes an elapsed floor before revalidation. A failed attempt
+// must choose a new retry time, never reuse the timer that just fired.
+func (h Hold) Take(now time.Time) Hold {
+	if !h.breakerUntil.IsZero() && !h.breakerUntil.After(now) {
+		h.breakerUntil, h.recovering = time.Time{}, true
+	}
+	if !h.retryAt.IsZero() && !h.retryAt.After(now) {
+		h.retryAt, h.recovering = time.Time{}, true
+	}
+	return h
+}
+
+// Retry gives this key a positive lower bound independent of sibling wakes.
+func (h Hold) Retry(now time.Time, delay time.Duration) Hold {
+	h = h.Take(now)
+	h.retryAt = laterReportTime(h.retryAt, now.Add(max(delay, time.Millisecond)))
+	h.recovering = false
+	return h
+}
+
+// Resume selects the next wake for a restored key. A backoff can expire
+// between routing a batch and putting its suppressed members back.
+func (h Hold) Resume(now time.Time, delay time.Duration) (Hold, bool) {
+	h = h.Take(now)
+	if h.recovering {
+		h = h.Retry(now, delay)
+	}
+	return h, h.breakerUntil.After(now) || h.retryAt.After(now)
+}
+
+// RememberRoute binds the legacy address while the configuration still
+// identifies it. A normal conversation never acquires a timed route.
+func (h Hold) RememberRoute(to, background string) Hold {
+	if to != "" {
+		h.background = ""
+		if to == background {
+			h.background = to
+		}
+	}
+	return h
+}
+
+// Reobserve folds repeated observations of a stop, including a watch with
+// no destination. The caller resolves any explicit assignment at dispatch.
+func (h Hold) Reobserve(old, next time.Time, previous, to string) (time.Time, string) {
+	return laterReportTime(old, next), cmp.Or(to, previous)
+}
+
+func (h Hold) ResolveRoute(to, current string, enabled bool) string {
+	if to != "" && (to == h.background || to == current) {
+		if !enabled {
+			return ""
+		}
+		return current
+	}
+	return to
+}
+
+// Later merges each independent reason, in either arrival order.
 func (h Hold) Later(o Hold) Hold {
 	if o.until.After(h.until) {
-		return o
+		h.until, h.count, h.to = o.until, o.count, o.to
 	}
+	h.background = cmp.Or(h.background, o.background)
+	h.breakerUntil = laterReportTime(h.breakerUntil, o.breakerUntil)
+	h.retryAt = laterReportTime(h.retryAt, o.retryAt)
 	return h
 }
 
@@ -55,7 +130,9 @@ func holdBackoff(n int) time.Duration {
 }
 
 // Pending reports whether h still holds at now (Holds).
-func (h Hold) Pending(now time.Time) bool { return Holds(h.until, now, false) }
+func (h Hold) Pending(now time.Time) bool {
+	return h.breakerUntil.After(now) || h.retryAt.After(now) || Holds(h.until, now, false)
+}
 
 // Holds reports whether a signal not before notBefore still waits at now. Within a second it is due, so one digest
 // takes signals that fall due together; exact (an outage recovery's announced time) allows no such second.
@@ -68,10 +145,8 @@ func Holds(notBefore, now time.Time, exact bool) bool {
 
 // Due is when a signal not before notBefore may go under h.
 func (h Hold) Due(notBefore time.Time) time.Time {
-	if h.until.After(notBefore) {
-		return h.until
-	}
-	return notBefore
+	ordinary := laterReportTime(h.until, notBefore)
+	return laterReportTime(ordinary, laterReportTime(h.breakerUntil, h.retryAt))
 }
 
 // Release ends h's wait, keeping its backoff, when list shows its busy recipient out of its turn; ok reports a change.
@@ -81,7 +156,8 @@ func (h Hold) Release(list []proto.Session) (Hold, bool) {
 	}
 	for _, c := range list {
 		if c.SessionID == h.to && c.Status != proto.StatusWorking && !c.Starting {
-			return Hold{count: h.count}, true
+			h.until, h.to = time.Time{}, ""
+			return h, true
 		}
 	}
 	return h, false

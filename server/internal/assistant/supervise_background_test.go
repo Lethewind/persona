@@ -510,10 +510,13 @@ func (h *visibleBackgroundSend) DeviceCall(ctx context.Context, p DeviceCall) (j
 	return res, nil
 }
 func TestLegacyBackgroundReviewWaitsForVisibleNoticeGrant(t *testing.T) {
-	s, f, todo := newBackgroundService(t)
-	withBackgroundBG1(t, s, f)
+	// Install the wrapper before the service starts reading the hub.
+	f := newFakeHub()
+	f.sessions["box"], f.settings, f.made = nil, &Settings{Timezone: "Asia/Shanghai"}, 100
 	h := &visibleBackgroundSend{Hub: f, started: make(chan struct{}), release: make(chan struct{})}
-	setHub(s, h)
+	s, todo := newSupervisedServiceOnHub(t, f, nil, Options{Hub: h})
+	s.noBackground = false
+	withBackgroundBG1(t, s, f)
 	var releaseOnce sync.Once
 	unblock := func() { releaseOnce.Do(func() { close(h.release) }) }
 	defer unblock()

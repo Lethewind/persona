@@ -71,12 +71,8 @@ func TestDeliveryGateContractPrecedence(t *testing.T) {
 			}
 			setDeliveryGate(t, s, tc.global)
 			_, err := s.qualifyDelivery(ctx, todoNow(s, todo.ID))
-			if tc.refusal == "" && err != nil {
-				t.Fatalf("delivery was refused: %v", err)
-			}
-			if tc.refusal != "" && (err == nil || !strings.Contains(err.Error(), tc.refusal)) {
-				t.Fatalf("delivery error = %v, want %q", err, tc.refusal)
-			}
+			failSupervisionIf(t, tc.refusal == "" && err != nil, "delivery was refused: %v", err)
+			failSupervisionIf(t, tc.refusal != "" && (err == nil || !strings.Contains(err.Error(), tc.refusal)), "delivery error = %v, want %q", err, tc.refusal)
 		})
 	}
 }
@@ -105,9 +101,7 @@ artifact: pr https://github.com/example/app/pull/45
 	f.mu.Lock()
 	after := f.itemReads
 	f.mu.Unlock()
-	if after != before || todoNow(s, todo.ID).PRURL != pr {
-		t.Fatalf("delivery verification read %d transcript pages or changed the recorded PR", after-before)
-	}
+	failSupervisionIf(t, after != before || todoNow(s, todo.ID).PRURL != pr, "delivery verification read %d transcript pages or changed the recorded PR", after-before)
 }
 
 func TestDeliveryGateRetriesWhenCompletionModeChangesDuringVerification(t *testing.T) {
@@ -160,9 +154,7 @@ func TestAcceptedNeedsTheTasksPRLive(t *testing.T) {
 			}
 			s, todo := deliveryReviewService(t, tc.forge, hub, tc.off)
 			if tc.verified {
-				if _, err := runJSON(t, s, "conv1", "task_scope", map[string]any{"todo_id": todo.ID, "change": "Require deployment", "why": "Verify the running build", "completion_mode": "verified"}); err != nil {
-					t.Fatal(err)
-				}
+				requireSupervisionOK(t, supervisionEditError(runJSON(t, s, "conv1", "task_scope", map[string]any{"todo_id": todo.ID, "change": "Require deployment", "why": "Verify the running build", "completion_mode": "verified"})))
 			}
 			if tc.extra["outcome"] == acceptance.OutcomeCannot {
 				if _, err := acceptReview(s, todo.ID, map[string]any{"outcome": "cannot", "reason": "No access", "user_check": true}); err == nil || !strings.Contains(err.Error(), "user_check") {
@@ -172,12 +164,8 @@ func TestAcceptedNeedsTheTasksPRLive(t *testing.T) {
 			res, err := acceptReview(s, todo.ID, tc.extra)
 			got := todoNow(s, todo.ID)
 			if tc.refuse == "" {
-				if err != nil {
-					t.Fatalf("refused: %v", err)
-				}
-				if got.DoneAt == nil {
-					t.Fatalf("not closed: %s", res)
-				}
+				failSupervisionIf(t, err != nil, "refused: %v", err)
+				failSupervisionIf(t, got.DoneAt == nil, "not closed: %s", res)
 				if tc.extra["outcome"] == acceptance.OutcomeCannot {
 					review := triageLatestReview(got.Supervision)
 					if _, ready, err := s.prerequisiteSatisfied(t.Context(), got, true, true); err != nil || ready || !review.Cannot || review.VerifiedDelivery != nil || review.DeliveryVerification != nil || !(&acceptance.Ask{AskedAt: todo.CreatedAt}).Stale(taskFacts(got)) {
@@ -186,12 +174,8 @@ func TestAcceptedNeedsTheTasksPRLive(t *testing.T) {
 				}
 				return
 			}
-			if err == nil || !strings.Contains(err.Error(), tc.refuse) || (tc.forge.err == nil && !strings.Contains(err.Error(), "external_event")) {
-				t.Fatalf("accepted (%v): %s", err, res)
-			}
-			if got.DoneAt != nil {
-				t.Fatalf("closed at %v", got.DoneAt)
-			}
+			failSupervisionIf(t, err == nil || !strings.Contains(err.Error(), tc.refuse) || (tc.forge.err == nil && !strings.Contains(err.Error(), "external_event")), "accepted (%v): %s", err, res)
+			failSupervisionIf(t, got.DoneAt != nil, "closed at %v", got.DoneAt)
 			if v := got.Supervision; v != nil && v.State == reviewAccepted {
 				t.Fatalf("the ledger says accepted: %+v", v)
 			}
@@ -237,18 +221,12 @@ func TestAcceptedLocalDeployWithDisplayPR(t *testing.T) {
 			_, err := acceptReview(s, todo.ID, map[string]any{"link": pr, "checks": checks})
 			got := todoNow(s, todo.ID)
 			if tc.refusal != "" {
-				if err == nil || !strings.Contains(err.Error(), tc.refusal) || got.DoneAt != nil {
-					t.Fatalf("delivery should stay open with %q, got %v", tc.refusal, err)
-				}
+				failSupervisionIf(t, err == nil || !strings.Contains(err.Error(), tc.refusal) || got.DoneAt != nil, "delivery should stay open with %q, got %v", tc.refusal, err)
 				return
 			}
-			if err != nil || got.DoneAt == nil {
-				t.Fatalf("local deployment did not close: %v", err)
-			}
+			failSupervisionIf(t, err != nil || got.DoneAt == nil, "local deployment did not close: %v", err)
 			last := got.Supervision.Reviews[len(got.Supervision.Reviews)-1]
-			if last.Link != pr || got.PRURL != "" {
-				t.Fatalf("display PR was lost or bound to the task: review %q, task %q", last.Link, got.PRURL)
-			}
+			failSupervisionIf(t, last.Link != pr || got.PRURL != "", "display PR was lost or bound to the task: review %q, task %q", last.Link, got.PRURL)
 		})
 	}
 }
@@ -266,13 +244,9 @@ func TestDeliveryHostSetupGuidance(t *testing.T) {
 func TestAcceptedUnavailableDoesNotCallWorkUnfinished(t *testing.T) {
 	s, todo := deliveryReviewService(t, &fakeForge{err: errors.New("verification unavailable")}, &runningHub{commit: oldHub}, false)
 	_, err := acceptReview(s, todo.ID, nil)
-	if err == nil || !strings.Contains(err.Error(), "交付状态暂时无法验证") {
-		t.Fatalf("missing unavailable-verification guidance: %v", err)
-	}
+	failSupervisionIf(t, err == nil || !strings.Contains(err.Error(), "交付状态暂时无法验证"), "missing unavailable-verification guidance: %v", err)
 	for _, old := range []string{"is not live", "agent_send", "external_event", "outcome cannot"} {
-		if strings.Contains(err.Error(), old) {
-			t.Fatalf("unfinished-work guidance %q remains: %v", old, err)
-		}
+		failSupervisionIf(t, strings.Contains(err.Error(), old), "unfinished-work guidance %q remains: %v", old, err)
 	}
 	if got := todoNow(s, todo.ID); got.DoneAt != nil {
 		t.Fatalf("unavailable verification closed the task: %+v", got)
@@ -315,9 +289,7 @@ func TestAcceptedRemovesConfirmedNonPR(t *testing.T) {
 					t.Fatalf("confirmed non-PR still blocked acceptance: %v (%s)", err, res)
 				}
 				got := todoNow(s, todo.ID)
-				if got.DoneAt == nil || got.PRURL != "" || len(got.PRs) != 0 || got.Supervision.State != reviewAccepted {
-					t.Fatalf("not accepted without the false PR: %+v", got)
-				}
+				failSupervisionIf(t, got.DoneAt == nil || got.PRURL != "" || len(got.PRs) != 0 || got.Supervision.State != reviewAccepted, "not accepted without the false PR: %+v", got)
 				stages := s.todoStages(ctx)
 				if st := stages[todo.ID]; st.PR != "" || len(st.PRs) != 0 || st.Deploy != nil {
 					t.Fatalf("false PR survived in stage storage: %+v", st)
@@ -365,9 +337,7 @@ func TestAcceptedDoesNotDiscardUnconfirmedPR(t *testing.T) {
 				t.Fatal("accepted an unconfirmed PR")
 			}
 			got := todoNow(s, todo.ID)
-			if got.DoneAt != nil || got.PRURL != "https://github.com/o/r/pull/9" {
-				t.Fatalf("unconfirmed PR was discarded: %+v", got)
-			}
+			failSupervisionIf(t, got.DoneAt != nil || got.PRURL != "https://github.com/o/r/pull/9", "unconfirmed PR was discarded: %+v", got)
 		})
 	}
 }
@@ -397,12 +367,8 @@ func TestAcceptedNonPRCannotHideEarlierRealPR(t *testing.T) {
 		t.Fatalf("earlier unmerged PR was not checked: %v", err)
 	}
 	got := todoNow(s, todo.ID)
-	if got.DoneAt != nil || got.PRURL != "https://github.com/o/r/pull/9" || slices.Contains(got.PRs, "https://github.com/o/r/pull/10") {
-		t.Fatalf("incorrect PR history after recovery: %+v", got)
-	}
-	if !s.deploy.githubDown.IsZero() {
-		t.Fatal("a non-PR 404 put unrelated PR verification on cooldown")
-	}
+	failSupervisionIf(t, got.DoneAt != nil || got.PRURL != "https://github.com/o/r/pull/9" || slices.Contains(got.PRs, "https://github.com/o/r/pull/10"), "incorrect PR history after recovery: %+v", got)
+	failSupervisionIf(t, !s.deploy.githubDown.IsZero(), "a non-PR 404 put unrelated PR verification on cooldown")
 }
 
 func TestForgetTaskPRKeepsStateOnWriteFailure(t *testing.T) {
@@ -410,9 +376,7 @@ func TestForgetTaskPRKeepsStateOnWriteFailure(t *testing.T) {
 	s, _ := newTaskServiceOn(t, st)
 	ctx := context.Background()
 	todo, err := s.createTodo(ctx, "Research findings", "", "conv1", "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, err)
 	pr := "https://github.com/o/r/pull/9"
 	s.setTaskStage(ctx, todo.ID, "review", pr)
 	st.FailPuts(errors.New("database unavailable"))
@@ -433,23 +397,17 @@ func TestForgetTaskPRPersistsRemoval(t *testing.T) {
 	s, _ := newTaskServiceOn(t, st)
 	ctx := context.Background()
 	todo, err := s.createTodo(ctx, "Research findings", "", "conv1", "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, err)
 	pr := "https://github.com/o/r/pull/9"
 	real := "https://github.com/o/r/pull/8"
 	s.setTaskStage(ctx, todo.ID, "review", pr)
 	s.setTaskStage(ctx, todo.ID, "review", real)
 	s.setTaskStage(ctx, todo.ID, "review", pr)
 	s.watchDeploy(ctx, todo.ID, deployWatch{PR: pr, Since: time.Now()})
-	if err := s.forgetTaskPR(ctx, todo.ID, pr, real); err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, s.forgetTaskPR(ctx, todo.ID, pr, real))
 	restarted, _ := newTaskServiceOn(t, st)
 	got := restarted.todoStages(ctx)[todo.ID]
-	if got.PR != real || slices.Contains(got.PRs, pr) || got.Deploy != nil {
-		t.Fatalf("non-PR removal did not survive restart: %+v", got)
-	}
+	failSupervisionIf(t, got.PR != real || slices.Contains(got.PRs, pr) || got.Deploy != nil, "non-PR removal did not survive restart: %+v", got)
 	if current := todoNow(s, todo.ID); current.PRURL != real || slices.Contains(current.PRs, pr) {
 		t.Fatalf("task disagrees with persisted stages: %+v", current)
 	}
@@ -485,9 +443,7 @@ func newDeliveryGateTask(t *testing.T, task map[string]any, forge *fakeForge, li
 		base[k] = v
 	}
 	raw, _ := json.Marshal(map[string]any{"tasks": []map[string]any{base}})
-	if _, err := s.toolTaskPlan(context.Background(), "conv1", raw); err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, supervisionEditError(s.toolTaskPlan(context.Background(), "conv1", raw)))
 	waitFor(t, "agent", func() bool { return len(onlyTodo(s).Agents) == 1 })
 	todo := onlyTodo(s)
 	if len(links) > 0 {
@@ -513,9 +469,7 @@ func TestDeliveryGateChecksLinkedRepositoryIssuesAndPRs(t *testing.T) {
 		setDeliveryGate(t, s, deliveryGateOff)
 		checks := []ReviewCheck{{Criterion: "PR merged and issue #42 closed", Met: true, Evidence: "PR #9 merged"}}
 		_, err := acceptReview(s, todo.ID, map[string]any{"checks": checks})
-		if err == nil || !strings.Contains(err.Error(), "https://github.com/o/r/issues/42") || !strings.Contains(err.Error(), "still open") || !strings.Contains(err.Error(), "external_event") {
-			t.Fatalf("open linked issue did not block acceptance: %v", err)
-		}
+		failSupervisionIf(t, err == nil || !strings.Contains(err.Error(), "https://github.com/o/r/issues/42") || !strings.Contains(err.Error(), "still open") || !strings.Contains(err.Error(), "external_event"), "open linked issue did not block acceptance: %v", err)
 		if got := todoNow(s, todo.ID); got.DoneAt != nil {
 			t.Fatal("task closed while linked issue remained open")
 		}
@@ -581,10 +535,8 @@ func TestDeliveryGateChecksLinkedRepositoryIssuesAndPRs(t *testing.T) {
 		for _, gate := range []string{deliveryGateLive, deliveryGateMerged} {
 			setDeliveryGate(t, s, gate)
 			_, err := acceptReview(s, todo.ID, map[string]any{"checks": checks})
-			if err == nil || !strings.Contains(err.Error(), "github.com") || todoNow(s, todo.ID).DoneAt != nil ||
-				!strings.Contains(err.Error(), "reference") || !strings.Contains(err.Error(), "delivery_gate") {
-				t.Fatalf("%s gate needs a verified issue: %v", gate, err)
-			}
+			failSupervisionIf(t, err == nil || !strings.Contains(err.Error(), "github.com") || todoNow(s, todo.ID).DoneAt != nil ||
+				!strings.Contains(err.Error(), "reference") || !strings.Contains(err.Error(), "delivery_gate"), "%s gate needs a verified issue: %v", gate, err)
 		}
 	})
 
@@ -597,10 +549,8 @@ func TestDeliveryGateChecksLinkedRepositoryIssuesAndPRs(t *testing.T) {
 		st.mu.Unlock()
 		checks := []ReviewCheck{{Criterion: "Fix merged", Met: true, Evidence: "merged"}}
 		res, err := acceptReview(s, todo.ID, map[string]any{"checks": checks})
-		if err == nil || !strings.Contains(err.Error(), "db connection reset") ||
-			(!strings.Contains(err.Error(), "暂时无法验证") && !strings.Contains(err.Error(), "temporarily cannot be verified")) {
-			t.Fatalf("repository store failure did not fail closed: res=%q err=%v", res, err)
-		}
+		failSupervisionIf(t, err == nil || !strings.Contains(err.Error(), "db connection reset") ||
+			(!strings.Contains(err.Error(), "暂时无法验证") && !strings.Contains(err.Error(), "temporarily cannot be verified")), "repository store failure did not fail closed: res=%q err=%v", res, err)
 		if got := todoNow(s, todo.ID); got.DoneAt != nil {
 			t.Fatal("task closed despite repository link store failure")
 		}
@@ -621,9 +571,7 @@ func TestReferenceIssueDoesNotBlockAcceptance(t *testing.T) {
 	s, _, todo := newDeliveryGateTask(t, map[string]any{
 		"title": "Fix bug #42", "prompt": "Fix issue #42", "done_when": []string{"Issue #42 closed"},
 	}, &fakeForge{issueStates: map[string]string{"o/r#42": "open"}}, repository.LinkInput{URL: issueURL, Role: repository.LinkRoleReference})
-	if got := linkRoles(t, s, todo.ID)[issueURL]; got != repository.LinkRoleReference {
-		t.Fatalf("issue stored as %q, want reference", got)
-	}
+	requireSupervisionEqual(t, linkRoles(t, s, todo.ID)[issueURL], repository.LinkRoleReference, "issue stored as %q, want reference")
 	checks := []ReviewCheck{{Criterion: "Issue #42 closed", Met: true, Evidence: "reference only"}}
 	if _, err := acceptReview(s, todo.ID, map[string]any{"checks": checks}); err != nil {
 		t.Fatalf("open reference issue blocked acceptance: %v", err)

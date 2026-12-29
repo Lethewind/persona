@@ -25,31 +25,29 @@ func TestReviewLeftWaitingByASideConversationGoesToTheMainConversation(t *testin
 	s, f, todo := sideReviewFixture(t)
 	ctx := context.Background()
 	supervisor := func() string { return todoNow(s, todo.ID).Supervision.Supervisor }
+	// The simulated watch jumps an hour. Flush after the handoff so a
+	// wall-clock timer cannot dispatch a cardless reminder between steps.
+	s.stopSuperviseTimers()
 
 	s.superviseWatch(ctx, time.Now().Add(10*time.Minute))
-	if got := supervisor(); got != "side1" {
-		t.Fatalf("handed to %q after 10 minutes: the side conversation still has time to review", got)
-	}
+	requireSupervisionEqual(t, supervisor(), "side1", "handed to %q after 10 minutes: the side conversation still has time to review")
 	setSettings(t, s, func(v *Settings) {
 		v.PinnedConversations = []assistantwire.ConversationPin{{ConversationID: "side1", MachineID: "server"}}
 	})
 	listSide(f, proto.StatusIdle)
 	s.superviseWatch(ctx, time.Now().Add(time.Hour))
-	if got := supervisor(); got != "side1" {
-		t.Fatalf("handed pinned side conversation to %q", got)
-	}
+	requireSupervisionEqual(t, supervisor(), "side1", "handed pinned side conversation to %q")
 	setSettings(t, s, func(v *Settings) { v.PinnedConversations = nil })
 	listSide(f, proto.StatusWorking)
 	s.superviseWatch(ctx, time.Now().Add(time.Hour))
-	if got := supervisor(); got != "side1" {
-		t.Fatalf("handed to %q while the side conversation is in a turn", got)
-	}
+	requireSupervisionEqual(t, supervisor(), "side1", "handed to %q while the side conversation is in a turn")
 	listSide(f, proto.StatusIdle)
 	s.superviseWatch(ctx, time.Now().Add(time.Hour))
 	got := todoNow(s, todo.ID)
 	if v := got.Supervision; v.Supervisor != "conv1" || v.State != reviewPending || got.Origin != "side1" || got.DoneAt != nil {
 		t.Fatalf("not handed over as it was: origin %q, done %v, ledger %+v", got.Origin, got.DoneAt, v)
 	}
+	flushSuperviseDigest(t, ctx, s)
 	waitFor(t, "the review told to the main conversation", func() bool { return reviewsTold(f, "conv1", todo.ID) == 1 })
 	var told string
 	for _, text := range f.noticesTo("conv1") {
@@ -57,13 +55,11 @@ func TestReviewLeftWaitingByASideConversationGoesToTheMainConversation(t *testin
 			told = text
 		}
 	}
-	if !strings.Contains(told, "待逐项复核，不代表完成") || !strings.Contains(told, "转给你验收") {
-		t.Fatalf("the main conversation is not told that the review is handed to it, and why:\n%s", told)
-	}
+	failSupervisionIf(t, !strings.Contains(told, "待逐项复核，不代表完成") || !strings.Contains(told, "转给你验收"), "the main conversation is not told that the review is handed to it, and why:\n%s", told)
 	// Repeated passes before the review reminder must leave the handover notification at one.
 	s.superviseWatch(ctx, time.Now().Add(90*time.Minute))
 	s.superviseWatch(ctx, time.Now().Add(105*time.Minute))
-	s.sendDigest(ctx)
+	flushSuperviseDigest(t, ctx, s)
 	if n, m := reviewsTold(f, "conv1", todo.ID), reviewsTold(f, "side1", todo.ID); n != 1 || m != 1 {
 		t.Fatalf("told the main conversation %d time(s) and the side conversation %d: want once each", n, m)
 	}
@@ -91,13 +87,9 @@ func TestReviewLeftWaitingByASideConversationStaysWithMainWhenBackgroundIsConfig
 		proto.Session{SessionID: "bg1", MachineID: "server", Assistant: true, Status: proto.StatusIdle})
 
 	s.superviseWatch(ctx, time.Now().Add(time.Hour))
-	if got := todoNow(s, todo.ID).Supervision.Supervisor; got != "conv1" {
-		t.Fatalf("the ledger names %q, want the main conversation", got)
-	}
+	requireSupervisionEqual(t, todoNow(s, todo.ID).Supervision.Supervisor, "conv1", "the ledger names %q, want the main conversation")
 	waitFor(t, "the review told to the main conversation", func() bool { return reviewsTold(f, "conv1", todo.ID) == 1 })
-	if n := reviewsTold(f, "bg1", todo.ID); n != 0 {
-		t.Fatalf("the legacy background conversation got %d new supervision message(s)", n)
-	}
+	requireSupervisionEqual(t, reviewsTold(f, "bg1", todo.ID), 0, "the legacy background conversation got %d new supervision message(s)")
 	if _, err := runJSON(t, s, "conv1", "task_review", map[string]any{"todo_id": todo.ID, "verdict": "accepted", "note": "PR 已合并",
 		"checks": []map[string]any{{"criterion": "PR 合并到 main", "met": true, "evidence": "pull/7"}}}); err != nil {
 		t.Fatalf("the main conversation cannot review the task handed to it: %v", err)
@@ -115,25 +107,19 @@ func TestReviewOfASideConversationThatIsGoneIsHandedOver(t *testing.T) {
 
 	f.setSessions("server") // nothing listed yet
 	s.superviseWatch(ctx, time.Now().Add(time.Hour))
-	if got := supervisor(); got != "side1" {
-		t.Fatalf("handed to %q while the machine has listed no assistant conversation", got)
-	}
+	requireSupervisionEqual(t, supervisor(), "side1", "handed to %q while the machine has listed no assistant conversation")
 	f.setSessions("server", proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle})
 	f.mu.Lock()
 	f.down = map[string]bool{"server": true}
 	f.mu.Unlock()
 	s.superviseWatch(ctx, time.Now().Add(time.Hour))
-	if got := supervisor(); got != "side1" {
-		t.Fatalf("handed to %q while the assistant's machine is away", got)
-	}
+	requireSupervisionEqual(t, supervisor(), "side1", "handed to %q while the assistant's machine is away")
 	f.mu.Lock()
 	f.down = nil
 	f.mu.Unlock()
 	s.superviseWatch(ctx, time.Now().Add(time.Hour))
 	s.superviseWatch(ctx, time.Now().Add(time.Hour)) // two independent passes (#33509)
-	if got := supervisor(); got != "conv1" {
-		t.Fatalf("the review of a conversation that is gone stays with %q", got)
-	}
+	requireSupervisionEqual(t, supervisor(), "conv1", "the review of a conversation that is gone stays with %q")
 	waitFor(t, "the review told to the main conversation", func() bool { return reviewsTold(f, "conv1", todo.ID) == 1 })
 }
 
@@ -150,19 +136,13 @@ func TestReviewLeftWaitingByALeaderStaysWithIt(t *testing.T) {
 	})
 	c := boxAgent("manual01")
 	s, f := leadTakeEnv(t, c)
-	if _, err := runJSON(t, s, "lead0001", "agent_supervise", map[string]any{"machine": "box", "session_id": c.SessionID}); err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, supervisionEditError(runJSON(t, s, "lead0001", "agent_supervise", map[string]any{"machine": "box", "session_id": c.SessionID})))
 	todo := deliverPendingReview(t, s, f, onlyTodo(s), "lead0001")
 	s.superviseWatch(t.Context(), time.Now().Add(time.Hour))
 	s.sendDigest(t.Context())
 	waitFor(t, "the cardless reminder to the lead", func() bool { return reviewsTold(f, "lead0001", todo.ID) == 2 })
-	if got := todoNow(s, todo.ID).Supervision.Supervisor; got != "lead0001" {
-		t.Fatalf("the review moved to %q", got)
-	}
-	if n := reviewsTold(f, "conv1", todo.ID); n != 0 {
-		t.Fatalf("main got %d supervision messages for the lead's review", n)
-	}
+	requireSupervisionEqual(t, todoNow(s, todo.ID).Supervision.Supervisor, "lead0001", "the review moved to %q")
+	requireSupervisionEqual(t, reviewsTold(f, "conv1", todo.ID), 0, "main got %d supervision messages for the lead's review")
 }
 
 // reviewSignalsTold counts sigReview supervision notices sent to conv for task id, ignoring non-review wakes
@@ -209,9 +189,7 @@ func sideReviewProductionFixture(t *testing.T) (*Service, *fakeHub, Todo, superv
 		},
 	)
 	todo, err := s.createTodo(ctx, "Fix login crash", "Fix iPad landscape login crash", "side1", "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, err)
 	mustDo(t, s.superviseTodo(ctx, todo.ID, "side1", []string{"PR merged to main"}, 30))
 	mustDo(t, s.linkTodoAgent(ctx, todo.ID, "box", "worker1", "Fix login crash", "/code/app", "claude"))
 	f.setSessions("box", proto.Session{
@@ -228,18 +206,12 @@ func sideReviewProductionFixture(t *testing.T) (*Service, *fakeHub, Todo, superv
 		v.State = reviewPending
 		return true
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, err)
 	initial := superviseSignal{Todo: todo.ID, Kind: sigReview, Key: reviewKey(&v), Detail: "All checks passed."}
 	s.signal(initial)
 	flushSuperviseDigest(t, ctx, s)
-	if n := reviewsTold(f, "side1", todo.ID); n != 1 {
-		t.Fatalf("side1 received %d initial review notice(s), want 1", n)
-	}
-	if n := reviewsTold(f, "conv1", todo.ID); n != 0 {
-		t.Fatalf("conv1 received %d initial review notice(s), want 0", n)
-	}
+	requireSupervisionEqual(t, reviewsTold(f, "side1", todo.ID), 1, "side1 received %d initial review notice(s), want 1")
+	requireSupervisionEqual(t, reviewsTold(f, "conv1", todo.ID), 0, "conv1 received %d initial review notice(s), want 0")
 	return s, f, todoNow(s, todo.ID), initial
 }
 
@@ -250,22 +222,16 @@ func TestSideHandoverReviewDeliversToMainAfterSideDedup(t *testing.T) {
 			ctx := context.Background()
 
 			initialEntry, ok := s.digestEntry(ctx, initial, s.webBase(ctx))
-			if !ok || initialEntry.Last == "" {
-				t.Fatalf("initial digestEntry = %+v, ok=%v; want non-empty Last", initialEntry, ok)
-			}
+			failSupervisionIf(t, !ok || initialEntry.Last == "", "initial digestEntry = %+v, ok=%v; want non-empty Last", initialEntry, ok)
 			sideDedupKey, _ := digestFingerprint(initialEntry, initial)
 			s.supervise.dedupMu.Lock()
 			_, hadSideReceipt := s.supervise.dedup[sideDedupKey]
 			s.supervise.dedupMu.Unlock()
-			if !hadSideReceipt {
-				t.Fatalf("initial side1 delivery did not record deduplication fingerprint %q", sideDedupKey)
-			}
+			failSupervisionIf(t, !hadSideReceipt, "initial side1 delivery did not record deduplication fingerprint %q", sideDedupKey)
 
 			switch mode {
 			case "archived":
-				if _, err := s.archive().Set(ctx, "server", "side1", true, titleByUser); err != nil {
-					t.Fatal(err)
-				}
+				requireSupervisionOK(t, supervisionEditError(s.archive().Set(ctx, "server", "side1", true, titleByUser)))
 				// A watch pass before the digest flushes must not strip Recipient from the pending handover signal.
 				s.superviseWatch(ctx, time.Now())
 			case "gone":
@@ -278,16 +244,12 @@ func TestSideHandoverReviewDeliversToMainAfterSideDedup(t *testing.T) {
 				s.superviseWatch(ctx, time.Now().Add(time.Hour))
 			}
 			cur := todoNow(s, todo.ID)
-			if cur.Supervision == nil || cur.Supervision.Supervisor != "conv1" {
-				t.Fatalf("after %s handover, supervisor = %+v, want conv1", mode, cur.Supervision)
-			}
+			failSupervisionIf(t, cur.Supervision == nil || cur.Supervision.Supervisor != "conv1", "after %s handover, supervisor = %+v, want conv1", mode, cur.Supervision)
 
 			s.supervise.mu.Lock()
 			pendingReview, hasPending := s.supervise.pending[todo.ID+"|"+sigReview]
 			s.supervise.mu.Unlock()
-			if !hasPending || pendingReview.Recipient != "conv1" {
-				t.Fatalf("after %s handover, pending sigReview = (%+v, ok=%v), want Recipient=conv1", mode, pendingReview, hasPending)
-			}
+			failSupervisionIf(t, !hasPending || pendingReview.Recipient != "conv1", "after %s handover, pending sigReview = (%+v, ok=%v), want Recipient=conv1", mode, pendingReview, hasPending)
 
 			flushSuperviseDigest(t, ctx, s)
 			if n := reviewSignalsTold(f, "conv1", todo.ID); n != 1 || !handoverNoticeDelivered(f, "conv1", todo.ID) {
@@ -299,9 +261,7 @@ func TestSideHandoverReviewDeliversToMainAfterSideDedup(t *testing.T) {
 			s.supervise.dedupMu.Lock()
 			_, sideReceiptKept := s.supervise.dedup[sideDedupKey]
 			s.supervise.dedupMu.Unlock()
-			if !sideReceiptKept {
-				t.Fatalf("handover deleted previous supervisor receipt %q", sideDedupKey)
-			}
+			failSupervisionIf(t, !sideReceiptKept, "handover deleted previous supervisor receipt %q", sideDedupKey)
 			if _, valid := s.digestEntry(ctx, superviseSignal{Todo: todo.ID, Kind: sigReview, Recipient: "side1"}, s.webBase(ctx)); valid {
 				t.Fatal("stale sigReview addressed to side1 was still admitted after handover")
 			}
@@ -312,13 +272,9 @@ func TestSideHandoverReviewDeliversToMainAfterSideDedup(t *testing.T) {
 			dup := superviseSignal{Todo: todo.ID, Kind: sigReview, Key: "review@duplicate-same-recipient", Recipient: "conv1", Detail: "duplicate"}
 			s.signal(dup)
 			flushSuperviseDigest(t, ctx, s)
-			if n := reviewSignalsTold(f, "conv1", todo.ID); n != 1 {
-				t.Fatalf("duplicate delivery sent %d sigReview notice(s) to conv1, want 1", n)
-			}
+			requireSupervisionEqual(t, reviewSignalsTold(f, "conv1", todo.ID), 1, "duplicate delivery sent %d sigReview notice(s) to conv1, want 1")
 			dupEntry, ok := s.digestEntry(ctx, dup, s.webBase(ctx))
-			if !ok {
-				t.Fatal("digestEntry rejected current supervisor conv1")
-			}
+			failSupervisionIf(t, !ok, "digestEntry rejected current supervisor conv1")
 			if out, _, _, err := s.reserveSupervision(ctx, []prompts.SuperviseEntry{dupEntry}, []superviseSignal{dup}, time.Now()); err != nil || len(out) != 0 {
 				t.Fatalf("reserveSupervision did not deduplicate repeat sigReview for conv1: len=%d err=%v", len(out), err)
 			}
@@ -346,32 +302,22 @@ func TestSideHandoverExternalPRSameKeyDeliversOnceToMain(t *testing.T) {
 				},
 			)
 			todo, err := s.createTodo(ctx, "Wait on upstream PR", "Wait for PR #12", "side1", "")
-			if err != nil {
-				t.Fatal(err)
-			}
+			requireSupervisionOK(t, err)
 			mustDo(t, s.superviseTodo(ctx, todo.ID, "side1", []string{"PR merged"}, 30, "plan"))
 			args := externalPRParkArgs(externalPRSource)
 			args["todo_id"] = todo.ID
-			if _, err := runJSON(t, s, "side1", "task_review", args); err != nil {
-				t.Fatal(err)
-			}
+			requireSupervisionOK(t, supervisionEditError(runJSON(t, s, "side1", "task_review", args)))
 			s.deploy.forge = &externalPRForge{terminal: "merged"}
 			now := time.Now()
 			s.sweepPRStatuses(ctx, now)
 			flushSuperviseDigest(t, ctx, s)
-			if n := reviewSignalsTold(f, "side1", todo.ID); n != 1 {
-				t.Fatalf("side1 received %d external-PR review notice(s), want 1", n)
-			}
+			requireSupervisionEqual(t, reviewSignalsTold(f, "side1", todo.ID), 1, "side1 received %d external-PR review notice(s), want 1")
 			origKey := reviewKey(todoNow(s, todo.ID).Supervision)
-			if !strings.HasPrefix(origKey, externalPRReviewPrefix) {
-				t.Fatalf("reviewKey = %q, want prefix %q", origKey, externalPRReviewPrefix)
-			}
+			failSupervisionIf(t, !strings.HasPrefix(origKey, externalPRReviewPrefix), "reviewKey = %q, want prefix %q", origKey, externalPRReviewPrefix)
 
 			switch mode {
 			case "archived":
-				if _, err := s.archive().Set(ctx, "server", "side1", true, titleByUser); err != nil {
-					t.Fatal(err)
-				}
+				requireSupervisionOK(t, supervisionEditError(s.archive().Set(ctx, "server", "side1", true, titleByUser)))
 			case "timeout":
 				s.superviseWatch(ctx, now.Add(time.Hour))
 			}
@@ -389,15 +335,11 @@ func TestSideHandoverExternalPRSameKeyDeliversOnceToMain(t *testing.T) {
 			flushSuperviseDigest(t, ctx, s)
 			dup := superviseSignal{Todo: todo.ID, Kind: sigReview, Key: origKey, Recipient: "conv1"}
 			dupEntry, ok := s.digestEntry(ctx, dup, s.webBase(ctx))
-			if !ok {
-				t.Fatal("digestEntry rejected conv1 external-PR review")
-			}
+			failSupervisionIf(t, !ok, "digestEntry rejected conv1 external-PR review")
 			if out, _, _, err := s.reserveSupervision(ctx, []prompts.SuperviseEntry{dupEntry}, []superviseSignal{dup}, now.Add(2*time.Hour)); err != nil || len(out) != 0 {
 				t.Fatalf("repeat external-PR sigReview for conv1 was not deduplicated: len=%d err=%v", len(out), err)
 			}
-			if n := reviewSignalsTold(f, "conv1", todo.ID); n != 1 {
-				t.Fatalf("repeat watches sent %d external-PR sigReview notice(s) to conv1, want 1", n)
-			}
+			requireSupervisionEqual(t, reviewSignalsTold(f, "conv1", todo.ID), 1, "repeat watches sent %d external-PR sigReview notice(s) to conv1, want 1")
 		})
 	}
 }
@@ -426,30 +368,22 @@ func TestRehomeWorkerReviewDeliversAfterLeaderDedup(t *testing.T) {
 		v.State = reviewPending
 		return true
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, err)
 	s.signal(superviseSignal{Todo: worker.ID, Kind: sigReview, Key: reviewKey(&v), Detail: "Worker done."})
 	flushSuperviseDigest(t, ctx, s)
-	if len(deliveredTo(f, "s1")) == 0 {
-		t.Fatal("task leader did not receive initial worker sigReview")
-	}
+	failSupervisionIf(t, len(deliveredTo(f, "s1")) == 0, "task leader did not receive initial worker sigReview")
 
 	if ok, err := s.autoDoneTodo(ctx, leaderTodo.ID, "leader finished", time.Now().Add(-time.Minute)); err != nil || !ok {
 		t.Fatalf("close leader task: ok=%v err=%v", ok, err)
 	}
 	s.rehomeLeaderlessWorkers(ctx)
 	flushSuperviseDigest(t, ctx, s)
-	if n := reviewSignalsTold(f, "conv1", worker.ID); n != 1 {
-		t.Fatalf("after rehoming leaderless worker, conv1 received %d sigReview notice(s), want 1", n)
-	}
+	requireSupervisionEqual(t, reviewSignalsTold(f, "conv1", worker.ID), 1, "after rehoming leaderless worker, conv1 received %d sigReview notice(s), want 1")
 
 	dup := superviseSignal{Todo: worker.ID, Kind: sigReview, Key: "review@duplicate-rehome", Recipient: "conv1"}
 	s.signal(dup)
 	flushSuperviseDigest(t, ctx, s)
-	if n := reviewSignalsTold(f, "conv1", worker.ID); n != 1 {
-		t.Fatalf("duplicate rehomed review sent %d sigReview notice(s) to conv1, want 1", n)
-	}
+	requireSupervisionEqual(t, reviewSignalsTold(f, "conv1", worker.ID), 1, "duplicate rehomed review sent %d sigReview notice(s) to conv1, want 1")
 }
 
 func TestSideHandoverSameMicrosecondTurnReceiptDeliversToMain(t *testing.T) {
@@ -489,9 +423,7 @@ func TestSideHandoverSameMicrosecondTurnReceiptDeliversToMain(t *testing.T) {
 		v.Supervisor = "conv1"
 		return true
 	})
-	if err != nil || !changed {
-		t.Fatalf("updateSupervisionGuardedAt: changed=%v err=%v", changed, err)
-	}
+	failSupervisionIf(t, err != nil || !changed, "updateSupervisionGuardedAt: changed=%v err=%v", changed, err)
 	if reviewKey(&v) != origKey {
 		t.Fatalf("same-microsecond reviewKey = %q, want %q", reviewKey(&v), origKey)
 	}
@@ -500,17 +432,13 @@ func TestSideHandoverSameMicrosecondTurnReceiptDeliversToMain(t *testing.T) {
 	// A watch pass before the digest flushes must keep Recipient=conv1 on both the pending signal and the turn ledger.
 	s.superviseWatch(ctx, origAt)
 	flushSuperviseDigest(t, ctx, s)
-	if n := reviewSignalsTold(f, "conv1", todo.ID); n != 1 {
-		t.Fatalf("same-microsecond handover delivered %d sigReview notice(s) to conv1, want 1", n)
-	}
+	requireSupervisionEqual(t, reviewSignalsTold(f, "conv1", todo.ID), 1, "same-microsecond handover delivered %d sigReview notice(s) to conv1, want 1")
 
 	// Repeat admission for conv1 and watchSignals with empty Recipient must stay deduplicated.
 	s.signalHandedOverReview(todo.ID, "conv1", origKey, "duplicate")
 	s.superviseWatch(ctx, origAt)
 	flushSuperviseDigest(t, ctx, s)
-	if n := reviewSignalsTold(f, "conv1", todo.ID); n != 1 {
-		t.Fatalf("repeat same-microsecond handover delivered %d sigReview notice(s) to conv1, want 1", n)
-	}
+	requireSupervisionEqual(t, reviewSignalsTold(f, "conv1", todo.ID), 1, "repeat same-microsecond handover delivered %d sigReview notice(s) to conv1, want 1")
 }
 
 func TestSideHandoverExternalPRSecondaryTransferToLeadDeliversOnce(t *testing.T) {
@@ -536,28 +464,20 @@ func TestSideHandoverExternalPRSecondaryTransferToLeadDeliversOnce(t *testing.T)
 				},
 			)
 			todo, err := s.createTodo(ctx, "Wait on upstream PR", "Wait for PR #12", "side1", "")
-			if err != nil {
-				t.Fatal(err)
-			}
+			requireSupervisionOK(t, err)
 			mustDo(t, s.superviseTodo(ctx, todo.ID, "side1", []string{"PR merged"}, 30, "plan"))
 			args := externalPRParkArgs(externalPRSource)
 			args["todo_id"] = todo.ID
-			if _, err := runJSON(t, s, "side1", "task_review", args); err != nil {
-				t.Fatal(err)
-			}
+			requireSupervisionOK(t, supervisionEditError(runJSON(t, s, "side1", "task_review", args)))
 			s.deploy.forge = &externalPRForge{terminal: "merged"}
 			now := time.Now()
 			s.sweepPRStatuses(ctx, now)
 			flushSuperviseDigest(t, ctx, s)
-			if n := reviewSignalsTold(f, "side1", todo.ID); n != 1 {
-				t.Fatalf("side1 received %d external-PR review notice(s), want 1", n)
-			}
+			requireSupervisionEqual(t, reviewSignalsTold(f, "side1", todo.ID), 1, "side1 received %d external-PR review notice(s), want 1")
 			origKey := reviewKey(todoNow(s, todo.ID).Supervision)
 
 			// First handover: side1 archived -> main (conv1), holding the review before conv1 receives it.
-			if _, err := s.archive().Set(ctx, "server", "side1", true, titleByUser); err != nil {
-				t.Fatal(err)
-			}
+			requireSupervisionOK(t, supervisionEditError(s.archive().Set(ctx, "server", "side1", true, titleByUser)))
 			if stage == "queued_untried_on_main" {
 				// Simulate conv1 busy so the handed-over review is admitted untried into conv1's relay queue
 				// and populates supervise.sent[todo|review] == origKey.
@@ -566,42 +486,30 @@ func TestSideHandoverExternalPRSecondaryTransferToLeadDeliversOnce(t *testing.T)
 					proto.Session{SessionID: "lead1", MachineID: "server", Assistant: true, Status: proto.StatusIdle},
 				)
 				flushSuperviseDigest(t, ctx, s)
-				if n := reviewSignalsTold(f, "conv1", todo.ID); n != 0 {
-					t.Fatalf("busy conv1 unexpectedly received %d review notice(s)", n)
-				}
+				requireSupervisionEqual(t, reviewSignalsTold(f, "conv1", todo.ID), 0, "busy conv1 unexpectedly received %d review notice(s)")
 			}
 
 			// Second handover (explicit Move to / agent_transfer): conv1 -> direction lead1.
 			s.supervise.routingMu.Lock()
 			_, blockedBy, terr := s.transferTaskLocked(ctx, todoNow(s, todo.ID), "lead1", "conv1")
 			s.supervise.routingMu.Unlock()
-			if terr != nil || blockedBy != "" {
-				t.Fatalf("transferTaskLocked(conv1 -> lead1): blockedBy=%q err=%v", blockedBy, terr)
-			}
+			failSupervisionIf(t, terr != nil || blockedBy != "", "transferTaskLocked(conv1 -> lead1): blockedBy=%q err=%v", blockedBy, terr)
 
 			// A same-key watch pass before flushing must not resurrect stale Recipient=conv1.
 			s.superviseWatch(ctx, now.Add(time.Minute))
 			s.supervise.mu.Lock()
 			pendingReview, hasPending := s.supervise.pending[todo.ID+"|"+sigReview]
 			s.supervise.mu.Unlock()
-			if !hasPending || pendingReview.Key != origKey || pendingReview.To != "lead1" || pendingReview.Recipient != "lead1" {
-				t.Fatalf("after secondary transfer, pending sigReview = (%+v, ok=%v), want Key=%q To=lead1 Recipient=lead1", pendingReview, hasPending, origKey)
-			}
+			failSupervisionIf(t, !hasPending || pendingReview.Key != origKey || pendingReview.To != "lead1" || pendingReview.Recipient != "lead1", "after secondary transfer, pending sigReview = (%+v, ok=%v), want Key=%q To=lead1 Recipient=lead1", pendingReview, hasPending, origKey)
 
 			flushSuperviseDigest(t, ctx, s)
-			if n := reviewSignalsTold(f, "lead1", todo.ID); n != 1 {
-				t.Fatalf("lead1 received %d external-PR review notice(s) after secondary transfer, want 1", n)
-			}
-			if n := reviewSignalsTold(f, "conv1", todo.ID); n != 0 {
-				t.Fatalf("conv1 received %d review notice(s) after transfer to lead1, want 0", n)
-			}
+			requireSupervisionEqual(t, reviewSignalsTold(f, "lead1", todo.ID), 1, "lead1 received %d external-PR review notice(s) after secondary transfer, want 1")
+			requireSupervisionEqual(t, reviewSignalsTold(f, "conv1", todo.ID), 0, "conv1 received %d review notice(s) after transfer to lead1, want 0")
 
 			// Subsequent watches must stay deduplicated for lead1.
 			s.superviseWatch(ctx, now.Add(2*time.Minute))
 			flushSuperviseDigest(t, ctx, s)
-			if n := reviewSignalsTold(f, "lead1", todo.ID); n != 1 {
-				t.Fatalf("repeat watch delivered %d review notice(s) to lead1, want 1", n)
-			}
+			requireSupervisionEqual(t, reviewSignalsTold(f, "lead1", todo.ID), 1, "repeat watch delivered %d review notice(s) to lead1, want 1")
 		})
 	}
 
@@ -610,9 +518,7 @@ func TestSideHandoverExternalPRSecondaryTransferToLeadDeliversOnce(t *testing.T)
 		[]superviseSignal{{Todo: "todo_1", Kind: sigReview, Key: "external-pr@1", To: "conv1", Recipient: "conv1"}},
 		[]superviseSignal{{Todo: "todo_1", Kind: sigReview, Key: "external-pr@1", To: "lead1"}},
 	)
-	if len(merged) != 1 || merged[0].To != "lead1" || merged[0].Recipient != "" {
-		t.Fatalf("mergeSignals kept stale Recipient across target change: %+v", merged)
-	}
+	failSupervisionIf(t, len(merged) != 1 || merged[0].To != "lead1" || merged[0].Recipient != "", "mergeSignals kept stale Recipient across target change: %+v", merged)
 }
 
 func TestExternalPRDedupUpgradeCompatibilityPreservesLegacyReceipt(t *testing.T) {
@@ -627,22 +533,16 @@ func TestExternalPRDedupUpgradeCompatibilityPreservesLegacyReceipt(t *testing.T)
 		proto.Session{SessionID: "lead1", MachineID: "server", Assistant: true, Status: proto.StatusIdle},
 	)
 	todo, err := s.createTodo(ctx, "Wait on upstream PR", "Wait for PR #12", "lead1", "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, err)
 	mustDo(t, s.superviseTodo(ctx, todo.ID, "lead1", []string{"PR merged"}, 30, "plan"))
 	args := externalPRParkArgs(externalPRSource)
 	args["todo_id"] = todo.ID
-	if _, err := runJSON(t, s, "lead1", "task_review", args); err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, supervisionEditError(runJSON(t, s, "lead1", "task_review", args)))
 	s.deploy.forge = &externalPRForge{terminal: "merged"}
 	now := time.Now()
 	s.sweepPRStatuses(ctx, now)
 	origKey := reviewKey(todoNow(s, todo.ID).Supervision)
-	if !strings.HasPrefix(origKey, externalPRReviewPrefix) {
-		t.Fatalf("reviewKey = %q, want prefix %q", origKey, externalPRReviewPrefix)
-	}
+	failSupervisionIf(t, !strings.HasPrefix(origKey, externalPRReviewPrefix), "reviewKey = %q, want prefix %q", origKey, externalPRReviewPrefix)
 
 	// Simulate a pre-upgrade persistent receipt stored under the legacy 3-element key [todo, "review", "external_pr"]
 	// (no recipient/To element), with an empty in-memory cache as right after an upgrade restart.
@@ -656,9 +556,7 @@ func TestExternalPRDedupUpgradeCompatibilityPreservesLegacyReceipt(t *testing.T)
 			Todo: todo.ID,
 		},
 	}
-	if err := st.PutSetting(ctx, superviseDedupKey, legacyHistory); err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, st.PutSetting(ctx, superviseDedupKey, legacyHistory))
 	// Clear pending/sent/in-memory dedup and the post-#18543 to-do outbox entry written by sweepPRStatuses above so the
 	// store reflects a true pre-upgrade restart (before the Outbox existed, only superviseDedupKey held the receipt).
 	s.supervise.mu.Lock()
@@ -678,9 +576,7 @@ func TestExternalPRDedupUpgradeCompatibilityPreservesLegacyReceipt(t *testing.T)
 	// receipt and NOT re-wake lead1.
 	s.superviseWatch(ctx, now.Add(time.Minute))
 	flushSuperviseDigest(t, ctx, s)
-	if n := reviewSignalsTold(f, "lead1", todo.ID); n != 0 {
-		t.Fatalf("post-upgrade watch re-delivered %d external-PR review notice(s) to lead1, want 0", n)
-	}
+	requireSupervisionEqual(t, reviewSignalsTold(f, "lead1", todo.ID), 0, "post-upgrade watch re-delivered %d external-PR review notice(s) to lead1, want 0")
 
 	// An explicit handover to a new supervisor (conv1, Recipient=conv1) must still deliver once.
 	if _, _, err := s.updateSupervision(ctx, todo.ID, func(v *Supervision) bool {
@@ -692,9 +588,7 @@ func TestExternalPRDedupUpgradeCompatibilityPreservesLegacyReceipt(t *testing.T)
 	}
 	s.signalHandedOverReview(todo.ID, "conv1", origKey, "handed over to main")
 	flushSuperviseDigest(t, ctx, s)
-	if n := reviewSignalsTold(f, "conv1", todo.ID); n != 1 {
-		t.Fatalf("explicit handover to conv1 delivered %d external-PR review notice(s), want 1", n)
-	}
+	requireSupervisionEqual(t, reviewSignalsTold(f, "conv1", todo.ID), 1, "explicit handover to conv1 delivered %d external-PR review notice(s), want 1")
 
 	// After a restart where only conv1's recipient-scoped receipt exists, an ordinary watch for conv1 (To=conv1,
 	// Recipient="") must still be deduplicated.
@@ -706,9 +600,7 @@ func TestExternalPRDedupUpgradeCompatibilityPreservesLegacyReceipt(t *testing.T)
 		Key:  "",
 		Todo: todo.ID,
 	}
-	if err := st.PutSetting(ctx, superviseDedupKey, legacyHistory); err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, st.PutSetting(ctx, superviseDedupKey, legacyHistory))
 	s.supervise.mu.Lock()
 	s.supervise.pending = map[string]superviseSignal{}
 	s.supervise.sent = map[string]string{}
@@ -718,9 +610,7 @@ func TestExternalPRDedupUpgradeCompatibilityPreservesLegacyReceipt(t *testing.T)
 	s.supervise.dedupMu.Unlock()
 	s.superviseWatch(ctx, now.Add(2*time.Minute))
 	flushSuperviseDigest(t, ctx, s)
-	if n := reviewSignalsTold(f, "conv1", todo.ID); n != 1 {
-		t.Fatalf("post-restart watch after handover delivered %d total review notice(s) to conv1, want 1", n)
-	}
+	requireSupervisionEqual(t, reviewSignalsTold(f, "conv1", todo.ID), 1, "post-restart watch after handover delivered %d total review notice(s) to conv1, want 1")
 }
 
 func TestAgySideConversationNotHandedOverWhileAgyRuntimeUnlisted(t *testing.T) {
@@ -758,9 +648,7 @@ func TestAgySideConversationNotHandedOverWhileAgyRuntimeUnlisted(t *testing.T) {
 	)
 
 	todo1, err := s.createTodo(ctx, "Agy side task", "Verify agy runtime restart", agySide, "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, err)
 	mustDo(t, s.superviseTodo(ctx, todo1.ID, agySide, []string{"Verified"}, 30, "plan"))
 	if _, _, err := s.updateSupervision(ctx, todo1.ID, func(v *Supervision) bool {
 		v.State = reviewPending
@@ -770,9 +658,7 @@ func TestAgySideConversationNotHandedOverWhileAgyRuntimeUnlisted(t *testing.T) {
 	}
 
 	todo2, err := s.createTodo(ctx, "Deleted agy side task", "Verify explicit deletion handover", agyDel, "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, err)
 	mustDo(t, s.superviseTodo(ctx, todo2.ID, agyDel, []string{"Verified"}, 30, "plan"))
 
 	// Simulate hub restart or missing runtimepkg where Claude assistant sessions are listed,
@@ -783,9 +669,7 @@ func TestAgySideConversationNotHandedOverWhileAgyRuntimeUnlisted(t *testing.T) {
 	if got := s.sideConversationStatus(ctx, s.settings(ctx), agySide); got != "" {
 		t.Fatalf("sideConversationStatus(%q) while agy runtime unlisted = %q, want empty", agySide, got)
 	}
-	if s.conversationAway(ctx, s.settings(ctx), agySide) {
-		t.Fatalf("conversationAway(%q) while agy runtime unlisted = true, want false", agySide)
-	}
+	failSupervisionIf(t, s.conversationAway(ctx, s.settings(ctx), agySide), "conversationAway(%q) while agy runtime unlisted = true, want false", agySide)
 	// Even past sideReviewAfter, an unlisted agy runtime must not trigger gone or away handover.
 	s.superviseWatch(ctx, time.Now().Add(time.Hour))
 	if got := todoNow(s, todo1.ID).Supervision.Supervisor; got != agySide {
@@ -805,9 +689,7 @@ func TestAgySideConversationNotHandedOverWhileAgyRuntimeUnlisted(t *testing.T) {
 			Capabilities: &proto.SessionCapabilities{SupervisionPolicy: true},
 		},
 	)
-	if !s.canReviewLedger(ctx, agySide, todoNow(s, todo1.ID), todoNow(s, todo1.ID).Supervision) {
-		t.Fatal("agySide lost review permission after agy runtime reconnected")
-	}
+	failSupervisionIf(t, !s.canReviewLedger(ctx, agySide, todoNow(s, todo1.ID), todoNow(s, todo1.ID).Supervision), "agySide lost review permission after agy runtime reconnected")
 	// When the agy runtime IS listing other agy assistant sessions and agySide is absent, it hands over as gone.
 	f.setSessions("server",
 		proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle},
@@ -823,9 +705,7 @@ func TestAgySideConversationNotHandedOverWhileAgyRuntimeUnlisted(t *testing.T) {
 	)
 	s.superviseWatch(ctx, time.Now())
 	s.superviseWatch(ctx, time.Now().Add(superviseTick)) // two independent passes (#33509)
-	if got := todoNow(s, todo1.ID).Supervision.Supervisor; got != "conv1" {
-		t.Fatalf("todo1 supervisor = %q after agy runtime listed other sessions without agySide, want conv1", got)
-	}
+	requireSupervisionEqual(t, todoNow(s, todo1.ID).Supervision.Supervisor, "conv1", "todo1 supervisor = %q after agy runtime listed other sessions without agySide, want conv1")
 
 	// Explicit durable deletion hands over even when zero agy assistant sessions remain listed.
 	f.setSessions("server",
@@ -833,7 +713,5 @@ func TestAgySideConversationNotHandedOverWhileAgyRuntimeUnlisted(t *testing.T) {
 	)
 	s.refreshDurableConversationDeletion(ctx, "server", agyDel, deletedConversation{At: time.Now().UTC()})
 	s.superviseWatch(ctx, time.Now())
-	if got := todoNow(s, todo2.ID).Supervision.Supervisor; got != "conv1" {
-		t.Fatalf("todo2 supervisor = %q after explicit durable deletion, want conv1", got)
-	}
+	requireSupervisionEqual(t, todoNow(s, todo2.ID).Supervision.Supervisor, "conv1", "todo2 supervisor = %q after explicit durable deletion, want conv1")
 }

@@ -262,6 +262,10 @@ func recoverOwnerCancelTodo(ctx context.Context, s *Service, id, reason string, 
 			for _, srcRow := range updatedSources {
 				if parent := s.todos.todos[srcRow.TodoID]; parent != nil {
 					next := supervisionFromRow(srcRow)
+					// The audit projection predates the private assignment identity.
+					if prior := parent.Supervision; prior != nil && prior.Supervisor == next.Supervisor && prior.SupervisorSource == next.SupervisorSource {
+						next.transferID = prior.transferID
+					}
 					if s.todos.history.Cold(srcRow.TodoID) {
 						s.todos.history.SetHandoff(srcRow.TodoID, next.handoffOnly())
 					} else {

@@ -23,9 +23,7 @@ func TestSupervisionDigestDefaultsAndLegacyCompatibility(t *testing.T) {
 	if got := supervisionDigestPolicyOf(Settings{SupervisionBatchMinutes: &legacy}); got.Enabled || got.Batch != 45*time.Minute {
 		t.Fatalf("unset master must preserve the legacy manager interval: %+v", got)
 	}
-	if supervisionDigestSwitchOn(Settings{SupervisionBatchMinutes: &legacy}) {
-		t.Fatal("an unset new master must not display the unified policy as enabled")
-	}
+	failSupervisionIf(t, supervisionDigestSwitchOn(Settings{SupervisionBatchMinutes: &legacy}), "an unset new master must not display the unified policy as enabled")
 	off := false
 	if got := supervisionDigestPolicyOf(Settings{SupervisionDigestEnabled: &off, SupervisionBatchMinutes: &legacy}); got.Enabled || got.Batch != 0 {
 		t.Fatalf("explicit off must disable the optional interval: %+v", got)
@@ -102,9 +100,7 @@ func TestSupervisionDigestSettingsPut(t *testing.T) {
 		t.Fatalf("partial PUT: %d %s", rec.Code, rec.Body.String())
 	}
 	v = s.settings(context.Background())
-	if !v.supervisionDigestOn() || supervisionTodoIntervalMinutesOf(v) != 7 {
-		t.Fatal("partial PUT reset digest settings")
-	}
+	failSupervisionIf(t, !v.supervisionDigestOn() || supervisionTodoIntervalMinutesOf(v) != 7, "partial PUT reset digest settings")
 }
 
 func TestSupervisionDigestSameTodoHoldDoesNotBlockOthers(t *testing.T) {
@@ -118,9 +114,7 @@ func TestSupervisionDigestSameTodoHoldDoesNotBlockOthers(t *testing.T) {
 	}}
 	order := s.gateDigestBatchesForPolicy(context.Background(), []string{"lead"}, groups, now,
 		supervisionDigestPolicy{Enabled: true, Batch: 0, TodoInterval: 10 * time.Minute, DedupWindow: 30 * time.Minute}, 0)
-	if len(order) != 1 || len(groups["lead"]) != 1 || groups["lead"][0].Todo != "fresh" {
-		t.Fatalf("fresh task was blocked by another task's cooldown: order=%v groups=%+v", order, groups)
-	}
+	failSupervisionIf(t, len(order) != 1 || len(groups["lead"]) != 1 || groups["lead"][0].Todo != "fresh", "fresh task was blocked by another task's cooldown: order=%v groups=%+v", order, groups)
 	if _, waiting := s.supervise.pending["cooling|no_progress"]; !waiting {
 		t.Fatal("cooling to-do was not returned to pending")
 	}
@@ -182,13 +176,9 @@ func TestSupervisionDigestPriorityPromotionOverridesRoutineVerdict(t *testing.T)
 	s.supervise.pending[g.id()] = g
 	s.refreshPendingDigestPriority()
 	got := s.supervise.pending[g.id()]
-	if !got.digestAtOnce() || got.digestUrgency != supervisionUrgencyImmediate {
-		t.Fatalf("priority promotion did not override the routine verdict: %+v", got)
-	}
+	failSupervisionIf(t, !got.digestAtOnce() || got.digestUrgency != supervisionUrgencyImmediate, "priority promotion did not override the routine verdict: %+v", got)
 	wait, ok := digestWaitForPolicy(now, []superviseSignal{got}, superviseTimings{gather: time.Second})
-	if !ok || wait > time.Second {
-		t.Fatalf("promoted notice still waits for its old batch: %v %v", wait, ok)
-	}
+	failSupervisionIf(t, !ok || wait > time.Second, "promoted notice still waits for its old batch: %v %v", wait, ok)
 }
 
 func TestNoteDigestRoutineTodosSkipsImmediateWakes(t *testing.T) {
@@ -259,20 +249,12 @@ func TestDigestOffIgnoresUrgencyVerdicts(t *testing.T) {
 	held := []superviseSignal{{Kind: sigNoProgress, At: now, digestUrgency: supervisionUrgencyImmediate}}
 	legacyWait, legacyOK := digestWaitWithUrgency(now, now, held, p, false)
 	enabledWait, enabledOK := digestWaitWithUrgency(now, now, held, p, true)
-	if !legacyOK || legacyWait != p.every {
-		t.Fatalf("legacy scheduler treated a stale urgency verdict as immediate: %v %v", legacyWait, legacyOK)
-	}
-	if !enabledOK || enabledWait != p.gather {
-		t.Fatalf("enabled digest urgency must release at the gather: %v %v", enabledWait, enabledOK)
-	}
+	failSupervisionIf(t, !legacyOK || legacyWait != p.every, "legacy scheduler treated a stale urgency verdict as immediate: %v %v", legacyWait, legacyOK)
+	failSupervisionIf(t, !enabledOK || enabledWait != p.gather, "enabled digest urgency must release at the gather: %v %v", enabledWait, enabledOK)
 	heldForBatch := superviseSignal{Kind: sigNoProgress, batchUntil: now.Add(time.Hour),
 		digestUrgency: supervisionUrgencyImmediate}
-	if !supervisionBatchDeferred(heldForBatch, now, false) {
-		t.Fatal("off policy let a stale immediate verdict bypass the legacy batch deadline")
-	}
-	if supervisionBatchDeferred(heldForBatch, now, true) {
-		t.Fatal("enabled policy did not honor its immediate verdict")
-	}
+	failSupervisionIf(t, !supervisionBatchDeferred(heldForBatch, now, false), "off policy let a stale immediate verdict bypass the legacy batch deadline")
+	failSupervisionIf(t, supervisionBatchDeferred(heldForBatch, now, true), "enabled policy did not honor its immediate verdict")
 }
 
 func (v Settings) supervisionDigestOn() bool {

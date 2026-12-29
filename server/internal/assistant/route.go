@@ -646,7 +646,7 @@ func (h directionHandoffHost) TransferSupervision(ctx context.Context, oldID, ne
 				if v.Supervisor != oldID && !(v.Supervisor == "" && cur.Origin == oldID) {
 					return false
 				}
-				v.Supervisor, v.SupervisorSource = newID, "explicit"
+				v.assignSupervisor(newID)
 				wasPending = v.state(cur) == reviewPending
 				return true
 			}, db.TodoSupervisionGuard{DirectionID: &newID})

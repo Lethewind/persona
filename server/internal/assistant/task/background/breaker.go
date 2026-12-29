@@ -121,7 +121,7 @@ func (d WakeDecision) To() string { return d.to }
 // Fallback is the one-time main-conversation hand-off, or nil.
 func (d WakeDecision) Fallback() *Fallback { return d.fallback }
 
-// HeldUntil is when a held independent follow-up may be tried again, zero when it is not held.
+// HeldUntil is when a suppressed wake may be tried again, zero when it is not held.
 func (d WakeDecision) HeldUntil() time.Time { return d.heldUntil }
 
 func (br *breaker) ensureTask(id string) *breakerState {
@@ -366,14 +366,12 @@ func (b *Book) DecideWake(now time.Time, currentTo, todoID, kind, main string, i
 	b.rounds.mu.Lock()
 	defer b.rounds.mu.Unlock()
 	br := &b.rounds.breaker
-	if independent {
-		until := br.authUntil
-		if st := br.byTodo[todoID]; kind == SignalAllStopped && st != nil && st.trippedUntil.After(until) {
-			until = st.trippedUntil
-		}
-		if now.Before(until) {
-			return WakeDecision{heldUntil: until}
-		}
+	until := br.authUntil
+	if st := br.byTodo[todoID]; kind == SignalAllStopped && st != nil && st.trippedUntil.After(until) {
+		until = st.trippedUntil
+	}
+	if independent && now.Before(until) {
+		return WakeDecision{heldUntil: until}
 	}
 	if !br.authUntil.IsZero() && now.Before(br.authUntil) {
 		if !br.authAlerted && main != "" {
@@ -389,7 +387,7 @@ func (b *Book) DecideWake(now time.Time, currentTo, todoID, kind, main string, i
 		if host != nil {
 			host.Logf("supervise: background supervisor auth breaker open until %s; suppressing %s for task %s", br.authUntil.Format(time.RFC3339), kind, todoID)
 		}
-		return WakeDecision{to: ""}
+		return WakeDecision{heldUntil: until}
 	}
 	if kind == SignalAllStopped {
 		if st := br.byTodo[todoID]; st != nil && !st.trippedUntil.IsZero() && now.Before(st.trippedUntil) {
@@ -403,7 +401,7 @@ func (b *Book) DecideWake(now time.Time, currentTo, todoID, kind, main string, i
 			if host != nil {
 				host.Logf("supervise: background supervisor all_stopped breaker open for task %s until %s; suppressing wake", todoID, st.trippedUntil.Format(time.RFC3339))
 			}
-			return WakeDecision{to: ""}
+			return WakeDecision{heldUntil: until}
 		}
 	}
 	return WakeDecision{to: currentTo}

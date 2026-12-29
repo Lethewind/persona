@@ -601,7 +601,7 @@ func TestDeliveryQueuedPushedPastThreeTurnWindowUnsticks(t *testing.T) {
 
 	// Once the task is resolved and the wait window elapses, the very next drain retires it silently.
 	closeTodo(t, s, task.ID)
-	expireQueuedSupervision(s)
+	expireQueuedSupervision(s, "conv2")
 
 	drainRelayTest(t, s, idle)
 	stopRelayTimer(s, "conv2")
@@ -629,7 +629,7 @@ func TestDeliveryQueuedExpiredLiveSignalResumesBoundedConfirmation(t *testing.T)
 		sent := sentRelayText(t, f, "conv2")
 
 		// Age past relayDeliveryQueuedMaxWait: first drain clears DeliveryQueued and records Looks=1 without resending.
-		expireQueuedSupervision(s)
+		expireQueuedSupervision(s, "conv2")
 		drainRelayTest(t, s, idle)
 		stopRelayTimer(s, "conv2")
 
@@ -659,7 +659,7 @@ func TestDeliveryQueuedExpiredLiveSignalResumesBoundedConfirmation(t *testing.T)
 		f.assistantAnswer = nil
 		f.mu.Unlock()
 
-		expireQueuedSupervision(s)
+		expireQueuedSupervision(s, "conv2")
 
 		// Release DeliveryQueued (Looks: 0 -> 1), then complete remaining looks and bounded retry cycles.
 		drainRelayTest(t, s, idle)
@@ -692,7 +692,7 @@ func TestDeliveryQueuedExpiredLiveSignalResumesBoundedConfirmation(t *testing.T)
 
 		// Close one task and expire the queued wait so recheckQueuedDigestDetailed hits triedMismatch.
 		closeTodo(t, s, task1.ID)
-		expireQueuedSupervision(s)
+		expireQueuedSupervision(s, "conv2")
 
 		// Looks: 0 -> 1 (DeliveryQueued cleared), 1 -> 2, 2 -> 3 (first limit hit), then ConfirmFails 1 -> 2 (retired).
 		drainRelayTest(t, s, idle)
@@ -776,12 +776,12 @@ func checkParkedRelay(t *testing.T, msg relayMsg, queued bool, looks int) {
 	failSupervisionIf(t, msg.DeliveryQueued != queued || msg.Looks != looks, "relay %+v, want DeliveryQueued=%v Looks=%d", msg, queued, looks)
 }
 
-func expireQueuedSupervision(s *Service) {
+func expireQueuedSupervision(s *Service, to string) {
 	s.relays.mu.Lock()
 	expired := time.Now().Add(-(relayDeliveryQueuedMaxWait + time.Minute)).UTC()
-	s.relays.st.Queue["conv2"][0].TriedAt = expired
-	s.relays.st.Queue["conv2"][0].DoubtedAt = expired
-	s.relays.st.Queue["conv2"][0].LookAfter = time.Now().Add(-time.Second).UTC()
+	s.relays.st.Queue[to][0].TriedAt = expired
+	s.relays.st.Queue[to][0].DoubtedAt = expired
+	s.relays.st.Queue[to][0].LookAfter = time.Now().Add(-time.Second).UTC()
 	s.relays.mu.Unlock()
 }
 

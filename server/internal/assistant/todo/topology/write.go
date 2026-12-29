@@ -133,8 +133,8 @@ func (w Write) CloseMerged(ctx context.Context, source, target string) (*db.Todo
 	return db.CloseMergedTodoTx(ctx, w.tx, source, target, w.at, statestore.Machine{})
 }
 
-func (w Write) Transfer(ctx context.Context, prior db.TodoSupervisionRow, lead string) error {
-	changed, err := db.TransferTodoSupervisionTx(ctx, w.tx, prior, lead, w.at)
+func (w Write) Transfer(ctx context.Context, prior db.TodoSupervisionRow, lead, intent string) error {
+	changed, err := db.TransferTodoSupervisionTx(ctx, w.tx, prior, lead, w.at, intent)
 	if err == nil && !changed {
 		err = ErrChanged
 	}

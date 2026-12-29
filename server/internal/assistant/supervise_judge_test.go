@@ -46,14 +46,10 @@ func TestSupervisedProviderFailureNotifiesSupervisorOnce(t *testing.T) {
 		return signalled(s, f, todo.ID, sigInterrupted, "403 Forbidden")
 	})
 	sweeps(t, s, todo.ID, 2)
-	if signalled(s, f, todo.ID, sigNeedsYou, "") {
-		t.Fatal("provider failure requested user input")
-	}
+	failSupervisionIf(t, signalled(s, f, todo.ID, sigNeedsYou, ""), "provider failure requested user input")
 	waitFor(t, "one supervisor notice", func() bool { return len(f.notices()) == 1 })
 	feed, err := s.rawFeed(t.Context(), todo.Origin, todo.CreatedAt)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, err)
 	var receipts int
 	for _, item := range feed {
 		if body, ok := interruptedBody(item); ok {
@@ -63,9 +59,7 @@ func TestSupervisedProviderFailureNotifiesSupervisorOnce(t *testing.T) {
 			}
 		}
 	}
-	if receipts != 1 {
-		t.Fatalf("interruption receipts = %d, want 1", receipts)
-	}
+	failSupervisionIf(t, receipts != 1, "interruption receipts = %d, want 1", receipts)
 	if f.judged != 0 {
 		t.Fatalf("model errors must not be judged as task replies: %d calls", f.judged)
 	}
@@ -94,9 +88,7 @@ func TestSupervisedDoneAfterTheUsersOwnCheck(t *testing.T) {
 	waitFor(t, "the message", func() bool { return len(f.notices()) == 1 })
 
 	n := entryLine(f.notices()[0])
-	if !strings.Contains(n, "待逐项复核，不代表完成（已合并并部署）") || strings.Contains(n, "没做完") || strings.Contains(n, "没判断出来") {
-		t.Fatalf("message:\n%s", n)
-	}
+	failSupervisionIf(t, !strings.Contains(n, "待逐项复核，不代表完成（已合并并部署）") || strings.Contains(n, "没做完") || strings.Contains(n, "没判断出来"), "message:\n%s", n)
 	if v := todoNow(s, todo.ID).Supervision; v.State != reviewPending {
 		t.Fatalf("not waiting for review: %+v", v)
 	}
@@ -139,9 +131,7 @@ func TestSupervisedUnjudgedIsNotStoppedShort(t *testing.T) {
 	agentTurn(s, f, proto.StatusDone, "又改了一处", 0)
 	waitFor(t, "the second message", func() bool { return len(f.notices()) == 2 })
 	n := entryLine(f.notices()[1])
-	if !strings.Contains(n, "Agent 停下了，hub 没判断出来是不是做完了（不是说没做完）（看不出做没做完：证据不足）") || strings.Contains(n, "停下了，但没做完") {
-		t.Fatalf("after an unsure judgment:\n%s", n)
-	}
+	failSupervisionIf(t, !strings.Contains(n, "Agent 停下了，hub 没判断出来是不是做完了（不是说没做完）（看不出做没做完：证据不足）") || strings.Contains(n, "停下了，但没做完"), "after an unsure judgment:\n%s", n)
 }
 
 // With no model set up for the judge, the supervisor hears that the judge has no model, not that the model erred: a
@@ -162,9 +152,7 @@ func TestSupervisedUnjudgedSaysTheJudgeHasNoModel(t *testing.T) {
 	agentTurn(s, f, proto.StatusDone, fullReport, 0)
 	waitFor(t, "the supervisor's message", func() bool { return len(f.notices()) == 1 })
 	n := entryLine(f.notices()[0])
-	if !strings.Contains(n, "signal=unjudged") || !strings.Contains(n, "判定模型未配置") || strings.Contains(n, "判定模型出错") {
-		t.Fatalf("no model for the judge:\n%s", n)
-	}
+	failSupervisionIf(t, !strings.Contains(n, "signal=unjudged") || !strings.Contains(n, "判定模型未配置") || strings.Contains(n, "判定模型出错"), "no model for the judge:\n%s", n)
 }
 
 // #3111's second case: a task accepted by its review is opened again when its agent is sent more; that work, not
@@ -181,18 +169,14 @@ func TestAcceptedTaskFollowUpIsNotStoppedShort(t *testing.T) {
 	agentTurn(s, f, proto.StatusDone, fullReport, 0)
 	waitFor(t, "the review message", func() bool { return len(f.notices()) == 1 })
 	raw, _ := json.Marshal(map[string]any{"todo_id": todo.ID, "verdict": "accepted", "note": "可以", "checks": completeReviewChecks(todoNow(s, todo.ID))})
-	if _, err := s.runTool(ctx, "server", "conv1", "task_review", raw); err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, supervisionEditError(s.runTool(ctx, "server", "conv1", "task_review", raw)))
 	if got := todoNow(s, todo.ID); got.DoneAt == nil {
 		t.Fatalf("not closed: %+v", got)
 	}
 
 	// Its agent is sent more (the owner's message on its card: a turn nobody sent leaves it closed, #7539): the task
 	// is open again.
-	if _, err := s.routeToTask(ctx, "conv1", todo.ID, "顺手把 README 也改一下"); err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, supervisionEditError(s.routeToTask(ctx, "conv1", todo.ID, "顺手把 README 也改一下")))
 	f.setItems(text("assistant", fullReport), text("user", "顺手把 README 也改一下"), text("assistant", "README 改了一半"))
 	agentTurn(s, f, proto.StatusWorking, "", 0)
 	reopened := todoNow(s, todo.ID)
@@ -226,9 +210,7 @@ func TestAcceptedTaskFollowUpIsNotStoppedShort(t *testing.T) {
 	}
 	setReviewState("")
 	s.superviseJudged(ctx, todoNow(s, todo.ID), time.Now(), taskDoneCheck{Verdict: verdictNotDone, Reason: "还差一处"}, nil)
-	if k := stopSignals(s, todo.ID); k != sigIdle {
-		t.Fatalf("an open task's stop: %q", k)
-	}
+	requireSupervisionEqual(t, stopSignals(s, todo.ID), sigIdle, "an open task's stop: %q")
 	setReviewState(reviewAccepted)
 	s.supervise.mu.Lock()
 	delete(s.supervise.pending, todo.ID+"|"+sigIdle)
@@ -280,14 +262,10 @@ func TestEarlierReportNotForSideTurns(t *testing.T) {
 	peer.From = "another-agent"
 	f.setItems(text("assistant", fullReport), peer, text("assistant", "好了，全部完成。"))
 	replies, _, _ := s.taskReplies(context.Background(), todoNow(s, todo.ID))
-	if len(replies) != 1 || replies[0].Source != "peer" || replies[0].Earlier != "" {
-		t.Fatalf("replies = %+v", replies)
-	}
+	failSupervisionIf(t, len(replies) != 1 || replies[0].Source != "peer" || replies[0].Earlier != "", "replies = %+v", replies)
 	f.setItems(text("assistant", fullReport), text("user", "好了吗？"), text("assistant", "好了，全部完成。"))
 	replies, _, _ = s.taskReplies(context.Background(), todoNow(s, todo.ID))
-	if len(replies) != 1 || replies[0].Source != "" || replies[0].Earlier != fullReport {
-		t.Fatalf("own follow-up: %+v", replies)
-	}
+	failSupervisionIf(t, len(replies) != 1 || replies[0].Source != "" || replies[0].Earlier != fullReport, "own follow-up: %+v", replies)
 }
 
 type judgeRunDevs struct {
@@ -357,9 +335,7 @@ func TestSupervisedJudgeServiceErrorRetriesThenReportsOnce(t *testing.T) {
 		Evidence: []string{"Test suite passed"}}) {
 		t.Fatal("completion report was not saved")
 	}
-	if got := f.judged; got != 2 {
-		t.Fatalf("the initial pass made %d calls, want the existing immediate retry (2)", got)
-	}
+	requireSupervisionEqual(t, f.judged, 2, "the initial pass made %d calls, want the existing immediate retry (2)")
 	for retry := 0; retry < 4; retry++ {
 		if got := stopSignals(s, todo.ID); got != "" {
 			t.Fatalf("before deferred retry %d: told %q instead of waiting", retry+1, got)
@@ -367,13 +343,9 @@ func TestSupervisedJudgeServiceErrorRetriesThenReportsOnce(t *testing.T) {
 		sweeps(t, s, todo.ID, 1)
 	}
 	waitFor(t, "one exhausted judgment-service signal", func() bool { return len(f.notices()) == 1 })
-	if got := f.judged; got != 6 {
-		t.Fatalf("model calls = %d, want two immediate plus four deferred (6)", got)
-	}
+	requireSupervisionEqual(t, f.judged, 6, "model calls = %d, want two immediate plus four deferred (6)")
 	n := entryLine(f.notices()[0])
-	if !strings.Contains(n, "signal=unjudged") || !strings.Contains(n, "判定服务出错（自动重判 4 次仍失败）") {
-		t.Fatalf("the exhausted signal does not name the service failure and retries:\n%s", n)
-	}
+	failSupervisionIf(t, !strings.Contains(n, "signal=unjudged") || !strings.Contains(n, "判定服务出错（自动重判 4 次仍失败）"), "the exhausted signal does not name the service failure and retries:\n%s", n)
 	if notice := f.notices()[0]; !strings.Contains(notice, "Saved completion report") || !strings.Contains(notice, "Test suite passed") {
 		t.Fatalf("fallback omitted the saved report or evidence:\n%s", notice)
 	}
@@ -399,9 +371,7 @@ func TestSupervisedJudgeRecoversAfterFallback(t *testing.T) {
 	// A failed background probe preserves the fallback and schedules the next probe.
 	advanceJudgeRecovery(t, s, todo)
 	e, _ = s.turnOf(t.Context(), todo.ID)
-	if e.Judged == nil || e.Judged.Err == "" || e.Signal == nil || e.Signal.Told == nil || len(f.notices()) != 1 {
-		t.Fatalf("probe replaced the fallback: %+v", e)
-	}
+	failSupervisionIf(t, e.Judged == nil || e.Judged.Err == "" || e.Signal == nil || e.Signal.Told == nil || len(f.notices()) != 1, "probe replaced the fallback: %+v", e)
 	f.mu.Lock()
 	f.judge = `{"verdict":"done","reason":"verified"}`
 	f.mu.Unlock()
@@ -438,9 +408,7 @@ func TestMissingReplyKeepsSavedCompletionEvidence(t *testing.T) {
 	s.superviseJudged(ctx, todo, work, check, nil)
 	g := superviseSignal{Todo: todo.ID, Kind: sigUnjudged, Key: work.UTC().Format(time.RFC3339Nano)}
 	entry, ok := s.digestEntry(ctx, g, "")
-	if !ok || entry.Said != "Saved completion report" || !slices.Contains(entry.Evidence, "Test suite passed") {
-		t.Fatalf("missing evidence in supervisor entry: %+v", entry)
-	}
+	failSupervisionIf(t, !ok || entry.Said != "Saved completion report" || !slices.Contains(entry.Evidence, "Test suite passed"), "missing evidence in supervisor entry: %+v", entry)
 	if check.reasonKey != checkReasonNoReply {
 		t.Fatalf("missing reply got %q", check.reasonKey)
 	}
@@ -450,9 +418,7 @@ func TestMissingReplyKeepsSavedCompletionEvidence(t *testing.T) {
 	}
 	s.clearDoneProgress(ctx, todo.ID)
 	entry, ok = s.digestEntry(ctx, g, "")
-	if !ok || entry.Said != "Durable completion report" || !slices.Contains(entry.Evidence, "Persisted artifact") {
-		t.Fatalf("missing durable report in supervisor entry: %+v", entry)
-	}
+	failSupervisionIf(t, !ok || entry.Said != "Durable completion report" || !slices.Contains(entry.Evidence, "Persisted artifact"), "missing durable report in supervisor entry: %+v", entry)
 }
 
 func TestFailedJudgmentRecoveryRespectsSupervisorReview(t *testing.T) {
@@ -484,9 +450,7 @@ func TestSupervisedJudgeRetryUsesLatestReply(t *testing.T) {
 	s, f, todo := newSupervisedService(t)
 	f.judgeFails = 2 // both calls of the initial pass fail; the deferred pass can answer
 	startJudgeRecovery(t, s, f, todo, "the earlier reply")
-	if got := stopSignals(s, todo.ID); got != "" {
-		t.Fatalf("the failed initial pass told %q before its deferred retry", got)
-	}
+	requireSupervisionEqual(t, stopSignals(s, todo.ID), "", "the failed initial pass told %q before its deferred retry")
 	row := turnRow(proto.StatusDone, 4, "the latest reply")
 	f.setItems(turnPage("turn-1", "the latest reply", true)...)
 	f.setSessions("box", row)
@@ -496,15 +460,11 @@ func TestSupervisedJudgeRetryUsesLatestReply(t *testing.T) {
 	s.watchTurn(context.Background(), todo, []proto.Session{row})
 	turnsQuiet(t, s, todo.ID)
 	waitFor(t, "the recovered review", func() bool { return len(f.notices()) == 1 })
-	if got := f.judged; got != 3 {
-		t.Fatalf("model calls = %d, want two failed calls and one deferred success", got)
-	}
+	requireSupervisionEqual(t, f.judged, 3, "model calls = %d, want two failed calls and one deferred success")
 	f.mu.Lock()
 	last := f.judgeAsked[len(f.judgeAsked)-1]
 	f.mu.Unlock()
-	if !strings.Contains(last, "the latest reply") || strings.Contains(last, "the earlier reply") {
-		t.Fatalf("the deferred judgment did not read the latest reply:\n%s", last)
-	}
+	failSupervisionIf(t, !strings.Contains(last, "the latest reply") || strings.Contains(last, "the earlier reply"), "the deferred judgment did not read the latest reply:\n%s", last)
 	if got := entryLine(f.notices()[0]); !strings.Contains(got, "signal=review") || strings.Contains(got, "没判断出来") {
 		t.Fatalf("the recovered judgment produced the wrong signal:\n%s", got)
 	}
@@ -523,9 +483,7 @@ func TestSupervisedJudgeTimeoutUsesDeferredRetry(t *testing.T) {
 	f.sessionsContextCheck = true
 	f.mu.Unlock()
 	startJudgeRecovery(t, s, f, todo, "the work is finished")
-	if got := f.judged; got != 1 {
-		t.Fatalf("a timed-out initial call was retried inline: %d calls, want 1", got)
-	}
+	requireSupervisionEqual(t, f.judged, 1, "a timed-out initial call was retried inline: %d calls, want 1")
 	for retry := 0; retry < 4; retry++ {
 		if got := stopSignals(s, todo.ID); got != "" {
 			t.Fatalf("before deferred retry %d after timeout: told %q", retry+1, got)
@@ -533,9 +491,7 @@ func TestSupervisedJudgeTimeoutUsesDeferredRetry(t *testing.T) {
 		sweeps(t, s, todo.ID, 1)
 	}
 	waitFor(t, "one exhausted timeout signal", func() bool { return len(f.notices()) == 1 })
-	if got := f.judged; got != 5 {
-		t.Fatalf("model calls = %d, want one initial plus four deferred (5)", got)
-	}
+	requireSupervisionEqual(t, f.judged, 5, "model calls = %d, want one initial plus four deferred (5)")
 	if got := entryLine(f.notices()[0]); !strings.Contains(got, "signal=unjudged") || !strings.Contains(got, "判定服务出错（自动重判 4 次仍失败）") {
 		t.Fatalf("the exhausted timeout was mislabeled:\n%s", got)
 	}
@@ -546,12 +502,8 @@ func TestSupervisedJudgeUnsureStillReportsImmediately(t *testing.T) {
 	s, f, todo := newSupervisedService(t)
 	f.judge = `{"verdict":"unsure","reason":"not enough evidence"}`
 	startJudgeRecovery(t, s, f, todo, "the work is finished")
-	if got := stopSignals(s, todo.ID); got != sigUnjudged {
-		t.Fatalf("a valid unsure judgment was deferred or changed: %q", got)
-	}
-	if got := f.judged; got != 1 {
-		t.Fatalf("a valid unsure judgment made %d model calls, want 1", got)
-	}
+	requireSupervisionEqual(t, stopSignals(s, todo.ID), sigUnjudged, "a valid unsure judgment was deferred or changed: %q")
+	requireSupervisionEqual(t, f.judged, 1, "a valid unsure judgment made %d model calls, want 1")
 	waitFor(t, "the immediate unjudged signal", func() bool { return len(f.notices()) == 1 })
 	if got := entryLine(f.notices()[0]); !strings.Contains(got, "看不出做没做完") || strings.Contains(got, "判定服务出错") {
 		t.Fatalf("a valid unsure judgment was mislabeled:\n%s", got)
@@ -617,13 +569,9 @@ func TestSupervisedJudgeCodexQuotaAndRateLimitShortCircuitRetries(t *testing.T) 
 				t.Fatalf("codex inbox.judge model.run calls = %d (total=%d), want 1 (no inline or deferred retries)", judgeCalls, len(saw))
 			}
 			e, ok := s.turnOf(context.Background(), todo.ID)
-			if !ok || e.JudgeFailures != 0 || e.Signal == nil || e.Signal.Kind != sigUnjudged {
-				t.Fatalf("turn ledger = %+v; want JudgeFailures=0 and sigUnjudged", e)
-			}
+			failSupervisionIf(t, !ok || e.JudgeFailures != 0 || e.Signal == nil || e.Signal.Kind != sigUnjudged, "turn ledger = %+v; want JudgeFailures=0 and sigUnjudged", e)
 			n := entryLine(f.notices()[0])
-			if !strings.Contains(n, "signal=unjudged") || strings.Contains(n, "自动重判") {
-				t.Fatalf("expected immediate unjudged without exhausted-retry label, got:\n%s", n)
-			}
+			failSupervisionIf(t, !strings.Contains(n, "signal=unjudged") || strings.Contains(n, "自动重判"), "expected immediate unjudged without exhausted-retry label, got:\n%s", n)
 		})
 	}
 }
@@ -673,13 +621,9 @@ func TestReportingTaskOpenStopSettlesCanonicalExecution(t *testing.T) {
 	s.markReporter(ctx, "server", "reporter1")
 
 	args := json.RawMessage(`{"machine":"box","cwd":"/code/app","prompt":"Audit the library tags"}`)
-	if _, err := s.runTool(ctx, "server", "reporter1", "agent_start", args); err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, supervisionEditError(s.runTool(ctx, "server", "reporter1", "agent_start", args)))
 	todo := onlyTodo(s)
-	if err := st.StartTodoWork(ctx, todo.ID); err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, st.StartTodoWork(ctx, todo.ID))
 	f.setSessions("box", proto.Session{MachineID: "box", SessionID: todo.Agents[0].SessionID, Status: proto.StatusDone, State: proto.StateIdle})
 	s.applyTaskDone(ctx, todo, time.Now(), true, taskDoneCheck{Verdict: verdictNotDone, Reason: "More checks pending"}, nil)
 
@@ -709,9 +653,7 @@ func TestSupervisedStoppedSettlesCanonicalExecution(t *testing.T) {
 			st := newSettleTrackStore()
 			s, f, todo := newSupervisedServiceOn(t, st)
 			ctx := t.Context()
-			if err := st.StartTodoWork(ctx, todo.ID); err != nil {
-				t.Fatal(err)
-			}
+			requireSupervisionOK(t, st.StartTodoWork(ctx, todo.ID))
 			sess := proto.Session{MachineID: "box", SessionID: todo.Agents[0].SessionID, Status: proto.StatusDone, State: proto.StateIdle}
 			if tc.outage {
 				sess.TurnError = "503 Service Unavailable: no eligible upstream account"

@@ -208,44 +208,56 @@ func (s *Service) restoreOriginAllowed(ctx context.Context, self string, t Todo,
 	return taskapp.PlanRestore(s.isMain(ctx, self), target != "", !t.closedForGood(), s.ordinarySideEligible(ctx, target), t.Supervision != nil && t.Supervision.Supervisor == cfg.Main, target == t.Origin) == taskapp.RestoreAllowed // #33509
 }
 
-func (s *Service) moveHandoverAsks(ctx context.Context, t Todo, side, to string) {
-	if cur, ok := s.todoNow(t.ID); ok && cur.Supervision != nil {
-		s.supervise.routingMu.Lock()
-		terr := s.transferPendingAsks(ctx, cur)
-		s.supervise.routingMu.Unlock()
-		if terr != nil {
-			s.logf("task %s: transfer pending signals from %s to %s: %v", t.ID, short(side), short(to), terr)
-		}
+// Check both owner and intent after joining the routing order. The same address
+// can have acquired a later assignment while this handoff waited.
+func (s *Service) moveHandoverAsks(ctx context.Context, t Todo, side, to string) bool {
+	s.supervise.routingMu.Lock()
+	defer s.supervise.routingMu.Unlock()
+	cur, ok := s.todoNow(t.ID)
+	if !ok || cur.closedForGood() || cur.Cancelled() || cur.Supervision == nil || cur.Supervision.Supervisor != to || cur.Supervision.transferID != t.Supervision.transferID {
+		return false
 	}
+	if err := s.transferPendingAsks(ctx, cur); err != nil {
+		s.logf("task %s: transfer pending signals from %s to %s: %v", t.ID, short(side), short(to), err)
+	}
+	return true
+}
+
+// Both an overdue review and a departed side conversation hand off the
+// committed ledger. Keep the acceptance turn outside the routing lock.
+func (s *Service) handoverLedger(ctx context.Context, t *Todo, side, to string, review bool) (time.Time, bool) {
+	var since time.Time
+	turn := s.accept.BeginTurn(t.ID)
+	v, changed, err := s.updateSupervisionGuarded(ctx, t.ID, func(cur Todo) bool {
+		*t = cur
+		return !cur.closedForGood() && (!review || cur.DoneAt == nil)
+	}, func(v *Supervision) bool {
+		if v.Supervisor != side || review && v.state(*t) != reviewPending {
+			return false
+		}
+		since = v.UpdatedAt
+		v.assignSupervisor(to)
+		return true
+	})
+	turn.End()
+	if err != nil {
+		s.logf("task %s: hand over from %s to %s: %v", t.ID, short(side), short(to), err)
+		return since, false
+	}
+	t.Supervision = &v
+	return since, changed && s.moveHandoverAsks(ctx, *t, side, to)
 }
 
 // handOverSideTask atomically moves an open task supervised by a gone or archived side conversation to main chat's
 // follow-up, transfers any pending signals/asks, posts a one-time notice explaining why, and re-signals review if needed.
 func (s *Service) handOverSideTask(ctx context.Context, t Todo, side, to, reason string) {
-	turn := s.accept.BeginTurn(t.ID)
-	v, changed, err := s.updateSupervisionGuarded(ctx, t.ID, func(cur Todo) bool {
-		return !cur.closedForGood()
-	}, func(v *Supervision) bool {
-		if v.Supervisor != side {
-			return false
-		}
-		v.Supervisor = to
-		v.SupervisorSource = "explicit"
-		return true
-	})
-	turn.End()
-	if err != nil {
-		s.logf("task %s: hand over from %s conversation %s to main: %v", t.ID, reason, short(side), err)
-		return
-	}
-	if !changed {
+	if _, ok := s.handoverLedger(ctx, &t, side, to, false); !ok {
 		return
 	}
 	s.logf("task %s: side conversation %s is %s; the main conversation's follow-up takes it over", t.ID, short(side), reason)
 	s.taskCard(ctx, to, t.ID, wakeActive)
-	s.moveHandoverAsks(ctx, t, side, to)
 	s.sideHandoverNotice(ctx, t, side, to, reason)
-	if cur, ok := s.todoNow(t.ID); ok && cur.DoneAt == nil && v.state(cur) == reviewPending {
+	if cur, ok := s.todoNow(t.ID); ok && cur.DoneAt == nil && t.Supervision.state(cur) == reviewPending {
 		detail := "派出它的对话已不存在，转给你跟进验收" // i18n-ignore: the supervision message is the assistant's prompt
 		if reason == "archived" {
 			detail = "派出它的对话已归档，转给你跟进验收" // i18n-ignore: the supervision message is the assistant's prompt
@@ -253,7 +265,7 @@ func (s *Service) handOverSideTask(ctx context.Context, t Todo, side, to, reason
 		if reason == "ended" {
 			detail = i18n.T(s.lang(ctx), "assistant-supervisors.ended", i18n.Args{"title": t.Title})
 		}
-		s.signalHandedOverReview(t.ID, to, reviewKey(&v), detail)
+		s.signalHandedOverReview(t.ID, to, reviewKey(t.Supervision), detail)
 	}
 }
 
@@ -298,31 +310,15 @@ func (s *Service) sideHandoverNotice(ctx context.Context, t Todo, side, to, reas
 // while the previous supervisor's receipt stays intact and, the ledger no longer naming a side conversation, this
 // handover runs only once. A task reviewed, sent back to work or moved meanwhile is left alone.
 func (s *Service) handOverReview(ctx context.Context, t Todo, side, to string, now time.Time) {
-	var waited time.Duration
-	turn := s.accept.BeginTurn(t.ID)
-	v, changed, err := s.updateSupervisionGuarded(ctx, t.ID, func(cur Todo) bool {
-		return cur.DoneAt == nil
-	}, func(v *Supervision) bool {
-		if v.Supervisor != side || v.state(t) != reviewPending {
-			return false
-		}
-		waited = now.Sub(v.UpdatedAt)
-		v.Supervisor = to
-		return true
-	})
-	turn.End()
-	if err != nil {
-		s.logf("task %s: hand its review over to the main conversation: %v", t.ID, err) // tried again at the next pass
+	since, ok := s.handoverLedger(ctx, &t, side, to, true)
+	if !ok {
 		return
 	}
-	if !changed {
-		return
-	}
+	waited := now.Sub(since)
 	s.logf("task %s: conversation %s left its review waiting for %s; the main conversation's follow-up takes it over",
 		t.ID, short(side), waited.Round(time.Minute))
-	s.moveHandoverAsks(ctx, t, side, to)
 	detail := fmt.Sprintf("派出它的对话过了 %d 分钟没验收，转给你验收", int(waited.Minutes())) // i18n-ignore: the supervision message is the assistant's prompt
-	s.signalHandedOverReview(t.ID, to, reviewKey(&v), detail)
+	s.signalHandedOverReview(t.ID, to, reviewKey(t.Supervision), detail)
 }
 
 // signalHandedOverReview emits a handed-over sigReview scoped to recipient to.

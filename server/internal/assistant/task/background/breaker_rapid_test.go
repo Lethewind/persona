@@ -134,8 +134,12 @@ func (m *breakerModel) FollowUp(t *rapid.T) {
 			t.Fatalf("blocked after recovery: %+v", d)
 		}
 	} else if m.authAlerted || m.auth.IsZero() && m.taskAlerted {
-		if d.To() != "" || d.Fallback() != nil {
-			t.Fatalf("repeated fallback: %+v", d)
+		until := m.auth
+		if m.task.After(until) {
+			until = m.task
+		}
+		if d.To() != "" || d.Fallback() != nil || !d.HeldUntil().Equal(until) {
+			t.Fatalf("repeated fallback or lost deadline: %+v, want held until %v", d, until)
 		}
 	} else {
 		kind := prompts.BreakerAuth

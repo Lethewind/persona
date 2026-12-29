@@ -41,14 +41,10 @@ func TestNeedsUserJudgmentGoesToTheSupervisorNotTheUser(t *testing.T) {
 	s, f := newQuietService(t)
 	withWebBot(f, testWeb)
 	f.known["side1"] = true
-	if _, err := s.toolTaskPlan(context.Background(), "side1", planArgs(true)); err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, supervisionEditError(s.toolTaskPlan(context.Background(), "side1", planArgs(true))))
 	waitFor(t, "the side task's agent", func() bool { return len(onlyTodo(s).Agents) == 1 })
 	todo := onlyTodo(s)
-	if todo.Quiet || todo.Supervision == nil || todo.Supervision.Supervisor != "conv1" {
-		t.Fatalf("side task = %+v", todo)
-	}
+	failSupervisionIf(t, todo.Quiet || todo.Supervision == nil || todo.Supervision.Supervisor != "conv1", "side task = %+v", todo)
 	f.judge = `{"verdict":"needs_user","reason":"需要你本人操作"}`
 	agentTurn(s, f, proto.StatusWorking, "", 0)
 	agentTurn(s, f, proto.StatusDone, "Spec 已完成，下一步由你发起实现。", 0)
@@ -162,14 +158,10 @@ func TestOwnerWaitWriteFailureLeavesTurnRecoverable(t *testing.T) {
 func TestMainQuietNeedsUserJudgmentGoesToMain(t *testing.T) {
 	s, f := newQuietService(t)
 	withWebBot(f, testWeb)
-	if _, err := s.toolTaskPlan(context.Background(), "conv1", planArgs(true)); err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, supervisionEditError(s.toolTaskPlan(context.Background(), "conv1", planArgs(true))))
 	waitFor(t, "the main task's agent", func() bool { return len(onlyTodo(s).Agents) == 1 })
 	todo := onlyTodo(s)
-	if !todo.Quiet || todo.Supervision == nil || todo.Supervision.Supervisor != "conv1" {
-		t.Fatalf("main quiet task = %+v", todo)
-	}
+	failSupervisionIf(t, !todo.Quiet || todo.Supervision == nil || todo.Supervision.Supervisor != "conv1", "main quiet task = %+v", todo)
 	f.judge = `{"verdict":"needs_user","reason":"需要你本人操作"}`
 	agentTurn(s, f, proto.StatusWorking, "", 0)
 	agentTurn(s, f, proto.StatusDone, "Spec 已完成，下一步由你发起实现。", 0)
@@ -181,9 +173,7 @@ func TestMainQuietNeedsUserJudgmentGoesToMain(t *testing.T) {
 func TestOwnerWaitSurvivesJudgeFailure(t *testing.T) {
 	s, f := newQuietService(t)
 	f.known["side1"] = true
-	if _, err := s.toolTaskPlan(context.Background(), "side1", planArgs(true)); err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, supervisionEditError(s.toolTaskPlan(context.Background(), "side1", planArgs(true))))
 	waitFor(t, "the side task's agent", func() bool { return len(onlyTodo(s).Agents) == 1 })
 	todo := onlyTodo(s)
 	work := time.Now().UTC()
@@ -201,17 +191,13 @@ func TestOwnerWaitSurvivesAnUnconfiguredJudge(t *testing.T) {
 	f.setSessions("server", proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle})
 	ctx := context.Background()
 	todo, err := s.createTodo(ctx, "Prepare the release", "", "conv1", "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, err)
 	s.superviseTodo(ctx, todo.ID, "conv1", nil, 0)
 	todo = todoNow(s, todo.ID)
 	check, judgeErr := judgeTaskDoneWith(ctx, s.models().PurposeModel("inbox.judge"), taskDoneInput{
 		Replies: []taskDoneReply{{TaskDoneReply: prompts.TaskDoneReply{Text: "Spec 已完成，下一步由你发起实现。"}}},
 	})
-	if !ai.IsNotConfigured(judgeErr) || check.Verdict != verdictNeedsUser {
-		t.Fatalf("the deterministic owner action was not kept before apply: %+v, %v", check, judgeErr)
-	}
+	failSupervisionIf(t, !ai.IsNotConfigured(judgeErr) || check.Verdict != verdictNeedsUser, "the deterministic owner action was not kept before apply: %+v, %v", check, judgeErr)
 	work := time.Now().UTC()
 	s.applyTaskDone(ctx, todo, work, true, check, judgeErr)
 	ownerWaitHeldBySupervisor(t, s, f, todo.ID)
@@ -224,9 +210,7 @@ func TestAcceptedIsRefusedWhileTheWorkWaitsOnTheOwner(t *testing.T) {
 	ctx := context.Background()
 	stopOnOwner(t, s, f, todo.ID)
 	w := todoNow(s, todo.ID).Supervision.Waits
-	if w.Reason != "两版草稿等用户挑一版再发" || w.At.IsZero() || w.Work.IsZero() {
-		t.Fatalf("waits = %+v", w)
-	}
+	failSupervisionIf(t, w.Reason != "两版草稿等用户挑一版再发" || w.At.IsZero() || w.Work.IsZero(), "waits = %+v", w)
 	if health, _ := taskHealth(todoNow(s, todo.ID), nil, time.Now()); !strings.Contains(health, "先判断是不是用户的事") {
 		t.Fatalf("snapshot health = %q", health)
 	}
@@ -277,9 +261,7 @@ func TestLateOwnerWaitDoesNotOverwriteTerminalReview(t *testing.T) {
 				t.Error("the rejected owner wait emitted an idle signal")
 			}
 			closed, err := s.reviewDoneTodo(context.Background(), todo.ID, "review finished", verdict == reviewAccepted)
-			if err != nil || !closed {
-				t.Fatalf("reviewDoneTodo: closed=%t err=%v", closed, err)
-			}
+			failSupervisionIf(t, err != nil || !closed, "reviewDoneTodo: closed=%t err=%v", closed, err)
 			current = todoNow(s, todo.ID)
 			if current.DoneAt == nil || current.Supervision.State != verdict || current.Supervision.Waits != nil {
 				t.Errorf("the review close left a late owner wait behind: %+v %+v", current, current.Supervision)
@@ -301,9 +283,7 @@ func TestOwnerWaitAfterReopenedWorkIsNotSuppressedByAnOlderReview(t *testing.T) 
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if !s.noteOwnerWait(context.Background(), todoNow(s, todo.ID), work, "new work needs the owner") {
-		t.Fatal("an older review suppressed a new work stretch's owner wait")
-	}
+	failSupervisionIf(t, !s.noteOwnerWait(context.Background(), todoNow(s, todo.ID), work, "new work needs the owner"), "an older review suppressed a new work stretch's owner wait")
 	if got := todoNow(s, todo.ID).Supervision; got.State == reviewNeedsUser || got.State == reviewAccepted || got.Waits == nil {
 		t.Fatalf("the new work stretch's wait is not the supervisor's: %+v", got)
 	}
@@ -372,9 +352,7 @@ func TestOwnerWaitSurvivesTheLedgerRow(t *testing.T) {
 	}
 	c := v.clone()
 	c.Waits.Reason = "changed"
-	if v.Waits.Reason != "等用户挑一版" {
-		t.Fatal("clone shares the wait")
-	}
+	failSupervisionIf(t, v.Waits.Reason != "等用户挑一版", "clone shares the wait")
 	if none := (&Supervision{}).row("todo_y"); none.Waits != nil {
 		t.Fatalf("no wait is written as %s", none.Waits)
 	}
@@ -383,9 +361,7 @@ func TestOwnerWaitSurvivesTheLedgerRow(t *testing.T) {
 func TestAskUserRejectsUnknownExplicitTodoID(t *testing.T) {
 	s, _ := newQuietService(t)
 	_, err := s.toolAskUser(t.Context(), "box", "w1", json.RawMessage(`{"todo_id":"nope","decision_scope":"owner","why_owner":"priority","prior_decision":"n","new_context":"p","wait":false,"questions":[{"question":"Q","recommend":"A","options":[{"label":"A"},{"label":"B"}]}]}`))
-	if err == nil || !strings.Contains(err.Error(), "does not name an open task") {
-		t.Fatalf("unknown todo_id must be rejected before the card is sent: %v", err)
-	}
+	failSupervisionIf(t, err == nil || !strings.Contains(err.Error(), "does not name an open task"), "unknown todo_id must be rejected before the card is sent: %v", err)
 }
 
 func TestReportedUserWaitFollowUp(t *testing.T) {

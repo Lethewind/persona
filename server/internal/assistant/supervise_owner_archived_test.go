@@ -59,9 +59,7 @@ func TestOwnerResultArchivedAgent(t *testing.T) {
 		s, _, devs, todo, _ := archivedOwnerDeliveryTask(t, true)
 		agent := todo.Agents[0]
 		devs.setSessions(agent.MachineID, []proto.Session{archivedOwnerAliasRow(agent, "pane-alias-live")})
-		if logicalhistory.PhysicalSessionUnlisted(devs, agent.MachineID, agent.SessionID) {
-			t.Fatal("an alias-only live row must not count as an unlisted archived session")
-		}
+		failSupervisionIf(t, logicalhistory.PhysicalSessionUnlisted(devs, agent.MachineID, agent.SessionID), "an alias-only live row must not count as an unlisted archived session")
 		assertOwnerResultRefused(t, s, todo.ID, reviewOwnerDelivery(t, s, todo, "note"))
 	})
 
@@ -102,14 +100,10 @@ func TestOwnerResultArchivedAgent(t *testing.T) {
 	t.Run("alias reappearing before commit refuses final guard", func(t *testing.T) {
 		s, _, devs, todo, _ := archivedOwnerDeliveryTask(t, true)
 		delivery := s.ownerResultDelivery(t.Context(), todo.Origin, todo, conclusionInput{Note: investigationAnswer})
-		if delivery == nil || delivery.messageID() == "" {
-			t.Fatal("the archived worker must establish its delivery proof before the final guard")
-		}
+		failSupervisionIf(t, delivery == nil || delivery.messageID() == "", "the archived worker must establish its delivery proof before the final guard")
 		agent := todo.Agents[0]
 		devs.setSessions(agent.MachineID, []proto.Session{archivedOwnerAliasRow(agent, "pane-alias-commit")})
-		if delivery.current(s, todoNow(s, todo.ID)) {
-			t.Fatal("the final guard accepted after a live pane reappeared through its alias")
-		}
+		failSupervisionIf(t, delivery.current(s, todoNow(s, todo.ID)), "the final guard accepted after a live pane reappeared through its alias")
 	})
 
 	t.Run("live probe rediscovering session refuses", func(t *testing.T) {
@@ -140,9 +134,7 @@ func TestOwnerResultArchivedAgent(t *testing.T) {
 		f.mu.Lock()
 		items := slices.Clone(f.sentItems[agent.SessionID])
 		f.mu.Unlock()
-		if len(items) < 3 {
-			t.Fatalf("worker fixture has no complete result turn: %+v", items)
-		}
+		failSupervisionIf(t, len(items) < 3, "worker fixture has no complete result turn: %+v", items)
 		ownerDeliveryHistory(f, agent.SessionID, items[:len(items)-1]...)
 		assertOwnerResultRefused(t, s, todo.ID, reviewOwnerDelivery(t, s, todo, "note"))
 	})
@@ -160,30 +152,22 @@ func TestOwnerResultArchivedAgent(t *testing.T) {
 	t.Run("session reappearing before commit refuses final guard", func(t *testing.T) {
 		s, _, devs, todo, _ := archivedOwnerDeliveryTask(t, true)
 		delivery := s.ownerResultDelivery(t.Context(), todo.Origin, todo, conclusionInput{Note: investigationAnswer})
-		if delivery == nil || delivery.messageID() == "" {
-			t.Fatal("the archived worker must establish its delivery proof before the final guard")
-		}
+		failSupervisionIf(t, delivery == nil || delivery.messageID() == "", "the archived worker must establish its delivery proof before the final guard")
 		agent := todo.Agents[0]
 		devs.setSessions(agent.MachineID, []proto.Session{{
 			MachineID: agent.MachineID, SessionID: agent.SessionID, Agent: "claude",
 			Status: proto.StatusWorking, State: proto.StateWorking, Starting: true,
 		}})
-		if delivery.current(s, todoNow(s, todo.ID)) {
-			t.Fatal("the final guard accepted after the archived session reappeared and started")
-		}
+		failSupervisionIf(t, delivery.current(s, todoNow(s, todo.ID)), "the final guard accepted after the archived session reappeared and started")
 	})
 
 	t.Run("machine disconnecting before commit refuses final guard", func(t *testing.T) {
 		s, _, devs, todo, _ := archivedOwnerDeliveryTask(t, true)
 		delivery := s.ownerResultDelivery(t.Context(), todo.Origin, todo, conclusionInput{Note: investigationAnswer})
-		if delivery == nil || delivery.messageID() == "" {
-			t.Fatal("the archived worker must establish its delivery proof before the final guard")
-		}
+		failSupervisionIf(t, delivery == nil || delivery.messageID() == "", "the archived worker must establish its delivery proof before the final guard")
 		devs.mu.Lock()
 		devs.machines[todo.Agents[0].MachineID].away = true
 		devs.mu.Unlock()
-		if delivery.current(s, todoNow(s, todo.ID)) {
-			t.Fatal("the final guard accepted after the archived worker's machine disconnected")
-		}
+		failSupervisionIf(t, delivery.current(s, todoNow(s, todo.ID)), "the final guard accepted after the archived worker's machine disconnected")
 	})
 }

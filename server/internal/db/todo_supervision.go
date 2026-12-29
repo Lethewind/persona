@@ -69,6 +69,7 @@ var ErrTodoSupervisionChanged = fmt.Errorf("%w: supervision ledger changed", Err
 // rework (Round counts them), needs_user or cancelled. Reviews is the assistant's reviews, oldest first, as it wrote
 // them (JSON the assistant owns).
 type TodoSupervisionRow struct {
+	transferID       string          // private handoff identity, committed with the supervisor
 	TodoID           string          `json:"todo_id"`
 	Supervisor       string          `json:"supervisor"`
 	SupervisorSource string          `json:"supervisor_source,omitempty"`
@@ -111,6 +112,22 @@ type TodoSupervisionRow struct {
 	// same transaction, keyed by the review's exact ask time and screenshot position.
 	DecisionAskKey string               `json:"-"`
 	DecisionImages []DecisionImageInput `json:"-"`
+}
+
+// WithTransferIntent binds an outbox checkpoint to this explicit assignment.
+func (r TodoSupervisionRow) WithTransferIntent(id string) TodoSupervisionRow {
+	if r.SupervisorSource == "explicit" && r.Supervisor != "" {
+		r.transferID = id
+	}
+	return r
+}
+
+// TransferIntentFor refuses to carry a previous owner's intent into another route.
+func (r TodoSupervisionRow) TransferIntentFor(owner string) string {
+	if r.SupervisorSource != "explicit" || owner == "" || owner != r.Supervisor {
+		return ""
+	}
+	return r.transferID
 }
 
 // TodoCriterion is the latest report or check of one done_when entry. At and By
@@ -158,11 +175,11 @@ func AlignTodoCriteria(doneWhen []string, criteria []TodoCriterion) []TodoCriter
 // ListTodoSupervision returns every supervised task's ledger.
 func (d *DB) ListTodoSupervision(ctx context.Context) ([]TodoSupervisionRow, error) {
 	sel := selectedTodos(ctx)
-	columns := `todo_id, supervisor, done_when, expect_minutes, state, round, reviews, auto_review, waits, owner_work, updated_at, criteria, pending_since, supervisor_source, cardless_told_at, investigation_findings, followed_up_at, resumed_at, quiet_until, quiet_since`
+	columns := `todo_id, supervisor, done_when, expect_minutes, state, round, reviews, auto_review, waits, owner_work, updated_at, criteria, pending_since, supervisor_source, cardless_told_at, investigation_findings, followed_up_at, resumed_at, quiet_until, quiet_since, transfer_id`
 	if sel.headers {
 		columns = `todo_id, supervisor, CASE WHEN done_when->0 IS NOT NULL THEN '[""]'::jsonb ELSE '[]'::jsonb END, expect_minutes, state, round,
  CASE WHEN reviews->0 IS NOT NULL THEN jsonb_build_array(reviews->-1) ELSE '[]'::jsonb END,
- NULL::jsonb,NULL::jsonb,NULL::jsonb,updated_at,NULL::jsonb,NULL::timestamptz,supervisor_source,NULL::timestamptz,NULL::jsonb,NULL::timestamptz,NULL::timestamptz,NULL::timestamptz,NULL::timestamptz`
+ NULL::jsonb,NULL::jsonb,NULL::jsonb,updated_at,NULL::jsonb,NULL::timestamptz,supervisor_source,NULL::timestamptz,NULL::jsonb,NULL::timestamptz,NULL::timestamptz,NULL::timestamptz,NULL::timestamptz,transfer_id`
 	}
 	rows, err := d.pool.Query(ctx, `SELECT `+columns+` FROM todo_supervision WHERE `+selectedTodoLinkFilter, sel.ids)
 	if err != nil {
@@ -173,7 +190,7 @@ func (d *DB) ListTodoSupervision(ctx context.Context) ([]TodoSupervisionRow, err
 	for rows.Next() {
 		var r TodoSupervisionRow
 		var when, auto, waits, ownerWork, criteria []byte
-		if err := rows.Scan(&r.TodoID, &r.Supervisor, &when, &r.ExpectMinutes, &r.State, &r.Round, &r.Reviews, &auto, &waits, &ownerWork, &r.UpdatedAt, &criteria, &r.PendingSince, &r.SupervisorSource, &r.CardlessToldAt, &r.InvestigationFindings, &r.FollowedUpAt, &r.ResumedAt, &r.QuietUntil, &r.QuietSince); err != nil {
+		if err := rows.Scan(&r.TodoID, &r.Supervisor, &when, &r.ExpectMinutes, &r.State, &r.Round, &r.Reviews, &auto, &waits, &ownerWork, &r.UpdatedAt, &criteria, &r.PendingSince, &r.SupervisorSource, &r.CardlessToldAt, &r.InvestigationFindings, &r.FollowedUpAt, &r.ResumedAt, &r.QuietUntil, &r.QuietSince, &r.transferID); err != nil {
 			return nil, err
 		}
 		if len(auto) > 0 {
@@ -209,12 +226,12 @@ func getTodoSupervisionTx(ctx context.Context, tx pgx.Tx, todoID string, forUpda
 	var r TodoSupervisionRow
 	var when, auto, waits, ownerWork, criteria []byte
 	var xmin string
-	q := `SELECT todo_id, supervisor, done_when, expect_minutes, state, round, reviews, auto_review, waits, owner_work, updated_at, criteria, pending_since, supervisor_source, cardless_told_at, investigation_findings, followed_up_at, resumed_at, quiet_until, quiet_since, xmin::text
+	q := `SELECT todo_id, supervisor, done_when, expect_minutes, state, round, reviews, auto_review, waits, owner_work, updated_at, criteria, pending_since, supervisor_source, cardless_told_at, investigation_findings, followed_up_at, resumed_at, quiet_until, quiet_since, transfer_id, xmin::text
 		FROM todo_supervision WHERE todo_id = $1`
 	if forUpdate {
 		q += ` FOR UPDATE`
 	}
-	err := tx.QueryRow(ctx, q, todoID).Scan(&r.TodoID, &r.Supervisor, &when, &r.ExpectMinutes, &r.State, &r.Round, &r.Reviews, &auto, &waits, &ownerWork, &r.UpdatedAt, &criteria, &r.PendingSince, &r.SupervisorSource, &r.CardlessToldAt, &r.InvestigationFindings, &r.FollowedUpAt, &r.ResumedAt, &r.QuietUntil, &r.QuietSince, &xmin)
+	err := tx.QueryRow(ctx, q, todoID).Scan(&r.TodoID, &r.Supervisor, &when, &r.ExpectMinutes, &r.State, &r.Round, &r.Reviews, &auto, &waits, &ownerWork, &r.UpdatedAt, &criteria, &r.PendingSince, &r.SupervisorSource, &r.CardlessToldAt, &r.InvestigationFindings, &r.FollowedUpAt, &r.ResumedAt, &r.QuietUntil, &r.QuietSince, &r.transferID, &xmin)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return TodoSupervisionRow{}, false, "", nil
 	}
@@ -390,10 +407,16 @@ func (d *DB) CheckTodoAsk(ctx context.Context, id, ask string) error {
 	return err
 }
 
-// TransferTodoSupervisionTx changes only assignment columns and checks the ledger read by the caller.
-func TransferTodoSupervisionTx(ctx context.Context, tx pgx.Tx, prior TodoSupervisionRow, to string, at time.Time) (bool, error) {
-	tag, err := tx.Exec(ctx, `UPDATE todo_supervision SET supervisor = $2, supervisor_source = 'explicit', updated_at = $3
-		WHERE todo_id = $1 AND supervisor = $4 AND updated_at = $5`, prior.TodoID, to, at, prior.Supervisor, prior.UpdatedAt)
+// TransferTodoSupervisionTx changes only assignment columns. A projected
+// plan carries no explicit intent. Always fence by source, owner and revision,
+// plus the effective identity of an explicit assignment.
+func TransferTodoSupervisionTx(ctx context.Context, tx pgx.Tx, prior TodoSupervisionRow, to string, at time.Time, intent string) (bool, error) {
+	tag, err := tx.Exec(ctx, `UPDATE todo_supervision SET supervisor = $2, supervisor_source = 'explicit', updated_at = $3,
+		transfer_supervisor = $2, transfer_source = 'explicit', transfer_updated_at = $3,
+		transfer_intent = CASE WHEN supervisor = $2 AND supervisor_source = 'explicit' THEN transfer_id ELSE $6 END
+		WHERE todo_id = $1 AND supervisor = $4 AND updated_at = $5 AND supervisor_source = $8
+		  AND (transfer_id = $7 OR ($7 = '' AND supervisor_source <> 'explicit'))`,
+		prior.TodoID, to, at, prior.Supervisor, prior.UpdatedAt, intent, prior.transferID, prior.SupervisorSource)
 	return tag.RowsAffected() != 0, err
 }
 
@@ -421,14 +444,21 @@ func putTodoSupervision(ctx context.Context, q pgx.Tx, r TodoSupervisionRow) err
 	if len(r.Waits) > 0 {
 		waits = r.Waits
 	}
-	tag, err := q.Exec(ctx, `INSERT INTO todo_supervision (todo_id, supervisor, done_when, expect_minutes, state, round, reviews, auto_review, waits, owner_work, updated_at, criteria, pending_since, supervisor_source, cardless_told_at, investigation_findings, followed_up_at, resumed_at, quiet_until, quiet_since, history_cursor)
-		SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21 WHERE EXISTS (SELECT 1 FROM `+todosTable+` WHERE id = $1)
+	tag, err := q.Exec(ctx, `INSERT INTO todo_supervision (todo_id, supervisor, done_when, expect_minutes, state, round, reviews, auto_review, waits, owner_work, updated_at, criteria, pending_since, supervisor_source, cardless_told_at, investigation_findings, followed_up_at, resumed_at, quiet_until, quiet_since, history_cursor, transfer_intent, transfer_supervisor, transfer_source, transfer_updated_at)
+		SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $2, $14, $11 WHERE EXISTS (SELECT 1 FROM `+todosTable+` WHERE id = $1)
 		ON CONFLICT (todo_id) DO UPDATE SET supervisor = EXCLUDED.supervisor, done_when = EXCLUDED.done_when,
 			expect_minutes = EXCLUDED.expect_minutes, state = EXCLUDED.state, round = EXCLUDED.round,
 			reviews = EXCLUDED.reviews, history_cursor = EXCLUDED.history_cursor, auto_review = EXCLUDED.auto_review, waits = EXCLUDED.waits, owner_work = EXCLUDED.owner_work,
 			updated_at = EXCLUDED.updated_at, criteria = EXCLUDED.criteria,
-			pending_since = EXCLUDED.pending_since, supervisor_source = EXCLUDED.supervisor_source, cardless_told_at = EXCLUDED.cardless_told_at, investigation_findings = EXCLUDED.investigation_findings, followed_up_at = EXCLUDED.followed_up_at, resumed_at = EXCLUDED.resumed_at, quiet_until = EXCLUDED.quiet_until, quiet_since = EXCLUDED.quiet_since`,
-		r.TodoID, r.Supervisor, when, r.ExpectMinutes, r.State, r.Round, reviews, auto, waits, ownerWork, r.UpdatedAt, criteria, r.PendingSince, r.SupervisorSource, r.CardlessToldAt, r.InvestigationFindings, r.FollowedUpAt, r.ResumedAt, r.QuietUntil, r.QuietSince, cursor)
+			pending_since = EXCLUDED.pending_since, supervisor_source = EXCLUDED.supervisor_source,
+			transfer_supervisor = EXCLUDED.supervisor, transfer_source = EXCLUDED.supervisor_source, transfer_updated_at = EXCLUDED.updated_at,
+			transfer_intent = CASE
+				WHEN todo_supervision.supervisor = EXCLUDED.supervisor AND todo_supervision.supervisor_source = EXCLUDED.supervisor_source
+					THEN todo_supervision.transfer_id
+				WHEN EXCLUDED.transfer_intent = '' OR EXCLUDED.transfer_intent = todo_supervision.transfer_id THEN gen_random_uuid()::text
+				ELSE EXCLUDED.transfer_intent END,
+			cardless_told_at = EXCLUDED.cardless_told_at, investigation_findings = EXCLUDED.investigation_findings, followed_up_at = EXCLUDED.followed_up_at, resumed_at = EXCLUDED.resumed_at, quiet_until = EXCLUDED.quiet_until, quiet_since = EXCLUDED.quiet_since`,
+		r.TodoID, r.Supervisor, when, r.ExpectMinutes, r.State, r.Round, reviews, auto, waits, ownerWork, r.UpdatedAt, criteria, r.PendingSince, r.SupervisorSource, r.CardlessToldAt, r.InvestigationFindings, r.FollowedUpAt, r.ResumedAt, r.QuietUntil, r.QuietSince, cursor, r.TransferIntentFor(r.Supervisor))
 	if err != nil {
 		return err
 	}

@@ -59,9 +59,7 @@ func TestOwnerInstructionKeepsLatestPerSession(t *testing.T) {
 		!v.recordOwnerInstruction("box", "s2", assistantwire.OwnerInputApp, "m3", "other session", first) {
 		t.Fatal("owner instructions were not recorded")
 	}
-	if len(v.OwnerWork) != 2 {
-		t.Fatalf("owner work = %+v", v.OwnerWork)
-	}
+	failSupervisionIf(t, len(v.OwnerWork) != 2, "owner work = %+v", v.OwnerWork)
 	work := v.ownerSessionWork("box", "s1")
 	if work == nil || work.Instruction == nil || work.Instruction.Excerpt != long[:ownerInstructionExcerptMax]+"…" ||
 		!work.Instruction.At.Equal(second) || work.Instruction.Source != assistantwire.OwnerInputApp ||
@@ -69,9 +67,7 @@ func TestOwnerInstructionKeepsLatestPerSession(t *testing.T) {
 		t.Fatalf("latest clipped instruction = %+v", work)
 	}
 	other := v.ownerSessionWork("box", "s2")
-	if other == nil || other.Instruction == nil || other.Instruction.Excerpt != "other session" {
-		t.Fatalf("other session = %+v", other)
-	}
+	failSupervisionIf(t, other == nil || other.Instruction == nil || other.Instruction.Excerpt != "other session", "other session = %+v", other)
 }
 
 func TestOwnerInstructionRedeliveryDoesNotRearmAfterAssignment(t *testing.T) {
@@ -85,23 +81,15 @@ func TestOwnerInstructionRedeliveryDoesNotRearmAfterAssignment(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			v := &Supervision{}
 			at := time.Now().UTC()
-			if !v.recordOwnerInstruction("box", "s1", tc.source, tc.clientMsgID, "Keep the check open.", at) {
-				t.Fatal("owner instruction was not recorded")
-			}
-			if !v.recordAssignment("box", "s1", at.Add(time.Minute)) {
-				t.Fatal("Persona assignment was not recorded")
-			}
+			failSupervisionIf(t, !v.recordOwnerInstruction("box", "s1", tc.source, tc.clientMsgID, "Keep the check open.", at), "owner instruction was not recorded")
+			failSupervisionIf(t, !v.recordAssignment("box", "s1", at.Add(time.Minute)), "Persona assignment was not recorded")
 			redeliveredAt := at
 			if tc.clientMsgID != "" {
 				redeliveredAt = at.Add(-time.Hour)
 			}
-			if v.recordOwnerInstruction("box", "s1", tc.source, tc.clientMsgID, "Keep the check open.", redeliveredAt) {
-				t.Fatal("a redelivery of the superseded instruction rearmed the guard")
-			}
+			failSupervisionIf(t, v.recordOwnerInstruction("box", "s1", tc.source, tc.clientMsgID, "Keep the check open.", redeliveredAt), "a redelivery of the superseded instruction rearmed the guard")
 			work := v.ownerSessionWork("box", "s1")
-			if work == nil || work.Instruction == nil || work.Instruction.NeedsReport {
-				t.Fatalf("redelivery changed the superseded instruction: %+v", work)
-			}
+			failSupervisionIf(t, work == nil || work.Instruction == nil || work.Instruction.NeedsReport, "redelivery changed the superseded instruction: %+v", work)
 		})
 	}
 }
@@ -118,9 +106,7 @@ func acceptOwnerInstructionTask(t *testing.T, s *Service, todo Todo, extra map[s
 		fields[k] = v
 	}
 	raw, err := json.Marshal(fields)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, err)
 	return s.runTool(context.Background(), "server", "conv1", "task_review", raw)
 }
 
@@ -136,9 +122,7 @@ func TestOwnerInstructionMissingTranscriptDoesNotBlockAuthorizedAcceptance(t *te
 	}
 	got := todoNow(s, todo.ID)
 	review := triageLatestReview(got.Supervision)
-	if got.DoneAt == nil || review == nil || review.Verdict != reviewAccepted || review.UnconfirmedOwnerInstructions != 1 {
-		t.Fatalf("acceptance did not record the missing evidence: %+v", got.Supervision)
-	}
+	failSupervisionIf(t, got.DoneAt == nil || review == nil || review.Verdict != reviewAccepted || review.UnconfirmedOwnerInstructions != 1, "acceptance did not record the missing evidence: %+v", got.Supervision)
 }
 
 func TestOwnerInstructionUsesAssignmentOrderAcrossClockSkew(t *testing.T) {
@@ -177,9 +161,7 @@ func TestOwnerInstructionScopeUpdateUsesCriteriaGuard(t *testing.T) {
 	}
 	cur := todoNow(s, todo.ID)
 	work := cur.Supervision.ownerSessionWork("box", "s1")
-	if work == nil || !work.AssignedAt.After(at) {
-		t.Fatalf("scope update did not record a newer Persona assignment: %+v", work)
-	}
+	failSupervisionIf(t, work == nil || !work.AssignedAt.After(at), "scope update did not record a newer Persona assignment: %+v", work)
 	if _, err := acceptOwnerInstructionTask(t, s, todo, map[string]any{"checks": completeReviewChecks(cur)[:2]}); err == nil ||
 		!strings.Contains(err.Error(), "has no check") {
 		t.Fatalf("the new criterion was not evaluated by the existing guard: %v", err)
@@ -213,9 +195,7 @@ func TestTaskLeaderAcceptanceRecordsUnconfirmedOwnerInstruction(t *testing.T) {
 	res := s.mcpCall(ctx, "box", "s1", "task_review", mustJSON(map[string]any{
 		"todo_id": w.ID, "verdict": "accepted", "checks": completeReviewChecks(before),
 	}), false)
-	if res.IsError {
-		t.Fatalf("leader acceptance was refused: %+v", res)
-	}
+	failSupervisionIf(t, res.IsError, "leader acceptance was refused: %+v", res)
 	after := todoNow(s, w.ID)
 	if review := triageLatestReview(after.Supervision); after.DoneAt == nil || review == nil || review.UnconfirmedOwnerInstructions != 1 {
 		t.Fatalf("leader acceptance did not record the missing evidence: %+v", after.Supervision)
@@ -252,33 +232,23 @@ func TestOwnerInstructionSurvivesRestart(t *testing.T) {
 
 	reloaded := newServiceOn(t, f, database)
 	reloaded.id = s.id
-	if err := reloaded.ensureTodosLoaded(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, reloaded.ensureTodosLoaded(context.Background()))
 	work := todoNow(reloaded, todo.ID).Supervision.ownerSessionWork("box", "s1")
-	if work == nil || work.Instruction == nil || !work.Instruction.NeedsReport || work.Instruction.Excerpt != text || work.Instruction.Source != assistantwire.OwnerInputApp {
-		t.Fatalf("owner instruction did not survive restart: %+v", work)
-	}
+	failSupervisionIf(t, work == nil || work.Instruction == nil || !work.Instruction.NeedsReport || work.Instruction.Excerpt != text || work.Instruction.Source != assistantwire.OwnerInputApp, "owner instruction did not survive restart: %+v", work)
 }
 
 func TestTodoSupervisionPersistsOwnerWork(t *testing.T) {
 	database := todoTestDB(t)
 	ctx := context.Background()
 	now := time.Now().UTC().Truncate(time.Microsecond)
-	if err := database.CreateTodo(ctx, db.TodoRow{ID: "owner-work", Title: "Owner work", CreatedAt: now, UpdatedAt: now}); err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, database.CreateTodo(ctx, db.TodoRow{ID: "owner-work", Title: "Owner work", CreatedAt: now, UpdatedAt: now}))
 	raw, _ := json.Marshal([]ownerSessionWork{{
 		MachineID: "box", SessionID: "s1", AssignedAt: now.Add(time.Minute),
 		Instruction: &ownerInstruction{At: now, Source: assistantwire.OwnerInputTerminal, Excerpt: "keep this instruction", NeedsReport: true},
 	}})
-	if err := database.PutTodoSupervision(ctx, db.TodoSupervisionRow{TodoID: "owner-work", Supervisor: "conv1", Reviews: json.RawMessage("[]"), OwnerWork: raw, UpdatedAt: now}); err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, database.PutTodoSupervision(ctx, db.TodoSupervisionRow{TodoID: "owner-work", Supervisor: "conv1", Reviews: json.RawMessage("[]"), OwnerWork: raw, UpdatedAt: now}))
 	rows, err := database.ListTodoSupervision(ctx)
-	if err != nil || len(rows) != 1 || !strings.Contains(string(rows[0].OwnerWork), "keep this instruction") {
-		t.Fatalf("owner work after reload: %+v (%v)", rows, err)
-	}
+	failSupervisionIf(t, err != nil || len(rows) != 1 || !strings.Contains(string(rows[0].OwnerWork), "keep this instruction"), "owner work after reload: %+v (%v)", rows, err)
 }
 
 // Only the owner's own app proves the owner wrote the text (#22055): the Agent-message route is open to every full
@@ -294,7 +264,5 @@ func TestOnlyTheAppsSendIsAnOwnerInstruction(t *testing.T) {
 		}
 	}
 	v := &Supervision{}
-	if !v.recordOwnerInstruction("box", "s1", assistantwire.OwnerInputApp, "m1", "Park the check.", time.Now().UTC()) {
-		t.Fatal("the app's own send was not recorded")
-	}
+	failSupervisionIf(t, !v.recordOwnerInstruction("box", "s1", assistantwire.OwnerInputApp, "m1", "Park the check.", time.Now().UTC()), "the app's own send was not recorded")
 }

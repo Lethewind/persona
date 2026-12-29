@@ -827,10 +827,14 @@ func (s *Service) planTodoSupervisionMove(ctx context.Context, self string, t To
 		}
 		return s.transferTarget(ctx, cfg, target)
 	}
+	var intent string
+	if t.Supervision != nil {
+		intent = t.Supervision.transferID
+	}
 	return tododir.PlanSupervisionMove(self, cfg.Main, todoDirRef(t).WithinScope(s.governsSpaceTask(ctx, self, t)), label,
 		func(id string) bool { return s.isMain(ctx, id) },
 		func(id string) bool { return s.supervisionRoleOf(ctx, id).IsLeader() },
-		func(id string) string { return s.conversationPhrase(ctx, id) }, check)
+		func(id string) string { return s.conversationPhrase(ctx, id) }, check, intent)
 }
 
 func (s *Service) moveTodoSupervision(ctx context.Context, t Todo, move tododir.MovePlan) (out Todo, notMoved string) {
@@ -846,7 +850,13 @@ func (s *Service) moveTodoSupervision(ctx context.Context, t Todo, move tododir.
 		return live, "Supervision was not transferred: the to-do has no supervision ledger any more."
 	}
 	describe := func(id string) string { return s.conversationPhrase(ctx, id) }
-	moved, blockedBy, err := s.transferTaskLocked(ctx, live, move.Target(), move.RequireSupervisor())
+	var err error
+	moved, blockedBy := live, ""
+	if live.Supervision.Supervisor == move.Target() && live.Supervision.transferID != "" && move.RequireSupervisor() == move.Target() {
+		err = s.transferPendingAsks(ctx, live)
+	} else {
+		moved, blockedBy, err = s.transferTaskLocked(ctx, live, move.Target(), move.RequireSupervisor())
+	}
 	if err != nil {
 		if cur, ok := s.todoNow(t.ID); ok {
 			live = cur

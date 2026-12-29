@@ -38,9 +38,7 @@ func digestSessionGets(t *testing.T, s *Service, f *fakeHub, sig superviseSignal
 	ctx := context.Background()
 	s.updateSupervisePending(func(pending map[string]superviseSignal) { pending[sig.id()] = sig })
 	before, sent := sessionGetsFor(f, "conv1"), len(f.noticesTo("conv1"))
-	if !s.deliverDigest(ctx, s.settings(ctx), "conv1", []superviseSignal{sig}, "", time.Now(), time.Time{}) {
-		t.Fatalf("the %s digest was not delivered", sig.Kind)
-	}
+	failSupervisionIf(t, !s.deliverDigest(ctx, s.settings(ctx), "conv1", []superviseSignal{sig}, "", time.Now(), time.Time{}), "the %s digest was not delivered", sig.Kind)
 	if n := f.noticesTo("conv1"); len(n) != sent+1 {
 		t.Fatalf("want the %s digest sent directly, got %q", sig.Kind, n)
 	}
@@ -58,9 +56,7 @@ func TestOrdinaryDigestSkipsThePartitionSessionLookup(t *testing.T) {
 	f.setSessions("server", proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle})
 	replySig := pendingDecisionReply(t, s, todo)
 	done, err := s.createTodo(ctx, "Completed task", "ship it", "conv1", "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, err)
 	s.superviseTodo(ctx, done.ID, "conv1", []string{"Merged"}, 0)
 	doneSig := superviseSignal{Todo: done.ID, Kind: sigReport, Report: upReportDone, Key: "done", Detail: "Task done", At: time.Now().UTC()}
 
@@ -93,13 +89,9 @@ func TestMixedDigestPartitionsWhileTheOwnerIsStillPresent(t *testing.T) {
 		t.Fatal(err)
 	}
 	prSig, ok := pendingPRConflict(s, prTask.ID)
-	if !ok {
-		t.Fatal("missing pending PR conflict signal")
-	}
+	failSupervisionIf(t, !ok, "missing pending PR conflict signal")
 	done, err := s.createTodo(ctx, "Completed task", "ship it", "conv1", "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, err)
 	s.superviseTodo(ctx, done.ID, "conv1", []string{"Merged"}, 0)
 	doneSig := superviseSignal{Todo: done.ID, Kind: sigReport, Report: upReportDone, Key: "done", Detail: "Task done", At: time.Now().UTC()}
 	s.updateSupervisePending(func(pending map[string]superviseSignal) { pending[doneSig.id()] = doneSig })
@@ -109,20 +101,12 @@ func TestMixedDigestPartitionsWhileTheOwnerIsStillPresent(t *testing.T) {
 	s.relays.mu.Lock()
 	turn, gated := s.relays.ownerTurns["conv1"]
 	s.relays.mu.Unlock()
-	if !gated || turn.working {
-		t.Fatalf("want the owner-turn gate armed before the round is seen working, got gated=%v working=%v", gated, turn.working)
-	}
+	failSupervisionIf(t, !gated || turn.working, "want the owner-turn gate armed before the round is seen working, got gated=%v working=%v", gated, turn.working)
 
-	if !s.deliverDigest(ctx, s.settings(ctx), "conv1", []superviseSignal{prSig, doneSig}, "", time.Now(), time.Time{}) {
-		t.Fatal("the mixed digest was turned away instead of queueing its completed-task report")
-	}
+	failSupervisionIf(t, !s.deliverDigest(ctx, s.settings(ctx), "conv1", []superviseSignal{prSig, doneSig}, "", time.Now(), time.Time{}), "the mixed digest was turned away instead of queueing its completed-task report")
 	q := queuedRelays(s, "conv1")
-	if len(q) != 1 || !strings.Contains(q[0].Text, "Completed task") || strings.Contains(q[0].Text, prTask.Title) {
-		t.Fatalf("want the completed-task report queued alone, got %+v", q)
-	}
-	if sent := f.sentTo("conv1"); sent != 0 {
-		t.Fatalf("the digest interrupted the owner: sent=%d", sent)
-	}
+	failSupervisionIf(t, len(q) != 1 || !strings.Contains(q[0].Text, "Completed task") || strings.Contains(q[0].Text, prTask.Title), "want the completed-task report queued alone, got %+v", q)
+	requireSupervisionEqual(t, f.sentTo("conv1"), 0, "the digest interrupted the owner: sent=%d")
 	if _, still := pendingPRConflict(s, prTask.ID); !still {
 		t.Fatal("the PR conflict signal left pending instead of waiting for revalidation")
 	}

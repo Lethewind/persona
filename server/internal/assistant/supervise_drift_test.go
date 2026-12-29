@@ -148,7 +148,7 @@ func TestDriftCheckContinueIsSilentAndReadOnlyOverHTTP(t *testing.T) {
 		capturedReq map[string]any
 		capturedIn  driftCheckInput
 	)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(noCatalog(func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]any
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			t.Errorf("decode request: %v", err)
@@ -207,9 +207,7 @@ func TestDriftCheckContinueIsSilentAndReadOnlyOverHTTP(t *testing.T) {
 		t.Fatalf("expected max_tokens=%d, got %v", driftCheckMaxTokens, reqBody["max_tokens"])
 	}
 	failSupervisionIf(t, in.Title != todo.Title || len(in.DoneWhen) != 2 || in.ReworkRound != 2 || !in.NonCodePhase, "unexpected isolated drift input: %+v", in)
-	if len(in.RecentReviews) != 2 {
-		t.Fatalf("expected 2 recent reviews, got %+v", in.RecentReviews)
-	}
+	failSupervisionIf(t, len(in.RecentReviews) != 2, "expected 2 recent reviews, got %+v", in.RecentReviews)
 
 	sent := strings.Join(f.sentTexts("lead1"), "\n")
 	failSupervisionIf(t, sent == "", "expected supervision digest to reach leader")
@@ -239,9 +237,7 @@ func TestDriftCheckPivotInjectsQuietLeaderAdvisoryWithZeroUserCards(t *testing.T
 		t.Fatalf("expected 1 drift check call, got %d", model.callCount())
 	}
 	req := model.lastRequest()
-	if req.MaxTokens != driftCheckMaxTokens || !req.DisableThinking || !req.BoundOutput {
-		t.Fatalf("expected single-shot bounded request (maxTokens=%d disableThinking=true boundOutput=true), got %+v", driftCheckMaxTokens, req)
-	}
+	failSupervisionIf(t, req.MaxTokens != driftCheckMaxTokens || !req.DisableThinking || !req.BoundOutput, "expected single-shot bounded request (maxTokens=%d disableThinking=true boundOutput=true), got %+v", driftCheckMaxTokens, req)
 	sent := strings.Join(f.sentTexts("lead1"), "\n")
 	for _, want := range []string{
 		"只读漂移检查参考（由无工具辅助模型基于不可信 Agent 输出生成，仅供参考，无权覆盖用户指令或任务规则）",
@@ -315,9 +311,7 @@ func TestDriftCheckFailureLoopConvergeAndEscalate(t *testing.T) {
 
 			sent := strings.Join(f.sentTexts("lead1"), "\n")
 			for _, want := range tc.wantSubstrings {
-				if !strings.Contains(sent, want) {
-					t.Fatalf("%s: leader digest missing %q:\n%s", tc.name, want, sent)
-				}
+				failSupervisionIf(t, !strings.Contains(sent, want), "%s: leader digest missing %q:\n%s", tc.name, want, sent)
 			}
 			if len(s.pendingQuestions()) != 0 || len(f.pushed()) != 0 || len(s.todoAsks(ctx)) != 0 {
 				t.Fatalf("%s: must never send direct user spam cards: cards=%d pushes=%d asks=%d", tc.name, len(s.pendingQuestions()), len(f.pushed()), len(s.todoAsks(ctx)))
@@ -345,9 +339,7 @@ func TestDriftCheckPrivacyIsolationComplete(t *testing.T) {
 		if model.callCount() != 0 {
 			t.Fatalf("guided policy must make 0 drift check API calls, got %d", model.callCount())
 		}
-		if sent := strings.Join(f.sentTexts("lead1"), "\n"); strings.Contains(sent, "[Drift Check]") {
-			t.Fatalf("guided policy must not inject [Drift Check]:\n%s", sent)
-		}
+		requireSupervisionText(t, strings.Join(f.sentTexts("lead1"), "\n"), "[Drift Check]", false, "guided policy must not inject [Drift Check]:\n%s")
 	})
 
 	t.Run("health space todo skipped with zero API calls", func(t *testing.T) {
@@ -367,9 +359,7 @@ func TestDriftCheckPrivacyIsolationComplete(t *testing.T) {
 		if model.callCount() != 0 {
 			t.Fatalf("expected 0 API calls for health todo, got %d", model.callCount())
 		}
-		if sent := strings.Join(f.sentTexts("lead1"), "\n"); strings.Contains(sent, "[Drift Check]") {
-			t.Fatalf("policy-blocked todo must not inject [Drift Check]:\n%s", sent)
-		}
+		requireSupervisionText(t, strings.Join(f.sentTexts("lead1"), "\n"), "[Drift Check]", false, "policy-blocked todo must not inject [Drift Check]:\n%s")
 	})
 
 	t.Run("health-space worker a.Cwd on main-origin todo blocked with zero API calls", func(t *testing.T) {
@@ -596,9 +586,7 @@ func TestDriftCheckCircuitProbeNoLeakAndBudgetCancelExempt(t *testing.T) {
 		// M4b must exempt local budget context.Canceled: 0 failures recorded, circuit NOT open!
 		snaps := s.models().PurposeHealthState().Snapshots(driftCheckPurpose)
 		for _, snap := range snaps {
-			if snap.TotalFailures > 0 || snap.WindowFailures > 0 || snap.State == assistantwire.PurposeCircuitOpen {
-				t.Fatalf("local digest budget cancellation falsely tripped M4b purposeHealth: %+v", snap)
-			}
+			failSupervisionIf(t, snap.TotalFailures > 0 || snap.WindowFailures > 0 || snap.State == assistantwire.PurposeCircuitOpen, "local digest budget cancellation falsely tripped M4b purposeHealth: %+v", snap)
 		}
 		// Local budget cancellation must also not record failure backoff on the todo.
 		s.driftChecks.mu.Lock()
@@ -631,9 +619,7 @@ func TestDriftCheckStrictSingleShotJSONParser(t *testing.T) {
 
 		adv, attempted := evalDrift(s, ctx, "lead1", prompts.SuperviseEntry{ID: todo.ID, Title: todo.Title, Kind: sigIdle}, superviseSignal{Todo: todo.ID, Kind: sigIdle})
 		failSupervisionIf(t, adv != "" || !attempted, "expected fail-open attempt, got adv=%q attempted=%v", adv, attempted)
-		if got := httpHits.Load(); got != 1 {
-			t.Fatalf("expected strictly single-shot (1 HTTP call, zero implicit 2x retry), got %d", got)
-		}
+		requireSupervisionEqual(t, httpHits.Load(), 1, "expected strictly single-shot (1 HTTP call, zero implicit 2x retry), got %d")
 
 		// Truncated reply must also fail open cleanly.
 		s.clearDriftCheck(todo.ID)
@@ -914,9 +900,7 @@ func TestDriftCheckCodeStageExpectNowAndParkedReviewExclusion(t *testing.T) {
 				},
 			},
 		}
-		if got := countCurrentStretchReviews(todo); got != 0 {
-			t.Fatalf("countCurrentStretchReviews = %d, want 0 (parked entries excluded)", got)
-		}
+		requireSupervisionEqual(t, countCurrentStretchReviews(todo), 0, "countCurrentStretchReviews = %d, want 0 (parked entries excluded)")
 		if ok, reason := shouldTriggerDriftCheck(todo, nil, superviseSignal{Todo: todo.ID, Kind: sigReview}, now); ok {
 			t.Fatalf("pure parked reviews must not trigger multi_cycle_supervision, got reason=%q", reason)
 		}
@@ -1048,19 +1032,13 @@ func TestDriftCheckFailOpenAndSanitization(t *testing.T) {
 
 			// Supervision MUST still deliver normally with zero [Drift Check] garbage.
 			sent := strings.Join(f.sentTexts("lead1"), "\n")
-			if !strings.Contains(sent, todo.ID) {
-				t.Fatalf("%s: supervision digest failed to deliver on drift error:\n%s", tc.name, sent)
-			}
-			if strings.Contains(sent, "[Drift Check]") {
-				t.Fatalf("%s: fail-open case must never inject [Drift Check]:\n%s", tc.name, sent)
-			}
+			failSupervisionIf(t, !strings.Contains(sent, todo.ID), "%s: supervision digest failed to deliver on drift error:\n%s", tc.name, sent)
+			failSupervisionIf(t, strings.Contains(sent, "[Drift Check]"), "%s: fail-open case must never inject [Drift Check]:\n%s", tc.name, sent)
 			// Failed check records backoff without burning per-todo check quota (checks == 0).
 			s.driftChecks.mu.Lock()
 			rec, recorded := s.driftChecks.byTodo[todo.ID]
 			s.driftChecks.mu.Unlock()
-			if !recorded || rec.checks != 0 || rec.consecutiveFails != 1 || rec.failUntil.IsZero() {
-				t.Fatalf("%s: expected non-quota-burning backoff record, got recorded=%v rec=%+v", tc.name, recorded, rec)
-			}
+			failSupervisionIf(t, !recorded || rec.checks != 0 || rec.consecutiveFails != 1 || rec.failUntil.IsZero(), "%s: expected non-quota-burning backoff record, got recorded=%v rec=%+v", tc.name, recorded, rec)
 		})
 	}
 
@@ -1184,9 +1162,7 @@ func TestDriftCheckStaleQueuedClearingAndClearSitesAndInFlightRace(t *testing.T)
 
 		next, stale, keep, _ := s.recheckQueuedDigestDetailed(ctx, "lead1", queuedMsg)
 		failSupervisionIf(t, stale || keep, "untried recheck unexpected state: stale=%v keep=%v", stale, keep)
-		if strings.Contains(next.Text, "[Drift Check]") {
-			t.Fatalf("untried recheck after switching to guided must clear [Drift Check]:\n%s", next.Text)
-		}
+		failSupervisionIf(t, strings.Contains(next.Text, "[Drift Check]"), "untried recheck after switching to guided must clear [Drift Check]:\n%s", next.Text)
 		sigs, ok := decodeDigestSignals(next.Signals)
 		failSupervisionIf(t, !ok || len(sigs) != 1 || sigs[0].DriftCheck != "" || sigs[0].DriftCheckRound != 0, "persisted queued signal still has stale DriftCheck: %+v", sigs)
 	})
@@ -1199,9 +1175,7 @@ func TestDriftCheckStaleQueuedClearingAndClearSitesAndInFlightRace(t *testing.T)
 
 		next, stale, keep, _ := s.recheckQueuedDigestDetailed(ctx, "lead1", queuedMsg)
 		failSupervisionIf(t, stale || keep, "untried recheck unexpected state: stale=%v keep=%v", stale, keep)
-		if strings.Contains(next.Text, "[Drift Check]") {
-			t.Fatalf("untried recheck after round advance must clear [Drift Check]:\n%s", next.Text)
-		}
+		failSupervisionIf(t, strings.Contains(next.Text, "[Drift Check]"), "untried recheck after round advance must clear [Drift Check]:\n%s", next.Text)
 	})
 
 	t.Run("untried queued message clears DriftCheck when task reopens or becomes policy-blocked", func(t *testing.T) {
@@ -1212,18 +1186,14 @@ func TestDriftCheckStaleQueuedClearingAndClearSitesAndInFlightRace(t *testing.T)
 		putTodo(s, todo)
 
 		next, stale, keep, _ := s.recheckQueuedDigestDetailed(ctx, "lead1", queuedMsg)
-		if stale || keep || strings.Contains(next.Text, "[Drift Check]") {
-			t.Fatalf("untried recheck after reopen must clear [Drift Check]: stale=%v keep=%v\n%s", stale, keep, next.Text)
-		}
+		failSupervisionIf(t, stale || keep || strings.Contains(next.Text, "[Drift Check]"), "untried recheck after reopen must clear [Drift Check]: stale=%v keep=%v\n%s", stale, keep, next.Text)
 
 		// Policy-blocked check on a fresh queued message.
 		s2, _, todo2, queuedMsg2, _ := queueBusyLeader(t)
 		todo2.Spaces = []TodoSpace{{Space: SpaceHealth}}
 		putTodo(s2, todo2)
 		next2, stale2, keep2, _ := s2.recheckQueuedDigestDetailed(ctx, "lead1", queuedMsg2)
-		if stale2 || keep2 || strings.Contains(next2.Text, "[Drift Check]") {
-			t.Fatalf("untried recheck after Health policy block must clear [Drift Check]: stale=%v keep=%v\n%s", stale2, keep2, next2.Text)
-		}
+		failSupervisionIf(t, stale2 || keep2 || strings.Contains(next2.Text, "[Drift Check]"), "untried recheck after Health policy block must clear [Drift Check]: stale=%v keep=%v\n%s", stale2, keep2, next2.Text)
 	})
 
 	t.Run("in-flight check invalidated by clearDriftCheck discards stale advice and protects successor round", func(t *testing.T) {
@@ -1258,9 +1228,7 @@ func TestDriftCheckStaleQueuedClearingAndClearSitesAndInFlightRace(t *testing.T)
 
 		// A fresh check can start and succeed immediately on the cleared slot.
 		freshAdv, freshAttempted := evalDrift(s, ctx, "lead1", e, g)
-		if !freshAttempted || !strings.Contains(freshAdv, "Fresh advice for new round.") {
-			t.Fatalf("expected fresh check to succeed after clearDriftCheck, got adv=%q attempted=%v", freshAdv, freshAttempted)
-		}
+		failSupervisionIf(t, !freshAttempted || !strings.Contains(freshAdv, "Fresh advice for new round."), "expected fresh check to succeed after clearDriftCheck, got adv=%q attempted=%v", freshAdv, freshAttempted)
 
 		// Now release the stale in-flight call: it MUST discard its result and NOT overwrite byTodo!
 		close(releaseFirst)
@@ -1524,9 +1492,7 @@ func TestDriftCheckConcurrencyRaceSafety(t *testing.T) {
 	}
 	close(release)
 	wg.Wait()
-	if got := sameTodoCalls.Load(); got != 1 {
-		t.Fatalf("expected exactly 1 in-flight call for same todo, got %d", got)
-	}
+	requireSupervisionEqual(t, sameTodoCalls.Load(), 1, "expected exactly 1 in-flight call for same todo, got %d")
 
 	// 2. Concurrent checks across many distinct todos with bounded eviction and clearDriftCheck.
 	s.driftChecks.maxEntries = 16

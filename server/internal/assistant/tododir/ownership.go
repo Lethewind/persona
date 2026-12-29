@@ -141,7 +141,7 @@ func PlanSupervisionMove(
 	label *string,
 	isMain, isLeader func(string) bool,
 	describe func(string) string,
-	checkTarget func(string) error,
+	checkTarget func(string) error, intent ...string,
 ) (MovePlan, error) {
 	main := mainID != "" && mainID == self
 	if !main && !isLeader(self) {
@@ -161,7 +161,8 @@ func PlanSupervisionMove(
 		return MovePlan{}, nil
 	}
 	cur := cmp.Or(t.supervisor, t.origin)
-	if cur == target && t.origin != "" {
+	same := cur == target && t.origin != ""
+	if same && (len(intent) == 0 || intent[0] == "") {
 		return MovePlan{}, nil
 	}
 	if t.origin == "" && t.supervisor == "" {
@@ -177,7 +178,8 @@ func PlanSupervisionMove(
 		return MovePlan{}, fmt.Errorf("%s cannot take over to-do %q (%s): %w", target, t.title, t.id, err)
 	}
 	move := MovePlan{target: target}
-	if !main {
+	// A repair must not take the task back from a concurrent winner, even for main.
+	if !main || same {
 		move.requireSupervisor = cur
 	}
 	return move, nil
