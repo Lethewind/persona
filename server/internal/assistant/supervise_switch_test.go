@@ -29,9 +29,7 @@ func putAutoSupervision(t *testing.T, s *Service, on bool) map[string]any {
 	}
 	rec := httptest.NewRecorder()
 	s.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/api/v1/assistant", strings.NewReader(body)))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("PUT %s: %d %s", body, rec.Code, rec.Body.String())
-	}
+	failSupervisionIf(t, rec.Code != http.StatusOK, "PUT %s: %d %s", body, rec.Code, rec.Body.String())
 	var view map[string]any
 	requireSupervisionOK(t, json.Unmarshal(rec.Body.Bytes(), &view))
 	return view
@@ -86,30 +84,51 @@ func gatheredSignals(s *Service) (memory, durable int, timer bool) {
 	return
 }
 
+func decideSwitchCard(t *testing.T, s *Service, ctx context.Context, allow bool, wantCard string) {
+	testGo(t, func() {
+		q, ok := awaitCard(s)
+		if !ok {
+			return
+		}
+		checkSupervisionIf(t, wantCard != "" && cardChange(q.Summary) != wantCard, "approval card: %q want %q", q.Summary, wantCard)
+		answer, _ := json.Marshal(proto.Resolution{Allow: &allow})
+		if _, err := s.Action(ctx, Action{Op: "answer", InteractionID: q.ID, Answer: answer}); err != nil {
+			t.Errorf("answer: %v", err)
+		}
+	})
+}
+
+func checkWithdrawnSignals(t *testing.T, s *Service, format string) {
+	t.Helper()
+	mem, durable, timer := gatheredSignals(s)
+	failSupervisionIf(t, mem != 0 || durable != 0 || timer, format, mem, durable, timer)
+}
+
+func checkSwitchedQueue(t *testing.T, s *Service, want int, format string) {
+	t.Helper()
+	n, _ := queuedSupervise(s, "conv1")
+	failSupervisionIf(t, n != want, format, n)
+}
+
 func TestAutoSupervisionSwitchDefaultsOnAndSurvivesRestart(t *testing.T) {
 	ctx := context.Background()
 	st := &memStore{}
 	s, _ := newQuietServiceOn(t, st)
-	if v := getAssistantView(t, s); v["auto_supervision_messages"] != true {
-		t.Fatalf("default view = %v, want true (on)", v["auto_supervision_messages"])
-	}
+	v := getAssistantView(t, s)
+	failSupervisionIf(t, v["auto_supervision_messages"] != true, "default view = %v, want true (on)", v["auto_supervision_messages"])
 	failSupervisionIf(t, !s.autoSupervisionOn(ctx), "unset must be on, as every assistant behaved before the switch")
-	if v := putAutoSupervision(t, s, false); v["auto_supervision_messages"] != false {
-		t.Fatalf("PUT answer = %v, want the saved false", v["auto_supervision_messages"])
-	}
+	v = putAutoSupervision(t, s, false)
+	failSupervisionIf(t, v["auto_supervision_messages"] != false, "PUT answer = %v, want the saved false", v["auto_supervision_messages"])
 	failSupervisionIf(t, s.autoSupervisionOn(ctx) || getAssistantView(t, s)["auto_supervision_messages"] != false, "not off right after the write")
 	// Another PUT that does not name it leaves it alone.
 	rec := httptest.NewRecorder()
 	s.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/api/v1/assistant", strings.NewReader(`{"supervision_batch_minutes":5}`)))
-	if rec.Code != http.StatusOK || getAssistantView(t, s)["auto_supervision_messages"] != false {
-		t.Fatalf("an unrelated write changed it: %d %s", rec.Code, rec.Body.String())
-	}
+	failSupervisionIf(t, rec.Code != http.StatusOK || getAssistantView(t, s)["auto_supervision_messages"] != false, "an unrelated write changed it: %d %s", rec.Code, rec.Body.String())
 
 	again, _ := restartedService(t, st) // a restart: the same database, a new manager
 	failSupervisionIf(t, again.autoSupervisionOn(ctx) || getAssistantView(t, again)["auto_supervision_messages"] != false, "the switch did not survive a restart")
-	if v := putAutoSupervision(t, again, true); v["auto_supervision_messages"] != true || !again.autoSupervisionOn(ctx) {
-		t.Fatalf("turning it back on: %v", v["auto_supervision_messages"])
-	}
+	v = putAutoSupervision(t, again, true)
+	failSupervisionIf(t, v["auto_supervision_messages"] != true || !again.autoSupervisionOn(ctx), "turning it back on: %v", v["auto_supervision_messages"])
 	third, _ := restartedService(t, st)
 	failSupervisionIf(t, !third.autoSupervisionOn(ctx) || getAssistantView(t, third)["auto_supervision_messages"] != true, "on did not survive a restart")
 }
@@ -121,17 +140,13 @@ func TestAutoSupervisionOffGathersAndSchedulesNothing(t *testing.T) {
 		s.signal(superviseSignal{Todo: todo.ID, Kind: sigStalled, Key: "off-1", Minutes: 50})
 		s.queueSignal(superviseSignal{Todo: todo.ID, Kind: sigUnjudged, Key: "off-2"})
 		s.restoreDigest([]superviseSignal{{Todo: todo.ID, Kind: sigInterrupted, Key: "off-3"}}, time.Now(), time.Time{})
-		if mem, durable, timer := gatheredSignals(s); mem != 0 || durable != 0 || timer {
-			t.Fatalf("gathered while off: memory=%d durable=%d timer=%v", mem, durable, timer)
-		}
+		checkWithdrawnSignals(t, s, "gathered while off: memory=%d durable=%d timer=%v")
 		time.Sleep(4 * shortSuperviseTimings.every) // sleep-ok: a negative check, nothing must go out over a window several digest ticks long; there is no event to wait for
-		if got := len(f.notices()) - before; got != 0 {
-			t.Fatalf("%d supervision message(s) went out while off", got)
-		}
+		got := len(f.notices()) - before
+		failSupervisionIf(t, got != 0, "%d supervision message(s) went out while off", got)
 		// The ledger is still kept: the task and its supervision are there.
-		if now := todoNow(s, todo.ID); now.Supervision == nil || now.DoneAt != nil {
-			t.Fatalf("the task ledger changed: %+v", now)
-		}
+		now := todoNow(s, todo.ID)
+		failSupervisionIf(t, now.Supervision == nil || now.DoneAt != nil, "the task ledger changed: %+v", now)
 	})
 }
 
@@ -142,24 +157,19 @@ func TestAutoSupervisionOnAgainTakesOnlyNewEvents(t *testing.T) {
 		s.superviseTimes = superviseTimings{gather: time.Hour, every: time.Hour, urgent: time.Hour} // gathered, not yet sent
 		old := superviseSignal{Todo: todo.ID, Kind: sigInterrupted, Key: "before-off", Detail: "cut off"}
 		s.signal(old)
-		if mem, durable, _ := gatheredSignals(s); mem != 1 || durable != 1 {
-			t.Fatalf("not gathered before the switch was turned off: memory=%d durable=%d", mem, durable)
-		}
+		mem, durable, _ := gatheredSignals(s)
+		failSupervisionIf(t, mem != 1 || durable != 1, "not gathered before the switch was turned off: memory=%d durable=%d", mem, durable)
 		putAutoSupervision(t, s, false)
-		if mem, durable, timer := gatheredSignals(s); mem != 0 || durable != 0 || timer {
-			t.Fatalf("not withdrawn: memory=%d durable=%d timer=%v", mem, durable, timer)
-		}
+		checkWithdrawnSignals(t, s, "not withdrawn: memory=%d durable=%d timer=%v")
 		s.superviseTimes = shortSuperviseTimings
 		putAutoSupervision(t, s, true)
 		time.Sleep(4 * shortSuperviseTimings.every) // sleep-ok: a negative check over several digest ticks; no event to wait for
-		if n := f.notices(); len(n) != 0 {
-			t.Fatalf("a withdrawn signal was replayed after the switch was turned on: %q", n)
-		}
+		n := f.notices()
+		failSupervisionIf(t, len(n) != 0, "a withdrawn signal was replayed after the switch was turned on: %q", n)
 		s.signal(superviseSignal{Todo: todo.ID, Kind: sigInterrupted, Key: "after-on", Detail: "cut off again"})
 		waitFor(t, "the new event's message", func() bool { return len(f.notices()) == 1 })
-		if n := f.notices()[0]; strings.Contains(n, "before-off") || !strings.Contains(n, "cut off again") {
-			t.Fatalf("message: %s", n)
-		}
+		message := f.notices()[0]
+		failSupervisionIf(t, strings.Contains(message, "before-off") || !strings.Contains(message, "cut off again"), "message: %s", message)
 	})
 }
 
@@ -171,54 +181,39 @@ func TestAutoSupervisionOffWithdrawsQueuedDigest(t *testing.T) {
 		g := superviseSignal{Todo: tasks[0].ID, Kind: sigStalled, Key: "pending", Minutes: 50}
 		p[g.id()] = g
 	})
-	if n, _ := queuedSupervise(s, "conv1"); n != 1 {
-		t.Fatalf("fixture: %d queued", n)
-	}
+	checkSwitchedQueue(t, s, 1, "fixture: %d queued")
 	putAutoSupervision(t, s, false)
-	if n, _ := queuedSupervise(s, "conv1"); n != 0 || s.queuedFor("conv1") != 0 {
-		t.Fatalf("still queued: %d, queuedFor=%d", n, s.queuedFor("conv1"))
-	}
-	if mem, durable, timer := gatheredSignals(s); mem != 0 || durable != 0 || timer {
-		t.Fatalf("gathered after the withdrawal: memory=%d durable=%d timer=%v", mem, durable, timer)
-	}
+	n, _ := queuedSupervise(s, "conv1")
+	failSupervisionIf(t, n != 0 || s.queuedFor("conv1") != 0, "still queued: %d, queuedFor=%d", n, s.queuedFor("conv1"))
+	checkWithdrawnSignals(t, s, "gathered after the withdrawal: memory=%d durable=%d timer=%v")
 	s.supervise.mu.Lock()
 	indexed := len(s.supervise.queued)
 	s.supervise.mu.Unlock()
 	failSupervisionIf(t, indexed != 0, "the in-memory queue index kept %d conversation(s)", indexed)
 	pushes := len(f.pushes)
 	drainQueuedDigest(t, s, f)
-	if len(f.notices()) != 0 || len(f.pushes) != pushes {
-		t.Fatalf("a withdrawn digest was sent or pushed: sends=%q pushes=%d", f.notices(), len(f.pushes)-pushes)
-	}
+	failSupervisionIf(t, len(f.notices()) != 0 || len(f.pushes) != pushes, "a withdrawn digest was sent or pushed: sends=%q pushes=%d", f.notices(), len(f.pushes)-pushes)
 	// Another message in the same queue is not a supervision message and stays.
-	if s.queueRelay("conv1", relayMsg{From: "conv2", FromTitle: "Other", Tool: "conversation_send", Text: "hello", At: time.Now().UTC()}) != 1 {
-		t.Fatal("an ordinary relay no longer queues")
-	}
+	failSupervisionIf(t, s.queueRelay("conv1", relayMsg{From: "conv2", FromTitle: "Other", Tool: "conversation_send", Text: "hello", At: time.Now().UTC()}) != 1, "an ordinary relay no longer queues")
 	putAutoSupervision(t, s, false) // withdrawing again leaves it
-	if s.queuedFor("conv1") != 1 {
-		t.Fatalf("an ordinary relay was withdrawn: %d", s.queuedFor("conv1"))
-	}
+	failSupervisionIf(t, s.queuedFor("conv1") != 1, "an ordinary relay was withdrawn: %d", s.queuedFor("conv1"))
 }
 
 // A timer that was already running when the switch went off sends nothing, and what it held is withdrawn.
 func TestAutoSupervisionOffStopsARunningDigestTimer(t *testing.T) {
 	supervisedBubble(t, func(t *testing.T, s *Service, f *fakeHub, todo Todo) {
 		s.signal(superviseSignal{Todo: todo.ID, Kind: sigInterrupted, Key: "timer", Detail: "cut off"})
-		if mem, _, timer := gatheredSignals(s); mem != 1 || !timer {
-			t.Fatalf("fixture: memory=%d timer=%v", mem, timer)
-		}
+		mem, _, timer := gatheredSignals(s)
+		failSupervisionIf(t, mem != 1 || !timer, "fixture: memory=%d timer=%v", mem, timer)
 		setAutoSupervisionQuietly(t, s, false)      // no hook: the timer fires into the off switch
 		time.Sleep(4 * shortSuperviseTimings.every) // sleep-ok: a negative check over several digest ticks; no event to wait for
-		if n := f.notices(); len(n) != 0 {
-			t.Fatalf("the timer sent %q", n)
-		}
+		n := f.notices()
+		failSupervisionIf(t, len(n) != 0, "the timer sent %q", n)
 		s.supervise.mu.Lock()
 		last := s.supervise.last
 		s.supervise.mu.Unlock()
 		failSupervisionIf(t, !last.IsZero(), "a digest pass was counted while off: last message at %v", last)
-		if mem, durable, timer := gatheredSignals(s); mem != 0 || durable != 0 || timer {
-			t.Fatalf("after the timer: memory=%d durable=%d timer=%v", mem, durable, timer)
-		}
+		checkWithdrawnSignals(t, s, "after the timer: memory=%d durable=%d timer=%v")
 	})
 }
 
@@ -246,12 +241,8 @@ func TestAutoSupervisionOffRechecksBeforeTakingTheGather(t *testing.T) {
 	s.supervise.mu.Lock()
 	last, sent := s.supervise.last, len(s.supervise.sent)
 	s.supervise.mu.Unlock()
-	if !last.IsZero() || sent != 0 || len(f.notices()) != 0 {
-		t.Fatalf("it took the gather: last=%v sent=%d notices=%q", last, sent, f.notices())
-	}
-	if mem, durable, timer := gatheredSignals(s); mem != 0 || durable != 0 || timer {
-		t.Fatalf("not withdrawn: memory=%d durable=%d timer=%v", mem, durable, timer)
-	}
+	failSupervisionIf(t, !last.IsZero() || sent != 0 || len(f.notices()) != 0, "it took the gather: last=%v sent=%d notices=%q", last, sent, f.notices())
+	checkWithdrawnSignals(t, s, "not withdrawn: memory=%d durable=%d timer=%v")
 }
 
 // The send race: the digest was put together while the switch was on, and it went off before the send. The message is not
@@ -265,26 +256,17 @@ func TestAutoSupervisionOffRaceBeforeSendIsSuppressed(t *testing.T) {
 	setAutoSupervisionQuietly(t, s, false)
 	pushes := len(f.pushes)
 	failSupervisionIf(t, s.deliverDigest(ctx, s.settings(ctx), "conv1", []superviseSignal{g}, "", time.Now(), time.Time{}), "a suppressed digest reported as delivered")
-	if len(f.notices()) != 0 || len(f.pushes) != pushes {
-		t.Fatalf("sent or pushed: %q, %d pushes", f.notices(), len(f.pushes)-pushes)
-	}
-	if n, _ := queuedSupervise(s, "conv1"); n != 0 {
-		t.Fatalf("queued: %d", n)
-	}
-	if mem, durable, timer := gatheredSignals(s); mem != 0 || durable != 0 || timer {
-		t.Fatalf("restored for a retry: memory=%d durable=%d timer=%v", mem, durable, timer)
-	}
+	failSupervisionIf(t, len(f.notices()) != 0 || len(f.pushes) != pushes, "sent or pushed: %q, %d pushes", f.notices(), len(f.pushes)-pushes)
+	checkSwitchedQueue(t, s, 0, "queued: %d")
+	checkWithdrawnSignals(t, s, "restored for a retry: memory=%d durable=%d timer=%v")
 	// The last look in deliverRelay itself refuses, with the outcome that is none of sent, refused or failed.
 	err := s.deliverRelay(ctx, "server", "conv1", relayMsg{From: superviseTool, Tool: superviseTool, Text: "x", At: time.Now().UTC()})
 	failSupervisionIf(t, !relaySuppressed(err), "deliverRelay = %v, want the suppressed outcome", err)
 	failSupervisionIf(t, relayFailureOf(err) == relayFailedRefused || refusedForGood(err), "suppressed must not read as refused for good")
-	if len(f.notices()) != 0 {
-		t.Fatalf("deliverRelay sent %q", f.notices())
-	}
+	failSupervisionIf(t, len(f.notices()) != 0, "deliverRelay sent %q", f.notices())
 	// An ordinary relay is not touched by the switch.
-	if err := s.deliverRelay(ctx, "server", "conv1", relayMsg{From: "conv2", FromTitle: "Other", Tool: "conversation_send", Text: "hi", At: time.Now().UTC()}); err != nil {
-		t.Fatalf("an ordinary relay: %v", err)
-	}
+	err = s.deliverRelay(ctx, "server", "conv1", relayMsg{From: "conv2", FromTitle: "Other", Tool: "conversation_send", Text: "hi", At: time.Now().UTC()})
+	failSupervisionIf(t, err != nil, "an ordinary relay: %v", err)
 }
 
 // The queue race: the conversation is working, so the digest would queue; the switch went off first. Nothing is admitted to
@@ -302,18 +284,12 @@ func TestAutoSupervisionOffRaceBeforeQueueingIsSuppressed(t *testing.T) {
 	s.relays.mu.Lock()
 	queue := append([]relayMsg(nil), s.relays.st.Queue["conv1"]...)
 	s.relays.mu.Unlock()
-	if len(queue) != 1 || queue[0].Text != before.Text || queue[0].Signals != before.Signals {
-		t.Fatalf("the queue changed while off: %d message(s)", len(queue))
-	}
-	if _, err := s.queueRelayDurable("conv1", relayMsg{From: superviseTool, Tool: superviseTool, Text: "x", At: time.Now().UTC()}); !relaySuppressed(err) {
-		t.Fatalf("queueRelayDurable = %v, want the suppressed outcome", err)
-	}
-	if mem, _, timer := gatheredSignals(s); mem != 0 || timer {
-		t.Fatalf("a retry was scheduled: memory=%d timer=%v", mem, timer)
-	}
-	if len(f.notices()) != 0 {
-		t.Fatalf("sent %q", f.notices())
-	}
+	failSupervisionIf(t, len(queue) != 1 || queue[0].Text != before.Text || queue[0].Signals != before.Signals, "the queue changed while off: %d message(s)", len(queue))
+	_, sendErr := s.queueRelayDurable("conv1", relayMsg{From: superviseTool, Tool: superviseTool, Text: "x", At: time.Now().UTC()})
+	failSupervisionIf(t, !relaySuppressed(sendErr), "queueRelayDurable = %v, want the suppressed outcome", sendErr)
+	mem, _, timer := gatheredSignals(s)
+	failSupervisionIf(t, mem != 0 || timer, "a retry was scheduled: memory=%d timer=%v", mem, timer)
+	failSupervisionIf(t, len(f.notices()) != 0, "sent %q", f.notices())
 }
 
 // The drain race and queue recovery: a supervision message that was queued while on and is found by a drain (a turn
@@ -323,19 +299,14 @@ func TestAutoSupervisionOffDrainSuppressesQueuedMessage(t *testing.T) {
 	setAutoSupervisionQuietly(t, s, false) // no withdrawal ran
 	pushes := len(f.pushes)
 	drainQueuedDigest(t, s, f)
-	if len(f.notices()) != 0 || len(f.pushes) != pushes {
-		t.Fatalf("sent or pushed: %q, %d", f.notices(), len(f.pushes)-pushes)
-	}
-	if n, _ := queuedSupervise(s, "conv1"); n != 0 || s.queuedFor("conv1") != 0 {
-		t.Fatalf("still queued: %d", n)
-	}
+	failSupervisionIf(t, len(f.notices()) != 0 || len(f.pushes) != pushes, "sent or pushed: %q, %d", f.notices(), len(f.pushes)-pushes)
+	n, _ := queuedSupervise(s, "conv1")
+	failSupervisionIf(t, n != 0 || s.queuedFor("conv1") != 0, "still queued: %d", n)
 	s.relays.mu.Lock()
 	stuck, failed := len(relayFacts(s).MsgFail), len(relayFacts(s).Failed)
 	s.relays.mu.Unlock()
 	failSupervisionIf(t, stuck != 0 || failed != 0, "suppressed counted as a failed try: stuck=%d failedAt=%d", stuck, failed)
-	if mem, durable, timer := gatheredSignals(s); mem != 0 || durable != 0 || timer {
-		t.Fatalf("its signals were replayed: memory=%d durable=%d timer=%v", mem, durable, timer)
-	}
+	checkWithdrawnSignals(t, s, "its signals were replayed: memory=%d durable=%d timer=%v")
 }
 
 // A send in flight is not cut off, but its head is marked withdrawn with nothing left to replay: the drain that sent it
@@ -352,17 +323,13 @@ func TestAutoSupervisionOffMarksTheInFlightHeadWithdrawn(t *testing.T) {
 	head := s.relays.st.Queue["conv1"][0]
 	s.relays.sending.Release("conv1")
 	s.relays.mu.Unlock()
-	if got, structured := decodeDigestSignals(head.Signals); !structured || len(got) != 0 {
-		t.Fatalf("withdrawn head signals = %q, want an empty structured list", head.Signals)
-	}
+	got, structured := decodeDigestSignals(head.Signals)
+	failSupervisionIf(t, !structured || len(got) != 0, "withdrawn head signals = %q, want an empty structured list", head.Signals)
 	pushes := len(f.pushes)
 	drainQueuedDigest(t, s, f)
-	if len(f.notices()) != 0 || len(f.pushes) != pushes || s.queuedFor("conv1") != 0 {
-		t.Fatalf("the withdrawn head: sends=%q pushes=%d queued=%d", f.notices(), len(f.pushes)-pushes, s.queuedFor("conv1"))
-	}
-	if mem, durable, _ := gatheredSignals(s); mem != 0 || durable != 0 {
-		t.Fatalf("a withdrawn head replayed its signals: memory=%d durable=%d", mem, durable)
-	}
+	failSupervisionIf(t, len(f.notices()) != 0 || len(f.pushes) != pushes || s.queuedFor("conv1") != 0, "the withdrawn head: sends=%q pushes=%d queued=%d", f.notices(), len(f.pushes)-pushes, s.queuedFor("conv1"))
+	mem, durable, _ := gatheredSignals(s)
+	failSupervisionIf(t, mem != 0 || durable != 0, "a withdrawn head replayed its signals: memory=%d durable=%d", mem, durable)
 }
 
 // Hub restart: a queue the manager saved before the switch was turned off (its withdrawal did not reach the store) is
@@ -392,16 +359,11 @@ func TestAutoSupervisionOffRestartDoesNotResend(t *testing.T) {
 	again.relays.mu.Unlock()
 	failSupervisionIf(t, !loaded || queuedOnDisk != 1, "fixture: the saved queue holds %d message(s) (loaded=%v)", queuedOnDisk, loaded)
 	drainQueuedDigest(t, again, hub)
-	if len(hub.notices()) != 0 || again.queuedFor("conv1") != 0 {
-		t.Fatalf("a restarted manager sent a queued supervision message while off: %q, queued=%d", hub.notices(), again.queuedFor("conv1"))
-	}
+	failSupervisionIf(t, len(hub.notices()) != 0 || again.queuedFor("conv1") != 0, "a restarted manager sent a queued supervision message while off: %q, queued=%d", hub.notices(), again.queuedFor("conv1"))
 	var saved relayState
-	if _, err := st.Setting(ctx, relayKey, &saved); err != nil {
-		t.Fatal(err)
-	}
-	if len(saved.Queue["conv1"]) != 0 || len(saved.SupervisePending) != 0 {
-		t.Fatalf("the saved queue still holds %d message(s), %d gathered signal(s)", len(saved.Queue["conv1"]), len(saved.SupervisePending))
-	}
+	_, err = st.Setting(ctx, relayKey, &saved)
+	requireSupervisionOK(t, err)
+	failSupervisionIf(t, len(saved.Queue["conv1"]) != 0 || len(saved.SupervisePending) != 0, "the saved queue still holds %d message(s), %d gathered signal(s)", len(saved.Queue["conv1"]), len(saved.SupervisePending))
 
 	// The watch's tick applies a switch that was left off, with a queue the drain has not reached.
 	third, hub3 := newQuietServiceOn(t, &memStore{})
@@ -414,9 +376,7 @@ func TestAutoSupervisionOffRestartDoesNotResend(t *testing.T) {
 	third.deliverDigest(ctx, third.settings(ctx), "conv1", []superviseSignal{g3}, "", time.Now(), time.Time{})
 	setAutoSupervisionQuietly(t, third, false)
 	third.superviseWatch(ctx, time.Now())
-	if n, _ := queuedSupervise(third, "conv1"); n != 0 {
-		t.Fatalf("the watch tick left %d queued", n)
-	}
+	checkSwitchedQueue(t, third, 0, "the watch tick left %d queued")
 }
 
 // A task leader's Agent is told by session.send: the same switch, with the same outcome, and the retry loop that could
@@ -426,16 +386,13 @@ func TestAutoSupervisionOffLeaderMessageIsSuppressed(t *testing.T) {
 	lead := TodoAgent{MachineID: "box", SessionID: "leader1"}
 	setAutoSupervisionQuietly(t, s, false)
 	calls := f.callCount()
-	if err := s.sendToLeader(context.Background(), lead, "text", nil, nil, nil, nil); !relaySuppressed(err) {
-		t.Fatalf("sendToLeader = %v, want suppressed", err)
-	}
-	if err := s.sendToLeaderNow(context.Background(), lead, "text", nil); !relaySuppressed(err) {
-		t.Fatalf("sendToLeaderNow = %v, want suppressed", err)
-	}
+	sendErr := s.sendToLeader(context.Background(), lead, "text", nil, nil, nil, nil)
+	failSupervisionIf(t, !relaySuppressed(sendErr), "sendToLeader = %v, want suppressed", sendErr)
+	sendErr = s.sendToLeaderNow(context.Background(), lead, "text", nil)
+	failSupervisionIf(t, !relaySuppressed(sendErr), "sendToLeaderNow = %v, want suppressed", sendErr)
 	s.escalateLeaderMessage(lead, nil, nil, nil, "text", false, nil) // returns at once: no goroutine keeps trying
-	if got := f.callCount() - calls; got != 0 {
-		t.Fatalf("%d node call(s) for a suppressed leader message", got)
-	}
+	got := f.callCount() - calls
+	failSupervisionIf(t, got != 0, "%d node call(s) for a suppressed leader message", got)
 }
 
 // The node's waiting input: turning the switch off asks the nodes to cancel the supervision input of conversations
@@ -462,22 +419,19 @@ func TestAutoSupervisionOffCancelsNodeQueuedInput(t *testing.T) {
 	f.setSessions("server", queued, idle, agent)
 	s.drainRelays("server", []proto.Session{queued, idle, agent}) // on: nothing asked
 	time.Sleep(50 * time.Millisecond)                             // sleep-ok: a negative check, no cancel may be asked; there is no event to wait for
-	if got := cancels(); len(got) != 0 {
-		t.Fatalf("asked to cancel while on: %v", got)
-	}
+	got := cancels()
+	failSupervisionIf(t, len(got) != 0, "asked to cancel while on: %v", got)
 	putAutoSupervision(t, s, false)
 	waitFor(t, "the cancel for the conversation with a queue", func() bool { return len(cancels()) == 1 })
-	if got := cancels(); got[0] != "server/conv1" {
-		t.Fatalf("cancel went to %v, want only the assistant conversation with a waiting queue", got)
-	}
+	got = cancels()
+	failSupervisionIf(t, got[0] != "server/conv1", "cancel went to %v, want only the assistant conversation with a waiting queue", got)
 	// A reconnect: another conversation's queue appears in the list the manager gets.
 	late := proto.Session{SessionID: "conv2", MachineID: "server", Assistant: true, Status: proto.StatusWorking, Queued: []string{"📋 督办：检查进度"}}
 	f.setSessions("server", queued, late)
 	s.drainRelays("server", []proto.Session{queued, late})
 	waitFor(t, "the cancel after the reconnect", func() bool { return len(cancels()) == 2 })
-	if got := cancels(); got[1] != "server/conv2" {
-		t.Fatalf("cancels = %v, want conv2 asked after the reconnect (conv1 is within its own gap)", got)
-	}
+	got = cancels()
+	failSupervisionIf(t, got[1] != "server/conv2", "cancels = %v, want conv2 asked after the reconnect (conv1 is within its own gap)", got)
 	// An older node that does not know the method answers with an error: nothing breaks.
 	s.supervise.off.mu.Lock()
 	s.supervise.off.cancel = nil
@@ -505,21 +459,17 @@ func TestAutoSupervisionOffKeepsLedgerReviewAndApprovals(t *testing.T) {
 		return v != nil && v.State == reviewPending
 	})
 	time.Sleep(3 * shortSuperviseTimings.every) // sleep-ok: a negative check over several digest ticks; no event to wait for
-	if n := f.notices(); len(n) != 0 {
-		t.Fatalf("a supervision message went out while off: %q", n)
-	}
+	n := f.notices()
+	failSupervisionIf(t, len(n) != 0, "a supervision message went out while off: %q", n)
 	// The owner's active query and acceptance: the review tool answers and closes the task.
-	if out, err := s.toolTodoListFor(ctx, "", json.RawMessage(`{}`)); err != nil || !strings.Contains(out, todo.ID) {
-		t.Fatalf("listing the tasks: %v %q", err, out)
-	}
+	out, err := s.toolTodoListFor(ctx, "", json.RawMessage(`{}`))
+	failSupervisionIf(t, err != nil || !strings.Contains(out, todo.ID), "listing the tasks: %v %q", err, out)
 	raw, _ := json.Marshal(map[string]any{"todo_id": todo.ID, "verdict": "accepted", "note": "checked by hand",
 		"checks": completeReviewChecks(todoNow(s, todo.ID))})
-	if res, err := s.runTool(ctx, "server", "conv1", "task_review", raw); err != nil || !strings.Contains(res, "accepted and closed") {
-		t.Fatalf("the owner's acceptance while off: %q %v", res, err)
-	}
-	if done := todoNow(s, todo.ID); done.DoneAt == nil {
-		t.Fatalf("not closed: %+v", done.Supervision)
-	}
+	review, err := s.runTool(ctx, "server", "conv1", "task_review", raw)
+	failSupervisionIf(t, err != nil || !strings.Contains(review, "accepted and closed"), "the owner's acceptance while off: %q %v", review, err)
+	done := todoNow(s, todo.ID)
+	failSupervisionIf(t, done.DoneAt == nil, "not closed: %+v", done.Supervision)
 	// An approval card is raised and answered as always, on an assistant that has the switch off too.
 	approver := newTestService(t, newFakeHub().withMachine())
 	putAutoSupervision(t, approver, false)
@@ -553,12 +503,8 @@ func TestAutoSupervisionOffBackgroundMigrationTellsNothing(t *testing.T) {
 	s.supervise.mu.Unlock()
 	setAutoSupervisionQuietly(t, s, false)
 	s.backgroundStranded(ctx)
-	if mem, durable, timer := gatheredSignals(s); mem != 0 || durable != 0 || timer {
-		t.Fatalf("the migration told what was lost: memory=%d durable=%d timer=%v", mem, durable, timer)
-	}
-	if len(f.notices()) != 0 {
-		t.Fatalf("sent %q", f.notices())
-	}
+	checkWithdrawnSignals(t, s, "the migration told what was lost: memory=%d durable=%d timer=%v")
+	failSupervisionIf(t, len(f.notices()) != 0, "sent %q", f.notices())
 }
 
 // persona_settings reads and changes the switch like the other assistant switches: a set shows a phone card with
@@ -576,73 +522,40 @@ func TestAutoSupervisionPersonaSettingsToolSwitchesAtOnce(t *testing.T) {
 	s.updateSupervisePending(func(p map[string]superviseSignal) { p[g.id()] = g })
 	failSupervisionIf(t, !s.deliverDigest(ctx, s.settings(ctx), "conv1", []superviseSignal{g}, "", time.Now(), time.Time{}), "not queued")
 	tool := settingsToolAs(ctx, s, "c1")
-	decide := func(allow bool, wantCard string) {
-		testGo(t, func() {
-			q, ok := awaitCard(s)
-			if !ok {
-				return
-			}
-			if wantCard != "" && cardChange(q.Summary) != wantCard {
-				t.Errorf("approval card: %q want %q", q.Summary, wantCard)
-			}
-			answer, _ := json.Marshal(proto.Resolution{Allow: &allow})
-			if _, err := s.Action(ctx, Action{Op: "answer", InteractionID: q.ID, Answer: answer}); err != nil {
-				t.Errorf("answer: %v", err)
-			}
-		})
-	}
-	if got, isErr := tool(`{"action":"get","key":"assistant.auto_supervision_messages"}`); isErr || got != "true" {
-		t.Fatalf("default read: %q error=%v", got, isErr)
-	}
-	if out, isErr := tool(`{"action":"set","key":"assistant.auto_supervision_messages","value":"off"}`); !isErr {
-		t.Fatalf("a value that is not true or false was accepted: %q", out)
-	}
-	if out, isErr := tool(`{"action":"set","key":"assistant.auto_supervision_messages","value":true}`); isErr || len(s.pendingQuestions()) != 0 {
-		t.Fatalf("the value in effect should be a no-op: %q error=%v", out, isErr)
-	}
+	got, isErr := tool(`{"action":"get","key":"assistant.auto_supervision_messages"}`)
+	failSupervisionIf(t, isErr || got != "true", "default read: %q error=%v", got, isErr)
+	out, isErr := tool(`{"action":"set","key":"assistant.auto_supervision_messages","value":"off"}`)
+	failSupervisionIf(t, !isErr, "a value that is not true or false was accepted: %q", out)
+	out, isErr = tool(`{"action":"set","key":"assistant.auto_supervision_messages","value":true}`)
+	failSupervisionIf(t, isErr || len(s.pendingQuestions()) != 0, "the value in effect should be a no-op: %q error=%v", out, isErr)
 
 	// Declined: nothing changes and what waits stays.
-	decide(false, "")
-	if out, _ := tool(`{"action":"set","key":"assistant.auto_supervision_messages","value":false}`); !strings.Contains(out, "declined") {
-		t.Fatalf("a declined change did not say so: %q", out)
-	}
+	decideSwitchCard(t, s, ctx, false, "")
+	out, _ = tool(`{"action":"set","key":"assistant.auto_supervision_messages","value":false}`)
+	failSupervisionIf(t, !strings.Contains(out, "declined"), "a declined change did not say so: %q", out)
 	failSupervisionIf(t, !s.autoSupervisionOn(ctx), "a declined card turned the switch off")
-	if n, _ := queuedSupervise(s, "conv1"); n != 1 {
-		t.Fatalf("a declined card withdrew the queue: %d", n)
-	}
+	checkSwitchedQueue(t, s, 1, "a declined card withdrew the queue: %d")
 
 	// Approved: it reads back off, the queue is withdrawn, and the web view agrees.
-	decide(true, i18n.T(i18n.Default, "assistant-settings_tool.change_auto_supervision_messages", i18n.Args{"before": i18n.T(i18n.Default, "assistant-settings_tool.on"), "after": i18n.T(i18n.Default, "assistant-settings_tool.off")}))
-	if out, isErr := tool(`{"action":"set","key":"assistant.auto_supervision_messages","value":false}`); isErr {
-		t.Fatalf("approved change: %q", out)
-	}
-	if got, _ := tool(`{"action":"get","key":"assistant.auto_supervision_messages"}`); got != "false" || s.autoSupervisionOn(ctx) {
-		t.Fatalf("read back after the change: %q", got)
-	}
+	decideSwitchCard(t, s, ctx, true, i18n.T(i18n.Default, "assistant-settings_tool.change_auto_supervision_messages", i18n.Args{"before": i18n.T(i18n.Default, "assistant-settings_tool.on"), "after": i18n.T(i18n.Default, "assistant-settings_tool.off")}))
+	out, isErr = tool(`{"action":"set","key":"assistant.auto_supervision_messages","value":false}`)
+	failSupervisionIf(t, isErr, "approved change: %q", out)
+	got, _ = tool(`{"action":"get","key":"assistant.auto_supervision_messages"}`)
+	failSupervisionIf(t, got != "false" || s.autoSupervisionOn(ctx), "read back after the change: %q", got)
 	failSupervisionIf(t, getAssistantView(t, s)["auto_supervision_messages"] != false, "the assistant's settings view disagrees with persona_settings")
-	if n, _ := queuedSupervise(s, "conv1"); n != 0 {
-		t.Fatalf("what waited was not withdrawn: %d", n)
-	}
-	if mem, durable, timer := gatheredSignals(s); mem != 0 || durable != 0 || timer {
-		t.Fatalf("gathered after the change: memory=%d durable=%d timer=%v", mem, durable, timer)
-	}
+	checkSwitchedQueue(t, s, 0, "what waited was not withdrawn: %d")
+	checkWithdrawnSignals(t, s, "gathered after the change: memory=%d durable=%d timer=%v")
 	pushes := len(f.pushes)
 	drainQueuedDigest(t, s, f)
-	if len(f.notices()) != 0 || len(f.pushes) != pushes {
-		t.Fatalf("a supervision message went out with the switch off: sends=%q", f.notices())
-	}
+	failSupervisionIf(t, len(f.notices()) != 0 || len(f.pushes) != pushes, "a supervision message went out with the switch off: sends=%q", f.notices())
 
 	// Back on through the tool: it reads on again and replays nothing.
-	decide(true, "")
-	if out, isErr := tool(`{"action":"set","key":"assistant.auto_supervision_messages","value":true}`); isErr {
-		t.Fatalf("turning it on: %q", out)
-	}
-	if got, _ := tool(`{"action":"get","key":"assistant.auto_supervision_messages"}`); got != "true" {
-		t.Fatalf("read back after turning on: %q", got)
-	}
-	if n, _ := queuedSupervise(s, "conv1"); n != 0 {
-		t.Fatalf("turning it on replayed %d withdrawn message(s)", n)
-	}
+	decideSwitchCard(t, s, ctx, true, "")
+	out, isErr = tool(`{"action":"set","key":"assistant.auto_supervision_messages","value":true}`)
+	failSupervisionIf(t, isErr, "turning it on: %q", out)
+	got, _ = tool(`{"action":"get","key":"assistant.auto_supervision_messages"}`)
+	failSupervisionIf(t, got != "true", "read back after turning on: %q", got)
+	checkSwitchedQueue(t, s, 0, "turning it on replayed %d withdrawn message(s)")
 	failSupervisionIf(t, settings.CardTitleKey("assistant.auto_supervision_messages") != "title_auto_supervision_messages", "no approval-card title for assistant.auto_supervision_messages")
 }
 
@@ -668,12 +581,10 @@ func TestSupervisionModeOfFallsBackToTheSwitch(t *testing.T) {
 		{"mode off", Settings{AutoSupervisionMode: supervisionModeOff}, supervisionModeOff},
 		{"unknown mode falls back", Settings{AutoSupervisionMode: "later", AutoSupervisionMessages: &off}, supervisionModeOff},
 	} {
-		if got := supervisionModeOf(c.v); got != c.want {
-			t.Errorf("%s: mode = %q, want %q", c.name, got, c.want)
-		}
-		if got := autoSupervisionOf(c.v); got != (c.want != supervisionModeOff) {
-			t.Errorf("%s: switch = %v", c.name, got)
-		}
+		got := supervisionModeOf(c.v)
+		checkSupervisionIf(t, got != c.want, "%s: mode = %q, want %q", c.name, got, c.want)
+		on := autoSupervisionOf(c.v)
+		checkSupervisionIf(t, on != (c.want != supervisionModeOff), "%s: switch = %v", c.name, on)
 	}
 }
 
@@ -698,25 +609,17 @@ func TestSupervisionSignalAllowedByMode(t *testing.T) {
 		{Kind: sigCheck, Report: checkNoProgressReport}, {Kind: sigCheck, Report: checkErrorReport}, {Kind: sigCoveredByDone, CoveredByDone: &coveredByDoneSignal{TargetID: "t", HealthReason: "long_park", HealthHours: 5}},
 	}
 	for _, g := range outcomes {
-		if !supervisionSignalAllowed(supervisionModeOutcomes, g) {
-			t.Errorf("outcomes dropped %s/%s", g.Kind, g.Report)
-		}
+		checkSupervisionIf(t, !supervisionSignalAllowed(supervisionModeOutcomes, g), "outcomes dropped %s/%s", g.Kind, g.Report)
 	}
 	for _, g := range routine {
-		if supervisionSignalAllowed(supervisionModeOutcomes, g) {
-			t.Errorf("outcomes sent the routine %s/%s", g.Kind, g.Report)
-		}
+		checkSupervisionIf(t, supervisionSignalAllowed(supervisionModeOutcomes, g), "outcomes sent the routine %s/%s", g.Kind, g.Report)
 	}
 	for _, g := range append(outcomes, routine...) {
-		if !supervisionSignalAllowed(supervisionModeAll, g) || supervisionSignalAllowed(supervisionModeOff, g) {
-			t.Errorf("%s/%s: all must send it and off must not", g.Kind, g.Report)
-		}
+		checkSupervisionIf(t, !supervisionSignalAllowed(supervisionModeAll, g) || supervisionSignalAllowed(supervisionModeOff, g), "%s/%s: all must send it and off must not", g.Kind, g.Report)
 	}
 	// A message is judged by what it carries: one outcome among routine checks is enough; legacy text is sent unless off.
 	mixed := []superviseSignal{{Kind: sigStalled}, {Kind: sigReview}}
-	if !supervisionSignalsAllowed(supervisionModeOutcomes, mixed) || supervisionSignalsAllowed(supervisionModeOutcomes, routine) {
-		t.Fatal("outcomes judged a message by the wrong member")
-	}
+	failSupervisionIf(t, !supervisionSignalsAllowed(supervisionModeOutcomes, mixed) || supervisionSignalsAllowed(supervisionModeOutcomes, routine), "outcomes judged a message by the wrong member")
 	routineMsg := relayMsg{Tool: superviseTool, Text: "x", Signals: encodeDigestSignals(routine)}
 	legacy := relayMsg{Tool: superviseTool, Text: "queued before signals"}
 	other := relayMsg{Tool: "conversation_send", Text: "hello"}
@@ -732,49 +635,38 @@ func TestAutoSupervisionModeAPIKeepsTheSwitchCompatible(t *testing.T) {
 	ctx := context.Background()
 	st := &memStore{}
 	s, _ := newQuietServiceOn(t, st)
-	if v := getAssistantView(t, s); v["auto_supervision_mode"] != "all" || v["auto_supervision_messages"] != true {
-		t.Fatalf("default view: mode=%v messages=%v", v["auto_supervision_mode"], v["auto_supervision_messages"])
-	}
-	if v := putSupervisionMode(t, s, "outcomes"); v["auto_supervision_mode"] != "outcomes" || v["auto_supervision_messages"] != true {
-		t.Fatalf("outcomes view: %v %v", v["auto_supervision_mode"], v["auto_supervision_messages"])
-	}
-	if mode, on := savedSupervision(t, s); mode != "outcomes" || on == nil || !*on {
-		t.Fatalf("saved outcomes: mode=%q switch=%v", mode, on)
-	}
-	if code, _ := putAssistant(t, s, `{"auto_supervision_mode":"sometimes"}`); code != http.StatusBadRequest {
-		t.Fatalf("an unknown mode: %d, want 400", code)
-	}
-	if v := getAssistantView(t, s); v["auto_supervision_mode"] != "outcomes" {
-		t.Fatalf("a refused write changed it: %v", v["auto_supervision_mode"])
-	}
+	v := getAssistantView(t, s)
+	failSupervisionIf(t, v["auto_supervision_mode"] != "all" || v["auto_supervision_messages"] != true, "default view: mode=%v messages=%v", v["auto_supervision_mode"], v["auto_supervision_messages"])
+	v = putSupervisionMode(t, s, "outcomes")
+	failSupervisionIf(t, v["auto_supervision_mode"] != "outcomes" || v["auto_supervision_messages"] != true, "outcomes view: %v %v", v["auto_supervision_mode"], v["auto_supervision_messages"])
+	mode, on := savedSupervision(t, s)
+	failSupervisionIf(t, mode != "outcomes" || on == nil || !*on, "saved outcomes: mode=%q switch=%v", mode, on)
+	code, _ := putAssistant(t, s, `{"auto_supervision_mode":"sometimes"}`)
+	failSupervisionIf(t, code != http.StatusBadRequest, "an unknown mode: %d, want 400", code)
+	v = getAssistantView(t, s)
+	failSupervisionIf(t, v["auto_supervision_mode"] != "outcomes", "a refused write changed it: %v", v["auto_supervision_mode"])
 	// The mode wins over the switch in the same body.
-	if _, v := putAssistant(t, s, `{"auto_supervision_mode":"outcomes","auto_supervision_messages":false}`); v["auto_supervision_mode"] != "outcomes" || v["auto_supervision_messages"] != true {
-		t.Fatalf("both in one body: %v %v", v["auto_supervision_mode"], v["auto_supervision_messages"])
-	}
+	_, v = putAssistant(t, s, `{"auto_supervision_mode":"outcomes","auto_supervision_messages":false}`)
+	failSupervisionIf(t, v["auto_supervision_mode"] != "outcomes" || v["auto_supervision_messages"] != true, "both in one body: %v %v", v["auto_supervision_mode"], v["auto_supervision_messages"])
 	again, _ := restartedService(t, st)
 	failSupervisionIf(t, again.supervisionMode(ctx) != supervisionModeOutcomes || getAssistantView(t, again)["auto_supervision_mode"] != "outcomes", "outcomes did not survive a restart")
-	if v := putSupervisionMode(t, again, "off"); v["auto_supervision_mode"] != "off" || v["auto_supervision_messages"] != false {
-		t.Fatalf("off view: %v %v", v["auto_supervision_mode"], v["auto_supervision_messages"])
-	}
-	if mode, on := savedSupervision(t, again); mode != "off" || on == nil || *on {
-		t.Fatalf("saved off: mode=%q switch=%v", mode, on)
-	}
+	v = putSupervisionMode(t, again, "off")
+	failSupervisionIf(t, v["auto_supervision_mode"] != "off" || v["auto_supervision_messages"] != false, "off view: %v %v", v["auto_supervision_mode"], v["auto_supervision_messages"])
+	mode, on = savedSupervision(t, again)
+	failSupervisionIf(t, mode != "off" || on == nil || *on, "saved off: mode=%q switch=%v", mode, on)
 	// An older client that knows only the switch: true is all, false off.
-	if v := putAutoSupervision(t, again, true); v["auto_supervision_mode"] != "all" {
-		t.Fatalf("switch on: mode %v", v["auto_supervision_mode"])
-	}
+	v = putAutoSupervision(t, again, true)
+	failSupervisionIf(t, v["auto_supervision_mode"] != "all", "switch on: mode %v", v["auto_supervision_mode"])
 	putSupervisionMode(t, again, "outcomes")
-	if v := putAutoSupervision(t, again, false); v["auto_supervision_mode"] != "off" || again.autoSupervisionOn(ctx) {
-		t.Fatalf("switch off from outcomes: mode %v", v["auto_supervision_mode"])
-	}
+	v = putAutoSupervision(t, again, false)
+	failSupervisionIf(t, v["auto_supervision_mode"] != "off" || again.autoSupervisionOn(ctx), "switch off from outcomes: mode %v", v["auto_supervision_mode"])
 	// What an older hub saved (the switch only) still decides.
 	old, _ := newQuietServiceOn(t, &memStore{})
 	if _, err := old.updateSettings(ctx, func(v *Settings) error { off := false; v.AutoSupervisionMessages = &off; return nil }); err != nil {
 		t.Fatal(err)
 	}
-	if v := getAssistantView(t, old); v["auto_supervision_mode"] != "off" || v["auto_supervision_messages"] != false {
-		t.Fatalf("an older saved switch: %v %v", v["auto_supervision_mode"], v["auto_supervision_messages"])
-	}
+	v = getAssistantView(t, old)
+	failSupervisionIf(t, v["auto_supervision_mode"] != "off" || v["auto_supervision_messages"] != false, "an older saved switch: %v %v", v["auto_supervision_mode"], v["auto_supervision_messages"])
 }
 
 // outcomes gathers and sends a task's stop, and gathers nothing of the routine checks while it runs.
@@ -785,18 +677,14 @@ func TestAutoSupervisionOutcomesSendsOutcomesOnly(t *testing.T) {
 		s.queueSignal(superviseSignal{Todo: todo.ID, Kind: sigNoProgress, Key: "o-noprogress"})
 		s.signal(superviseSignal{Todo: todo.ID, Kind: sigReport, Report: upReportProgress, Key: "o-progress"})
 		s.restoreDigest([]superviseSignal{{Todo: todo.ID, Kind: sigEstimateDue, Key: "o-estimate"}}, time.Now(), time.Time{})
-		if mem, durable, timer := gatheredSignals(s); mem != 0 || durable != 0 || timer {
-			t.Fatalf("outcomes gathered a routine check: memory=%d durable=%d timer=%v", mem, durable, timer)
-		}
+		checkWithdrawnSignals(t, s, "outcomes gathered a routine check: memory=%d durable=%d timer=%v")
 		s.signal(superviseSignal{Todo: todo.ID, Kind: sigInterrupted, Key: "o-interrupted", Detail: "cut off in outcomes"})
 		waitFor(t, "the stop's message", func() bool { return len(f.notices()) == 1 })
-		if n := f.notices()[0]; !strings.Contains(n, "cut off in outcomes") {
-			t.Fatalf("message: %s", n)
-		}
+		message := f.notices()[0]
+		failSupervisionIf(t, !strings.Contains(message, "cut off in outcomes"), "message: %s", message)
 		time.Sleep(3 * shortSuperviseTimings.every) // sleep-ok: a negative check over several digest ticks; no event to wait for
-		if n := f.notices(); len(n) != 1 {
-			t.Fatalf("outcomes sent %d message(s), want only the stop: %q", len(n), n)
-		}
+		n := f.notices()
+		failSupervisionIf(t, len(n) != 1, "outcomes sent %d message(s), want only the stop: %q", len(n), n)
 	})
 }
 
@@ -832,9 +720,8 @@ func TestAutoSupervisionAllToOutcomesWithdrawsOnlyRoutine(t *testing.T) {
 	s.supervise.init()
 	s.supervise.setQueuedLocked("conv2", []superviseSignal{routine})
 	s.supervise.mu.Unlock()
-	if mem, durable, _ := gatheredSignals(s); mem != 2 || durable != 3 {
-		t.Fatalf("fixture: memory=%d durable=%d", mem, durable)
-	}
+	mem, saved, _ := gatheredSignals(s)
+	failSupervisionIf(t, mem != 2 || saved != 3, "fixture: memory=%d durable=%d", mem, saved)
 	calls := f.callCount()
 
 	putSupervisionMode(t, s, "outcomes")
@@ -849,25 +736,20 @@ func TestAutoSupervisionAllToOutcomesWithdrawsOnlyRoutine(t *testing.T) {
 	conv2 := len(s.relays.st.Queue["conv2"])
 	s.relays.mu.Unlock()
 	for id, g := range durable {
-		if !supervisionSignalAllowed(supervisionModeOutcomes, g) {
-			t.Errorf("the durable outbox kept the routine %s", id)
-		}
+		checkSupervisionIf(t, !supervisionSignalAllowed(supervisionModeOutcomes, g), "the durable outbox kept the routine %s", id)
 	}
-	if _, ok := durable[todo.ID+"|"+sigReview]; !ok {
-		t.Fatal("the durable outbox lost the review")
-	}
+	_, survived := durable[todo.ID+"|"+sigReview]
+	failSupervisionIf(t, !survived, "the durable outbox lost the review")
 	failSupervisionIf(t, conv2 != 0 || indexed, "the routine-only message stayed: queued=%d indexed=%v", conv2, indexed)
-	if n, withdrawn := queuedSupervise(s, "conv1"); n != 1 || withdrawn != 0 {
-		t.Fatalf("the queued outcome wake-up: %d queued, %d withdrawn", n, withdrawn)
-	}
+	queued, withdrawn := queuedSupervise(s, "conv1")
+	failSupervisionIf(t, queued != 1 || withdrawn != 0, "the queued outcome wake-up: %d queued, %d withdrawn", queued, withdrawn)
 	for _, c := range f.calls[calls:] {
 		failSupervisionIf(t, c.Method == deviceAssistantCancelSupervision, "outcomes asked a node to cancel its waiting input")
 	}
 	drainQueuedDigest(t, s, f)
 	waitFor(t, "the queued outcome wake-up", func() bool { return len(f.notices()) >= 1 })
-	if n := f.notices()[0]; !strings.Contains(n, "Outcome example") {
-		t.Fatalf("the queued outcome message: %s", n)
-	}
+	n := f.notices()[0]
+	failSupervisionIf(t, !strings.Contains(n, "Outcome example"), "the queued outcome message: %s", n)
 
 	// Back to all: what outcomes withdrew does not come back.
 	putSupervisionMode(t, s, "all")
@@ -901,9 +783,8 @@ func TestAutoSupervisionOutcomesKeepsMixedAndMarksInFlightRoutine(t *testing.T) 
 	s.relays.mu.Unlock()
 	failSupervisionIf(t, len(mixed) != 1 || mixed[0].Withdrawn || mixed[0].Signals != head.Signals, "the mixed message changed: %+v", mixed)
 	failSupervisionIf(t, len(inflight) != 1 || !inflight[0].Withdrawn, "the in-flight routine head: %+v", inflight)
-	if got, structured := decodeDigestSignals(inflight[0].Signals); !structured || len(got) != 0 {
-		t.Fatalf("the in-flight routine head would replay %q", inflight[0].Signals)
-	}
+	got, structured := decodeDigestSignals(inflight[0].Signals)
+	failSupervisionIf(t, !structured || len(got) != 0, "the in-flight routine head would replay %q", inflight[0].Signals)
 }
 
 // outcomes → off withdraws everything, outcomes included, and asks the nodes to cancel, exactly as off always did.
@@ -911,18 +792,13 @@ func TestAutoSupervisionOutcomesToOffWithdrawsEverything(t *testing.T) {
 	s, f, tasks := queuedDigestFixture(t, "Off after outcomes")
 	putSupervisionMode(t, s, "outcomes")
 	s.signal(superviseSignal{Todo: tasks[0].ID, Kind: sigReview, Key: "x-review"})
-	if mem, _, _ := gatheredSignals(s); mem != 1 {
-		t.Fatalf("fixture: memory=%d", mem)
-	}
+	mem, _, _ := gatheredSignals(s)
+	failSupervisionIf(t, mem != 1, "fixture: memory=%d", mem)
 	queued := proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusWorking, Queued: []string{"督办消息"}}
 	f.setSessions("server", queued)
 	putSupervisionMode(t, s, "off")
-	if n, _ := queuedSupervise(s, "conv1"); n != 0 {
-		t.Fatalf("off left %d queued", n)
-	}
-	if mem, durable, timer := gatheredSignals(s); mem != 0 || durable != 0 || timer {
-		t.Fatalf("off left: memory=%d durable=%d timer=%v", mem, durable, timer)
-	}
+	checkSwitchedQueue(t, s, 0, "off left %d queued")
+	checkWithdrawnSignals(t, s, "off left: memory=%d durable=%d timer=%v")
 	waitFor(t, "the node cancel", func() bool {
 		f.mu.Lock()
 		defer f.mu.Unlock()
@@ -934,44 +810,33 @@ func TestAutoSupervisionOutcomesToOffWithdrawsEverything(t *testing.T) {
 		return false
 	})
 	drainQueuedDigest(t, s, f)
-	if len(f.notices()) != 0 {
-		t.Fatalf("sent while off: %q", f.notices())
-	}
+	failSupervisionIf(t, len(f.notices()) != 0, "sent while off: %q", f.notices())
 }
 
 // The delivery boundaries under outcomes: a routine-only supervision message is neither queued nor sent, an outcome or
 // a legacy text message is, and an ordinary relay is never touched.
 func TestAutoSupervisionOutcomesRelayBoundaries(t *testing.T) {
 	audit := relayMsg{Tool: "compact_audit"}
-	if supervisionRelayAllowed(supervisionModeOff, audit) || !supervisionRelayAllowed(supervisionModeOutcomes, audit) {
-		t.Fatal("compaction wake ignored supervision mode")
-	}
+	failSupervisionIf(t, supervisionRelayAllowed(supervisionModeOff, audit) || !supervisionRelayAllowed(supervisionModeOutcomes, audit), "compaction wake ignored supervision mode")
 	ctx := context.Background()
 	s, f, todo := newSupervisedService(t)
 	setSupervisionModeQuietly(t, s, supervisionModeOutcomes)
 	routine := relayMsg{From: superviseTool, Tool: superviseTool, Text: "routine", At: time.Now().UTC(),
 		Signals: encodeDigestSignals([]superviseSignal{{Todo: todo.ID, Kind: sigStalled, Key: "b-stalled"}})}
-	if _, err := s.queueRelayDurable("conv1", routine); !relaySuppressed(err) {
-		t.Fatalf("queueRelayDurable(routine) = %v, want suppressed", err)
-	}
-	if err := s.deliverRelay(ctx, "server", "conv1", routine); !relaySuppressed(err) {
-		t.Fatalf("deliverRelay(routine) = %v, want suppressed", err)
-	}
-	if len(f.notices()) != 0 {
-		t.Fatalf("a routine message went out: %q", f.notices())
-	}
+	_, sendErr := s.queueRelayDurable("conv1", routine)
+	failSupervisionIf(t, !relaySuppressed(sendErr), "queueRelayDurable(routine) = %v, want suppressed", sendErr)
+	sendErr = s.deliverRelay(ctx, "server", "conv1", routine)
+	failSupervisionIf(t, !relaySuppressed(sendErr), "deliverRelay(routine) = %v, want suppressed", sendErr)
+	failSupervisionIf(t, len(f.notices()) != 0, "a routine message went out: %q", f.notices())
 	outcome := relayMsg{From: superviseTool, Tool: superviseTool, Text: "outcome wake-up", At: time.Now().UTC(),
 		Signals: encodeDigestSignals([]superviseSignal{{Todo: todo.ID, Kind: sigFailed, Key: "b-failed"}})}
-	if err := s.deliverRelay(ctx, "server", "conv1", outcome); relaySuppressed(err) {
-		t.Fatalf("deliverRelay(outcome) suppressed")
-	}
+	sendErr = s.deliverRelay(ctx, "server", "conv1", outcome)
+	failSupervisionIf(t, relaySuppressed(sendErr), "deliverRelay(outcome) suppressed")
 	legacy := relayMsg{From: superviseTool, Tool: superviseTool, Text: "legacy text", At: time.Now().UTC()}
-	if err := s.deliverRelay(ctx, "server", "conv1", legacy); relaySuppressed(err) {
-		t.Fatalf("deliverRelay(legacy) suppressed")
-	}
-	if n := f.notices(); len(n) != 2 {
-		t.Fatalf("outcome and legacy messages: %q", n)
-	}
+	sendErr = s.deliverRelay(ctx, "server", "conv1", legacy)
+	failSupervisionIf(t, relaySuppressed(sendErr), "deliverRelay(legacy) suppressed")
+	n := f.notices()
+	failSupervisionIf(t, len(n) != 2, "outcome and legacy messages: %q", n)
 }
 
 // A task leader's Agent under outcomes: a message of routine checks only is not sent and starts no retry loop; one that
@@ -982,20 +847,16 @@ func TestAutoSupervisionOutcomesLeaderRouting(t *testing.T) {
 	setSupervisionModeQuietly(t, s, supervisionModeOutcomes)
 	routine := []superviseSignal{{Todo: todo.ID, Kind: sigNoProgress, Key: "l-noprogress"}}
 	calls := f.callCount()
-	if err := s.sendToLeader(context.Background(), lead, "text", routine, routine, nil, nil); !relaySuppressed(err) {
-		t.Fatalf("sendToLeader(routine) = %v, want suppressed", err)
-	}
-	if err := s.sendToLeaderNow(context.Background(), lead, "text", routine); !relaySuppressed(err) {
-		t.Fatalf("sendToLeaderNow(routine) = %v, want suppressed", err)
-	}
+	sendErr := s.sendToLeader(context.Background(), lead, "text", routine, routine, nil, nil)
+	failSupervisionIf(t, !relaySuppressed(sendErr), "sendToLeader(routine) = %v, want suppressed", sendErr)
+	sendErr = s.sendToLeaderNow(context.Background(), lead, "text", routine)
+	failSupervisionIf(t, !relaySuppressed(sendErr), "sendToLeaderNow(routine) = %v, want suppressed", sendErr)
 	s.escalateLeaderMessage(lead, routine, routine, nil, "text", false, nil) // returns at once
-	if got := f.callCount() - calls; got != 0 {
-		t.Fatalf("%d node call(s) for a routine leader message", got)
-	}
+	got := f.callCount() - calls
+	failSupervisionIf(t, got != 0, "%d node call(s) for a routine leader message", got)
 	outcome := []superviseSignal{{Todo: todo.ID, Kind: sigReview, Key: "l-review"}}
-	if err := s.sendToLeaderNow(context.Background(), lead, "text", outcome); relaySuppressed(err) {
-		t.Fatal("sendToLeaderNow(outcome) suppressed")
-	}
+	sendErr = s.sendToLeaderNow(context.Background(), lead, "text", outcome)
+	failSupervisionIf(t, relaySuppressed(sendErr), "sendToLeaderNow(outcome) suppressed")
 	failSupervisionIf(t, f.callCount() == calls, "an outcome leader message was not sent")
 }
 
@@ -1005,58 +866,31 @@ func TestAutoSupervisionModePersonaSettingsTool(t *testing.T) {
 	ctx := context.Background()
 	s, _ := newQuietServiceOn(t, &memStore{})
 	tool := settingsToolAs(ctx, s, "c1")
-	approve := func(wantCard string) {
-		testGo(t, func() {
-			q, ok := awaitCard(s)
-			if !ok {
-				return
-			}
-			if wantCard != "" && cardChange(q.Summary) != wantCard {
-				t.Errorf("approval card: %q want %q", q.Summary, wantCard)
-			}
-			allow := true
-			answer, _ := json.Marshal(proto.Resolution{Allow: &allow})
-			if _, err := s.Action(ctx, Action{Op: "answer", InteractionID: q.ID, Answer: answer}); err != nil {
-				t.Errorf("answer: %v", err)
-			}
-		})
-	}
-	if got, isErr := tool(`{"action":"get","key":"assistant.auto_supervision_mode"}`); isErr || got != "all" {
-		t.Fatalf("default read: %q error=%v", got, isErr)
-	}
-	if out, isErr := tool(`{"action":"set","key":"assistant.auto_supervision_mode","value":"sometimes"}`); !isErr {
-		t.Fatalf("an unknown mode was accepted: %q", out)
-	}
-	if out, isErr := tool(`{"action":"set","key":"assistant.auto_supervision_mode","value":"all"}`); isErr || len(s.pendingQuestions()) != 0 {
-		t.Fatalf("the mode in effect should be a no-op: %q error=%v", out, isErr)
-	}
+	got, isErr := tool(`{"action":"get","key":"assistant.auto_supervision_mode"}`)
+	failSupervisionIf(t, isErr || got != "all", "default read: %q error=%v", got, isErr)
+	out, isErr := tool(`{"action":"set","key":"assistant.auto_supervision_mode","value":"sometimes"}`)
+	failSupervisionIf(t, !isErr, "an unknown mode was accepted: %q", out)
+	out, isErr = tool(`{"action":"set","key":"assistant.auto_supervision_mode","value":"all"}`)
+	failSupervisionIf(t, isErr || len(s.pendingQuestions()) != 0, "the mode in effect should be a no-op: %q error=%v", out, isErr)
 	name := func(m string) string { return i18n.T(i18n.Default, "assistant-settings_tool.auto_supervision_mode_"+m) }
-	approve(i18n.T(i18n.Default, "assistant-settings_tool.change_auto_supervision_mode", i18n.Args{"before": name("all"), "after": name("outcomes")}))
-	if out, isErr := tool(`{"action":"set","key":"assistant.auto_supervision_mode","value":"outcomes"}`); isErr {
-		t.Fatalf("approved change: %q", out)
-	}
-	if got, _ := tool(`{"action":"get","key":"assistant.auto_supervision_mode"}`); got != "outcomes" {
-		t.Fatalf("read back: %q", got)
-	}
-	if got, _ := tool(`{"action":"get","key":"assistant.auto_supervision_messages"}`); got != "true" {
-		t.Fatalf("the older key under outcomes: %q", got)
-	}
-	if v := getAssistantView(t, s); v["auto_supervision_mode"] != "outcomes" || v["auto_supervision_messages"] != true {
-		t.Fatalf("the web view disagrees: %v %v", v["auto_supervision_mode"], v["auto_supervision_messages"])
-	}
-	if mode, on := savedSupervision(t, s); mode != "outcomes" || on == nil || !*on {
-		t.Fatalf("saved: mode=%q switch=%v", mode, on)
-	}
+	decideSwitchCard(t, s, ctx, true, i18n.T(i18n.Default, "assistant-settings_tool.change_auto_supervision_mode", i18n.Args{"before": name("all"), "after": name("outcomes")}))
+	out, isErr = tool(`{"action":"set","key":"assistant.auto_supervision_mode","value":"outcomes"}`)
+	failSupervisionIf(t, isErr, "approved change: %q", out)
+	got, _ = tool(`{"action":"get","key":"assistant.auto_supervision_mode"}`)
+	failSupervisionIf(t, got != "outcomes", "read back: %q", got)
+	got, _ = tool(`{"action":"get","key":"assistant.auto_supervision_messages"}`)
+	failSupervisionIf(t, got != "true", "the older key under outcomes: %q", got)
+	v := getAssistantView(t, s)
+	failSupervisionIf(t, v["auto_supervision_mode"] != "outcomes" || v["auto_supervision_messages"] != true, "the web view disagrees: %v %v", v["auto_supervision_mode"], v["auto_supervision_messages"])
+	mode, on := savedSupervision(t, s)
+	failSupervisionIf(t, mode != "outcomes" || on == nil || !*on, "saved: mode=%q switch=%v", mode, on)
 	// The older key still works: true is in effect under outcomes (a no-op), false turns everything off.
-	if out, isErr := tool(`{"action":"set","key":"assistant.auto_supervision_messages","value":true}`); isErr || len(s.pendingQuestions()) != 0 {
-		t.Fatalf("true under outcomes should be a no-op: %q error=%v", out, isErr)
-	}
-	approve("")
-	if out, isErr := tool(`{"action":"set","key":"assistant.auto_supervision_messages","value":false}`); isErr {
-		t.Fatalf("the older key: %q", out)
-	}
-	if got, _ := tool(`{"action":"get","key":"assistant.auto_supervision_mode"}`); got != "off" {
-		t.Fatalf("the older key did not turn the mode off: %q", got)
-	}
+	out, isErr = tool(`{"action":"set","key":"assistant.auto_supervision_messages","value":true}`)
+	failSupervisionIf(t, isErr || len(s.pendingQuestions()) != 0, "true under outcomes should be a no-op: %q error=%v", out, isErr)
+	decideSwitchCard(t, s, ctx, true, "")
+	out, isErr = tool(`{"action":"set","key":"assistant.auto_supervision_messages","value":false}`)
+	failSupervisionIf(t, isErr, "the older key: %q", out)
+	got, _ = tool(`{"action":"get","key":"assistant.auto_supervision_mode"}`)
+	failSupervisionIf(t, got != "off", "the older key did not turn the mode off: %q", got)
 	failSupervisionIf(t, settings.CardTitleKey("assistant.auto_supervision_mode") != "title_auto_supervision_mode", "no approval-card title for assistant.auto_supervision_mode")
 }

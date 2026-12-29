@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/supervisequeue"
 	"github.com/nwverse/persona/server/internal/prompts"
 )
 
@@ -43,8 +44,8 @@ func TestAllStoppedBreakerTripsAfterNoOpsAndRecovers(t *testing.T) {
 	snap := map[string]Snapshot{"t1": NewSnapshot("k1", false, "", 0, time.Time{})}
 	for i := 0; i < NoOpMax; i++ {
 		at := now.Add(time.Duration(i) * time.Second)
-		b.DeliverRound(at, snap, testHost{})
-		b.TurnEnded(at, testHost{})
+		b.DeliverRound(at, snap, Delivery{})
+		b.TurnEnded(at, testHost{}, "", nil, false)
 	}
 	d := b.DecideWake(now.Add(time.Second), "bg", "t1", SignalAllStopped, "main", false, testHost{})
 	if fb := d.Fallback(); fb == nil || d.To() != "main" || fb.Kind() != prompts.BreakerAllStopped {
@@ -60,9 +61,9 @@ func TestAllStoppedBreakerTripsAfterNoOpsAndRecovers(t *testing.T) {
 func TestReceiptOfAnEndedRoundChangesNothing(t *testing.T) {
 	now := time.Unix(400, 0)
 	b := &Book{}
-	b.DeliverRound(now, map[string]Snapshot{"t1": NewSnapshot("k1", false, "", 0, time.Time{})}, testHost{})
+	b.DeliverRound(now, map[string]Snapshot{"t1": NewSnapshot("k1", false, "", 0, time.Time{})}, Delivery{})
 	ref := b.RoundRef()
-	b.TurnEnded(now, testHost{})
+	b.TurnEnded(now, testHost{}, "", nil, false)
 	for _, tool := range []string{"supervision_finish", "task_review"} {
 		b.Progress(ref, tool, "t1")
 		if st := b.rounds.breaker.byTodo["t1"]; st == nil || st.noOps != 1 {
@@ -88,8 +89,8 @@ func TestAnIndependentReviewWaitsOutTheBackoff(t *testing.T) {
 	now := time.Unix(600, 0)
 	b := &Book{}
 	for range NoOpMax {
-		b.DeliverRound(now, map[string]Snapshot{"t1": NewSnapshot("k1", false, "", 0, time.Time{})}, testHost{})
-		b.TurnEnded(now, testHost{})
+		b.DeliverRound(now, map[string]Snapshot{"t1": NewSnapshot("k1", false, "", 0, time.Time{})}, Delivery{})
+		b.TurnEnded(now, testHost{}, "", nil, false)
 	}
 	wake := func(at time.Time, kind string, independent bool) WakeDecision {
 		return b.DecideWake(at, "bg", "t1", kind, "main", independent, testHost{})
@@ -114,6 +115,87 @@ func TestAnIndependentReviewWaitsOutTheBackoff(t *testing.T) {
 	}
 	if d := wake(denied, "review", true); d.To() != "bg" || !d.HeldUntil().IsZero() {
 		t.Fatalf("still held after the backoff: %+v", d)
+	}
+}
+
+func TestLateProgressKeepsNewerBackoff(t *testing.T) {
+	now := time.Unix(650, 0)
+	until := now.Add(30 * time.Minute)
+	for _, tc := range []struct {
+		name     string
+		endFirst bool
+		denied   bool
+	}{
+		{name: "denied-before-end", denied: true},
+		{name: "denied-after-end", denied: true, endFirst: true},
+		{name: "same-task-no-op", endFirst: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := &Book{}
+			host := testHost{}
+			deliver := func() *supervisequeue.Receipt {
+				receipt := &supervisequeue.Receipt{}
+				d := NewDelivery("bg", receipt, false, func(time.Time) bool { return true }, nil)
+				b.DeliverRound(now, map[string]Snapshot{"t1": {}}, d)
+				return receipt
+			}
+			end := func(receipt *supervisequeue.Receipt) {
+				b.TurnEnded(now, host, "bg", receipt, false)
+			}
+			old := deliver()
+			b.Progress(b.RoundRef(), "task_scope", "t1")
+			next := deliver()
+			kind, fallback := SignalAllStopped, prompts.BreakerAllStopped
+			if tc.denied {
+				b.Denied(clockAt(now), "task_review", "bg", host)
+				kind, fallback = "review", prompts.BreakerAuth
+			}
+			if tc.endFirst {
+				end(next)
+			}
+			if !tc.denied {
+				// The second no-op must still trip the task breaker.
+				end(deliver())
+			}
+			br := &b.rounds.breaker
+			if len(br.waiting) != 1 || br.waiting[0].delivery.receipt != old || !br.waiting[0].progressed {
+				t.Fatal("missing the parked round with progress")
+			}
+			end(old)
+			if len(br.waiting) != 0 {
+				t.Fatal("the old receipt was not consumed")
+			}
+			at := now.Add(time.Second)
+			wake := func(independent bool) WakeDecision {
+				return b.DecideWake(at, "bg", "t1", kind, "main", independent, host)
+			}
+			if d := wake(true); d.To() != "" || d.Fallback() != nil || !d.HeldUntil().Equal(until) {
+				t.Errorf("independent %s at %v: %+v, want held until %v", kind, at, d, until)
+			}
+			if tc.denied && (br.authTrips != 1 || !br.authUntil.Equal(until) || br.lastDeniedTool != "task_review") {
+				t.Errorf("auth trips=%d until=%v tool=%q", br.authTrips, br.authUntil, br.lastDeniedTool)
+			}
+			if st := br.byTodo["t1"]; st == nil || st.trips != 1 || !st.trippedUntil.Equal(until) {
+				t.Errorf("task backoff after late end: %+v, want one trip until %v", st, until)
+			}
+			if d := wake(false); d.To() != "main" || d.Fallback() == nil || d.Fallback().Kind() != fallback {
+				t.Fatalf("first follow-up: %+v, want one %s fallback", d, fallback)
+			}
+			if !tc.endFirst {
+				b.TurnEnded(at, host, "bg", next, false)
+			}
+			if d := wake(false); d.To() != "" || d.Fallback() != nil {
+				t.Fatalf("second follow-up escaped suppression: %+v", d)
+			}
+			if tc.endFirst {
+				b.Progress(b.RoundRef(), "task_scope", "t1")
+			} else {
+				at = until
+			}
+			if d := wake(true); d.To() != "bg" || d.Fallback() != nil || !d.HeldUntil().IsZero() {
+				t.Fatalf("wake after recovery: %+v", d)
+			}
+		})
 	}
 }
 

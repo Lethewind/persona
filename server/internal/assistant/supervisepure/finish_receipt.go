@@ -1,6 +1,33 @@
 package supervisepure
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"errors"
+)
+
+const supervisionFinishNoopMessage = "This turn is not an active supervision wake-up; no finish disposition is needed. End normally."
+
+var (
+	ErrFinishExpired   = errors.New("the supervision hold for this turn expired or was cleared, so a silent finish cannot hide it. End normally without calling supervision_finish")
+	ErrFinishInactive  = errors.New("no active supervision hold matches this exact turn, so a finish disposition cannot be recorded. End normally; if this is a supervision retry, start a new supervision wake-up instead")
+	ErrFinishUncertain = errors.New("the current turn could not be verified against its supervision hold, so the finish was refused. Retry when the conversation history is readable; do not use it on an ordinary user turn")
+)
+
+// FinishRefusal keeps a harmless ordinary-turn receipt distinct from an
+// expired, unreadable or mismatched supervision turn.
+func FinishRefusal(installed, active, pending, needCheck, readOK bool) (string, error) {
+	switch {
+	case installed && !active:
+		return "", ErrFinishExpired
+	case !installed && !pending && !needCheck:
+		body, err := json.Marshal(map[string]any{"ok": true, "noop": true, "message": supervisionFinishNoopMessage})
+		return string(body), err
+	case needCheck && !readOK:
+		return "", ErrFinishUncertain
+	default:
+		return "", ErrFinishInactive
+	}
+}
 
 // SilentFinishClosingHint is appended to a successful visibility="silent"
 // supervision_finish receipt as a compact rolling-upgrade fallback for runtimes

@@ -55,14 +55,7 @@ func directSupervisionTask(t *testing.T, s *Service, f *fakeHub, supervisor, tit
 }
 
 func TestDirectSupervisionSendConfirmsMatchingTranscriptItemWithoutDuplicate(t *testing.T) {
-	store := &memStore{}
-	s, f := newQuietServiceOn(t, store)
-	s.superviseTimes = superviseTimings{gather: time.Hour, every: time.Hour, urgent: time.Hour}
-	ctx := context.Background()
-	f.setSessions("server",
-		proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle},
-		proto.Session{SessionID: "conv2", MachineID: "server", Assistant: true, Status: proto.StatusIdle},
-	)
+	_, s, f, ctx, _ := conv2RelayHub(t)
 	_, g := directSupervisionTask(t, s, f, "conv2", "Confirmed direct supervision")
 	tries := relayTries(f, "conv2")
 
@@ -72,33 +65,25 @@ func TestDirectSupervisionSendConfirmsMatchingTranscriptItemWithoutDuplicate(t *
 	reads := f.itemReads
 	f.mu.Unlock()
 	failSupervisionIf(t, reads == 0, "direct supervision send succeeded without checking the destination transcript")
-	if got := triesOf(f, tries); len(got) != 1 || got[0] == "" {
-		t.Fatalf("direct sends = %q, want one send with once_id", got)
-	}
-	if q := s.queuedFor("conv2"); q != 0 {
-		t.Fatalf("confirmed direct supervision remained queued: %d", q)
-	}
+	directIDs := triesOf(f, tries)
+	failSupervisionIf(t, len(directIDs) != 1 || directIDs[0] == "", "direct sends = %q, want one send with once_id", directIDs)
+	checkSupervisionQueue(t, s, "conv2", 0)
 	failSupervisionIf(t, !s.supervising("conv2"), "confirmed direct supervision did not keep pushes held")
-	if pending := storedSupervisePending(t, s); len(pending) != 0 {
-		t.Fatalf("confirmed direct supervision left pending outbox entries: %+v", pending)
-	}
+	pending := storedSupervisePending(t, s)
+	failSupervisionIf(t, len(pending) != 0, "confirmed direct supervision left pending outbox entries: %+v", pending)
 
 	// Recovery sweep and a repeat within the dedup window must not duplicate the confirmed delivery.
 	s.drainHeldRelays(ctx, now.Add(time.Minute))
 	s.updateSupervisePending(func(pending map[string]superviseSignal) { pending[g.id()] = g })
 	failSupervisionIf(t, s.deliverDigest(ctx, s.settings(ctx), "conv2", []superviseSignal{g}, "", now.Add(time.Minute), now), "confirmed direct supervision repeated within dedup window")
-	if got := triesOf(f, tries); len(got) != 1 {
-		t.Fatalf("direct sends after recovery/repeat = %q, want 1", got)
-	}
+	checkRelayTries(t, f, tries, 1)
 }
 
 func TestDirectSupervisionSendSuccessWithoutTranscriptItemQueuesAndRetriesUnderSameOnceID(t *testing.T) {
 	store, s, f, ctx, conv2 := conv2RelayHub(t)
 	_, g := directSupervisionTask(t, s, f, "conv2", "Unconfirmed direct supervision")
 	tries := relayTries(f, "conv2")
-	f.mu.Lock()
-	f.omitSentItems = true // RPC returns success, but no user item lands in conv2's transcript
-	f.mu.Unlock()
+	omitRoundItems(f, true) // RPC returns success, but no user item lands in conv2's transcript
 
 	now := time.Now()
 	failSupervisionIf(t, !s.deliverDigest(ctx, s.settings(ctx), "conv2", []superviseSignal{g}, "", now, time.Time{}), "unconfirmed direct supervision was neither delivered nor queued")
@@ -108,45 +93,25 @@ func TestDirectSupervisionSendSuccessWithoutTranscriptItemQueuesAndRetriesUnderS
 	failSupervisionIf(t, len(got) != 1 || got[0] == "", "initial sends = %q, want one send with once_id", got)
 	failSupervisionIf(t, s.supervising("conv2"), "unconfirmed direct supervision kept pushes held")
 	msg := savedRelay(t, store, "conv2")
-	if msg.OnceID != got[0] || msg.TriedAt.IsZero() || msg.DoubtedAt.IsZero() || msg.Looks != 1 || msg.LookAfter.IsZero() {
-		t.Fatalf("persisted unconfirmed relay = %+v, want once_id=%q and attempt state", msg, got[0])
-	}
+	failSupervisionIf(t, msg.OnceID != got[0] || msg.TriedAt.IsZero() || msg.DoubtedAt.IsZero() || msg.Looks != 1 || msg.LookAfter.IsZero(), "persisted unconfirmed relay = %+v, want once_id=%q and attempt state", msg, got[0])
 
 	// Second check still sees no item: stays queued without resending yet.
-	advanceRelayLook(t, s, "conv2", 1)
-	drainRelayTest(t, s, conv2)
-	stopRelayTimer(s, "conv2")
-	if len(triesOf(f, tries)) != 1 || s.queuedFor("conv2") != 1 {
-		t.Fatalf("retried before bounded look budget expired: tries=%q queued=%d", triesOf(f, tries), s.queuedFor("conv2"))
-	}
+	recheckSupervisionRelay(t, s, conv2, 1)
+	failSupervisionIf(t, len(triesOf(f, tries)) != 1 || s.queuedFor("conv2") != 1, "retried before bounded look budget expired: tries=%q queued=%d", triesOf(f, tries), s.queuedFor("conv2"))
 
 	// Third check sees no item and retries under the same once_id; if the retry RPC also lacks a transcript item,
 	// it stays queued instead of dropping delivery.
-	advanceRelayLook(t, s, "conv2", 2)
-	drainRelayTest(t, s, conv2)
-	stopRelayTimer(s, "conv2")
+	recheckSupervisionRelay(t, s, conv2, 2)
 	got = triesOf(f, tries)
-	if len(got) != 2 || got[0] != got[1] {
-		t.Fatalf("retry tries = %q, want same once_id %q twice", got, got[0])
-	}
-	if s.queuedFor("conv2") != 1 {
-		t.Fatalf("unconfirmed queued retry left queue: queued=%d", s.queuedFor("conv2"))
-	}
+	failSupervisionIf(t, len(got) != 2 || got[0] != got[1], "retry tries = %q, want same once_id %q twice", got, got[0])
+	failSupervisionIf(t, s.queuedFor("conv2") != 1, "unconfirmed queued retry left queue: queued=%d", s.queuedFor("conv2"))
 
 	// Once the runtime writes the user item on the next retry, confirmation completes delivery without another copy.
-	advanceRelayLook(t, s, "conv2", 1)
-	drainRelayTest(t, s, conv2)
-	stopRelayTimer(s, "conv2")
-	f.mu.Lock()
-	f.omitSentItems = false
-	f.mu.Unlock()
-	advanceRelayLook(t, s, "conv2", 2)
-	drainRelayTest(t, s, conv2)
-	stopRelayTimer(s, "conv2")
+	recheckSupervisionRelay(t, s, conv2, 1)
+	omitRoundItems(f, false)
+	recheckSupervisionRelay(t, s, conv2, 2)
 	got = triesOf(f, tries)
-	if len(got) != 3 || got[0] != got[2] || s.queuedFor("conv2") != 0 {
-		t.Fatalf("final confirmed retry: tries=%q queued=%d", got, s.queuedFor("conv2"))
-	}
+	failSupervisionIf(t, len(got) != 3 || got[0] != got[2] || s.queuedFor("conv2") != 0, "final confirmed retry: tries=%q queued=%d", got, s.queuedFor("conv2"))
 	failSupervisionIf(t, !s.supervising("conv2"), "confirmed retry did not hold pushes")
 }
 
@@ -157,11 +122,9 @@ func TestDirectSpecialDigestUnconfirmedStaysQueued(t *testing.T) {
 		t.Cleanup(func() { stopRelayTimer(s, "conv1") })
 		ctx := context.Background()
 		idle := proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle}
-		if err := s.applyPRStatus(ctx, task, TodoPRStatus{
+		requireSupervisionOK(t, s.applyPRStatus(ctx, task, TodoPRStatus{
 			URL: task.PRURL, State: "open", HeadOID: "head-direct-unconfirmed-late", Conflicts: true, CheckedAt: time.Now(),
-		}); err != nil {
-			t.Fatal(err)
-		}
+		}))
 		g, ok := pendingPRConflict(s, task.ID)
 		failSupervisionIf(t, !ok, "no pending PR conflict signal")
 		tries := relayTries(f, "conv1")
@@ -185,21 +148,15 @@ func TestDirectSpecialDigestUnconfirmedStaysQueued(t *testing.T) {
 		failSupervisionIf(t, len(queued) != 1, "unconfirmed special digest did not retain its attempt: %+v", queued)
 		got := triesOf(f, tries)
 		msg := savedRelay(t, store, "conv1")
-		if len(got) != 1 || msg.OnceID != got[0] || msg.TriedAt.IsZero() || msg.DoubtedAt.IsZero() || msg.Looks != 1 || msg.LookAfter.IsZero() || msg.Text == "" || !strings.Contains(sentText, msg.Text) || relayWords(msg.Text) != relayWords(sentText) {
-			t.Fatalf("persisted special digest = %+v, tries=%q, sentText=%q", msg, got, sentText)
-		}
+		failSupervisionIf(t, len(got) != 1 || msg.OnceID != got[0] || msg.TriedAt.IsZero() || msg.DoubtedAt.IsZero() || msg.Looks != 1 || msg.LookAfter.IsZero() || msg.Text == "" || !strings.Contains(sentText, msg.Text) || relayWords(msg.Text) != relayWords(sentText), "persisted special digest = %+v, tries=%q, sentText=%q", msg, got, sentText)
 
 		// Late transcript write settles the retained attempt without sending a second copy under a new identity.
 		f.mu.Lock()
 		f.items = append(f.items, proto.Item{Seq: 1, Role: "user", Kind: proto.KindText, Text: sentText, TS: time.Now()})
 		f.omitSentItems = false
 		f.mu.Unlock()
-		advanceRelayLook(t, s, "conv1", 1)
-		drainRelayTest(t, s, idle)
-		stopRelayTimer(s, "conv1")
-		if len(triesOf(f, tries)) != 1 || s.queuedFor("conv1") != 0 {
-			t.Fatalf("late transcript item did not settle without duplicate: tries=%q queued=%d", triesOf(f, tries), s.queuedFor("conv1"))
-		}
+		recheckSupervisionRelay(t, s, idle, 1)
+		failSupervisionIf(t, len(triesOf(f, tries)) != 1 || s.queuedFor("conv1") != 0, "late transcript item did not settle without duplicate: tries=%q queued=%d", triesOf(f, tries), s.queuedFor("conv1"))
 	})
 
 	t.Run("decision_reply_unconfirmed_retries_under_same_once_id", func(t *testing.T) {
@@ -209,9 +166,7 @@ func TestDirectSpecialDigestUnconfirmedStaysQueued(t *testing.T) {
 		idle := proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle}
 		f.setSessions("server", idle)
 		tries := relayTries(f, "conv1")
-		f.mu.Lock()
-		f.omitSentItems = true
-		f.mu.Unlock()
+		omitRoundItems(f, true)
 
 		dispatchSupervisionNow(t, s, g)
 		stopRelayTimer(s, "conv1")
@@ -219,29 +174,17 @@ func TestDirectSpecialDigestUnconfirmedStaysQueued(t *testing.T) {
 		queued := queuedRelays(s, "conv1")
 		failSupervisionIf(t, len(queued) != 1, "unconfirmed special digest did not retain its attempt: %+v", queued)
 		got := triesOf(f, tries)
-		if len(got) != 1 || queued[0].OnceID != got[0] || queued[0].TriedAt.IsZero() || queued[0].DoubtedAt.IsZero() || queued[0].Interject {
-			t.Fatalf("retained decision reply = %+v, tries=%q", queued[0], got)
-		}
+		failSupervisionIf(t, len(got) != 1 || queued[0].OnceID != got[0] || queued[0].TriedAt.IsZero() || queued[0].DoubtedAt.IsZero() || queued[0].Interject, "retained decision reply = %+v, tries=%q", queued[0], got)
 
 		// Second look still misses without resending early.
-		advanceRelayLook(t, s, "conv1", 1)
-		drainRelayTest(t, s, idle)
-		stopRelayTimer(s, "conv1")
-		if len(triesOf(f, tries)) != 1 || s.queuedFor("conv1") != 1 {
-			t.Fatalf("decision reply retried early: tries=%q queued=%d", triesOf(f, tries), s.queuedFor("conv1"))
-		}
+		recheckSupervisionRelay(t, s, idle, 1)
+		failSupervisionIf(t, len(triesOf(f, tries)) != 1 || s.queuedFor("conv1") != 1, "decision reply retried early: tries=%q queued=%d", triesOf(f, tries), s.queuedFor("conv1"))
 
 		// Final look retries under the exact same once_id and confirms once the transcript write succeeds.
-		f.mu.Lock()
-		f.omitSentItems = false
-		f.mu.Unlock()
-		advanceRelayLook(t, s, "conv1", 2)
-		drainRelayTest(t, s, idle)
-		stopRelayTimer(s, "conv1")
+		omitRoundItems(f, false)
+		recheckSupervisionRelay(t, s, idle, 2)
 		got = triesOf(f, tries)
-		if len(got) != 2 || got[0] != got[1] || s.queuedFor("conv1") != 0 {
-			t.Fatalf("decision reply retry after look budget: tries=%q queued=%d", got, s.queuedFor("conv1"))
-		}
+		failSupervisionIf(t, len(got) != 2 || got[0] != got[1] || s.queuedFor("conv1") != 0, "decision reply retry after look budget: tries=%q queued=%d", got, s.queuedFor("conv1"))
 	})
 
 	t.Run("untried_special_digest_still_restores_for_revalidation", func(t *testing.T) {
@@ -249,32 +192,24 @@ func TestDirectSpecialDigestUnconfirmedStaysQueued(t *testing.T) {
 		s, f, task := newPRConflictTask(t, store)
 		ctx := context.Background()
 		f.setSessions("server", proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusWorking})
-		if err := s.applyPRStatus(ctx, task, TodoPRStatus{
+		requireSupervisionOK(t, s.applyPRStatus(ctx, task, TodoPRStatus{
 			URL: task.PRURL, State: "open", HeadOID: "head-untried-reval", Conflicts: true, CheckedAt: time.Now(),
-		}); err != nil {
-			t.Fatal(err)
-		}
+		}))
 		g, ok := pendingPRConflict(s, task.ID)
 		failSupervisionIf(t, !ok, "no pending PR conflict signal")
 		now := time.Now()
-		if s.deliverDigest(ctx, s.settings(ctx), "conv1", []superviseSignal{g}, "", now, time.Time{}) {
-			t.Fatal("untried special digest should stay pending for revalidation, not queue")
-		}
-		if q := s.queuedFor("conv1"); q != 0 {
-			t.Fatalf("untried special digest was queued: %d", q)
-		}
+		failSupervisionIf(t, s.deliverDigest(ctx, s.settings(ctx), "conv1", []superviseSignal{g}, "", now, time.Time{}), "untried special digest should stay pending for revalidation, not queue")
+		checkSupervisionQueue(t, s, "conv1", 0)
 		// Held, not due again at once, until the busy recipient is listed out of its turn.
 		for _, status := range []string{proto.StatusWorking, proto.StatusIdle} {
 			s.drainRelays("server", []proto.Session{{SessionID: "conv1", MachineID: "server", Assistant: true, Status: status}})
 			g, pending := pendingPRConflict(s, task.ID)
-			if wait, _ := digestWait(now, time.Time{}, []superviseSignal{g}, superviseTimings{}); !pending || (wait < supervisequeue.HoldMin) != (status == proto.StatusIdle) {
-				t.Fatalf("recipient %s: pending=%v, due in %s", status, pending, wait)
-			}
+			wait, _ := digestWait(now, time.Time{}, []superviseSignal{g}, superviseTimings{})
+			failSupervisionIf(t, !pending || (wait < supervisequeue.HoldMin) != (status == proto.StatusIdle), "recipient %s: pending=%v, due in %s", status, pending, wait)
 		}
 		var history map[string]superviseFingerprint
-		if _, err := store.Setting(ctx, superviseDedupKey, &history); err != nil {
-			t.Fatal(err)
-		}
+		_, readErr := store.Setting(ctx, superviseDedupKey, &history)
+		requireSupervisionOK(t, readErr)
 		failSupervisionIf(t, len(history) != 0, "untried special digest retained dedup reservation: %+v", history)
 	})
 }
@@ -306,18 +241,13 @@ func TestDirectDecisionReplyUnresolvedLegacyRelayBlocksInterjection(t *testing.T
 
 			before := f.sent()
 			dispatchSupervisionNow(t, s, g)
-			if got := f.sent() - before; got != 0 {
-				t.Fatalf("decision interjection bypassed the unresolved relay with %d direct send(s)", got)
-			}
-			if !strings.Contains(strings.Join(pendingKinds(s, todo.ID), ","), sigDecisionReply) {
-				t.Fatalf("blocked decision reply did not remain pending: %v", pendingKinds(s, todo.ID))
-			}
-			if a := askOf(s, todo.ID); a == nil || a.AgentReply == nil || !a.AgentReply.ToldAt.IsZero() {
-				t.Fatalf("blocked decision reply was marked told: %+v", a)
-			}
-			if queued := queuedRelays(s, "conv1"); len(queued) != 1 || queued[0].Text != head.Text {
-				t.Fatalf("unresolved legacy relay was disturbed: %+v", queued)
-			}
+			beforeDrain := f.sent() - before
+			failSupervisionIf(t, beforeDrain != 0, "decision interjection bypassed the unresolved relay with %d direct send(s)", beforeDrain)
+			failSupervisionIf(t, !strings.Contains(strings.Join(pendingKinds(s, todo.ID), ","), sigDecisionReply), "blocked decision reply did not remain pending: %v", pendingKinds(s, todo.ID))
+			blocked := askOf(s, todo.ID)
+			failSupervisionIf(t, blocked == nil || blocked.AgentReply == nil || !blocked.AgentReply.ToldAt.IsZero(), "blocked decision reply was marked told: %+v", blocked)
+			remaining := queuedRelays(s, "conv1")
+			failSupervisionIf(t, len(remaining) != 1 || remaining[0].Text != head.Text, "unresolved legacy relay was disturbed: %+v", remaining)
 
 			// Once the unresolved legacy relay is confirmed in the transcript and reconciled, the pending decision reply can send.
 			idle := proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle}
@@ -325,17 +255,13 @@ func TestDirectDecisionReplyUnresolvedLegacyRelayBlocksInterjection(t *testing.T
 			f.setSessions("server", idle)
 			drainRelayTest(t, s, idle)
 			stopRelayTimer(s, "conv1")
-			if q := s.queuedFor("conv1"); q != 0 {
-				t.Fatalf("reconciled legacy relay stayed queued: %d", q)
-			}
+			checkSupervisionQueue(t, s, "conv1", 0)
 
 			dispatchSupervisionNow(t, s, g)
-			if got := f.sent() - before; got != 1 {
-				t.Fatalf("decision reply sends after legacy relay reconciliation = %d, want 1", got)
-			}
-			if a := askOf(s, todo.ID); a == nil || a.AgentReply == nil || a.AgentReply.ToldAt.IsZero() {
-				t.Fatalf("reconciled decision reply was not marked told: %+v", a)
-			}
+			afterDrain := f.sent() - before
+			failSupervisionIf(t, afterDrain != 1, "decision reply sends after legacy relay reconciliation = %d, want 1", afterDrain)
+			reconciled := askOf(s, todo.ID)
+			failSupervisionIf(t, reconciled == nil || reconciled.AgentReply == nil || reconciled.AgentReply.ToldAt.IsZero(), "reconciled decision reply was not marked told: %+v", reconciled)
 		})
 	}
 }
@@ -351,9 +277,7 @@ func TestDirectSupervisionSendRestartRecoversThroughDurableQueue(t *testing.T) {
 			_, g1 := directSupervisionTask(t, s, f, "conv2", "First restarted task")
 			_, g2 := directSupervisionTask(t, s, f, "conv2", "Second restarted task")
 			firstTries := relayTries(f, "conv2")
-			f.mu.Lock()
-			f.omitSentItems = true
-			f.mu.Unlock()
+			omitRoundItems(f, true)
 
 			now := time.Now()
 			failSupervisionIf(t, !s.deliverDigest(ctx, s.settings(ctx), "conv2", []superviseSignal{g1, g2}, "", now, time.Time{}), "initial direct supervision was not persisted for recovery")
@@ -369,9 +293,8 @@ func TestDirectSupervisionSendRestartRecoversThroughDurableQueue(t *testing.T) {
 			persisted.DoubtedAt = persisted.DoubtedAt.Add(-restartDelay)
 			persisted.LookAfter = persisted.LookAfter.Add(-restartDelay)
 			var savedState relayState
-			if ok, err := store.Setting(ctx, relayKey, &savedState); !ok || err != nil || len(savedState.Queue["conv2"]) != 1 {
-				t.Fatalf("load relay state before restart: ok=%v err=%v state=%+v", ok, err, savedState)
-			}
+			ok, readErr := store.Setting(ctx, relayKey, &savedState)
+			failSupervisionIf(t, !ok || readErr != nil || len(savedState.Queue["conv2"]) != 1, "load relay state before restart: ok=%v err=%v state=%+v", ok, readErr, savedState)
 			savedState.Queue["conv2"][0] = persisted
 			requireSupervisionOK(t, store.PutSetting(ctx, relayKey, savedState))
 
@@ -381,22 +304,7 @@ func TestDirectSupervisionSendRestartRecoversThroughDurableQueue(t *testing.T) {
 			t.Cleanup(func() { stopRelayTimer(restarted, "conv2") })
 			restarted.superviseTimes = superviseTimings{gather: time.Hour, every: time.Hour, urgent: time.Hour}
 			// memStore persists settings (assistant.relay, assistant.supervision_dedup) only; restore the open tasks as Postgres would.
-			s.todos.mu.RLock()
-			restarted.todos.mu.Lock()
-			if restarted.todos.todos == nil {
-				restarted.todos.todos = map[string]*Todo{}
-			}
-			for id, task := range s.todos.todos {
-				copyTask := *task
-				if task.Supervision != nil {
-					copySup := *task.Supervision
-					copyTask.Supervision = &copySup
-				}
-				restarted.todos.todos[id] = &copyTask
-			}
-			restarted.todos.loaded = true
-			restarted.todos.mu.Unlock()
-			s.todos.mu.RUnlock()
+			restoreSupervisionLedger(s, restarted)
 			node.mu.Lock()
 			node.known["conv2"] = true
 			if landedLate {
@@ -422,16 +330,14 @@ func TestDirectSupervisionSendRestartRecoversThroughDurableQueue(t *testing.T) {
 			stopRelayTimer(restarted, "conv2")
 
 			if landedLate {
-				if got := triesOf(node, restartTries); len(got) != 0 || restarted.queuedFor("conv2") != 0 {
-					t.Fatalf("late transcript item was resent or left queued: tries=%q queued=%d", got, restarted.queuedFor("conv2"))
-				}
+				landedIDs := triesOf(node, restartTries)
+				failSupervisionIf(t, len(landedIDs) != 0 || restarted.queuedFor("conv2") != 0, "late transcript item was resent or left queued: tries=%q queued=%d", landedIDs, restarted.queuedFor("conv2"))
 				return
 			}
 
 			// Look 2 found no item and kept the relay queued without resending early.
-			if got := triesOf(node, restartTries); len(got) != 0 || restarted.queuedFor("conv2") != 1 {
-				t.Fatalf("after second check: tries=%q queued=%d", got, restarted.queuedFor("conv2"))
-			}
+			pendingIDs := triesOf(node, restartTries)
+			failSupervisionIf(t, len(pendingIDs) != 0 || restarted.queuedFor("conv2") != 1, "after second check: tries=%q queued=%d", pendingIDs, restarted.queuedFor("conv2"))
 
 			// Look 3 reaches relayLookLimit and resends both signals under the exact same once_id.
 			advanceRelayLook(t, restarted, "conv2", 2)
@@ -440,9 +346,7 @@ func TestDirectSupervisionSendRestartRecoversThroughDurableQueue(t *testing.T) {
 			stopRelayTimer(restarted, "conv2")
 
 			got := triesOf(node, restartTries)
-			if len(got) != 1 || got[0] != initialIDs[0] {
-				t.Fatalf("post-restart resend ids = %q, want [%q]", got, initialIDs[0])
-			}
+			failSupervisionIf(t, len(got) != 1 || got[0] != initialIDs[0], "post-restart resend ids = %q, want [%q]", got, initialIDs[0])
 			sent := strings.Join(node.noticesTo("conv2"), "\n")
 			failSupervisionIf(t, !strings.Contains(sent, "First restarted task") || !strings.Contains(sent, "Second restarted task"), "resent digest missing signals: %q", sent)
 		})
@@ -476,33 +380,21 @@ func TestDirectSupervisionSendUnreadableTranscriptPreservesStateForRetry(t *test
 
 			if itemLanded {
 				// Transcript becomes readable on Look 2 and confirms the original send with zero resends.
-				advanceRelayLook(t, s, "conv2", 0)
-				drainRelayTest(t, s, conv2)
-				stopRelayTimer(s, "conv2")
-				if got := triesOf(f, tries); len(got) != 1 || s.queuedFor("conv2") != 0 {
-					t.Fatalf("readable transcript did not settle without duplicate: tries=%q queued=%d", got, s.queuedFor("conv2"))
-				}
+				recheckSupervisionRelay(t, s, conv2, 0)
+				confirmedIDs := triesOf(f, tries)
+				failSupervisionIf(t, len(confirmedIDs) != 1 || s.queuedFor("conv2") != 0, "readable transcript did not settle without duplicate: tries=%q queued=%d", confirmedIDs, s.queuedFor("conv2"))
 				return
 			}
 
 			// Two more failed reads, then two complete misses. None permits a retry.
 			for _, misses := range []int{0, 0, 0, 1} {
-				advanceRelayLook(t, s, "conv2", misses)
-				drainRelayTest(t, s, conv2)
-				stopRelayTimer(s, "conv2")
-				if len(triesOf(f, tries)) != 1 || s.queuedFor("conv2") != 1 {
-					t.Fatal("retried or retired without three complete misses")
-				}
+				recheckSupervisionRelay(t, s, conv2, misses)
+				failSupervisionIf(t, len(triesOf(f, tries)) != 1 || s.queuedFor("conv2") != 1, "retried or retired without three complete misses")
 			}
-			f.mu.Lock()
-			f.omitSentItems = false
-			f.mu.Unlock()
-			advanceRelayLook(t, s, "conv2", 2)
-			drainRelayTest(t, s, conv2)
-			stopRelayTimer(s, "conv2")
-			if got := triesOf(f, tries); len(got) != 2 || got[0] != got[1] || s.queuedFor("conv2") != 0 {
-				t.Fatalf("bounded unreadable fallback: tries=%q queued=%d", got, s.queuedFor("conv2"))
-			}
+			omitRoundItems(f, false)
+			recheckSupervisionRelay(t, s, conv2, 2)
+			retryIDs := triesOf(f, tries)
+			failSupervisionIf(t, len(retryIDs) != 2 || retryIDs[0] != retryIDs[1] || s.queuedFor("conv2") != 0, "bounded unreadable fallback: tries=%q queued=%d", retryIDs, s.queuedFor("conv2"))
 		})
 	}
 }
@@ -518,9 +410,8 @@ func TestDirectSupervisionConfirmationPreservesNonSupervisionAndRefusalBehavior(
 			proto.Session{SessionID: "conv2", MachineID: "server", Assistant: true, Status: proto.StatusIdle},
 		)
 		msg := relayMsg{From: "conv2", FromTitle: "Planning", Tool: "conversation_send", Text: "ordinary relay", At: time.Now().UTC()}
-		if err := s.tryDirectRelay(t.Context(), "server", "conv1", &msg); err != nil {
-			t.Fatalf("ordinary direct relay failed: %v", err)
-		}
+		sendErr := s.tryDirectRelay(t.Context(), "server", "conv1", &msg)
+		failSupervisionIf(t, sendErr != nil, "ordinary direct relay failed: %v", sendErr)
 		f.mu.Lock()
 		reads := f.itemReads
 		f.mu.Unlock()
@@ -546,8 +437,31 @@ func TestDirectSupervisionConfirmationPreservesNonSupervisionAndRefusalBehavior(
 		reads := f.itemReads
 		pushes := len(f.pushes)
 		f.mu.Unlock()
-		if reads != 0 || s.queuedFor("conv2") != 0 || pushes != 1 {
-			t.Fatalf("refused direct supervision: reads=%d queued=%d pushes=%d", reads, s.queuedFor("conv2"), pushes)
-		}
+		failSupervisionIf(t, reads != 0 || s.queuedFor("conv2") != 0 || pushes != 1, "refused direct supervision: reads=%d queued=%d pushes=%d", reads, s.queuedFor("conv2"), pushes)
 	})
+}
+
+func recheckSupervisionRelay(t *testing.T, s *Service, row proto.Session, looks int) {
+	t.Helper()
+	advanceRelayLook(t, s, row.SessionID, looks)
+	drainRelayTest(t, s, row)
+	stopRelayTimer(s, row.SessionID)
+}
+
+func checkSupervisionQueue(t *testing.T, s *Service, to string, want int) {
+	t.Helper()
+	got := s.queuedFor(to)
+	failSupervisionIf(t, got != want, "queued for %s = %d, want %d", to, got, want)
+}
+
+func checkRelayTries(t *testing.T, f *fakeHub, tries *[]string, want int) {
+	t.Helper()
+	got := triesOf(f, tries)
+	failSupervisionIf(t, len(got) != want, "tries = %q, want %d", got, want)
+}
+
+func checkNoRelayRefusal(t *testing.T, s *Service) {
+	t.Helper()
+	counts := cardsToday(t, s)[cardRelayRefusal]
+	failSupervisionIf(t, counts.N != 0, "unexpected relay refusals: %+v", counts)
 }

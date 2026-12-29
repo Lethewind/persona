@@ -571,16 +571,15 @@ func (s *Service) remedyGoesTo(to string, list []superviseSignal) {
 // Only a matching turn can finish a remedy. A reviewer without terminal access leaves it for the owner.
 func (s *Service) remedyTurnEnded(ctx context.Context, id string) supervisionEnd {
 	end := s.endSupervisionTurn(ctx, id, time.Now(), false)
-	if s.endedSupervisionMatches(ctx, id, end) {
-		s.remedyFinishedStarts(ctx, end)
-	} else {
+	if end.hold.receipt == nil && !s.endedSupervisionMatches(ctx, id, end) {
 		end.hold = supervisionHold{}
 	}
+	end.resolved(func(done supervisionEnd) { s.remedyFinishedStarts(ctx, done) })
 	return end
 }
 
 func (s *Service) remedyFinishedStarts(ctx context.Context, end supervisionEnd) {
-	if end.hold.At.IsZero() {
+	if end.interrupted || end.hold.At.IsZero() {
 		return
 	}
 	b := &s.supervise

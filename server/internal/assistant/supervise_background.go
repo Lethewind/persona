@@ -718,7 +718,7 @@ func (s *Service) startBackground(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	s.holdPushes(sctx, c.SessionID)
+	s.holdPushesForLease(sctx, c.SessionID, supervisionHold{Machine: c.MachineID, receipt: supervisequeue.Legacy(c.SessionID)})
 	now := time.Now().UTC()
 	s.availStartedBy(c.MachineID, c.SessionID, proto.SourceSupervision, now) // its first round, as every later one (availability.go)
 	if _, err := s.updateSettings(sctx, func(v *Settings) error {

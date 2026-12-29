@@ -564,6 +564,7 @@ type relaySend struct {
 	relayRow
 	machine string
 
+	installed          supervisionHold
 	msg, original      relayMsg // as it is sent, and as the queue has it
 	over               bool     // it told of a hold that has ended
 	receiptOnly        bool     // a pending refusal owns only a receipt: nothing retires or resends it before that write
@@ -605,6 +606,10 @@ func (s *Service) sendPicked(d *relaySend) {
 		return
 	}
 	d.msg, d.original, d.receiptOnly = head, head, head.ReviewRefusal != assistantwire.TaskResultPending
+	if !s.prepareSupervisionHead(d) {
+		s.delivery().GiveUp(d.to, d.Again)
+		return
+	}
 	if lost := s.deliverPicked(d); lost && (d.err != nil || d.stale || d.keep) { // the fence ended before it was sent: the queue stays as it was
 		s.delivery().GiveUp(d.to, d.Again) // nothing while stopping: the next manager sends it
 		return
@@ -678,6 +683,42 @@ func (d *relaySend) Retired(now time.Time) {
 }
 func (d *relaySend) Again(wait time.Duration) { d.s.drainAfterLocked(d.machine, d.to, wait) }
 
+// A drain can beat recovery. Load leases first, then check the head before repair and after a CAS reload.
+func (s *Service) prepareSupervisionHead(d *relaySend) bool {
+	if !d.msg.holdsSupervisionTurn() {
+		return true
+	}
+	ctx := context.Background()
+	b, id := &s.supervise, relayMsgID(d.to, d.msg)
+	b.mu.Lock()
+	if s.loadSupervisionHoldsLocked(ctx) != nil {
+		b.mu.Unlock()
+		return false
+	}
+	d.installed = b.leases().Lookup(d.to, id)
+	d.landed = b.retirements.Delivered(d.to, id)
+	b.mu.Unlock()
+	if d.landed || !supervisequeue.RestoreAcceptance(d.installed.receipt, d.installed.At, (*relayMessage)(&d.msg), s.relays.clock(), relayDeliveryQueuedMaxWait) {
+		return true
+	}
+	outbox := s.superviseOutbox()
+	if !outbox.Restore(ctx, func(q map[string][]relayMsg, _ map[string]superviseSignal) bool {
+		if len(q[d.to]) == 0 || !sameRelayValue(q[d.to][0], d.original) {
+			return false
+		}
+		q[d.to][0] = d.msg
+		return true
+	}) {
+		return false
+	}
+	var current bool
+	outbox.Read(ctx, func(q map[string][]relayMsg, _ map[string]superviseSignal) {
+		current = len(q[d.to]) > 0 && sameRelayValue(q[d.to][0], d.msg)
+	})
+	d.original = d.msg
+	return current
+}
+
 // deliverPicked decides whether the message is still to be sent and sends it, without the lock. lost: the writer lease
 // ended meanwhile.
 func (s *Service) deliverPicked(d *relaySend) (lost bool) {
@@ -687,6 +728,9 @@ func (s *Service) deliverPicked(d *relaySend) (lost bool) {
 	defer cancel()
 	defer func() { lost = errors.Is(context.Cause(ctx), db.ErrWriterLeaseLost) }()
 	machine, id := d.machine, d.to
+	if d.landed {
+		return lost
+	}
 	// A needs notice may have been answered on the phone after it queued while the agent's node still
 	d.keep = d.receiptOnly
 	d.stale = !d.keep && (d.over || d.msg.RetryStopped || d.msg.Withdrawn || s.chatReplyStale(ctx, d.msg))
@@ -720,16 +764,19 @@ func (s *Service) deliverPicked(d *relaySend) (lost bool) {
 		}
 		var lookWait time.Duration
 		d.landed, lookWait = s.lookForRelay(machine, id, &d.msg)
-		if now := s.relays.clock(); !d.landed && d.msg.From != id && supervisequeue.CancellationExpired((*relayMessage)(&d.msg), now) {
+		if d.landed {
+			return lost
+		}
+		if now := s.relays.clock(); d.msg.From != id && supervisequeue.CancellationExpired((*relayMessage)(&d.msg), now) {
 			r := relay.NewReceiver(&s.relays.mu, relayReceiver{s: s, to: d.msg.From, now: now.UTC()})
 			if d.stale = stopUnconfirmedRelay(ctx, s, r, id, d.original); d.stale {
 				d.msg = d.original
 				d.msg.RetryStopped = true
 			}
 			d.keep, d.retry = !d.stale, relayWriteBackoff
-		} else if !d.landed && supervisequeue.FinishRetry((*relayMessage)(&d.msg), supervisionConfirmRetryLimit) {
+		} else if exhausted, scanning := supervisequeue.FinishRetry((*relayMessage)(&d.msg), supervisionConfirmRetryLimit, d.installed.receipt); exhausted {
 			d.confirmExhausted, d.stale = true, true
-		} else if !d.landed && (d.msg.DeliveryQueued || d.msg.Looks < relayLookLimit || d.msg.ScanFrom > 0 || d.msg.ReadFailures > 0) {
+		} else if d.msg.DeliveryQueued || d.msg.Looks < relayLookLimit || scanning {
 			d.keep, d.retry = true, lookWait
 			if !d.placeholder && !d.parkedQueue && supervisequeue.NoteUnreadable((*relayMessage)(&d.msg), approvalResultFrom, d.c, relayLookLimit, now, relayDeliveryQueuedMaxWait) {
 				d.then = func(ctx context.Context) { s.approvalUnconfirmed(ctx, machine, id, d.msg, true) }
@@ -737,7 +784,7 @@ func (s *Service) deliverPicked(d *relaySend) (lost bool) {
 		}
 	}
 	// Once a queued delivery ages past relayDeliveryQueuedMaxWait, recheck supervision staleness immediately
-	if !d.stale && d.keep && !d.landed && wasDeliveryQueued && !d.msg.DeliveryQueued && d.msg.Tool == superviseTool {
+	if !d.stale && d.keep && wasDeliveryQueued && !d.msg.DeliveryQueued && d.msg.Tool == superviseTool {
 		checked, digestStale, digestKeep, _ := s.recheckQueuedDigestDetailed(ctx, id, d.original)
 		if digestStale {
 			d.stale, d.keep, d.retry = true, false, 0
@@ -747,7 +794,7 @@ func (s *Service) deliverPicked(d *relaySend) (lost bool) {
 			d.original, d.msg = checked, updated
 		}
 	}
-	if !d.stale && !d.keep && !d.landed && d.msg.Tool == superviseTool {
+	if !d.stale && !d.keep && d.msg.Tool == superviseTool {
 		var checked relayMsg
 		var triedMismatch bool
 		checked, d.stale, d.keep, triedMismatch = s.recheckQueuedDigestDetailed(ctx, id, d.original)
@@ -762,7 +809,7 @@ func (s *Service) deliverPicked(d *relaySend) (lost bool) {
 			}
 		}
 	}
-	if !d.stale && !d.keep && !d.landed && d.msg.Tool == prFollowupTool {
+	if !d.stale && !d.keep && d.msg.Tool == prFollowupTool {
 		// Pre-upgrade queued follow-ups also become quiet. A delivery
 		quiet := d.msg
 		quiet.OnceID = relayMsgID(id, d.original)
@@ -771,17 +818,17 @@ func (s *Service) deliverPicked(d *relaySend) (lost bool) {
 			d.retry = relayRetryGap
 		}
 	}
-	if !d.stale && !d.keep && !d.landed && !mainBackgroundHoldApplies(s.settings(ctx), id, d.msg) {
+	if !d.stale && !d.keep && !mainBackgroundHoldApplies(s.settings(ctx), id, d.msg) {
 		if wait, hold, tracked := s.maybeCompactMainBeforeRelay(ctx, machine, id, d.msg, true); hold {
 			d.keep, d.retry, d.compactDeferred, d.compactTracked = true, wait, true, tracked
 		}
 	}
-	if !d.stale && !d.keep && !d.landed && (d.parkedQueue || s.targetIdleParkedRuntimeQueue(machine, id)) {
+	if !d.stale && !d.keep && (d.parkedQueue || s.targetIdleParkedRuntimeQueue(machine, id)) {
 		// Target still has a parked non-relayed runtime queue while idle: keep the head queued
 		// without re-sending into the parked queue until the session's queue moves or clears.
 		d.keep = true
 	}
-	if !d.stale && !d.keep && !d.landed {
+	if !d.stale && !d.keep {
 		d.msg, d.retry, d.err = s.tryQueuedApprovalRelay(ctx, machine, id, &d.original)
 		d.keep = d.retry > 0
 		if relaySuppressed(d.err) { // restored after a restart or a reconnect, or left by a withdrawal that did not reach it
@@ -803,7 +850,12 @@ func (s *Service) deliverPicked(d *relaySend) (lost bool) {
 func (s *Service) judgePicked(d *relaySend) {
 	machine, id := d.machine, d.to
 	// Withdrawing the text does not erase an earlier send's outcome. If its in-doubt line has since landed, the
-	d.landed = d.landed || !d.receiptOnly && d.msg.Withdrawn && s.relayLanded(machine, id, d.msg)
+	if !d.landed && !d.receiptOnly && d.msg.Withdrawn {
+		d.landed, d.retry = s.checkWithdrawn(machine, id, &d.msg)
+		if d.retry > 0 {
+			d.stale, d.keep = false, true
+		}
+	}
 	// What the failure says (relayFailureOf): refused for good, it leaves the queue once unless its kind keeps it
 	if d.stale && d.msg.RetryStopped {
 		d.then = func(ctx context.Context) {
@@ -923,8 +975,11 @@ func (s *Service) tellPicked(d *relaySend, settled relay.Settled) {
 	if taken && !d.stale && d.err == nil {
 		s.availability().AvailQueueDelivered(machine, id, relayKind(msg), msg.QueuedAt, msg.Depth, time.Now())
 	}
-	if headGone && (d.stale || d.confirmExhausted || d.refused || (d.err != nil && d.failure == relayFailedGone)) && msg.holdsSupervisionTurn() {
-		s.dropPendingSupervisionHold(context.Background(), id, relayMsgID(id, msg))
+	if headGone && !d.landed && (d.stale || d.confirmExhausted || d.refused || (d.err != nil && d.failure == relayFailedGone)) && msg.holdsSupervisionTurn() {
+		s.dropPendingSupervisionHold(context.Background(), id, supervisionHoldLease{d.installed.At, relayMsgID(id, msg)})
+	}
+	if headGone && msg.Tool == superviseTool {
+		s.forgetSupervisionHead(id, relayMsgID(id, msg))
 	}
 	if headGone {
 		s.publish(context.Background()) // it no longer shows waiting

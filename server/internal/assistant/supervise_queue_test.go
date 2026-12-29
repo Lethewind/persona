@@ -31,9 +31,7 @@ func TestQueuedLeaderDecisionFreshness(t *testing.T) {
 	drainQueuedDigest(t, s, f)
 	failSupervisionIf(t, s.queuedFor("conv1") != 0, "completed decision still queued")
 	got := f.noticesTo("conv1")[before:]
-	if len(got) != 1 || !strings.Contains(got[0], "signal=leader_stuck") || strings.Contains(got[0], "signal=escalated") {
-		t.Fatalf("expected only the stuck leader to wake Main: %q", got)
-	}
+	failSupervisionIf(t, len(got) != 1 || !strings.Contains(got[0], "signal=leader_stuck") || strings.Contains(got[0], "signal=escalated"), "expected only the stuck leader to wake Main: %q", got)
 }
 
 func TestQueuedRoutineSignalsStayQuietWhenTaskWaitsForUser(t *testing.T) {
@@ -53,9 +51,7 @@ func TestQueuedDigestDropsAcceptedTasks(t *testing.T) {
 	s, f, tasks := queuedDigestFixture(t, "Accepted example")
 	closeTodo(t, s, tasks[0].ID)
 	drainQueuedDigest(t, s, f)
-	if len(f.notices()) != 0 || s.queuedFor("conv1") != 0 {
-		t.Fatalf("obsolete digest sent or retained: sends=%q queue=%d", f.notices(), s.queuedFor("conv1"))
-	}
+	failSupervisionIf(t, len(f.notices()) != 0 || s.queuedFor("conv1") != 0, "obsolete digest sent or retained: sends=%q queue=%d", f.notices(), s.queuedFor("conv1"))
 }
 
 func TestReportWakeAfterReview(t *testing.T) {
@@ -82,17 +78,15 @@ func TestReportWakeAfterReview(t *testing.T) {
 			at := time.Now().UTC().Add(-time.Minute)
 			s.signal(superviseSignal{Todo: todo.ID, Kind: sigAgentSendReplies, Key: "reply", At: at, To: "conv1", Detail: "The Agent replied"})
 			s.sendDigest(ctx)
-			if got := f.noticesTo("conv1"); len(got) != 1 || !strings.Contains(got[0], "signal="+sigAgentSendReplies) {
-				t.Fatalf("expected the reply in the first batch: %q", got)
-			}
+			notices := f.noticesTo("conv1")
+			failSupervisionIf(t, len(notices) != 1 || !strings.Contains(notices[0], "signal="+sigAgentSendReplies), "expected the reply in the first batch: %q", notices)
 			review := map[string]any{"todo_id": todo.ID, "verdict": tc.verdict}
 			if tc.verdict == reviewParked {
 				review = waitingPark()
 				review["todo_id"] = todo.ID
 			}
-			if _, err := runJSON(t, s, "conv1", "task_review", review); err != nil {
-				t.Fatal(err)
-			}
+			_, err = runJSON(t, s, "conv1", "task_review", review)
+			requireSupervisionOK(t, err)
 			old := superviseSignal{Todo: todo.ID, Kind: sigReport, Report: tc.report, Key: at.Format(time.RFC3339Nano), At: at, Detail: "Earlier Agent report"}
 			wantDetail := old.Detail
 			if tc.fresh {
@@ -109,9 +103,7 @@ func TestReportWakeAfterReview(t *testing.T) {
 			s.sendDigest(ctx)
 			got := f.noticesTo("conv1")
 			if tc.wantReport {
-				if len(got) != 2 || !strings.Contains(got[1], "signal="+sigReport) || !strings.Contains(got[1], wantDetail) {
-					t.Fatalf("expected a second batch with the actionable report: %q", got)
-				}
+				failSupervisionIf(t, len(got) != 2 || !strings.Contains(got[1], "signal="+sigReport) || !strings.Contains(got[1], wantDetail), "expected a second batch with the actionable report: %q", got)
 			} else if len(got) != 1 {
 				t.Fatalf("stale report woke the supervisor: %q", got)
 			}
@@ -134,9 +126,8 @@ func TestQueuedReportRecheckedAfterParking(t *testing.T) {
 	failSupervisionIf(t, s.queuedFor("conv1") != 1, "the busy supervisor did not queue the report")
 	review := waitingPark()
 	review["todo_id"] = todo.ID
-	if _, err := runJSON(t, s, "conv1", "task_review", review); err != nil {
-		t.Fatal(err)
-	}
+	_, err = runJSON(t, s, "conv1", "task_review", review)
+	requireSupervisionOK(t, err)
 	drainQueuedDigest(t, s, f)
 	if got := f.noticesTo("conv1"); len(got) != 0 || s.queuedFor("conv1") != 0 {
 		t.Fatalf("old report remained actionable after parking: sends=%q queue=%d", got, s.queuedFor("conv1"))
@@ -158,17 +149,13 @@ func TestQueuedDigestRechecksAfterRestart(t *testing.T) {
 	s.relays.mu.Lock()
 	raw, err := json.Marshal(s.relays.st)
 	requireSupervisionOK(t, err)
-	if err = json.Unmarshal(raw, &s.relays.st); err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, json.Unmarshal(raw, &s.relays.st))
 	s.relays.mu.Unlock()
 	s.supervise.mu.Lock()
 	s.supervise.queued = nil
 	s.supervise.mu.Unlock()
 	drainQueuedDigest(t, s, f)
-	if len(f.notices()) != 0 || s.queuedFor("conv1") != 0 {
-		t.Fatalf("reloaded obsolete digest: %q", f.notices())
-	}
+	failSupervisionIf(t, len(f.notices()) != 0 || s.queuedFor("conv1") != 0, "reloaded obsolete digest: %q", f.notices())
 }
 
 func TestQueuedDigestUsesCurrentSupervisor(t *testing.T) {
@@ -177,18 +164,14 @@ func TestQueuedDigestUsesCurrentSupervisor(t *testing.T) {
 	s.todos.todos[tasks[0].ID].Supervision.Supervisor = "conv2"
 	s.todos.mu.Unlock()
 	drainQueuedDigest(t, s, f)
-	if len(f.notices()) != 0 || s.queuedFor("conv1") != 0 || s.queuedFor("conv2") != 1 {
-		t.Fatalf("wrong routing: sends=%q old=%d new=%d", f.notices(), s.queuedFor("conv1"), s.queuedFor("conv2"))
-	}
+	failSupervisionIf(t, len(f.notices()) != 0 || s.queuedFor("conv1") != 0 || s.queuedFor("conv2") != 1, "wrong routing: sends=%q old=%d new=%d", f.notices(), s.queuedFor("conv1"), s.queuedFor("conv2"))
 	idle := proto.Session{SessionID: "conv2", MachineID: "server", Assistant: true, Status: proto.StatusIdle}
 	f.setSessions("server", idle)
 	s.drainRelays("server", []proto.Session{idle})
 	waitFor(t, "new supervisor received digest", func() bool { return s.queuedFor("conv2") == 0 })
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if len(f.sends) != 1 || f.sends[0]["session_id"] != "conv2" {
-		t.Fatalf("send targets: %+v", f.sends)
-	}
+	failSupervisionIf(t, len(f.sends) != 1 || f.sends[0]["session_id"] != "conv2", "send targets: %+v", f.sends)
 }
 
 // A failing read is unknown, not evidence that the pending tasks disappeared. Its other store calls go to an in-memory
@@ -250,9 +233,7 @@ func TestQueuedDigestKeepsFollowingOwnerMessage(t *testing.T) {
 	// The owner answer can rank ahead of the digest; drain its next idle turn too.
 	drainQueuedDigest(t, s, f)
 	failSupervisionIf(t, s.queuedFor("conv1") != 0, "obsolete digest remains after next idle turn")
-	if !strings.Contains(f.notices()[0], "Keep this answer") || strings.Contains(f.notices()[0], "Accepted example") {
-		t.Fatalf("following message: %q", f.notices())
-	}
+	failSupervisionIf(t, !strings.Contains(f.notices()[0], "Keep this answer") || strings.Contains(f.notices()[0], "Accepted example"), "following message: %q", f.notices())
 }
 
 func TestQueuedDigestPersistsAcrossServiceRestart(t *testing.T) {
@@ -275,17 +256,15 @@ func TestQueuedDigestPersistsAcrossServiceRestart(t *testing.T) {
 	})
 	failSupervisionIf(t, !s.deliverDigest(ctx, s.settings(ctx), "conv1", signals, "", time.Now(), time.Time{}), "not queued")
 	done := true
-	if _, err := database.UpdateTodo(ctx, task.ID, nil, nil, &done, time.Now()); err != nil {
-		t.Fatal(err)
-	}
+	_, readErr := database.UpdateTodo(ctx, task.ID, nil, nil, &done, time.Now())
+	requireSupervisionOK(t, readErr)
 	again, hub := newQuietServiceOn(t, database)
 	again.superviseTimes = superviseTimings{gather: time.Hour, every: time.Hour, urgent: time.Hour}
 	drainQueuedDigest(t, again, hub)
 	failSupervisionIf(t, len(hub.notices()) != 0 || again.queuedFor("conv1") != 0, "persisted accepted task sent or retained")
 	var saved relayState
-	if _, err := database.Setting(ctx, relayKey, &saved); err != nil {
-		t.Fatal(err)
-	}
+	_, writeErr := database.Setting(ctx, relayKey, &saved)
+	requireSupervisionOK(t, writeErr)
 	failSupervisionIf(t, len(saved.Queue["conv1"]) != 0, "obsolete queue still on disk")
 }
 
@@ -368,9 +347,8 @@ func TestLegacyQueuedDigestDoesNotHoldRelayWhileWaitingForSupervise(t *testing.T
 		<-result
 		t.Fatal("legacy queued digest holds relays.mu while waiting for supervise.mu")
 	}
-	if got := <-result; len(got) != 1 || got[0].Key != legacy.Key {
-		t.Fatalf("legacy queued signals = %+v, want %q", got, legacy.Key)
-	}
+	merged := <-result
+	failSupervisionIf(t, len(merged) != 1 || merged[0].Key != legacy.Key, "legacy queued signals = %+v, want %q", merged, legacy.Key)
 }
 
 func TestQueuedDigestRefreshKeepsPersistedDeliveryID(t *testing.T) {
@@ -387,13 +365,10 @@ func TestQueuedDigestRefreshKeepsPersistedDeliveryID(t *testing.T) {
 	s.relays.mu.Lock()
 	raw, err := json.Marshal(s.relays.st)
 	requireSupervisionOK(t, err)
-	if err = json.Unmarshal(raw, &s.relays.st); err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, json.Unmarshal(raw, &s.relays.st))
 	refreshed := s.relays.st.Queue["conv1"][0]
 	s.relays.mu.Unlock()
 	failSupervisionIf(t, refreshed.Text == original.Text || relayMsgID("conv1", refreshed) != relayMsgID("conv1", original), "refresh changed the persisted once-only delivery identity")
-	if ids := triesOf(f, tries); len(ids) != 1 || ids[0] != relayMsgID("conv1", original) {
-		t.Fatalf("delivery ids: %q", ids)
-	}
+	deliveryIDs := triesOf(f, tries)
+	failSupervisionIf(t, len(deliveryIDs) != 1 || deliveryIDs[0] != relayMsgID("conv1", original), "delivery ids: %q", deliveryIDs)
 }

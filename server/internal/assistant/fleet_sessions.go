@@ -62,6 +62,7 @@ func (s *Service) setSessions(machine string, list []proto.Session) {
 
 func (s *Service) setSessionsFromNode(machine string, list []proto.Session, p logicalhistory.Projection) {
 	now, after := p.Begin(s.inOrder)
+	endCtx := s.observeEnd(context.Background(), machine, now)
 	delta := p.Delta(&s.fleet.dirty, s.devs, machine)
 	list = s.deletionRows(context.Background(), machine, list, false)
 	list = slices.DeleteFunc(list, func(row proto.Session) bool { return row.IsDeleted() })
@@ -150,7 +151,7 @@ func (s *Service) setSessionsFromNode(machine string, list []proto.Session, p lo
 			// After its finished push is decided against the mark; held while its background work runs.
 			defer s.meetingHooks().JustMeEnded(machine, sess.SessionID, backgroundRunning(sess))
 			s.clearDeliveryFollowupTurn(sess.SessionID)
-			s.turnEndSeen(machine, sess, now, after)
+			s.turnEndSeen(endCtx, machine, sess, now, after)
 			s.applyReplyWakes(nil, s.tasks.replyWaits.Observe(machine, sess, now, s.logf))
 		case (sess.Status == proto.StatusDone || sess.Status == proto.StatusIdle) &&
 			(sess.Status != prev || sess.Rev != was.Rev || sess.LastText != was.LastText || !sess.UpdatedAt.Equal(was.UpdatedAt)) &&
@@ -183,7 +184,7 @@ func (s *Service) setSessionsFromNode(machine string, list []proto.Session, p lo
 		if sess.Status != prev && sess.Status != proto.StatusWorking && !(wasWorking && fleetstate.TurnEnded(&sess)) {
 			// An interruption can stop the node without a done edge.
 			if wasWorking && sess.Status == proto.StatusInterrupted {
-				s.endSupervisionTurn(context.Background(), sess.SessionID, now, false)
+				s.endSupervisionTurn(endCtx, sess.SessionID, now, false)
 				s.autonomyEngine().ClearExternalDataTurnOnTurnEnded(s.canonical(machine), sess.SessionID) // its turn is over (autonomy/taint)
 			}
 			// Stopped with no end seen (a restart, an interrupt, a card): a meeting turn there is over (meeting_turns.go).
@@ -238,10 +239,10 @@ func (s *Service) setSessionsFromNode(machine string, list []proto.Session, p lo
 		}
 	}
 	for _, sess := range standalone {
-		go s.reconnectedTurnEnd(machine, sess, now)
+		go s.reconnectedTurnEnd(endCtx, machine, sess, now)
 	}
 	for todo, group := range byTask {
-		go s.reconnectedTaskEnd(machine, todo, connected, group, now)
+		go s.reconnectedTaskEnd(endCtx, machine, todo, connected, group, now)
 	}
 	s.roundsSeen(list)      // whose round each conversation is on (owner_preempt.go)
 	s.ownerRoundsSeen(list) // the owner-turn gates end with their rounds (relay_drain.go, #6394)
@@ -257,7 +258,8 @@ func (s *Service) setSessionsFromNode(machine string, list []proto.Session, p lo
 }
 
 // turnEndSeen is what a working → stopped edge of sess starts: its finished push, the next message's suggestion and the turn's end for the conversations and tasks (TurnEnded). The caller ends a "just me" mark after it (justMeEnded).
-func (s *Service) turnEndSeen(machine string, sess proto.Session, now time.Time, after func(func())) {
+func (s *Service) turnEndSeen(ctx context.Context, machine string, sess proto.Session, now time.Time, after func(func())) {
+	ctx = s.observeEnd(ctx, machine, now)
 	s.delivery().TurnSettling(sess.SessionID)
 	ref := SessionRef{MachineID: machine, SessionID: sess.SessionID}
 	s.autonomyEngine().ClearExternalDataTurnOnTurnEnded(s.canonical(ref.MachineID), ref.SessionID)
@@ -265,7 +267,6 @@ func (s *Service) turnEndSeen(machine string, sess proto.Session, now time.Time,
 		after(func() { go s.turnEnded(context.Background(), ref, true) })
 		return
 	}
-	ctx := context.Background()
 	background := backgroundRunning(sess)
 	s.autopull.OnTurnEndSeen(s.autopullCanonMachine(machine), sess.SessionID, background)
 	end := s.endSupervisionTurn(ctx, sess.SessionID, now, background || limitTakenUp(sess, now))
@@ -288,8 +289,7 @@ func (s *Service) turnEndSeen(machine string, sess proto.Session, now time.Time,
 }
 
 // reconnectedTurnEnd is sess's stop in the first list of its node's new connection, taken as the end of its turn only once its transcript shows that turn closed (turnEndOf): a node that started again may not know yet that a turn still runs. Not closed or not read: no end. The next working → stopped edge is its end then, or the supervision sweep takes up one that ended unheard (task_turns.go).
-func (s *Service) reconnectedTurnEnd(machine string, sess proto.Session, observedAt time.Time) {
-	ctx := context.Background()
+func (s *Service) reconnectedTurnEnd(ctx context.Context, machine string, sess proto.Session, observedAt time.Time) {
 	gen, conn := s.machineProofEpoch(machine)
 	items, read := s.lastTurnItems(ctx, machine, sess.SessionID)
 	_, closed := turnEndForSession(sess, items)
@@ -303,7 +303,7 @@ func (s *Service) reconnectedTurnEnd(machine string, sess proto.Session, observe
 	if p, ok := s.fleetPrevious(machine)[sess.SessionID]; !ok || p.Status == proto.StatusWorking {
 		return // no longer listed, or working again: that is its turn now
 	}
-	s.turnEndSeen(machine, sess, time.Now(), s.inOrder)
+	s.turnEndSeen(ctx, machine, sess, observedAt, s.inOrder)
 	s.applyReplyWakes(nil, s.tasks.replyWaits.Observe(machine, sess, observedAt, s.logf))
 	s.meetingHooks().JustMeEnded(machine, sess.SessionID, backgroundRunning(sess))
 }
@@ -311,8 +311,8 @@ func (s *Service) reconnectedTurnEnd(machine string, sess proto.Session, observe
 // reconnectedTaskEnd aggregates all unsure reconnect stops for one open task, todo, on one machine connection batch so
 // a closed child cannot trigger settlement while its parent (or sibling) on the same reconnect batch is open,
 // unreadable, or interrupted.
-func (s *Service) reconnectedTaskEnd(machine, todo string, conn time.Time, group []proto.Session, observedAt time.Time) {
-	ctx, now := context.Background(), time.Now()
+func (s *Service) reconnectedTaskEnd(ctx context.Context, machine, todo string, conn time.Time, group []proto.Session, observedAt time.Time) {
+	now := time.Now()
 	for _, sess := range group {
 		if taskapp.SessionSettleVeto(sess, now) || taskapp.SessionPendingWorkVeto(sess) || s.queuedFor(sess.SessionID) > 0 {
 			return
@@ -326,7 +326,7 @@ func (s *Service) reconnectedTaskEnd(machine, todo string, conn time.Time, group
 	if p, present := s.fleetPrevious(machine)[rep.SessionID]; !present || p.Status == proto.StatusWorking {
 		return
 	}
-	s.turnEndSeen(machine, rep, time.Now(), s.inOrder)
+	s.turnEndSeen(ctx, machine, rep, observedAt, s.inOrder)
 	for _, sess := range group {
 		s.applyReplyWakes(nil, s.tasks.replyWaits.Observe(machine, sess, observedAt, s.logf))
 		s.meetingHooks().JustMeEnded(machine, sess.SessionID, backgroundRunning(sess))

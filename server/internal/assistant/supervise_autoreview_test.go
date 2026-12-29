@@ -29,7 +29,10 @@ func supervisedReview(t *testing.T) (*Service, *fakeHub, Todo, *reviewNode) {
 	s, f, todo, n := autoReviewTask(t, nil)
 	reviewWorkerTurn(s, f, proto.StatusWorking, "")
 	reviewWorkerTurn(s, f, proto.StatusDone, "修好了，我的思路是先改 layout 再补测试，PR https://github.com/o/r/pull/901")
-	waitFor(t, "the reviewer", func() bool { return autoReviewOf(s, todo.ID).SessionID != "" })
+	waitFor(t, "the reviewer", func() bool {
+		a := autoReviewOf(s, todo.ID)
+		return a.SessionID != "" && s.isReviewer(a.MachineID, a.SessionID)
+	})
 	return s, f, todo, n
 }
 

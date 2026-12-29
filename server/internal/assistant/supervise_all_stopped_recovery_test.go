@@ -24,22 +24,16 @@ func TestAllStoppedRestartDedup(t *testing.T) {
 	first, _ := newQuietServiceOn(t, store)
 	task, agents := stoppedFixture(now.Add(-31 * time.Minute))
 	g, ok := allStoppedSignal(task, nil, agents, now)
-	if !ok {
-		t.Fatal("fixture must be stopped")
-	}
+	failSupervisionIf(t, !ok, "fixture must be stopped")
 	entry := prompts.SuperviseEntry{ID: task.ID, Kind: g.Kind, Detail: g.Detail}
 	_, kept, _, err := first.reserveSupervision(ctx, []prompts.SuperviseEntry{entry}, []superviseSignal{g}, now.Add(-31*time.Minute))
-	if err != nil || len(kept) != 1 {
-		t.Fatalf("initial checkpoint: %d %v", len(kept), err)
-	}
+	failSupervisionIf(t, err != nil || len(kept) != 1, "initial checkpoint: %d %v", len(kept), err)
 	first.turnsTold(ctx, kept)
 	restarted, _ := newQuietServiceOn(t, store)
 	entry.Detail = "The same wait, reworded by triage"
 	for _, later := range []time.Time{now, now.Add(7 * 24 * time.Hour)} {
 		_, kept, _, err = restarted.reserveSupervision(ctx, []prompts.SuperviseEntry{entry}, []superviseSignal{g}, later)
-		if err != nil || len(kept) != 0 {
-			t.Fatalf("same group reserved again after restart: %d %v", len(kept), err)
-		}
+		failSupervisionIf(t, err != nil || len(kept) != 0, "same group reserved again after restart: %d %v", len(kept), err)
 	}
 }
 
@@ -48,9 +42,7 @@ func TestAllStoppedFingerprintLifecycle(t *testing.T) {
 	store := &memStore{}
 	s, _ := newQuietServiceOn(t, store)
 	task, agents := stoppedFixture(now)
-	if err := s.ensureTodosLoaded(ctx); err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, s.ensureTodosLoaded(ctx))
 	s.todos.mu.Lock()
 	s.todos.todos[task.ID] = &task
 	s.todos.mu.Unlock()
@@ -59,45 +51,34 @@ func TestAllStoppedFingerprintLifecycle(t *testing.T) {
 	for i := range 10 {
 		g.Key = fmt.Sprintf("new-group-%d", i)
 		_, kept, _, err := s.reserveSupervision(ctx, []prompts.SuperviseEntry{entry}, []superviseSignal{g}, now.Add(time.Duration(i)*time.Hour))
-		if err != nil || len(kept) != 1 {
-			t.Fatalf("new key did not rearm: %d %v", len(kept), err)
-		}
+		failSupervisionIf(t, err != nil || len(kept) != 1, "new key did not rearm: %d %v", len(kept), err)
 		var history map[string]superviseFingerprint
-		if _, err := store.Setting(ctx, superviseDedupKey, &history); err != nil || len(history) != 1 {
-			t.Fatalf("history grew with keys: %d %v", len(history), err)
-		}
+		_, err = store.Setting(ctx, superviseDedupKey, &history)
+		failSupervisionIf(t, err != nil || len(history) != 1, "history grew with keys: %d %v", len(history), err)
 	}
 	g.To = "another-supervisor"
 	for i := range 3 {
 		g.Key = fmt.Sprintf("other-recipient-%d", i)
 		_, kept, _, err := s.reserveSupervision(ctx, []prompts.SuperviseEntry{entry}, []superviseSignal{g}, now)
-		if err != nil || len(kept) != 1 {
-			t.Fatalf("other recipient did not get its own key: %d %v", len(kept), err)
-		}
+		failSupervisionIf(t, err != nil || len(kept) != 1, "other recipient did not get its own key: %d %v", len(kept), err)
 		var history map[string]superviseFingerprint
-		if _, err := store.Setting(ctx, superviseDedupKey, &history); err != nil || len(history) != 2 {
-			t.Fatalf("expected one entry per recipient: %d %v", len(history), err)
-		}
+		_, err = store.Setting(ctx, superviseDedupKey, &history)
+		failSupervisionIf(t, err != nil || len(history) != 2, "expected one entry per recipient: %d %v", len(history), err)
 	}
 	// A failed delivery must not consume even an indefinitely retained key.
 	g.Key = "failed-delivery"
 	_, _, rollback, err := s.reserveSupervision(ctx, []prompts.SuperviseEntry{entry}, []superviseSignal{g}, now)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, err)
 	rollback()
 	_, kept, _, err := s.reserveSupervision(ctx, []prompts.SuperviseEntry{entry}, []superviseSignal{g}, now)
-	if err != nil || len(kept) != 1 {
-		t.Fatalf("failed delivery could not retry: %d %v", len(kept), err)
-	}
+	failSupervisionIf(t, err != nil || len(kept) != 1, "failed delivery could not retry: %d %v", len(kept), err)
 	s.todos.mu.Lock()
 	s.todos.todos[task.ID].DoneAt = &now
 	s.todos.mu.Unlock()
 	s.pruneAllStoppedDedup(ctx)
 	var history map[string]superviseFingerprint
-	if _, err := store.Setting(ctx, superviseDedupKey, &history); err != nil || len(history) != 0 {
-		t.Fatalf("closed task retained fingerprints: %d %v", len(history), err)
-	}
+	_, err = store.Setting(ctx, superviseDedupKey, &history)
+	failSupervisionIf(t, err != nil || len(history) != 0, "closed task retained fingerprints: %d %v", len(history), err)
 }
 
 func TestAllStoppedRuntimeChildGuards(t *testing.T) {
@@ -118,9 +99,8 @@ func TestAllStoppedRuntimeChildGuards(t *testing.T) {
 			task, agents := stoppedFixture(now.Add(-time.Hour))
 			child := proto.Session{MachineID: "box", SessionID: "runtime-child", ParentSessionID: "first", State: proto.StateIdle, Status: proto.StatusDone, UpdatedAt: now.Add(-time.Hour)}
 			tc.edit(&child)
-			if g, ok := allStoppedSignal(task, nil, append(agents, child), now); ok {
-				t.Fatalf("reported while child is not stopped: %+v", g)
-			}
+			g, ok := allStoppedSignal(task, nil, append(agents, child), now)
+			failSupervisionIf(t, ok, "reported while child is not stopped: %+v", g)
 		})
 	}
 }
@@ -155,17 +135,13 @@ func TestAllStoppedTransientReadMustRetry(t *testing.T) {
 			ctx, now := context.Background(), time.Now()
 			task, agents := stoppedFixture(now.Add(-time.Minute))
 			task.Origin, task.Supervision.Supervisor = "conv1", "conv1"
-			if err := s.ensureTodosLoaded(ctx); err != nil {
-				t.Fatal(err)
-			}
+			requireSupervisionOK(t, s.ensureTodosLoaded(ctx))
 			s.todos.mu.Lock()
 			s.todos.todos[task.ID] = &task
 			s.todos.mu.Unlock()
 			f.setSessions("box", agents...)
 			g, ok := allStoppedSignal(task, nil, agents, now)
-			if !ok {
-				t.Fatal("fixture must be stopped")
-			}
+			failSupervisionIf(t, !ok, "fixture must be stopped")
 			g.At = now.Add(-time.Hour)
 			s.supervise.mu.Lock()
 			s.supervise.init()
@@ -196,12 +172,8 @@ func TestAllStoppedTransientReadMustRetry(t *testing.T) {
 				s.supervise.timer = nil
 			}
 			s.supervise.mu.Unlock()
-			if sent == g.Key || pending.Key != g.Key || !scheduled {
-				t.Fatalf("unknown read consumed the signal: sent=%q pending=%+v retry=%v", sent, pending, scheduled)
-			}
-			if len(f.notices()) != 0 {
-				t.Fatal("delivered without a complete snapshot")
-			}
+			failSupervisionIf(t, sent == g.Key || pending.Key != g.Key || !scheduled, "unknown read consumed the signal: sent=%q pending=%+v retry=%v", sent, pending, scheduled)
+			failSupervisionIf(t, len(f.notices()) != 0, "delivered without a complete snapshot")
 			f.mu.Lock()
 			f.sessionsFail["box"] = 0
 			f.mu.Unlock()
@@ -217,9 +189,8 @@ func TestAllStoppedReviewPending(t *testing.T) {
 	now := time.Now()
 	task, agents := stoppedFixture(now)
 	task.Supervision.State = reviewPending
-	if g, ok := allStoppedSignal(task, nil, agents, now); ok {
-		t.Fatalf("unexpected signal %+v", g)
-	}
+	g, ok := allStoppedSignal(task, nil, agents, now)
+	failSupervisionIf(t, ok, "unexpected signal %+v", g)
 }
 
 // Background work started during the parent's turn, so its age is at least the
@@ -253,14 +224,10 @@ func TestAllStoppedUnknownBackgroundAge(t *testing.T) {
 						agents[0] = c
 					}
 					g, ok := allStoppedSignal(task, nil, agents, now)
-					if ok != (minutes >= 30) {
-						t.Fatalf("stop-time age bound: signal=%+v holds=%v", g, ok)
-					}
+					failSupervisionIf(t, ok != (minutes >= 30), "stop-time age bound: signal=%+v holds=%v", g, ok)
 					if ok {
 						next, holds := allStoppedSignal(task, nil, agents, now.Add(time.Minute))
-						if !holds || next.Key != g.Key {
-							t.Fatalf("unknown background changed key on the next tick: %q -> %q", g.Key, next.Key)
-						}
+						failSupervisionIf(t, !holds || next.Key != g.Key, "unknown background changed key on the next tick: %q -> %q", g.Key, next.Key)
 					}
 				})
 			}

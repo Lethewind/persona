@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/supervisepure"
 	"github.com/nwverse/persona/server/internal/assistant/task/background"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -18,10 +19,13 @@ func (s *Service) backgroundRoundDelivered(ctx context.Context, to string, msg r
 	if msg.Tool != superviseTool || !s.isBackground(ctx, to) {
 		return
 	}
-	var signals []superviseSignal
-	if msg.Signals != "" {
-		_ = json.Unmarshal([]byte(msg.Signals), &signals)
+	end, _ := ctx.Value(backgroundDeliveryKey{relayMsgID(to, msg)}).(supervisionEnd)
+	if end.caller.MachineID == "" {
+		end.caller.MachineID = s.directionMachineNow(ctx, to)
 	}
+	end.caller.SessionID = cmp.Or(end.caller.SessionID, to)
+	end.key = to
+	signals, _ := decodeDigestSignals(msg.Signals)
 	snapshots := map[string]background.Snapshot{}
 	for _, g := range signals {
 		if g.Kind != sigAllStopped || g.Todo == "" {
@@ -39,7 +43,9 @@ func (s *Service) backgroundRoundDelivered(ctx context.Context, to string, msg r
 		}
 		snapshots[g.Todo] = snap
 	}
-	s.background.DeliverRound(now, snapshots, backgroundHost{s})
+	delivery := background.NewDelivery(end.caller.SessionID, end.hold.receipt, msg.DeliveryQueued, end.hold.active,
+		func(ctx context.Context, now time.Time) { s.recheckBackgroundRound(ctx, end, now) })
+	s.background.DeliverRound(now, snapshots, delivery)
 }
 
 // noteAssistantDenied trips the breaker when the current background supervisor or one of its verified round forks
@@ -88,12 +94,34 @@ func (s *Service) resetBackgroundBreakerForTodo(todoID string) {
 	s.background.ResetTodo(todoID)
 }
 
-// backgroundRoundTurnEnded evaluates the active round when the background supervisor's turn finishes.
+// An observed end needs a receipt, even when its session is still current.
 func (s *Service) backgroundRoundTurnEnded(ctx context.Context, sid string, now time.Time) {
-	if !s.isBackgroundSession(ctx, sid) {
+	end, observed := ctx.Value(supervisionEndKey{}).(supervisionEnd)
+	if observed && end.hold.receipt == nil || !observed && !s.isBackgroundSession(ctx, sid) {
 		return
 	}
-	s.background.TurnEnded(now, backgroundHost{s})
+	s.background.TurnEnded(now, backgroundHost{s}, sid, end.hold.receipt, end.interrupted)
+}
+
+// Idle alone is insufficient. Verify the original input on the receiving session.
+func (s *Service) recheckBackgroundRound(ctx context.Context, end supervisionEnd, now time.Time) {
+	owner := end.caller
+	c, ok := s.session(ctx, owner.MachineID, owner.SessionID)
+	if !ok || c.Starting || s.isPlaceholderBackground(owner.MachineID, c) || c.Status != proto.StatusIdle && c.Status != proto.StatusDone ||
+		len(proto.WaitingQueued(c)) != 0 || backgroundRunning(c) {
+		return
+	}
+	id, kind := s.supervisionInput(ctx, owner.MachineID, owner.SessionID, &c, now)
+	if kind != supervisepure.RelayInput || id != end.hold.RelayID {
+		return
+	}
+	hold, err := s.takeSupervisionHold(ctx, end, now)
+	if hold.receipt != nil && (err == nil || hold.commit != nil) {
+		end.hold = hold
+		end.resolved(func(done supervisionEnd) {
+			s.backgroundRoundTurnEnded(context.WithValue(ctx, supervisionEndKey{}, done), owner.SessionID, now)
+		})
+	}
 }
 
 // applyBackgroundBreaker decides whether a signal routed to the background supervisor may wake it now, fall back
@@ -103,13 +131,7 @@ func (s *Service) applyBackgroundBreaker(ctx context.Context, here Settings, to 
 		return to, g
 	}
 	independent := s.independentFollowup(here, g)
-	// If the background supervisor is already idle with an unfinalized round (e.g. TurnEnded was missed across a
-	// reconnect), settle that round before deciding the next wake.
-	if s.background.HasActive() {
-		if c, ok := s.session(ctx, s.directionMachine(ctx, here, to), to); ok && !c.Starting && c.Status != proto.StatusWorking {
-			s.background.TurnEnded(now, backgroundHost{s})
-		}
-	}
+	s.background.RecheckActive(ctx, now)
 	decision := s.background.DecideWake(now, to, g.Todo, g.Kind, here.Main, independent, backgroundHost{s})
 	if until := decision.HeldUntil(); !until.IsZero() {
 		g.NotBefore = until

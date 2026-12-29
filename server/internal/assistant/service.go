@@ -827,7 +827,6 @@ func New(o Options) *Service {
 	s.fleet.telemetry = tooltelemetry.New(s.id, func() tooltelemetry.Database { return tooltelemetry.DatabaseOf(s.store()) }, s.logf).WithToolBudgets(func(ctx context.Context) assistantwire.ToolBudgets { return s.settings(ctx).ToolBudgets })
 	s.prefs.mcpLanguage = s.toolLanguage(context.Background())
 	s.commandGate = commandgate.New(commandGateHost{s}, s.mcpChanges.Notify)
-	s.expireSupervisionHolds(context.Background(), time.Now())
 	// The kept old keys too while a rotation keeps them (keyrotate.go).
 	s.models().SetModelsSecret(secretkey.NewWithFallback(o.SecretKey))
 	convpins.ArchiveRoutes(s.handle, validSessionID, func(ctx context.Context, id string, on bool) error {
@@ -981,6 +980,7 @@ func New(o Options) *Service {
 	wireCoreComponents(s)
 	// Core routes form the reserved namespace for module routes. Runtime module access starts only after New returns.
 	s.loadModules(o.Modules, o.ModulesOff)
+	s.expireSupervisionHolds(context.Background(), time.Now())
 	return s
 }
 
@@ -1102,10 +1102,11 @@ func (s *Service) owner(ctx context.Context) string {
 
 // hello is the hub's answer to manager.hello (Hub.Hello); an error or nil hub leaves it empty.
 func (s *Service) hello(ctx context.Context) Hello {
-	if s.hub == nil {
+	hub := s.currentHub()
+	if hub == nil {
 		return Hello{}
 	}
-	h, err := s.hub.Hello(ctx)
+	h, err := hub.Hello(ctx)
 	if err != nil {
 		s.logf("assistant: hello: %v", err)
 		rejectTodoListCache(ctx)
@@ -1989,6 +1990,7 @@ func (s *Service) turnStartedObserved(ctx context.Context, r SessionRef, newTurn
 // TurnEnded: a task's agent may be done (in the background: it waits for the agents to settle), an agent's turn is
 // triaged; a new conversation is named after its first turn.
 func (s *Service) TurnEnded(ctx context.Context, r SessionRef) {
+	ctx = s.observeEnd(ctx, r.MachineID, time.Now())
 	s.todoListResponses.sessions.Invalidate(r.MachineID)
 	s.clearDeliveryFollowupTurn(r.SessionID)
 	s.a2aRecipientIdle(ctx, a2aRef{r.MachineID, r.SessionID})
@@ -1997,9 +1999,15 @@ func (s *Service) TurnEnded(ctx context.Context, r SessionRef) {
 		s.autonomyEngine().ClearExternalDataTurnOnTurnEnded(s.canonical(r.MachineID), r.SessionID)
 	}
 	meeting := s.meetingHooks().TurnEnded(r.MachineID, r.SessionID)
-	if !meeting && ctx.Value(supervisionEndKey{}) == nil {
-		end := s.remedyTurnEnded(ctx, r.SessionID)
-		ctx = context.WithValue(ctx, supervisionEndKey{}, end)
+	if !meeting {
+		end, known := ctx.Value(supervisionEndKey{}).(supervisionEnd)
+		if !known {
+			end = s.remedyTurnEnded(ctx, r.SessionID)
+		}
+		end.resolved(func(done supervisionEnd) {
+			s.turnEnded(context.WithValue(ctx, supervisionEndKey{}, done), r, false)
+		})
+		return
 	}
 	s.turnEnded(ctx, r, meeting)
 }

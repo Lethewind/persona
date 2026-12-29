@@ -165,6 +165,7 @@ func (b *BusHub) CallRing(ctx context.Context, c assistantwire.CallRing) (assist
 }
 
 type busEvent struct {
+	end    *endObservation
 	name   string
 	params json.RawMessage
 	conn   uint64 // the connection it came on (BusHub.conns as it was read)
@@ -1448,7 +1449,12 @@ func (b *BusHub) event(ctx context.Context, ev busEvent) error {
 		if err := decode(&p); err != nil {
 			return err
 		}
-		go s.TurnEnded(ctx, p)
+		if ev.end != nil {
+			obs := *ev.end
+			obs.machine = p.MachineID
+			ctx = context.WithValue(ctx, endObservationKey{}, obs)
+		}
+		go s.TurnEnded(s.observeEnd(ctx, p.MachineID, time.Now()), p)
 	case assistantwire.EventSessionsChanged:
 		var p DeviceSessions
 		if err := decode(&p); err != nil {

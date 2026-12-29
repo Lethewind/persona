@@ -171,3 +171,96 @@ func ActivityCall(line string) int {
 	}
 	return CallNeutral
 }
+
+// SupervisionInput classifies the opening separately from its delivery ID.
+const (
+	UnknownInput = iota
+	OrdinaryInput
+	RelayInput
+	WakeInput
+	StartupInput
+	InterruptedInput
+)
+
+// SupervisionInput distinguishes a complete ordinary input and a task wake
+// from an unreadable opening. An end can wait in the bus or for recipient
+// readiness while the next turn takes over the latest page.
+func SupervisionInput(closed *proto.Session, observed time.Time, read func(int, int) ([]proto.Item, bool)) (string, int) {
+	var before int
+	var until time.Time
+	var passedEnd, interrupted bool
+	turns := 1
+	for {
+		items, ok := read(turns, before)
+		// A node may return an overlapping tail. Only examine rows
+		// strictly before the previous page, even if the new page includes it.
+		for before > 0 && len(items) > 0 && items[len(items)-1].Seq >= before {
+			items = items[:len(items)-1]
+		}
+		if !ok || len(items) == 0 || before > 0 && items[0].Seq >= before {
+			return "", UnknownInput
+		}
+		first := items[0].Seq
+		if closed != nil && until.IsZero() {
+			for len(items) > 0 && items[len(items)-1].TS.After(observed) {
+				items = items[:len(items)-1]
+			}
+			if len(items) > 0 {
+				key, at := transcript.LastTurnEndForSession(*closed, items)
+				if key == "" || at.IsZero() || at.After(observed) {
+					return "", UnknownInput
+				}
+				until = at
+			}
+		}
+		for i := len(items) - 1; i >= 0; i-- {
+			it := items[i]
+			stop := it.Kind == proto.KindNotice && it.Text == transcript.InterruptedNotice
+			if stop && closed == nil {
+				return "", OrdinaryInput
+			}
+			if it.Wake {
+				return "", WakeInput
+			}
+			if closed != nil && (stop || it.Kind == "turn_duration") {
+				if passedEnd || !it.TS.Equal(until) {
+					return "", UnknownInput
+				}
+				passedEnd, interrupted = true, stop
+				continue
+			}
+			opening := transcript.SupervisionRoundOpeningInput(items, i)
+			if len(opening) == 0 {
+				continue
+			}
+			if closed != nil && (it.TS.IsZero() || it.TS.After(until)) {
+				return "", UnknownInput
+			}
+			id, supervision := transcript.SupervisionRoundRelayID(opening)
+			switch {
+			case !supervision:
+				return "", OrdinaryInput
+			case interrupted:
+				return id, InterruptedInput
+			case id == "":
+				return "", StartupInput
+			default:
+				return id, RelayInput
+			}
+		}
+		if closed == nil {
+			return "", OrdinaryInput
+		}
+		// An exclusive cursor can split a long closed turn. Keep its end
+		// across pages and stop at the previous turn boundary.
+		if first > 1 {
+			before = first
+			continue
+		}
+		// Without a usable sequence cursor, widen a newer-only page.
+		if before != 0 || !until.IsZero() || turns >= 128 {
+			return "", UnknownInput
+		}
+		turns *= 2
+	}
+}

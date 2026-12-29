@@ -2,9 +2,12 @@ package background
 
 import (
 	"cmp"
+	"context"
+	"slices"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/supervisepure"
+	"github.com/nwverse/persona/server/internal/assistant/supervisequeue"
 	"github.com/nwverse/persona/server/internal/breakerreg"
 	"github.com/nwverse/persona/server/internal/prompts"
 )
@@ -29,22 +32,25 @@ const (
 // can also occur entirely within one idle period, so the open round alone does not tell.
 type RoundRef struct {
 	active  *activeRound
-	seq     uint64
+	turnSeq uint64
 	authSeq uint64
 }
 
 // activeRound is one delivered supervision round being evaluated.
 type activeRound struct {
-	seq         uint64
-	deliveredAt time.Time
-	allStopped  map[string]Snapshot
-	progressed  bool
-	authDenied  bool
-	deniedTool  string
+	seq        uint64
+	turnSeq    uint64
+	authSeq    uint64
+	delivery   Delivery
+	allStopped map[string]Snapshot
+	progressed bool
+	authDenied bool
+	deniedTool string
 }
 
 // breakerState is one to-do's all_stopped breaker state.
 type breakerState struct {
+	turnSeq      uint64
 	noOps        int
 	trips        int
 	trippedUntil time.Time
@@ -55,8 +61,10 @@ type breakerState struct {
 // breaker is the in-memory breaker/backoff state.
 type breaker struct {
 	seq            uint64
+	turnSeq        uint64
 	authSeq        uint64
 	active         *activeRound
+	waiting        []*activeRound
 	byTodo         map[string]*breakerState
 	authTrips      int
 	authUntil      time.Time
@@ -151,11 +159,15 @@ func (b *Book) RegisterProbe(name string, probe breakerreg.Probe) {
 	b.rounds.breaker.extraProbes.RegisterNamed(name, probe)
 }
 
-// HasActive reports whether a round is open and unfinalized.
-func (b *Book) HasActive() bool {
+// RecheckActive probes the original receiver outside the rounds lock. An end
+// arriving during the probe still has to match the original receipt.
+func (b *Book) RecheckActive(ctx context.Context, now time.Time) {
 	b.rounds.mu.Lock()
-	defer b.rounds.mu.Unlock()
-	return b.rounds.breaker.active != nil
+	round := b.rounds.breaker.active
+	b.rounds.mu.Unlock()
+	if round != nil && round.delivery.recheck != nil {
+		round.delivery.recheck(ctx, now)
+	}
 }
 
 // Snapshot is the task state a delivered all_stopped signal observed.
@@ -175,17 +187,49 @@ func NewSnapshot(key string, done bool, state string, reviewLen int, updatedAt t
 // SignalAllStopped is the signal kind whose no-op rounds the breaker counts.
 const SignalAllStopped = "all_stopped"
 
-// DeliverRound starts a round once its digest was delivered, settling an unfinished one first. The caller gathers the
-// task snapshots beforehand.
-func (b *Book) DeliverRound(now time.Time, snapshots map[string]Snapshot, host Host) {
+// Delivery binds a round to its actual receiver and installation. The
+// receipt is an identity here. Only the lease owner reads or changes it.
+type Delivery struct {
+	session string
+	receipt *supervisequeue.Receipt
+	queued  bool
+	active  func(time.Time) bool
+	recheck func(context.Context, time.Time)
+}
+
+// NewDelivery captures the immutable lease check and the receiver probe.
+func NewDelivery(session string, receipt *supervisequeue.Receipt, queued bool, active func(time.Time) bool, recheck func(context.Context, time.Time)) Delivery {
+	return Delivery{session: session, receipt: receipt, queued: queued, active: active, recheck: recheck}
+}
+
+// A queued delivery can start after a later direct delivery. Order task
+// updates by activation, keeping the cutoff for any work already recorded.
+func (br *breaker) activate(round *activeRound) {
+	br.turnSeq++
+	if round.turnSeq == 0 {
+		round.turnSeq = br.turnSeq
+	}
+	br.active = round
+}
+
+// DeliverRound parks a queued input behind the running one. A new running
+// input supersedes the active slot without proving the old round ended.
+func (b *Book) DeliverRound(now time.Time, snapshots map[string]Snapshot, delivery Delivery) {
 	b.rounds.mu.Lock()
 	defer b.rounds.mu.Unlock()
-	b.finalizeLocked(now, host)
-	b.rounds.breaker.seq++
-	b.rounds.breaker.active = &activeRound{
-		seq:         b.rounds.breaker.seq,
-		deliveredAt: now,
-		allStopped:  snapshots,
+	br := &b.rounds.breaker
+	br.seq++
+	next := &activeRound{seq: br.seq, allStopped: snapshots, delivery: delivery}
+	br.waiting = slices.DeleteFunc(br.waiting, func(r *activeRound) bool {
+		return r.delivery.active == nil || !r.delivery.active(now)
+	})
+	if br.active == nil || !delivery.queued {
+		previous := br.active
+		br.activate(next)
+		next = previous
+	}
+	if next != nil {
+		br.waiting = append(br.waiting, next)
 	}
 }
 
@@ -198,6 +242,7 @@ func (b *Book) Denied(clock func() time.Time, tool, session string, host Host) {
 	br.authSeq++ // Even a denial inside the current window supersedes earlier dispatches.
 	now := clock()
 	if br.active != nil {
+		br.active.turnSeq = br.turnSeq
 		br.active.authDenied = true
 		br.active.deniedTool = tool
 	}
@@ -210,6 +255,7 @@ func (b *Book) Denied(clock func() time.Time, tool, session string, host Host) {
 	if br.active != nil {
 		for todoID := range br.active.allStopped {
 			st := br.ensureTask(todoID)
+			st.turnSeq = br.active.turnSeq
 			st.trips++
 			st.trippedUntil, st.reason, st.alerted = until, "assistant_denied", false
 		}
@@ -224,7 +270,7 @@ func (b *Book) RoundRef() RoundRef {
 	b.rounds.mu.Lock()
 	defer b.rounds.mu.Unlock()
 	br := &b.rounds.breaker
-	return RoundRef{active: br.active, seq: br.seq, authSeq: br.authSeq}
+	return RoundRef{active: br.active, turnSeq: br.turnSeq, authSeq: br.authSeq}
 }
 
 // Progress records the receipt of a progress tool that started at ref, and clears the backoffs it answers. A receipt
@@ -235,7 +281,7 @@ func (b *Book) Progress(ref RoundRef, name, todoID string) {
 	defer b.rounds.mu.Unlock()
 	br := &b.rounds.breaker
 	round := ref.active
-	if br.active != round || br.seq != ref.seq || round != nil && round.authDenied {
+	if br.active != round || br.turnSeq != ref.turnSeq || round != nil && round.authDenied {
 		return
 	}
 	if name == "supervision_finish" {
@@ -250,8 +296,14 @@ func (b *Book) Progress(ref RoundRef, name, todoID string) {
 	}
 	if round != nil {
 		round.progressed = true
+		round.turnSeq = ref.turnSeq
+		round.authSeq = ref.authSeq
 	}
-	if br.authSeq == ref.authSeq {
+	br.clearAuth(ref.authSeq)
+}
+
+func (br *breaker) clearAuth(seq uint64) {
+	if br.authSeq == seq {
 		br.authTrips, br.authUntil, br.authAlerted, br.lastDeniedTool = 0, time.Time{}, false, ""
 	}
 }
@@ -274,11 +326,38 @@ func (b *Book) ResetTodo(todoID string) {
 	delete(br.byTodo, todoID)
 }
 
-// TurnEnded settles the active round.
-func (b *Book) TurnEnded(now time.Time, host Host) {
+// TurnEnded consumes only the matching installation. A caller without an
+// observation can finish only the active session. Interruptions retire
+// their round without adding a no-op to the breaker.
+func (b *Book) TurnEnded(now time.Time, host Host, session string, receipt *supervisequeue.Receipt, interrupted bool) {
 	b.rounds.mu.Lock()
 	defer b.rounds.mu.Unlock()
-	b.finalizeLocked(now, host)
+	br := &b.rounds.breaker
+	round := br.active
+	if receipt == nil && (round == nil || round.delivery.session != session) {
+		return
+	}
+	if receipt != nil && (round == nil || round.delivery.receipt != receipt) {
+		i := slices.IndexFunc(br.waiting, func(r *activeRound) bool { return r.delivery.receipt == receipt })
+		if i < 0 {
+			return
+		}
+		round = br.waiting[i]
+		br.waiting = slices.Delete(br.waiting, i, i+1)
+	} else {
+		br.active = nil
+		i := slices.IndexFunc(br.waiting, func(r *activeRound) bool {
+			d := r.delivery
+			return d.queued && d.active != nil && d.active(now)
+		})
+		if i >= 0 {
+			br.activate(br.waiting[i])
+			br.waiting = slices.Delete(br.waiting, i, i+1)
+		}
+	}
+	if !interrupted {
+		br.settle(round, now, host)
+	}
 }
 
 // DecideWake returns where a signal for the background supervisor may go. An independent follow-up waits out the
@@ -330,27 +409,22 @@ func (b *Book) DecideWake(now time.Time, currentTo, todoID, kind, main string, i
 	return WakeDecision{to: currentTo}
 }
 
-// finalizeLocked settles the active round; b.rounds.mu held.
-func (b *Book) finalizeLocked(now time.Time, host Host) {
-	br := &b.rounds.breaker
-	active := br.active
-	if active == nil {
-		return
-	}
-	br.active = nil
+// settle evaluates a detached round while the rounds lock is held.
+func (br *breaker) settle(active *activeRound, now time.Time, host Host) {
 	if active.progressed && !active.authDenied {
-		for todoID := range active.allStopped {
-			delete(br.byTodo, todoID)
-		}
-		br.authTrips, br.authUntil, br.authAlerted, br.lastDeniedTool = 0, time.Time{}, false, ""
-		return
+		br.clearAuth(active.authSeq)
 	}
 	for todoID, snap := range active.allStopped {
-		if !active.authDenied && taskProgressed(host, todoID, snap) {
+		// A late end must neither clear nor charge a later round's backoff.
+		if st := br.byTodo[todoID]; st != nil && st.turnSeq > active.turnSeq {
+			continue
+		}
+		if !active.authDenied && (active.progressed || taskProgressed(host, todoID, snap)) {
 			delete(br.byTodo, todoID)
 			continue
 		}
 		st := br.ensureTask(todoID)
+		st.turnSeq = active.turnSeq
 		st.noOps++
 		if !active.authDenied && st.noOps < NoOpMax {
 			continue

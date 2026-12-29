@@ -73,7 +73,9 @@ func (s *Service) runReconnectEndRecheck(ctx context.Context, w schedule.Delayed
 	if !ok {
 		return retry
 	}
-	s.turnEndSeen(machine, rep, time.Now(), s.inOrder)
+	// A durable task retry has no live supervision observation. Never inherit a later round.
+	ctx = context.WithValue(ctx, endObservationKey{}, endObservation{at: now, machine: machine})
+	s.turnEndSeen(ctx, machine, rep, now, s.inOrder)
 	return false
 }
 

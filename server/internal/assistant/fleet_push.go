@@ -61,8 +61,15 @@ func (s *Service) noteStop(machine, sid string, p map[string]any) {
 // notifyFinished decides, after the delay, whether this end of a turn is worth a push and to which devices. The delay
 // is a timer: a goroutine asleep through it would hold a stack per pending turn end (#2472).
 func (s *Service) notifyFinished(machine, id string, gen int, end supervisionEnd) {
+	end.resolved(func(done supervisionEnd) {
+		if !done.retained && !done.interrupted && done.hold.receipt != nil {
+			go s.remedyFinishedStarts(context.Background(), done)
+		}
+	})
 	t := s.notifyTimings()
-	s.fleet.delayer.arm(t.doneDelay(), func() { s.notifyFinishedNow(machine, id, gen, t, end) })
+	s.fleet.delayer.arm(t.doneDelay(), func() {
+		end.resolved(func(done supervisionEnd) { s.notifyFinishedNow(machine, id, gen, t, done) })
+	})
 }
 
 // notifyFinishedNow is notifyFinished once its delay is over, with the timings it was read with.
@@ -126,17 +133,26 @@ func (s *Service) notifyFinishedNow(machine, id string, gen int, t fleetTimings,
 		s.autopull.HoldQuietTurn(s.autopullCanonMachine(machine), id)
 		return // background work still running: its mark waits for how it ends
 	}
+	released := end.retained && (verdict != donealert.FinishStale || !sess.WokeByTask)
+	if released {
+		end.retained = false
+		var err error
+		end.hold, err = s.takeSupervisionHold(context.Background(), end, end.hold.At)
+		if err != nil {
+			end.resolved(func(done supervisionEnd) { go s.remedyFinishedStarts(context.Background(), done) })
+			return
+		}
+	}
 	if verdict == donealert.FinishStale {
 		s.autopull.ClearStaleTurns(s.autopullCanonMachine(machine), id)
 		return // superseded by a newer turn or state change
 	}
 	// A supervision turn about a failed start ended: what it left of the start ends too (start_remedy.go, #2570).
-	if end.retained {
-		end.hold, _ = s.clearSupervisionHold(context.Background(), end.key, end.hold.At)
+	current := s.endedSupervisionMatches(context.Background(), id, end)
+	if released || current && end.hold.receipt == nil {
+		end.resolved(func(done supervisionEnd) { go s.remedyFinishedStarts(context.Background(), done) })
 	}
-	if s.endedSupervisionMatches(context.Background(), id, end) {
-		go s.remedyFinishedStarts(context.Background(), end)
-	} else {
+	if !current {
 		end.hold = supervisionHold{}
 	}
 	// "Only long-running turns" is for turns the user started: a quick answer is read where it was asked. A morning briefing or a task notice
@@ -560,4 +576,17 @@ func (d *turnDelayer) arm(delay time.Duration, run func()) {
 		d.timers = map[*time.Timer]struct{}{}
 	}
 	d.timers[timer] = struct{}{}
+}
+
+func (end supervisionEnd) resolved(use func(supervisionEnd)) {
+	if end.waiting != nil {
+		end.waiting.Then(func(done supervisionEnd) { done.resolved(use) })
+		return
+	}
+	if commit := end.hold.commit; commit != nil {
+		end.hold.commit = nil
+		commit.Then(func(bool) { use(end) })
+		return
+	}
+	use(end)
 }

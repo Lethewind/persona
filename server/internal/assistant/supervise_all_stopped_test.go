@@ -16,6 +16,12 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
+func checkStoppedSignal(t *testing.T, task Todo, tasks []Todo, sessions []proto.Session, at time.Time, want bool, reason string) {
+	t.Helper()
+	_, stopped := allStoppedSignal(task, tasks, sessions, at)
+	failSupervisionIf(t, stopped != want, "%s", reason)
+}
+
 func TestAllStoppedSignal(t *testing.T) {
 	now := time.Date(2026, 11, 15, 12, 0, 0, 0, time.UTC)
 	future := now.Add(time.Hour)
@@ -58,16 +64,12 @@ func TestAllStoppedSignal(t *testing.T) {
 			task, agents := stoppedFixture(now)
 			tc.edit(&task, agents)
 			g, ok := allStoppedSignal(task, nil, agents, now)
-			if ok != tc.want {
-				t.Fatalf("signal=%+v, holds=%v; want %v", g, ok, tc.want)
-			}
+			failSupervisionIf(t, ok != tc.want, "signal=%+v, holds=%v; want %v", g, ok, tc.want)
 			watch := watchSignals(task, agents, now)
 			if got := slices.ContainsFunc(watch, func(g superviseSignal) bool { return g.Kind == sigAllStopped }); got != tc.want {
 				t.Fatalf("watch signals=%+v, want all_stopped=%v", watch, tc.want)
 			}
-			if ok && (g.Minutes != 30 || !g.immediate() || !strings.Contains(g.Detail, "box/first: agent: the other agent's review") || !strings.Contains(g.Detail, "box/second:")) {
-				t.Fatalf("incomplete signal: %+v", g)
-			}
+			failSupervisionIf(t, ok && (g.Minutes != 30 || !g.immediate() || !strings.Contains(g.Detail, "box/first: agent: the other agent's review") || !strings.Contains(g.Detail, "box/second:")), "incomplete signal: %+v", g)
 		})
 	}
 }
@@ -112,14 +114,10 @@ func TestAllStoppedBackgroundActivity(t *testing.T) {
 			task, agents := stoppedFixture(now)
 			tc.edit(&agents[0])
 			g, ok := allStoppedSignal(task, nil, agents, now)
-			if ok != tc.want {
-				t.Fatalf("signal=%+v, holds=%v; want %v", g, ok, tc.want)
-			}
+			failSupervisionIf(t, ok != tc.want, "signal=%+v, holds=%v; want %v", g, ok, tc.want)
 			if ok {
 				next, holds := allStoppedSignal(task, nil, agents, now.Add(time.Minute))
-				if !holds || g.Key != next.Key {
-					t.Fatalf("quiet background changed the key: %q -> %q", g.Key, next.Key)
-				}
+				failSupervisionIf(t, !holds || g.Key != next.Key, "quiet background changed the key: %q -> %q", g.Key, next.Key)
 			}
 		})
 	}
@@ -134,38 +132,24 @@ func TestAllStoppedGroupAndRearm(t *testing.T) {
 	tasks := []Todo{root, worker}
 	g, ok := allStoppedSignal(root, tasks, agents, now)
 	w, wok := allStoppedSignal(worker, tasks, agents, now)
-	if !ok || !wok || g.Key != w.Key || g.Todo == w.Todo {
-		t.Fatalf("group signal root=%+v/%v worker=%+v/%v", g, ok, w, wok)
-	}
+	failSupervisionIf(t, !ok || !wok || g.Key != w.Key || g.Todo == w.Todo, "group signal root=%+v/%v worker=%+v/%v", g, ok, w, wok)
 	agents[1].Status, agents[1].State = proto.StatusWorking, proto.StateWorking
-	if _, ok := allStoppedSignal(root, tasks, agents, now); ok {
-		t.Fatal("reported a stopped leader while its worker runs")
-	}
+	checkStoppedSignal(t, root, tasks, agents, now, false, "reported a stopped leader while its worker runs")
 	agents[1].Status, agents[1].State = proto.StatusDone, proto.StateIdle
 	agents[1].UpdatedAt, agents[1].StateSince = now, now
-	if _, ok := allStoppedSignal(root, tasks, agents, now.Add(29*time.Minute)); ok {
-		t.Fatal("rearmed before the last participant stopped for thirty minutes")
-	}
+	checkStoppedSignal(t, root, tasks, agents, now.Add(29*time.Minute), false, "rearmed before the last participant stopped for thirty minutes")
 	resumed, ok := allStoppedSignal(root, tasks, agents, now.Add(30*time.Minute))
-	if !ok || resumed.Key == g.Key {
-		t.Fatalf("did not rearm: %+v/%v", resumed, ok)
-	}
+	failSupervisionIf(t, !ok || resumed.Key == g.Key, "did not rearm: %+v/%v", resumed, ok)
 	reversed := []proto.Session{agents[1], agents[0]}
 	order, _ := allStoppedSignal(root, tasks, reversed, now.Add(31*time.Minute))
-	if resumed.Key != order.Key {
-		t.Fatal("list order or elapsed minutes changed the key")
-	}
+	failSupervisionIf(t, resumed.Key != order.Key, "list order or elapsed minutes changed the key")
 	// Persisted semantic dedup also distinguishes a new stretch with identical words.
 	entry := prompts.SuperviseEntry{Detail: g.Detail}
 	_, firstHash := digestFingerprint(entry, g)
 	_, nextHash := digestFingerprint(entry, resumed)
-	if firstHash == nextHash {
-		t.Fatal("a new stretch was folded into an earlier one with the same words")
-	}
+	failSupervisionIf(t, firstHash == nextHash, "a new stretch was folded into an earlier one with the same words")
 	child := proto.Session{MachineID: "box", SessionID: "runtime-child", ParentSessionID: "second", State: proto.StateWorking, UpdatedAt: now.Add(30 * time.Minute)}
-	if _, ok := allStoppedSignal(root, tasks, append(reversed, child), now.Add(31*time.Minute)); ok {
-		t.Fatal("ignored a running runtime child")
-	}
+	checkStoppedSignal(t, root, tasks, append(reversed, child), now.Add(31*time.Minute), false, "ignored a running runtime child")
 }
 
 func TestAllStoppedCurrentMembers(t *testing.T) {
@@ -175,13 +159,9 @@ func TestAllStoppedCurrentMembers(t *testing.T) {
 	task.Agents[1].LinkedAt = now.Add(-time.Hour)
 	agents[0].State, agents[0].Status = proto.StateOffline, proto.StatusOffline
 	g, ok := allStoppedSignal(task, nil, agents, now)
-	if !ok || strings.Contains(g.Key, "first") {
-		t.Fatalf("superseded agent remained in group: %+v/%v", g, ok)
-	}
+	failSupervisionIf(t, !ok || strings.Contains(g.Key, "first"), "superseded agent remained in group: %+v/%v", g, ok)
 	task.Agents[1].ReleasedAt = &now
-	if _, ok := allStoppedSignal(task, nil, agents, now); ok {
-		t.Fatal("a released replacement made the lone offline participant appear stopped")
-	}
+	checkStoppedSignal(t, task, nil, agents, now, false, "a released replacement made the lone offline participant appear stopped")
 	// An assistant leader is linked as an agent too, but its supervisor references
 	// use its conversation ID, not machine/session or source=worker.
 	task, agents = stoppedFixture(now)
@@ -189,13 +169,9 @@ func TestAllStoppedCurrentMembers(t *testing.T) {
 	agents[0].Assistant = true
 	child := Todo{ID: "child", Supervision: &Supervision{Supervisor: "first"}, Agents: []TodoAgent{{MachineID: "box", SessionID: "second"}}}
 	g, ok = allStoppedSignal(task, []Todo{task, child}, agents, now)
-	if !ok || !strings.Contains(g.Key, "second") {
-		t.Fatalf("assistant leader's worker omitted: %+v/%v", g, ok)
-	}
+	failSupervisionIf(t, !ok || !strings.Contains(g.Key, "second"), "assistant leader's worker omitted: %+v/%v", g, ok)
 	agents[1].State, agents[1].Status = proto.StateWorking, proto.StatusWorking
-	if _, ok := allStoppedSignal(task, []Todo{task, child}, agents, now); ok {
-		t.Fatal("assistant leader reported while its worker runs")
-	}
+	checkStoppedSignal(t, task, []Todo{task, child}, agents, now, false, "assistant leader reported while its worker runs")
 }
 
 func TestAllStoppedNeedsUserTaskCard(t *testing.T) {
@@ -208,14 +184,10 @@ func TestAllStoppedNeedsUserTaskCard(t *testing.T) {
 	task.Supervision.State = reviewNeedsUser
 	ctx := context.Background()
 	view := s.allStoppedGroup(ctx, task, []Todo{task}, machineSessions{})
-	if _, ok := allStoppedSignal(task, view.tasks, view.sessions, now); !ok {
-		t.Fatal("needs_user without a card blocked supervision")
-	}
+	checkStoppedSignal(t, task, view.tasks, view.sessions, now, true, "needs_user without a card blocked supervision")
 	acceptancetest.PutAll(s.accept, map[string]*acceptance.Ask{task.ID: {AskedAt: now, Conclusion: true, Outcome: acceptance.OutcomeDecide, Recommend: "Use the smaller change"}})
 	view = s.allStoppedGroup(ctx, task, []Todo{task}, machineSessions{})
-	if _, ok := allStoppedSignal(task, view.tasks, view.sessions, now); ok {
-		t.Fatal("an answerable task-decision card was ignored")
-	}
+	checkStoppedSignal(t, task, view.tasks, view.sessions, now, false, "an answerable task-decision card was ignored")
 }
 
 func TestAllStoppedDeliveryAndDedup(t *testing.T) {
@@ -254,9 +226,7 @@ func TestAllStoppedDeliveryAndDedup(t *testing.T) {
 	waitFor(t, "the leader agent's supervision message", func() bool { return len(sendsTo(f, "box", agents[0].SessionID)) > 0 })
 	waitFor(t, "the supervisor above the leader", func() bool { return len(f.notices()) > 0 })
 	for _, text := range []string{sendsTo(f, "box", agents[0].SessionID)[0], f.notices()[0]} {
-		if !strings.Contains(text, "all participants") || !strings.Contains(text, "box/"+agents[0].SessionID) || !strings.Contains(text, "box/"+agents[1].SessionID) {
-			t.Fatalf("recipient did not receive the whole group: %s", text)
-		}
+		failSupervisionIf(t, !strings.Contains(text, "all participants") || !strings.Contains(text, "box/"+agents[0].SessionID) || !strings.Contains(text, "box/"+agents[1].SessionID), "recipient did not receive the whole group: %s", text)
 	}
 	for _, task := range tasks {
 		g, _ := allStoppedSignal(task, tasks, agents, now)
@@ -265,9 +235,7 @@ func TestAllStoppedDeliveryAndDedup(t *testing.T) {
 	s.supervise.mu.Lock()
 	pending := len(s.supervise.pending)
 	s.supervise.mu.Unlock()
-	if pending != 0 {
-		t.Fatalf("same stretch queued again: %d", pending)
-	}
+	failSupervisionIf(t, pending != 0, "same stretch queued again: %d", pending)
 }
 
 func TestGoldenAllStopped(t *testing.T) {
@@ -278,25 +246,15 @@ func TestGoldenAllStopped(t *testing.T) {
 	// Both recipients keep the same facts and action. Supervisors receive the
 	// action in their stable system policy, not on every supervision event.
 	_, clause, ok := strings.Cut(worker, ": all participants")
-	if !ok {
-		t.Fatal("missing diagnosis")
-	}
+	failSupervisionIf(t, !ok, "missing diagnosis")
 	clause, _, _ = strings.Cut(clause, " (box/leader")
 	facts, action, ok := strings.Cut(clause, " Verify waits")
-	if !ok {
-		t.Fatal("missing task-leader action")
-	}
+	failSupervisionIf(t, !ok, "missing task-leader action")
 	action = "verify waits" + action // the policy's sentence follows "`all_stopped`:", so it starts lower-case
 	supervisor := prompts.RenderSupervise(prompts.Supervise{Entries: entries})
-	if !strings.Contains(supervisor, "all participants"+facts) || !strings.Contains(supervisor, entries[0].Detail) {
-		t.Fatalf("supervisor lost the shared diagnosis or member statements: %s", supervisor)
-	}
-	if strings.Contains(strings.ToLower(supervisor), strings.ToLower(action)) {
-		t.Fatal("supervision event repeated the handling policy")
-	}
-	if !strings.Contains(prompts.RenderSupervisionInstructions(), action) {
-		t.Fatal("supervisor system policy lost the task-leader action")
-	}
+	failSupervisionIf(t, !strings.Contains(supervisor, "all participants"+facts) || !strings.Contains(supervisor, entries[0].Detail), "supervisor lost the shared diagnosis or member statements: %s", supervisor)
+	failSupervisionIf(t, strings.Contains(strings.ToLower(supervisor), strings.ToLower(action)), "supervision event repeated the handling policy")
+	failSupervisionIf(t, !strings.Contains(prompts.RenderSupervisionInstructions(), action), "supervisor system policy lost the task-leader action")
 }
 
 func TestAllStoppedDigestRechecksAndLedgerWake(t *testing.T) {
@@ -308,21 +266,16 @@ func TestAllStoppedDigestRechecksAndLedgerWake(t *testing.T) {
 	f.setSessions("box", agents...)
 	ctx := context.Background()
 	g, ok := allStoppedSignal(task, nil, agents, now)
-	if !ok {
-		t.Fatal("fixture not stopped")
-	}
-	if _, ok := s.digestEntry(ctx, g, ""); !ok {
-		t.Fatal("current stretch dropped")
-	}
+	failSupervisionIf(t, !ok, "fixture not stopped")
+	_, ok = s.digestEntry(ctx, g, "")
+	failSupervisionIf(t, !ok, "current stretch dropped")
 	wake := now.Add(time.Hour)
 	s.putWork(ctx, db.SessionWork{MachineID: "box", SessionID: agents[0].SessionID, TurnAt: agents[0].UpdatedAt,
 		WakeAt: &wake, Work: proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitExternal}})
-	if _, ok := s.digestEntry(ctx, g, ""); ok {
-		t.Fatal("sent despite a new manager-side wake absent from the node snapshot")
-	}
+	_, ok = s.digestEntry(ctx, g, "")
+	failSupervisionIf(t, ok, "sent despite a new manager-side wake absent from the node snapshot")
 	agents[0].Status = proto.StatusWorking
 	f.setSessions("box", agents...)
-	if _, ok := s.digestEntry(ctx, g, ""); ok {
-		t.Fatal("sent after a participant resumed")
-	}
+	_, ok = s.digestEntry(ctx, g, "")
+	failSupervisionIf(t, ok, "sent after a participant resumed")
 }
