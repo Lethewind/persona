@@ -70,7 +70,7 @@ func (s *Service) restoreTodoIn(ctx context.Context, personal db.PersonalTodoSto
 			}
 			return st.RestoreTodo(ctx, id, now)
 		},
-		func(r *db.TodoRow) error { r.RestoredAt = &now; return nil })
+		func(r *db.TodoRow) error { r.RestoredAt = &now; r.StateRevision++; return nil })
 }
 
 // setTodoSomeday puts todo id off to Someday until until, or with nil takes it out; db.ErrTodoCompleted when until is

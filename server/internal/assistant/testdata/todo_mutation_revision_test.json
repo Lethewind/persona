@@ -1,0 +1,5 @@
+{
+  "Replace": {
+    "internal/assistant/todo_mutation_revision_test.go": "internal/assistant/testdata/todo_mutation_revision_test.go"
+  }
+}

@@ -1958,13 +1958,8 @@ func (s *Service) reviewDoneTodoLocked(ctx context.Context, id string, close *ta
 		if !ok {
 			return nil, nil, db.ErrTodoNotFound
 		}
-		row = db.TodoRow{ID: t.ID, Title: t.Title, Notes: t.Notes, CreatedAt: t.CreatedAt, Origin: t.Origin, PlanID: t.PlanID,
-			ReopenedAt: t.ReopenedAt}
+		row = t.ReviewedRow(close.expected.CoveredBy)
 		reviewClose(&row, close.reason, close.accepted, now)
-		t.KeepPlan(&row)
-		if close.expected.CoveredBy != "" {
-			row.CoveredBy = close.expected.CoveredBy
-		}
 	}
 	var before Todo
 	var activityErr error

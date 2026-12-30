@@ -1016,7 +1016,7 @@ func writeTodoSeen(ctx context.Context, tx pgx.Tx, row *TodoRow, edit todoStateE
 // updated_at stays; restored_at is activity for the to-do's status only.
 func (d *DB) RestoreTodo(ctx context.Context, id string, at time.Time) (*TodoRow, error) {
 	var r TodoRow
-	err := d.pool.QueryRow(ctx, `UPDATE `+todosTable+` SET restored_at = $2 WHERE id = $1 RETURNING `+todoColumns, id, at).
+	err := d.pool.QueryRow(ctx, `UPDATE `+todosTable+` SET restored_at = $2, state_revision = state_revision + 1 WHERE id = $1 RETURNING `+todoColumns, id, at).
 		Scan(todoDest(&r)...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrTodoNotFound
@@ -1128,7 +1128,7 @@ func (d *DB) RetitleTodo(ctx context.Context, id, from, to string, at time.Time)
 		if err != nil {
 			return err
 		}
-		err = tx.QueryRow(ctx, `UPDATE `+todosTable+` SET title = $3, updated_at = $4 WHERE id = $1 AND title = $2
+		err = tx.QueryRow(ctx, `UPDATE `+todosTable+` SET title = $3, updated_at = $4, state_revision = state_revision + 1 WHERE id = $1 AND title = $2
 			RETURNING `+todoColumns, id, from, to, at).Scan(todoDest(&r)...)
 		if err == nil {
 			err = trackTodoWriteTx(ctx, tx, id)
@@ -1690,7 +1690,7 @@ func (d *DB) SetTodoCoveredByGuarded(ctx context.Context, id, target string, at 
 		} else if _, err := LockTodoTx(ctx, tx, id); err != nil {
 			return err
 		}
-		if err := tx.QueryRow(ctx, `UPDATE `+todosTable+` SET covered_by = $2, updated_at = $3 WHERE id = $1 RETURNING `+todoColumns,
+		if err := tx.QueryRow(ctx, `UPDATE `+todosTable+` SET covered_by = $2, updated_at = $3, state_revision = state_revision + 1 WHERE id = $1 RETURNING `+todoColumns,
 			id, target, at).Scan(todoDest(&row)...); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return ErrTodoNotFound

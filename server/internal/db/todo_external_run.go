@@ -48,7 +48,7 @@ func (d *DB) SetTodoExternalRun(ctx context.Context, id string, run assistantwir
 		return nil, err
 	}
 	var out TodoRow
-	err = d.pool.QueryRow(ctx, `UPDATE `+todosTable+` SET external_run = $2, updated_at = $3 WHERE id = $1 RETURNING `+todoColumns,
+	err = d.pool.QueryRow(ctx, `UPDATE `+todosTable+` SET external_run = $2, updated_at = $3, state_revision = state_revision + 1 WHERE id = $1 RETURNING `+todoColumns,
 		id, raw, at).Scan(todoDest(&out)...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrTodoNotFound
@@ -66,7 +66,7 @@ func (d *DB) CompareAndSetTodoExternalRun(ctx context.Context, id string, run To
 		if err != nil {
 			return err
 		}
-		if err := putTodoExternalRunReviewTx(ctx, tx, current, run, at); err != nil {
+		if err := putTodoExternalRunReviewWithRevisionTx(ctx, tx, current, run, at, true); err != nil {
 			return err
 		}
 		if wake != nil {
@@ -85,6 +85,10 @@ func (d *DB) CompareAndSetTodoExternalRun(ctx context.Context, id string, run To
 
 // putTodoExternalRunReviewTx writes the run while PutTodoSupervision holds the to-do row lock.
 func putTodoExternalRunReviewTx(ctx context.Context, tx pgx.Tx, current *TodoRow, run TodoExternalRunReview, at time.Time) error {
+	return putTodoExternalRunReviewWithRevisionTx(ctx, tx, current, run, at, false)
+}
+
+func putTodoExternalRunReviewWithRevisionTx(ctx context.Context, tx pgx.Tx, current *TodoRow, run TodoExternalRunReview, at time.Time, bumpRevision bool) error {
 	if current.DoneAt != nil {
 		return ErrTodoCompleted
 	}
@@ -99,7 +103,11 @@ func putTodoExternalRunReviewTx(ctx context.Context, tx pgx.Tx, current *TodoRow
 	if err != nil {
 		return err
 	}
-	_, err = tx.Exec(ctx, `UPDATE `+todosTable+` SET external_run = $2, updated_at = $3 WHERE id = $1`, current.ID, raw, at)
+	query := `UPDATE ` + todosTable + ` SET external_run = $2, updated_at = $3 WHERE id = $1`
+	if bumpRevision {
+		query = `UPDATE ` + todosTable + ` SET external_run = $2, updated_at = $3, state_revision = state_revision + 1 WHERE id = $1`
+	}
+	_, err = tx.Exec(ctx, query, current.ID, raw, at)
 	return todoExternalRunWriteError(err)
 }
 
@@ -116,7 +124,8 @@ func (d *DB) ClearTodoExternalRun(ctx context.Context, id string, at time.Time) 
 	var out TodoRow
 	err := d.pool.QueryRow(ctx, `UPDATE `+todosTable+`
 		SET external_run = NULL,
-		    updated_at = CASE WHEN done_at IS NULL THEN $2 ELSE updated_at END
+		    updated_at = CASE WHEN done_at IS NULL THEN $2 ELSE updated_at END,
+		    state_revision = state_revision + 1
 		WHERE id = $1 RETURNING `+todoColumns, id, at).Scan(todoDest(&out)...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrTodoNotFound
