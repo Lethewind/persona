@@ -109,8 +109,8 @@ func guardToolResultWithLimit(toolName string, res *proto.ToolResult, maxBytes i
 		_ = json.Unmarshal(args[0], &callArgs)
 	}
 	for i := range res.Content {
-		text := res.Content[i].Text
-		if res.Content[i].Type != "text" || text == "" {
+		text := pageText(res.Content[i])
+		if text == "" {
 			continue
 		}
 		// A head/tail marker spliced inside JSON makes a successful envelope unparseable.

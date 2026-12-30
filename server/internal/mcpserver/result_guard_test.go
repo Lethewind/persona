@@ -199,3 +199,95 @@ func TestGuardJSONPagePreservesErrorsAndPlainMode(t *testing.T) {
 		t.Fatal("plain mode changed a page")
 	}
 }
+
+func TestGuardToolResultEmptyTypeTreatedAsText(t *testing.T) {
+	t.Setenv("PERSONA_MCP_PLAIN", "")
+	t.Setenv("PERSONA_MCP_MAX_RESULT_BYTES", "")
+	const limit = 48 * 1024
+	for _, size := range []int{limit, limit + 1} {
+		const head = "HEADER: report\n"
+		const middle = "\nERROR: upstream returned 503\n"
+		const tail = "\nFINAL LINK: report\n"
+		padding := size - len(head) - len(middle) - len(tail)
+		full := head + strings.Repeat("a", padding/2) + middle + strings.Repeat("b", padding-padding/2) + tail
+		res := proto.ToolResult{Content: []proto.Content{{Text: full}}}
+		guardToolResult("kb_search", &res)
+		got := res.Content[0].Text
+		if res.IsError || len(got) > limit || !utf8.ValidString(got) {
+			t.Fatalf("unexpected result for %d bytes: isError=%v, size=%d", size, res.IsError, len(got))
+		}
+		if size == limit {
+			if got != full {
+				t.Fatal("changed text at the default limit")
+			}
+			continue
+		}
+		for _, want := range []string{"HEADER: report", "kb_search truncated: kept head+tail", "ERROR: upstream returned 503", "FINAL LINK: report"} {
+			if !strings.Contains(got, want) {
+				t.Errorf("truncated text lost %q", want)
+			}
+		}
+	}
+}
+
+func TestGuardPersonaSettingsEmptyTypeAndImageUntouched(t *testing.T) {
+	t.Setenv("PERSONA_MCP_PLAIN", "")
+	full := `{"items":["` + strings.Repeat("x", 5000) + `"]}`
+	if !json.Valid([]byte(full)) {
+		t.Fatal("fixture must be valid JSON")
+	}
+	const pageCap = 2048
+	image := proto.Content{Type: "image", Data: strings.Repeat("A", 8192), MimeType: "image/png", Text: full}
+
+	var joined strings.Builder
+	offset := 0
+	for page := 0; ; page++ {
+		args, err := json.Marshal(map[string]any{
+			"action": "get",
+			"key":    "appearance.ui_placements",
+			"offset": offset,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		res := proto.ToolResult{
+			Content: []proto.Content{
+				{Text: full}, // omitted Type == ""
+				image,
+			},
+		}
+		guardToolResultWithLimit("persona_settings", &res, pageCap, args)
+
+		got := res.Content[0].Text
+		if len(got) > pageCap {
+			t.Fatalf("page %d exceeded cap: len=%d > %d", page, len(got), pageCap)
+		}
+		var envelope settingsBytePage
+		if err := json.Unmarshal([]byte(got), &envelope); err != nil {
+			t.Fatalf("page %d is not valid JSON: %v\n%s", page, err, got)
+		}
+		if envelope.Format != "json_byte_page" || envelope.Offset != offset || envelope.TotalBytes != len(full) {
+			t.Fatalf("page %d unexpected envelope: %+v", page, envelope)
+		}
+
+		// Image content block must remain completely untouched.
+		if res.Content[1] != image {
+			t.Fatalf("image block was modified on page %d", page)
+		}
+
+		joined.WriteString(envelope.Data)
+		if envelope.Complete {
+			if envelope.NextOffset != len(full) || joined.String() != full {
+				t.Fatalf("reconstructed payload mismatch: len=%d want=%d", joined.Len(), len(full))
+			}
+			break
+		}
+		if envelope.NextOffset <= offset {
+			t.Fatalf("no forward progress at offset %d", offset)
+		}
+		offset = envelope.NextOffset
+		if page > 100 {
+			t.Fatal("too many pages")
+		}
+	}
+}
