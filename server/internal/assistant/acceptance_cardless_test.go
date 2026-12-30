@@ -46,31 +46,39 @@ func deployedCardless(t *testing.T, s *Service, f *fakeHub, id string) *acceptan
 
 // Bot not set up: a deployed to-do gets an ask with the three lines and no card; the board's rows and the snapshot list it.
 func TestAcceptanceIsKeptWithoutABot(t *testing.T) {
-	ctx := context.Background()
-	s, f, posts, id := cardlessService(t, botNotSetUp)
-	a := deployedCardless(t, s, f, id)
-	if a.MessageID != "" || len(a.Messages) != 0 || !a.NoCard {
-		t.Fatalf("a card-less ask has no card and says so: %+v", a)
-	}
-	if a.Changed != "飞书机器人多了任务进展开关" || a.Link != "https://hub.example.com/settings?tab=feishu" || a.MachineID != "box" || a.SessionID != "s1" {
-		t.Fatalf("lines: %+v", a)
-	}
-	if got := posts(); len(got) != 0 { // the ask is stored after the decision to post or not
-		t.Fatalf("posted with the bot not set up: %q", got)
-	}
-	if rows := s.awaitingAcceptance(ctx); len(rows) != 1 || rows[0].todo != id || !rows[0].since.Equal(a.AskedAt) {
-		t.Fatalf("awaiting: %+v", rows)
-	}
-	if got, total := s.snapshotUnaccepted(ctx, s.location(ctx)); total != 1 || len(got) != 1 || got[0].Changed != a.Changed {
-		t.Fatalf("snapshot: %+v total=%d", got, total)
-	}
-	// Another turn that says deployed does not ask twice.
-	agentTurn(s, f, proto.StatusWorking, "", 0)
-	turnWithRecordedDeployment(t, s, f)
-	time.Sleep(6 * testReportDelay)
-	if b := askOf(s, id); !b.AskedAt.Equal(a.AskedAt) {
-		t.Fatalf("asked again: %+v then %+v", a, b)
-	}
+	acceptBubble(t, func(t *testing.T, s *Service, f *fakeHub, posts func() []string) {
+		ctx := context.Background()
+		st := botNotSetUp
+		st.PublicURL = cardlessWeb
+		f.answerApp(AppFeishu, FeishuStatusGet, func(json.RawMessage) (any, error) { return st, nil })
+		todo := startedTask(t, s, f)
+		agentTurn(s, f, proto.StatusWorking, "", 0)
+		id := todo.ID
+		a := deployedCardless(t, s, f, id)
+		if a.MessageID != "" || len(a.Messages) != 0 || !a.NoCard {
+			t.Fatalf("a card-less ask has no card and says so: %+v", a)
+		}
+		if a.Changed != "飞书机器人多了任务进展开关" || a.Link != "https://hub.example.com/settings?tab=feishu" || a.MachineID != "box" || a.SessionID != "s1" {
+			t.Fatalf("lines: %+v", a)
+		}
+		if got := posts(); len(got) != 0 { // the ask is stored after the decision to post or not
+			t.Fatalf("posted with the bot not set up: %q", got)
+		}
+		if rows := s.awaitingAcceptance(ctx); len(rows) != 1 || rows[0].todo != id || !rows[0].since.Equal(a.AskedAt) {
+			t.Fatalf("awaiting: %+v", rows)
+		}
+		if got, total := s.snapshotUnaccepted(ctx, s.location(ctx)); total != 1 || len(got) != 1 || got[0].Changed != a.Changed {
+			t.Fatalf("snapshot: %+v total=%d", got, total)
+		}
+		// Another turn that says deployed does not ask twice.
+		elapse(time.Millisecond) // Give the next turn its own timestamp.
+		agentTurn(s, f, proto.StatusWorking, "", 0)
+		turnWithRecordedDeployment(t, s, f)
+		elapse(6 * testReportDelay)
+		if b := askOf(s, id); !b.AskedAt.Equal(a.AskedAt) {
+			t.Fatalf("asked again: %+v then %+v", a, b)
+		}
+	})
 }
 
 // The briefing's "To accept" section lists the card-less ask with the round the Accept button is made for.

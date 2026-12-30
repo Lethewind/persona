@@ -69,35 +69,52 @@ func TestUserPromptSubmitPausesPendingAgentDecision(t *testing.T) {
 	}
 }
 
+func decisionAgentReplyBubble(t *testing.T) (*Service, *fakeHub, Todo) {
+	t.Helper()
+	presenceTimes(t, 0, 0)
+	ownerTurnTimes(t, 0, 0)
+	s, f := quietIn(t, nil)
+	endFleetQueue(t, s)
+	todo := dispatchReviewTask(t, s, f)
+	waitsForReview(t, s, f, todo.ID, "The agent needs a choice between two rollout options.")
+	if _, err := reviewErr(s, todo.ID, rolloutDecision()); err != nil {
+		t.Fatal(err)
+	}
+	// Advance the virtual bubble clock past a.AskedAt so subsequent hook events are strictly after the ask.
+	elapse(time.Millisecond)
+	return s, f, todo
+}
+
 // A prompt reaches the transcript after its hook; a long relayed or scripted one reaches the hook as a paste, its source block unseen there (#26600). Read once it lands: a source block (a script's, Persona's) leaves the default alone, the owner's own words still pause it.
 func TestHookPromptReadOnceItLandsDecidesTheDecision(t *testing.T) {
-	// The production second and window scaled down (they took 11 s here): the prompt lands after the first look and a
-	// retry well inside the window finds it, then the test waits past the window and its last retry, as before.
 	shorten(t, &hookPromptSyncWait, 500*time.Millisecond)
 	shorten(t, &hookPromptRetry, 100*time.Millisecond)
 	for _, tc := range []struct {
+		name  string
 		text  string
 		pause bool
 	}{
-		{prompts.MessageSourceText(strings.Repeat("canary: main is red. ", 40), &proto.MessageSource{Kind: proto.SourceScheduledTask, Title: "canary"}), false},
-		{prompts.MessageSourceText("go on", prompts.SentSource("conv-other", "go on")), false},
-		{"先别动，等我看完", true},
+		{"scheduled source", prompts.MessageSourceText(strings.Repeat("canary: main is red. ", 40), &proto.MessageSource{Kind: proto.SourceScheduledTask, Title: "canary"}), false},
+		{"sent source", prompts.MessageSourceText("go on", prompts.SentSource("conv-other", "go on")), false},
+		{"owner words", "先别动，等我看完", true},
 	} {
-		s, f, todo := decisionAgentReplyService(t)
-		a, at := askOf(s, todo.ID), time.Now()
-		f.setItems(proto.Item{Seq: 1, Role: "user", Kind: proto.KindText, TS: at.Add(-time.Minute), Text: "earlier"})
-		params, _ := json.Marshal(map[string]any{"session_id": a.SessionID, "event": "UserPromptSubmit", "prompt_source": "user"})
-		if !s.NodeEvent(a.MachineID, "hook.event", params) {
-			t.Fatal("hook event was not accepted")
-		}
-		time.AfterFunc(150*time.Millisecond, func() { // read after the first look: a retry finds it
-			f.setItems(proto.Item{Seq: 2, Role: "user", Kind: proto.KindText, TS: at.Add(time.Second), Text: tc.text})
-		})
-		time.Sleep(hookPromptSyncWait + 4*hookPromptRetry) // sleep-ok: past the read-again window and its last retry, then the queue
-		waitFleetOrder(t, s)
-		if got := askOf(s, todo.ID); (got.AgentReply != nil) != tc.pause {
-			t.Fatalf("%.40q: paused %v, want %v", tc.text, got.AgentReply != nil, tc.pause)
-		}
+		t.Run(tc.name, inBubble(true, func(t *testing.T) {
+			s, f, todo := decisionAgentReplyBubble(t)
+			a, at := askOf(s, todo.ID), time.Now()
+			f.setItems(proto.Item{Seq: 1, Role: "user", Kind: proto.KindText, TS: at.Add(-time.Minute), Text: "earlier"})
+			params, _ := json.Marshal(map[string]any{"session_id": a.SessionID, "event": "UserPromptSubmit", "prompt_source": "user"})
+			if !s.NodeEvent(a.MachineID, "hook.event", params) {
+				t.Fatal("hook event was not accepted")
+			}
+			time.AfterFunc(150*time.Millisecond, func() { // read after the first look: a retry finds it
+				f.setItems(proto.Item{Seq: 2, Role: "user", Kind: proto.KindText, TS: at.Add(time.Second), Text: tc.text})
+			})
+			elapse(hookPromptSyncWait + 4*hookPromptRetry)
+			waitFleetOrder(t, s)
+			if got := askOf(s, todo.ID); (got.AgentReply != nil) != tc.pause {
+				t.Fatalf("%.40q: paused %v, want %v", tc.text, got.AgentReply != nil, tc.pause)
+			}
+		}))
 	}
 }
 
@@ -115,32 +132,34 @@ func TestHookPromptWaitsForItsLinesJudgement(t *testing.T) {
 		{"another sender's line", true, false, false},
 		{"no line", false, false, true},
 	} {
-		s, _, todo := decisionAgentReplyService(t)
-		todosToldNow(t, s) // the setup's to-dos push reads s.devs (fleetOn) on a timer: it goes out before they change
-		s.devs = linesDevs{newFleetDevs()}
-		a, at := askOf(s, todo.ID), time.Now()
-		params, _ := json.Marshal(map[string]any{"session_id": a.SessionID, "event": "UserPromptSubmit", "prompt_source": "user"})
-		if !s.NodeEvent(a.MachineID, "hook.event", params) {
-			t.Fatal("hook event was not accepted")
-		}
-		waitFor(t, "the prompt held", func() bool { return s.supervisorSettles.prompts.Holds(todo.ID, time.Now()) })
-		pastDeadline(t, s, todo.ID)
-		reached := false
-		s.deadlineDefaultHook = func(id string) { reached = reached || id == todo.ID }
-		s.sweepDecisionDeadlines(time.Now())
-		s.deadlineDefaultHook = nil
-		if got := askOf(s, todo.ID); reached || !got.DueAt.IsZero() || got.AgentReply != nil {
-			t.Fatalf("%s: the deadline reached its default (%v) or paused while the prompt waited: %+v", tc.name, reached, got)
-		}
-		if tc.judged {
-			s.lineJudged(a.MachineID, a.SessionID, at, tc.mine, "先别动，等我看完")
-		} else {
-			time.Sleep(promptHoldFor + 200*time.Millisecond) // sleep-ok: past the hold, then the queue
-		}
-		waitFleetOrder(t, s)
-		if got := askOf(s, todo.ID); (got.AgentReply != nil) != tc.pause || s.supervisorSettles.prompts.Holds(todo.ID, time.Now()) {
-			t.Fatalf("%s: paused %v, want %v", tc.name, got.AgentReply != nil, tc.pause)
-		}
+		t.Run(tc.name, inBubble(true, func(t *testing.T) {
+			s, _, todo := decisionAgentReplyBubble(t)
+			todosToldNow(t, s) // the setup's to-dos push reads s.devs (fleetOn) on a timer: it goes out before they change
+			s.devs = linesDevs{newFleetDevs()}
+			a, at := askOf(s, todo.ID), time.Now()
+			params, _ := json.Marshal(map[string]any{"session_id": a.SessionID, "event": "UserPromptSubmit", "prompt_source": "user"})
+			if !s.NodeEvent(a.MachineID, "hook.event", params) {
+				t.Fatal("hook event was not accepted")
+			}
+			waitFor(t, "the prompt held", func() bool { return s.supervisorSettles.prompts.Holds(todo.ID, time.Now()) })
+			pastDeadline(t, s, todo.ID)
+			reached := false
+			s.deadlineDefaultHook = func(id string) { reached = reached || id == todo.ID }
+			s.sweepDecisionDeadlines(time.Now())
+			s.deadlineDefaultHook = nil
+			if got := askOf(s, todo.ID); reached || !got.DueAt.IsZero() || got.AgentReply != nil {
+				t.Fatalf("%s: the deadline reached its default (%v) or paused while the prompt waited: %+v", tc.name, reached, got)
+			}
+			if tc.judged {
+				s.lineJudged(a.MachineID, a.SessionID, at, tc.mine, "先别动，等我看完")
+			} else {
+				elapse(promptHoldFor + 200*time.Millisecond)
+			}
+			waitFleetOrder(t, s)
+			if got := askOf(s, todo.ID); (got.AgentReply != nil) != tc.pause || s.supervisorSettles.prompts.Holds(todo.ID, time.Now()) {
+				t.Fatalf("%s: paused %v, want %v", tc.name, got.AgentReply != nil, tc.pause)
+			}
+		}))
 	}
 }
 
@@ -461,33 +480,35 @@ func agentChatLine(seq int, at time.Time, from, text string, queued bool) proto.
 func TestAnotherSessionsMessageLeavesTheDecisionToTheOwner(t *testing.T) {
 	shorten(t, &hookPromptSyncWait, 500*time.Millisecond)
 	shorten(t, &hookPromptRetry, 100*time.Millisecond)
-	s, f, todo := decisionAgentReplyService(t)
-	a := askOf(s, todo.ID)
-	submit := func() {
-		params, _ := json.Marshal(map[string]any{"session_id": a.SessionID, "event": "UserPromptSubmit", "prompt_source": "user"})
-		if !s.NodeEvent(a.MachineID, "hook.event", params) {
-			t.Fatal("hook event was not accepted")
+	inBubble(true, func(t *testing.T) {
+		s, f, todo := decisionAgentReplyBubble(t)
+		a := askOf(s, todo.ID)
+		submit := func() {
+			params, _ := json.Marshal(map[string]any{"session_id": a.SessionID, "event": "UserPromptSubmit", "prompt_source": "user"})
+			if !s.NodeEvent(a.MachineID, "hook.event", params) {
+				t.Fatal("hook event was not accepted")
+			}
 		}
-	}
-	report := agentChatLine(1, time.Now(), "Release lead", "Report is up. Go with the canary.", false)
-	f.setItems(report)
-	submit()
-	time.Sleep(hookPromptSyncWait + 4*hookPromptRetry) // sleep-ok: past the read-again window and its last retry, then the queue
-	waitFleetOrder(t, s)
-	if got := askOf(s, todo.ID); got == nil || got.AgentReply != nil || !got.DueAt.IsZero() || got.Chosen != "" {
-		t.Fatalf("another session's message changed the pending decision: %+v", got)
-	}
-	if signalled(s, f, todo.ID, sigDecisionReply, "task_decided") || todoNow(s, todo.ID).Supervision.State != todobook.ReviewNeedsUser {
-		t.Fatal("another session's message was handed to the supervisor as the owner's reply")
-	}
-	submit()
-	time.AfterFunc(150*time.Millisecond, func() { // read after the first look, which finds only the report
-		f.setItems(report, agentChatLine(2, time.Now(), "", "先别动，等我看完", true))
-	})
-	waitFor(t, "the owner's reply beside another session's to pause the default", func() bool {
-		got := askOf(s, todo.ID)
-		return got != nil && got.AgentReply != nil && !got.DueAt.IsZero()
-	})
+		report := agentChatLine(1, time.Now(), "Release lead", "Report is up. Go with the canary.", false)
+		f.setItems(report)
+		submit()
+		elapse(hookPromptSyncWait + 4*hookPromptRetry)
+		waitFleetOrder(t, s)
+		if got := askOf(s, todo.ID); got == nil || got.AgentReply != nil || !got.DueAt.IsZero() || got.Chosen != "" {
+			t.Fatalf("another session's message changed the pending decision: %+v", got)
+		}
+		if signalled(s, f, todo.ID, sigDecisionReply, "task_decided") || todoNow(s, todo.ID).Supervision.State != todobook.ReviewNeedsUser {
+			t.Fatal("another session's message was handed to the supervisor as the owner's reply")
+		}
+		submit()
+		time.AfterFunc(150*time.Millisecond, func() { // read after the first look, which finds only the report
+			f.setItems(report, agentChatLine(2, time.Now(), "", "先别动，等我看完", true))
+		})
+		waitFor(t, "the owner's reply beside another session's to pause the default", func() bool {
+			got := askOf(s, todo.ID)
+			return got != nil && got.AgentReply != nil && !got.DueAt.IsZero()
+		})
+	})(t)
 }
 
 // The owner's own words from the phone reach a Claude outside Persona's terminals through its inbox, signed Persona in
