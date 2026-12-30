@@ -104,8 +104,10 @@ func Handler(o Options) (http.Handler, error) {
 			pr.SetURL(target)
 			// Restore Authorization after ReverseProxy strips Connection-listed hop-by-hop headers so a caller
 			// cannot strip the validated credential and fall back to an unchecked ?token=.
-			if auth := pr.In.Header.Values("Authorization"); len(auth) > 0 {
-				pr.Out.Header["Authorization"] = append([]string(nil), auth...)
+			if auths := pr.In.Header.Values("Authorization"); len(auths) == 1 {
+				pr.Out.Header["Authorization"] = []string{auths[0]}
+			} else {
+				pr.Out.Header.Del("Authorization")
 			}
 			pr.Out.Header.Del("Cookie") // the hub's admin session is no business of an extension's
 			pr.Out.Header.Del(extwire.HeaderManagerProof)
@@ -149,7 +151,7 @@ func Handler(o Options) (http.Handler, error) {
 			apierr.WriteCode(w, http.StatusNotFound, "not_found", errors.New("only the hub's API (/api/) is passed on"))
 			return
 		}
-		if tok := tokenOf(r); tok == "" || !o.Knows(tok) {
+		if tok, ok := requestToken(r); !ok || !o.Knows(tok) {
 			apierr.WriteCode(w, http.StatusUnauthorized, "unauthorized", errors.New("not a token of this manager's extensions"))
 			return
 		}
@@ -319,12 +321,38 @@ func (c *clockSkew) check(res *http.Response, o Options) {
 		"requests from the internet (clock_skew); set the clock right", d, extwire.ProofWindow)
 }
 
-// tokenOf is the request's token as the hub reads it: the Authorization header, else ?token=.
-func tokenOf(r *http.Request) string {
-	if tok := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "); tok != "" {
-		return tok
+// requestToken extracts the request's token as the relay validates it: a single "Bearer <token>" Authorization
+// header, or ?token= only when no Authorization header is present. Any ambiguous, non-Bearer, or empty/whitespace-only
+// Authorization header fails closed without falling back to ?token=.
+func requestToken(r *http.Request) (string, bool) {
+	if r == nil || r.URL == nil {
+		return "", false
 	}
-	return r.URL.Query().Get("token")
+	auths := r.Header.Values("Authorization")
+	if len(auths) > 1 {
+		return "", false
+	}
+	if len(auths) == 1 {
+		tok, ok := strings.CutPrefix(auths[0], "Bearer ")
+		if !ok || strings.TrimSpace(tok) == "" {
+			return "", false
+		}
+		return tok, true
+	}
+	tok := r.URL.Query().Get("token")
+	if strings.TrimSpace(tok) == "" {
+		return "", false
+	}
+	return tok, true
+}
+
+// tokenOf is the request's token as the relay validates it, or "" if absent or invalid.
+func tokenOf(r *http.Request) string {
+	tok, ok := requestToken(r)
+	if !ok {
+		return ""
+	}
+	return tok
 }
 
 // dotSegment says whether path has a "." or ".." segment, before or after unescaping percent-encoded slashes.
