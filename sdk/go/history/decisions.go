@@ -17,7 +17,7 @@ type KBHistoryWidening struct {
 // consent adapter owns the file's JSON shape and the lenient reading of a STOP written by hand as plain text; the
 // driver keeps its own log/event reason vocabulary and maps this view to it.
 type KBHistoryStop struct {
-	At     time.Time         `json:"at,omitempty"`
+	At     time.Time         `json:"at,omitzero"`
 	Code   string            `json:"code,omitempty"`
 	Args   map[string]string `json:"args,omitempty"`
 	Text   string            `json:"text,omitempty"`

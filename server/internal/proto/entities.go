@@ -132,7 +132,7 @@ type ResourceEntity struct {
 	Title   string               `json:"title"`
 	Status  ResourceEntityStatus `json:"status,omitempty"`
 	Summary string               `json:"summary,omitempty"`
-	Updated time.Time            `json:"updated,omitempty"`
+	Updated time.Time            `json:"updated,omitzero"`
 }
 
 // EntityLink connects any two peer EntityRefs (From --[Relation]--> To).
@@ -142,8 +142,8 @@ type EntityLink struct {
 	To       EntityRef          `json:"to"`
 	Relation EntityLinkRelation `json:"relation"`
 	Note     string             `json:"note,omitempty"`
-	Created  time.Time          `json:"created,omitempty"`
-	Updated  time.Time          `json:"updated,omitempty"`
+	Created  time.Time          `json:"created,omitzero"`
+	Updated  time.Time          `json:"updated,omitzero"`
 }
 
 // EntityLinkDirection is relative to the session being started. An omitted direction points to the peer.

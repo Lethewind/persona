@@ -75,7 +75,7 @@ type SourceRef struct {
 	Binding string    `json:"binding,omitempty"`
 	Account string    `json:"account,omitempty"`
 	Entry   string    `json:"entry,omitempty"`
-	SeenAt  time.Time `json:"seen_at,omitempty"`
+	SeenAt  time.Time `json:"seen_at,omitzero"`
 }
 
 // What a source can tell about a document and the owner (Item.Signals).

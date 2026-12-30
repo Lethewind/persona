@@ -15,7 +15,7 @@ type ReactionUserID string
 type ReactionOperator struct {
 	UserID   ReactionUserID `json:"user_id,omitempty"`
 	UserName string         `json:"user_name,omitempty"`
-	At       time.Time      `json:"at,omitempty"`
+	At       time.Time      `json:"at,omitzero"`
 }
 
 // SourceReaction summarizes one emoji reaction type on a source message.
@@ -58,7 +58,7 @@ type SourceMessage struct {
 	MentionedAll bool      `json:"mentioned_all,omitempty"`
 	Type         string    `json:"type,omitempty"` // TEXT, POST, IMAGE, FILE, CARD, SYSTEM…
 	Text         string    `json:"text,omitempty"`
-	At           time.Time `json:"at,omitempty"`
+	At           time.Time `json:"at,omitzero"`
 	Media        []string  `json:"media,omitempty"` // source paths of images / files, for Download
 	// SenderHandles are hints of who the sender is (their address, number, login: handles.go), raw and in memory
 	// only: the person keeps them hashed.

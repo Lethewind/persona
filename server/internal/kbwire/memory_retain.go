@@ -67,7 +67,7 @@ type RetainProgress struct {
 	NextRef  int            `json:"next_ref"`
 	Pending  *RetainPending `json:"pending,omitempty"`
 	Attempts int            `json:"attempts,omitempty"`
-	RetryAt  time.Time      `json:"retry_at,omitempty"`
+	RetryAt  time.Time      `json:"retry_at,omitzero"`
 }
 
 type RetainCheckpoint struct {

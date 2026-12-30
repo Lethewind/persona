@@ -18,7 +18,7 @@ type GoalInfo struct {
 	TokensUsed  int       `json:"tokens_used,omitempty"`
 	TokenBudget int       `json:"token_budget,omitempty"` // Codex: the budget the goal may spend, 0 when there is none
 	Seconds     int       `json:"seconds,omitempty"`      // time spent on it so far
-	UpdatedAt   time.Time `json:"updated_at,omitempty"`
+	UpdatedAt   time.Time `json:"updated_at,omitzero"`
 }
 
 // PlanCurrentMaxRunes is the single-line rune cap for PlanInfo.Current and each PlanStep.Text.
@@ -185,7 +185,7 @@ type LoopInfo struct {
 	Prompt          string    `json:"prompt,omitempty"`
 	Reason          string    `json:"reason,omitempty"`
 	IntervalSeconds int       `json:"interval_seconds,omitempty"`
-	NextAt          time.Time `json:"next_at,omitempty"`
+	NextAt          time.Time `json:"next_at,omitzero"`
 	Cron            string    `json:"cron,omitempty"`
 	Ticks           int       `json:"ticks,omitempty"` // wakeups scheduled so far
 }

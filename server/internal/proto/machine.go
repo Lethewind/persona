@@ -47,7 +47,7 @@ type Machine struct {
 	Home          string    `json:"home,omitempty"`
 	HerdrVersion  string    `json:"herdr_version,omitempty"`
 	ClaudeVersion string    `json:"claude_version,omitempty"`
-	LastSeen      time.Time `json:"last_seen,omitempty"`
+	LastSeen      time.Time `json:"last_seen,omitzero"`
 	// NodeVersion is the machine's personad build. NodeMismatch: the hub offers to redeploy the node, because it runs
 	// another build than the hub's (deploy.sh missed it, or it was installed on its own) or because its manager cannot
 	// drive it (NodeIncompatible). Another build alone is an upgrade offer, not a fault: whether the node can be used

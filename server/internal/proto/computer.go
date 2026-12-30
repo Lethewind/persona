@@ -39,7 +39,7 @@ type Computer struct {
 	// Ready: all of the above in place. Note says what is missing and what to do, in Chinese for the app.
 	Ready   bool      `json:"ready"`
 	Note    string    `json:"note,omitempty"`
-	Checked time.Time `json:"checked,omitempty"`
+	Checked time.Time `json:"checked,omitzero"`
 	// Job: installing Cua Driver or asking for its permissions from the app (computer.install / computer.grant),
 	// the one running or the last one since the node started.
 	Job *ComputerJob `json:"job,omitempty"`
@@ -294,7 +294,7 @@ type Browser struct {
 	ScreenSharing bool         `json:"screen_sharing"`
 	Displays      []Display    `json:"displays,omitempty"` // as in Computer
 	Job           *ComputerJob `json:"job,omitempty"`
-	Checked       time.Time    `json:"checked,omitempty"`
+	Checked       time.Time    `json:"checked,omitzero"`
 	// ScreenVideo: as in Computer (#3954). A Mac the plugin ego is on for shares the same live screen and helper.
 	ScreenVideo *ScreenVideo `json:"screen_video,omitempty"`
 	// ScreenInput: as in Computer (#7775).

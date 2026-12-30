@@ -91,3 +91,91 @@ func TestBodyFieldsRollingUpgrade(t *testing.T) {
 		t.Fatal(string(raw), err)
 	}
 }
+
+func TestOptionalTimestampsOmitZeroAndRoundTrip(t *testing.T) {
+	ts := time.Date(2026, 11, 4, 8, 0, 0, 0, time.UTC)
+
+	// Zero optional timestamps must be omitted on SourceRef, SourceChat, and RetainProgress.
+	// Note: Item.At stays aligned with kb.Item.At (server/internal/kb/store.go) via TestItemMatchesTheContract.
+	zeroItemRaw, err := json.Marshal(Item{
+		Kind:    "docs",
+		ID:      "d-zero",
+		Title:   "Zero",
+		Seen:    ts,
+		Sources: []SourceRef{{Channel: "feishu"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var itemKeys map[string]json.RawMessage
+	if err := json.Unmarshal(zeroItemRaw, &itemKeys); err != nil {
+		t.Fatal(err)
+	}
+	var zeroRefs []map[string]json.RawMessage
+	if err := json.Unmarshal(itemKeys["sources"], &zeroRefs); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := zeroRefs[0]["seen_at"]; ok {
+		t.Fatalf("zero SourceRef.SeenAt serialized: %s", zeroItemRaw)
+	}
+
+	zeroChatRaw, err := json.Marshal(SourceChat{ID: "c-zero", Name: "Zero", Kind: "group"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var chatKeys map[string]json.RawMessage
+	if err := json.Unmarshal(zeroChatRaw, &chatKeys); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := chatKeys["updated_at"]; ok {
+		t.Fatalf("zero SourceChat.UpdatedAt serialized: %s", zeroChatRaw)
+	}
+
+	zeroProgressRaw, err := json.Marshal(RetainProgress{EventID: "ev-1", NextRef: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var progKeys map[string]json.RawMessage
+	if err := json.Unmarshal(zeroProgressRaw, &progKeys); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := progKeys["retry_at"]; ok {
+		t.Fatalf("zero RetainProgress.RetryAt serialized: %s", zeroProgressRaw)
+	}
+
+	// Non-zero optional timestamps round-trip byte-compatibly.
+	fullItem := Item{
+		Kind:    "docs",
+		ID:      "d-full",
+		Title:   "Full",
+		Seen:    ts,
+		Sources: []SourceRef{{Channel: "feishu", SeenAt: ts}},
+	}
+	fullItemRaw, err := json.Marshal(fullItem)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fullItemBack Item
+	if err := json.Unmarshal(fullItemRaw, &fullItemBack); err != nil {
+		t.Fatal(err)
+	}
+	if !fullItemBack.Sources[0].SeenAt.Equal(ts) {
+		t.Fatalf("SourceRef.SeenAt non-zero round-trip mismatch: %+v", fullItemBack)
+	}
+
+	fullProg := RetainProgress{EventID: "ev-2", NextRef: 2, RetryAt: ts}
+	fullProgRaw, err := json.Marshal(fullProg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `{"event_id":"ev-2","next_ref":2,"retry_at":"2026-11-04T08:00:00Z"}`; string(fullProgRaw) != want {
+		t.Fatalf("RetainProgress = %s, want %s", fullProgRaw, want)
+	}
+	var fullProgBack RetainProgress
+	if err := json.Unmarshal(fullProgRaw, &fullProgBack); err != nil {
+		t.Fatal(err)
+	}
+	if !fullProgBack.RetryAt.Equal(ts) {
+		t.Fatalf("RetainProgress.RetryAt round-trip = %v, want %v", fullProgBack.RetryAt, ts)
+	}
+}

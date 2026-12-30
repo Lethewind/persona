@@ -73,10 +73,31 @@ func TestArchiveDecisionsAndMessageJSON(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, omitted := range []string{"code", "args", "text", "by", "source"} {
+	for _, omitted := range []string{"at", "code", "args", "text", "by", "source"} {
 		if strings.Contains(string(minStopRaw), `"`+omitted+`"`) {
 			t.Fatalf("empty KBHistoryStop unexpectedly serialized %q: %s", omitted, minStopRaw)
 		}
+	}
+
+	minMsgRaw, err := json.Marshal(SourceMessage{
+		ID:        "msg-min",
+		Reactions: []SourceReaction{{Key: "ok", Operators: []ReactionOperator{{UserID: "u-1"}}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(minMsgRaw), `"at"`) {
+		t.Fatalf("zero timestamps unexpectedly serialized in SourceMessage/ReactionOperator: %s", minMsgRaw)
+	}
+	if strings.Contains(string(minMsgRaw), "0001-01-01") {
+		t.Fatalf("year-1 zero timestamp leaked in SourceMessage: %s", minMsgRaw)
+	}
+	var decodedMinMsg SourceMessage
+	if err := json.Unmarshal(minMsgRaw, &decodedMinMsg); err != nil {
+		t.Fatal(err)
+	}
+	if !decodedMinMsg.At.IsZero() || !decodedMinMsg.Reactions[0].Operators[0].At.IsZero() {
+		t.Fatalf("decoded omitted timestamps must remain zero: %+v", decodedMinMsg)
 	}
 
 	msg := SourceMessage{

@@ -30,7 +30,7 @@ type IPhone struct {
 	// DDIPresent: this computer has the developer disk image a phone's Prepare mounts (Xcode's, or
 	// PERSONA_IPHONE_DDI_DIR's); absent from a node that doesn't say (#8199).
 	DDIPresent *bool     `json:"ddi_present,omitempty"`
-	Checked    time.Time `json:"checked,omitempty"`
+	Checked    time.Time `json:"checked,omitzero"`
 	// Job: pairing or forgetting an iPhone from the app (kind pair | forget), the one running or the last one since the
 	// node started.
 	Job *ComputerJob `json:"job,omitempty"`

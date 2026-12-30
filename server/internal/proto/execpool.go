@@ -95,7 +95,7 @@ type ExecutionPoolConfig struct {
 	// ("tier:<name>") or purpose ("purpose:<id>"); new pools have none.
 	LegacyRef string `json:"legacy_ref,omitempty"`
 	// Updated is when the pool was last saved.
-	Updated time.Time `json:"updated,omitempty"`
+	Updated time.Time `json:"updated,omitzero"`
 }
 
 // ExecutionPoolView enriches ExecutionPoolConfig with live readiness and slot availability.
