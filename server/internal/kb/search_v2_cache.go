@@ -325,7 +325,7 @@ func (s *tieredScan) selectView(messages bool) *viewSelection {
 			raw := s.recording.get(d.id)[d.name]
 			stats[i] = fileTime{size: int64(len(raw)), ok: raw != nil}
 		} else {
-			if s.req.directory != nil {
+			if s.req.directory != nil && !s.req.dirty[d.rel] {
 				stats[i] = s.req.snap.stamp(d.rel)
 				if stats[i].ok {
 					return

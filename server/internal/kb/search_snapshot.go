@@ -292,6 +292,45 @@ func (r *searchRequest) indexedOrder(filter *searchFilter) bool {
 	return true
 }
 
+func willAddRanked(d *dirEnt, kind string, messages bool) bool {
+	if d == nil || kind != "" && !strings.HasPrefix(d.rel, kind+"/") {
+		return false
+	}
+	switch {
+	case d.day:
+		return messages && d.kind() == KindChat
+	case d.moment:
+		return kind == "" && strings.HasSuffix(d.name, ".md")
+	case d.file:
+		return true
+	}
+	return false
+}
+
+func searchOrderHas(o *searchOrder, rel string) bool {
+	i := strings.LastIndexByte(rel, '/')
+	dir, name := rel[:i+1], rel[i+1:]
+	switch {
+	case under(rel, "/messages/") && strings.HasPrefix(rel, KindChat+"/"):
+		_, found := slices.BinarySearchFunc(o.days, rel, func(d *dirEnt, target string) int {
+			return cmp.Or(cmp.Compare(name, d.name), cmp.Compare(d.rel, target))
+		})
+		return found
+	case under(rel, "/moments/posts/") && strings.HasSuffix(name, ".md"):
+		_, found := slices.BinarySearchFunc(o.moments, rel, func(d *dirEnt, target string) int {
+			return cmp.Compare(d.rel, target)
+		})
+		return found
+	default:
+		dirDepth := strings.Count(dir, "/")
+		_, found := slices.BinarySearchFunc(o.files, rel, func(d *dirEnt, target string) int {
+			dd := d.rel[:len(d.rel)-len(d.name)]
+			return cmp.Or(cmp.Compare(strings.Count(dd, "/"), dirDepth), cmp.Compare(dd, dir), cmp.Compare(d.name, name))
+		})
+		return found
+	}
+}
+
 // Hybrid lexical statistics depend on the entire visible corpus. Reuse
 // physical observations but always run the caller's selection and masks.
 func (s *tieredScan) hybridOrder(messages bool) searchOrder {
@@ -300,22 +339,48 @@ func (s *tieredScan) hybridOrder(messages bool) searchOrder {
 	if !allowDirectory(s.ctx) {
 		return s.engine.rankedFilesContext(s.ctx, s.kindFilter, messages)
 	}
-	if v, dirty, revision := store.verifiedDirectory(snap); v != nil && len(dirty) == 0 {
+	if v, dirty, revision := store.verifiedDirectory(snap); v != nil {
 		recordDirectoryUse(s.ctx, v, revision)
 		s.req.directory = v
 		s.req.snap = snap
-		if s.kindFilter == "" && messages {
-			return v.order
-		}
+		s.req.dirty = dirty
 		var o searchOrder
-		for _, d := range v.order.files {
-			o.addRanked(d, s.kindFilter, messages)
+		if s.kindFilter == "" && messages {
+			o = v.order
+		} else {
+			for _, d := range v.order.files {
+				o.addRanked(d, s.kindFilter, messages)
+			}
+			if messages && (s.kindFilter == "" || s.kindFilter == KindChat) {
+				o.days = v.order.days
+			}
+			if s.kindFilter == "" {
+				o.moments = v.order.moments
+			}
 		}
-		if messages && (s.kindFilter == "" || s.kindFilter == KindChat) {
-			o.days = v.order.days
-		}
-		if s.kindFilter == "" {
-			o.moments = v.order.moments
+		if len(dirty) > 0 {
+			added := false
+			for rel := range dirty {
+				if searchOrderHas(&v.order, rel) {
+					continue
+				}
+				d := rankedEntry(rel)
+				if !willAddRanked(d, s.kindFilter, messages) {
+					continue
+				}
+				if !added {
+					if s.kindFilter == "" && messages {
+						o.files = slices.Clone(o.files)
+					}
+					o.days = slices.Clone(o.days)
+					o.moments = slices.Clone(o.moments)
+					added = true
+				}
+				o.addRanked(d, s.kindFilter, messages)
+			}
+			if added {
+				o.sortRanked()
+			}
 		}
 		return o
 	}
