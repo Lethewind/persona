@@ -307,6 +307,12 @@ func TestToolsCallFailureSaysWhetherTheToolMayHaveRun(t *testing.T) {
 		{"deadline", expired,
 			func(int) ([]byte, error) { return nil, errors.New("node closed connection: read unix: i/o timeout") },
 			[]string{"timed out", "may still have run", "check"}, []string{"not reachable"}},
+		{"child deadline", context.Background(),
+			func(int) ([]byte, error) { return nil, context.DeadlineExceeded },
+			[]string{"timed out before returning the result", "may still have run", "check"}, []string{"Lost the connection", "not reachable"}},
+		{"wrapped child deadline", context.Background(),
+			func(int) ([]byte, error) { return nil, fmt.Errorf("node call: %w", context.DeadlineExceeded) },
+			[]string{"timed out before returning the result", "may still have run", "check"}, []string{"Lost the connection", "not reachable"}},
 		{"non-JSON reply", context.Background(),
 			func(int) ([]byte, error) { return []byte("panic: oops\n"), nil },
 			[]string{"bad response from Persona node", "invalid character"}, []string{"not reachable"}},
@@ -1094,5 +1100,83 @@ func TestCodexThreadIDForwardedOnMCPRequests(t *testing.T) {
 		if m["codex_thread_id"] != thread {
 			t.Fatalf("request %d codex_thread_id = %v, want %q", i, m["codex_thread_id"], thread)
 		}
+	}
+}
+
+func TestServeParallelToolCallsChildDeadlineKeepsConnectionOpen(t *testing.T) {
+	old := dialNode
+	t.Cleanup(func() { dialNode = old })
+	started := make(chan struct{})
+	release := make(chan struct{})
+	dialNode = func(ctx context.Context, req any) ([]byte, error) {
+		name := req.(map[string]any)["name"].(string)
+		if name == "mail_send" {
+			close(started)
+			select {
+			case <-release:
+				return nil, context.DeadlineExceeded
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		select {
+		case <-started:
+			return json.Marshal(proto.TextResult(name, false))
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+
+	in, w := io.Pipe()
+	out := &syncBuf{}
+	done := make(chan error, 1)
+	go func() { done <- Serve(t.Context(), "test", in, out) }()
+	defer func() {
+		_ = w.Close()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}()
+	enc := json.NewEncoder(w)
+	send := func(id string, req request) {
+		t.Helper()
+		req.ID = json.RawMessage(id)
+		if err := enc.Encode(req); err != nil {
+			t.Fatal(err)
+		}
+	}
+	send("1", toolsCallRequest("mail_send"))
+	send("2", toolsCallRequest("phone_location_current"))
+	send("3", toolsCallRequest("notify_user"))
+	waitFor(t, "both concurrent calls", func() bool {
+		return strings.Count(out.String(), "\n") == 2
+	})
+	close(release)
+	waitFor(t, "child timeout", func() bool { return strings.Count(out.String(), "\n") == 3 })
+	send("4", request{JSONRPC: "2.0", Method: "ping"})
+	waitFor(t, "ping after timeout", func() bool { return strings.Count(out.String(), "\n") == 4 })
+
+	replies := map[string]response{}
+	for line := range strings.SplitSeq(strings.TrimSpace(out.String()), "\n") {
+		var reply response
+		if err := json.Unmarshal([]byte(line), &reply); err != nil {
+			t.Fatal(err)
+		}
+		if reply.Error != nil || reply.Result == nil {
+			t.Fatalf("unexpected RPC response: %s", line)
+		}
+		replies[string(reply.ID)] = reply
+	}
+	text, failed := resultTextAndError(t, replies["1"].Result)
+	if !failed || !strings.Contains(text, "timed out before returning the result") || !strings.Contains(text, "may still have run") {
+		t.Fatalf("mail_send timeout: isError=%v, text=%q", failed, text)
+	}
+	for id, want := range map[string]string{"2": "phone_location_current", "3": "notify_user"} {
+		if got, failed := resultTextAndError(t, replies[id].Result); failed || got != want {
+			t.Errorf("response %s: isError=%v, got %q, want %q", id, failed, got, want)
+		}
+	}
+	if _, ok := replies["4"]; !ok {
+		t.Fatal("missing ping response")
 	}
 }

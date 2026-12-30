@@ -823,7 +823,7 @@ func callFailure(ctx context.Context, err error) string {
 	switch {
 	case errors.Is(err, nodeclient.ErrNoNode):
 		return fmt.Sprintf("Persona node is not reachable (%v), so the call was not run. Is the hub connected to this machine?", err)
-	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+	case errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded):
 		return "The Persona node timed out before returning the result; the call may still have run, so check its effect before retrying."
 	}
 	return fmt.Sprintf("Lost the connection to the Persona node after sending the call; it may have run, so check its effect before retrying (%v).", err)
