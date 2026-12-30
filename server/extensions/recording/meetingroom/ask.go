@@ -114,12 +114,18 @@ func newAskBook() *askBook {
 }
 
 // SetClock injects the clock (tests).
-func (b *askBook) SetClock(now func() time.Time) { b.now = now }
+func (b *askBook) SetClock(now func() time.Time) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.now = now
+}
 
 // SetDedupWindow overrides the identical-question cooldown.
 func (b *askBook) SetDedupWindow(d time.Duration) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	b.window = d
-	b.dedup.window = d
+	b.dedup.setWindow(d)
 }
 
 // normalizeQuestion folds and collapses whitespace for fingerprinting.
@@ -483,6 +489,16 @@ func newQuestionDedup(window time.Duration) *questionDedup {
 	return &questionDedup{window: window, last: map[string]time.Time{}, latest: map[string]string{}}
 }
 
+func (d *questionDedup) setWindow(window time.Duration) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.window = window
+}
+
+func isExpired(at, now time.Time, window time.Duration) bool {
+	return !now.Before(at) && (window <= 0 || now.Sub(at) >= window)
+}
+
 func (d *questionDedup) blocked(key string, now time.Time) bool {
 	if key == "" {
 		return false
@@ -493,8 +509,12 @@ func (d *questionDedup) blocked(key string, now time.Time) bool {
 	if !ok {
 		return false
 	}
-	elapsed := now.Sub(at)
-	return elapsed >= 0 && elapsed < d.window
+	if isExpired(at, now, d.window) {
+		delete(d.last, key)
+		delete(d.latest, key)
+		return false
+	}
+	return !now.Before(at)
 }
 
 func (d *questionDedup) note(key, id string, now time.Time) {
@@ -503,6 +523,17 @@ func (d *questionDedup) note(key, id string, now time.Time) {
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	for k, at := range d.last {
+		if isExpired(at, now, d.window) {
+			delete(d.last, k)
+			delete(d.latest, k)
+		}
+	}
+	if d.window <= 0 {
+		delete(d.last, key)
+		delete(d.latest, key)
+		return
+	}
 	d.last[key] = now
 	d.latest[key] = id
 }
