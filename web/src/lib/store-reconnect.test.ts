@@ -971,6 +971,47 @@ describe("keeping a quiet connection (app_ping)", () => {
     expect(pings(s)).toEqual([]);
     expect(FakeSocket.all.length).toBeGreaterThan(sockets);
   });
+
+  it("drives socket checks from the active connection timer and clears it on disconnect", () => {
+    const s = online(["app_ping"]);
+    const sockets = FakeSocket.all.length;
+    // Advancing the connection's clock alone drives app_ping.
+    vi.advanceTimersByTime(30_000);
+    expect(pings(s).length).toBeGreaterThan(0);
+    // Disconnecting stops the heartbeat interval so no further pings or reconnects fire.
+    const pingsBeforeDisconnect = pings(s).length;
+    disconnect();
+    vi.advanceTimersByTime(120_000);
+    expect(pings(s).length).toBe(pingsBeforeDisconnect);
+    expect(FakeSocket.all.length).toBe(sockets);
+  });
+
+  it("releases each heartbeat on replacement, close and disconnect", () => {
+    const start = vi.spyOn(globalThis, "setInterval");
+    const stop = vi.spyOn(globalThis, "clearInterval");
+    try {
+      const open = () => {
+        const index = start.mock.calls.length;
+        last().open();
+        expect(start.mock.calls[index]?.[1]).toBe(5_000);
+        return start.mock.results[index].value;
+      };
+      connect();
+      const first = open();
+      connect();
+      expect(stop).toHaveBeenCalledWith(first);
+      const second = open();
+      last().drop();
+      expect(stop).toHaveBeenCalledWith(second);
+      connect();
+      const third = open();
+      disconnect();
+      expect(stop).toHaveBeenCalledWith(third);
+    } finally {
+      start.mockRestore();
+      stop.mockRestore();
+    }
+  });
 });
 
 describe("stale HTTP upgrade probe races (#15754)", () => {

@@ -351,7 +351,8 @@ describe("ChatView Web queue recovery across reload and reconnect (#44284)", () 
       } else {
         store.applyCompleteSessions([row]);
       }
-      (store.getState() as { features: string[] }).features = [SESSIONS_LOOKUP_FEATURE];
+      const cur = store.getState().features;
+      (store.getState() as { features: string[] }).features = cur.includes(SESSIONS_LOOKUP_FEATURE) ? cur : [...cur, SESSIONS_LOOKUP_FEATURE];
     });
     await mountChat(sid, isAssistant);
   }
@@ -890,6 +891,40 @@ describe("ChatView Web queue recovery across reload and reconnect (#44284)", () 
     expect(queueRows()[1]).toContain(second);
     expect(outboxIds()).toEqual([]);
     expect(host.querySelectorAll("[data-queue-edit]")).toHaveLength(2);
+  });
+
+  it("keeps the socket alive via app_ping across >70s waits without spurious reconnect stripping queued evidence", async () => {
+    const first = "Queued past 70s heartbeat";
+    await setupChat();
+    const initialSocket = hub.socket;
+    await sendFromComposer(first);
+    const [firstId] = messagePosts.map((p) => p.id);
+    currentQueued = [first];
+    await act(async () => store.applyCompleteSessions([completeRow()]));
+    await settle(50);
+
+    // Advance well past the 70s quiet-socket threshold: app_ping + pong keeps the same socket open
+    // so no spurious reconnect pushes an empty session row that would strip queued evidence before reload.
+    await settle(85_000);
+    expect(hub.socket).toBe(initialSocket);
+    const keptRaw = localStorage.getItem(`outbox-msg:${MID}/${SID}/${firstId}`);
+    expect(keptRaw).not.toBeNull();
+    expect(JSON.parse(keptRaw!).queued).toBe(true);
+
+    let resolveDetail!: (res: Response) => void;
+    detailResponse = () => new Promise<Response>((resolve) => { resolveDetail = resolve; });
+    await reloadChat({ initialMissingRow: true });
+    await settle(300);
+
+    expect(queueRows()).toHaveLength(0);
+    expect(outboxIds()).toEqual([firstId]);
+    expect(host.querySelector('[data-outbox] [role="status"], [data-outbox] [role="alert"]')).toBeNull();
+    await act(async () => {
+      resolveDetail(json({ sessions: [completeRow()], remove: [], has_more: false, revision: "rev-alive", total: 1 }));
+    });
+    await settle(100);
+    expect(queueRows()).toEqual([expect.stringContaining(first)]);
+    expect(outboxIds()).toEqual([]);
   });
 
   it("does not exhaust bounded recovery wait while offline and grants a full bounded reconciliation window on reconnect (#44398)", async () => {
