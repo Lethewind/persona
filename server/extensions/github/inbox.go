@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"sort"
 	"strconv"
@@ -191,10 +192,7 @@ func (c *Poller) Poll(ctx context.Context) (time.Duration, bool, error) {
 		}
 		return 0, false, err
 	}
-	wait := PollDefault
-	if s, err := strconv.Atoi(h.Get("X-Poll-Interval")); err == nil && s > 0 {
-		wait = time.Duration(s) * time.Second
-	}
+	wait := parsePollInterval(h.Get("X-Poll-Interval"))
 	if code == http.StatusNotModified {
 		if st.enter(epoch) {
 			st.polled = true
@@ -228,6 +226,27 @@ func (c *Poller) Poll(ctx context.Context) (time.Duration, bool, error) {
 
 func notificationsPath(page int) string {
 	return fmt.Sprintf("/notifications?per_page=%d&page=%d", NotificationsPage, page)
+}
+
+func parsePollInterval(raw string) time.Duration {
+	v := strings.TrimSpace(raw)
+	if v == "" {
+		return PollDefault
+	}
+	secs, err := strconv.ParseInt(v, 10, 64)
+	if err != nil {
+		if errors.Is(err, strconv.ErrRange) && !strings.HasPrefix(v, "-") {
+			return time.Duration(math.MaxInt64)
+		}
+		return PollDefault
+	}
+	if secs <= 0 {
+		return PollDefault
+	}
+	if secs > math.MaxInt64/int64(time.Second) {
+		return time.Duration(math.MaxInt64)
+	}
+	return time.Duration(secs) * time.Second
 }
 
 // isPermanentDetailError reports whether a thread-detail read failed with a
