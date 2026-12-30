@@ -138,6 +138,20 @@ func rapidLocalDateStart(year int, month time.Month, day int, loc *time.Location
 				return start.In(loc)
 			}
 		}
+		return t
+	}
+	if start, _ := t.ZoneBounds(); !start.IsZero() {
+		sy, sm, sd := start.In(loc).Date()
+		if sy == y && sm == m && sd == d {
+			prev := start.Add(-time.Nanosecond).In(loc)
+			if py, pm, pd := prev.Date(); py == y && pm == m && pd == d {
+				_, prevOff := prev.Zone()
+				_, curOff := t.Zone()
+				if earlier := t.Add(time.Duration(curOff-prevOff) * time.Second); earlier.Year() == y && earlier.Month() == m && earlier.Day() == d {
+					return earlier
+				}
+			}
+		}
 	}
 	return t
 }
