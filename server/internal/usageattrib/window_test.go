@@ -142,6 +142,180 @@ func TestDayWindowMidnightFallBackAndSkippedDay(t *testing.T) {
 	}
 }
 
+func TestDayWindowEastOfUTCRepeatedMidnight(t *testing.T) {
+	// 1. Asia/Amman 2021-10-29: 01:00 +03:00 (EEST) -> 00:00 +02:00 (EET) (25h day).
+	amman, err := time.LoadLocation("Asia/Amman")
+	if err != nil {
+		t.Skip("tzdata unavailable")
+	}
+	ammanFirst0030 := time.Date(2021, 10, 28, 21, 30, 0, 0, time.UTC).In(amman)  // 2021-10-29 00:30:00 +0300
+	ammanSecond0030 := time.Date(2021, 10, 28, 22, 30, 0, 0, time.UTC).In(amman) // 2021-10-29 00:30:00 +0200
+	ammanPrevDay := time.Date(2021, 10, 28, 12, 0, 0, 0, amman)
+	prevFrom, prevTo, err := DayWindow(ammanPrevDay, amman, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if wantPrevFrom, wantPrevTo := "2021-10-27T21:00:00Z", "2021-10-28T21:00:00Z"; prevFrom.Format(time.RFC3339) != wantPrevFrom || prevTo.Format(time.RFC3339) != wantPrevTo {
+		t.Fatalf("Asia/Amman 2021-10-28 (days=1) = [%s, %s), want [%s, %s)", prevFrom.Format(time.RFC3339), prevTo.Format(time.RFC3339), wantPrevFrom, wantPrevTo)
+	}
+	for _, now := range []time.Time{ammanFirst0030, ammanSecond0030} {
+		from, to, err := DayWindow(now, amman, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if now.Before(from) || !now.Before(to) {
+			t.Fatalf("Asia/Amman %s outside [%s, %s)", now.Format(time.RFC3339), from.Format(time.RFC3339), to.Format(time.RFC3339))
+		}
+		if wantFrom, wantTo := "2021-10-28T21:00:00Z", "2021-10-29T22:00:00Z"; from.Format(time.RFC3339) != wantFrom || to.Format(time.RFC3339) != wantTo {
+			t.Fatalf("Asia/Amman %s (days=1) = [%s, %s), want [%s, %s)", now.Format(time.RFC3339), from.Format(time.RFC3339), to.Format(time.RFC3339), wantFrom, wantTo)
+		}
+		if to.Sub(from) != 25*time.Hour {
+			t.Fatalf("Asia/Amman 2021-10-29 duration = %s, want 25h", to.Sub(from))
+		}
+		if !prevTo.Equal(from) {
+			t.Fatalf("Asia/Amman cross-day gap/overlap: prevTo=%s != from=%s", prevTo.Format(time.RFC3339), from.Format(time.RFC3339))
+		}
+	}
+	// Multi-day windows anchored on the first pass (days=3, days=7) and later days looking back onto 2021-10-29.
+	for _, tc := range []struct {
+		now      time.Time
+		days     int
+		wantFrom string
+		wantTo   string
+	}{
+		{ammanFirst0030, 3, "2021-10-26T21:00:00Z", "2021-10-29T22:00:00Z"},
+		{ammanFirst0030, 7, "2021-10-22T21:00:00Z", "2021-10-29T22:00:00Z"},
+		{time.Date(2021, 10, 31, 12, 0, 0, 0, amman), 3, "2021-10-28T21:00:00Z", "2021-10-31T22:00:00Z"},
+		{time.Date(2021, 11, 4, 12, 0, 0, 0, amman), 7, "2021-10-28T21:00:00Z", "2021-11-04T22:00:00Z"},
+	} {
+		from, to, err := DayWindow(tc.now, amman, tc.days)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tc.now.Before(from) || !tc.now.Before(to) {
+			t.Fatalf("Asia/Amman %s (days=%d) outside [%s, %s)", tc.now.Format(time.RFC3339), tc.days, from.Format(time.RFC3339), to.Format(time.RFC3339))
+		}
+		if from.Format(time.RFC3339) != tc.wantFrom || to.Format(time.RFC3339) != tc.wantTo {
+			t.Fatalf("Asia/Amman %s (days=%d) = [%s, %s), want [%s, %s)", tc.now.Format(time.RFC3339), tc.days, from.Format(time.RFC3339), to.Format(time.RFC3339), tc.wantFrom, tc.wantTo)
+		}
+	}
+
+	// 2. Asia/Gaza 2021-10-29: 01:00 +03:00 -> 00:00 +02:00 (25h day).
+	gaza, err := time.LoadLocation("Asia/Gaza")
+	if err != nil {
+		t.Skip("tzdata unavailable")
+	}
+	gazaFirst0015 := time.Date(2021, 10, 28, 21, 15, 0, 0, time.UTC).In(gaza)
+	gazaPrev := time.Date(2021, 10, 28, 12, 0, 0, 0, gaza)
+	_, gazaPrevTo, err := DayWindow(gazaPrev, gaza, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gazaFrom, gazaTo, err := DayWindow(gazaFirst0015, gaza, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gazaFirst0015.Before(gazaFrom) || !gazaFirst0015.Before(gazaTo) {
+		t.Fatalf("Asia/Gaza %s outside [%s, %s)", gazaFirst0015.Format(time.RFC3339), gazaFrom.Format(time.RFC3339), gazaTo.Format(time.RFC3339))
+	}
+	if wantFrom, wantTo := "2021-10-28T21:00:00Z", "2021-10-29T22:00:00Z"; gazaFrom.Format(time.RFC3339) != wantFrom || gazaTo.Format(time.RFC3339) != wantTo {
+		t.Fatalf("Asia/Gaza %s (days=1) = [%s, %s), want [%s, %s)", gazaFirst0015.Format(time.RFC3339), gazaFrom.Format(time.RFC3339), gazaTo.Format(time.RFC3339), wantFrom, wantTo)
+	}
+	if gazaTo.Sub(gazaFrom) != 25*time.Hour || !gazaPrevTo.Equal(gazaFrom) {
+		t.Fatalf("Asia/Gaza contiguity/duration mismatch: prevTo=%s from=%s to=%s", gazaPrevTo.Format(time.RFC3339), gazaFrom.Format(time.RFC3339), gazaTo.Format(time.RFC3339))
+	}
+	gazaFrom3, _, err := DayWindow(gazaFirst0015, gaza, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "2021-10-26T21:00:00Z"; gazaFrom3.Format(time.RFC3339) != want {
+		t.Fatalf("Asia/Gaza (days=3) from = %s, want %s", gazaFrom3.Format(time.RFC3339), want)
+	}
+
+	// 3. Antarctica/Casey 2019-03-17: 03:00 +11:00 -> 00:00 +08:00 (27h day).
+	casey, err := time.LoadLocation("Antarctica/Casey")
+	if err != nil {
+		t.Skip("tzdata unavailable")
+	}
+	caseyFirst0030 := time.Date(2019, 3, 16, 13, 30, 0, 0, time.UTC).In(casey)  // 2019-03-17 00:30 +1100
+	caseySecond0030 := time.Date(2019, 3, 16, 16, 30, 0, 0, time.UTC).In(casey) // 2019-03-17 00:30 +0800
+	_, caseyPrevTo, err := DayWindow(time.Date(2019, 3, 16, 12, 0, 0, 0, casey), casey, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, now := range []time.Time{caseyFirst0030, caseySecond0030} {
+		from, to, err := DayWindow(now, casey, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if now.Before(from) || !now.Before(to) {
+			t.Fatalf("Antarctica/Casey %s outside [%s, %s)", now.Format(time.RFC3339), from.Format(time.RFC3339), to.Format(time.RFC3339))
+		}
+		if wantFrom, wantTo := "2019-03-16T13:00:00Z", "2019-03-17T16:00:00Z"; from.Format(time.RFC3339) != wantFrom || to.Format(time.RFC3339) != wantTo {
+			t.Fatalf("Antarctica/Casey %s (days=1) = [%s, %s), want [%s, %s)", now.Format(time.RFC3339), from.Format(time.RFC3339), to.Format(time.RFC3339), wantFrom, wantTo)
+		}
+		if to.Sub(from) != 27*time.Hour || !caseyPrevTo.Equal(from) {
+			t.Fatalf("Antarctica/Casey contiguity/duration mismatch: prevTo=%s from=%s to=%s", caseyPrevTo.Format(time.RFC3339), from.Format(time.RFC3339), to.Format(time.RFC3339))
+		}
+	}
+	caseyFrom7, _, err := DayWindow(caseyFirst0030, casey, 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "2019-03-10T13:00:00Z"; caseyFrom7.Format(time.RFC3339) != want {
+		t.Fatalf("Antarctica/Casey (days=7) from = %s, want %s", caseyFrom7.Format(time.RFC3339), want)
+	}
+
+	// 4. Year-end 2026-12-31 23:30 -> 2027-01-01 00:30 contiguity in Asia/Amman and America/New_York.
+	ny, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Skip("tzdata unavailable")
+	}
+	for _, loc := range []*time.Location{amman, ny} {
+		dec31 := time.Date(2026, 12, 31, 23, 30, 0, 0, loc)
+		jan01 := time.Date(2027, 1, 1, 0, 30, 0, 0, loc)
+		f1, t1, err := DayWindow(dec31, loc, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f2, t2, err := DayWindow(jan01, loc, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if dec31.Before(f1) || !dec31.Before(t1) || jan01.Before(f2) || !jan01.Before(t2) {
+			t.Fatalf("%s year-end containment failed", loc)
+		}
+		if !t1.Equal(f2) {
+			t.Fatalf("%s year-end not contiguous: dec31.to=%s != jan01.from=%s", loc, t1.Format(time.RFC3339), f2.Format(time.RFC3339))
+		}
+	}
+
+	// 5. Leap-year 2024-02-28 -> 2024-02-29 -> 2024-03-01 contiguity.
+	for _, loc := range []*time.Location{amman, ny} {
+		feb28 := time.Date(2024, 2, 28, 23, 30, 0, 0, loc)
+		feb29 := time.Date(2024, 2, 29, 0, 30, 0, 0, loc)
+		mar01 := time.Date(2024, 3, 1, 0, 30, 0, 0, loc)
+		f28, t28, err := DayWindow(feb28, loc, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f29, t29, err := DayWindow(feb29, loc, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f01, t01, err := DayWindow(mar01, loc, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if feb28.Before(f28) || !feb28.Before(t28) || feb29.Before(f29) || !feb29.Before(t29) || mar01.Before(f01) || !mar01.Before(t01) {
+			t.Fatalf("%s leap-year containment failed", loc)
+		}
+		if !t28.Equal(f29) || !t29.Equal(f01) {
+			t.Fatalf("%s leap-year not contiguous: t28=%s f29=%s t29=%s f01=%s", loc, t28.Format(time.RFC3339), f29.Format(time.RFC3339), t29.Format(time.RFC3339), f01.Format(time.RFC3339))
+		}
+	}
+}
+
 func TestRapidDayWindowInvariants(t *testing.T) {
 	type zoneAnchor struct {
 		zone   string
@@ -159,6 +333,9 @@ func TestRapidDayWindowInvariants(t *testing.T) {
 		{"America/Sao_Paulo", time.Date(2018, 11, 4, 3, 0, 0, 0, time.UTC)},
 		{"Pacific/Apia", time.Date(2011, 12, 30, 10, 0, 0, 0, time.UTC)},
 		{"Australia/Lord_Howe", time.Date(2025, 10, 5, 15, 30, 0, 0, time.UTC)},
+		{"Asia/Amman", time.Date(2021, 10, 28, 21, 0, 0, 0, time.UTC)},
+		{"Asia/Gaza", time.Date(2021, 10, 28, 21, 0, 0, 0, time.UTC)},
+		{"Antarctica/Casey", time.Date(2019, 3, 16, 13, 0, 0, 0, time.UTC)},
 	}
 	type loadedAnchor struct {
 		loc    *time.Location
