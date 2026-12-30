@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
@@ -85,6 +87,9 @@ func gitExec(ctx context.Context, dir string, timeout time.Duration, args ...str
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	err := cmd.Run()
+	if errors.Is(err, exec.ErrWaitDelay) {
+		err = nil // git itself succeeded; a child its hook left still held the output
+	}
 	if err != nil && ctx.Err() != nil {
 		err = fmt.Errorf("git %s timed out after %s", gitSubcommand(args), timeout)
 	}

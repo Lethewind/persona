@@ -3,6 +3,7 @@ package local
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -44,7 +45,8 @@ func GitTimed(ctx context.Context, dir string, timeout time.Duration, args ...st
 	cmd := GitCmd(ctx, dir, args...)
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
-	if err := cmd.Run(); err != nil {
+	// ErrWaitDelay: git itself succeeded, and a child its hook left still held the output.
+	if err := cmd.Run(); err != nil && !errors.Is(err, exec.ErrWaitDelay) {
 		return out.String(), GitFailed(ctx, args, errb.String(), err)
 	}
 	return out.String(), nil
