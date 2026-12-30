@@ -328,8 +328,9 @@ func (h *Hub) notifyWSLogged(manager, kind string, build localized, wants func(N
 		if !c.takesNotify(capability) || !to.socket(c, worn) {
 			continue
 		}
-		event := pending[c.device]
-		if event.deliveryID != "" && replaySockets[c.device] && !c.has(proto.FeatureNotifyReplay) {
+		event, retained := pending[c.device]
+		if (retained && c.meta.notifyHold != nil) ||
+			(event.deliveryID != "" && replaySockets[c.device] && !c.has(proto.FeatureNotifyReplay)) {
 			continue
 		}
 		reach.reachable++
@@ -338,10 +339,8 @@ func (h *Hub) notifyWSLogged(manager, kind string, build localized, wants func(N
 			continue
 		}
 		if b := msgFor(c.lang(), quiet); b != nil {
-			if c.has(proto.FeatureNotifyReplay) {
-				b = event.frame(b)
-			}
-			if socket.Queued(c.queue(b)) {
+			b = pushburst.DeliveryFrame(event.deliveryID, b, c.has(proto.FeatureNotifyReplay))
+			if socket.Queued(c.meta.notifyHold.Send(b, c.queue)) {
 				live[c.device] = true
 			}
 		}
@@ -432,16 +431,15 @@ func (h *Hub) notifyWSForCredentials(kind string, build localized, allowed map[s
 		if !c.takesNotify("") || !allowed[c.device] {
 			continue
 		}
-		event := pending[c.device]
-		if event.deliveryID != "" && replaySockets[c.device] && !c.has(proto.FeatureNotifyReplay) {
+		event, retained := pending[c.device]
+		if (retained && c.meta.notifyHold != nil) ||
+			(event.deliveryID != "" && replaySockets[c.device] && !c.has(proto.FeatureNotifyReplay)) {
 			continue
 		}
 		reach.reachable++
 		if b := msgFor(c.lang()); b != nil {
-			if c.has(proto.FeatureNotifyReplay) {
-				b = event.frame(b)
-			}
-			if c.queue(b) {
+			b = pushburst.DeliveryFrame(event.deliveryID, b, c.has(proto.FeatureNotifyReplay))
+			if c.meta.notifyHold.Send(b, c.queue) {
 				live[c.device] = true
 			}
 		}

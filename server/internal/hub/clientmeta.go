@@ -9,6 +9,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/hub/push/headsetalert"
+	"github.com/nwverse/persona/server/internal/hub/pushburst"
 	"github.com/nwverse/persona/server/internal/hub/sessioncache"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -33,10 +34,11 @@ type clientMeta struct {
 		Version string `json:"version"`
 		SDK     int    `json:"sdk"`
 	} `json:"os"`
-	features  map[string]bool
-	heartbeat heartbeatConfig
-	updates   chan heartbeatConfig
-	done      <-chan struct{}
+	features   map[string]bool
+	notifyHold *pushburst.HelloBuffer // protected by Hub.mu during negotiation
+	heartbeat  heartbeatConfig
+	updates    chan heartbeatConfig
+	done       <-chan struct{}
 }
 
 func (meta *clientMeta) fillVersion(previous clientMeta) {
@@ -176,6 +178,9 @@ func (h *Hub) onClientHello(c *client, data []byte) {
 		return
 	}
 	c.canonicalContracts.Store(msg.features[compat.Feature])
+	if c.role != roleReadOnly && c.role != roleScoped && msg.features["ws_notify"] {
+		msg.notifyHold = pushburst.NewHelloBuffer(notifyRingMax)
+	}
 	c.meta = msg.clientMeta
 	c.mu.Unlock()
 	ring := h.rememberNotify(c, msg.features)

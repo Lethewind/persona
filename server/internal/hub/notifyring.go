@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/hub/pushburst"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -120,12 +121,14 @@ func (h *Hub) rememberNotify(c *client, features map[string]bool) *notifyRing {
 }
 
 func (h *Hub) replayNotifyRing(c *client, d *notifyRing, features map[string]bool) {
-	if d == nil {
-		return
-	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.rings.devices[c.device] != d {
+	c.mu.Lock()
+	held := c.meta.notifyHold
+	c.meta.notifyHold = nil
+	c.mu.Unlock()
+	defer held.Drain(c.queue)
+	if d == nil || h.rings.devices[c.device] != d {
 		return
 	}
 	now := h.rings.clock()
@@ -157,7 +160,7 @@ func (h *Hub) replayNotifyRing(c *client, d *notifyRing, features map[string]boo
 			if e.deliveryID == "" {
 				e.deliveryID = rand.Text()
 			}
-			msg = e.frame(msg)
+			msg = pushburst.DeliveryFrame(e.deliveryID, msg, true)
 		}
 		accepted := c.queue(msg)
 		if !accepted || replay {
@@ -182,16 +185,6 @@ func (h *Hub) hasNotifyReplaySocket(device, required string) bool {
 		}
 	}
 	return false
-}
-
-func (e ringedNotify) frame(msg []byte) []byte {
-	if e.deliveryID == "" {
-		return msg
-	}
-	head := `{"delivery_id":"` + e.deliveryID + `",`
-	out := make([]byte, 0, len(head)+len(msg)-1)
-	out = append(out, head...)
-	return append(out, msg[1:]...)
 }
 
 func (h *Hub) ackNotify(c *client, deliveryID string) {
