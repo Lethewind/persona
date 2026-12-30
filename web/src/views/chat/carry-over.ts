@@ -6,7 +6,7 @@ import { lineOfItem } from "../../lib/chat-search";
 import { carriedNames, carryReader, matchItems, OLDER_TURNS, reachReader, stepsTo, type CarriedReader } from "../../lib/history-carry";
 import { reconcileHistoryTail } from "../../lib/transcript-reconcile";
 import type { Item, ItemsPage } from "../../lib/types";
-import { drawnTo, keptOpen } from "./expanded";
+import { bumpExpandedVersion, drawnTo, keptOpen } from "./expanded";
 import { chatLineRow, type SemanticAnchor } from "./virtual/anchors";
 
 /** How often one history is read back to the reader when it never gets to show (more came than is kept meanwhile). */
@@ -35,6 +35,7 @@ export function rekeyExpanded(scope: string, rename: (key: string) => string | u
     return a === undefined || b === undefined ? [] : [[a, b]];
   });
   if (ranges) keptOpen.ranges.set(scope, ranges);
+  bumpExpandedVersion();
 }
 
 /** Finds the reader's row once it is drawn, and how far it is from where it was: nothing yet, or `row` missing when it

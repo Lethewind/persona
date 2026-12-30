@@ -2,12 +2,25 @@
 // folded rows, review panels, sources) plus the expanded fold ranges that cover its steps. A chat's other exchanges'
 // expansions do not change it.
 import type { Segment } from "../../../lib/turns";
-import { expandedEntries, foldRangesFor } from "../expanded";
+import { expandedEntries, expansionVersion, foldRangesFor } from "../expanded";
+
+// The last answer for each segment object (which does not change after it is built). It holds for one scope, identity
+// and expansion version: every parent render asks again for every row, offscreen ones included.
+const known = new WeakMap<Segment, { scope: string; identity: string; version: number; state: string }>();
 
 /** Stable string describing how this segment is folded. Keys in the expansion store are scoped by `${scope}` and
  *  name the group/turn/item they opened; only those relating to this exchange (id/identity/item id, or a fold range
  *  covering its seq span) are included, sorted, so cap eviction does not change the string. */
 export function segmentFoldState(scope: string, seg: Segment, identity = seg.id): string {
+  const version = expansionVersion();
+  const last = known.get(seg);
+  if (last && last.version === version && last.scope === scope && last.identity === identity) return last.state;
+  const state = readFoldState(scope, seg, identity);
+  known.set(seg, { scope, identity, version, state });
+  return state;
+}
+
+function readFoldState(scope: string, seg: Segment, identity: string): string {
   const opened = expandedEntries(scope);
   const ranges = foldRangesFor(scope);
   if (!opened.length && !ranges.length) return "";
