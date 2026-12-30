@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  addGroup, compareMenu, compareRunsKey, getGroup, groupOfSession, loadGroups, MAX_GROUPS, resetGroupsCache, runBranches, runSession, runStatus, subscribeGroups, updateRun,
+  addGroup, compareMenu, compareRunsKey, getGroup, getGroups, groupOfSession, loadGroups, MAX_GROUPS, resetGroupsCache, runBranches, runSession, runStatus, subscribeGroups, updateRun,
   type CompareGroup, type RunContext,
 } from "./compare-runs";
 import type { AgentLaunch } from "./new-agent";
@@ -89,6 +89,144 @@ describe("the list in this browser", () => {
     addGroup(group({ runs: [{ n: 1, branch: "b-1", phase: "launched", sid: "s1" }, { n: 2, branch: "b-2", phase: "waiting" }] }));
     expect(compareMenu(session())).toEqual({ id: "g1", label: t("compare-runs.title") });
     expect(compareMenu(session({ session_id: "s9" }))).toBeUndefined();
+  });
+
+  it("preserves concurrent sibling-tab group additions and run updates when calling addGroup or updateRun", () => {
+    addGroup(group({ id: "g1" }));
+    const key = compareRunsKey();
+    const siblingList: CompareGroup[] = [
+      group({ id: "g2", at: 2 }),
+      group({
+        id: "g1",
+        runs: [
+          { n: 1, branch: "persona/task-1", phase: "waiting" },
+          { n: 2, branch: "persona/task-2", phase: "launched", sid: "s2" },
+        ],
+      }),
+    ];
+    // Simulate a sibling tab writing before this tab receives the storage event or resets cache.
+    localStorage.setItem(key, JSON.stringify(siblingList));
+
+    updateRun("g1", 1, { phase: "worktree", path: "/projects/demo-1" });
+    expect(getGroups().map((g) => g.id)).toEqual(["g2", "g1"]);
+    expect(getGroup("g1")?.runs).toEqual([
+      { n: 1, branch: "persona/task-1", phase: "worktree", path: "/projects/demo-1" },
+      { n: 2, branch: "persona/task-2", phase: "launched", sid: "s2" },
+    ]);
+
+    const withG3 = [group({ id: "g3", at: 3 }), ...loadGroups()];
+    localStorage.setItem(key, JSON.stringify(withG3));
+
+    addGroup(group({ id: "g4", at: 4 }));
+    expect(loadGroups().map((g) => g.id)).toEqual(["g4", "g3", "g2", "g1"]);
+  });
+
+  it("invalidates cached groups on storage events even when no subscriber is mounted", () => {
+    addGroup(group({ id: "g1" }));
+    expect(getGroup("g1")?.runs[0].phase).toBe("waiting");
+
+    const key = compareRunsKey();
+    const updated: CompareGroup[] = [
+      group({ id: "g2", at: 2 }),
+      group({
+        id: "g1",
+        runs: [
+          { n: 1, branch: "persona/task-1", phase: "launched", sid: "s1" },
+          { n: 2, branch: "persona/task-2", phase: "waiting" },
+        ],
+      }),
+    ];
+    const newValue = JSON.stringify(updated);
+    localStorage.setItem(key, newValue);
+    window.dispatchEvent(new StorageEvent("storage", { key, newValue, storageArea: localStorage }));
+
+    expect(getGroups().map((g) => g.id)).toEqual(["g2", "g1"]);
+    expect(getGroup("g1")?.runs[0]).toEqual({ n: 1, branch: "persona/task-1", phase: "launched", sid: "s1" });
+    expect(getGroup("g2")?.id).toBe("g2");
+  });
+
+  it("clears cached groups and notifies subscribers on localStorage.clear() while ignoring sessionStorage events", () => {
+    addGroup(group({ id: "g1" }));
+    const listener = vi.fn();
+    const unsubscribe = subscribeGroups(listener);
+    try {
+      window.dispatchEvent(new StorageEvent("storage", { key: compareRunsKey(), newValue: null, storageArea: sessionStorage }));
+      window.dispatchEvent(new StorageEvent("storage", { key: null, storageArea: sessionStorage }));
+      window.dispatchEvent(new StorageEvent("storage", { key: "other.key", newValue: "1", storageArea: localStorage }));
+      expect(listener).not.toHaveBeenCalled();
+      expect(getGroups().map((g) => g.id)).toEqual(["g1"]);
+
+      localStorage.clear();
+      window.dispatchEvent(new StorageEvent("storage", { key: null, storageArea: localStorage }));
+      expect(listener).toHaveBeenCalledTimes(1);
+      expect(getGroups()).toEqual([]);
+      expect(getGroup("g1")).toBeUndefined();
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it("keeps local progress when reads work but writes exceed the quota", () => {
+    const write = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("Full", "QuotaExceededError");
+    });
+    try {
+      addGroup(group());
+      updateRun("g1", 1, { phase: "worktree" });
+      expect(getGroup("g1")?.runs[0].phase).toBe("worktree");
+      expect(loadGroups()).toEqual([]);
+    } finally {
+      write.mockRestore();
+    }
+  });
+
+  it("does not restore a comparison removed before the storage event arrives", () => {
+    addGroup(group());
+    localStorage.removeItem(compareRunsKey());
+    updateRun("g1", 1, { phase: "launched" });
+    expect(getGroup("g1")).toBeUndefined();
+    expect(localStorage.getItem(compareRunsKey())).toBeNull();
+  });
+
+  it("preserves in-memory groups across addGroup and updateRun when localStorage throws SecurityError", () => {
+    const origLocal = Object.getOwnPropertyDescriptor(window, "localStorage");
+    Object.defineProperty(window, "localStorage", {
+      configurable: true,
+      get() {
+        throw new DOMException("Blocked", "SecurityError");
+      },
+    });
+    try {
+      expect(() => addGroup(group({ id: "g1" }))).not.toThrow();
+      expect(() => updateRun("g1", 1, { phase: "launched", sid: "s1" })).not.toThrow();
+      expect(getGroups().map((g) => g.id)).toEqual(["g1"]);
+      expect(getGroup("g1")?.runs[0]).toEqual({ n: 1, branch: "persona/task-1", phase: "launched", sid: "s1" });
+    } finally {
+      if (origLocal) Object.defineProperty(window, "localStorage", origLocal);
+    }
+  });
+
+  it("ignores storage events with a non-null storageArea without throwing SecurityError when localStorage is blocked", () => {
+    const origLocal = Object.getOwnPropertyDescriptor(window, "localStorage");
+    addGroup(group({ id: "g1" }));
+    const listener = vi.fn();
+    const unsubscribe = subscribeGroups(listener);
+    Object.defineProperty(window, "localStorage", {
+      configurable: true,
+      get() {
+        throw new DOMException("Blocked", "SecurityError");
+      },
+    });
+    try {
+      expect(() => {
+        window.dispatchEvent(new StorageEvent("storage", { key: compareRunsKey(), newValue: "[]", storageArea: sessionStorage }));
+      }).not.toThrow();
+      expect(listener).not.toHaveBeenCalled();
+      expect(getGroups().map((g) => g.id)).toEqual(["g1"]);
+    } finally {
+      unsubscribe();
+      if (origLocal) Object.defineProperty(window, "localStorage", origLocal);
+    }
   });
 });
 

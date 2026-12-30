@@ -101,11 +101,16 @@ function readGroup(v: unknown): CompareGroup | null {
   return { id: g.id, at: g.at, mid: g.mid, cwd: g.cwd, spec, attachments: g.attachments === true, runs };
 }
 
-export function loadGroups(store?: Storage): CompareGroup[] {
+function safeLocalStorage(): Storage | null {
   try {
-    const s = store ?? (typeof localStorage === "undefined" ? undefined : localStorage);
-    if (!s) return [];
-    const raw = s.getItem(compareRunsKey());
+    return typeof localStorage === "undefined" ? null : localStorage;
+  } catch {
+    return null;
+  }
+}
+
+function parseGroups(raw: string | null): CompareGroup[] {
+  try {
     const list: unknown = raw ? JSON.parse(raw) : [];
     if (!Array.isArray(list)) return [];
     return list.map(readGroup).filter((g): g is CompareGroup => g !== null).slice(0, MAX_GROUPS);
@@ -114,20 +119,34 @@ export function loadGroups(store?: Storage): CompareGroup[] {
   }
 }
 
-function saveGroups(groups: CompareGroup[], store?: Storage) {
+export function loadGroups(store?: Storage): CompareGroup[] {
   try {
-    const s = store ?? (typeof localStorage === "undefined" ? undefined : localStorage);
-    if (!s) return;
-    if (groups.length) s.setItem(compareRunsKey(), JSON.stringify(groups.slice(0, MAX_GROUPS)));
-    else s.removeItem(compareRunsKey());
+    const s = store ?? safeLocalStorage();
+    if (!s) return [];
+    return parseGroups(s.getItem(compareRunsKey()));
   } catch {
-    // storage full or blocked: the runs go on, and this tab still shows them
+    return [];
+  }
+}
+
+function saveGroups(groups: CompareGroup[]): boolean {
+  try {
+    const store = safeLocalStorage();
+    if (!store) return false;
+    if (groups.length) store.setItem(compareRunsKey(), JSON.stringify(groups));
+    else store.removeItem(compareRunsKey());
+    return true;
+  } catch {
+    return false;
   }
 }
 
 // ── the list, shared by the page, the runner and the chat menu ──
 
 let cache: CompareGroup[] | null = null;
+// If a write fails, the same disk snapshot must not discard the runner's in-memory progress.
+let lastRead: string | null | undefined;
+let unsaved = false;
 const listeners = new Set<() => void>();
 
 function groupsNow(): CompareGroup[] {
@@ -136,24 +155,42 @@ function groupsNow(): CompareGroup[] {
   return cache;
 }
 
+function freshGroups(): CompareGroup[] {
+  let raw: string | null;
+  try {
+    const s = safeLocalStorage();
+    if (!s) return groupsNow();
+    raw = s.getItem(compareRunsKey());
+  } catch {
+    return groupsNow();
+  }
+  if (unsaved && cache && raw === lastRead) return cache;
+  lastRead = raw;
+  unsaved = false;
+  cache = parseGroups(raw);
+  return cache;
+}
+
 function publish(next: CompareGroup[]) {
   cache = next.slice(0, MAX_GROUPS);
-  saveGroups(cache);
+  unsaved = !saveGroups(cache);
   listeners.forEach((l) => l());
+}
+
+if (typeof window !== "undefined") {
+  // another tab of this hub started, moved, or cleared comparisons
+  window.addEventListener("storage", (e: StorageEvent) => {
+    if (e.key !== null && e.key !== compareRunsKey()) return;
+    if (e.storageArea && e.storageArea !== safeLocalStorage()) return;
+    resetGroupsCache();
+    listeners.forEach((l) => l());
+  });
 }
 
 export function subscribeGroups(l: () => void): () => void {
   listeners.add(l);
-  // another tab of this hub started or moved a comparison
-  const onStorage = (e: StorageEvent) => {
-    if (e.key !== compareRunsKey()) return;
-    cache = null;
-    l();
-  };
-  window.addEventListener("storage", onStorage);
   return () => {
     listeners.delete(l);
-    window.removeEventListener("storage", onStorage);
   };
 }
 
@@ -171,12 +208,12 @@ export function useCompareGroup(id: string): CompareGroup | undefined {
 
 /** A new group goes first; the oldest beyond MAX_GROUPS are forgotten (their sessions and worktrees stay). */
 export function addGroup(group: CompareGroup) {
-  publish([group, ...groupsNow().filter((g) => g.id !== group.id)]);
+  publish([group, ...freshGroups().filter((g) => g.id !== group.id)]);
 }
 
 /** Changes one run of a group (nothing when either is gone: forgotten in another tab). */
 export function updateRun(id: string, n: number, patch: Partial<CompareRun>) {
-  const list = groupsNow();
+  const list = freshGroups();
   const g = list.find((x) => x.id === id);
   if (!g || !g.runs.some((r) => r.n === n)) return;
   const next = { ...g, runs: g.runs.map((r) => (r.n === n ? dropUndefined({ ...r, ...patch }) : r)) };
@@ -188,9 +225,11 @@ function dropUndefined(run: CompareRun): CompareRun {
   return run;
 }
 
-/** Test seam: forget the in-memory copy so the next read loads storage again. */
+/** Forget the in-memory copy so the next read loads storage again. */
 export function resetGroupsCache() {
   cache = null;
+  lastRead = undefined;
+  unsaved = false;
 }
 
 // ── what each run shows ──
