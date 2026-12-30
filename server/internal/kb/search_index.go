@@ -149,7 +149,9 @@ type searchIndex struct {
 	purge atomic.Bool
 	// content remembers recent files' content digests and the stat that produced them, so a metadata-only rewrite
 	// can avoid tokenization and a new index entry. Only UpdateSearchIndex accesses it, under update.
-	content map[string]indexedContent
+	content      map[string]indexedContent
+	contentOrder []string
+	contentBytes int64
 	// Unlike the pending flag, this changes on every purge, even before an update.
 	purgeEpoch atomic.Uint64
 	// hook is nil but in a test, which sets it before the store is used: it is called at the moments named below
@@ -224,23 +226,33 @@ func (ix *searchIndex) snapshotContext(ctx context.Context, dir string, follow b
 // lockMutexContext waits for a short critical section without making a canceled caller wait on a sync.Mutex that
 // another goroutine holds while reading the index or walking directories.
 func lockMutexContext(ctx context.Context, mu *sync.Mutex) bool {
+	if mu.TryLock() {
+		return true
+	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if ctx.Err() != nil {
+		return false
+	}
+	delay := 50 * time.Microsecond
+	const maxDelay = 10 * time.Millisecond
+	t := time.NewTimer(delay)
+	defer t.Stop()
 	for {
-		if mu.TryLock() {
-			return true
-		}
-		if err := ctx.Err(); err != nil {
-			return false
-		}
-		t := time.NewTimer(10 * time.Millisecond)
 		select {
 		case <-ctx.Done():
-			t.Stop()
 			return false
 		case <-t.C:
 		}
+		if mu.TryLock() {
+			return true
+		}
+		if ctx.Err() != nil {
+			return false
+		}
+		delay = min(delay*2, maxDelay)
+		t.Reset(delay)
 	}
 }
 
@@ -709,19 +721,24 @@ func (s *Store) DiscardSearchIndex() error {
 	if s.ReadOnly() {
 		return ErrReadOnly
 	}
+	s.SearchIndexPurge()
 	ix := &s.search
 	ix.update.Lock()
 	defer ix.update.Unlock()
 	ix.mu.Lock()
-	defer ix.mu.Unlock()
 	if err := os.RemoveAll(s.searchDir()); err != nil {
+		ix.mu.Unlock()
 		return err
 	}
 	ix.state.Store(nil)
 	ix.content = nil
+	ix.contentOrder = nil
+	ix.contentBytes = 0
 	ix.ready.Store(false)
 	ix.broken.Store(false)
 	ix.purge.Store(true)
+	ix.mu.Unlock()
+	s.SearchIndexPurge()
 	return nil
 }
 
