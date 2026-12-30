@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -207,8 +208,8 @@ func (c *connector) notePauseFor(gen uint64, h http.Header, err error) {
 	}
 	now := time.Now()
 	var until time.Time
-	if seconds, parseErr := strconv.Atoi(h.Get("Retry-After")); parseErr == nil && seconds > 0 {
-		until = now.Add(time.Duration(seconds) * time.Second)
+	if delay, ok := parseRetryAfterSeconds(h.Get("Retry-After")); ok {
+		until = now.Add(delay)
 	} else if date, parseErr := http.ParseTime(h.Get("Retry-After")); parseErr == nil && date.After(now) {
 		until = date
 	} else if epoch, parseErr := strconv.ParseInt(h.Get("X-RateLimit-Reset"), 10, 64); parseErr == nil && usedUp && time.Unix(epoch, 0).After(now) {
@@ -232,6 +233,29 @@ func (c *connector) notePauseFor(gen uint64, h http.Header, err error) {
 	if until.After(c.pausedUntil) {
 		c.pausedUntil = until
 	}
+}
+
+const maxRetryAfterSeconds = math.MaxInt64 / int64(time.Second)
+
+func parseRetryAfterSeconds(raw string) (time.Duration, bool) {
+	v := strings.TrimSpace(raw)
+	if v == "" {
+		return 0, false
+	}
+	secs, err := strconv.ParseInt(v, 10, 64)
+	if err != nil {
+		if errors.Is(err, strconv.ErrRange) && !strings.HasPrefix(v, "-") {
+			return time.Duration(math.MaxInt64), true
+		}
+		return 0, false
+	}
+	if secs <= 0 {
+		return 0, false
+	}
+	if secs > maxRetryAfterSeconds {
+		return time.Duration(math.MaxInt64), true
+	}
+	return time.Duration(secs) * time.Second, true
 }
 
 // pauseLeft is how long the pause GitHub asked for still lasts (notePause), zero when there is none.
