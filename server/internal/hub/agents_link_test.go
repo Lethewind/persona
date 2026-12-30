@@ -257,7 +257,11 @@ func TestAgentStartAsksTheManager(t *testing.T) {
 	h.agentWork.mu.Unlock()
 	waited := make(chan func(string) string, 1)
 	go func() { waited <- start(`{"machine_id":"box","cwd":"/code","prompt":"修一下登录页的报错"}`) }()
-	time.Sleep(300 * time.Millisecond)
+	eventually(t, 5*time.Second, "start waiting for manager", func() bool {
+		h.agentWork.mu.RLock()
+		defer h.agentWork.mu.RUnlock()
+		return !h.agentWork.firstWait.IsZero()
+	})
 	connectAssistant(t, h)
 	select {
 	case p = <-waited:

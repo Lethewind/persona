@@ -6,6 +6,7 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -263,12 +264,14 @@ func TestHandedOverWhileTheStoreWasDown(t *testing.T) {
 // gatedHandOver is a hand-over store whose answers wait for a gate (a slow database).
 type gatedHandOver struct {
 	Store
-	gate chan struct{}
-	mu   sync.Mutex
-	seen map[string]bool
+	entered chan struct{}
+	gate    chan struct{}
+	mu      sync.Mutex
+	seen    map[string]bool
 }
 
 func (g *gatedHandOver) HandOverFirst(_ context.Context, manager, id string, _ time.Duration) (bool, error) {
+	g.entered <- struct{}{}
 	<-g.gate
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -283,25 +286,28 @@ func (g *gatedHandOver) HandOverForget(context.Context, string, string) error { 
 // Two sends of one id at once (a live push still being handled when it comes again from the outbox): exactly one is
 // delivered, also with a slow store.
 func TestTwoSendsOfOneIDAtOnce(t *testing.T) {
-	h := newTestHub(t)
-	st := &gatedHandOver{gate: make(chan struct{}), seen: map[string]bool{}}
-	h.store = st
-	results := make(chan bool, 2)
-	for range 2 {
-		go func() {
-			first, rel, _ := h.beginHandOver(context.Background(), "assistant", "ntf_z")
-			if rel != nil {
-				rel()
-			}
-			results <- first
-		}()
-	}
-	time.Sleep(100 * time.Millisecond)
-	close(st.gate)
-	a, b := <-results, <-results
-	if a == b {
-		t.Fatalf("both %v: want exactly one delivery", a)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		h := newTestHub(t)
+		st := &gatedHandOver{entered: make(chan struct{}, 2), gate: make(chan struct{}), seen: map[string]bool{}}
+		h.store = st
+		results := make(chan bool, 2)
+		for range 2 {
+			go func() {
+				first, rel, _ := h.beginHandOver(context.Background(), "assistant", "ntf_z")
+				if rel != nil {
+					rel()
+				}
+				results <- first
+			}()
+		}
+		<-st.entered
+		synctest.Wait()
+		close(st.gate)
+		a, b := <-results, <-results
+		if a == b {
+			t.Fatalf("both %v: want exactly one delivery", a)
+		}
+	})
 }
 
 // hookHandOver records HandOverFirst / HandOverForget calls and supports hooks for quiesce interleavings.

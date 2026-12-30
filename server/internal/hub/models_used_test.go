@@ -122,7 +122,7 @@ func TestTypedModelOfAnAsyncStartRememberedOnceItStarted(t *testing.T) {
 		}
 		return map[string]any{}, nil
 	})
-	connectAssistant(t, h)
+	ta := connectAssistant(t, h)
 	m := h.localMachine("box")
 	remembered := func() []string {
 		var list []struct{ Machine, Launcher, Model string }
@@ -144,23 +144,41 @@ func TestTypedModelOfAnAsyncStartRememberedOnceItStarted(t *testing.T) {
 	failed := proto.Session{SessionID: "a1", Status: proto.StatusOffline, StartError: "invalid model"}
 
 	start("gw/async-fails")
-	m.setSessions([]proto.Session{starting})
-	time.Sleep(4 * startSettlePoll)
+	// Run FollowStarts synchronously on each starting row before checking the negative case.
+	listStarting := func(rows ...proto.Session) {
+		m.setSessions(rows)
+		ta.svc.SessionsChanged(context.Background(), assistant.DeviceSessions{MachineID: "box", Sessions: rows})
+	}
+	listStarting(starting)
 	if got := remembered(); len(got) != 0 {
 		t.Fatalf("remembered while it starts: %v", got)
 	}
 	m.setSessions([]proto.Session{failed})
-	time.Sleep(4 * startSettlePoll)
+	eventually(t, 5*time.Second, "failed async start counted in launcher health", func() bool {
+		var health struct {
+			Counted []struct{ Machine, Session string } `json:"counted_starts"`
+		}
+		if ok, err := h.store.Setting(context.Background(), "launchers.health", &health); err != nil || !ok {
+			return false
+		}
+		for _, start := range health.Counted {
+			if start.Machine == "box" && start.Session == failed.SessionID {
+				return true
+			}
+		}
+		return false
+	})
 
 	start("gw/async-ok")
-	m.setSessions([]proto.Session{failed, {SessionID: "a2", Status: proto.StatusIdle, Starting: true}})
-	time.Sleep(4 * startSettlePoll)
+	listStarting(failed, proto.Session{SessionID: "a2", Status: proto.StatusIdle, Starting: true})
 	if got := remembered(); len(got) != 0 {
 		t.Fatalf("remembered before it started: %v", got)
 	}
 	m.setSessions([]proto.Session{failed, {SessionID: "a2", Status: proto.StatusIdle, Model: "route/async-ok"}})
 	eventually(t, 5*time.Second, "the started one's model remembered", func() bool { return slices.Equal(remembered(), []string{"gw/async-ok"}) })
-	time.Sleep(4 * startSettlePoll)
+	if w := modelsRequest(h, "GET", "/api/v1/machines/box/launchers/claude/models", ""); w.Code != http.StatusOK {
+		t.Fatalf("models list after settle: %d %s", w.Code, w.Body)
+	}
 	if got := remembered(); !slices.Equal(got, []string{"gw/async-ok"}) {
 		t.Fatalf("the failed one's came too: %v", got)
 	}

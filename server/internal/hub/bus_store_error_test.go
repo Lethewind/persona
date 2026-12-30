@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -37,7 +38,13 @@ func TestBusStoreErrorIsNotARevokedToken(t *testing.T) {
 	h.bus.idents = idents
 	mux := http.NewServeMux()
 	h.busRoutes(mux)
-	srv := httptest.NewServer(mux)
+	var dials atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mux.ServeHTTP(w, r)
+		if r.URL.Path == bus.Path {
+			dials.Add(1)
+		}
+	}))
 	defer srv.Close()
 	tok := busToken(t, h, "m-abc123", "工作")
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -61,9 +68,12 @@ func TestBusStoreErrorIsNotARevokedToken(t *testing.T) {
 	c := &bus.Client{Hub: srv.URL, Token: tok, HelloMethod: busHello, StopWhenRevoked: true,
 		HelloParams: func() any { return map[string]any{"id": "m-abc123"} },
 		Backoff:     10 * time.Millisecond, MaxBackoff: 50 * time.Millisecond}
+	beforeDials := dials.Load()
 	ran := make(chan error, 1)
 	go func() { ran <- c.Run(ctx) }()
-	time.Sleep(300 * time.Millisecond) // several refused dials
+	eventually(t, 5*time.Second, "several refused dials while store is down", func() bool {
+		return dials.Load() >= beforeDials+3
+	})
 	select {
 	case err := <-ran:
 		t.Fatalf("the client stopped while the store was down: %v", err)
@@ -132,15 +142,18 @@ type writerFunc func([]byte) (int, error)
 
 func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
 
-// slowIdents is memIdents whose lookups take a moment and give up when their context ends, as pgx does.
+// slowIdents is memIdents whose lookups block on a test gate and give up when their context ends, as pgx does.
 type slowIdents struct {
 	memIdents
+	started   chan struct{}
+	release   chan struct{}
 	cancelled atomic.Int32
 }
 
 func (s *slowIdents) BusIdentityByHash(ctx context.Context, hash string) (*db.BusIdentity, error) {
+	s.started <- struct{}{}
 	select {
-	case <-time.After(150 * time.Millisecond):
+	case <-s.release:
 		return s.memIdents.BusIdentityByHash(ctx, hash)
 	case <-ctx.Done():
 		s.cancelled.Add(1)
@@ -151,24 +164,45 @@ func (s *slowIdents) BusIdentityByHash(ctx context.Context, hash string) (*db.Bu
 // A disconnected caller must not cancel or poison the shared lookup.
 func TestBusHangUpMidLookupIsNotAStoreError(t *testing.T) {
 	h := newTestHub(t)
-	idents := &slowIdents{}
+	const attempts = 5
+	idents := &slowIdents{
+		started: make(chan struct{}, 1),
+		release: make(chan struct{}),
+	}
 	h.bus.idents = idents
 	mux := http.NewServeMux()
 	h.busRoutes(mux)
-	srv := httptest.NewServer(mux)
+	// Capture the request's cancellation while its lookup is still blocked.
+	// Wait for the whole handler, including any store-down accounting.
+	requests := make(chan context.Context, 1)
+	handled := make(chan struct{}, attempts)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests <- r.Context()
+		mux.ServeHTTP(w, r)
+		handled <- struct{}{}
+	}))
 	defer srv.Close()
+	release := sync.OnceFunc(func() { close(idents.release) })
+	defer release()
 	tok := busToken(t, h, "m-abc123", "工作")
 	addr := strings.TrimPrefix(srv.URL, "http://")
-	for range 5 {
+	for range attempts {
 		conn, err := net.Dial("tcp", addr)
 		requireNoError(t, err)
-		_, _ = conn.Write([]byte("GET " + bus.Path + " HTTP/1.1\r\nHost: " + addr + "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
+		defer conn.Close()
+		_, err = conn.Write([]byte("GET " + bus.Path + " HTTP/1.1\r\nHost: " + addr + "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
 			"Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nAuthorization: Bearer " + tok + "\r\n\r\n"))
-		time.Sleep(20 * time.Millisecond) // the lookup has begun
+		requireNoError(t, err)
+		req := receiveWithin(t, requests, 5*time.Second, "bus request to arrive")
+		receiveWithin(t, idents.started, 5*time.Second, "identity lookup to begin")
 		_ = conn.(*net.TCPConn).SetLinger(0)
 		_ = conn.Close()
+		receiveWithin(t, req.Done(), 5*time.Second, "request context to observe client hang-up")
 	}
-	time.Sleep(300 * time.Millisecond) // every lookup ran to its end
+	release()
+	for range attempts {
+		receiveWithin(t, handled, 5*time.Second, "bus handler to finish")
+	}
 	requireEqual(t, idents.cancelled.Load(), 0, "canceled identity lookups")
 	requireThat(t, h.bus.storeDown.Load() == 0, "a hang-up set the store-down answer")
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

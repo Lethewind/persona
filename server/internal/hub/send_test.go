@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant"
@@ -81,34 +82,43 @@ func TestOwnerApprovalReplyDoesNotReachNode(t *testing.T) {
 // A retry with the same client_msg_id — the app resends what got no answer — is not typed again, also when it comes
 // while the first is still being typed.
 func TestSendRetryIsNotTypedTwice(t *testing.T) {
-	h := newTestHub(t)
-	h.store = newSentStore()
-	var typed atomic.Int32
-	pipeNode(t, h, "box", func(context.Context) error {
-		typed.Add(1)
-		time.Sleep(100 * time.Millisecond)
-		return nil
-	})
-	mux := h.routes()
-	body := `{"text":"你好","client_msg_id":"m1"}`
-	var wg sync.WaitGroup
-	for range 3 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			if code, out := call(t, mux, "POST", sendPath, h.cfg.Token, body); code != 200 {
-				t.Errorf("%d %v", code, out)
+	synctest.Test(t, func(t *testing.T) {
+		h := newTestHub(t)
+		h.store = newSentStore()
+		var typed atomic.Int32
+		typing := make(chan struct{})
+		release := make(chan struct{})
+		pipeNode(t, h, "box", func(context.Context) error {
+			if typed.Add(1) == 1 {
+				close(typing)
+				<-release
 			}
-		}()
-	}
-	wg.Wait()
-	if code, _ := call(t, mux, "POST", sendPath, h.cfg.Token, body); code != 200 || typed.Load() != 1 {
-		t.Fatalf("typed %d times (last %d)", typed.Load(), code)
-	}
-	call(t, mux, "POST", sendPath, h.cfg.Token, `{"text":"你好","client_msg_id":"m2"}`)
-	if typed.Load() != 2 {
-		t.Fatal("a new id is a new message")
-	}
+			return nil
+		})
+		mux := h.routes()
+		body := `{"text":"你好","client_msg_id":"m1"}`
+		var wg sync.WaitGroup
+		for range 3 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				if code, out := call(t, mux, "POST", sendPath, h.cfg.Token, body); code != 200 {
+					t.Errorf("%d %v", code, out)
+				}
+			}()
+		}
+		<-typing
+		synctest.Wait()
+		close(release)
+		wg.Wait()
+		if code, _ := call(t, mux, "POST", sendPath, h.cfg.Token, body); code != 200 || typed.Load() != 1 {
+			t.Fatalf("typed %d times (last %d)", typed.Load(), code)
+		}
+		call(t, mux, "POST", sendPath, h.cfg.Token, `{"text":"你好","client_msg_id":"m2"}`)
+		if typed.Load() != 2 {
+			t.Fatal("a new id is a new message")
+		}
+	})
 }
 
 // The connection to the node broke while the message was being typed (2026-10-31: a reconnect during a send — the
