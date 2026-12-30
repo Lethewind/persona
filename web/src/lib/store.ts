@@ -1462,6 +1462,10 @@ let retry = 0;
 let retryTimer: number | undefined;
 let lastMessage = 0;
 let lastPing = 0;
+let connectStartedAt = 0;
+let handshakeTimer: number | undefined;
+const HANDSHAKE_LIMIT = 70_000;
+const WAKE_LIMIT = 40_000;
 let stopped = true;
 // A reconnect after a drop is invisible for a while (lib/reconnect.ts): the drop that began while online, the
 // attempts since, the ones in the quick phase after a restart, and the timer that shows the drop once the grace ends.
@@ -1520,6 +1524,7 @@ export function evaluateHubCompat(
 
 onClientCompatRefusal((refusal) => {
   stopped = true;
+  clearTimeout(handshakeTimer);
   clearTimeout(retryTimer);
   cancelLinkProbe();
   if (ws && authenticatedSocket === ws && ws.readyState === WebSocket.OPEN) ws.close();
@@ -1563,6 +1568,7 @@ const FEATURES_CHANGED = "features_changed";
 export function connect() {
   if (state.compatIssue) return;
   setCompatibilityFeatures([]);
+  clearTimeout(handshakeTimer);
   const cold = stopped && !state.loaded;
   stopped = false;
   clearTimeout(retryTimer);
@@ -1578,11 +1584,21 @@ export function connect() {
   const query = wsQuery(cursor, [SESSIONS_LIST_FEATURE, SESSIONS_LIST_CHANGES_FEATURE, SESSIONS_DELTA_FEATURE, SESSION_LIVE_FEATURE, FEATURES_CHANGED, ...CLIENT_FEATURES.slice(4, 7)]);
   const sock = new WebSocket(`${proto}//${location.host}${BASE}/api/v1/ws?${query}`, wsAuthProtocols(socketToken));
   ws = sock;
+  connectStartedAt = Date.now();
+  // A handshake must time out even if the heartbeat only runs after open.
+  handshakeTimer = window.setTimeout(function checkHandshake() {
+    if (ws !== sock || stopped || !isSocketConnecting(sock)) return;
+    const delay = Math.max(connectStartedAt + HANDSHAKE_LIMIT + 1, refusedUntil) - Date.now();
+    if (delay > 0) handshakeTimer = window.setTimeout(checkHandshake, delay);
+    else connect();
+  }, HANDSHAKE_LIMIT + 1);
   restartNotice = false;
   // an attempt does not move offline back to connecting: the pill stays on one phase while the hub is down instead of
   // flipping at every backoff tick (the app's ConnectionTitle); shownConn decides it when the attempt fails
   let opened = false; // the handshake went through: a close before the hello is no refusal
   sock.onopen = () => {
+    if (ws !== sock) return;
+    clearTimeout(handshakeTimer);
     opened = true;
     socketOpenListeners.forEach((listener) => listener());
     socketOpenedAt = Date.now(); // a direction tree read since then serves this hello (lib/direction-tree.ts)
@@ -1656,6 +1672,7 @@ export function connect() {
   };
   sock.onclose = (ev) => {
     flushDerived();
+    if (ws === sock) clearTimeout(handshakeTimer);
     if (ws === sock) directionTreeAwaitsHello(false); // no hello: whoever waited for the tree reads it now
     if (ws !== sock) return;
     const wasLive = authenticatedSocket === sock;
@@ -1824,6 +1841,8 @@ export function disconnect() {
   ws = null;
   if (state.link.lastError) set({ link: { ...state.link, lastError: undefined } });
   socketChanged(false);
+  lastMessage = 0;
+  clearTimeout(handshakeTimer);
 }
 
 // A socket that went quiet (sleep, network change) is reconnected. The hub's own pings are WebSocket control frames
@@ -1850,7 +1869,12 @@ function stopSocketCheck() {
 /** One look at the socket (every 5 s): reconnect a quiet one, or ask a hub with app_ping whether it is there. */
 export function checkSocket() {
   const now = Date.now();
-  if (!ws || ws.readyState !== WebSocket.OPEN) return;
+  if (!ws || stopped || now < refusedUntil) return;
+  if (isSocketConnecting(ws)) {
+    if (now - connectStartedAt > HANDSHAKE_LIMIT) connect();
+    return;
+  }
+  if (ws.readyState !== WebSocket.OPEN) return;
   if (now - lastMessage > 70_000) {
     connect();
     return;
@@ -1867,20 +1891,47 @@ if (typeof document !== "undefined") {
     // websocket push can be missed while frozen; a cheap list reconciliation on return retires it before the owner
     // presses a button that can no longer work.
     if (!stopped) void refreshTodos({ coalesce: true });
-    if (!pageInFront()) return;
-    if (pushedHidden) todosPushed();
-    if (!stopped && (!ws || Date.now() - lastMessage > 40_000)) connect();
+    handleVisibilityChange();
   });
 }
 if (typeof window !== "undefined") {
-  window.addEventListener("online", () => {
-    set({ link: { ...state.link, networkUp: true } });
-    if (!stopped) {
-      cancelLinkProbe();
-      connect();
-    }
-  });
-  window.addEventListener("offline", () => set({ link: { ...state.link, networkUp: false } }));
+  window.addEventListener("online", handleNetworkOnline);
+  window.addEventListener("offline", handleNetworkOffline);
+}
+
+function isSocketConnecting(sock: WebSocket): boolean {
+  return sock.readyState === 0;
+}
+
+function reconnectOnWake(networkRestored: boolean) {
+  const now = Date.now();
+  if (stopped || now < refusedUntil) return;
+  if (ws && isSocketConnecting(ws)) {
+    if (now - connectStartedAt <= WAKE_LIMIT) return;
+  } else if (ws?.readyState === WebSocket.OPEN) {
+    if (!networkRestored && now - lastMessage <= WAKE_LIMIT) return;
+  } else if (state.link.nextTry > now && (!networkRestored || refusals > 0)) {
+    // Only a real network recovery can shorten ordinary backoff.
+    return;
+  }
+  if (networkRestored) cancelLinkProbe();
+  connect();
+}
+
+export function handleVisibilityChange() {
+  if (!pageInFront()) return;
+  if (pushedHidden) todosPushed();
+  reconnectOnWake(false);
+}
+
+export function handleNetworkOnline() {
+  const wasOffline = !state.link.networkUp;
+  set({ link: { ...state.link, networkUp: true } });
+  reconnectOnWake(wasOffline);
+}
+
+export function handleNetworkOffline() {
+  set({ link: { ...state.link, networkUp: false } });
 }
 
 /** The tree read again: its leaders become the assistant's (a new one not listed yet: the assistant is read again). */
