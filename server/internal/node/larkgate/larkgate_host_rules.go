@@ -1,6 +1,7 @@
 package larkgate
 
 import (
+	"net/http"
 	"path"
 	"regexp"
 	"slices"
@@ -11,6 +12,7 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/shellcmd"
 	"github.com/nwverse/persona/server/internal/voicelint"
+	"mvdan.cc/sh/v3/syntax"
 )
 
 var gateLiteralWriteMethod = lazyre.New(`(?i)(POST|PUT|PATCH|DELETE)\b`)
@@ -22,31 +24,146 @@ func GateWrite(gates []proto.CommandGate, command string) (proto.CommandGate, bo
 	return g, write
 }
 
+func gateRawArgsWrite(args []string) (write, known bool) {
+	if len(args) == 0 {
+		return false, false
+	}
+	info := scanGateCurlMethodFlags(args)
+	isKnownWrite := func(m string) bool {
+		return m == http.MethodPost || m == http.MethodPut || m == http.MethodPatch || m == http.MethodDelete
+	}
+	if isKnownWrite(info.posMethod) {
+		return true, true
+	}
+	if info.posDynamic {
+		return true, isKnownWrite(info.explicitOverride) || (info.hasBodyUpload && !info.hasGetFlag)
+	}
+	if info.overrideDynamic {
+		return true, false
+	}
+	if info.explicitOverride != "" && info.explicitOverride != http.MethodGet && info.explicitOverride != http.MethodHead {
+		return true, isKnownWrite(info.explicitOverride)
+	}
+	if info.forcePost || (info.hasBodyUpload && !info.hasGetFlag) {
+		return true, true
+	}
+	return false, false
+}
+
+func gateWriteInspectWords(gates []proto.CommandGate, words []string, depth int) (proto.CommandGate, bool, bool) {
+	if len(words) == 0 {
+		return proto.CommandGate{}, false, false
+	}
+	words = append([]string{strings.TrimPrefix(words[0], "=")}, words[1:]...)
+	rawWords := words
+	words, parsed := UnwrapCommand(words)
+	if !parsed || len(words) == 0 {
+		if !parsed && depth < 16 {
+			if allArgs, envCmd, hasSplit, ok := extractEnvSplitArgs(rawWords); hasSplit {
+				if ok {
+					if g, write, known := GateWriteDepth(gates, envCmd, depth+1); write {
+						return g, true, known
+					}
+					for k := 0; k+1 < len(allArgs); k++ {
+						if gateIdx := GateOf(gates, allArgs[k]); gateIdx >= 0 {
+							if write, known := gateRawArgsWrite(allArgs[k+1:]); write {
+								return gates[gateIdx], true, known
+							}
+						}
+					}
+				} else if GateNamedFields(gates, rawWords) {
+					for _, g := range gates {
+						if GateNamedFields([]proto.CommandGate{g}, rawWords) {
+							return g, true, false
+						}
+					}
+				}
+			}
+		}
+		return proto.CommandGate{}, false, false
+	}
+	if (words[0] == "bash" || words[0] == "sh") && len(words) > 1 && GateOf(gates, words[1]) >= 0 {
+		words = words[1:]
+	}
+	if depth < 16 {
+		scripts, _, _ := extractShellScripts(words)
+		if words[0] == "eval" && len(words) > 1 {
+			scripts = append(scripts, strings.Join(words[1:], " "))
+		}
+		if CodeBuiltinRuns(words[0], words) {
+			scripts = append(scripts, extractEmulateScripts(words)...)
+		}
+		if words[0] == "trap" {
+			if trapScripts, queryOnly := extractTrapScripts(words); !queryOnly {
+				scripts = append(scripts, trapScripts...)
+			}
+		}
+		for _, script := range scripts {
+			if g, write, known := GateWriteDepth(gates, script, depth+1); write {
+				return g, true, known
+			}
+		}
+	}
+	if gateIdx := GateOf(gates, words[0]); gateIdx >= 0 {
+		if write, known := gateRawArgsWrite(words[1:]); write {
+			return gates[gateIdx], true, known
+		}
+	}
+	return proto.CommandGate{}, false, false
+}
+
 // GateWriteDepth is GateWrite with script/eval recursion depth and the known-write-method flag.
 func GateWriteDepth(gates []proto.CommandGate, command string, depth int) (proto.CommandGate, bool, bool) {
 	if depth < 16 {
 		if segments, ok := shellcmd.Split(command); ok {
 			for _, segment := range segments {
-				words := segment.Words
-				for len(words) > 0 && IsAssignment(words[0]) {
-					words = words[1:]
-				}
-				words, parsed := UnwrapCommand(words)
-				if !parsed {
-					continue
-				}
-				script := ""
-				if i := ShellScriptIndex(words); i >= 0 {
-					script = words[i]
-				}
-				if len(words) > 0 && words[0] == "eval" {
-					script = strings.Join(words[1:], " ")
-				}
-				if script != "" {
-					if g, write, known := GateWriteDepth(gates, script, depth+1); write {
+				for _, nested := range segment.Nested {
+					if inner, isArith := LarkArithmetic(nested); isArith {
+						for _, c := range inner {
+							if g, write, known := GateWriteDepth(gates, c, depth+1); write {
+								return g, true, known
+							}
+						}
+						continue
+					}
+					if g, write, known := GateWriteDepth(gates, nested, depth+1); write {
 						return g, true, known
 					}
 				}
+				words := segment.Words
+				for len(words) > 0 && (words[0] == "do" || words[0] == "then" || words[0] == "else") {
+					words = words[1:]
+				}
+				for len(words) > 0 && IsAssignment(words[0]) {
+					words = words[1:]
+				}
+				if g, write, known := gateWriteInspectWords(gates, words, depth); write {
+					return g, true, known
+				}
+			}
+		} else if tree, _ := syntax.NewParser().Parse(strings.NewReader(command), ""); tree != nil {
+			var foundGate proto.CommandGate
+			var foundWrite, foundKnown bool
+			syntax.Walk(tree, func(node syntax.Node) bool {
+				if foundWrite {
+					return false
+				}
+				call, ok := node.(*syntax.CallExpr)
+				if !ok || len(call.Args) == 0 {
+					return true
+				}
+				words := make([]string, len(call.Args))
+				for i, arg := range call.Args {
+					words[i], _ = ExecutionWord(arg)
+				}
+				if g, write, known := gateWriteInspectWords(gates, words, depth); write {
+					foundGate, foundWrite, foundKnown = g, true, known
+					return false
+				}
+				return true
+			})
+			if foundWrite {
+				return foundGate, true, foundKnown
 			}
 		}
 	}
