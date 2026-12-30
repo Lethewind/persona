@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/osproc"
 )
 
 // Control is `herdr terminal session control <pane> --cols C --rows R`: the terminal's one attach slot, held over
@@ -44,6 +46,9 @@ var ErrTakenOver = errors.New("taken_over")
 // controlWait bounds the wait for herdr's first answer (a frame, or why not).
 const controlWait = 8 * time.Second
 
+// controlCloseGrace is how long Close waits for stdin EOF to end herdr before force-killing its process group.
+const controlCloseGrace = 3 * time.Second
+
 // StartControl takes the pane's terminal at cols × rows and streams frames to fn until it ends (ctx ending ends it). It returns once
 // herdr answered: with the first frame already given to fn, or ErrAttachBusy (takeover false and the slot is held).
 func (c *Client) StartControl(ctx context.Context, pane string, cols, rows int, takeover bool, fn func(Frame)) (*Control, error) {
@@ -55,12 +60,15 @@ func (c *Client) StartControl(ctx context.Context, pane string, cols, rows int, 
 		args = append(args, "--takeover")
 	}
 	cmd := c.command(args...) // ctx ending lets go through Close: stdin first, a kill only if that fails
+	cmd.SysProcAttr = osproc.SessionGroupAttr()
+	cmd.WaitDelay = 2 * time.Second
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err
 	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
+		_ = in.Close()
 		return nil, err
 	}
 	var stderr strings.Builder
@@ -94,6 +102,7 @@ func (c *Client) StartControl(ctx context.Context, pane string, cols, rows int, 
 					s.mu.Unlock()
 					s.Close()
 					if cmd.Process != nil {
+						_ = osproc.StopGroup(cmd.Process.Pid, true)
 						_ = cmd.Process.Kill()
 					}
 				}
@@ -152,6 +161,9 @@ func (c *Client) StartControl(ctx context.Context, pane string, cols, rows int, 
 			}
 		}
 		_ = cmd.Wait()
+		// WaitDelay can close the stderr copier before the close timer fires.
+		// Reap the rest of this private group before releasing the attach slot.
+		osproc.SweepGroup(cmd.Process.Pid, time.Second)
 		if !started {
 			select {
 			case first <- s.endError(strings.TrimSpace(stderr.String())):
@@ -165,6 +177,7 @@ func (c *Client) StartControl(ctx context.Context, pane string, cols, rows int, 
 	case err := <-first:
 		if err != nil {
 			s.Close()
+			<-s.done
 			return nil, err
 		}
 		if ctx.Done() != nil {
@@ -196,6 +209,7 @@ func (s *Control) abortStart(abortCh, firstFnDone chan struct{}, err error) erro
 	if waitFirst {
 		<-firstFnDone
 	}
+	<-s.done
 	return err
 }
 
@@ -422,12 +436,13 @@ func (s *Control) Close() {
 			return
 		}
 		go func() {
-			timer := time.NewTimer(3 * time.Second)
+			timer := time.NewTimer(controlCloseGrace)
 			defer timer.Stop()
 			select {
 			case <-s.done:
 			case <-timer.C:
 				if s.cmd.Process != nil {
+					_ = osproc.StopGroup(s.cmd.Process.Pid, true)
 					_ = s.cmd.Process.Kill()
 				}
 			}

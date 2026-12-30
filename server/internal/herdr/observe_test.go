@@ -2,12 +2,16 @@ package herdr
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/osproc"
 )
 
 func TestObserveStreamsFramesAtTheGivenSize(t *testing.T) {
@@ -82,4 +86,64 @@ func TestPaneSizeIsItsRect(t *testing.T) {
 	if err != nil || cols != 86 || rows != 44 {
 		t.Fatalf("size = %d×%d, %v", cols, rows, err)
 	}
+}
+
+func TestObserveCancelKillsProcessGroupAndHonorsWaitDelay(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the stand-in herdr is a shell script")
+	}
+	dir := t.TempDir()
+	pidPath := filepath.Join(dir, "desc.pid")
+	bin := filepath.Join(dir, "herdr")
+	// Emit one frame after spawning a grandchild holding stdout/stderr, then block until killed.
+	script := "#!/bin/sh\n" +
+		"sleep 15 &\n" +
+		"echo $! > " + pidPath + "\n" +
+		"printf '{\"type\":\"terminal.frame\",\"seq\":1,\"full\":true,\"width\":80,\"height\":24,\"bytes\":\"aGk=\"}\\n'\n" +
+		"wait\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	gotFrame := make(chan struct{})
+	var once sync.Once
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- (&Client{Bin: bin}).Observe(ctx, "w1:p2", 80, 24, func(Frame) {
+			once.Do(func() { close(gotFrame) })
+		})
+	}()
+
+	select {
+	case <-gotFrame:
+	case err := <-errCh:
+		t.Fatalf("Observe exited before first frame: %v", err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for first Observe frame")
+	}
+
+	descPID := readDescendantPID(t, pidPath)
+	if !osproc.Alive(descPID) {
+		t.Fatalf("descendant pid %d not alive before cancel", descPID)
+	}
+
+	cancelAt := time.Now()
+	cancel()
+
+	select {
+	case err := <-errCh:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Observe err = %v, want context.Canceled", err)
+		}
+	case <-time.After(6 * time.Second):
+		t.Fatal("Observe hung past 6s safety deadline after cancel")
+	}
+	if elapsed := time.Since(cancelAt); elapsed >= 3*time.Second {
+		t.Fatalf("Observe took %v after cancel, want < 3s", elapsed)
+	}
+
+	waitProcessDead(t, descPID)
 }

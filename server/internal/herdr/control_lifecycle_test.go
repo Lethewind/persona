@@ -7,10 +7,13 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/osproc"
 )
 
 func openTestFIFO(t *testing.T, name string) (string, *os.File) {
@@ -319,4 +322,155 @@ func TestControlTerminatesChildOnOversizedLine(t *testing.T) {
 	if err := ctrl.Err(); err == nil || !strings.Contains(err.Error(), "response line over") {
 		t.Fatalf("ctrl.Err() = %v, want oversized line error", err)
 	}
+}
+
+func readDescendantPID(t *testing.T, path string) int {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read pid file %s: %v", path, err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil || pid <= 0 {
+		t.Fatalf("invalid descendant pid %q in %s: %v", string(b), path, err)
+	}
+	t.Cleanup(func() { _ = osproc.Kill(pid) })
+	return pid
+}
+
+func waitProcessDead(t *testing.T, pid int) {
+	t.Helper()
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	deadline := time.NewTimer(2 * time.Second)
+	defer deadline.Stop()
+	for osproc.Alive(pid) {
+		select {
+		case <-tick.C:
+		case <-deadline.C:
+			t.Fatalf("descendant pid %d is still alive", pid)
+		}
+	}
+}
+
+// Canceling StartControl must kill the child's entire process group and wait for the session
+// goroutine (and process exit) to finish before returning, so retries see a clean slate.
+func TestStartControlCancelKillsDescendantProcessGroup(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the stand-in herdr is a shell script")
+	}
+
+	dir := t.TempDir()
+	startedPath, startedFIFO := openTestFIFO(t, "started.fifo")
+	pidPath := filepath.Join(dir, "desc.pid")
+	slotPath := filepath.Join(dir, "slot.taken")
+	bin := filepath.Join(dir, "herdr")
+	// First run spawns a descendant holding stdout/stderr and ignores stdin EOF; second run acts healthy.
+	script := "#!/bin/sh\n" +
+		"if [ ! -e " + slotPath + " ]; then\n" +
+		"  : > " + slotPath + "\n" +
+		"  sleep 15 &\n" +
+		"  echo $! > " + pidPath + "\n" +
+		"  printf x > " + startedPath + "\n" +
+		"  wait\n" +
+		"fi\n" +
+		"printf '{\"type\":\"terminal.frame\",\"seq\":1,\"full\":true,\"width\":80,\"height\":24,\"bytes\":\"aGk=\"}\\n'\n" +
+		"cat >/dev/null\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var descPIDVal atomic.Int64
+	go func() {
+		var buf [1]byte
+		if _, err := startedFIFO.Read(buf[:]); err == nil {
+			if b, err := os.ReadFile(pidPath); err == nil {
+				if pid, convErr := strconv.Atoi(strings.TrimSpace(string(b))); convErr == nil {
+					descPIDVal.Store(int64(pid))
+				}
+			}
+		}
+		cancel()
+	}()
+
+	c := &Client{Bin: bin}
+	start := time.Now()
+	s, err := c.StartControl(ctx, "w1:p1", 80, 24, false, func(Frame) {})
+	elapsed := time.Since(start)
+	descPID := int(descPIDVal.Load())
+	if descPID > 0 {
+		t.Cleanup(func() { _ = osproc.Kill(descPID) })
+	}
+	if s != nil || !errors.Is(err, context.Canceled) {
+		if s != nil {
+			s.Close()
+		}
+		t.Fatalf("StartControl = (%v, %v), want (nil, context.Canceled)", s, err)
+	}
+	if descPID <= 0 {
+		t.Fatalf("failed to capture descendant pid: %d", descPID)
+	}
+	if elapsed >= 6*time.Second {
+		t.Fatalf("StartControl cancel took %v, want < 6s", elapsed)
+	}
+	waitProcessDead(t, descPID)
+
+	// Subsequent attach must succeed immediately.
+	s2, err := c.StartControl(context.Background(), "w1:p1", 80, 24, false, func(Frame) {})
+	if err != nil || s2 == nil {
+		t.Fatalf("subsequent StartControl = (%v, %v), want success", s2, err)
+	}
+	s2.Close()
+	select {
+	case <-s2.Done():
+	case <-time.After(6 * time.Second):
+		t.Fatal("subsequent control session did not finish after Close")
+	}
+}
+
+// Control.Close must kill process-group descendants holding stderr after the stdin-EOF grace window
+// instead of blocking cmd.Wait() indefinitely.
+func TestControlCloseKillsDescendantHoldingStderr(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the stand-in herdr is a shell script")
+	}
+
+	dir := t.TempDir()
+	pidPath := filepath.Join(dir, "desc.pid")
+	bin := filepath.Join(dir, "herdr")
+	// Descendant closes stdout (>/dev/null) so only stderr stays open after sh exits on stdin EOF.
+	script := "#!/bin/sh\n" +
+		"sleep 15 >/dev/null &\n" +
+		"echo $! > " + pidPath + "\n" +
+		"printf '{\"type\":\"terminal.frame\",\"seq\":1,\"full\":true,\"width\":80,\"height\":24,\"bytes\":\"aGk=\"}\\n'\n" +
+		"cat >/dev/null\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	ctrl, err := (&Client{Bin: bin}).StartControl(context.Background(), "w1:p1", 80, 24, false, func(Frame) {})
+	if err != nil {
+		t.Fatalf("StartControl: %v", err)
+	}
+	descPID := readDescendantPID(t, pidPath)
+	t.Cleanup(ctrl.Close)
+
+	if !osproc.Alive(descPID) {
+		t.Fatalf("descendant pid %d is not alive before Close", descPID)
+	}
+
+	start := time.Now()
+	ctrl.Close()
+	select {
+	case <-ctrl.Done():
+	case <-time.After(6 * time.Second):
+		t.Fatal("ctrl.Done() blocked with descendant holding stderr")
+	}
+	if elapsed := time.Since(start); elapsed >= 6*time.Second {
+		t.Fatalf("ctrl.Close took %v, want < 6s", elapsed)
+	}
+	waitProcessDead(t, descPID)
 }
