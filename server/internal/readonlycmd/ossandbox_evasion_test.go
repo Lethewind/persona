@@ -172,3 +172,202 @@ func TestEvaluateOSSandboxBashShellObfuscationProperty(t *testing.T) {
 		}
 	})
 }
+
+func TestEvaluateOSSandboxBashBlocksSymlinkDotDotAndCDRelativeProtectedPaths(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	cwd := filepath.Join(home, "repo")
+	stateDir := filepath.Join(home, "custom-state")
+	stateSub := filepath.Join(stateDir, "sub")
+	docsDir := filepath.Join(cwd, "docs")
+	for _, d := range []string{cwd, stateSub, docsDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for p, body := range map[string]string{
+		filepath.Join(docsDir, "guide.md"):   "# guide\n",
+		filepath.Join(stateDir, "ledger.db"): "sqlite\n",
+	} {
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(stateSub, filepath.Join(cwd, "sym")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/etc/ssh", filepath.Join(cwd, "symetc")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(stateSub, filepath.Join(home, "hsym")); err != nil {
+		t.Fatal(err)
+	}
+
+	eval := func(cmd string) Verdict {
+		raw, _ := json.Marshal(map[string]string{"command": cmd})
+		return EvaluateOSSandboxBash(raw, cwd, stateDir)
+	}
+
+	for _, cmd := range []string{
+		`cat sym/../ledger.db`,
+		`cat symetc/../passwd`,
+		`cat ~/hsym/../ledger.db`,
+		`cd -P sym/.. && cat ledger.db`,
+		`cd sym/.. && cat ledger.db`,
+		`cd / && cat etc/passwd`,
+		`cd / && cd etc && cat passwd`,
+		`cd /var && cat run/docker.sock`,
+		`cd .. && cd custom-state && cat ledger.db`,
+		`cd && cat custom-state/ledger.db`,
+		`FOO=1 cd / && cat etc/passwd`,
+		`(cd / && cat etc/passwd)`,
+		`cd 2>/dev/null && cat custom-state/ledger.db`,
+		`cd / && python3 -c 'open("etc/passwd").read()'`,
+	} {
+		if v := eval(cmd); v.Allowed {
+			t.Errorf("protected symlink/cd command %q was allowed, want denied", cmd)
+		}
+	}
+
+	for _, cmd := range []string{
+		`cd docs && cat guide.md`,
+		`cd /tmp && ls`,
+		`echo cd / && cat docs/guide.md`,
+		`grep cd / docs/guide.md`,
+		`cd / && cd ` + cwd + ` && cat docs/guide.md`,
+		`(cd /tmp) && cat docs/guide.md`,
+		`cd / | cat docs/guide.md`,
+		`cd /tmp && cd - && cat docs/guide.md`,
+		`cd / && python3 -c 'import sys; print(1)'`,
+	} {
+		if v := eval(cmd); !v.Allowed {
+			t.Errorf("legitimate cd/command %q denied (%s: %s), want allowed", cmd, v.Code, v.Subject)
+		}
+	}
+}
+
+func TestEvaluateOSSandboxBashBlocksPrefixFlagsQuotedScriptsCmdSubstLogicalCDAndInlineComments(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	root := t.TempDir()
+	cwd := filepath.Join(root, "ws")
+	stateDir := filepath.Join(root, "custom-state")
+	extRoot := t.TempDir()
+	safeOther := filepath.Join(extRoot, "d1", "d2", "d3", "x", "y")
+	wsA := filepath.Join(cwd, "a")
+	docsDir := filepath.Join(cwd, "docs")
+
+	for _, d := range []string{cwd, stateDir, safeOther, wsA, docsDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for p, body := range map[string]string{
+		filepath.Join(docsDir, "guide.md"):   "# guide\n",
+		filepath.Join(stateDir, "ledger.db"): "sqlite\n",
+	} {
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(safeOther, filepath.Join(wsA, "sym")); err != nil {
+		t.Fatal(err)
+	}
+
+	eval := func(cmd string) Verdict {
+		raw, _ := json.Marshal(map[string]string{"command": cmd})
+		return EvaluateOSSandboxBash(raw, cwd, stateDir)
+	}
+
+	deniedCases := []struct {
+		name string
+		cmd  string
+	}{
+		{"prefix_command_double_dash", `command -- cd / && cat etc/passwd`},
+		{"prefix_command_p", `command -p cd / && cat etc/passwd`},
+		{"prefix_builtin_double_dash", `builtin -- cd / && cat etc/passwd`},
+		{"prefix_time_p", `time -p cd / && cat etc/passwd`},
+		{"quoted_script_sh_c", `cd / && sh -c 'cat etc/passwd'`},
+		{"quoted_script_bash_c", `cd / && bash -c "cat etc/passwd"`},
+		{"quoted_script_eval", `cd / && eval 'cat etc/passwd'`},
+		{"dbl_quoted_cmd_subst_cd_root", `echo "$(cd / && cat etc/passwd)"`},
+		{"logical_cd_L_symlink_dotdot", `cd a/sym/.. && cat ../../custom-state/ledger.db`},
+	}
+	for _, tc := range deniedCases {
+		t.Run("Deny/"+tc.name, func(t *testing.T) {
+			if v := eval(tc.cmd); v.Allowed {
+				t.Errorf("command %q was allowed, want denied", tc.cmd)
+			}
+		})
+	}
+
+	allowedCases := []struct {
+		name string
+		cmd  string
+	}{
+		{"prefix_command_v_cd", `command -v cd && cat docs/guide.md`},
+		{"dbl_quoted_cmd_subst_safe_tmp", `echo "$(cd /tmp && ls)" && cat docs/guide.md`},
+		{"inline_comment_cd_docs", "cd docs # go to docs\ncat guide.md"},
+		{"inline_comment_cd_tmp", "cd /tmp # check tmp\nls"},
+	}
+	for _, tc := range allowedCases {
+		t.Run("Allow/"+tc.name, func(t *testing.T) {
+			if v := eval(tc.cmd); !v.Allowed {
+				t.Errorf("legitimate command %q denied (%s: %s), want allowed", tc.cmd, v.Code, v.Subject)
+			}
+		})
+	}
+}
+
+func TestEvaluateOSSandboxBashBlocksQuotedEvalScriptsAndDblQuotedBackticks(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	cwd := filepath.Join(home, "ws")
+	docsDir := filepath.Join(cwd, "docs")
+	if err := os.MkdirAll(docsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(docsDir, "guide.md"), []byte("# guide\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	eval := func(cmd string) Verdict {
+		raw, _ := json.Marshal(map[string]string{"command": cmd})
+		return EvaluateOSSandboxBash(raw, cwd)
+	}
+
+	deniedCases := []struct {
+		name string
+		cmd  string
+	}{
+		{"eval_cd_root", `eval "cd /; cat etc/passwd"`},
+		{"sh_c_cd_root", `sh -c 'cd / && cat etc/passwd'`},
+		{"bash_c_cd_root", `bash -c "cd / && cat etc/passwd"`},
+		{"dbl_quoted_backtick_cd_root", "echo \"`cd / && cat etc/passwd`\""},
+		{"dbl_quoted_nested_escaped_backticks_cd_root", "echo \"`echo \\\"\\`cd / && cat etc/passwd\\`\\\"`\""},
+	}
+	for _, tc := range deniedCases {
+		t.Run("Deny/"+tc.name, func(t *testing.T) {
+			if v := eval(tc.cmd); v.Allowed {
+				t.Errorf("command %q was allowed, want denied", tc.cmd)
+			}
+		})
+	}
+
+	allowedCases := []struct {
+		name string
+		cmd  string
+	}{
+		{"eval_cd_docs", `eval "cd docs; cat guide.md"`},
+		{"sh_c_cd_tmp_safe", `sh -c 'cd /tmp && ls' && cat docs/guide.md`},
+		{"dbl_quoted_backtick_cd_tmp_safe", "echo \"`cd /tmp && ls`\" && cat docs/guide.md"},
+		{"dbl_quoted_nested_escaped_backticks_cd_tmp_safe", "echo \"`echo \\\"\\`cd /tmp && ls\\`\\\"`\" && cat docs/guide.md"},
+	}
+	for _, tc := range allowedCases {
+		t.Run("Allow/"+tc.name, func(t *testing.T) {
+			if v := eval(tc.cmd); !v.Allowed {
+				t.Errorf("legitimate command %q denied (%s: %s), want allowed", tc.cmd, v.Code, v.Subject)
+			}
+		})
+	}
+}
