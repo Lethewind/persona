@@ -201,15 +201,16 @@ func (n *Service) GitStage(ctx context.Context, cwd string, paths []string, unst
 			return nil, err
 		}
 	}
-	args := append([]string{"add", "--"}, paths...)
+	// A path is a file's name as git.status lists it: "[id]" or "*" in one is no pattern, a leading ":" no magic.
+	args := append([]string{"--literal-pathspecs", "add", "--"}, paths...)
 	if unstage {
-		args = append([]string{"restore", "--staged", "--"}, paths...)
+		args = append([]string{"--literal-pathspecs", "restore", "--staged", "--"}, paths...)
 		if _, err := git(ctx, root, "rev-parse", "--verify", "-q", "HEAD"); err != nil {
-			args = append([]string{"rm", "--cached", "-q", "--"}, paths...) // no commit yet: nothing to restore from
+			args = append([]string{"--literal-pathspecs", "rm", "--cached", "-q", "--"}, paths...) // no commit yet: nothing to restore from
 		}
 	}
 	if out, errOut, err := gitExec(ctx, root, 30*time.Second, args...); err != nil {
-		return nil, gitRefusal(args[0], out, errOut, err)
+		return nil, gitRefusal(gitSubcommand(args), out, errOut, err)
 	}
 	return n.settled(ctx, root, &gitResult{})
 }
