@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -227,6 +228,8 @@ func (u *Client) statusError(op string, status int, h http.Header, code int) *Er
 	return e
 }
 
+const maxDurationSeconds = math.MaxInt64 / int64(time.Second)
+
 // retryAfter is the wait a throttled answer asks for: the gateway's x-ogw-ratelimit-reset (seconds until its window
 // resets) or a standard Retry-After (seconds or HTTP-date), whichever is longer; 0 when neither says.
 func retryAfter(h http.Header, now time.Time) time.Duration {
@@ -236,8 +239,8 @@ func retryAfter(h http.Header, now time.Time) time.Duration {
 		if v == "" {
 			continue
 		}
-		if secs, err := strconv.Atoi(v); err == nil && secs > 0 {
-			after = max(after, time.Duration(secs)*time.Second)
+		if d, ok := parseDeltaSeconds(v); ok {
+			after = max(after, d)
 			continue
 		}
 		if k == "Retry-After" {
@@ -247,6 +250,27 @@ func retryAfter(h http.Header, now time.Time) time.Duration {
 		}
 	}
 	return after
+}
+
+func parseDeltaSeconds(v string) (time.Duration, bool) {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return 0, false
+	}
+	secs, err := strconv.ParseInt(v, 10, 64)
+	if err != nil {
+		if errors.Is(err, strconv.ErrRange) && !strings.HasPrefix(v, "-") {
+			return time.Duration(math.MaxInt64), true
+		}
+		return 0, false
+	}
+	if secs <= 0 {
+		return 0, true
+	}
+	if secs >= maxDurationSeconds {
+		return time.Duration(math.MaxInt64), true
+	}
+	return time.Duration(secs) * time.Second, true
 }
 
 // identify reads whose token tok is (user_info) into it. A transient failure or a rate limit is tried again after a
