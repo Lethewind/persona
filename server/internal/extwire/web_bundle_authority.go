@@ -140,8 +140,12 @@ type WebBundleUse struct {
 }
 
 func (s WebBundleStatus) Instance() WebBundleInstance {
+	var grantID WebBundleGrantID
+	if s.Grant != nil {
+		grantID = s.Grant.ID
+	}
 	return WebBundleInstance{WebBundleIntent: s.WebBundleIntent, ActivationID: s.ActivationID,
-		GrantID: s.Grant.ID, BackendArtifactDigest: s.BackendArtifactDigest}
+		GrantID: grantID, BackendArtifactDigest: s.BackendArtifactDigest}
 }
 
 var (

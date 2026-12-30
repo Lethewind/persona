@@ -114,3 +114,36 @@ func TestWebBundleRuntimeWireCompatibility(t *testing.T) {
 		t.Error("only the declared Web bundle event type should be valid")
 	}
 }
+
+func TestWebBundleStatusInstanceGuardsNilGrant(t *testing.T) {
+	base := WebBundleStatus{
+		WebBundleIntent: WebBundleIntent{
+			PageRevision: "rev-1",
+			Digest:       "digest-1",
+		},
+		ActivationID:          "activation-1",
+		BackendArtifactDigest: "backend-digest-1",
+		State:                 WebBundlePendingOwner,
+	}
+
+	gotNil := base.Instance()
+	wantNil := WebBundleInstance{
+		WebBundleIntent:       base.WebBundleIntent,
+		ActivationID:          base.ActivationID,
+		GrantID:               "",
+		BackendArtifactDigest: base.BackendArtifactDigest,
+	}
+	if gotNil != wantNil {
+		t.Fatalf("Instance() with nil Grant = %+v, want %+v", gotNil, wantNil)
+	}
+
+	withGrant := base
+	withGrant.State = WebBundleEnabled
+	withGrant.Grant = &WebBundleGrant{ID: "grant-1"}
+	gotGrant := withGrant.Instance()
+	wantGrant := wantNil
+	wantGrant.GrantID = "grant-1"
+	if gotGrant != wantGrant {
+		t.Fatalf("Instance() with Grant = %+v, want %+v", gotGrant, wantGrant)
+	}
+}
