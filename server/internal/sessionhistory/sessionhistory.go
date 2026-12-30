@@ -71,6 +71,9 @@ func After[T any](items []Item[T], after *Key) Part[T] {
 // the last). A part with more stops the page at its last item: what it has beyond may come before another part's
 // later items.
 func Merge[T any](parts []Part[T], limit int) ([]Item[T], *Key) {
+	if limit <= 0 {
+		return nil, nil
+	}
 	var all []Item[T]
 	var stop *Key
 	more := false

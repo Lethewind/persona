@@ -56,6 +56,10 @@ type Fetch[T any] func(ctx context.Context, q historywire.Query, cursor string) 
 // source's own cursor. The window's end is brought down to the key's time, so a source is not paged from its newest
 // row for every page of the merge. complete: every page read said so.
 func Collect[T any](ctx context.Context, fetch Fetch[T], q historywire.Query) (sessionhistory.Part[T], bool, error) {
+	if q.Limit <= 0 {
+		var empty sessionhistory.Part[T]
+		return empty, true, nil
+	}
 	after := CursorKey(q)
 	sub := historywire.Query{Since: q.Since, Until: q.Until, Limit: min(historywire.MaxLimit, q.Limit+50)}
 	if after != nil {

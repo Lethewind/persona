@@ -1,6 +1,7 @@
 package sessionhistory_test
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/sessionhistory"
@@ -61,5 +62,65 @@ func TestHistoryMergeStopsWhereAPartWithMoreReached(t *testing.T) {
 	items, next = sessionhistory.Merge([]sessionhistory.Part[string]{a}, 10)
 	if len(items) != 0 || next == nil || *next != reached {
 		t.Fatalf("an empty page goes on from where a reached: %v %v", items, next)
+	}
+}
+
+func TestHistoryMergeNonPositiveLimit(t *testing.T) {
+	reached := item("a", 2, "x").Key
+	partMoreItems := sessionhistory.After([]sessionhistory.Item[string]{item("a", 1, "1")}, nil)
+	partMoreItems.More = true
+
+	var partMoreReachedOnly sessionhistory.Part[string]
+	partMoreReachedOnly.More = true
+	partMoreReachedOnly.Reached = &reached
+
+	partMoreReachedItems := sessionhistory.After([]sessionhistory.Item[string]{item("a", 1, "1")}, nil)
+	partMoreReachedItems.More = true
+	partMoreReachedItems.Reached = &reached
+
+	cases := []struct {
+		name  string
+		parts []sessionhistory.Part[string]
+	}{
+		{
+			name:  "nil_parts",
+			parts: nil,
+		},
+		{
+			name:  "empty_parts",
+			parts: []sessionhistory.Part[string]{},
+		},
+		{
+			name: "non_empty_more_false",
+			parts: []sessionhistory.Part[string]{
+				sessionhistory.After([]sessionhistory.Item[string]{item("a", 1, "1"), item("a", 2, "2")}, nil),
+			},
+		},
+		{
+			name:  "non_empty_more_true",
+			parts: []sessionhistory.Part[string]{partMoreItems},
+		},
+		{
+			name:  "more_true_with_reached_only",
+			parts: []sessionhistory.Part[string]{partMoreReachedOnly},
+		},
+		{
+			name: "more_true_with_reached_and_items",
+			parts: []sessionhistory.Part[string]{
+				partMoreReachedItems,
+				sessionhistory.After([]sessionhistory.Item[string]{item("b", 1, "1"), item("b", 3, "2")}, nil),
+			},
+		},
+	}
+
+	for _, limit := range []int{0, -1, -100} {
+		for _, tc := range cases {
+			t.Run(fmt.Sprintf("limit_%d/%s", limit, tc.name), func(t *testing.T) {
+				got, next := sessionhistory.Merge(tc.parts, limit)
+				if got != nil || next != nil {
+					t.Fatalf("Merge(limit=%d) = (%v, %v), want (nil, nil)", limit, got, next)
+				}
+			})
+		}
 	}
 }
