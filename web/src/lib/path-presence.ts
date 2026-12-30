@@ -47,7 +47,6 @@ const known = new Map<string, Entry>();
 const waiting = new Map<string, Set<string>>(); // scope → paths
 const asking = new Set<string>(); // keys in flight
 const listeners = new Set<() => void>();
-let version = 0;
 let timer: ReturnType<typeof setTimeout> | undefined;
 let generation = 0; // bumped by resetPathPresence: answers to what was asked before it are dropped
 
@@ -118,7 +117,6 @@ function bound(now: number) {
 }
 
 function changed() {
-  version++;
   listeners.forEach((l) => l());
 }
 
@@ -150,22 +148,47 @@ function subscribe(l: () => void) {
   return () => listeners.delete(l);
 }
 
+/** What is known of each of `paths`, as one string: it changes only when an answer about one of them does. */
+function signature(mid: string | undefined, cwd: string, joined: string): string {
+  if (!mid || !joined) return "";
+  return joined.split("\n").map((p) => {
+    const e = known.get(key(mid, cwd, p));
+    if (!e) return "?"; // unknown
+    return e.stat ? `${e.stat.kind}:${e.stat.size ?? ""}` : "-"; // "-": asked, no answer
+  }).join("\n");
+}
+
+const noopSubscribe = () => () => {};
+
+/** Re-renders only when what is known of `paths` (newline-joined) changes. Does not ask about them. */
+export function usePathSignature(mid: string | undefined, cwd: string | undefined, joined: string): string {
+  const active = Boolean(mid && joined);
+  const read = () => (active ? signature(mid, cwd ?? "", joined) : "");
+  return useSyncExternalStore(active ? subscribe : noopSubscribe, read, read);
+}
+
 /**
- * The linkable ones of `paths` on mid (relative ones in cwd), asking about them; re-renders when answers come.
+ * The linkable ones of `paths` on mid (relative ones in cwd), asking about them; re-renders when their answers come.
  * Returns a stable string key too (the linkable paths and kinds), for memoizing what is drawn from them.
  */
 export function usePathLinks(mid: string | undefined, cwd: string | undefined, paths: string[]): { linkable: (path: string) => boolean; key: string; stat: (path: string) => PathStat | undefined } {
-  const v = useSyncExternalStore(subscribe, () => version, () => version);
   const joined = paths.join("\n");
+  const sig = usePathSignature(mid, cwd, joined);
   useEffect(() => {
-    if (mid && joined) askPaths(mid, cwd ?? "", joined.split("\n"));
-  }, [mid, cwd, joined, v]);
+    if (!mid || !joined) return;
+    const list = joined.split("\n");
+    const ask = () => askPaths(mid, cwd ?? "", list);
+    ask();
+    // Any answer is also the moment to ask again about ours that expired or were dropped, with no re-render.
+    const off = subscribe(ask);
+    return () => void off();
+  }, [mid, cwd, joined]);
   return useMemo(() => {
     const stat = (p: string) => (mid ? pathStat(mid, cwd ?? "", p) : undefined);
     const yes = new Set(joined ? joined.split("\n").filter((p) => canLinkPath(p, stat(p))) : []);
     return { linkable: (p: string) => yes.has(p), key: [...yes].map((p) => `${stat(p)?.kind}:${p}`).join("\n"), stat };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mid, cwd, joined, v]); // v: answers came
+  }, [mid, cwd, joined, sig]); // sig: answers came
 }
 
 /** Forget everything (tests). */
@@ -176,5 +199,4 @@ export function resetPathPresence() {
   if (timer) clearTimeout(timer);
   timer = undefined;
   generation++;
-  version++;
 }

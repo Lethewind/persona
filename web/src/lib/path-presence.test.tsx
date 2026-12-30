@@ -17,7 +17,7 @@ vi.mock("./store", () => ({
   },
 }));
 
-import { askPaths, canLinkPath, isDeviceNamespacePath, pathStat, resetPathPresence, usePathLinks } from "./path-presence";
+import { askPaths, canLinkPath, isDeviceNamespacePath, pathStat, resetPathPresence, usePathLinks, usePathSignature } from "./path-presence";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -159,5 +159,56 @@ describe("device namespace paths (UX review D8)", () => {
     // The legacy prefix guard still covers device namespaces outside the tmpfs subtree.
     expect(canLinkPath("/dev/vda1", { kind: "file" })).toBe(false);
     expect(canLinkPath("/dev/null", { kind: "file" })).toBe(false);
+  });
+});
+
+describe("re-rendering", () => {
+  it("renders again only for answers about its own paths", async () => {
+    api.mockImplementation(async (url: string) => statsOf(url, () => "file"));
+    let renders = 0;
+    function Counted() {
+      renders++;
+      return <p>{usePathLinks("mac", "/repo", ["mine.ts"]).key}</p>;
+    }
+    root = createRoot(host);
+    act(() => root!.render(<Counted />));
+    await answered();
+    expect(host.textContent).toBe("file:mine.ts");
+    const settled = renders;
+    askPaths("mac", "/repo", ["other.ts"]);
+    await answered();
+    expect(renders).toBe(settled);
+  });
+
+  it("asks about its expired paths again when another answer comes", async () => {
+    api.mockImplementation(async (url: string) => statsOf(url, () => "missing"));
+    root = createRoot(host);
+    act(() => root!.render(<Links paths={["later.ts"]} />));
+    await answered();
+    await vi.advanceTimersByTimeAsync(3 * 60e3);
+    askPaths("mac", "/repo", ["other.ts"]);
+    await answered();
+    await answered();
+    expect(api).toHaveBeenCalledTimes(3);
+  });
+
+  it("tells unknown from asked with no answer, and follows a size change", async () => {
+    const seen: string[] = [];
+    function Sig() {
+      seen.push(usePathSignature("mac", "/repo", "a.ts"));
+      return null;
+    }
+    root = createRoot(host);
+    act(() => root!.render(<Sig />));
+    api.mockRejectedValueOnce(new Error("no answer"));
+    askPaths("mac", "/repo", ["a.ts"]);
+    await answered();
+    for (const size of [1, 2]) {
+      api.mockResolvedValueOnce({ stats: [{ path: "a.ts", kind: "file", size }] });
+      await vi.advanceTimersByTimeAsync(31 * 60e3);
+      askPaths("mac", "/repo", ["a.ts"]);
+      await answered();
+    }
+    expect(seen).toEqual(["?", "-", "file:1", "file:2"]);
   });
 });

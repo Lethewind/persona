@@ -13,7 +13,7 @@ import { fileOpenRoutePath } from "../lib/url-sign";
 import { ReplyStreaming } from "./reply-streaming";
 import { useReviewSourceContext } from "./review-source-context";
 import { PATH_LINE_END, findPathRefs, splitAtRefs, uniquePaths, type PathRef } from "../lib/path-refs";
-import { pathStat, usePathLinks } from "../lib/path-presence";
+import { pathStat, usePathLinks, usePathSignature } from "../lib/path-presence";
 import { FileImagePreview } from "../views/chat/FileImagePreview";
 import { FileGlyph } from "../views/session/files/file-glyph";
 
@@ -74,7 +74,9 @@ export function useFileLabel({ mid, cwd, path, detected, children }: { mid: stri
   const written = path.split(/[?#]/, 1)[0].replace(PATH_LINE_END, "");
   const asked = detected ? path : windowsFilePath(written) || decodeURIComponentSafe(written);
   const streaming = useContext(ReplyStreaming);
-  usePathLinks(detected || streaming || ELSEWHERE.test(asked) ? undefined : mid, cwd, [asked]);
+  const ask = !(detected || streaming || ELSEWHERE.test(asked));
+  usePathLinks(ask ? mid : undefined, cwd, [asked]);
+  usePathSignature(ask ? undefined : mid, cwd, asked); // a link that does not ask (detected, streaming) still follows the answer
   const kind = pathStat(mid, cwd ?? "", asked)?.kind;
   const marked = detected || kind === "file" || kind === "dir";
   return {
