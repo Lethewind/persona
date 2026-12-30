@@ -104,7 +104,8 @@ func PathTaken(p string) bool {
 }
 
 func ReadStatus(ctx context.Context, st *proto.WorktreeStatus, ports bool) {
-	if out, err := Git(ctx, st.Path, "status", "--porcelain"); err == nil {
+	// Named, so that status.showUntrackedFiles=no does not hide new files from the count an unforced removal relies on.
+	if out, err := Git(ctx, st.Path, "status", "--porcelain", "--untracked-files=normal"); err == nil {
 		for _, line := range strings.Split(out, "\n") {
 			if strings.TrimSpace(line) != "" {
 				st.Dirty++
@@ -164,7 +165,8 @@ func (n *Service) RemoveCheckout(ctx context.Context, st proto.WorktreeStatus, d
 	n.HarvestWorktreeTargetCache(ctx, st.Path)
 	commonDir, _, _ := ResolveWorktreeGitInfo(ctx, st.Path)
 	seeded := PrepareSeededWorktreeRemoval(st.Path)
-	args := []string{"worktree", "remove"}
+	// Git's own check for changes reads the same setting.
+	args := []string{"-c", "status.showUntrackedFiles=normal", "worktree", "remove"}
 	if force {
 		args = append(args, "--force")
 	}
