@@ -29,15 +29,60 @@ export function fenceRun(line: string): { marker: string; length: number; rest: 
 /** Whether a fence line closes the open fence `f`. */
 export const closes = (f: Fence, run: { marker: string; length: number; rest: string }) => run.marker === f.marker && run.length >= f.length && !run.rest.trim();
 
-/**
- * Text whose parts depend on each other across blocks stays one chunk: reference definitions ([x]: url, used above
- * them), HTML blocks. (cindy also keeps several headings together for their ids; headings here have none.)
- */
-function needsWholeDocument(md: string): boolean {
+/** Reference definitions ([x]: url) and HTML block starts, wherever they are written, code included. */
+export const hasCrossBlockSyntax = (md: string) =>
   // A definition can be in a list or quote and its label can span lines.
-  const hasDefinitions = md.includes("]:") && /\[(?:\\[^\r\n]|[^[\]\\]){1,999}\]:/.test(md);
-  return hasDefinitions || /^ {0,3}<(?:!--|\?|!\[CDATA\[|![A-Za-z]|\/?[A-Za-z][A-Za-z0-9-]*(?:[\t />]|$))/m.test(md);
+  (md.includes("]:") && /\[(?:\\[^\r\n]|[^[\]\\]){1,999}\]:/.test(md)) ||
+  (md.includes("<") && /^ {0,3}<(?:!--|\?|!\[CDATA\[|![A-Za-z]|\/?[A-Za-z][A-Za-z0-9-]*(?:[\t />]|$))/m.test(md));
+
+// The only lines allowed outside fences by onlyPlainOutsideFences, all unindented.
+// Paragraph text: it starts with a letter, a digit, an opening bracket or quote, emphasis or a code span.
+const PLAIN_TEXT = /^(?:[\p{L}\p{N}("“（「《【]|\*{1,2}[\p{L}\p{N}]|`(?!``))/u;
+const ORDERED_MARK = /^\d{1,9}[.)](?:[\t ]|$)/;
+// One space after the marker, maybe a task box; what follows has to be plain text itself.
+const LIST_MARK = /^(?:[-+*]|\d{1,9}[.)]) (?:\[[ xX]\] )?/;
+const HEADING_OR_TABLE = /^(?:#{1,6}(?: |$)|\|)/;
+
+function plainLine(line: string): boolean {
+  if (/^[\t ]*$/.test(line) || HEADING_OR_TABLE.test(line)) return true;
+  const item = LIST_MARK.exec(line);
+  const text = item ? line.slice(item[0].length) : line;
+  // (a marker left here is a nested or an empty list)
+  return PLAIN_TEXT.test(text) && !ORDERED_MARK.test(text);
 }
+
+/**
+ * Whether every line is either inside an unindented code fence or of a plainly safe shape: blank, paragraph text, an
+ * ATX heading, a flat list item, a pipe table row. An allowlist: indented lines, quotes, HTML, math, definitions,
+ * pictures and anything else not listed say no, as splitChunks may not see where their blocks end.
+ */
+function onlyPlainOutsideFences(md: string): boolean {
+  // Markdown ends a line at these; splitting at \n does not.
+  if (/\r(?!\n)|[\u2028\u2029]/.test(md)) return false;
+  let fence: Fence | null = null;
+  for (const raw of md.split("\n")) {
+    const line = raw.replace(/\r$/, "");
+    const run = fenceRun(line);
+    if (fence) {
+      if (run && closes(fence, run)) {
+        // Markdown lets only spaces and tabs follow a closing fence; closes() takes any white space.
+        if (!/^[\t ]*$/.test(run.rest)) return false;
+        fence = null;
+      }
+    } else if (run) {
+      if (line.startsWith(" ") || (run.marker === "`" && run.rest.includes("`"))) return false;
+      fence = run;
+    } else if (!plainLine(line) || line.includes("![")) return false;
+  }
+  return true;
+}
+
+/**
+ * Text whose parts depend on each other across blocks stays one chunk: reference definitions (used above them), HTML
+ * blocks. Inside a code fence they are only code, but that is taken as known only when the rest of the text is plain.
+ * (cindy also keeps several headings together for their ids; headings here have none.)
+ */
+const needsWholeDocument = (md: string) => hasCrossBlockSyntax(md) && !onlyPlainOutsideFences(md);
 
 /**
  * The sealed top-level blocks and the growing tail. A cut is a blank line outside code fences and $$ blocks whose next

@@ -101,3 +101,71 @@ describe("splitChunks while a reply grows", () => {
     }
   });
 });
+
+describe("cross-block syntax inside code fences", () => {
+  const whole = (md: string) => splitChunks(md).length === 1;
+  const code = ["<div>", "<T>", "[key: string]: number", "<!-- note -->"].join("\n");
+  const before = "Intro.\n\n";
+  const after = "\n\nMiddle.\n\nEnd.";
+
+  it("does not keep the document whole for a top-level fence's content, closed or still open", () => {
+    for (const mark of ["```", "~~~~"]) {
+      const doc = `${before}${mark}ts\n${code}\n${mark}${after}`;
+      expect(whole(doc)).toBe(false);
+      expect(whole(doc.replace(/\n/g, "\r\n"))).toBe(false);
+      expect(whole(`${before}${mark}ts\n${code}`)).toBe(false);
+    }
+  });
+
+  it("renders the chunks as the whole document renders", () => {
+    const render = (content: string) => renderToStaticMarkup(createElement(ReactMarkdown, { remarkPlugins: [remarkGfm, remarkMath], children: content }));
+    const doc = `${before}\`\`\`ts\n${code}\n\n${code}\n\`\`\`${after}`;
+    const chunks = splitChunks(doc);
+    expect(chunks.length).toBeGreaterThan(1);
+    expect(chunks.map((c) => render(c.content)).join("\n")).toBe(render(doc));
+  });
+
+  it("stays whole for the same syntax outside the fence", () => {
+    for (const outside of ["<div>", "[a]: https://example.com", "<!--"]) {
+      expect(whole(`Intro.\n\n\`\`\`\ncode\n\`\`\`\n\n${outside}`)).toBe(true);
+      expect(whole(`${outside}\n\`\`\`\ncode\n\`\`\`\n\nEnd.`)).toBe(true);
+    }
+  });
+
+  it("stays conservative where a line may not open the fence it looks like", () => {
+    for (const doc of [
+      "  ```\n<div>\n  ```", // indented
+      "- a\n\n  ```\n\n```\nx\n```\n\n<div>", // a list's fence ends with the list
+      "  ```\ncode\n```\n<div>",
+      "$$\n```\n$$\n\n<div>",
+      "$$ x\n```\n$$\n\n<div>",
+      "``` a`b\n<div>",
+      "> ```\n> <div>\n> ```\n\n[a]: /b",
+      "<!--\n```\n-->",
+      "a\r```\n<div>",
+      "\\$\\$\n$$\n```\n$$\n\n[a]: /u",
+      "```\nx\n```\u00a0\n```\n\n[a]: /u", // not a closing fence
+      "``` q\u2028\nx\n```\n\n[a]: /u",
+      "$$$$\n```\n$$$$\n\n[a]: /u",
+      "$$\n\\]\n```\n$$\n\n[a]: /u",
+      "- a\n\n  $$\n\n$$\n```\n$$\n\n[a]: /u", // a list's math ends with the list
+      "```\n<div>\n```\n\n``` a`b\n\ntext", // in doubt after the fence
+    ]) expect(whole(`Intro.\n\n${doc}\n\nEnd.`), JSON.stringify(doc)).toBe(true);
+  });
+
+  it("splits a reply of prose, headings, lists, a table and fenced JSX, HTML and TypeScript", () => {
+    const doc = [
+      "## Overview", "The component below renders a list.", "- **State**: kept in a hook\n- [x] typed props", "1. Build it\n2. Test it",
+      "| prop | type |\n|---|---|\n| items | `T[]` |", "```tsx\nexport const List = <T,>() => (\n  <ul>\n\n  </ul>\n);\n```",
+      "```html\n<div class=\"a\">\n<!-- note -->\n</div>\n```", "```ts\ntype Map = {\n  [key: string]: number;\n};\n```", "### 总结", "以上就是全部内容。",
+    ].join("\n\n");
+    expect(splitChunks(doc).length).toBeGreaterThan(6);
+  });
+
+  it("stays whole when any line outside the fences is not of a listed shape", () => {
+    const fence = "```\n<div>\n```";
+    for (const line of ["> quote", "  indented", "- - nested", "- ```", "1. 2. two", "-", "---", "===", "$$", "![a](b.png)", "\u00a0", "\ufeffx", "a\rb"]) {
+      expect(whole(`Intro.\n\n${line}\n\n${fence}\n\nEnd.`), JSON.stringify(line)).toBe(true);
+    }
+  });
+});

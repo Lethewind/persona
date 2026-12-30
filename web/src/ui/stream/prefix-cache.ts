@@ -8,7 +8,7 @@
 
 import { linkify, normalizeMath, splitCode } from "../markdown-syntax";
 import { replyBreaks } from "../reply-breaks";
-import { closes, fenceRun, splitChunks, type Chunk, type Fence } from "./chunks";
+import { closes, fenceRun, hasCrossBlockSyntax, splitChunks, type Chunk, type Fence } from "./chunks";
 import { repairStreamingMarkdown } from "./repair";
 
 export interface PreparedMarkdownResult {
@@ -25,18 +25,11 @@ export interface StreamingPrepareOptions {
 
 const CONTINUES = /^[\t ]|^(?:[-+*]|\d{1,9}[.)])(?:[\t ]|$)|^>/;
 const MAY_CONTINUE = /^(?:[-+*]|\d{1,9}[.)]?)$/;
-const REFERENCE_DEF = /\[(?:\\[^\r\n]|[^[\]\\]){1,999}\]:/;
-const HTML_BLOCK = /^ {0,3}<(?:!--|\?|!\[CDATA\[|![A-Za-z]|\/?[A-Za-z][A-Za-z0-9-]*(?:[\t />]|$))/m;
 
 export function prepareChunkMarkdown(text: string, streaming: boolean, lineBreaks: boolean, sharePreview: boolean): string {
   if (sharePreview) return linkify(text, { math: false });
   const lines = lineBreaks ? replyBreaks(text) : text;
   return linkify(normalizeMath(streaming ? repairStreamingMarkdown(lines) : lines), { math: true });
-}
-
-function hasWholeDocumentConstruct(text: string): boolean {
-  if (text.includes("]:") && REFERENCE_DEF.test(text)) return true;
-  return text.includes("<") && HTML_BLOCK.test(text);
 }
 
 function escaped(text: string, i: number): boolean {
@@ -58,7 +51,7 @@ function bullet(text: string, i: number): boolean {
  *  replyBreaks, repairStreamingMarkdown, normalizeMath, linkify, or splitChunks process a following block. */
 function isSafePrefixSegment(segment: string): boolean {
   if (!segment.endsWith("\n\n") && !segment.endsWith("\r\n\r\n")) return false;
-  if (hasWholeDocumentConstruct(segment)) return false;
+  if (hasCrossBlockSyntax(segment)) return false;
 
   // 1. No open code fence at end, no backtick-in-info-string fence (where fenceRun and replyBreaks/splitCode diverge),
   //    and verify unescaped backtick parity outside top-level fences (matching repair.ts:96-98).
@@ -213,7 +206,7 @@ export function createStreamingMarkdownCache(): StreamingMarkdownCache {
     const seg = raw.slice(0, cut);
     if (!isSafePrefixSegment(seg)) return existing;
     const preparedSeg = prepareChunkMarkdown(seg, false, opts.lineBreaks, opts.sharePreview);
-    if (hasWholeDocumentConstruct(preparedSeg)) return existing;
+    if (hasCrossBlockSyntax(preparedSeg)) return existing;
     // splitChunks needs a following block to see the cut at the end of `seg`; split with a sentinel top-level line.
     const probe = splitChunks(`${preparedSeg}X`);
     if (probe.length < 2) return existing;
@@ -251,14 +244,14 @@ export function createStreamingMarkdownCache(): StreamingMarkdownCache {
         text.startsWith(entry.rawPrefix)
       ) {
         const tail = text.slice(entry.rawPrefix.length);
-        if (tail && isSafeTailStart(tail) && !hasWholeDocumentConstruct(tail)) {
+        if (tail && isSafeTailStart(tail) && !hasCrossBlockSyntax(tail)) {
           // Advance sealed prefix when the tail itself has new completed safe blocks.
           const advanced = sealFrom(tail, opts, entry);
           if (advanced && advanced !== entry) {
             entry = advanced;
           }
           const curTail = text.slice(entry.rawPrefix.length);
-          if (curTail && isSafeTailStart(curTail) && !hasWholeDocumentConstruct(curTail)) {
+          if (curTail && isSafeTailStart(curTail) && !hasCrossBlockSyntax(curTail)) {
             const preparedTail = prepareChunkMarkdown(curTail, opts.streaming, opts.lineBreaks, opts.sharePreview);
             // Re-validate AFTER repairStreamingMarkdown/normalizeMath/linkify: stripping half-written
             // links/images ("![ ", "![-", "[  indented](") can turn a safe raw tail into whitespace,
@@ -266,7 +259,7 @@ export function createStreamingMarkdownCache(): StreamingMarkdownCache {
             if (
               preparedTail.trim().length > 0 &&
               isSafeTailStart(preparedTail) &&
-              !hasWholeDocumentConstruct(preparedTail)
+              !hasCrossBlockSyntax(preparedTail)
             ) {
               const tailChunks = splitChunks(preparedTail);
               const firstTailHasPic = tailChunks[0].content.includes("![");

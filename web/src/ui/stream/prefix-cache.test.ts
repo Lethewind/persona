@@ -163,3 +163,19 @@ describe("streaming markdown prefix cache", () => {
     }
   });
 });
+
+describe("streaming markdown prefix cache with cross-block syntax in fences", () => {
+  it("matches the uncached result char-by-char", () => {
+    const fence = "```tsx\n<div>\n\n[key: string]: T\n</div>\n```";
+    for (const doc of [
+      `One.\n\n${fence}\n\nTwo.\n\n${fence}\n\nThree.\n\n<div>\n\nFour.`,
+      `One.\n\n  \`\`\`\nloose\n  \`\`\`\n\nTwo.\n\n${fence}\n\nThree.`,
+      `$$ x\n\n${fence}\n\nTwo.\n\nThree.`,
+      `One.\n\n${fence}\n\nTwo.\n\n\`\`\` a\`b\n\nThree.`, // in doubt after a sealed fence
+      `One.\n\n${fence}\n\n\\[\nx`, // ends inside math
+    ]) {
+      assertStreamsIdentically(doc, { lineBreaks: false, sharePreview: false });
+      assertStreamsIdentically(doc, { lineBreaks: true, sharePreview: false }, 3);
+    }
+  });
+});
